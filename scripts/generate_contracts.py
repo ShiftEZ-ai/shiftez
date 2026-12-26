@@ -69,7 +69,7 @@ CLASSES += [s.JobPlanningContext, s.RuleLineValidity, s.RuleAttentionCounts, s.S
 CLASSES += [s.BrandingSettings, s.BrandingPublic, s.BrandingInput, s.BrandingStatus, s.BrandingImage, s.GenerationControls, s.SettingsHistory]
 CLASSES += [s.PwaManifest, s.PwaStatus, s.PushSubscribeInput, s.PushRotateInput, s.PushUnsubscribeInput, s.PushTestInput,
             s.NotificationPolicyInput, s.NotificationPreferencesInput, s.PwaRollbackInput, s.PwaSystemInput, s.PwaProviderResumeInput]
-CLASSES += [s.RuleLineEffectInput, s.RuleRelation, s.PromoteAdjustmentInput, s.PromoteAdjustmentSeed, s.RotaExtraction, s.ScoreCheckUpdateInput, s.ScoreCheckGapDecisionInput,
+CLASSES += [s.RuleLineEffectInput, s.RuleRelation, s.RuleLeavers, s.PromoteAdjustmentInput, s.PromoteAdjustmentSeed, s.RotaExtraction, s.ScoreCheckUpdateInput, s.ScoreCheckGapDecisionInput,
             s.ScoreCheckUndoInput, s.ScoreCheckSaveInput, s.ScoreCheckBatch, s.ScoreCheckAutoInput,
             s.ScoreCheckBenchmarkInput, s.ScoreCheckBenchmarkResult, s.AiProviderProfileInput,
             s.AiProviderKeyInput, s.AiProviderProfileRecord, s.AiCallRecord]
@@ -365,7 +365,7 @@ def render():
                  'LABEL_PART_DEFINITIONS', 'LABEL_SEPARATORS', 'LABEL_HONORIFIC_MODES', 'HONORIFIC_DEFAULTS',
                  'NAME_PARTICLE_DEFAULTS', 'NAME_LABEL_DEFAULTS', 'PERSON_PROPERTY_DEFINITIONS', 'REFERENCE_ROTATION_FILE_LIMIT',
                  'PERSON_PROPERTY_ALIASES', 'FAIRNESS_METRIC_LABELS',
-                 'PLANNER_COLOUR_TAG_LIMIT', 'PLANNER_TOTAL_MEASURES', 'PLANNER_TOTALS_LIMIT', 'PRINT_IMAGE_DPI', 'PRINT_IMAGE_DPI_DEFAULT', 'PRINT_WRAP_DEFAULT', 'PRINT_SETS_LIMIT',
+                 'PLANNER_COLOUR_TAG_LIMIT', 'PLANNER_TOTAL_MEASURES', 'PLANNER_TOTALS_LIMIT', 'PRINT_IMAGE_DPI', 'PRINT_IMAGE_DPI_DEFAULT', 'PRINT_WRAP_DEFAULT', 'PRINT_SETS_LIMIT', 'PRINT_DIMENSIONS', 'PRINT_CALENDAR_AXES', 'PRINT_COLOUR_LABELS', 'PRINT_COVERAGE_KEYS', 'PRINT_TEAM_KEYS', 'PRINT_SORT_LABELS',
                  'PRINT_MIN_SCALE_DEFAULT', 'PRINT_MIN_SCALE_LIMITS',
                  'OFFLINE_DUTIES_TTL_HOURS_DEFAULT', 'OFFLINE_DUTIES_TTL_HOURS_LIMITS',
                  'WHEREABOUTS_DEFAULTS', 'WHEREABOUTS_LIMITS', 'TIMES_OF_DAY_DEFAULTS', 'TIMES_OF_DAY_LIMIT'):

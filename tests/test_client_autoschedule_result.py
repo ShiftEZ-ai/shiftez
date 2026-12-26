@@ -164,6 +164,40 @@ def test_a_current_valid_candidate_says_ready_with_its_own_proof(client_modules,
     assert 'Best schedule' not in out['text'] and 'ok' in out['tone'].split()
 
 
+def test_people_outside_the_readers_list_are_counted_with_who_can_help(client_modules):
+    """G31: the server names only the people of the reader's own list. Two others read "Unavailable record", twice."""
+    source = cut((client_modules / 'app.js').read_text(encoding='utf-8'), r'\n(function precheckIssues\(.*?\n\})')
+    issue = {'classification': 'unresolved', 'code': 'MEMBERSHIP_MISSING', 'count': 24,
+             'samples': [{'person_id': 'gone1'}, {'person_id': 'gone2', 'shift_id': 's1'}, {'person_id': 'p1'}]}
+    shift = {'id': 's1', 'start': '2026-10-05T06:00:00Z', 'type_snapshot': {'name': 'Morning clinic'}}
+    got = run(client_modules, "const {el,button,plural,helpButton,formatDate}=await import(new URL('dom.js',a.modules).href),"
+              "{issueList}=await import(new URL('issue_marker.js',a.modules).href);let catalogues={people:a.people};"
+              "const find=(k,id)=>k==='people'?catalogues.people.find(p=>p.id===id):undefined,name=(k,id)=>find(k,id)?.name??'Unavailable record',"
+              "zone=()=>'UTC',showOnSchedule=()=>{},findingCodeLabel=()=>'No current rank',PRECHECK_GROUPS=[['unresolved','Not resolved yet','info']];" + source
+              + ";const read=()=>{const n=precheckIssues({shifts:[a.shift]},[a.issue]);return [n.textContent,n.querySelectorAll('.icon-button').map(x=>x.dataset.tip)];};"
+              "const some=read();a.issue.count=3;const said=read();catalogues={people:[]};console.log(JSON.stringify([said,read(),some]));",
+              {'people': [{'id': 'p1', 'name': 'Staff 01'}], 'issue': issue, 'shift': shift, 'modules': client_modules.as_uri() + '/'})
+    (words, tips), (unread, none), (some, _) = got
+    assert '2 people not in your list' in words and 'Staff 01' in words and 'Unavailable record' not in words
+    # 24 findings, three of them shown: a number of the examples would be smaller than the truth.
+    assert 'People not in your list' in some and '2 people' not in some and 'Staff 01' in some
+    assert 'Morning clinic' in words  # the session is still the way there
+    assert tips == ['An administrator can see them.']
+    assert 'not in your list' not in unread and 'Unavailable record' not in unread and none == []  # the list is not read yet
+
+
+def test_the_proof_is_said_once(client_modules):
+    """F27: OPTIMAL, or a stage's "A better one may exist", says it; only a result that says neither keeps the line."""
+    stage = {'name': 'coverage', 'value': 0}
+    cases = [{'generation_outcome': {'status': 'OPTIMAL', 'candidate': 'valid'}, 'objectives': [{**stage, 'proven_optimal': True, 'search_status': 'OPTIMAL'}]},
+             {'generation_outcome': {'status': 'FEASIBLE', 'candidate': 'valid'}, 'objectives': [{**stage, 'proven_optimal': False, 'search_status': 'FEASIBLE'}]},
+             {'generation_outcome': {'status': 'FEASIBLE', 'candidate': 'valid'}, 'objectives': [{**stage, 'proven_optimal': True, 'search_status': 'OPTIMAL'}]},
+             {'generation_outcome': {'status': 'FEASIBLE', 'candidate': 'valid'}}]
+    said = run(client_modules, "console.log(JSON.stringify(a.cases.map(r=>{const h=m.resultHead(a.facts,{changes:1,scoreDelta:null,optimality:'the proof',proofSaid:m.proofSaid(r)});"
+               "return [h.nodes[0].textContent.includes('Ready to submit once applied.'),h.nodes.some(n=>n.textContent==='the proof')];})));", {'cases': cases, 'facts': FACTS})
+    assert said == [[True, False], [True, False], [True, True], [True, True]]
+
+
 CANDIDATE = {'status': 'candidate_feasible', 'validation': {'valid': True}, 'optimality_proven': False}
 CURRENCY = {  # what the server sends for each state (apps/api/main.py: currency from result_stale)
     'current': ({'input_fingerprint': 'f', 'result_stale': False, 'currency': 'current'}, True),
@@ -555,12 +589,12 @@ def test_run_details_distinguish_a_fair_share_solver_inconsistency_from_a_timeou
 
 
 @pytest.mark.parametrize(('status', 'proven', 'words'), [
-    ('OPTIMAL', True, ['badge ok', 'Best proven']), ('FEASIBLE', False, ['badge warn', 'A better one may exist']),
+    ('OPTIMAL', True, ['badge neutral', 'Best proven']), ('FEASIBLE', False, ['badge warn', 'A better one may exist']),
     ('INFEASIBLE', False, ['', '']), ('UNKNOWN', False, ['', ''])])
 def test_a_stage_claims_only_the_proof_its_own_status_gives(client_modules, status, proven, words):
     got = stages(client_modules, {'status': 'candidate_with_gaps', 'generation_outcome': {'status': 'UNKNOWN', 'candidate': 'with_gaps'},
                                   'objectives': [row('weighted', status, proven=proven)]})
-    assert got['rows'][0][4:] == words
+    assert got['rows'][0][4:] == words  # never green for a proposal that is not valid
     assert ('A better one may exist' in got['text']) is (status == 'FEASIBLE')
 
 

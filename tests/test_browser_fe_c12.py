@@ -384,6 +384,38 @@ def test_a_refused_line_says_why_where_it_is_marked_and_holds_propose(browser, l
         context.close()
 
 
+@pytest.mark.todays_rules
+def test_two_refused_lines_each_say_why(browser, live_server, h):
+    """Lines 1 and 3 hold a number above its limit: both are marked with their own reason, and the count says both."""
+    from .test_browser import route_fetch
+    from .test_browser_rule_catalogue import catalogue_rule, flag, line
+    flag(h)
+    catalogue_rule(h, 'duties_per_week', [line({'max': {'value': n + 4, 'level': 'mandatory'}}, note=f'Synthetic {n}', **(
+        {'who': {'conditions': [{'field': 'person_ids', 'values': [h.seed['people'][n - 2]]}]}} if n > 1 else {})) for n in (1, 2, 3)])
+    why = 'Line {}: change the maximum. It must be less than or equal to 500'
+
+    def refuse(route):
+        response = route_fetch(route)
+        body = response.json()
+        body['issues'] = [{'field': f'rule.catalogue.lines.{n - 1}.numbers.max', 'message': why.format(n)} for n in (1, 3)]
+        route.fulfill(response=response, json=body)
+    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
+    try:
+        page.route('**/api/rules/catalogue/duties_per_week/check', refuse)
+        navigate(page, 'rules/duties_per_week')
+        main = page.locator('#main')
+        page.get_by_role('switch', name='Duties per week on or off').click()
+        expect(main).to_contain_text('2 lines refused: Lines 1 and 3: change the maximum. It must be less than or equal to 500')
+        for n in (1, 3):
+            main.locator('tbody tr[data-row]').filter(has_text=f'Synthetic {n}').get_by_role('button', name='⚠ Refused').click()
+            expect(page.get_by_role('dialog', name='This line is refused')).to_contain_text(why.format(n))
+            page.keyboard.press('Escape')
+        expect(main.locator('tbody tr[data-row]').filter(has_text='Synthetic 2').get_by_role('button', name='⚠ Refused')).to_have_count(0)
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
 def test_saving_notifications_acts_once_and_offers_undo(browser, live_server, h):
     """SW3-D-08: Notifications › Save turned into "Confirm save?" (a second press for a reversible change) and its
     "Notifications saved." had no Undo. One Save in the dialog saves; its message's Undo restores the version before."""

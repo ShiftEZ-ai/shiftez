@@ -246,9 +246,9 @@ def supervision_teams(snapshot, participants, roster=None):
             names.setdefault(q['person_id'], ' '.join(filter(None, (q.get('rank'), named(q)))))
         text = ''
         if names:
-            text = 'Supervisor: ' + named(p) + ' — ' + ', '.join(names.values())
+            text = 'Supervisor: ' + named(p) + ' with ' + ', '.join(names.values())
         elif p.get('supervisor_person_id') and p['supervisor_person_id'] != p['person_id']:
-            text = 'Supervisor: ' + supervisor_label(snapshot, p) + ' — ' + ' '.join(filter(None, (p.get('rank'), named(p))))
+            text = 'Supervisor: ' + supervisor_label(snapshot, p) + ' with ' + ' '.join(filter(None, (p.get('rank'), named(p))))
         if head['missing']:
             text += ' (not on this session)'
         result.append((text, [entry['p'] for entry in group]))

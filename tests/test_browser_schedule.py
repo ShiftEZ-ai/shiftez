@@ -16,6 +16,7 @@ from playwright.sync_api import expect
 from .browser_seed import seeded
 from .governance_support import identity
 from .test_browser import browser, live_server, sign_in, toolbar, close_popover, wait_held, view_settings, choose_radio, choose_layout  # noqa: F401
+from .test_published_staffing import approval_ends
 
 pytestmark = pytest.mark.browser
 
@@ -93,18 +94,17 @@ def _staff_shared_duty_colleague(h):
 @seeded
 def _staff_vacancy_rota(h):
     staff, colleague, _ = h.seed['people']
-    identity(h, 'staff_two', ['staff'], colleague)
+    three = h.configure('assignment_types', {'name': 'Three-person clinic', 'starts_on': '2020-01-01',
+                        'definition': {'extra_cover': True, 'requirements': [{'minimum': 3}]}})['record']['id']
     h.policy({'kind': 'minimum_cover', 'minimum': 2})
-    rota = h.workspace('Staff rota', '2026-10-04', '2026-10-11')
-    for day in (4, 5):
-        rota = h.shift(rota, *at(day), people=[staff, colleague])['workspace']
+    h.policy({'kind': 'allocation_overtime'}, severity='advisory')  # extra cover is worked as overtime
+    rota = h.shift(h.workspace('Staff rota', '2026-10-04', '2026-10-11'), *at(4), people=[staff, colleague])['workspace']
+    start, end = at(5)
+    rota = h.shift(rota, start, end, typ=three, people=[{'person_id': p, 'start': start, 'end': end, 'overtime': True}
+                                                        for p in (staff, colleague)])['workspace']
     pub = h.publish(rota)['publication_id']
+    approval_ends(h, colleague, '2026-10-04')  # the numbers stay as published
     full, gap = sorted(h.get('coordinator', f'/api/publications/{pub}')['snapshot']['shifts'], key=lambda s: s['start'])
-    away = next(p for p in gap['participants'] if p['person_id'] == colleague)
-    report = h.command('staff_two', 'request.create', {'kind': 'absence_report', 'publication_id': pub,
-                       'assignment_id': away['id'], 'reason': 'Synthetic absence'})['record']
-    h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Independent absence decision'},
-              target=report['id'], revision=report['revision'])
     return staff, colleague, full, gap
 
 
@@ -175,7 +175,7 @@ def test_year_dots_show_state_and_the_day_panel_opens_week_at_that_date(browser,
         expect(view_button(page)).to_have_accessible_name('View settings: Year')
         year = page.get_by_role('region', name='Year view')
         published = year.get_by_role('button', name='4 Oct 2026: October rota, published, 1 session', exact=True)
-        expect(published.locator('.sd-dot')).to_have_class(re.compile(r'^sd-dot\s*$'))  # solid: published
+        expect(published.locator('.sd-dot')).to_have_class(re.compile(r'^sd-dot issued$'))  # solid: published, no verdict
         draft_only = year.get_by_role('button', name=re.compile(r'^16 Oct 2026: Overlap draft, draft, 1 session'))
         expect(draft_only.locator('.sd-dot')).to_have_class(re.compile(r'\bdraft\b'))  # hollow: draft
         both = year.get_by_role('button', name=re.compile(r'^12 Oct 2026: October rota, published, 1 session.*; Overlap draft, draft, 2 sessions'))
@@ -367,12 +367,13 @@ def test_period_moves_across_rota_boundaries_and_today_returns(browser, live_ser
         context.close()
 
 
-def test_moving_back_to_a_week_already_seen_reads_nothing_again(browser, live_server, h):
+@pytest.mark.parametrize('todays', [True, False], ids=['today', 'new-look'])
+def test_moving_back_to_a_week_already_seen_reads_nothing_again(browser, live_server, h, todays):
     _, d = october(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', todays_look=todays)
     errors = watch(page)
     try:
-        show(page, f"schedule/week/2026-10-14?edit={d['id']}")
+        show(page, f"schedule/week/2026-10-14?edit={d['id']}{'' if todays else '&look=new'}")  # each look has its own toolbar to wait for
         page.get_by_role('button', name='Next week', exact=True).click()
         expect(page.get_by_role('group', name='Schedule').locator('strong').first).to_have_text('Sun 18 Oct – Sat 24 Oct')
         settled(page)
@@ -538,8 +539,7 @@ def test_staff_browses_colleague_duties_and_returns_to_own_schedule_on_phone(bro
         card = page.get_by_role('region', name=colleague_name, exact=True).locator('.pc')
         expect(card.get_by_role('list', name='Contact')).to_contain_text(phone)
         expect(card).not_to_contain_text(email)
-        card.get_by_role('button', name='More', exact=True).click()
-        expect(card.locator('.pc-facts dd .pc-lines > span')).to_have_count(3)
+        expect(card.locator('.pc-group').filter(has=page.get_by_role('heading', name='Next', exact=True)).locator('.pc-line')).to_have_count(3)
         card_url = page.url
         card.get_by_role('button', name='Open in Schedule', exact=True).click()
         expect(first_item).to_be_visible()

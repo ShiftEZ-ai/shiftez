@@ -1000,15 +1000,16 @@ def wait_until(page, done, failure, seconds=30):
     """Until `done()` is true: a state set by a Playwright event callback (a route, a response). Each call into the page
     lets Playwright deliver pending events; no fixed wait, and never without an end (a state that cannot arrive fails
     here with `failure` instead of hanging the shard). `failure` may be a function, read when the wait gives up, so the
-    message says the state as it is then."""
+    message says the state as it is then. The answer that ends the wait is the one asserted: asked again, a page still
+    settling may already say otherwise."""
     deadline = time.monotonic() + seconds
-    while not done() and time.monotonic() < deadline:
+    while not (reached := done()) and time.monotonic() < deadline:
         try:
             page.evaluate("0")
         except PlaywrightError as exc:  # the state awaited may be a navigation (a reload): its page answers again after it
             if 'Execution context was destroyed' not in str(exc):
                 raise
-    assert done(), failure() if callable(failure) else failure
+    assert reached, failure() if callable(failure) else failure
 
 
 def pause_clock(page, ahead_ms=1000):

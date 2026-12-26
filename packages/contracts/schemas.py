@@ -499,6 +499,9 @@ class DraftEditDelta(Schema):
     current_fingerprint: str = Field(min_length=1)
     current_input_revision: int | None = Field(default=None, ge=0)
     current_availability_revision: int | None = Field(default=None, ge=0)
+    # When the check this edit was compared with was made. A copy holding the findings of another check cannot take a full
+    # check's patch: what changed between the two is in no delta.
+    base_evaluated_at: str | None = None
     # A pending edit's queued check, returned to the coordinator who saved it to follow. Never proof that it passed.
     validation_job_id: ID | None = None
 

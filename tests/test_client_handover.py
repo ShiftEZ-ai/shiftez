@@ -57,3 +57,24 @@ def test_everybody_who_hears_of_the_change_is_named_once(client_modules):
     said = 'm.toldWords(v[0],id=>id.toUpperCase())'
     assert run(client_modules, said, ['new']) == 'NEW is told once it is approved.'
     assert run(client_modules, said, ['new', 'old', None, 'trainee', 'new']) == 'NEW, OLD and TRAINEE are told once it is approved.'
+
+
+def test_the_choice_for_one_trainee_is_followed_by_the_others(client_modules):
+    """Two trainees, one place at each supervisor: whoever is given to one leaves the other supervisor for the other one."""
+    two = {'supervision': [{**person(t), 'choices': [person('aaa'), person('bbb')], 'supervisor_person_id': None} for t in ('first', 'second')],
+           'pairs': [['aaa', 'bbb'], ['bbb', 'aaa']]}
+    after = '(()=>{for(const [at,id] of v[1])m.chooseSupervisorOf(v[0],at,id);return v[0].supervision.map(t=>t.supervisor_person_id);})()'
+    assert run(client_modules, after, two, [[0, 'aaa']]) == ['aaa', 'bbb']
+    assert run(client_modules, after, two, [[0, 'bbb']]) == ['bbb', 'aaa']
+    assert run(client_modules, after, two, [[1, 'bbb'], [1, 'aaa']]) == ['bbb', 'aaa']
+    assert run(client_modules, after, two, [[0, 'aaa'], [0, 'bbb']]) == ['bbb', 'aaa']
+
+
+def test_a_choice_that_no_longer_fits_is_asked_for_again(client_modules):
+    three = {'supervision': [{**person(t), 'choices': [person(s) for s in 'abc'], 'supervisor_person_id': None} for t in ('one', 'two', 'three')],
+             'pairs': [list(p) for p in ('abc', 'acb', 'bac', 'bca', 'cab', 'cba')]}
+    after = '(()=>{for(const [at,id] of v[1])m.chooseSupervisorOf(v[0],at,id);return [v[0].supervision.map(t=>t.supervisor_person_id),m.handoverOpen({handover:v[0]})];})()'
+    assert run(client_modules, after, three, [[0, 'a']]) == [['a', None, None], True]
+    assert run(client_modules, after, three, [[0, 'a'], [1, 'b']]) == [['a', 'b', 'c'], False]
+    assert run(client_modules, after, three, [[0, 'a'], [1, 'b'], [0, 'b']])[0][0] == 'b'
+    assert run(client_modules, after, {**three, 'pairs': None}, [[0, 'a'], [1, 'a']]) == [['a', 'a', None], True]

@@ -329,7 +329,7 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
     const readReach=()=>{const id=reply?.change.id;if(id&&route.active)pendingChanges(pub).then(r=>{counts=r.changes.find(x=>x.id===id)?.reach;paint();},()=>{});};
     const reach=el('p',{class:'pc-reach'});
     const approval=approvalChoice(route,urgency,u=>{urgency=u;paint();});
-    const told=el('p',{class:'pc-told muted'},toldWords([c.person_id,leaving?.person_id,cmd.supervisor_person_id,...(cmd.handover?.supervisors||[]).flatMap(t=>[t.trainee_person_id,t.supervisor_person_id])],id=>id===c.person_id?joining:hooks.name(id)));
+    const told=el('p',{class:'pc-told muted'},toldWords([c.person_id,leaving?.person_id,cmd.supervisor_person_id,cmd.handover?.team_lead_person_id,...(cmd.handover?.supervisors||[]).flatMap(t=>[t.trainee_person_id,t.supervisor_person_id])],id=>id===c.person_id?joining:hooks.name(id)));
     const discard=button('Discard',async()=>{if(reply){after(await undoChange(pub,reply.change.id,set()));}session();},'ghost small');
     show(el('div',{class:'pc-step'},el('div',{class:'change-summary'},el('p',{},el('span',{class:'change-label'},'Was'),el('span',{},leaving?old:gone?`${gone} · absent`:'Open place',leaving&&cmd.absence_reason?el('span',{class:'muted'},' · '+cmd.absence_reason.toLowerCase()):'')),
       el('p',{},el('span',{class:'change-label'},'Now'),el('span',{},el('strong',{},joining),el('span',{class:'muted'},roleWords(reply?.change,hooks.name)))),...handoverWords(cmd.handover,hooks.name,ledBy(s,leaving?.id)).map(t=>el('p',{},el('span',{class:'change-label'}),el('span',{},t)))),check,approval,reach,told,why,sendFailed),el('footer',{class:'form-footer pc-foot'},discard,el('span',{class:'grow'}),send));

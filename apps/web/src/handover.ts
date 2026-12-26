@@ -7,7 +7,9 @@ import type {Row} from './types.js';
 
 type Choice={person_id:string;display_name:string};
 export type Handover={team_lead?:{choices:Choice[];person_id:string|null;optional?:boolean};
-  supervision?:{person_id:string;display_name:string;choices:Choice[];supervisor_person_id:string|null}[]};
+  supervision?:{person_id:string;display_name:string;choices:Choice[];supervisor_person_id:string|null}[];
+  /** Two or more trainees whose supervisors depend on each other: the combinations that work, in the order of `supervision`. */
+  pairs?:(string|null)[][]};
 const of=(c:Row)=>c.handover as Handover|undefined;
 
 /** Somebody has to be chosen first: the person who comes may not take the role, and several already there may. A lead that
@@ -27,12 +29,22 @@ export const handoverWords=(h:DutyHandover|null|undefined,name:(id:string)=>stri
 export const toldWords=(ids:(string|null|undefined)[],name:(id:string)=>string)=>{const names=[...new Set(ids.filter((id):id is string=>!!id))].map(name);
   return `${names.length>1?`${names.slice(0,-1).join(', ')} and ${names.at(-1)} are`:`${names[0]} is`} told once it is approved.`;};
 
+/** Whom this trainee can still get: each list follows the choices above it, so every combination can be reached. */
+const fitting=(h:Handover,at:number)=>{const rows=h.supervision||[],chosen=rows.slice(0,at).map(t=>t.supervisor_person_id);
+  return !h.pairs?rows[at]!.choices:rows[at]!.choices.filter(x=>h.pairs!.some(p=>p[at]===x.person_id&&chosen.every((id,i)=>!id||p[i]===id)));};
+/** One supervisor chosen. A choice elsewhere that does not go with it is asked for again, or made where only one is left. */
+export const chooseSupervisorOf=(h:Handover,at:number,id:string)=>{const rows=h.supervision||[],now=rows.map((t,i)=>i===at?id:h.pairs?null:t.supervisor_person_id);
+  const fits=()=>h.pairs!.filter(p=>now.every((x,i)=>!x||p[i]===x));
+  if(h.pairs)rows.forEach((t,i)=>{if(i===at||!t.supervisor_person_id)return;now[i]=t.supervisor_person_id;if(!fits().length)now[i]=null;});
+  if(h.pairs)rows.forEach((_,i)=>{const left=now[i]?[]:[...new Set(fits().map(p=>p[i]))];if(left.length===1)now[i]=left[0]??null;});
+  rows.forEach((t,i)=>{t.supervisor_person_id=now[i]!;});};
+
 /** On a person's card: each role with who takes it. A choice only where there is one; it is never made silently. Where no
  *  rule asks for a lead the duty has none, unless one is picked. */
 export function handoverFields(c:Row,redraw:()=>void):HTMLElement|null{
   const h=of(c);if(!h)return null;
-  const line=(label:string,choices:Choice[],chosen:string|null,none:string,choose:(id:string)=>void)=>{
-    if(choices.length<2)return el('p',{class:'muted'},`${label}: ${choices[0]?.display_name||none}`);
+  const line=(label:string,all:number,choices:Choice[],chosen:string|null,none:string,choose:(id:string)=>void)=>{
+    if(all<2)return el('p',{class:'muted'},`${label}: ${choices[0]?.display_name||none}`);
     const pick=select(label,choices.map(x=>({value:x.person_id,label:x.display_name})),chosen||'',false,chosen?undefined:'Choose…');
     pick.wrap.classList.add('wk-pick');
     pick.input.addEventListener('change',()=>{if(pick.input.value){choose(pick.input.value);redraw();}});
@@ -43,6 +55,6 @@ export function handoverFields(c:Row,redraw:()=>void):HTMLElement|null{
     pick.input.addEventListener('change',()=>{lead.person_id=pick.input.value||null;redraw();});
     return pick.wrap;};
   return el('div',{class:'wk-handover'},
-    h.team_lead?.optional?free(h.team_lead):h.team_lead?line('Team lead',h.team_lead.choices,h.team_lead.person_id,'nobody',id=>{h.team_lead!.person_id=id;}):'',
-    ...(h.supervision||[]).map(t=>line(`Who supervises ${t.display_name}`,t.choices,t.supervisor_person_id,'nobody by name',id=>{t.supervisor_person_id=id;})));
+    h.team_lead?.optional?free(h.team_lead):h.team_lead?line('Team lead',h.team_lead.choices.length,h.team_lead.choices,h.team_lead.person_id,'nobody',id=>{h.team_lead!.person_id=id;}):'',
+    ...(h.supervision||[]).map((t,at)=>line(`Who supervises ${t.display_name}`,t.choices.length,fitting(h,at),t.supervisor_person_id,'nobody by name',id=>chooseSupervisorOf(h,at,id))));
 }

@@ -696,19 +696,28 @@ def still_led(data, shift):
     def may(seat):
         others = {**shift, 'participants': [p for p in shift['participants'] if p is not seat]}
         return not nomination_failures(data, others, seat, boundaries=lead_order_boundaries(data, others))
-    if not any(may(seat) for seat in leads):
-        return False
+    return any(may(seat) for seat in leads) and enough_leads(data, shift)
+
+
+def enough_leads(data, shift, before=None):
+    """Whether this duty has as many team leads at every time as the rules ask for. With `before`, the same duty before a
+    change, a time that was short already may stay as it was: the check blames a change only for what it makes worse."""
     from .validation import coverage_boundaries
+    start, end = aware(shift['start']), aware(shift['end'])
     # A rule for simultaneous duties counts them together, so the duty is counted as it stands here.
-    trial = {**data, 'shifts': [shift if row['id'] == shift['id'] else row for row in data.get('shifts', ())]}
-    points = sorted(coverage_boundaries(trial, shift, start, end))
-    def enough(row):
+    views = [({**data, 'shifts': [duty if row['id'] == duty['id'] else row for row in data.get('shifts', ())]}, duty)
+             for duty in (shift, before) if duty]
+    points = sorted(set().union(*(coverage_boundaries(view, duty, start, end) for view, duty in views)))
+    def lead(row, rule):
         # Another duty can begin or end within this interval: its group says how many lead in each part.
-        return all(all(group['available'] >= rule['minimum'] for group in row.get('_groups', ())
-                       if group['key'] == requirement_key(rule)) if _concurrent(rule) else row['available'] >= rule['minimum']
-                   for rule in row['_requirements'])
-    rows = (counts(trial, shift, a, b) for a, b in zip(points, points[1:]))
-    return all(row is None or enough(row) for row in rows)
+        return min((group['available'] for group in row.get('_groups', ()) if group['key'] == requirement_key(rule)),
+                   default=rule['minimum']) if _concurrent(rule) else row['available']
+    for a, b in zip(points, points[1:]):
+        rows = [counts(view, duty, a, b) for view, duty in views]
+        if rows[0] and any(lead(rows[0], rule) < min([rule['minimum'], *(lead(row, rule) for row in rows[1:] if row)])
+                           for rule in rows[0]['_requirements']):
+            return False
+    return True
 
 
 def counts(data, shift, a, b, *, available=None, scheduled=None):

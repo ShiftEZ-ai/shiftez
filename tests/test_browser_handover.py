@@ -55,7 +55,7 @@ def test_the_coordinator_names_who_leads_and_who_supervises_and_the_approver_rea
         expect(panel.locator('.change-summary')).to_contain_text('Team lead: Fictional Anna')
         expect(panel.locator('.change-summary')).to_contain_text('Fictional Trainee: supervised by Fictional Ben')
         expect(panel.locator('.pc-told')).to_have_text(
-            f'Fictional Newcomer, {name}, Fictional Trainee and Fictional Ben are told once it is approved.')
+            f'Fictional Newcomer, {name}, Fictional Anna, Fictional Trainee and Fictional Ben are told once it is approved.')
     try:
         replace()
         # The change is in the list: going there asks nothing about unsaved work.

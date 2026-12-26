@@ -7,6 +7,7 @@ from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.api.services import staffing
 from apps.worker.main import deliver_notifications
 from packages.domain import leadership
 from packages.domain.participation import depends_on, hand_over, without
@@ -37,8 +38,8 @@ def colleague(h, name, *, supervises=True, trainee=False):
         return person.id
 
 
-def duty_type(h, per_supervisor=None, rank=None, minimum=1):
-    supervision = {'supervision': {'trainee_category_ids': [rank or h.seed['trainee_category']],
+def duty_type(h, per_supervisor=None, rank=None, minimum=1, ranks=None):
+    supervision = {'supervision': {'trainee_category_ids': ranks or [rank or h.seed['trainee_category']],
                    'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': per_supervisor,
                    'require_pairing': True}} if per_supervisor else {}
     return h.configure('assignment_types', {'name': 'Duty with roles', 'starts_on': '2020-01-01', 'definition': {
@@ -255,6 +256,85 @@ def test_a_supervisor_already_there_takes_the_trainee_only_with_room(rota, per_s
     assert bool(changed['change']['must_fix']) is not free
     sent = send(h, publication_id, changed, status=200 if free else 422)
     assert sent['workspace']['status'] == 'submitted' if free else sent['error']['code'] == 'VALIDATION_FAILED'
+
+
+def test_only_a_lead_who_is_there_all_the_time_is_offered_and_the_new_person_is_not_blocked_by_another(rota):  # noqa: F811
+    h = rota
+    leaving, new, _ = h.seed['people']
+    partial, full = (colleague(h, name, supervises=False) for name in ('AAA Partial', 'ZZZ Full'))
+    activate(h, proposal(h, [line(h.seed['type'], [leaving, partial, full], maximum=2, continuity='continuous')]))
+    away = [{'start': FIRST[0], 'end': '2026-10-06T09:30:00+02:00'}, {'start': '2026-10-06T11:00:00+02:00', 'end': FIRST[1]}]
+    publication_id, duty = published(h, None, booked(leaving, team_lead=True), booked(partial, segments=away), full)
+    rows, workspace = listed(h, publication_id, leaving)
+    assert (rows[new]['status'], choices(rows[new], 'team_lead')) == ('ok', ([full], full)), rows[new]
+    refused = replace(h, publication_id, duty, leaving, new, workspace, lead=partial)
+    assert 'LEAD_GAP' in {f['code'] for f in refused['change']['must_fix']}
+    changed = replace(h, publication_id, duty, leaving, new, undo(h, publication_id, refused, refused)['workspace'], lead=full)
+    assert not changed['change']['must_fix']
+    assert send(h, publication_id, changed)['workspace']['status'] == 'submitted'
+
+
+def two_trainees(h, room=1, narrow=False):
+    """A supervisor of two trainees leaves; two others stay, each with `room`. `narrow`: BBB may supervise only the rank of
+    the trainee who is looked at first, so whoever gives AAA to that one leaves the other without. Whoever comes supervises nobody."""
+    leaving, _, _ = h.seed['people']
+    ranks = [h.seed['trainee_category'], h.configure('categories', {'name': 'Synthetic second rank', 'starts_on': '2020-01-01'})['record']['id']]
+    trainees = sorted(colleague(h, f'Synthetic trainee {number}', supervises=False, trainee=True) for number in (1, 2))
+    with transaction(h.app.state.engine, write=True) as db:
+        db.scalar(select(m.Membership).where(m.Membership.person_id == trainees[1])).category_id = ranks[1]
+    aaa, bbb = colleague(h, 'AAA'), colleague(h, 'BBB')
+    new = colleague(h, 'Synthetic newcomer', supervises=False)
+    for supervisor in (aaa, bbb):
+        h.policy({'kind': 'supervision_limit', 'mode': 'capacity', 'maximum': room}, {'person_id': supervisor})
+    if narrow:
+        h.policy({'kind': 'supervision_limit', 'mode': 'allowed_ranks', 'trainee_category_ids': ranks[:1]}, {'person_id': bbb})
+    publication_id, duty = published(h, duty_type(h, 2, ranks=ranks), leaving, aaa, bbb,
+                                     *(booked(trainee, supervisor_person_id=leaving) for trainee in trainees))
+    return publication_id, duty, leaving, new, trainees, aaa, bbb
+
+
+def test_two_trainees_get_the_only_pairs_that_work(rota):  # noqa: F811
+    h = rota
+    publication_id, duty, leaving, new, (first, second), aaa, bbb = two_trainees(h, narrow=True)
+    rows, workspace = listed(h, publication_id, leaving)
+    assert (rows[new]['status'], choices(rows[new], 'supervision')) == ('ok', [(first, [bbb], bbb), (second, [aaa], aaa)]), rows[new]
+    assert 'pairs' not in rows[new]['handover']
+    changed = replace(h, publication_id, duty, leaving, new, workspace, pairs={first: bbb, second: aaa})
+    assert not changed['change']['must_fix']
+    assert send(h, publication_id, changed)['workspace']['status'] == 'submitted'
+
+
+def test_two_trainees_with_one_place_at_each_supervisor_can_be_given_either_way(rota):  # noqa: F811
+    h = rota
+    publication_id, duty, leaving, new, (first, second), aaa, bbb = two_trainees(h)
+    rows, workspace = listed(h, publication_id, leaving)
+    assert (rows[new]['status'], choices(rows[new], 'supervision')) == ('ok', [(first, [aaa, bbb], None), (second, [aaa, bbb], None)]), rows[new]
+    assert sorted(rows[new]['handover']['pairs']) == sorted([[aaa, bbb], [bbb, aaa]])
+    both = replace(h, publication_id, duty, leaving, new, workspace, pairs={first: aaa, second: aaa})
+    assert both['change']['must_fix']
+    workspace = undo(h, publication_id, both, both)['workspace']
+    for pair in ({first: aaa, second: bbb}, {first: bbb, second: aaa}):
+        changed = replace(h, publication_id, duty, leaving, new, workspace, pairs=pair)
+        assert not changed['change']['must_fix'], pair
+        workspace = undo(h, publication_id, changed, changed)['workspace']
+
+
+def test_two_trainees_are_free_to_choose_where_there_is_room_for_both(rota):  # noqa: F811
+    h = rota
+    publication_id, _, leaving, new, (first, second), aaa, bbb = two_trainees(h, room=2)
+    rows, _ = listed(h, publication_id, leaving)
+    assert (rows[new]['status'], choices(rows[new], 'supervision')) == ('ok', [(first, [aaa, bbb], None), (second, [aaa, bbb], None)]), rows[new]
+    assert 'pairs' not in rows[new]['handover']
+
+
+@pytest.mark.parametrize('trials', [0, 2])
+def test_a_search_that_stops_early_offers_and_never_blocks(rota, monkeypatch, trials):  # noqa: F811
+    """Then everybody who has the skill is on offer, also for a rank they may not take: saving checks the choice."""
+    h = rota
+    publication_id, _, leaving, new, (first, second), aaa, bbb = two_trainees(h, narrow=True)
+    monkeypatch.setattr(staffing, 'PAIRING_TRIALS', trials)
+    rows, _ = listed(h, publication_id, leaving)
+    assert (rows[new]['status'], choices(rows[new], 'supervision')) == ('ok', [(first, [aaa, bbb], None), (second, [aaa, bbb], None)]), rows[new]
 
 
 def test_lead_and_trainee_can_go_to_different_people_in_the_same_step(rota):  # noqa: F811

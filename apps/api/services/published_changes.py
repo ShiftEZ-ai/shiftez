@@ -1234,12 +1234,13 @@ def personal_changes(db, previous, publication):
     return personal_shift_changes(before, after, previous.snapshot, publication.snapshot)
 
 
-def supervision_of(shift, person):
-    """Who supervises this person on the session and whom they supervise there: a change of either is a change of their
-    duty. Ids only: whoever reads it names them."""
+def roles_of(shift, person):
+    """Whether this person leads the session, who supervises them there and whom they supervise: a change of any is a
+    change of their duty. Ids only: whoever reads it names them."""
     supervisor = person.get('supervisor_person_id')
     trainees = sorted(p['person_id'] for p in shift['participants'] if p.get('supervisor_person_id') == person['person_id'])
-    return {**({'supervisor_person_id': supervisor} if supervisor else {}), **({'trainee_person_ids': trainees} if trainees else {})}
+    return {**({'team_lead': True} if person.get('team_lead') else {}),
+            **({'supervisor_person_id': supervisor} if supervisor else {}), **({'trainee_person_ids': trainees} if trainees else {})}
 
 
 def only_changed(change):
@@ -1263,8 +1264,8 @@ def personal_shift_changes(before, after, before_snapshot, after_snapshot):
             service_ids = sorted(shift['service_ids'])
             for person in shift['participants']:
                 entry = {k: person[k] for k in ('start', 'end', 'participation', 'overtime')}
-                if aware(person['end']) > now:  # who supervised a duty that is over is no news
-                    entry.update(supervision_of(shift, person))
+                if aware(person['end']) > now:  # who led or supervised a duty that is over is no news
+                    entry.update(roles_of(shift, person))
                 entry.update(type=shift['type_snapshot']['name'], location=snapshot['locations'][shift['location_id']]['name'],
                              segments=person.get('segments', []), location_id=shift['location_id'], service_ids=service_ids,
                              services=[snapshot['services'][sid]['name'] for sid in service_ids])

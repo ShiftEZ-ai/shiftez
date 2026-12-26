@@ -13,64 +13,98 @@ from apps.api.services import published_coverage, schedule_export
 from packages.domain import schedule_export as files
 from packages.domain.validation import ENGINE_VERSION, check_contracts
 from .governance_support import identity
-from .test_client_app_fragments import cut
+from .test_be18_command_latency import edit, worker_up
+from .test_print_paper_layout_defects import PRINT_DOM
 from .test_schedule_export import coverage_of, csv_rows, download, draft_source, issue_rota, published_source
 from .test_series_overlap_publications import imported_publication
 
 WINDOW = "/api/schedule/sessions?start=2026-10-04&end=2026-10-11"
 
 
-def the_list_says(client_modules, shifts, check, *, status="published", fresh=True):
-    """{session: Status} from the List's own compiled lines (planner_tools.ts scheduleView)."""
-    source = (client_modules / "planner_tools.js").read_text(encoding="utf-8")
+def the_list_says(client_modules, shifts, check, *, status="published", fresh=True, ended=False):
+    """{session: Status} from the drawn List's own column: what it filters by, without the count of further things wrong
+    that it adds behind. `ended`: the new check of a changed draft is over without a result."""
     module = lambda name: json.dumps((client_modules / name).as_uri())
-    script = (f"const {{coverageProjection,coverageText,ownDutyCoverage,absentFrom}}=await import({module('planner_logic.js')}),"
-              f"{{sessionNow}}=await import({module('double_booking.js')}),{{LEVEL_WORDS}}=await import({module('issue_marker.js')}),"
-              "{shifts,check:v,status,fresh}=JSON.parse((await import('node:fs')).readFileSync(0,'utf8')),"
-              "data={workspace:{status,validation:v}},week={checks:true,fresh},"
-              "errs=new Set((v.findings||[]).filter(f=>f.severity==='error'&&f.shift_id).map(f=>f.shift_id));\n"
-              + cut(source, r"\n( *const findingsOf = new Map\(\);.*?)\n *const toneOf = ")
-              + "\nconsole.log(JSON.stringify(Object.fromEntries(shifts.map(s=>[s.id,state(s)]))));")
-    out = subprocess.run(["node", "--input-type=module", "-e", script], input=json.dumps({"shifts": shifts, "check": check, "status": status, "fresh": fresh}),
-                         capture_output=True, text=True, timeout=60)
-    assert out.returncode == 0, out.stderr
-    return json.loads(out.stdout)
+    script = f"""{PRINT_DOM}
+const {{scheduleView}}=await import({module('planner_tools.js')}),{{weekView}}=await import({module('planner_week.js')}),{{setCheckEnded}}=await import({module('planner_logic.js')});
+const {{shifts,check,status,fresh,ended}}=JSON.parse((await import('node:fs')).readFileSync(0,'utf8'));
+const days=[...new Set(shifts.map(s=>s.start.slice(0,10)))].sort(),at=globalThis.document.createElement('div');
+const ctx={{me:{{organisation:{{timezone:'UTC',week_start:0}},department:{{}}}},permits:()=>false,navigate(){{}},catalogues:{{people:[],assignment_types:[],services:[],
+  locations:[],categories:[],memberships:[],rotation_types:[],programmes:[],programme_memberships:[]}}}};
+const data={{workspace:{{id:'w',name:'Rota',revision:1,status,starts_on:days[0],ends_on:days.at(-1),validation:check}},shifts,wishes:[],leave:[]}};
+const hooks={{name:()=>'',code:()=>'',details(){{}},view(){{}},menu:()=>[],refresh(){{}},selected:new Set(),editable:false,dnd:n=>n,fresh,checks:true}};
+setCheckEnded(()=>ended);
+let columns;weekView.look={{list:own=>{{columns=own;return {{rows:[]}};}}}};
+scheduleView(ctx,at,data,{{}},'list','rota',0,()=>{{}},hooks,{{unit:'week',days,page:0,has_previous:false,has_next:false}});
+const {{facet,text}}=columns.find(c=>c.key==='status');
+console.log(JSON.stringify(Object.fromEntries(shifts.map(s=>[s.id,[facet(s),text(s)]]))));process.exit(0);"""
+    out = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60, input=json.dumps(
+        {"shifts": shifts, "check": check, "status": status, "fresh": fresh, "ended": ended}))
+    assert out.returncode == 0, out.stderr[-3000:]
+    said = json.loads(out.stdout)
+    assert not [text for _, text in said.values() if text.startswith("Covered · ")]  # the file would leave out what is wrong
+    return {sid: shown for sid, (shown, _) in said.items()}
 
 
-def test_every_combination_reads_the_same_in_the_file_and_in_the_list(client_modules):
-    start, end = "2026-10-04T08:00:00+00:00", "2026-10-04T12:00:00+00:00"
-    hours = {"its own": (start, end), "before it": ("2026-10-03T20:00:00+00:00", start), "after it": (end, "2026-10-05T04:00:00+00:00"),
-             "none": (None, None), "no length": (end, end)}
+START, END = "2026-10-04T08:00:00+00:00", "2026-10-04T12:00:00+00:00"
+HOURS = {"its own": (START, END), "before it": ("2026-10-03T20:00:00+00:00", START), "after it": (END, "2026-10-05T04:00:00+00:00"),
+         "none": (None, None), "no length": (END, END)}
+# What became of a session since an earlier check: nothing, a change, a change after which its places were counted again.
+SINCE = ("unchanged", "changed", "counted")
+
+
+@pytest.mark.parametrize("moment", ["checked", "checking", "ended"])
+def test_every_combination_reads_the_same_in_the_file_and_in_the_list(client_modules, moment):
     rows = {"covered": ("covered", 1, 1, 0), "nobody needed": ("not_staffed", 0, 0, 0), "short": ("gap", 2, 1, 1),
             "role": ("gap", 1, 1, 0), "both": ("gap", 3, 2, 2)}
     found = [(code, severity) for code in ("COVERAGE_GAP", "LEAD_NOT_QUALIFIED", "SCOPED_COVERAGE_GAP", "COVERAGE_TARGET", "MIN_REST")
              for severity in ("error", "warning")]
-    shifts, coverage, findings = [], [], []
-    for number, (row, first, second, when) in enumerate(product(rows, [None, *found], [None, *found], hours)):
+    shifts, coverage, findings, since, bare = [], [], [], {name: [] for name in SINCE}, []
+    for number, (row, first, second, third) in enumerate(product(rows, [None, *found], [None, *found], HOURS if moment == "checked" else SINCE)):
+        when = third if moment == "checked" else "its own"
         if when == "no length" and {first, second} - {None, ("MIN_REST", "error"), ("MIN_REST", "warning")}:
             continue  # missing cover lasts some time
         sid = f"s{number}"
+        since.setdefault(third, []).append(sid)
+        if row == "nobody needed" and not first and not second:
+            bare.append(sid)
         status, required, available, places = rows[row]
-        shifts.append({"id": sid, "start": start, "end": end, "participants": []})
-        coverage.append({"shift_id": sid, "start": start, "end": end, "status": status, "required": required,
+        shifts.append({"id": sid, "start": START, "end": END, "assignment_type_id": "t", "type_snapshot": {"name": "Duty", "definition": {}},
+                       "service_ids": [], "location_id": "l", "participants": [
+                           {"id": f"{sid}-{n}", "person_id": f"p{n}", "start": START, "end": END, "participation": "staff"} for n in range(available)]})
+        coverage.append({"shift_id": sid, "start": START, "end": END, "status": status, "required": required,
                          "available_eligible": available, "places_open": places})
-        findings += [{"code": pair[0], "severity": pair[1], "shift_id": sid, "start": hours[when][0], "end": hours[when][1]}
+        findings += [{"code": pair[0], "severity": pair[1], "shift_id": sid, "start": HOURS[when][0], "end": HOURS[when][1], "message": "Synthetic"}
                      for pair in dict.fromkeys((first, second)) if pair]
-    # One that names no session, and one that reaches a session through the scope it shares.
+    # One that names no session, and one that reaches sessions through the scope they share.
     findings.append({"code": "MAX_HOURS", "severity": "error"})
-    findings.append({"code": "SCOPED_COVERAGE_GAP", "severity": "error", "detail": {"affected_shift_ids": ["s0"], "required": 2, "available": 1}})
+    findings.append({"code": "SCOPED_COVERAGE_GAP", "severity": "error", "detail": {
+        "affected_shift_ids": ["s0", "s1", "s2"], "required": 2, "available": 1}})
+    # An error about something else that sessions share: it names none of them as its own.
+    findings.append({"code": "HANDOVER_OVERLAP", "severity": "error", "message": "Synthetic", "detail": {"affected_shift_ids": bare}})
     # What is grouped under a finding, in short form or naming a session of its own.
-    findings.append({"code": "MIN_REST", "severity": "warning", "shift_id": "s1", "detail": {"derived_findings": [
-        {"message": "Synthetic", "detail": {}}, {"code": "MIN_REST", "severity": "error", "shift_id": "s2", "person_id": None, "rule_id": None, "detail": {}},
-        {"code": "LEAD_GAP", "severity": "error", "shift_id": "s3", "person_id": None, "rule_id": None, "detail": {}}]}})
-    index = files.live_coverage_index({"engine_version": ENGINE_VERSION, "contracts": check_contracts(), "coverage": coverage,
-                                       "findings": findings})
-    assert index is not None
-    said = the_list_says(client_modules, shifts, {"coverage": coverage, "findings": findings})
-    different = {shift["id"]: (files._coverage_value(shift, index), said[shift["id"]]) for shift in shifts
-                 if files._coverage_value(shift, index) != said[shift["id"]]}
-    assert not different, dict(list(different.items())[:5])
-    assert {"Covered", "Must fix", "Advisory gap", "Mandatory headcount gap"} <= set(said.values())
+    findings.append({"code": "MIN_REST", "severity": "warning", "shift_id": "s3", "detail": {"derived_findings": [
+        {"message": "Synthetic", "detail": {}}, {"code": "MIN_REST", "severity": "error", "shift_id": "s4", "person_id": None, "rule_id": None, "detail": {}},
+        {"code": "LEAD_GAP", "severity": "error", "shift_id": "s5", "person_id": None, "rule_id": None, "detail": {}}]}})
+    check = {"engine_version": ENGINE_VERSION, "contracts": check_contracts(), "coverage": coverage, "findings": findings}
+    if moment == "checked":
+        index = files.live_coverage_index(check)
+    else:
+        check |= {"stale_shift_ids": since["changed"] + since["counted"], "counted_shift_ids": since["counted"]}
+        index = files.earlier_coverage_index(check, running=moment == "checking")
+    assert index is not None and len(bare) >= 3
+    said = the_list_says(client_modules, shifts, check, status="draft", fresh=moment == "checked", ended=moment == "ended")
+    in_files = {shift["id"]: files._coverage_value(shift, index) for shift in shifts}
+    different = {sid: (value, said[sid]) for sid, value in in_files.items() if value != said[sid]}
+    assert not different, (len(different), dict(list(different.items())[:5]))
+    expected = {"checked": {"Covered", "Must fix", "Advisory gap", "Mandatory headcount gap"},
+                "checking": {"Unknown", "Must fix", "Checking", "Mandatory headcount gap · Checking"},
+                "ended": {"Unknown", "Must fix", "Not checked since the last change", "Must fix · Not checked since the last change",
+                          "Mandatory headcount gap · Not checked since the last change"}}[moment]
+    assert expected <= set(said.values()), set(said.values())
+    assert {said[sid] for sid in bare} == {"checked": {"Must fix"}, "checking": {"Must fix", "Checking"},
+                                           "ended": {"Must fix", "Must fix · Not checked since the last change"}}[moment]
+    assert moment == "checked" or not [value for value in said.values() if value.startswith("Covered")]
 
 
 @pytest.fixture
@@ -102,6 +136,7 @@ def end_permission(h, person):
 def test_what_changed_since_publication_is_in_the_file_as_in_the_list(h, rota, client_modules):
     source, both, other = rota
     assert in_file(h, source) == in_list(h, client_modules, source) == {both: "Covered", other: "Covered"}
+    assert heads(h, source) == ["Coverage"]
     end_permission(h, 1)
     now = in_file(h, source)
     assert now == in_list(h, client_modules, source) and now[both] == "Covered" and now[other] not in ("Covered", "Unknown")
@@ -176,6 +211,10 @@ def test_a_check_that_takes_too_long_is_left_out(h, rota, monkeypatch):
     source, both, other = rota
     monkeypatch.setattr(schedule_export, "CHECK_SECONDS", -1)
     assert in_file(h, source) == {both: "Unknown", other: "Unknown"}
+    assert heads(h, source) == [LATE]
+    # The findings are the ones the rota was published with, whatever became of the new check.
+    lines = download(h, "coordinator", source, include_findings=True).content.decode("utf-8-sig").splitlines()
+    assert "Validation findings" in lines and not [line for line in lines if line.startswith("Validation findings (")]
 
 
 def test_a_change_between_the_check_and_the_file_leaves_it_out(h, rota, monkeypatch):
@@ -186,7 +225,7 @@ def test_a_change_between_the_check_and_the_file_leaves_it_out(h, rota, monkeypa
         return {**made(db, actor, value), "stamp": "older"}
 
     monkeypatch.setattr(schedule_export, "coverage_check", overtaken)
-    assert in_file(h, source) == {both: "Unknown", other: "Unknown"}
+    assert in_file(h, source) == {both: "Unknown", other: "Unknown"} and heads(h, source) == [LATE]
 
 
 def test_the_check_is_made_before_the_audited_write(h, rota, monkeypatch):
@@ -200,12 +239,15 @@ def test_the_check_is_made_before_the_audited_write(h, rota, monkeypatch):
     assert order == ["check", "write", "audit"]
 
 
+LATE = "Coverage (check not finished, download again)"
+
+
 def heads(h, source):
     return [name for name in csv_rows(download(h, "coordinator", source))[0] if name.startswith("Coverage")]
 
 
 def test_an_older_check_says_what_is_wrong_and_that_it_is_old(h, client_modules):
-    """Never better than the List, and never an old answer without a word. While a check runs, nothing old is said."""
+    """Never better than the List, and never an old answer without a word."""
     h.policy({"kind": "minimum_cover", "minimum": 2})
     me, peer, _ = h.seed["people"]
     short = h.shift(h.workspace("Synthetic draft"), people=[me])
@@ -224,15 +266,55 @@ def test_an_older_check_says_what_is_wrong_and_that_it_is_old(h, client_modules)
                         revision=h.detail(draft)["workspace"]["revision"])["job"]
     source = draft_source(h.detail(draft)["workspace"])
     assert heads(h, source) == ["Coverage (being checked)"]
-    assert set(in_file(h, source).values()) == {"Unknown"}
+    was = {short: before[short], full: "Unknown"}
+    detail = h.detail(draft)
+    assert in_file(h, source) == was == the_list_says(
+        client_modules, detail["shifts"], detail["workspace"]["validation"], status="draft", fresh=False)
 
     with transaction(h.app.state.engine, write=True) as db:
         db.execute(update(m.Job).where(m.Job.id == running["id"]).values(status="cancelled", completed_at=m.now()))
     assert heads(h, source) == ["Coverage (not checked since the last change)"]
     detail = h.detail(draft)
     assert detail["workspace"]["validation_current"] is False
-    assert in_file(h, source) == {short: before[short], full: "Unknown"} == the_list_says(
+    assert in_file(h, source) == was == the_list_says(
         client_modules, detail["shifts"], detail["workspace"]["validation"], status="draft", fresh=False)
+
+
+def test_a_session_changed_since_the_check_says_nothing_old(h, client_modules):
+    """While the new check is on its way: only the places counted open after the change. If it ends without a result, both
+    changed sessions still wait. The session nobody touched keeps what was found."""
+    h.policy({"kind": "minimum_cover", "minimum": 2})
+    me, peer, third = h.seed["people"]
+    emptied = h.shift(h.workspace("Synthetic draft"), people=[me, peer])
+    filled = h.shift(emptied["workspace"], "2026-10-06T08:00:00+02:00", "2026-10-06T12:00:00+02:00", people=[me])
+    same = h.shift(filled["workspace"], "2026-10-07T08:00:00+02:00", "2026-10-07T12:00:00+02:00", people=[me])
+    emptied, filled, same = (made["shift_id"] for made in (emptied, filled, same))
+    draft = h.lifecycle(h.detail(full_workspace(h, same))["workspace"], "validate")["workspace"]
+    was = in_file(h, draft_source(draft))
+    assert was[emptied] == "Covered" and was[filled].startswith("Mandatory headcount gap") and was[same] == was[filled]
+    worker_up(h)
+
+    def both(ended):
+        detail = h.detail(draft)
+        said = in_file(h, draft_source(detail["workspace"]))
+        assert said == the_list_says(client_modules, detail["shifts"], detail["workspace"]["validation"], status="draft",
+                                     fresh=False, ended=ended)
+        return said, heads(h, draft_source(detail["workspace"]))
+
+    for sid, people in ((emptied, [me]), (filled, [me, peer])):
+        shift = next(row for row in h.detail(draft)["shifts"] if row["id"] == sid)
+        kept = {p["person_id"]: p for p in shift["participants"]}
+        edit(h, h.detail(draft)["workspace"], shift, [kept.get(person) or {"person_id": person, "start": shift["start"], "end": shift["end"]} for person in people])
+    said, head = both(ended=False)
+    assert head == ["Coverage (being checked)"]
+    assert said == {emptied: "Mandatory headcount gap · Checking", filled: "Checking", same: was[same]}
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(update(m.Job).where(m.Job.workspace_id == draft["id"], m.Job.status.in_(["queued", "running"])).values(
+            status="failed", completed_at=m.now()))
+    said, head = both(ended=True)
+    assert head == ["Coverage (not checked since the last change)"]
+    assert {said[emptied], said[filled]} <= {"Mandatory headcount gap · Not checked since the last change", "Not checked since the last change"}
+    assert said[same] == was[same]
 
 
 def full_workspace(h, shift_id):

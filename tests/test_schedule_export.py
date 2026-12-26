@@ -297,7 +297,7 @@ def test_published_coverage_exports_a_mandatory_gap_label(h, publication, monkey
         "start": target["start"], "end": target["end"],
     }]
     from apps.api.services import schedule_export
-    monkeypatch.setattr(schedule_export, "_live_validation", lambda *_: files.coverage_index(validation))
+    monkeypatch.setattr(schedule_export, "_live_validation", lambda *_: (files.coverage_index(validation), ""))
     rows = csv_rows(download(h, "coordinator", source))
     assert {row["Coverage"] for row in rows if row["Session ID"] == both} == {"Mandatory headcount gap"}
     assert {row["Coverage"] for row in rows if row["Session ID"] == other} == {"Covered"}

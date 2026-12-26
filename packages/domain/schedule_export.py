@@ -22,6 +22,8 @@ CSV_MEDIA = "text/csv"
 XLSX_MEDIA = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 HTML_MEDIA = "text/html"
 SHEET = "Schedule"
+# What the List says beside a session changed since the last check (planner_logic.ts checkWords).
+CHECKING, NOT_CHECKED_SINCE = "Checking", "Not checked since the last change"
 COLUMNS = ("Date", "Session ID", "Duty", "Location", "Services", "Status", "Session start", "Session end",
            "Person", "Role", "Reserved start", "Reserved end", "Presence start", "Presence end", "Presence interval",
            "Supervisor", "Supervisor count", "Trainee count", "Pairing credit", "Session units", "Coverage")
@@ -78,8 +80,10 @@ class ScheduleExportRow:
 class CoverageIndex:
     coverage: dict[str, tuple[dict, ...]]
     findings: dict[str, tuple[dict, ...]]
-    must: frozenset[str] = frozenset()  # sessions an error names itself
+    must: frozenset[str] = frozenset()  # sessions an error names
     current: bool = True  # False: what an earlier check found. It can say what is wrong, never that all is well.
+    changed: frozenset[str] = frozenset()  # sessions changed since that check, which `waits` says of each
+    waits: str = ""
 
 
 def _parse_instant(value):
@@ -210,35 +214,53 @@ def live_coverage_index(validation):
     return _index(_sound_check(validation))
 
 
-def earlier_coverage_index(validation):
-    """What a check from before the last change found, as the List goes on showing it."""
+def earlier_coverage_index(validation, *, running=False):
+    """What a check from before the last change found, as the List goes on showing it. `running`: the new check is on its way."""
     if not isinstance(validation, dict):
         return None
     from .validation import ENGINE_VERSION, check_contracts
     return _index(_sound_check({**validation, "scope": None, "engine_version": ENGINE_VERSION, "contracts": check_contracts()}),
-                  current=False)
+                  current=False, running=running)
 
 
-def _index(validation, *, current=True):
+def _places_open(row):
+    if row.get("places_open") is not None:
+        return row["places_open"]
+    required = row.get("required")
+    return max(0, (row["status"] == "gap" if required is None else required) - (row.get("available_eligible") or 0))
+
+
+def _index(validation, *, current=True, running=False):
+    """A session changed since an earlier check never looks fine (planner_logic.ts heldCheck). While the new check runs, nothing
+    found on it before is said, and of its places only those counted open after the change. Without a new check, what was wrong."""
     if validation is None:
         return None
+    changed = frozenset(() if current else map(str, validation.get("stale_shift_ids") or ()))
+    counted = frozenset(map(str, validation.get("counted_shift_ids") or ()))
     coverage = {}
     for row in validation["coverage"]:
-        coverage.setdefault(row["shift_id"], []).append(row)
+        sid = row["shift_id"]
+        if sid not in changed or (sid in counted and _places_open(row) > 0 if running
+                                  else row["status"] == "gap" or _places_open(row) > 0):
+            coverage.setdefault(sid, []).append(row)
+    hidden = changed if running else frozenset()
     findings, must = {}, set()
     for finding in validation["findings"]:
+        if finding.get("shift_id") in hidden:
+            continue
         # As the List reads them: by the sessions a finding names, whatever its hours (a short rest lies between two
         # duties), and what is grouped under it goes with it.
         detail = finding.get("detail") or {}
         targets = {target for target in ({finding.get("shift_id")} | set(detail.get("affected_shift_ids") or ()))
-                   if isinstance(target, str)}
+                   if isinstance(target, str)} - hidden
         seen = tuple(finding_observations({**validation, "findings": [finding]})) if targets else ()
         for sid in targets:
             findings.setdefault(sid, []).extend(seen)
-        if finding.get("severity") == "error" and finding.get("shift_id"):
-            must.add(finding["shift_id"])
+        if finding.get("severity") == "error":
+            must |= targets
     return CoverageIndex({sid: tuple(rows) for sid, rows in coverage.items()},
-                         {sid: tuple(rows) for sid, rows in findings.items()}, frozenset(must), current)
+                         {sid: tuple(rows) for sid, rows in findings.items()}, frozenset(must), current,
+                         changed, CHECKING if running else NOT_CHECKED_SINCE)
 
 
 def _coverage_value(shift, validation, *, include_coverage=True, person_id=None):
@@ -248,16 +270,23 @@ def _coverage_value(shift, validation, *, include_coverage=True, person_id=None)
         return ""
     if shift.get("cancelled") or shift.get("closed"):
         return ""
+    validation = coverage_index(validation)
+    waits = validation.waits if validation is not None and shift["id"] in validation.changed else ""
+    return " · ".join(filter(None, (_coverage_found(shift, validation, person_id), waits)))
+
+
+def _coverage_found(shift, validation, person_id):
+    """The worst that is known of a session; "" when it changed since the check and nothing is."""
     # Who is there now comes before what the check once found, in the List's order (planner_tools.ts scheduleView).
     twice = double_booked_people(shift)
     if twice and (person_id is None or person_id in twice):
         return SESSION_STATE_LABELS["double_booked"]
     if away := absent_people(shift):
         return SESSION_STATE_LABELS["absent" if person_id is None or person_id in away else "needs_cover"]
-    validation = coverage_index(validation)
     if validation is None:
         return "Unknown"
     sid = shift["id"]
+    changed = sid in validation.changed
     coverage = validation.coverage.get(sid, ())
     # From here on the List's own projection (planner_logic.ts coverageProjection, planner_tools.ts scheduleView):
     # tests/test_export_coverage_as_list.py runs both.
@@ -281,6 +310,8 @@ def _coverage_value(shift, validation, *, include_coverage=True, person_id=None)
     # `twice`: somebody else on it, in a file about one person. Never "Covered", and never who or why.
     if not headcount and not qualification and (sid in validation.must or twice):
         return SESSION_STATE_LABELS["must"]
+    if changed and not headcount and sid not in validation.must:
+        return ""
     labels = [label for label, on in (("Mandatory headcount gap", headcount), ("Mandatory qualification gap", qualification),
                                       ("Advisory gap", advisory)) if on]
     if not labels:
@@ -396,11 +427,12 @@ def findings_csv(findings):
     return csv_text(chain((FINDING_COLUMNS,), finding_summary_rows(findings))).encode()
 
 
-def schedule_csv(rows, grouping: ScheduleExportGrouping, *, findings=None, note=""):
+def schedule_csv(rows, grouping: ScheduleExportGrouping, *, findings=None, note="", dated=True):
+    """`dated`: the note holds for the findings too. Those of a published rota are always the ones it was published with."""
     all_rows = grouped_rows(rows, grouping, note=note)
     if findings is not None:
         summary = finding_summary_rows(findings)
-        all_rows = chain(all_rows, (("",), ("Validation findings" + (f" ({note})" if note else ""),), FINDING_COLUMNS), summary)
+        all_rows = chain(all_rows, (("",), ("Validation findings" + (f" ({note})" if note and dated else ""),), FINDING_COLUMNS), summary)
     return csv_text(all_rows).encode()
 
 
@@ -495,10 +527,10 @@ def _finding_rows(findings, timezone):
     yield from (tuple(shown(cell) if i in timed else cell for i, cell in enumerate(row)) for row in finding_summary_rows(findings))
 
 
-def schedule_xlsx(rows, *, findings=None, timezone="UTC", note=""):
+def schedule_xlsx(rows, *, findings=None, timezone="UTC", note="", dated=True):
     sheets = [(SHEET, _sheet_rows(rows, note))]
     if findings is not None:
-        sheets.append(("Findings (not current)" if note else "Findings", _finding_rows(findings, timezone)))
+        sheets.append(("Findings (not current)" if note and dated else "Findings", _finding_rows(findings, timezone)))
     return _xlsx_workbook(sheets, tables=True)
 
 

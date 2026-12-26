@@ -20,8 +20,9 @@ from .workspace_access import access_record
 
 
 MAX_ROWS = s.SCHEDULE_EXPORT_MAX_ROWS
-# How long a download waits for the check of the published rota; then its coverage says "Unknown".
-CHECK_SECONDS = 5
+# How long a download waits for the check of the published rota; then its coverage says "Unknown" and CHECK_LATE. 150 people
+# on 900 sessions need some 5 s of processor time.
+CHECK_SECONDS = 15
 TOO_LARGE = "Choose a shorter date range or fewer sessions for this download"
 
 
@@ -40,11 +41,12 @@ def _complete_coverage_proof(validation, shifts):
 
 
 CHECK_RUNNING, CHECK_OLD, CHECK_NONE = "being checked", "not checked since the last change", "not checked yet"
+CHECK_LATE = "check not finished, download again"
 
 
 def _draft_validation(db, workspace, shifts):
-    """(coverage, note) of a draft, as its List has it. A current check speaks alone. While one runs, nothing old is said;
-    after one that stopped, what the last one found, and the note says that it is not current."""
+    """(coverage, note) of a draft, as its List has it. A current check speaks alone. Else what the last one found wrong, less
+    what a change since then has overtaken, and the note says whether a new check is on its way."""
     from apps.api.snapshots import fingerprints
     from pydantic import ValidationError
     from .rota_summary import NO_CHECK_JOB, checking_workspaces, current_check, workspace_validation
@@ -61,13 +63,12 @@ def _draft_validation(db, workspace, shifts):
                 return files.live_coverage_index({**check, "scope": None}), ""
         except (ValidationError, KeyError, TypeError, ValueError, AttributeError):
             pass
-    if checking_workspaces(db, [workspace.id]).get(workspace.id, NO_CHECK_JOB)["checking"]:
-        return None, CHECK_RUNNING
+    running = checking_workspaces(db, [workspace.id]).get(workspace.id, NO_CHECK_JOB)["checking"]
     try:
         earlier = check if workspace.base_publication_id else workspace_validation(db, workspace)
     except (ValidationError, KeyError, TypeError, ValueError, AttributeError):
         earlier = None
-    return files.earlier_coverage_index(earlier), CHECK_OLD
+    return files.earlier_coverage_index(earlier, running=running), CHECK_RUNNING if running else CHECK_OLD
 
 
 def _reads_live_check(actor, publication):
@@ -118,8 +119,8 @@ def coverage_check(db, actor, value):
 def _live_validation(db, actor, publication, workspace, live):
     from .published_coverage import live_stamp
     if live is None or live["stamp"] != live_stamp(db, workspace, _live_tag(db, actor, publication, workspace)):
-        return None  # nothing in time, or something changed since
-    return files.live_coverage_index(live["evaluation"])
+        return None, CHECK_LATE  # nothing in time, or something changed since
+    return files.live_coverage_index(live["evaluation"]), ""
 
 
 def _published_validation(publication, shifts, validation):
@@ -270,7 +271,8 @@ def download(db, actor, value: s.ScheduleExportInput, correlation_id, *, live=No
     include_coverage = actor.permits(*s.PERMISSIONS["schedule.read_team"])
     validation = None
     raw_validation, note = None, ""
-    if isinstance(source, s.ScheduleExportDraft):
+    draft = isinstance(source, s.ScheduleExportDraft)
+    if draft:
         require_permission(actor, "planning.read")
         workspace = _workspace(db, actor, source.id)
         _check_version(workspace.revision == source.revision)
@@ -300,8 +302,8 @@ def download(db, actor, value: s.ScheduleExportInput, correlation_id, *, live=No
         if include_coverage or value.include_findings:
             raw_validation = former_staff.publication_checks(db, [publication.id])[publication.id]
         if include_coverage:
-            validation = (_live_validation(db, actor, publication, workspace, live) if _reads_live_check(actor, publication)
-                          else _published_validation(publication, shifts, raw_validation))
+            validation, note = (_live_validation(db, actor, publication, workspace, live) if _reads_live_check(actor, publication)
+                                else (_published_validation(publication, shifts, raw_validation), ""))
         version = {"sequence": source.sequence, "current": source.current, "in_force_until": source.in_force_until.isoformat()}
 
     labels = _labels(db, actor, shifts, person_id)
@@ -324,11 +326,11 @@ def download(db, actor, value: s.ScheduleExportInput, correlation_id, *, live=No
                 and (person_id is None or f.get("person_id") == person_id)
             ]
     if value.grouping is None:
-        body = (files.schedule_xlsx(rows, findings=export_findings, timezone=zone, note=note)
+        body = (files.schedule_xlsx(rows, findings=export_findings, timezone=zone, note=note, dated=draft)
                 if export_findings is not None else files.schedule_xlsx(rows, note=note))
         media_type = files.XLSX_MEDIA
     else:
-        body = (files.schedule_csv(rows, value.grouping, findings=export_findings, note=note)
+        body = (files.schedule_csv(rows, value.grouping, findings=export_findings, note=note, dated=draft)
                 if export_findings is not None else files.schedule_csv(rows, value.grouping, note=note))
         media_type = files.CSV_MEDIA
     response = Response(body, media_type=media_type, headers={

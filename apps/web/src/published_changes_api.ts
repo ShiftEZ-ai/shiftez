@@ -49,7 +49,7 @@ const at=(publication:string)=>`/api/publications/${encodeURIComponent(publicati
 /** Kept out of shared helpers: the hidden workspace's revision is the change list's (expected_revision). */
 const revisionOf=(set:{workspace?:Row|null})=>set.workspace?.revision as number|undefined;
 
-export const pendingChanges=(publication:string)=>get<ChangeSet>(at(publication)+'/pending-changes');
+export const pendingChanges=(publication:string)=>get<ChangeSet>(at(publication)+'/pending-changes',{fresh:true});
 /** One change; the server creates or reuses the publication's hidden draft (D12). The first change needs no revision. */
 export const makeChange=(publication:string,change:ChangeCommand,set?:{workspace?:Row|null})=>
   command<ChangeReply>('publication.change',{...change},publication,set?revisionOf(set):undefined);

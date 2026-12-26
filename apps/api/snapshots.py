@@ -1785,7 +1785,7 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
     policies_captured = False
     projected_overrides = set()
     prospective_facts = todays_lists = None
-    captured_locations, booked = {}, ((), ())
+    captured_locations, booked_clinics = {}, ()
     if shared_inputs is None and not current_scheduling:
         if coverage_window is None:
             shared_inputs = _fingerprint_shared_inputs(db, workspace)
@@ -1821,7 +1821,7 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
             # catalogue rows needed to interpret that local content. The captured
             # policy/configuration is the basis for the overlay below.
             type_ids, location_ids, service_ids = draft_refs or _draft_catalogue_refs(db, workspace, window=coverage_window)
-            booked = location_ids, service_ids
+            booked_clinics = service_ids
             if type_ids or location_ids:
                 # Baselines freeze governed inputs, not only people already assigned in a draft.
                 # The prepared phase payload already contains every organisation person.
@@ -2150,13 +2150,21 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
         from .workspace_baselines import bind_todays_lists
         bind_todays_lists(result, todays_lists)
     if workspace.status in ('published', 'superseded') and not current_scheduling:
-        from .publication_rules import bind_checked_lists, bind_present_places
-        if operational and baseline is not None:
+        from .publication_rules import bind_checked_lists, bind_issued_places, bind_present_places
+        if own_publication:
+            snapshot = own_publication.snapshot
+            issued, checked = snapshot, (snapshot.get('fairness_qualification') or {}).get('checked_lists')
+        else:
+            stored = m.Publication.snapshot
+            locations, pools, checked = db.execute(select(
+                stored['locations'], stored['resource_pools'], stored['fairness_qualification']['checked_lists'])
+                .where(m.Publication.workspace_id == workspace.id)).one_or_none() or (None, None, None)
+            issued = {'locations': locations, 'resource_pools': pools}
+        if not operational:
+            bind_issued_places(result, issued)
+        elif baseline is not None:
             bind_present_places(result, live_inputs['locations'])
-        kept_lists = m.Publication.snapshot['fairness_qualification']['checked_lists']
-        bind_checked_lists(result, (own_publication.snapshot.get('fairness_qualification') or {}).get('checked_lists') if own_publication
-                           else db.scalar(select(kept_lists).where(m.Publication.workspace_id == workspace.id)),
-                           operational=operational, booked=booked, live=live_inputs)
+        bind_checked_lists(result, checked, operational=operational, clinics=booked_clinics, live=live_inputs)
     if explain_rules:
         current_tags = (live_inputs or {}).get('tags') or {}
         # Older captures omit tag ownership. Resolve it without taking the live name.

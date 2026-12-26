@@ -141,10 +141,9 @@ def test_a_published_rota_answers_with_the_lists_it_was_checked_on(h, about, lim
     # The entry comes back after the publication: that is for later rotas.
     join()
     after = read_everywhere(h, made, rules)
-    if about == 'area':  # a published rota follows its booked rooms into other areas, whenever its draft was made (#4843)
-        assert {name for name, found in after.items() if found} == NOTHING.keys() - {'stored check'}, after
-    else:
-        assert {**after, 'operational check': [], 'coverage page': []} == NOTHING  # these two read today's ranks and skills
+    assert {**after, 'operational check': [], 'coverage page': []} == NOTHING  # these two read today's ranks, skills and rooms
+    if about == 'area':
+        assert after['operational check'] and after['coverage page'] == after['operational check']
     assert publication(h, made)[1] == snapshot
 
 

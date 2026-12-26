@@ -123,13 +123,21 @@ def bind_present_places(result, places):
         **{ident: {**row, **{key: places[ident].get(key) for key in fields}} if ident in places else row for ident, row in rows.items()}})
 
 
-def bind_checked_lists(result, kept, *, operational, booked=((), ()), live=None):
+def bind_issued_places(result, issued):
+    """A published rota is read with its rooms where they were when it was published: the kind of a room, the places around
+    it and the area of a pool. All else in a row is as it is today, its name too. `issued`: the publication's own rows."""
+    for kind, fields in (('locations', ('location_type_id', 'parent_id')), ('resource_pools', ('location_id',))):
+        rows = result.get(kind) or {}
+        result[kind] = {**rows, **{ident: {**rows[ident], **{key: row[key] for key in fields if key in row}}
+                                   for ident, row in (issued.get(kind) or {}).items() if ident in rows}}
+
+
+def bind_checked_lists(result, kept, *, operational, clinics=(), live=None):
     """Give a rota that was published the lists its mandatory limits were checked on, as `live_safety_inputs` gave the
     draft. `kept`: its publication's `checked_lists`.
 
     The rota then answers like one whose draft was made just before it was published. Such a rota reads the rows of its
-    `booked` rooms and clinics, its pools and the clinics' calendars from `live`, so these are not taken from what was kept."""
-    from packages.domain.validation import ancestor_ids
+    booked `clinics` and the clinics' calendars from `live`, so these are not taken from what was kept."""
     from .workspace_baselines import _ISSUED_QUALIFICATION_DEFINITIONS, bind_todays_lists
     if not kept:
         return
@@ -142,18 +150,12 @@ def bind_checked_lists(result, kept, *, operational, booked=((), ()), live=None)
     department = result['workspace']['department_id']
     lists = {kind: {**{ident: row for ident, row in (result.get(kind) or {}).items() if row.get('department_id', department) != department}, **rows}
              for kind, rows in lists.items()}
-    rooms, clinics = ({ident: result[kind][ident] for ident in idents if ident in (result.get(kind) or {})}
-                      for kind, idents in zip(('locations', 'services'), booked, strict=True))
-    if 'locations' in lists:
-        places = lists['locations'] = {**lists['locations'], **rooms}
-        around = {ident: ancestor_ids({'locations': places}, ident) for ident in rooms}
-        # A duty type reads the places around a room too; one that moved itself is already read as it is today.
-        if moved_on := {ident: {'kind': rooms[ident].get('location_type_id'), 'areas': areas} for ident, areas in around.items()
-                        if areas != ancestor_ids(result, ident)}:
-            result['_duty_places'] = {'rooms': moved_on, 'pools': {}}
+    if 'places' in kept and not operational:
+        result['_duty_places'] = json_value(kept['places'])
     if 'working_days' in kept:
         days, calendars = json_value(kept['working_days']), (live or {}).get('operating_calendars') or {}
-        days['clinics'].update({ident: row.get('calendar_id') for ident, row in clinics.items() if ident in days['clinics']})
+        services = result.get('services') or {}
+        days['clinics'].update({ident: services[ident].get('calendar_id') for ident in clinics if ident in days['clinics'] and ident in services})
         days['clinic_calendars'] = {ident: calendars[ident] for ident in set(days['clinics'].values()) - set(days['department_calendar'])
                                     if ident in calendars}
         moved['working_days'] = days

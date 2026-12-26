@@ -211,7 +211,7 @@ def alerted(h, made):
 def test_a_published_rota_answers_alike_whenever_its_draft_was_made(h, need, made_on):
     """The entry came back before publishing and leaves again afterwards. Every read says the same, whether the draft was made
     before it came back or after. A programme is read as published, except by the live coverage, which asks who may do the
-    duty today. A booked room and a pool are read as they are today, by every fresh check."""
+    duty today, and so are the room and the pool (#4843)."""
     duty, leave, join = setting(h, need)
     old = rota(h, 'Old', duty) if made_on == 'older lists' else None
     leave()
@@ -224,7 +224,7 @@ def test_a_published_rota_answers_alike_whenever_its_draft_was_made(h, need, mad
     before = publication(h, made)
     leave()
     after = errors_everywhere(h, h.detail(made)['workspace'])
-    speaking = {True, 'coverage page'} if need in PROGRAMMES else {False, True, 'coverage page', 'fix list'}
+    speaking = {True, 'coverage page'}
     assert {name for name, found in after.items() if found} == speaking and all(SAYS[need] in after[name] for name in speaking), after
     assert alerted(h, made) == (set() if need == 'supervision.programme_required' else {'cover'} if need in PROGRAMMES else {'room'})
     assert publication(h, made) == before

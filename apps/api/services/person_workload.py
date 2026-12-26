@@ -288,18 +288,19 @@ def _limits(data, person_id, first, last):
 def _rota_display_end(data, person_id, first, last, shifts, quota_windows=()):
     """Extend a rota display to a workload window reached by one of its duties.
 
-    A reserved duty can belong to the rota while its envelope reaches the next
-    calendar period.  The check already includes that window.  This helper only
-    chooses the visible end of the rota card and does not add any work or alter
-    the period used by rule evaluation.
+    A reserved duty on the rota's final local day can reach the next calendar
+    period.  The check already includes that window.  This helper only chooses
+    the visible end of the rota card and does not add any work or alter the
+    period used by rule evaluation.
     """
     zone = data['organisation']['timezone']
     boundary = local_midnight(last, zone)
+    final_day = local_midnight(last - timedelta(days=1), zone)
     entries = [(shift, participant, aware(participant['start']), aware(participant['end']))
                for shift in shifts if not inactive(shift)
                for participant in shift['participants']
                if participant['person_id'] == person_id and aware(participant['start']) < boundary
-               and aware(participant['end']) > boundary]
+               and aware(participant['end']) > final_day]
     if not entries:
         return last
     display = boundary

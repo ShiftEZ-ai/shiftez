@@ -422,18 +422,50 @@ def test_review_audience_stays_bounded_for_a_medium_department(h):
         people = [m.Person(organisation_id=h.seed["organisation_id"], display_name=f"Synthetic notice person {n:03}")
                   for n in range(150)]
         db.add_all(people)
-    for n in range(12):
-        identity(h, f"notice_reviewer_{n:02}", ["approver"], h.seed["people"][n % len(h.seed["people"])])
-    w = submitted(h)
-    with transaction(h.app.state.engine, write=True) as db:
-        event_row = db.scalar(select(m.Outbox).where(m.Outbox.event_key.like(f"review:{w['id']}:%")))
-    statements = []
-    def count_statement(*args):
-        statements.append(args[2])
-    event.listen(h.app.state.engine, "before_cursor_execute", count_statement)
-    try:
+    for n in range(2):
+        identity(h, f"notice_reviewer_{n:02}", ["approver"])
+
+    def deliver_and_count(workspace):
         with transaction(h.app.state.engine, write=True) as db:
-            deliver_notifications(db, event_row)
-    finally:
-        event.remove(h.app.state.engine, "before_cursor_execute", count_statement)
-    assert len(statements) <= 100, len(statements)
+            event_row = db.scalar(select(m.Outbox).where(m.Outbox.event_key.like(f"review:{workspace['id']}:%")))
+        statements = []
+
+        def count_statement(*args):
+            statements.append(args[2])
+
+        event.listen(h.app.state.engine, "before_cursor_execute", count_statement)
+        try:
+            with transaction(h.app.state.engine, write=True) as db:
+                deliver_notifications(db, event_row)
+        finally:
+            event.remove(h.app.state.engine, "before_cursor_execute", count_statement)
+        return len(statements)
+
+    two = submitted(h)
+    two_statements = deliver_and_count(two)
+    for n in range(2, 12):
+        identity(h, f"notice_reviewer_{n:02}", ["approver"])
+    twelve = submitted(h)
+    twelve_statements = deliver_and_count(twelve)
+    assert twelve_statements - two_statements <= 20, (two_statements, twelve_statements)
+
+
+def test_review_notice_rechecks_route_before_page_and_approval(h):
+    review = route(h, [{"key": "clinical", "label": "Clinical review", "role": "approver"}])
+    w = submitted(h)
+    h.command("approver", "review_route.retire", {"reason": "Route changed after notice"}, review["id"], review["revision"])
+    path = "/api/workspaces/" + w["id"] + "?view=compact"
+    assert h.get("approver", path)["review_progress"]["can_decide"] is False
+    assert h.lifecycle(w, "approve", "approver", status=409)["error"]["code"] in {
+        "STALE_REVIEW_ROUTE", "REVIEW_ROUTE_REQUIRED"}
+
+
+def test_review_notice_rechecks_prior_decisions_before_page_and_approval(h):
+    identity(h, "reviewer_two", ["approver"])
+    route(h, [{"key": "clinical", "label": "Two reviewers", "approvals_required": 2}])
+    w = h.lifecycle(submitted(h), "approve", "approver")["workspace"]
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Workspace, w["id"]).submitted_fingerprint = "stale-review-fingerprint"
+    path = "/api/workspaces/" + w["id"] + "?view=compact"
+    assert h.get("reviewer_two", path)["review_progress"]["can_decide"] is False
+    assert h.lifecycle(w, "approve", "reviewer_two", status=409)["error"]["code"] == "STALE_APPROVAL"

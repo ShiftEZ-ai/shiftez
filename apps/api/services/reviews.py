@@ -528,9 +528,13 @@ def can_review(db, actor, workspace, *, authority_id=None, context=None):
         involved = context['contributors']
     else:
         involved = contributors(db, workspace)
-    swap = db.scalar(select(m.SwapRequest).where(m.SwapRequest.workspace_id == workspace.id))
-    if swap and keys & {person_key(db, swap.proposer_id), person_key(db, swap.recipient_id),
-                       'person:' + swap.proposer_person_id, 'person:' + swap.recipient_person_id}:
+    swap_keys = (context or {}).get('swap_keys')
+    if swap_keys is None:
+        swap = db.scalar(select(m.SwapRequest).where(m.SwapRequest.workspace_id == workspace.id))
+        swap_keys = ({person_key(db, swap.proposer_id), person_key(db, swap.recipient_id),
+                      'person:' + swap.proposer_person_id, 'person:' + swap.recipient_person_id}
+                     if swap else set())
+    if keys & swap_keys:
         return False
     independent = not keys & involved
     if authority_id != actor.identity_id and person_key(db, authority_id) in involved:
@@ -618,6 +622,16 @@ def next_review_audience(db, workspace):
     except Problem:
         return set()
     shared_permissions = independence.active_permissions(db, workspace.department_id)
+    swap = db.scalar(select(m.SwapRequest).where(m.SwapRequest.workspace_id == workspace.id))
+    swap_keys = ({person_key(db, swap.proposer_id), person_key(db, swap.recipient_id),
+                  'person:' + swap.proposer_person_id, 'person:' + swap.recipient_person_id}
+                 if swap else set())
+    delegations = tuple(db.scalars(select(m.ReviewDelegation).where(
+        m.ReviewDelegation.department_id == workspace.department_id,
+        m.ReviewDelegation.route_id == workspace.review_snapshot['route_id'],
+        m.ReviewDelegation.step_key == pending['key'],
+        m.ReviewDelegation.delegate_id.in_(candidates),
+        m.ReviewDelegation.revoked.is_(False)))) if workspace.review_snapshot else ()
     identities = {identity.id: identity for identity in db.scalars(
         select(m.Identity).where(m.Identity.id.in_(candidates), m.Identity.disabled.is_(False)))}
     audience = set()
@@ -628,7 +642,8 @@ def next_review_audience(db, workspace):
         actor = Actor(identity.id, workspace.department_id, department.organisation_id,
                       identity.display_name, roles.get(identity.id, frozenset()), identity.person_id, "worker")
         context = {'contributors': contributor_keys, 'used': used, 'route_checked': True,
-                   'held': held_roles.get(identity.id, frozenset()), 'permissions': shared_permissions}
+                   'held': held_roles.get(identity.id, frozenset()), 'permissions': shared_permissions,
+                   'swap_keys': swap_keys, 'delegations': delegations}
         if decision_access(db, actor, workspace, progress_value, context=context).get("can_decide"):
             audience.add(identity_id)
     return audience
@@ -664,10 +679,13 @@ def decision_access(db, actor, workspace, progress, *, context=None):
         own = own and can_review_own and person_key(db, actor.identity_id) not in used
         delegations = []
         if workspace.review_snapshot and actor.roles & REVIEW_ROLES:
-            for row in db.scalars(select(m.ReviewDelegation).where(m.ReviewDelegation.department_id == actor.department_id,
+            rows = (row for row in (context or {}).get('delegations', ()) if row.delegate_id == actor.identity_id) \
+                if context is not None and 'delegations' in context else db.scalars(select(m.ReviewDelegation).where(
+                    m.ReviewDelegation.department_id == actor.department_id,
                     m.ReviewDelegation.delegate_id == actor.identity_id, m.ReviewDelegation.revoked.is_(False),
                     m.ReviewDelegation.route_id == workspace.review_snapshot['route_id'],
-                    m.ReviewDelegation.step_key == pending['key'])):
+                    m.ReviewDelegation.step_key == pending['key']))
+            for row in rows:
                 try:
                     validate_delegation(db, workspace, pending, row.id, actor.identity_id, now=now)
                     keys = {person_key(db, actor.identity_id), person_key(db, row.delegator_id)}

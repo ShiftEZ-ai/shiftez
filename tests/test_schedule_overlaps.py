@@ -398,3 +398,37 @@ def test_replacement_chain_only_reports_the_current_predecessor_once(h):
         assert event.payload["supersedes_id"] is None
         assert len(event.payload["person_changes"]) == len(set(event.payload["person_changes"]))
         assert h.seed["people"][0] not in event.payload["person_changes"]
+
+
+def test_replacement_notifies_from_an_archived_predecessor_workspace(h):
+    pid = published_rota(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        publication = db.get(m.Publication, pid)
+        workspace = db.get(m.Workspace, publication.workspace_id)
+        workspace_id, revision = workspace.id, workspace.revision
+    h.command("coordinator", "workspace.archive", {"reason": "Archive predecessor history"}, workspace_id, revision)
+    qid = h.publish(replacement(h, pid))["publication_id"]
+    with transaction(h.app.state.engine, write=True) as db:
+        event = db.scalar(select(m.Outbox).where(m.Outbox.event_key == f"publication:{qid}"))
+        deliver_notifications(db, event)
+        notes = {note.identity_id: note for note in db.scalars(
+            select(m.Notification).where(m.Notification.outbox_id == event.id))}
+    assert h.seed["identities"]["staff"] in notes
+    assert "Now: No duty" in notes[h.seed["identities"]["staff"]].message
+
+
+@pytest.mark.parametrize("action", ["withdraw", "archive"])
+def test_withdrawn_or_archived_replacement_draft_sends_no_publication_notice(h, action):
+    pid = published_rota(h)
+    draft = replacement(h, pid)
+    if action == "withdraw":
+        draft = h.lifecycle(draft, "submit")["workspace"]
+        h.lifecycle(draft, "reopen", "approver")
+    else:
+        h.command("coordinator", "workspace.archive", {"reason": "Archive replacement draft"},
+                  draft["id"], draft["revision"])
+    with transaction(h.app.state.engine, write=True) as db:
+        assert db.scalar(select(m.Publication.id).where(m.Publication.workspace_id == draft["id"])) is None
+        assert db.scalar(select(m.Outbox.id).where(m.Outbox.event_key.like(f"publication:%"),
+                                                   m.Outbox.payload["workspace_id"].as_string() == draft["id"])) is None
+    assert [row["id"] for row in h.get("coordinator", "/api/publications")["publications"]] == [pid]

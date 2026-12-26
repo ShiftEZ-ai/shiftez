@@ -610,9 +610,9 @@ def test_a_carried_change_is_the_same_as_one_made_fresh(h, kind, comes):
 
 
 def supervised_duty(h):
-    """Ann, a trainee, under Sue, with Bea beside them; the next day Tom alone. Cy is a trainee, too."""
+    """Ann, a trainee, under Sue, with Bea beside them; nobody is on the duty of the next day yet. Cy is a trainee, too."""
     ann, sue, bea = h.seed['people'][:3]
-    cy, tom = (h.configure('people', {'display_name': name}, role='coordinator')['record']['id'] for name in ('Synthetic Cy', 'Synthetic Tom'))
+    cy = h.configure('people', {'display_name': 'Synthetic Cy'}, role='coordinator')['record']['id']
     typ = h.configure('assignment_types', {'name': 'Supervised duty', 'starts_on': '2020-01-01', 'definition': {
         'requirements': [], 'supervision': {'trainee_category_ids': [h.seed['trainee_category']],
             'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': 2, 'require_pairing': False}}})['record']['id']
@@ -620,11 +620,11 @@ def supervised_duty(h):
         h.command('coordinator', 'membership.create', {'person_id': trainee, 'category_id': h.seed['trainee_category'], 'starts_on': '2020-01-01'})
     w = fast_workspace(h)
     for day, people in ((4, [{'person_id': ann, 'participation': 'trainee', 'supervisor_person_id': sue}, {'person_id': sue}, {'person_id': bea}]),
-                        (5, [{'person_id': tom}])):
+                        (5, [])):
         start, end = f'2026-10-0{day}T08:00:00+02:00', f'2026-10-0{day}T12:00:00+02:00'
         w = fast_shift(h, w, start, end, typ=typ, people=[{**p, 'start': start, 'end': end} for p in people])['workspace']
     pub = fast_publish(h, w)['publication_id']
-    return dict(ann=ann, sue=sue, bea=bea, cy=cy, tom=tom), pub, *sorted(sessions(h, pub), key=lambda row: row['start'])
+    return dict(ann=ann, sue=sue, bea=bea, cy=cy), pub, *sorted(sessions(h, pub), key=lambda row: row['start'])
 
 
 @both_databases

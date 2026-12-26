@@ -1494,13 +1494,16 @@ def _describe_blockers(db, settings, source, parameters, diagnostic):
 def _advisory_blockers(db, settings=None, key=WRITE_LOCK_KEY):
     # Never select raw query text: even pg_stat_activity can contain private literal values.
     settings = _diagnostic_settings(db, settings)
+    # PostgreSQL exposes a single bigint advisory key as its high and low 32-bit fields in pg_locks.
+    # The installation key has a zero high half, while organisation keys use both halves.
     return _describe_blockers(db, settings, """
         SELECT l.pid, NULL::oid AS relation
         FROM pg_locks l
-        WHERE l.locktype = 'advisory' AND l.granted AND l.classid = 0
-          AND l.objid = :key AND l.objsubid = 1
+        WHERE l.locktype = 'advisory' AND l.granted
+          AND l.classid = :classid AND l.objid = :objid AND l.objsubid = 1
           AND {current_database}
-    """.format(current_database=_CURRENT_DATABASE_LOCK), {"key": WRITE_LOCK_KEY}, "advisory")
+    """.format(current_database=_CURRENT_DATABASE_LOCK),
+                                 {"classid": key >> 32, "objid": key & 0xFFFFFFFF}, "advisory")
 
 
 def _row_lock_blockers(db, settings=None, relations=()):

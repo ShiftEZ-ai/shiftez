@@ -55,9 +55,33 @@ def keep_set(found,keep_daily:int,keep_weekly:int,keep_all_days:int=0):
 def companions(path:Path):
     return [path,path.with_name(path.name+'.manifest.json'),checksum_path(path)]
 
+def valid_archive(path: Path):
+    """Return whether an archive is complete and still matches its metadata."""
+    manifest = path.with_name(path.name + '.manifest.json')
+    try:
+        if (path.is_symlink() or not path.is_file() or
+                manifest.is_symlink() or not manifest.is_file()):
+            return False
+        size = path.stat().st_size
+        if not size:
+            return False
+        digest = recorded_checksum(path)
+        if digest is None or sha256(path) != digest:
+            return False
+        metadata = json.loads(manifest.read_text())
+        return (isinstance(metadata, dict) and metadata.get('sha256') == digest and
+                metadata.get('bytes') == size)
+    except (OSError, TypeError, ValueError, json.JSONDecodeError):
+        return False
+
+def retention_archives(directory: Path):
+    return [(stamp, path) for stamp, path in archives(directory) if valid_archive(path)]
+
 def prune(directory:Path,keep_daily:int,keep_weekly:int,keep_all_days:int=0,*,current:Path|None=None):
     if keep_daily<1:raise ValueError('Keep at least one daily backup')
-    found=archives(directory);keep=keep_set(found,keep_daily,keep_weekly,keep_all_days);removed=[]
+    found=archives(directory)
+    keep=keep_set(retention_archives(directory),keep_daily,keep_weekly,keep_all_days)
+    removed=[]
     for _,path in found:
         if path != current and path not in keep:
             for item in companions(path):item.unlink(missing_ok=True)

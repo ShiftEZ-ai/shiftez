@@ -1087,7 +1087,7 @@ def test_full_session_reason_is_only_for_additions(h):
 
     added = next(row for row in options(h, w, shift['id'])['candidates'] if row['person_id'] == candidate)
     assert added['status'] == 'blocked'
-    assert any(finding['code'] == 'MAXIMUM_PARTICIPANTS' for finding in added['findings'])
+    assert any(finding['code'] == 'SCOPED_PARTICIPANT_LIMIT' for finding in added['findings'])
     assert not any(finding['code'] == 'SESSION_FULL' for finding in added['findings'])
 
     replaced = next(row for row in options(

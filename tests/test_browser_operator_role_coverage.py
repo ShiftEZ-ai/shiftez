@@ -36,12 +36,12 @@ ROLE_PAGES = {
     'staff': set('home schedule requests people insights inbox'.split()),
     'operator': set('home inbox configuration access system console'.split()),
     'installation_admin': set('home inbox configuration access'.split()),
-    'billing': set('home inbox configuration'.split()),
+    'billing': set('configuration'.split()),
     # Auditors and programme leads read pending person facts in Requests (read-only; maintenance).
     'auditor': set('home schedule requests people insights access system inbox'.split()),
     'programme_lead': set('home schedule requests people programmes insights access system inbox'.split()),  # System › Bulk editor
 }
-ROLE_PAGES = {role: pages | {'feedback'} for role, pages in ROLE_PAGES.items()}
+ROLE_PAGES = {role: pages | (set() if role == 'billing' else {'feedback'}) for role, pages in ROLE_PAGES.items()}
 # Staff keep four pages in the sidebar (Insights is a link on Home); a coordinator's Configuration holds only the setup
 # guide and leaves the sidebar once setup is complete. My feedback is on the account menu for every role.
 NAV_HIDDEN = {('staff', 'insights'), ('coordinator', 'configuration')} | {(role, 'feedback') for role in ROLE_NAMES}

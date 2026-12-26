@@ -379,9 +379,30 @@ def create_app(settings: Settings | None = None, engine=None):
                                                "details": {"canonical_origin": settings.public_origin}}, "correlation_id": correlation}, status_code=403)
         else:
             try:
-                if foreground and db_work.has_session_cookie:
-                    db_work.activity_at = auth_clock.now()
-                response = await call_next(request)
+                billing_public_get = (
+                    request.url.path in {"/api/billing", "/api/billing/plans", "/api/me", "/api/about",
+                                         "/api/conditions/catalogue", "/api/contracts", "/api/openapi.json", "/api/time/resolve"}
+                    or request.url.path.startswith(("/api/account-links/", "/api/branding", "/api/pwa/"))
+                )
+                if request.method == "GET" and request.url.path.startswith("/api/") and db_work.has_session_cookie \
+                        and not billing_public_get:
+                    try:
+                        with transaction(engine) as db:
+                            actor = actor_for(request, db)
+                    except Problem:
+                        response = await call_next(request)
+                    else:
+                        billing_only = actor.roles == frozenset({s.BILLING_ROLE})
+                        if billing_only:
+                            request.state.error_code = "FORBIDDEN"
+                            response = JSONResponse({"error": {"code": "FORBIDDEN", "message": "Your current role does not permit this action"},
+                                                     "correlation_id": correlation}, status_code=403)
+                        else:
+                            response = await call_next(request)
+                else:
+                    if foreground and db_work.has_session_cookie:
+                        db_work.activity_at = auth_clock.now()
+                    response = await call_next(request)
             except ClientDisconnect:
                 client_aborted = True
                 request.state.error_code = "CLIENT_ABORTED"
@@ -2015,7 +2036,7 @@ def create_app(settings: Settings | None = None, engine=None):
         """Active people, with the same field visibility as the people catalogue."""
         with transaction(engine) as db:
             actor = actor_for(request, db)
-            require_role(actor, *s.ROLE_NAMES)
+            require_role(actor, *s.DEPARTMENT_MEMBER_ROLES)
             from .services.independence import today
             from .services.people import active_people_on, current_people, visible_people
             day = today(db, actor.department_id)
@@ -2061,7 +2082,7 @@ def create_app(settings: Settings | None = None, engine=None):
         from .services.person_record import require_person
         with transaction(engine) as db:
             actor = actor_for(request, db)
-            person = require_person(db, actor, person_id, s.ROLE_NAMES)
+            person = require_person(db, actor, person_id, s.DEPARTMENT_MEMBER_ROLES)
             headers = conditional_response(request, card_etag(db, actor, person, upcoming, partial=partial))
             if isinstance(headers, Response):
                 return headers

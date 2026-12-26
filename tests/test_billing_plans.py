@@ -261,11 +261,11 @@ def test_only_the_billing_role_sees_or_changes_the_plan(h, role):
     plan = save_plan(h)
     if role not in h.seed["identities"] and role not in {s.INSTALLATION_ADMIN_ROLE, s.BILLING_ROLE}:
         identity(h, role, [role])
-    billing, operator = role == s.BILLING_ROLE, role == "operator"
+    billing, plans = role == s.BILLING_ROLE, role in {s.BILLING_ROLE, "operator"}
     assert h.client(role).get("/api/billing").status_code == (200 if billing else 403)
-    assert h.client(role).get("/api/billing/plans").status_code == (200 if operator else 403)
+    assert h.client(role).get("/api/billing/plans").status_code == (200 if plans else 403)
     choose(h, plan, role=role, seen=None, status=200 if billing else 403)
-    h.command(role, "billing.plan.save", {**PLAN, "reason": REASON}, status=200 if operator else 403)
+    h.command(role, "billing.plan.save", {**PLAN, "reason": REASON}, status=200 if plans else 403)
 
 
 def test_an_admin_cannot_give_themselves_the_billing_role(h):

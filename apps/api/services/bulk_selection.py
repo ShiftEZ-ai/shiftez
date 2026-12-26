@@ -94,7 +94,7 @@ def collection_readers(collection):
     if collection in {"availability", "swaps"}:
         return ("staff", "coordinator", "approver")
     if collection in {"availability_patterns", "feedback", "inbox"}:
-        return s.ROLE_NAMES
+        return s.DEPARTMENT_MEMBER_ROLES
     if collection == "wishes":
         return ("staff", "coordinator", "approver", "programme_lead", "auditor")
     if collection in {"identities", "roles"}:

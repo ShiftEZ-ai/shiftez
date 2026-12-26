@@ -29,7 +29,7 @@ import {supervisorChoice,supervisorReads,unsupervised,type MatchesSeat} from './
 import {mayDecide} from './independence.js';
 import type {ParticipantInput,RotaCoverageGap,CustomField,TypeDefinition,RequirementSegment,Command,DepartmentContentInput,VisibleContact} from './generated.js';
 import {CONTACT_KINDS,CONTACT_VISIBILITY,contactAutocomplete,legacyContactLabel,type ContactTypeLabelSource} from './contacts.js';
-import {SPREAD_GAP_LIMITS,TAG_LIMITS,ROLE_NAMES,ROLE_LABELS,CONDITION_FIELD_DEFINITIONS,MAX_SCORE_INPUT,USUAL_ASSIGNEES_FIXED_DEFAULT,WEEKDAY_SHORT_LABELS,RULE_HELP as GEN_RULE_HELP,STAFFING_COMBINATION_KIND,LINE_KINDS,PER_PERSON_KINDS,LINE_SETTINGS,ANY_LINE_SETTINGS} from './generated.js';
+import {SPREAD_GAP_LIMITS,TAG_LIMITS,DEPARTMENT_MEMBER_ROLES,ROLE_LABELS,CONDITION_FIELD_DEFINITIONS,MAX_SCORE_INPUT,USUAL_ASSIGNEES_FIXED_DEFAULT,WEEKDAY_SHORT_LABELS,RULE_HELP as GEN_RULE_HELP,STAFFING_COMBINATION_KIND,LINE_KINDS,PER_PERSON_KINDS,LINE_SETTINGS,ANY_LINE_SETTINGS} from './generated.js';
 import {WEEKEND_START_DEFAULT,WEEKEND_DAYS_DEFAULT,DUTY_RUN_MAX_DAYS,DUTY_RUN_MAX_REST_HOURS} from './generated.js';
 import {BULK_COLLECTIONS} from './generated_tables.js';
 import type {Conditions,PersonAmount,LineSettings,RuleLine} from './generated.js';
@@ -391,7 +391,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
     }else if(kind==='contact_types'){
       // D68: what each contact is, who sees it, who edits it and how it dials; the card reads only these rows.
       const mode=select('Who can see it',Object.entries(CONTACT_VISIBILITY).map(([value,label])=>({value,label})),row?.visibility?.mode||'self_and_admins');
-      const roles=multi('Roles that see it',ROLE_NAMES.map(r=>({value:r,label:roleLabel(r)})),row?.visibility?.mode==='roles'?row.visibility.roles||[]:[]);
+      const roles=multi('Roles that see it',DEPARTMENT_MEMBER_ROLES.map(r=>({value:r,label:roleLabel(r)})),row?.visibility?.mode==='roles'?row.visibility.roles||[]:[]);
       const type=select('Kind',Object.entries(CONTACT_KINDS).map(([value,label])=>({value,label})),row?.kind||'phone');
       const order=field('Order on the card','number',row?.sort_order??Math.max(-1,...all(ctx,'contact_types').map(t=>Number(t.sort_order)||0))+10,{required:true,min:0,max:100000,step:1});
       const oneTap=check('One-tap call',!!row?.one_tap,'Call and Message dial it in one tap. Pagers and extensions also need the switchboard line.');
@@ -2123,7 +2123,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         const roleDef=CONDITION_FIELD_DEFINITIONS.find(d=>d.key==='roles');
         const triggerFields:ConditionField[]=[
           ...personFields.filter(f=>f.key==='category_ids'||f.key==='tags'),
-          ...(roleDef?[{key:'roles',label:roleDef.label,group:'Who · people',choices:ROLE_NAMES.map(r=>({value:r,label:ROLE_LABELS[r]||roleLabel(r)}))}]:[]),
+          ...(roleDef?[{key:'roles',label:roleDef.label,group:'Who · people',choices:DEPARTMENT_MEMBER_ROLES.map(r=>({value:r,label:ROLE_LABELS[r]||roleLabel(r)}))}]:[]),
         ];
         const triggerConditions=conditionBuilder(triggerFields,given.when_conditions||null,{allOf:true,startEmpty:true,context:'rule'});
         const triggerConditionsField=el('fieldset',{class:'multi-field span-2'},el('legend',{},'Who triggers cover (optional)'),triggerConditions.root);
@@ -2398,7 +2398,7 @@ export function audienceFields(ctx:Context,given?:Row){
   const who=select('For',[{value:'everyone',label:'Everyone in the department'},{value:'some',label:'People matching conditions'}],a.everyone?'everyone':'some');
   const fields:ConditionField[]=[
     {key:'category_ids',label:'Rank',choices:rankOptions(ctx)},
-    {key:'roles',label:'Role',choices:ROLE_NAMES.map(r=>({value:r,label:roleLabel(r)}))},
+    {key:'roles',label:'Role',choices:DEPARTMENT_MEMBER_ROLES.map(r=>({value:r,label:roleLabel(r)}))},
     {key:'service_ids',label:'Clinic they can work',choices:[...options(all(ctx,'services')),...tagChoices(ctx,'service_ids')]},
     {key:'programme_ids',label:'Programme',choices:[...options(all(ctx,'programmes')),...tagChoices(ctx,'programme_ids')]},
     {key:'capability_ids',label:'Skill',choices:options(all(ctx,'capabilities'))},

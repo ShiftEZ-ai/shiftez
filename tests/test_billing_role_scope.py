@@ -1,10 +1,7 @@
 """Billing role access boundaries and preservation of a second role."""
 from __future__ import annotations
 
-import pytest
-
 from packages.contracts import schemas as s
-from .api_reviewed_roles import BILLING, OPERATOR
 from .api_security_support import enumerate_routes, seed_security_world
 from .test_organisation_isolation import tenants  # noqa: F401
 from .test_api_get_role_privacy_sweep import GET_EXPECTATIONS, _dynamic_params, _resolve_path
@@ -14,6 +11,8 @@ from .governance_support import identity
 
 BILLING_GET_ALLOWLIST = frozenset({"/api/billing", "/api/billing/plans", "/api/me"})
 PUBLIC_GET_ROUTES = frozenset(path for method, path in PUBLIC_ROUTES if method == "GET")
+# These authenticated metadata endpoints contain no department records and are part of the public API surface.
+PUBLIC_METADATA_ROUTES = frozenset({"/api/about", "/api/conditions/catalogue", "/api/contracts", "/api/openapi.json", "/api/time/resolve"})
 
 
 def test_billing_manager_routes_match_plan_allowlist(tenants):
@@ -24,14 +23,17 @@ def test_billing_manager_routes_match_plan_allowlist(tenants):
     private_routes = [(method, path) for method, path in routes if path not in PUBLIC_GET_ROUTES]
     assert set(path for _, path in private_routes) == set(GET_EXPECTATIONS)
 
+    failures: list[str] = []
     for _, template in private_routes:
         spec = GET_EXPECTATIONS[template]
         path = _resolve_path(template, world, spec)
         response = client.get(path, params={**spec.params, **_dynamic_params(world, template)})
-        if template in BILLING_GET_ALLOWLIST:
-            assert 200 <= response.status_code < 300, (template, response.status_code, response.text)
-        else:
-            assert not 200 <= response.status_code < 300, (template, response.status_code, response.text)
+        if template in BILLING_GET_ALLOWLIST or template in PUBLIC_METADATA_ROUTES:
+            if not 200 <= response.status_code < 300:
+                failures.append(f"{template} expected a successful response, got {response.status_code}")
+        elif 200 <= response.status_code < 300:
+            failures.append(f"{template} returned {response.status_code}")
+    assert not failures, "\n".join(failures)
 
 
 def test_billing_manager_with_second_role_keeps_role_access(tenants):

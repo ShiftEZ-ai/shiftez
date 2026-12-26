@@ -8,7 +8,7 @@ import {RULE_CATALOGUE_V2} from './generated_tables.js';
 import {quotaUnits} from './quotas.js';
 import {SESSION_FIELDS,RULE_FIELDS,scopeAsConditions,conditionsText,conditionsSummary} from './conditions.js';
 import type {Row} from './types.js';
-import type {PersonAmount} from './generated.js';
+import type {PersonAmount,Condition,Conditions} from './generated.js';
 import {type MapRule} from './planner_rules.js';
 import {bindsNote} from './rota_rule_words.js';
 import {goalSentence} from './balance_goal.js';
@@ -171,10 +171,27 @@ const kindOf=(field:string)=>RULE_FIELDS.find(f=>f.key===field)?.kind||'';
 /** The top-level "is any of" lines of a scope by field, when the scope is that simple (else null: read it as conditions). */
 function simpleScope(scope:Row):Map<string,string[]>|null{
   const tree=scopeAsConditions(scope||{}),out=new Map<string,string[]>();
-  if(!tree)return out;
+  if(!tree)return null;
   if(tree.match==='any'&&tree.conditions.length>1)return null;
-  for(const c of tree.conditions){if('conditions' in c||c.op==='none'||c.value!=null||c.op==='empty'||c.op==='not_empty')return null;out.set(c.field,[...(out.get(c.field)||[]),...c.values]);}
+  for(const c of tree.conditions){if('conditions' in c||(c.op||'any')!=='any'||c.value!=null||!c.values?.length)return null;out.set(c.field,[...(out.get(c.field)||[]),...c.values]);}
   return out;
+}
+type ScopeNode=Condition|Conditions;
+type ScopeSplit={person:Conditions|null;session:Conditions|null;mixed:boolean};
+/** Split an all-of tree by who and where fields when doing so preserves its boolean groups. */
+function splitScope(tree:Conditions|null):ScopeSplit{
+  if(!tree)return {person:null,session:null,mixed:false};
+  const split=(node:ScopeNode):{person:ScopeNode|null;session:ScopeNode|null;mixed:boolean}=>{
+    if(!('conditions' in node))return PERSON(node.field)?{person:node,session:null,mixed:false}:{person:null,session:node,mixed:false};
+    const children=node.conditions.map(split);
+    if(children.some(child=>child.mixed))return {person:null,session:null,mixed:true};
+    const people=children.flatMap(child=>child.person?[child.person]:[]),sessions=children.flatMap(child=>child.session?[child.session]:[]);
+    if(node.match==='any'&&people.length&&sessions.length)return {person:null,session:null,mixed:true};
+    const group=(conditions:ScopeNode[]):Conditions|null=>conditions.length?{...node,conditions}:null;
+    return {person:group(people),session:group(sessions),mixed:false};
+  };
+  const result=split(tree);
+  return {person:result.person as Conditions|null,session:result.session as Conditions|null,mixed:result.mixed};
 }
 /** One value in words. A tag is stored by its id (older rules: by its name) and has no record kind of its own. */
 const valueName=(name:Name,field:string,v:string)=>kindOf(field)||/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(v)?name(kindOf(field),v):v;
@@ -184,7 +201,8 @@ const names=(name:Name,field:string,ids:string[])=>ids.map(v=>valueName(name,fie
 export function whoShort(scope:Row,name:Name,shown=2):string{
   const parts=simpleScope(scope);
   if(!parts){const tree=scopeAsConditions(scope||{});
-    return conditionsText({match:tree!.match,conditions:tree!.conditions.filter(c=>'conditions' in c||PERSON(c.field))},(f,v)=>valueName(name,f,v))||'Everyone';}
+    const split=splitScope(tree);
+    return conditionsText(split.mixed?tree:split.person,(f,v)=>valueName(name,f,v))||'Everyone';}
   const all=[...parts].filter(([f])=>PERSON(f)).flatMap(([f,ids])=>names(name,f,ids));
   return !all.length?'Everyone':all.length>shown?`${all.slice(0,shown).join(', ')} +${all.length-shown}`:all.join(', ');
 }
@@ -197,8 +215,12 @@ function scopeWords(scope:Row|undefined,name:Name,short=false):{who:(n:unknown)=
   const tree=scope?scopeAsConditions(scope):null,parts=scope?simpleScope(scope):null,person=(n:unknown)=>Number(n)===1?'person':'people';
   if(!tree)return {who:person,where:''};
   const of=(f:string)=>names(name,f,parts?.get(f)||[]);
+  if(!parts){
+    const full=conditionsText(tree,(f,v)=>valueName(name,f,v));
+    return {who:person,where:full?`(${full})`:''};
+  }
   // Conditions too complex for one place phrase are told whole; else only those about people.
-  const about=parts?tree.conditions.filter(c=>'conditions' in c||PERSON(c.field)):tree.conditions;
+  const about=tree.conditions.filter(c=>'conditions' in c||PERSON(c.field));
   const one=about.length===1&&!('conditions' in about[0])?about[0]:null;
   // A rank's name is never made into a noun or a plural.
   const who=!about.length?'':parts&&one?.field==='category_ids'&&(one.op!=='all'||one.values.length===1)?` with rank ${few(of('category_ids'),!short)}`
@@ -223,8 +245,6 @@ export const lineSessions=(l:Record<string,any>,name:Name)=>[...(l.service_ids||
   ||[l.person_id?name('people',l.person_id):'',l.programme_id?name('programmes',l.programme_id):''].filter(Boolean).join(' · ')||'Any session';
 /** An allocation order's lines, first to last. */
 export const orderedLines=(definition:Row):Row[]=>[...(definition.per_person||[])].sort((a,b)=>Number(b.amount??0)-Number(a.amount??0));
-/** The kinds whose sentence names where they apply (duty types, clinics, locations). */
-const WHERE_IN_SENTENCE=['minimum_cover','maximum_participants','restriction','allocation_overtime'];
 /** One short plain sentence for what a rule asks (the Rules row, the sheet's title, the schedule's rule panel, history):
  *  its numbers, who (ranks by name, or the conditions on people) and where (duty types, clinics). Numbers may be ranges
  *  ("1–2") when lines differ. How it counts in detail is in ruleDetails. `definition` gives the scope and the lines.
@@ -313,12 +333,19 @@ export function ruleDetails(rule:Row,zone:string):string[]{
     allocation_preference:['Safety and eligibility rules still apply.'],allocation_overtime:['All limits and clinical checks still apply.'],
   } as Record<string,string[]>)[rule.kind]?.filter(Boolean)||[];
 }
+/** Rule kinds whose sentence already names the session fields in a simple scope. */
+const WHERE_IN_SENTENCE=['minimum_cover','maximum_participants','restriction','allocation_overtime'];
 /** Which sessions, short: "Physical UCC, Virtual UCC, together · Day shift · Sun–Thu · 08:00–16:00". */
 export function whereShort(scope:Row,rule:Row,name:Name):string{
   // The rule's sentence already names its clinics and duty types: not again.
-  const parts=WHERE_IN_SENTENCE.includes(rule.kind)?new Map():simpleScope(scope)||new Map(),list=(f:string)=>names(name,f,parts.get(f)||[]).join(', ');
+  const parts=simpleScope(scope),tree=scopeAsConditions(scope||{}),split=parts?null:splitScope(tree),plainParts=WHERE_IN_SENTENCE.includes(rule.kind)?new Map():parts||new Map(),list=(f:string)=>names(name,f,plainParts.get(f)||[]).join(', ');
   const days=scope?.weekdays&&scope.weekdays.length<7?daysWords(scope.weekdays,true):'';
   const hours=(scope?.start_time||'00:00')!=='00:00'||(scope?.end_time||'24:00')!=='24:00'?`${scope.start_time||'00:00'}–${scope.end_time||'24:00'}`:'';
+  if(split){
+    const session=split.mixed?null:split.session;
+    const full=session?conditionsText(session,(f,v)=>valueName(name,f,v)):'';
+    return [full?`(${full})`:'',days,hours].filter(Boolean).join(' · ');
+  }
   const clinics=list('service_ids');
   return [clinics&&rule.aggregation==='service_group'?clinics+', together':clinics,list('location_ids'),list('assignment_type_ids'),days,hours].filter(Boolean).join(' · ');
 }

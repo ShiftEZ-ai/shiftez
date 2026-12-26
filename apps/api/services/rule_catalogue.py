@@ -2285,7 +2285,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
             return n
         copies, compared = set(original), [n for n in range(len(lines)) if n not in original]
         once = row if not copies else {**row, 'definition': {**row['definition'], 'rule': {**rule, 'lines': [tagged[n] for n in compared]}}}
-        if current:
+        if current and not copies:
             from packages.domain.rule_lines import workload_limit_loosening
             warnings.extend(workload_limit_loosening(record(current), {**once, 'status': 'active', 'active': True}))
         # Read without the copies: one may be a must where its original is advice, and would lend that to a narrower line.

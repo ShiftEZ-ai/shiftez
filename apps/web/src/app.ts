@@ -1306,13 +1306,14 @@ function liftWhenChecked(who:string){
     else if(me&&recoveryAccountKey(me)!==who)startAsAnother();  // another account starts afresh
     else if(!recoveryRead)void resumeAs(who,true,true).catch(()=>{/* not reachable yet */});},5_000);
 }
-/** `resume` covers the page at once; the form takes its place in the cover when it is there. `again`: read once more. */
-async function showLogin(reason='',resume='',again=false){
+/** `resume` covers the page at once; the form takes its place in the cover when it is there. `again`: read once more.
+ *  `typed`: the name already given in the cover, which the sign-in page takes over with it (never a password). */
+async function showLogin(reason='',resume='',again=false,typed=''){
   reason=takeSigninError()||reason;
   if(resume&&!again&&resuming())return;
   const generation=sessionKey();
   setTableAccount();  // no table search or filter is held while signed out (it may hold private words)
-  if(!resume){forgetSession();documentTitle('Sign in');}
+  if(!resume){typed||=document.querySelector('dialog.login-resume')?.querySelector<HTMLInputElement>('input[autocomplete="username"]')?.value||'';forgetSession();documentTitle('Sign in');}
   const why=()=>reason?el('div',{class:'notice warning'},reason):null;
   const opening=working('Opening sign-in…'),waiting=el('div',{'aria-live':'polite'},opening);opening.removeAttribute('role');  // said once, by the box around it
   const shade=resume?showResumeDialog(signedOutCard(me?.deployment??null,el('h1',{},'Sign in'),why(),waiting),resume):null;
@@ -1321,7 +1322,7 @@ async function showLogin(reason='',resume='',again=false){
   let config:{password_login?:boolean;development_login?:boolean;institutional_login:boolean;environment:string;deployment:string};
   try {config=await get('/auth/config');}
   catch(e){
-    if(!resume)bootFailure(e,()=>void showLogin(reason));
+    if(!resume)bootFailure(e,()=>void showLogin(reason,'',false,typed));
     else if(stillRecovering()){
       const error=readFailed('sign-in',e,()=>{stopSigninRecovery();void showLogin(reason,resume,true);});
       const card=signedOutCard(me?.deployment??null,el('h1',{},'Sign in'),why(),error);
@@ -1335,7 +1336,7 @@ async function showLogin(reason='',resume='',again=false){
   const passwords=config.password_login??!!config.development_login;
   // The account last used on this device: "Continue as <name>", with its password only (or the institutional
   // sign-in), "Use another account", and a remove button for shared computers.
-  const known=rememberedAccount(),continuing=known&&(passwords?!!known.username:config.institutional_login)?known:null;
+  const known=rememberedAccount(),continuing=known&&(!typed||typed===known.username)&&(passwords?!!known.username:config.institutional_login)?known:null;
   // The brand (the app's own mark) and "Sign in": an internal tool needs no story (N-06); the account card says who.
   // Test or production as the footer shows it: an icon in the card's corner, named in its tooltip.
   const formWrap=signedOutCard(config.deployment,el('h1',{},'Sign in'),reason?el('div',{class:'notice warning',role:'status'},reason):!resume&&takePasswordSet()?note('Password saved. Sign in with it now.','success'):null);
@@ -1390,7 +1391,7 @@ async function showLogin(reason='',resume='',again=false){
   if(passwords){
     // Always identifier first: the server decides from the username or email (the password step, or the institutional
     // provider); an unknown one behaves like any password account.
-    const username=field('Username or email','text',continuing?.username||'',{required:true,autocomplete:'username',spellcheck:false,autocorrect:'off',autocapitalize:'none'});password=field('Password','password','',{id:'current-password',required:true,autocomplete:'current-password'});
+    const username=field('Username or email','text',continuing?.username||typed,{required:true,autocomplete:'username',spellcheck:false,autocorrect:'off',autocapitalize:'none'});password=field('Password','password','',{id:'current-password',required:true,autocomplete:'current-password'});
     password.wrap.querySelector('label')!.htmlFor=password.input.id;
     if(continuing)password.input.setAttribute('aria-describedby','login-account-who');  // whose password, said with the field
     // The password step keeps the username in the form, hidden (password managers read it); continuing, the account

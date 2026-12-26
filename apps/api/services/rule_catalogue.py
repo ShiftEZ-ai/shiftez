@@ -474,7 +474,8 @@ def _strength_projection(db, actor, data, by_policy, a, b, *, people_bounds=None
 
 def _applied_strengths(data, dated, budget, *, fact_bounds, wider_people):
     """Levels of each source slot where its line matches, before any other line replaces its number."""
-    from packages.domain.conditions import ScopeContextLimit, SubjectContextBudgetExhausted, has_session_lines, selector_sources
+    from packages.domain.conditions import (ScopeContextLimit, SubjectContextBudgetExhausted, choice_scopes, has_session_lines,
+                                            selector_sources)
     from packages.domain.rule_lines import LEVELS
     from packages.domain.time import local_midnight
     from packages.domain.validation import named_people, person_active_for_interval, person_rows, valid_dates
@@ -511,6 +512,7 @@ def _applied_strengths(data, dated, budget, *, fact_bounds, wider_people):
         if any(has_session_lines(item.get('conditions'), {'usual_assignee_ids', 'roles'}) for item in scopes):
             raise ScopeContextLimit('This strength needs duty or role facts outside the catalogue')
         use_duty = any(_reach_scope_needs_duty_witness(item) for item in scopes)
+        choices = choice_scopes(context, scope)
         for person in candidates:
             if budget[0] <= 0:
                 raise SubjectContextBudgetExhausted('The catalogue strength context budget is exhausted')
@@ -520,7 +522,7 @@ def _applied_strengths(data, dated, budget, *, fact_bounds, wider_people):
                     for m in person_rows(context, 'memberships', person))):
                 continue
             if use_duty:
-                if scope_has_duty_witness(context, scope, person, a, b, row['department_id'], budget=budget):
+                if any(scope_has_duty_witness(context, one, person, a, b, row['department_id'], budget=budget) for one in choices):
                     return True
             elif scope_applies(context, scope, person, None, a, b):
                 return True

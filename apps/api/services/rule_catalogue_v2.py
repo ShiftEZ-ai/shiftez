@@ -1,4 +1,7 @@
 """One independently reviewed, atomic catalogue representation conversion per department."""
+import hashlib
+import json
+
 from .workspace_access import shared_clause
 from collections import Counter
 from datetime import date
@@ -84,13 +87,43 @@ def read(db, actor, conversion_id=None, *, include_history=False, details=False)
                         for row in db.scalars(query.order_by(m.CatalogueConversion.created_at.desc(), m.CatalogueConversion.seq.desc()))]}
 
 
-def _input_rows(db, actor):
+def _row_value(value):
+    return json_value(value) if isinstance(value, date) else value
+
+
+def _streamed_rows_hash(rows):
+    """Hash an ordered row stream without retaining its JSON payload in Python."""
+    digest = hashlib.sha256()
+    digest.update(b'{"rows":[')
+    first = True
+    for row in rows:
+        if not first:
+            digest.update(b',')
+        digest.update(json.dumps(row, sort_keys=True, separators=(",", ":")).encode())
+        first = False
+    digest.update(b']}')
+    return digest.hexdigest()
+
+
+def _input_rows(db, actor, compact=False):
     # Read fresh columns: the session identity map can retain an earlier revision during proof.
-    return {cls.__tablename__: [
-        {key: json_value(value) if isinstance(value, date) else value for key, value in row.items()}
-        for row in db.execute(select(*cls.__table__.columns).where(
-            cls.department_id == actor.department_id, *([shared_clause()] if cls is m.Workspace else [])).order_by(cls.id)).mappings()]
-        for cls in INPUT_TABLES}
+    result = {}
+    for cls in INPUT_TABLES:
+        rows = ({key: _row_value(value) for key, value in row.items()}
+                for row in db.execute(select(*cls.__table__.columns).where(
+                    cls.department_id == actor.department_id, *([shared_clause()] if cls is m.Workspace else [])).order_by(cls.id)).mappings())
+        if compact:
+            policy_rows = [] if cls is m.Policy else None
+            def consume():
+                for row in rows:
+                    if policy_rows is not None:
+                        policy_rows.append(row)
+                    yield row
+            result[cls.__tablename__] = policy_rows
+            result.setdefault('_records', {})[cls.__tablename__] = _streamed_rows_hash(consume())
+        else:
+            result[cls.__tablename__] = list(rows)
+    return result
 
 
 def _input_guard(db, actor):
@@ -124,6 +157,12 @@ def _inputs(db, actor, rows=None):
             "records": {name: snapshot_hash({"rows": values}) for name, values in rows.items()}}
 
 
+def _inputs_from_records(db, actor, records):
+    revision, availability = db.execute(select(m.Organisation.input_revision, m.Organisation.availability_revision)
+        .where(m.Organisation.id == actor.organisation_id)).one()
+    return {"input_revision": revision, "availability_revision": availability, "records": records}
+
+
 def _with_manifest(candidate, manifest):
     # The outer approval covers the inner migration hash as well as the API evidence.
     result = {**candidate, "manifest": manifest}
@@ -137,8 +176,8 @@ def plan(db, actor, *, proof=False, background=False, expected_manifest=None):
     db.flush()
     guard = _input_guard(db, actor)
     if guard is None:
-        inputs = _input_rows(db, actor)
-        manifest = _inputs(db, actor, inputs)
+        inputs = _input_rows(db, actor, True)
+        manifest = _inputs_from_records(db, actor, inputs.pop('_records'))
         rows = inputs[m.Policy.__tablename__]
     else:
         manifest = _guard_manifest(guard)
@@ -202,7 +241,11 @@ def plan(db, actor, *, proof=False, background=False, expected_manifest=None):
             'different' if result['proof'] else job.status if job else 'not_checked')
         if result['proof'] is not None:
             result['proof'] = _preview_proof(result['proof'])
-    unchanged = _input_guard(db, actor) == guard if guard is not None else _inputs(db, actor) == manifest
+    if guard is not None:
+        unchanged = _input_guard(db, actor) == guard
+    else:
+        current = _input_rows(db, actor, True)
+        unchanged = _inputs_from_records(db, actor, current.pop('_records')) == manifest
     require(unchanged, "STALE_INPUTS", "Inputs changed during the preview; preview again", 409)
     return result
 

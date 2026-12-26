@@ -194,7 +194,7 @@ class OpposingMaximum:
             kind = maximum['definition']['rule']['kind']
             self.excuses[id(maximum)] = maximum, limit_excuse(
                 self.data, maximum, QUOTA_DEVIATION_CODES['above_maximum'] if kind == 'block_quota' else LIMIT_CODES[kind],
-                self.data.get('_overlap_pairs') or self.data.get('_kept_overlap_pairs') or ())
+                self.capacity.overlap_pairs)
         return self.excuses[id(maximum)][1](row[0]['id'], row[1])
 
     def _credit(self, maximum, pid, shift, lo, hi):

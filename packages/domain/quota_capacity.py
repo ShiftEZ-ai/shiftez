@@ -6,10 +6,11 @@ from fractions import Fraction
 from functools import cached_property
 from zoneinfo import ZoneInfo
 
-from .assignment_override import limit_excuse
+from .assignment_override import has_override_reason, limit_excuse
 from .conditions import active_rules, counting_views, reported_rule_id
 from .draft_assignment_rules import LIMIT_CODES
 from .generation_scope import population_allows, selected_session_ids
+from .overlap import evaluate_overlaps
 from .recurrence import inactive
 from .time import aware, duration_hours, merge_intervals
 
@@ -73,6 +74,7 @@ class DutyCapacity:
                 if sid not in self.editable or self._preserve(shift, p):
                     self.kept.add((sid, pid))
                     fixed[pid].append((shift, p, aware(p['start']), aware(p['end'])))
+        self.fixed = fixed
         self.reserved = {pid: merge_intervals((a, b) for _, _, a, b in rows) for pid, rows in fixed.items()}
         self.fixed_days = {pid: workload_day_groups(rows, self.zone.key) for pid, rows in fixed.items()}
         self.policies = policies
@@ -98,6 +100,18 @@ class DutyCapacity:
         self.lead_roles = {}
         self.lead_eligibility = {}
         self.last_bound = {}
+
+    @cached_property
+    def overlap_pairs(self):
+        """Kept bookings that a typed reason cannot excuse, because they overlap other kept work. Auto-schedule hands over its own.
+
+        A clash with work that can still move proves nothing here, so the pairs of the check, which hold it, are not used."""
+        known = self.data.get('_kept_overlap_pairs')
+        if known is not None:
+            return known
+        typed = {pid: rows for pid, rows in self.fixed.items() if any(has_override_reason(p) for _, p, _, _ in rows)}
+        return {(row['shift_id'], row['person_id'])
+                for row in evaluate_overlaps(self.data, include_unavailability=False, commitments=typed)}
 
     @cached_property
     def excluded(self):
@@ -218,7 +232,7 @@ class DutyCapacity:
         if key not in self.budgets:
             rule = policy['definition']['rule']
             spend = []
-            excused = limit_excuse(self.data, policy, LIMIT_CODES[rule['kind']], self.data.get('_kept_overlap_pairs', ()))
+            excused = limit_excuse(self.data, policy, LIMIT_CODES[rule['kind']], self.overlap_pairs)
             day = lo.astimezone(self.zone).date()
             for shift, p, a, b in self.fixed_days.get(pid, {}).get(day, ()):
                 self.check()

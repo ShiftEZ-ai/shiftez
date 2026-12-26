@@ -251,6 +251,48 @@ def test_a_kept_booking_with_a_typed_reason_does_not_use_up_the_maximum(cause_da
     assert cause_of(data)[0]['code'] == 'maximum_below_minimum' and not feasible(data)
 
 
+@pytest.mark.parametrize('start, end, typed, excused', [
+    (13, 17, 'earlier', True), (13, 17, 'later', True), (11, 15, 'earlier', False), (11, 15, 'later', None)])
+@pytest.mark.parametrize('kind', ['day', 'week', 'duties', 'scheduled_hours'])
+def test_a_typed_reason_counts_in_the_proof_as_in_the_check(cause_data, kind, start, end, typed, excused):
+    """Two locked duties of 4 hours, one with a reason, and an open one. A reason does not excuse a duty that overlaps other work.
+
+    None: whatever the check says, the explanation, readiness and Auto-schedule say the same."""
+    data, pid = cause_data
+    sessions(data, *DAYS[:3])
+    first, second, third = data['shifts']
+    second.update(start=f'{DAYS[0]}T{start}:00:00+02:00', end=f'{DAYS[0]}T{end}:00:00+02:00')
+    day = DAYS[0] if kind == 'day' else DAYS[1]
+    third.update(start=f'{day}T17:00:00+02:00', end=f'{day}T21:00:00+02:00')
+    for shift in (first, second):
+        booked(data, pid, shift, locked=True)
+    (first if typed == 'earlier' else second)['participants'][0]['override_reason'] = 'Synthetic typed reason'
+    size, metric = (4, kind) if kind == 'scheduled_hours' else (1, 'duties')
+    quota(data, pid, metric=metric, amount=3 * size)
+    if kind in {'day', 'week'}:
+        cap, field = policy(data, {'kind': 'max_duties', 'maximum': 2, 'window': kind}, {'person_id': pid}, name='ceiling'), 'maximum'
+    else:
+        cap, field = limit(data, pid, 2 * size, metric=metric), 'amount'
+    cap['definition']['exception_allowed'] = True
+
+    # Where only one of the two duties fits, the check shows whether the reason leaves the other one out.
+    cap['definition']['rule'][field] = size
+    [found] = [f for f in evaluate(data)['findings'] if f['code'] in {'MAX_DUTIES', 'QUOTA_ABOVE_MAXIMUM'}]
+    left_out = found['severity'] == 'warning'
+    assert excused in {left_out, None}
+
+    # Where two fit, the open one is possible only if the reason leaves one out.
+    cap['definition']['rule'][field] = 2 * size
+    cause, _ = cause_of(data)
+    assert (cause['possible'] > 2 * size) == left_out
+    assert cause['code'] == ('capacity_short' if kind == 'day' else 'maximum_below_minimum') or left_out
+    assert (quota_shortfalls(data) == []) == left_out
+    # A locked double booking leaves only an incomplete plan, which comes as near to the minimum as the limits allow.
+    plan = generate(data, time_budget_seconds=10, workers=1, deterministic=True, diagnostic_proposal=True)
+    assert plan['status'] == 'candidate_with_gaps'
+    assert [(a['shift_id'], a['participant']['person_id']) for a in plan['additions']] == ([(third['id'], pid)] if left_out else [])
+
+
 def in_programme(data, pid, starts_on, ends_on):
     """The person is in a programme on these dates; the scope of that programme."""
     programme, department = uid('programme'), data['workspace']['department_id']

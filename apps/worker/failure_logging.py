@@ -9,12 +9,17 @@ from apps.api.db import is_transient_database_error
 from apps.api.errors import Problem
 
 
+def database_was_away(exc):
+    """No connection was free or the database could not be reached: it says nothing about the work itself."""
+    return isinstance(exc, PoolTimeout) or is_transient_database_error(exc)
+
+
 def failure_code(exc):
     """The code a stopped job stores: a refusal's own, DATABASE_UNAVAILABLE while the database cannot answer, else the
     exception's class name. Never SQLAlchemy's `code`: that is a link into its manual, and None on several classes."""
     if isinstance(exc, Problem):
         return exc.code
-    if (isinstance(exc, PoolTimeout) or is_transient_database_error(exc)
+    if (database_was_away(exc)
             # A statement or lock that ran out of time.
             or isinstance(exc, DBAPIError) and getattr(exc.orig, 'sqlstate', None) in {'57014', '55P03'}):
         return 'DATABASE_UNAVAILABLE'

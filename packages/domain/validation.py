@@ -16,7 +16,7 @@ from .participation import presence_intervals
 from . import leadership
 from .handover import handovers
 from .duty_runs import CODES as DUTY_RUN_CODES, evaluate_duty_run
-from .time import (configured_duration_matches, aware, duration_hours, duration_refusal, duty_minutes, local_clock, local_midnight, overlaps, parse_date, union_hours,
+from .time import (configured_duration_matches, aware, duration_hours, duration_refusal, duty_minutes, for_the_whole_duty, local_clock, local_midnight, overlaps, parse_date, union_hours,
                    within_duty_duration_limit, zone_info)
 from packages.contracts.schemas import (
     INTERNAL_CHECK_KEYS, TypeDefinition, WORKLOAD_COUNT_KINDS, requirement_key, safety_rule, validate_attributes,
@@ -498,7 +498,10 @@ def effective_issued_definition(issued, current, *, draft=False):
 
 def staffing_rows(data, shift, definition):
     """The staffing rows of a duty's stored definition, as every reader must see them on its own date (`time.duty_minutes`)."""
-    return duty_minutes(definition.get('requirements') or (), shift['start'], shift['end'],
+    rows = definition.get('requirements') or ()
+    if for_the_whole_duty(rows):  # most duties: neither their times nor the time zone matter
+        return rows
+    return duty_minutes(rows, shift['start'], shift['end'],
                         (data.get('organisation') or {}).get('timezone'), maximum_duration_minutes(definition))
 
 
@@ -1262,10 +1265,9 @@ def week_parts(data, policy, entries):
 
 
 def policy_applies(data, policy, person_id, shift, a, b):
-    sid = shift['id'] if shift is not None else None
+    day = None
     if shift is not None and COUNTED in shift:
         day, a, b = shift[COUNTED]
-        sid = sid, day
     cache = data.get('_policy_applies_cache')
     if cache is None:
         return _policy_applies(data, policy, person_id, shift, a, b)
@@ -1281,6 +1283,9 @@ def policy_applies(data, policy, person_id, shift, a, b):
     # at every trial. The solver asks about everyone everywhere once, where keeping them would only cost memory.
     if not entry[1] and not data.get('_policy_applies_people'):
         return _policy_applies(data, policy, person_id, shift, a, b)
+    sid = shift['id'] if shift is not None else None
+    if day is not None:
+        sid = sid, day
     key = (sid, a, b, person_id is None) if entry[1] else (sid, a, b, person_id)
     if key not in entry[2]:
         entry[2][key] = _policy_applies(data, policy, person_id, shift, a, b)

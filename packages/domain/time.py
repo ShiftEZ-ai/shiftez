@@ -244,13 +244,18 @@ def _repeated_time(start: datetime, end: datetime, zone: str) -> timedelta:
     return max(timedelta(0), start.astimezone(local).utcoffset() - end.astimezone(local).utcoffset())
 
 
+def for_the_whole_duty(rows) -> bool:
+    """No row begins later or ends earlier than the duty: there are no minutes to read, on any date."""
+    return all(row.get('to_minute') is None and not row.get('from_minute') for row in rows)
+
+
 def duty_minutes(rows: list[dict], start: datetime, end: datetime, zone: str, maximum_minutes: int) -> list[dict]:
     """Staffing and reserved rooms or equipment count minutes from the start of the duty. When the clocks go back during
     it, those minutes are times on the wall: a row that reaches the end on the wall lasts until the end, and later
     boundaries move with the clock. A time that comes twice means the first of its two moments, for the end of one row and
     the start of the next alike. Returns the rows with real minutes; any other duty gets its own rows back. Apply it once.
     `maximum_minutes` is the maximum of the definition that holds these rows."""
-    if all(row.get('to_minute') is None and not row.get('from_minute') for row in rows):
+    if for_the_whole_duty(rows):
         return rows
     if not zone:
         raise ValueError('Minutes of a duty need the time zone they are read in')

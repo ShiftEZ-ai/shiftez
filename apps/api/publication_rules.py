@@ -118,21 +118,28 @@ def checked_lists(snapshot):
 
 
 def bind_present_places(result, places):
-    """An operational check asks where a booked room lies today, up to the last area around it, and whether each of these is
-    in use. The rows of the areas keep all else as the draft had it."""
-    rows, fields = result.get('locations') or {}, ('parent_id', 'active', 'starts_on', 'ends_on')
+    """An operational check asks where a booked room lies today, up to the last area around it, whether each of these is in
+    use and by which hours it opens. The rows of the areas keep all else as the draft had it."""
+    rows, fields = result.get('locations') or {}, ('parent_id', 'calendar_id', 'active', 'starts_on', 'ends_on')
     result['locations'] = json_value({
         **{ident: row for ident, row in places.items() if ident not in rows},
         **{ident: {**row, **{key: places[ident].get(key) for key in fields}} if ident in places else row for ident, row in rows.items()}})
 
 
-def bind_issued_places(result, issued):
-    """A published rota is read with its rooms where they were when it was published: the kind of a room, the places around
-    it and the area of a pool. All else in a row is as it is today, its name too. `issued`: the publication's own rows."""
+def bind_issued_places(result, issued, today):
+    """The rules of a published rota count its rooms where they were when it was published: the kind of a room, the places
+    around it and the area of a pool. All else in a row is as it is today, its name too. `issued`: the publication's own rows.
+
+    What a duty itself needs of its room and pool is read `today`, like a person's leave and skills."""
+    from .workspace_baselines import moved_places
     for kind, fields in (('locations', ('location_type_id', 'parent_id')), ('resource_pools', ('location_id',))):
         rows = result.get(kind) or {}
         result[kind] = {**rows, **{ident: {**rows[ident], **{key: row[key] for key in fields if key in row}}
                                    for ident, row in (issued.get(kind) or {}).items() if ident in rows}}
+    if places := moved_places(result, today, result['workspace']['department_id']):
+        rows, around = result['locations'], {ident for room in places['rooms'].values() for ident in room['areas']}
+        result['locations'] = {**rows, **json_value({ident: today['locations'][ident] for ident in sorted(around - rows.keys()) if ident in today['locations']})}
+        result['_duty_places'] = {**places, 'published': True}
 
 
 def bind_issued_tags(result, people, live):
@@ -182,8 +189,6 @@ def bind_checked_lists(result, kept, *, operational, clinics=(), live=None):
     department = result['workspace']['department_id']
     lists = {kind: {**{ident: row for ident, row in (result.get(kind) or {}).items() if row.get('department_id', department) != department}, **rows}
              for kind, rows in lists.items()}
-    if 'places' in kept and not operational:
-        result['_duty_places'] = json_value(kept['places'])
     if 'working_days' in kept:
         days, calendars = json_value(kept['working_days']), (live or {}).get('operating_calendars') or {}
         services = result.get('services') or {}

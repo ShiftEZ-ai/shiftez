@@ -2163,7 +2163,7 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
                 .where(m.Publication.workspace_id == workspace.id)).one_or_none() or (None,) * 4
             issued = {'locations': locations, 'resource_pools': pools}
         if not operational:
-            bind_issued_places(result, issued)
+            bind_issued_places(result, issued, live_inputs if baseline is not None else dict(result))
             bind_issued_tags(result, named, (live_inputs or {}).get('tags'))
         elif baseline is not None:
             bind_present_places(result, live_inputs['locations'])

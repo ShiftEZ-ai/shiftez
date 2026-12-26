@@ -67,6 +67,7 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 94: a minimum for some weekdays or dates shrinks by the share of its own days that another line took over (#4754).
 # 94: with "Count: Each", what holds when a night starts is kept apart from what holds for all of it (#5085).
 # 95: work a rest limit does not concern no longer hides the duty it names (#4906).
+# 96: a duty keeps its times on the wall when the clocks change, for its length, staffing and equipment (#4621, #4981).
 # 96: a night over the week's end counts its hours in each week under that week's strength (#4751).
 # 96: an open draft holds every mandatory limit on today's lists, and continuity counts today's trainees (#4592).
 ENGINE_VERSION = "manual-core-96"

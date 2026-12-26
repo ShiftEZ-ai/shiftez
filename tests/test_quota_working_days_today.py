@@ -291,3 +291,22 @@ def test_every_way_to_size_a_part_of_a_period_is_decided_here():
     from packages.contracts.schemas import QuotaProrationBasis
     assert {name for name in BlockQuota.model_fields if 'prorat' in name} == SIZED_BY.keys()
     assert set(get_args(QuotaProrationBasis)) == {'department_days', 'rotation_weekdays', 'countable_session_days', 'eligible_duty_days'}
+
+
+@pytest.mark.parametrize('first', ['advice', 'a mandatory number'])
+def test_advice_and_a_mandatory_number_each_keep_their_own_dates(first):
+    """One report reads the same date condition twice: advice with the draft's date sets, a mandatory number with today's.
+    Whichever is read first must not answer for the other."""
+    from datetime import date
+    from packages.domain.conditions import safety_scope_inputs
+    from packages.domain.quotas import _date_reader
+
+    def dates(last):
+        return {'days': {'id': 'days', 'department_id': 'ours', 'name': 'Synthetic days', 'active': True, 'entries': [
+            {'id': 'entry', 'name': 'Synthetic days', 'first_day': '2026-10-05', 'last_day': last}]}}
+    draft = {'organisation': {'timezone': 'Europe/Berlin'}, 'workspace': {'department_id': 'ours', 'starts_on': '2026-10-04', 'ends_on': '2026-10-18'},
+             'people': {}, 'policies': [], 'date_sets': dates('2026-10-05'), '_current_safety_scope_inputs': {'date_sets': dates('2026-10-09')}}
+    read = {'advice': draft, 'a mandatory number': safety_scope_inputs(draft, {'_current_safety_scope': True})}
+    condition, cache = {'match': 'all', 'conditions': [{'field': 'date_set_ids', 'op': 'any', 'values': ['days']}]}, {}
+    answers = {name: _date_reader(read[name], condition, cache)(date(2026, 10, 7)) for name in sorted(read, key=lambda name: name != first)}
+    assert answers == {'advice': False, 'a mandatory number': True}

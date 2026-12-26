@@ -939,7 +939,8 @@ def _date_reader(data, conditions, cache):
     from .conditions import scope_applies
     if not conditions:
         return lambda day: True
-    known = cache.setdefault(('counts_on', json.dumps(conditions, sort_keys=True)), {})
+    # One report reads advice with the draft's date sets and a mandatory limit with today's: each keeps its own answers.
+    known = cache.setdefault(('counts_on', id(data.get('date_sets')), json.dumps(conditions, sort_keys=True)), {})
 
     def read(day):
         if day not in known:

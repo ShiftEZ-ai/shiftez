@@ -299,6 +299,7 @@ FORMATS_BY_WRITER = {
     "api/services/score_check_isolation:_main:fdopen": scoped("score_check_extraction_jobs"),
     "api/services/score_check_isolation:_main:open": platform("Isolated parser output sink"),
     "web/src/account_memory:KEY": platform("Remembered sign-in"),
+    "web/src/api:FIRST_READS": scoped("sessions"),
     "web/src/api:PENDING_STORE": scoped("command_receipts"),
     "web/src/api:ROTATED": platform("Browser session renewal signal"),
     "web/src/app:PHONE_CONTINUE": scoped("workspaces"),

@@ -5,7 +5,7 @@ import {BULK_COLLECTIONS,BULK_ITEM_KINDS,AUDIT_ACTION_CATALOGUE,WEB_KEPT_READS,U
 import {CONFIG_KINDS} from './config_kinds.js';
 import {plainFindings,refusalText} from './findings.js';
 import {plural,pluralWord} from './dom.js';
-import {track,setRetryAfresh,readTimeout,timedOutWords} from './loading.js';
+import {track,setRetryAfresh,readTimeout,timedOutWords,READ_TIMEOUT} from './loading.js';
 import {recordError,recordRequest,clearFeedbackContext} from './feedback_context.js';
 import {recoveryAccountKey} from './signin_recovery.js';
 
@@ -200,6 +200,7 @@ function notifySession<T>(listeners:Set<(value:T)=>void>,value:T){
 }
 function nextSession(){
   sessionGeneration++;
+  pageAhead.clear();firstReads=null;
   // A fresh account/session must not inherit which rotas an earlier '*' mark had already read.
   unconfirmedWildcardRead.clear();
   confirming=0;
@@ -330,6 +331,51 @@ async function projectionReady(path:string,busy:CatalogueUpdating,header:string|
     const t=window.setTimeout(end,catalogueRetryDelay(header??String(busy.retry_after_seconds),attempt));
     window.addEventListener('catalogue-changed',end);signal?.addEventListener('abort',end);});
 }
+/** The replies startup.ts asked for before this code was here, each taken once by the first ordinary read of its path.
+ *  The live baseline is the oldest of them, so whatever changed after any of them is news to the live updates that
+ *  follow (app.ts boot, onPulse). That holds only for the start they were asked for. */
+type EarlyReply={reply:Promise<Response>;at:number;answered:number;stop:AbortController};
+type EarlyReplies={cookies:string;taken:boolean;replies:Map<string,EarlyReply>};
+const earlyReplies=()=>(globalThis as {rotaEarly?:EarlyReplies}).rotaEarly;
+/** Lets go of every read asked ahead of its page: a start that is over or is made again, and a page that needs none. What
+ *  nobody takes also ends, as an unread answer would hold its connection. */
+export function endEarlyReads(){
+  pageAhead.clear();const early=earlyReplies();if(!early)return;
+  early.taken=true;early.replies.forEach(r=>r.stop.abort());early.replies.clear();
+}
+/** The one place that decides whether an early reply may still be used; in doubt none is, and the server is asked. Not
+ *  after anything was saved, forgotten or changed elsewhere (keptEpoch, which starts at 0), not when any left is older
+ *  than a read may take, and never for another session: only with the cookies they were asked with, and after a sign-in
+ *  or sign-out none but the public sign-in settings. */
+function earlyReply(path:string,signal?:AbortSignal|null):EarlyReply|null{
+  const early=earlyReplies();if(!early)return null;
+  early.taken=true;  // from the first read on the app asks
+  if(early.cookies!==document.cookie||(keptEpoch||sessionGeneration)&&path!=='/auth/config'
+    ||[...early.replies.values()].some(r=>Date.now()-r.at>=READ_TIMEOUT)){endEarlyReads();return null;}
+  const asked=early.replies.get(path);if(!asked)return null;
+  early.replies.delete(path);
+  // The asker's own limit or leaving ends it, as it ends a request of its own.
+  const stop=()=>asked.stop.abort(signal!.reason);
+  if(signal?.aborted)stop();else signal?.addEventListener('abort',stop,{once:true});
+  return asked;
+}
+/** What a start asks for before its first page is drawn, kept on this device for the same account at the same address:
+ *  startup.ts asks for it on the next start while the app's code is still loading. Addresses only (dates, ids, settings),
+ *  never an answer or typed text; forgotten with the account's other device memory (account_memory.ts). */
+const FIRST_READS='rota.first-reads',FIRST_READ_ADDRESSES=6;
+/** Not asked for ahead: the server refuses it once the draft has moved on, which the page knows only from the rota's own read. */
+const DRAFT_ONLY=/\/baseline\/refresh-preview$/;
+let firstReads:Set<string>|null=null;
+export function beginFirstReads(){firstReads=new Set();}
+export function endFirstReads(me:Me,address:string){
+  const reads=firstReads;firstReads=null;if(!reads?.size||[address,...reads].some(a=>/[?&]q=/.test(a)))return;  // no typed text
+  const account=JSON.stringify([me.identity_id,me.department.id,me.roles]),day=new Date().toDateString();
+  try{
+    const known=JSON.parse(localStorage.getItem(FIRST_READS)||'null');
+    const others=Object.entries(known?.account===account&&known.day===day?known.reads as Record<string,string[]>:{}).filter(([a])=>a!==address);
+    localStorage.setItem(FIRST_READS,JSON.stringify({account,day,reads:Object.fromEntries([...others.slice(1-FIRST_READ_ADDRESSES),[address,[...reads]]])}));
+  }catch{/* not kept: the app asks */}
+}
 async function sent<T>(path:string, options:RequestOptions, answered:(down:boolean|null,waiting?:boolean)=>void, catalogueAttempt=0,replayed=false,onSession?:SessionProbe):Promise<T> {
   const {question,page,...http}=options;
   const generation=sessionGeneration,reading=question||readMethod(http.method);
@@ -344,10 +390,12 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   // Kept in memory only, cleared on sign-out; nothing is written to the browser's disk cache.
   const cached=!options.method&&!onSession&&kept.get(path),epoch=keptEpoch;
   // A kept reply is as old as its question: one asked before a change made elsewhere can arrive after it, however slow.
-  const asked=Date.now();if(cached){if(cached.tag)headers.set('If-None-Match',cached.tag);kept.delete(path);kept.set(path,cached);}
+  const early=options.method||onSession?null:earlyReply(path,options.signal);
+  if(!options.method&&!onSession&&!['/api/me','/api/pulse'].includes(path)&&!DRAFT_ONLY.test(path))firstReads?.add(path);
+  const asked=early?.at??Date.now();if(cached){if(cached.tag)headers.set('If-None-Match',cached.tag);kept.delete(path);kept.set(path,cached);}
   let response:Response;
   const left=()=>{if(options.signal?.aborted)throw new ApiError('PAGE_LEFT','The page that asked for this was left.',0);};
-  try {response=await fetch(path,{...http,headers,credentials:'same-origin',cache:'no-store'});}
+  try {response=await (early?.reply??fetch(path,{...http,headers,credentials:'same-origin',cache:'no-store'}));}
   catch {
     if(!options.signal?.aborted)answered(true);
     requireSession(generation);left();
@@ -371,7 +419,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   // Only a save's outcome is kept past its session, never its reply.
   try{requireSession(generation,reading?undefined:response.ok?SAVE_OUTCOME.saved:response.status<500?SAVE_OUTCOME.refused:SAVE_OUTCOME.unknown);left();}
   catch(e){unread(response);throw e;}
-  recordRequest(response.headers.get('X-Correlation-ID'));noteServerTime(response.headers.get('X-Server-Time'));
+  recordRequest(response.headers.get('X-Correlation-ID'));noteServerTime(response.headers.get('X-Server-Time'),early?.answered||undefined);
   // maintenance: a projection being rebuilt (the rule catalogue after an approval) answers 202 {state:'updating'}: never data.
   if(response.status===202){const text=await response.text().catch(()=>'');let busy:CatalogueUpdating|null=null;
     try{const p=JSON.parse(text);if(p?.state==='updating')busy=p;}catch{/* not the envelope: read below as any 202 */}
@@ -1557,7 +1605,17 @@ export const SLOW_READ_MS=10_000;
 let slowBackground=0;
 export const updatingNow=()=>slowBackground>0&&!ownSavingNow()&&!confirming;
 const sayUpdating=()=>{if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('reads-updating',{detail:slowBackground>0}));};
+/** The first page's reads, asked beside the shared lists (app.ts boot) instead of after them. Each is an app read (the
+ *  first page change must not abort it) that the page takes once, so it is asked for once; one from before a change or
+ *  another session is not taken. */
+const pageAhead=new Map<string,{read:Promise<unknown>;epoch:number}>();
+export function readPageAhead(paths:string[]){
+  pageAhead.clear();
+  for(const path of paths){const ahead=background(path);ahead.catch(()=>{/* said by the card that takes it */});pageAhead.set(path,{read:ahead,epoch:keptEpoch});}
+}
 function read<T>(path:string,scope:'page'|'app',quiet=false,fresh=false):Promise<T>{
+  const ahead=scope==='page'?pageAhead.get(path):undefined;
+  if(ahead){pageAhead.delete(path);if(ahead.epoch===keptEpoch)return ahead.read as Promise<T>;}
   // A kept reply (keptReads) answers at once: no wait for the person, so never part of the opening's top bar.
   const shown=scope==='page'&&!fresh?keptReply<T>(path):null;if(shown)return shown;
   // The same read already on its way is shared across scopes: a page joins an app read (never aborted); an app read joins

@@ -1898,7 +1898,7 @@ def test_the_start_up_pulse_read_is_the_live_check_while_the_stream_is_up(client
     reload the account and every list); a minute after the start-up read it checks once, and once the stream has gone
     quiet it checks every 10 s again. boot's pulse handler and the tick are the compiled app's own."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    started = cut(source, r"background\('/api/pulse'\)\.then\((p => \{ if \(stale\(\)\).*?\} \}), \(\) => \{ \}\)\]\);")
+    started = cut(source, r"background\('/api/pulse'\)\.then\((p => \{ if \(stale\(\)\).*?\} \}), \(\) => \{ \}\);")
     tick = pulse_timer(source)
     got = node(r"""
 let now=1_000_000;const Date={now:()=>now};

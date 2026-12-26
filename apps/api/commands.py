@@ -17,13 +17,27 @@ from .schema import require_current_schema
 from .errors import Problem, require
 from .serialization import bulk_result_rows, compact_reply, json_value, without_round_evidence
 from .snapshots import snapshot_hash, fingerprint
-from .services import table_views, availability_patterns, request_batches
-from .services import duty_staffing, former_staff, staff_import
-from .services import planner_tools, catalogue, planning, policies, availability, access, imports, jobs, reviews, swaps, rule_catalogue
 from .services.common import scoped, expected, PROGRAMME_CATALOGUES, is_department_content_write
 
 
 log = logging.getLogger(__name__)
+
+
+def _load_command_services():
+    """Load command handlers only when a command path is actually used.
+
+    Several handlers import the CP-SAT compiler transitively. Keeping them out of
+    module import preserves the API's lightweight startup while retaining the
+    same shared module objects for every command request.
+    """
+    global table_views, availability_patterns, request_batches
+    global duty_staffing, former_staff, staff_import
+    global planner_tools, catalogue, planning, policies, availability, access
+    global imports, jobs, reviews, swaps, rule_catalogue
+    from .services import table_views, availability_patterns, request_batches
+    from .services import duty_staffing, former_staff, staff_import
+    from .services import planner_tools, catalogue, planning, policies, availability, access, imports, jobs, reviews, swaps, rule_catalogue
+
 
 ALL_ROLES = list(s.ROLE_NAMES)
 NON_SERIALIZED_COMMANDS = frozenset({"department_content.seen"})
@@ -71,6 +85,7 @@ def logged_command_kind(kind):
 
 
 def command_roles(command):
+    _load_command_services()
     kind = command.kind
     if duty_staffing.handles(kind, command.payload):
         if kind == 'rule.propose':
@@ -206,6 +221,7 @@ def require_workspace_command(db, actor, command):
 
 
 def dispatch(db, actor, command, settings, *, github_check=None, github_export=None):
+    _load_command_services()
     db.info['_draft_edit_action'] = command.kind
     require_workspace_command(db, actor, command)
     if command.kind == "department.create":
@@ -649,6 +665,7 @@ def authorize_command_context(actor, value, checked):
 
 def authorize_receipt(db, actor, receipt):
     """Historical outcome retrieval still requires current role and sensitive object access."""
+    _load_command_services()
     manifest = receipt.result.get("authorization_commands")
     checked = {}
     kind = receipt.command_kind
@@ -886,6 +903,7 @@ def _authorize_result(db, actor, kind, result, *, catalogue_kind=None):
 
 def receipt_result(kind, result, *, db=None, actor=None, settings=None, receipt=None):
     """Return safe receipt outcomes while retaining the original stored evidence."""
+    _load_command_services()
     if kind != 'generation.apply':
         result = without_round_evidence(result)
     if kind in {'notification.policy.update', 'notification.policy.undo',
@@ -962,6 +980,7 @@ def idempotency_hash_input(command):
 
 def _execute(engine, settings, token, csrf, idempotency_key, command, correlation_id, *,
              assignment_reply=False, prepared_edit=None, invite_guard=None, generation_step=None, deadline=None):
+    _load_command_services()
     require(idempotency_key is not None and 16 <= len(idempotency_key) <= 128
             and idempotency_key.isascii() and idempotency_key.isprintable(),
             "IDEMPOTENCY_KEY_REQUIRED", "Every write requires a 16–128 character Idempotency-Key", 428)

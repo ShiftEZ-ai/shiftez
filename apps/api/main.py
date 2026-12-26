@@ -73,7 +73,6 @@ from .services.schedule import in_force_snapshot
 from .services.planning import health, edit_availability, allowed_actions
 from .services import schedule
 from .services import notifications as notification_service
-from .services.policies import policy_impact, check_policy, duplicate_groups, policy_reach, rules_for_person, week_for_person
 from packages.domain.solver_rules import capability_catalogue, generation_manifest
 from .services import approved_rules, reviews, swaps, planner_tools, availability, operations as service_operations
 from .services import table_views, availability_patterns, independence, monitors
@@ -89,6 +88,36 @@ AUDIT_EXPORT_MAX = 50_000  # rows per decision-history CSV
 AUDIT_EXPORT_BATCH = 1_000  # rows read per short decision-history CSV transaction
 log = logging.getLogger("rota.api")
 INTERNAL_ERROR_MESSAGE = "Something went wrong. Quote the reference if you contact support."
+
+
+def policy_impact(*args, **kwargs):
+    from .services.policies import policy_impact as implementation
+    return implementation(*args, **kwargs)
+
+
+def check_policy(*args, **kwargs):
+    from .services.policies import check_policy as implementation
+    return implementation(*args, **kwargs)
+
+
+def duplicate_groups(*args, **kwargs):
+    from .services.policies import duplicate_groups as implementation
+    return implementation(*args, **kwargs)
+
+
+def policy_reach(*args, **kwargs):
+    from .services.policies import policy_reach as implementation
+    return implementation(*args, **kwargs)
+
+
+def rules_for_person(*args, **kwargs):
+    from .services.policies import rules_for_person as implementation
+    return implementation(*args, **kwargs)
+
+
+def week_for_person(*args, **kwargs):
+    from .services.policies import week_for_person as implementation
+    return implementation(*args, **kwargs)
 
 
 def _deferred_logout_cleanup(engine, browser, session_id, correlation_id):

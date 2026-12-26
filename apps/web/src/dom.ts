@@ -10,7 +10,7 @@ import {busy,dropOffPage,LIVE_CLEAR_MS,observeSize,retrying,say,READ_TIMEOUT,siz
 import {tableColumnMenus} from './table_menu.js';
 import {recordError,unisolated} from './feedback_context.js';
 import {PRIVATE} from './feedback_capture.js';
-import {WEEKEND_START_DEFAULT,WEEKEND_DAYS_DEFAULT,BULK_COLLECTIONS,CAPABILITIES,PERMISSIONS,ROLE_NAMES,ROLE_LABELS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS} from './generated.js';
+import {WEEKEND_START_DEFAULT,WEEKEND_DAYS_DEFAULT,CAPABILITIES,PERMISSIONS,ROLE_NAMES,ROLE_LABELS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS,PERSON_CODE_MAX} from './generated.js';
 import {staleFault} from './stale_bundle.js';
 import {brand,brandKnown,brandLogo,emblemImage} from './brand.js';
 const iconPaths = {
@@ -238,13 +238,12 @@ export function autoCode(displayName: string): string {
   return (given.length>=2 ? given[0][0]+given[1][0]+fam[0] : (given[0]||last)[0]+(fam[0]||'')+(fam[1]||'')).toUpperCase().replace(/[^\p{L}\p{N}]/gu,'');
 }
 /** The saved-code contract's length, so an automatic code is one a person could also save. */
-const CODE_MAX=BULK_COLLECTIONS.people.fields.short_code.schema.maxLength;
 /** Clash candidates in order: the base, a later family letter, a digit, then the first letter and a number as long as
  *  the contract allows (about 100,000 per initial). Lazy: a crowd of look-alike names costs only what it uses. */
 function* codeCandidates(base: string, fam: string) {
   const two = base.slice(0,2);
   yield base; for (const c of fam.slice(2)) yield two+c; for (const d of '23456789') yield two+d;
-  for (let n = 10; 1+String(n).length <= CODE_MAX; n++) yield base[0]+n;
+  for (let n = 10; 1+String(n).length <= PERSON_CODE_MAX; n++) yield base[0]+n;
 }
 /** Codes for a whole department: saved codes win, then automatic codes, with clashes resolved by using a later
  * family letter (Pavel Cooper RAL, Clara Lewis RAS) and, failing that, a number. */
@@ -2997,6 +2996,16 @@ const valueOf = (c: Control) => c instanceof HTMLInputElement && (c.type === 'ch
 const guarded = new WeakMap<HTMLElement,() => boolean>();
 /** Whether anything guarded on the page (a dialog, a popover, a side panel) holds unsaved changes. */
 export const guardedDirty = () => [...document.querySelectorAll<HTMLElement>('[data-guarded]')].some(root => guarded.get(root)?.());
+/** The press now handled opens a form whose code is still coming (lazy.ts). What it returns opens the form when that has
+ *  come: the control pressed is disabled by then and has lost the focus, and still counts as where the form was opened from. */
+let laterPress: Event | undefined, laterFrom: Element | null = null;
+export const openedLater = () => {
+  laterPress = (globalThis as {event?: Event}).event;
+  const from = globalThis.document?.activeElement ?? null;
+  return <R>(open: () => R): R => { laterFrom = from; try { return open(); } finally { laterFrom = null; } };
+};
+/** Where the form or panel now opening was opened from. */
+export const pressedFrom = () => (laterFrom?.isConnected && focusLost() ? laterFrom : document.activeElement) as HTMLElement | null;
 export function guard(root: HTMLElement, close: () => void, formsOnly = false) {
   const initial = new Map<Element, string>(), touched = new Set<Element>();
   let bar: HTMLElement | null = null, afterClose=close;
@@ -3022,7 +3031,7 @@ export function guard(root: HTMLElement, close: () => void, formsOnly = false) {
     const b = (e.target as Element).closest('button');
     // Opening a separate form (e.g. Add rank from a person's panel) is not an edit to this panel.
     const opened=document.activeElement?.closest('dialog[open],.dock-panel');
-    if(opened&&!root.contains(document.activeElement))return;
+    if(e===laterPress||opened&&!root.contains(document.activeElement))return;
     // A form's submit button ("Add location type") saves; pressing it, even when the browser refuses an empty form, is no edit.
     if (b && root.contains(b) && counts(b) && b.type !== 'submit' && (b.hasAttribute('aria-pressed') || /^(add|remove|move)\b/i.test(b.getAttribute('aria-label') || b.textContent?.trim() || ''))) touched.add(b);
   });

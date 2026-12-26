@@ -1248,7 +1248,7 @@ def test_full_browser_always_runs_for_protected_events_labels_and_non_backend_pa
     assert files_of(plan["browser"]) == {(path, "full") for path in browser_tests(recorded.tests)}
 
 
-def test_backend_only_critical_pr_saves_browser_shards_and_runtime_on_real_durations(repository, seed):
+def test_backend_only_critical_pr_saves_browser_shards_and_work_on_real_durations(repository, seed):
     all_python = {path for path in repository.tests if not ci_select_tests.is_browser(path)}
     all_browser = {path for path in repository.tests if ci_select_tests.is_browser(path)}
     needs = repository.needs(seed)
@@ -1257,8 +1257,8 @@ def test_backend_only_critical_pr_saves_browser_shards_and_runtime_on_real_durat
                             max_workers=ci_select_tests.FULL_WORKERS, target=packed, cores=4,
                             read=repository.text.__getitem__)
     full_browser_shards = len(full_plan["browser"])
-    full_browser_seconds = planned_work(full_plan["browser"])
-    assert full_browser_shards >= 40 and full_browser_seconds > 60_000
+    full_browser_weight = planned_work(full_plan["browser"])
+    assert full_browser_shards >= 40 and full_browser_weight > 60_000
 
     representative = {
         "packages/domain/fairness.py": sorted(p for p in all_browser if "fairness" in p),
@@ -1276,7 +1276,7 @@ def test_backend_only_critical_pr_saves_browser_shards_and_runtime_on_real_durat
                                   read=repository.text.__getitem__)
         assert files_of(narrow_plan["tests"]) == {(path, "full") for path in all_python}
         assert len(narrow_plan["browser"]) < full_browser_shards * 0.25
-        assert planned_work(narrow_plan["browser"]) < full_browser_seconds * 0.20
+        assert planned_work(narrow_plan["browser"]) < full_browser_weight * 0.20
 
 
 @pytest.mark.parametrize("variables,workers,target", [

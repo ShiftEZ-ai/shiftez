@@ -5819,8 +5819,6 @@ span.rc-strength{cursor:default}
 .rc-lp-body.is-readonly :is(input,textarea,select){border-color:transparent;background:transparent;box-shadow:none;resize:none;opacity:1;color:var(--ink);-webkit-text-fill-color:var(--ink)}
 .rc-lp-body.is-readonly .date-box{border-color:transparent;background:transparent;box-shadow:none}
 .rc-lp-body.is-readonly .date-box .date-open{display:none}
-/* The example in an empty date reads like the date itself once it is plain text. */
-.rc-lp-body.is-readonly .date-box ::placeholder{color:transparent;-webkit-text-fill-color:transparent}
 .rc-lp-body.is-readonly select{appearance:none;background-image:none}
 /* The popover scrolls inside when taller than the room above the footer: Keep and Cancel stay in view. */
 .rc-settings .rc-settings-actions{position:sticky;bottom:-12px;margin:0 calc(-1 * var(--space-3)) calc(-1 * var(--space-3));padding:var(--space-2) var(--space-3);background:var(--surface);border-top:1px solid var(--line)}

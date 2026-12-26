@@ -1728,9 +1728,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         const days=daysEditor(w),valid=validEditor(w),noteField=area('Note',initialNote,2);noteField.input.maxLength=500;
         for(const b of [...days.node.querySelectorAll<HTMLButtonElement>('button')])b.disabled=!s.editable;noteField.input.readOnly=!s.editable;
         const dates=[...valid.node.querySelectorAll<HTMLInputElement>('input')];for(const input of dates)input.readOnly=!s.editable;
-        // Read-only: an open end reads as words, not as an example to type.
-        if(!s.editable&&dates.length===2){dates[0].placeholder=dates[1].value?'From the start':'Always';dates[1].placeholder=dates[0].value?'Ongoing':'';
-          const arrow=valid.node.querySelector<HTMLElement>('.date-arrow');if(arrow)arrow.hidden=!dates[0].value&&!dates[1].value;}
+        if(!s.editable)datesAsWords(valid.node);
         read.push(()=>{w.weekdays=days.read();const v=valid.read();w.starts_on=v.starts_on;w.ends_on=v.ends_on;if(noteField.input.value!==initialNote)w.note=noteField.input.value;});
         function lineSettings():HTMLElement{
           const own=w.settings||{},rows=Object.entries(own).flatMap(([kind,v])=>Object.entries(v||{}).filter(([f])=>settingFields(kind,e,true).includes(f)).map(([f,x])=>({kind,f,x})));
@@ -2912,6 +2910,11 @@ function proposalNote(ctx:Context,e:Entry,names:Namer,refresh:()=>Promise<void>,
     el('div',{class:'rc-waiting-head'},el('strong',{},'Proposed change · waiting for approval'),el('span',{class:'grow'}),...actions),
     summary,table,settings||'',proposalReplaces(e,names),checked,who);
 }
+/** Two dates nobody can change here: an open end reads as words, not as an example to type. */
+function datesAsWords(node:HTMLElement){
+  const [from,to]=node.querySelectorAll<HTMLInputElement>('input'),arrow=node.querySelector<HTMLElement>('.date-arrow');if(!from||!to)return;
+  from.placeholder=to.value?'From the start':'Always';to.placeholder=from.value?'Ongoing':'';if(arrow)arrow.hidden=!from.value&&!to.value;
+}
 /** Proposed from the new page: the button that was pressed rests, so the focus goes on to what now waits, unless the person moved it meanwhile. */
 function toWaiting(){
   const now=document.activeElement,note=document.querySelector<HTMLElement>('.wr-rule .rc-waiting');
@@ -3441,6 +3444,7 @@ export function countFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,rea
   const days=field('Period days','number',w.period?.days??'',{min:1,max:366,step:1});
   const hint=el('small',{class:'hint rc-period-hint',role:'status'}),own=button('Put the maximum on a line of its own',()=>split?.(),'',{class:'link-button'});
   const {block,anchor,repeat}=countingWindowEditor({starts_on:w.period?.starts_on,ends_on:w.period?.ends_on,anchor_on:was.anchor_on,repeat:was.repeat});
+  if(!editable)datesAsWords(block.node);
   const warn=el('div',{class:'warn-text rc-count-end',role:'status'});
   warn.hidden=true;
   // Asked 300 ms after the last change; an older answer never paints over a newer one.

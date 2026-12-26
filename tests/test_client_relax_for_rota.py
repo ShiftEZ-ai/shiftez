@@ -39,11 +39,11 @@ const shown=(editable,dates)=>{const box=document.createElement('div');
   box.append(countFields(entry,{id:'l1',numbers:{max:{value:40}},measure:'scheduled_hours',period:{kind:'calendar_week',...dates}},editable,[]));
   const n=box.querySelectorAll('input').find(x=>x.getAttribute('placeholder')&&!['number','search'].includes(x.getAttribute('type')));
   assert.ok(n,'a date field is drawn');
-  return !n.closest('[hidden]');};
-assert.equal(shown(true,{}),true);
-assert.equal(shown(false,{}),false);
-assert.equal(shown(false,{starts_on:'2030-01-06'}),true);
-assert.equal(shown(false,{ends_on:'2030-02-02'}),true);
+  return n.closest('[hidden]')?null:box.querySelectorAll('input').filter(x=>x.getAttribute('type')!=='number').map(x=>x.value?'':x.getAttribute('placeholder')).filter(Boolean);};
+assert.equal(shown(true,{})[0].startsWith('e.g.'),true);
+assert.equal(shown(false,{}),null);
+assert.deepEqual(shown(false,{starts_on:'2030-01-06'}),['Ongoing']);
+assert.deepEqual(shown(false,{ends_on:'2030-02-02'}),['From the start']);
 """)
 
 

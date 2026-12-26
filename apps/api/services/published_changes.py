@@ -91,10 +91,6 @@ def change_list_owners(row):
         yield change['workspace_id']
 
 
-def has_active_changes(row):
-    return any(active_change(c) for c in row.changes)
-
-
 def publication_swap(workspace_id, publication_id):
     return select(m.SwapRequest.id).where(m.SwapRequest.workspace_id == workspace_id,
                                           m.SwapRequest.publication_id == publication_id)
@@ -106,10 +102,9 @@ def owns_publication_changes(db, workspace, publication):
         return True
     if db.scalar(publication_swap(workspace.id, publication.id)):
         return True
-    return (not row or not has_active_changes(row)) and (
-        getattr(workspace, 'base_publication_id', None) == publication.id
-        and getattr(workspace, 'archived_at', None) is None
-        and getattr(workspace, 'status', None) in schedule.LIVE)
+    return (getattr(workspace, 'base_publication_id', None) == publication.id
+            and getattr(workspace, 'archived_at', None) is None
+            and getattr(workspace, 'status', None) in schedule.LIVE)
 
 
 def _cover_policies(data, policies, department_id, shifts):

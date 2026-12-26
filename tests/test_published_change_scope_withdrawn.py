@@ -36,7 +36,7 @@ def test_undone_change_keeps_next_amendment_scope_and_no_list_fingerprint(reques
 
 
 @pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
-def test_foreign_active_change_keeps_full_amendment_check(request, database):
+def test_foreign_active_change_keeps_published_scope(request, database, monkeypatch):
     h = request.getfixturevalue(database)
     publication_id, shifts = issued(h)
     changed = change(h, publication_id, shifts[0])
@@ -47,6 +47,12 @@ def test_foreign_active_change_keeps_full_amendment_check(request, database):
         row = published_changes.change_list(db, publication_id)
         assert row.workspace_id == changed['workspace']['id'] != workspace.id
         assert any(c['status'] != 'withdrawn' for c in row.changes)
-        checked = planning.revalidate(db, workspace, store=False, include_internal=True)
+        captured = []
+        checked = planning.revalidate(db, workspace, data_out=captured, store=False, include_internal=True)
+        with monkeypatch.context() as no_list:
+            no_list.setattr(published_changes, 'change_list', lambda *args: None)
+            baseline_data = []
+            baseline = planning.revalidate(db, workspace, data_out=baseline_data, store=False, include_internal=True)
 
-    assert checked.get('scope') is None
+    assert checked.get('scope') == baseline.get('scope') == 'published_changes'
+    assert captured[0]['fingerprint'] == baseline_data[0]['fingerprint']

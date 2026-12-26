@@ -230,7 +230,7 @@ export function countSwitch(value:'together'|'each',set:(v:'together'|'each')=>v
 export const countHint=(each:boolean,noun:string)=>each?`each ${noun.replace(/s$/,'')} counted separately`:`all ${noun} counted together`;
 /** The one mark a table shows for a who or where that counts per value (nothing for the default, together). */
 export const eachMark=()=>el('span',{class:'cond-each-mark',role:'img','aria-label':'Counted for each','data-tip':'Counted for each'},icon('each'));
-export const hasEach=(t:Node|null|undefined):boolean=>!!t&&(t.count==='each'&&(isGroup(t)||!negativeOp(t.op))||isGroup(t)&&t.conditions.some(hasEach));
+export const hasEach=(t:Node|null|undefined):boolean=>!!t&&(t.count==='each'&&(isGroup(t)||t.op!=='none')||isGroup(t)&&t.conditions.some(hasEach));
 
 export type BuilderOptions={
   /** Offer "has all of" on person fields with several values each (rule lines). */allOf?:boolean;

@@ -1244,11 +1244,11 @@ export function groupings(ctx:Context,names:Namer,today:string){
   const named=(l:RuleLine)=>valuesOf(l.who).filter(v=>!negativeOp(v.op));
   const places=new Map((ctx.catalogues.locations||[]).map(r=>[r.id,r]));
   const top=(id:string)=>{let r=places.get(id),n=0;while(r?.parent_id&&places.has(r.parent_id)&&n++<20)r=places.get(r.parent_id);return r?labelOf(r):'No building';};
-  const facet=(tree:Conditions|null|undefined,keep:(x:{field:string;value:string;op:string})=>boolean,label:(x:{field:string;value:string;op:string})=>string,none:string):string|string[]=>{
+  const facet=(tree:Conditions|null|undefined,keep:(x:{field:string;value:string;op:string})=>boolean,label:(x:{field:string;value:string;op:string})=>string,none:string,excluded?:(values:{field:string;value:string;op:string}[])=>string|string[]):string|string[]=>{
     const values=valuesOf(tree).filter(keep);
     if(!values.length)return none;
     const positive=values.filter(x=>!negativeOp(x.op));
-    return positive.length?positive.map(label):[`Except ${values.map(label).join(', ')}`];
+    return positive.length?positive.map(label):excluded?excluded(values):[`Except ${values.map(label).join(', ')}`];
   };
   return {
     kind:(l:RuleLine)=>{const v=named(l);if(!l.who?.conditions.length)return 'Everyone';if(!v.length||l.who.conditions.some(c=>'conditions' in c))return 'Combined filters';if(tier(l)===3)return 'People';
@@ -1267,8 +1267,9 @@ export function groupings(ctx:Context,names:Namer,today:string){
       return ['Except '+v.map(x=>names.label(x.field,x.value)).join(', ')];
     },
     clinicType:(l:RuleLine)=>{if(!l.where)return 'All clinics';const services=new Map((ctx.catalogues.services||[]).map(r=>[r.id,r]));
-      return facet(l.where,x=>!!names.tag(x.value)||x.field==='service_ids'||x.field==='location_ids'||x.field==='assignment_type_ids',x=>names.tag(x.value)?names.label(x.field,x.value):x.field==='service_ids'?words(String(services.get(x.value)?.mode||'unspecified')):'Other places','All clinics');},
-    building:(l:RuleLine)=>facet(l.where,x=>x.field==='location_ids',x=>top(x.value),'No building'),
+      return facet(l.where,x=>!!names.tag(x.value)||x.field==='service_ids'||x.field==='location_ids'||x.field==='assignment_type_ids',x=>names.tag(x.value)?names.label(x.field,x.value):x.field==='service_ids'?words(String(services.get(x.value)?.mode||'unspecified')):'Other places','All clinics',()=> 'All clinics');},
+    building:(l:RuleLine)=>{const v=valuesOf(l.where).filter(x=>x.field==='location_ids');if(!v.length)return 'No building';const positive=v.filter(x=>!negativeOp(x.op));if(positive.length)return positive.map(x=>top(x.value));
+      const excluded=v.filter(x=>negativeOp(x.op));if(excluded.every(x=>!places.get(x.value)?.parent_id))return [`Except ${excluded.map(x=>top(x.value)).join(', ')}`];return 'No building';},
   };
 }
 export const levelOf=(l:RuleLine&LineNumbers,applied?:AppliedLine)=>{

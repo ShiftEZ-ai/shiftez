@@ -200,7 +200,8 @@ def test_line_facets_keep_positive_groups_and_whole_exclusion_labels(client_modu
             ],
             memberships: [],
             locations: [
-              {id:'l1',name:'Ward, East',parent_id:null},
+              {id:'l1',name:'Room, East',parent_id:'b1'},
+              {id:'b1',name:'Building A',parent_id:null},
               {id:'l2',name:'Ward West',parent_id:null},
             ],
           }
@@ -225,19 +226,24 @@ def test_line_facets_keep_positive_groups_and_whole_exclusion_labels(client_modu
         const onlyBuildingExcluded = line(null, {match:'all',conditions:[
           {field:'location_ids',op:'none',values:['l1']},
         ]});
+        const rootBuildingExcluded = line(null, {match:'all',conditions:[
+          {field:'location_ids',op:'none',values:['b1']},
+        ]});
         console.log(JSON.stringify({
           positiveTag:g.tags(positiveTag), onlyTagExcluded:g.tags(onlyTagExcluded),
           onlyClinicExcluded:g.clinicType(onlyClinicExcluded),
           positiveBuilding:g.building(positiveBuilding), onlyBuildingExcluded:g.building(onlyBuildingExcluded),
+          rootBuildingExcluded:g.building(rootBuildingExcluded),
         }));
         """,
     )
     assert got == {
         'positiveTag': ['#Night'],
         'onlyTagExcluded': ['Except #Tag, urgent'],
-        'onlyClinicExcluded': ['Except Outpatient'],
+        'onlyClinicExcluded': 'All clinics',
         'positiveBuilding': ['Ward West'],
-        'onlyBuildingExcluded': ['Except Ward, East'],
+        'onlyBuildingExcluded': 'No building',
+        'rootBuildingExcluded': ['Except Building A'],
     }
 
 

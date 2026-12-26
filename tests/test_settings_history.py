@@ -516,7 +516,17 @@ def test_an_old_entry_is_undone_safely_after_someone_else_saved(h, section):
     assert {field: sides[1] for field, sides in now.items() if field in wanted} == {field: sides[1] for field, sides in wanted.items()}
 
 
-def synthetic_saves(h, count, *, kind, at, step=timedelta(0)):
+def turned(index):
+    """One switch turned forth and back."""
+    return {'names_default': 'short' if index % 2 else 'full'}
+
+
+def own_look(index):
+    """The same switch, and a value no other save has."""
+    return {**turned(index), 'honorifics': [f'S{index}']}
+
+
+def synthetic_saves(h, count, *, kind, at, step=timedelta(0), look=turned):
     """Older saves written straight into the immutable log, as `count` real ones would have left them; ids are random, so
     they say nothing about the order. Display saves get their version too. Returns the version ids, oldest first."""
     from apps.api.services.common import record
@@ -527,13 +537,14 @@ def synthetic_saves(h, count, *, kind, at, step=timedelta(0)):
         common = {'department_id': department.id, 'actor_id': h.seed['identities']['admin'], 'reason': REASON}
         for index in range(count):
             moment = at + step * index
-            style = {**(department.display_settings or {}), 'names_default': 'short' if index % 2 else 'full'}
+            style = {**(department.display_settings or {}), **look(index)}
             versions.append({**common, 'id': ids[index], 'revision': index + 1, 'definition': style, 'created_at': moment,
                              'previous_id': ids[index - 1] if index else None})
             rows.append({**common, 'id': str(uuid4()), 'kind': kind, 'object_id': department.id, 'object_revision': index + 1,
                          'snapshot': {**snapshot, 'swap_open_offer_cap': index + 1, 'display_settings': style}, 'created_at': moment + step / 2})
         if kind == 'department_display':
             db.execute(insert(m.DisplaySettingsVersion), versions)
+            department.display_settings = versions[-1]['definition']  # the last save is what is in force
         db.execute(insert(m.DefinitionHistory), rows)
         department.revision = count + 1
     return ids
@@ -688,7 +699,7 @@ def test_a_page_reads_only_the_display_versions_it_needs_however_many_there_are(
     from sqlalchemy import event
     h = on_each
     count = 4000
-    ids = synthetic_saves(h, count, kind='department_display', at=datetime(2026, 1, 5, 9, tzinfo=timezone.utc), step=timedelta(seconds=10))
+    ids = synthetic_saves(h, count, kind='department_display', at=datetime(2026, 1, 5, 9, tzinfo=timezone.utc), step=timedelta(seconds=10), look=own_look)
     with transaction(h.app.state.engine) as db:
         rows = db.execute(select(m.DefinitionHistory.id, m.DefinitionHistory.object_revision).where(
             m.DefinitionHistory.kind == 'department_display')).all()
@@ -1043,3 +1054,51 @@ def test_the_first_scoring_version_without_one_before_offers_nothing(h):
     restorable_saves(h, 'auto_schedule', [44], [datetime(2026, 1, 5, 9, tzinfo=timezone.utc)])
     saved = next(entry for entry in entries(h, section='auto_schedule') if 'scoring.weights.fairness' in said(entry))
     assert said(saved)['scoring.weights.fairness'][1] == 44 and not saved.get('undo') and not saved.get('no_restore')
+
+
+@pytest.mark.parametrize('limit', [3, 30])
+def test_a_switch_turned_forth_and_back_offers_no_way_to_what_is_in_force(on_each, limit):
+    """The latest save is taken back. An older one that left exactly what is in force offers nothing, on every page."""
+    h = on_each
+    ids = synthetic_saves(h, 20, kind='department_display', at=datetime(2026, 1, 5, 9, tzinfo=timezone.utc), step=timedelta(seconds=10))
+    listed = [entry for entry in every_page(h, 'names', limit) if entry['changes']]
+    offers = [(undo['payload']['version_id'], undo['latest']) if (undo := entry.get('undo')) else None for entry in listed]
+    assert offers == [(ids[18], True), *((ids[n], False) if n % 2 == 0 else None for n in range(18, 0, -1))]
+    assert not any(entry.get('no_restore') for entry in listed)
+
+
+def test_the_latest_change_far_below_other_saves_keeps_a_way_back(on_each, monkeypatch):
+    """Other pages saved into the same store since, more often than the versions one request looks through. Read from the
+    top, the save is taken back. A page that starts at it can not tell, and offers its own version: that changes nothing."""
+    h = on_each
+    save(h, swap_open_offer_cap=7)
+    made = [display(h, whereabouts={'area_share': area, 'max_areas': 2})['version_id'] for area in (41, 42)]
+    monkeypatch.setattr(settings_history, 'BATCH', 3)
+
+    def offers():
+        """The latest page display save as the first page has it, and as a page that starts at it."""
+        top = next(entry for entry in entries(h, section='display') if entry['changes'])
+        below = h.get('admin', f"{PATH}?section=display&cursor={on_from({0: top['id']})}")['entries'][0]
+        assert below['id'] == top['id']
+        return [(entry['undo']['payload']['version_id'], entry['undo']['latest']) for entry in (top, below)]
+    assert offers() == [(made[0], True)] * 2
+    for step in range(5):
+        save(h, print_min_scale=round(.6 + step / 100, 2))
+    assert offers() == [(made[0], True), (made[1], False)]
+    below = h.get('admin', f"{PATH}?section=display&cursor={on_from({0: entries(h, section='display')[0]['id']})}")['entries'][0]
+    redo(h, 'admin', below['undo'])
+    assert in_force(h, 'display') == 42
+
+
+@pytest.mark.parametrize('section,model', [('notifications', m.NotificationPolicyVersion), ('scheduling_groups', m.PlanningSettingsVersion)])
+def test_a_latest_version_that_names_none_before_it_offers_no_undo(on_each, section, model):
+    """Nothing says what to go back to: no Undo, and the page opens."""
+    h, (a, b) = on_each, WAYS[section]
+    for value in (a, b, a):
+        write(h, section, value)
+    last, other = stored(h, model)[-1], stored(h, model)[-2].definition
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(model(department_id=h.seed['department_id'], actor_id=h.seed['identities']['admin'], reason=REASON,
+                     definition=other, revision=last.revision + 1, previous_id=None))
+    latest, older = [entry for entry in entries(h, section=section) if entry['changes']][:2]
+    assert not latest.get('undo') and (older['undo']['payload']['version_id'], older['undo']['latest']) == (last.id, False)

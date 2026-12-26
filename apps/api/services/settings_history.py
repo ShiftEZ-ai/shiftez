@@ -251,21 +251,35 @@ class _Versions:
         self.held, self.sought = self._below(None), False
         self.top = self.held
         self.latest = self.held[0][0] if self.held else None
+        self.settled = False  # whether the latest change is among the saves read so far
 
     @cached_property
-    def changed(self):
-        """The version that brought what is in force, or None. Undo goes back to the one before it; the versions after it
-        changed something else, or nothing. None is before the first version of all, and SCAN of them are looked through."""
-        found, rows = None, self.top
-        for _ in range(SCAN // BATCH):
-            for row, _held in rows:
-                if (part := self.part(row.definition)) != self.now:
-                    return found if part is not None else None
-                found = row
-            if len(rows) < BATCH:
-                break
-            rows = self._below(rows[-1][0].revision)
-        return None
+    def lately(self):
+        """The newest versions that hold what is in force, by id, and whether that is all of them up to the last change."""
+        held = set()
+        for row, _ in self.top:
+            if self.part(row.definition) != self.now:
+                return held, True
+            held.add(row.id)
+        return held, len(self.top) < BATCH
+
+    def way_back(self, was, part, version, first):
+        """What a save offers: (the version it made, whether it is the latest change, to be taken back), or None. `was` and
+        `part` are what it found and left behind, `first` whether the newest save of all was read. No version: not found.
+
+        Saves are read newest first, so the first change that left what is in force is the latest one. A page that starts
+        further down asks the newest versions; where they do not reach that far, the save's own version is offered, which
+        changes nothing if it is in force."""
+        if part != self.now:
+            self.settled = True
+            return version if part is not None else None, False
+        if self.settled or was == part:
+            return None
+        held, complete = self.lately
+        if first or version and version.id in held:
+            self.settled = True
+            return (version, True) if version is None or version.previous_id and was is not None else None
+        return None if complete or version is None else (version, False)
 
     def _below(self, revision, count=1):
         query = self.query if revision is None else self.query.where(self.key < revision)
@@ -320,11 +334,10 @@ def _restore(kind, version, latest, expected_revision, *, target_id=None, **payl
             'payload': {'version_id': version.previous_id if latest else version.id, **payload}, 'target_id': target_id}
 
 
-def _way_back(kept, row, kind, **more):
-    """What a save that is a version of its own offers: nothing where it holds what is in force, unless it brought it."""
-    if kept.part(row.definition) != kept.now:
-        return _restore(kind, row, False, kept.latest.revision, **more)
-    return _restore(kind, row, True, kept.latest.revision, **more) if kept.changed and kept.changed.id == row.id else None
+def _way_back(kept, row, older, first, kind, **more):
+    """What a save that is a version of its own offers."""
+    version, latest = kept.way_back(kept.part(older.definition if older else {}), kept.part(row.definition), row, first) or (None, False)
+    return version and _restore(kind, version, latest, kept.latest.revision, **more)
 
 
 def _department(db, actor, sections, start):
@@ -346,21 +359,11 @@ def _department(db, actor, sections, start):
         """The version this save made."""
         return kept.made_by(kept.settings(row.snapshot.get(SNAPSHOT_KEY[kept.model])), row.created_at)
 
-    def brought(row, version):
-        """Whether this save made the version that brought what is in force: no later one of its kind is as close to it."""
-        gap = abs(row.created_at - version.created_at)
-        return db.scalar(select(h.id).where(h.department_id == actor.department_id, h.kind == row.kind, h.object_id == row.object_id,
-                                            h.object_revision > row.object_revision,
-                                            h.created_at.between(version.created_at - gap, version.created_at + gap)).limit(1)) is None
-
-    def back(kind, row, version, kept, expected_revision):
-        if kept.part(row.snapshot.get(SNAPSHOT_KEY[kept.model])) == kept.now:
-            # It holds what is in force: only the save that brought it has something to take back.
-            brings = kept.changed
-            return {'undo': _restore(kind, brings, True, expected_revision, target_id=department.id)} if brings and brought(row, brings) else {}
-        if version is None:
-            return {'no_restore': True}
-        return {'undo': _restore(kind, version, False, expected_revision, target_id=department.id)}
+    def back(kind, before, row, version, kept, expected_revision):
+        was, part = (kept.part(side.get(SNAPSHOT_KEY[kept.model])) for side in (before, row.snapshot))
+        if (offer := kept.way_back(was, part, version, start is None)) is None:
+            return {}
+        return {'undo': _restore(kind, *offer, expected_revision, target_id=department.id)} if offer[0] else {'no_restore': True}
 
     # Every kind shares the department's counter, so the save before may be of another kind: all are read.
     for spot, row, older in _by_revision(db, h, actor, start, kinds=tuple(DEPARTMENT_KINDS), object_id=actor.department_id):
@@ -379,11 +382,12 @@ def _department(db, actor, sections, start):
             continue
         changes = _department_changes(before, row.snapshot, touched, defaults)
         entry = _entry(row, changes)
-        if changes and row.kind == 'department_display':
-            entry |= back('department.display.restore', row, display, kept, department.revision)
+        if row.kind == 'department_display':
+            offer = back('department.display.restore', before, row, display, kept, department.revision)
+            entry |= offer if changes else {}  # a change of another section counts for the order only
         elif any(change['field'].startswith(('scoring.weights', 'scoring.strengths')) for change in changes):
             kept = kept_of(m.ScoreSettingsVersion, _scoring, _scoring)
-            entry |= back('score.settings.rollback', row, version_of(row, kept), kept, kept.latest.revision if kept.latest else None)
+            entry |= back('score.settings.rollback', before, row, version_of(row, kept), kept, kept.latest.revision if kept.latest else None)
         yield spot, entry
 
 
@@ -440,7 +444,7 @@ def _notifications(db, actor, sections, start):
 
     def build(row, older):
         return _entry(row, _changes('notifications', side(older.definition), side(row.definition)), undo=_way_back(
-            kept, row, 'notification.policy.undo', department_id=actor.department_id)) if older else None
+            kept, row, older, start is None, 'notification.policy.undo', department_id=actor.department_id)) if older else None
     yield from _versions(db, actor, model, start, build)
 
 
@@ -456,7 +460,7 @@ def _planning(db, actor, sections, start):
 
     def build(row, older):
         return _entry(row, _changes('scheduling_groups', whole(older.definition if older else {}), whole(row.definition)),
-                      undo=_way_back(kept, row, 'planning.settings.rollback'))
+                      undo=_way_back(kept, row, older, start is None, 'planning.settings.rollback'))
     yield from _versions(db, actor, model, start, build)
 
 

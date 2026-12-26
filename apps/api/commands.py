@@ -19,7 +19,7 @@ from .serialization import bulk_result_rows, compact_reply, json_value, without_
 from .snapshots import snapshot_hash, fingerprint
 from .services import table_views, availability_patterns, request_batches
 from .services import duty_staffing, former_staff, staff_import
-from .services import planner_tools, catalogue, planning, policies, availability, access, imports, jobs, reviews, swaps, rule_catalogue
+from .services import billing, planner_tools, catalogue, planning, policies, availability, access, imports, jobs, reviews, swaps, rule_catalogue
 from .services.common import scoped, expected, PROGRAMME_CATALOGUES, is_department_content_write
 
 
@@ -31,6 +31,8 @@ COMMAND_PERMISSIONS = {
     "department.create": "department.create",
     "branding.update": "branding.configure",
     "branding.undo": "branding.configure",
+    "billing.plan.save": "billing.plans",
+    **dict.fromkeys(("billing.plan.choose", "billing.subscription.end", "billing.subscription.resume"), "billing.manage"),
     **{kind: kind for kind in s.BULK_ITEM_KINDS},
     **dict.fromkeys(('workspace.archive', 'workspace.restore', 'workspace.delete_draft'), 'workspace.archive'),
     **dict.fromkeys(('score.settings', 'score.settings.rollback'), 'planning.configure'),
@@ -134,7 +136,8 @@ def command_roles(command):
         return ['approver']
     if kind == "account.end_other_sessions":
         return ALL_ROLES
-    if kind in {'department.settings', 'department.display', 'department.display.restore', 'department.sessions'} or kind.startswith('account.'):
+    if kind in {'organisation.settings', 'department.settings', 'department.display', 'department.display.restore',
+                'department.sessions'} or kind.startswith('account.'):
         return ['admin']
     if kind.startswith("planner_view."):
         return sorted(planner_tools.PLANNER_ROLES)
@@ -286,7 +289,7 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
         return catalogue.update_relationship_dates(db, actor, command)
     if command.kind == 'email.settings':
         from .services import email_settings
-        return email_settings.save(db, actor, command)
+        return email_settings.save(db, actor, command, settings)
     if command.kind in {'email.microsoft.connect', 'email.microsoft.disconnect'}:
         from .services import mailboxes
         s.Decision.model_validate(command.payload)
@@ -346,6 +349,9 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
     if kind == "session.revoke":
         from .services import person_accounts
         return person_accounts.revoke(db, actor, command, settings)
+    if kind == 'organisation.settings':
+        from .services import organisation_settings
+        return organisation_settings.change(db, actor, command)
     if kind == 'department.settings':
         return access.department_settings(db, actor, command, settings)
     if kind in {'score.settings', 'score.settings.rollback'}:
@@ -354,6 +360,8 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
     if kind in {'branding.update', 'branding.undo'}:
         from .services import branding
         return branding.change(db, actor, command)
+    if kind.startswith('billing.'):
+        return billing.command(db, actor, command)
     if kind in {'department.display', 'department.display.restore'}:
         return access.display_settings(db, actor, command)
     if kind == 'department.sessions':
@@ -399,6 +407,8 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
         return availability_patterns.end(db, actor, command)
     if kind == "table_view.set_default":
         return table_views.set_default(db, actor, command)
+    if kind == "table_view.set_tabs":
+        return table_views.set_tabs(db, actor, command)
     if kind in {"table_view.create", "table_view.update", "table_view.delete"}:
         return table_views.view_command(db, actor, command)
     if kind == "agent_grant.revoke":
@@ -489,7 +499,9 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
         return cancel_occurrence(db, actor, command)
     if kind == "series.expand":
         return planning.expand_series(db, actor, command)
-    if kind in {"workspace.validate", "workspace.submit", "workspace.approve", "workspace.publish", "workspace.reopen"}:
+    if kind == "workspace.reopen":
+        return planning.reopen(db, actor, command)
+    if kind in {"workspace.validate", "workspace.submit", "workspace.approve", "workspace.publish"}:
         return planning.lifecycle(db, actor, command)
     if kind == "policy.create":
         return policies.create_policy(db, actor, command)
@@ -793,14 +805,21 @@ def _authorize_request_results(db, actor, results):
                 "FORBIDDEN", "This request is outside your current authority", 403)
 
 
+ROLE_CHANGES = {'role.grant', 'role.restore', 'role.revoke'}
+
+
 def _authorize_result(db, actor, kind, result, *, catalogue_kind=None):
     """Single and nested receipts keep the command's current sensitive-object authority checks."""
     if kind in {'branding.update', 'branding.undo'}:
         from .services import branding
-        branding.require_editor(actor)
-    if kind in {'role.grant', 'role.restore', 'role.revoke'}:
+        branding.require_editor(db, actor)
+    if kind == 'organisation.settings':
+        from .services import organisation_settings
+        organisation_settings.require_editor(db, actor)
+    if kind in ROLE_CHANGES:
         from .services.access import require_role_change
-        require_role_change(db, actor, result['record']['role'], grant=kind != 'role.revoke')
+        from .services.organisation_settings import acting_in
+        require_role_change(db, acting_in(db, actor, result['record']['department_id']), result['record']['role'], grant=kind != 'role.revoke')
     if kind == 'timeline.rotation':
         from .services import timeline_commands
         timeline_commands.authorize_result(db, actor, result)
@@ -909,7 +928,7 @@ def receipt_result(kind, result, *, db=None, actor=None, settings=None, receipt=
         if kind == 'workspace.approve':
             from .services.workspace_detail import approval_reply
             result = approval_reply(db, actor, result)
-        result = former_staff.of_job_reply(db, actor, result)
+        result = former_staff.of_reply(db, actor, former_staff.of_job_reply(db, actor, result))
     if db is not None and kind.startswith('swap.'):
         result = swaps.read_command_result(actor, result)
     if db is not None and kind == 'timeline.rotation':
@@ -1205,6 +1224,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         db.info.pop("self_approved", None)  # a retried attempt starts clean
         db.info.pop("entered_on_behalf_by", None)
         db.info.pop("one_time_link", None)
+        db.info.pop("audit_changes", None)
         db.info["correlation_id"] = correlation_id
         db.info['_assignment_reply'] = assignment_reply
         if assignment_reply and command.kind == 'shift.update':
@@ -1301,7 +1321,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                for kind in [command.kind, *authorization_kinds]):
             from .services import mailboxes
             db.flush()
-            mailboxes.prune(db, settings)
+            mailboxes.prune_organisation(db, actor, settings)
         conditional_cancel_missed = command.kind == 'job.cancel' and result.get('cancelled') is False
         changes = (None if conditional_cancel_missed else
                    live.command_changes(command.kind, command.payload, result, target_id=command.target_id))
@@ -1313,6 +1333,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         # recovery path, while no writer emits an unscoped invalidation.
         for change in changes or ():
             live.signal(db, actor.department_id, **change, command=idempotency_key, writer_id=actor.identity_id)
+            if command.kind in ROLE_CHANGES and result['record']['department_id'] != actor.department_id:
+                live.signal(db, result['record']['department_id'], **change, writer_id=actor.identity_id)
         changed_department.append((actor.department_id, changes))
         result["receipt_id"] = receipt_id
         if generation_step is not None:
@@ -1391,11 +1413,14 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             made = {'id': (result.get('group') or {}).get('group_id')}
         if command.kind == 'department.create':
             made = result['department']
+        if command.kind.startswith('billing.'):
+            made = result.get('record') or result['subscription']
         if command.kind.startswith('planning.settings') or command.kind == 'department.leave_balance_settings':
             made = {'id': actor.department_id}
         listed = command.payload.get("catalogue")
         from .services.audit_log import command_event
         db.flush()
+        billing.require_room(db, actor)
         automatic_check = command.payload.get('automatic') is True and (command.kind == 'workspace.validate'
             or command.kind == 'job.create' and command.payload.get('kind') == 'validation')
         # The grant service already writes a single audit event for its actual revocation.
@@ -1407,7 +1432,9 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                 target_id = made.get('id')
             else:
                 target_id = command.target_id or made.get('id')
-            event = command_event(db, command.kind, result, department_id=actor.department_id,
+            # A role given or removed in another department is that department's event.
+            where = result['record']['department_id'] if command.kind in ROLE_CHANGES else actor.department_id
+            event = command_event(db, command.kind, result, department_id=where,
                                 actor_id=actor.identity_id, target_id=target_id, reason=reason,
                                 detail={"receipt_id": receipt_id, 'input_changes': list(db.info.get('_input_changes', {}).values()), "payload_fields": sorted(
                                     key for key in command.payload if key != "token" or command.kind != "integration.github.connect"),
@@ -1442,6 +1469,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                                                           if command.kind == 'date_set.copy_next_year' else {}),
                                                        **({"leave_balance_overdrawn": True} if result.get("leave_balance_overdrawn") else {}),
                                                        **({"self_approved": used} if (used := db.info.pop("self_approved", None)) else {}),
+                                                       **({"changes": changes} if (changes := db.info.pop("audit_changes", None)) else {}),
                                                        **({"sign_in_store_synced": synced}
                                                           if (synced := db.info.pop("sign_in_store_synced", None)) is not None
                                                           else {}),

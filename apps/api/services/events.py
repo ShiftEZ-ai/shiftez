@@ -16,6 +16,7 @@ from packages.domain.recurrence import MAX_PREVIEW_DAYS, expand
 from packages.domain.time import aware, local_midnight
 from . import audiences, event_delivery, tags
 from .common import bump_inputs, expected, history, history_many, scoped
+from .organisation_pause import not_paused
 
 log = logging.getLogger(__name__)
 
@@ -439,18 +440,25 @@ def rsvp(db, actor, command):
     return {'receipt': record(receipt)}
 
 
-def reconcile(db, *, pending_only=False):
-    """Extend event windows and reconcile near-term audiences once per department-local day."""
-    departments = list(db.scalars(select(m.Department).where(select(m.Event.id).where(
-        m.Event.department_id == m.Department.id).exists())))
+def _with_events(*where):
+    return select(m.Department).where(not_paused(m.Department.id), select(m.Event.id).where(
+        m.Event.department_id == m.Department.id).exists(), *where)
+
+
+def _unchecked(db, department):
+    day = m.now().astimezone(ZoneInfo(db.get(m.Organisation, department.organisation_id).timezone)).date()
+    return department.events_checked_on is None or department.events_checked_on < day
+
+
+def unreconciled(db):
+    """The organisations whose events have not been checked today."""
+    return {department.organisation_id for department in db.scalars(_with_events()).all() if _unchecked(db, department)}
+
+
+def reconcile(db, organisation_id):
+    """Extend an organisation's event windows and reconcile near-term audiences once per department-local day."""
     changed = set()
-    for department in departments:
-        if pending_only:
-            zone = db.get(m.Organisation, department.organisation_id).timezone
-            day = m.now().astimezone(ZoneInfo(zone)).date()
-            if department.events_checked_on is None or department.events_checked_on < day:
-                return True
-            continue
+    for department in list(db.scalars(_with_events(m.Department.organisation_id == organisation_id))):
         department_id = department.id
         try:
             with db.begin_nested():

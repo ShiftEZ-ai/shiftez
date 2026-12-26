@@ -3,11 +3,10 @@
  *  (setDetailsSource), the lists this reader has, and the rule catalogue where they may look rules up. Nothing here
  *  decides who matches a rule or whether a session is covered: a rule line is listed because it names the record, and a
  *  session's places and problems come from the rota's last check. */
-import {bidi,button,colourOf,departmentToday,el,emptyLine,formatDay,formatTime,icon,labelOf,plural,rankColour,toLocal,typeColour,weekOrder,WEEKDAYS,type Child} from './dom.js';
+import {CAPABILITY,bidi,button,colourOf,departmentToday,el,emptyLine,formatDay,formatTime,icon,labelOf,plural,rankColour,toLocal,typeColour,weekOrder,WEEKDAYS,type Child} from './dom.js';
 import {readFailed,alive} from './dom.js';
 import {activeOn,type Context} from './forms.js';
 import {skeleton} from './loading.js';
-import {personName} from './person_label.js';
 import {absentFrom,addDays,isClosed} from './planner_logic.js';
 import {coverOf} from './planner_week.js';
 import {countWords,isOn,lineWords,linesOf,namer,readRuleCatalogue,valuesOf,type Entry} from './rule_catalogue.js';
@@ -15,7 +14,9 @@ import {scheduleLeave,weekOf} from './schedule.js';
 import {sessionCode,shiftPlace} from './schedule_item.js';
 import {findingMessage,findingNumbers,leaveText} from './findings.js';
 import {teamOrder} from './planner_teams.js';
-import {detailsChip,detailsChips,detailsSource,openDetails,provideDetails,DETAILS_KINDS,type DetailsBody,type DetailsKind,type DetailsSource,type DetailsTab,type DetailsView} from './details.js';
+import {detailsChip,detailsChips,detailsSource,nameIn,openDetails,provideDetails,DETAILS_KINDS,type DetailsBody,type DetailsKind,type DetailsSource,type DetailsTab,type DetailsView} from './details.js';
+import {dayChanges} from './session_tabs.js';
+import {wishWords} from './wishes.js';
 import type {Row,WorkspaceData} from './types.js';
 
 export type DetailsHost={
@@ -77,9 +78,9 @@ export function capped(items:readonly HTMLElement[],limit:number,noun:[string,st
   const rest=items.slice(limit),more:HTMLElement=el('li',{class:'det-more'},button(`Show all ${plural(items.length,...noun)}`,()=>{more.replaceWith(...rest);rest[0].querySelector<HTMLElement>('button')?.focus();},'link-button'));
   return [...items.slice(0,limit),more];
 }
-const personChip=(id:string)=>detailsChip({kind:'person',id},personName(id),{icon:null});
+const personChip=(ctx:Context,id:string)=>detailsChip({kind:'person',id},nameIn(ctx,id),{icon:null});
 export function recordChip(ctx:Context,kind:DetailsKind,id:string):HTMLElement|null{
-  if(kind==='person')return personChip(id);
+  if(kind==='person')return personChip(ctx,id);
   const shape=SHAPES[kind as RecordKind],r=shape&&rowsOf(ctx,shape.list).find(x=>x.id===id);
   return r?detailsChip({kind,id},nameOf(kind as RecordKind,r),{hue:hueOf(kind as RecordKind,r)}):null;
 }
@@ -105,24 +106,24 @@ export const problemWords=(f:Row,name:(id:string)=>string)=>{
   return said.includes(who)?said:`${who}: ${said}`;};
 /** Shortages of people "1 open place" already says; a missing skill or supervisor stays. */
 const SAID_BY_OPEN=new Set(['COVERAGE_GAP','SCOPED_COVERAGE_GAP','OPEN_EXTRA_COVER','DISTINCT_PERSON_GAP']);
-const troubles=(c:Checks,s:Row)=>[c.open(s)?plural(c.open(s),'open place'):'',...unique(c.must(s).filter(f=>!(c.open(s)&&SAID_BY_OPEN.has(String(f.code)))).map(f=>problemWords(f,personName)))].filter(Boolean);
+const troubles=(ctx:Context,c:Checks,s:Row)=>[c.open(s)?plural(c.open(s),'open place'):'',...unique(c.must(s).filter(f=>!(c.open(s)&&SAID_BY_OPEN.has(String(f.code)))).map(f=>problemWords(f,id=>nameIn(ctx,id))))].filter(Boolean);
 
 /** One session as a row: its duty mark, what and where, its hours, who is on it, and what must be fixed. */
 function sessionRow(src:DetailsSource,c:Checks,s:Row,siblings:readonly string[],o:{people?:boolean}={}):HTMLElement{
   const {ctx}=src,zone=zoneOf(ctx),place=shiftPlace(ctx,s),type=String(s.type_snapshot?.name||'Session'),bad=troubled(c,s),closed=isClosed(s);
   const name=`${type}${place?', '+place:''}, ${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`;
-  const open=el('button',{type:'button',class:'det-session','data-details':'session:'+s.id,'aria-label':name+(closed?', closed':'')+(bad?', '+troubles(c,s).join(', '):'')},
+  const open=el('button',{type:'button',class:'det-session','data-details':'session:'+s.id,'aria-label':name+(closed?', closed':'')+(bad?', '+troubles(ctx,c,s).join(', '):'')},
     el('span',{class:`det-code duty-${typeColour(String(s.assignment_type_id),s.type_snapshot?.colour||'')}`,'aria-hidden':'true'},sessionCode(ctx,s)),
     el('span',{class:'det-what'},el('b',{},bidi(type)),place?el('span',{},bidi(place)):null),
     el('span',{class:'det-time'},`${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`));
   open.addEventListener('click',()=>openDetails({kind:'session',id:String(s.id)},{siblings}));
   // As the grid says them: a supervisor before their trainees, who leads, who is with whom, and whoever is away struck through.
   const people=o.people===false?[]:teamOrder(((s.participants||[]) as Row[]).filter(p=>p.person_id)),away=absentFrom(s,'',c.must(s));
-  const member=({p}:(typeof people)[number])=>{const id=String(p.person_id);
-    return detailsChip({kind:'person',id},[personName(id),p.team_lead?'team lead':'',p.supervisor_person_id&&p.supervisor_person_id!==id?'with '+personName(String(p.supervisor_person_id)):''].filter(Boolean).join(' · '),{icon:null,class:away.has(id)?'away':''});};
+  const member=({p}:(typeof people)[number])=>{const id=String(p.person_id),name=nameIn(ctx,id);
+    return detailsChip({kind:'person',id},[name,p.team_lead?'team lead':'',p.supervisor_person_id&&p.supervisor_person_id!==id?'with '+nameIn(ctx,String(p.supervisor_person_id)):''].filter(Boolean).join(' · '),{icon:null,name,class:away.has(id)?'away':''});};
   return el('li',{class:'det-row'+(closed?' is-closed':'')},open,
     people.length?detailsChips(people.map(member),['person','people'],6):null,
-    bad?el('ul',{class:'det-bads'},...troubles(c,s).map(t=>el('li',{class:'det-bad'},icon('alert'),el('span',{},bidi(t))))):closed?el('p',{class:'det-note'},'Closed'):null);
+    bad?el('ul',{class:'det-bads'},...troubles(ctx,c,s).map(t=>el('li',{class:'det-bad'},icon('alert'),el('span',{},bidi(t))))):closed?el('p',{class:'det-note'},'Closed'):null);
 }
 /** Sessions under their days, each day opening too. */
 function sessionList(src:DetailsSource,c:Checks,list:readonly Row[],limit=20):HTMLElement{
@@ -152,9 +153,9 @@ function calendar(src:DetailsSource,c:Checks,list:readonly Row[]):HTMLElement|nu
 }
 
 /** People with a bar for how much each has here, most first; everyone opens. */
-export function peopleList(list:readonly {id:string;n:number;/** The limit it counts against. */of?:number;sub?:string}[],unit:[string,string],none='Nobody',counted=true,/** After the number ("h"). */suffix=''):HTMLElement{
+export function peopleList(ctx:Context,list:readonly {id:string;n:number;/** The limit it counts against. */of?:number;sub?:string}[],unit:[string,string],none='Nobody',counted=true,/** After the number ("h"). */suffix=''):HTMLElement{
   if(!list.length)return emptyLine(none);
-  const most=Math.max(1,...list.map(x=>Math.max(x.n,x.of||0))),named=list.map(x=>({...x,name:personName(x.id)})).sort((a,b)=>b.n-a.n||a.name.localeCompare(b.name)),ids=named.map(x=>x.id);
+  const most=Math.max(1,...list.map(x=>Math.max(x.n,x.of||0))),named=list.map(x=>({...x,name:nameIn(ctx,x.id)})).sort((a,b)=>b.n-a.n||a.name.localeCompare(b.name)),ids=named.map(x=>x.id);
   return el('ul',{class:'det-list det-people'},...capped(named.map(x=>{
     const bar=el('span',{class:'det-bar','aria-hidden':'true'},el('i',{}));(bar.firstChild as HTMLElement).style.setProperty('width',`${Math.round(x.n/most*100)}%`);
     return el('li',{class:'det-person'},detailsChip({kind:'person',id:x.id},x.name,{icon:null,siblings:ids,class:'plain'}),x.sub?el('small',{},x.sub):null,...(!counted?[]:[bar,
@@ -246,7 +247,7 @@ function recordBody(host:DetailsHost,src:DetailsSource,kind:RecordKind,id:string
   const tabs:DetailsTab[]=[
     {key:'overview',label:'Overview',build:overview},
     {key:'sessions',label:'Sessions',count:sessions.length,build:()=>el('div',{class:'det'},el('p',{class:'det-range'},rangeWords(src)),calendar(src,c,sessions),sessionList(src,c,sessions))},
-    {key:'people',label:'People',count:people.length,build:()=>el('div',{class:'det'},peopleList(people,['session','sessions']))},
+    {key:'people',label:'People',count:people.length,build:()=>el('div',{class:'det'},peopleList(ctx,people,['session','sessions']))},
     ...(found?[{key:'rules',label:'Rules',count:lines,build:()=>ruleList(ctx,found)}]:[]),
   ];
   const filter=host.filter(kind,id,tiedPeople(host.ctx(),kind,id,shownDay(detailsSource()))),edit=host.edit(kind,id);
@@ -286,13 +287,21 @@ function dayBody(host:DetailsHost,src:DetailsSource,day:string):DetailsBody{
   const away=()=>reading('leave',leave,rows=>{
     if(!rows.length)return emptyLine('Nobody is away');
     const people=unique(rows.map(a=>a.person_id));
-    return el('div',{class:'det'},el('ul',{class:'det-list'},...rows.map(a=>el('li',{class:'det-person'},detailsChip({kind:'person',id:a.person_id},personName(a.person_id),{icon:null,siblings:people,class:'plain'}),
+    return el('div',{class:'det'},el('ul',{class:'det-list'},...rows.map(a=>el('li',{class:'det-person'},detailsChip({kind:'person',id:a.person_id},nameIn(ctx,a.person_id),{icon:null,siblings:people,class:'plain'}),
       el('small',{},`until ${formatDay(new Date(Date.parse(a.end)-1).toISOString(),zone)}`)))));});
+  const draft=src.draft,planner=ctx.permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR);
+  const wished=(draft?.wishes||[]).filter(w=>w.first_day<=day&&day<=w.last_day),wishers=unique(wished.map(w=>String(w.person_id)));
+  // A session still in the rota opens; one that was removed is named by its duty and time.
+  const changedSession=(s:Row)=>{const now=src.shifts.find(x=>x.id===s.id),name=`${now?String(now.type_snapshot?.name||''):labelOf(rowsOf(ctx,'assignment_types').find(t=>t.id===s.assignment_type_id))||'Session'} ${formatTime(s.start,zone)}`;
+    return now?detailsChip({kind:'session',id:String(s.id)},name,{icon:null}):el('b',{},bidi(name));};
   const people=[...on].map(([id,ss])=>({id,n:Math.round(hours(id,ss)*10)/10,sub:ss.map(s=>`${String(s.type_snapshot?.name||'')} ${formatTime(s.start,zone)}`).join(', ')}));
   return {tabs:[
     {key:'overview',label:'Clinics',build:clinics},
-    {key:'people',label:'On duty',count:on.size,build:()=>el('div',{class:'det'},peopleList(people,['hour','hours'],'Nobody is on duty',true,'h'))},
+    {key:'people',label:'On duty',count:on.size,build:()=>el('div',{class:'det'},peopleList(ctx,people,['hour','hours'],'Nobody is on duty',true,'h'))},
     ...(src.revisions?[{key:'away',label:'Away',count:leave().then(rows=>unique(rows.map(a=>a.person_id)).length),build:away}]:[]),
+    ...(draft&&planner?[{key:'wishes',label:'Wishes',count:wished.length,build:()=>el('div',{class:'det'},wished.length?el('ul',{class:'det-list'},...wished.map(w=>el('li',{class:'det-person'},
+        detailsChip({kind:'person',id:String(w.person_id)},nameIn(ctx,String(w.person_id)),{icon:null,siblings:wishers,class:'plain'}),el('small',{},wishWords(w,rowsOf(ctx,'assignment_types')))))):emptyLine('No wishes on this day'))},
+      {key:'changes',label:'Changes',build:()=>dayChanges(ctx,draft.id,day,changedSession)}]:[]),
   ],foot:[button('Open the day',()=>host.day(day),'secondary small')]};
 }
 const DAY=/^\d{4}-\d{2}-\d{2}$/;
@@ -317,7 +326,7 @@ let registered:DetailsHost|null=null;
 /** A person's Team tab: who they work with most in the days on screen (elsewhere, the four weeks from this one). */
 export function personTeam(id:string):HTMLElement{
   const paint=(src:DetailsSource)=>el('div',{class:'det'},el('p',{class:'det-range'},rangeWords(src)),
-    peopleList(workedWith(src.shifts,id).map(x=>({id:x.id,n:x.n,sub:[x.supervised?'Supervises them':'',x.supervises?'Supervised by them':''].filter(Boolean).join(' · ')||undefined})),['session together','sessions together'],'No shared sessions in these days'));
+    peopleList(src.ctx,workedWith(src.shifts,id).map(x=>({id:x.id,n:x.n,sub:[x.supervised?'Supervises them':'',x.supervises?'Supervised by them':''].filter(Boolean).join(' · ')||undefined})),['session together','sessions together'],'No shared sessions in these days'));
   const held=detailsSource();if(held)return paint(held);
   return registered?reading('their team',()=>sourceNow(registered!),paint):el('div',{});
 }

@@ -192,6 +192,22 @@ def test_reset_logout_restore_still_requires_fresh_provider_authentication(h, in
     assert parse_qs(urlparse(started.headers["location"]).query)["prompt"] == ["login"]
 
 
+def test_an_ended_session_signs_out_only_with_its_own_proof_and_opens_nothing(h, institutional):
+    client, _, _ = institutional
+    sign_in(client)
+    with transaction(h.app.state.engine, write=True) as db:
+        session = db.scalar(select(m.Session).where(m.Session.token_hash == digest(client.cookies["rota_session"])))
+        session.revoked = True
+    assert client.get("/api/me").status_code == 401
+    assert client.post("/auth/refresh").status_code == 401
+    assert client.post("/auth/logout", headers={"x-csrf-token": "wrong"}).status_code == 403
+    assert "rota_oidc_reauthenticate" not in client.cookies
+    ended = client.post("/auth/logout")
+    assert ended.status_code == 200 and ended.json()["end_session_url"].startswith("https://idp.test/logout?")
+    assert client.cookies["rota_oidc_reauthenticate"] == "yes" and "rota_session" not in client.cookies
+    assert client.post("/auth/logout").status_code == 401
+
+
 @pytest.mark.parametrize("legacy_null_method", [False, True], ids=["oidc", "legacy-null"])
 def test_logout_uses_client_id_without_retaining_claims_and_browser_bound_return(h, institutional, legacy_null_method):
     client, config, settings = institutional

@@ -809,5 +809,24 @@
     "class": "destructive",
     "sha256": "0c053d7761d522f7a5b942147750ce49243d1f33be654cb8ce35b6e54e31a36f",
     "review": "Creates the empty department-owned publication_rules relation, its immutability guard and, on PostgreSQL, forced row-level security on that new table only, plus one unique index on publications (department_id, id) for its composite foreign key. No existing column or row changes; the class reflects the row-security and trigger statements, which the source classifier does not prove additive."
+  },
+  "0179_view_tabs": {
+    "class": "additive",
+    "sha256": "b3f1b532b046920100f2f37f6b312d62e19e15b188296db3fa844e950a438451"
+  },
+  "0180_organisation_pause": {
+    "class": "additive",
+    "sha256": "b4b19d2d73b46a7254c0f12d56389f7e58fe5589737852b74925e3a18921765f",
+    "review": "Adds two nullable organisation columns, paused_at and paused_reason. Existing organisation records are preserved and stay active."
+  },
+  "0181_organisation_settings": {
+    "class": "destructive",
+    "sha256": "1ca9b2a96ec8e25b0bc6d9fc7ff3d89741446923cf72b593cc1350b9969fa5e8",
+    "review": "Creates the empty organisation-owned organisation_settings relation and, on PostgreSQL, enables and forces row-level security on that new table only, with an organisation_owner policy keyed on rota.organisation_id. No existing table, column or row changes; the class reflects the row-security statements, which the source classifier does not prove additive."
+    },
+  "0182_billing_plans": {
+    "class": "destructive",
+    "sha256": "6655add5fb52db90c16b260e382e48bda039b8177c3129dfac05c862464a7e11",
+    "review": "Creates the empty billing_plans and organisation_subscriptions relations, with forced row-level security on the second one only, and widens the role_bindings role CHECK to accept the billing role. No existing row changes and nobody receives the role; the class reflects the replaced CHECK and the row-security statements, which the source classifier does not prove additive. Confirm this revision after a verified backup."
   }
 }

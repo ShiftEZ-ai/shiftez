@@ -17,7 +17,7 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
-from .api_reviewed_roles import (ADMIN, ALL, APPROVER, AUDIT_READ, AUDITOR, CAT_READ, COORD, INST_ADMIN, OPERATOR, PLAN_READ,
+from .api_reviewed_roles import (ADMIN, ALL, APPROVER, AUDIT_READ, AUDITOR, BILLING, CAT_READ, COORD, INST_ADMIN, OPERATOR, PLAN_READ,
                                  PUB_TEAM, RULE_READ, SCHEDULE, TEAM, roles)
 from .api_security_support import (
     COMPETING_WISH_REASON,
@@ -47,7 +47,7 @@ PUB_ALL = PUB_TEAM | {"staff"}
 STAFF_IMP = roles("coordinator", "credentialer")
 COORD_APPROVER = roles("coordinator", "approver")
 TEAM_STAFF = SWAP_ROLES = roles("coordinator", "approver", "staff")
-FEEDBACK_READERS = AUDIT_READ | {"staff"}
+FEEDBACK_READERS = AUDITOR | OPERATOR | {"staff"}
 
 # Who may read what the first two people keep private: nobody else may find it in any answer. "staff" is the first person.
 # This department shows leave details to those who read its planning findings (apps/api/services/leave_disclosure.py).
@@ -75,6 +75,8 @@ class GetSpec:
     object_scoped: bool = False
     # True for installation-wide routes not scoped to one department object.
     installation_scoped: bool = False
+    # The platform pages alone name organisations by id. Every other marker of another organisation still fails the sweep.
+    cross_organisation_ids: bool = False
     # The refusal a neighbour gets for this department's record.
     foreign: tuple[int, str] = (404, "NOT_FOUND")
     # The code of a 403, for the roles that get another one than FORBIDDEN.
@@ -92,6 +94,8 @@ class GetSpec:
 
 # Routes whose rightful role gets no 200 here, each with its reason. They still run through the sweep.
 UNEXERCISED_GET_ROUTES: dict[str, str] = {
+    "/api/organisation": "Needs an organisation-wide grant beside the admin role, which no single role holds; test_organisation_settings.py reads it.",
+    "/api/organisation/members": "Needs an organisation-wide grant beside the admin role, which no single role holds; test_organisation_settings.py reads it.",
     "/api/email/microsoft/callback": "Consumes a one-use sign-in state from Microsoft; test_mailboxes.py covers it with one",
 }
 
@@ -118,9 +122,10 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/about": GetSpec(ALL, installation_scoped=True),
     "/api/absence-report-settings": GetSpec(ALL),
     "/api/access": GetSpec(ADMIN | INST_ADMIN),
-    "/api/admin/auth-config": GetSpec(INST_ADMIN, installation_scoped=True),
+    # This sweep holds two organisations, so what they share takes the operator (access.shared_settings_role).
+    "/api/admin/auth-config": GetSpec(OPERATOR, installation_scoped=True),
     "/api/admin/branding": GetSpec(INST_ADMIN | ADMIN, installation_scoped=True),
-    "/api/admin/branding/history": GetSpec(INST_ADMIN, denied_codes=dict.fromkeys(ALL - INST_ADMIN, "APPLICATION_ADMIN_REQUIRED"), installation_scoped=True),
+    "/api/admin/branding/history": GetSpec(OPERATOR, installation_scoped=True),
     "/api/admin/notifications/policy": GetSpec(ADMIN),
     "/api/admin/notifications/policy/history": GetSpec(ADMIN),
     "/api/agent-calls": GetSpec(ADMIN | OPERATOR | AUDITOR),
@@ -135,6 +140,8 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/benchmark": GetSpec(TEAM, object_scoped=True),
     "/api/benchmarks": GetSpec(TEAM),
     "/api/benchmarks/{result_id}": GetSpec(TEAM, object_scoped=True),
+    "/api/billing": GetSpec(BILLING),
+    "/api/billing/plans": GetSpec(OPERATOR, installation_scoped=True),
     "/api/bulk/collections": GetSpec(ALL),
     "/api/bulk/rows": GetSpec(roles("admin", "coordinator", "approver", "credentialer", "auditor", "programme_lead")),
     "/api/bulk/settings": GetSpec(ALL),
@@ -201,8 +208,13 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/operations": GetSpec(OPERATOR | AUDITOR),
     "/api/operator/pwa": GetSpec(OPERATOR, installation_scoped=True),
     "/api/operator/pwa/history": GetSpec(OPERATOR, installation_scoped=True),
+    # Needs both the Admin and the Installation admin role; tests/test_organisation_settings.py opens it with both.
+    "/api/organisation": GetSpec(frozenset(), denied_codes=dict.fromkeys(ALL, "ORGANISATION_ADMIN_REQUIRED")),
+    "/api/organisation/members": GetSpec(frozenset(), denied_codes=dict.fromkeys(ALL, "ORGANISATION_ADMIN_REQUIRED")),
     "/api/organisation/feature-flags": GetSpec(ADMIN | {"installation_admin"}),
     "/api/people-picker": GetSpec(ADMIN),
+    "/api/platform/organisations": GetSpec(OPERATOR, installation_scoped=True, cross_organisation_ids=True),
+    "/api/platform/organisations/{organisation_id}": GetSpec(OPERATOR, installation_scoped=True, cross_organisation_ids=True),
     "/api/people/summary": GetSpec(roles("admin", "coordinator", "approver", "credentialer", "auditor", "programme_lead")),
     "/api/people/{person_id}/accounts": GetSpec(roles("admin", "staff", "programme_lead"), object_scoped=True),
     "/api/people/{person_id}/agent-grants": GetSpec(roles("admin", "staff", "programme_lead"), object_scoped=True),
@@ -283,7 +295,8 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/staff-imports": GetSpec(STAFF_IMP),
     "/api/staff-imports/template.csv": GetSpec(STAFF_IMP),
     "/api/staff-imports/{batch_id}": GetSpec(STAFF_IMP, path_id_map={"batch_id": "staff_import_batch_id"}, object_scoped=True),
-    "/api/settings/history": GetSpec(ADMIN | INST_ADMIN | OPERATOR),
+    # An installation administrator saves only what the two organisations share here, so has no history to read.
+    "/api/settings/history": GetSpec(ADMIN | OPERATOR),
     "/api/swaps": GetSpec(SWAP_ROLES),
     "/api/swaps/options": GetSpec(frozenset({"staff"}), denied_codes={"admin": "STAFF_BINDING_REQUIRED"}),
     "/api/swaps/{swap_id}": GetSpec(SWAP_ROLES, object_scoped=True),
@@ -312,6 +325,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/workspaces/{workspace_id}/rule-map": GetSpec(TEAM, object_scoped=True),
     "/api/workspaces/{workspace_id}/rules-explained": GetSpec(TEAM, object_scoped=True),
     "/api/workspaces/{workspace_id}/score-review": GetSpec(TEAM, object_scoped=True),
+    "/api/workspaces/{workspace_id}/days/{day}/history": GetSpec(TEAM, object_scoped=True),
     "/api/workspaces/{workspace_id}/shifts/{shift_id}/history": GetSpec(TEAM, object_scoped=True),
     "/api/workspaces/{workspace_id}/shifts/{shift_id}/rules": GetSpec(TEAM, object_scoped=True),
     "/api/workspaces/{workspace_id}/summary": GetSpec(TEAM, object_scoped=True),
@@ -319,7 +333,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
 
 
 def _resolve_path(template: str, world, spec: GetSpec) -> str:
-    values = dict(world.ids)
+    values = {'day': START, **world.ids}
     for param, key in spec.path_id_map.items():
         values[param] = world.ids[key]
     return template.format_map(values)
@@ -458,6 +472,7 @@ def test_every_get_route_enforces_roles_privacy_and_tenant_boundaries(tenants, g
             spec = GET_EXPECTATIONS[template]
             path = _resolve_path(template, world, spec)
             params = {**spec.params, **_dynamic_params(world, template)}
+            named = {world.org2_ids["organisation_id"], h.seed["organisation_id"]} if spec.cross_organisation_ids else set()
 
             # 1. Every role in ROLE_NAMES must match its exact pinned status.
             for role in s.ROLE_NAMES:
@@ -469,7 +484,7 @@ def test_every_get_route_enforces_roles_privacy_and_tenant_boundaries(tenants, g
                 elif expected == 403 and resp.json()["error"]["code"] != spec.denied_codes.get(role, "FORBIDDEN"):
                     failures.append(f"ROLE {role} GET {template}: refused with {resp.json()['error']['code']}")
 
-                for marker in (*org2_markers, *sibling_markers):
+                for marker in {*org2_markers, *sibling_markers} - named:
                     if marker in body:
                         failures.append(f"TENANT_LEAK {role} GET {template}: leaked {marker}")
 
@@ -487,7 +502,8 @@ def test_every_get_route_enforces_roles_privacy_and_tenant_boundaries(tenants, g
                     failures.append(f"NONMEMBER_LEAK GET {template}: leaked {marker}")
 
             # 3. The neighbours, each with a role this route admits: only the record's scope can refuse them.
-            role = next(role for role in ("coordinator", "admin", *s.ROLE_NAMES) if spec.expected_status(role) == 200 or not spec.exercised)
+            # A route that no single role opens is tried as an admin, and must refuse them too.
+            role = next((role for role in ("coordinator", "admin", *s.ROLE_NAMES) if spec.expected_status(role) == 200 or not spec.exercised), "admin")
             for scope, foreign in (("sibling", org2_markers), ("org2", (*sibling_markers, h.seed["department_id"], h.seed["organisation_id"]))):
                 resp = neighbours[scope, role].get(path, params=params)
                 body = text_body(resp)
@@ -495,9 +511,9 @@ def test_every_get_route_enforces_roles_privacy_and_tenant_boundaries(tenants, g
                     code = resp.json()["error"]["code"] if resp.status_code >= 400 else None
                     if (resp.status_code, code) != spec.foreign:
                         failures.append(f"{scope} OBJ GET {template} as {role}: got {resp.status_code} {code}")
-                elif resp.status_code != 200 and spec.exercised:
+                elif spec.exercised and resp.status_code != spec.expected_status(role):
                     failures.append(f"{scope} GET {template} as {role}: got {resp.status_code} {body[:120]}")
-                for marker in (*local_private_markers, *local_object_markers, *foreign):
+                for marker in {*local_private_markers, *local_object_markers, *foreign} - named:
                     if marker in body:
                         failures.append(f"{scope} LEAK GET {template}: leaked {marker}")
 
@@ -518,7 +534,6 @@ ALLOWED_PLACES = {
     "/api/fairness/goals": {".goals[].pairs[].partner_id": _PARTNERS, ".goals[].pairs[].partner_name": _PARTNERS},
     "/api/people/{person_id}/fairness": {".goals[].pairs[].partner_id": _PARTNERS, ".goals[].pairs[].partner_name": _PARTNERS,
                                          ".goals[].trend[].partner_id": _PARTNERS},
-    "/api/publications/{publication_id}/coverage": {".evaluation.goals[].pairs[].partner_id": _PARTNERS},
     "/api/swaps": {".swaps[].recipient_name": _SWAPS, ".swaps[].recipient_person_id": _SWAPS},
     "/api/swaps/{swap_id}": {".swap.recipient_name": _SWAPS, ".swap.recipient_person_id": _SWAPS},
     "/api/home": {".my_requests[].recipient_name": _SWAPS},

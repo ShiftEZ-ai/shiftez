@@ -1,6 +1,6 @@
 """Auto-schedule review says one honest thing at a time (e2e audit, 8 Oct 2026; since cycle 2 in Fix-list terms, mockups
 A3/A4, owner decision D9): an infeasible run leads with the clash; the run's must-fix causes before and after, its open
-places and its score change; what is still to fix as Fix list rows, each with its one action; the changes grouped by
+places and its score change; what is still to fix as Fix list rows, read only; the changes grouped by
 the cause they work on; after Apply the run reads Applied with its Undo, after Undo it is a proposal to check again
 (A4); no browser-only Accept; All checks without repeated pills. Coordinator, desktop 1440 and phone 390, light and
 dark."""
@@ -88,18 +88,18 @@ def test_partial_one_run_says_what_needs_you_then_apply_and_undo(browser, cp_ser
         expect(metrics.locator('.auto-stat').filter(has_text='Must fix')).to_have_text(re.compile(r'Must fix\s*1\s*−1 from 2'))
         expect(metrics.locator('.auto-stat').filter(has_text='Open places')).to_have_text(re.compile(r'Open places\s*1\s*−1 from 2'))
         expect(metrics.locator('.auto-stat').filter(has_text='Changes')).to_have_text(re.compile(r'Changes\s*1$'))
-        # What is still to fix: the Sunday, ONE Fix list cause with its one fix (a safety kind: never acknowledged).
+        # What is still to fix: the Sunday, ONE cause of the run's own, read only (a safety kind: never acknowledged).
         still = _still(review)
         expect(still).to_have_count(1)
         job = _job(h, w)
         cause = next(c for c in job['result']['fix_list_after']['causes'] if c['level'] == 'must')
         expect(still.first).to_contain_text(cause['sentence'])
         expect(still.first.locator('.fix-tag')).to_have_text('Safety')
-        expect(still.first.get_by_role('button', name='Who can work it', exact=True)).to_be_visible()
+        expect(still.first.get_by_role('button', name='Who can work it', exact=True)).to_have_count(0)
         # What changes: grouped by the cause each change works on; Apply carries the total once.
         changes = review.get_by_role('region', name='Changes')
         expect(changes.get_by_role('heading')).to_have_text('Changes')
-        expect(changes.locator('li')).to_have_count(len(job['result']['changes_by_cause']))
+        expect(changes.locator('li')).to_have_text(re.compile(r'^\s*1\s*place filled'))
         # One press of Run is one run: the stopped run and its follow-on are not two rows (G-11).
         expect(panel.locator('.run-list')).to_have_count(0)
         expect(review).not_to_contain_text('Ruled out')
@@ -289,6 +289,7 @@ def test_success_ready_to_apply_one_score_apply_and_undo(browser, cp_server, h):
         context.close()
 
 
+@pytest.mark.both_looks
 def test_admin_creates_moves_schedules_and_publishes_rota(browser, cp_server, h):
     duty_type = h.configure('assignment_types', {'name': 'Paired duty', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 2}]}})['record']['id']
@@ -604,12 +605,10 @@ def test_review_counts_places_numbers_and_week_ranges(browser, cp_server, h):
         assert all(len(headcounts(c)) == 1 for c in short)  # one measured headcount per cause ...
         assert len({frozenset(headcounts(c)) for c in short}) == len(short)  # ... and equal headcounts are one cause
         still = _still(review)
-        expect(still).to_have_count(1)  # the one next step (D76); the other must-fix causes are counted, in the Fix list
+        expect(still).to_have_count(1)  # the one next step (D76); the other must-fix causes open behind their count
         rest = after['must'] - 1
-        expect(review.get_by_role('button', name=re.compile(rf'^{rest} more causes? in the Fix list$'))).to_have_count(1 if rest else 0)
-        top = len(must[0]['shift_ids'])
+        expect(review.get_by_role('button', name=f"Show all {after['must']}", exact=True)).to_have_count(1 if rest else 0)
         expect(still.first).to_contain_text(must[0]['sentence'])
-        expect(still.first).to_contain_text(f"{top} session{'s' if top != 1 else ''} affected")
         expect(review).not_to_contain_text('problem')
         # Advisory notes never stop Apply and are not decided here: no Accept (the Fix list's All checks saves it).
         expect(review.get_by_role('button', name=re.compile('^Accept'))).to_have_count(0)
@@ -761,7 +760,7 @@ def test_a_skill_shortage_says_who_can_fix_it(browser, cp_server, h):
         cause = next(c for c in _job(h, w)['result']['fix_list_after']['causes'] if c['level'] == 'must')
         assert cause['action']['kind'] == 'open_eligibility'
         expect(still.first).to_contain_text(cause['sentence'])
-        expect(still.first.get_by_role('button', name='Who can work it', exact=True)).to_be_visible()
+        expect(still.first.get_by_role('button', name='Who can work it', exact=True)).to_have_count(0)
     finally:
         context.close()
 
@@ -805,7 +804,6 @@ def test_department_scale_result_stays_a_few_lines(browser, cp_server, h):
         _review(page, h, w)
         latest = h.get('coordinator', '/api/jobs?workspace_id=' + w['id'])['jobs'][0]
         people = h.seed['people']
-        breakdown = [400, 120, 110]
 
         def inflate(route):
             response = route_fetch(route)
@@ -823,8 +821,6 @@ def test_department_scale_result_stays_a_few_lines(browser, cp_server, h):
             after['summary'].update(must=12, places_open=40, places_total=2032, places_filled=1992)
             before['summary'].update(must=30, places_open=470, places_total=2032, places_filled=1562)
             r['open_places_before'], r['open_places_after'] = 470, 40
-            r['changes_by_cause'] = [{'cause_id': None, 'sentence': f'Synthetic group {i}', 'level': 'must', 'changes': n}
-                                     for i, n in enumerate(breakdown)]
             route.fulfill(response=response, json=body)
 
         page.route('**/api/jobs/' + latest['id'], inflate)
@@ -840,32 +836,23 @@ def test_department_scale_result_stays_a_few_lines(browser, cp_server, h):
         expect(panel.get_by_role('button', name='Apply 630 changes', exact=True)).to_be_visible()
         # The header names the rota only; the outcome box owns the result (G-19).
         expect(panel.locator('.auto-head small')).to_have_text('FM department scale')
-        # D76: the one next step is the top must-fix cause, the rest counted with the way to the Fix list; the changes
-        # are one row per cause, with their counts.
+        # D76: the one next step is the top must-fix cause, the rest behind their count; the changes
+        # are one row per thing the run does, with their counts.
         expect(_still(review)).to_have_count(1)
-        expect(review.get_by_role('button', name='11 more causes in the Fix list', exact=True)).to_be_visible()
+        expect(review.get_by_role('button', name='Show all 12', exact=True)).to_be_visible()
         changes = review.get_by_role('region', name='Changes', exact=True)
         expect(changes.get_by_role('heading')).to_have_text('Changes')
         expect(changes.locator('li')).to_have_count(3)
-        expect(changes.locator('li .home-count')).to_have_text(['400', '120', '110'])
+        expect(changes.locator('li .home-count')).to_have_text(['520', '11', '99'])
         # No run-on lists of names: nothing in the panel names the people moved.
         expect(review).not_to_contain_text('Rebalanced automatic proposal')
-        assert review.locator('li').count() < 40  # a few lines for 630 changes: one row per cause, never per person
+        assert review.locator('li').count() < 40  # a few lines for 630 changes: one row per kind of change, never per person
         shot(page, f'asr-scale-{_name(view, scheme)}', full_page=False)
         panel.get_by_role('button', name='Review latest result', exact=True).click()
         dialog = page.get_by_role('dialog', name='Auto-schedule results')
         expect(dialog.get_by_role('button', name='Apply all 630 changes', exact=True)).to_be_visible()
         expect(dialog).to_contain_text('520 new placements')
         shot(page, f'asr-scale-dialog-{_name(view, scheme)}', full_page=False)
-        # A run stored with a breakdown that adds up to another number: the plain list instead, and one total.
-        breakdown[0] = 401
-        page.reload()
-        open_rota(page, w['id'])
-        open_scheduling(page)
-        auto_result(panel)
-        expect(panel.get_by_role('region', name='What changes', exact=True).get_by_role('heading')).to_have_text('What changes', timeout=15000)
-        expect(changes).to_have_count(0)
-        expect(panel.get_by_role('button', name='Apply 630 changes', exact=True)).to_be_visible()
     finally:
         context.close()
 

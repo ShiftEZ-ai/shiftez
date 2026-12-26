@@ -15,6 +15,7 @@ from . import audiences
 from .common import expected, scoped, outbox
 from .conditional_reads import row_revision_stamp
 from .independence import today
+from .organisation_pause import not_paused
 
 log = logging.getLogger(__name__)
 # Who a notice reaches and how it is delivered: only for people who may manage department content.
@@ -279,17 +280,22 @@ def remind(db, actor, command):
     return {"record": record(row), "reminded": count}
 
 
-def reconcile(db, *, pending_only=False):
-    """Recheck current notices once per local day, including Home-only notices and late joiners."""
-    departments = list(db.scalars(select(m.Department).where(select(m.DepartmentContent.id).where(
+def _announcing(*where):
+    return select(m.Department).where(not_paused(m.Department.id), select(m.DepartmentContent.id).where(
         m.DepartmentContent.department_id == m.Department.id, m.DepartmentContent.kind == "announcement",
-        m.DepartmentContent.active.is_(True)).exists())))
+        m.DepartmentContent.active.is_(True)).exists(), *where)
+
+
+def unreconciled(db):
+    """The organisations with a notice to recheck."""
+    return {department.organisation_id for department in db.scalars(_announcing()).all()
+            if _reconcile_department(db, department, pending_only=True)}
+
+
+def reconcile(db, organisation_id):
+    """Recheck an organisation's current notices once per local day, including Home-only notices and late joiners."""
     changed = set()
-    for department in departments:
-        if pending_only:
-            if _reconcile_department(db, department, pending_only=True):
-                return True
-            continue
+    for department in list(db.scalars(_announcing(m.Department.organisation_id == organisation_id))):
         department_id = department.id
         try:
             with db.begin_nested():

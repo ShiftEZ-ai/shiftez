@@ -151,7 +151,7 @@ def test_interrupted_audit_csv_releases_postgres_read_transaction(pg):
     request = Request({"type": "http", "path": "/api/audit.csv", "headers": [(b"cookie", "; ".join(
         f"{key}={value}" for key, value in client.cookies.items()).encode())], "state": {}})
     response = route.endpoint(request, {"start": None, "end": None, "person_id": None, "action": [],
-        "actor_id": None, "target_id": None, "self_approved": False, "q": "", "collection_filter": s.CollectionFilter()})
+        "actor_id": None, "target_id": None, "self_approved": False, "group": None, "q": "", "collection_filter": s.CollectionFilter()})
 
     async def run():
         async def receive():

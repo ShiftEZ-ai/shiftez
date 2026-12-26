@@ -2,6 +2,9 @@
 // /calendar) are never stored here; they always come from the server.
 // Build-time inputs from scripts/preload_web.py: the complete bundle, never a second hand-maintained list.
 const SHELL = 'rota-shell-__BUNDLE_VERSION__';
+// How long the start page waits for the network before the kept one opens (#4699). The page alone is a few kB; four seconds
+// without it is a connection on which waiting longer helps nobody.
+const START_WAIT = 4000;
 const FILES = __SHELL_FILES__;
 // Each file is kept as it arrives, and an install fetches only what this version's cache lacks. An install that did not
 // finish (one failed file, or the browser discarding it) is retried from scratch by the next page load, so a single
@@ -24,15 +27,33 @@ self.addEventListener('fetch', event => {
   // Answer with the network response at once; the cache copy is written in the background, so a slow cache write
   // never holds a page (or the next navigation) behind it.
   const network = () => fetch(event.request).then(response => {
-    if (response.ok) event.waitUntil(caches.open(SHELL).then(cache => cache.put(event.request, response.clone())).catch(() => {}));
+    // Cloned now: once the page reads the response, it can no longer be.
+    if (response.ok) event.waitUntil(keep(response.clone()).catch(() => {}));
     return response;
   });
+  // The start page of a newer version names files this version has not kept: it is shown, never kept beside the old ones
+  // (its own worker keeps both). So the kept page always finds its files.
+  // An open page learns of that version here too: a kept page that fails against the newer server can then reload onto it.
+  const keep = async copy => {
+    const page = url.pathname === '/' ? await copy.clone().text() : '';
+    if (page && !page.includes('/assets/__BUNDLE_VERSION__/')) {
+      const build = (/\/assets\/([0-9a-f]{64})\//.exec(page) || [])[1];
+      if (build) for (const tab of await self.clients.matchAll({type: 'window', includeUncontrolled: true})) tab.postMessage({type: 'rota-newer', build});
+      return;
+    }
+    await (await caches.open(SHELL)).put(event.request, copy);
+  };
   // Versioned files are immutable. HTML revalidates; offline misses never masquerade as HTML modules.
   if (url.pathname !== '/') {
     event.respondWith(cached().then(hit => hit || network()));
     return;
   }
-  event.respondWith(network().catch(() => cached().then(hit => hit || Response.error())));
+  const fresh = network();
+  event.waitUntil(fresh.catch(() => {}));  // also when the kept page was faster
+  // Someone who reloads asks for the newest page (Reload after an update): that waits for the network, as long as it takes.
+  const reload = ['no-cache', 'reload'].includes(event.request.cache);
+  const late = reload ? fresh : new Promise(done => setTimeout(done, START_WAIT)).then(cached).catch(() => {}).then(hit => hit || fresh);
+  event.respondWith(Promise.race([fresh, late]).catch(() => cached().then(hit => hit || Response.error())));
 });
 
 // Push (build/contracts/PWA-BE.md › payload v1: {v,notification_id,delivery_id,title,body,url,tag,unread}): every push shows a visible alert at once, even with the app open (iOS revokes

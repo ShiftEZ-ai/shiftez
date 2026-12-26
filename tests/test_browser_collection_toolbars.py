@@ -372,8 +372,9 @@ def test_long_list_search_draws_once_per_pause_and_server_search_draws_once(brow
         page.route(f'**/api/table-views?table={list_id}', lambda route: held.append(route))
         fixture = mount(page, list_id, rows=400)
         wait_held(page, held)
-        count_draws = """() => {window.bodyDraws = 0; new MutationObserver(list => {for (const m of list) if (m.addedNodes.length) window.bodyDraws++;})
-          .observe(document.querySelector('#fixture .dt-body'), {childList: true});}"""
+        # A draw writes the list once, whether it keeps rows in place or not: every write of one draw comes in one report.
+        count_draws = """() => {window.bodyDraws = 0; new MutationObserver(list => {if (list.some(m => m.addedNodes.length)) window.bodyDraws++;})
+          .observe(document.querySelector('#fixture .dt-body'), {childList: true, subtree: true});}"""
         page.evaluate(count_draws)
         fixture.get_by_role('searchbox').press_sequentially('row 001')
         held[0].continue_()
@@ -484,6 +485,7 @@ def test_schedule_toolbar_controls_do_not_vanish_between_views(browser, live_ser
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_rules_uses_shared_view_settings(browser, live_server, h):
     """FD-02: Rules' View settings is the shared popover, not a checklist of its own. The Rules list is one row per
     rule with no columns, so it has no Shown properties; its one setting is the Layout (open all or collapsed)."""

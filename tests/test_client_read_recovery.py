@@ -201,6 +201,11 @@ mode='ok';change(modeField,'dates');await settle();
 assert.match(form.textContent,/Overtime rules cover/);assert.equal(text.value,'Keep this note');
 mode='hold';change(modeField,'dates');await settle();change(modeField,'weekly');
 held.send(fail());await settle();clear(form);assert.doesNotMatch(form.textContent,/Overtime rules cover/);
+mode='ok';change(modeField,'weekly');
+form.querySelectorAll('input[type=checkbox]').filter(n=>/^[0-6]$/.test(n.value)).forEach(n=>{n.checked=true;});
+const [from,to]=['Starting','Ending (included)'].map(n=>named(form,n));
+for(const [last,says] of [['11 Oct 2026',/11 Oct(?: 2026)?: no/],['12 Oct 2026',/ and 1 more day: no/],['13 Oct 2026',/ and 2 more days: no/]]){
+  change(from,'8 Oct 2026');change(to,last);await settle();assert.match(form.textContent,says,last);}
 assert.equal(sent,0);
 dialog.remove();main.replaceChildren();mode='none';api.readAfresh();
 const ineligible=await open();clear(ineligible);assert.ok(!ineligible.querySelector('input[value="overtime"]'));
@@ -265,7 +270,7 @@ assert.deepEqual(bulk.keptSelection(key(['a'])),['first','later']);
 
 def test_staged_work_reports_known_counts_recovers_and_drops_session_replies(client_modules):
     run(client_modules, r"""
-const bulk=await mod('bulk.js'),{stagedNotice}=await mod('bulk_change.js');
+const bulk=await mod('bulk.js'),{stagedNotice}=await mod('openers.js');
 let answer=()=>fail();
 globalThis.fetch=async()=>answer();
 const show=async(own,review)=>{
@@ -356,7 +361,7 @@ await assert.rejects(lineEffect(entry.id,{catalogue_version:2,line}),{code:'RULE
 
 def test_catalogue_conversion_preview_retries_the_selected_date_and_ignores_older_replies(client_modules):
     run(client_modules, CLONE + r"""
-const {ruleCataloguePage}=await mod('rule_catalogue.js'),{RULE_CATALOGUE_V2}=await mod('generated.js');
+const {ruleCataloguePage}=await mod('rule_catalogue.js'),{RULE_CATALOGUE_V2}=await mod('generated_tables.js');
 const entry={...RULE_CATALOGUE_V2.find(e=>e.id==='team_leads'),catalogue_version:2,legacy_leads:1,reach:{},people:0};
 ctx.me.roles=['coordinator'];ctx.me.catalogue_version=2;
 const earlier=hold(),sent=[];

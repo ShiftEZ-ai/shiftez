@@ -22,6 +22,7 @@ from packages.domain.time import now
 from packages.domain.validation import within_dates
 from .governance_support import retire_rule
 from .test_rule_conditions import line, tree
+from .unit_seed import fast_shift, fast_workspace
 
 
 def add_policy(h, rule, *, name='Synthetic rule in force', **fields):
@@ -480,3 +481,19 @@ def test_the_built_in_fair_share_is_not_a_work_limit(h):
         seed(db, h.seed['department_id'])
     counts = h.get('coordinator', '/api/catalogues?counts_only=true&include=policies')['counts']
     assert counts['policies'] >= 1 and counts['limit_mandatory'] == counts['limit_advised'] == 0
+
+
+def test_a_rota_over_everyones_evening_limit_is_not_submitted_after_a_morning_duty(h):
+    """The person's line takes its strength from the rank's advice; the morning duty made a must of it, which hid the breach (#4802)."""
+    person = h.seed['people'][0]
+    lines = [{'id': str(uuid.uuid4()), 'who': who, 'settings': {'max_duties': {'window': 'day'}}, 'start_time': '17:00', 'end_time': '24:00',
+              'numbers': {'max': {'value': value, 'level': level}}}
+             for who, value, level in ((tree(line('person_ids', person)), 2, None), (None, 1, 'mandatory'),
+                                       (tree(line('category_ids', h.seed['category'])), 2, 'medium'))]
+    limit = add_policy(h, {'kind': 'catalogue', 'id': 'workload_limit', 'catalogue_version': 2, 'lines': lines}, name='Synthetic evening duties')
+    draft = fast_workspace(h, 'Synthetic evenings')
+    for start, end in (('08', '10'), ('17', '19'), ('20', '22')):
+        draft = fast_shift(h, draft, f'2026-10-05T{start}:00:00+02:00', f'2026-10-05T{end}:00:00+02:00', people=[person])['workspace']
+    refused = h.lifecycle(draft, 'submit', status=422)['error']
+    assert refused['code'] == 'VALIDATION_FAILED'
+    assert limit['id'] in {row['rule_id'] for cause in refused['details']['fix_list']['causes'] if cause['level'] == 'must' for row in cause['evidence']}

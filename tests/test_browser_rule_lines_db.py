@@ -15,7 +15,7 @@ from apps.api.db import transaction
 from .test_browser import browser, holding, live_server, navigate, sign_in, wait_until  # noqa: F401
 from .test_browser_rule_catalogue import rule_action, catalogue_rule, duplicate, flag, line, set_numbers, shot, weekly, weekly_group_conflict
 
-pytestmark = pytest.mark.browser
+pytestmark = [pytest.mark.browser, pytest.mark.todays_rules]
 
 
 def cell(row, label):
@@ -479,5 +479,41 @@ def test_converted_overtime_explains_who_and_duplicates_without_source_pins(brow
         duplicate_line, = [r for r in proposed if r['id'] not in pins]
         assert 'overtime_pins' not in duplicate_line
         assert duplicate_line['settings'] == lines[0]['settings']
+    finally:
+        context.close()
+
+
+PRESSED = """() => [...document.querySelectorAll('#main tbody tr[data-row] input.bulk-check')].map(box => {
+  box.scrollIntoView({block: 'center'});
+  const r = box.getBoundingClientRect(), at = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+  return at === box || !!box.closest('label')?.contains(at);
+})"""
+
+
+def test_the_lines_stay_in_reach_in_a_low_window(browser, live_server, h):
+    """What stands above and below the table never takes all its height (#5118): the page scrolls instead, with and without
+    the words who leaves a mandatory line."""
+    flag(h)
+    weekly(h)
+    second_department(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 390, 'height': 664})
+    try:
+        page.evaluate("""async () => {const me=await fetch('/api/me').then(r=>r.json());
+            localStorage.setItem('rota.table.'+me.identity_id+'.'+me.department.id+'.rule-line-db',JSON.stringify({layout:'table',chosen:true}));}""")
+        navigate(page, 'rules/duties_per_week')
+        everyone = page.locator('#main tr').filter(has_text='Department default')
+        expect(cell(everyone, 'Max')).to_be_visible()
+
+        def in_reach(*sizes):
+            for width, height in sizes:
+                page.set_viewport_size({'width': width, 'height': height})
+                wait_until(page, lambda: page.evaluate(PRESSED) == [True, True], lambda: f'{width}x{height}: {page.evaluate(PRESSED)}', 10)
+        in_reach((390, 664), (390, 844), (1280, 600), (1280, 720), (1024, 768), (1440, 900))
+        cell(everyone, 'Max').click()
+        dialog = page.get_by_role('dialog', name='Edit Max')
+        dialog.get_by_role('radio', name='Advisory').click()
+        dialog.get_by_role('button', name='Save').click()
+        expect(page.locator('#main .rc-leavers')).to_be_visible()
+        in_reach((1440, 900), (1024, 768), (1280, 720), (1280, 600), (390, 844), (390, 664))
     finally:
         context.close()

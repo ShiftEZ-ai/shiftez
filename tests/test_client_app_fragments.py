@@ -40,10 +40,11 @@ def node(script):
     return json.loads(out.stdout)
 
 
-# No button is held down: refreshOnce as compiled finds no press to wait for and nothing marked as out of date (dom.ts).
+# No button is held down and no person's panel is open: refreshOnce as compiled finds no press to wait for, nothing marked
+# as out of date (dom.ts) and no panel to bring up to date.
 NO_PRESS = r"""
 const frameKey=()=>JSON.stringify([me.identity_id,me.roles]),pressing=()=>false,behind=new Map(),setBehind=()=>{},endPresses=()=>{},
-  pressEnds=async()=>{throw new Error('waited for a press that is not there');},payWhenFree=()=>{};
+  pressEnds=async()=>{throw new Error('waited for a press that is not there');},payWhenFree=()=>{},personPanel=null;
 """
 
 
@@ -57,6 +58,7 @@ const {{aOrAn,el,isolate,badge}}=await import({json.dumps((client_modules/'dom.j
 document.createDocumentFragment=()=>new N('fragment');
 const zone=()=> 'UTC', toLocal=value=>value, formatTime=value=>value.slice(11,16);
 const rovingList=()=>{{}}, iconButton=()=>el('button',{{}});
+const auditReference = () => '';
 """
     shown = node(DOM_GLOBALS + setup + words + feed + r"""
 const event={kind:'policy',action:'policy.activate',target_label:'Workload limit v3',actor_id:'a',
@@ -123,7 +125,7 @@ def tab_alert_script(client_modules):
     show_unread = cut(app, r'\n(function showUnread\(unread\) \{.*?\n\})\n')
     inbox_pulse = cut(app, r'\n(async function inboxPulse\(unread, pushEnabled\) \{.*?\n\})\n')
     tab_alerts = cut(pwa, r'\nexport (const tabAlertsOn = .*?;)\n')
-    set_badge = cut(pwa, r'\nexport (function setBadge\(unread\) \{.*?\n\})\n')
+    set_badge = cut('\n' + (client_modules / 'badge.js').read_text(encoding='utf-8'), r'\nexport (function setBadge\(unread\) \{.*?\n\})\n')
     apply_pulse = cut(app, r'\n\s*(if \(typeof pulse.unread === .number.\)\s+void inboxPulse\(pulse.unread, pulse.push_enabled === true\)'
                            r'\.catch\(.*?\}\);)')
     return (
@@ -140,6 +142,8 @@ const document={hidden:true},Notification={permission:'granted'},window={Notific
 const tabAlertsWanted=()=>wanted,pushOnHere=()=>pushOnDevice;
 const sessionChanged=()=>false,reportError=e=>{throw e;};  // An unexpected failure fails the check.
 const worker={showNotification:async title=>alerts.push(title)};
+const location={origin:'https://rota.example.test'},brand=()=>({short_name:'Rota'}),alertNotification=async()=>({tab_alert_title:'Update',tab_alert:'Open the app.'});
+const LEAST_ALERT='Open the app.';
 let getRegistration=async()=>worker;
 const navigator={setAppBadge:async n=>badges.push(n),clearAppBadge:async()=>badges.push(0),
   serviceWorker:{getRegistration:()=>getRegistration()}};
@@ -676,14 +680,14 @@ def test_the_draw_that_first_shows_a_page_gives_it_the_focus_whichever_it_is(cli
     What a person holds by then is theirs, and a page that stands already is not opened again."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     held = cut(source, r"\n(let unopened = [^\n]*;)\n")
-    draw = cut(source, r"\n( *const composite = active\?\.closest.*?else if \(pageHeld\)\s*focusRedrawnMain\(main\);\s*\};)\n")
+    draw = cut(source, r"\n( *const composite = active\?\.closest.*?else if \(pageHeld\)\s*focusRedrawnMain\(main\);.*?\n *\};)\n")
     out = node(r"""
 class E{constructor(tag,area=''){this.tag=tag;this.area=area;this.isConnected=true;}
   closest(s){return s.split(',').some(p=>p.trim()===this.area)?this:null;}matches(s){return s.split(',').some(p=>p.trim().split('[')[0]===this.tag);}
   getAttribute(){return null;}get textContent(){return '';}querySelectorAll(){return [];}focus(){document.activeElement=this;given.push(this.name||this.tag);}}
 class HTMLInputElement extends E{}
 const body=new E('body'),document={body,activeElement:body,querySelector:()=>shown,querySelectorAll:()=>[]},root=body,paths={home:{title:''}};
-let given=[],frames=[],scrolls=[],view='home',renderedView='home',shown=null;
+let viewKeyHeld=false,replacedHeld=false,given=[],frames=[],scrolls=[],view='home',renderedView='home',shown=null;
 const requestAnimationFrame=f=>frames.push(f),setTimeout=f=>f(),scrollTo=(x,y)=>scrolls.push(y),documentTitle=()=>{},viewTitle=()=>'',pageStep=()=>view+'/',focusRedrawnMain=m=>m.focus();
 """ + held + r"""
 const page=name=>{const main=new E('main','#main');main.id='main';main.name=name;return main;};
@@ -705,6 +709,10 @@ start();begin('one');document.activeElement=Object.assign(new E('button','.dock-
 start();begin('one');begin('two').show();given=[];document.activeElement=body;begin('live').show();out.liveAfterwards=result();
 start();begin('one');view='home';begin('home again').show();given=[];document.activeElement=body;begin('live').show();out.leftBeforeItWasShown=result();
 start();begin('one').show();given=[];begin('live').show();out.heldByThePage=result();
+// A view letter: the new view takes the focus its control had, once, and never from someone who went on.
+start();begin('one').show();given=[];document.activeElement=body;viewKeyHeld=true;begin('letter').show();out.letter=result();
+given=[];document.activeElement=body;begin('live').show();out.letterOnce=result();
+start();begin('one').show();given=[];viewKeyHeld=true;const next=begin('letter');document.activeElement=field;next.show();out.letterMovedOn=result();
 console.log(JSON.stringify(out));
 """)
     assert out['plain'] == {'given': ['one'], 'holds': 'one', 'scrolled': 1}
@@ -718,6 +726,9 @@ console.log(JSON.stringify(out));
     assert out['liveAfterwards'] == {'given': [], 'holds': 'body', 'scrolled': 1}
     assert out['leftBeforeItWasShown'] == {'given': [], 'holds': 'body', 'scrolled': 1}
     assert out['heldByThePage'] == {'given': ['live'], 'holds': 'live', 'scrolled': 1}
+    assert out['letter'] == {'given': ['letter'], 'holds': 'letter', 'scrolled': 1}
+    assert out['letterOnce'] == {'given': [], 'holds': 'body', 'scrolled': 1}
+    assert out['letterMovedOn'] == {'given': [], 'holds': 'field', 'scrolled': 1}
 
 
 def test_a_draw_overtaken_while_it_waits_for_the_lists_builds_no_page(client_modules):
@@ -729,13 +740,36 @@ def test_a_draw_overtaken_while_it_waits_for_the_lists_builds_no_page(client_mod
 let renderSerial=0,quietRenderSerial=0,deferredPlannerBar=null,answer;
 const lists=new Promise(done=>{answer=done;}),built=[],stopped=[],window={removeEventListener:(_,f)=>stopped.push(f.draw)};
 const needsDeferredCatalogues=()=>true,keepHeldCatalogues=()=>false,keepScheduleCatalogues=false,ensureCatalogues=()=>lists,
-  frameShown=false,keep=false,quiet=false;
+  frameShown=false,keep=false,quiet=false,code=null;
 const draw=async()=>{const serial=++renderSerial,el=()=>serial,buildingPage=page=>built.push(page),updating=Object.assign(()=>{},{draw:serial});
 """ + build + r"""
 };
 const draws=[draw(),draw()];
 answer();await Promise.all(draws);
 console.log(JSON.stringify({built,stopped}));""") == {'built': [2], 'stopped': [1]}
+
+
+def test_the_wait_for_the_page_that_shows_a_save_always_ends(client_modules):
+    """#5136: a save's message waits for the Schedule drawn after it; a page left or a read that fails ends the wait."""
+    asks = cut((client_modules / 'app.js').read_text(encoding='utf-8'), r'\n(onSaveDrawn\(.*?\n\}\);)')
+    assert node(r"""
+let ask,view,ownSaveCount,shownSaves,refreshFailed,redrawOwed,latestRender,reading;
+const onSaveDrawn=f=>{ask=f;},schedSubPage=()=>false,refreshes={running:()=>reading};
+""" + asks + r"""
+async function said(end){
+  view='schedule';ownSaveCount=1;shownSaves=0;refreshFailed=redrawOwed=false;latestRender=Promise.resolve();
+  let settle,answer='waits';reading=new Promise((ok,no)=>{settle=error=>{reading=null;error?no(error):ok();};});
+  void ask().then(fresh=>{answer=fresh;});
+  await new Promise(done=>setTimeout(done,5));const before=answer;end(settle);
+  await new Promise(done=>setTimeout(done,5));return [before,answer];
+}
+const out={shown:await said(settle=>{shownSaves=1;settle();}),
+  left:await said(settle=>{view='home';settle(new Error('PAGE_LEFT'));}),  // leaving a page aborts its reads
+  failed:await said(settle=>{refreshFailed=true;settle(new Error('offline'));}),
+  heldBack:await said(settle=>{redrawOwed=true;settle();})};
+shownSaves=1;out.there=ask();shownSaves=0;view='home';out.elsewhere=ask();
+console.log(JSON.stringify(out));""") == {'shown': ['waits', True], 'left': ['waits', True], 'failed': ['waits', False],
+                                          'heldBack': ['waits', False], 'there': None, 'elsewhere': None}
 
 
 def test_in_place_schedule_redraw_under_held_pulse_keeps_hydrated_catalogues_until_popover_closes_or_navigation(client_modules):
@@ -1513,7 +1547,7 @@ def connection_footer(client_modules, body):
     show = cut(source, r'\n(function showConnection\(ok, error\) \{.*?\n\})\n')
     paint = cut(source, r'\n(function paintConnection\(\) \{.*?\n\})\n')
     save = cut(source, r'\n(function paintSave\(\) \{.*?\n\})\n')
-    health = cut(source, r"\n(window.addEventListener\('server-health', .*?\n\}\);)\n")
+    health = cut(source, r"\n(window.addEventListener\('server-health', e => \{\n    const now = .*?\n\}\);)\n")
     offline = cut(source, r"\n(window.addEventListener\('offline', .*?\}\);)\n")
     flush = cut(source, r'\n(function flushPulse\(\) \{.*?void onPulse\(pulse\); \})')
     return reconnect_pulse(client_modules, DOM_GLOBALS + f"""
@@ -1864,7 +1898,7 @@ def test_the_start_up_pulse_read_is_the_live_check_while_the_stream_is_up(client
     reload the account and every list); a minute after the start-up read it checks once, and once the stream has gone
     quiet it checks every 10 s again. boot's pulse handler and the tick are the compiled app's own."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    started = cut(source, r"background\('/api/pulse'\)\.then\((p => \{ if \(stale\(\)\).*?\} \}), \(\) => \{ \}\)\]\);")
+    started = cut(source, r"background\('/api/pulse'\)\.then\((p => \{ if \(stale\(\)\).*?\} \}), \(\) => \{ \}\);")
     tick = pulse_timer(source)
     got = node(r"""
 let now=1_000_000;const Date={now:()=>now};
@@ -2143,7 +2177,8 @@ def test_refused_and_outdated_background_redraws_keep_an_unsaved_page(client_mod
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     drawn = cut(source, r'\n(function drawnGuard\(serial, shown\) \{.*?\})\n')
     draw_page = cut(source, r'\n(async function drawPage\(live = false, readsBefore, denied\) \{.*?\n\})\n')
-    catch_block = cut(draw_page, r'\n(\s*catch \(e\) \{[\s\S]*\})\s*\}$')
+    # What the draw ends with, letting the page it replaced go (#4993), belongs to none of the failures below.
+    catch_block = cut(draw_page, r'\n(\s*catch \(e\) \{[\s\S]*\})\s*finally \{\s*shownBefore = previous = \[\];\s*frameShown = null;\s*\}\s*\}$')
     action = cut(source, r'\n(function drawFailureAction\([^\n]*\) \{.*?\n\})\n')
     restore_frame = cut(draw_page, r'\n(\s*const restoreFrame = \(\) => \{.*?\n\s*\};)\n')
     restore_shown = cut(draw_page, r'\n(\s*const restoreShown = \(\) => \{.*?\n\s*\};)\n')
@@ -2458,7 +2493,7 @@ def test_a_page_read_again_at_its_own_address_stays_until_it_is_drawn(client_mod
     """What drawPage leaves on screen (not to be used) while the new page is read. After a save made on any page, that page
     stays. Another address, rota or role starts empty, and so does a page that never loaded."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    rule = cut(source, r'\n(    const draftIn = .*?\n    const previous = [^\n]*\n)')
+    rule = cut(source, r'\n(    const draftIn = .*?\n    let previous = [^\n]*\n)')
     got = node(r"""
 const kept=({view='people',shown=view,tab='',shownTab=tab,hash='#'+view,drawn=hash,waited=true,changedPage=shown!==view,earlier=false,keep=false,homeNow=null,sub=false,nodes=['list']}={})=>{
   const routeParts=tab?[tab]:[],renderedHash=drawn,location={hash},schedSubPage=()=>sub;
@@ -2800,15 +2835,13 @@ console.log(JSON.stringify({{
 }}));
 """
     got = node(script)
-    for permitted_key in ('asAdmin', 'asCoord', 'asOwnerLead'):
+    for permitted_key in ('asAdmin', 'asCoord'):
         assert got[permitted_key] == {
             'catWarn': True, 'catButtons': ['Add members'], 'catClass': 'link-button',
             'bandWarn': True, 'bandButtons': ['Add members'],
         }, (permitted_key, got[permitted_key])
-    # A programme lead whose own current membership is in prog-a (active on today=2026-10-01, ending before the Oct 5 block) leads prog-a.
-    assert got['asMemberLead']['catButtons'] == ['Add members'] and got['asMemberLead']['bandButtons'] == ['Add members'], got['asMemberLead']
-    # Unauthorized viewers never receive Add members, even when the warning badge is shown.
-    for denied_key in ('asLeadOtherProg', 'asApprover', 'asAuditor'):
+    # Unauthorized viewers, a programme's own lead among them, never receive Add members, even when the warning badge is shown.
+    for denied_key in ('asOwnerLead', 'asMemberLead', 'asLeadOtherProg', 'asApprover', 'asAuditor'):
         assert got[denied_key] == {
             'catWarn': True, 'catButtons': [], 'catClass': '',
             'bandWarn': True, 'bandButtons': [],
@@ -2951,6 +2984,7 @@ const {{personRef}}=await import({json.dumps((client_modules/'person_label.js').
 document.createDocumentFragment=()=>new N('fragment');
 const zone=()=> 'UTC', toLocal=value=>value;
 const rovingList=()=>{{}}, iconButton=()=>el('button',{{}});
+const auditReference = () => '';
 const singularOf=()=>'record', kindLabel=()=>'', find=()=>undefined, plural=(n,one,many)=>`${{n}} ${{n===1?one:many}}`;
 const link=(label)=>el('button',{{type:'button'}},label);
 """
@@ -3158,7 +3192,7 @@ def test_autocheck_settle_reschedules_only_when_its_own_redraw_was_held_and_neve
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     show_block = cut(
         source,
-        r"\n\s*(const settled = renderSerial;\n\s*const show = \(\) => \{.*?\n\s*\};)\n\s*// Redraw immediately",
+        r"\n\s*(const settled = renderSerial;\n\s*const show = \(\) => \{.*?\n\s*\};)\n\s*show\(\);",
     )
     got = node(r"""
 async function run(mode) {

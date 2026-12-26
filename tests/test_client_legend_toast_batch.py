@@ -103,7 +103,7 @@ globalThis.window = globalThis;
 globalThis.addEventListener = winTarget.addEventListener.bind(winTarget);
 globalThis.removeEventListener = winTarget.removeEventListener.bind(winTarget);
 globalThis.dispatchEvent = winTarget.dispatchEvent.bind(winTarget);
-document.documentElement = {clientWidth: 1440, style: {setProperty(){}, removeProperty(){}}};
+document.documentElement = {clientWidth: 1440, style: {setProperty(){}, removeProperty(){}, getPropertyValue: () => ''}};
 const origSetAttr = N.prototype.setAttribute;
 N.prototype.setAttribute = function(k, v) {
   origSetAttr.call(this, k, v);

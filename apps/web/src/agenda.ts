@@ -1,6 +1,6 @@
 import {sessionChanged} from './api.js';
 import {departmentTimeZone,departmentToday,el,icon,toLocal} from './dom.js';
-import type {DutyTurnaround} from './generated.js';
+import {TIGHT_TURNAROUND_DEFAULT_HOURS,type DutyTurnaround} from './generated.js';
 import {addDays} from './planner_logic.js';
 import type {Context} from './forms.js';
 import type {Row} from './types.js';
@@ -8,7 +8,6 @@ import type {Row} from './types.js';
 export type DutyCalendar={events:Row[];pair_names?:Record<string,string>;input_revision:number;availability_revision:number};
 export type Upcoming={duties:Row[];pairs:Record<string,string>};
 export type DutySpan={id?:string;assignment_id?:string;source_id?:string;start?:string;end?:string;[key:string]:unknown};
-export const TIGHT_TURNAROUND_HOURS=12;
 
 const byStart=(a:Row,b:Row)=>Date.parse(a.start)-Date.parse(b.start);
 const roundHours=(hours:number)=>Math.round(Math.max(0,hours)*100)/100;
@@ -24,7 +23,7 @@ export function formatRestHours(hours:number):string{
 export function computeDutyTurnarounds<T extends DutySpan>(
   duties:readonly T[],
   zone:string,
-  tightThresholdHours=TIGHT_TURNAROUND_HOURS,
+  tightThresholdHours=TIGHT_TURNAROUND_DEFAULT_HOURS,
   keyOf:(duty:T,index:number)=>string=defaultKey,
 ):Map<string,DutyTurnaround>{
   const rows=duties.map((duty,index)=>({
@@ -111,21 +110,27 @@ export function turnaroundNode(
   },p.tight?icon('clock'):null,el('span',{},text));
 }
 
-/** Read the next 14 days first, then up to three more 31-day windows together when the caller needs more duties.
+/** The windows a list of next duties reads: the coming two weeks, then the three months after them. */
+export const upcomingPaths=(person:string,today=departmentToday())=>[[0,14],[14,45],[45,76],[76,107]].map(([from,to])=>
+  '/api/calendar?'+new URLSearchParams({start:addDays(today,from),end:addDays(today,to),person_id:person}));
+/** Up to `limit` next duties. One duty is usually in the first window: the later ones are read only when it is not. A
+ *  list of several nearly always needs the later windows too, so it asks for all four together.
  *  Calendar reads belong to the page. */
 export async function upcoming(ctx:Context,limit:number,readCalendar:(path:string)=>Promise<DutyCalendar>):Promise<Upcoming>{
   const me=ctx.me.person_id!,now=Date.now(),today=departmentToday(),zone=ctx.me.organisation?.timezone||departmentTimeZone();
-  const read=async(start:string,end:string):Promise<{all:Row[];future:Row[];pairs:Record<string,string>}>=>{
-    const data=await readCalendar('/api/calendar?'+new URLSearchParams({start,end,person_id:me}));
+  const [soonPath,...laterPaths]=upcomingPaths(me,today);
+  const read=async(path:string):Promise<{all:Row[];future:Row[];pairs:Record<string,string>}>=>{
+    const data=await readCalendar(path);
     const own=data.events.filter(e=>e.kind==='duty'&&e.person_id===me&&!e.cancelled);
     return {all:own,future:own.filter(e=>Date.parse(e.end)>now),pairs:data.pair_names||{}};
   };
-  const soon=await read(today,addDays(today,14)),pairs={...soon.pairs};
+  const readLater=()=>Promise.allSettled(laterPaths.map(read)),first=read(soonPath),together=limit>1?readLater():null;
+  const soon=await first,pairs={...soon.pairs};
   const key=(duty:Row)=>JSON.stringify([duty.source_id,duty.id]);
   const allOwn=new Map(soon.all.map(duty=>[key(duty),duty]));
   const duties=new Map(soon.future.map(duty=>[key(duty),duty]));
   if(duties.size<limit){
-    const later=await Promise.allSettled([0,1,2].map(step=>read(addDays(today,14+31*step),addDays(today,14+31*(step+1)))));
+    const later=await (together||readLater());
     for(const window of later){
       // A failed window ends the known prefix. A later duty could come after one hidden by that failure.
       if(window.status==='rejected'){if(sessionChanged(window.reason)||!duties.size)throw window.reason;break;}
@@ -137,7 +142,7 @@ export async function upcoming(ctx:Context,limit:number,readCalendar:(path:strin
   }
   const selected=[...duties.values()].sort(byStart).slice(0,limit);
   const needsClient=selected.some(d=>!d.turnaround);
-  const fallback=needsClient?computeDutyTurnarounds([...allOwn.values()],zone,TIGHT_TURNAROUND_HOURS,key):null;
+  const fallback=needsClient?computeDutyTurnarounds([...allOwn.values()],zone,TIGHT_TURNAROUND_DEFAULT_HOURS,key):null;
   return {
     duties:selected.map(duty=>duty.turnaround?{...duty}:{...duty,turnaround:fallback?.get(key(duty))??null}),
     pairs,

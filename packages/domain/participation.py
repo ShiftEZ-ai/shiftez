@@ -6,7 +6,7 @@ hours use the same intervals. Earlier snapshots without segments remain valid.
 """
 from datetime import timedelta
 from functools import cache
-from packages.contracts.schemas import ParticipantInput
+from packages.contracts.schemas import ABSENT_WORD, ParticipantInput
 from .time import aware
 
 
@@ -55,6 +55,36 @@ def presence_intervals(participant: dict, *, cache_result=True) -> list[tuple]:
                           participant.get('participation'), participant.get('overtime'), segments))
 
 
+_ABSENCE_CODES = frozenset({'UNAVAILABLE', 'EXTERNAL_ROTATION'})
+# After the name of an absent person, as the List writes it (planner_tools.ts `tl`).
+ABSENT_MARK = f' ({ABSENT_WORD})'
+
+
+def absent_people(shift) -> set[str]:
+    """Who on this session is absent now, from the flags the Schedule reads (planner_logic.ts absentFrom)."""
+    away = {row['person_id'] for row in shift.get('absence_reports') or ()}
+    away |= {row['person_id'] for row in shift.get('double_booking_conflicts') or () if row['code'] in _ABSENCE_CODES}
+    return away & {p['person_id'] for p in shift.get('participants') or ()}
+
+
+def double_booked_people(shift) -> set[str]:
+    return {row['person_id'] for row in shift.get('double_booking_conflicts') or () if row['code'] == 'TIME_OVERLAP'}
+
+
+def mark_absent(shifts, person_id=None) -> list[dict]:
+    """The same sessions for the files, marking who is absent and whose supervisor is: never the kind of absence or its
+    reason. `person_id`: the one person a file is about, who then is the only one it can mark."""
+    result = []
+    for shift in shifts:
+        away = absent_people(shift)
+        if person_id is not None:
+            away &= {person_id}
+        result.append({**shift, 'participants': [
+            {**p, 'absent': p['person_id'] in away, 'supervisor_absent': p.get('supervisor_person_id') in away}
+            for p in shift['participants']]} if away else shift)
+    return result
+
+
 def shifted_segments(participant: dict, offset: timedelta) -> list[dict]:
     # A missing field denotes the earlier contiguous contract, not guessed gaps.
     return [{"start": (aware(part["start"]) + offset).isoformat(),
@@ -72,6 +102,8 @@ def replaced_participants(participants, replacements, *, redirect_supervision=Tr
         if redirect_supervision is True or (callable(redirect_supervision)
                                             and redirect_supervision(participant, old, new)):
             people[old] = new
+    # A typed reason was given for one person: the next one on this place starts without it.
     return [{**p, 'person_id': replacements.get(p['id'], p['person_id']),
-             'supervisor_person_id': people.get(p.get('supervisor_person_id'), p.get('supervisor_person_id'))}
+             'supervisor_person_id': people.get(p.get('supervisor_person_id'), p.get('supervisor_person_id')),
+             **({'override_reason': None} if replacements.get(p['id'], p['person_id']) != p['person_id'] else {})}
             for p in participants]

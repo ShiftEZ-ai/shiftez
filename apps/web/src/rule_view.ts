@@ -346,7 +346,7 @@ export function ruleSentence(rule:Row,definition:Row|undefined,name:Name,short=f
     case 'run_length':return isZeroMax(rule.minimum,rule.maximum)?'Prefer no working days.':`Prefer ${[rule.minimum?`at least ${rule.minimum}`:'',rule.maximum?`at most ${rule.maximum}`:''].filter(Boolean).join(' and ')} working days in a row.`;
     case 'days_off_run':return `Prefer days off in blocks of at least ${plural(rule.minimum,'day')}.`;
     case 'weekend_shape':return rule.shape==='complete'?'Prefer whole weekends on or off.':'Prefer the same duty on each weekend day.';
-    case 'shift_succession':return rule.mode==='forward'?`Forward rotation: ${(rule.type_order||[]).map((id:string)=>name('assignment_types',id)).join(' → ')}.`
+    case 'shift_succession':return rule.mode==='forward'?`Forward rotation: ${(rule.type_order||[]).map((id:string)=>name('assignment_types',id)).join(', then ')}.`
       :rule.mode==='avoid'?`Avoid ${types(rule.to_type_ids)} within ${plural(rule.within_days,'day')} after ${types(rule.from_type_ids)}.`
       :`After ${rule.series_length}+ days in a row of ${types(rule.from_type_ids)}, prefer ${plural(rule.rest_days,'day')} off.`;
     case 'together_apart':return `Prefer ${(rule.person_ids||[]).map((id:string)=>name('people',id)).join(', ')} ${rule.mode==='apart'?'not ':''}on duty ${rule.level==='session'?'in the same session':'on the same day'}.`;

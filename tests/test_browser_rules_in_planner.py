@@ -156,6 +156,63 @@ def test_hover_pin_highlight_and_exception_markers(browser, live_server, h):
         context.close()
 
 
+# Where the new Schedule draws the places a rule applies to: the view, the places, and what in Week they look like. A phone
+# lists the days in every view.
+HIGHLIGHTED = [('month', '.wl-line', 'name'), ('month', '.wl-day-head', 'day'), ('day', '.wl-session', 'name'), ('day', '.pchip', 'name'),
+               ('coverage', '.wl-cell', 'name'), ('year', '.wl-yc', 'name')]
+ON_A_PHONE = [('month', '.ag-item', 'name'), ('month', '.ag-head', 'day')]
+DRAWN = """async places => {
+  // At rest: the ring and the colours fade in.
+  for (let moving; (moving = document.getAnimations().filter(a => a.playState === 'running' && a.effect?.getTiming().iterations !== Infinity)).length;)
+    await Promise.allSettled(moving.map(a => a.finished));
+  const token = name => {const n = document.body.appendChild(document.createElement('i')); n.style.color = `var(${name})`;
+    const c = getComputedStyle(n).color; n.remove(); return c;};
+  const look = n => {const c = getComputedStyle(n); return {ring: c.boxShadow, fill: c.backgroundColor, words: c.color};};
+  const all = [...document.querySelectorAll(`.planner-main.rk-dim :is(${places})[data-rk]`)];
+  return {lit: all.filter(n => n.matches('.rk-hit')).map(look), dimmed: all.filter(n => !n.matches('.rk-hit')).map(look),
+    accent: token('--accent'), muted: token('--muted'), neutral: [token('--sub'), token('--subtle'), token('--surface'), 'rgba(0, 0, 0, 0)']};}"""
+
+
+@pytest.mark.parametrize('scheme', ['light', 'dark'])
+def test_a_highlighted_rule_looks_the_same_in_every_view(browser, live_server, h, scheme):
+    """#5092: the places a rule applies to have Week's ring in every view of the new Schedule, a day Week's line below it; the
+    others step back to a neutral fill. Read from what is drawn: a class without a style is no highlight."""
+    from .test_browser_new_schedule_layouts import show_new
+    from .test_browser_schedule import settled
+    w, _ = rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}, todays_look=False, color_scheme=scheme)
+    try:
+        route = lambda view: f"schedule/{view}/2026-10-05?edit={w['id']}"
+        show_new(page, route('week'))
+        planner_tool(page, 'Rules in this rota')
+        rule_row(page.get_by_role('dialog', name='Rules in this rota'), 'Review clinic hours').locator('.rk-row-head').click()
+        lit = lambda places: page.locator(f".planner-main.rk-dim :is({places}).rk-hit")
+        expect(lit('.wk-cell .pchip')).to_have_count(1)
+        week = {'name': page.evaluate(DRAWN, '.wk-cell .pchip')['lit'][0], 'day': page.evaluate(DRAWN, '.wk-day')['lit'][0]}
+        wrong = []
+
+        def look(where, places, like):
+            expect(lit(places)).to_have_count(1)
+            seen = page.evaluate(DRAWN, places)
+            assert seen['accent'] in week[like]['ring'], week
+            if seen['lit'][0]['ring'] != week[like]['ring'] or like == 'day' and seen['lit'][0]['fill'] != week['day']['fill']:
+                wrong.append((where, places, 'applies', seen['lit'][0]))
+            assert seen['dimmed'] or where == 'day', (where, places)
+            wrong.extend((where, places, 'does not apply', n) for n in seen['dimmed']
+                         if n['ring'] != 'none' or n['fill'] not in seen['neutral'] or n['words'] != seen['muted'])
+        for view, places, like in HIGHLIGHTED:
+            show_new(page, route(view))
+            look(view, places, like)
+        page.set_viewport_size({'width': 390, 'height': 844})
+        for view, places, like in ON_A_PHONE:
+            page.evaluate("r => {location.hash = r;}", route(view))
+            settled(page)
+            look('phone ' + view, places, like)
+        assert not wrong, wrong
+    finally:
+        context.close()
+
+
 # Marks the view on screen; `REDRAWN` is true once a redraw has swapped a new view in and shown it.
 MARK_VIEW = "() => { document.querySelector('#schedule-view').drawnBefore = true; }"
 REDRAWN = ("() => { const v = document.querySelector('#schedule-view');"

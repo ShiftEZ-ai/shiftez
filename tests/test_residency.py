@@ -299,6 +299,25 @@ def test_copy_forward_recreates_next_year(r):
     assert {x["cohort_id"] for x in copied["created"]} == {nxt["id"]}
 
 
+def test_copy_forward_skips_a_source_trainee_outside_target_programme(r):
+    h, p, cohort, types, people, blocks = r
+    valid = h.configure("rotations", rotation_value(people[0], cohort, types[0], "2026-10-01", "2026-11-01"))["record"]
+    _, outside_cohort, _ = other_programme(h, h.seed["people"][2])
+    outside = h.configure("rotations", rotation_value(h.seed["people"][2], outside_cohort, types[0],
+                                                       "2026-10-01", "2026-11-01"))["record"]
+
+    copied = h.command("coordinator", "rotation.copy", {
+        "starts_on": "2026-10-01", "ends_on": "2026-11-01", "months": 8,
+        "person_ids": [valid["person_id"], outside["person_id"]], "cohort_id": cohort["id"], "reason": REASON,
+    })
+
+    assert [row["person_id"] for row in copied["created"]] == [valid["person_id"]]
+    assert copied["skipped"] == [{
+        "person_id": outside["person_id"], "starts_on": "2027-06-01", "ends_on": "2027-07-01",
+        "why": "outside_cohort", "source_id": outside["id"],
+    }]
+
+
 def test_copy_limit_rejects_before_creating_any_rotations(r, monkeypatch):
     from apps.api import models as m
     from apps.api.db import transaction

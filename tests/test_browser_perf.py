@@ -1,9 +1,11 @@
 """Client-side budgets: Schedule grid redraws at department scale (maintenance) and start-up reads in one request (maintenance)."""
+import json
 import os
 import pytest
 from playwright.sync_api import expect  # noqa: F401
 
 from .test_browser import browser, live_server, sign_in, navigate, expect_loaded, COUNT_WORK  # noqa: F401
+from .test_browser_schedule import october, show, settled
 
 pytestmark = pytest.mark.browser
 
@@ -475,5 +477,44 @@ def test_colour_by_rank_reads_each_persons_rank_once_per_draw(browser, live_serv
         assert few_count <= few['membershipReads'] <= 2 * few_count, few
         assert many_count <= many['membershipReads'] <= 2 * many_count, many
         assert few['hues'] == many['hues'], (few, many)  # the same current rank either way
+    finally:
+        context.close()
+
+
+# One element added at `selector` (a toast, a footer's word, a mark in a cell), styled at once, between two stamps in the
+# trace (the page's virtual clock replaces performance.mark).
+ADD_ONE = """([selector, name]) => {const at = document.querySelector(selector), s = document.createElement('span');
+  getComputedStyle(at).color; console.timeStamp(name + ':before'); at.append(s); getComputedStyle(at).color;
+  console.timeStamp(name + ':after'); s.remove();}"""
+# As many plain elements as a large rota has, without its server work.
+MANY = """n => {const box = document.createElement('div');
+  for (let i = 0; i < n; i += 2) {const d = document.createElement('div'); d.append(document.createElement('span')); box.append(d);}
+  document.querySelector('#schedule-view').append(box);}"""
+
+
+@pytest.mark.parametrize('width', [1440, 1000])
+def test_one_added_element_never_restyles_the_whole_page(browser, live_server, h, tmp_path, width):
+    """A `:has()` rule whose subject names nothing made every toast, footer word and mark restyle the whole Schedule
+    (tests/test_web_has_selectors.py names the rule): counted in elements, never in time."""
+    _, d = october(h)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 1000})
+    try:
+        show(page, f"schedule/week/2026-10-14?edit={d['id']}")
+        expect(page.locator('#schedule-view .pchip').first).to_be_visible()
+        settled(page)
+        many = 1000
+        page.evaluate(MANY, many)
+        places = {'cell': '#schedule-view .wk-cell', 'toast': '#toast-tray', 'footer': '.app-footer'}
+        trace = tmp_path / 'styles.json'
+        browser.start_tracing(page=page, path=str(trace), categories=['devtools.timeline'])
+        for name, selector in places.items():
+            page.evaluate(ADD_ONE, [selector, name])
+        browser.stop_tracing()
+        events = json.loads(trace.read_text(encoding='utf-8'))['traceEvents']
+        at = {e['args']['data']['message']: e['ts'] for e in events if e['name'] == 'TimeStamp'}
+        styled = {name: sum(e['args'].get('elementCount', 0) for e in events if e['name'] == 'UpdateLayoutTree'
+                            and at[name + ':before'] <= e['ts'] <= at[name + ':after']) for name in places}
+        print('RESTYLED', styled, 'on a page with', many, 'more elements')
+        assert all(0 < n < many / 4 for n in styled.values()), styled
     finally:
         context.close()

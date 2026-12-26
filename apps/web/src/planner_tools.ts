@@ -30,8 +30,8 @@ import {issueGlyph,SEVERITY_WORDS} from './issue_marker.js';
 function describe(ctx:Context,shift:Row|null){
   if(!shift)return 'No session';
   const zone=ctx.me.organisation.timezone;
-  const people=shift.participants.map((p:Row)=>fullNameOf(ctx.catalogues.people.find(person=>person.id===p.person_id))).join(', ')||'Unstaffed';
-  return `${shift.type_snapshot.name} · ${formatDate(shift.start,zone)} ${formatTime(shift.start,zone)} → ${formatDate(shift.end,zone)} ${formatTime(shift.end,zone)} · ${people} · ${shift.cancelled?'Closed · '+(shift.cancellation_reason||'Reason not recorded'):'Open'} · ${shift.locked?'Locked':'Unlocked'}`;
+  const people=shift.participants.flatMap((p:Row,i:number)=>[i?', ':'',bidi(fullNameOf(ctx.catalogues.people.find(person=>person.id===p.person_id)))]);
+  return el('span',{},bidi(shift.type_snapshot.name),` · ${formatDate(shift.start,zone)} ${formatTime(shift.start,zone)} → ${formatDate(shift.end,zone)} ${formatTime(shift.end,zone)} · `,...(people.length?people:['Unstaffed']),` · ${shift.cancelled?'Closed · '+(shift.cancellation_reason||'Reason not recorded'):'Open'} · ${shift.locked?'Locked':'Unlocked'}`);
 }
 
 function impactTable(ctx:Context,changes:Row[]){
@@ -117,12 +117,12 @@ export function moveAssignmentDialog(ctx:Context,data:WorkspaceData,assignmentId
   const personName=fullNameOf((ctx.catalogues.people||[]).find(p=>p.id===seat.person_id));
   const zone=ctx.me.organisation.timezone;
   const sourcePlace=labelOf((ctx.catalogues.locations||[]).find(l=>l.id===source.location_id));
-  const fromLine=`${personName} · ${formatDay(source.start,zone)} · ${source.type_snapshot.name} ${formatTime(source.start,zone)}–${formatTime(source.end,zone)}${sourcePlace?' · '+sourcePlace:''}`;
+  const fromLine=[bidi(personName),` · ${formatDay(source.start,zone)} · `,bidi(source.type_snapshot.name),` ${formatTime(source.start,zone)}–${formatTime(source.end,zone)}`,...(sourcePlace?[' · ',bidi(sourcePlace)]:[])];
   if(targetShiftId&&!choices.some(c=>c.value===targetShiftId)){
     notify('This session no longer has an available place.','warning');return;
   }
   showDialog(`Move ${personName}`,'',(body,close,tryClose,onClose)=>formInto(body,close,tryClose,form=>{
-    const from=el('div',{class:'field span-2'},el('span',{class:'field-label'},'From'),el('strong',{},fromLine));
+    const from=el('div',{class:'field span-2'},el('span',{class:'field-label'},'From'),el('strong',{},...fromLine));
     const target=select('Move to session',choices,targetShiftId);
     target.wrap.classList.add('span-2');
     const reason=area('Change reason','',2);reason.input.maxLength=500;

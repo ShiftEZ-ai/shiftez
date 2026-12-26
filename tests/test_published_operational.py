@@ -246,6 +246,26 @@ def test_absence_report_follows_only_the_issued_assignment_and_its_amendments(h)
         (report['id'], original_assignment, 'submitted')]
 
 
+def test_retracting_an_approved_absence_report_withdraws_its_request(h):
+    _, pub, (_reported_id,) = issue(h, (6,))
+    shift, = h.get('coordinator', '/api/publications/' + pub)['snapshot']['shifts']
+    assignment = shift['participants'][0]['id']
+    report = report_duty(h, pub, assignment)['record']
+    approved = h.command('approver', 'request.decide',
+                        {'decision': 'approve', 'reason': 'Confirm the reported duty'},
+                        report['id'], report['revision'])['record']
+
+    availability = next(a for a in h.get('coordinator', '/api/availability?start=2026-10-06&end=2026-10-07')['availability']
+                        if a['request_id'] == report['id'])
+    h.command('coordinator', 'availability.retract', {'reason': 'Able to attend'},
+              availability['id'], availability['revision'])
+
+    withdrawn = h.get('staff', '/api/requests/all?id=' + report['id'])['item']
+    assert withdrawn['stage'] == 'withdrawn'
+    assert withdrawn['decision_reason'] == 'Absence withdrawn'
+    assert report_duty(h, pub, assignment)['record']['id'] != approved['id']
+
+
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 @pytest.mark.parametrize('change', ['service', 'ambiguous lineage', 'reordered snapshot'])
 def test_report_needs_an_unchanged_unambiguous_amendment(h, change):

@@ -1556,6 +1556,7 @@ and a desktop window narrowed below it gets the same rule at once.
   Hidden hours and weekdays count only what is then on no part of the file and shown by nothing on it: "2 sessions outside 07:00–19:00", or in a
   List and the CSV, which have no day headings, "3 sessions on Sat, Sun". Closed sessions a chosen layout leaves out are counted
   the same way: "2 closed sessions left out".
+  Excel and the server's CSV of what is shown name hidden weekdays, "Without Sat, Sun": the page has not read those days, so it cannot count them.
 - **Every page stands alone.** A later page, and each part of a web page, has one slim line at its top: title and period on the
   left as far as they are on, what is left out, the draft mark at the right as large as on the first page; with nothing to say there is none. It
   stands in the top margin, 5 mm from the edge at the least, so a normal or wide margin loses no row.

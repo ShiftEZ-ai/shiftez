@@ -141,6 +141,7 @@ export interface ServerExportContext{
   /** The filters of the view by name, as every file has them (LeftOut), and all sessions of its days before them. */
   filters?:readonly string[];
   allShifts?:readonly ServerExportShiftRef[];
+  /** The days of the screen the view hides (its weekdays). */hiddenDays?:readonly string[];
   screenDays:[string,string];
   /** For a page still being drawn: the same, with what it shows, once it is. */drawn?:()=>Promise<ServerExportContext|null>;
   download?:(path:string,options?:BinaryDownloadOptions)=>Promise<BinaryDownloadResult>;
@@ -161,6 +162,7 @@ export interface ServerExportRequestOptions{
   includeFindings?:boolean;
   filters?:readonly string[];
   allShifts?:readonly ServerExportShiftRef[];
+  hiddenDays?:readonly string[];
 }
 export const CSV_ROWS:[CsvRows,string][]=[['list','As in the list'],['day','By day'],['person','By person'],['service','By service']];
 export const WORKBOOK_SHEETS:[string,string][]=[
@@ -212,7 +214,8 @@ export function buildScheduleExportRequest(opts:ServerExportRequestOptions):Sche
       }
       return [...seen];};
     const ids=body.shift_ids=inRange(opts.teamRead?(opts.shownShifts||[]):(opts.myShownShifts||[]));
-    const filtered=filteredSessions(opts.filters||[],ids.length,new Set([...ids,...inRange(opts.allShifts||[])]).size,opts.teamRead&&!!opts.filteredPersonId);
+    const filtered=filteredSessions(opts.filters||[],ids.length,new Set([...ids,...inRange(opts.allShifts||[])]).size,opts.teamRead&&!!opts.filteredPersonId,
+      (opts.hiddenDays||[]).filter(d=>d>=(range?.start||opts.rota.starts_on)&&d<(range?.end||opts.rota.ends_on)));
     if(filtered)body.filtered=filtered.slice(0,SCHEDULE_EXPORT_FILTERED_MAX);
   }else if(opts.teamRead&&body.person_id)body.filtered='Only my duties';
   return body;
@@ -1730,7 +1733,7 @@ export function exportDialog(host:ExportHost){
         grouping:exportFormat==='csv'&&csvRows!=='list'?csvRows:undefined,
         what:serverWhat,rangeMode:serverRange,screenDays:serverCtx.screenDays,customDates:serverDates,
         teamRead:serverCtx.teamRead,myPersonId:serverCtx.myPersonId,filteredPersonId:serverCtx.filteredPersonId,
-        shownShifts:serverCtx.shownShifts,myShownShifts:serverCtx.myShownShifts,filters:serverCtx.filters,allShifts:serverCtx.allShifts,
+        shownShifts:serverCtx.shownShifts,myShownShifts:serverCtx.myShownShifts,filters:serverCtx.filters,allShifts:serverCtx.allShifts,hiddenDays:serverCtx.hiddenDays,
         includeFindings:serverIncludeFindings,
       });
     };

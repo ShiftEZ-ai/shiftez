@@ -14,6 +14,8 @@ export interface LeftOut{names:string[];/** Whether anything filters; else the s
   /** Sessions it keeps on weekdays it hides; `told`: its own headings show which days it has. */days?:{told:boolean;sessions:{id:string;day:string}[]}|null}
 interface Sheet{filters:string[];left?:LeftOut|null;layout?:{kind:string;rows:string;columns:string;closed:boolean}|null;schedule?:{days:readonly string[];sessions:readonly {id:string;day:string;closed?:boolean;participants:readonly {person_id:string}[]}[]}}
 
+/** "Sat, Sun": the weekdays of these dates, each once, from Monday. */
+const dayNames=(days:readonly string[])=>[...new Set(days.map(d=>(new Date(d+'T12:00:00Z').getUTCDay()+6)%7))].sort().map(n=>WEEKDAYS[n].slice(0,3)).join(', ');
 const NAMED=2,LONGEST=40;
 const cut=(t:string)=>t.length>LONGEST?t.slice(0,LONGEST-1).trimEnd()+'…':t;
 /** "12 of 31 people", else "18 of 40 sessions"; '' where nothing is missing. Several parts (a week or month each) count together. */
@@ -40,14 +42,16 @@ function unseen(srcs:readonly Sheet[],data:boolean,status:boolean):string[]{
     if(x&&z&&!(x.closed&&status))for(const s of z.sessions)if(s.closed&&z.days.includes(s.day))shut.add(s.id);
     if(!x&&l?.hours){hours=l.hours.of;for(const id of l.hours.sessions)late.add(id);}  // a chosen layout has no hours of the view's
     if(l?.days&&!(x?x.kind==='bars'?!data:x.kind==='grid'&&[x.rows,x.columns].some(k=>k==='day'||k==='weekday'):l.days.told))for(const s of l.days.sessions)off.set(s.id,s.day);}
-  const at=[...new Set([...off.values()].map(d=>(new Date(d+'T12:00:00Z').getUTCDay()+6)%7))].sort().map(n=>WEEKDAYS[n].slice(0,3));
-  return [...(late.size?[`${plural(late.size,'session')} outside ${hours}`]:[]),...(off.size?[`${plural(off.size,'session')} on ${at.join(', ')}`]:[]),...(shut.size?[`${plural(shut.size,'closed session')} left out`]:[])];
+  const at=dayNames([...off.values()]);
+  return [...(late.size?[`${plural(late.size,'session')} outside ${hours}`]:[]),...(off.size?[`${plural(off.size,'session')} on ${at}`]:[]),...(shut.size?[`${plural(shut.size,'closed session')} left out`]:[])];
 }
 /** At most two filters by name, then how many more. */
 const brief=(names:readonly string[]):string[]=>[...names.slice(0,NAMED).map(cut),...(names.length>NAMED?[`+${names.length-NAMED}`]:[])];
 /** The same for a file the server writes: it holds the sessions chosen with everybody on them, so only sessions are counted;
- *  or, with `one`, only that person's lines. */
-export const filteredSessions=(names:readonly string[],kept:number,all:number,one=false):string=>kept<all||one?[...brief(names),kept<all?`${kept} of ${plural(all,'session')}`:'1 person'].join(' · '):'';
+ *  or, with `one`, only that person's lines. `hidden`: the days of the file whose weekday the view hides; the page never read them, so
+ *  they are named, not counted. */
+export const filteredSessions=(names:readonly string[],kept:number,all:number,one=false,hidden:readonly string[]=[]):string=>[...(kept<all||one?[...brief(names),kept<all?`${kept} of ${plural(all,'session')}`:'1 person']:[]),
+  ...(hidden.length?[`Without ${dayNames(hidden)}`]:[])].join(' · ');
 /** The line itself: "Filtered: Clinic A · 12 of 31 people", "Filtered by person · 12 of 31 people". */
 export const filteredLine=(words:string)=>`Filtered${words.startsWith('by ')?'':':'} ${words}`;
 /** The line without its word. `include`: what the file says; with *Active filters* the filters written out, else at most two by name, and how much

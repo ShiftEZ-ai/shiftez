@@ -341,7 +341,7 @@ window.addEventListener('rota-auto-schedule',e=>{const id=String((e as CustomEve
 /** The sessions the Schedule last drew, before and after its filters (Print or export reads them). */
 let exportSessions:PlannerSession[]=[];
 /** What the page on screen has before its filters, and their names, for a file the server writes. */
-let exportBefore:(()=>{sessions:PlannerSession[];names:string[];/** Those the page shows; none where the view cannot tell. */shown?:PlannerSession[]})|null=null;
+let exportBefore:(()=>{sessions:PlannerSession[];names:string[];/** The days asked for whose weekday the view hides. */hidden:string[];/** Those the page shows; none where the view cannot tell. */shown?:PlannerSession[]})|null=null;
 let plannerMemo:{id:string;offset:number;page?:RotaList;views?:SavedView<PlannerSaved>[];window?:WorkspaceData;windowKey?:string}|null=null,reusePlanner=false,reuseFor=0;
 // The rota list as last read: the first draw needs its rule notices before plannerMemo holds the page.
 let rotaRows:Row[]=[];
@@ -6138,10 +6138,10 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       active:on.map(([,key,value])=>({name:'Only',value,remove:()=>{weekView[key]=false;refilter();}}))};}});
   // What the view drew, as it says itself, taken once and kept with this drawing of this rota. Side by side draws two rotas with
   // the same grids, each after the page, so it has none. A view that says nothing (Year) offers no file of what is shown.
-  const drew=sideBySide||!weekView.kept?null:new Set(weekView.kept),late=new Set(weekView.outside),on=new Set(askedDays(planDay,ws));
+  const drew=sideBySide||!weekView.kept?null:new Set(weekView.kept),late=new Set(weekView.outside),on=new Set(period.days),hidden=askedDays(planDay,ws).filter(d=>!on.has(d));
   exportBefore=()=>{const {names=[],rows}=leftNow().left||{},drawn=rows&&new Set(rows.drawn);
     // A row for each person (searched without another drawing) leaves out the sessions nobody shown is on.
-    return {sessions:rota.filter(s=>on.has(toLocal(s.start,zone()).slice(0,10))),names,shown:drew?rota.filter(s=>drew.has(String(s.id))&&!late.has(String(s.id))
+    return {sessions:rota.filter(s=>on.has(toLocal(s.start,zone()).slice(0,10))),names,hidden,shown:drew?rota.filter(s=>drew.has(String(s.id))&&!late.has(String(s.id))
       &&(!drawn||!s.participants.length||s.participants.some(p=>drawn.has(String(p.person_id))))):undefined};};
   // The view's name for the View settings button: the built-in view, its range when it differs, and the drafts layer.
   const viewLabel=SCHED_VIEWS.find(v=>v.key===schedView)!.label+(viewRange?' · '+RANGE_NAMES.find(r=>r[0]===viewRange)![1]:'')+(w&&layerMode!=='edit'?` · ${layerMode==='side'?'Side by side':'Overlay'}`:'');
@@ -6768,7 +6768,7 @@ function exportView(){
       rota,unavailableReason:exportServerState.unavailableReason,teamRead,myPersonId,
       filteredPersonId,filteredPersonName:filteredPerson?fullNameOf({revision:0,...filteredPerson}):undefined,
       shownShifts:inSource?.map(toRef),myShownShifts:inSource&&mine(inSource).map(toRef),
-      filters:left?.names,allShifts:(teamRead?all:mine(all)).map(toRef),
+      filters:left?.names,hiddenDays:left?.hidden,allShifts:(teamRead?all:mine(all)).map(toRef),
       screenDays:[onScreenDays[0],onScreenDays.at(-1)!],
     };
   };

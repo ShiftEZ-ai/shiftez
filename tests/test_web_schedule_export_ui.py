@@ -178,10 +178,13 @@ def test_a_server_file_is_told_what_the_view_leaves_out(run):
         return [said({}), said({filters: ['Clinic A', 'Clinic B', 'Clinic C']}), said({filters: []}),
             said({rangeMode: 'dates', customDates: ['2026-10-07', '2026-10-08']}), said({rangeMode: 'dates', customDates: ['2026-10-07', '2026-10-07']}),
             said({shownShifts: all}), said({shownShifts: all, filteredPersonId: 'p-1', filters: ['by person']}), said({shownShifts: all, filteredPersonId: 'p-1', filters: []}),
+            said({shownShifts: all, hiddenDays: ['2026-10-10', '2026-10-04']}), said({hiddenDays: ['2026-10-10']}),
+            said({rangeMode: 'dates', customDates: ['2026-10-05', '2026-10-07'], shownShifts: all, hiddenDays: ['2026-10-10']}), said({what: 'rota', hiddenDays: ['2026-10-10']}),
             said({what: 'rota'}), said({what: 'mine'}), said({what: 'mine', teamRead: false}), said({filters: ['x'.repeat(90)]}).length < 70];
     ''', {'rota': rota, 'all': everything})
     assert out == ['Clinic A · 2 of 5 sessions', 'Clinic A · Clinic B · +1 · 2 of 5 sessions', '2 of 5 sessions', 'Clinic A · 1 of 2 sessions', None,
-                   None, 'by person · 1 person', '1 person', None, 'Only my duties', None, True]
+                   None, 'by person · 1 person', '1 person', 'Without Sat, Sun', 'Clinic A · 2 of 5 sessions · Without Sat', None, None,
+                   None, 'Only my duties', None, True]
 
 
 def test_a_file_of_what_is_shown_is_of_the_days_shown(run):

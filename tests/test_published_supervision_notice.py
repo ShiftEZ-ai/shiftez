@@ -1,6 +1,9 @@
 """Who supervises whom on a published duty changed: who is told, and what. Taken from #4833 (f6ed09505), where swaps use it."""
 import pytest
+from sqlalchemy import select
 
+from apps.api import models as m
+from apps.api.db import transaction
 from .governance_support import identity
 from .test_own_role_after_swap_and_move import LATER, Department
 from .test_published_replace_hands_over import booked, colleague, listed, publish, replace, told
@@ -93,3 +96,67 @@ def test_a_trainee_hears_once_of_each_way_their_supervisor_changes(rota, way, wo
     assert [words in notice['message'] for notice in notices] == ([True] if words else [])
     assert [duty.get('supervisor') for notice in notices for duty in notice['duty_changes']['added']] == ([now] if words else [])
     assert h.get('trainee_login', '/api/notifications')['notifications'] == notices
+
+
+def with_a_trainee(h, *, needed):
+    """A supervisor, their trainee and a colleague who may supervise too; `needed`: the duty requires a named supervisor."""
+    supervisor, _, trainee = h.seed['people']
+    h.command('coordinator', 'membership.create', {'person_id': trainee, 'category_id': h.seed['trainee_category'], 'starts_on': '2020-01-01'})
+    here = colleague(h, 'Fictional colleague')
+    typ = h.configure('assignment_types', {'name': 'Duty with a trainee', 'starts_on': '2020-01-01', 'definition': {
+        'requirements': [{'minimum': 1}], 'supervision': {'trainee_category_ids': [h.seed['trainee_category']],
+            'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': 2, 'require_pairing': needed}}})['record']['id']
+    w = fast_shift(h, fast_workspace(h), *FIRST, typ=typ, people=[
+        booked(supervisor, participation='supervisor'), booked(here, participation='supervisor'),
+        booked(trainee, participation='trainee', supervisor_person_id=supervisor)])['workspace']
+    return supervisor, trainee, here, *issued(h, fast_publish(h, w)['publication_id'])
+
+
+def absent(h, publication_id, duty, person):
+    return h.command('coordinator', 'publication.change', {'kind': 'absence', 'absence_reason': 'sick', 'reason': 'Reported sick',
+        'shift_id': duty['id'], 'assignment_id': next(p['id'] for p in duty['participants'] if p['person_id'] == person)}, target=publication_id)
+
+
+def test_an_absent_supervisor_leaves_a_must_open_where_a_named_one_is_needed(rota):  # noqa: F811
+    """Red in the check the coordinator reads, and nothing goes to the approver; naming a colleague makes it right."""
+    h = rota
+    supervisor, trainee, here, publication_id, duty = with_a_trainee(h, needed=True)
+    changed = absent(h, publication_id, duty, supervisor)
+
+    def pairing(findings):
+        return [(f['person_id'], f['severity']) for f in findings if f['code'] == 'SUPERVISION_PAIRING']
+    assert changed['change']['must_fix']
+    assert pairing(changed['validation']['findings']) == [(trainee, 'error')]
+    refused = send(h, publication_id, changed, status=422)['error']
+    assert refused['code'] == 'VALIDATION_FAILED' and pairing(refused['details']['findings']) == [(trainee, 'error')]
+    taken_back = undo(h, publication_id, changed, changed)
+    comes = colleague(h, 'Fictional newcomer', supervises=False)
+    named = replace(h, publication_id, duty, supervisor, comes,
+                    listed(h, publication_id, supervisor, taken_back['workspace']['revision'])[1], pairs={trainee: here}, absence_reason='sick')
+    _, after = publish(h, publication_id, named)
+    assert {p['person_id']: p['supervisor_person_id'] for p in after['participants']} == {comes: None, here: None, trainee: here}
+
+
+def test_an_absence_withdrawn_after_the_publication_gives_the_trainee_to_nobody(rota):  # noqa: F811
+    """The person is free again but not on the duty: the trainee stays without a named supervisor, also when they come back."""
+    h = rota
+    supervisor, trainee, here, publication_id, duty = with_a_trainee(h, needed=False)
+    publication_id, duty = publish(h, publication_id, absent(h, publication_id, duty, supervisor))
+
+    def pairs(participants):
+        return {p['person_id']: p['supervisor_person_id'] for p in participants}
+    alone = {here: None, trainee: None}
+    assert pairs(duty['participants']) == alone
+    with transaction(h.app.state.engine) as db:
+        absence = db.scalar(select(m.Availability).where(m.Availability.person_id == supervisor))
+        ident, revision = absence.id, absence.revision
+    h.command('coordinator', 'availability.retract', {'reason': 'Was not absent'}, ident, revision)
+    assert pairs(issued(h, publication_id)[1]['participants']) == alone
+    back = h.command('coordinator', 'publication.change', {'kind': 'add', 'shift_id': duty['id'], 'person_id': supervisor,
+        'reason': 'They come after all'}, target=publication_id)
+    assert pairs(h.detail(back['workspace'])['shifts'][0]['participants']) == {**alone, supervisor: None}
+    _, duty = publish(h, publication_id, back)
+    assert pairs(duty['participants']) == {**alone, supervisor: None}
+    # What the page calls "Unpaired" for the coordinator (test_client_team_view.py): a trainee who names nobody beside a supervisor.
+    assert {p['person_id']: p['participation'] for p in duty['participants']} == {
+        supervisor: 'supervisor', here: 'supervisor', trainee: 'trainee'}

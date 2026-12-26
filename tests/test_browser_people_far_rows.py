@@ -9,7 +9,7 @@ from playwright.sync_api import expect
 
 from apps.api import models as m
 from apps.api.db import transaction
-from .test_browser import PAGE_LOAD_MS, browser, live_server, navigate, sign_in  # noqa: F401
+from .test_browser import PAGE_LOAD_MS, browser, live_server, navigate, route_fetch, sign_in  # noqa: F401
 from .test_browser_new_schedule_people import show_new, tab
 from .test_browser_operator_role_coverage import all_roles  # noqa: F401
 from .test_browser_people_row_height import doubled  # noqa: F401
@@ -67,6 +67,9 @@ def opened(browser, live_server, w, day, view):
         tab(page, view)
     page.wait_for_function(f"n => document.querySelectorAll('{GRID}>.person-group').length >= n", arg=MANY, timeout=PAGE_LOAD_MS)
     settled(page)
+    # Chrome gives a screen reader the cells of a row once it is near; each row says its place among all from the start.
+    assert page.evaluate(f'''() => {{const g = document.querySelector('{GRID}'), rows = [...g.querySelectorAll('[role=row]')];
+      return g.getAttribute('aria-rowcount') === String(rows.length) && rows.every((r, i) => r.getAttribute('aria-rowindex') === String(i + 1));}}''')
     assert page.locator(GRID).evaluate('g => g.matches(".sg-grid")') == (view != 'People')
     return context, page
 
@@ -136,6 +139,41 @@ def test_home_and_end_stay_in_the_row(browser, live_server, many, view):
             page.keyboard.press(key)
             assert name.evaluate('n => document.activeElement === n'), key
             expect(name).to_be_in_viewport()
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('view', VIEWS)
+def test_the_row_under_the_pointer_stays_when_the_rule_marks_arrive(browser, live_server, all_roles, many, view):
+    """The marks come with the first hover, and one wraps a name to a second line in every row above the pointer."""
+    w, person, day, _ = many
+    with transaction(all_roles.app.state.engine, write=True) as db:
+        for who in db.query(m.Person).filter(m.Person.short_code.like('F%')):
+            who.tags = []
+    context, page = opened(browser, live_server, w, day, view)
+    marker = {'kind': 'person_value', 'text': 'fictional', 'rule_id': None, 'days': None, 'sessions': [], 'services': [], 'locations': [], 'types': []}
+
+    def marked(route):
+        answer = route_fetch(route)
+        body = answer.json()
+        ids = page.evaluate("() => [...document.querySelectorAll('.person-group')].map(r => r.dataset.rowPerson)")
+        route.fulfill(response=answer, json={**body, 'markers': [{**marker, 'people': ids}]})
+    try:
+        page.route('**/rule-map*', marked)
+        page.mouse.move(0, 0)
+        page.reload()  # choosing the view was a first hover too
+        page.wait_for_function(f"n => document.querySelectorAll('{GRID}>.person-group').length >= n", arg=MANY, timeout=PAGE_LOAD_MS)
+        settled(page)
+        page.locator(f'{GRID}>.person-group').last.scroll_into_view_if_needed()
+        row = page.locator(f'{GRID}>.person-group').nth(-4).locator('.pg-name')
+        top = 'n => n.getBoundingClientRect().top'
+        before, box = row.evaluate(top), row.bounding_box()
+        assert not page.locator('.rk-mark').count()
+        page.mouse.move(box['x'] + 300, box['y'] + box['height'] / 2)
+        expect(row.locator('.rk-mark')).to_have_count(1)
+        page.evaluate('() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))')
+        assert row.bounding_box()['height'] > box['height']  # it did wrap
+        assert abs(row.evaluate(top) - before) <= 1
     finally:
         context.close()
 

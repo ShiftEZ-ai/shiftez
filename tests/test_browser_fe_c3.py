@@ -169,6 +169,7 @@ def test_a_phone_sheet_is_not_covered_by_a_message_about_the_page_behind_it(brow
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_the_rule_lines_table_keeps_valid_and_reach_on_screen_at_1440(browser, live_server, h):
     from .test_browser_rule_catalogue import flag
     from .test_browser_rule_catalogue_conflicts import crafted

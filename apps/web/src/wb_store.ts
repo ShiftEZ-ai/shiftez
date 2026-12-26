@@ -2,9 +2,9 @@
  *  draw again on `store.on`; where a view is kept is known here only. Views are today's saved views (table_view.*), so
  *  the server's permissions, limits, defaults, Undo and live changes are the same ones. */
 import {notify,ownDefault,phoneQuery,CAPABILITY} from './dom.js';
-import {command,onSessionReset,sessionChanged} from './api.js';
+import {ApiError,command,ownErrors,onSessionReset,sessionChanged,sessionKey} from './api.js';
 import {bulkContext} from './bulk.js';
-import {fetchViewList,keepPageState,keepShown,keptPageState,takeView,viewsNow,type SavedView} from './table_view.js';
+import {fetchViewList,inTurn,keepPageState,keepShown,keptPageState,newestView,takeView,viewsNow,type SavedView} from './table_view.js';
 import type {TableViewDefaults,TableViewDefinition,ViewTabs} from './generated.js';
 import {canonical,extraOf,fromSaved,layoutIcon,rulesBuiltIns,rulesDefaults,scheduleBuiltIns,scheduleDefaults,toSaved,withDefaults,withExtra,
   type BuiltIn,type RulesView,type ScheduleView,type ViewMeta,type WbExtra,type WbView} from './wb_view.js';
@@ -23,18 +23,26 @@ const NOTHING:Kept={open:'',order:[],hidden:[],style:'both',extras:{},drafts:{},
 type Tab<V>={meta:ViewMeta;view:V;extra:WbExtra;row?:Saved};
 export type StoreEvent='view'|'tabs';
 
+const goneWords=(name:string)=>`“${name}” was deleted by someone else. Save it as a new view to keep it.`;
+const changedWords=(name:string)=>`“${name}” was changed by someone else. Undo your changes to see it as it is now, or save what you see as a new view.`;
 export class ViewStore<V extends WbView=WbView>{
   readonly page:Page;readonly ready:Promise<void>;
   /** Why the saved views could not be read, for the page's Retry; the built-in ones still work. */
   error:unknown=null;
-  #builtIns:BuiltIn<V>[];#rows:Saved[]=[];#defaults:TableViewDefaults={} as TableViewDefaults;#tabs:Tab<V>[]=[];#open='';#kept:Kept;#view:V;/** Saves of its own whose announcement has not been heard yet. */#own:{kind:string}[]=[];#ghost:Tab<V>|null=null;#wait=0;/** The saved views have been read once. */#listed=false;
+  #builtIns:BuiltIn<V>[];#rows:Saved[]=[];#defaults:TableViewDefaults={} as TableViewDefaults;#tabs:Tab<V>[]=[];#open='';#kept:Kept;#view:V;/** Saves of its own whose announcement has not been heard yet. */#own:{kind:string}[]=[];#ghost:Tab<V>|null=null;#wait=0;/** The saved views have been read once. */#listed=false;/** Its tabs wait for an earlier save of them. */#queued=false;/** The session in which its tabs were last arranged. */#session=0;/** How many answers to saves it has taken: a list asked for before the newest is older than what is here. */#answers=0;
   #listeners=new Set<(what:StoreEvent)=>void>();#stop:(()=>void)[]=[];
   constructor(page:Page,builtIns:BuiltIn<V>[],asked=''){
     this.page=page;this.#builtIns=builtIns;
     this.#kept={...structuredClone(NOTHING),...(keptPageState<Partial<Kept>>('wb-'+page)||{})};
     this.#build();this.#open=this.#tabs[0].meta.id;this.#view=this.#shown(this.#open);
-    const heard=(e:Event)=>{const kind=String((e as CustomEvent).detail?.kind);if(!kind.startsWith('table_view.'))return;
-      const own=this.#own.findIndex(x=>x.kind===kind);if(own>=0)this.#own.splice(own,1);else void this.refresh();};
+    const heard=(e:Event)=>{const {kind='',result}=(e as CustomEvent).detail||{};if(!String(kind).startsWith('table_view.'))return;
+      const own=this.#own.findIndex(x=>x.kind===kind);if(own>=0){this.#own.splice(own,1);return;}
+      // An Undo, a save from today's menu, or print settings kept with the view: made here, so the view is shown as it is now, its
+      // next save has the new revision, and nobody else changed it. Unless somebody did in between: the read then finds that.
+      const saved=result?.view as Saved|undefined;
+      if(saved&&this.#tab(saved.id)?.row?.revision===saved.revision-1){const was=canonical(this.#view);this.#answers++;
+        this.#rows=this.#rows.map(x=>x.id===saved.id?saved:x);this.#build();this.#view=this.#shown(this.#open);if(canonical(this.#view)!==was)this.#say('view');}
+      void this.refresh();};
     window.addEventListener('rota-saved',heard);this.#stop.push(()=>window.removeEventListener('rota-saved',heard),onSessionReset(()=>{clearTimeout(this.#wait);this.#wait=0;/* another account's from here */this.close();}));
     this.ready=this.#load(asked);
   }
@@ -70,6 +78,8 @@ export class ViewStore<V extends WbView=WbView>{
     if(!this.#tab(id)||id===this.#open)return;
     // Chosen again: shown as it is now, whoever changed it (keepShown).
     this.#ghost=null;this.#rows=takeView(this.#rows,id);this.#build();this.#open=this.#kept.open=id;this.#view=this.#shown(id);this.#keep();this.#say('tabs');this.#say('view');}
+  /** Opens the view a link names. One not known was perhaps shared since the views were read: they are read again. */
+  async reach(id:string):Promise<void>{if(!this.#tab(this.#standing(id)))await this.refresh(true);this.open(id);}
   /** Back to the view as it was saved. */
   discard(){delete this.#kept.drafts[this.#open];this.#rows=takeView(this.#rows,this.#open);this.#build();this.#view=this.#shown(this.#open);this.#keep();this.#say('view');this.#say('tabs');}
   /** Back to how it came: a built-in view's own options, or a plain view with this layout. Not saved. */
@@ -105,12 +115,12 @@ export class ViewStore<V extends WbView=WbView>{
   /** The tab's icon or lock: saved with a view this person may change, else kept for them alone. */
   async #mark(next:Partial<WbExtra>){const t=this.#tab(this.#open)!;
     if(!t.row||t.row.can_edit===false)return this.#extra(this.#open,next);
-    if(!this.#changedByOthers(t))await this.#update(t,{},t.view,next);}
+    if(!this.#changedByOthers(t))await this.#update(t,{},undefined,next);}
   /** Whether everyone in the department sees it, or only this person. */
   async share(on:boolean):Promise<void>{const t=this.#tab(this.#open)!;if(this.#changedByOthers(t))return;if(t.meta.gone)return this.saveAs(t.meta.name,on);
     if(t.meta.builtin)await this.#create(t.meta.name,on,t.view,{icon:t.meta.icon,...(on?{}:{replaces:t.meta.id})});
     // What everyone sees stands beside the built-in view it came from, never in its place.
-    else await this.#update(t,{scope:on?'department':'personal'},t.view,on?{replaces:undefined}:{});
+    else await this.#update(t,{scope:on?'department':'personal'},undefined,on?{replaces:undefined}:{});
     notify(on?`Everyone can see ${t.meta.name}.`:`Only you can see ${t.meta.name}.`);}
   /** Deletes a saved view (Undo is the save's own); a built-in one only loses its tab. */
   async remove():Promise<void>{const t=this.#tab(this.#open)!,list=this.tabs,at=list.findIndex(m=>m.id===t.meta.id),next=(list[at-1]||list[at+1])?.id;
@@ -118,7 +128,7 @@ export class ViewStore<V extends WbView=WbView>{
     if(!t.row){this.open(next);this.hide(t.meta.id,true);return;}
     if(this.#changedByOthers(t))return;
     const back=t.extra.replaces;
-    await this.#sending('table_view.delete',{},t.row!.id,t.row!.revision);
+    await inTurn(t.row.id,()=>{const {id,revision}=this.#rowNow(t);return this.#sending('table_view.delete',{},id,revision);});
     delete this.#kept.drafts[t.meta.id];this.#rows=this.#rows.filter(r=>r.id!==t.row!.id);if(back)this.#swap(t.meta.id,back);this.#build();
     this.#open='';this.open(back&&this.#tab(back)?back:next);}
   /** One view in the place of another. */
@@ -141,18 +151,23 @@ export class ViewStore<V extends WbView=WbView>{
     this.#say('tabs');notify(!on?'Default cleared.':scope==='personal'?`${t.meta.name} opens first for you.`:`${t.meta.name} opens first for everyone without a default of their own.`);}
   /** Whether this person has a default of their own for this screen size, which can be cleared for the department's. */
   get ownDefaultSet():boolean{return !!ownDefault(this.#defaults).set;}
-  /** The view's address: its page with this view open. */
-  link():string{const [base,route='']=location.href.split('#');return `${base}#${route.split('?')[0]}?view=${encodeURIComponent(this.#open)}`;}
+  /** The view's address: its page with this view open, on the draft it shows now. */
+  link():string{const [base,route='']=location.href.split('#'),[path,query='']=route.split('?'),asked=new URLSearchParams(query),draft=asked.get('edit');
+    // The Schedule names its view in the path, with the day and the draft or published version it shows.
+    if(this.page==='schedule'){const day=/\/(\d{4}-\d{2}-\d{2})$/.exec(path)?.[1],keep=new URLSearchParams();for(const k of ['edit','source'])if(asked.get(k))keep.set(k,asked.get(k)!);
+      return `${base}#schedule/v.${encodeURIComponent(this.#open)}${day?'/'+day:''}${keep.size?'?'+keep:''}`;}
+    return `${base}#${path}?${draft?`edit=${encodeURIComponent(draft)}&`:''}view=${encodeURIComponent(this.#open)}`;}
 
   /** The saved views read again; the one on screen keeps what it shows until it is chosen again. */
   async refresh(fresh=false):Promise<void>{
-    try{const list=await fetchViewList<Definition>(KEY[this.page],fresh);this.#defaults=list.defaults;this.#arrange(list.defaults.tabs);this.#take(list.views);this.error=null;this.#listed=true;if(this.#kept.unsent.length&&!this.#wait)this.#arranged();}
+    try{let list,had:number;do{had=this.#answers;list=await fetchViewList<Definition>(KEY[this.page],fresh);}while(had!==this.#answers);
+      this.#defaults=list.defaults;this.#arrange(list.defaults.tabs);this.#take(list.views);this.error=null;this.#listed=true;if(this.#kept.unsent.length&&!this.#wait)this.#arranged();}
     catch(e){this.error=e;}
     this.#say('tabs');}
   /** Asked again when the tabs are opened: a colleague may have shared or changed one. */
-  async look():Promise<void>{try{this.#take(await viewsNow<Definition>(KEY[this.page]));this.#say('tabs');}catch{/* the list known stays */}}
+  async look():Promise<void>{const had=this.#answers;try{const views=await viewsNow<Definition>(KEY[this.page]);if(had!==this.#answers)return;this.#take(views);this.#say('tabs');}catch{/* the list known stays */}}
 
-  async #load(asked:string){await this.refresh();
+  async #load(asked:string){await this.refresh();if(asked&&!this.error&&!this.#tab(this.#standing(asked)))await this.refresh(true);
     const own=ownDefault(this.#defaults),d=this.#defaults,has=(id:string)=>!!id&&!!this.#tab(id);
     const standard=own.set?own.id||this.#kept.first||this.#builtIns[0].id:d.department_set?d.department_view_id||this.#builtIns[0].id:'';
     // The address first, then what this visit left open, then the default, then the first tab.
@@ -171,6 +186,8 @@ export class ViewStore<V extends WbView=WbView>{
     if(!this.#tab(this.#open)){const to=this.#tab(this.#standing(this.#open))||this.#tabs[0];
       if(!this.#listed){this.#open=to.meta.id;this.#view=this.#shown(to.meta.id);return;}  // #load chooses the view
       this.#open='';this.open(to.meta.id);return;}
+    // Changed by somebody else: it stays on screen as it was, until it is chosen again.
+    if(this.#tab(this.#open)!.row?.latest)return;
     this.#view=this.#shown(this.#open);if(canonical(this.#view)!==was)this.#say('view');}
   #plain():V{return (this.page==='schedule'?scheduleDefaults():rulesDefaults()) as V;}
   /** The saved view that stands in a built-in one's place, for links and defaults that name the built-in. */
@@ -193,11 +210,20 @@ export class ViewStore<V extends WbView=WbView>{
   #say(what:StoreEvent){for(const f of [...this.#listeners])f(what);}
   #extra(id:string,next:Partial<WbExtra>){this.#kept.extras[id]={...this.#kept.extras[id],...next};this.#build();this.#keep();this.#say('tabs');}
   #free(name:string){const names=new Set(this.#tabs.map(t=>t.meta.name));let out=name,n=2;while(names.has(out))out=`${name} ${n++}`;return out;}
-  #changedByOthers(t:Tab<V>){if(!t.row?.latest)return false;notify(`“${t.meta.name}” was changed by someone else. Undo your changes to see it as it is now, or save what you see as a new view.`,'warning');return true;}
+  /** What a save of this tab is laid over once its turn has come: as it was when asked for, or as saves made here left it since.
+   *  A list read meanwhile may have brought somebody else's change, which nobody here has seen. */
+  #rowNow(t:Tab<V>):Saved{const row=this.#tab(t.meta.id)?.row||t.row!;
+    if(row.revision!==t.row!.revision&&newestView(row.id)?.revision!==row.revision)throw new ApiError('STALE_REVISION',changedWords(row.name),409);
+    return row;}
+  #changedByOthers(t:Tab<V>){if(!t.row?.latest)return false;notify(changedWords(t.meta.name),'warning');return true;}
   /** A save of its own: the reply updates the tabs, so its announcement does not read them again. Any other save's does, an
    *  Undo during this one included. */
   async #sending<T>(kind:string,payload:Record<string,unknown>,id?:string,revision?:number):Promise<T>{const own={kind};this.#own.push(own);
-    try{return await command<T>(kind,payload,id,revision);}finally{this.#own=this.#own.filter(x=>x!==own);}}
+    try{const r=await ownErrors(()=>command<T>(kind,payload,id,revision));this.#answers++;return r;}
+    // Changed or deleted elsewhere: the tabs say so, and offer what can still be done.
+    catch(e){if(!(id&&e instanceof ApiError&&(e.status===404||e.status===409)))throw e;
+      await this.refresh(true);const t=this.#tab(id);throw t?.meta.gone||t?.row?.latest?new ApiError(e.code,t.meta.gone?goneWords(t.meta.name):changedWords(t.meta.name),e.status,e.details):e;}
+    finally{this.#own=this.#own.filter(x=>x!==own);}}
   async #create(name:string,shared:boolean,view:V,extra:WbExtra,after='',from=this.#open){
     const saved=toSaved(this.page,view),r=await this.#sending<{view:Saved}>('table_view.create',{table_key:KEY[this.page],name,definition:withExtra(this.page,saved.definition,{...extra,...saved.extra}),...(shared?{scope:'department'}:{})});
     this.#rows=[...this.#rows.filter(x=>x.id!==r.view.id),r.view];
@@ -208,27 +234,47 @@ export class ViewStore<V extends WbView=WbView>{
     // Another tab opened meanwhile stays open.
     if(this.#open===from){this.#open='';this.open(r.view.id);}else{this.#keep();this.#say('tabs');}
     if(after)this.#arranged('order');}
-  async #update(t:Tab<V>,change:{name?:string;scope?:'personal'|'department'},view=t.view,mark:Partial<WbExtra>={}){
-    const saved=toSaved(this.page,view),was=t.row!.definition,definition=withExtra(this.page,saved.definition,{...t.extra,...mark,...saved.extra});
-    // What no option of the new page holds stays as it was saved (print settings).
-    const r=await this.#sending<{view:Saved}>('table_view.update',{table_key:KEY[this.page],name:t.meta.name,...change,definition:{...definition,...(was.print?{print:was.print}:{})}},t.row!.id,t.row!.revision);
-    this.#rows=this.#rows.map(x=>x.id===r.view.id?r.view:x);this.#build();this.#view=this.#shown(this.#open);this.#keep();this.#say('tabs');}
+  /** `view`: what to save, else the view as it is saved when this save's turn comes. */
+  #update(asked:Tab<V>,change:{name?:string;scope?:'personal'|'department'},view?:V,mark:Partial<WbExtra>={}):Promise<void>{return inTurn(asked.meta.id,async()=>{
+    const t=this.#tab(asked.meta.id)||asked,row=this.#rowNow(asked),saved=toSaved(this.page,view||t.view),was=row.definition,definition=withExtra(this.page,saved.definition,{...t.extra,...mark,...saved.extra});
+    // What no option of the new page holds stays as it was saved: print settings, and the sort of the layouts beside a List.
+    const {planner}=definition,old=was.planner,list=planner?.mode==='list'&&old?.mode==='list'&&!((view||t.view) as unknown as {sort:unknown[]}).sort.length;
+    const r=await this.#sending<{view:Saved}>('table_view.update',{table_key:KEY[this.page],name:row.name,...change,definition:{...definition,...(list?{planner:{...planner,sort_by:old.sort_by,group_sort:old.group_sort}}:{}),...(was.print?{print:was.print}:{})}},row.id,row.revision);
+    this.#rows=this.#rows.map(x=>x.id===r.view.id?r.view:x);this.#build();this.#view=this.#shown(this.#open);this.#keep();this.#say('tabs');});}
   // ---- the arrangement of the tabs, one for this account
   /** What was arranged here alone is sent: another window's changes to the rest stay. */
   #tabsNow(sent:readonly (keyof ViewTabs)[]):ViewTabs{const k=this.#kept,known=new Set(this.#tabs.map(t=>t.meta.id)),ids=(l:string[])=>l.filter(x=>known.has(x)).slice(0,100);
     return {...(sent.includes('order')?{order:ids(k.order)}:{}),...(sent.includes('hidden')?{hidden:ids(k.hidden)}:{}),...(sent.includes('style')?{style:k.style}:{})};}
   /** Several moves in a row are saved once. Nothing is sent before the saved views are read: their tabs would be lost. */
   #arranged(...what:(keyof ViewTabs)[]){this.#kept.unsent=[...new Set([...this.#kept.unsent,...what])];this.#keep();if(!this.#listed)return;
-    clearTimeout(this.#wait);this.#wait=window.setTimeout(()=>void this.#sendTabs(),800);}
-  async #sendTabs(){this.#wait=0;const sent=this.#kept.unsent,tabs=this.#tabsNow(sent);if(!sent.length)return;
+    this.#session=sessionKey();clearTimeout(this.#wait);this.#wait=window.setTimeout(()=>void this.#sendTabs(),800);}
+  /** One save at a time, each with the arrangement as it is when its turn comes: the server keeps what arrives last. */
+  #sendTabs():Promise<void>{this.#wait=0;if(this.#queued)return Promise.resolve();
+    this.#queued=true;const turn=(tabSaves.get(this.page)||Promise.resolve()).then(()=>this.#sendNow());tabSaves.set(this.page,turn);return turn;}
+  async #sendNow():Promise<void>{this.#queued=false;const sent=this.#kept.unsent,tabs=this.#tabsNow(sent);if(this.#over()||!sent.length)return;
+    // Arranged again meanwhile: that is sent by its own turn.
+    const newer=()=>this.#over()||!!this.#wait||this.#queued;
     try{const r=await this.#sending<{defaults:TableViewDefaults}>('table_view.set_tabs',{table_key:KEY[this.page],tabs});this.#defaults=r.defaults;
-      // Moved again meanwhile: that is sent by its own turn.
-      if(!this.#wait){this.#kept.unsent=[];this.#keep();}}
-    catch{/* it stays arranged in this browser, and is sent again when the views are next read */}}
+      if(!newer()){this.#kept.unsent=[];this.#keep();}}
+    catch(e){if(newer()||sessionChanged(e))return;
+      // Refused for what it says, it would be refused on every visit: back to how the tabs were saved.
+      if(e instanceof ApiError&&e.status>=400&&e.status<500&&!NOT_NOW.has(e.status)){this.#kept.unsent=[];this.#arrange(this.#defaults.tabs||{order:[],hidden:[],style:'both'});
+        this.#build();this.#keep();this.#say('tabs');notify('Your tabs could not be saved, so they are back as they were.','warning');return;}
+      // It stays arranged in this browser, and is sent again when the views are next read.
+      notify('Your tabs are not saved yet. They stay as they are on this device, and are saved when you next open this page.','warning');}}
+  /** Its session has ended, or somebody else may be signed in since: nothing is sent or said, whoever closed this store and in
+   *  whatever order. The same person's tabs stay arranged and unsent: they go when the page is read again, or with the next move. */
+  #over(){return this.#session!==sessionKey()||this.#session===ended;}
   /** The account's arrangement, except for what was arranged here and is still to be sent. */
   #arrange(tabs:ViewTabs|null|undefined){if(!tabs)return;const own=this.#kept.unsent,k=this.#kept;
     if(!own.includes('order'))k.order=[...tabs.order||[]];if(!own.includes('hidden'))k.hidden=[...tabs.hidden||[]];if(!own.includes('style'))k.style=tabs.style||'both';k.first=(phoneQuery.matches?tabs.phone_first:tabs.first)||'';}
 }
+/** Refused for the moment, whatever was sent: signed out, too slow, something else in the way, too many at once. */
+const NOT_NOW=new Set([401,408,409,429]);
+/** The newest save of each page's tabs: a page left and opened again waits for the save it left behind. */
+const tabSaves=new Map<Page,Promise<void>>();onSessionReset(()=>tabSaves.clear());
+/** The session the server has ended. Until somebody signs in again it is still the one the page has, and whoever that is gets another. */
+let ended=-1;if(typeof window!=='undefined')window.addEventListener('session-expired',()=>{ended=sessionKey();});
 /** Pages opened in this visit: a return shows the view that was left open, a first visit the default. */
 const visited=new Set<Page>();onSessionReset(()=>visited.clear());
 /** `asked`: the view the address names. `planner`: whether this person plans drafts (some built-in views need it). */

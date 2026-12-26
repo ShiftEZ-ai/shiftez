@@ -6,7 +6,7 @@ from .test_browser import browser, live_server, sign_in  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
-NAMES = {'c-cons': 'Consultant', 'c-res': 'Resident', 'c-r1': 'Resident · R1', 'c-r2': 'R2', 's-phys': 'Physical ZZ', 's-virt': 'Virtual ZZ',
+NAMES = {'c-cons': 'Consultant', 'c-res': 'Resident', 'c-r1': 'Resident · R1', 'c-r2': 'R2', 'c-nurse': 'Nurse in charge', 's-phys': 'Physical ZZ', 's-virt': 'Virtual ZZ',
          's-fm': 'AA Clinic', 't-day': 'Day shift', 't-night': 'Night on-call', 'l-a': 'Main building', 'l-b': 'Annex', 'p-a': 'Dr. Woodward', 'p-b': 'Dr. Puxepine'}
 
 
@@ -20,25 +20,26 @@ def scope(**fields):
 
 
 SENTENCES = [
-    # Who (a rank as a noun, else "people") and where (duty types, clinics) in words; no "matching this scope".
+    # Who ("people with rank …", never a noun or plural made from a rank's name) and where (duty types, clinics) in words; no "matching this scope".
     ({'kind': 'minimum_cover', 'minimum': 1}, scope(category_ids=['c-cons'], service_ids=['s-phys', 's-virt']),
-     'At least 1 consultant at Physical ZZ & Virtual ZZ.'),
+     'At least 1 person with rank Consultant at Physical ZZ & Virtual ZZ.'),
     ({'kind': 'minimum_cover', 'minimum': 2, 'aggregation': 'service_group'}, scope(service_ids=['s-phys', 's-virt'], assignment_type_ids=['t-day']),
      'At least 2 people on Day shift at Physical ZZ & Virtual ZZ together.'),
     ({'kind': 'minimum_cover', 'minimum': 2}, {}, 'At least 2 people per session.'),
-    ({'kind': 'minimum_cover', 'minimum': '1–2'}, scope(category_ids=['c-r1']), 'At least 1–2 people per session.'),
+    ({'kind': 'minimum_cover', 'minimum': '1–2'}, scope(category_ids=['c-r1']), 'At least 1–2 people with rank Resident · R1 per session.'),
+    ({'kind': 'minimum_cover', 'minimum': 2}, scope(category_ids=['c-nurse']), 'At least 2 people with rank Nurse in charge per session.'),
     ({'kind': 'maximum_participants', 'maximum': 3, 'aggregation': 'assignment'}, scope(category_ids=['c-res'], service_ids=['s-phys']),
-     'At most 3 residents at Physical ZZ per session.'),
+     'At most 3 people with rank Resident at Physical ZZ per session.'),
     ({'kind': 'maximum_participants', 'maximum': '0–3', 'aggregation': 'assignment'}, scope(category_ids=['c-r1', 'c-r2'], service_ids=['s-phys']),
-     'At most 0–3 people at Physical ZZ per session.'),
+     'At most 0–3 people with rank Resident · R1 & R2 at Physical ZZ per session.'),
     ({'kind': 'maximum_participants', 'maximum': 2, 'aggregation': 'service', 'overflow_maximum': 1}, scope(service_ids=['s-fm']),
      'Normally at most 2 people at AA Clinic per clinic at a time.'),
     ({'kind': 'maximum_participants', 'maximum': 1, 'aggregation': 'assignment'}, scope(location_ids=['l-a']), 'At most 1 person in Main building per session.'),
     ({'kind': 'min_rest', 'hours': 11}, {}, 'At least 11 hours rest between duties.'),
     ({'kind': 'min_rest', 'hours': 1}, {}, 'At least 1 hour rest between duties.'),
-    ({'kind': 'max_hours', 'hours': 6, 'window': 'day', 'include_overtime': True}, {}, 'At most 6 hours per day.'),
+    ({'kind': 'max_hours', 'hours': 6, 'window': 'day', 'include_overtime': True}, {}, 'At most 6 hours per calendar day; a night counts on both days.'),
     ({'kind': 'max_hours', 'hours': 60, 'window': 'rolling', 'window_days': 7}, {}, 'At most 60 hours in any 7 days.'),
-    ({'kind': 'max_hours', 'hours': 12, 'window': 'rolling', 'window_days': 1}, {}, 'At most 12 hours per day.'),
+    ({'kind': 'max_hours', 'hours': 12, 'window': 'rolling', 'window_days': 1}, {}, 'At most 12 hours in any 24 hours.'),
     ({'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, {}, 'At most 1 duty per week.'),
     ({'kind': 'max_duties', 'maximum': '4–6', 'window': 'week', 'group_by': 'weekday'}, {}, 'At most 4–6 duties on each weekday per week.'),
     ({'kind': 'max_consecutive_days', 'maximum': 6}, {}, 'At most 6 days in a row.'),
@@ -49,15 +50,20 @@ SENTENCES = [
     ({'kind': 'travel_buffer', 'minutes': 30, 'from_location_id': 'l-a', 'to_location_id': 'l-b'}, {}, 'At least 30 minutes to travel from Main building to Annex.'),
     ({'kind': 'supervision_limit', 'maximum': 3, 'trainee_category_ids': ['c-r1']}, {}, 'At most 3 trainees per supervisor (Resident · R1).'),
     ({'kind': 'supervision_limit', 'mode': 'allowed_ranks', 'maximum': 1, 'trainee_category_ids': ['c-r1', 'c-r2']}, {}, 'Supervisors supervise only Resident · R1, R2.'),
-    # Quotas: the period in words, singular and plural ("each day", never "in any 1 days").
+    # Quotas: the period in words, singular and plural (never "in any 1 days"); a rolling one counts calendar days.
     ({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'target', 'amount': '1–2', 'window_alignment': 'rolling', 'window_days': 1}, {},
-     'Aim for 1–2 duties each day.'),
+     'Aim for 1–2 duties per calendar day.'),
     ({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'minimum', 'amount': 1, 'window_alignment': 'fixed', 'window_days': 1}, {}, 'At least 1 duty each day.'),
     ({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 4, 'window_alignment': 'calendar_month', 'assignment_type_ids': ['t-night']}, {},
      'At most 4 Night on-call duties each month.'),
     ({'kind': 'block_quota', 'metric': 'session_units', 'comparison': 'range', 'amount': 6, 'maximum_amount': 8, 'target_amount': 7, 'window_alignment': 'calendar_week'}, {},
      'Between 6 and 8 session units each week · aim for 7.'),
-    ({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'minimum', 'amount': 2, 'window_alignment': 'rolling', 'window_days': 14}, {}, 'At least 2 duties in any 14 days.'),
+    ({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'minimum', 'amount': 2, 'window_alignment': 'rolling', 'window_days': 14}, {}, 'At least 2 duties in any 14 calendar days.'),
+    # A maximum over calendar days says where its days begin (issue 4624).
+    ({'kind': 'block_quota', 'metric': 'scheduled_hours', 'comparison': 'range', 'amount': 0, 'maximum_amount': 48, 'window_alignment': 'rolling', 'window_days': 7}, {},
+     'Between 0 and 48 planned hours in any 7 calendar days, counted from midnight.'),
+    ({'kind': 'block_quota', 'metric': 'scheduled_hours', 'comparison': 'maximum', 'amount': 8, 'window_alignment': 'rolling', 'window_days': 1,
+      'assignment_type_ids': ['t-night']}, {}, 'At most 8 planned hours of Night on-call per calendar day; a night counts on both days.'),
     ({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'minimum', 'amount': 2}, {}, 'At least 2 duties over the whole period.'),
     ({'kind': 'run_length', 'minimum': 2, 'maximum': 5}, {}, 'Prefer at least 2 and at most 5 working days in a row.'),
     ({'kind': 'days_off_run', 'minimum': 1}, {}, 'Prefer days off in blocks of at least 1 day.'),

@@ -312,6 +312,7 @@ def test_a_rota_tools_entry_never_replaces_a_submit_nor_opens_later(browser, liv
 
 
 @pytest.mark.parametrize('end', ['dialog', 'failure', 'page left'])
+@pytest.mark.both_looks
 def test_a_write_waits_for_the_second_part_of_a_submit_too(browser, live_server, h, end):
     """The rota is read and Submit still reads its overlaps and Fix list: a write pressed then is held as well, and is
     free again when the Submit ends, in its dialog, in a failure's words, or because the page was left."""

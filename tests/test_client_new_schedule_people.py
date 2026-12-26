@@ -1,0 +1,87 @@
+"""People rows of the new Schedule drawn as codes (schedule_grid.ts), in the real compiled client: a large department is
+drawn in batches with its open places first, the live auto-schedule view finds every row, a search shows only the people
+it finds, and a trainee's supervisor and a broken rule are said on the duty."""
+import json
+import subprocess
+
+from .test_print_paper_layout_defects import PRINT_DOM, _run_node
+
+SETUP = """
+  const days=['2026-10-05','2026-10-06'],at=(d,h)=>`${d}T${String(h).padStart(2,'0')}:00:00Z`;
+  const staff=Array.from({length:160},(_,i)=>{const n=String(i+1).padStart(3,'0');
+    return {id:'p'+n,revision:1,active:true,display_name:`Staff ${n} Example`,short_code:'S'+n,tags:i===158?['Night team']:[]};});
+  const on=(p,extra={})=>({person_id:p,start:at(days[0],8),end:at(days[0],12),participation:'staff',...extra});
+  const shift=(id,day,participants)=>({id,assignment_type_id:'t',type_snapshot:{name:'Clinic',definition:{}},service_ids:['sv'],location_id:'l',start:at(day,8),end:at(day,12),participants});
+  const shifts=[shift('s1',days[0],[on('p001'),on('p002',{participation:'trainee',supervisor_person_id:'p001'})]),
+    shift('s2',days[1],[on('p002',{participation:'trainee',supervisor_person_id:'p001'})]),shift('s3',days[1],[])];
+  const ctx={me:{identity_id:'i',person_id:null,organisation:{timezone:'UTC',week_start:0,input_revision:1,availability_revision:1},department:{}},permits:()=>false,
+    catalogues:{people:staff,assignment_types:[{id:'t',name:'Clinic',short_code:'CL'}],services:[{id:'sv',name:'Service'}],locations:[{id:'l',name:'Room'}],categories:[],memberships:[],rotation_types:[]}};
+  const data={workspace:{id:'w',revision:1,status:'draft',starts_on:days[0],ends_on:'2026-10-07',validation:{findings:[{code:'TIME_OVERLAP',severity:'error',person_id:'p002',shift_id:'s1'}],
+    coverage:[{shift_id:'s3',required:2,available:0,gap:2}]}},shifts,wishes:[]};
+  const hooks={name:pl.displayName,code:p=>p?.short_code||'',details(){},view(){},menu(){}};
+  const order=load=>(a,b)=>load(b).hours-load(a).hours||(a<b?-1:1);
+  Object.assign(pw.weekView,{totals:[{key:'duties',on:true},{key:'hours',on:true}],look:{heading(){},folded(){},table:{everyone:()=>true,leave:()=>false,day(){},chip(){},people:order}}});
+  ppl.peopleView.rotations=false;
+  const draw=(more={})=>{const root=sg.scheduleGrid(ctx,data,shifts,days,{rows:'person',columns:'day',group:'rank',subgroup:'none',cells:'codes',...more},0,hooks);
+    return root.querySelector('.people-grid');};
+  const rows=g=>g.querySelectorAll('.pg-row[data-row-person]').map(r=>r.dataset.rowPerson);
+"""
+
+
+def test_a_large_department_draws_in_batches_and_the_live_view_finds_every_row(client_modules):
+    got = _run_node(client_modules, SETUP + """
+      const g=draw(),first=rows(g).length,open=g.querySelectorAll('.pg-open-row').length,heading=g.querySelector('.wk-toggle').textContent;
+      g.live.ready();const all=rows(g);
+      // Somebody whose row had not been drawn has the one row, and the group's hours follow the run.
+      const cells=g.live.cells('s3','p150',true).length;
+      g.live.totals(g.querySelector('.pg-row[data-row-person="p150"]').querySelector('.pg-hours'),1,4);
+      return {first,open,heading,all:all.length,unique:new Set(rows(g)).size,cells,top:all.slice(0,2),after:g.querySelector('.wk-toggle').textContent};""")
+    assert 0 < got['first'] <= 40 and got['open'] == 1, got
+    assert got['all'] == got['unique'] == 160 and got['cells'] == 1, got
+    assert got['top'] == ['p002', 'p001'], got  # the view's own sort: most hours first
+    assert '160 people' in got['heading'] and '12 h' in got['heading'] and '16 h' in got['after'], got
+
+
+def test_a_search_shows_only_the_people_it_finds(client_modules):
+    got = _run_node(client_modules, SETUP + """
+      const said=q=>rows(draw({find:q}));const none=draw({find:'zz'});
+      // Grouped by clinic, somebody with no duty stands in a group of their own.
+      const apart=draw({find:'S15',group:'service'});
+      return {code:said(' s002 '),tag:said('night'),name:said('staff 001'),none:[rows(none).length,none.textContent.includes('No one matches'),none.querySelectorAll('.pg-open-row').length],
+        apart:[rows(apart).length,apart.textContent.includes('No duties')],run:draw({find:'s001'}).live.cells('s3','p002',true).length};""")
+    assert got['code'] == ['p002'] and got['tag'] == ['p159'] and got['name'] == ['p001'], got
+    assert got['none'] == [0, True, 1], got
+    assert got['apart'] == [10, True], got
+    assert got['run'] == 0, got  # a run never adds a person the search leaves out
+
+
+def test_a_duty_says_its_supervisor_and_what_must_be_fixed(client_modules):
+    got = _run_node(client_modules, SETUP + """
+      const g=draw(),chip=s=>g.querySelector(`.pg-chip[data-session="${s}"][data-person="p002"]`),said=s=>chip(s).getAttribute('aria-label');
+      return {with:said('s1'),pair:chip('s1').querySelector('.pr').textContent,marks:chip('s1').querySelectorAll('.iss-mark').length,
+        alone:[said('s2'),chip('s2').classList.contains('alone'),chip('s2').querySelectorAll('.iss-mark').length]};""")
+    assert 'with Staff 001 Example' in got['with'] and 'Must fix' in got['with'], got
+    assert got['pair'] == '↳ S001' and got['marks'] == 1, got
+    assert 'without their supervisor' in got['alone'][0] and got['alone'][1:] == [True, 0], got
+
+
+def test_a_name_in_two_compared_drafts_has_the_persons_own_card(client_modules):
+    """A comparison has no hooks, so no duty's card: each name shows who the person is. A picture has no card at all."""
+    modules = {k: (client_modules / f'{k}.js').as_uri() for k in ('dom', 'person_label', 'schedule_people')}
+    script = PRINT_DOM + f'const M={json.dumps(modules)};' + """
+      // The cards as they are registered: dom.ts keeps them by element.
+      const cards=new Map(),set=WeakMap.prototype.set;
+      WeakMap.prototype.set=function(k,v){if(v&&typeof v.build==='function')cards.set(k,v);return set.call(this,k,v);};
+      const {legend}=await import(M.dom),{onPersonHover}=await import(M.person_label),{sessionPeople}=await import(M.schedule_people);
+      onPersonHover((n,id,full)=>[id,full]);
+      const s={id:'s1',start:'2026-10-05T08:00:00Z',end:'2026-10-05T12:00:00Z',type_snapshot:{name:'Clinic',definition:{}},participants:['p1','p2'].map(p=>({id:'s1-'+p,person_id:p}))};
+      const full={p1:'Synthetic Person One',p2:'Synthetic Person Two'},b={ctx:{me:{person_id:null},catalogues:{}},data:{workspace:{id:'w',status:'draft'},shifts:[s]},sessions:[s],days:['2026-10-05'],zone:'UTC',
+        legend:legend('Key'),name:id=>id.toUpperCase(),fullName:id=>full[id],tint:()=>'teal',open(){},
+        marks:{by:new Map([['s1',{people:new Set(['p2']),only:false,moved:false}]]),here:'Only in this draft',there:'Only in Option B'}};
+      const said=o=>sessionPeople(b,s,{teams:false,gaps:false,...o}).map(n=>{const c=cards.get(n);return c?[c.cls,...c.build()]:null;});
+      console.log(JSON.stringify({read:said({}),still:said({still:true})}));process.exit(0);"""
+    run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert run.returncode == 0, run.stderr[-2000:]
+    got = json.loads(run.stdout)
+    assert got['read'] == [['who-card', 'p1', 'Synthetic Person One'], ['who-card', 'p2', 'Synthetic Person Two']], got
+    assert got['still'] == [None, None], got

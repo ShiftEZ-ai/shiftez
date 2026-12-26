@@ -139,6 +139,7 @@ class MockNode {
       this.childNodes.push(node);
     }
   }
+  prepend(node) { this.insertBefore(node, this.childNodes[0]); }
   insertBefore(node, ref) {
     node.parentNode = this;
     const idx = ref ? this.childNodes.indexOf(ref) : -1;
@@ -283,7 +284,7 @@ const dom = await import({json.dumps(dom_url)});
 const loading = await import({json.dumps(loading_url)});
 const {{ApiError, get, identify, login, oidcDepartments, oidcChoose, oidcCancel, sessionKey}} = api;
 const {{el, field, check, select, button, iconButton, note, avatar, announce, readFailed, signedOutCard}} = dom;
-const {{busy}} = loading;
+const {{busy, working}} = loading;
 
 let offline = false;
 let remembered = null;

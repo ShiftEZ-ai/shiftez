@@ -40,10 +40,11 @@ def node(script):
     return json.loads(out.stdout)
 
 
-# No button is held down: refreshOnce as compiled finds no press to wait for and nothing marked as out of date (dom.ts).
+# No button is held down and no person's panel is open: refreshOnce as compiled finds no press to wait for, nothing marked
+# as out of date (dom.ts) and no panel to bring up to date.
 NO_PRESS = r"""
 const frameKey=()=>JSON.stringify([me.identity_id,me.roles]),pressing=()=>false,behind=new Map(),setBehind=()=>{},endPresses=()=>{},
-  pressEnds=async()=>{throw new Error('waited for a press that is not there');},payWhenFree=()=>{};
+  pressEnds=async()=>{throw new Error('waited for a press that is not there');},payWhenFree=()=>{},personPanel=null;
 """
 
 
@@ -57,6 +58,7 @@ const {{aOrAn,el,isolate,badge}}=await import({json.dumps((client_modules/'dom.j
 document.createDocumentFragment=()=>new N('fragment');
 const zone=()=> 'UTC', toLocal=value=>value, formatTime=value=>value.slice(11,16);
 const rovingList=()=>{{}}, iconButton=()=>el('button',{{}});
+const auditReference = () => '';
 """
     shown = node(DOM_GLOBALS + setup + words + feed + r"""
 const event={kind:'policy',action:'policy.activate',target_label:'Workload limit v3',actor_id:'a',
@@ -140,6 +142,8 @@ const document={hidden:true},Notification={permission:'granted'},window={Notific
 const tabAlertsWanted=()=>wanted,pushOnHere=()=>pushOnDevice;
 const sessionChanged=()=>false,reportError=e=>{throw e;};  // An unexpected failure fails the check.
 const worker={showNotification:async title=>alerts.push(title)};
+const location={origin:'https://rota.example.test'},brand=()=>({short_name:'Rota'}),alertNotification=async()=>({tab_alert_title:'Update',tab_alert:'Open the app.'});
+const LEAST_ALERT='Open the app.';
 let getRegistration=async()=>worker;
 const navigator={setAppBadge:async n=>badges.push(n),clearAppBadge:async()=>badges.push(0),
   serviceWorker:{getRegistration:()=>getRegistration()}};
@@ -1520,7 +1524,7 @@ def connection_footer(client_modules, body):
     show = cut(source, r'\n(function showConnection\(ok, error\) \{.*?\n\})\n')
     paint = cut(source, r'\n(function paintConnection\(\) \{.*?\n\})\n')
     save = cut(source, r'\n(function paintSave\(\) \{.*?\n\})\n')
-    health = cut(source, r"\n(window.addEventListener\('server-health', .*?\n\}\);)\n")
+    health = cut(source, r"\n(window.addEventListener\('server-health', e => \{\n    const now = .*?\n\}\);)\n")
     offline = cut(source, r"\n(window.addEventListener\('offline', .*?\}\);)\n")
     flush = cut(source, r'\n(function flushPulse\(\) \{.*?void onPulse\(pulse\); \})')
     return reconnect_pulse(client_modules, DOM_GLOBALS + f"""
@@ -2150,7 +2154,8 @@ def test_refused_and_outdated_background_redraws_keep_an_unsaved_page(client_mod
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     drawn = cut(source, r'\n(function drawnGuard\(serial, shown\) \{.*?\})\n')
     draw_page = cut(source, r'\n(async function drawPage\(live = false, readsBefore, denied\) \{.*?\n\})\n')
-    catch_block = cut(draw_page, r'\n(\s*catch \(e\) \{[\s\S]*\})\s*\}$')
+    # What the draw ends with, letting the page it replaced go (#4993), belongs to none of the failures below.
+    catch_block = cut(draw_page, r'\n(\s*catch \(e\) \{[\s\S]*\})\s*finally \{\s*shownBefore = previous = \[\];\s*frameShown = null;\s*\}\s*\}$')
     action = cut(source, r'\n(function drawFailureAction\([^\n]*\) \{.*?\n\})\n')
     restore_frame = cut(draw_page, r'\n(\s*const restoreFrame = \(\) => \{.*?\n\s*\};)\n')
     restore_shown = cut(draw_page, r'\n(\s*const restoreShown = \(\) => \{.*?\n\s*\};)\n')
@@ -2465,7 +2470,7 @@ def test_a_page_read_again_at_its_own_address_stays_until_it_is_drawn(client_mod
     """What drawPage leaves on screen (not to be used) while the new page is read. After a save made on any page, that page
     stays. Another address, rota or role starts empty, and so does a page that never loaded."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    rule = cut(source, r'\n(    const draftIn = .*?\n    const previous = [^\n]*\n)')
+    rule = cut(source, r'\n(    const draftIn = .*?\n    let previous = [^\n]*\n)')
     got = node(r"""
 const kept=({view='people',shown=view,tab='',shownTab=tab,hash='#'+view,drawn=hash,waited=true,changedPage=shown!==view,earlier=false,keep=false,homeNow=null,sub=false,nodes=['list']}={})=>{
   const routeParts=tab?[tab]:[],renderedHash=drawn,location={hash},schedSubPage=()=>sub;
@@ -2807,15 +2812,13 @@ console.log(JSON.stringify({{
 }}));
 """
     got = node(script)
-    for permitted_key in ('asAdmin', 'asCoord', 'asOwnerLead'):
+    for permitted_key in ('asAdmin', 'asCoord'):
         assert got[permitted_key] == {
             'catWarn': True, 'catButtons': ['Add members'], 'catClass': 'link-button',
             'bandWarn': True, 'bandButtons': ['Add members'],
         }, (permitted_key, got[permitted_key])
-    # A programme lead whose own current membership is in prog-a (active on today=2026-10-01, ending before the Oct 5 block) leads prog-a.
-    assert got['asMemberLead']['catButtons'] == ['Add members'] and got['asMemberLead']['bandButtons'] == ['Add members'], got['asMemberLead']
-    # Unauthorized viewers never receive Add members, even when the warning badge is shown.
-    for denied_key in ('asLeadOtherProg', 'asApprover', 'asAuditor'):
+    # Unauthorized viewers, a programme's own lead among them, never receive Add members, even when the warning badge is shown.
+    for denied_key in ('asOwnerLead', 'asMemberLead', 'asLeadOtherProg', 'asApprover', 'asAuditor'):
         assert got[denied_key] == {
             'catWarn': True, 'catButtons': [], 'catClass': '',
             'bandWarn': True, 'bandButtons': [],
@@ -2958,6 +2961,7 @@ const {{personRef}}=await import({json.dumps((client_modules/'person_label.js').
 document.createDocumentFragment=()=>new N('fragment');
 const zone=()=> 'UTC', toLocal=value=>value;
 const rovingList=()=>{{}}, iconButton=()=>el('button',{{}});
+const auditReference = () => '';
 const singularOf=()=>'record', kindLabel=()=>'', find=()=>undefined, plural=(n,one,many)=>`${{n}} ${{n===1?one:many}}`;
 const link=(label)=>el('button',{{type:'button'}},label);
 """
@@ -3165,7 +3169,7 @@ def test_autocheck_settle_reschedules_only_when_its_own_redraw_was_held_and_neve
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     show_block = cut(
         source,
-        r"\n\s*(const settled = renderSerial;\n\s*const show = \(\) => \{.*?\n\s*\};)\n\s*// Redraw immediately",
+        r"\n\s*(const settled = renderSerial;\n\s*const show = \(\) => \{.*?\n\s*\};)\n\s*show\(\);",
     )
     got = node(r"""
 async function run(mode) {

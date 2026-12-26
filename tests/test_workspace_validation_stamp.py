@@ -28,6 +28,7 @@ EXPECTED_WRITERS = {
     ('apps/api/services/planning.py', 'defer_complete_check', 1),
     ('apps/api/services/planning.py', 'lifecycle', 7),
     ('apps/api/services/planning.py', 'revalidate', 2),
+    ('apps/api/services/published_changes.py', 'drop_carried_reasons', 1),
     ('apps/api/services/published_changes.py', 'submit', 1),
     ('apps/api/services/reviews.py', 'withdraw', 1),
     ('apps/api/workspace_baselines.py', 'refresh', 1),

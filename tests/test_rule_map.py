@@ -250,8 +250,8 @@ def test_reach_keeps_a_person_outside_a_dated_replacing_rank_or_tag_line(h, sele
         scope = {'tags': ['Dated replacement']}
     else:
         scope = {'category_ids': [h.seed['category']]}
-    replacing = rule(data, 'dated rank limit', {'kind': 'max_hours', 'hours': 24},
-                     {**scope, 'overrides': [general['id']]})
+    replacing = rule(data, 'dated rank limit', {'kind': 'max_hours', 'hours': 24}, scope,
+                     overrides=[general['id']])
     replacing.update(starts_on='2026-10-05', ends_on='2026-10-07')
 
     result = reach(data, [general, replacing], local_midnight('2026-10-04', data['organisation']['timezone']),

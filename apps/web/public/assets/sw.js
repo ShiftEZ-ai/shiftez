@@ -38,7 +38,7 @@ self.addEventListener('fetch', event => {
     const page = url.pathname === '/' ? await copy.clone().text() : '';
     if (page && !page.includes('/assets/__BUNDLE_VERSION__/')) {
       const build = (/\/assets\/([0-9a-f]{64})\//.exec(page) || [])[1];
-      if (build) for (const tab of await self.clients.matchAll({type: 'window', includeUncontrolled: true})) tab.postMessage({type: 'fmuc-newer', build});
+      if (build) for (const tab of await self.clients.matchAll({type: 'window', includeUncontrolled: true})) tab.postMessage({type: 'rota-newer', build});
       return;
     }
     await (await caches.open(SHELL)).put(event.request, copy);

@@ -61,7 +61,7 @@ offline=true;assert.equal(await (await request('/')).text(),page);
 // A newer version's start page is shown, never kept: the files it names are not kept here.
 // The open pages are told which one it is (a kept page that fails against the newer server reloads onto it).
 const own=page,newer='b'.repeat(64);offline=false;page=`<script src="/assets/${newer}/app.js">`;assert.equal(await (await request('/')).text(),page);await Promise.all(pending);
-offline=true;assert.equal(await (await request('/')).text(),own);page=own;assert.deepEqual(told,[{type:'fmuc-newer',build:newer}]);offline=false;
+offline=true;assert.equal(await (await request('/')).text(),own);page=own;assert.deepEqual(told,[{type:'rota-newer',build:newer}]);offline=false;
 // A slow network (#4699): after the wait the kept page opens, and the answer that comes later is kept for the next time.
 const hold=()=>{let go;const promise=new Promise(done=>go=done);return {promise,go};};
 // Work the worker adds while it works (keeping an answer that came late) counts too.

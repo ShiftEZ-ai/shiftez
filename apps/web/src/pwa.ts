@@ -381,7 +381,7 @@ export function startWorker(open:(url:string)=>void,newer:(build:string)=>void){
   const reconcile=()=>checkDevice(true);
   navigator.serviceWorker.addEventListener('message',e=>{
     if(e.data?.type==='fmuc-open'&&typeof e.data.url==='string')open(e.data.url);
-    else if(e.data?.type==='fmuc-newer'&&typeof e.data.build==='string')newer(e.data.build);
+    else if(e.data?.type==='rota-newer'&&typeof e.data.build==='string')newer(e.data.build);
     else if(e.data?.type==='fmuc-resubscribe')void reconcile();});
 }
 /** A new build is deployed: fetch its worker now, so Reload starts the new shell. */

@@ -68,7 +68,8 @@ def preferences(db, department_id, identity_id):
 
 
 def email_configured(db, department_id):
-    settings = s.EmailSettings.model_validate(db.get(m.Department, department_id).email_settings or {})
+    from .email_settings import effective
+    settings = effective(db, department_id)
     return settings.smtp_enabled or settings.m365_enabled
 
 
@@ -731,7 +732,8 @@ def reach_channels(db, department, identity_ids, settings):
 
     policy_value, _ = policy(db, department.id)
     push_ready = readiness(db, department.id, settings, policy_value=policy_value) == 'ready'
-    email = s.EmailSettings.model_validate(department.email_settings or {})
+    from .email_settings import effective
+    email = effective(db, department)
     email_ready = email.sender_enabled(email.default_sender)
     moment = m.now()
     install, sub, enrollment = m.PushInstallation, m.PushSubscriptionVersion, m.PushEnrollment

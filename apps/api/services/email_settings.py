@@ -1,10 +1,20 @@
-"""Audited department email configuration; credentials stay in deployment secrets."""
+"""Audited email configuration; credentials stay in deployment secrets."""
 from apps.api import models as m
 from apps.api.auth import require_role
 from apps.api.errors import require
 from apps.api.settings import secret_from_env_alias
 from packages.contracts import schemas as s
+from . import organisation_settings
 from .common import expected
+
+
+def effective(db, department):
+    """Resolve an organisation sender first, retaining department settings as a rollback-safe fallback."""
+    if isinstance(department, str):
+        department = db.get(m.Department, department)
+    organisation = db.get(m.Organisation, department.organisation_id) if department is not None else None
+    configured = organisation_settings.effective(db, organisation.id).email_settings if organisation is not None else None
+    return s.EmailSettings.model_validate(configured or (department.email_settings if department else {}) or {})
 
 
 def sender_allowed(config, settings):
@@ -21,13 +31,16 @@ def sender_allowed(config, settings):
 def status(db, actor, settings):
     require_role(actor, 'admin')
     department = db.get(m.Department, actor.department_id)
-    config = s.EmailSettings.model_validate(department.email_settings)
+    config = effective(db, department)
+    organisation = db.get(m.Organisation, department.organisation_id)
     def available(suffix):
         try:
             return bool(secret_from_env_alias(suffix))
         except RuntimeError:
             return False
     return {'value': config.model_dump(mode='json'), 'revision': department.revision,
+            'organisation_revision': organisation.revision,
+            'organisation_configured': organisation_settings.effective(db, organisation.id).email_settings is not None,
             'smtp_password_configured': available('SMTP_PASSWORD'),
             'm365_client_secret_configured': available('M365_CLIENT_SECRET'),
             'data_key_configured': bool(settings.fmuc_data_key)}

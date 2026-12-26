@@ -15,6 +15,7 @@ from packages.contracts import schemas as s
 from packages.domain.email import build_message
 from packages.domain.time import aware
 from . import audiences
+from .email_settings import effective
 from .common import scoped
 from .independence import today
 
@@ -53,7 +54,7 @@ def sender_identity_id(db, row, parent):
     explicit = data.get('email_sender_identity_id')
     if explicit:
         return explicit
-    config = s.EmailSettings.model_validate(db.get(m.Department, row.department_id).email_settings)
+    config = effective(db, row.department_id)
     if (data.get('email_sender') or config.default_sender) == 'microsoft':
         return None  # Existing SMTP items need their own organiser to select a mailbox before switching channels.
     for person_id in data.get('organiser_ids', []):
@@ -67,7 +68,7 @@ def check_sender(db, actor, value, *, saved=None):
     # Maintaining a saved selection does not choose another editor's mailbox anew.
     unchanged = saved is not None and all(getattr(value, key) == saved.get(key)
         for key in ('email_sender', 'email_sender_identity_id'))
-    config = s.EmailSettings.model_validate(db.get(m.Department, actor.department_id).email_settings)
+    config = effective(db, actor.department_id)
     if not unchanged and (value.email_sender or config.default_sender) == 'microsoft' and value.email_sender_identity_id is None:
         value.email_sender_identity_id = actor.identity_id
     ident = value.email_sender_identity_id
@@ -169,7 +170,7 @@ def _extra_targets(prepared, occurrence_ids=None, *, current_only=False):
 
 def preview(db, actor, kind, rid, settings, page=1, page_size=50):
     row, occurrences = _source(db, actor, kind, rid)
-    config = s.EmailSettings.model_validate(db.get(m.Department, actor.department_id).email_settings)
+    config = effective(db, actor.department_id)
     prepared = _audience_targets(db, actor, row, occurrences)
     return _preview(db, actor, kind, rid, settings, row, occurrences, config, prepared, page, page_size)
 
@@ -258,7 +259,7 @@ def _message(db, row, occurrences, addresses, sender_id, config, settings, *, dr
 
 def draft(db, actor, kind, rid, settings, *, group=None):
     row, occurrences = _source(db, actor, kind, rid)
-    config = s.EmailSettings.model_validate(db.get(m.Department, actor.department_id).email_settings)
+    config = effective(db, actor.department_id)
     if len(occurrences) > 1:
         selections = {(r.data.get('email_sender') or config.default_sender,
                        r.data.get('email_sender_identity_id')) for r in occurrences}
@@ -290,7 +291,7 @@ def draft(db, actor, kind, rid, settings, *, group=None):
 
 
 def delivery_message(db, event, identity_id, settings, draft=False, occurrence_id=None, sender_mode=None, sender_id=None, person_id=None):
-    config = s.EmailSettings.model_validate(db.get(m.Department, event.department_id).email_settings)
+    config = effective(db, event.department_id)
     if event.kind == 'announcement':
         row, occurrences = db.get(m.DepartmentContent, event.payload['content_id']), []
     else:

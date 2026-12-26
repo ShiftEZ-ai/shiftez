@@ -8569,6 +8569,8 @@ class OrganisationSettings(Schema):
     password_reset_hours: int = Field(default=24, ge=1, le=72, strict=True)
     # Whole addresses are matched by their exact domain; an empty list allows any.
     invitation_email_domains: list[str] = Field(default_factory=list, max_length=50)
+    # Optional organisation-wide email sender configuration. Missing keeps each department's existing setting.
+    email_settings: EmailSettings | None = None
     # Whether removing a leaver's personal details also clears the notes and document references on their absence reports.
     clear_leaver_absence_notes: bool = Field(default=True, strict=True)
 

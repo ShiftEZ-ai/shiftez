@@ -19,7 +19,7 @@ from apps.api import models as m
 from apps.api.auth import current_roles, roles_of
 from apps.api.db import transaction
 from apps.api.errors import Problem
-from apps.api.services import pwa, announcements, audiences, email_audiences, email_messages, event_delivery, mailboxes, published_cover_alerts
+from apps.api.services import pwa, announcements, audiences, email_audiences, email_messages, email_settings, event_delivery, mailboxes, published_cover_alerts
 from apps.api.services.email_settings import sender_allowed
 from apps.api.services.independence import today
 from apps.api.services.organisation_pause import not_paused
@@ -115,7 +115,7 @@ def queue(db, parent):
     row = _source(db, parent)
     if row is None:
         return queue_notifications(db, parent)
-    config = s.EmailSettings.model_validate(db.get(m.Department, parent.department_id).email_settings)
+    config = email_settings.effective(db, parent.department_id)
     if not (config.smtp_enabled or config.m365_enabled):
         return 0
     switches = _switches_at_enqueue(db, parent)
@@ -208,7 +208,7 @@ def queue(db, parent):
 def queue_notifications(db, parent):
     if parent.kind in ('announcement', 'event', 'email', 'push'):
         return 0
-    config = s.EmailSettings.model_validate(db.get(m.Department, parent.department_id).email_settings)
+    config = email_settings.effective(db, parent.department_id)
     if not config.sender_enabled(config.default_sender) or _switches_at_enqueue(db, parent).get(config.default_sender) is not True:
         return 0
     organisation_id = db.get(m.Department, parent.department_id).organisation_id
@@ -511,7 +511,7 @@ def dispatch(db, settings, limit=200, department_id=None, *, children=None):
             bound_org = department.organisation_id
         elif department.organisation_id != bound_org:
             continue
-        config = s.EmailSettings.model_validate(department.email_settings)
+        config = email_settings.effective(db, department)
         if counts.get(child.department_id, 0) >= config.batch_size:
             continue
         counts[child.department_id] = counts.get(child.department_id, 0) + 1

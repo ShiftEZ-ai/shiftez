@@ -349,7 +349,7 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
         return person_accounts.revoke(db, actor, command, settings)
     if kind == 'organisation.settings':
         from .services import organisation_settings
-        return organisation_settings.change(db, actor, command)
+        return organisation_settings.change(db, actor, command, settings)
     if kind == 'department.settings':
         return access.department_settings(db, actor, command, settings)
     if kind in {'score.settings', 'score.settings.rollback'}:

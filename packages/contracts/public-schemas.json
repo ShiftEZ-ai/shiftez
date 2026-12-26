@@ -123213,6 +123213,180 @@
         "default": true,
         "title": "Clear Leaver Absence Notes",
         "type": "boolean"
+      },
+      "email_settings": {
+        "additionalProperties": false,
+        "properties": {
+          "smtp_enabled": {
+            "default": false,
+            "title": "Smtp Enabled",
+            "type": "boolean"
+          },
+          "smtp_host": {
+            "default": "",
+            "maxLength": 253,
+            "title": "Smtp Host",
+            "type": "string"
+          },
+          "smtp_port": {
+            "default": 587,
+            "maximum": 65535,
+            "minimum": 1,
+            "title": "Smtp Port",
+            "type": "integer"
+          },
+          "smtp_starttls": {
+            "default": true,
+            "title": "Smtp Starttls",
+            "type": "boolean"
+          },
+          "smtp_username": {
+            "default": "",
+            "maxLength": 254,
+            "title": "Smtp Username",
+            "type": "string"
+          },
+          "sender_name": {
+            "default": "",
+            "maxLength": 160,
+            "title": "Sender Name",
+            "type": "string"
+          },
+          "sender_address": {
+            "anyOf": [
+              {
+                "maxLength": 254,
+                "pattern": "^[^@\\s\\\"]+@[^@\\s\\\"]+\\.[^@\\s\\\"]+$",
+                "type": "string"
+              },
+              {
+                "const": "",
+                "type": "string"
+              }
+            ],
+            "default": "",
+            "title": "Sender Address"
+          },
+          "reply_to": {
+            "anyOf": [
+              {
+                "maxLength": 254,
+                "pattern": "^[^@\\s\\\"]+@[^@\\s\\\"]+\\.[^@\\s\\\"]+$",
+                "type": "string"
+              },
+              {
+                "const": "",
+                "type": "string"
+              }
+            ],
+            "default": "",
+            "title": "Reply To"
+          },
+          "m365_enabled": {
+            "default": false,
+            "title": "M365 Enabled",
+            "type": "boolean"
+          },
+          "m365_tenant_id": {
+            "default": "",
+            "pattern": "^[A-Za-z0-9.-]*$",
+            "title": "M365 Tenant Id",
+            "type": "string"
+          },
+          "m365_client_id": {
+            "default": "",
+            "pattern": "^[A-Za-z0-9-]*$",
+            "title": "M365 Client Id",
+            "type": "string"
+          },
+          "m365_cloud": {
+            "default": "global",
+            "enum": [
+              "global",
+              "us_gov",
+              "china"
+            ],
+            "title": "M365 Cloud",
+            "type": "string"
+          },
+          "default_sender": {
+            "default": "smtp",
+            "enum": [
+              "smtp",
+              "microsoft"
+            ],
+            "title": "Default Sender",
+            "type": "string"
+          },
+          "announcement_default": {
+            "default": false,
+            "title": "Announcement Default",
+            "type": "boolean"
+          },
+          "recipient_header": {
+            "default": "Bcc",
+            "enum": [
+              "Bcc",
+              "To"
+            ],
+            "title": "Recipient Header",
+            "type": "string"
+          },
+          "event_invites": {
+            "default": "without_calendar_link",
+            "enum": [
+              "everyone",
+              "without_calendar_link"
+            ],
+            "title": "Event Invites",
+            "type": "string"
+          },
+          "max_attempts": {
+            "default": 5,
+            "minimum": 1,
+            "title": "Max Attempts",
+            "type": "integer"
+          },
+          "retry_base_seconds": {
+            "default": 30,
+            "minimum": 1,
+            "title": "Retry Base Seconds",
+            "type": "integer"
+          },
+          "retry_max_seconds": {
+            "default": 3600,
+            "minimum": 1,
+            "title": "Retry Max Seconds",
+            "type": "integer"
+          },
+          "timeout_seconds": {
+            "default": 30,
+            "maximum": 60,
+            "minimum": 1,
+            "title": "Timeout Seconds",
+            "type": "integer"
+          },
+          "send_interval_seconds": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Send Interval Seconds",
+            "type": "integer"
+          },
+          "batch_size": {
+            "default": 50,
+            "minimum": 1,
+            "title": "Batch Size",
+            "type": "integer"
+          },
+          "oauth_flow_minutes": {
+            "default": 10,
+            "minimum": 1,
+            "title": "Oauth Flow Minutes",
+            "type": "integer"
+          }
+        },
+        "title": "Email Settings",
+        "type": "object"
       }
     },
     "title": "OrganisationSettings",

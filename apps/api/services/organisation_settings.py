@@ -57,10 +57,15 @@ def keep(db, actor, organisation, reason, *, before=None):
             snapshot_extra={'settings': now, 'settings_before': now if before is None else before})
 
 
-def change(db, actor, command):
+def change(db, actor, command, settings):
     require_editor(db, actor)
     require(command.target_id == actor.organisation_id, 'NOT_FOUND', 'Organisation not found', 404)
     value = s.OrganisationSettingsInput.model_validate(command.payload)
+    if value.settings.get('email_settings') is not None:
+        from .email_settings import sender_allowed
+        email = s.EmailSettings.model_validate(value.settings['email_settings'])
+        require(not email.smtp_enabled or sender_allowed(email, settings), 'EMAIL_SENDER_NOT_ALLOWED',
+                'This installation cannot send from that address. Use an address the operator has approved.', 422)
     organisation = db.get(m.Organisation, actor.organisation_id)
     expected(organisation, command.expected_revision)
     details = {name: given for name in DETAILS if (given := getattr(value, name)) is not None}
@@ -70,7 +75,11 @@ def change(db, actor, command):
     if value.settings:
         previous['settings'] = {key: stored.get(key) for key in value.settings}
     defaults = s.OrganisationSettings().model_dump(mode='json')
-    chosen = {key: kept for key, kept in {**stored, **value.settings}.items()
+    merged_settings = {**stored, **value.settings}
+    for key, given in value.settings.items():
+        if given is None:
+            merged_settings.pop(key, None)
+    chosen = {key: kept for key, kept in merged_settings.items()
               if kept is not None and kept != defaults.get(key)}
     changed = {name for name, given in details.items() if given != previous[name]}
     if changed or chosen != stored:

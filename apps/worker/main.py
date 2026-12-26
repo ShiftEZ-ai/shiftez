@@ -3783,16 +3783,20 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         warm_one(engine, settings=settings)
     heartbeat(engine)
     from . import email_delivery
-    from packages.contracts.schemas import EmailSettings
+    from apps.api.services.email_settings import effective
     started, dispatched, email_departments = time.monotonic(), 0, set()
     with transaction(engine) as db:
-        pending = list(db.execute(select(m.Department.id, m.Department.email_settings).where(not_paused(m.Department.id),
-            select(m.Outbox.id).where(m.Outbox.department_id == m.Department.id, m.Outbox.kind == 'email',
-                m.Outbox.state.in_(['queued', 'retry']), m.Outbox.next_attempt_at <= m.now()).exists())))
-    for department_id, values in pending:
+        pending = [
+            (department.id, effective(db, department).batch_size)
+            for department in db.scalars(select(m.Department).where(
+                not_paused(m.Department.id),
+                select(m.Outbox.id).where(m.Outbox.department_id == m.Department.id, m.Outbox.kind == 'email',
+                    m.Outbox.state.in_(['queued', 'retry']), m.Outbox.next_attempt_at <= m.now()).exists()))
+        ]
+    for department_id, batch_size in pending:
         if stop.asked.is_set() or dispatched >= settings.worker_email_max_per_pass or time.monotonic() - started >= settings.worker_email_budget_seconds:
             break
-        for _ in range(min(EmailSettings.model_validate(values).batch_size, settings.worker_email_max_per_pass - dispatched)):
+        for _ in range(min(batch_size, settings.worker_email_max_per_pass - dispatched)):
             if stop.asked.is_set() or time.monotonic() - started >= settings.worker_email_budget_seconds:
                 break
             # External I/O locks only this recipient/sender; another job is considered before the next bounded pass.

@@ -1634,9 +1634,9 @@ def capture_outbox_delivery_switches(db, _context, _instances):
 
 def delivery_switches(db, department_id, department=None):
     """Delivery switches as they stand now; Core inserts that bypass the flush hook record them too."""
-    from .services import pwa
+    from .services import email_settings, pwa
     department = department or db.get(Department, department_id)
-    email = (department.email_settings or {}) if department else {}
+    email = email_settings.effective(db, department).model_dump(mode='json') if department else {}
     return {
         'smtp': email.get('smtp_enabled', False),
         'microsoft': email.get('m365_enabled', False),

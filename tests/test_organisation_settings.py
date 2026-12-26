@@ -7,6 +7,7 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services.organisation_settings import effective
+from apps.api.services.email_settings import effective as effective_email
 from packages.contracts import schemas as s
 from .conftest import grant_branding_editor
 from .test_accounts import acc  # noqa: F401 (managed sign-ins)
@@ -72,6 +73,20 @@ def test_the_department_page_keeps_the_organisations_other_settings_in_the_histo
         'reason': REASON}, department['id'], row['revision'])
     entry = h.get('admin', '/api/settings/history?section=organisation')['entries'][0]
     assert [c['field'] for c in entry['changes']] == ['organisation_name']
+
+
+def test_organisation_email_sender_is_shared_and_department_settings_remain_the_fallback(h):
+    grant_branding_editor(h)
+    configured = {**s.EmailSettings().model_dump(mode='json'), 'sender_name': 'Synthetic organisation sender'}
+    save(h, settings={'email_settings': configured})
+    with transaction(h.app.state.engine) as db:
+        assert effective_email(db, h.seed['department_id']).sender_name == 'Synthetic organisation sender'
+        row = db.scalar(select(m.OrganisationSettings).where(
+            m.OrganisationSettings.organisation_id == h.seed['organisation_id']))
+        assert row.values['email_settings']['sender_name'] == 'Synthetic organisation sender'
+    status = h.get('admin', '/api/email/settings')
+    assert status['organisation_configured'] is True
+    assert status['value']['sender_name'] == 'Synthetic organisation sender'
 
 
 def test_settings_that_rotas_do_not_read_leave_them_current(h):

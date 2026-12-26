@@ -20,6 +20,21 @@ rota.max.value='45';rota.read();assert.equal(rota.w.numbers.max.value,45);assert
 """)
 
 
+def test_a_maximum_alone_relaxed_for_one_rota_has_no_no_limit_choice(client_modules):
+    """A maximum-only blocker still needs the rota adjustment number, so its field cannot be cleared to No limit."""
+    run(client_modules, r"""
+const {numberFields}=await mod('rule_catalogue.js'),{RULE_CATALOGUE_V2}=await mod('generated_tables.js');
+const entry=RULE_CATALOGUE_V2.find(e=>e.id==='workload_limit');
+const w={id:'l1',numbers:{max:{value:40,level:'mandatory'}}},read=[];
+const {node}=numberFields({...entry,numbers:{max:entry.numbers.max}},w,true,read,undefined,()=>'',undefined,undefined,false,
+  {policy_id:'p1',mode:'set',line_id:'l0',number:'max',amount:40});
+const max=node.querySelector('input[type="number"]');
+assert.ok(max.required||max.hasAttribute('required'));
+assert.equal(node.querySelectorAll('.rc-none').length,0);
+assert.match(node.textContent,/Now \D*40/);
+""")
+
+
 def test_the_window_for_one_rota_opens_with_what_the_line_counts(client_modules):
     """Measure and Period are required choices: filled from the line the server sends, nothing is left to choose."""
     run(client_modules, r"""

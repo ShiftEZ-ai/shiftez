@@ -1,4 +1,5 @@
 """Authoring, snapshot history and elapsed-time boundaries for mandatory duty runs."""
+from copy import deepcopy
 from uuid import uuid4
 
 import pytest
@@ -6,6 +7,8 @@ from pydantic import ValidationError
 
 from packages.contracts.schemas import PolicyDefinition
 from packages.domain.conditions import active_rules
+from packages.domain.cp_sat import generate
+from packages.domain.generation import generate as greedy_generate
 from packages.domain.duty_runs import evaluate_duty_run
 from packages.domain.time import aware
 from tests.test_conversion_safety_kinds import store_level
@@ -80,7 +83,6 @@ def test_rest_uses_elapsed_time_across_dst_and_counts_external_work():
 
 
 def test_rest_continuation_on_a_staffed_open_duty_stays_feasible(h):
-    from packages.domain.cp_sat import generate
     from packages.domain.validation import evaluate
     from tests.scheduler_departments import apply
 
@@ -111,3 +113,72 @@ def test_rest_continuation_on_a_staffed_open_duty_stays_feasible(h):
     assert result['status'] == 'candidate_feasible', result
     staffed = {shift['start']: {p['person_id'] for p in shift['participants']} for shift in apply(data, result)['shifts']}
     assert first in next(people for start, people in staffed.items() if aware(start) == aware(two[0])), result
+
+
+def _dated_run_lines(kind, typ, *, number, starts='2026-10-01', handover='2026-10-07', ends='2026-10-14', **settings):
+    rule_kind = 'max_consecutive_duty_days' if kind == 'consecutive_duty_days' else kind
+    body = {rule_kind: {'assignment_type_ids': [typ], **settings}}
+    key = 'max' if kind == 'consecutive_duty_days' else 'min'
+    first = line(numbers={key: {'value': number, 'level': 'mandatory'}}, settings=body,
+                starts_on=starts, ends_on=handover)
+    second = line(numbers={key: {'value': number, 'level': 'mandatory'}}, settings=body,
+                  starts_on=handover, ends_on=ends)
+    return [first, second]
+
+
+def _handover_workspace(h, *, entry, lines, shifts):
+    policy = approve(h, propose(h, entry, lines, catalogue_version=2)['record'])
+    workspace = h.workspace('Dated duty-run handover')
+    for start, end, people in shifts:
+        workspace = h.shift(workspace, start=start, end=end, people=people)['workspace']
+    data = h.snapshot(workspace)
+    original = deepcopy(data)
+    assert policy['id'] in {row['id'] for row in data['policies']}
+    return workspace, data, original
+
+
+def test_validator_counts_a_consecutive_run_across_dated_rule_lines(h):
+    person = h.seed['people'][0]
+    typ = h.seed['type']
+    shifts = [(f'2026-10-{day:02d}T08:00:00+02:00', f'2026-10-{day:02d}T12:00:00+02:00',
+               [{'person_id': person, 'start': f'2026-10-{day:02d}T08:00:00+02:00',
+                 'end': f'2026-10-{day:02d}T12:00:00+02:00', 'fixed': True}]) for day in (5, 6, 7)]
+    _, data, original = _handover_workspace(
+        h, entry='consecutive_duty_days',
+        lines=_dated_run_lines('consecutive_duty_days', typ, number=2), shifts=shifts)
+    from packages.domain.validation import evaluate
+
+    result = evaluate(data)
+    findings = [f for f in result['findings'] if f['code'] == 'CONSECUTIVE_DUTY_DAYS']
+    assert findings and findings[0]['severity'] == 'error'
+    assert data == original
+
+
+def test_cp_sat_rejects_a_three_day_run_split_at_a_dated_handover(h):
+    person = h.seed['people'][0]
+    typ = h.seed['type']
+    shifts = [(f'2026-10-{day:02d}T08:00:00+02:00', f'2026-10-{day:02d}T12:00:00+02:00', [])
+              for day in (5, 6, 7)]
+    _, data, original = _handover_workspace(
+        h, entry='consecutive_duty_days',
+        lines=_dated_run_lines('consecutive_duty_days', typ, number=2), shifts=shifts)
+    data['people'] = {person: data['people'][person]}
+    result = generate(data, 5, feasibility_only=True, deterministic=True)
+    assert (result['status'], result['solver_status']) == ('requirements_conflict', 'INFEASIBLE'), result
+    assert data == original | {'people': {person: data['people'][person]}}
+
+
+def test_bounded_greedy_keeps_a_rest_continuation_at_a_dated_handover(h):
+    person = h.seed['people'][0]
+    typ = h.seed['type']
+    first = ('2026-10-06T20:00:00+02:00', '2026-10-07T08:00:00+02:00')
+    second = ('2026-10-07T12:00:00+02:00', '2026-10-07T16:00:00+02:00')
+    shifts = [(first[0], first[1], [{'person_id': person, 'start': first[0], 'end': first[1], 'fixed': True}]),
+              (second[0], second[1], [{'person_id': person, 'start': second[0], 'end': second[1], 'fixed': True}])]
+    _, data, original = _handover_workspace(
+        h, entry='rest_after_duty_run',
+        lines=_dated_run_lines('rest_after_duty_run', typ, number=12, run_days=1), shifts=shifts)
+    result = greedy_generate(data, 5, deterministic=True)
+    assert result['validation']['valid'], result
+    assert not [f for f in result['validation']['findings'] if f['code'] == 'REST_AFTER_DUTY_RUN']
+    assert data == original

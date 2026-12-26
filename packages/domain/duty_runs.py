@@ -53,6 +53,47 @@ def external_duties(data, pid):
             for row in person_rows(data, 'availability', pid) if row['kind'] == 'external_commitment']
 
 
+def _policy_date(value):
+    return None if value is None else value if isinstance(value, date) else date.fromisoformat(str(value))
+
+
+def _source_scope(policy):
+    """Return the date-independent scope authored by the source line, when one is available."""
+    template_id = (policy.get('template_line') or {}).get('id')
+    for source in (policy.get('_catalogue_sources') or {}).values():
+        if source.get('id') == template_id:
+            return source.get('definition', {}).get('scope', {})
+    return policy.get('definition', {}).get('scope', {})
+
+
+def _touching_date_ranges(first, second):
+    """Adjacent or overlapping half-open date ranges can carry one duty-day run across a line handover."""
+    first_start, first_end = _policy_date(first.get('starts_on')), _policy_date(first.get('ends_on'))
+    second_start, second_end = _policy_date(second.get('starts_on')), _policy_date(second.get('ends_on'))
+    return not ((first_end and second_start and second_start > first_end)
+                or (second_end and first_start and first_start > second_end))
+
+
+def _handover_policies(data, policy):
+    """Find same-source safety-line copies whose dated windows touch this copy's window."""
+    rule = policy['definition']['rule']
+    types = set(rule['assignment_type_ids'])
+    source_scope = _source_scope(policy)
+    source_id = policy.get('_catalogue_source_id')
+    candidates = []
+    for candidate in data.get('policies') or ():
+        candidate_rule = candidate.get('definition', {}).get('rule', {})
+        if (candidate.get('id') != policy.get('id')
+                or source_id is not None and candidate.get('_catalogue_source_id') != source_id
+                or candidate_rule.get('kind') != rule['kind']
+                or set(candidate_rule.get('assignment_type_ids', ())) != types
+                or _source_scope(candidate) != source_scope
+                or not _touching_date_ranges(policy, candidate)):
+            continue
+        candidates.append(candidate)
+    return tuple(candidates) or (policy,)
+
+
 def checks(data, policy, pid, duties):
     """Each violation needs one chosen duty per required group and none in blockers.
 
@@ -67,10 +108,12 @@ def checks(data, policy, pid, duties):
     width = rule['maximum'] + 1 if cap else rule['run_days']
     zone = ZoneInfo(data['organisation']['timezone'])
     types = set(rule['assignment_type_ids'])
+    handover_policies = _handover_policies(data, policy)
     by_day = defaultdict(list)
     for index, duty in enumerate(duties):
         if (duty.shift is not None and duty.shift['assignment_type_id'] in types
-                and policy_applies(data, policy, pid, duty.shift, duty.start, duty.end)):
+                and any(policy_applies(data, candidate, pid, duty.shift, duty.start, duty.end)
+                        for candidate in handover_policies)):
             by_day[duty.start.astimezone(zone).date()].append(index)
     if len(by_day) < width:
         return

@@ -1,4 +1,5 @@
 import copy
+from collections import defaultdict
 from contextlib import nullcontext
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace
@@ -1673,20 +1674,23 @@ def edit_delta(before, workspace, changed_rows, removed_shift_ids, previous_vali
     if not current_fingerprint or not touched_shifts and not touched_people:
         return None
 
-    old_findings = {issue_key(row): row for row in (previous_validation or {}).get('findings', [])}
-    new_findings = {issue_key(row): row for row in (validation or {}).get('findings', [])}
+    def by_issue(check):
+        # One issue can have several findings: a duty too close to two others has two gaps from the same moment.
+        rows = defaultdict(list)
+        for row in (check or {}).get('findings', []):
+            rows[issue_key(row)].append(row)
+        return rows
+    old_findings, new_findings = by_issue(previous_validation), by_issue(validation)
 
     # A structural edit can change a rest/weekly/pooled finding on a neighbouring
     # session without changing that session row.  Include every finding whose
     # stable issue key or evidence changed, so the client replaces the complete
     # finding scope and can remove resolved rows as well as add new ones.
     for key in set(old_findings) | set(new_findings):
-        old, new = old_findings.get(key), new_findings.get(key)
+        old, new = old_findings.get(key, []), new_findings.get(key, [])
         if old == new or without_finding_keys(old) == without_finding_keys(new):
             continue
-        for finding in (old, new):
-            if not finding:
-                continue
+        for finding in (*old, *new):
             if finding.get('shift_id'):
                 touched_shifts.add(finding['shift_id'])
             if finding.get('person_id'):
@@ -1716,8 +1720,7 @@ def edit_delta(before, workspace, changed_rows, removed_shift_ids, previous_vali
         detail = row.get('detail') or {}
         return bool(touched_shifts.intersection(detail.get('affected_shift_ids') or []))
 
-    findings = [row for key, row in new_findings.items()
-                if finding_touched(row)]
+    findings = [row for row in (validation or {}).get('findings', []) if finding_touched(row)]
     coverage = [row for row in all_coverage if row.get('shift_id') in touched_shifts]
 
     old_quota = before_check.get('quota_report')

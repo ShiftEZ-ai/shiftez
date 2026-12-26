@@ -23,7 +23,7 @@ from ortools.sat.python import cp_model
 from .candidate_evidence import candidate_evidence, direct_coverage_shortages, focused_candidate_people
 from . import leadership
 from .handover import handover_issue, handovers
-from .validation import (effective_type_definition, forbidden_transition_pairs, is_open_extra_cover, pair_scope,
+from .validation import (answers_for_rest, effective_type_definition, forbidden_transition_pairs, is_open_extra_cover, pair_scope,
                          staffing_peers, staffing_policy_key)
 from .participation import presence_intervals
 from .generation import (COVERAGE_CODES, allocation_index, allocation_overtime_allowed, duty_labels, assignment_fixed,
@@ -1301,7 +1301,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         continue  # in the last window, or exclusive already, or not the rule's concern
                     if blockers is None:
                         blockers = workload_gap_blockers(rows, i)
-                    expression = x + rows[j][4] - sum(choice for k, choice in blockers if k < j)
+                    expression = x + rows[j][4] - sum(choice for k, choice in blockers if k < j and answers_for_rest(
+                        rows[k], rows[i], rows[j], lambda row: row[0]['id'] in focal))
                     if mandatory:
                         bound = 1 + allowance(1) if 'MIN_REST' in breaches else 1
                         model.add(expression <= bound).with_name(policy_name(policy, data=data, person_ids=[pid], session_ids=[s['id'], rows[j][0]['id']], start=a, end=rows[j][3]))

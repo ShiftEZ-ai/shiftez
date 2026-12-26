@@ -8,7 +8,7 @@ import {addDays,touchesDay,isWeekend,rangeWords,awayOn,findingsNow,outOfDate,che
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import type {DateSetMarker} from './types.js';
 import {AVAILABILITY_RANGE_MAX_DAYS,type AvailabilityList,type PublishedScheduleSource,type ScheduleWindow} from './generated.js';
-import {periodNav,dutyColour,ownDutyNotice,weekView,showPairs,teamLayout,groupWay,drawnPeople,colourRule,coverOf,markWeekend,type WeekHooks,waitMark} from './planner_week.js';
+import {periodNav,dutyColour,ownDutyNotice,weekView,showPairs,teamLayout,groupWay,drawnPeople,colourRule,coverOf,markWeekend,uncountedNote,type WeekHooks,waitMark} from './planner_week.js';
 import {dutyCode,propertiesOf,itemParts,itemNodes,itemWords,ITEM_DRAWS,type PropKey} from './schedule_item.js';
 import {personPill} from './person_pill.js';
 import {issueGlyph} from './issue_marker.js';
@@ -326,7 +326,9 @@ export function scheduleEmptyWords(unit:string,o:EmptyOptions):{kind:'filtered'|
   // A draft read by someone who does not edit it (an auditor) simply has no sessions here.
   return {kind:'none',title:o.published?`Nothing published ${where}`:`No sessions ${where}`,line:''};
 }
+/** On paper it says what is missing and offers nothing to press. */
 export function scheduleEmpty(unit:string,o:EmptyOptions):HTMLElement{
+  if(weekView.forPrint)o={...o,hooks:{mine:o.hooks?.mine,unlinked:o.hooks?.unlinked}};
   const h=o.hooks,w=scheduleEmptyWords(unit,o);
   switch(w.kind){
     case 'filtered':return empty(w.title,w.line,h?.onShowAll?button('Show all',h.onShowAll,'secondary'):null,'filter');
@@ -566,7 +568,10 @@ export function dayTimeline(ctx:Context,data:WorkspaceData,visible:Row[],period:
   // Open places as every grid counts them (planner_week coverOf), whoever is away included. A gap with every place filled
   // (a missing team lead, skill or supervisor) is -1: short, but with no open place to fill.
   const cover=coverOf(data),gapOf=(s:Row)=>{const c=cover.get(s.id);return c?.basic||(c?.gap?-1:0);};
-  const shifts=visible.filter(s=>touchesDay(s,day,zone)&&(!weekView.onlyOpen||gapOf(s)||waitsForCheck(data.workspace,s))&&(!window||minute(s.end)>clock(window.start)&&minute(s.start)<clock(window.end))).sort((a,b)=>String(a.start).localeCompare(String(b.start)));
+  const kept=visible.filter(s=>touchesDay(s,day,zone)&&(!weekView.onlyOpen||gapOf(s)||waitsForCheck(data.workspace,s))),drawn=window?kept.filter(s=>minute(s.end)>clock(window.start)&&minute(s.start)<clock(window.end)):kept;
+  // A night that began the day before is that day's.
+  weekView.outside=window?kept.filter(s=>!s.context&&minute(s.start)>=0&&!drawn.includes(s)).map(s=>String(s.id)):null;
+  const shifts=drawn.sort((a,b)=>String(a.start).localeCompare(String(b.start)));
   const viewName=hooks.name===displayName?(weekView.forPrint?paperLabels:distinctNames)(shifts.flatMap(s=>((s.participants||[]) as Row[]).flatMap(p=>[
     people.get(String(p.person_id)),
     p.supervisor_person_id?people.get(String(p.supervisor_person_id)):undefined,
@@ -625,7 +630,7 @@ export function dayTimeline(ctx:Context,data:WorkspaceData,visible:Row[],period:
       const parts=itemParts(ctx,s,'',zone,props,{only:words}),time=parts.find(x=>x.key==='time'),said=itemWords(parts.filter(x=>x!==time&&x.key!=='duty'));  // the name says both
       const text=itemNodes(parts.filter(x=>x!==time),key,()=>'sd-part');
       const who0=on('people')&&!(boxed.length&&!rest.length&&!hidden)?[el('span',{class:'sd-part','data-part':'people'},who)]:[];
-      text.splice(peopleAfter(parts.filter(x=>x!==time)),0,...who0);
+      if(s.uncounted_people)who0.push(uncountedNote(key,s.uncounted_people));text.splice(peopleAfter(parts.filter(x=>x!==time)),0,...who0);
       const shownWords=[text.map(n=>n.textContent||'').filter(Boolean).join(' · '),time?.text].filter(Boolean).join(' ')||s.type_snapshot.name;
       const unshown=[s.type_snapshot.name,...(time?[]:[`${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`]),...said,...(on('people')?[fullWho]:[])].filter(x=>!shownWords.includes(x));
       const bar=el('button',{type:'button',class:`sd-bar${layer==='draft'?' draft':''}${overlay?' half'+(layer==='draft'?' lower':''):''}${s.cancelled?' cancelled':''}`,

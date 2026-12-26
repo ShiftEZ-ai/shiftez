@@ -61,7 +61,7 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 80: a role on a duty is read by rank and skill on its day, unless a planner chose it (#5418).
 # 83: a missing supervisor counts as worse only with more trainees or fewer supervisors, in the shared comparison (#4952).
 # 84: weekday-filtered proration and running-total split-draft rounding across legacy and explicit quotas (#4635).
-ALGORITHM_VERSION = "bounded-greedy-84"
+ALGORITHM_VERSION = "bounded-greedy-88"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', *DUTY_RUN_CODES.values()}

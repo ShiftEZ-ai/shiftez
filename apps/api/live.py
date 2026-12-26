@@ -366,10 +366,11 @@ def activity(db, department_id):
         m.Job.department_id == department_id, or_(m.Job.kind == "swap_audience",
             and_(m.Job.kind == "validation", m.Job.status == "succeeded"))))
     # A check a command ran itself leaves neither a revision nor a job, only its count (workspace_reads).
+    from .services.read_projections import CANONICAL_AUDIENCE
     C = m.WorkspaceReadProjection
     parts.append(select(func.coalesce(func.sum(cast(C.stamp, Integer)), 0).label("value")).join(
         m.Workspace, m.Workspace.id == C.workspace_id).where(
-            m.Workspace.department_id == department_id, C.kind == "direct_checks"))
+            m.Workspace.department_id == department_id, C.audience == CANONICAL_AUDIENCE, C.kind == "direct_checks"))
     parts_union = parts[0].union_all(*parts[1:]).subquery("parts_union")
     return int(db.scalar(select(func.coalesce(func.sum(parts_union.c.value), 0)).select_from(parts_union)) or 0)
 

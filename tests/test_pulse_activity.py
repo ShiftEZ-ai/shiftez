@@ -30,7 +30,7 @@ def test_the_look_of_an_open_page_finds_a_directly_run_check_nobody_announced(h,
     from sqlalchemy import event
     from starlette.requests import Request
     from apps.api import live
-    from apps.api.db import transaction
+    from apps.api.db import bind_organisation, transaction
     w = h.workspace('Checked rota')
     w = h.shift(w)['workspace']
     engine, department = h.app.state.engine, h.seed['department_id']
@@ -67,7 +67,7 @@ def test_the_look_of_an_open_page_finds_a_directly_run_check_nobody_announced(h,
     statements = []
     note = lambda *args: statements.append(args[2])
     with transaction(engine) as db:
-        db.connection()
+        bind_organisation(db, h.seed['organisation_id'])
         event.listen(engine, 'before_cursor_execute', note)
         try:
             assert live.activity(db, department) == later['activity']

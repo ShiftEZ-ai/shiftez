@@ -111,7 +111,7 @@ def test_a_pool_limited_to_an_area_follows_every_area_above_the_room(h, early, m
     assert not any(errors_everywhere(h, made).values()) and alerted(h, made) == set()
     moved(h, *((h.seed['locations'][0], other) if moves == 'the room' else (ward, other)))
     after = errors_everywhere(h, h.detail(made)['workspace'])
-    assert {name for name, found in after.items() if found} == {True, 'coverage page'}, after  # the rest stays as published (#4843)
+    assert {name for name, found in after.items() if found} == {False, True, 'coverage page', 'fix list'}, after
     assert after[True] == after['coverage page'] == ['RESOURCE_LOCATION'] and alerted(h, made) == {'room'}
 
 
@@ -126,21 +126,26 @@ def test_a_limit_in_an_area_follows_every_area_above_the_room(h, early, moves):
     assert not any(errors_everywhere(h, made).values())
     moved(h, *((h.seed['locations'][0], wing) if moves == 'the room' else (ward, wing)))
     after = errors_everywhere(h, h.detail(made)['workspace'])
-    assert {name for name, found in after.items() if found} == {True, 'coverage page'}, after  # the rest stays as published (#4843)
+    assert {name for name, found in after.items() if found} == {True, 'coverage page'}, after  # a rule keeps the rooms as published (#4843)
     assert after[True] == after['coverage page'] == ['MAX_DUTIES'] and alerted(h, made) == set()
 
 
 def test_a_publication_without_rows_of_its_places_is_read_as_before():
     from apps.api.publication_rules import bind_issued_places
-    today = {'locations': {'room': {'id': 'room', 'name': 'Synthetic new name', 'location_type_id': 'new', 'parent_id': 'ward'}, 'ward': {'id': 'ward', 'parent_id': None}},
-             'resource_pools': {'pool': {'id': 'pool', 'capacity': 3, 'location_id': 'ward'}}}
+    kinds = {'new': {'id': 'new'}, 'old': {'id': 'old'}}
+    today = {'workspace': {'department_id': 'one'}, 'location_types': kinds,
+             'locations': {'room': {'id': 'room', 'department_id': 'one', 'name': 'Synthetic new name', 'location_type_id': 'new', 'parent_id': 'ward'},
+                           'ward': {'id': 'ward', 'department_id': 'one', 'parent_id': None}},
+             'resource_pools': {'pool': {'id': 'pool', 'department_id': 'one', 'capacity': 3, 'location_id': 'ward'}}}
     for issued in ({}, {'locations': None, 'resource_pools': None}, {'locations': {'gone': {'parent_id': None}}}):
         read = dict(today)
-        bind_issued_places(read, issued)
+        bind_issued_places(read, issued, today)
         assert read == today
-    read = dict(today)
+    # The rules read the rows as published; the duty's own needs are read from what moved.
+    read = {**today, 'locations': {'room': today['locations']['room']}}  # the draft did not know the area
     bind_issued_places(read, {'locations': {'room': {'name': 'Synthetic old name', 'location_type_id': 'old', 'parent_id': 'wing', 'capacity': 1}},
-                              'resource_pools': {'pool': {'capacity': 1, 'location_id': None}}})
+                              'resource_pools': {'pool': {'capacity': 1, 'location_id': None}}}, today)
     assert read['locations'] == {**today['locations'], 'room': {**today['locations']['room'], 'location_type_id': 'old', 'parent_id': 'wing'}}
-    assert read['resource_pools'] == {'pool': {'id': 'pool', 'capacity': 3, 'location_id': None}}
+    assert read['resource_pools'] == {'pool': {**today['resource_pools']['pool'], 'location_id': None}}
+    assert read['_duty_places'] == {'rooms': {'room': {'kind': 'new', 'areas': ['room', 'ward']}}, 'pools': {'pool': 'ward'}, 'kinds': {}, 'published': True}
     assert today['locations']['room']['location_type_id'] == 'new'  # the caller's rows stay as they are

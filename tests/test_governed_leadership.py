@@ -678,6 +678,31 @@ def test_draft_keeps_a_captured_lead_line_removed_from_the_department(h):
     assert current['id'] != captured['id']
 
 
+def test_a_draft_keeps_a_removed_lead_line_and_counts_todays_working_days(h):
+    """Both hold in one draft: the captured lead line still binds (#4547), and a mandatory number is sized by today's days (#5010)."""
+    from .test_department_quota_calendar import settings
+    from .test_quota_proration_api import partial_quota, rows_for
+    a, b, _ = h.seed['people']
+    kept_type, removed_type = leadership_types(h, 2)
+    kept, removed = line(kept_type['id'], [a]), line(removed_type['id'], [b])
+    captured = activate(h, proposal(h, [kept, removed]))
+    quota, _, _ = partial_quota(h, False)
+    draft = h.shift(h.workspace(start='2026-10-01', end='2026-10-04'), start='2026-10-01T08:00:00+02:00',
+                    end='2026-10-01T12:00:00+02:00', typ=removed_type['id'], people=[b])['workspace']
+
+    def said(workspace):
+        check = h.lifecycle(workspace, 'validate')['validation']
+        return ([(f['code'], f['rule_id']) for f in check['findings'] if f['code'].startswith('LEAD')],
+                rows_for(check, quota)['minimum']['amount'])
+    gap = [('LEAD_GAP', captured['id'])]
+    assert said(draft) == (gap, 2)
+    settings(h, weekend_days=[5, 6])
+    assert said(draft) == (gap, 3)
+    change_leads(h, captured, [kept])
+    assert said(draft) == (gap, 3)
+    assert said(h.refresh_draft_baseline(draft)) == ([], 3)
+
+
 def test_draft_keeps_who_may_lead_when_the_department_changes_it(h):
     a, b, _ = h.seed['people']
     [typ] = leadership_types(h, 1)

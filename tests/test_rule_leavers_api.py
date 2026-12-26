@@ -33,6 +33,10 @@ def test_the_check_and_the_review_name_who_leaves_a_mandatory_line(h):
         'expected_revision': rule['revision'], 'lines': [without, wish], 'settings': {}, 'reason': 'Synthetic change'})['record']
     review = h.get('approver', f"/api/policies/{proposed['id']}/review")
     assert review['leavers'] == found
+    # A link to the rule, or to the proposal that waits, gives the same answer.
+    linked = '/api/rules/catalogue/workload_limit/detail?version=2&policy_id='
+    assert h.get('approver', linked + proposed['id'])['check']['leavers'] == found
+    assert h.get('approver', linked + rule['id'])['check']['leavers'] == {'complete': True, 'leave': [], 'join': []}
 
 
 def test_who_leaves_a_rank_line_that_ends_earlier_is_told_with_the_day(h):

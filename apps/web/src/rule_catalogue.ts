@@ -2938,7 +2938,7 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
         return box;}));
       drawSays({});
       // Who leaves a mandatory line, above what the change takes away: read with the effect, and never silent when that read fails.
-      const leavingBox=el('div',{class:'rc-leaving','aria-live':'polite'},el('p',{class:'muted'},'Checking who leaves a mandatory line…'));
+      const leavingBox=el('div',{class:'rc-leaving','aria-live':'polite'},working('Checking who leaves a mandatory line…'));
       const drawLeaving=(found:RuleLeavers|undefined)=>{const open=[...leavingBox.querySelectorAll('details')].map(x=>x.open),next=leaving(e,found,now,(p.definition.rule.settings||{}) as Settings,names);
         leavingBox.replaceChildren(next||'');leavingBox.querySelectorAll('details').forEach((x,n)=>{x.open=!!open[n];});};
       // What the change takes away, and for whom: each number that becomes none, and each line that goes.

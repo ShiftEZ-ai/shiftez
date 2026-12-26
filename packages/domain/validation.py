@@ -690,6 +690,22 @@ def participation_for(data, person_id, shift, a, b):
     return result
 
 
+def joining_overtime(shift, replaced=None):
+    """Whether somebody who comes to a published duty works overtime there: only on extra cover, by the duty as it was
+    issued, where it stays with the place, so that the limits on overtime count them. On any other duty they start without
+    it, whoever they replace: the limits that leave out overtime then count their hours."""
+    extra = ((shift.get('type_snapshot') or {}).get('definition') or {}).get('extra_cover', False)
+    place = replaced or next(iter(shift['participants']), {})
+    return bool(extra and place.get('overtime'))
+
+
+def joining_fields(data, shift, person_id, replaced=None):
+    """What somebody is on a published duty they come to, for the list of people and for the change itself: their own role
+    there, never that of the person who leaves, and overtime by `joining_overtime`."""
+    return {'participation': participation_for(data, person_id, shift, aware(shift['start']), aware(shift['end'])),
+            'overtime': joining_overtime(shift, replaced)}
+
+
 def lead_qualified(data, person_id, shift, lead, a, b):
     """Who may lead: any one listed skill and any one listed rank (an empty list allows anyone), and the conditions."""
     if '_requirements' in lead:
@@ -2803,12 +2819,14 @@ def weakens_type_staffing(before, after):
     from math import inf
     from packages.contracts.schemas import RequirementSegment
 
-    def spans(definition):
+    def spans(definition, longest=0):
+        """The rows with their ends. A row that lasts until the longest duty also covers `longest`, if that is longer."""
         end_of_duty = maximum_duration_minutes(definition)
+        until_end = max(end_of_duty, longest)
         open_cover = is_open_extra_cover(definition)
         defaults = RequirementSegment.model_fields
         return [(row.get('from_minute', defaults['from_minute'].default),
-                 min(row.get('to_minute') or end_of_duty, end_of_duty),
+                 until_end if (row.get('to_minute') or end_of_duty) >= end_of_duty else row['to_minute'],
                  0 if open_cover else row.get('minimum', defaults['minimum'].default),
                  inf if row.get('maximum') is None else row['maximum'],
                  row.get('capabilities') or (), row.get('distinct_capability_seats', False))
@@ -2835,7 +2853,8 @@ def weakens_type_staffing(before, after):
     # Open extra cover gates every floor (skills, seats, team leads) on someone being booked, so switching to it is a reduction.
     if not is_open_extra_cover(before) and is_open_extra_cover(after):
         return True
-    old, new = spans(before), spans(after)
+    # Longer duties than before keep the limits that lasted until the end of the longest one.
+    old, new = spans(before, maximum_duration_minutes(after)), spans(after)
     if old == new:
         return False
     for minute in {point for start, end, *_ in old + new for point in (start, end)}:

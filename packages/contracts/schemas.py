@@ -3512,6 +3512,7 @@ def quota_target_amount(metric, amount):
 
 QUOTA_AMOUNT_MAX = 100_000
 BLOCK_QUOTA_MAX_DAYS = 366
+SUPERVISION_CONTINUITY_MAX_PERIOD_DAYS = 366
 OvertimeDutyCap = Annotated[int, Field(ge=0, le=QUOTA_AMOUNT_MAX, strict=True)]
 QuotaProrationBasis = Literal['department_days', 'rotation_weekdays', 'countable_session_days', 'eligible_duty_days']
 DEFAULT_QUOTA_PRORATION_BASIS = 'department_days'
@@ -3914,7 +3915,7 @@ class SupervisionContinuity(Schema):
     """Require or target recurring named supervision with the same eligible supervisor across a continuing rotation."""
     kind: Literal['supervision_continuity']
     minimum_pairings: int = Field(default=1, ge=1, le=100, strict=True)
-    period_days: int = Field(default=28, ge=1, le=366, strict=True)
+    period_days: int = Field(default=28, ge=1, le=SUPERVISION_CONTINUITY_MAX_PERIOD_DAYS, strict=True)
     same_supervisor: bool = Field(default=True, strict=True)
     chain_rotations: bool = Field(default=True, strict=True)
     supervisor_conditions: Conditions | None = Field(default=None)

@@ -497,11 +497,13 @@ def selected_population(data):
     hi = local_midnight(date.fromisoformat(str(period['ends_on'])), zone) + timedelta(days=32)
     if data.get('quota_context'):
         lo, hi = aware(data['quota_context']['start']), aware(data['quota_context']['end'])
+    sessions = [*data['shifts'], *(history := data.get('continuity_history') or ())]
+    lo = min([lo, *(aware(s['start']) for s in history)])
     first, last = lo.date().isoformat(), hi.date().isoformat()
     departments = {period['department_id']}
-    departments.update(data['types'][s['assignment_type_id']]['department_id'] for s in data['shifts'])
+    departments.update(data['types'][s['assignment_type_id']]['department_id'] for s in sessions)
     people = {r['person_id'] for r in data['memberships'] if r['department_id'] in departments and _within(r, first, last)}
-    people.update(p['person_id'] for s in data['shifts'] for p in s['participants'])
+    people.update(p['person_id'] for s in sessions for p in s['participants'])
     return lo, hi, departments, people
 
 
@@ -519,7 +521,8 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
     active_policies = active_rules(data['policies'], context=data)
     policies = [row for row in active_policies
                 if row['department_id'] in departments and dated(row)]
-    active_shifts = [row for row in data['shifts'] if not inactive(row)]
+    sessions = [*data['shifts'], *(data.get('continuity_history') or ())]
+    active_shifts = [row for row in sessions if not inactive(row)]
     granted = {row['capability_id'] for row in data.get('grants', ())
                if row['person_id'] in people and row.get('department_id', period['department_id']) in departments
                and dated(row) and not row.get('revoked')}
@@ -589,7 +592,7 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
         add('mandatory_inputs', kind, data[kind]['id'], facts)
     add('content', 'workspace', period['id'], {**project(period, FIELDS['workspace']),
         'content_revision': period['content_revision'] if content_revision is None else content_revision})
-    for row in data['shifts']:
+    for row in sessions:
         add('content' if row['id'] in focus else 'mandatory_inputs', 'shifts', row['id'], shift_input(row), row)
     if 'staffing_role_bindings' in data:
         # Currency needs the role facts; a user-facing change explanation only needs their source.

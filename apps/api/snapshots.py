@@ -2,6 +2,7 @@
 import hashlib
 import json
 import uuid
+from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Mapping
 from packages.contracts.schemas import GENERATION_RUNTIME_OPTIONS
@@ -23,6 +24,7 @@ from packages.domain.time import aware, local_midnight, overlaps
 from packages.domain.recurrence import SERIES_STATE_FIELDS, with_series_state
 from packages.domain.overlap import overlap_dates
 from packages.domain.serialization import json_default
+from packages.domain.supervision_continuity import history_needs
 from packages.domain.validation import ENGINE_VERSION, TYPE_LABEL_FIELDS, prepare_draft_type_safety
 from .settings import Settings, quota_policy_limit
 
@@ -1643,16 +1645,20 @@ def external_schedule(db, workspace, department_ids, lo, hi, zone, *, context_dr
     return publications, query.where(m.Shift.id.not_in(replaced)) if replaced else query
 
 
-def _snapshot_external_schedule(db, workspace, department_ids, lo, hi, zone, limit, previous, current, edit_sources):
-    # A shift update writes only its own draft; external duties can be reused inside the same transaction.
+def _external_memo(db, previous, edit_sources):
     preparation = db.info.get('_planning_preparation') or {}
-    context = current.get('context_draft')
-    memo = None
     if previous is None:
         if preparation.get('kind') == 'shift.update' and not preparation['replay']:
-            memo = db.info.setdefault('_prepared_external_schedule', {})
-        elif edit_sources is not None:
-            memo = edit_sources.setdefault('external', {})
+            return db.info.setdefault('_prepared_external_schedule', {})
+        if edit_sources is not None:
+            return edit_sources.setdefault('external', {})
+    return None
+
+
+def _snapshot_external_schedule(db, workspace, department_ids, lo, hi, zone, limit, previous, current, edit_sources):
+    # A shift update writes only its own draft; external duties can be reused inside the same transaction.
+    context = current.get('context_draft')
+    memo = _external_memo(db, previous, edit_sources)
     if memo is not None:
         key = (workspace.id, workspace.base_publication_id, workspace.replaces_publication_id, workspace.starts_on,
                tuple(department_ids), lo, hi, zone, limit, tuple(context.values()) if context else None)
@@ -1666,6 +1672,54 @@ def _snapshot_external_schedule(db, workspace, department_ids, lo, hi, zone, lim
     if memo is not None:
         memo[key] = publications, [dict(row) for row in external]
     return publications, external
+
+
+def _continuity_needs(data, lo, zone):
+    # A window can start later on the local day `lo` falls on.
+    return history_needs(data, lo.astimezone(ZoneInfo(zone)).date() + timedelta(days=1))
+
+
+def _continuity_history(db, workspace, department_ids, lo, zone, current, memo):
+    """Published sessions wholly before `lo` that a supervision continuity window still counts: the named pairings of
+    the people it judges, and what else their supervisors did meanwhile. Reads nothing unless such a rule needs it."""
+    needs = _continuity_needs(current, lo, zone)
+    if not needs:
+        return []
+    context = current.get('context_draft')
+    key = ('continuity', workspace.id, workspace.base_publication_id, workspace.replaces_publication_id,
+           workspace.starts_on, tuple(department_ids), lo, zone, tuple(sorted(needs.items())),
+           tuple(context.values()) if context else None)
+    if memo is not None and key in memo:
+        return [dict(row) for row in memo[key]]
+    from packages.domain.overlap import merged_windows
+    S, A = m.Shift, m.Assignment
+    publications, query = external_schedule(db, workspace, department_ids, local_midnight(min(needs.values()), zone), lo,
+                                            zone, context_draft=context)
+    seats = (query.with_only_columns(S.id, A.person_id, A.supervisor_person_id, A.start, A.end)
+             .where(S.end <= lo, A.shift_id == S.id))
+    ids, spans = set(), defaultdict(list)
+    for sid, _, supervisor, a, b in db.execute(seats.where(A.person_id.in_(list(needs)), A.supervisor_person_id.is_not(None))):
+        ids.add(sid)
+        spans[supervisor].append((aware(a), aware(b)))
+    spans = {pid: merged_windows(rows) for pid, rows in spans.items()}
+    if spans:
+        for sid, pid, _, a, b in db.execute(seats.where(A.person_id.in_(list(spans)))):
+            last = bisect_left(spans[pid], (aware(b),)) - 1
+            if last >= 0 and spans[pid][last][1] > aware(a):
+                ids.add(sid)
+    ordered = sorted(ids)
+    rows = [row for k in range(0, len(ordered), 1000)
+            for row in shift_records(db, db.scalars(select(S).where(S.id.in_(ordered[k:k + 1000]))))]
+    published = {p.workspace_id: p for p in publications}
+    by_workspace = defaultdict(list)
+    for row in rows:
+        by_workspace[row['workspace_id']].append(row)
+    history = sorted((row for wid, held in by_workspace.items()
+                      for row in (frozen_series_states(held, published[wid]) if wid in published else held)),
+                     key=itemgetter('start', 'id'))
+    if memo is not None:
+        memo[key] = [dict(row) for row in history]
+    return history
 
 
 def _event_occurrence_currency(rows):
@@ -2297,6 +2351,8 @@ def line_trial_snapshot(before, workspace, policy, zone, current, *, planned_pub
     if ((lo.isoformat(), hi.isoformat()) != (old_context['start'], old_context['end'])
             if old_context else (lo, hi) != snapshot_window(workspace, zone, padding_days=context_padding(before))):
         return None
+    if _continuity_needs(after, lo, zone) != _continuity_needs(before, lo, zone):
+        return None  # The changed line counts other earlier sessions than this read holds.
     if quota:
         if len(after['shifts']) > MAX_SHIFTS or (not old_context and len(after['shifts']) != len(after['focus_ids'])):
             return None  # The normal builder limits the acquisition and records publication sources.
@@ -2511,6 +2567,8 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
             external_snapshot, result, _edit_sources)
     else:
         publications, external = [], []
+    earlier = [] if coverage_window is not None or not include_external else _continuity_history(
+        db, workspace, department_ids, lo, org.timezone, result, _external_memo(db, external_snapshot, _edit_sources))
     if context_shifts is not None:
         from .errors import require
         context = result.get('context_draft')
@@ -2518,6 +2576,7 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
         require(all(row['id'] in context_shifts for row in external if row['workspace_id'] == context['id']),
                 'STALE_INPUTS', 'The proposal does not cover the current context inputs', 409)
         external = [context_shifts[row['id']] if row['workspace_id'] == context['id'] else row for row in external]
+        earlier = [context_shifts.get(row['id'], row) for row in earlier]
     if own_publication is not None:
         own = frozen_series_states(own, own_publication)
     published = {p.workspace_id: p for p in publications}
@@ -2528,6 +2587,8 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
                  for row in (frozen_series_states(rows, published[workspace_id]) if workspace_id in published else rows)}
     external = [projected[row['id']] for row in external]
     result["shifts"] = own + external
+    if earlier:
+        result['continuity_history'] = earlier
     if own_publication is not None and not current_scheduling:
         if issued_capacity := own_publication.snapshot.get('place_capacity'):
             result['place_capacity'] = json_value(issued_capacity)
@@ -2541,7 +2602,7 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
                 result["_draft_type_safety"] = draft_safety
         # Use issued type facts for neighbours so later edits cannot reinterpret their duties.
         missing_types = None
-        for shift in external:
+        for shift in [*external, *earlier]:
             type_id = shift['assignment_type_id']
             if type_id not in result['types'] and (missing_types is None or type_id not in missing_types):
                 issued = shift.get('type_snapshot') or {}

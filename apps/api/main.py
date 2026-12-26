@@ -3709,6 +3709,12 @@ def create_app(settings: Settings | None = None, engine=None):
                 person_id = actor.person_id
             if person_id:
                 require(person_id in projection["people"], "NOT_FOUND", "Person not found in this publication", 404)
+            if format in {'print', 'assignments', 'ics'}:
+                # A copy taken now says who is absent now, to the readers who see it on the Schedule.
+                from packages.domain.participation import mark_absent
+                from .services.schedule_view import publication_session_flags
+                projection['shifts'] = mark_absent(publication_session_flags(
+                    db, actor, pub, projection['shifts'], projection['timezone']))
             if format == 'print':
                 from packages.domain.reports import schedule_print
                 require(layout in {'day', 'week', 'month'}, 'PRINT_LAYOUT', 'Choose day, week or month')
@@ -4628,12 +4634,15 @@ def create_app(settings: Settings | None = None, engine=None):
                     can_recheck=application_recheckable(projection['input_snapshot'], projection['result'], source),
                     superseded=job.status == 'succeeded' and bool(found[1]),
                     deferred=deferred)
+                from .services import hand_over
+                handed = projection.get(hand_over.KEY)
+                value['handed_over'] = hand_over.for_the_run(handed, attempts=job.attempts)
                 if job.status == 'running':
                     # Beside heartbeat_at, the second sign that the worker of this run lives. The page watches whether
                     # either changes and never compares them with a clock (web run_watch.ts).
                     from .services.generation_resume import attempts_left
                     from .services.recovery_wait import KEY as RECOVERY_WAIT, for_the_run
-                    value.update(worker_seen_at=found[3], last_attempt=not attempts_left(job),
+                    value.update(worker_seen_at=found[3], last_attempt=not attempts_left(job, handed=hand_over.hand_over(handed, job.attempts)),
                                  recovery_wait=for_the_run(projection.get(RECOVERY_WAIT), status=job.status, attempts=job.attempts,
                                                            result_status=(projection['result'] or {}).get('status')))
             value['delta'] = complete_validation_delta(db, job, workspace, actor=actor)

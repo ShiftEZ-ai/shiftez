@@ -64,7 +64,7 @@
     return {page, tab, width};
   }
   function scope(node, isHidden = hidden) {
-    const overlay = node.closest('dialog,[role=dialog],[role=menu],.popover');
+    const overlay = node.closest('dialog,[role=dialog],[role=menu],.popover,.side-panel');
     const panel = node.closest('[role=tabpanel]:not(#page-tab-panel)');
     return {region:overlay ? name(overlay, isHidden) : '', panel:panel ? name(panel, isHidden) : ''};
   }
@@ -85,28 +85,63 @@
     .filter(node => visible(node) && !node.matches(':disabled,[aria-disabled=true],[aria-expanded=true]') &&
       (root !== document || !node.closest(overlays)));
   const popups = () => [...document.querySelectorAll(overlays)].filter(visible);
-  const key = node => JSON.stringify(describe(node));
+  const panels = () => [...document.querySelectorAll('.side-panel')].filter(visible);
+  const root = within => within === 'window' ? popups().at(-1) : within === 'panel' ? panels().at(-1) : document;
+  // The same on every page. A page's own button can have the name of one of these.
+  const frame = '.sidebar,.topbar>.actions,.mobile-menu,.service-status';
+  const key = node => JSON.stringify({...describe(node), frame:!!node.closest(frame)});
+  // What a reader can tell apart: the markup without tooltips, and which boxes are ticked.
+  function picture() {
+    const tips = [...document.querySelectorAll('[role=tooltip],.help-tooltip')].map(node => node.outerHTML);
+    const marks = [...document.querySelectorAll('input')].map(node => node.checked ? '1' : '0').join('');
+    return tips.reduce((markup, tip) => markup.replace(tip, ''), document.body.outerHTML) + marks;
+  }
+  const messages = () => [...document.querySelectorAll('.toast')];
+  let before;
+  // Which of these a press changed, the largest first. Asked again once every answer has come.
+  function changed() {
+    const old = before;
+    if (popups().some(node => !old.popups.has(node))) return 'window';
+    if (panels().some(node => old.panels.get(node) !== name(node))) return 'panel';
+    if (location.href !== old.address) return 'page';
+    // A message shown again takes the place of the same one.
+    if (messages().some(node => !old.messages.has(node)) || picture() !== old.picture) return 'state';
+    return old.requests ? 'request' : 'nothing';
+  }
   async function probe(node) {
-    const old = new Set(popups());
     // Toolbar and row commands may load a dialog's data before drawing it.
     const fetch = window.fetch;
     const reads = [];
+    // A copy says that it copied, or that it may not, once the clipboard has answered.
+    const clipboard = navigator.clipboard;
+    const copy = clipboard?.writeText;
+    if (copy) clipboard.writeText = text => {
+      const copied = copy.call(clipboard, text);
+      reads.push(copied.catch(() => {}));
+      return copied;
+    };
     window.fetch = function (...args) {
       const reply = fetch.apply(this, args);
+      before.requests++;
       reads.push(reply.then(response => response.clone().arrayBuffer()).catch(() => {}));
       return reply;
     };
     try {
       node.focus({preventScroll:true});
+      // Focus alone may mark a field or show its tooltip.
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      before = {popups:new Set(popups()), panels:new Map(panels().map(node => [node, name(node)])),
+        address:location.href, messages:new Set(messages()), picture:picture(), requests:0};
       node.click();
       for (const read of reads) await read;
       await new Promise(resolve => requestAnimationFrame(resolve));
-      return popups().find(popup => !old.has(popup)) || null;
+      return changed();
     } finally {
       window.fetch = fetch;
+      if (copy) delete clipboard.writeText;
     }
   }
-  window.__uiCoverage = {surface, describe, inventory, tabs, openers, popups, visible, key};
+  window.__uiCoverage = {surface, describe, inventory, tabs, openers, popups, panels, root, changed, visible, key};
   if (!record) window.__uiCoverage.probe = probe;
   if (!record) return;
 

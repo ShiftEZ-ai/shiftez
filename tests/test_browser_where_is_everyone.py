@@ -451,13 +451,20 @@ def test_a_phone_opens_people_as_where_is_everyone(browser, live_server, h):
         lefts = board.locator(".tl-gtoggle").evaluate_all("ns=>ns.map(n=>n.getBoundingClientRect().left)")
         edge = board.evaluate("n=>n.getBoundingClientRect().left+n.clientLeft")
         assert lefts and min(lefts) >= edge - 0.5, (lefts, edge)
-        # A person's record is desktop work (M29): the name is not a button on a phone.
-        assert who.evaluate("n=>n.tagName") == "DIV"
+        assert who.evaluate("n=>n.tagName") == "BUTTON" and who.bounding_box()["height"] >= 44
         # One person per row: every row is one line, the same height whatever it holds.
         heights = board.locator(".tl-row").evaluate_all("ns=>[...new Set(ns.map(n=>n.getBoundingClientRect().height))]")
         assert len(heights) == 1, heights
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
         shot(page, "390-phone")
+        # The name opens that person's page, on the card, with the tabs this reader has from any other name.
+        who.click()
+        panel = page.locator(".dock-panel.person-panel")
+        expect(panel.locator(".pc .loading")).to_have_count(0)
+        expect(panel.locator(".pc-group h3").first).to_be_visible()
+        expect(panel.get_by_role("tab", name="Overview", exact=True)).to_have_attribute("aria-selected", "true")
+        expect(panel.get_by_role("tab", name="Leave & requests", exact=True)).to_be_attached()
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
     finally:
         context.close()
 
@@ -482,22 +489,19 @@ def test_a_resized_window_keeps_the_line_and_its_range(browser, live_server, h):
 
 
 def test_an_admin_sets_which_areas_a_month_names_with_undo(browser, live_server, h):
-    """Configuration › Department › Where is everyone: the area share and most areas are a versioned display setting
+    """Configuration › Page display › Where is everyone: the area share and most areas are a versioned display setting
     (WhereaboutsSettings; the server's projection reads it, tests/test_whereabouts.py), saved with a reason, with Undo."""
-    from .test_browser import open_config
+    from .test_browser import open_config, save_settings
     context, page = sign_in(browser, live_server, "admin")
     try:
-        open_config(page, "Department settings")
-        page.get_by_label("Share of a column’s duties that names an area (%)").fill("50")
-        page.get_by_label("Areas named at most").fill("1")
-        page.locator("section.panel").filter(has=page.get_by_role("heading", name="Where is everyone")).get_by_role("button", name="Save", exact=True).click()
-        dialog = page.get_by_role("dialog")
-        dialog.get_by_label("Reason", exact=True).fill("One main area a month")
-        dialog.get_by_role("button", name="Save", exact=True).click()
-        expect(page.get_by_text("Where is everyone settings saved.")).to_be_visible()
+        open_config(page, 'Page display')
+        page.get_by_label("Share of a column’s duties that names an area", exact=True).fill("50")
+        page.get_by_label("Areas named at most", exact=True).fill("1")
+        save_settings(page, "One main area a month")
+        expect(page.get_by_text("Display settings saved.")).to_be_visible()
         assert h.get("staff", "/api/me")["department"]["display_settings"]["whereabouts"] == {"area_share": 50, "max_areas": 1}
         page.get_by_role("button", name="Undo").first.click()
-        expect(page.get_by_label("Share of a column’s duties that names an area (%)")).to_have_value("25")
+        expect(page.get_by_label("Share of a column’s duties that names an area", exact=True)).to_have_value("25")
     finally:
         context.close()
 

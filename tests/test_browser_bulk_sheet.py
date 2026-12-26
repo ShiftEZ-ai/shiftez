@@ -303,7 +303,9 @@ def test_paste_from_excel_matches_reports_and_stages(browser, live_server, h):
     context, page = sign_in(browser, live_server, CRED, route=ROUTE)
     try:
         main, grid = open_sheet(page)
-        main.get_by_role('button', name='Paste from Excel').click()
+        paste = main.get_by_role('button', name='Paste from Excel')
+        expect(paste).to_have_attribute('aria-haspopup', 'dialog')  # Said before it is pressed.
+        paste.click()
         dialog = page.get_by_role('dialog', name='Paste from Excel')
         dialog.get_by_label('Pasted').fill('Staff number\tClinic\tLast day\n10423\tWalk-in North\t31/12/2026\n'
                                            '10431\tWalk-in North\t31/12/2026\n10999\tWalk-in North\t31/12/2026\n'
@@ -331,8 +333,9 @@ def test_paste_from_excel_matches_reports_and_stages(browser, live_server, h):
         context.close()
 
 
-def test_stage_paste_leaves_save_clear_and_saves_immediately(browser, live_server, h):
-    """Staging pasted rows announces the count without an overlapping toast, so Save can be pressed at once."""
+def test_stage_paste_leaves_preview_clear_and_shows_what_it_replaces(browser, live_server, h):
+    """Staging pasted rows announces the count without an overlapping toast, so Preview can be pressed at once. The
+    pasted dates replace saved ones: they are shown before they are saved, though the change is small."""
     service, _ = _walk_in_overflow(h, with_staff_numbers=True, prefix='Overflow Clinic')
     context, page = sign_in(browser, live_server, CRED, {'width': 768, 'height': 900}, route=ROUTE)  # the narrow one
     try:
@@ -350,7 +353,7 @@ def test_stage_paste_leaves_save_clear_and_saves_immediately(browser, live_serve
         expect(bar).to_contain_text('2 changes in 2 rows')
         expect(bar).to_contain_text('not saved yet')
         expect(page.locator('#sr-live')).to_have_text('2 changes staged · not saved yet.')
-        save = bar.get_by_role('button', name='Save 2 changes', exact=True)
+        save = bar.get_by_role('button', name='Preview 2 changes', exact=True)
         expect(save).to_be_visible()
         hit = save.evaluate("""b => {
             const r = b.getBoundingClientRect();
@@ -722,7 +725,7 @@ def test_select_range_by_single_pointer_unlocks_change_cells_and_copy_while_keep
             });
         }""")
         bar.get_by_role('button', name='Copy', exact=True).tap()
-        expect(page.locator('#toast-tray .toast').filter(has_text='Copied.').last).to_be_visible()
+        expect(page.locator('#toast-tray .toast').filter(has_text=re.compile('copied', re.I)).last).to_be_visible()
         copied_btn = page.evaluate("() => window.__copiedSheetText")
         copied_evt = page.evaluate("""() => {
             const c = document.querySelector('[role=grid] td[tabindex="0"]');
@@ -1298,6 +1301,7 @@ def test_change_cells_waits_for_the_staged_changes_of_its_rows(browser, live_ser
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_a_sheet_rule_line_proposal_waits_for_unsaved_edits_of_its_rule(browser, live_server, h):
     """Pre-review #1: Maximum 5 → 6 left unsaved on the Rules page; a Note edit of the same rule's line staged in the
     Bulk editor does not propose (it would drop the Maximum 6): it says so, and the draft is still there."""
@@ -1329,6 +1333,7 @@ def test_a_sheet_rule_line_proposal_waits_for_unsaved_edits_of_its_rule(browser,
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_rule_edits_of_one_account_never_hold_up_the_next(browser, live_server, h):
     """Pre-review 2 #3: A leaves an unsaved Maximum 6 on the Rules page and signs out; B, signing in in the same tab and
     going straight to the Bulk editor, previews a rule line Note edit (A's abandoned edits are gone with A's session)."""
@@ -1382,6 +1387,11 @@ def test_a_paste_keeps_blank_rows_commas_line_breaks_and_quotes_in_their_cells(b
         expect(cell(grid, 'Title', 'Staff 01(test)')).to_contain_text('111')
         expect(cell(grid, 'Title', 'Staff 02(test)')).not_to_contain_text('333')
         expect(cell(grid, 'Title', 'Staff 03(test)')).to_contain_text('333')
+        # The blank row leaves the second person's value as it is; Delete clears one on purpose.
+        paste_into(page, cell(grid, 'Title', 'Staff 02(test)'), '222')
+        paste_into(page, cell(grid, 'Title', 'Staff 01(test)'), '444\n\n555\n')
+        expect(cell(grid, 'Title', 'Staff 03(test)')).to_contain_text('555')
+        expect(cell(grid, 'Title', 'Staff 02(test)')).to_contain_text('222')
 
         after = headers[headers.index('Directory section') + 1]
         before = cell(grid, after, 'Staff 01(test)').inner_text()
@@ -1586,7 +1596,8 @@ def test_a_tag_and_a_tag_named_with_a_hash_stay_apart_through_copy_and_paste(bro
             copied = page.evaluate("""() => { const cell = document.querySelector('[role=grid] td[tabindex="0"]'), data = new DataTransfer();
                 cell.dispatchEvent(new ClipboardEvent('copy', {clipboardData: data, bubbles: true, cancelable: true})); return data.getData('text/plain'); }""")
             paste_into(page, cell(grid, 'Tags', 'Staff 02(test)'), copied)
-            stage_bar(main).get_by_role('button', name='Save 1 change').click()
+            # The first fills an empty cell; the next replaces a saved tag, so it is shown first.
+            stage_bar(main).get_by_role('button', name=f'{"Save" if tag == names[0] else "Preview"} 1 change').click()
             page.locator('.dock-panel.bulk-panel').get_by_role('button', name=re.compile(r'^Apply ready rows \(1\)')).click()
             expect(page.locator('#toast-tray')).to_contain_text('1 person changed')
             now = next(p for p in h.get('admin', '/api/catalogues')['people'] if p['id'] == jordan)

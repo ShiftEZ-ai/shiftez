@@ -1,12 +1,13 @@
-import {isolate,el,badge,field,select,check,button,inlineCheck,note,notify,confirmAction,table,dateUnits,plural,labelOf,statusBadge,reportError,departmentToday,type Choice,CAPABILITY} from './dom.js';
-import {readFailed} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
+import {formButton,isolate,el,badge,field,select,check,button,inlineCheck,note,notify,confirmAction,table,dateUnits,plural,labelOf,statusBadge,reportError,departmentToday,type Choice,CAPABILITY,attachHelp,helpButton,helpHeading} from './dom.js';
+import {textFile} from './text_file.js';
+import {couldntLoad,readFailed} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {command,get} from './api.js';
 import {dateRange,dateValue,showDay} from './date_picker.js';
 import {dockPanel,rowMark} from './side_panel.js';
 import {skeleton} from './loading.js';
 import type {Context} from './forms.js';
 import type {DateSetMarker,Row} from './types.js';
-import type {DateSetEntry,ResolvedDateSetEntry} from './generated.js';
+import {DATE_SET_IMPORT_CHARACTERS,type DateSetEntry,type ResolvedDateSetEntry} from './generated.js';
 
 
 /** Department date sets (Configuration › Holidays & dates off). Dates are worked out by the
@@ -53,7 +54,7 @@ export const entrySummary=(r:Row)=>{const names=((r.entries||[]) as DateSetEntry
 export function dateSetEntries(row?:Row){
   const body=el('div',{class:'ds-entries'}),rows:{read:()=>DateSetEntry;paint:()=>void}[]=[];
   const saved=new Map(((row?.entries||[]) as DateSetEntry[]).map(e=>[e.id!,e]));
-  const next=new Map<string,ResolvedDateSetEntry>();let loaded=!row;
+  const next=new Map<string,ResolvedDateSetEntry>();let loaded=!row,unread='';
   const same=(a:DateSetEntry,b:DateSetEntry)=>a.name===b.name&&a.repeat===b.repeat&&a.first_day===b.first_day&&a.last_day===b.last_day&&!!a.last_day_of_month===!!b.last_day_of_month
     &&(a.start_year??null)===(b.start_year??null)&&!!a.fixed_duration===!!b.fixed_duration;
   function add(v?:DateSetEntry){
@@ -65,7 +66,7 @@ export function dateSetEntries(row?:Row){
     const hijri=(label:string,value:string)=>field(label,'text',value,{required:true,pattern:HIJRI_PATTERN,placeholder:'1447-10-01',inputmode:'numeric',maxlength:10,autocomplete:'off',title:'Hijri year-month-day, for example 1447-10-01'});
     const hFirst=hijri('First day (Hijri)',hijri0?v!.first_day:''),hLast=hijri('Last day (Hijri)',hijri0?v!.last_day:'');
     // Any repeat can end with its last day's month (a Hijri month has 29 or 30 days, February 28 or 29).
-    const monthEnd=check('Until the end of the month',!!v?.last_day_of_month,'The entry ends on the final day of the last day’s month; a Hijri month’s length follows the Umm al-Qura calendar.');
+    const monthEnd=check('Until the end of the month',!!v?.last_day_of_month);
     const words=el('small',{class:'hint ds-hijri-words','aria-live':'polite'}),when=el('p',{class:'hint ds-when','aria-live':'polite'});
     // Umm al-Qura months have 29 or 30 days: a 30th is not in every year (the server refuses a first day of 30).
     const day30=(f:typeof hFirst)=>/^\d{4}-\d{2}-30$/.test(f.input.value);
@@ -97,7 +98,7 @@ export function dateSetEntries(row?:Row){
       // Dates are the server's: a saved, unchanged entry shows its next dates; an edited one says when they are worked out.
       const before=v?.id?saved.get(v.id):undefined,o=v?.id?next.get(v.id):undefined;
       remove.setAttribute('aria-label',`Remove entry ${name.input.value.trim()||'without a name'}`);
-      when.textContent=before&&same(before,read())?(!loaded?'Working out the next dates…':o?`Next: ${occurrenceText(o)}${o.adjusted?' · adjusted':''}`:'No date in the next two years'):h?'The Gregorian dates are worked out when you save.':'';
+      when.textContent=before&&same(before,read())?(!loaded?'Working out the next dates…':unread||(o?`Next: ${occurrenceText(o)}${o.adjusted?' · adjusted':''}`:'No date in the next two years')):h?'The Gregorian dates are worked out when you save.':'';
     };
     for(const n of [name.input,repeat.input,gFirst.input,gLast.input,hFirst.input,hLast.input,monthEnd.input,fromFirst.input,sameLength.input]){n.addEventListener('input',paint);n.addEventListener('change',paint);}
     name.wrap.classList.add('span-2');
@@ -109,9 +110,8 @@ export function dateSetEntries(row?:Row){
   ((row?.entries||[]) as DateSetEntry[]).forEach(add);
   if(!row)add();
   if(row?.entries?.length){const today=departmentToday();
-    void resolved(today,addDays(today,730),[row.id]).then(list=>{for(const o of list){const seen=next.get(o.entry_id);if(!seen||o.first_day<seen.first_day)next.set(o.entry_id,o);}},()=>undefined).finally(()=>{loaded=true;rows.forEach(r=>r.paint());});}
-  const wrap=el('section',{class:'span-2 form-section'},el('h3',{},'Entries'),
-    el('p',{},'Each entry is a named day or run of days. A yearly Hijri entry follows the Umm al-Qura calendar; adjust a year in Dates when the announced dates differ.'),
+    void resolved(today,addDays(today,730),[row.id]).then(list=>{for(const o of list){const seen=next.get(o.entry_id);if(!seen||o.first_day<seen.first_day)next.set(o.entry_id,o);}},e=>{unread=couldntLoad('the next dates',e);}).finally(()=>{loaded=true;rows.forEach(r=>r.paint());});}
+  const wrap=el('section',{class:'span-2 form-section'},helpHeading(el('h3',{},'Entries'),'Each entry is a named day or run of days. A yearly Hijri entry, and the length of a Hijri month, follow the Umm al-Qura calendar; adjust a year in Dates when the announced dates differ. “Until the end of the month” ends the entry on the final day of the last day’s month.'),
     body,button('Add entry',()=>add(),'secondary'));
   return {wrap,read:()=>rows.map(r=>r.read())};
 }
@@ -143,8 +143,8 @@ export function dateSetDates(ctx:Context,set:Row){
       const can=editable(ctx)&&current.active!==false;
       // Actions sit under the entry they change, so the table stays three columns wide on a phone too.
       const rows=list.sort((a,b)=>a.first_day.localeCompare(b.first_day)).map(o=>{const e=entries.get(o.entry_id),h=e?.repeat==='yearly_hijri';
-        const acts=can&&e&&e.repeat!=='once'?el('span',{class:'ds-acts'},button('Adjust this year',()=>adjust(e,o),'secondary small',{'aria-label':`Adjust ${o.name} ${o.year}`}),
-          o.adjusted?button('Back to the computed dates',()=>restore(e,o),'ghost small',{'aria-label':`Back to the computed dates for ${o.name} ${o.year}`}):null):null;
+        const acts=can&&e&&e.repeat!=='once'?el('span',{class:'ds-acts'},formButton('Adjust this year',()=>adjust(e,o),'secondary small',{'aria-label':`Adjust ${o.name} ${o.year}`}),
+          o.adjusted?formButton('Back to the computed dates',()=>restore(e,o),'ghost small',{'aria-label':`Back to the computed dates for ${o.name} ${o.year}`}):null):null;
         return [el('span',{class:'ds-name'},el('strong',{},o.name),el('small',{class:'muted'},(e?SHORT[e.repeat||'once']:'')+(h?` · ${o.year} AH`:'')),o.adjusted?statusBadge('preview','Adjusted'):null,acts),
           occurrenceDates(o),String(dayCount(o.first_day,o.last_day))];});
       // A set switched off has no dates in force: say so rather than an empty year.
@@ -182,16 +182,16 @@ export function dateSetDates(ctx:Context,set:Row){
 /** Append entries from a CSV (name, first_day, last_day, optional repeat and last_day_of_month) or an iCalendar file of
  *  all-day events. Nothing is saved unless every entry is valid. */
 export function importDateSet(ctx:Context,set:Row){
-  const file=field('File','file','',{required:true,accept:'.csv,.ics,.ical,text/csv,text/calendar'});
+  const file=textFile('File',{accept:'.csv,.ics,.ical,text/csv,text/calendar',limit:DATE_SET_IMPORT_CHARACTERS,tooLarge:`Choose a file of at most ${DATE_SET_IMPORT_CHARACTERS/1024/1024} MB.`});
   const format=select('Format',[{value:'csv',label:'CSV'},{value:'ical',label:'iCalendar (.ics)'}],'csv');
-  const input=file.input as HTMLInputElement;
+  const input=file.input;
   input.addEventListener('change',()=>{const n=input.files?.[0]?.name.toLowerCase()||'';if(/\.(ics|ical)$/.test(n))format.input.value='ical';else if(n.endsWith('.csv'))format.input.value='csv';format.input.dispatchEvent(new Event('change'));});
-  const intro=el('div',{class:'form-grid'},file.wrap,format.wrap,el('p',{class:'hint span-2'},'CSV: a heading row with name, first_day and last_day (YYYY-MM-DD), and optionally repeat (once, yearly_gregorian, yearly_hijri) and last_day_of_month (true or false). iCalendar: all-day events; a plain yearly repeat becomes Every year (Gregorian). New entries are added; existing ones stay.'));
+  const intro=el('div',{class:'form-grid'},file.wrap,format.wrap,el('p',{class:'hint span-2'},'New entries are added; existing ones stay.'));
+  attachHelp(format.wrap.querySelector('label'),helpButton('About the formats','CSV: a heading row with name, first_day and last_day (YYYY-MM-DD), and optionally repeat (once, yearly_gregorian, yearly_hijri) and last_day_of_month (true or false). iCalendar: all-day events; a plain yearly repeat becomes Every year (Gregorian).'));
   confirmAction(`Import entries into ${labelOf(set)}`,'Every entry is checked first; nothing is added if one is not valid.',async reason=>{
-    const chosen=input.files?.[0];if(!chosen)throw new Error('Choose a file.');
-    if(chosen.size>1024*1024)throw new Error('Choose a file of at most 1 MB.');
+    const content=await file.text();
     const current=setOf(ctx,set.id)||set,before=(current.entries||[]).length;
-    const result=await command('date_set.import',{format:format.input.value,content:await chosen.text(),reason},current.id,current.revision);
+    const result=await command('date_set.import',{format:format.input.value,content,reason},current.id,current.revision);
     notify(`${plural((result.record?.entries||[]).length-before,'entry','entries')} imported into ${isolate(labelOf(current))}.`);await ctx.refresh();},'Import',intro);
 }
 /** A separate set for the next year: once-only dates move one year on; yearly entries are not copied because they

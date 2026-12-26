@@ -123,8 +123,11 @@ const searchModule = await loadModule('search.js');
 const datePickerModule = await loadModule('date_picker.js');
 const personLabelModule = await loadModule('person_label.js');
 
-const { AUDIT_ACTION_CATALOGUE } = generatedModule;
-const { el, button, select, field, footerStatus, empty, notify, alive, badge, iconButton, isolate, formatDate, formatTime, plural, rovingList, collator, byLabel } = domModule;
+const { AUDIT_ACTION_CATALOGUE, AUDIT_GROUPS: AUDIT_GROUP_LABELS } = generatedModule;
+const { auditReference, auditValueLines, copyAuditReference } = await loadModule('settings_history.js');
+const openedDetails = [];
+const openAuditDetail = (events, summary) => openedDetails.push([events.map(e => e.id), summary]);
+const { aOrAn, el, button, select, field, footerStatus, empty, notify, alive, badge, iconButton, isolate, formatDate, formatTime, plural, rovingList, collator, byLabel } = domModule;
 const { sessionChanged, newest, clearSessionState } = apiModule;
 const { collectionToolbar, savedViewItems, fetchViews, openingView, renderPager, clearTableViews, TOOLBAR_SLOTS } = tableModule;
 const { normalSearch, serverCapability } = searchModule;
@@ -410,10 +413,10 @@ process.exit(0);
     assert got['exportedJsonlAfterSort'] == got['exportedAfterSort'].replace('/api/audit.csv?', '/api/audit.jsonl?', 1)
     assert got['builtinLabels'] == ['Default view', 'Changes only']
     assert 'conditions' in got['changesOnlyUrl'] and 'auth.sign_in' in got['changesOnlyUrl']
-    assert 'action=policy' in got['customViewUrl'] and 'actor_id=id-02' in got['customViewUrl']
+    assert 'group=rules' in got['customViewUrl'] and 'actor_id=id-02' in got['customViewUrl']
     assert 'from=2026-10-01' in got['customViewUrl'] and 'to=2026-10-31' in got['customViewUrl']
     assert 'q=rest' in got['customViewUrl'] and 'then_sort' in got['customViewUrl']
-    assert 'action=policy' in got['customViewCsvUrl'] and 'then_sort' in got['customViewCsvUrl']
+    assert 'group=rules' in got['customViewCsvUrl'] and 'then_sort' in got['customViewCsvUrl']
 
     cs = got['customViewState']
     assert cs['savedLabel'] == 'Rule changes by person'
@@ -560,3 +563,37 @@ def test_audit_toolbar_state_resets_on_sign_out_and_css_stays_order_free():
     assert 'order:' not in audit_css
     assert '.audit-feed.audit-wrap .audit-text small' in audit_css
     assert '.audit-day.audit-group' in audit_css
+
+
+def test_audit_filter_offers_every_contract_group_and_rows_show_and_open_what_changed(client_modules):
+    from packages.contracts.audit import AUDIT_GROUPS
+    got = _run_audit_node(client_modules, r"""
+nextReply = () => ({ events: [
+  { id: 'ev-c2', kind: 'feature_flag', action: 'feature_flag.update', target_label: 'pilot', actor_id: 'id-01',
+    actor_display_name: 'Staff 01', created_at: '2026-10-05T10:16:00Z', reason: 'Pilot', correlation_id: 'c2',
+    detail: { changes: [{ field: 'enabled', before: false, after: true }, { field: 'seat_limit', before: null, after: 25 },
+                        { field: 'plan', before: 'Basic', after: 'Team' }] } },
+  { id: 'ev-c1', kind: 'feature_flag', action: 'feature_flag.update', target_label: 'pilot', actor_id: 'id-01',
+    actor_display_name: 'Staff 01', created_at: '2026-10-05T10:15:00Z', reason: 'Pilot', correlation_id: 'c1',
+    detail: { changes: [{ field: 'enabled', before: true, after: false }] } },
+  ...defaultEvents.slice(2),
+], people: samplePeople, has_more: false });
+const host = el('div', { id: 'main' });
+document.body.append(host);
+await auditPage(host);
+await settle();
+const rows = host.all().filter(n => n.classList.contains('audit-row'));
+for (const row of rows) row.all().find(n => n.classList.contains('audit-open')).click();
+host.querySelector('.dt-toolbar').children.find(n => n.attrs['data-toolbar-slot'] === 'filter').click();
+const kind = document.body.all().filter(n => n.tagName === 'SELECT')[0];
+console.log(JSON.stringify({
+  values: rows.map(r => r.all().filter(n => n.classList.contains('audit-value')).map(n => n.textContent)),
+  openedDetails, options: kind.all().filter(n => n.tagName === 'OPTION').map(n => n.textContent),
+}));
+process.exit(0);
+""")
+    # Two changes with the same person and reason stay apart: each has its own values.
+    assert got['values'] == [['Enabled from Off \u2192  to On', 'Seat limit from None \u2192  to 25', 'and 1 more'],
+                             ['Enabled from On \u2192  to Off'], []]
+    assert [ids for ids, _ in got['openedDetails']] == [['ev-c2'], ['ev-c1'], ['ev-3', 'ev-4']]
+    assert got['options'] == ['All', *AUDIT_GROUPS.values(), 'Self-approved']

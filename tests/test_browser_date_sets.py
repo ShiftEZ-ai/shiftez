@@ -330,6 +330,7 @@ def test_reactivating_a_calendar_preserves_unavailable_entry_names_until_explici
         context.close()
 
 
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('replacement_entries', [True, False], ids=['other_entries', 'no_entries'])
 def test_changing_a_condition_date_set_preserves_its_entry_selection_until_explicitly_repaired(browser, live_server, h, replacement_entries):
     original = date_set(h, 'Original days', [{'name': 'A', 'repeat': 'once', 'first_day': '2026-10-06', 'last_day': '2026-10-06'}])
@@ -502,6 +503,8 @@ def test_removing_final_date_set_hours_requires_explicit_repair_before_save(brow
         assert sorted(saved['definition']['week'], key=lambda day: day['weekday']) == sorted(
             calendar['definition']['week'], key=lambda day: day['weekday'])
         assert saved['definition']['overrides'] == calendar['definition']['overrides']
+        # On a phone the notice of the save lies over the first rows until it is dismissed.
+        page.locator('#toast-tray').get_by_role('button', name='Dismiss message', exact=True).first.click()
         page.locator('[data-row]').filter(has_text=calendar['name']).get_by_role('button', name='Edit', exact=True).click()
         dialog = page.get_by_role('dialog')
         rule = dialog.locator('fieldset.nested-card').filter(has=page.get_by_label('On these days', exact=True))

@@ -16,27 +16,30 @@ ShiftEZ is built to support any organisation across sectors—including clinical
 - **Mandatory safety rules** — Safety rule kinds in `ALWAYS_MANDATORY_KINDS` (including clinical duty-run rest and consecutive duty limits) are strictly enforced as hard constraints and can never be weakened to advisory.
 - **Strict multi-tenant isolation** — Organisations are isolated tenants backed by per-transaction tenant scoping, composite tenant foreign keys, and PostgreSQL row-level security (`packages/contracts/tenancy.py`).
 - **Append-only migrations** — Schema changes follow expand/contract discipline using Alembic (`migrations/`), protecting live production data during upgrades.
-- **Single-source contracts** — Python schemas in `packages/contracts/schemas.py` generate the TypeScript types in `apps/web/src/generated.ts` with zero runtime frontend CDN or bundler dependencies.
+- **Single-source contracts** — Python schemas in `packages/contracts/schemas.py` generate the TypeScript types in `apps/web/src/generated.ts` with zero runtime frontend CDN or npm dependencies.
 
 ## Stack
 
 - **Backend & Worker:** Python (`>=3.12,<3.14`), FastAPI, SQLAlchemy, Alembic, OR-Tools CP-SAT (`apps/api`, `apps/worker`, `packages/domain`, `packages/contracts`)
-- **Frontend:** Vanilla TypeScript compiled with `tsc` (`apps/web`, Node.js `>=22,<25`)
+- **Frontend:** Vanilla TypeScript compiled with `tsc` and bundled with `esbuild` (`apps/web`, Node.js `>=22,<25`)
 - **Database:** PostgreSQL (production) / SQLite (local development and fast tests)
 
 ## Local Development Quickstart
 
 ### Prerequisites
 
-- Python `3.12` or `3.13`
+- Python `3.12` or `3.13` (`3.13` on Linux x86-64 for the full install command below)
 - Node.js `22`–`24`
 
 ### 1. Install dependencies
 
 ```bash
-npm ci
-pip install --require-hashes -r requirements/build.lock -r requirements/test.lock -r requirements/postgres.lock
+python3.13 -m venv .venv && . .venv/bin/activate
+npm ci --ignore-scripts
+pip install --require-hashes -r requirements/build.lock -r requirements/test.lock -r requirements/postgres.lock -r requirements/policy.lock -r requirements/hosted-lint.lock
 ```
+
+`policy.lock` (PyYAML, which the fast test suite imports) and `hosted-lint.lock` (Ruff) pin only Linux x86-64 wheels, PyYAML's for Python 3.13. On another platform or Python 3.12, leave these two out and install PyYAML and Ruff separately, at the versions the two files name.
 
 ### 2. Build the frontend
 
@@ -46,17 +49,15 @@ npm run build
 
 ### 3. Initialize a local database
 
-Run migrations for a clean SQLite database (`var/rota.db` by default):
-
-```bash
-python scripts/manage.py migrate
-```
-
-Or initialize a local fictional demo dataset (development only; writes generated demo credentials to `.run/demo-credentials.json`):
+Create the SQLite database (`var/rota.db` by default) with a small fictional department and its accounts (development only):
 
 ```bash
 python scripts/manage.py init-demo
 ```
+
+The sign-in names (such as `admin`, `coordinator` and `staff`) and their generated passwords are in `.run/demo-credentials.json`.
+
+For the tables alone, run `python scripts/manage.py migrate` instead. It creates no account, so nobody can sign in.
 
 ### 4. Start the API and worker
 
@@ -106,21 +107,46 @@ python -m pytest tests -m "not (browser or postgres or cpu_budget or wall_benchm
 python -m pytest tests/test_data_safety.py -m "not (browser or postgres or cpu_budget or wall_benchmark)"
 ```
 
-PostgreSQL integration tests use `-m postgres` with `TEST_POSTGRES_URL` pointed at a disposable database. End-to-end UI tests use `-m browser` with Playwright.
+PostgreSQL integration tests (`-m postgres`) create and drop databases, schemas and roles. Point `TEST_POSTGRES_URL` (`postgresql+psycopg://…`) at a disposable server, and set `ROTA_ALLOW_DISPOSABLE_TEST_DB=yes` and `ROTA_ALLOW_TEST_ROLES=yes`. End-to-end UI tests (`-m browser`) need `python -m playwright install --with-deps chromium` once.
 
 ## Self-Hosting with Docker Compose
 
 A hardened production Compose definition is provided in [infra/compose.yml](infra/compose.yml), running:
 
-- `db` — PostgreSQL with non-privileged runtime roles (`infra/database-roles.sql`)
+- `db` — PostgreSQL. Create the roles `rota_migrator`, `rota_app` and `rota_worker` yourself, and apply the grants in `infra/database-roles.sql` after every migration
 - `api` — FastAPI application (`apps.api.main:app`), plus optional `api-next` (`swap` profile) for rolling restarts
 - `worker` — Background scheduling and notification worker (`apps.worker.main`)
-- `migration` — One-shot migration runner (`ops` profile)
-- `edge` — Reverse proxy and TLS termination
+- `migration` — One-shot migration runner (`ops` profile). By default it only checks (`check-migrations`); run it with `python scripts/manage.py migrate` to upgrade
+- `edge` — Reverse proxy and TLS termination, with your own Caddyfile. No service publishes a host port
 
 Container images are published on annotated release tags (`vX.Y.Z`) to `ghcr.io/shiftez-ai/shiftez-public` and pinned by SHA-256 digest in deployment configuration.
 
 All environment files, database URLs, encryption keys, TLS certificates, and backup schedules live outside this repository on the deployment host. Never commit secrets or real tenant data to git.
+
+### First Administrator
+
+On an empty installation, create the organisation, its first department and the first administrator with the API's settings (database, `PUBLIC_ORIGIN`, data key and `ROTA_IDENTITY_USERS_FILE`):
+
+```bash
+python scripts/manage.py init-institution \
+  --organisation "Example Organisation" --department "Example Department" \
+  --username first.admin --email first.admin@example.org --display-name "First Admin" \
+  --reason "Initial setup" --output /path/to/private-directory/setup-link
+```
+
+- `ROTA_IDENTITY_USERS_FILE` must be the absolute path of an existing, writable users file. A new one holds `{"users": {}}`.
+- `ROTA_SMTP_SENDER_ALLOWLIST` (optional) lists the addresses or domains, separated by commas, that departments may send as through the installation's own mail account or a private relay. Empty allows any.
+- `--output` must be a new file in an existing directory that only the user running the command can access. The setup link is written there, not emailed, and is valid for 72 hours.
+- `--timezone` (IANA name) and `--week-start` (`0` Monday to `6` Sunday, default `6`) are optional.
+- The command applies pending migrations first, so it then needs the database role that owns the schema. It refuses an installation that already has an organisation.
+
+If the link expires before it is used, `python scripts/manage.py reissue-first-admin --reason "…" --output <new file>` writes a new one ([limits](DELIVERY.md#data-safety--backups)).
+
+### More Organisations
+
+One deployment holds any number of organisations. Someone with the Developer role adds the next one at **Console › Organisations** and gives its first administrator the one-time link. The same page pauses an organisation (nobody there can sign in or work, and nothing is deleted) and reactivates it. The Developer role therefore reaches every organisation on the deployment, whichever organisation it was given in: keep it to the people who run the platform.
+
+If no Developer can sign in to reactivate an organisation, `python scripts/manage.py reactivate-organisation --organisation "<id or name>" --reason "…"` does it on the host, and records it in that organisation's audit log.
 
 ## Documentation & Contributing
 

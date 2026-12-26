@@ -9,7 +9,7 @@ from playwright.sync_api import expect
 
 from apps.api.settings import Settings
 
-from .test_browser import department_tab, add_filter, browser, live_server, sign_in, navigate, expect_loaded, toolbar, condition, close_popover, sort_direction, holding, wait_held, wait_until, pause_clock  # noqa: F401
+from .test_browser import config_section, add_filter, browser, live_server, sign_in, navigate, expect_loaded, toolbar, condition, close_popover, sort_direction, holding, wait_held, wait_until, pause_clock  # noqa: F401
 from .test_browser import reads_settled, whole_list
 
 pytestmark = pytest.mark.browser
@@ -234,7 +234,7 @@ def test_services_by_tag_condition_change_light_path_and_switch_off_armed(browse
     context, page = sign_in(browser, live_server, 'admin', viewport=DESKTOP, route='configuration')
     errors = errors_of(page)
     try:
-        page.get_by_role('button', name=re.compile(r'^Services')).click()
+        config_section(page, 'Services').click()
         caret(page.locator('#main')).get_by_role('menuitem', name='Select by condition…').click()
         pop = page.get_by_role('dialog', name='Select by condition')
         condition(pop, 'Clinic', ['#walkin'])
@@ -453,6 +453,7 @@ def test_their_leave_keeps_rows_shown_with_show_more_after_a_save(browser, live_
         page.route('**/api/bulk/rows', lambda route: held.append(route) if json.loads(route.request.post_data or '{}').get('offset') == 200 else route.continue_())
         with page.expect_request(lambda r: r.url.endswith('/api/bulk/rows') and json.loads(r.post_data or '{}').get('offset') == 200):
             more.get_by_role('button', name='Show 10 more').click()
+        wait_held(page, held)
         # A save meanwhile (one row retyped, the light path) reloads the list.
         page.locator('#main tbody tr').first.locator('.bulk-check').check()
         bar(page).get_by_role('button', name='Change…').click()
@@ -475,7 +476,7 @@ def test_their_leave_keeps_rows_shown_with_show_more_after_a_save(browser, live_
 def test_stale_preview_asks_to_preview_again(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'admin', viewport=DESKTOP, route='configuration')
     try:
-        page.get_by_role('button', name=re.compile(r'^Services')).click()
+        config_section(page, 'Services').click()
         page.get_by_role('checkbox', name='Select all services shown').check()
         bar(page).get_by_role('button', name='Switch off').click()
         expect(panel(page).get_by_role('heading', name='Preview — nothing saved yet')).to_be_visible()
@@ -803,6 +804,7 @@ def test_people_and_its_sheet_make_no_burst_of_requests(browser, live_server, h)
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_saved_rule_lines_change_proposes_a_version_for_independent_approval(browser, live_server, h):
     """Review #5: Propose a change… on saved rule lines offers the lines' fields; Preview → Propose leaves one new
     version waiting for another person's approval, and the rule in force is unchanged until then."""
@@ -1471,13 +1473,12 @@ def save_department_settings(page, reason):
 
 
 def test_department_settings_bulk_limits_save_reload_and_undo(browser, live_server, h):
-    """Review #12: the four bulk limits are Department settings fields (labels and bounds from the contract); a change
+    """Review #12: the four bulk limits are Approvals & bulk changes settings (labels and bounds from the contract); a change
     saves, survives a reload, and Undo brings back the previous effective value. Most applied directly can never be
     more than most items per change."""
     before = h.get('admin', '/api/bulk/settings')['settings']
-    context, page = sign_in(browser, live_server, 'admin', viewport=DESKTOP, route='configuration/department')
+    context, page = sign_in(browser, live_server, 'admin', viewport=DESKTOP, route='configuration/approvals-and-bulk-changes')
     try:
-        department_tab(page, 'Advanced')
         pane = page.locator('.config-pane')
         direct = pane.get_by_label('Most applied directly', exact=True)
         most = pane.get_by_label('Most items per change', exact=True)
@@ -1496,7 +1497,6 @@ def test_department_settings_bulk_limits_save_reload_and_undo(browser, live_serv
         save_department_settings(page, 'Fewer changes applied without review')
         assert h.get('admin', '/api/bulk/settings')['settings']['bulk_direct_max'] == 12
         page.reload()
-        department_tab(page, 'Advanced')
         direct = page.locator('.config-pane').get_by_label('Most applied directly', exact=True)
         expect(direct).to_have_value('12')
         direct.fill('9')
@@ -1506,7 +1506,6 @@ def test_department_settings_bulk_limits_save_reload_and_undo(browser, live_serv
         expect(page.locator('.toast', has_text=re.compile('Undone|undone')).first).to_be_visible()
         assert h.get('admin', '/api/bulk/settings')['settings'] == {**before, 'bulk_direct_max': 12}
         page.reload()
-        department_tab(page, 'Advanced')
         expect(page.locator('.config-pane').get_by_label('Most applied directly', exact=True)).to_have_value('12')
     finally:
         context.close()
@@ -1517,6 +1516,7 @@ def switch_account(page, username):
     from .conftest import TEST_PASSWORD
     page.get_by_role('button', name=re.compile(r'^Account menu, ')).click()
     page.get_by_role('menuitem', name='Sign out', exact=True).click()
+    expect(page.get_by_role('button', name='Continue', exact=True)).to_be_visible()  # shown with or without a remembered account
     another = page.get_by_role('button', name='Use another account')
     if another.count():
         another.click()
@@ -1879,6 +1879,7 @@ def test_a_saved_child_view_day_gives_way_to_the_parent_lists_day(browser, live_
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_change_proposes_is_not_offered_over_unsaved_rule_edits(browser, live_server, h):
     """Review (7f05) #1: a saved line's Maximum edited 5 → 6 (not saved yet): Propose a change…, which proposes from the
     saved rule, is not offered for the line; Numbers… leads, and the unsaved Maximum 6 stays in the draft."""
@@ -2010,6 +2011,7 @@ def test_change_on_several_people_starts_with_no_field_and_offers_no_identity_fi
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_set_a_rule_number_waits_for_unsaved_edits_of_that_rule(browser, live_server, h):
     """Self-review (c): People › Set a rule number… adds lines to the rule as saved; while that rule has unsaved edits on
     the Rules page it says so instead of proposing (the edits would be dropped by the new proposal)."""
@@ -2059,7 +2061,7 @@ def test_show_their_rule_lines_open_on_the_collections_own_statuses(browser, liv
         # A line of a rule in force (the seeded Fair share rule) is there too: Active is one of the first statuses.
         expect(main.locator('tbody tr', has_text='Active').first).to_be_visible()
         # Its two first statuses are the list's own filter: counted as the view's, without the accent (X-01, F-C2).
-        own = main.locator('.dt-toolbar').get_by_role('button', name='Filter (2 from the view)', exact=True)
+        own = main.locator('.dt-toolbar').get_by_role('button', name='Filter, 2 from the view', exact=True)
         expect(own).to_be_visible()
         expect(own).not_to_have_class(re.compile(r'\bon\b'))
         assert 'Current' not in main.locator('tbody').inner_text()
@@ -2068,6 +2070,7 @@ def test_show_their_rule_lines_open_on_the_collections_own_statuses(browser, liv
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_change_proposes_selects_the_lines_of_the_rule_in_force_only(browser, live_server, h):
     """Pre-review #2: a rule replaced by a version that keeps its line ids leaves the old version retired with the same
     ids; Propose a change… on the active line sends these lines of this rule version, so one version is proposed (the
@@ -2218,8 +2221,8 @@ def test_a_late_saved_view_never_overwrites_a_newer_as_of_day(browser, live_serv
 
 def test_people_waits_for_slow_saved_views_then_keeps_a_day_chosen_after(browser, live_server, h):
     """Pre-review #8, as issue 2414 changed it: People on a saved view of 1 Jan 2030, reloaded, with the saved views slow
-    to arrive, waits for them (no Filter meanwhile, DESIGN.md Loading) and opens on 1 Jan 2030; 15 Nov 2026 chosen after
-    that stays."""
+    to arrive, waits for them (its toolbar shown but disabled, DESIGN.md Loading) and opens on 1 Jan 2030; 15 Nov 2026
+    chosen after that stays."""
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     held = []
     try:
@@ -2237,7 +2240,12 @@ def test_people_waits_for_slow_saved_views_then_keeps_a_day_chosen_after(browser
         page.reload()
         wait_held(page, held)
         main = page.locator('#main')
-        expect(main.get_by_role('button', name=re.compile('^Filter'))).to_have_count(0)
+        waiting = main.get_by_role('button', name=re.compile('^Filter'))
+        expect(waiting).to_be_visible()
+        expect(waiting).to_be_disabled()
+        reads_settled(page, held)  # everything but the saved views is there
+        expect(waiting).to_be_disabled()
+        expect(main.locator('tbody tr[data-row]')).to_have_count(0)
         for route in held:
             route.continue_()
         page.unroute('**/api/table-views*')
@@ -2424,7 +2432,7 @@ def test_a_preview_begun_by_one_account_never_shows_under_the_next(browser, live
     page.route('**/api/bulk/settings', lambda route: held.append(route))
     try:
         navigate(page, 'configuration')
-        page.get_by_role('button', name=re.compile(r'^Services')).click()
+        config_section(page, 'Services').click()
         page.get_by_role('checkbox', name='Select all services shown').check()
         with page.expect_request('**/api/bulk/settings'):
             bar(page).get_by_role('button', name='Switch off').click()
@@ -2477,6 +2485,7 @@ def test_a_late_count_never_revives_a_selection_cleared_after_a_rebuild(browser,
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_change_proposes_rechecks_rule_edits_made_after_it_opened(browser, live_server, h):
     """Review (b0bf) #3: Propose a change… is opened on a saved line, then the rule's Maximum is edited on the page
     (unsaved): Preview does not propose from the saved rule (it says so), and the unsaved Maximum stays."""
@@ -2503,6 +2512,7 @@ def test_change_proposes_rechecks_rule_edits_made_after_it_opened(browser, live_
 
 
 
+@pytest.mark.todays_rules
 def test_rule_editors_wait_while_a_proposal_is_being_sent(browser, live_server, h):
     """Review (6cd6) #1: while Propose is on its way (held), the Rules page is busy and its editors cannot take an edit
     (it would be dropped by the new proposal); once the reply is drawn they work again."""
@@ -2542,6 +2552,7 @@ def test_rule_editors_wait_while_a_proposal_is_being_sent(browser, live_server, 
 
 
 
+@pytest.mark.todays_rules
 def test_a_rule_stays_read_only_on_any_page_while_its_proposal_is_out(browser, live_server, h):
     """Review (407f) #1: Propose is held, the panel closed and the rule opened again from Rules: the page drawn afresh
     says the change is being proposed and offers no editing (an edit then would be lost to the proposal); once the
@@ -2726,6 +2737,7 @@ def test_a_first_rule_version_proposed_from_people_holds_that_rule_read_only(bro
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_a_failed_proposal_gives_the_rule_page_drawn_meanwhile_back_its_editing(browser, live_server, h):
     """Review (e51a) #6: Propose is held, the rule opened afresh (read only, "being proposed"), and the request fails:
     the page is drawn again, editable, without the notice."""
@@ -2764,6 +2776,7 @@ def test_a_failed_proposal_gives_the_rule_page_drawn_meanwhile_back_its_editing(
 
 
 
+@pytest.mark.todays_rules
 def test_a_proposal_failing_while_the_rule_page_loads_leaves_it_editable(browser, live_server, h):
     """Pre-review (467b) #6: Propose is held; the rule is opened again with its catalogue read held (the page waits behind
     its loading skeleton); the catalogue arrives (the page is built read only) and the proposal fails before the page is
@@ -2828,6 +2841,7 @@ def close_held_panel(page):
     expect(dock).to_have_count(0)
 
 
+@pytest.mark.todays_rules
 def test_a_rule_stays_read_only_until_every_proposal_of_it_has_settled(browser, live_server, h):
     """Review (67a5) #3: two proposals of one rule out together (Change… on its page, then a Note edit in the Bulk
     editor's Rule lines sheet); the first fails while the second is held: the rule stays read only until the second is
@@ -2918,14 +2932,13 @@ def test_department_settings_keep_the_bulk_limits_read_only_when_they_could_not_
         page.route('**/api/bulk/settings', lambda route: route.fulfill(status=503, content_type='application/json',
                    body='{"error":{"code":"UNAVAILABLE","message":"Settings are unavailable","details":null}}')
                    if route.request.method == 'GET' else route.continue_())
-        navigate(page, 'configuration/department')
+        navigate(page, 'configuration/approvals-and-bulk-changes')
         pane = page.locator('.config-pane')
-        department_tab(page, 'Advanced')
         expect(pane).to_contain_text('Couldn’t load the bulk limits.')
         direct = pane.get_by_label('Most applied directly', exact=True)
         expect(direct).to_be_disabled()
         expect(direct).to_have_value('')
-        department_tab(page, 'General')
+        navigate(page, 'configuration/department')
         name = pane.get_by_label('Department name', exact=True)
         name.fill(name.input_value() + ' ')
         name.fill(name.input_value().rstrip() + ' Unit')
@@ -3086,6 +3099,7 @@ def test_a_late_apply_never_closes_the_next_review_opened_in_the_same_dock(brows
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_an_old_accounts_late_proposal_never_releases_the_next_accounts_rule(browser, live_server, h):
     """Review (4d5b) #2: A's proposal of a rule is held; A signs out and B signs in in the same tab and proposes the same
     rule (held too); A's reply then arrives: B's rule stays read only until B's own proposal is in."""
@@ -3138,7 +3152,7 @@ def test_a_failed_limits_read_sends_every_change_through_preview(browser, live_s
         page.route('**/api/bulk/settings', lambda route: route.fulfill(status=503, content_type='application/json',
                    body='{"error":{"code":"UNAVAILABLE","message":"Settings are unavailable","details":null}}'))
         navigate(page, 'configuration')
-        page.get_by_role('button', name=re.compile(r'^Services')).click()
+        config_section(page, 'Services').click()
         page.get_by_role('checkbox', name='Select all services shown').check()
         bar(page).get_by_role('button', name='Change…').click()
         row = change_row(page, 'Description', 'Set to')

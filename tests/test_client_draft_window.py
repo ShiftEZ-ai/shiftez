@@ -34,6 +34,50 @@ console.log(JSON.stringify({sent,id:ahead.id,epoch:ahead.epoch,range:ahead.range
         'id': 'w', 'epoch': 2, 'range': 'start=2026-10-04&end=2026-10-11'}
 
 
+PICK = r"""
+const sent=[],get=path=>{sent.push(path);return Promise.resolve({});},rotaMeta=id=>get('/api/workspaces/'+id+'?view=compact');
+const partPath=(id,part,range)=>`/api/workspaces/${id}/parts?part=${part}&${range}&offset=0`,scheduleEpoch=2,sourcePublication='',
+  me={organisation:{week_start:6}},SCHEDULE_SESSIONS_MAX_DAYS=45,sessionPieces=()=>[1],canBrowsePublishedDuties=()=>false,staffAllDuties=false,
+  departmentToday=()=>'2026-12-25',addDays=()=>'END';
+const periodNow=day=>({days:[day,'LAST']});
+let ahead={id:'left'};
+"""
+
+
+@pytest.mark.parametrize(('row', 'state', 'expected'), [
+    # Its first day, or the day in view when the draft covers it: detail, sessions, findings and published days together.
+    ({}, {}, ['/api/workspaces/w?view=compact', '/api/workspaces/w/parts?part=shifts&start=2026-10-04&end=END&offset=0',
+              '/api/workspaces/w/parts?part=validation&start=2026-10-04&end=END&offset=0', '/api/schedule/sessions?start=2026-10-04&end=END']),
+    ({}, {'day': '2026-10-06', 'first': False}, ['/api/schedule/sessions?start=2026-10-06&end=END']),  # read whole by the draw itself
+    ({'base_publication_id': 'p'}, {}, []),  # an amendment: whole, on its change's week
+    ({}, {'view': 'year'}, []), ({}, {'mode': 'side'}, []),
+])
+def test_a_picked_draft_starts_its_reads_together_from_its_row(client_modules, row, state, expected):
+    got = node(PICK + f"const planDay={json.dumps(state.get('day', ''))},schedView={json.dumps(state.get('view', 'week'))},"
+               f"layerMode={json.dumps(state.get('mode', 'edit'))},row={json.dumps({'id': 'w', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11', **row})};"
+               + app_function(client_modules, 'readPicked') + f"readPicked(row,8,{json.dumps(state.get('first', True))});"
+               + "console.log(JSON.stringify({sent,id:ahead?.id??null,draw:ahead?.draw??null}));")
+    assert got == {'sent': expected, 'id': 'w' if expected else None, 'draw': 8 if expected else None}
+
+
+@pytest.mark.parametrize(('revision', 'range_', 'shifts', 'asked'), [
+    (3, 'start=2026-10-04&end=2026-10-11', ['early'], 0),  # what the pick started, asked once
+    (2, 'start=2026-10-04&end=2026-10-11', None, 0),       # the draft changed since: refused, so it is read whole
+    (3, 'start=2026-10-11&end=2026-10-18', ['now'], 2),    # other days than the ones drawn
+])
+def test_parts_started_ahead_count_only_for_the_same_revision_and_days(client_modules, revision, range_, shifts, asked):
+    got = node(r"""
+const sent=[],meta={workspace:{id:'w',revision:3}},addDays=()=>'2026-10-11';
+const page=(revision,id)=>Promise.resolve({revision,limit:50,has_more:false,coverage_has_more:false,items:[{id}],coverage:[]});
+const get=path=>{sent.push(path);return page(3,'now');};
+const partPath=(id,part,range,offset)=>`${id}/${part}?${range}&offset=${offset}`;
+""" + f"const started={{range:{json.dumps(range_)},shifts:page({revision},'early'),validation:page({revision},'early')}};"
+               + app_function(client_modules, 'readWindow') + r"""
+const r=await readWindow(meta,['2026-10-04','2026-10-10'],started);
+console.log(JSON.stringify({shifts:r&&r.shifts.map(s=>s.id),asked:sent.length}));""")
+    assert got == {'shifts': shifts, 'asked': asked}
+
+
 def whole_state(client_modules):
     return (
         f"const {{keepNewerDraft}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});"
@@ -169,6 +213,7 @@ console.log(JSON.stringify(out));""")
 def test_window_parts_page_sessions_findings_and_coverage_and_reject_mixed_revisions(client_modules, changed):
     got = node(r"""
 const sent=[],meta={workspace:{id:'w',revision:3,validation:{valid:false}},health:{fresh:true}},addDays=()=> '2026-10-11';
+const partPath=(id,part,range,offset=0)=>`/api/workspaces/${id}/parts?part=${part}&${range}&offset=${offset}`;
 async function get(path){sent.push(path);const q=new URL('https://example.test'+path).searchParams,
   shift=q.get('part')==='shifts',offset=Number(q.get('offset'));
 return {revision:""" + ('offset?4:3' if changed else '3') + r""",limit:1,has_more:shift&&offset===0,
@@ -200,6 +245,7 @@ const result=await readWindow(meta,['2026-10-04','2026-10-10']);console.log(JSON
 def test_only_a_refused_window_length_falls_back_to_the_whole_read(client_modules, code, status, expected):
     got = node(f"const {{ApiError}}=await import({json.dumps((client_modules / 'api.js').as_uri())});" + r"""
 const meta={workspace:{id:'w',revision:3}},addDays=()=> '2026-10-11';
+const partPath=(id,part,range,offset=0)=>`/api/workspaces/${id}/parts?part=${part}&${range}&offset=${offset}`;
 """ + f"const get=async()=>{{throw new ApiError({json.dumps(code)},'refused',{status});}};" + app_function(client_modules, 'readWindow') + r"""
 const result=await readWindow(meta,['2026-10-04','2026-10-10']).then(r=>({read:r}),e=>({thrown:e.code}));
 console.log(JSON.stringify(result));""")
@@ -219,6 +265,7 @@ def test_a_refused_window_part_never_hides_the_other_parts_error_in_either_order
     other = 'validation' if refused == 'shifts' else 'shifts'
     got = node(f"const {{ApiError}}=await import({json.dumps((client_modules / 'api.js').as_uri())});" + r"""
 const meta={workspace:{id:'w',revision:3}},addDays=()=> '2026-10-11',answers={};
+const partPath=(id,part,range,offset=0)=>`/api/workspaces/${id}/parts?part=${part}&${range}&offset=${offset}`;
 function get(path){const part=new URL('https://example.test'+path).searchParams.get('part');
   return new Promise((resolve,reject)=>{answers[part]={resolve,reject};});}
 """ + app_function(client_modules, 'readWindow') + f"""
@@ -249,7 +296,7 @@ def test_the_schedule_reads_whole_only_for_the_page_still_shown(client_modules, 
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     step = cut(source, r'\n\s*(draftData = reuse \|\| await readWindow\(.*?draftData \|\|= await readDraft\(meta\.workspace\.id\);)\n')
     got = node(r"""
-let renderSerial=1,draftData=null;const mySerial=1,reuse=null,meta={workspace:{id:'w'}},planDay='2026-10-04',ws=6,wholeReads=[];
+let renderSerial=1,draftData=null;const mySerial=1,reuse=null,pre=null,meta={workspace:{id:'w'}},planDay='2026-10-04',ws=6,wholeReads=[];
 const periodNow=()=>({days:['2026-10-04','2026-10-10']}),rotaFailed=e=>e;
 """ + f"const WINDOW={json.dumps(window)},SUPERSEDED={json.dumps(superseded)};" + r"""
 const readWindow=async()=>{if(SUPERSEDED)renderSerial++;return WINDOW;};
@@ -711,7 +758,8 @@ def test_card_totals_and_rest_require_whole_data_but_other_same_day_duties_stay_
     from .test_client_planner_facts import A, B, OTHER_CLINIC
 
     source = (client_modules / 'planner_week.js').read_text(encoding='utf-8')
-    person_facts = cut(source, r'\n    (function personFacts\(s, pid\) \{.*?\n    \})\n')
+    person_facts = (cut(source, r'\nexport (function workLines\(.*?\n\})\n') + '\n'
+                    + cut(source, r'\n    (function personFacts\(s, pid\) \{.*?\n    \})\n'))
     got = node(GLOBALS + f"const m=await import({json.dumps((client_modules / 'planner_week.js').as_uri())});" +
                f"const rota={json.dumps([A, B, OTHER_CLINIC])},hooks={{windowOnly:{json.dumps(not whole)}}};" + r"""
 const {attendance,workFacts}=m,facts=new Map(),dayOf=s=>s.start.slice(0,10),weekFrom=0,line=(...v)=>v,time=()=> '08:00';

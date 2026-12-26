@@ -9,6 +9,7 @@ from pydantic import Field
 from sqlalchemy import JSON, Text, cast, event, inspect, literal, or_, select, union_all
 from packages.contracts import schemas as s
 from packages.domain.recurrence import MAX_PREVIEW_DAYS, series_edit_defaults
+from packages.domain.whereabouts import short_label
 from apps.api import models as m
 from apps.api.auth import _local_today, department_person, require_permission, require_role, person_access
 from apps.api.errors import INTEGRITY_CONFLICT_MESSAGE, Problem, require
@@ -67,25 +68,35 @@ def exception_actions(db, actor, exceptions, policies, *, identities=None):
     # Keep these rows alive so the canonical person_key resolver uses the identity map, not one query per exception.
     _identities = exception_identity_rows(db, actor, exceptions) if identities is None else identities
     policies_by_id = {p['id']: p for p in policies}
+    today = _local_today(db, actor.department_id).isoformat()
+
+    def open_row(row):
+        return row['status'] == 'proposed' or approver and row['status'] == 'ended' or row['status'] == 'approved' and row['ends_on'] > today
+
     # Retired versions are not in the operational policies list (21e096a0d): absent counts as retired.
-    retired = {r['policy_id'] for r in exceptions if r['status'] in {'proposed', 'ended'}
+    retired = {r['policy_id'] for r in exceptions if open_row(r)
                and (policies_by_id.get(r['policy_id']) or {'status': 'retired'})['status'] == 'retired'}
-    if approver and retired:
+    if retired:
         policies_by_id.update(effective_sources(db, actor, list(db.scalars(select(m.Policy).where(
             m.Policy.department_id == actor.department_id, m.Policy.id.in_(retired))))))
 
-    def can_approve(row, status='proposed'):
+    def rule_holds(row):
+        """The rule is still the version the exception was asked for, and allows one."""
         policy = policies_by_id.get(row['policy_id']) or {}
         definition = policy.get('definition') or {}
-        return bool(approver and row['status'] == status and policy.get('status') == 'active'
-                    and policy.get('revision') == row['policy_revision'] and definition.get('exception_allowed')
-                    and not s.safety_rule(definition)
+        return bool(policy.get('status') == 'active' and policy.get('revision') == row['policy_revision']
+                    and definition.get('exception_allowed') and not s.safety_rule(definition))
+
+    def can_approve(row, status='proposed'):
+        return bool(approver and row['status'] == status and rule_holds(row)
                     and (waived or independence.subject_independent(db, actor, (row['person_id'],), row['created_by'])))
 
     def proposer(row):
         return coordinator and independence.person_key(db, row['created_by']) == independence.person_key(db, actor.identity_id)
 
+    # `stale`: waiting or approved for a rule that has changed since, so it can no longer be approved or no longer applies.
     return [{**row, 'can_approve': can_approve(row),
+             'stale': row['status'] in {'proposed', 'approved'} and open_row(row) and not rule_holds(row),
              'can_end': bool(approver and row['status'] in {'approved', 'proposed'}
                              or row['status'] == 'proposed' and proposer(row)),
              'can_undo': bool(row.get('approved_by') and can_approve(row, 'ended')
@@ -99,6 +110,11 @@ class CatalogueWrite(s.SeriesOverlapAcknowledgement):
     reason: s.Reason
     members: s.TagMemberChange | None = None
     owner_identity_id: None = None
+
+
+def with_code(kind, row):
+    """A clinic or place with the short form every view writes, the same in a list and in a save's answer."""
+    return {**row, 'code': short_label(row['name'], row['short_code'])} if kind in {'services', 'locations'} else row
 
 
 def rank_code(value):
@@ -144,6 +160,31 @@ def programme_write_access(db, actor, kind, value):
         require(value.person_id != actor.person_id, "FORBIDDEN", "A different coordinator must change your own programme membership", 403)
 
 
+def enrolment_access(db, actor, value, row=None):
+    """Membership gives a lead authority over a person's notes and leave, so a lead never starts it themselves.
+    On a stored `row` they may also keep or shorten what a coordinator planned, and undo their own latest change."""
+    if actor.permits("admin", "coordinator"):
+        return
+    from .training import lead_programmes
+    M, H, today = m.ProgrammeMembership, m.DefinitionHistory, independence.today(db, actor.department_id)
+    allowed = db.scalar(select(M.id).where(M.department_id == actor.department_id, M.withdrawn.is_(False),
+        M.person_id == value.person_id, M.starts_on <= today, M.ends_on > today,
+        M.programme_id.in_(lead_programmes(db, actor))).limit(1)) is not None
+    if not allowed and row is not None:
+        allowed = (not row.withdrawn and row.person_id == value.person_id and row.ends_on > today
+                   and value.starts_on >= row.starts_on and value.ends_on <= row.ends_on)
+    if not allowed and row is not None:
+        versions = {version.object_revision: version for version in db.scalars(select(H).where(
+            H.department_id == actor.department_id, H.object_id == row.id, H.object_revision.in_((row.revision, row.revision - 1)),
+            H.kind.in_(("programme_memberships", "programme_membership.withdraw", "programme_membership.restore"))))}
+        latest, before = versions.get(row.revision), versions.get(row.revision - 1)
+        allowed = (latest is not None and before is not None and latest.actor_id == actor.identity_id
+                   and all(before.snapshot.get(key) == json_value(getattr(value, key))
+                           for key in ("person_id", "programme_id", "starts_on", "ends_on")))
+    require(allowed, "FORBIDDEN",
+            "Ask a coordinator to add this person: you can change only people who are already in your programmes", 403)
+
+
 def programme_memberships(db, actor, programme_ids, person_id=None):
     query = select(m.ProgrammeMembership).where(m.ProgrammeMembership.department_id == actor.department_id,
         m.ProgrammeMembership.programme_id.in_(programme_ids))
@@ -178,6 +219,9 @@ def rotation_membership(db, actor, person_id, programme_id, start, end, rotation
 
 def validate_references(db, actor, kind, value, existing_id=None, *, rotation_context=None, series_context=None,
                         reference_import_day=None):
+    if kind == 'department_content':
+        from .events import check_audience
+        check_audience(db, actor, value.audience)
     if kind == 'operating_calendars':
         from .date_sets import references
         for rule in value.definition.date_set_rules:
@@ -233,6 +277,8 @@ def validate_references(db, actor, kind, value, existing_id=None, *, rotation_co
             scoped(db, m.Category, category_id, actor)
         for location_type_id in definition.allowed_location_type_ids:
             scoped(db, m.LocationType, location_type_id, actor)
+        for programme_id in definition.required_programme_ids:
+            scoped(db, m.Programme, programme_id, actor)
         for segment in definition.requirements:
             for clause in segment.capabilities:
                 scoped(db, m.Capability, clause.capability_id, actor)
@@ -363,6 +409,17 @@ def _check_active_short_code(db, actor, kind, value, row):
     require(not clash, error, f"{label} short code {code} is already used by an active {noun} in this department", 422)
 
 
+# Who may work a duty type. Its form has no field for these, so a save there leaves them out: that never lifts them.
+PROGRAMME_LIMITS_OFF = {'programme_required': False, 'required_programme_ids': []}
+
+
+def with_programme_limits(definition, limits, supervised):
+    """A duty type's definition; the programme limits it leaves out are taken from `limits` and `supervised`."""
+    supervision = definition.get('supervision')
+    return {**limits, **definition, **({'supervision': {'programme_required': supervised, **supervision}}
+                                       if isinstance(supervision, dict) else {})}
+
+
 def write_catalogue(db, actor, command, update=False, *, preview_only=False, resolved_occurrence=None,
                     series_context=None, permission=None, staffing_proposal=None, proposal_only=False):
     payload = CatalogueWrite.model_validate(command.payload)
@@ -393,6 +450,10 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
     if kind == 'recurring_series' and row and isinstance(payload.value.get('definition'), dict):
         definition = payload.value['definition']
         payload.value = {**payload.value, 'definition': {**series_edit_defaults(row.definition), **definition}}
+    if kind == 'assignment_types' and row and isinstance(payload.value.get('definition'), dict):
+        payload.value = {**payload.value, 'definition': with_programme_limits(
+            payload.value['definition'], {key: row.definition.get(key, off) for key, off in PROGRAMME_LIMITS_OFF.items()},
+            (row.definition.get('supervision') or {}).get('programme_required', False))}
     value = s.CATALOGUE_SCHEMAS[kind].model_validate(payload.value)
     if kind == 'recurring_series':
         from .series_conflicts import complete_series_timezone
@@ -407,6 +468,8 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
             programme_write_access(db, actor, kind, row)
         if kind != "programmes" or row:
             programme_write_access(db, actor, kind, row if kind == "programmes" else value)
+        if kind == "programme_memberships":
+            enrolment_access(db, actor, value, row)
     # A save that leaves the short code out keeps the stored one (forms and imports that predate the field).
     if kind in {'categories', 'assignment_types', 'services', 'locations'} and row and 'short_code' not in payload.value:
         value = value.model_copy(update={'short_code': row.short_code or ''})
@@ -429,6 +492,8 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
                 db, actor, row, value.active, inactive_from)})
     if kind == 'event_types' and row and 'also_email' not in payload.value:
         value = value.model_copy(update={'also_email': row.also_email})
+    if kind == 'contact_types' and row and 'action_off' not in payload.value:
+        value = value.model_copy(update={'action_off': row.action_off})
     if kind == 'rotation_types' and row and 'leave_policy' not in payload.value:
         value = value.model_copy(update={'leave_policy': row.leave_policy})
     if kind == 'department_content':
@@ -458,6 +523,9 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
             previous['definition'] = {'usual_assignees_fixed': False, **previous['definition']}
             if value.definition.time_overrides:
                 previous['definition'].setdefault('time_overrides', {})
+        if kind == 'assignment_types':
+            # Undo must say "no limit": left out, it would keep the limit it takes back.
+            previous['definition'] = with_programme_limits(previous['definition'], PROGRAMME_LIMITS_OFF, False)
         if kind == 'date_sets':
             # Undo must distinguish clearing metadata from an older client omitting it.
             previous['entries'] = [{'start_year': None, 'fixed_duration': False, **entry}
@@ -629,7 +697,7 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
         undo = {'undo': {'kind': 'catalogue.update', 'target_id': row.id, 'expected_revision': row.revision,
                 'payload': {'catalogue': kind, 'value': previous or {**value.model_dump(mode='json'), 'active': False},
                             'reason': payload.reason}}}
-    current = {**record(row), **local_contacts}
+    current = with_code(kind, {**record(row), **local_contacts})
     if kind == 'people':
         current['is_test'] = test_flag
     return {"record": current, "previous_value": previous, "affected_count": affected,
@@ -1602,6 +1670,7 @@ def withdraw_relationship(db, actor, command):
     if restoring:
         require(row.withdrawn, 'RELATIONSHIP_NOT_WITHDRAWN', 'This record is already present; reload its current revision', 409)
         if cls is m.ProgrammeMembership:
+            enrolment_access(db, actor, row, row)
             validate_references(db, actor, 'programme_memberships', schema.model_validate(values), row.id)
         else:
             _relationship_value(db, actor, family, values, row.id, value.reason)

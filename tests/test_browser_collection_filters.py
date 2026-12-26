@@ -38,6 +38,7 @@ def tree_has_or_group(tree):
     return any('conditions' in n and n['match'] == 'any' for n in tree['conditions'])
 
 
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('width,scheme', [(1440, 'light'), (390, 'dark')])
 def test_rules_filter_is_the_shared_builder_with_groups_saved_as_a_view(browser, live_server, h, width, scheme):
     flag(h)
@@ -68,7 +69,7 @@ def test_rules_filter_is_the_shared_builder_with_groups_saved_as_a_view(browser,
         close_popover(page)
         expect(families).to_have_text(names[:2])
         rules = main.locator('li.rt-item').all_inner_texts()
-        expect(main.get_by_role('button', name=re.compile(r'^Filter: .*\(3 active\)$'))).to_be_visible()
+        expect(main.get_by_role('button', name=re.compile(r'^Filter: .*, 3 active$'))).to_be_visible()
         save_view(main, 'Two families')
         saved = next(v for v in h.get('coordinator', '/api/table-views?table=rule-tree')['views'] if v['name'] == 'Two families')
         assert tree_has_or_group(saved['definition']['conditions']), saved['definition']
@@ -143,7 +144,7 @@ def test_a_shared_table_filters_with_an_or_group_sorts_by_two_keys_and_keeps_bot
         sort.get_by_role('button', name='+ Add sort', exact=True).click()
         sort.locator('.dt-sort-row').nth(1).get_by_label('Then by', exact=True).select_option(label=first)
         sort_direction(main, 'Descending', row=1)
-        expect(main.get_by_role('button', name=re.compile(r'^Sort: Current rank, ascending, then .+, descending'))).to_be_visible()
+        expect(main.get_by_role('button', name=re.compile(r'^Sort, 2 active: Current rank, ascending, then .+, descending'))).to_be_visible()
         close_popover(page)
         assert shown() == ['Staff 03(test)', 'Staff 02(test)', 'Staff 01(test)']
         # Where Tags is not east And (Tags is north Or Tags is south).
@@ -190,7 +191,7 @@ def test_rotation_board_filters_with_the_shared_builder_and_keeps_it(browser, li
         or_group(pop, 'Rotation type', types[0]['name'], types[2]['name'])
         close_popover(page)
         expect(board.locator('.tl-row')).to_have_count(2)
-        expect(page.get_by_role('button', name=re.compile(r'^Filter: .*\(3 active\)$'))).to_be_visible()
+        expect(page.get_by_role('button', name=re.compile(r'^Filter: .*, 3 active$'))).to_be_visible()
         page.reload()
         navigate(page, 'programmes/board')
         expect(board.locator('.tl-row')).to_have_count(2)

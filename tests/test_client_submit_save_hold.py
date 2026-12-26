@@ -292,6 +292,7 @@ const busyLabel=s=>s+'…',confirmingNow=()=>false,forgetSchedule=()=>{calls.pus
 const ownSavingNow=()=>saveState?.kind==='saving';
 const ownUnconfirmedNow=id=>saveState?.kind==='unconfirmed'&&(!id||id===saveState.id||saveState.id==='*');
 const unconfirmedRotaIds=()=>[...unconfirmedIds],unconfirmedMark=()=>0;
+const unconfirmedReceipts=()=>false,settleUnconfirmed=async()=>({saved:0,unsaved:0});
 const clearUnconfirmedSave=id=>{calls.push(['clearUnconfirmed',id??'ALL']);if(!id||saveState?.id===id||saveState?.id==='*'){saveState=null;unconfirmedIds=[];}};
 const stepSaveBlock=id=>saveState&&(saveState.kind==='saving'||saveState.id===id||saveState.id==='*')?{kind:saveState.kind,words:saveState.words}:null;
 const notify=(msg,tone,act)=>{calls.push(['notify',msg,tone,act?.label||null]);return ()=>calls.push(['closed',msg]);};
@@ -657,6 +658,35 @@ process.exit(0);
         assert r['s4'] == {'disabled': None, 'tip': rest, 'whyText': '', 'whyVisible': False, 'reasons': []}
 
 
+CALL = re.compile(r"\b(?:request|fetch)\s*(?:<[^()]*>\s*)?\(")
+# Questions about the rota, sent as POST for their size: they write nothing.
+QUESTIONS = ('/lead-context`', '/adjustment-effect`')
+
+
+def rota_writes(text):
+    """The calls in client source that send something other than a GET to a rota's address. A call is read to its own
+    closing bracket: the address and the reply's type hold brackets of their own."""
+    found = []
+    for call in CALL.finditer(text):
+        depth, end = 1, call.end()
+        while depth and end < len(text):
+            depth += {'(': 1, ')': -1}.get(text[end], 0)
+            end += 1
+        sent = text[call.start():end]
+        if '/api/workspaces/' in sent and re.search(r"method\s*:\s*['\"`](?!GET)", sent, re.I) and not any(q in sent for q in QUESTIONS):
+            found.append(sent)
+    return found
+
+
+@pytest.mark.parametrize('write', [
+    "request(`/api/workspaces/${encodeURIComponent(id)}/x`,{method:'POST'})",
+    "request<T>(`/api/workspaces/${id}/x`,{method:'POST'})",
+    "request<{rows:Row[];n:number}>(\n  `/api/workspaces/${encodeURIComponent(String(w.id))}/x`,\n  {body:JSON.stringify(f(x)),method: \"DELETE\"})",
+    "fetch('/api/workspaces/A/x', {method: 'put'})"])
+def test_a_rota_write_is_found_however_it_is_written(write):
+    assert rota_writes('const a=(b);' + write + ';get(`/api/workspaces/${id}/y`);') == [write]
+
+
 def test_rota_writing_workspace_requests_use_counted_path():
     """The closure reconciliation is the sole non-command rota write and must stay behind api.ts tracking."""
     from pathlib import Path
@@ -668,7 +698,7 @@ def test_rota_writing_workspace_requests_use_counted_path():
         text = source.read_text(encoding='utf-8')
         if source.name == 'api.ts':
             continue
-        assert not re.search(r"(?:request|fetch)\s*\([^)]*?/api/workspaces/[^)]*(?:POST|PUT|PATCH|DELETE)", text, re.S | re.I), source
+        assert not rota_writes(text), source
 
 
 def test_reconcile_closures_direct_request_is_a_save_hold(client_modules):
@@ -912,7 +942,7 @@ mark([]);console.log(JSON.stringify({first,read,again:[kind('X'),kind('W')]}));
 
 CHECK_FRAGMENT = r'\n(let unconfirmedSaid = .*?\nasync function checkRotaAfterUnconfirmed\(.*?\n\})\n'
 CHECK_STUBS = r"""
-const {sessionKey,unconfirmedRotaIds,unconfirmedMark,clearUnconfirmedSave,ownUnconfirmedNow,sessionChanged,ApiError}=api;
+const {sessionKey,unconfirmedRotaIds,unconfirmedMark,clearUnconfirmedSave,ownUnconfirmedNow,unconfirmedReceipts,settleUnconfirmed,sessionChanged,ApiError}=api;
 let saveError='',saveUnconfirmed=false,inPlace=true,refreshFailed=false,pageFailed=false,bootAttempt=0,workspaceId='X',during=()=>{},reads=0,unreadable=false;
 const checkViewDraft=()=>workspaceId,forgetSchedule=()=>{},paintSave=()=>{},settleRefusal=()=>{},releaseSteps=()=>{},holdSteps=()=>{};
 const notify=()=>{},couldntLoad=x=>x,readsDone=()=>reads,refresh=async()=>{await null;if(!workspaceId)during();reads++;};
@@ -957,7 +987,9 @@ def test_footer_says_a_refused_save_while_another_is_unconfirmed(client_modules)
     (unless the rota in view was checked)."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     got = run_api(client_modules, HELD_REPLIES + CHECK_STUBS + r"""
-let dialogs=[];document.querySelectorAll=()=>dialogs;const {automatic}=api,ownSave=()=>true;
+// The sign-in over a kept page is never the window a save was refused in, though it stands on top.
+const cover=new EventTarget();let dialogs=[];document.querySelectorAll=q=>q.includes(':not(.login-resume)')?dialogs:[...dialogs,cover];
+const {automatic}=api,ownSave=()=>true;
 """ + cut(source, CHECK_FRAGMENT) + cut(source, r"\n(let saveErrorIn = null;\nwindow\.addEventListener\('rota-save-failed'.*?)\nwindow\.setInterval") + r"""
 const footer=()=>[saveUnconfirmed,saveError],refuse=()=>window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{kind:'shift.action',code:'INVALID',message:'Refused'}}));
 const closed=()=>{const d=new EventTarget();dialogs=[d];return ()=>{dialogs=[];d.dispatchEvent(new Event('close'));};};

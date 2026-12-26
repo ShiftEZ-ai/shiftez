@@ -19,7 +19,7 @@ from .common import neutral_rota_name, scoped
 from .workspace_access import access_record
 
 
-MAX_ROWS = 25_000
+MAX_ROWS = s.SCHEDULE_EXPORT_MAX_ROWS
 TOO_LARGE = "Choose a shorter date range or fewer sessions for this download"
 
 
@@ -121,12 +121,10 @@ def _draft_shifts(db, workspace, window, selected, *, include_coverage=False):
     shifts = workspace_shifts(db, workspace.id, window=window, shift_ids=selected)
     # Draft recurrence checks annotate absence and conflicts. Only the saved cancellation closes a draft session.
     shifts = project_draft_type_labels(db, workspace, shifts)
-    if include_coverage and any(
-            (row.get("series_snapshot") or {}).get("definition", {}).get(key)
-            for row in shifts for key in ("usual_assignees_fixed", "close_when_all_usual_unavailable")):
-        from apps.api.snapshots import overlap_projection_inputs
-        projected = overlap_projection_inputs(db, workspace, shifts, window=window)
-        by_id = {row["id"]: row for row in projected["shifts"]}
+    if include_coverage:
+        # With its double bookings and absences, as the draft's own screen reads them.
+        from apps.api.snapshots import project_series_shifts
+        by_id = {row["id"]: row for row in project_series_shifts(db, workspace, shifts, window=window)}
         missing = [row["id"] for row in shifts if row["id"] not in by_id]
         require(not missing, "EXPORT_PROJECTION_INCOMPLETE",
                 "Could not project session coverage for every selected session.", 500)
@@ -134,14 +132,14 @@ def _draft_shifts(db, workspace, window, selected, *, include_coverage=False):
     return shifts
 
 
-def _published_shifts(db, publication, value, zone, selected, own):
-    last = schedule.until(publication)
+def _published_shifts(db, actor, publication, value, zone, selected, own):
+    last, hydrated = schedule.until(publication), {}
     source = schedule.in_force_clause(publication, zone)
     if own is not None:
         _, _, whole = _scope(publication.starts_on, last, None, zone)
         ids = _bounded_selection(db, source, whole, None, own=own)
         require(ids, "NOT_FOUND", "Publication not found", 404)
-        shifts = schedule_view.published_shifts(db, [publication], zone, *whole, person_id=own)
+        shifts = schedule_view.published_shifts(db, [publication], zone, *whole, person_id=own, hydrated=hydrated)
         require(shifts, "NOT_FOUND", "Publication not found", 404)
     supplied = value.source
     _check_version((publication.sequence, publication.current, last) ==
@@ -156,8 +154,11 @@ def _published_shifts(db, publication, value, zone, selected, own):
             shifts = [row for row in shifts if row["id"] in selected]
     else:
         ids = _bounded_selection(db, source, window, selected)
-        shifts = schedule_view.published_shifts(db, [publication], zone, *window, shift_ids=selected) if ids else []
-    return first, last, shifts
+        shifts = schedule_view.published_shifts(db, [publication], zone, *window, shift_ids=selected,
+                                                 hydrated=hydrated) if ids else []
+    # Absences and double bookings as they are now: a published rota stays as issued, its check too.
+    return first, last, schedule_view.publication_session_flags(
+        db, actor, publication, shifts, zone, team=own is None, partial=True, hydrated=hydrated)
 
 
 def _labels(db, actor, shifts, person_id):
@@ -223,7 +224,7 @@ def download(db, actor, value: s.ScheduleExportInput, correlation_id):
         workspace = _workspace(db, actor, publication.workspace_id)
         require(publication.current or actor.permits(*s.PERMISSIONS["publications.read_team"]),
                 "NOT_FOUND", "Publication not found", 404)
-        first, last, shifts = _published_shifts(db, publication, value, zone, selected, own)
+        first, last, shifts = _published_shifts(db, actor, publication, value, zone, selected, own)
         if include_coverage or value.include_findings:
             raw_validation = former_staff.publication_checks(db, [publication.id])[publication.id]
         if include_coverage:
@@ -250,7 +251,7 @@ def download(db, actor, value: s.ScheduleExportInput, correlation_id):
                 and (person_id is None or f.get("person_id") == person_id)
             ]
     if value.grouping is None:
-        body = (files.schedule_xlsx(rows, findings=export_findings)
+        body = (files.schedule_xlsx(rows, findings=export_findings, timezone=zone)
                 if export_findings is not None else files.schedule_xlsx(rows))
         media_type = files.XLSX_MEDIA
     else:

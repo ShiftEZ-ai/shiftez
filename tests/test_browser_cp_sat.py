@@ -100,7 +100,7 @@ def test_planner_configures_generates_and_applies_cp_sat(browser, cp_server, h):
     auto_setup(panel, fields=False)
     # A run picks a preset and its own search time; scoring, advisory strengths and tuning are department settings.
     expect(panel.get_by_label('Search time', exact=True)).to_be_visible()
-    for label in ('Coverage weight', 'Default for each run', 'Stop after no improvement', 'Low strength (×)'):
+    for label in ('Coverage weight', 'Existing assignments', 'Stop after no improvement', 'Low strength (×)'):
         expect(page.get_by_label(label, exact=True)).to_have_count(0)
     expect(panel.get_by_role('button', name='Change scoring settings')).to_have_count(0)
     expect(panel).not_to_contain_text('set by an admin')  # no tagline (G-05)
@@ -935,8 +935,8 @@ def test_auto_schedule_steps_review_issues_show_apply_and_undo(browser, cp_serve
         # A run picks a preset and its own search time; scoring, advisory strengths and wishes are department settings.
         auto_setup(panel, fields=False)
         expect(panel.get_by_role('radio', name='Department defaults')).to_be_checked()
-        for label in ('Fairness weight', 'Coverage weight', 'Wish points per person (0 = wishes off)', 'Wish points renew each',
-                      'Catch-up for declined wishes (up to ×)', 'Low strength (×)', 'Default for each run'):
+        for label in ('Fairness weight', 'Coverage weight', 'Wish points per person', 'Wish points renew each',
+                      'Catch-up for declined wishes', 'Low strength (×)', 'Existing assignments'):
             expect(panel.get_by_label(label, exact=True)).to_have_count(0)
         factory = h.get('coordinator', '/api/policies/capabilities')['generation_defaults']
         # The presets come from the contracts (one list); the last one clicked is Fairness first.
@@ -1009,8 +1009,8 @@ def test_auto_schedule_steps_review_issues_show_apply_and_undo(browser, cp_serve
         assert job['effective_options'].get('weight_preset') == 'fairness_first'
         assert 'objective_order' not in job['effective_options']
         assert [step['name'] for step in job['result']['objectives']] == ['coverage', 'desired_coverage', 'weighted']
-        # What is still to fix: each must-fix cause the run leaves is ONE Fix list row, in the server's words, with its
-        # one action (the shortage of ten in both clinics is one cause, not a card per clinic).
+        # What is still to fix: each must-fix cause the run leaves is ONE row, in the server's words, read only (the
+        # shortage of ten in both clinics is one cause, not a card per clinic).
         must = [c for c in result['fix_list_after']['causes'] if c['level'] == 'must']
         assert must
         _expect_still(review, must)
@@ -1233,13 +1233,13 @@ def _still(review):
 
 
 def _expect_still(review, must):
-    """D76: one row, the top cause; any others counted with the way to the Fix list."""
+    """D76: one row, the top cause; any others behind their count, in place."""
     expect(_still(review)).to_have_count(1)
     expect(_still(review)).to_contain_text(must[0]['sentence'])
-    more = review.get_by_role('button', name=re.compile(r'^\d+ more causes? in the Fix list$'))
+    more = review.get_by_role('region', name='Still to fix').get_by_role('button', name=re.compile(r'^Show all \d+$'))
     expect(more).to_have_count(1 if len(must) > 1 else 0)
     if len(must) > 1:
-        expect(more).to_have_text(f"{len(must) - 1} more cause{'s' if len(must) > 2 else ''} in the Fix list")
+        expect(more).to_have_text(f'Show all {len(must)}')
 
 
 def _finish(page, h):
@@ -1273,8 +1273,8 @@ def _finish(page, h):
 
 
 def test_auto_schedule_use_suggested_person_and_allow_an_exception(browser, cp_server, h):
-    """The fixes a run leaves are the Fix list's (A3, D9): each must-fix cause is ONE row with the server's one action
-    (a capped clinic and a one-duty-a-day limit each say what to do), nothing is approved or excepted from the result,
+    """The fixes a run leaves are the Fix list's (A3, D9): each must-fix cause is ONE row, read only
+    (what to do about it is in the saved draft's Fix list, named apart), nothing is approved or excepted from the result,
     and Apply keeps every cap."""
     typ = h.configure('assignment_types', {'name': 'FM capped clinic', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 3}]}})['record']['id']
@@ -1295,9 +1295,10 @@ def test_auto_schedule_use_suggested_person_and_allow_an_exception(browser, cp_s
         review = _review(page, h, w)
         must = [c for c in _job(h, w)['result']['fix_list_after']['causes'] if c['level'] == 'must']
         assert must
-        _expect_still(review, must)  # D76: the top cause is the one next step, with its one action
+        _expect_still(review, must)  # D76: the top cause is the one next step
         action_label = FIX_ACTION_LABELS[must[0]['action']['kind']]
-        expect(_still(review).get_by_role('button', name=action_label, exact=True)).to_be_visible()
+        expect(_still(review).get_by_role('button', name=action_label, exact=True)).to_have_count(0)
+        expect(review.get_by_role('region', name='In the saved draft').get_by_role('button', name='Open Fix list', exact=True)).to_be_visible()
         assert not h.detail(w)['workspace'].get('rule_adjustments')  # reading the result changed no rule
         panel = page.locator('#auto-panel')
         _apply(page, h, panel, re.compile(r'^Apply \d+ changes?$'))

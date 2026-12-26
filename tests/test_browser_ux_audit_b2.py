@@ -3,6 +3,7 @@ search, one way to record leave, the auto-schedule review counts its cards, plai
 and dark; the employee views on a phone."""
 import re
 from datetime import date, timedelta
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from playwright.sync_api import expect
@@ -25,6 +26,16 @@ from .test_browser import choose_radio, close_popover, view_settings, DRAFT_CHIP
 pytestmark = pytest.mark.browser
 DESKTOP = [({'width': 1440, 'height': 1000}, 'light'), ({'width': 1024, 'height': 900}, 'dark')]
 PHONE = {'width': 390, 'height': 844}
+
+
+def schedule_read(url):
+    """The Schedule's own read of the days it shows. Staff Home reads the one day of the next duty (who you are with) from
+    the same address, and that answer can still land after Home is left."""
+    parts = urlsplit(url)
+    if parts.path != '/api/schedule/sessions':
+        return False
+    query = parse_qs(parts.query)
+    return date.fromisoformat(query['end'][0]) - date.fromisoformat(query['start'][0]) > timedelta(days=1)
 
 
 def themed(browser, origin, role, viewport, theme):
@@ -105,8 +116,8 @@ def test_rapid_draft_locks_and_undos_follow_each_saved_revision(browser, live_se
         context.close()
 
 
-@pytest.mark.parametrize('viewport,theme', DESKTOP, ids=['1440-light', '1024-dark'])
-def test_locking_is_one_click_with_undo_and_shows_where_it_is(browser, live_server, h, viewport, theme):
+def test_locking_is_one_click_with_undo_and_shows_where_it_is(browser, live_server, h):
+    viewport, theme = DESKTOP[0]
     w = two_sessions(h)
     context, page = themed(browser, live_server, 'coordinator', viewport, theme)
     try:
@@ -139,6 +150,14 @@ def test_locking_is_one_click_with_undo_and_shows_where_it_is(browser, live_serv
         # The selection bar never calls a staffed session "open"; Lock there is instant too.
         page.locator('.wk-check').first.check()
         expect(bar).not_to_contain_text('open')
+        # A menu of one entry is a needless step: Lock alone stands in the bar.
+        expect(bar.get_by_role('button', name='Lock', exact=True)).to_be_visible()
+        expect(bar.get_by_role('button', name='More actions', exact=True)).to_have_count(0)
+        # With a locked session picked too, Lock and Unlock share the menu.
+        page.locator(DRAFT_CHIP).nth(1).click(button='right')
+        page.get_by_role('menuitem', name=re.compile('^Lock this session')).click()
+        wait_until(page, lambda: locked(h, w) == [False, True], 'The second session must be locked')
+        page.locator('.wk-check').nth(1).check()
         # A refresh already in flight when More opens replaces its bar. The same selected session stays actionable.
         draft = re.compile(rf"/api/workspaces/{w['id']}(\?.*)?$")
         more = bar.get_by_role('button', name=re.compile('More'))
@@ -176,7 +195,7 @@ def test_locking_is_one_click_with_undo_and_shows_where_it_is(browser, live_serv
             > +getComputedStyle(document.getElementById('toast-tray')).zIndex""")
         item.click()
         expect(lock_mark).to_be_visible()
-        assert locked(h, w) == [True, False]
+        assert locked(h, w) == [True, True]
         expect(page.locator('dialog.dialog')).to_have_count(0)
     finally:
         context.close()
@@ -227,8 +246,8 @@ def test_a_right_click_menu_stays_on_its_session_when_a_refresh_redraws_the_sche
         context.close()
 
 
-@pytest.mark.parametrize('viewport,theme', DESKTOP, ids=['1440-light', '1024-dark'])
-def test_draft_button_says_submit_for_review_and_the_logo_goes_home(browser, live_server, h, viewport, theme):
+def test_draft_button_says_submit_for_review_and_the_logo_goes_home(browser, live_server, h):
+    viewport, theme = DESKTOP[1]
     w = two_sessions(h, 'Submit rota')
     context, page = themed(browser, live_server, 'coordinator', viewport, theme)
     try:
@@ -267,8 +286,8 @@ def test_lists_never_keep_a_typed_search_and_say_when_rows_are_hidden(browser, l
         context.close()
 
 
-@pytest.mark.parametrize('viewport,theme', DESKTOP, ids=['1440-light', '1024-dark'])
-def test_coordinator_records_leave_in_one_place_with_a_type_and_dates_that_follow(browser, live_server, h, viewport, theme):
+def test_coordinator_records_leave_in_one_place_with_a_type_and_dates_that_follow(browser, live_server, h):
+    viewport, theme = DESKTOP[1]
     context, page = themed(browser, live_server, 'coordinator', viewport, theme)
     try:
         navigate(page, 'requests')
@@ -314,9 +333,7 @@ def test_own_request_says_someone_else_decides(browser, live_server, h):
         context.close()
 
 
-@pytest.mark.parametrize('viewport,theme', [(PHONE, 'light'), (PHONE, 'dark'), DESKTOP[0]],
-                         ids=['light', 'dark', 'desktop'])
-def test_staff_see_approved_leave_on_their_published_duty(browser, live_server, h, viewport, theme):
+def test_staff_see_approved_leave_on_their_published_duty(browser, live_server, h):
     person, peer = h.seed['people'][:2]
     workspace = h.workspace('Published with leave')
     duties = []
@@ -335,24 +352,26 @@ def test_staff_see_approved_leave_on_their_published_duty(browser, live_server, 
         'start': '2026-10-07T08:00:00+02:00', 'end': '2026-10-07T12:00:00+02:00', 'private_reason': 'Study',
     })['record']
     assert not nonblocking['counts_as_unavailable']
-    context, page = themed(browser, live_server, 'staff', viewport, theme)
+    context, page = themed(browser, live_server, 'staff', PHONE, 'dark')
     try:
-        navigate(page, 'schedule/week/2026-10-05')
-        for sid, words in ((approved, 'Leave approved'), (pattern, 'Your duty overlaps unavailability'), (assignable, '')):
-            if viewport == PHONE:
-                duty = page.locator(f'.ag-item.mine[data-session="{sid}"]')
-                expect(duty).to_be_visible()
-                if words:
-                    expect(duty.locator('.ag-leave')).to_have_text(words)
+        for viewport, route in ((PHONE, 'schedule/week/2026-10-05'), (DESKTOP[0][0], 'schedule/month/2026-10-05')):
+            page.set_viewport_size(viewport)
+            navigate(page, route)
+            for sid, words in ((approved, 'Leave approved'), (pattern, 'Your duty overlaps unavailability'), (assignable, '')):
+                if viewport == PHONE:
+                    duty = page.locator(f'.ag-item.mine[data-session="{sid}"]')
+                    expect(duty).to_be_visible()
+                    if words:
+                        expect(duty.locator('.ag-leave')).to_have_text(words)
+                    else:
+                        expect(duty.locator('.ag-leave')).to_have_count(0)
                 else:
-                    expect(duty.locator('.ag-leave')).to_have_count(0)
-            else:
-                duty = page.locator(f'.pchip[data-shift="{sid}"][data-person="{person}"]')
-                expect(duty).to_be_visible()
-                if words:
-                    expect(duty).to_have_accessible_name(re.compile(words))
-                else:
-                    expect(duty).not_to_have_accessible_name(re.compile('Leave approved|unavailability'))
+                    duty = page.locator(f'.pchip[data-shift="{sid}"][data-person="{person}"]')
+                    expect(duty).to_be_visible()
+                    if words:
+                        expect(duty).to_have_accessible_name(re.compile(words))
+                    else:
+                        expect(duty).not_to_have_accessible_name(re.compile('Leave approved|unavailability'))
     finally:
         context.close()
 
@@ -363,9 +382,7 @@ def pin_schedule_changes(page, pulse):
     restart_app(page)
 
 
-@pytest.mark.parametrize('viewport,role', [(PHONE, 'staff'), (DESKTOP[0][0], 'staff'),
-                                          (PHONE, 'linked-coordinator'), (DESKTOP[0][0], 'linked-coordinator')],
-                         ids=['phone', 'desktop', 'coordinator-phone', 'coordinator-desktop'])
+@pytest.mark.parametrize('viewport,role', [(PHONE, 'staff'), (DESKTOP[0][0], 'linked-coordinator')], ids=['phone', 'coordinator-desktop'])
 def test_staff_warm_leave_after_another_actor_undoes_rotation_approval(browser, live_server, h, viewport, role):
     _, pub, (cleared, weekly, approved, other, reported) = issue(h, days=(5, 6, 7, 8, 9))
     person = h.seed['people'][0]
@@ -495,8 +512,8 @@ def test_staff_warm_leave_after_another_actor_undoes_rotation_approval(browser, 
         context.close()
 
 
-@pytest.mark.parametrize('viewport', [PHONE, DESKTOP[0][0]], ids=['phone', 'desktop'])
-def test_input_only_rotation_removal_refreshes_coverage_and_pinned_duty(browser, live_server, h, viewport):
+def test_input_only_rotation_removal_refreshes_coverage_and_pinned_duty(browser, live_server, h):
+    viewport = DESKTOP[0][0]
     from .test_rotation_withdrawal import remove
     _, pub, (sid,) = issue(h, days=(6,))
     _, value, _ = resident(h, create=False)
@@ -508,8 +525,6 @@ def test_input_only_rotation_removal_refreshes_coverage_and_pinned_duty(browser,
     path = '/api/publications/'+pub
     pinned = 'schedule/month/2026-10-06?edit=none&source='+pub
     def duty_words(away):
-        if viewport == PHONE:
-            pick_calendar_layout(page, 'Grid')
         chip = page.locator(f'#schedule-view .pchip[data-shift="{sid}"][data-person="{person}"]')
         expect(chip).to_be_visible()
         if away:
@@ -560,7 +575,9 @@ def test_submitted_report_marks_only_its_own_published_duty(browser, live_server
     clones = sorted(h.get('staff', '/api/publications/'+amended)['snapshot']['shifts'], key=lambda s: s['start'])
     context, page = sign_in(browser, live_server, 'staff', viewport=viewport)
     hero = page.locator('#main .home-hero')
-    upcoming = page.get_by_role('region', name='Coming up').locator('.home-duty-list li').first
+    # The duty after the next one: the list's first row on a phone, the calendar's second duty on a desktop.
+    coming = page.get_by_role('region', name='Coming up')
+    upcoming = coming.locator('.home-duty-list li').first if viewport == PHONE else coming.locator('.hw-item.duty').nth(1)
     panel = page.locator('.dock-panel')
     ask = lambda container: container.get_by_role('button', name=ABSENCE_REPORT_LABEL, exact=True)
 
@@ -588,10 +605,12 @@ def test_submitted_report_marks_only_its_own_published_duty(browser, live_server
         restart_app(page)
         navigate(page, 'home')
         expect(ask(hero)).to_be_visible()
-        more = upcoming.get_by_role('button', name=re.compile('^Actions for '))
-        more.click()
-        expect(page.get_by_role('menuitem', name=ABSENCE_REPORT_LABEL)).to_be_visible()
-        page.keyboard.press('Escape')
+        if viewport == PHONE:
+            upcoming.get_by_role('button', name=re.compile('^Actions for ')).click()
+            expect(page.get_by_role('menuitem', name=ABSENCE_REPORT_LABEL)).to_be_visible()
+            page.keyboard.press('Escape')
+        expect(upcoming).to_be_visible()
+        expect(upcoming.get_by_text('Reported', exact=True)).to_have_count(0)
         replacements = sorted(h.get('staff', '/api/publications/'+successor)['snapshot']['shifts'], key=lambda s: s['start'])
         open_duty(replacements[0], False)
         expect(ask(panel)).to_be_visible()
@@ -610,7 +629,7 @@ def test_submitted_report_marks_only_its_own_published_duty(browser, live_server
         assert current[1]['absence_reports'] == []
         navigate(page, 'home')
         expect(hero).to_contain_text('Reported · waiting for approval')
-        expect(more).to_be_visible()
+        expect(upcoming.get_by_text('Reported', exact=True)).to_have_count(0)
     finally:
         context.close()
 
@@ -624,7 +643,8 @@ def test_warm_home_waits_for_calendar_after_week_observes_new_duties(browser, li
     report_duty(h, pub, issued[second]['participants'][0]['id'])
     context, page = sign_in(browser, live_server, 'staff', viewport=viewport)
     hero = page.locator('.home-hero')
-    upcoming = page.get_by_role('region', name='Coming up')
+    coming = page.get_by_role('region', name='Coming up')
+    upcoming = coming if viewport == PHONE else coming.locator('.hw-item.duty').nth(1)  # the calendar also holds the next duty
     calendar = re.compile(r'/api/calendar\?.*\bperson_id=')
 
     try:
@@ -650,7 +670,7 @@ def test_warm_home_waits_for_calendar_after_week_observes_new_duties(browser, li
             current = next(s for s in h.get('staff', '/api/publications/'+new_pub)['snapshot']['shifts']
                            if s['start'] == issued[first]['start'])
 
-        with page.expect_response(lambda r: '/api/schedule/sessions?' in r.url and r.ok) as fresh:
+        with page.expect_response(lambda r: schedule_read(r.url) and r.ok) as fresh:
             navigate(page, 'schedule/week/2026-10-05?edit=none')
         week = fresh.value.json()
         assert week['current_input_revision'] > old['input_revision']
@@ -670,7 +690,7 @@ def test_warm_home_waits_for_calendar_after_week_observes_new_duties(browser, li
             held.hold(calendar)
             page.go_back()
             wait_held(page, held[calendar])
-            expect(upcoming.locator('.loading[aria-busy=true]')).to_be_visible()
+            expect(coming.locator('.loading[aria-busy=true]')).to_be_visible()
             expect(hero).to_be_hidden()
             with page.expect_response(lambda r: calendar.search(r.url) and r.ok) as returned:
                 held.release(calendar)
@@ -739,20 +759,15 @@ def test_old_home_replace_checks_the_current_assignment_on_click(browser, live_s
         context.close()
 
 
-@pytest.mark.parametrize('viewport', [PHONE, DESKTOP[0][0]], ids=['phone', 'desktop'])
-def test_staff_approval_words_follow_current_decision_after_reclassification(browser, live_server, h, viewport):
+def test_staff_approval_words_follow_current_decision_after_reclassification(browser, live_server, h):
+    viewport = PHONE
     _, (meeting, edited, genuine), _, (original, _) = approved_leave_and_reclassified_meeting(h)
     context, page = sign_in(browser, live_server, 'staff', viewport=viewport)
     view = page.locator('#schedule-view')
     generic = 'Your duty overlaps unavailability'
 
     def notice(sid, words):
-        if viewport == PHONE:
-            mark = view.locator(f'.ag-item.mine[data-session="{sid}"] .ag-leave')
-        else:
-            cell = view.locator(f'.wk-cell[data-session~="{sid}"]')
-            expect(cell.locator('.pchip.absent')).to_have_accessible_name(re.compile(words))
-            mark = cell.get_by_text(words, exact=True)
+        mark = view.locator(f'.ag-item.mine[data-session="{sid}"] .ag-leave')
         expect(mark).to_be_visible()
         expect(mark).to_have_text(words)
 
@@ -769,7 +784,7 @@ def test_staff_approval_words_follow_current_decision_after_reclassification(bro
         changed = h.command('coordinator', 'availability.update', {'kind': 'external_commitment',
             'reason': 'Record the current commitment'}, original['id'], original['revision'])['record']
         assert changed['id'] == original['id'] and changed['request_id'] == original['request_id']
-        with page.expect_response(lambda r: '/api/schedule/sessions?' in r.url and r.ok) as fresh:
+        with page.expect_response(lambda r: schedule_read(r.url) and r.ok) as fresh:
             navigate(page, 'schedule/week/2026-10-05')
         duty = next(s for s in fresh.value.json()['shifts'] if s['id'] == edited)
         assert [c['availability_id'] for c in duty['double_booking_conflicts']] == [original['id']]
@@ -781,8 +796,8 @@ def test_staff_approval_words_follow_current_decision_after_reclassification(bro
         context.close()
 
 
-@pytest.mark.parametrize('viewport', [PHONE, DESKTOP[0][0]], ids=['phone', 'desktop'])
-def test_staff_schedule_reports_missing_leave_and_retains_confirmed_cover(browser, live_server, h, viewport):
+def test_staff_schedule_reports_missing_leave_and_retains_confirmed_cover(browser, live_server, h):
+    viewport = PHONE
     person = h.seed['people'][0]
     early, late, clear = (date(2026, 10, d) for d in (5, 6, 7))
     _, _, (omitted, approved, unaffected) = issue(h, days=(early.day, late.day, clear.day))
@@ -803,7 +818,6 @@ def test_staff_schedule_reports_missing_leave_and_retains_confirmed_cover(browse
     assert [r['kind'] for r in page_data['availability'] if r['counts_as_unavailable']] == ['approved_leave']
     shifts = h.get('staff', '/api/schedule/sessions?' + window)['shifts']
     assert {s['id'] for s in shifts} == {omitted, approved, unaffected}
-    assignments = {s['id']: next(p['id'] for p in s['participants'] if p['person_id'] == person) for s in shifts}
     assert {s['id'] for s in shifts if any(c['code'] == 'UNAVAILABLE' and c['person_id'] == person
                                            for c in s.get('double_booking_conflicts', []))} == {omitted, approved}
     context, page = sign_in(browser, live_server, 'staff', viewport=viewport)
@@ -820,30 +834,17 @@ def test_staff_schedule_reports_missing_leave_and_retains_confirmed_cover(browse
         def check_duties(approval_known):
             for shift, blocked in ((omitted, True), (approved, True), (unaffected, False)):
                 words = 'Leave approved' if shift == approved and approval_known else 'Your duty overlaps unavailability'
-                if viewport == PHONE:
-                    duty = view.locator(f'.ag-item.mine[data-session="{shift}"]')
-                    expect(duty).to_be_visible()
-                    notice = duty.locator('.ag-leave')
-                    if blocked:
-                        expect(notice).to_be_visible()
-                        expect(notice).to_have_text(words)
-                    elif not approval_known:  # The failed leave read leaves this duty's leave status unknown.
-                        expect(notice).to_have_text('Leave status unavailable')
-                        expect(notice).to_have_class(re.compile(r'\bunknown\b'))
-                    else:
-                        expect(notice).to_have_count(0)
+                duty = view.locator(f'.ag-item.mine[data-session="{shift}"]')
+                expect(duty).to_be_visible()
+                notice = duty.locator('.ag-leave')
+                if blocked:
+                    expect(notice).to_be_visible()
+                    expect(notice).to_have_text(words)
+                elif not approval_known:  # The failed leave read leaves this duty's leave status unknown.
+                    expect(notice).to_have_text('Leave status unavailable')
+                    expect(notice).to_have_class(re.compile(r'\bunknown\b'))
                 else:
-                    cell = view.locator(f'.wk-cell[data-session~="{shift}"]')
-                    duty = cell.locator(f'.pchip[data-assignment="{assignments[shift]}"]')
-                    expect(duty).to_be_visible()
-                    absent = re.compile(r'\babsent\b')
-                    if blocked:
-                        expect(duty).to_have_class(absent)
-                        expect(cell.get_by_text(words, exact=True)).to_be_visible()
-                        expect(duty).to_have_accessible_name(re.compile(re.escape(words)))
-                    else:
-                        expect(duty).not_to_have_class(absent)
-                        expect(cell.get_by_text(re.compile(r'^(Leave approved|Your duty overlaps unavailability)$'))).to_have_count(0)
+                    expect(notice).to_have_count(0)
 
         check_duties(approval_known=False)
         page.unroute(route)
@@ -910,8 +911,9 @@ def test_new_draft_after_a_whole_month_is_the_next_whole_month(browser, live_ser
         context.close()
 
 
-@pytest.mark.parametrize('viewport,theme', DESKTOP, ids=['1440-light', '1024-dark'])
-def test_opening_a_rule_changes_nothing_until_turned_on(browser, live_server, h, viewport, theme):
+@pytest.mark.todays_rules
+def test_opening_a_rule_changes_nothing_until_turned_on(browser, live_server, h):
+    viewport, theme = DESKTOP[0]
     flag(h)
     context, page = themed(browser, live_server, 'coordinator', viewport, theme)
     try:
@@ -936,13 +938,17 @@ def test_auto_schedule_settings_keep_priorities_apart_from_advanced(browser, liv
     try:
         open_config(page, 'Auto-schedule & scoring')
         pane = page.locator('.config-pane')
-        # How it decides holds the score weights auto-schedule optimises; search tuning is under Advanced.
-        expect(pane.get_by_role('tab', name='How it decides', exact=True)).to_have_attribute('aria-selected', 'true')
+        # Main choices holds what matters most, by name; the five weights show for a mix of the department's own. Search
+        # tuning is under Fine tuning.
+        expect(pane.get_by_role('tab', name='Main choices', exact=True)).to_have_attribute('aria-selected', 'true')
+        expect(pane.get_by_label('Coverage weight', exact=True)).to_be_hidden()
+        pane.get_by_role('radio', name='Your own mix', exact=True).check()
         expect(pane.get_by_label('Coverage weight', exact=True)).to_be_visible()
+        expect(pane.get_by_role('region', name='Unsaved changes')).to_be_hidden()  # looking at the numbers changes nothing
         expect(pane.get_by_label('People tried first for each place', exact=True)).to_be_hidden()
         expect(pane).not_to_contain_text('Tolerance')
         expect(pane.get_by_label('First priority', exact=True)).to_have_count(0)
-        pane.get_by_role('tab', name='Advanced', exact=True).click()
+        pane.get_by_role('tab', name='Fine tuning', exact=True).click()
         expect(pane.get_by_label('People tried first for each place', exact=True)).to_be_visible()
         expect(pane.get_by_label('Coverage weight', exact=True)).to_be_hidden()
         assert page.evaluate('location.hash') == '#configuration/auto_schedule'

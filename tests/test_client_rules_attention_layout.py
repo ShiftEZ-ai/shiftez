@@ -249,11 +249,16 @@ def test_mid_width_needs_attention_layout_rules_prevent_sideways_action_clipping
         r'\.rt-issues\s+\.rt-rule-link\s*\{[^}]*white-space\s*:\s*normal',
         screens,
     ), 'rule link button in Needs attention must wrap instead of widening the column'
-    # Issue lines allow minmax(0, 1fr) who/where tracks without forcing min-width: min-content.
+    # Who and where never shrink to nothing under each other, long numbers wrap instead of pushing past the cell, and the
+    # least widths of the four columns together fit the narrowest pane that is not stacked, so no action is cut.
     assert re.search(
-        r'\.rt-iline\s*\{[^}]*grid-template-columns\s*:\s*4ch\s+minmax\(0,1fr\)\s+minmax\(0,1fr\)\s+max-content[^}]*min-width\s*:\s*0',
+        r'\.rt-iline\s*\{[^}]*grid-template-columns\s*:\s*4ch\s+minmax\(104px,1fr\)\s+minmax\(104px,1fr\)\s+minmax\(min-content,max-content\)[^}]*min-width\s*:\s*0',
         screens,
-    ), '.rt-iline must allow minmax(0, 1fr) who/where tracks and min-width: 0'
+    ), '.rt-iline must keep who and where readable, let its numbers wrap, and keep min-width: 0'
+    assert re.search(r'\.rt-iline>\.rule-num\s*\{\s*white-space\s*:\s*normal\s*\}', screens)
+    least = [int(re.search(r'\.rt-issues\s+(?:td)?\[data-col=issue-' + key + r'\][^{]*\{[^}]*min-width\s*:\s*(\d+)px', screens).group(1))
+             for key in ('rule', 'lines', 'what', 'recommendation')]
+    assert least[1] >= 440 and sum(least) + 36 < 1080, least
     assert not re.search(r'\.rt-ilines\s*\{[^}]*min-width\s*:\s*min-content', screens), (
         '.rt-ilines must not force min-width: min-content'
     )

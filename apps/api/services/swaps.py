@@ -23,6 +23,7 @@ from apps.api.snapshots import (domain_snapshot, snapshot_hash, workspace_shifts
                                 inactive_series_shift_ids)
 from .access import SWAP_AUTOMATION_ISSUER
 from .leave_disclosure import staff_overlap_labels
+from .organisation_pause import not_paused
 from . import former_staff
 from .common import scoped, expected, outbox, supersede_outbox, neutral_rota_name
 from .conditional_reads import row_revision_stamp
@@ -42,6 +43,9 @@ COLLEAGUE_NOT_FREE_MESSAGE = "This colleague is not free at that time."
 NO_OTHER_STAFF = "There are no other active staff sign-ins in this department."
 UNKNOWN_AUDIENCE_REASON = "Nobody can take this duty under the current rules."
 AUDIENCE_NOTICE_TITLE = "Nobody eligible can take this duty"
+AUDIENCE_FAILED_TITLE = "Your open offer reached no colleagues"
+AUDIENCE_FAILED_MESSAGE = ("Nobody can take it as it is. Open Requests to withdraw it, then offer the duty again or ask your "
+                           "coordinator to find cover.")
 _AUDIENCE_NOT_FREE = "Colleagues are not free at that time."
 AUDIENCE_WORDS = {
     **dict.fromkeys((*PRIVATE_TIME_WORDS, COLLEAGUE_NOT_FREE), _AUDIENCE_NOT_FREE),
@@ -490,8 +494,9 @@ def list_cache(db, actor, rows, summaries=True):
            m.Identity: {pid for r in rows for pid in (r.proposer_id, r.recipient_id) if pid},
            m.Publication: {r.publication_id for r in rows},
            m.Assignment: {aid for r in rows for aid in (r.first_assignment_id, r.second_assignment_id) if aid}}
+    unread = [defer(m.Publication.validation), *([] if summaries else [defer(m.Publication.snapshot)])]
     cache = {model: {row.id: row for row in db.scalars(select(model).where(model.id.in_(keys)).options(
-                *([defer(m.Publication.snapshot), defer(m.Publication.validation)] if model is m.Publication and not summaries else [])))}
+                *(unread if model is m.Publication else [])))}
              for model, keys in ids.items()}
     # Loads the rotas' archive state once for is_current, instead of once per row.
     cache[m.Workspace] = {row.id: row for row in db.scalars(select(m.Workspace).where(m.Workspace.id.in_(
@@ -548,10 +553,13 @@ class Eligibility:
     """One current, in-memory amendment context per lookup; trials use the shared incremental validator."""
 
     def __init__(self, db, publication, *, audience=False):
+        from .rota_adjustments import inherited_adjustments
         from .schedule import in_force_snapshot
+        # Judged with what was approved for this rota, as every other change to it.
         preview = m.Workspace(id=m.uid(), department_id=publication.department_id, status="draft",
             starts_on=publication.starts_on, ends_on=publication.ends_on, base_publication_id=publication.id,
-            revision=1, content_revision=1, rule_adjustments=[], target_overrides=[])
+            revision=1, content_revision=1, rule_adjustments=inherited_adjustments(publication, 'rule_adjustments'),
+            target_overrides=inherited_adjustments(publication, 'target_overrides'))
         # Quotas count these copied duties as the candidate amendment's own work.
         own = [{**shift, 'workspace_id': preview.id} for shift in in_force_snapshot(db, publication)["shifts"]]
         self.data = domain_snapshot(db, preview, own_shifts=own, include_fairness=False)
@@ -694,6 +702,7 @@ class Eligibility:
         findings = staff_overlap_labels(errors)
         findings = [{"code": f["code"], "message": self.explain(f, {one["id"]} if public_only else changed)}
                     for f in findings]
+        findings = list({(f["code"], f["message"]): f for f in findings}.values())  # Two gaps can read the same.
         return s.SwapEligibility(eligible=not findings, message=findings[0]["message"] if findings else None,
                                  findings=findings).model_dump()
 
@@ -817,6 +826,114 @@ def open_stamp(db, department_id):
         S.department_id == department_id, S.status.in_(OPEN_STATES), S.expires_at > m.now()))
 
 
+def continued_offers(db, row):
+    """The earlier forms of an open offer that publications carried on, newest first. An Undo keeps the publication and
+    starts anew, as its colleagues heard in between that the offer was taken; one that came before anybody heard does not."""
+    while row.reopened_from_id:
+        earlier = db.get(m.SwapRequest, row.reopened_from_id)
+        if earlier.publication_id == row.publication_id and not db.scalar(select(m.Outbox.id).where(
+                m.Outbox.state == "superseded",
+                m.Outbox.event_key.in_([f"swap:{earlier.id}:2:{step}" for step in ("accept", "counteroffer", "withdraw", "reject")]))):
+            return
+        yield earlier
+        row = earlier
+
+
+def offer_notice(db, row):
+    return db.scalar(select(m.Outbox).where(m.Outbox.event_key ==
+                                            f"swap:{row.id}:1:{'reopened' if row.reopened_from_id else 'offered'}"))
+
+
+def told_before(db, row):
+    """Who knows of this same offer from before a publication carried it on: by its notice, or as the one who reopened it."""
+    told = set()
+    for earlier in continued_offers(db, row):
+        notice = offer_notice(db, earlier)
+        if notice is None or notice.state in {"superseded", "failed"}:
+            continue
+        told.update(notice.payload["person_ids"])
+        if earlier.reopened_from_id:
+            told.add(db.scalar(select(m.Identity.person_id).where(m.Identity.id == notice.payload.get("actor_id"))))
+    return told
+
+
+def tell_owner(db, row, outcome, *, reason=None):
+    """One notice that nobody can take the offer now, not again while each publication ends the same way."""
+    for earlier in continued_offers(db, row):
+        notice = offer_notice(db, earlier)
+        state = notice.payload if notice is not None else {}
+        same = (state.get("audience_failed") if outcome == "audience_failed" else
+                not state.get("audience_failed") and not state.get("audience_pending") and state.get("audience_count") == 0)
+        if not same:
+            break
+        if db.scalar(select(m.Outbox.id).where(m.Outbox.event_key == f"swap:{earlier.id}:1:{outcome}")):
+            return
+    outbox(db, system_actor(db, row.department_id), f"swap:{row.id}:{row.revision}:{outcome}", "swap",
+           {"swap_id": row.id, "person_ids": [row.proposer_person_id], "notice": outcome,
+            "no_eligible_recipients_reason": reason})
+
+
+def _refused_automation(columns, paused):
+    """Open offers without colleagues only because their department's automation was refused as a disabled sign-in.
+    One found dead once (resume_audience) is not among them again. A paused organisation's wait until it goes on."""
+    S, J, I, D = m.SwapRequest, m.Job, m.Identity, m.Department
+    return (select(*columns).select_from(S).join(D, D.id == S.department_id)
+        .join(m.Outbox, m.Outbox.event_key == 'swap:' + S.id + ':1:reopened')
+        .join(I, and_(I.issuer == SWAP_AUTOMATION_ISSUER, I.subject == S.department_id))
+        .join(J, and_(J.department_id == S.department_id, J.requested_by == I.id, J.kind == "swap_audience",
+                      J.status == "failed", J.error_code == "ACCESS_REVOKED",
+                      J.input_snapshot["swap_id"].as_string() == S.id))
+        .where(unclaimed_open(), not_paused(S.department_id), S.id.not_in(paused), m.Outbox.payload["audience_failed"].as_boolean().is_(True),
+               m.Outbox.payload["audience_settled"].as_boolean().is_not(True)))
+
+
+def organisations_with_refused_automation(db, *, paused=()):
+    """Which organisations have such an offer: their ids and nothing of an offer, so the others cost no question."""
+    return list(db.scalars(_refused_automation([m.Department.organisation_id], paused).distinct()
+                           .order_by(m.Department.organisation_id)))
+
+
+def refused_automation(db, organisation_id, limit, *, paused=()):
+    """One organisation's offers to take up again, each with its job. The condition names the organisation: naming it for
+    the transaction alone narrows nothing in tables without row security."""
+    S = m.SwapRequest
+    return db.execute(_refused_automation([S.id, m.Job.id], paused).where(m.Department.organisation_id == organisation_id)
+                      .order_by(S.expires_at, S.id).limit(limit)).all()
+
+
+def resume_audience(db, swap_id, job_id):
+    """Queue the refused search again, on the same job and notice, while the offer can still be taken.
+
+    One that cannot (its owner left, the duty changed or closed, a later rota) is settled and keeps no place among those
+    still to be taken up. Its owner hears it once, while the duty is still ahead and unless an earlier notice said so.
+
+    It trusts neither id: job and notice must be this offer's own, in the organisation this transaction names."""
+    job, row = db.get(m.Job, job_id, with_for_update=True), db.get(m.SwapRequest, swap_id)
+    notice = offer_notice(db, row) if row is not None else None
+    department = db.get(m.Department, row.department_id) if row is not None else None
+    if (job is None or notice is None or department is None or job.kind != "swap_audience" or (job.input_snapshot or {}).get("swap_id") != row.id
+            or not row.department_id == job.department_id == notice.department_id
+            or db.info.get("rota_organisation_id") != department.organisation_id):
+        return False
+    if (job.status != "failed" or not notice.payload.get("audience_failed") or notice.payload.get("audience_settled")
+            or row.status != "offered" or row.recipient_person_id is not None or aware(row.expires_at) <= m.now()):
+        return False
+    if not audience_live(db, row):
+        notice.payload = {**notice.payload, "audience_settled": True}
+        duty = db.get(m.Assignment, row.first_assignment_id)
+        told = db.scalar(select(m.Outbox.id).where(m.Outbox.event_key.in_(
+            [f"swap:{row.id}:{row.revision}:{said}" for said in ("audience_failed", "no_recipients", "rota_changed")])).limit(1))
+        if duty is not None and aware(duty.start) > m.now() and told is None:
+            tell_owner(db, row, "audience_failed")
+        return False
+    notice.payload = {**notice.payload, "audience_pending": True, "audience_failed": False}
+    notice.state = "queued"
+    notice.revision += 1
+    job.status, job.error_code, job.completed_at, job.result = "queued", None, None, None
+    job.revision += 1
+    return True
+
+
 def audience_live(db, row):
     if not row or not row.open_offer or row.recipient_person_id is not None or effective_status(db, row) != "offered":
         return False
@@ -844,19 +961,20 @@ def store_audience(db, inputs, result, error=None):
     notice = db.scalar(select(m.Outbox).where(m.Outbox.event_key == inputs["event_key"]))
     if not notice.payload.get("audience_pending"):
         return {"audience_count": 0}
-    live = not error and audience_live(db, row)
+    standing = audience_live(db, row)
+    live = standing and not error
     people = set(result["person_ids"]) if live else set()
     computed_at = m.now()
     db.add_all(m.SwapOfferAudience(swap_id=row.id, person_id=pid, computed_at=computed_at) for pid in sorted(people))
-    notified = (people | set(notice.payload["person_ids"])) - {inputs.get("exclude_person_id")}
+    notified = (people | set(notice.payload["person_ids"])) - {inputs.get("exclude_person_id")} - told_before(db, row)
     notice.payload = {**notice.payload, "audience_pending": False, "audience_failed": bool(error),
                       'no_eligible_recipients_reason': result.get('no_eligible_recipients_reason') if live else None,
                       "person_ids": sorted(notified), "audience_count": len(people),
                       **({"audience_computed_at": computed_at.isoformat()} if not error else {})}
     if live and not people and not error:
-        outbox(db, system_actor(db, row.department_id), f'swap:{row.id}:{row.revision}:no_recipients', 'swap',
-               {'swap_id': row.id, 'person_ids': [row.proposer_person_id], 'notice': 'no_recipients',
-                'no_eligible_recipients_reason': result.get('no_eligible_recipients_reason')})
+        tell_owner(db, row, 'no_recipients', reason=result.get('no_eligible_recipients_reason'))
+    if standing and error:
+        tell_owner(db, row, 'audience_failed')
     if not live:
         notice.state = "superseded"
     notice.revision += 1
@@ -1109,12 +1227,15 @@ def swap_rota_name(db, publication, row):
 
 def prepare(db, actor, row, value):
     from . import planning
+    from .rota_adjustments import inherited_adjustments
     publication = assert_live(db, row)
     require(row.status == "accepted", "SWAP_STATE", "Both staff confirmations are required before preparation", 409)
     workspace = m.Workspace(department_id=actor.department_id, created_by=actor.identity_id,
                             last_edited_by=actor.identity_id, name=swap_rota_name(db, publication, row),
                             starts_on=publication.starts_on, ends_on=publication.ends_on, base_publication_id=publication.id,
-                            urgency=value.urgency, urgency_reason=value.reason if value.urgency == "urgent" else "")
+                            urgency=value.urgency, urgency_reason=value.reason if value.urgency == "urgent" else "",
+                            target_overrides=inherited_adjustments(publication, 'target_overrides'),
+                            rule_adjustments=inherited_adjustments(publication, 'rule_adjustments'))
     db.add(workspace)
     db.flush()
     from apps.api.workspace_baselines import capture_draft_baseline
@@ -1176,7 +1297,9 @@ def system_actor(db, department_id):
 def automatic_lifecycle(db, actor, row, action):
     from . import planning
     workspace = db.get(m.Workspace, row.workspace_id)
-    reason = f"Automatic {action} of the consented swap amendment on behalf of the department"
+    # Shown to the approver and in the history: what happened, in words that nobody could take for a person's own.
+    reason = {"submit": "Both colleagues agreed. Sent for approval automatically.",
+              "publish": "Approved. Published automatically."}.get(action, f"Swap agreed by both colleagues: automatic {action}.")
     result = planning.lifecycle(db, actor, s.Command(kind="workspace." + action, target_id=workspace.id,
                                 expected_revision=workspace.revision, payload={"reason": reason}))
     if action == "submit" and workspace.review_snapshot["route_id"]:
@@ -1429,6 +1552,13 @@ def validate_publication(db, workspace):
     require(workspace.base_publication_id == publication.id and row.expected_content_hash == expected_content(db, publication, row)
             and row.expected_content_hash == semantic_content(workspace_shifts(db, workspace.id)),
             "SWAP_CONTENT_CHANGED", "Candidate no longer contains only the exact consented duties; start a new request", 409)
+    # A change that an earlier release prepared has none of them: every check of it asked too little, and so would the
+    # version it publishes. Both people agree again and it is prepared anew.
+    from .rota_adjustments import lost_adjustments
+    require(not lost_adjustments(workspace, publication), "SWAP_RULES_MISSING",
+            "This swap's change does not hold the limits and targets exactly as they were approved for this rota. "
+            "A coordinator or approver can decline it in Requests; then both people can agree again. "
+            "Change limits or targets in a change of their own.", 409)
     return row
 
 

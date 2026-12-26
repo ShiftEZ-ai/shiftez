@@ -36,7 +36,7 @@ def test_department_settings_shows_immediate_changed_notice_and_preserves_overwr
         context.add_init_script(RECORD_PULSES)
         page.reload()
         expect(page.locator('#main[data-loaded-view]')).to_have_count(1, timeout=PAGE_LOAD_MS)
-        open_config(page, 'Department settings')
+        open_config(page, 'Department details')
         page.wait_for_function('() => window.livePulses.length > 0', timeout=15000)
 
         pane = page.locator('.config-pane')
@@ -95,7 +95,7 @@ def test_an_update_that_overtakes_the_reply_to_ones_own_save(browser, live_serve
         context.add_init_script(RECORD_PULSES)
         page.reload()
         expect(page.locator('#main[data-loaded-view]')).to_have_count(1, timeout=PAGE_LOAD_MS)
-        open_config(page, 'Department settings')
+        open_config(page, 'Department details')
         page.wait_for_function('() => window.livePulses.length > 0', timeout=15000)
         pane = page.locator('.config-pane')
         pane.get_by_label('Department name', exact=True).fill('Synthetic new name')
@@ -196,7 +196,7 @@ def test_sign_in_settings_uses_shared_changed_notice_on_stale_revision(browser, 
     try:
         open_config(page, 'Sign-in')
         pane = page.locator('.config-pane')
-        remember = pane.get_by_label('Remember me for (days)', exact=True)
+        remember = pane.get_by_label('Remember me for', exact=True)
         remember.fill('14')
         expect(page.get_by_role('region', name='Unsaved changes')).to_be_visible()
 
@@ -223,7 +223,7 @@ def test_sign_in_settings_uses_shared_changed_notice_on_stale_revision(browser, 
 
         notice.get_by_role('button', name='Reload', exact=True).click()
         expect(notice).to_have_count(0)
-        expect(pane.get_by_label('Remember me for (days)', exact=True)).to_have_value('45')
+        expect(pane.get_by_label('Remember me for', exact=True)).to_have_value('45')
         assert errors == []
     finally:
         context.close()

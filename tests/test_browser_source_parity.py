@@ -253,6 +253,7 @@ def test_team_lead_groups_save_on_the_line_and_reload(browser, live_server, h, w
         context.close()
 
 
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('theme', THEMES)
 def test_line_settings_same_as_rule_none_or_own_round_trip(browser, live_server, h, theme):
     """Each line setting says "Same as rule" (absent), "None for this line" (null / []) or "Own value", and that is what
@@ -384,6 +385,7 @@ def test_days_in_a_row_overtime_extension_saves_and_validates(browser, live_serv
         context.close()
 
 
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('theme', THEMES)
 def test_counting_period_is_apart_from_validity_and_its_early_end_needs_attention(browser, live_server, h, theme):
     first = _seed_counting_period(h)
@@ -430,6 +432,7 @@ def test_counting_period_is_apart_from_validity_and_its_early_end_needs_attentio
         context.close()
 
 
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('theme', THEMES)
 def test_workload_line_saves_the_proration_basis(browser, live_server, h, theme):
     line_id = _seed_proration_basis(h)
@@ -533,10 +536,10 @@ def test_usual_assignee_condition_scopes_a_line_to_sessions_a_person_runs(browse
 def test_fill_priorities_and_pair_budget_save_reload_and_validate(browser, live_server, h, theme):
     context, page = themed(browser, live_server, 'admin', 1440, theme, route='configuration/auto_schedule')
     try:
-        fill = page.get_by_label('Fill priorities', exact=True)
+        page.get_by_role('tab', name='Fine tuning', exact=True).click()
+        fill = page.get_by_label('Filled before scoring', exact=True)
         expect(fill).to_have_value('weighted')  # today's behaviour by default
         fill.select_option(label='Ranked and unranked places')
-        page.get_by_role('tab', name='Advanced', exact=True).click()
         budget = page.get_by_label('Most pairs a pair limit may weigh', exact=True)
         expect(budget).to_have_value('50000')
         budget.fill('0')
@@ -567,8 +570,8 @@ def test_fill_priorities_and_pair_budget_save_reload_and_validate(browser, live_
         assert saved['fill_tier_time_share'] == 0.25
         assert saved['first_round_fill_time_share'] == 0.4
         page.reload()
-        expect(page.get_by_label('Fill priorities', exact=True)).to_have_value('tiered')
-        page.get_by_role('tab', name='Advanced', exact=True).click()
+        page.get_by_role('tab', name='Fine tuning', exact=True).click()
+        expect(page.get_by_label('Filled before scoring', exact=True)).to_have_value('tiered')
         expect(page.get_by_label('Most pairs a pair limit may weigh', exact=True)).to_have_value('80000')
         expect(page.get_by_label('Fill-priority time share (0–1)', exact=True)).to_have_value('0.25')
         expect(first_round_share).to_have_value('0.4')
@@ -579,7 +582,7 @@ def test_fill_priorities_and_pair_budget_save_reload_and_validate(browser, live_
 def test_first_round_fill_time_share_on_phone(browser, live_server, h):
     context, page = themed(browser, live_server, 'admin', 390, 'light', route='configuration/auto_schedule')
     try:
-        page.get_by_role('tab', name='Advanced', exact=True).click()
+        page.get_by_role('tab', name='Fine tuning', exact=True).click()
         first_round_share = page.get_by_label('First-round fill time share (0–0.5)', exact=True)
         expect(first_round_share).to_be_visible()
         expect(first_round_share).to_have_value('0')

@@ -106,7 +106,9 @@ let live:HTMLElement|null=null;
 /** The one polite live region for waits ("Loading Schedule…") and for news that is no longer a toast's (a result that
  *  lands after the person moved on, maintenance); the same words twice in a row are said once. */
 export function say(text:string){
-  if(!live||!live.isConnected){live=node('div','sr-only');live.id='loading-live';live.setAttribute('role','status');live.setAttribute('aria-live','polite');document.body.append(live);}
+  if(!live||!live.isConnected){live=node('div','sr-only');live.id='loading-live';live.setAttribute('role','status');live.setAttribute('aria-live','polite');}
+  // An open window makes the rest of the page inert, so the region is in the top one (as dom.ts announce: never the sign-in).
+  const windows=[...document.querySelectorAll('dialog:modal')].filter(d=>!d.classList?.contains('login-resume')),into=windows[windows.length-1]||document.body;if(live.parentElement!==into)into.append(live);
   if(live.textContent!==text)live.textContent=text;
   // SW3-D-10: said, then cleared, so a screen reader reading the page later never finds "Loading …" after the load.
   const region=live;setTimeout(()=>{if(region.textContent===text)region.textContent='';},LIVE_CLEAR_MS);
@@ -261,8 +263,10 @@ export function reveal(content:Element){
 }
 /** Put `content` where a skeleton is, once settle() allows, fading in if the skeleton showed. A host that changed
  *  meanwhile (its skeleton gone) is left alone. */
-export async function swap(host:Element,...content:Node[]){
-  const sk=host.querySelector(':scope>.loading');const shown=await settle(sk);
+export const swap=(host:Element,...content:Node[])=>swapWhen(host,()=>null,...content);
+/** The same, once `free` says so too (nothing is held down that the content would move). */
+export async function swapWhen(host:Element,free:()=>Promise<void>|null,...content:Node[]){
+  const sk=host.querySelector(':scope>.loading');const shown=await settle(sk),wait=free();if(wait)await wait;
   if(sk&&!sk.isConnected)return;host.replaceChildren(...content);sizeMounted();if(shown)reveal(host);
 }
 

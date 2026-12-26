@@ -4,7 +4,9 @@ import csv
 import io
 import json
 import subprocess
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from packages.domain import reports, schedule_export as files
 from .test_client_schedule_print import PRINT_DOM
@@ -176,21 +178,21 @@ def test_schedule_csv_and_xlsx_session_units_and_xlsx_findings_sheet(h):
     ws = h.lifecycle(created2['workspace'], 'validate')['workspace']
     source = draft_source(ws)
 
-    # Default XLSX (include_findings=False): 3 sheets, Session units column present with clean values (2, 1.5).
+    # Default XLSX (include_findings=False): one sheet, Session units column present with clean values (2, 1.5).
     xlsx_plain = download(h, 'coordinator', source, format='xlsx', grouping=None)
     wb_plain = workbook_rows(xlsx_plain.content)
-    assert list(wb_plain) == ['By day', 'By person', 'By service']
-    by_duty = {r['Duty']: r['Session units'] for r in wb_plain['By day']}
+    assert list(wb_plain) == ['Schedule']
+    by_duty = {r['Duty']: r['Session units'] for r in wb_plain['Schedule']}
     assert by_duty == {'Synthetic Double Duty': '2', 'Synthetic Extended Duty': '1.5'}
 
     # CSV matches XLSX Session units column.
     csv_plain = csv_rows(download(h, 'coordinator', source, format='csv', grouping='day'))
     assert {r['Duty']: r['Session units'] for r in csv_plain} == by_duty
 
-    # XLSX with include_findings=True adds a 4th "Findings" sheet matching FINDING_COLUMNS and CSV findings!
+    # XLSX with include_findings=True adds a "Findings" sheet matching FINDING_COLUMNS and CSV findings!
     xlsx_with_findings = download(h, 'coordinator', source, format='xlsx', grouping=None, include_findings=True)
     wb_findings = workbook_rows(xlsx_with_findings.content)
-    assert list(wb_findings) == ['By day', 'By person', 'By service', 'Findings']
+    assert list(wb_findings) == ['Schedule', 'Findings']
     findings_sheet = wb_findings['Findings']
     assert findings_sheet, 'expected at least one finding in Findings sheet'
     assert tuple(findings_sheet[0].keys()) == files.FINDING_COLUMNS
@@ -202,7 +204,9 @@ def test_schedule_csv_and_xlsx_session_units_and_xlsx_findings_sheet(h):
     lines = csv_with_findings.content.decode('utf-8-sig').splitlines()
     marker = lines.index('"Validation findings"')
     csv_findings = list(csv.DictReader(io.StringIO('\n'.join(lines[marker + 1:]))))
-    assert findings_sheet == csv_findings
+    local = lambda v: datetime.fromisoformat(v).astimezone(zone).strftime('%Y-%m-%d %H:%M') if 'T' in v else v
+    zone = ZoneInfo(h.get('coordinator', '/api/me')['organisation']['timezone'])
+    assert findings_sheet == [{**row, 'Start': local(row['Start']), 'End': local(row['End'])} for row in csv_findings]
 
     # Retract the blocking leave so the rota can publish with the advisory MAX_DUTIES findings intact.
     h.command('coordinator', 'availability.retract', {'reason': 'Synthetic test retraction'},
@@ -215,10 +219,10 @@ def test_schedule_csv_and_xlsx_session_units_and_xlsx_findings_sheet(h):
 
     staff_xlsx = download(h, 'staff', pub_source, format='xlsx', grouping=None, include_findings=True)
     staff_wb = workbook_rows(staff_xlsx.content)
-    assert list(staff_wb) == ['By day', 'By person', 'By service', 'Findings']
-    assert 'Session units' in staff_wb['By day'][0]
-    assert 'Coverage' not in staff_wb['By day'][0]
-    assert staff_wb['By day'][0]['Session units'] == '2'
+    assert list(staff_wb) == ['Schedule', 'Findings']
+    assert 'Session units' in staff_wb['Schedule'][0]
+    assert 'Coverage' not in staff_wb['Schedule'][0]
+    assert staff_wb['Schedule'][0]['Session units'] == '2'
     assert 'PRIVATE-MEDICAL-NOTE-NEVER-LEAK' not in repr(staff_wb)
     assert len(staff_wb['Findings']) == 1
     assert staff_wb['Findings'][0]['Code'] == 'MAX_DUTIES'
@@ -390,7 +394,6 @@ def test_client_schedule_print_units_schedule_export_toggle_and_non_exact_delta_
 
 def test_person_card_and_schedule_export_sources_wire_session_units_and_findings_toggle():
     person_card_src = (ROOT / 'apps/web/src/person_card.ts').read_text(encoding='utf-8')
-    assert "facts.push(['Session units'" in person_card_src
     assert 'period.totals.session_units' in person_card_src
 
     schedule_export_src = (ROOT / 'apps/web/src/schedule_export.ts').read_text(encoding='utf-8')

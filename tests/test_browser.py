@@ -228,7 +228,7 @@ def _browser_boundary(stage, completed=None):
 
 
 @pytest.fixture
-def browser(chromium,request):
+def browser(chromium,request,schedule_look):
     """One Chromium per worker session; every test still gets fresh contexts, and any it leaves open are closed.
     PW_TRACE_DIR and PW_SCREENSHOT_DIR hold trace archives and failure screenshots."""
     folder=os.getenv("PW_TRACE_DIR")
@@ -250,7 +250,7 @@ def browser(chromium,request):
         from .ui_coverage import UICoverage
         coverage=UICoverage(coverage_folder,request.node.nodeid)
         request.addfinalizer(coverage.write)
-    clocked=Clocked(raw,coverage)
+    clocked=Clocked(raw,coverage,todays_rules=request.node.get_closest_marker('todays_rules') is not None,schedule_look=schedule_look)
     traced=Traced(clocked,Path(folder) if folder else None,re.sub(r"[^\w.-]+","_",request.node.nodeid)[-150:],request.node,
                   close_browser=getattr(chromium, "close", None))
     traced.harness=request.getfixturevalue('h') if 'h' in request.fixturenames else None
@@ -276,6 +276,13 @@ def browser(chromium,request):
 # Seeded as the neutral copy with no previous-name value (storage_names.ts), which every deployment's page reads.
 PHONE_CONTINUE_ALL="try{sessionStorage.getItem('rota.phone-continue')||sessionStorage.setItem('rota.phone-continue',JSON.stringify({value:'[\"*\"]',legacy:null}))}catch(e){}"
 
+# Today's Schedule and Rules stay for phones and for `?look=today`: the tests written for them start there, as someone who
+# chose today's look in this browser (wb_switch.ts). `?look=new` still opens the new one. The Schedule's do unless they
+# pass todays_look=False or their schedule_look is 'default'; those of Rules when marked todays_rules.
+def todays(page):
+    return """(()=>{const read=Storage.prototype.getItem;Storage.prototype.getItem=function(key){
+  return read.call(this,key)??(String(key).endsWith('page:wb-look-%s')?'"today"':null);};})()"""%page
+
 
 class Clocked:
     """The worker's Browser whose every page reads the test calendar (conftest TEST_NOW) as the server does: Date and
@@ -283,14 +290,16 @@ class Clocked:
     The app's service worker is blocked: it installs about a second after the first load and then takes control of the
     page, and a request that goes through it is not seen by page.route (Playwright's documented limit), so a test that
     routes /api/... would race the worker's activation (test_directory_failure_shows_retry_and_recovers did)."""
-    def __init__(self,browser,coverage=None):
+    def __init__(self,browser,coverage=None,todays_rules=False,schedule_look='earlier'):
         self._browser=browser
         self.coverage=coverage
+        self.todays_rules=todays_rules
+        self.schedule_look=schedule_look
 
     def __getattr__(self,name):
         return getattr(self._browser,name)
 
-    def new_context(self,phone_notice=False,coverage_inventory=False,**options):
+    def new_context(self,phone_notice=False,coverage_inventory=False,todays_look=True,**options):
         options.setdefault("service_workers","block")
         context=self._browser.new_context(**options)
         if self.coverage is not None or coverage_inventory:
@@ -304,6 +313,8 @@ class Clocked:
         # Phone scope (DESIGN.md): every other test opens all pages on a phone as before ("Continue anyway" for all, '*'),
         # so the operator screens' phone layouts stay tested; the phone-scope tests pass phone_notice=True.
         if not phone_notice:context.add_init_script(PHONE_CONTINUE_ALL)
+        if todays_look and self.schedule_look=='earlier':context.add_init_script(todays('schedule'))
+        if self.todays_rules:context.add_init_script(todays('rules'))
         return context
 
 
@@ -517,7 +528,7 @@ class Traced:
 
 def new_context(browser,viewport=None,**options):
     """A fresh browser context in the department's locale and time zone."""
-    return browser.new_context(viewport=viewport or {"width":1440,"height":1000}, locale="en-GB", timezone_id="Etc/GMT-2",**options)
+    return browser.new_context(**{"viewport":viewport or {"width":1440,"height":1000},"locale":"en-GB","timezone_id":"Etc/GMT-2",**options})
 
 
 class Held:
@@ -842,21 +853,39 @@ def pick_calendar_layout(page, layout):
     close_popover(page)
 
 
+def config_section(page, section):
+    """Configuration's menu button for a section (its label or its kind), once its area is open: the menu folds the
+    areas that do not hold the section on screen."""
+    nav = page.get_by_role('navigation', name='Configuration sections')
+    expect(nav).to_be_visible()
+    # Found and pressed in one step: a redraw between the two would leave the press on a menu that is gone.
+    kind = page.evaluate("""section => {
+        const b = [...document.querySelectorAll('nav[aria-label="Configuration sections"] [data-section]')]
+            .find(b => b.dataset.section === section || b.firstChild.textContent === section);
+        const items = b?.closest('.config-area-items');
+        if (items?.hidden) items.previousElementSibling.click();
+        return b?.dataset.section || null; }""", section)
+    assert kind, f'no Configuration section {section!r} for this role'
+    return nav.locator(f'[data-section="{kind}"]')
+
+
 def open_config(page, section):
-    """Configuration › one section of its left navigation (settings pages carry no count)."""
+    """Configuration › one section of its menu (settings pages carry no count)."""
     navigate(page, 'configuration')
     shown = page.locator('.config-pane').first.element_handle()
-    page.get_by_role('navigation', name='Configuration sections').get_by_role('button', name=section, exact=True).click()
+    config_section(page, section).click()
     # The section is drawn afresh even when it is the one shown: wait for the new pane, not the old one's heading.
     page.wait_for_function('pane => !pane.isConnected', arg=shown)
     expect(page.locator('.config-pane .section-head h2').first).to_have_text(section)
 
 
-def department_tab(page, name):
-    """Configuration › Department settings: open one of its tabs (General, Swaps, Announcements, Advanced)."""
-    tab = page.locator('.config-pane').get_by_role('tablist', name='Department settings').get_by_role('tab', name=name, exact=True)
-    tab.click()
-    expect(tab).to_have_attribute('aria-selected', 'true')
+def save_settings(page, reason='A fictional change', button='Save settings'):
+    """Save the settings section on screen: its save bar, then the dialog's reason and confirm."""
+    page.get_by_role('region', name='Unsaved changes').get_by_role('button', name=button, exact=True).click()
+    dialog = page.get_by_role('dialog')
+    dialog.get_by_label('Reason', exact=True).fill(reason)
+    dialog.get_by_role('button', name=button, exact=True).click()
+    expect(dialog).to_have_count(0)
 
 
 # Each built-in Schedule view as View settings chooses it: a layout over a range (Year opens from its own link).
@@ -916,6 +945,12 @@ def choose_layout(panel, name):
 def pick_view(page, name):
     """Schedule views (Year … List) are a layout and range in View settings; other names are saved views."""
     bar = page.locator(".planner-toolbar")
+    if page.locator(".wb-bar").count():  # the new Schedule: each view is a tab (one without room is in its menu)
+        tab = {"People": "People by rank", "Timeline": "People by rank"}.get(name, name)
+        # The open tab opens its own menu instead.
+        page.locator(".wb-bar").get_by_role("tab", name=tab, exact=True, include_hidden=True).evaluate("t => t.ariaSelected === 'true' || t.click()")
+        expect(page.locator("#main")).to_have_attribute("data-loaded-view", "schedule")
+        return
     if name in SCHEDULE_VIEWS:
         if name == "Year":
             view_settings(bar).get_by_role("button", name="Open the year overview", exact=True).click()
@@ -1070,7 +1105,7 @@ def press_escape(page):
 def toolbar(scope, name):
     """Open a collection toolbar popover (Filter, Group, Sort, View, Saved views) and return it; an open one is reused."""
     page = getattr(scope, "page", scope)
-    button = scope.locator("button.dt-tool").and_(scope.get_by_role("button", name=re.compile(rf"^{re.escape(name)}($|:| \()")))
+    button = scope.locator("button.dt-tool").and_(scope.get_by_role("button", name=re.compile(rf"^{re.escape(name)}($|[:,])")))
     if button.get_attribute("aria-expanded") != "true":
         button.click()
     panel = page.get_by_role("dialog", name=name, exact=True)
@@ -1383,7 +1418,7 @@ def save_dialog(dialog,label=None):
     def submit():
         if draft.count():
             draft.click()
-            expect(dialog.get_by_text("Not saved yet: review what this changes",exact=False)).to_be_visible(timeout=20000)
+            expect(dialog.get_by_text("Not saved yet.",exact=False)).to_be_visible(timeout=20000)
         (dialog.locator(".form-footer button[type=submit]") if label is None else dialog.get_by_role("button",name=label,exact=True)).click()
         armed=dialog.locator("button.armed")  # irreversible (publish): the same button asks "Confirm?" once more
         if armed.count():
@@ -1448,14 +1483,14 @@ def test_no_code_category_location_type_publish_second_account_and_absence(brows
     admin_context,admin=sign_in(browser,live_server,"admin");contexts.append(admin_context)
     admin.on("pageerror",lambda error:errors.append(str(error)))
     navigate(admin,"configuration")
-    admin.get_by_role("button",name="Ranks",exact=True).click()
+    config_section(admin, 'Ranks').click()
     admin.get_by_role("button",name="New rank",exact=True).click()
     save_dialog(fill_catalogue(admin,category))
-    admin.get_by_role("button",name="Locations",exact=True).click()
+    config_section(admin, 'Locations').click()
     admin.get_by_role("button",name="New location",exact=True).click()
     dialog=fill_catalogue(admin,location);dialog.get_by_label("Location type",exact=True).select_option(label="Outpatient room")
     save_dialog(dialog)
-    admin.get_by_role("button",name="Duty types",exact=True).click()
+    config_section(admin, 'Duty types').click()
     admin.get_by_role("button",name="New duty type",exact=True).click()
     dialog=fill_catalogue(admin,type_name)
     dialog.get_by_label(category,exact=True).first.check()

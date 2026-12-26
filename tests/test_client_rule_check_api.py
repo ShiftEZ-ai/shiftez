@@ -1,6 +1,8 @@
 """B3/B4/B5 pure logic from the real compiled rule_check_api.ts in Node: the relation sentence, D8's default strength
 and the effect words (no DOM)."""
 import json
+from pathlib import Path
+import re
 import subprocess
 
 
@@ -134,3 +136,39 @@ def test_a_partial_check_waits_until_the_job_list_is_read_then_proves_nothing(cl
     assert footer(client_modules, partial=True, jobsRead=False, ended=True) == 'stale'
     assert footer(client_modules, partial=True, jobsRead=False, ended=True, counts=False) == 'check-now'
     assert footer(client_modules, stalled=True, checking=True) == 'stalled'
+
+
+
+def test_a_page_that_does_not_follow_the_check_takes_it_as_over(client_modules):
+    """A reader's page never hears that a check failed: without a check it was told of, nothing is still on its way."""
+    over = lambda **given: run(client_modules, 'm.checkIsOver(i)', {'draft': True, 'live': False, 'stopped': False, **given})  # noqa: E731
+    assert [over(), over(live=True), over(stopped=True)] == [False, False, True]
+    assert [over(draft=False), over(draft=False, live=True), over(draft=False, stopped=True)] == [True, False, True]
+    # The sessions and the footer ask it with the same facts.
+    app = (Path(__file__).resolve().parents[1] / 'apps/web/src/app.ts').read_text(encoding='utf-8')
+    assert len(re.findall(r'checkIsOver\(\{draft,live:!!held(?:Job|CheckJob\(w\.id\))\|\|toCome,', app)) == 2
+    assert footer(client_modules, partial=True, jobsRead=False, ended=True, draft=False, counts=False) == 'needs-check'
+
+
+def test_the_words_name_what_differs_place_days_or_hours(client_modules):
+    """The server has one reason for all three; "other clinics" was said of a line that differs only in its days."""
+    from .test_client_rules_attention_layout import _run_node
+    broad = {'id': 'b', 'numbers': {'max': {'value': 4, 'level': 'mandatory'}}}
+    clinic = lambda *ids: {'match': 'all', 'conditions': [{'field': 'service_ids', 'op': 'any', 'values': list(ids)}]}  # noqa: E731
+    room = {'match': 'all', 'conditions': [*clinic('ucc')['conditions'], {'field': 'location_ids', 'op': 'any', 'values': ['room']}]}
+    pairs = {
+        'days': ({**broad, 'weekdays': [0, 1, 2, 3, 4]}, broad), 'every day said or not': ({**broad, 'weekdays': list(range(7))}, broad),
+        'hours': ({**broad, 'start_time': '08:00', 'end_time': '12:00'}, broad), 'clinic beside all': ({**broad, 'where': clinic('ucc')}, broad),
+        'other clinic': ({**broad, 'where': clinic('ucc')}, {**broad, 'where': clinic('er')}), 'order of the clinics': ({**broad, 'where': clinic('er', 'ucc')}, {**broad, 'where': clinic('ucc', 'er')}),
+        'room of the clinic': ({**broad, 'where': room}, {**broad, 'where': clinic('ucc')}),
+        'clinic and days': ({**broad, 'where': clinic('ucc'), 'weekdays': [6]}, {**broad, 'where': clinic('er')}),
+    }
+    said = _run_node(client_modules, f"""
+        const pairs = {json.dumps(pairs)};
+        console.log(JSON.stringify(Object.fromEntries(Object.entries(pairs).map(([k, [mine, theirs]]) => [k, cat.whereWhenDiffers(mine, theirs)]))));""")
+    assert said == {
+        'days': 'its days are Mon–Sun, this one Mon–Fri', 'every day said or not': '', 'hours': 'its hours are all day, this one 08:00–12:00',
+        'clinic beside all': 'it holds at all clinics', 'other clinic': 'it names other clinics', 'order of the clinics': '',
+        'room of the clinic': 'it names other locations', 'clinic and days': 'it names other clinics; its days are Mon–Sun, this one Sun'}
+    t = run(client_modules, 'm.relationText(i.r,i.o)', {'r': {**REL, 'reason': 'where_differs', 'fix': None}, 'o': {**WORDS, 'still': '', 'strength': None, 'differs': said['days']}})
+    assert t['lead'] + t['link'] + t['tail'] == 'Does not override line 4: its days are Mon–Sun, this one Mon–Fri. Both apply.'

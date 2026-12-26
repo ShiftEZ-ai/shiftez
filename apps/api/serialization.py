@@ -23,7 +23,7 @@ from packages.domain.input_manifest import digest
 
 
 CHECK_SUMMARY = ('valid', 'error_count', 'warning_count', 'evaluated_at', 'fingerprint', 'engine_version', 'scope',
-                 'stale_since', 'stale_shift_ids')
+                 'stale_since', 'stale_shift_ids', 'counted_shift_ids')
 # What the page draws of a score (score.ts: the pill and "Why this score"). The rest, every lost point and rule weight,
 # grows with the rota; it stays on the rota's own check.
 SCORE_SUMMARY = ('score', 'uncapped_score', 'blocking_count', 'publishable', 'gate', 'components', 'why')
@@ -150,6 +150,7 @@ def compact_reply(result):
 _RECORD_EXCLUSIONS = {
     'publications': ('calendar_lineage',),
     'push_subscription_versions': ('endpoint_ciphertext', 'endpoint_digest', 'p256dh_ciphertext', 'auth_ciphertext'),
+    'organisations': ('paused_at', 'paused_reason'),
     'jobs': ('resume_state', 'resume_checkpoint', 'read_metadata', 'result_summary', 'worker_id', 'supersedes'),
     'rotations': ('mentor_id',),
     'requests': ('private_undo_note',),
@@ -245,7 +246,7 @@ def _finish_record(table, value, row=None):
     # Rows written while #4098 was live hold trace and timing keys that no reader uses. They stay out of every answer.
     if table == 'jobs' and isinstance(value.get('read_metadata'), dict):
         value['read_metadata'] = {key: part for key, part in value['read_metadata'].items()
-                                  if key not in {'_trace', 'phase_timings'}}
+                                  if key not in {'_trace', 'phase_timings', 'recovery_wait', 'handed_over'}}
     if table == 'outbox' and isinstance(value.get('payload'), dict):
         value['payload'] = {key: part for key, part in value['payload'].items() if key != '_trace'}
     if table == 'jobs' and value.get('search_control') is not None:
@@ -270,6 +271,9 @@ def _finish_record(table, value, row=None):
                 if row.archived_by:
                     from .models import Identity
                     archived_by_name = db.scalar(select(Identity.display_name).where(Identity.id == row.archived_by))
+                if value.get('return_note'):
+                    from .services.former_staff import return_notes
+                    [value['return_note']] = return_notes(db, [value['return_note']])
         value['archived_by_name'] = archived_by_name
         # The durable pre-archive snapshot can contain review/check evidence;
         # expose only lifecycle metadata and keep the full state server-side.

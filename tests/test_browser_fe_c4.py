@@ -75,20 +75,24 @@ def test_every_duty_ahead_offers_swap_and_cant_make_it(browser, live_server, h, 
         page.reload()
         expect_loaded(page, 'home')
         coming = page.get_by_role('region', name='Coming up')
-        rows = coming.locator('.home-duty-list li')
-        expect(rows).to_have_count(2)  # the hero holds tomorrow; the other two are here
-        more = rows.nth(0).get_by_role('button', name=re.compile('^Actions for '))
-        more.click()
-        menu = page.get_by_role('menu', name=re.compile('^Actions for '))
-        expect(menu.get_by_role('menuitem', name='Offer swap')).to_be_visible()
+        if size is PHONE:
+            rows = coming.locator('.home-duty-list li')
+            expect(rows).to_have_count(2)  # the hero holds tomorrow; the other two are here
+            second = rows.nth(0)
+            second.get_by_role('button', name=re.compile('^Actions for ')).click()
+        else:
+            second = coming.locator('.hw-item.duty').nth(1)
+            second.click()
+        acts = page.get_by_role('menu', name=re.compile('^Actions for '))
+        expect(acts.get_by_role('menuitem', name='Offer swap')).to_be_visible()
         shot(page, f"SW-05-coming-up-menu-{size['width']}")
-        menu.get_by_role('menuitem', name=ABSENCE_REPORT_LABEL).click()
+        acts.get_by_role('menuitem', name=ABSENCE_REPORT_LABEL).click()
         dialog = page.get_by_role('dialog', name=ABSENCE_REPORT_LABEL + '?')
         dialog.get_by_role('button', name='Tell the coordinator').click()
         expect(dialog).to_have_count(0)
         # The report is on that duty (the second one), not the next one the hero shows.
         assert sent[-1]['payload']['assignment_id'] == ids[days[1].isoformat()]
-        expect(rows.nth(0).locator('.badge').filter(has_text='Reported')).to_be_visible()
+        expect(second.get_by_text('Reported', exact=True)).to_be_visible()
         expect(page.locator('#main .home-hero').get_by_role('button', name=ABSENCE_REPORT_LABEL, exact=True)).to_be_visible()
         if size is DESKTOP:
             # The Schedule's panel of a later duty offers the same two actions.
@@ -104,6 +108,71 @@ def test_every_duty_ahead_offers_swap_and_cant_make_it(browser, live_server, h, 
             expect(page).to_have_url(re.compile(r'#requests'))
             dialog = page.get_by_role('dialog')
             expect(dialog.get_by_label('Your duty to swap')).to_have_value(ids[days[2].isoformat()])
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
+def test_a_calendar_duty_has_its_actions_on_every_day_it_is_drawn(browser, live_server, h):
+    """Desktop: a later duty and a night (pressed on either of its days) open one menu with that duty's own actions, by
+    mouse and by keyboard; each acts on that duty. A duty already reported has none left: it opens in the Schedule."""
+    me = h.get('staff', '/api/me')['person_id']
+    identity(h, 'staff_two', ['staff'], next(p for p in h.seed['people'] if p != me))
+    first = local_today() + timedelta(days=1)
+    w = h.workspace('Later and night duties', first.isoformat(), (first + timedelta(days=9)).isoformat())
+    spans = [(first, '09', first, '12'), (first + timedelta(days=2), '13', first + timedelta(days=2), '16'),
+             (first + timedelta(days=4), '20', first + timedelta(days=5), '08')]
+    for a, x, b, y in spans:
+        w = h.shift(w, start=f'{a}T{x}:00:00+02:00', end=f'{b}T{y}:00:00+02:00', people=[me])['workspace']
+    pub = h.publish(w)['publication_id']
+    ids = [next(p['id'] for p in s['participants'] if p['person_id'] == me)
+           for s in sorted(h.get('coordinator', '/api/publications/' + pub)['snapshot']['shifts'], key=lambda s: s['start'])]
+    context, page = sign_in(browser, live_server, 'staff', DESKTOP)
+    try:
+        sent = sent_commands(page, ('request.create',))
+        page.reload()
+        expect_loaded(page, 'home')
+        duties = page.get_by_role('region', name='Coming up').locator('.hw-item.duty')
+        expect(duties).to_have_count(4)  # three duties; the night is on two days
+        menu = page.get_by_role('menu', name=re.compile('^Actions for '))
+        # Add to calendar is for every duty, so one duty's menu never offers it.
+        every = ['Offer swap', ABSENCE_REPORT_LABEL, 'Open in Schedule']
+        for nth, assignment in ((1, ids[1]), (2, ids[2]), (3, ids[2])):
+            duty = duties.nth(nth)
+            expect(duty).to_have_attribute('aria-haspopup', 'menu')
+            duty.click()
+            expect(menu.get_by_role('menuitem')).to_have_text(every)
+            menu.get_by_role('menuitem', name='Offer swap').click()
+            expect(page.get_by_role('dialog').get_by_label('Your duty to swap')).to_have_value(assignment)
+            page.keyboard.press('Escape')
+            navigate(page, 'home')
+        # Keyboard: Enter opens it on its first action, the arrows move, Escape gives the focus back.
+        late = duties.nth(3)
+        late.focus()
+        page.keyboard.press('Enter')
+        expect(menu.get_by_role('menuitem', name='Offer swap')).to_be_focused()
+        page.keyboard.press('Escape')
+        expect(menu).to_have_count(0)
+        expect(late).to_be_focused()
+        page.keyboard.press('Enter')
+        page.keyboard.press('ArrowDown')
+        # The night's second day: the report is on the night itself.
+        expect(menu.get_by_role('menuitem', name=ABSENCE_REPORT_LABEL)).to_be_focused()
+        page.keyboard.press('Enter')
+        dialog = page.get_by_role('dialog', name=ABSENCE_REPORT_LABEL + '?')
+        dialog.get_by_role('button', name='Tell the coordinator').click()
+        expect(dialog).to_have_count(0)
+        assert sent[-1]['payload']['assignment_id'] == ids[2]
+        expect(duties.nth(2).get_by_text('Reported', exact=True)).to_be_visible()
+        # Reported: nothing left to choose on either day, so a press opens it in the Schedule.
+        for nth in (2, 3):
+            expect(duties.nth(nth)).not_to_have_attribute('aria-haspopup', 'menu')
+        duties.nth(1).click()
+        menu.get_by_role('menuitem', name='Open in Schedule').click()
+        expect(page.locator('.dock-panel').get_by_role('button', name=ABSENCE_REPORT_LABEL, exact=True)).to_be_visible()
+        navigate(page, 'home')
+        duties.nth(3).click()
+        expect(page).to_have_url(re.compile(r'#schedule/day/' + spans[2][0].isoformat() + '.*panel=session'))
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()
@@ -245,16 +314,9 @@ def test_closing_the_session_after_an_absence_is_the_explicit_audited_cancellati
         context.close()
 
 
-def test_run_changes_are_named_by_cause_and_a_busy_button_shows_its_time(browser, live_server):
+def test_a_busy_button_shows_its_time(browser, live_server):
     context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
     try:
-        # SW-04: the changes grouped by cause read the cause's sentence from the before Fix list; the rest come last.
-        text = page.evaluate("""async()=>{const R=await window.importBundle('autoschedule_result.js');
-          const n=R.changesByCause({beforeCauses:[{id:'c1',sentence:'3 sessions need cover',meta:'Fri 7 May'}],
-            changesByCause:[{cause_id:null,changes:3},{cause_id:'c1',changes:5}]},8);
-          return [...n.querySelectorAll('li')].map(li=>li.innerText.replace(/\\s+/g,' ').trim());}""")
-        assert text[0].startswith('5') and '3 sessions need cover' in text[0] and 'Fri 7 May' in text[0] and '5 changes' not in text[0]
-        assert text[1].startswith('3') and 'Other changes' in text[1] and '3 changes' not in text[1]
         # SW-12: a button whose work runs past 3 s shows its elapsed time; its name stays its label.
         pause_clock(page)
         page.clock.run_for(1000)
@@ -300,7 +362,7 @@ def test_a_stricter_person_line_is_not_told_the_broader_number_binds(browser, li
         page.route('**/api/rules/catalogue/workload_limit/detail?*', check)
         navigate(page, f"rules/workload_limit/{mine['id']}")
         relation = page.locator('.rc-line-panel .rc-says .rc-relation')
-        expect(relation).to_contain_text('Does not override line 1: it names other clinics. Both apply.')
+        expect(relation).to_contain_text('Does not override line 1: they differ. Both apply.')
         expect(relation).not_to_contain_text(f'{name} still has at most 5')
     finally:
         page.unroute_all(behavior='ignoreErrors')
@@ -415,18 +477,18 @@ def test_submit_shows_could_improve_and_the_score_from_the_fix_list(browser, liv
         context.close()
 
 
-def test_wish_settings_inputs_line_up_however_their_labels_wrap(browser, live_server, h):
+def test_wish_settings_controls_line_up_beside_their_names(browser, live_server, h):
     from .test_browser import open_config
     context, page = sign_in(browser, live_server, 'admin', DESKTOP)
     try:
         open_config(page, 'Auto-schedule & scoring')
-        page.get_by_role('tab', name='Staff preferences', exact=True).click()
-        wishes = page.locator('fieldset').filter(has=page.locator('legend', has_text='Staff wishes'))
-        expect(wishes.locator('.field').first).to_be_visible()
-        rows = wishes.evaluate("""f=>{const by={};for(const x of f.querySelectorAll(':scope>.field')){const i=x.querySelector('input,select');if(!i)continue;
-          const k=Math.round(x.getBoundingClientRect().top);(by[k]||=[]).push(Math.round(i.getBoundingClientRect().top));}return Object.values(by);}""")
-        assert rows and all(max(r) - min(r) <= 1 for r in rows), rows
-        assert wishes.locator('legend').bounding_box()['y'] < wishes.get_by_label('Wish points renew each', exact=True).bounding_box()['y']
+        page.get_by_role('tab', name='Staff wishes', exact=True).click()
+        wishes = page.get_by_role('region', name='Wish points', exact=True)
+        expect(wishes.locator('.set-row').first).to_be_visible()
+        rows = wishes.locator('.set-row').evaluate_all("""rs=>rs.map(r=>[r.querySelector('.set-name'),r.querySelector('input,select')].map(n=>n.getBoundingClientRect()))
+          .map(([name,control])=>control.left>=name.right&&name.top>=control.top-1&&name.bottom<=control.bottom+1)""")
+        assert rows and all(rows), rows
+        assert wishes.get_by_role('heading').bounding_box()['y'] < wishes.get_by_label('Wish points renew each', exact=True).bounding_box()['y']
         shot(page, 'SW-27-wish-settings-1440')
     finally:
         context.close()

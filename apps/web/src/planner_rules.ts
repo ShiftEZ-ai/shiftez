@@ -17,7 +17,7 @@ import type {RuleMapProposal} from './generated.js';
 import {dateInput,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {causeText} from './findings.js';
 import {recordMatcher,type SearchOptions} from './search.js';
-import {staffingTally} from './planner_logic.js';
+import {staffingTally,findingsNow} from './planner_logic.js';
 
 export type Num={field:string;value:number;maximum?:number|null;unit:string;stricter:'higher'|'lower'|null};
 /** The rota's workload targets dock (app.ts): rules for this rota are this panel's, the server's rule map. */
@@ -84,7 +84,7 @@ function loadSentences(onLoad?:()=>void){
   if(saidKey===k){if(onLoad&&said===null)onSentences=onLoad;return;}
   saidKey=k;said=null;conflicts=[];overlaps=new Map();onSentences=onLoad||null;
   rotaSentences(dataNow.workspace.id,k).then(reply=>{if(saidKey!==k)return;said=new Map((reply.rules??[]).map(r=>[r.rule_id,r]));
-    const all=reply.conflicts??[];overlaps=ownOverlaps(all);conflicts=all.filter(c=>c.rule_ids[0]!==c.rule_ids[1]);
+    const all=reply.conflicts??[];overlaps=ownOverlaps(all);conflicts=all.filter(c=>c.kind==='cannot_be_met'||c.rule_ids[0]!==c.rule_ids[1]);
     const done=onSentences;onSentences=null;
     if(refill)refill();else if(pinned)drawPanel();done?.();},
     ()=>{if(saidKey===k){saidKey='';onSentences=null;  // the rows keep the client's sentence; the next draw asks again
@@ -208,7 +208,7 @@ function hits(r:MapRule,t:Target):'named'|'applies'|null{
 }
 /** Findings from the rota check that belong to this rule and this target. */
 function findingsFor(r:MapRule,t:Target):Row[]{
-  return findingsOf(t,((dataNow?.workspace.validation?.findings||[]) as unknown as Row[]).filter(f=>f.rule_id===r.id));
+  return findingsOf(t,findingsNow(dataNow?.workspace).filter(f=>f.rule_id===r.id));
 }
 /** The findings of `all` that belong to a target. A cell (a row on one day) holds only its own sessions' findings. */
 function findingsOf(t:Target,all:Row[]):Row[]{
@@ -614,7 +614,7 @@ function drawPanel(focus=false,fromPanel?:HTMLElement|null){
   const t=pinned.target,state=pinned;
   // Focus goes back to what opened the panel (or the rules pill when that is gone after a refresh).
   const close=()=>{pinned=null;selecting=false;drawPanel();markSelection();const back=opener;opener=null;returnFocus(back,document.querySelector<HTMLElement>('.rules-pill'));};
-  const x=el('button',{type:'button',class:'icon-button bare','aria-label':'Close rules panel (Esc)','data-tip':'Close · Esc'},icon('close'));
+  const x=el('button',{type:'button',class:'icon-button bare','aria-label':t.kind==='rota'?'Close rules panel (Esc)':'Close panel (Esc)','data-tip':'Close · Esc'},icon('close'));
   // Select (touch has no modifier keys): while on, a tap adds to or takes from the selection; off again on close.
   const pick=t.kind==='rota'?null:el('button',{type:'button',class:'button ghost small rk-select','aria-pressed':String(selecting),'data-tip':'Tap things on the schedule to add or remove them'},icon('check'),'Select');
   pick?.addEventListener('click',()=>{selecting=!selecting;pick.setAttribute('aria-pressed',String(selecting));announce(selecting?'Select is on: tap to add or remove':'Select is off');});
@@ -625,7 +625,7 @@ function drawPanel(focus=false,fromPanel?:HTMLElement|null){
   if(!keep&&old&&panelOf.get(old)===pinned)aside.classList.add('rk-steady');
   aside.setAttribute('aria-busy','true');
   aside.replaceChildren(
-    el('header',{class:'rk-head'},el('span',{class:'rk-head-icon','aria-hidden':'true'},icon('rules')),el('div',{},el('h2',{id:'rk-title',class:'truncate'},t.kind!=='rota'?t.label:state.tab==='people'?'Who’s available':'Rules in this rota'),sub),pick||'',el('div',{class:'side-head-actions'},panelResizeButton(),x)),body);
+    el('header',{class:'rk-head'},el('span',{class:'rk-head-icon','aria-hidden':'true'},icon('rules')),el('div',{},el('h2',{id:'rk-title'},t.kind!=='rota'?t.label:state.tab==='people'?'Who’s available':'Rules in this rota'),el('div',{class:'rk-head-line'},sub,pick)),el('div',{class:'side-head-actions'},panelResizeButton(),x)),body);
   sidePanel(aside,{key:'rules-in-context',width:380,dismiss:close});
   panelGuard=guard(aside,close,true);
   x.addEventListener('click',()=>panelGuard!.tryClose());
@@ -784,8 +784,8 @@ export function quotaFactChips(rows:readonly Row[]):[string,string][]{
   return chips;
 }
 /** A selection's own facts, one line of chips: its sessions, places filled / needed and open (the last check's), and a
- *  person's duties, hours and workload targets in this rota. Never a list of dates. */
-function factsAt(sel:Target[]):HTMLElement|string{
+ *  person's duties, hours and workload targets in this rota. Never a list of dates. `alone`: a heading names the one session. */
+function factsAt(sel:Target[],alone=false):HTMLElement|string{
   if(!dataNow)return '';
   const shifts=dataNow.shifts as Row[],chip=(b:string,words:string)=>el('span',{class:'rk-fact'},el('b',{},b),' '+words);
   const people=[...new Set(sel.filter(t=>t.person&&t.kind!=='assignment').map(t=>t.person!))];
@@ -794,8 +794,9 @@ function factsAt(sel:Target[]):HTMLElement|string{
   if(ids.size||sel.some(t=>t.kind!=='person')){
     const list=shifts.filter(s=>ids.has(s.id));
     const t=staffingTally(list.map(s=>hooksNow?.cover?.(s.id)),list.length);
-    out.push(chip(String(list.length),list.length===1?'session':'sessions'));
+    if(!alone)out.push(chip(String(list.length),list.length===1?'session':'sessions'));
     if(t.need)out.push(chip(`${t.have}/${t.need}`,!t.short&&t.over?'over':'filled'));else out.push(chip(String(list.reduce((n,s)=>n+(s.participants||[]).length,0)),'assigned'));
+    if(t.old)out.push(chip(String(t.old),t.ended?'not checked':'being checked'));
     if(t.open)out.push(chip(String(t.open),t.open===1?'open place':'open places'));
   }
   if(people.length){
@@ -814,7 +815,7 @@ const selectionKind=(sel:Target[]):'person'|'cell'|'summary'=>sel.length!==1?'su
 /** A selection's issues (the rota's last check), in the one issue list (issue_marker.ts issueList): the same sentence is
  *  one item with its sessions as chips (the day, and who), each going to its session; it ends with Open all in Fix list. */
 function issuesOf(sel:Target[]):{count:number;node:HTMLElement}{
-  const all=(dataNow?.workspace.validation?.findings||[]) as unknown as Row[],found=new Set<Row>();
+  const all=findingsNow(dataNow?.workspace),found=new Set<Row>();
   for(const t of sel)for(const f of findingsOf(t,all))found.add(f);
   const shifts=new Map((dataNow?.shifts||[]).map(s=>[s.id as string,s])),people=ctxNow?.catalogues.people||[],z=zone();
   const xs=[...found].map(f=>{const s=f.shift_id?shifts.get(f.shift_id):undefined,who=f.person_id?fullNameOf(people.find(p=>p.id===f.person_id)):'';
@@ -827,11 +828,12 @@ function issuesOf(sel:Target[]):{count:number;node:HTMLElement}{
 function cellDetails(t:Target):HTMLElement{
   const cat=ctxNow?.catalogues,name=(kind:string,id:string)=>labelOf((cat?.[kind]||[]).find((x:Row)=>x.id===id))||'';
   const list=(dataNow?.shifts||[]).filter(s=>(t.shifts||[]).includes(s.id)),z=zone();
-  const facts=factsAt([t]);
+  // One session: the panel's own head says its duty, time and place already.
+  const said=list.length===1&&!!t.sub,facts=factsAt([t],said);
   if(!list.length)return el('div',{},facts||'',el('p',{class:'muted rk-none'},'No session here.'));
-  return el('div',{},facts||'',...list.map(s=>{const open=button('Open session',()=>{if(!sessionOpener?.(s))notify('Open the planner to see this session.','info');},'ghost small');
-    return el('section',{class:'rk-session','aria-label':s.type_snapshot.name},el('h3',{class:'rk-h3'},String(s.type_snapshot.name)),
-      el('p',{class:'rk-session-facts'},[`${formatTime(s.start,z)}–${formatTime(s.end,z)}`,name('locations',s.location_id),...(s.service_ids||[]).map((id:string)=>name('services',id))].filter(Boolean).join(' · ')),
+  return el('div',{},facts||'',...list.map(s=>{const open=button('Open session',()=>{if(!sessionOpener?.(s))notify('Open the planner to see this session.','info');},'secondary small');
+    return el('section',{class:'rk-session','aria-label':s.type_snapshot.name},said?'':el('h3',{class:'rk-h3'},String(s.type_snapshot.name)),
+      el('p',{class:'rk-session-facts'},[...(said?[]:[`${formatTime(s.start,z)}–${formatTime(s.end,z)}`,name('locations',s.location_id)]),...(s.service_ids||[]).map((id:string)=>name('services',id))].filter(Boolean).join(' · ')),
       (s.participants||[]).length?el('ul',{class:'rk-people'},...s.participants.map(p=>el('li',{},personLink(p.person_id,name('people',p.person_id)||'Someone',v=>ctxNow?.navigate(v))))):el('p',{class:'muted'},'No one yet'),open);}));
 }
 /** A person's duties in this rota, in date order: each opens its session. */
@@ -917,10 +919,11 @@ export function personBindingWords(told:ExplainedRule|undefined,personId:string|
   return {text:stop(b.sentence),why:stop(b.reason),number:b.number,lines,winning_line_id:b.winning_line_id};
 }
 /** One rule's overlapping lines (the server's conflicts naming the same rule twice, one per pair of lines): per rule,
- *  each line once with its department-wide number. They are that rule's row, never rows of their own. */
+ *  each line once with its department-wide number. They are that rule's row, never rows of their own. (Lines that cannot
+ *  be met together are a conflict row: "the strictest binds" would be wrong of them.) */
 export function ownOverlaps(cs:Conflict[]):Map<string,Map<string,number>>{
   const out=new Map<string,Map<string,number>>();
-  for(const c of cs)if(c.rule_ids[0]===c.rule_ids[1]){const m=out.get(c.rule_ids[0])||new Map<string,number>();
+  for(const c of cs)if(c.kind!=='cannot_be_met'&&c.rule_ids[0]===c.rule_ids[1]){const m=out.get(c.rule_ids[0])||new Map<string,number>();
     c.line_ids.forEach((id,n)=>m.set(id,c.line_refs[n]));out.set(c.rule_ids[0],m);}
   return out;
 }
@@ -948,9 +951,9 @@ function conflictRow(c:Conflict,key:Legend,both:()=>void):HTMLElement{
   const li=el('li',{class:'rk-row err rk-conflict'+(open?' open':''),'data-rk-conflict':c.conflict_id},head);
   if(open){const refs=c.line_refs,n=c.reach.sessions_count;
     li.append(el('div',{class:'rk-detail',id},
-      ...(refs.length===2?[el('p',{},`Lines #${refs[0]} and #${refs[1]}.`)]:[]),
+      ...(c.kind!=='cannot_be_met'&&refs.length===2?[el('p',{},`Lines #${refs[0]} and #${refs[1]}.`)]:[]),
       ...(n?[el('p',{},`${plural(n,'session')} ${n===1?'is':'are'} affected.`)]:[]),
-      el('div',{class:'rk-acts'},button('Open both',both,'primary small'))));}
+      el('div',{class:'rk-acts'},button(c.rule_ids[0]===c.rule_ids[1]?'Open the rule':'Open both',both,'primary small'))));}
   return li;
 }
 /** The safety lock, said in words to a screen reader and entered in the key as drawn. */

@@ -3430,7 +3430,7 @@ def create_app(settings: Settings | None = None, engine=None):
             data["workspace"]["validation"] = disclose_leave(
                 db, actor, data["workspace"].get("validation"),
                 opaque_fields=('coverage', 'fix_list_context', 'input_manifest', 'score',
-                               'quota_report', '_session_parts', 'contracts', 'score_dependencies'))
+                               'quota_report', '_session_parts', 'contracts', 'score_dependencies')) or None
         if view == "schedule":
             from .serialization import schedule_projection
             data = schedule_projection(data)

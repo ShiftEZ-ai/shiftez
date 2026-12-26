@@ -2,23 +2,23 @@
  *  groups (Group by → Then by), collapsible and saved with the view; cells as items or counts. One renderer for the
  *  Timeline and every Counts layout; its items are the one item renderer's (schedule_item.ts), as every layout's are.
  *  Dimensions: schedule_dimensions.ts. */
-import {el,legend,LEGEND_ORDER,popover,formatDate,formatTime,toLocal,plural,hoverCard,labelOf,icon,departmentToday} from './dom.js';
-import {coverOf,dutyColour,weekView,collapsed,placeRow,groupWay,scheduleWidths,shownGroups,colourRule,type WeekHooks,markWeekend,markToday,roving,attachMenu,openPlaces,markOpen,emptyRow,showPairs} from './planner_week.js';
+import {el,legend,type Legend,LEGEND_ORDER,popover,formatDate,formatTime,toLocal,plural,hoverCard,labelOf,icon,departmentToday} from './dom.js';
+import {coverOf,dutyColour,weekView,collapsed,placeRow,groupWay,scheduleWidths,shownGroups,colourRule,type WeekHooks,markWeekend,markToday,roving,attachMenu,openPlaces,markOpen,emptyRow,showPairs,waitMark} from './planner_week.js';
 import {propertiesOf,sessionCode,shiftPlace,itemParts,itemNodes,itemWords,itemHead,itemSaysWords,ITEM_DRAWS} from './schedule_item.js';
-import {leaveLayer,rotationLayer,personBreaches,breachTag,peopleView,findsPerson,tagChips,dutyIssues,supervisorOn} from './planner_people.js';
-import {issueMarker,issueLabel,issueList,findingIssue,openMarkerFrom} from './issue_marker.js';
+import {leaveLayer,rotationLayer,personBreaches,breachTag,peopleView,findsPerson,tagChips,dutyIssues,dutyProblems,awayProblems,supervisorOn} from './planner_people.js';
+import {issueList,findingIssue,carryIssues,type Issue} from './issue_marker.js';
 import {tag,addsToSelection} from './planner_rules.js';
 import {openDetails} from './details.js';
 import {totalsOf,totalName,totalCount,indexQuotas,quotaOver,totalText,totalLabel} from './planner_totals.js';
 import {timesOfDay} from './times_of_day.js';
-import {isClosed,staffingTally,staffingWords} from './planner_logic.js';
+import {isClosed,staffingTally,staffingWords,placesNumber,findingsNow,outOfDate,checkWords,waitsForCheck,hasCheck,paperCounts} from './planner_logic.js';
 import {dimOf,personDim,isTime,dimensionReader,byValue,type Dim,type Column} from './schedule_dimensions.js';
 import {bucketsOf,type Bucket} from './schedule_axes.js';
 import {scheduleEmpty} from './schedule.js';
 import {describePerson,distinctNames,fullNameOf,paperLabels} from './person_label.js';
 import type {Context} from './forms.js';
 import type {Row,WorkspaceData} from './types.js';
-import {clashTag,clashText,clashesOf} from './double_booking.js';
+import {clashTag} from './double_booking.js';
 import type {LiveHost} from './autoschedule_live.js';
 import {groupToggle,empty} from './dom.js';  // a group's header is its toggle (UX › controls S5)
 import {overflowMore} from './dom.js';  // the one "+N" (DESIGN D8)
@@ -33,18 +33,19 @@ type Unit={s:Row;pid:string;day:string};
 type Line={key:string;name:string;colour?:string;pid?:string;units:Unit[]};
 
 export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:string[],axes:Axes,weekStart:number,hooks:WeekHooks,window?:{start:string;end:string}|null):HTMLElement{
-  const zone=ctx.me.organisation.timezone,key=legend('Key'),cover=coverOf(data),checked=!!data.workspace.validation&&!(weekView.forPrint&&hooks.fresh===false),colours=colourRule(ctx,days,key);
+  const zone=ctx.me.organisation.timezone,key=legend('Key'),cover=coverOf(data),checked=weekView.forPrint?paperCounts(data.workspace,hooks.fresh):hasCheck(data.workspace),colours=colourRule(ctx,days,key);
   const people=new Map(ctx.catalogues.people.map(p=>[p.id,p])),locations=new Map((ctx.catalogues.locations||[]).map(l=>[l.id,l]));
   const dayOf=(s:Row)=>toLocal(s.start,zone).slice(0,10),clock=(iso:string)=>toLocal(iso,zone).slice(11,16),inRange=new Set(days);
   const today=departmentToday(),counts=axes.cells==='counts';
-  const broken=new Set(((data.workspace.validation?.findings||[]) as unknown as Row[]).filter(f=>f.severity==='error'&&f.shift_id).map(f=>f.shift_id));
+  const old=outOfDate(data.workspace),waiting=(list:readonly Row[],key?:Legend|null)=>{const n=list.filter(s=>!s.context&&old.has(String(s.id))).length;return n?waitMark(data.workspace,key,n):null;};
+  const broken=new Set(findingsNow(data.workspace).filter(f=>f.severity==='error'&&f.shift_id).map(f=>f.shift_id));
   const short=(s:Row)=>{const c=cover.get(s.id);return !!c&&(c.open>0||c.available<c.required);};
   // A group or Then by naming the rows' or columns' dimension (an older view) is left out.
   const group=axes.group!=='none'&&axes.group!==axes.rows&&axes.group!==axes.columns?axes.group:null;
   const sub=group&&axes.subgroup!=='none'&&![axes.rows,axes.columns,group].includes(axes.subgroup)?axes.subgroup:null;
   const byPerson=[axes.rows,axes.columns,group,sub].some(k=>!!k&&personDim(k));
   // Published sessions around or under a draft show as grey context chips; they are never counted (the draft's are).
-  const kept=visible.filter(s=>inRange.has(dayOf(s))&&!isClosed(s)&&!(counts&&data.context&&s.context)&&(!weekView.onlyOpen||short(s))&&(!weekView.onlyIssues||broken.has(s.id))),
+  const kept=visible.filter(s=>inRange.has(dayOf(s))&&!isClosed(s)&&!(counts&&data.context&&s.context)&&(waitsForCheck(data.workspace,s)||(!weekView.onlyOpen||short(s))&&(!weekView.onlyIssues||broken.has(s.id)))),
     shown=window?kept.filter(s=>clock(s.end)>window.start&&clock(s.start)<window.end):kept;
   weekView.outside=window?kept.filter(s=>!s.context&&!shown.includes(s)).map(s=>String(s.id)):null;
   const look=weekView.forPrint||counts&&axes.rows!=='person'&&axes.columns!=='day'?null:weekView.look,table=look?.table;
@@ -126,7 +127,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
     ...columns.map(c=>{
       if(!dressed)return dayCell(c);
       const n=shade(el('div',{class:'pg-day wk-day'+ctxCls(c),role:'columnheader','aria-label':c.label}),c),own=shown.filter(s=>!s.context&&dayOf(s)===c.key),t=fill(own);
-      table!.day(n,c.key,checked&&own.length&&weekView.staffing?{have:t.have,need:t.need,short:t.short,over:!t.short&&t.over,pct:t.pct,fix:own.filter(s=>broken.has(s.id)).length}:null,days.length>7);return n;}),
+      table!.day(n,c.key,checked&&own.length&&weekView.staffing?{have:t.have,need:t.need,short:t.short,over:!t.short&&t.over,pct:t.pct,fix:own.filter(s=>broken.has(s.id)).length,waiting:waiting(own,key)}:null,days.length>7);return n;}),
     el('div',{class:'pg-hours',role:'columnheader'},totals?totals.map((t,i)=>i?totalName(t.key,src).toLowerCase():totalName(t.key,src)).join(' · '):lastHead)));
   scheduleWidths(grid,{row:grid.querySelector<HTMLElement>(':scope>.pg-head>.pg-name'),col:grid.querySelector<HTMLElement>(':scope>.pg-head>.pg-day'),colKey:time?'date':'cell'});
   // A count cell is the drawn mark of what it counts (dom.ts legend `mark`).
@@ -148,27 +149,29 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
     return `${extra}${s.type_snapshot.name}, ${formatDate(s.start,zone)} ${formatTime(s.start,zone)}–${formatTime(s.end,zone)}${clash?', double-booked':''}`;};
   // The new look's duties say what People × Days says of them: a must-fix rule, and a trainee's supervisor.
   const pairs=!!table&&showPairs('chip'),issues=table?dutyIssues(data.workspace):null;
-  const issuesOf=(list:Unit[])=>issues?list.flatMap(u=>(issues.get(u.pid+':'+u.s.id)||[]).map(f=>findingIssue(f))):[];
+  const issuesOf=(list:Unit[])=>list.flatMap(u=>[...(issues?.get(u.pid+':'+u.s.id)||[]).map(f=>findingIssue(f)),...awayProblems(issues,u.s,u.pid)]);
   const pairOf=(u:Unit)=>{const p=table&&u.pid?(u.s.participants as Row[]).find(x=>x.person_id===u.pid):undefined,lead=p?supervisorOn(u.s,p):'';return {lead:lead?people.get(lead):undefined,alone:p?.participation==='trainee'&&!lead};};
-  const markIssues=(n:HTMLElement,list:Unit[])=>{const found=issuesOf(list),mark=found.length?issueMarker(found,{title:fullNameOf(people.get(list[0].pid)),inside:true,key}):null;
-    if(mark){n.append(mark);openMarkerFrom(n);n.setAttribute('aria-label',n.getAttribute('aria-label')+' · '+issueLabel(found));}};
+  // What stands for several duties ("+N", "2×M") carries what is wrong with every one, a double booking too: no tag of theirs is drawn.
+  const heldIssues=(list:Unit[])=>list.flatMap(u=>dutyProblems(issues,u.s,u.pid));
+  const markIssues=(n:HTMLElement,list:Unit[],found:Issue[])=>{const clock=waiting(list.map(u=>u.s),key);
+    carryIssues(n,found,{title:fullNameOf(people.get(list[0].pid))||n.getAttribute('aria-label')||'',key,wait:clock&&{mark:clock,words:checkWords(data.workspace).toLowerCase()}});};
   const moreKey=(node:Element)=>{key.mark(node,'more',el('b',{class:'tl-more lg-mark','aria-hidden':'true'},'+2'),'More here: select to see all',3);};
   const cellLabel=new WeakMap<HTMLElement,string>();
   /** `all`: the duties it stands for when they read the same ("2×M"). */
   const chip=(u:Unit,extra='',parts=partsOf(u),all=[u])=>{
-    const s=u.s,problem=issuesOf(all),clash=clashTag(s,u.pid||undefined),words=itemWords(parts),{lead,alone}=pairOf(u);
+    const s=u.s,problem=all.length>1?heldIssues(all):issuesOf(all),clash=clashTag(s,u.pid||undefined),words=itemWords(parts),{lead,alone}=pairOf(u);
     const b=el('button',{type:'button',class:`pg-chip${s.context?' sd-greychip':''}`,'data-session':s.id,'data-person':u.pid},
-      ...itemNodes(parts,key,x=>x===itemHead(parts)?'pg-chip-head':x.key==='time'?'pg-chip-time':'pg-chip-meta',{head:true}),problem.length?null:clash,
+      ...itemNodes(parts,key,x=>x===itemHead(parts)?'pg-chip-head':x.key==='time'?'pg-chip-time':'pg-chip-meta',{head:true}),problem.some(x=>x.code==='TIME_OVERLAP')?null:clash,
       lead&&pairs?key.mark(el('span',{class:'pr'},'↳ '+hooks.code(lead)),'pair',el('span',{class:'vs-pair','aria-hidden':'true'},'↳'),'On the same session as their supervisor',1):null);
     // The chip is the drawn mark of its code and its hue (dom.ts legend `mark`).
     // The place is in its name unless a shown property says it (QA-127a): a row may be a person, not a place.
     const place=parts.some(x=>x.key==='location')?'':', '+labelOf(locations.get(s.location_id));
     const own=chipName(s,extra,!!clash,b);  // its key entry too, whatever it is called
-    b.setAttribute('aria-label',(all.length>1?`${all.length} ${s.type_snapshot.name} sessions, ${extra}`:own+place+(words.length?', '+words.join(', '):''))+(lead?' · with '+fullNameOf(lead):alone?' · without their supervisor':''));
+    b.setAttribute('aria-label',(all.length>1?`${all.length} ${s.type_snapshot.name} sessions, ${extra}`:own+place+(words.length?', '+words.join(', '):''))+(lead?' · with '+fullNameOf(lead):alone?' · without their supervisor':'')+(!s.context&&all.some(x=>x.s.locked)?' · locked':''));
     if(alone){b.classList.add('alone');key.mark(b,'alone',el('span',{class:'pg-chip alone','aria-hidden':'true'},'TR'),'Trainee without their supervisor',1);}
-    const c=weekView.colourBy==='type'?dutyColour(s):colours.seenChip(s,u.pid,b);b.classList.add('duty-'+c);colours.codeMark(s,b);table?.chip(b,s,parts.some(x=>x.key==='time'));markIssues(b,all);
+    const c=weekView.colourBy==='type'?dutyColour(s):colours.seenChip(s,u.pid,b);b.classList.add('duty-'+c);colours.codeMark(s,b);table?.chip(b,s,parts.some(x=>x.key==='time'));markIssues(b,all,problem);
     hoverCard(b,()=>[el('div',{class:'hc-head'},el('span',{class:`hc-badge duty-${c}`},sessionCode(ctx,s)),el('div',{},el('strong',{},s.type_snapshot.name),el('small',{},`${formatDate(s.start,zone)} · ${formatTime(s.start,zone)}–${formatTime(s.end,zone)} · ${shiftPlace(ctx,s)}${lead?' · with '+fullNameOf(lead):''}`))),
-      ...(problem.length?[issueList(problem,{interactive:false})]:clashesOf(s,u.pid||undefined,true).map(x=>el('p',{class:'clash-tag'},clashText(x)))),
+      ...(problem.length||clash?[issueList(heldIssues(all),{interactive:false})]:[]),
       // One line per cell: the day's protected time, which the chip shows only as its corner.
       ...(b.parentElement?.dataset.pt?[el('p',{class:'hc-pt'},b.parentElement.dataset.pt)]:[])]);
     return b;};
@@ -200,7 +203,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
       const t=fill(own),isShort=t.short,isOver=!isShort&&t.over;
       if(isShort)node.classList.add('short');else if(isOver)node.classList.add('over');
       tally(node,own);
-      node.textContent=`${t.have}/${t.need}`;node.setAttribute('aria-label',`${label}: ${node.textContent}, ${staffingWords(t,', ')}`);return node;
+      node.textContent=placesNumber(t);node.setAttribute('aria-label',`${label}: ${[placesNumber(t),staffingWords(t,', ')].filter(Boolean).join(', ')}`);if(t.old)node.append(waiting(own,key)!);return node;
     }
     const sorted=[...list].sort((a,b)=>String(a.s.start).localeCompare(String(b.s.start)));
     // Stacked chips, one per thing they say with its count ("2×M"); a repeated one opens the list. Past two, "+N".
@@ -217,7 +220,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
     const rest=codes.slice(drawn.length).flatMap(x=>x.units);
     if(rest.length){
       const m=overflowMore(rest.length,['session','sessions'],{of:`in ${label}`,action:`show all ${sorted.length}`,cls:'link-button tl-more sg-more'});
-      moreKey(m);markIssues(m,rest);more.set(m,{units:sorted,title:label});node.append(m);
+      moreKey(m);markIssues(m,rest,heldIssues(rest));more.set(m,{units:sorted,title:label});node.append(m);
     }
     return node;};
   // The groups' fill per day: only when rows are people and the group is of sessions (a session's places are no rank's).
@@ -226,14 +229,15 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
     const by=new Map<string,Row[]>();for(const s of sessionsOf(list))if(!s.context){const k=time!.of(dayOf(s));by.set(k,[...(by.get(k)||[]),s]);}
     return el('div',{class:'pg-row tl-cover',role:'row'},el('div',{class:'pg-name',role:'rowheader'},el('small',{},checked?'Staffed / needed':'Sessions')),
       ...columns.map(b=>{const own=by.get(b.key)||[],t=fill(own),isShort=checked&&t.short,isOver=checked&&!t.short&&t.over;
-        const n=tally(shade(el('div',{class:'pg-cell sg-count'+(isShort?' short':isOver?' over':'')+ctxCls(b),role:'gridcell','aria-label':`${b.label}: ${!own.length?'no sessions':checked?`${t.have}/${t.need}, ${staffingWords(t,', ')}`:plural(own.length,'session')}`},!own.length?'':checked?`${t.have}/${t.need}`:String(own.length)),b),checked?own:[]);
+        const n=tally(shade(el('div',{class:'pg-cell sg-count'+(isShort?' short':isOver?' over':'')+ctxCls(b),role:'gridcell','aria-label':`${b.label}: ${!own.length?'no sessions':checked?[placesNumber(t),staffingWords(t,', ')].filter(Boolean).join(', '):plural(own.length,'session')}`},!own.length?'':checked?placesNumber(t):String(own.length)),b),checked?own:[]);
+        if(checked&&t.old)n.append(waiting(own,key)!);
         return isShort?key.mark(n,'short',el('b',{class:'tl-short lg-mark','aria-hidden':'true'},'2/3'),'Short of staff',2)
           :isOver?key.mark(n,'over',el('b',{class:'tl-over lg-mark','aria-hidden':'true'},'4/2'),'Overfilled',2):n;}),
       el('div',{class:'pg-hours',role:'gridcell'}));};
   const total=(line:Line)=>{
     if(lastHead==='Hours')return `${Math.round(line.units.reduce((a,u)=>a+hoursOf(u),0))} h`;
     if(byPerson)return String(line.units.length);
-    const own=sessionsOf(line.units);return checked?(({need,have})=>`${have}/${need}`)(fill(own)):String(own.length);};
+    const own=sessionsOf(line.units);return checked?placesNumber(fill(own)):String(own.length);};
   const order=(lines:Line[])=>{
     if(table&&axes.rows==='person'){
       const load=new Map(lines.map(l=>[l.key,{hours:sumHours(l.units),duties:l.units.length}])),by=table.people(id=>load.get(id)!,days[0]);
@@ -298,7 +302,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
     const by=new Map<string,Unit[]>();for(const u of line.units)for(const k of colsOf(u))by.set(k,[...(by.get(k)||[]),u]);
     const own=lastHead!=='Hours'&&!byPerson&&checked?sessionsOf(line.units):null;
     const sum=own?fill(own):null;
-    const last=el('div',{class:'pg-hours'+(sum?.short?' short':sum&&!sum.short&&sum.over?' over':''),role:'gridcell'},total(line));
+    const last=el('div',{class:'pg-hours'+(sum?.short?' short':sum&&!sum.short&&sum.over?' over':''),role:'gridcell'},total(line),own&&sum?.old?waiting(own,key):null);
     if(lastHead==='Hours')last.dataset.hours=String(line.units.reduce((a,u)=>a+hoursOf(u),0));
     else if(byPerson)last.dataset.duties=String(line.units.length);
     else if(own)tally(last,own);

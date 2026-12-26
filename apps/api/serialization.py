@@ -23,7 +23,7 @@ from packages.domain.input_manifest import digest
 
 
 CHECK_SUMMARY = ('valid', 'error_count', 'warning_count', 'evaluated_at', 'fingerprint', 'engine_version', 'scope',
-                 'stale_since', 'stale_shift_ids')
+                 'stale_since', 'stale_shift_ids', 'counted_shift_ids')
 # What the page draws of a score (score.ts: the pill and "Why this score"). The rest, every lost point and rule weight,
 # grows with the rota; it stays on the rota's own check.
 SCORE_SUMMARY = ('score', 'uncapped_score', 'blocking_count', 'publishable', 'gate', 'components', 'why')

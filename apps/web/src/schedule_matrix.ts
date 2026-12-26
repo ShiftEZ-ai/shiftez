@@ -3,8 +3,9 @@
 import {el,formatDate,formatTime,groupToggle,LEGEND_ORDER,plural} from './dom.js';
 import {markToday,markWeekend,roving,scheduleWidths} from './planner_week.js';
 import {sessionCode} from './schedule_item.js';
-import {dayHead,dayNumber,dayNumbers,factsOf,weekdayName,type LayoutBoard} from './schedule_layout.js';
-import {dressSessions,markPublished,outsideDraft} from './schedule_dress.js';
+import {dayHead,dayNumber,dayNumbers,factsOf,lockOf,lockWords,waitOf,waitWords,weekdayName,type LayoutBoard} from './schedule_layout.js';
+import {dayIssues,dressSessions,markMore,markAround} from './schedule_dress.js';
+import {carryIssues} from './issue_marker.js';
 import {sessionPeople} from './schedule_people.js';
 import {iconTile} from './wb_grid.js';
 import {wbIcon} from './wb_icons.js';
@@ -25,7 +26,7 @@ export function matrixLayout(host:HTMLElement,b:LayoutBoard,o:MatrixOptions):voi
   const coded:LayoutBoard=v.cells==='codes'?{...b,name:code}:b;
   const grid=el('planner-scroll-box',{class:'wk-grid mx-grid',role:'grid','aria-label':`${wbDim(rows).many} by ${o.columns[0]?.day?'day':'column'}`});
   grid.style.setProperty('--days',String(Math.max(1,o.columns.length)));
-  const shade=<E extends Element>(n:E,c:MatrixColumn)=>{if(c.weekend&&b.shadeWeekends){n.classList.add('weekend');markWeekend(b.legend,n);}if(c.today){n.classList.add('today');markToday(b.legend,n);}if(c.day&&outsideDraft(b,c.day))markPublished(b.legend,n as unknown as HTMLElement);return n;};
+  const shade=<E extends Element>(n:E,c:MatrixColumn)=>{if(c.weekend&&b.shadeWeekends){n.classList.add('weekend');markWeekend(b.legend,n);}if(c.today){n.classList.add('today');markToday(b.legend,n);}if(c.day)markAround(b,n,c.day);return n;};
   const corner=el('div',{class:'wk-corner',role:'columnheader'},[v.group==='none'?'':wbDim(v.group).label,then?wbDim(then).label:'',wbDim(rows).label].filter(Boolean).join(' · '));
   const columnIcon=(c:MatrixColumn)=>{const icon=c.day||c.sub!==undefined?null:dims.icon(v.columns as WbDim,c.key);return icon?iconTile(icon,dims.hue(v.columns as WbDim,c.key)):null;};
   const inColumn=(list:readonly Row[],c:MatrixColumn)=>list.filter(s=>columns(s).includes(c.key));
@@ -44,15 +45,16 @@ export function matrixLayout(host:HTMLElement,b:LayoutBoard,o:MatrixOptions):voi
     const personal=at.length>0||byColumn,who=personal?about(s,at,column):null,time=formatTime(s.start,b.zone),type=b.duty(s),own=rows==='person',day=facts.of(s).day,
       // A column that is not a day (a weekday of several weeks, a rank) says which day each one is.
       when=o.columns[0]?.day?time:`${weekdayName(day)} ${dayNumber(day)} ${time}`;
-    const label=`${type.name}, ${formatDate(day,b.zone)} ${time}–${formatTime(s.end,b.zone)}`;
+    const label=`${type.name}, ${formatDate(day,b.zone)} ${time}–${formatTime(s.end,b.zone)}${[lockWords(b,[s]),facts.of(s).old?waitWords(b,1):''].filter(Boolean).map(w=>', '+w).join('')}`;
     // One person's row names the duty; every other row names the people, after the duty's time.
     const open=el('button',{type:'button',class:own?`mx-duty duty-${b.tint(s)}`:'mx-time','data-details':'session:'+s.id,'aria-label':label,...(b.hooks?{'data-ctip':label}:{'data-tip':label})},
       ...(own?[type.icon(),el('span',{class:'truncate'},v.cells==='codes'?sessionCode(b.ctx,s):type.name),o.columns[0]?.day?null:el('small',{},`${weekdayName(day)} ${dayNumber(day)}`)]:[when]));
     open.addEventListener('click',()=>b.open('session',String(s.id)));
-    if(own&&at.some(([d,k])=>d==='person'&&k))dressSessions(b,open,[s],{person:at.find(([d])=>d==='person')![1],cell:false});else dressSessions(b,open,[s],{cell:false});
+    const person=own&&at.find(([d,k])=>d==='person'&&k)?.[1];
+    if(person){dressSessions(b,open,[s],{person,cell:false});if(b.hooks)carryIssues(open,dayIssues(b,[s],person),{title:b.fullName(person),key:b.legend});}else dressSessions(b,open,[s],{cell:false});
     // A row of one person's value cannot hold the session's open places: they belong to nobody yet.
     const names=own?[]:who?sessionPeople(coded,{...s,participants:who} as Row,{teams:false,gaps:at.some(([,key])=>key===''),still:o.still}):sessionPeople(coded,s,{limit:o.still?undefined:v.teamRows,still:o.still});
-    return b.legend.mark(el('div',{class:'mx-item'+(facts.of(s).state==='closed'?' closed':'')+(s.context?' wl-ctx':''),'data-session':String(s.id)},rows==='duty'||rows==='time'?null:open,...names,!names.length&&(rows==='duty'||rows==='time')?open:null),
+    return b.legend.mark(el('div',{class:'mx-item'+(facts.of(s).state==='closed'?' closed':'')+(s.context?' wl-ctx':''),'data-session':String(s.id)},rows==='duty'||rows==='time'?null:open,...names,!names.length&&(rows==='duty'||rows==='time')?open:null,lockOf(b,[s]),waitOf(b,[s])),
       'c:'+type.key,el('span',{class:'wl-ico duty-'+type.hue,'aria-hidden':'true'},type.icon()||''),type.name,LEGEND_ORDER.colour);
   }
   /** How many of a cell or a heading: places filled of those needed, or, for people's own values, their duties. An open
@@ -60,7 +62,7 @@ export function matrixLayout(host:HTMLElement,b:LayoutBoard,o:MatrixOptions):voi
   function count(list:readonly Row[],at:Scope,c:MatrixColumn,name:string):HTMLElement{
     const personal=at.length>0||byColumn,nobody=at.some(([dim,key])=>key===''&&OPEN_NAMED.has(dim)),own=personal?list.reduce((sum,s)=>sum+about(s,at,c.key).length,0):0,open=nobody?list.reduce((sum,s)=>sum+dims.openOf(s),0):0;
     const words=!personal?`${tally(list)} places filled`:[own||!open?plural(own,'duty','duties'):'',open?plural(open,'open place','open places'):''].filter(Boolean).join(', ');
-    return el('span',{class:'wg-sum '+((personal?open:short(list))?'short':'ok'),role:'img','aria-label':`${name}, ${c.label}: ${words}`},personal?String(own+open):tally(list));
+    return el('span',{class:'wg-sum '+((personal?open:short(list))?'short':'ok'),role:'img','aria-label':[`${name}, ${c.label}: ${words}`,waitWords(b,list)].filter(Boolean).join(', ')},personal?String(own+open):tally(list),waitOf(b,list));
   }
   const limit=o.still?Infinity:o.limit??12;
   function cell(list:Row[],at:Scope,c:MatrixColumn,name:string):HTMLElement{
@@ -69,6 +71,7 @@ export function matrixLayout(host:HTMLElement,b:LayoutBoard,o:MatrixOptions):voi
     if(v.cells==='counts'){n.classList.add('wk-sum');n.append(count(here,at,c,name));return n;}
     n.append(...here.slice(0,limit).map(s=>item(s,at,c.key)));
     if(here.length>limit){const more=el('button',{type:'button',class:'pchip more'},`+${here.length-limit}`);more.setAttribute('aria-label',`${plural(here.length-limit,'more session')} in ${name}, ${c.label}`);
+      markMore(b,more,here.slice(limit),`${name}, ${c.label}`,personal&&!nobody?s=>about(s,at,c.key).map(p=>String(p.person_id)):undefined);
       more.addEventListener('click',()=>{const from=n.children.length-1;more.remove();n.append(...here.slice(limit).map(s=>item(s,at,c.key)));n.children[from]?.querySelector('button')?.focus();});n.append(more);}
     return n;
   }

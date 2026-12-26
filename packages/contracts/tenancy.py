@@ -359,7 +359,6 @@ CACHES = {
     "web/src/planner_people:rotationCache": scoped("departments"),
     "web/src/planner_week:ruleCache": scoped("workspaces"),
     "web/src/planner_why:cache": scoped("workspaces"),
-    "web/src/schedule:coverCache": scoped("workspaces"),
     "web/src/table_view:viewCache": scoped("table_views"),
     "web/public/assets/sw:SHELL": platform("Public application shell"),
     "api/oidc:_JWKS_CACHE": platform("Sign-in verification keys"),

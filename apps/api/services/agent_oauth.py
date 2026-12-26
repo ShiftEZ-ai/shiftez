@@ -122,12 +122,15 @@ def _consenting(db, actor):
 def _consent(db, consent_id, actor, *, decide=False):
     moment = m.now()
     S = m.AgentConsent
-    owner = S.session_id == actor.session_id
+    session_owner = S.session_id == actor.session_id
     if not decide:
-        owner = or_(owner, S.session_id.is_(None))
+        session_owner = or_(session_owner, S.session_id.is_(None))
     fields = {"used_at": moment} if decide else {"session_id": actor.session_id}
-    consent = db.scalar(update(S).where(S.id == consent_id, S.expires_at > moment,
-                         S.used_at.is_(None), owner).values(**fields).returning(S))
+    consent = db.scalar(update(S).where(
+        S.id == consent_id, S.expires_at > moment, S.used_at.is_(None),
+        S.organisation_id == actor.organisation_id, S.department_id == actor.department_id,
+        S.identity_id == actor.identity_id, session_owner,
+    ).values(**fields).returning(S))
     require(consent is not None, "AGENT_CONSENT_EXPIRED", "This connection request has expired or is not available", 404)
     return consent
 
@@ -238,7 +241,8 @@ def register(app, actor_for, admit_before_writer, peer_key):
                 prune_expired_consents(db, moment, batch=1)
                 consent = m.AgentConsent(client_id=client.id, redirect_uri=redirect, resource=resource_url(settings),
                                          scopes=list(scopes), challenge=values["code_challenge"], state=values.get("state"),
-                                         expires_at=moment + _CONSENT_TTL)
+                                         organisation_id=actor.organisation_id, department_id=actor.department_id,
+                                         identity_id=actor.identity_id, expires_at=moment + _CONSENT_TTL)
                 db.add(consent)
                 db.flush()
                 location = "/" + CONSENT_HASH + "/" + consent.id

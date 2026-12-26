@@ -128,8 +128,9 @@ def end_sessions(db, identity_id, keep=None, *, actor=None, correlation_id=None,
         return counted  # agents and other sign-in methods keep their own access
     # A retained browser session may start a new connection after revocation. Its pending approvals end here.
     session_ids = select(m.Session.id).where(m.Session.identity_id == identity_id)
-    db.execute(update(m.AgentConsent).where(m.AgentConsent.session_id.in_(session_ids),
-               m.AgentConsent.used_at.is_(None), m.AgentConsent.expires_at > moment).values(used_at=moment))
+    db.execute(update(m.AgentConsent).where(
+        or_(m.AgentConsent.session_id.in_(session_ids), m.AgentConsent.identity_id == identity_id),
+        m.AgentConsent.used_at.is_(None), m.AgentConsent.expires_at > moment).values(used_at=moment))
     revoke_identity_grants(db, identity_id, actor=actor, correlation_id=correlation_id)
     return counted
 

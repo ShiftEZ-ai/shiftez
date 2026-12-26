@@ -84,11 +84,9 @@ def _matching_policies(data, finding):
     line = detail.get('line')
     slot = detail.get('slot')
     if line is not None or slot is not None:
-        exact = [p for p in matched
-                 if (line is None or (p.get('template_line') or {}).get('line') == line)
-                 and (slot is None or (p.get('template_line') or {}).get('slot') == slot)]
-        if exact:
-            return exact
+        return [p for p in matched
+                if (line is None or (p.get('template_line') or {}).get('line') == line)
+                and (slot is None or (p.get('template_line') or {}).get('slot') == slot)]
     return matched
 
 

@@ -1808,7 +1808,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         # intentionally skip this expensive path but cannot certify lead/cover safety.
         can_offer_override = (status == 'blocked' and prohibits_override is not None
                               and not any(prohibits_override(pid, f) for f in new))
-        if qualification_reasons or trainee or can_offer_override or status != 'blocked' and (not best or status == 'ok' or cover):
+        if exclusion_reasons or qualification_reasons or trainee or can_offer_override or status != 'blocked' and (not best or status == 'ok' or cover):
             covered_baseline = with_person_baseline(safety_baseline(), pid, mine)
             full = {'policies': index['fast']['policies'], '_active_policies': index['fast']['policies'],
                     '_counted_policies': index['fast']['_counted_policies'], 'skip_coverage': False,

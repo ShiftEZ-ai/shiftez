@@ -42322,7 +42322,8 @@
         "description": "A rule grouped in the Rules explained view.",
         "properties": {
           "rule_id": {
-            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "maxLength": 160,
+            "minLength": 1,
             "title": "Rule Id",
             "type": "string"
           },
@@ -43317,7 +43318,8 @@
     "description": "A rule grouped in the Rules explained view.",
     "properties": {
       "rule_id": {
-        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "maxLength": 160,
+        "minLength": 1,
         "title": "Rule Id",
         "type": "string"
       },

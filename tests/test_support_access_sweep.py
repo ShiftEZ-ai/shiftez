@@ -10,7 +10,7 @@ from .api_refusal_sweep import ATTEMPT_RECORDS, RECEIPTS, changed, headers, prep
 from .api_route_cases import ROUTES
 from .api_security_support import END, LOCAL_LEAVE_REASON, PEER_LEAVE_REASON, START, enumerate_routes, seed_security_world, text_body
 from .test_api_get_role_privacy_sweep import GET_EXPECTATIONS, PUBLIC_ROUTES, _dynamic_params, _resolve_path
-from .test_events import event, event_type, occurrences
+from .test_events import definition, event, event_type, input_of, occurrences, value
 from .test_organisation_isolation import OTHER, tenants  # noqa: F401
 from .test_postgres_roles import runtime  # noqa: F401
 
@@ -24,6 +24,11 @@ EVENT_TYPE_LISTS = {"/api/event-types", "/api/catalogues", "/api/bulk/collection
 # An event for one person, such as a meeting after sick leave.
 PRIVATE = {name: f"SYNTHETIC_PRIVATE_EVENT_{name.upper()}_29w" for name in ("heading", "description", "place")}
 PRIVATE_TYPE = "SYNTHETIC_PRIVATE_EVENT_TYPE_29w"
+PRIVATE_DETAILS = (PRIVATE["description"], PRIVATE["place"])
+# It blocks duties, so whoever reads a check or a person's timeline reads its title there. The approval question says so.
+TITLE_READS = {"/api/people/{person_id}/timeline", "/api/timeline", "/api/publications/{publication_id}/coverage"} | {
+    "/api/workspaces/{workspace_id}/" + part for part in ("fix-list", "fix-list/export", "rule-map", "rules-explained", "score-review",
+                                                         "shifts/{shift_id}/rules", "summary")}
 LEAVE_TYPE_LISTS = {"/api/leave-types", "/api/catalogues", "/api/bulk/collections"}
 
 
@@ -110,6 +115,15 @@ def type_reasons(h, owner, person):
         db.add(m.RoleBinding(identity_id=colleague.id, department_id=h.seed["department_id"], role="staff", starts_on=date(2020, 1, 1)))
     h.command("staff", "swap.offer", {"kind": "give", "publication_id": publication, "assignment_id": shift["participants"][0]["id"],
         "expires_at": (m.now() + timedelta(hours=6)).isoformat(), "reason": why("swap.offer")})
+    # Adding, changing and cancelling a whole event, and adding an announcement: the forms ask what changed.
+    def catalogued(kind, value, reason, row=None):
+        return h.command("coordinator", "catalogue.update" if row else "catalogue.create", {"catalogue": kind, "value": value, "reason": why(reason)},
+                         *((row["id"], row["revision"]) if row else ()))["record"]
+    kind_of_event = event_type(h, name="Synthetic later type")
+    row = catalogued("events", value(kind_of_event), "catalogue.create")
+    catalogued("events", input_of(definition(h, row), cancelled=True), "catalogue.update", row)
+    catalogued("department_content", {"name": "Synthetic notice", "description": "Synthetic notice", "starts_on": "2020-01-01",
+                                      "audience": {"everyone": True}, "notify": False}, "catalogue.create.notice")
     # An answer on an event for one person: the web app sends a fixed text, another client can send any.
     occurrence, = [row for row in occurrences(h) if row["data"]["heading"] == PRIVATE["heading"]]
     h.command("staff", "event.rsvp", {"response": "not_going", "reason": why("event.rsvp")}, occurrence["id"], occurrence["revision"])
@@ -136,7 +150,8 @@ def test_no_read_tells_support_what_the_approval_leaves_out(tenants):  # noqa: F
         assert for_all
         for occurrence in for_all:
             occurrence.data = {**occurrence.data, "audience": {"everyone": True}, "format": "online", "url": JOIN}
-    event(h, event_type(h, name=PRIVATE_TYPE, rsvp=True), **PRIVATE, audience={"person_ids": [h.seed["people"][0]]})
+    # On a duty of that person, so that every check names it.
+    event(h, event_type(h, name=PRIVATE_TYPE, rsvp=True, blocks_duties=True), **PRIVATE, audience={"person_ids": [h.seed["people"][0]]})
     typed = type_reasons(h, owner, h.seed["people"][1])
     auditor, support = h.client("auditor"), h.client(OPERATOR)
     into_support(owner, h.seed)
@@ -151,9 +166,10 @@ def test_no_read_tells_support_what_the_approval_leaves_out(tenants):  # noqa: F
         if spec.expected_status("auditor") != 200:
             continue
         address, params = _resolve_path(path, world, spec), {**spec.params, **_dynamic_params(world, path)}
-        secrets = (LOCAL_LEAVE_REASON, PEER_LEAVE_REASON, f'"absence_category":"{CATEGORY}"', *typed.values(), CHOSEN, REFUSED, JOIN, *PRIVATE.values(),
+        secrets = (LOCAL_LEAVE_REASON, PEER_LEAVE_REASON, f'"absence_category":"{CATEGORY}"', *typed.values(), CHOSEN, REFUSED, JOIN, *PRIVATE_DETAILS,
                    *(() if path in EVENT_TYPE_LISTS else (PRIVATE_TYPE,)), *(() if path in LEAVE_TYPE_LISTS else (LEAVE_TYPE, type_id)))
         shown = text_body(auditor.get(address, params=params))
+        secrets += () if path in TITLE_READS else (PRIVATE["heading"],)
         told |= {secret for secret in secrets if secret in shown}
         reply = support.get(address, params=params)
         if reply.status_code != 200:
@@ -168,5 +184,6 @@ def test_no_read_tells_support_what_the_approval_leaves_out(tenants):  # noqa: F
                 problems.append(f"{path} {search}: the auditor no longer finds the reason of {command}")
             if hidden != text_body(nothing):
                 problems.append(f"{path} {search}: a search tells support that the words of {command} are there")
-    assert told >= {LEAVE_TYPE, PEER_LEAVE_REASON, *typed.values(), CHOSEN, REFUSED, JOIN, *PRIVATE.values(), PRIVATE_TYPE}, "the auditor reads them, so this test can fail"
+    assert PRIVATE["heading"] in text_body(support.get("/api/timeline", params={**GET_EXPECTATIONS["/api/timeline"].params, **_dynamic_params(world, "/api/timeline")}))
+    assert told >= {LEAVE_TYPE, PEER_LEAVE_REASON, *typed.values(), CHOSEN, REFUSED, JOIN, *PRIVATE_DETAILS, PRIVATE_TYPE, PRIVATE["heading"]}, "the auditor reads them, so this test can fail"
     assert not problems, "\n".join(problems)

@@ -761,13 +761,16 @@ def expand(query, run_id):
 
 # What somebody types while recording, deciding or covering an absence can say why the person is away. So can a swap
 # note, which the swap form promises only to the colleague and the reviewers, and the reason of an event's answer or change.
+# Adding or changing an event or an announcement is a catalogue command, so its entry is told by the catalogue it names.
 ABSENCE_REASON_ACTIONS = ('availability.', 'availability_pattern.', 'request.', 'absence_report.', 'publication.change', 'swap.',
                           'bulk.', 'event.')
+ABSENCE_REASON_CATALOGUES = ('events', 'department_content')
 
 
 def tells_why_away(event):
     """An entry whose typed reason may say why somebody is away. Every change of a bulk change carries the same text."""
     return or_(event.detail['batch_id'].as_string().is_not(None),
+               event.detail['catalogue'].as_string().in_(ABSENCE_REASON_CATALOGUES),
                *(event.action.startswith(prefix, autoescape=True) for prefix in ABSENCE_REASON_ACTIONS))
 
 

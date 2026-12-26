@@ -7761,7 +7761,8 @@ class ExplainedPersonBinding(Schema):
 
 class ExplainedRule(Schema):
     """A rule grouped in the Rules explained view."""
-    rule_id: ID
+    # An event that blocks duties binds as a rule too, and its id names the event, the department and the part.
+    rule_id: str = Field(min_length=1, max_length=160)
     title: str
     question_group: str
     level: Literal['mandatory', 'advisory']

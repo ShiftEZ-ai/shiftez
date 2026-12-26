@@ -218,13 +218,26 @@ def test_an_open_search_closes_and_works_again_afterwards(browser, live_server, 
 REFUSED = {'error': {'code': 'SESSION_EXPIRED', 'message': 'ended'}}
 
 
+def refuse_reads(page, renew):
+    """Every read is refused, from when `renew` has changed the session's key: refused before that, the session has ended."""
+    reads, early, changed = re.compile('/api/'), [], []
+
+    def refuse(route):
+        route.fulfill(status=401, json=REFUSED)
+    page.route(reads, lambda route: refuse(route) if changed else early.append(route))
+    renew()
+    changed.append(True)
+    for route in early:
+        refuse(route)
+    return reads
+
+
 def unchecked(page, renew, late=False):
     """Every read is refused and nothing can be asked about the session, whose key `renew` has changed; `again` ends that.
     `late`: the question gets its answer, but only then."""
-    reads, asked = re.compile('/api/'), []
-    page.route(reads, lambda route: route.fulfill(status=401, json=REFUSED))
+    asked = []
     page.route('**/auth/session', lambda route: (asked.append(route), late or route.abort()))
-    renew()
+    reads = refuse_reads(page, renew)
     page.evaluate("window.dispatchEvent(new Event('online'))")
     wait_until(page, lambda: asked, 'the session was not asked about')
     shade = page.locator(SHADE)
@@ -421,12 +434,11 @@ def test_the_page_is_covered_again_when_the_session_stays_in_doubt(browser, live
             else:
                 route.abort()
         again()
-        asks, reads = re.compile('/auth/session$'), re.compile('/api/')
+        asks = re.compile('/auth/session$')
         page.route(asks, question)
         expect(shade).to_have_count(0, timeout=90_000)  # a question without an answer ends after a minute
         assert asked[-1]  # that question was asked, and nobody answered
-        page.route(reads, lambda route: route.fulfill(status=401, json=REFUSED))
-        renewed(page)
+        reads = refuse_reads(page, lambda: renewed(page))
         if session == 'ended':
             end_sessions(h, page)
         page.evaluate("window.dispatchEvent(new Event('online'))")

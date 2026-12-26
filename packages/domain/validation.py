@@ -402,7 +402,8 @@ def supervision_scope(supervision):
 
 
 def draft_type_safety_key(shift):
-    return shift["id"], shift["assignment_type_id"], shift["type_revision"]
+    """Text, because a job stores the snapshot as JSON, whose keys are text."""
+    return f'{shift["id"]} {shift["assignment_type_id"]} {shift["type_revision"]}'
 
 
 def prepare_draft_type_safety(data, shifts):
@@ -436,7 +437,7 @@ def prepare_draft_type_safety(data, shifts):
         effective = current if operational else issued
         for source in ([issued] if operational else []) + sources:
             effective = effective_issued_definition(effective, source, draft=True)
-        prepared[draft_type_safety_key(shift)] = (effective, len(scopes) > 1)
+        prepared[draft_type_safety_key(shift)] = [effective, len(scopes) > 1]  # a list, as it is read back
     return prepared
 
 
@@ -2185,11 +2186,7 @@ INELIGIBLE_DUTY_MESSAGE = 'Active membership, allowed category and service eligi
 def attendance_blockers(data, shift, definition, person_id, a, b):
     """Safe to recite for one booked interval, without private absence details."""
     if not qualified(data, person_id, shift, definition, a, b):
-        failures = qualification_failures(data, person_id, shift, definition, a, b)
-        message = (s.FINDING_MESSAGES['PROGRAMME_MISSING']
-                   if any(f.get('code') == 'PROGRAMME_MISSING' for f in failures)
-                   else INELIGIBLE_DUTY_MESSAGE)
-        yield 'NOT_ELIGIBLE', message, a, b
+        yield 'NOT_ELIGIBLE', INELIGIBLE_DUTY_MESSAGE, a, b
     if rotation_blocks(data, person_id, a, b):
         yield 'EXTERNAL_ROTATION', 'An away rotation makes this person unavailable to the department', a, b
     for _, lo, hi in unavailability_overlaps(data, person_id, a, b):

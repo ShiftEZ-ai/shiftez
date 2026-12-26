@@ -172,6 +172,25 @@ def test_staff_are_not_offered_an_empty_filter(browser, live_server, h):
         context.close()
 
 
+def test_a_link_to_the_week_opens_the_week_after_any_other_layout(browser, live_server, h):
+    """Staff have no tab of their own for these layouts: Week shows them until a link asks for the week again."""
+    from .test_browser_schedule import at
+    rota = h.shift(h.workspace('Synthetic duties'), *at(5), people=h.seed['people'][:2])['workspace']
+    h.publish(h.lifecycle(rota, 'validate')['workspace'])
+    context, page = sign_in(browser, live_server, 'staff', {'width': 1440, 'height': 900})
+    try:
+        chosen, times = page.locator('.wb-bar [role=tab][aria-selected=true]'), page.locator('#schedule-view').get_by_text('08:00')
+        for route, open_tab in (('people', 'week'), ('week', 'week'), ('coverage', 'week'), ('month', 'month'), ('week', 'week'), ('timeline', 'week'), ('week', 'week')):
+            show(page, f'schedule/{route}/2026-10-05?look=new')
+            expect(chosen).to_have_attribute('data-tab', open_tab)
+            if route == 'week':
+                expect(times.first).to_be_visible()
+                assert page.evaluate(VIEW, 'view.layout') == 'grid'
+                assert page.evaluate(VIEW, 'dirty') is False
+    finally:
+        context.close()
+
+
 def test_a_link_opened_while_the_first_view_still_loads_is_followed(browser, live_server, h):
     from .test_browser_schedule import october
     _, d = october(h)

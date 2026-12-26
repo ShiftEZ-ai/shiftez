@@ -180,7 +180,10 @@ export const placesOf=(type:Row|undefined)=>Math.max(0,...((type?.definition?.re
 const part=(title:string,description:string,...children:Node[])=>el('section',{class:'form-section'},el('div',{class:'form-section-head'},el('h3',{},title),description?helpButton('About '+title,description,'field-help'):''),el('div',{class:'form-grid'},...children));
 
 function customFieldsBuilder(initial:CustomField[]=[]){
-  const body=el('div',{class:'span-2'}),rows:{node:HTMLElement;read:()=>CustomField}[]=[];
+  const body=el('div',{class:'span-2'}),rows:{node:HTMLElement;read:()=>CustomField;is:()=>Pick<CustomField,'key'|'kind'>}[]=[];
+  /** What was typed, as the kind of value the field it is compared with holds; the server refuses what does not fit. */
+  const typed=(key:string,words:string):string|boolean|number=>{const kind=rows.map(r=>r.is()).find(f=>f.key===key)?.kind,word=words.trim();
+    return kind==='number'&&word!==''&&!Number.isNaN(Number(word))?Number(word):kind==='boolean'&&['true','false'].includes(word)?word==='true':words;};
   function add(value?:CustomField){
     const key=field('Field key','text',value?.key||'',{required:true,pattern:'[a-z][a-z0-9_]{0,39}',placeholder:'review_reference'});
     const label=field('Field label','text',value?.label||'',{required:true,maxlength:160});
@@ -195,11 +198,11 @@ function customFieldsBuilder(initial:CustomField[]=[]){
     const node=el('div',{class:'nested-card'},el('div',{class:'mini-grid'},key.wrap,label.wrap,kind.wrap,visibility.wrap,minimum.wrap,maximum.wrap),choices.wrap,help.wrap,el('div',{class:'check-grid'},required.wrap,exported.wrap),el('div',{role:'group','aria-label':'Conditional requirement'},el('p',{class:'dt-pop-label'},'Conditional requirement'),el('div',{class:'mini-grid'},condition.wrap,equals.wrap)));
     function update(){const numeric=kind.input.value==='number';minimum.input.disabled=!numeric;maximum.input.disabled=!numeric;choices.input.disabled=!['choice','multi_choice'].includes(kind.input.value);}
     kind.input.addEventListener('change',update);update();
-    const row={node,read:():CustomField=>{
+    const row={node,is:()=>({key:key.input.value,kind:kind.input.value as CustomField['kind']}),read:():CustomField=>{
       const result:CustomField={key:key.input.value,label:label.input.value,kind:kind.input.value as CustomField['kind'],required:required.input.checked,export:exported.input.checked,visibility:visibility.input.value as 'staff'|'planners',help_text:help.input.value,
         options:['choice','multi_choice'].includes(kind.input.value)?choices.input.value.split('\n').map(v=>v.trim()).filter(Boolean):[],
         minimum:kind.input.value==='number'?optionalNumber(minimum.input):null,maximum:kind.input.value==='number'?optionalNumber(maximum.input):null};
-      if(condition.input.value){let value:string|boolean|number=equals.input.value;if(value==='true'||value==='false')value=value==='true';else if(value.trim()!==''&&!Number.isNaN(Number(value)))value=Number(value);result.required_when={field:condition.input.value,equals:value};}
+      if(condition.input.value)result.required_when={field:condition.input.value,equals:typed(condition.input.value,equals.input.value)};
       return result;
     }};
     rows.push(row);node.append(button('Remove field',()=>{rows.splice(rows.indexOf(row),1);node.remove();},'ghost'));body.append(node);
@@ -1463,7 +1466,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
   },'Save draft session')});
 }
 
-export function relationshipForm(ctx:Context,kind:'membership'|'eligibility'|'grant',person?:Row,granted?:()=>void){
+export function relationshipForm(ctx:Context,kind:'membership'|'eligibility'|'grant',person?:Row,saved?:()=>void){
   // The page's words (P-03): Add rank · Authorise clinics · Grant skill. The governance line stays visible: it limits
   // what the record means, so it is not cut with the other helper text.
   const titles={membership:'Add rank',eligibility:'Authorise clinics',grant:'Grant skill'};
@@ -1486,6 +1489,7 @@ export function relationshipForm(ctx:Context,kind:'membership'|'eligibility'|'gr
     // Scheduling requires a current rank (department membership) as well as clinic eligibility: surface it only when missing.
     const rankHint=kind==='eligibility'?el('div',{class:'span-2'}):null;
     if(rankHint){
+      // Add rank opens over this form, which keeps what is chosen here and reads the rank once it is saved.
       const syncRankHint=()=>{
         rankHint.replaceChildren();
         const missingRanks=missingSetup(ctx,'categories','People also need a current rank (department membership) before they can be scheduled.');
@@ -1496,7 +1500,7 @@ export function relationshipForm(ctx:Context,kind:'membership'|'eligibility'|'gr
         const ranked=Boolean((target?.current_category_ids||[]).length||all(ctx,'memberships').some(m=>m.person_id===pid&&activeOn(m,day)));
         if(ranked){rankHint.hidden=true;return;}
         const line=el('p',{class:'hint missing-setup',role:'status'},'This person has no current rank (department membership) yet — they also need a rank before they can be scheduled. ');
-        if(ctx.permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR))line.append(button('Add rank',()=>{const d=line.closest('dialog');d?.close();d?.remove();relationshipForm(ctx,'membership',target);},'link-button'));
+        if(ctx.permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR))line.append(formButton('Add rank',()=>relationshipForm(ctx,'membership',target,syncRankHint),'link-button'));
         rankHint.hidden=false;rankHint.append(line);
       };
       if(!person)who.input.addEventListener('change',syncRankHint);
@@ -1512,9 +1516,9 @@ export function relationshipForm(ctx:Context,kind:'membership'|'eligibility'|'gr
     // Claim the command's Undo immediately. formInto closes on the receipt, before any follow-up read.
     if(kind==='grant'){
       refreshAfterSave(form,ctx,'Saved. Could not refresh the person’s records. ');
-      // On the receipt only, after the dialog closes and the independent refresh starts.
-      if(granted)form.addEventListener('rota-form-saved',()=>queueMicrotask(granted),{once:true});
     }
+    // On the receipt only, after the dialog closes (a grant: and its independent refresh starts).
+    if(saved)form.addEventListener('rota-form-saved',()=>queueMicrotask(saved),{once:true});
     return async()=>{if(none)throw new Error(`Set up ${kind==='grant'?'skills':'ranks'} first.`);
       const done=await command<Impacts>(kind+'.create',{person_id:who.input.value,[kind==='membership'?'category_id':'capability_id']:category.input.value,starts_on:dateValue(start.input),ends_on:dateValue(end.input)||null,...(kind==='grant'?{service_id:service.input.value||null,evidence:evidence.input.value}:{})});
       if(kind==='grant')notifyPublishedImpact(said.grant,done,'grant',ctx.me.organisation.timezone);

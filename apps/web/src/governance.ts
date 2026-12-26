@@ -373,6 +373,7 @@ export function approvalDialog(ctx:Context,data:WorkspaceData,summary:(form:HTML
       // under a self-approval permission still needs a genuine reason.
       const self=data.reviewer_involved??[w.created_by,w.last_edited_by].includes(ctx.me.identity_id);
       const reason=self?reasonField():area('Note','',2);if(!self){reason.input.maxLength=500;reason.input.placeholder='Optional';}
+      reason.input.dataset.answer='note';delegation.input.dataset.answer='authority';
       // ME-26/27: what is being approved is the summary the Publish dialog shows (the rota's Fix list, what an amendment
       // changes, the submit note), so its counts are causes everywhere; a published change adds that its check is scoped.
       const v=w.validation,scoped=v?.scope==='swap'||v?.scope==='published_changes',swap=v?.scope==='swap'||!!data.swap_id;

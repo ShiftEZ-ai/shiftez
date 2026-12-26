@@ -604,7 +604,7 @@ def test_every_popover_close_gives_focus_back_through_the_one_return_path():
     region = _body(DOM_TS, 'function focusRegion(')
     assert 'document.body' not in region and "querySelector<HTMLElement>('#main')" in region
     # No second close path for a popover: its unsaved-changes guard closes through the same close().
-    assert 'guard(panel, close, true)' in popover
+    assert 'guard(panel, close, !options.edits)' in popover
 
 
 def test_status_indicators_are_not_tab_stops():

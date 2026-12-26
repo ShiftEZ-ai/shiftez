@@ -3543,10 +3543,18 @@ def replace_participants(db, shift_ids, replacements):
 
 def refusal_details(findings):
     """The planner needs the clash, never the whole score, coverage or diagnostic graph."""
+    qualification_codes = {'MEMBERSHIP_MISSING', 'RANK_NOT_ALLOWED', 'ELIGIBILITY_MISSING', 'PROGRAMME_MISSING'}
+    errors = [row for row in findings if row.get('severity') == 'error']
+    programme_keys = {(row.get('person_id'), row.get('shift_id')) for row in errors
+                      if row.get('code') == 'PROGRAMME_MISSING'}
+    errors = [row for row in errors if not (
+        (row.get('person_id'), row.get('shift_id')) in programme_keys
+        and row.get('code') in qualification_codes - {'PROGRAMME_MISSING'})]
     return {'findings': [{key: row[key] for key in (
-        'code', 'message', 'severity', 'person_id', 'shift_id', 'start', 'end',
+        'code', 'severity', 'person_id', 'shift_id', 'start', 'end',
         'record_id', 'availability_id', 'rotation_id', 'rule_id') if key in row}
-        for row in findings if row.get('severity') == 'error']}
+        | {'message': s.FINDING_MESSAGES.get(row.get('code'), row.get('message', ''))}
+        for row in errors]}
 
 
 def swap(db, actor, command):
@@ -4575,12 +4583,13 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         rule_changes = recorded(compare(db, workspace, checked=used_rules(acquired['policies'])))
         focus = set(acquired['focus_ids'])
         own = [row for row in acquired['shifts'] if row['id'] in focus]
-        from .published_changes import change_list, draft_changes, materialize_absences, on_published
+        from .carried_changes import waiting
+        from .published_changes import change_list, materialize_absences, on_published
         change_row = change_list(db, workspace.base_publication_id) if workspace.base_publication_id else None
         preparation = db.info.get('_planning_preparation')
         if preparation is not None and not preparation['replay']:
-            if not draft_changes(change_row):
-                # Unsent changes need successor checks later in this handler; ordinary publication has no more pure work.
+            if not waiting(change_row, workspace.id):
+                # Waiting changes need successor checks later in this handler; ordinary publication has no more pure work.
                 from .planning_preparation import RollbackPreparation
                 raise RollbackPreparation()
         workspace.validation = checked

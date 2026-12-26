@@ -33,10 +33,15 @@ export async function openSchedule(o:{planner:boolean;asked:string;state:PageSta
   /** This draw has the open view, with what its address asks for. */visited:boolean;/** The address names what must be seen (PageView.settle). `session`: one session, shown in the link's own layout. */link:{reveal:boolean;session:boolean}|null}):Promise<PageView>{
   if(page&&o.visited){page.settle();return page;}
   const later=!!opening;
-  opening??=(async()=>{const store=scheduleStore({planner:o.planner,asked:o.asked}),mine=new PageView(store,o.state,o.redraw),its=session;
+  opening??=(async()=>{const store=scheduleStore({planner:o.planner,asked:o.asked}),its=session;
     await store.ready;
+    // Loading saved views may change the open view. Attach the redraw listener only after that initial state is ready,
+    // so the first settlement is folded into this render instead of starting an unguarded second render.
+    let settling=true;
+    const mine=new PageView(store,o.state,()=>{if(!settling)o.redraw();});
     // A default opens as it was saved; without one, a link's own period and layout are shown.
     mine.settle(true,()=>o.address(!!o.link?.session||!(o.asked||store.isDefault('personal')||store.isDefault('department'))),o.link);
+    settling=false;
     if(its===session)page=mine;return mine;})().catch(e=>{opening=null;throw e;});
   const it=await opening;
   // A newer draw waited for the one that opened the view; what its own address asks for comes on top of what that chose.

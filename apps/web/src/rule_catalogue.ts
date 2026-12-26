@@ -2,7 +2,7 @@
  *  one rule per catalogue entry, its lines saying who, where, when and the numbers. The Rules list is one database
  *  (rules_tree.ts: families › rules › lines, and Needs attention); a rule's own page (#rules/<id>) is a lines database
  *  with a line editor docked beside it. Every change goes into one local draft per rule, proposed together. */
-import {alive} from './dom.js';
+import {alive,returnFocus} from './dom.js';
 import {ruleReview,openChange,runBulk} from './openers.js';
 import {probeValidity,bidi,departmentTimeZone,notifyWaiting,statusTone,disabledWhy,distinct,el,helpButton,icon,iconButton,menuItem,formatTime,area,badge,grants,ruleFacts,departmentToday,button,formButton,compact,check,confirmAction,multiPick,relabel,note,empty,field,footerStatus,legend,dateUnits,formatDate,formDialog,labelOf,notify,plural,popover,closePopover,sectionHead,select,showDialog,spanLabel,statusBadge,weekOrder,weekdayNames,armed,WEEKDAYS,type Child,type Choice,CAPABILITY,typeColour} from './dom.js';
 import {whenPageMounts,readFailed,refused,failedNote,couldntLoad,unavailableNote,roleLabel} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
@@ -1018,7 +1018,7 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
         throw err;});rememberProposed(String(record.id),e,draft);discardDraft(e.id);o.setLeave?.(null);
       notify(`Proposed; ${e.name} applies once another authorised person approves it.`);
       // Accepted: the dialog closes, and the rule behind it waits, out of reach, until it is read again.
-      if(o.bench){target.inert=true;target.setAttribute('aria-busy','true');void refresh().catch(err=>{target.inert=false;target.removeAttribute('aria-busy');if(!sessionChanged(err))notify((err as Error).message,'error',undefined,err);});}else await refresh();},'Propose',intro);
+      if(o.bench){target.inert=true;target.setAttribute('aria-busy','true');void refresh().then(toWaiting).catch(err=>{target.inert=false;target.removeAttribute('aria-busy');if(!sessionChanged(err))notify((err as Error).message,'error',undefined,err);});}else await refresh();},'Propose',intro);
   }
 }
 /** The server's equivalent conversion of duty types' own lead settings (POST …/team_leads/check with a date). */
@@ -1624,9 +1624,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         const days=daysEditor(w),valid=validEditor(w),noteField=area('Note',initialNote,2);noteField.input.maxLength=500;
         for(const b of [...days.node.querySelectorAll<HTMLButtonElement>('button')])b.disabled=!s.editable;noteField.input.readOnly=!s.editable;
         const dates=[...valid.node.querySelectorAll<HTMLInputElement>('input')];for(const input of dates)input.readOnly=!s.editable;
-        // Read-only: an open end reads as words, not as an example to type.
-        if(!s.editable&&dates.length===2){dates[0].placeholder=dates[1].value?'From the start':'Always';dates[1].placeholder=dates[0].value?'Ongoing':'';
-          const arrow=valid.node.querySelector<HTMLElement>('.date-arrow');if(arrow)arrow.hidden=!dates[0].value&&!dates[1].value;}
+        if(!s.editable)datesAsWords(valid.node);
         read.push(()=>{w.weekdays=days.read();const v=valid.read();w.starts_on=v.starts_on;w.ends_on=v.ends_on;if(noteField.input.value!==initialNote)w.note=noteField.input.value;});
         function lineSettings():HTMLElement{
           const own=w.settings||{},rows=Object.entries(own).flatMap(([kind,v])=>Object.entries(v||{}).filter(([f])=>settingFields(kind,e,true).includes(f)).map(([f,x])=>({kind,f,x})));
@@ -2549,6 +2547,16 @@ function proposalNote(ctx:Context,e:Entry,names:Namer,refresh:()=>Promise<void>,
     el('div',{class:'rc-waiting-head'},el('strong',{},'Proposed change · waiting for approval'),el('span',{class:'grow'}),...actions),
     summary,table,settings||'',proposalReplaces(e,names),checked,who);
 }
+/** Two dates nobody can change here: an open end reads as words, not as an example to type. */
+function datesAsWords(node:HTMLElement){
+  const [from,to]=node.querySelectorAll<HTMLInputElement>('input'),arrow=node.querySelector<HTMLElement>('.date-arrow');if(!from||!to)return;
+  from.placeholder=to.value?'From the start':'Always';to.placeholder=from.value?'Ongoing':'';if(arrow)arrow.hidden=!from.value&&!to.value;
+}
+/** Proposed from the new page: the button that was pressed rests, so the focus goes on to what now waits, unless the person moved it meanwhile. */
+function toWaiting(){
+  const now=document.activeElement,note=document.querySelector<HTMLElement>('.wr-rule .rc-waiting');
+  if(note&&(!now||now===document.body||now.id==='main')){note.tabIndex=-1;returnFocus(null,note);}
+}
 /** B5: the approver's decision in the docked panel: what each proposed line says and how it stands against the broader
  *  line, the proposer's reason, and the effect on the drafts its dates overlap only (D6). "Approve and activate" is one
  *  step and waits while an effect is being checked; "Decline…" asks why. */
@@ -2902,6 +2910,7 @@ export function countFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,rea
   const days=field('Period days','number',w.period?.days??'',{min:1,max:366,step:1});
   const hint=el('small',{class:'hint rc-period-hint',role:'status'}),own=button('Put the maximum on a line of its own',()=>split?.(),'',{class:'link-button'});
   const {block,anchor,repeat}=countingWindowEditor({starts_on:w.period?.starts_on,ends_on:w.period?.ends_on,anchor_on:was.anchor_on,repeat:was.repeat});
+  if(!editable)datesAsWords(block.node);
   const warn=el('div',{class:'warn-text rc-count-end',role:'status'});
   warn.hidden=true;
   // Asked 300 ms after the last change; an older answer never paints over a newer one.
@@ -2931,7 +2940,8 @@ export function countFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,rea
     const calendar=k==='day'||k==='rolling'&&quota,night=measure.input.value==='scheduled_hours'?' A night counts on both days.':'';
     hint.textContent=max&&calendar?`Midnight to midnight.${night}${k==='rolling'?' Because of the minimum or target on this line.':''}`:k===ANY_24?'A night counts whole.':'';
     hint.hidden=!hint.textContent;own.hidden=!(editable&&split&&max&&k==='rolling'&&splitMaximum({...w,measure:measure.input.value as RuleLine['measure'],period:{...w.period,kind:'rolling',days:n}}));
-    days.wrap.hidden=!PERIOD_DAYS.includes(k);days.input.required=!days.wrap.hidden;block.node.hidden=k==='day'||!k;
+    days.wrap.hidden=!PERIOD_DAYS.includes(k);days.input.required=!days.wrap.hidden;
+    block.node.hidden=k==='day'||!k||!editable&&!was.starts_on&&!was.ends_on;  // for a reader, no dates are nothing to show
     anchor.wrap.hidden=k!=='fixed';repeat.wrap.hidden=!REPEATS.includes(k);};
   for(const x of [period.input,measure.input,days.input])x.addEventListener('change',()=>{sync();paintWarn();});sync();
   // Opened unchanged: the check the page already has (the rule detail's); asked afresh only after an edit.

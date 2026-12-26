@@ -127,6 +127,7 @@ def test_a_change_is_proposed_from_the_page_and_the_rule_waits_for_an_approver(b
         expect(page.locator('.wr-rule')).to_have_attribute('aria-busy', 'true')
         page.unroute('**/api/rules/catalogue?**')
         expect(page.locator('.rc-waiting')).to_contain_text('waiting for approval')
+        expect(page.locator('.rc-waiting')).to_be_focused()
         expect(page.locator('.topbar').get_by_role('button', name='1 waiting')).to_be_visible()
         # The waiting rule cannot be edited; the rule in force still reads 5.
         expect(page.get_by_role('button', name='Add a line', exact=True)).to_have_count(0)
@@ -134,6 +135,28 @@ def test_a_change_is_proposed_from_the_page_and_the_rule_waits_for_an_approver(b
         page.locator('.topbar').get_by_role('button', name='1 waiting').click()
         expect(page.get_by_role('tab', name='Waiting for approval')).to_have_attribute('aria-selected', 'true')
         expect(page.locator('.wr-item')).to_have_count(1)
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_a_long_name_leaves_the_proposed_number_in_view(browser, live_server, h):
+    flag(h, legacy=False)
+    who = h.seed['people'][0]
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Person, who).display_name = 'Dr Alexandria-Wilhelmina Featherstonehaugh-Cholmondeley van der Westhuizen'
+    everyone, one = cap(5), cap(4, who=person(who))
+    rule = v2_rule(h, 'workload_limit', [everyone, one])
+    propose(h, 'workload_limit', [everyone, {**one, 'numbers': {'max': {'value': 2, 'level': 'mandatory'}}}],
+            revision=rule['revision'], policy_id=rule['id'], catalogue_version=2, acknowledged=[one['id']])
+    context, page, errors = opened(browser, live_server, 'approver', 'rules/workload_limit')
+    try:
+        table = page.locator('.rc-waiting .rc-prop-scroll')
+        expect(table).to_contain_text('Dr Alexandria-Wilhelmina')
+        number = table.locator('tbody td').nth(3)
+        expect(number).to_contain_text('2')
+        box, cell = table.bounding_box(), number.bounding_box()
+        assert cell['x'] + cell['width'] <= box['x'] + box['width'] + 1, (cell, box)
         assert errors == []
     finally:
         context.close()
@@ -441,6 +464,49 @@ def test_the_side_list_is_grouped_filtered_sorted_and_saved_as_a_view(browser, l
         page.reload()
         expect(names.first).to_have_text('Workload limit')
         expect(page.locator('.wr-group')).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_a_search_redraws_the_open_rule_only_when_other_lines_of_it_match(browser, live_server, h):
+    """And never what stands beside it: a hundred lines, or a choice of everybody, drawn for each letter typed was felt."""
+    flag(h, legacy=False)
+    workload(h)
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules/workload_limit')
+    try:
+        who = next(p['display_name'] for p in h.get('coordinator', '/api/directory')['people'] if p['id'] == h.seed['people'][0])
+        search, lines = page.get_by_label('Search rules, people, clinics and tags'), page.locator('.wr-lines-in')
+        names, strip = page.locator('.wr-nav .wr-item-name'), page.locator('.wb-strip')
+        cards = lines.locator('.wr-card')
+        # The server's check of the open rule is asked shortly after it opens, and its answer draws the lines once more: the
+        # search is looked at only after that.
+        hold = checks(page)
+        hold(True)
+        page.reload()
+        expect(cards).to_have_count(3)
+        lines.evaluate("n => n.dataset.drawn = 'before the check'")
+        hold(False)
+        expect(lines).not_to_have_attribute('data-drawn', 'before the check')
+        expect(cards).to_have_count(3)
+        lines.evaluate("n => n.dataset.drawn = 'first'")
+        beside = page.locator('.wr-side-body')
+        beside.evaluate("n => n.dataset.drawn = 'first'")
+        search.fill('workload limit')
+        expect(names).to_have_text(['Workload limit'])
+        search.fill('days in')
+        expect(names).to_have_text(['Days in a row'])
+        expect(lines).to_have_attribute('data-drawn', 'first')
+        expect(beside).to_have_attribute('data-drawn', 'first')
+
+        person = page.get_by_role('region', name='Person', exact=True).locator('.wr-card')
+        search.fill(who)
+        expect(lines).to_contain_text('1 line of 5 match')
+        expect(cards).to_have_count(1)
+        expect(person).to_have_count(1)
+        expect(beside).to_have_attribute('data-drawn', 'first')
+        strip.get_by_role('button', name='Show all').click()
+        expect(cards).to_have_count(3)
+        assert errors == []
     finally:
         context.close()
 

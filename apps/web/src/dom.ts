@@ -1,3 +1,4 @@
+import './signin_cover.js';  // first: every part of the app uses this file, so its listeners are heard before any other
 import {TERMS,UNLINKED_STAFF} from './terms.js';
 import {adoptPicker,closeOrphanPicker,enhanceSelects,openPicker,LONG_LIST} from './picker.js';
 import {sameControl,type ControlKey} from './focus_key.js';

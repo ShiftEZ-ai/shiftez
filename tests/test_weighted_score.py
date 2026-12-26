@@ -349,6 +349,17 @@ def test_workload_audience_checks_qualification_before_candidate_evidence(monkey
     assert checked == {'a', 'b'}
 
 
+@pytest.mark.parametrize('measure', ['duties', 'reserved_hours'])
+def test_workload_audience_keeps_an_assigned_person_who_cannot_take_another_duty(monkeypatch, measure):
+    snapshot = data([shift('s', 4, ['b'])])
+
+    def unavailable(_data, person_id, _session):
+        return person_id == 'a'
+
+    monkeypatch.setattr('packages.domain.candidate_evidence.candidate_eligible', unavailable)
+    assert workload_normalization(snapshot, measure)[0] == ('a', 'b')
+
+
 @pytest.mark.parametrize('excluded', ['nonfocused', 'cancelled', 'closed'])
 def test_workload_audience_ignores_eligibility_only_on_excluded_sessions(excluded):
     snapshot = data([shift('outside', 3, []), shift('focused', 4, ['a'])])

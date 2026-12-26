@@ -118,10 +118,19 @@ def workload_normalization(data, measure, *, exclude_fixed_schedule=False):
                      if exclude_fixed_schedule else shifts)
     eligible_shifts = [{**s, 'participants': []} if series_definition(s).get('usual_assignees_fixed', False) else s
                        for s in active_shifts]
+    # A person who already works an ordinary focused duty remains part of the
+    # comparison even when current availability makes them unable to take a new
+    # duty. Fixed-usual assignments stay governed by their default audience.
+    assigned_people = {p['person_id'] for s in active_shifts
+                       if not series_definition(s).get('usual_assignees_fixed', False)
+                       for p in s.get('participants', [])}
     potential = potential_candidate_people(data, eligible_shifts)
     service_scopes = {frozenset(s['service_ids']) for s in eligible_shifts}
     audience = []
     for pid in data['people']:
+        if pid in assigned_people:
+            audience.append(pid)
+            continue
         if pid in fixed_people:
             continue
         if potential is not None and pid not in potential:

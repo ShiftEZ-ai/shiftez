@@ -991,7 +991,8 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
 
     rows, _ = check_people(source, shift, replaced, candidates, index=index, finding=finding,
                           supervisor_person_id=value.supervisor_person_id, include_reason_short=True,
-                          prohibits_override=prohibits_override, progress=page if progress else None, cancelled=cancelled)
+                          prohibits_override=prohibits_override, progress=page if progress else None, cancelled=cancelled,
+                          hands_over=change_list)
     return {**base, 'evaluated_at': m.now().isoformat(), 'candidates': ready_rows(rows)}
 
 
@@ -1412,7 +1413,7 @@ def supervision_plan(index, shift, kept, candidate, info, *, selected=None, reta
 
 def check_people(source, shift, replaced, candidates, best=False, index=None, *, retain_assignment=False, finding=None,
                  supervisor_person_id=None, include_reason_short=False, session_safety=True, prohibits_override=None,
-                 progress=None, cancelled=None, holds=None):
+                 progress=None, cancelled=None, holds=None, hands_over=False):
     """Each of `candidates` (not already on the session) checked for one place on it: eligibility, then only the
     findings adding them creates (see fill_options). Returns (rows in name order, the slot they would take).
 
@@ -1427,6 +1428,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
     `retain_assignment`: Why compares the same seat, including its named supervisor and lead flag.
     `holds` (issues.seat_duties): each candidate is tried leading and supervising as the person replaced did.
     Each candidate is checked as `joining_fields` says, which is what a save makes them (`retain_assignment`: as the place is).
+    `hands_over`: a change to a published duty, which says who takes over the lead and the trainees of the person replaced.
     `finding`: a server-validated current session issue; resolves is unknown unless the existing covered trial
     checks all its constraints. Only session-local minimum cover is supported for additions, not replacements."""
     from datetime import timedelta
@@ -1449,9 +1451,8 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
     def seat_of(pid):
         return {**slot, **({} if retain_assignment else joining_fields(index['fast'], shift, pid, replaced)),
                 'person_id': pid, 'fixed': False, 'id': 'candidate-' + pid, 'shift_id': shift['id']}
-    # Only a published duty asks who takes over a role. A draft keeps its own way, the lead and the pairs are edited there;
-    # Why compares the seat as it is, and Resolve issues hands over no role.
-    asks = own_role and replaced and not best and not retain_assignment
+    # A draft keeps its own way: the lead and the pairs are edited there.
+    asks = hands_over and replaced
     led, trainees = depends_on(shift['participants'], replaced) if asks else (False, [])
     start, end = aware(shift['start']), aware(shift['end'])
     lead_data = dict(index['fast'])

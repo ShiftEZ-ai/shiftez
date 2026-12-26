@@ -66,6 +66,7 @@ from packages.domain.solver_resume import paused_cycle_collection
 from packages.domain.worker_contract import JOB_LEASE_SECONDS
 from packages.contracts import schemas as s
 from packages.contracts.schemas import AutoscheduleBestScore, FEEDBACK_LIMITS, REQUEST_STAGE_LABELS, RecoveryWait
+from packages.contracts.notification_audiences import KNOWN_NOTIFICATION_KINDS
 from apps.process_memory import memory_probe as _memory_probe, release_memory
 from .failure_logging import failure_code, job_exception_fields
 from .orderly_stop import HandedOver, OrderlyStop
@@ -433,8 +434,7 @@ def deliver_notifications(db, event, *, roles=None, identities=None, cover_duty=
     from apps.api.services import notification_audience
     if event.kind == "event":
         from apps.api.services import event_delivery
-        event_delivery.deliver(db, event)
-        return
+        return event_delivery.deliver(db, event)
     content = _get(db, m.DepartmentContent, event.payload.get("content_id")) if event.kind == "announcement" else None
     if event.kind == "announcement" and (content is None or content.kind != "link"):
         from apps.api.services import announcements, audiences
@@ -534,28 +534,93 @@ def dispatch_due(engine):
             m.Outbox.next_attempt_at <= m.now()).limit(1))
         if not (checks or reminders or due or announcements.reconcile(db, pending_only=True) or events.reconcile(db, pending_only=True)):
             return set()
-    if checks or reminders:
-        return retry_write(engine, lambda db: dispatch_batch(db, limit, cover_checks=checks, reminders=reminders))
+    if checks or reminders or due:
+        return dispatch_batch_isolated(engine, limit, cover_checks=checks, reminders=reminders)
     return retry_write(engine, dispatch_batch)
 
 
-def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
+def _mark_dispatch_failure(engine, event_id, error):
+    """Record a failure after the delivery transaction was discarded."""
+    def mark(db):
+        event = db.get(m.Outbox, event_id)
+        if event is None or event.state not in {'queued', 'retry'}:
+            return set()
+        event.attempts += 1
+        event.last_error = type(error).__name__
+        cover_retryable = (event.kind == published_cover_alerts.KIND
+                           and isinstance(event.payload, dict)
+                           and isinstance(event.payload.get('duty_start'), str)
+                           and aware(event.payload['duty_start']) > m.now())
+        event.state = 'retry' if cover_retryable or event.attempts < 5 else 'failed'
+        event.next_attempt_at = m.now() + timedelta(seconds=min(3600, 2 ** event.attempts))
+        event.revision += 1
+        log.warning("outbox_dispatch_failed", extra={"outbox_id": event.id, "kind": event.kind,
+                                                       "attempts": event.attempts, "state": event.state,
+                                                       "error_code": event.last_error})
+        live.signal(db, event.department_id, scope="inbox", id=event.id)
+        return {event.department_id}
+    return retry_write(engine, mark)
+
+
+def dispatch_batch_isolated(engine, limit, *, cover_checks=(), reminders=()):
+    """Prepare once, then give each parent notice its own write transaction."""
+    from apps.api.services import announcements, events as event_service
+    from . import cover_alerts
+
+    with transaction(engine, write=True) as db:
+        require_current_schema(db)
+        if cover_checks:
+            cover_alerts.enqueue(db, cover_checks)
+        if reminders:
+            cover_alerts.enqueue(db, reminders, kind=duty_reminders.KIND)
+        reconciled = announcements.reconcile(db)
+        event_departments = event_service.reconcile(db)
+        event_ids = list(db.scalars(select(m.Outbox.id).where(
+            m.Outbox.state.in_(["queued", "retry"]), m.Outbox.kind.not_in(('email', 'push', 'push_test')),
+            m.Outbox.payload["audience_pending"].as_boolean().is_not(True), not_paused(m.Outbox.department_id),
+            m.Outbox.next_attempt_at <= m.now()).order_by(m.Outbox.created_at).limit(limit)))
+        for department in reconciled:
+            live.signal(db, department, scope="inbox", id=department)
+        for department in event_departments:
+            live.signal(db, department, scope="inbox", id=department)
+            live.signal(db, department, scope="catalogue", id="events")
+            live.signal(db, department, scope="availability")
+
+    departments = set(reconciled) | set(event_departments)
+    for event_id in event_ids:
+        try:
+            departments |= retry_write(engine, lambda db, event_id=event_id: dispatch_batch(
+                db, limit=1, event_ids=(event_id,), skip_reconcile=True, skip_enqueue=True))
+        except (DatabaseWriteDeferred, DatabaseWriteTimeout, SQLAlchemyError) as exc:
+            try:
+                departments |= _mark_dispatch_failure(engine, event_id, exc)
+            except (DatabaseWriteDeferred, DatabaseWriteTimeout, SQLAlchemyError) as mark_exc:
+                log.warning("outbox_dispatch_failure_unrecorded", extra={"outbox_id": event_id,
+                                                                           "error_code": type(mark_exc).__name__})
+    return departments
+
+
+def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=(), event_ids=None,
+                   skip_reconcile=False, skip_enqueue=False):
     """One bounded transaction, retaining per-event savepoints and retry evidence."""
     if limit is None:
         limit = (db.get_bind().get_execution_options().get("rota_write_settings") or Settings()).worker_batch_size
     require_current_schema(db)
     from apps.api.services import announcements, events as event_service
     from . import cover_alerts
-    if cover_checks:
+    if cover_checks and not skip_enqueue:
         cover_alerts.enqueue(db, cover_checks)
-    if reminders:
+    if reminders and not skip_enqueue:
         cover_alerts.enqueue(db, reminders, kind=duty_reminders.KIND)
-    reconciled = announcements.reconcile(db)
-    event_departments = event_service.reconcile(db)
+    reconciled = announcements.reconcile(db) if not skip_reconcile else set()
+    event_departments = event_service.reconcile(db) if not skip_reconcile else set()
     reconciled |= event_departments
-    events = list(db.scalars(select(m.Outbox).where(m.Outbox.state.in_(["queued", "retry"]), m.Outbox.kind.not_in(('email', 'push', 'push_test')),
+    event_query = select(m.Outbox).where(m.Outbox.state.in_(["queued", "retry"]), m.Outbox.kind.not_in(('email', 'push', 'push_test')),
         m.Outbox.payload["audience_pending"].as_boolean().is_not(True), not_paused(m.Outbox.department_id),
-        m.Outbox.next_attempt_at <= m.now()).order_by(m.Outbox.created_at).limit(limit).with_for_update(skip_locked=True)))
+        m.Outbox.next_attempt_at <= m.now())
+    if event_ids is not None:
+        event_query = event_query.where(m.Outbox.id.in_(event_ids))
+    events = list(db.scalars(event_query.order_by(m.Outbox.created_at).limit(limit).with_for_update(skip_locked=True)))
     # A transaction belongs to one organisation, named before the cover checks read its rules. The events of the others
     # stay queued for the next pass.
     organisations = {event.id: db.get(m.Department, event.department_id).organisation_id for event in events}
@@ -565,7 +630,22 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
     cover_duties = cover_alerts.prepare(db, events)
     recipients, departments = {}, set(reconciled)
     for event in events:
+        partial_delivery = False
         try:
+            if event.kind not in KNOWN_NOTIFICATION_KINDS:
+                event.state, event.last_error = 'failed', 'UNKNOWN_OUTBOX_KIND'
+                event.attempts += 1
+                event.next_attempt_at = m.now()
+                event.revision += 1
+                log.warning("outbox_dispatch_failed", extra={"outbox_id": event.id, "kind": event.kind,
+                                                               "attempts": event.attempts, "state": event.state,
+                                                               "error_code": event.last_error})
+                continue
+            if (event.kind == published_cover_alerts.KIND
+                    and aware(event.payload.get('duty_start')) <= m.now()):
+                event.state, event.last_error = 'superseded', None
+                event.revision += 1
+                continue
             if event.kind == duty_reminders.KIND:
                 # Fresh per event, just before its own Inbox insert: an earlier event in this batch cannot
                 # carry a stale assignment, consent or lead, and a failed check retries only this event.
@@ -582,7 +662,7 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
                 continue
             with db.begin_nested():
                 if event.kind in {"announcement", "event"}:
-                    deliver_notifications(db, event)
+                    partial_delivery = bool(deliver_notifications(db, event))
                 elif event.kind == duty_reminders.KIND:
                     # One recipient: read its roles now rather than the department's batch-wide bindings.
                     iid = event.payload['recipient_id']
@@ -602,12 +682,16 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
                     pwa.queue_for_event(db, event)
                 from .email_delivery import queue
                 queue(db, event)
-            event.state, event.last_error = "available_in_app", None
+            event.state, event.last_error = ("retry", None) if partial_delivery else ("available_in_app", None)
             event.attempts += 1
         except Exception as exc:
             # No private payloads or raw exception messages enter operator-visible logs.
             event.attempts += 1
-            event.state = "failed" if event.attempts >= 5 else "retry"
+            cover_retryable = (event.kind == published_cover_alerts.KIND
+                               and isinstance(event.payload, dict)
+                               and isinstance(event.payload.get('duty_start'), str)
+                               and aware(event.payload['duty_start']) > m.now())
+            event.state = "retry" if cover_retryable or event.attempts < 5 else "failed"
             event.last_error = type(exc).__name__
             event.next_attempt_at = m.now() + timedelta(seconds=min(3600, 2 ** event.attempts))
             log.warning("outbox_dispatch_failed", extra={"outbox_id": event.id, "kind": event.kind, "attempts": event.attempts,

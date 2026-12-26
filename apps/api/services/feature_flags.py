@@ -9,7 +9,7 @@ Flags switch optional features only. Safety rules never read them, and a key tha
 """
 import hashlib
 
-from sqlalchemy import select
+from sqlalchemy import Boolean, null, select, type_coerce, union_all
 
 from apps.api import models as m
 from apps.api.auth import has_installation_admin
@@ -52,10 +52,13 @@ def _is_on(rollout, organisation_id, chosen):
 
 
 def enabled_features(db, organisation_id):
-    """Every feature that is on for the bound organisation, for the web client: two reads, however many flags exist."""
+    """Every feature that is on for the bound organisation, for the web client: one read (GET /api/me has a budget)."""
     F, R = m.OrganisationFeatureFlag, m.FeatureRollout
-    chosen = dict(db.execute(select(F.flag_key, F.enabled).where(F.organisation_id == organisation_id)).all())
-    rollouts = {row.flag_key: row for row in db.execute(select(R.flag_key, R.stage, R.percent, R.organisation_ids))}
+    rows = db.execute(union_all(
+        select(R.flag_key, R.stage, R.percent, R.organisation_ids, type_coerce(null(), Boolean).label("enabled")),
+        select(F.flag_key, null(), null(), null(), F.enabled).where(F.organisation_id == organisation_id))).all()
+    rollouts = {row.flag_key: row for row in rows if row.stage is not None}
+    chosen = {row.flag_key: row.enabled for row in rows if row.stage is None}
     return sorted(key for key in {*chosen, *rollouts} if _valid(key)
                   and _is_on(rollouts.get(key), organisation_id, chosen.get(key)))
 

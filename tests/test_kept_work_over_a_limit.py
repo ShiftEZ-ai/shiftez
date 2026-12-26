@@ -88,7 +88,7 @@ def test_a_limit_that_replaces_another_at_a_clinic_behaves_alike(cause_data):
     """Everywhere three weekends a month, at this clinic one."""
     data, pid = cause_data
     rota(data, pid, [9, 16], (17, 13), (13, 8))
-    month = {'measure': 'weekends', 'period': {'kind': 'calendar_month'}}
+    month = {'measure': 'weekends', 'period': {'kind': 'calendar_month', 'starts_on': '2026-10-01', 'ends_on': '2026-11-01'}}
     data['policies'].append(rule('workload_limit', [line('max', 3, **month), line('max', 1, where=one('service_ids', data['shifts'][0]['service_ids'][0]), **month)],
                                  data['workspace']['department_id']))
     before = breaches(evaluate(data))

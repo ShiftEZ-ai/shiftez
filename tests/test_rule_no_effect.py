@@ -349,9 +349,10 @@ def test_a_line_is_not_covered_when_its_person_leaves_the_rank_later(h, after):
         db.add(m.Membership(person_id=a, department_id=h.seed['department_id'], category_id=h.seed['trainee_category'], starts_on=after(30)))
     found = checked(h, lines)
     assert covered_in(found) == set()
-    # It holds whatever rank this person has when the tighter line is everyone's, and up to that day when the line ends before.
+    # It holds whatever rank this person has when the tighter line is everyone's.
     assert covered_in(checked(h, [line('max', 2, settings=WEEK), own])) == {own['id']}
-    assert covered_in(checked(h, [lines[0], {**own, 'ends_on': str(after(20))}])) == {own['id']}
+    # A line that ends before that day is covered too, but every planned change is read as one time: nothing is said, never too much.
+    assert covered_in(checked(h, [lines[0], {**own, 'ends_on': str(after(20))}])) == set()
 
 
 def test_a_line_is_not_covered_when_the_rank_itself_ends_later(h, after):

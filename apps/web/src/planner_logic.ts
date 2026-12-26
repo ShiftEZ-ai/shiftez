@@ -177,6 +177,8 @@ export function closureText(s:Row,name:(id:string)=>string):string{
 export type CoverageLabel='Covered'|'Mandatory headcount gap'|'Mandatory qualification gap'|'Advisory gap'|'Unknown';
 export type CoverageProjection={labels:CoverageLabel[];headcount:number;qualification:number;advisory:boolean;known:boolean};
 const COVERAGE_CODES=new Set(['COVERAGE_GAP','SCOPED_COVERAGE_GAP','CAPABILITY_GAP','DISTINCT_PERSON_GAP','SUPERVISION_GAP','SUPERVISION_LEVEL','LEAD_GAP','LEAD_NOT_QUALIFIED','OPEN_EXTRA_COVER','COVERAGE_TARGET']);
+/** Whether a finding says a session is short of someone. */
+export const isCoverCode=(code:unknown)=>COVERAGE_CODES.has(String(code));
 const QUALIFICATION_CODES=new Set(['CAPABILITY_GAP','DISTINCT_PERSON_GAP','SUPERVISION_GAP','SUPERVISION_LEVEL','LEAD_GAP','LEAD_NOT_QUALIFIED']);
 /** Findings that explicitly apply to a session, including an authorised shared-pool scope. */
 export const findingAppliesTo=(f:Row,shiftId:string)=>f.shift_id===shiftId

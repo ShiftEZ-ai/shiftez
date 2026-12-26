@@ -1565,7 +1565,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
             :['no_duties','next_day_combination','avoid_within_days'].includes(mode.input.value)?['apply']
             :e.measures?Object.keys(e.numbers).filter(k=>k!=='apply'):['min'];
           const fields=numberFields({...e,numbers:Object.fromEntries(keys.map(k=>[k,e.numbers[k]]))},w,s.editable,numberRead,s.inherited(next),s.from,
-            fresh?k=>broaderStrength(w,draft.lines,k,tier):undefined,()=>applied(w),!s.relax?.rota);
+            fresh?k=>broaderStrength(w,draft.lines,k,tier):undefined,()=>applied(w),!s.relax?.rota,s.relax?.rota?.adjustment);
           numbers.replaceChildren(fields.node);refreshStrengths=fields.refreshStrengths;sayBare=fields.sayBare;};
         drawNumbers();read.push(()=>{for(const r of numberRead)r();});
         // B3: what this line does to the broader line with the same where (one row under "This line says") and its effect
@@ -2068,7 +2068,8 @@ const ABOUT_NUMBERS:ReadonlySet<string>=new Set(['no_number','advice_only','numb
 const INHERIT='inherit';
 export function numberFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,read:(()=>void)[],inh:Inherited|undefined,from:(id:string)=>string,
   /** D8: a new number's strength from the broader line with the same where (else the rule's default). */broader?:(k:string)=>string|null,
-  /** The check's applied strengths for this line: what an Inherit chip on a number of its own says it takes. */applied?:()=>AppliedLine|undefined,showApplyLimit=true){
+  /** The check's applied strengths for this line: what an Inherit chip on a number of its own says it takes. */applied?:()=>AppliedLine|undefined,showApplyLimit=true,
+  /** Relaxing for one rota: the server takes a number for this one (never none), and `amount` holds until then. */rota?:Adjustment){
   const cells=Object.keys(e.numbers).map(k=>{
     const own=w.numbers?.[k],got=inh?.[k],label=numberLabel(e,k,true);
     // The strengths this number may have: the rule's levels (mandatory only where its slots allow), and Inherit.
@@ -2107,7 +2108,9 @@ export function numberFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,re
     f.input.addEventListener('input',sync);
     // A press changes the line like typing does: what it says and its check follow.
     toggle.addEventListener('click',()=>{none=!none;sync();toggle.dispatchEvent(new Event('change',{bubbles:true}));});sync();
-    if((own||inherits)&&(editable||none))f.wrap.append(toggle,alone);
+    if((own||inherits)&&(editable||none)&&(!rota||none&&k!==rota.number))f.wrap.append(toggle,alone);
+    if(rota&&k===rota.number){f.input.required=true;
+      if(rota.amount!=null){const now=el('small',{class:'hint',id:f.input.id+'-now'},'Now '+numbersText({numbers:{[k]:{value:rota.amount}}} as RuleLine));f.wrap.append(now);f.input.setAttribute('aria-describedby',now.id);}}
     f.wrap.classList.add('rc-lp-num');
     return {node:f.wrap,sayBare:(on:boolean)=>{bare=on;sync();},read:()=>none?{value:null,level}:f.input.value===''?null:{value:Number(f.input.value),level},k,paintChip};
   });

@@ -166,7 +166,10 @@ def test_a_better_run_says_causes_cleared_and_what_is_still_to_fix(browser, live
         expect(stats.locator('.auto-stat').filter(has_text='Open places')).to_contain_text('±0')
         expect(stats).not_to_contain_text('Blocking')
         still = review.get_by_role('region', name='Still to fix')
-        expect(still.get_by_role('button', name='See the clash', exact=True)).to_be_visible()
+        expect(still.locator('li[data-cause]')).to_contain_text(CLASH_CAUSE['sentence'])
+        # The review only reads the run: what to do about a cause is in the saved draft's Fix list, which has its own place.
+        expect(review.get_by_role('button', name='See the clash', exact=True)).to_have_count(0)
+        expect(review.get_by_role('region', name='In the saved draft').get_by_role('button', name='Open Fix list', exact=True)).to_be_visible()
         expect(panel.locator('.auto-foot .button.primary')).to_have_text('Apply 2 changes')  # one primary
         shot(page, f"fe-a-a3-better-{view['width']}-{scheme}")
     finally:

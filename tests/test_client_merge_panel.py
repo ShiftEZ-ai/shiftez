@@ -12,8 +12,11 @@ await mergePanel({id: 'd', name: 'Mine', visibility: 'private', revision: 1}, {r
   time: x => x.slice(11, 16), day: x => 'day ' + x.slice(8, 10), ring() {}, done() {}, person: id => ({a: 'Alex', b: 'Blair'})[id] || id});
 const panel = document.querySelector('.merge-panel');
 for (let i = 0; i < 40 && !panel.querySelector('footer'); i++) { await settle(); await new Promise(r => setTimeout(r, 50)); }
-const texts = s => panel.querySelectorAll(s).map(n => n.textContent), go = panel.querySelectorAll('button').find(b => /^Merge /.test(b.textContent));
-console.log(JSON.stringify({head: texts('.auto-outcome')[0], look: texts('.merge-look li'), fits: texts('.merge-fits li'), text: panel.textContent,
+const texts = s => panel.querySelectorAll(s).map(n => n.textContent),
+  look = panel.querySelector('.merge-look')?.querySelectorAll('li') || [],
+  fits = panel.querySelector('.merge-fits')?.querySelectorAll('li') || [],
+  go = panel.querySelectorAll('button').find(b => /^Merge /.test(b.textContent));
+console.log(JSON.stringify({head: texts('.auto-outcome')[0], look: [...look].map(n => n.textContent), fits: [...fits].map(n => n.textContent), text: panel.textContent,
   go: go?.textContent, off: Boolean(go?.disabled), failures}));
 process.exit(0);
 """

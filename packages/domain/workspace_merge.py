@@ -178,7 +178,9 @@ def plan(source_id, base, fork, source, target, session_map, *, assignment_allow
                     sessions[sid] = at(sid, parent_id, now)
                     pids.add(pid)
                 yours = {**yours, 'fixed': fixed}
-            if yours == rota:
+            reason_added = bool(yours and yours.get('override_reason') and
+                                not (before and before.get('override_reason')))
+            if yours == rota and not reason_added:
                 if not behind:  # Named above: the rota does not have it.
                     settled.append((sid, pid))
                 continue

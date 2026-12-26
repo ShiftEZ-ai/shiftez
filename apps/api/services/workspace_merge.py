@@ -78,12 +78,24 @@ def merge_chain(db, source, target):
         fork = db.scalar(select(m.WorkspaceForkBase).where(m.WorkspaceForkBase.workspace_id == current.id))
         require(fork is not None, 'FORK_BASE_REQUIRED',
                 'This draft has no mergeable base for this rota', 409)
+        # A copy without people cannot safely be merged through a later copy.
+        # Its empty participants are indistinguishable from an intentional removal.
+        require(not copy_omitted_people(fork), 'FORK_BASE_REQUIRED',
+                'This copy did not include people and cannot be merged', 409)
         if fork.source_workspace_id == target.id:
             return fork, chain
         chain.append(fork)
         current = db.get(m.Workspace, fork.source_workspace_id)
         require(current is not None and current.department_id == source.department_id,
                 'FORK_BASE_REQUIRED', 'This draft has no mergeable base for this rota', 409)
+
+
+def copy_omitted_people(fork):
+    """Whether a fork snapshot deliberately copied sessions without their people."""
+    base_rows = {row['id']: row for row in (fork.base_content or {}).get('shifts', [])}
+    return any(base_rows.get((fork.session_map or {}).get(copied.get('id')), {}).get('participants')
+               and not copied.get('participants')
+               for copied in (fork.fork_content or {}).get('shifts', []))
 
 
 def first_copy_content(source_content, chain):
@@ -230,7 +242,8 @@ def reasoned_blockers(findings, rows):
     # A rule finding may name another session of the same person; an absence names the assignment itself.
     found = [{key: f[key] for key in ('code', 'person_id', 'shift_id', 'rule_id') if f.get(key)} for f in findings
              if (f.get('detail') or {}).get('override_applied')
-             and (f['person_id'] in people if f.get('rule_id') else (f['shift_id'], f['person_id']) in reasoned)]
+             and ((f.get('shift_id'), f.get('person_id')) in reasoned
+                  if f.get('shift_id') else f.get('person_id') in people)]
     return [row for index, row in enumerate(found) if row not in found[:index]]
 
 

@@ -139,9 +139,9 @@ def test_the_rota_can_be_changed_before_it_comes_back_and_takes_the_place_of_the
     assert refused['code'] == 'ARCHIVED_DAYS_TAKEN' and '“October rota” was published for all of its days' in refused['message']
 
 
-def on_leave(h, person):
+def on_leave(h, person, start='2026-10-10', end='2026-10-11'):
     h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'recorded_leave', 'private_reason': 'Private note',
-              'start': '2026-10-10T00:00:00+02:00', 'end': '2026-10-11T00:00:00+02:00'})
+              'start': start + 'T00:00:00+02:00', 'end': end + 'T00:00:00+02:00'})
 
 
 def accepted(h, draft, reason):
@@ -309,7 +309,9 @@ def test_a_rota_that_is_over_shows_its_conflicts_and_comes_back(rotas):  # noqa:
     archived = archive(h, publication)
     archived_long_ago(h, archived)
     leaves(h, h.seed['people'][0])
-    assert {c['kind'] for c in effect(h, archived)['conflicts']} == {'over'}
+    assert effect(h, archived)['conflicts'] == []  # Gone from today on: the night before was worked by somebody who was here.
+    on_leave(h, h.seed['people'][0], '2026-10-02', '2026-10-03')
+    assert [(c['kind'], c['code']) for c in effect(h, archived)['conflicts']] == [('over', 'UNAVAILABLE')]
     assert restore(h, archived)['workspace']['archived_at'] is None
     # Nobody is told of duties that are over: its own notice, then the archive's, which names nobody.
     assert not any(':restored:' in key or ':announced:' in key for key in notices(h, publication['publication_id']))
@@ -691,9 +693,10 @@ def test_between_two_rotas_both_sides_follow_the_safety_rule_of_today(rotas, kin
     rule = safety_rule(h, kind, strict)
     archived = archive(h, h.publish(safety_rota(h, *mine, later=shift)))
     other = h.publish(safety_rota(h, *theirs, later=shift))['workspace']
-    draft = safety_rota(h, 'The same as a draft', *mine[1:], later=shift)
 
     def says(expected):
+        # Made now: a draft keeps an ended rule until it is brought up to date with the rules.
+        draft = safety_rota(h, 'The same as a draft', *mine[1:], later=shift)
         found = effect(h, archived)
         assert found['unchanged'] is False and [(c['code'], c['kind']) for c in found['conflicts']] == [(code, 'solve') for code in expected]
         assert (errors_of(h, draft), on_each_side(h, archived, other)) == (expected, [expected, expected])
@@ -731,16 +734,16 @@ def test_a_rest_named_for_one_place_holds_beside_a_rota_at_another_place(rotas, 
         return h.shift(w, begin, end, people=[person], location=location)['workspace']
     archived = archive(h, h.publish(draft_of(mine[0], mine, 0)))
     other = h.publish(draft_of(theirs[0], theirs, 1))['workspace']
-    draft = draft_of('The same as a draft', mine, 0)
 
     def says(expected):
+        draft = draft_of('The same as a draft', mine, 0)  # Made now: a draft keeps an ended rule until it is brought up to date.
         found = effect(h, archived)
         assert found['unchanged'] is False and [(c['code'], c['kind']) for c in found['conflicts']] == [(code, 'solve') for code in expected]
         assert (errors_of(h, draft), on_each_side(h, archived, other)) == (expected, [expected, expected])
         return found['conflicts']
-    h.policy({'kind': 'min_rest', 'hours': 11}, {'location_ids': [unused]})
+    h.policy({'kind': 'min_rest', 'hours': 11}, {'location_id': unused})
     says(set())
-    rule = h.policy({'kind': 'min_rest', 'hours': 11}, {'location_ids': [here if named == 'the restored rota' else there]})
+    rule = h.policy({'kind': 'min_rest', 'hours': 11}, {'location_id': here if named == 'the restored rota' else there})
     [row] = says({'MIN_REST'})
     assert row['what'] == '6 h of rest, 11 h needed' and [d['rota'] for d in row['duties']] == ['October rota', 'Next rota']
     assert restore(h, archived, status=409)['error']['code'] == 'RESTORE_CONFLICTS'

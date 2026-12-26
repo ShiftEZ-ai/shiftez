@@ -32,8 +32,12 @@ const no = dialog?.querySelectorAll('input').find(n => n.value === 'no'), yes = 
 if (choose && no) { yes.checked = false; no.checked = true; no.dispatchEvent(new Event('change')); }
 const text = dialog?.textContent || '', rotas = dialog?.querySelectorAll('li').map(n => n.textContent) || [];
 if (dialog && w.status === 'published') {
-  dialog.querySelector('textarea').value = 'Tidy up'; const go = dialog.querySelector('button[type="submit"]');
-  go.click(); await settle(); go.click(); await until(() => sent.length); }
+  dialog.querySelector('textarea').value = 'Tidy up';
+  // As a browser: a press that nothing stops submits the form. The first one only asks to confirm.
+  const press = () => { const e = new Event('click', {cancelable: true}); dialog.querySelector('button[type="submit"]').dispatchEvent(e);
+    if (!e.defaultPrevented) dialog.querySelector('form').dispatchEvent(new Event('submit', {cancelable: true})); };
+  press(); await settle(); if (sent.length) failures.push('sent by the first press');
+  press(); await until(() => sent.length); }
 console.log(JSON.stringify({open: Boolean(dialog), text, asked, rotas, asks: Boolean(no), sent: sent.map(c => [c.kind, c.payload]), failures}));
 process.exit(0);
 """

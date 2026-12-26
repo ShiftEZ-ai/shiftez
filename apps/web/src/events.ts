@@ -24,7 +24,7 @@ const day=(iso:string,zone:string)=>toLocal(iso,zone).slice(0,10),clock=(iso:str
 const addDays=(value:string,n:number)=>{const d=new Date(value+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10);};
 /** Monday 0 … Sunday 6, as the server counts a series' weekdays. */
 const weekdayOf=(value:string)=>(new Date(value+'T12:00:00Z').getUTCDay()+6)%7;
-const read=(from:string,until:string,mine=false)=>get<EventOccurrenceList>(`/api/events/occurrences?starts_on=${from}&ends_on=${until}${mine?'&mine=true':''}`,{fresh:true}).then(r=>r.occurrences);
+const read=(from:string,until:string)=>get<EventOccurrenceList>(`/api/events/occurrences?starts_on=${from}&ends_on=${until}`,{fresh:true}).then(r=>r.occurrences);
 
 /** "Tue 5 Jan · 13:00–14:00"; an event over several days names both. */
 export function eventWhen(o:{start:string;end:string},zone:string):string{
@@ -34,8 +34,7 @@ export function eventWhen(o:{start:string;end:string},zone:string):string{
 const placeOf=(o:EventOccurrenceRow)=>[...new Set([o.location_name,dataOf(o).place])].filter(Boolean).join(', ')||(dataOf(o).format==='online'?'Online':'');
 
 // ---- Home: the events a person is asked to, and their answer ----
-const HOME_DAYS=60,HOME_SHOWN=4;
-export const myEvents=(today:string)=>read(today,addDays(today,HOME_DAYS),true);
+const HOME_SHOWN=4;
 /** What an event says, as Home draws a notice: the first lines, and "More" when there is more (home.ts). */
 type Body=(item:{id:string;name:string;description:string})=>{text:HTMLElement;more:HTMLElement};
 /** One event as the people it is for see it. */

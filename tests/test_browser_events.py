@@ -8,6 +8,7 @@ from playwright.sync_api import expect
 import pytest
 
 from packages.domain.time import now
+from packages.web_assets import WEB, bundle_directory
 from .test_browser import browser, live_server, sign_in, navigate  # noqa: F401
 from .test_events import event, event_type, occurrences
 
@@ -136,13 +137,17 @@ def test_staff_answer_on_home_and_the_coordinator_sees_it(browser, live_server, 
 
 
 def test_an_event_for_others_is_not_on_home_nor_managed_by_staff(browser, live_server, h):
+    code = re.search(r'from"\.(/[^"]+)"', (bundle_directory(WEB) / 'events.js').read_text(encoding='utf-8'))[1]
     coming(h, audience={'roles': ['approver']})
     for role in ('staff', 'coordinator'):  # a planner reads every event, but Home shows only their own
         context, page = sign_in(browser, live_server, role)
+        urls = []
+        page.on('request', lambda request: urls.append(request.url))
         try:
             with page.expect_response(lambda r: '/api/events/occurrences' in r.url and 'mine=true' in r.url):
                 page.reload()
             expect(page.locator('.home-events')).to_be_hidden()
+            assert urls and not [u for u in urls if u.endswith(code)]  # nothing to show: its code is not loaded
         finally:
             context.close()
     h.get('staff', '/api/events/00000000-0000-0000-0000-000000000001/receipts', status=403)

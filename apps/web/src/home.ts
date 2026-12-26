@@ -19,7 +19,7 @@ import {personPill} from './person_pill.js';
 import {todayView} from './home_today.js';
 import {personLink,personRef,personName} from './person_label.js';
 import {addDays} from './planner_logic.js';
-import {CONTENT_PAGE_SIZE,ABSENCE_REPORTER_CATEGORIES,ABSENCE_REPORT_LABEL,type PublishedOperationalAction,type DepartmentContentPage,type HomeExpiringCredentials,type HomeRotaRow,type RequestListPage} from './generated.js';
+import {CONTENT_PAGE_SIZE,ABSENCE_REPORTER_CATEGORIES,ABSENCE_REPORT_LABEL,type PublishedOperationalAction,type DepartmentContentPage,type EventOccurrenceList,type HomeExpiringCredentials,type HomeRotaRow,type RequestListPage} from './generated.js';
 import {canCreateRequest,factWords,requestTitle,ownRequestTitle,requestWhen,requestStageWord,isAbsenceReport,withdrawReport,withdrawRequest} from './requests.js';
 import {reportAbsence,openAbsenceReplacement,absenceWords,absenceCategoryWord} from './published_changes_api.js';
 import {SUPERSEDED} from './planning_context.js';
@@ -1107,11 +1107,14 @@ function acknowledgeNotice(item:Row,after=()=>{}){
   return b;
 }
 
+/** How far ahead Home looks for them. */
+const EVENT_DAYS=60;
 /** Department events this person is asked to: drawn only once there are some, like the notices. */
 function eventsCard(ctx:Context,today:string){
   const node:HTMLElement=card('events','Events',async()=>{
-    const {eventList,myEvents}=await import('./events.js'),rows=await myEvents(today);node.hidden=!rows.length;
-    return rows.length?eventList(rows,ctx.me.organisation.timezone,noticeBody):[];
+    const rows=(await get<EventOccurrenceList>(`/api/events/occurrences?starts_on=${today}&ends_on=${addDays(today,EVENT_DAYS)}&mine=true`,{fresh:true})).occurrences;
+    node.hidden=!rows.length;if(!rows.length)return [];
+    return (await import('./events.js')).eventList(rows,ctx.me.organisation.timezone,noticeBody);  // loaded only when there is one to show
   });
   node.hidden=true;
   return node;

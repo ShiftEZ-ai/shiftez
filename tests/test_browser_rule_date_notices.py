@@ -300,6 +300,9 @@ def test_a_list_read_before_a_rule_was_retired_is_not_shown_again(browser, live_
         expect(page.locator('.app-footer .health-pill.rule-problem')).to_have_count(1)
         h.command('approver', 'policy.retire', {'reason': 'It never applied'}, row['id'], row['revision'])
         expect(page.locator('.app-footer .health-pill.rule-problem')).to_have_count(0, timeout=90_000)  # the page's own periodic check, slower on a busy host
+        # The rules changed since the check, so the rota is not Ready until it is checked again, from here.
+        expect(ready).to_have_count(0)
+        page.locator('.app-footer').get_by_role('button', name='Needs a check', exact=True).click()
         ready.click(timeout=60_000)
         expect(popover.get_by_role('button', name='Open all in Fix list').or_(popover.locator('.fix-gate')).first).to_be_visible()
         expect(mark(popover)).to_have_count(0)

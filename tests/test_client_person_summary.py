@@ -2,7 +2,7 @@
 without lists, from what their person card already shows. Synthetic names."""
 import json
 
-from .test_client_app_fragments import node
+from .test_client_app_fragments import cut, node
 from .test_client_bidi import DOM_GLOBALS
 
 PERSON = {'id': 'p1', 'revision': 1, 'display_name': 'Dr Synthetic Person', 'tags': ['Evenings', 'First aid'],
@@ -120,6 +120,16 @@ console.log(JSON.stringify({{january:at('2027-01-15'),march:at('2027-03-01'),apr
     assert got['april'] == got['march']
     nothing = {'ranks': [], 'programmes': [], 'rotations': [], 'cohorts': []}
     assert got['stays'] == {**nothing, 'ranks': ['r1']} and got['left'] == nothing and got['short'] == nothing
+
+
+def test_peoples_as_of_reads_the_same_rule(client_modules):
+    """Another day on People: a closed rank or programme is nobody's (the table's column, its filter and "No rank")."""
+    body = cut((client_modules / 'app.js').read_text(encoding='utf-8'), r'\n    (const infoFor = \(day\) => \{.*?\n    \};)\n')
+    script = f"""const {{placedOn,activeOn}}=await import({json.dumps((client_modules / 'dated_facts.js').as_uri())}),catalogues={json.dumps(DATED)};
+const people=catalogues.people,full=true,departmentToday=()=>'2026-12-24',none=new Map(),eligibleOf=none,grantsOf=none,ranksOf=new Map([['p1',catalogues.memberships.filter(r=>r.person_id==='p1')]]);
+{body}
+const of=day=>{{const x=infoFor(day).get('p1');return [x.ranks,x.programmes,x.member];}};console.log(JSON.stringify([of(''),of('2027-03-01')]));"""
+    assert node(script) == [[['r1'], ['g2', 'g1'], True], [['r2'], ['g1'], True]]
 
 
 def test_a_duty_of_another_day_says_the_day_only_where_its_facts_are_not_todays(client_modules):

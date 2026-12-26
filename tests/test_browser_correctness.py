@@ -47,9 +47,12 @@ def test_the_fix_list_page_rereads_when_the_complete_check_lands(browser, live_s
         # The complete check lands (the worker): the stored check is newer, the revision is not. Its live change reaches
         # this tab: Home, which shows rotas, reads again.
         # The SQLite worker cannot push to the forked API. The stream's periodic pulse picks up the committed check.
+        # Home may still be sending reads of its own, so the page also says itself that it let go of what it kept.
+        page.evaluate("() => addEventListener('reads-forgotten', () => {window.heardOfTheCheck = true;}, {once: true})")
         with page.expect_request(lambda r: r.method == 'GET' and urlsplit(r.url).path.startswith('/api/home'), timeout=30000):
             while process_one(h.app.state.engine):
                 pass
+            page.wait_for_function('() => window.heardOfTheCheck', timeout=30000)
         assert h.get('coordinator', '/api/jobs/' + job['id'])['job']['status'] == 'succeeded'
         assert h.detail(w)['workspace']['revision'] == w['revision']
         with page.expect_request(fix_list):

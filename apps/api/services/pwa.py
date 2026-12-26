@@ -114,12 +114,17 @@ def stored_format(cls, definition):
     return reminder_store.strip(REMINDER_SETTINGS[cls], definition)
 
 
+def without_reminder(cls, definition):
+    """What Undo brings back of a version: the reminder settings are not part of it."""
+    return reminder_store.strip(REMINDER_SETTINGS[cls], definition)
+
+
 def _keep_reminder(cls, definition, source):
     """Gated C only (behind the activation constant): Undo keeps the latest version's reminder settings and channels
     verbatim, so a restored old version never opts anyone back in. A never calls it: A writes only the legacy shape."""
     fields, events = REMINDER_SETTINGS[cls]
     source = source or {}
-    result = reminder_store.strip(REMINDER_SETTINGS[cls], definition)
+    result = without_reminder(cls, definition)
     for key in fields:
         if key in source:
             result[key] = deepcopy(source[key])

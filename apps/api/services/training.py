@@ -501,7 +501,7 @@ def copy_forward(db, actor, command):
     require_role(actor, "admin", "coordinator", "programme_lead")
     value = s.RotationCopyInput.model_validate(command.payload)
     target = scoped(db, m.Cohort, value.cohort_id, actor) if value.cohort_id else None
-    from .catalogue import programme_access
+    from .catalogue import membership_covers, programme_access
     if target:
         programme_access(db, actor, target.programme_id)
     if value.programme_id:
@@ -549,7 +549,9 @@ def copy_forward(db, actor, command):
         except (ValueError, OverflowError):
             require(False, "ROTATION_DATES", "The copied rotations exceed the supported date range")
         cohort = target or cohorts[r.cohort_id]
+        programme_membership = context["memberships"].get((r.person_id, cohort.programme_id), ())
         why = ("month_end" if b <= a else "outside_cohort" if a < cohort.starts_on or b > cohort.ends_on
+               or not membership_covers(programme_membership, a, b)
                else "overlap" if any(range_overlaps(x, y, a, b) for x, y in taken.get(r.person_id, ())) else "")
         if why:
             skipped.append({"person_id": r.person_id, "starts_on": a.isoformat(), "ends_on": b.isoformat(), "why": why, "source_id": r.id})

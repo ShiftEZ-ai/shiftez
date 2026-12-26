@@ -24,7 +24,9 @@ export function troublesOf(s:Row,f:Pick<SessionFacts,'must'|'away'|'open'>,publi
   const said=(x:Finding)=>LEAD.has(x.code)||SUPERVISOR.has(x.code)||f.open>0&&OPEN_PLACE_CODES.has(x.code)||ABSENCE_CODES.includes(x.code)&&f.away.has(String(x.person_id))||x.code==='TIME_OVERLAP'&&booked.has(String(x.person_id));
   return [...people(s).filter(p=>f.away.has(String(p.person_id))).map(p=>away(String(p.person_id))),...[...booked].map((person):Trouble=>({kind:'clash',person})),
     ...(f.must.some(x=>LEAD.has(x.code))?[{kind:'lead'} as const]:[]),...(f.must.some(x=>SUPERVISOR.has(x.code))?[{kind:'supervisor' as const,...(f.must.some(x=>SUPERVISOR.has(x.code)&&!isCoverCode(x.code))?{pairing:true}:{})}]:[]),...(f.open?[{kind:'open' as const,count:f.open}]:[]),
-    ...f.must.filter(x=>!said(x)).map((x):Trouble=>({kind:'rule',words:x.message,...(isCoverCode(x.code)?{gap:true}:{})}))];
+    ...f.must.filter(x=>!said(x)).map((x):Trouble=>({kind:'rule',words:x.message,...(isCoverCode(x.code)?{gap:true}:{})})),
+    // Published paper names nobody in two places (publishedPaper): it is said without a name.
+    ...(!f.must.length&&!booked.size&&clashesOf(s).length?[{kind:'clash' as const,person:''}]:[])];
 }
 
 export function scheduleFacts(data:WorkspaceData,zone:string):ScheduleFacts{
@@ -57,7 +59,7 @@ export function scheduleFacts(data:WorkspaceData,zone:string):ScheduleFacts{
 export function troubleWords(t:Trouble,name:(id:string)=>string,me?:string|null):string{
   switch(t.kind){
     case 'away':return t.own&&t.person===me?t.own:`${name(t.person)} away`;
-    case 'clash':return `${name(t.person)} in two places`;
+    case 'clash':return t.person?`${name(t.person)} in two places`:'Double-booked';
     case 'lead':return 'No team lead';
     case 'supervisor':return 'No supervisor';
     case 'open':return `${t.count} open`;

@@ -17,6 +17,14 @@ def definition_from_options(options):
     ).model_dump(mode='json')
 
 
+def scoring_part(definition):
+    """The weights and strengths a stored version holds, or a department's saved options. Migration 0140 kept those
+    options whole as a department's first version; every later version holds only the two parts."""
+    part = (definition or {}).get('scoring', definition) or {}
+    return s.ScoreSettingsDefinition.model_validate(
+        {key: part[key] for key in s.ScoreSettingsDefinition.model_fields if key in part}).model_dump(mode='json')
+
+
 def latest(db, department_id):
     return db.scalar(select(m.ScoreSettingsVersion).where(
         m.ScoreSettingsVersion.department_id == department_id)
@@ -86,7 +94,7 @@ def configure(db, actor, command):
     if command.kind.endswith('.rollback'):
         value = s.ScoreSettingsRollback.model_validate(command.payload)
         source = scoped(db, m.ScoreSettingsVersion, value.version_id, actor)
-        definition = source.definition
+        definition = scoring_part(source.definition)
         reason = value.reason
     else:
         value = s.ScoreSettingsInput.model_validate(command.payload)

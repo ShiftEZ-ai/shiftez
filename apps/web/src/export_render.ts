@@ -108,7 +108,8 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[],without:Off={}
   const open=<T extends Element>(n:T):T=>key.mark(n,'open',el('span',{class:'xl-open lg-mark','aria-hidden':'true'},'1'),'Open place',LEGEND_ORDER.state);
   // A team lead or a skill nobody here has: in words at the session, a "!" where only numbers fit (words again without a key).
   const lacking=(r:RoleGap)=>el('span',{class:'xl-open'},ROLE_GAP_WORDS[r]);
-  const lackMark=(r:RoleGap):HTMLElement=>without.key?lacking(r):key.mark(el('span',{class:'xl-open xl-lacks','aria-label':ROLE_GAP_WORDS[r]},'!'),'role-'+r,el('span',{class:'xl-open lg-mark','aria-hidden':'true'},'!'),ROLE_GAP_WORDS[r],LEGEND_ORDER.state);
+  const LACKS={lead:'!TL',role:'!'} as const;  // two marks: a sheet may lack both
+  const lackMark=(r:RoleGap):HTMLElement=>without.key?lacking(r):key.mark(el('span',{class:'xl-open xl-lacks','aria-label':ROLE_GAP_WORDS[r]},LACKS[r]),'role-'+r,el('span',{class:'xl-open lg-mark','aria-hidden':'true'},LACKS[r]),ROLE_GAP_WORDS[r],LEGEND_ORDER.state);
   const lacksIn=(c:Cover|null)=>(c?.roles||[]).flatMap(r=>[' ',lackMark(r)]);
   const closed=<T extends Element>(n:T):T=>key.mark(n,'closed',bars?el('span',{class:'xl-bar xl-off lg-mark','aria-hidden':'true'}):el('span',{class:'xl-closed lg-mark','aria-hidden':'true'},'Closed'),'Closed session',LEGEND_ORDER.state);
   const context=<T extends Element>(n:T):T=>key.mark(n,'ctx',bars?el('span',{class:'xl-bar xl-context lg-mark','aria-hidden':'true'}):el('span',{class:'xl-context lg-mark','aria-hidden':'true'},'Name'),'Published, read-only',LEGEND_ORDER.layer);
@@ -424,10 +425,10 @@ export const standing=(draft:boolean,status:string,of?:DraftOf|null):HTMLElement
   if(draft)return draftLine(of);const check=checkSaid(of),is=status?el('span',{class:'export-status'},status):null;
   return is&&check?el('span',{class:'export-draft'},is,check):is||check;};
 /** The slim head of a later page or part, which may be hung up alone: what it is and when, as far as they are on, and at
- *  the right that it is a draft. Nothing where there is nothing to say. */
-export function runningHead(said:string[],draft:boolean,heading=false,of?:DraftOf|null):HTMLElement|null{
+ *  the right that it is a draft; `filtered`: what is left out. Nothing where there is nothing to say. */
+export function runningHead(said:string[],draft:boolean,heading=false,of?:DraftOf|null,filtered=''):HTMLElement|null{
   const name=said.filter(Boolean).join(' · '),is=standing(draft,'',of);
-  return name||is?el('header',{class:'export-run'},name?el(heading?'h2':'strong',{},words(name)):null,is):null;
+  return name||is||filtered?el('header',{class:'export-run'},name?el(heading?'h2':'strong',{},words(name)):null,filtered?el('span',{class:'export-filters'},'Filtered: ',words(filtered)):null,is):null;
 }
 /** A sheet's masthead, on paper and in the file: what it is and when, large; whose it is, what is on it and whether it is
  *  published, beside it. */

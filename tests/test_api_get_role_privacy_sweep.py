@@ -532,7 +532,6 @@ ALLOWED_PLACES = {
     "/api/fairness/goals": {".goals[].pairs[].partner_id": _PARTNERS, ".goals[].pairs[].partner_name": _PARTNERS},
     "/api/people/{person_id}/fairness": {".goals[].pairs[].partner_id": _PARTNERS, ".goals[].pairs[].partner_name": _PARTNERS,
                                          ".goals[].trend[].partner_id": _PARTNERS},
-    "/api/publications/{publication_id}/coverage": {".evaluation.goals[].pairs[].partner_id": _PARTNERS},
     "/api/swaps": {".swaps[].recipient_name": _SWAPS, ".swaps[].recipient_person_id": _SWAPS},
     "/api/swaps/{swap_id}": {".swap.recipient_name": _SWAPS, ".swap.recipient_person_id": _SWAPS},
     "/api/home": {".my_requests[].recipient_name": _SWAPS},

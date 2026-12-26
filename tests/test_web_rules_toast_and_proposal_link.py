@@ -85,6 +85,7 @@ function makeBox({rect, closestMap = {}, rects = 1, parent = null, hidden = fals
     hidden,
     parentElement: parent,
     children,
+    dataset: {},
     classList: { contains: c => classes.includes(c) },
     contains: () => false,
     remove() {},

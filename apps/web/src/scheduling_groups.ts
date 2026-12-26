@@ -58,9 +58,16 @@ export function schedulingEditorChoices(access:SchedulingAccess,today:string,vie
 
 /** The one words for a department without Rota Coordinators (the group form here, a private draft's Merge in app.ts). */
 export const NO_ROTA_COORDINATORS='No Rota Coordinators yet';
+/** Every group's latest version: the server gives them a page at a time. */
+async function allGroups():Promise<GroupVersion[]>{
+  const groups:GroupVersion[]=[];
+  for(let more=true;more;){const page=await get<{groups:GroupVersion[];has_more:boolean}>('/api/planning-groups?limit=100'+(groups.length?`&offset=${groups.length}`:''));
+    groups.push(...page.groups);more=page.has_more&&page.groups.length>0;}
+  return groups;
+}
 export async function schedulingGroupsPage(target:HTMLElement,deps:GroupDeps){
   const admin=grants(deps.me.roles,'planning.configure');
-  const [{groups},settings,access]=await Promise.all([get<{groups:GroupVersion[]}>('/api/planning-groups?limit=100'),
+  const [groups,settings,access]=await Promise.all([allGroups(),
     get<PlanningSettingsRead>('/api/planning-settings'),
     // Names and who may own a group (scheduling access). Read-only planners may not read Access: names fall back.
     admin?get<SchedulingAccess>('/api/access'):Promise.resolve<SchedulingAccess>({bindings:[],identities:[]})]);

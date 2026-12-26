@@ -388,6 +388,25 @@ def _(h, kind):
     return Change('admin', {'version_id': first['version_id'], 'reason': REASON}, second['department'])
 
 
+@case('department.settings:versions')
+def _(h, kind):
+    """The settings of this command that keep versions of their own: scoring, and what page display shares its store with."""
+    def change(second):
+        me = h.get('admin', '/api/me')
+        department, organisation = me['department'], me['organisation']
+        scoring = s.ScoreSettingsDefinition().model_dump(mode='json')
+        return Change('admin', {'department_name': department['name'], 'department_revision': department['revision'],
+            'organisation_name': organisation['name'], 'timezone': organisation['timezone'], 'week_start': organisation['week_start'],
+            'generation_defaults': {'scoring': {**scoring, 'weights': {**scoring['weights'], 'fairness': 41 + second}}},
+            'print_min_scale': 0.8 if second else 0.7, 'offline_duties_ttl_hours': 5 + second,
+            'generation_controls': {'extension_minutes': 6 + second},
+            'autoschedule_animation': {'mode': 'fade' if second else 'roll'}, 'reason': REASON},
+            {'id': department['id'], 'revision': organisation['revision']})
+    first = change(0)  # the first save also keeps what was there before; this one writes a version only for itself
+    h.command('admin', 'department.settings', first.payload, first.target, first.revision)
+    return change(1)
+
+
 @case('organisation.settings')
 def _(h, _kind):
     from .conftest import grant_branding_editor

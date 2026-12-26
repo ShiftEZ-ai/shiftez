@@ -15,6 +15,7 @@ CACHES = {
     "baseline_drift.ts": ["seenInputs"],  # its epoch is a counter: keys from a past account are cleared with baselineDriftCache
     "planner_week.ts": ["ruleCache"],  # held fill asks: asks.reset(), guarded in test_web_ssot_guards.py
     "planner_why.ts": ["cache"],
+    "kept_answers.ts": ["answersCache"],
     "person_timeline.ts": ["available"],
     "requests.ts": ["swapDecliners"],
     "rule_catalogue.ts": ["proposedDrafts", "pendingLines", "schema", "drafts", "checked"],
@@ -22,7 +23,7 @@ CACHES = {
 
 # module -> caches its reset forgets through a helper another module owns: (helper module, helper, caches)
 FORGETTERS = {
-    "app.ts": [("person_label.ts", "forgetNames", ["codeCache", "levelCache"])],
+    "app.ts": [("person_label.ts", "forgetNames", ["codeCache", "nowCache"])],
 }
 
 
@@ -68,7 +69,7 @@ def test_per_account_caches_are_forgotten_on_session_reset():
             assert f"{helper}()" in body, f"{module}: session reset does not call {helper}()"
             src = (SRC / owner).read_text(encoding="utf-8")
             definition = src[src.index(f"const {helper}="):][:300].split(chr(10), 1)[0]
-            missing = [n for n in names if not re.search(rf"\b{n}\s*=\s*null", definition)]
+            missing = [n for n in names if not re.search(rf"\b{n}(\s*=\s*null|\.clear\(\))", definition)]
             assert not missing, f"{owner}: {helper}() does not forget {missing}"
 
 

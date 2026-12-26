@@ -366,6 +366,8 @@ def test_csv_uses_the_original_dates_filter_and_person_search(browser, live_serv
                 expect(dialog.get_by_role('status')).to_contain_text({'day': '1 row', 'people': '1 row'}.get(layout, '2 rows'))
                 with page.expect_download() as saved:
                     dialog.get_by_role('button', name='Save CSV', exact=True).click()
+                # What the search and the filter leave out is said by the file's name, never by a column a machine must know.
+                assert saved.value.suggested_filename.endswith(' filtered.csv'), saved.value.suggested_filename
                 path = tmp_path / f'{layout}.csv'
                 saved.value.save_as(str(path))
                 raw = path.read_bytes()

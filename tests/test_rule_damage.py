@@ -4,10 +4,13 @@ from datetime import date
 from itertools import product
 import uuid
 
+import pytest
+
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services.duty_relative import department_rows
 from apps.api.services.rule_catalogue import with_blocks
+from apps.api.services.scoring_defaults import additions
 from packages.contracts import schemas
 from packages.contracts.rule_catalogue import RULE_CATALOGUE, RULE_CATALOGUE_V2
 from packages.domain import rule_damage
@@ -84,11 +87,11 @@ DAMAGE = {
     'negative weight beside incomplete advice': catalogue('fair_share', goal({}), goal({'metric': 'duties'}, 2), version=2, balance_goal={'weight': -5}),
     'unknown field of an offer': catalogue('overtime_offers', line(key='apply', value=None, level='medium', bogus=1)),
 }
-# Of these this version does not know the kind, the entry of the catalogue or a field: a newer version may have written them.
+# Of these this version does not know the kind, the entry of the catalogue, or a field or its value: a newer version may have written them.
 KIND, ENTRY, FIELD = 'It is not applied.', 'A rota beside it cannot be checked.', 'It may not apply as written.'
 UNKNOWN = {'unknown kind': KIND, 'unknown rule of the catalogue': ENTRY, **dict.fromkeys((
     'unknown field of the rule', 'unknown field', 'unknown field of the scope', 'condition that is a date', 'unknown listed number', 'unknown field of a line',
-    'unknown condition', 'unknown field of an offer'), FIELD)}
+    'unknown condition', 'unknown field of an offer', 'unknown severity', 'unknown level'), FIELD)}
 CANNOT_READ = 'This version cannot read this rule. '
 DATES = [{'starts_on': start, 'ends_on': end} for start, end in (('2026-10-01', None), ('2026-10-01', '2027-10-01'), ('2028-10-01', None), ('2028-10-01', '2029-10-01'))]
 NOTED = {'_source_identity': uid(50)}
@@ -197,6 +200,127 @@ def test_no_rule_the_app_stores_is_called_damaged(h):
         rules, _ = department_rows(db, h.seed['department_id'], ('retired',))
     assert len(rules) == len(forms) > 1000
     assert [(rule['name'], rule['starts_on'], rule['ends_on']) for rule in rules if damaged(rule)] == []
+
+
+def group(*lines):
+    return {'match': 'all', 'conditions': list(lines)}
+
+
+def pair(*operands, field='date'):
+    return group({'field': field, 'op': 'between', 'value': list(operands)})
+
+
+def holding(tree):
+    """A rule for each way a condition on the date of a duty is read: of the rule, of a line, of a goal and of its settings, and in a group of groups."""
+    share = {'metric': 'duties', 'distribution': 'share'}
+    older = stored('balance_goal', 'advisory', **share, within=PEOPLE)
+    return {
+        'rule': but(REST, scope={'conditions': tree}), 'group of a rule': but(REST, scope={'conditions': {'match': 'any', 'conditions': [PEOPLE['conditions'][0], tree]}}),
+        'line': but(LISTED, *ONE, where=tree), 'older goal': but(older, scope={'conditions': tree}), 'share of an older goal': but(older, 'rule', within=tree),
+        'share of a line': catalogue('fair_share', goal({**share, 'within': tree}), version=2)}
+
+
+ABSOLUTE = [{'kind': 'absolute', 'value': value} for value in ('2026-10-01', '2026-10-31')]
+RELATIVE = [{'kind': 'relative', 'token': 'duty_day'}, {'kind': 'relative', 'token': 'days_after_duty', 'n': 3}]
+PAIRS = {'two dates': ('2026-10-01', '2026-10-31'), 'two dates written out': ABSOLUTE, 'a date and one written out': ('2026-10-01', ABSOLUTE[1]), 'relative dates': RELATIVE}
+
+
+@pytest.mark.parametrize('name', PAIRS)
+def test_a_condition_between_two_dates_is_healthy_wherever_it_is_stored(name):
+    """Stored the two are a list. Read behind a `before` validator the contract wants a pair, and every such rule stopped a rota."""
+    places = holding(pair(*PAIRS[name]))
+    for body in places.values():
+        schemas.PolicyDefinition.model_validate(body)  # also a new one is accepted
+    assert [place for place, body in places.items() if damaged(row(body, kind=body['rule']['kind']))] == []
+    fact = but(FACT, 'line', where=pair(*PAIRS[name]))
+    assert not damaged({'id': uid(20), 'kind': 'workload', 'person_id': uid(7), 'starts_on': '2026-10-01', 'ends_on': None, 'data': fact})
+
+
+def test_a_broken_pair_is_still_damaged():
+    """In every place where a good one is healthy; a field nobody knows is of a newer version."""
+    good = '2026-10-01', '2026-10-31'
+    broken = {'one': good[:1], 'three': (*good, '2026-11-01'), 'none': (), 'numbers': (1, 2), 'words': ('soon', 'later'), 'a null': (good[0], None), 'an impossible date': (good[0], '2026-02-30'),
+              'a pair of pairs': (list(good), list(good)), 'switches': (True, False), 'unknown kind of date': (good[0], {'kind': 'moon', 'value': good[1]}),
+              'unknown relative date': (good[0], {'kind': 'relative', 'token': 'moon'})}
+    trees = {name: pair(*value) for name, value in broken.items()} | {
+        'text': group({'field': 'date', 'op': 'between', 'value': good[0]}), 'an object': group({'field': 'date', 'op': 'between', 'value': {'from': good[0], 'to': good[1]}}),
+        'beside values': group({**pair(*good)['conditions'][0], 'values': [good[0]]}), 'of another operator': group({'field': 'date', 'op': 'is', 'value': list(good)}),
+        'of people': pair(*good, field='person_ids'), 'of an unknown field': pair(*good, field='moon'), 'with an unknown field': group({**pair(*good)['conditions'][0], 'moon': 1})}
+    assert [(name, place) for name, tree in trees.items() for place, body in holding(tree).items() if not damaged(row(body, kind=body['rule']['kind']))] == []
+    for name in ('of an unknown field', 'with an unknown field'):
+        assert {one['effect'] for body in holding(trees[name]).values() for one in notices(row(body, kind=body['rule']['kind']))} == {'unreadable'}, name
+
+
+def test_a_date_stored_as_a_number_is_damaged():
+    assert [damaged(row(body)) for body in (but(LISTED, *ONE, starts_on=20000), but(LISTED, *ONE, ends_on=True))] == [True, True]
+
+
+def conditions_of_the_contract():
+    """Each field with each operator and each shape of an operand, as the contract writes what it accepts."""
+    for field, op in product(schemas.CONDITION_FIELD_DEFINITIONS, sorted({op for ops in schemas.CONDITION_OPERATORS.values() for op in ops})):
+        one, two = {'date': ('2026-10-01', '2026-10-31'), 'number': (1, 2.5), 'text': ('a', 'b')}.get(field['value_kind'], (uid(1), uid(2)))
+        written = [{'kind': 'absolute', 'value': value} for value in (one, two, [one, two])]
+        relative = [{'kind': 'relative', 'token': token['token'], **({'n': 2} if token['needs_n'] else {}), **({'unit': 'weeks'} if token['needs_unit'] else {})}
+                    for token in schemas.RELATIVE_TOKEN_CATALOGUE]
+        operands = [one, *written, [one, two], written[:2], [one, written[1]], *relative, *([one, token] for token in relative), *([token, token] for token in relative)]
+        for more in ({}, {'values': [uid(1)]}, {'values': [uid(1), uid(2)]}, {'values': [uid(1), uid(2)], 'count': 'each'}, *({'value': value} for value in operands)):
+            try:
+                yield schemas.Condition.model_validate({'field': field['key'], 'op': op, **more}).model_dump(mode='json')
+            except ValueError:
+                continue
+
+
+def test_no_condition_the_contract_accepts_is_called_damaged():
+    accepted, wrong, seen = 0, [], set()
+    for condition in conditions_of_the_contract():
+        for place in ({'scope': {'conditions': group(condition)}, 'severity': 'mandatory', 'rule': {'kind': 'min_rest', 'hours': 11}},
+                      {'severity': 'advisory', 'rule': {'kind': 'balance_goal', 'metric': 'duties', 'distribution': 'share', 'within': group(condition)}}):
+            try:
+                body = schemas.PolicyDefinition.model_validate(place).model_dump(mode='json')
+            except ValueError:
+                continue
+            accepted, seen = accepted + 1, seen | {condition['op']}
+            if damaged(row(body, kind=body['rule']['kind'])):
+                wrong.append(condition)
+    assert wrong == [] and accepted > 800 and {'between', 'within', 'is', 'any', 'empty'} <= seen
+
+
+def test_a_rule_has_no_type_that_json_does_not_have_but_dates_and_the_pair():
+    """The judge knows these two (`_types`). A new one, such as a time or a set, needs its own reading there, or every healthy rule with it stops a rota."""
+    json_types = {'str', 'int', 'float', 'bool', 'literal', 'none', 'any', 'list', 'dict', 'model', 'model-fields', 'definitions', 'definition-ref', 'nullable', 'default', 'union',
+                  'tagged-union', 'function-after', 'function-before'}
+    found, models = set(), set()
+
+    def walk(part, name, known, seen):
+        if isinstance(part, (list, tuple)):
+            for item in part:
+                walk(item, name, known, seen)
+        elif isinstance(part, dict):
+            kind = part.get('type')
+            if kind == 'definitions':
+                known = {one['ref']: one for one in part['definitions']}
+            if kind == 'definition-ref':
+                if part['schema_ref'] not in seen:
+                    seen.add(part['schema_ref'])
+                    walk(known[part['schema_ref']], name, known, seen)
+                return
+            if kind == 'model':
+                name = part['cls'].__name__
+                models.add(name)
+            if 'model-field' == kind:
+                return walk(part['schema'], name, known, seen)
+            if isinstance(kind, str) and kind not in json_types:
+                found.add(kind if kind == 'date' else (kind, name))
+            for key, item in part.items():
+                if key == 'fields' and isinstance(item, dict) or key == 'choices' and isinstance(item, dict):
+                    walk(list(item.values()), name, known, seen)
+                elif key not in ('metadata', 'cls', 'function', 'ref', 'serialization', 'config', 'definitions'):
+                    walk(item, name, known, seen)
+    read = (schemas.PolicyDefinition, schemas.RuleLine, schemas.SchedulingFactInput, schemas.RuleAdjustmentInput, schemas.TargetOverrideInput, *schemas.PRIMITIVE_MODELS)
+    for model in read:
+        walk(model.__pydantic_core_schema__, model.__name__, {}, set())
+    assert found == {'date', ('tuple', 'Condition')}
+    assert {model.__name__ for model in read} <= models and len(models) > 40
 
 
 def test_the_judge_never_raises():
@@ -366,7 +490,8 @@ def test_a_damaged_personal_limit_is_named_too(h):
               'line begins on no date': but(FACT, 'line', starts_on='not-a-date'), 'no line': but(FACT, line=None), 'unknown entry': but(FACT, catalogue_id='moon'),
               'empty': None, 'a list': [1], 'exception as text': {**FACT, 'exception_allowed': 'false'}, 'cap as text': {**FACT, 'overtime_duty_cap': '2'},
               'turned dates behind a note': but(FACT, 'line', starts_on='2026-11-01', ends_on='2026-10-01', **NOTED)}
-    unknown = {'unknown entry': ENTRY, 'later version of the catalogue': ENTRY, 'later version of the contract': FIELD, 'unknown field': FIELD, 'unknown field of the line': FIELD, 'unknown condition': FIELD}
+    broken['unknown level'] = but(FACT, 'line', 'numbers', 'max', level='moon')
+    unknown = {'unknown level': FIELD, 'unknown entry': ENTRY, 'later version of the catalogue': ENTRY, 'later version of the contract': FIELD, 'unknown field': FIELD, 'unknown field of the line': FIELD, 'unknown condition': FIELD}
     broken |= {'later version of the catalogue': but(FACT, catalogue_version=3), 'later version of the contract': but(FACT, schema_version=2), 'unknown condition': but(FACT, 'line', who=MOON)}
     for name, data in broken.items():
         with transaction(h.app.state.engine, write=True) as db:
@@ -393,11 +518,16 @@ def test_what_this_version_does_not_know_is_never_called_damaged():
         'unknown field beside a damage': (but(but(REST, 'rule', hours='20'), moon=1), FIELD), 'unknown field beside a null line': (but(but(LISTED, 'rule', lines=[None]), moon=1), FIELD),
         'unknown settings of the rule': (catalogue('rest_between_duties', line(), moon={'a': 1}), FIELD), 'unknown settings of a line': (but(LISTED, *ONE, settings={'moon': {}}), FIELD),
         'unknown field of a setting': (catalogue('fair_share', goal({'metric': 'duties', 'moon': 1}), version=2), FIELD),
+        'version of the catalogue as text': (but(LISTED, 'rule', catalogue_version='3'), FIELD), 'version zero': (but(LISTED, 'rule', catalogue_version=0), FIELD),
+        'version of the contract as text': (but(REST, schema_version='2'), FIELD), 'unknown window': (but(HOURS, 'rule', window='moon'), FIELD),
+        'unknown measure of advice': (catalogue('fair_share', goal({'metric': 'moon'}), version=2), FIELD),
+        'unknown measure of an older goal': (but(stored('balance_goal', 'advisory', metric='duties'), 'rule', metric='moon'), FIELD),
+        'unknown operator of a condition': (but(LISTED, *ONE, who={'match': 'all', 'conditions': [{**PEOPLE['conditions'][0], 'op': 'moon'}]}), FIELD),
+        'switched off, with an unknown field': (but(LISTED, 'rule', on=False, moon=1), FIELD),
         'unknown field of a number': (but(LISTED, *NUMBER, moon=1), FIELD), 'unknown field of a condition': (but(LISTED, *ONE, who={'match': 'all', 'conditions': [{**PEOPLE['conditions'][0], 'moon': 1}]}), FIELD),
     }
     assert {name: said_of(body) for name, (body, _) in unknown.items()} == {name: words for name, (_, words) in unknown.items()}
     known = {
-        'version of the catalogue as text': but(LISTED, 'rule', catalogue_version='3'), 'version zero': but(LISTED, 'rule', catalogue_version=0), 'version of the contract as text': but(REST, schema_version='2'),
         'no kind': but(REST, 'rule', kind=...), 'kind is a number': but(REST, 'rule', kind=5), 'values of a condition are a number': but(LISTED, *ONE, who={'match': 'all', 'conditions': [{**PEOPLE['conditions'][0], 'values': 7}]}),
     }
     assert {name: said_of(body) for name, body in known.items()} == dict.fromkeys(known, 'damaged')
@@ -450,3 +580,31 @@ def test_only_what_protects_someone_or_may_comes_first():
     assert {'empty', 'hours as text', 'line is null', 'a null line beside a good one', 'lines are null', *UNKNOWN} <= first
     assert not first & {'duties as text', 'overtime as text', 'advice to spread without a scope', 'weight is a word'}
     assert notices(row(None, active=False)) == []  # switched off, it applies to nothing
+    severity = [notices(row(but(HOURS, severity=None), kind='max_hours')), notices(row(HIDDEN['switched off with a negative number'], kind='catalogue'))]
+    assert [said['mandatory'] for [said] in severity] == [True, False]
+
+
+def test_the_default_lines_of_a_department_are_healthy():
+    """They are kept beside a rule and read together with it."""
+    types = [{'id': uid(30), 'name': 'Synthetic duty', 'definition': {'lead': {'most_turns': 2, 'most_turns_per': per}}} for per in ('week', 'month')]
+    lines = [(version, entry, made) for version in (1, 2) for typ in types for entry, made in additions(uid(21), [typ], [], catalogue_version=version).items()]
+    assert len(lines) == 8 and all(made for *_, made in lines)
+    assert [(version, entry, dates) for version, entry, made in lines for dates in DATES
+            if damaged(row(catalogue(entry, *made, version=version), kind='catalogue', **dates))] == []
+
+
+def test_a_change_of_one_rota_that_this_version_cannot_read_is_named():
+    dates = {'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}
+    whole = {'id': uid(40), 'policy_id': uid(20), 'policy_name': 'A rule', 'policy_revision': 1, 'mode': 'set', 'amount': 2.0, 'line_id': None, 'number': None,
+             'person_id': None, 'starts_on': None, 'ends_on': None, 'reason': 'Synthetic', 'by': uid(41), 'at': '2026-10-03T06:00:00+00:00'}
+    older = {'policy_id': uid(20), 'policy_revision': 1, 'mode': 'off', 'amount': None, 'by': None, 'at': None}
+    target = {'id': uid(42), 'policy_id': uid(20), 'person_id': uid(7), 'amount': 2, 'reason': 'Synthetic', 'policy_name': 'A rule', 'policy_revision': 1,
+              'rule_fingerprints': ['x'], 'by': uid(41), 'at': '2026-10-03T06:00:00+00:00'}
+    healthy = [whole, older, {**whole, **dates, 'line_id': uid(1), 'number': 'max', 'person_id': uid(7)}, {**whole, 'mode': 'off', 'amount': None, 'inherited_from_publication_id': uid(43)}]
+    assert rule_damage.change_notices(uid(22), healthy, [target, {**target, 'inherited_from_publication_id': uid(43)}]) == []
+    assert rule_damage.change_notices(uid(22), None, None) == []
+    for changes, targets in (([{**whole, 'mode': 'moon'}], []), ([{**whole, 'number': 'moon'}], []), ([{**whole, 'moon': 1}], []), ([but({'x': whole}, 'x', mode=...)['x']], []),
+                             ([], [{**target, 'moon': 1}])):
+        [said] = rule_damage.change_notices(uid(22), changes, targets)
+        assert (said['rule_id'], said['name'], said['effect'], said['mandatory'], said['workspace_id']) == (uid(20), 'A rule', 'unreadable', True, uid(22))
+    assert len(rule_damage.change_notices(uid(22), ['x'], [None])) == 2

@@ -4389,6 +4389,26 @@ def require_official_context(db, workspace):
             'Publish the earlier draft or remove it as context before continuing with this rota', 409)
 
 
+def require_readable_safety_rules(db, workspace, *, captured=True, check=None):
+    """`check`: the one that would follow. Beside a damaged rule it only says the code, never whether the rota goes on:
+    a stored rule it refuses itself, such as one past its bounds, keeps the code of that refusal."""
+    from .duty_relative import damaged_safety_rules
+    found = damaged_safety_rules(db, workspace, captured=captured)
+    if not found:
+        return
+    code = 'VALIDATION_FAILED'
+    try:
+        if check is not None:
+            check()
+    except ValidationError:
+        code = 'SCHEMA_INVALID'
+    except Exception:
+        pass  # it may fail in any way beside such a rule; the rota is refused below in every case
+    fixes = {notice['correction'] for notice in found}
+    require(False, code, f"{s.RULE_DAMAGED_STOPS} {fixes.pop() if len(fixes) == 1 else s.RULES_DAMAGED_FIX}", 422,
+            {'rule_notices': found})
+
+
 def reopen(db, actor, command):
     """Back to draft. That takes the review's check away, so the next one starts by itself, as for a new rota.
 
@@ -4471,6 +4491,8 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         has_session = db.scalar(select(m.Shift.id).where(m.Shift.workspace_id == workspace.id).limit(1)) is not None
         if prerequisite := submission_prerequisite(int(has_session)):
             require(False, prerequisite['code'], prerequisite['message'], 422, prerequisite)
+        # A check made for this command already read the captured rules, and its stamp says that they are still the same.
+        require_readable_safety_rules(db, workspace, captured=validation is None)
         from .published_changes import drop_carried_reasons, on_reviewed
         if drop_carried_reasons(db, workspace):
             validation = None
@@ -4504,6 +4526,8 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
     elif action == "approve":
         require(workspace.status == "submitted", "WORKFLOW_STATE", "Only a submitted candidate can be approved", 409)
         require_assignment_check_settled(workspace)
+        if all(item.accept for item in value.decisions):  # else it goes back to its coordinator
+            require_readable_safety_rules(db, workspace, captured=validation is None)
         if validation is None:
             acquired = []
             result = revalidate(db, workspace, include_internal=True, reuse=True, store=False, data_out=acquired)
@@ -4532,6 +4556,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
     elif action == "publish":
         require(workspace.status == "approved", "WORKFLOW_STATE", "Only an approved candidate can be published", 409)
         require_assignment_check_settled(workspace)
+        require_readable_safety_rules(db, workspace, check=lambda: review_gate_check(db, workspace, current_openings=True))
         from .notification_audience import is_test_identity, non_test_assignee_count
         settings = db.get_bind().get_execution_options().get("rota_write_settings")
         publisher = db.get(m.Identity, actor.identity_id)

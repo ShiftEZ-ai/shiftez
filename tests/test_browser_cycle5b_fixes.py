@@ -28,13 +28,33 @@ def test_fairness_shows_the_rota_of_the_month_chosen_in_its_toolbar(browser, liv
         nav = page.locator('.fx-toolbar .wk-nav')
         today = local_today()
         expect(nav.locator('strong')).to_have_text(today.strftime('%B %Y'))  # this month: no rota in focus
-        for _ in range((today.year - 2026) * 12 + today.month - 10):  # back to October 2026, one month a press
-            shown = nav.locator('strong').inner_text()
-            nav.get_by_role('button', name='Previous month').click()
-            expect(nav.locator('strong')).not_to_have_text(shown)
-        expect(nav.locator('strong')).to_have_text('October 2026')
+
+        def to_october():
+            for _ in range((today.year - 2026) * 12 + today.month - 10):  # back to October 2026, one month a press
+                shown = nav.locator('strong').inner_text()
+                nav.get_by_role('button', name='Previous month').click()
+                expect(nav.locator('strong')).not_to_have_text(shown)
+            expect(nav.locator('strong')).to_have_text('October 2026')
+        to_october()
         goals = section(page, 'goals')
-        expect(goals.locator('.fx-head small')).to_contain_text(re.compile(r'^On October week [12]'))
+        # The rota behind the figures is always named: by the page's version picker or, when that shows another, on the card.
+        expect(goals.locator('.fx-goal').first).to_be_visible()
+        picker = page.get_by_label('Version', exact=True)
+        expect(picker.locator('option:checked')).to_have_text(re.compile(r'^October week [12] · '))
+        expect(goals.locator('.fx-rota-name')).to_have_count(0)
+
+        def another(route):
+            reply = route_fetch(route)
+            data = reply.json()
+            if data['workspace']:
+                data['workspace']['name'] = 'Another October rota'
+            route.fulfill(response=reply, json=data)
+        page.route('**/api/fairness/goals?**', another)
+        page.reload()
+        expect(nav.locator('strong')).to_have_text(today.strftime('%B %Y'))
+        to_october()
+        expect(goals.locator('.fx-rota-name')).to_have_text('Another October rota')
+        page.unroute('**/api/fairness/goals?**')
         october = [w['id'] for w in h.get('coordinator', '/api/workspaces')['workspaces'] if w['name'].startswith('October week')]
         assert any(any('workspace_id=' + rid in u for rid in october) for u in asked), asked
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
@@ -53,7 +73,7 @@ def test_fairness_opens_on_the_rota_in_focus(browser, live_server, h):
         expect(page.get_by_role('button', name='Switch draft · December plan')).to_be_visible()
         navigate(page, 'insights/fairness')
         expect(page.locator('.fx-toolbar .wk-nav strong')).to_have_text('December 2026')
-        expect(section(page, 'goals').locator('.fx-head small')).to_contain_text('On December plan')
+        expect(section(page, 'goals').locator('.fx-rota-name')).to_have_text('December plan · draft')
     finally:
         context.close()
 

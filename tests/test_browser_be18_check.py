@@ -13,6 +13,7 @@ from apps.worker.main import process_one
 from packages.contracts.schemas import JOB_STOPS
 from .test_browser import browser, holding, live_server, route_fetch, sign_in, navigate, wait_held, wait_until, pause_clock, reads_settled
 from .test_be18_command_latency import edit, optional_type, worker_up
+from .test_browser_live_scopes import command
 from .browser_acceptance_support import shot
 
 pytestmark = pytest.mark.browser
@@ -281,6 +282,7 @@ def test_all_checks_opened_just_after_the_pages_own_check_shows_that_check(h, br
         context.close()
 
 
+@pytest.mark.both_looks
 def test_undo_on_hand_edit_settles_footer_after_dropped_status_poll_and_sse_reconnect(h, browser, live_server):
     """Issue 3092: Undo on a hand edit followed by a dropped connection on the job-status poll and SSE stream while the
     check is still running (then finishes on the server) must recover without showing 'Check stopped' or leaving
@@ -601,6 +603,9 @@ def test_an_approver_reads_checking_while_a_coordinators_edit_is_checked_and_the
     w = h.shift(w, people=[first], start='2026-10-04T09:00:00+02:00', end='2026-10-04T11:00:00+02:00')['workspace']  # the same person twice
     w = h.shift(w, people=[second], start='2026-10-07T08:00:00+02:00', end='2026-10-07T12:00:00+02:00')['workspace']
     shift = h.detail(w)['shifts'][0]
+    # The coordinator saves on their own page: the running server names the change to every open page. One made in the test's
+    # own process is named to nobody, and a check run there moves no counter that the stream looks at every 20 s.
+    other, planner = sign_in(browser, live_server, 'coordinator')
     context, page = sign_in(browser, live_server, 'approver', {'width': 1440, 'height': 900}, todays_look=False)
     try:
         show_new(page, f"schedule/week/2026-10-05?edit={w['id']}")
@@ -610,7 +615,8 @@ def test_an_approver_reads_checking_while_a_coordinators_edit_is_checked_and_the
         expect(marks.first).to_be_visible()
         expect(checking).to_have_count(0)
         worker_up(h)
-        w = edit(h, w, shift, [])['workspace']
+        command(planner, 'shift.update', {**{key: shift[key] for key in ('assignment_type_id', 'location_id', 'service_ids', 'start', 'end', 'attributes')},
+                'workspace_id': w['id'], 'shift_id': shift['id'], 'participants': []}, revision=w['revision'])
         expect(checking.first).to_be_visible()
         expect(left).to_have_count(0)
         expect(marks).to_have_count(0)
@@ -625,11 +631,12 @@ def test_an_approver_reads_checking_while_a_coordinators_edit_is_checked_and_the
         expect(left.first).to_be_visible(timeout=25000)
         expect(checking).to_have_count(0)
         shot(page, 'reader-check-failed', full_page=False)
-        w = h.lifecycle(w, 'validate')['workspace']
-        expect(left).to_have_count(0, timeout=20000)
+        command(planner, 'workspace.validate', {'reason': 'Checked again'}, w['id'], h.detail(w)['workspace']['revision'])
+        expect(left).to_have_count(0)
         expect(checking).to_have_count(0)
     finally:
         context.close()
+        other.close()
 
 
 @pytest.mark.parametrize('look', ['today', 'new'])

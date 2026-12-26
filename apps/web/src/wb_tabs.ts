@@ -1,6 +1,6 @@
 /** The row above the new Schedule and Rules: the views as tabs, then search, filter, group, sort and settings, and under
  *  it what the filter hides. */
-import {el,menu,menuSource,openerOf,panelSearch,popover,popup,refreshMenu,returnFocus,tabStrip,type MenuEntry} from './dom.js';
+import {el,menu,menuSource,openerOf,panelSearch,popover,popup,refreshMenu,returnFocus,tabStrip,untilLeft,type MenuEntry} from './dom.js';
 import {searchOptionControls} from './table_view.js';
 import {observeSize} from './loading.js';
 import type {Conditions} from './generated.js';
@@ -13,7 +13,7 @@ import type {TabStyle,ViewStore} from './wb_store.js';
 
 /** What the tab bar's parts measure, and the width it last had. */
 let parts:{key:string;tabs:number[];gap:number;more:number;beside:number;sure:boolean}|null=null,lastRoom=0;
-/** The tabs. Taken away with the node: it stops listening once it leaves the page. */
+/** The tabs. */
 export function viewTabs(store:ViewStore<any>,o:{planner?:boolean}={}):HTMLElement{
   const bar=el('div',{class:'wb-tabs'}),list=tabStrip('Views','wb-tab-list','manual');
   const more=wbIconButton('All views','ellipsis',()=>allViews(),{attrs:popup('menu')}),add=wbIconButton('New view','plus',()=>newView(),{attrs:popup('dialog')});
@@ -96,8 +96,8 @@ export function viewTabs(store:ViewStore<any>,o:{planner?:boolean}={}):HTMLEleme
           ...(m.builtin||m.gone?[]:[act('Delete view','trash-2',()=>store.remove(),{danger:true,why:m.canEdit?'':readOnly})])]:[]));
     };
     draw();},{label:'View'});}
-  const off=store.on(what=>{if(!bar.isConnected&&seen){off();stop();return;}if(what==='tabs')draw();else if(store.dirty!==was)draw();was=store.dirty;});
-  let was=store.dirty,seen=false;const stop=observeSize(bar,(_bar,size)=>{seen=true;fit(size.width);});
+  let was=store.dirty;const off=store.on(what=>{if(what==='tabs'||store.dirty!==was)draw();was=store.dirty;}),stop=observeSize(bar,(_bar,size)=>fit(size.width));
+  untilLeft(bar,()=>{off();stop();});
   draw();return bar;
 }
 /** Everything that hides something, off. */
@@ -127,7 +127,7 @@ export function viewTools(store:ViewStore<any>,host:ToolsHost):HTMLElement{
     save.replaceChildren(...(store.dirty?[...(m.gone?[]:[wbIconButton('Undo changes to this view','rotate-ccw',()=>store.discard())]),
       m.canEdit&&!m.changed&&!m.locked?wbButton(m.scope==='department'&&!m.builtin&&!m.gone?'Save for everyone':'Save',null,()=>store.save(),{kind:'primary'}):wbButton('Save as new',null,()=>saveAs(store),{kind:'primary'})]:[]));
     if(at&&!save.contains(document.activeElement))returnFocus(openerOf(save.querySelector('button')||main.b));};
-  const off=store.on(()=>{if(!bar.isConnected&&seen){off();offPanel();return;}seen||=bar.isConnected;sync();}),offPanel=onSettings(store,sync);let seen=false;
+  const off=store.on(sync),offPanel=onSettings(store,sync);untilLeft(bar,()=>{off();offPanel();});
   sync();return bar;
 }
 /** What is hidden, in words, and the way to show it: never a list that only looks short. */

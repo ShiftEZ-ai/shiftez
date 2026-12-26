@@ -71,6 +71,7 @@ SETUP = """
   const DRAW={
     grid:()=>pw.weekGrid(ctx,data,shifts,period,()=>{},hooks),todayMonth:()=>pw.weekGrid(ctx,data,shifts,{...period,unit:'month',label:'2026-10-01'},()=>{},hooks),matrix:()=>other({layout:'grid',rows:'type',columns:'day'}),matrixCounts:()=>other({layout:'grid',rows:'type',cells:'counts'}),
     peopleToday:()=>pp.peopleTimeline(ctx,data,shifts,hooks,false,days),people:()=>grid({}),peopleCodes:()=>grid({cells:'codes'}),peopleCounts:()=>grid({rows:'type',group:'none',cells:'counts'}),
+    ...Object.fromEntries([['listSheet',()=>DRAW.list()],['coverageSheet',()=>DRAW.todayCoverage()],['countsSheet',()=>DRAW.peopleCounts()]].map(([k,draw])=>[k,()=>{pw.weekView.forPrint=true;hooks.fresh=!input.dated;try{return draw();}finally{pw.weekView.forPrint=false;delete hooks.fresh;}}])),
     hours:()=>other({layout:'hours',range:'day'}),month:()=>other({layout:'month',range:'month'}),monthDiff:()=>other({layout:'month',range:'month',monthShow:'diff'}),monthMarks:()=>other({layout:'month',range:'month',monthShow:'marks'}),
     monthPaper:()=>other({layout:'month',range:'month'},{paper:true}),coverage:()=>other({layout:'coverage'}),coveragePaper:()=>other({layout:'coverage'},{paper:true}),board:()=>other({layout:'board'}),boardStatus:()=>other({layout:'board',columns:'status'}),
     openOnTrouble:()=>other({layout:'coverage',group:'service',open:'trouble',flipped:input.flipped||[]}),
@@ -341,7 +342,8 @@ def test_people_marks_a_duty_of_somebody_away_without_waiting_for_a_check(client
 def test_a_published_day_beside_a_draft_names_the_absence_its_head_counts(client_modules):
     away, there = (drawn(client_modules, ['coverage'], around=state)['coverage'] for state in ('away', True))
     assert any('0 people, 1 away, published, read-only' in cell for cell in away['cells']), away['cells']
-    assert '1 away · published, read-only' in away['said'] and '1 to fix' in away['said'], away['said'][:400]
+    # The cell writes who is away; that it is published stands in its name, its day and the key, not under every number.
+    assert '1 away' in away['said'] and '· published, read-only' not in away['said'] and '1 to fix' in away['said'], away['said'][:400]
     assert any('1 person, published, read-only' in cell for cell in there['cells']) and ' away' not in there['said'], there['cells']
 
 
@@ -370,6 +372,31 @@ def test_todays_coverage_counts_no_session_as_staffed_without_a_check(client_mod
     for state in ({'never': True}, {'changed': True}):
         said = drawn(client_modules, ['todayCoverage'], **state)['todayCoverage']['said']
         assert '1 session' in said and ('staffed' not in said if 'never' in state else '1 of 1 sessions' not in said), said[:400]
+
+
+def test_a_sheet_from_an_old_check_counts_no_places(client_modules):
+    """Paper and files have no footer to say "Needs a check". After a rule changed no session is named as changed, and one
+    changed session is enough: the List, Coverage and Counts then give no number of places, as every other sheet."""
+    sheets, places = ['listSheet', 'coverageSheet', 'countsSheet'], r'\d ?/ ?\d|\d of \d+ places'
+    for name, state in drawn(client_modules, sheets).items():
+        assert re.search(places, state.get('said', '')), (name, state)
+    for old in ({'dated': True}, {'changed': True}, {'never': True}):
+        for name, state in drawn(client_modules, sheets, **old).items():
+            assert 'error' not in state and not re.search(places, state['said']), (old, name, state)
+            assert 'dated' not in old or 'Covered' not in state['said'], (name, state)
+
+
+def test_a_sheet_counts_only_from_a_check_that_holds(client_modules):
+    """The one question behind the sheet's numbers and the line in its heading ("Not checked", "Check out of date")."""
+    said = subprocess.run(['node', '--input-type=module', '-e', f"""
+import {{paperCounts,hasCheck}} from {json.dumps((client_modules / 'planner_logic.js').as_uri())};
+import {{checkWorth}} from {json.dumps((client_modules / 'export_render.js').as_uri())};
+const checks=[null,{{}},{{scope:'command_changes',fingerprint:'',stale_shift_ids:['a']}},{{fingerprint:'x',stale_shift_ids:['a']}},{{fingerprint:'x',stale_shift_ids:[]}}];
+console.log(JSON.stringify([true,false].map(fresh=>checks.map(validation=>{{const w={{id:'w',status:'draft',validation}},holds=paperCounts(w,fresh);return [holds,checkWorth(hasCheck(w),holds)];}}))));process.exit(0);"""],
+                          capture_output=True, text=True, timeout=30)
+    assert said.returncode == 0, said.stderr[-2000:]
+    none, old = [False, 'Not checked'], [False, 'Check out of date']
+    assert json.loads(said.stdout) == [[none, none, none, old, [True, '']], [none, none, none, old, old]]
 
 
 def test_a_waiting_session_counts_its_people_never_nobody(client_modules):

@@ -205,7 +205,8 @@ def part(db, actor, workspace, query, settings):
         coverage = [row for row in validation.get('coverage', []) if row['shift_id'] in ids
             and (not row.get('start') or not row.get('end') or (aware(row['start']) < hi and aware(row['end']) > lo))]
         total = len(rows)
-        projected = finding_actions(db, actor, {'findings': rows[query.offset:query.offset + limit]})
+        projected = finding_actions(db, actor, {'findings': rows[query.offset:query.offset + limit]},
+                                    own={*ids, *(row['shift_id'] for row in validation.get('coverage') or ())})
         items = disclose_leave(db, actor, projected)['findings']
     return {'workspace_id': workspace.id, 'revision': workspace.revision, 'part': query.part,
         'start': query.start, 'end': query.end, 'items': items, 'total': total, 'offset': query.offset,

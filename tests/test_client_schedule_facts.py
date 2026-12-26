@@ -70,6 +70,12 @@ def test_a_session_changed_since_its_check_waits_with_nothing_of_the_old_result(
     assert said[:2] == [['fix', 'away'], ['fix', 'clash']]
 
 
+def test_paper_from_an_old_check_counts_no_places_and_keeps_what_is_open(client_modules):
+    data = {**workspace([session('a', ['p1', 'p2'])], coverage=[gap('a', 2, 1)]), 'old_check': True}
+    said = facts(client_modules, data, "[f.of(s[0]).need,f.of(s[0]).have,f.of(s[0]).open,f.tally(s).need,f.tally(s).have,f.tally(s).open]")
+    assert said == [0, 2, 1, 0, 2, 1]
+
+
 def test_people_on_duty_through_the_day(client_modules):
     items = [{'from': 480, 'to': 720, 'have': 3, 'need': 1, 'open': 0}, {'from': 540, 'to': 780, 'have': 0, 'need': 2, 'open': 2}]
     # Extra people on one session never hide a shortfall on another at the same time.

@@ -227,17 +227,21 @@ const outdated = false, reading = false;
 let wholeBusy = null, rotaHealth = null;
 const checkJob = {status: 'running'}, checkSync = false, provisional = {status: 'running'};
 // Year reads no sessions: `holds` is its compact read's answer (checkHolds).
-for (const name of ['counts', 'counts out of date', 'stale', 'stalled', 'checking', 'provisional', 'waiting']) {
+for (const name of ['counts', 'counts out of date', 'counts out of date reader', 'stale', 'stalled', 'checking', 'provisional', 'waiting']) {
   const passed = [], kind = name.split(' ')[0], holds = name === 'counts';
+  const draft = !name.endsWith('reader');  // someone who may check this draft
   const health = s => { passed.push(s); return el('div', {class: 'fix-pills'}); };
 """ + snippet + r"""
   seen[name] = passed.map(s => ({checking: s.checking, stale: !!s.stale, check_status: s.check_status ?? null}));
+  if (name.startsWith('counts out of date')) seen[name].push(rotaHealth.check === validate ? 'a button' : rotaHealth.check.tag);
 }
 console.log(JSON.stringify(seen));
 """)
     assert got == {
         'counts': [{'checking': False, 'stale': False, 'check_status': 'failed'}],
-        'counts out of date': [{'checking': False, 'stale': True, 'check_status': 'failed'}],
+        # Who may check the draft gets "Needs a check" to press; a reader gets it as words.
+        'counts out of date': [{'checking': False, 'stale': True, 'check_status': 'failed'}, 'a button'],
+        'counts out of date reader': [{'checking': False, 'stale': True, 'check_status': 'failed'}, 'span'],
         'stale': [{'checking': False, 'stale': True, 'check_status': 'failed'}],
         'stalled': [{'checking': False, 'stale': True, 'check_status': 'failed'}],
         'checking': [{'checking': True, 'stale': False, 'check_status': 'running'}],

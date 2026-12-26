@@ -97,7 +97,7 @@ def test_days_around_a_draft_are_published_only_where_a_publication_covers_them(
         # The draft's sums are the draft's alone: one place filled of the two it needs.
         expect(page.locator('.wl-cover-all td').last).to_contain_text('1 of 2 places filled')
         cell.click()
-        expect(page.locator('.wk-panel, .dock').first).to_contain_text('12 Oct 2026')
+        expect(page.locator('.dock-panel').get_by_role('heading', name=re.compile('^Mon 12 Oct'))).to_be_visible()
         page.keyboard.press('Escape')
         shot(page, 'coverage-around-a-draft', full_page=False)
         assert not errors, errors

@@ -27,7 +27,7 @@ export function troublesOf(s:Row,f:Pick<SessionFacts,'must'|'away'|'open'>):Trou
 }
 
 export function scheduleFacts(data:WorkspaceData,zone:string):ScheduleFacts{
-  const cover=coverOf(data),status=data.workspace.status,checked=hasCheck(data.workspace);
+  const cover=coverOf(data),status=data.workspace.status,dated=!!data.old_check,checked=hasCheck(data.workspace)&&!dated;
   const found=new Map<string,Finding[]>(),stale=outOfDate(data.workspace);
   for(const f of findingsNow(data.workspace) as unknown as Finding[]){
     const shared=Array.isArray(f.detail?.affected_shift_ids)?f.detail.affected_shift_ids.map(String):[];
@@ -38,14 +38,16 @@ export function scheduleFacts(data:WorkspaceData,zone:string):ScheduleFacts{
     const kept=known.get(s);if(kept)return kept;
     const mine=found.get(String(s.id))||[],must=mine.filter(f=>f.severity==='error'),could=mine.filter(f=>f.severity!=='error');
     const closed=isClosed(s),c=closed?undefined:cover.get(s.id),old=!closed&&!s.context&&stale.has(String(s.id)),away=absentFrom(s,status,mine),clashes=clashesOf(s).length;
-    const base={day:toLocal(s.start,zone).slice(0,10),must,could,away,clashes,open:c?.open||0,have:c&&(checked&&!old||c.required>0)?Math.max(0,c.available):people(s).length-away.size,need:c?.required||0,known:!!c&&(checked&&!old||c.required>0),old};
+    const counts=!!c&&!dated&&(checked&&!old||c.required>0);
+    const base={day:toLocal(s.start,zone).slice(0,10),must,could,away,clashes,open:c?.open||0,have:c&&counts?Math.max(0,c.available):people(s).length-away.size,need:dated?0:c?.required||0,known:counts,old};
     const urgent=must.length||clashes||away.size;
     const state:SessionState=closed?'closed':urgent?'fix':base.open||c?.gap?'open':old?'unchecked':could.length?'improve':!checked?'unchecked':'ok';
     const troubles=closed?[]:troublesOf(s,base),facts:SessionFacts={...base,state,trouble:troubles[0]||null,troubles};
     known.set(s,facts);return facts;
   };
   return {of,
-    tally:list=>{const live=list.filter(s=>!isClosed(s));return staffingTally(live.map(s=>cover.get(s.id)),live.length);},
+    tally:list=>{const live=list.filter(s=>!isClosed(s));const t=staffingTally(live.map(s=>cover.get(s.id)),live.length);
+      return dated?{...t,have:live.reduce((n,s)=>n+of(s).have,0),need:0,filled:0,over:false,pct:0}:t;},
     byDay:list=>{const out=new Map<string,Row[]>();for(const s of list){const d=of(s).day,l=out.get(d);if(l)l.push(s);else out.set(d,[s]);}return out;},
     toFix:list=>list.reduce((n,s)=>n+Number(of(s).state==='fix'),0)};
 }

@@ -478,8 +478,16 @@ def test_a_search_redraws_the_open_rule_only_when_other_lines_of_it_match(browse
         search, lines = page.get_by_label('Search rules, people, clinics and tags'), page.locator('.wr-lines-in')
         names, strip = page.locator('.wr-nav .wr-item-name'), page.locator('.wb-strip')
         cards = lines.locator('.wr-card')
+        # The server's check of the open rule is asked shortly after it opens, and its answer draws the lines once more: the
+        # search is looked at only after that.
+        hold = checks(page)
+        hold(True)
+        page.reload()
         expect(cards).to_have_count(3)
-        expect(lines.locator('.wr-reach')).to_have_count(3)  # how many people each reaches: the last thing read for them
+        lines.evaluate("n => n.dataset.drawn = 'before the check'")
+        hold(False)
+        expect(lines).not_to_have_attribute('data-drawn', 'before the check')
+        expect(cards).to_have_count(3)
         lines.evaluate("n => n.dataset.drawn = 'first'")
         beside = page.locator('.wr-side-body')
         beside.evaluate("n => n.dataset.drawn = 'first'")

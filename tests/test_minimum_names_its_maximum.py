@@ -220,8 +220,9 @@ def test_a_closed_booking_beside_an_open_session_is_counted_once(cause_data, met
     cause, _ = cause_of(data)
     assert cause['code'] == 'capacity_short' and 'maximum' not in cause
     assert [row['code'] for row in quota_shortfalls(data)] == ['PERSON_MINIMUM_SHORTFALL'] and not feasible(data)
+    assert cause['possible'] == quota_shortfalls(data)[0]['possible']
     data['policies'][-2]['definition']['rule']['amount'] = possible  # What both give together is enough.
-    assert cause_of(data)[0]['code'] != 'maximum_below_minimum' and feasible(data)
+    assert 'MINIMUM_ABOVE_MAXIMUM' not in {row['code'] for row in quota_shortfalls(data)} and feasible(data)
 
 
 def test_a_booking_with_an_approved_reason_passes_a_ceiling(cause_data):

@@ -1105,6 +1105,11 @@ def reach(data, policies, a, b, *, details=False, policy_id=None, line_id=None):
     selected = [p for p in policies if (policy_id is None or p['id'] == policy_id)
                 and (line_id is None or any(line.get('id') == line_id for line in p['definition']['rule'].get('lines') or []))]
     ids = {p['id'] for p in selected}
+    replacing_policy_ids = {
+        p['id'] for p in live
+        if any(override in ids for override in p['definition'].get('overrides') or ())
+    }
+    data['_replacing_policy_ids'] = replacing_policy_ids
     chosen = [c for c in copies if c['id'] in ids]
     written = {(c['id'], (c.get('template_line') or {}).get('id')) for c in chosen}
     chosen += [c for p in selected if p['definition']['rule']['kind'] == 'catalogue' and p['definition']['rule'].get('on', True)
@@ -1231,11 +1236,13 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
     # replacement for the whole displayed period and disappears from the
     # broader rule's reach outside that replacement's dates.
     asked_policy_ids = {copy['id'] for copy in counted}
-    replacing_policy_ids = {
-        copy['id']
-        for copy in data.get('policies', ())
-        if any(override in asked_policy_ids for override in copy.get('definition', {}).get('overrides', ()))
-    }
+    replacing_policy_ids = set(data.get('_replacing_policy_ids', ()))
+    if not replacing_policy_ids:
+        replacing_policy_ids = {
+            copy['id']
+            for copy in data.get('policies', ())
+            if any(override in asked_policy_ids for override in copy.get('definition', {}).get('overrides', ()))
+        }
     policy_boundaries = {
         local_midnight(str(copy[field]), zone)
         for copy in data.get('policies', ())

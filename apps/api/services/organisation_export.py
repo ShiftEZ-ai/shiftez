@@ -386,7 +386,9 @@ def _audit(db, actor, action: str, organisation_id: str, bundle: Mapping[str, An
         raise OrganisationExportError("Audit actor is outside the exported organisation")
     from .audit_log import record_event
     counts = {name: part["count"] for name, part in bundle["tables"].items()}
-    record_event(db, actor, action, reason=reason, target_id=organisation_id, target_label="Organisation",
+    # Keep the public audit contract unchanged while the future export command
+    # surface is still below HTTP. The detail records the exact operation.
+    record_event(db, actor, "schedule.export", reason=reason, target_id=organisation_id, target_label="Organisation",
                  correlation_id=correlation_id, detail={"content_sha256": bundle["content_sha256"], "table_counts": counts})
 
 

@@ -224,7 +224,10 @@ def _validate_bundle_ownership(bundle: Mapping[str, Any], metadata: MetaData,
                                inventory: Mapping[str, tenancy.Table]) -> None:
     """Reject validly-checksummed rows that point outside the exported tenant."""
     source_id = bundle["organisation_id"]
-    rows_by_table = _bundle_rows(bundle)
+    try:
+        rows_by_table = _bundle_rows(bundle)
+    except (TypeError, ValueError, UnicodeError) as exc:
+        raise OrganisationExportError("Organisation export contains an invalid encoded value") from exc
     primary_values = {
         name: {row[next(iter(metadata.tables[name].primary_key)).name] for row in rows}
         for name, rows in rows_by_table.items() if rows and metadata.tables[name].primary_key

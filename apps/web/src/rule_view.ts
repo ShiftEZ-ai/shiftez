@@ -1,11 +1,11 @@
 /* How the Rules page reads one rule: its numbers (minimum, maximum, target) as a pill, a range bar and cards; who and
  * when in one sentence; its exceptions (lines for a person or a programme); and how it fares in the current draft.
  * The numbers each kind has come from the server (RULE_NUMBERS, generated); who matches is never decided here. */
-import {probeValidity,formatDay,el,icon,plural,pluralWord,formatDate,badge,field,select,button,iconButton,armed,announce,compact,WEEKDAYS,weekOrder,avatar} from './dom.js';
+import {probeValidity,formatDay,el,icon,plural,formatDate,badge,field,select,button,iconButton,armed,announce,compact,WEEKDAYS,weekOrder,avatar,departmentToday,statusLabel,statusTone,type Tone} from './dom.js';
 import {dateRange,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {RULE_CATALOGUE_V2,RULE_NUMBERS,STRENGTH_LABELS} from './generated.js';
 import {quotaUnits} from './quotas.js';
-import {SESSION_FIELDS,RULE_FIELDS,scopeAsConditions,conditionsText} from './conditions.js';
+import {SESSION_FIELDS,RULE_FIELDS,scopeAsConditions,conditionsText,conditionsSummary} from './conditions.js';
 import type {Row} from './types.js';
 import type {PersonAmount} from './generated.js';
 import {bindsNote,type MapRule} from './planner_rules.js';
@@ -142,10 +142,24 @@ export function numbersEl(parts:NumberPart[],from:(id:string)=>string=()=>'a bro
   return el('span',{class:'rule-num'},...parts.flatMap((x,i)=>one===null&&x.level!=null&&runEnds(parts,i)?[num(x),' ',levelBadge(x.level,parts.find(p=>p.level===x.level&&p.reason)?.reason)]:[num(x)]),...(one?[' ',levelBadge(one.level,one.reason)]:[]));
 }
 const inheritedEl=(text:string,source:string)=>el('span',{class:'rc-inh','data-tip':`Inherited from ${source}`,'aria-label':`${text.replace('↰','')}, inherited from ${source}`},text);
-/** A checked copy's numbers (Which rule applies?): "≤ 5" and its strength. */
-export function copyNumbers(rule:Row,severity:string):HTMLElement{
-  const l=ruleLimits(rule),level=severity==='mandatory'?'mandatory':'advisory',p=(v:number|null|undefined)=>v==null?null:{text:String(v),level};
-  return numbersEl(l?rangeParts(p(l.min),p(l.max),p(l.target)):[]);
+/** Where an exception stands today: its word, its tone and why. A rule changed since (`stale`, the server's): a request can
+ *  only be asked for again, an approved one no longer holds. */
+export function exceptionStage(r:Row):[string,Tone,string]{
+  const st=String(r.status),given=['active','approved'].includes(st);
+  if(r.stale===true)return st==='proposed'?[statusLabel('outdated'),'warn','The rule was changed or retired after this was requested, so it cannot be approved. Request it again if a current rule needs it.']
+    :['Rule changed','warn','The rule was changed or retired after this was approved, so the exception no longer applies.'];
+  if(given&&String(r.ends_on)<=departmentToday())return ['Expired','neutral','Its last day has passed.'];
+  return [({proposed:statusLabel('proposed'),active:'Approved',approved:'Approved',retired:'Ended',ended:'Ended',withdrawn:'Withdrawn'} as Record<string,string>)[st]||st,statusTone(st),''];
+}
+export const exceptionBadge=(r:Row)=>{const [words,tone,tip]=exceptionStage(r);return badge(words,tone,'',tip?{tip}:{});};
+/** Said of an approved exception that holds only a part of the period a rule counts: the number still counts. */
+export const partExceptionWords=(days:string)=>`The approved exception (${days}) lifts it only for a period wholly inside those days.`;
+/** A checked copy's numbers (Which rule applies?): "≤ 5" and its strength. One that does not hold for them (`off`) is struck
+ *  out and has no strength. */
+export function copyNumbers(rule:Row,severity:string,off=false):HTMLElement{
+  const l=ruleLimits(rule),level=off?undefined:severity==='mandatory'?'mandatory':'advisory',p=(v:number|null|undefined)=>v==null?null:{text:String(v),level};
+  const numbers=numbersEl(l?rangeParts(p(l.min),p(l.max),p(l.target)):[]);
+  return off?el('s',{},numbers):numbers;
 }
 /** The list's numbers across a rule and its lines, the unit last: "≥ 2", "≤ 6 days", "≥ 11 h", "≤ 1–2" (lines differ),
  *  "No people", "No duties", "2 – 6 → 4 duties" (a range and a target), "≥ 2 → 3" (a minimum and a target), "→ 3". */
@@ -218,36 +232,41 @@ function simpleScope(scope:Row):Map<string,string[]>|null{
   for(const c of tree.conditions){if('conditions' in c||c.op==='none'||c.value!=null||c.op==='empty'||c.op==='not_empty')return null;out.set(c.field,[...(out.get(c.field)||[]),...c.values]);}
   return out;
 }
-const names=(name:Name,field:string,ids:string[])=>ids.map(v=>kindOf(field)?name(kindOf(field),v):v);
+/** One value in words. A tag is stored by its id (older rules: by its name) and has no record kind of its own. */
+const valueName=(name:Name,field:string,v:string)=>kindOf(field)||/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(v)?name(kindOf(field),v):v;
+const names=(name:Name,field:string,ids:string[])=>ids.map(v=>valueName(name,field,v));
 /** Who a rule is about, short: "Residents, Rotators +2", "Everyone"; complex conditions read in full. `shown`: how many
  *  names before "+N" (Infinity: all of them). */
 export function whoShort(scope:Row,name:Name,shown=2):string{
   const parts=simpleScope(scope);
   if(!parts){const tree=scopeAsConditions(scope||{});
-    return conditionsText({match:tree!.match,conditions:tree!.conditions.filter(c=>'conditions' in c||PERSON(c.field))},(f,v)=>kindOf(f)?name(kindOf(f),v):v)||'Everyone';}
+    return conditionsText({match:tree!.match,conditions:tree!.conditions.filter(c=>'conditions' in c||PERSON(c.field))},(f,v)=>valueName(name,f,v))||'Everyone';}
   const all=[...parts].filter(([f])=>PERSON(f)).flatMap(([f,ids])=>names(name,f,ids));
   return !all.length?'Everyone':all.length>shown?`${all.slice(0,shown).join(', ')} +${all.length-shown}`:all.join(', ');
 }
-/** Up to two names joined ("A & B"), more as "A, B +3". */
-const few=(xs:string[])=>xs.length>2?`${xs.slice(0,2).join(', ')} +${xs.length-2}`:xs.join(' & ');
-/** Who and where a rule's scope names, for its sentence: a single rank as a noun ("consultants", "1 consultant"), else
- *  "people"; and its duty types, clinics or locations ("on Day shift at Physical UCC & Virtual UCC"). */
-function scopeWords(scope:Row|undefined,name:Name):{who:(n:unknown)=>string;where:string}{
-  const parts=scope?simpleScope(scope):null,person=(n:unknown)=>Number(n)===1?'person':'people';
-  if(!parts)return {who:person,where:''};
-  const of=(f:string)=>names(name,f,parts.get(f)||[]),who=[...parts].filter(([f])=>PERSON(f));
-  const rank=who.length===1&&who[0][0]==='category_ids'&&who[0][1].length===1?of('category_ids')[0]:'';
-  // shortcut: English plural of a plain rank name ("Consultant" → "consultants"); other names read "people" (the row's
-  // Who column names them).
-  const noun=/^[A-Z][a-z]+( [a-z]+)*$/.test(rank)?rank[0].toLowerCase()+rank.slice(1):'';
+/** Up to two names joined ("A & B"), more as "A, B +3"; `all`: every one ("A, B & C"). */
+const few=(xs:string[],all=false)=>xs.length<3?xs.join(' & '):all?`${xs.slice(0,-1).join(', ')} & ${xs[xs.length-1]}`:`${xs.slice(0,2).join(', ')} +${xs.length-2}`;
+/** Who and where a rule's scope names, for its sentence: "people with rank R1 & R2", any other limit on people in
+ *  brackets ("people (Cardiology)"), never a bare "people" for a rule about some of them; and its duty types, clinics or
+ *  locations ("on Day shift at Physical UCC & Virtual UCC"). `short`: more than two names are counted. */
+function scopeWords(scope:Row|undefined,name:Name,short=false):{who:(n:unknown)=>string;where:string}{
+  const tree=scope?scopeAsConditions(scope):null,parts=scope?simpleScope(scope):null,person=(n:unknown)=>Number(n)===1?'person':'people';
+  if(!tree)return {who:person,where:''};
+  const of=(f:string)=>names(name,f,parts?.get(f)||[]);
+  // Conditions too complex for one place phrase are told whole; else only those about people.
+  const about=parts?tree.conditions.filter(c=>'conditions' in c||PERSON(c.field)):tree.conditions;
+  const one=about.length===1&&!('conditions' in about[0])?about[0]:null;
+  // A rank's name is never made into a noun or a plural.
+  const who=!about.length?'':parts&&one?.field==='category_ids'&&(one.op!=='all'||one.values.length===1)?` with rank ${few(of('category_ids'),!short)}`
+    :` (${(short?conditionsSummary:conditionsText)({match:tree.match,conditions:about},(f,v)=>valueName(name,f,v))})`;
   const types=of('assignment_type_ids'),clinics=of('service_ids'),places=of('location_ids');
-  return {who:n=>noun?(Number(n)===1?noun:pluralWord(noun)):person(n),
-    where:[types.length?`on ${few(types)}`:'',clinics.length?`at ${few(clinics)}`:places.length?`in ${few(places)}`:''].filter(Boolean).join(' ')};
+  return {who:n=>person(n)+who,
+    where:[types.length?`on ${few(types,!short)}`:'',clinics.length?`at ${few(clinics,!short)}`:places.length?`in ${few(places,!short)}`:''].filter(Boolean).join(' ')};
 }
 /** Where and on which days a rule's scope counts, short ("at Pediatrics & Virtual · Thu, Fri"); '' for everywhere, every day. */
 export function whereWhen(scope:Row|undefined,name:Name):string{
   const days=scope?.weekdays as number[]|undefined;
-  return [scopeWords(scope,name).where,days?.length&&days.length<7?daysWords(days,true):''].filter(Boolean).join(' · ');
+  return [scopeWords(scope,name,true).where,days?.length&&days.length<7?daysWords(days,true):''].filter(Boolean).join(' · ');
 }
 const QUOTA_UNITS:Record<string,string>={duties:'duties',session_units:'session units',scheduled_hours:'planned hours',reserved_hours:'reserved hours',workload_credit:'workload credits',training_credit:'training credits',lead_turns:'team lead turns',weekends:'weekends worked'};
 /** A quota's number with its unit and period: "4 duties each month", "1 duty each day". */
@@ -263,10 +282,11 @@ export const orderedLines=(definition:Row):Row[]=>[...(definition.per_person||[]
 /** The kinds whose sentence names where they apply (duty types, clinics, locations). */
 const WHERE_IN_SENTENCE=['minimum_cover','maximum_participants','restriction','allocation_overtime'];
 /** One short plain sentence for what a rule asks (the Rules row, the sheet's title, the schedule's rule panel, history):
- *  its numbers, who (a rank by name, else "people") and where (duty types, clinics). Numbers may be ranges ("1–2")
- *  when lines differ. How it counts in detail is in ruleDetails. `definition` gives the scope and the lines. */
-export function ruleSentence(rule:Row,definition:Row|undefined,name:Name):string{
-  const {who,where}=scopeWords(definition?.scope,name),at=where?' '+where:'';
+ *  its numbers, who (ranks by name, or the conditions on people) and where (duty types, clinics). Numbers may be ranges
+ *  ("1–2") when lines differ. How it counts in detail is in ruleDetails. `definition` gives the scope and the lines.
+ *  Every name is told; `short` only where the whole list stands beside it (the Rules row's Who column). */
+export function ruleSentence(rule:Row,definition:Row|undefined,name:Name,short=false):string{
+  const {who,where}=scopeWords(definition?.scope,name,short),at=where?' '+where:'';
   const types=(ids:string[]=[])=>few(ids.map(id=>name('assignment_types',id)));
   const ranks=(ids:string[]=[])=>ids.map(id=>name('categories',id)).join(', ');
   switch(rule.kind){
@@ -363,7 +383,7 @@ export function whoWhen(scope:Row,rule:Row,name:Name,listedOnly=false):HTMLEleme
   const days=daysWords(scope?.weekdays),hours=(scope?.start_time||'00:00')!=='00:00'||(scope?.end_time||'24:00')!=='24:00'?`${scope.start_time||'00:00'}–${scope.end_time||'24:00'}`:'all day';
   const counts=['minimum_cover','maximum_participants'].includes(rule.kind);
   if(!parts){
-    p.append('Applies where these conditions hold: ',el('b',{},conditionsText(scopeAsConditions(scope),(f,v)=>kindOf(f)?name(kindOf(f),v):v)),`, on ${days}, ${hours}.`);
+    p.append('Applies where these conditions hold: ',el('b',{},conditionsText(scopeAsConditions(scope),(f,v)=>valueName(name,f,v))),`, on ${days}, ${hours}.`);
     return p;
   }
   const of=(f:string)=>names(name,f,parts.get(f)||[]);

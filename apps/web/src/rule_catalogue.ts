@@ -20,7 +20,7 @@ import {dockPanel,closeDock,closeDockKey,rowMark,type Dock,type PanelPosition} f
 import {RULE_FIELDS,SESSION_FIELDS,fieldNoun,conditionBuilder,orderedTrees,conditionsText,supervisorConditions,valueTone,hasEach,eachMark,entriesWords,isDateCondition,placeWord,literalValues,negativeOp,hasRelative,operandText,type ConditionField} from './conditions.js';
 import {lineReach,savedReach,thisWeek,readsReach,lineDates,type LineReach} from './rule_line_reach.js';
 import {highlightRule} from './planner_rules.js';
-import {tagRef,membersOf} from './tags.js';
+import {tagRef,tagLabel,membersOf} from './tags.js';
 import {ruleConditionFields,safetyRule,catalogueEntryOf,MODE_LABELS,type Context} from './forms.js';
 import {type RuleBenchList,rulesDatabase,ruleTreeViews} from './rules_tree.js';
 import {RULE_SCOPES,departmentRules,forgetDepartmentRules,type CapturedRulesSource} from './rules_explained.js';
@@ -1552,7 +1552,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
             :['no_duties','next_day_combination','avoid_within_days'].includes(mode.input.value)?['apply']
             :e.measures?Object.keys(e.numbers).filter(k=>k!=='apply'):['min'];
           const fields=numberFields({...e,numbers:Object.fromEntries(keys.map(k=>[k,e.numbers[k]]))},w,s.editable,numberRead,s.inherited(next),s.from,
-            fresh?k=>broaderStrength(w,draft.lines,k,tier):undefined,()=>applied(w),!s.relax?.rota);
+            fresh?k=>broaderStrength(w,draft.lines,k,tier):undefined,()=>applied(w),!s.relax?.rota,s.relax?.rota?.adjustment);
           numbers.replaceChildren(fields.node);refreshStrengths=fields.refreshStrengths;sayBare=fields.sayBare;};
         drawNumbers();read.push(()=>{for(const r of numberRead)r();});
         // B3: what this line does to the broader line with the same where (one row under "This line says") and its effect
@@ -2055,7 +2055,8 @@ const ABOUT_NUMBERS:ReadonlySet<string>=new Set(['no_number','advice_only','numb
 const INHERIT='inherit';
 export function numberFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,read:(()=>void)[],inh:Inherited|undefined,from:(id:string)=>string,
   /** D8: a new number's strength from the broader line with the same where (else the rule's default). */broader?:(k:string)=>string|null,
-  /** The check's applied strengths for this line: what an Inherit chip on a number of its own says it takes. */applied?:()=>AppliedLine|undefined,showApplyLimit=true){
+  /** The check's applied strengths for this line: what an Inherit chip on a number of its own says it takes. */applied?:()=>AppliedLine|undefined,showApplyLimit=true,
+  /** Relaxing for one rota: the server takes a number for this one (never none), and `amount` holds until then. */rota?:Adjustment){
   const cells=Object.keys(e.numbers).map(k=>{
     const own=w.numbers?.[k],got=inh?.[k],label=numberLabel(e,k,true);
     // The strengths this number may have: the rule's levels (mandatory only where its slots allow), and Inherit.
@@ -2094,7 +2095,9 @@ export function numberFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,re
     f.input.addEventListener('input',sync);
     // A press changes the line like typing does: what it says and its check follow.
     toggle.addEventListener('click',()=>{none=!none;sync();toggle.dispatchEvent(new Event('change',{bubbles:true}));});sync();
-    if((own||inherits)&&(editable||none))f.wrap.append(toggle,alone);
+    if((own||inherits)&&(editable||none)&&(!rota||none&&k!==rota.number))f.wrap.append(toggle,alone);
+    if(rota&&k===rota.number){f.input.required=true;
+      if(rota.amount!=null){const now=el('small',{class:'hint',id:f.input.id+'-now'},'Now '+numbersText({numbers:{[k]:{value:rota.amount}}} as RuleLine));f.wrap.append(now);f.input.setAttribute('aria-describedby',now.id);}}
     f.wrap.classList.add('rc-lp-num');
     return {node:f.wrap,sayBare:(on:boolean)=>{bare=on;sync();},read:()=>none?{value:null,level}:f.input.value===''?null:{value:Number(f.input.value),level},k,paintChip};
   });
@@ -3658,7 +3661,7 @@ export function unlistedNote(ctx:Context,rules:Row[],o:Options):HTMLElement|''{
   if(inForce.length)box.append(`${plural(inForce.length,'more rule')} in force: `,...names(inForce,readsRules(ctx)&&o.parts[0]!==inForce[0].definition.rule.id),'.');
   if(waiting.length)box.append(inForce.length?' ':'',waiting.length>1?'Open these rules here: ':'Open this rule here: ',...names(waiting,false),` (${WAITING.toLowerCase()}).`);
   return box;}
-const recordName=(ctx:Context)=>(kind:string,id:string)=>labelOf((ctx.catalogues[kind]||[]).find(r=>r.id===id));
+const recordName=(ctx:Context)=>(kind:string,id:string)=>{const r=(ctx.catalogues[kind]||[]).find(r=>r.id===id);return r?labelOf(r):tagLabel(ctx,id)||labelOf(r);};
 /** What an older rule does, in words (its Effect in Other pending rules). */
 export const olderEffect=(ctx:Context,p:Row)=>ruleSentence(p.definition.rule,p.definition,recordName(ctx));
 /** May check an older-kind proposal against current rotas (its Review). */

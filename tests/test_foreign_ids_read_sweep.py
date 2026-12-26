@@ -26,7 +26,7 @@ from .test_postgres_roles import runtime  # noqa: F401
 WINDOW = {"starts_on": START, "ends_on": END}
 # Query parameters that name no stored record, whatever the route.
 NO_ID = set("""action active_only archived archived_only as_of at background boot bucket context context_before
-    copy_starts_on counts_only current_only day decided details diagnostic_index duty_day effective end ends_on entry_name events
+    copy_starts_on counts_only current_only day days decided details diagnostic_index duty_day effective end ends_on entry_name events
     field fingerprint fold for_me format from full group group_by grouping hide hide_leave_types include include_archived
     include_colleagues include_evidence include_hidden include_history include_inactive include_unresolved kind known layers layout
     level limit lines local metric mine mode month offset on once open_limit open_offset outcome page page_size pairing part partial

@@ -88,7 +88,7 @@ import {otherDays,sameOnOtherDays} from './session_tabs.js';
 import type {DetailsHost} from './details_records.js';
 import {peopleGroupWords,setPeopleGroup} from './people_group.js';
 import {type DockOptions,sidePanel,panelResizeButton,forgetPanelWidths,dockPanel,closeDock,closeDockKey,dockKey,dockDirty,dockLeave,dockOutlived,dockRevision,keepDock,markOpen,rowMark,type Dock,type PanelPosition} from './side_panel.js';
-import {dataTable,viewsNow,keepShown,takeView,renderPager,renderMorePager,conditionFilter,joinFilter,holds,mentions as conditionsMention,holdsForSomeone,tableFilters,tableAsOf,tableStateId,readTableViewsAhead,tableSearch,tableSearchOptions,tableServerConditions,openFiltered,clearTableViews,restoreTableViews,holdTableState,tableColumns,sameColumns,setTableColumns,type TableColumns,captureTableScroll,restoreTableScroll,setTableAccount,fetchViews,readViews,savedViewItems,viewActions,collectionToolbar,optionMenu,openingView,type BuiltinView,type SortValue,type ToolbarSpec,type SavedView,type EditSpec,type RowAction,type Column,type SortKey} from './table_view.js';
+import {dataTable,inTurn,newestView,viewsNow,keepShown,takeView,renderPager,renderMorePager,conditionFilter,joinFilter,holds,mentions as conditionsMention,holdsForSomeone,tableFilters,tableAsOf,tableStateId,readTableViewsAhead,tableSearch,tableSearchOptions,tableServerConditions,openFiltered,clearTableViews,restoreTableViews,holdTableState,tableColumns,sameColumns,setTableColumns,type TableColumns,captureTableScroll,restoreTableScroll,setTableAccount,fetchViews,readViews,savedViewItems,viewActions,collectionToolbar,optionMenu,openingView,type BuiltinView,type SortValue,type ToolbarSpec,type SavedView,type EditSpec,type RowAction,type Column,type SortKey} from './table_view.js';
 import {peopleView,refreshPeople,findsPerson,PEOPLE_GROUPS,PEOPLE_SORTS} from './planner_people.js';
 import {RULE_KINDS,RULE_NUMBER_FIELD,RULE_TOPICS,ruleTopic,LINE_KINDS,lineField,lineLabel,lineWho,isOrder,perPersonEditor,settingLabel,settingOptions,spreadFields,MODE_LABELS,lineSetting,lineHasNumber,protectTimeForm,protectedTimeRule,calendarProtectionPanel,catalogueEntryOf,ruleConditionFields,activeOn,displayOrder,storedOrder,peopleChoices,colourSwatches,catalogueForm,workspaceForm,draftContextForm,shiftForm,sessionsHeld,unrestrictedEdits,relationshipForm,programmeEligibilityForm,availabilityForm,availabilityFields,leaveTypePicker,LEAVE_RECORD_KINDS,policyForm,quotaLimits,quotaNumberLabel,exceptionForm,safetyRule,allowsException,staffNeeded,type Context} from './forms.js';
 import {recurringSessions,seriesGroups} from './recurring_sessions.js';
@@ -6779,7 +6779,7 @@ function exportView(){
   const forget=()=>{over={...(over.people?{people:over.people}:{})};list();};
   const looks=()=>({props:weekView.props,totals:weekView.totals,colourBy:weekView.colourBy,colourTags:[...weekView.colourTags],compact:weekView.compact,teamRows:weekView.teamRows,staffing:weekView.staffing});
   // The saved view on screen keeps the print settings last used from it, when this person can change it.
-  const onScreen=plannerMemo?.views?.find(v=>v.id===before.id),own=onScreen&&onScreen.can_edit!==false?onScreen:undefined;
+  const onScreen=before.id?newestView(before.id,plannerMemo?.views?.find(v=>v.id===before.id)):undefined,own=onScreen&&onScreen.can_edit!==false?onScreen:undefined;
   const onScreenDays=asked();
   const deptMinScale=(()=>{const d=me!.department as Row,v=typeof d.print_min_scale==='number'?d.print_min_scale:d.display_settings?.print_min_scale;
     return typeof v==='number'&&Number.isFinite(v)?v:PRINT_MIN_SCALE_DEFAULT;})();
@@ -6808,12 +6808,12 @@ function exportView(){
     // Rows, columns and groups by rank, programme or tag, and places filled, as this role's Schedule offers them.
     layouts:(p=>p===undefined?undefined:{people:p,coverage:p})(scheduleExport().planner),
     publishedSheet:printSheet,kept:onScreen?.definition.print,
-    keep:own&&(print=>{const now=plannerMemo?.views?.find(v=>v.id===own.id);
-      if(!now||(now.definition.print&&samePrint(now.definition.print,print)))return;
-      // The print goes on either way: a refused write (a newer revision) leaves the view as it was.
-      void command<{view:SavedView<PlannerSaved>}>('table_view.update',{table_key:'planner',name:now.name,definition:{...now.definition,print}},now.id,now.revision)
-        // In place: the Schedule's menu and Update view hold this same object (its new revision and print).
-        .then(r=>{Object.assign(now,r.view);}).catch(()=>{});}),
+    // The print goes on either way: a refused write (a newer revision) leaves the view as it was.
+    keep:own&&(print=>{void inTurn(own.id,async()=>{const row=plannerMemo?.views?.find(v=>v.id===own.id),now=newestView(own.id,row||own)!;
+      if(now.definition.print&&samePrint(now.definition.print,print))return;
+      const r=await command<{view:SavedView<PlannerSaved>}>('table_view.update',{table_key:'planner',name:now.name,definition:{...now.definition,print}},now.id,now.revision);
+      // In place: the Schedule's menu and Update view hold this same object (its new revision and print).
+      if(row)Object.assign(row,r.view);}).catch(()=>{});}),
     adjust:scheduleSettings?(panel,close,changed)=>{
       // A choice shows at once in the popover (the state is the drawn one) and is kept in `over` for the next draws;
       // every choice (List columns too) ends in the popover's sync, which draws the preview again.

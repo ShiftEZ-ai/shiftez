@@ -4,7 +4,7 @@
 import {notify,ownDefault,phoneQuery,CAPABILITY} from './dom.js';
 import {ApiError,command,ownErrors,onSessionReset,sessionChanged,sessionKey} from './api.js';
 import {bulkContext} from './bulk.js';
-import {fetchViewList,keepPageState,keepShown,keptPageState,takeView,viewsNow,type SavedView} from './table_view.js';
+import {fetchViewList,inTurn,keepPageState,keepShown,keptPageState,takeView,viewsNow,type SavedView} from './table_view.js';
 import type {TableViewDefaults,TableViewDefinition,ViewTabs} from './generated.js';
 import {canonical,extraOf,fromSaved,layoutIcon,rulesBuiltIns,rulesDefaults,scheduleBuiltIns,scheduleDefaults,toSaved,withDefaults,withExtra,
   type BuiltIn,type RulesView,type ScheduleView,type ViewMeta,type WbExtra,type WbView} from './wb_view.js';
@@ -29,7 +29,7 @@ export class ViewStore<V extends WbView=WbView>{
   readonly page:Page;readonly ready:Promise<void>;
   /** Why the saved views could not be read, for the page's Retry; the built-in ones still work. */
   error:unknown=null;
-  #builtIns:BuiltIn<V>[];#rows:Saved[]=[];#defaults:TableViewDefaults={} as TableViewDefaults;#tabs:Tab<V>[]=[];#open='';#kept:Kept;#view:V;/** Saves of its own whose announcement has not been heard yet. */#own:{kind:string}[]=[];#ghost:Tab<V>|null=null;#wait=0;/** The saved views have been read once. */#listed=false;/** Its tabs wait for an earlier save of them. */#queued=false;/** The session in which its tabs were last arranged. */#session=0;
+  #builtIns:BuiltIn<V>[];#rows:Saved[]=[];#defaults:TableViewDefaults={} as TableViewDefaults;#tabs:Tab<V>[]=[];#open='';#kept:Kept;#view:V;/** Saves of its own whose announcement has not been heard yet. */#own:{kind:string}[]=[];#ghost:Tab<V>|null=null;#wait=0;/** The saved views have been read once. */#listed=false;/** Its tabs wait for an earlier save of them. */#queued=false;/** The session in which its tabs were last arranged. */#session=0;/** How many answers to saves it has taken: a list asked for before the newest is older than what is here. */#answers=0;
   #listeners=new Set<(what:StoreEvent)=>void>();#stop:(()=>void)[]=[];
   constructor(page:Page,builtIns:BuiltIn<V>[],asked=''){
     this.page=page;this.#builtIns=builtIns;
@@ -37,8 +37,11 @@ export class ViewStore<V extends WbView=WbView>{
     this.#build();this.#open=this.#tabs[0].meta.id;this.#view=this.#shown(this.#open);
     const heard=(e:Event)=>{const {kind='',result}=(e as CustomEvent).detail||{};if(!String(kind).startsWith('table_view.'))return;
       const own=this.#own.findIndex(x=>x.kind===kind);if(own>=0){this.#own.splice(own,1);return;}
-      // An Undo, or a save from today's menu: made here, so the view is shown as it is now and nobody else changed it.
-      if(result?.view?.id)this.#rows=this.#rows.map(x=>x.id===result.view.id?result.view:x);
+      // An Undo, a save from today's menu, or print settings kept with the view: made here, so the view is shown as it is now, its
+      // next save has the new revision, and nobody else changed it. Unless somebody did in between: the read then finds that.
+      const saved=result?.view as Saved|undefined;
+      if(saved&&this.#tab(saved.id)?.row?.revision===saved.revision-1){const was=canonical(this.#view);this.#answers++;
+        this.#rows=this.#rows.map(x=>x.id===saved.id?saved:x);this.#build();this.#view=this.#shown(this.#open);if(canonical(this.#view)!==was)this.#say('view');}
       void this.refresh();};
     window.addEventListener('rota-saved',heard);this.#stop.push(()=>window.removeEventListener('rota-saved',heard),onSessionReset(()=>{clearTimeout(this.#wait);this.#wait=0;/* another account's from here */this.close();}));
     this.ready=this.#load(asked);
@@ -112,12 +115,12 @@ export class ViewStore<V extends WbView=WbView>{
   /** The tab's icon or lock: saved with a view this person may change, else kept for them alone. */
   async #mark(next:Partial<WbExtra>){const t=this.#tab(this.#open)!;
     if(!t.row||t.row.can_edit===false)return this.#extra(this.#open,next);
-    if(!this.#changedByOthers(t))await this.#update(t,{},t.view,next);}
+    if(!this.#changedByOthers(t))await this.#update(t,{},undefined,next);}
   /** Whether everyone in the department sees it, or only this person. */
   async share(on:boolean):Promise<void>{const t=this.#tab(this.#open)!;if(this.#changedByOthers(t))return;if(t.meta.gone)return this.saveAs(t.meta.name,on);
     if(t.meta.builtin)await this.#create(t.meta.name,on,t.view,{icon:t.meta.icon,...(on?{}:{replaces:t.meta.id})});
     // What everyone sees stands beside the built-in view it came from, never in its place.
-    else await this.#update(t,{scope:on?'department':'personal'},t.view,on?{replaces:undefined}:{});
+    else await this.#update(t,{scope:on?'department':'personal'},undefined,on?{replaces:undefined}:{});
     notify(on?`Everyone can see ${t.meta.name}.`:`Only you can see ${t.meta.name}.`);}
   /** Deletes a saved view (Undo is the save's own); a built-in one only loses its tab. */
   async remove():Promise<void>{const t=this.#tab(this.#open)!,list=this.tabs,at=list.findIndex(m=>m.id===t.meta.id),next=(list[at-1]||list[at+1])?.id;
@@ -125,7 +128,7 @@ export class ViewStore<V extends WbView=WbView>{
     if(!t.row){this.open(next);this.hide(t.meta.id,true);return;}
     if(this.#changedByOthers(t))return;
     const back=t.extra.replaces;
-    await this.#sending('table_view.delete',{},t.row!.id,t.row!.revision);
+    await inTurn(t.row.id,()=>{const {id,revision}=this.#rowNow(t);return this.#sending('table_view.delete',{},id,revision);});
     delete this.#kept.drafts[t.meta.id];this.#rows=this.#rows.filter(r=>r.id!==t.row!.id);if(back)this.#swap(t.meta.id,back);this.#build();
     this.#open='';this.open(back&&this.#tab(back)?back:next);}
   /** One view in the place of another. */
@@ -157,11 +160,12 @@ export class ViewStore<V extends WbView=WbView>{
 
   /** The saved views read again; the one on screen keeps what it shows until it is chosen again. */
   async refresh(fresh=false):Promise<void>{
-    try{const list=await fetchViewList<Definition>(KEY[this.page],fresh);this.#defaults=list.defaults;this.#arrange(list.defaults.tabs);this.#take(list.views);this.error=null;this.#listed=true;if(this.#kept.unsent.length&&!this.#wait)this.#arranged();}
+    try{let list,had:number;do{had=this.#answers;list=await fetchViewList<Definition>(KEY[this.page],fresh);}while(had!==this.#answers);
+      this.#defaults=list.defaults;this.#arrange(list.defaults.tabs);this.#take(list.views);this.error=null;this.#listed=true;if(this.#kept.unsent.length&&!this.#wait)this.#arranged();}
     catch(e){this.error=e;}
     this.#say('tabs');}
   /** Asked again when the tabs are opened: a colleague may have shared or changed one. */
-  async look():Promise<void>{try{this.#take(await viewsNow<Definition>(KEY[this.page]));this.#say('tabs');}catch{/* the list known stays */}}
+  async look():Promise<void>{const had=this.#answers;try{const views=await viewsNow<Definition>(KEY[this.page]);if(had!==this.#answers)return;this.#take(views);this.#say('tabs');}catch{/* the list known stays */}}
 
   async #load(asked:string){await this.refresh();if(asked&&!this.error&&!this.#tab(this.#standing(asked)))await this.refresh(true);
     const own=ownDefault(this.#defaults),d=this.#defaults,has=(id:string)=>!!id&&!!this.#tab(id);
@@ -206,11 +210,13 @@ export class ViewStore<V extends WbView=WbView>{
   #say(what:StoreEvent){for(const f of [...this.#listeners])f(what);}
   #extra(id:string,next:Partial<WbExtra>){this.#kept.extras[id]={...this.#kept.extras[id],...next};this.#build();this.#keep();this.#say('tabs');}
   #free(name:string){const names=new Set(this.#tabs.map(t=>t.meta.name));let out=name,n=2;while(names.has(out))out=`${name} ${n++}`;return out;}
+  /** What a save of this tab is laid over once its turn has come. */
+  #rowNow(t:Tab<V>):Saved{return this.#tab(t.meta.id)?.row||t.row!;}
   #changedByOthers(t:Tab<V>){if(!t.row?.latest)return false;notify(changedWords(t.meta.name),'warning');return true;}
   /** A save of its own: the reply updates the tabs, so its announcement does not read them again. Any other save's does, an
    *  Undo during this one included. */
   async #sending<T>(kind:string,payload:Record<string,unknown>,id?:string,revision?:number):Promise<T>{const own={kind};this.#own.push(own);
-    try{return await ownErrors(()=>command<T>(kind,payload,id,revision));}
+    try{const r=await ownErrors(()=>command<T>(kind,payload,id,revision));this.#answers++;return r;}
     // Changed or deleted elsewhere: the tabs say so, and offer what can still be done.
     catch(e){if(!(id&&e instanceof ApiError&&(e.status===404||e.status===409)))throw e;
       await this.refresh(true);const t=this.#tab(id);throw t?.meta.gone||t?.row?.latest?new ApiError(e.code,t.meta.gone?goneWords(t.meta.name):changedWords(t.meta.name),e.status,e.details):e;}
@@ -225,12 +231,13 @@ export class ViewStore<V extends WbView=WbView>{
     // Another tab opened meanwhile stays open.
     if(this.#open===from){this.#open='';this.open(r.view.id);}else{this.#keep();this.#say('tabs');}
     if(after)this.#arranged('order');}
-  async #update(t:Tab<V>,change:{name?:string;scope?:'personal'|'department'},view=t.view,mark:Partial<WbExtra>={}){
-    const saved=toSaved(this.page,view),was=t.row!.definition,definition=withExtra(this.page,saved.definition,{...t.extra,...mark,...saved.extra});
+  /** `view`: what to save, else the view as it is saved when this save's turn comes. */
+  #update(asked:Tab<V>,change:{name?:string;scope?:'personal'|'department'},view?:V,mark:Partial<WbExtra>={}):Promise<void>{return inTurn(asked.meta.id,async()=>{
+    const t=this.#tab(asked.meta.id)||asked,row=this.#rowNow(asked),saved=toSaved(this.page,view||t.view),was=row.definition,definition=withExtra(this.page,saved.definition,{...t.extra,...mark,...saved.extra});
     // What no option of the new page holds stays as it was saved: print settings, and the sort of the layouts beside a List.
-    const {planner}=definition,old=was.planner,list=planner?.mode==='list'&&old?.mode==='list'&&!(view as unknown as {sort:unknown[]}).sort.length;
-    const r=await this.#sending<{view:Saved}>('table_view.update',{table_key:KEY[this.page],name:t.meta.name,...change,definition:{...definition,...(list?{planner:{...planner,sort_by:old.sort_by,group_sort:old.group_sort}}:{}),...(was.print?{print:was.print}:{})}},t.row!.id,t.row!.revision);
-    this.#rows=this.#rows.map(x=>x.id===r.view.id?r.view:x);this.#build();this.#view=this.#shown(this.#open);this.#keep();this.#say('tabs');}
+    const {planner}=definition,old=was.planner,list=planner?.mode==='list'&&old?.mode==='list'&&!((view||t.view) as unknown as {sort:unknown[]}).sort.length;
+    const r=await this.#sending<{view:Saved}>('table_view.update',{table_key:KEY[this.page],name:row.name,...change,definition:{...definition,...(list?{planner:{...planner,sort_by:old.sort_by,group_sort:old.group_sort}}:{}),...(was.print?{print:was.print}:{})}},row.id,row.revision);
+    this.#rows=this.#rows.map(x=>x.id===r.view.id?r.view:x);this.#build();this.#view=this.#shown(this.#open);this.#keep();this.#say('tabs');});}
   // ---- the arrangement of the tabs, one for this account
   /** What was arranged here alone is sent: another window's changes to the rest stay. */
   #tabsNow(sent:readonly (keyof ViewTabs)[]):ViewTabs{const k=this.#kept,known=new Set(this.#tabs.map(t=>t.meta.id)),ids=(l:string[])=>l.filter(x=>known.has(x)).slice(0,100);

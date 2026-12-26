@@ -51,8 +51,10 @@ def test_a_finding_an_unread_check_cleared_does_not_outlive_the_next_save(browse
             pass
         wait_until(page, lambda: held, 'the page follows no check of the removal')
         assert h.detail(w)['workspace']['validation_current']
-        expect(surplus).to_have_count(1)  # the page has not read that check
-        with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.post_data_json['kind'] == 'shift.action') as answer:
+        # Until a check of the rota as it now is, the page hides what an older one found: it is judged after the save.
+        whole = lambda r: r.request.method == 'GET' and r.url.endswith(f"/api/workspaces/{w['id']}?view=schedule")
+        with page.expect_response(whole), page.expect_response(
+                lambda r: r.url.endswith('/api/commands') and r.request.post_data_json['kind'] == 'shift.action') as answer:
             chip(other).first.click(button='right')
             page.get_by_role('menuitem', name=re.compile('^Lock')).click()
         reply = answer.value.json()
@@ -61,6 +63,7 @@ def test_a_finding_an_unread_check_cleared_does_not_outlive_the_next_save(browse
         for route in held:
             route.continue_()
         page.unroute('**/api/jobs/*/status*')
+        settled(page)
         expect(surplus).to_have_count(0)
     finally:
         page.unroute_all(behavior='ignoreErrors')

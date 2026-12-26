@@ -134,6 +134,7 @@ def capture_manifest(db, baseline, payload, included_sources):
     # constructing and flushing one ORM object per captured source row. This
     # preserves the immutable evidence shape while avoiding substantial
     # Python instrumentation overhead on department-sized drafts.
+    # render_nulls keeps rows with and without an empty column in that one batch.
     db.flush()
     if evidence:
         db.execute(insert(m.WorkspaceBaselineDependency).execution_options(render_nulls=True), [

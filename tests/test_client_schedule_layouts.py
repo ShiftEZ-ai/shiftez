@@ -1,8 +1,11 @@
 """The Schedule's other layouts (apps/web/src/schedule_month.ts, _year.ts, _hours.ts, _coverage.ts, _compare.ts): what
 stays on a day card, what a day of the year says, where hours fall, what a coverage cell adds up to, and what differs
 between two drafts."""
+import json
+
 import pytest
 
+from .test_client_autoschedule_live import CLICKS, FAKE_DOM, node
 from .test_client_impact_and_drag import run_with_listeners
 from .test_client_schedule_facts import gap, session, workspace
 
@@ -39,6 +42,45 @@ def test_a_day_of_the_year_answers_one_question(client_modules, entry, show, unc
                              '(()=>{const d=m.yearDay([input.entry],input.show,0,input.unchecked);return [d.tone,d.count,d.words];})()',
                              {'entry': {'source': 'r', 'sessions': 3, 'warnings': 0, **entry}, 'show': show, 'unchecked': unchecked})
     assert got == said
+
+
+AWAY = {'errors': 0, 'sessions_to_fix': 0, 'places_needed': 3, 'places_filled': 3, 'people_on': 4,
+        'away': {'people': 1, 'sessions': 2, 'to_fix': 2, 'places_filled': 2, 'people_on': 2}}
+
+
+@pytest.mark.parametrize(('entry', 'show', 'said'), [
+    # The numbers of a published day are those of the check it was published with: they never say that all is well.
+    ({'errors': 0}, 'fix', ['published', 0, '']),
+    ({'errors': 0, 'places_needed': 4, 'places_filled': 4}, 'fill', ['published', 0, '4 of 4 places filled when published']),
+    ({'errors': 0}, 'fill', ['published', 0, '3 sessions']),
+    ({'errors': 2, 'sessions_to_fix': 1}, 'fix', ['bad', 1, '1 to fix']),
+    ({'errors': 0, 'places_needed': 4, 'places_filled': 3}, 'fill', ['short', 1, '3 of 4 places filled']),
+    # Who is away since adds what is wrong, and never takes anything off.
+    (AWAY, 'fix', ['bad', 2, '1 away, 2 to fix']),
+    (AWAY, 'fill', ['short', 1, '1 away, 2 of 3 places filled']),
+    ({**AWAY, 'sessions_to_fix': 1, 'away': {**AWAY['away'], 'to_fix': 0}}, 'fix', ['bad', 1, '1 away, 1 to fix']),
+    # Somebody spare was on: every place is still filled, and still nobody says that it is fine.
+    ({**AWAY, 'away': {**AWAY['away'], 'places_filled': 3}}, 'fill', ['published', 0, '1 away, 3 of 3 places filled']),
+])
+def test_a_published_day_says_what_is_wrong_and_never_that_all_is_well(client_modules, entry, show, said):
+    got = run_with_listeners(client_modules, 'schedule_year.js',
+                             '(()=>{const d=m.yearDay([input.entry],input.show,0,false,true);return [d.tone,d.count,d.words];})()',
+                             {'entry': {'source': 'r', 'sessions': 3, 'warnings': 0, **entry}, 'show': show})
+    assert got == said
+
+
+def test_every_view_of_the_day_numbers_says_who_is_away(client_modules):
+    """The day's words and tone (both looks), the day's panel, and what the page counts as needing attention."""
+    entry = {'source': 'p', 'sessions': 3, 'warnings': 0, 'issue': None, **AWAY}
+    data = {'sources': [{'id': 'p', 'kind': 'published', 'name': 'October rota', 'starts_on': '2026-10-01', 'ends_on': '2026-11-01'}],
+            'days': {'2026-10-05': [entry]}}
+    got = node(client_modules, 'schedule_year.js', FAKE_DOM + CLICKS + 'const input=' + json.dumps({'data': data, 'schedule': (client_modules / 'schedule.js').as_uri()}) + """;
+      const s=await import(input.schedule);
+      const e=input.data.days['2026-10-05'][0],source=input.data.sources[0],text=checks=>{const l=m.daySummary(input.data,'2026-10-05',{drafts:[],zone:'UTC',checks,open(){}});
+        return l.map(n=>n.textContent).join(' | ');};
+      console.log(JSON.stringify([s.describeDayEntry(e,source),s.dayTone([e],new Map([['p',source]])),s.openPlacesOf(e),
+        text(true).includes('3 sessions · 1 away · 1 open place'),text(false).includes('away')]));""")
+    assert got == ['October rota, published, 3 sessions, 1 away, 1 open place', 'err', 1, True, False]
 
 
 def test_a_draft_day_never_adds_what_it_replaces(client_modules):
@@ -91,19 +133,24 @@ def test_sessions_at_the_same_time_never_cover_each_other(client_modules):
 
 
 def test_a_coverage_cell_never_hides_a_gap(client_modules):
-    data = workspace([session('extra', ['p1', 'p2']), session('open'), session('lead', ['p3']), session('fine', ['p4'])],
-                     [{'code': 'LEAD_GAP', 'message': 'No lead', 'severity': 'error', 'shift_id': 'lead'}],
-                     [gap('extra', 1, 1) | {'available_eligible': 2, 'scheduled': 2}, gap('open', 1, 0), gap('lead', 1, 1), gap('fine', 1, 1)])
+    data = workspace([session('extra', ['p1', 'p2']), session('open'), session('lead', ['p3']), session('fine', ['p4']), session('rest', ['p5'])],
+                     [{'code': 'LEAD_GAP', 'message': 'No lead', 'severity': 'error', 'shift_id': 'lead'},
+                      {'code': 'REST_SHORT', 'message': 'Rest is 3 h short', 'severity': 'error', 'shift_id': 'rest', 'person_id': 'p5'}],
+                     [gap('extra', 1, 1) | {'available_eligible': 2, 'scheduled': 2}, gap('open', 1, 0), gap('lead', 1, 1), gap('fine', 1, 1), gap('rest', 1, 1)])
 
     def cell(*which):
         got = run_with_listeners(client_modules, 'schedule_coverage.js',
-                                 "(()=>{const s=input.data.shifts.filter(x=>input.which.includes(x.id)),c=m.coverSum({data:input.data,zone:'UTC'},s);return [c.tone,c.open,c.word];})()",
+                                 "(()=>{const s=input.data.shifts.filter(x=>input.which.includes(x.id)),c=m.coverSum({data:input.data,zone:'UTC'},s);return [c.tone,c.open,c.words.join(' · ')];})()",
                                  {'data': data, 'which': which})
         return got
     # One session's extra person does not fill the other's open place.
-    assert cell('extra', 'open') == ['short', 1, '']
+    assert cell('extra', 'open') == ['short', 1, '1 open']
     assert cell('lead') == ['bad', 0, 'Role gap']
     assert cell('fine') == ['ok', 0, '']
+    assert cell('rest') == ['bad', 0, 'To fix']
+    # More than one problem in a cell: all of them, in the order every layout names them.
+    assert cell('lead', 'open') == ['bad', 1, 'Role gap · 1 open']
+    assert cell('rest', 'open', 'lead') == ['bad', 1, 'Role gap · 1 open · To fix']
     assert cell('extra')[0] == 'over'
 
 
@@ -132,3 +179,12 @@ def test_one_draft_over_the_other_adds_the_other_ones_people_and_sessions(client
     assert got[1] == {'a': [['p2'], ['p9'], False], 'late': [[], [], False], 'other:late': [[], ['p5'], False],
                       'new': [[], ['p4'], True]}
     assert got[2] == 2
+
+
+def test_a_day_names_a_double_booking_the_check_has_no_finding_for(client_modules):
+    twice = [{'code': 'TIME_OVERLAP', 'person_id': 'p1', 'person_name': 'Person One'}]
+    data = workspace([session('a', ['p1'], double_booking_conflicts=twice), session('b', ['p2'])], [], [gap('a', 1, 1), gap('b', 1, 1)])
+    said = run_with_listeners(client_modules, 'schedule_dress.js', """(()=>{
+      const b={data:input,zone:'UTC',hooks:{},name:p=>p,fullName:p=>p,duty:()=>({name:'Early'})};
+      return [m.dayIssues(b,input.shifts).map(x=>[x.severity,x.words,x.shift]),m.dayIssues(b,input.shifts.slice(1)).length];})()""", data)
+    assert said == [[['error', 'p1 in two places', 'a']], 0]

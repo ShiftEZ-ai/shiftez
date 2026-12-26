@@ -80,7 +80,7 @@ const gridLook=(b:Board|null):GridLook=>{
         const h=b.view.head,bar=n?.need&&h.count?el('span',{class:'wk-bar'+(n.short?' short':n.over?' over':''),'aria-hidden':'true'},el('span',{})):null;
         if(bar)(bar.firstChild as HTMLElement).style.setProperty('width',n!.pct+'%');
         const top=el('div',{class:'wk-day-top'},el('strong',{},weekdayName(day)),el('span',{},dayNumber(day)),n?.fix&&h.trouble?el('span',{class:'wg-fix',role:'img','aria-label':`${n.fix} to fix`,'data-tip':`${n.fix} to fix`},wbIcon('triangle-alert',12),String(n.fix)):null,
-          n?.need&&h.count?el('span',{class:'wk-cov'},`${n.have}/${n.need}`):null);
+          n?.need&&h.count?el('span',{class:'wk-cov'},`${n.have}/${n.need}`):null,n?.waiting);
         head.classList.toggle('wg-narrow',narrow);head.append(top,...(bar?[bar]:[]));if(!narrow)look.day!(head,day);},
       chip:(chip,s,timed)=>{const at=b.dims.clock(s);
         chip.prepend(wbIcon(b.dims.icon('type',String(s.assignment_type_id))||hourIcon(Number(at.slice(0,2))),12));
@@ -91,6 +91,8 @@ const gridLook=(b:Board|null):GridLook=>{
     under:host=>b?.view.bench.on==='off'?null:peopleBench(host),fill:choosePlace,
   };
   return look;};
+/** The stylesheets every layout of the new Schedule needs. */
+export const scheduleStyles=()=>Promise.all([loadStyle('workbench.css'),loadStyle('wb_schedule.css')]).then(()=>{});
 /** An export's pages order, sort and tint as the view they are drawn from, which may not be the open tab's. `data`: a
  *  table of data, one row for each session and no headings between them. */
 export const dressPaper=(board:Board,data=false)=>{weekView.look=gridLook(board);if(data)weekView.look.list=(columns,sessions)=>{const l=listLook(board,columns,sessions);return {...l,arrange:{...l.arrange,state:{...l.arrange.state,group:'',then:''}}};};};
@@ -102,7 +104,7 @@ export function dressSchedule(panel:HTMLElement,board:Board|null=null):Promise<v
   for(const k of ['place','time'] as const)panel.classList.toggle('wg-no-'+k,v?.rowHead[k]===false);
   for(const k of ['count','trouble'] as const)panel.classList.toggle('wg-no-'+k,v?.head[k]===false);
   if(v?.size.text)panel.style.setProperty('--wg-text',v.size.text+'px');else panel.style.removeProperty('--wg-text');
-  return Promise.all([loadStyle('workbench.css'),loadStyle('wb_schedule.css')]).then(()=>{});
+  return scheduleStyles();
 }
 /** A grid only this look can draw: names in rows or columns the Week grid does not have, or a dimension today's page has
  *  not. Today's grids keep the rest, with everything they can do. */
@@ -153,7 +155,7 @@ function listLook(b:Board,columns:Column<Row>[],sessions:Row[]):{columns:Column<
 /** The page's sessions as the view keeps them: its quick filters, and no group it hides. */
 export function keptSessions<T>(b:Board,list:T[]):T[]{
   const v=b.view,by=v.group,quick={...v,filter:null};
-  return (list as Row[]).filter(s=>(!quick.status.length||(v.statusMatch==='all'?v.status.every(k=>b.dims.isStatus(s,k)):v.status.some(k=>b.dims.isStatus(s,k))))
+  return (list as Row[]).filter(s=>(!quick.status.length||(v.statusMatch==='all'?v.status.every(k=>b.dims.keepsStatus(s,k)):v.status.some(k=>b.dims.keepsStatus(s,k))))
     &&(by==='none'||!v.hiddenGroups.length||b.dims.sessionKeys(by,s).some(k=>!v.hiddenGroups.includes(k)))) as T[];
 }
 /** What `keptSessions` leaves out, in words for a printed page. `said`: the quick filters the page's own filter names. */

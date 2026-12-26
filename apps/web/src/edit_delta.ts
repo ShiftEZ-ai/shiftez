@@ -298,7 +298,7 @@ export function applyEditDelta(held:WorkspaceData|undefined,reply:Row|null|undef
   // Provisional check fields belong only to the reply that carries them, never inherited from an earlier provisional check.
   const summary=(w.validation||reply!.validation||{}) as Row;
   // A save checked at once leaves nothing of the earlier score: the reply's own, or none until the rota is read again.
-  const {scope:_scope,stale_since:_staleSince,stale_shift_ids:_staleShifts,quota_report:_oldQuota,score:earlier,...base}=old;
+  const {scope:_scope,stale_since:_staleSince,stale_shift_ids:_staleShifts,counted_shift_ids:_counted,quota_report:_oldQuota,score:earlier,...base}=old;
   const validation={...base,...(summary.scope==='command_changes'&&earlier!==undefined?{score:earlier}:{}),...withoutDetail(summary,SCHEDULE_DETAIL_FIELDS.check),findings,coverage,...(quotaReport!==undefined?{quota_report:quotaReport}:{})};
   const hasCurrent=summary.scope==='command_changes'||typeof w.validation_current==='boolean'||typeof held.workspace.validation_current==='boolean';
   const current=summary.scope==='command_changes'?false
@@ -432,7 +432,7 @@ export function applyCommittedShiftRows(held:WorkspaceData|undefined,reply:Row|n
   const shifts=orderedSessions(patchSessions(held,rows,removed));
   const old=held.workspace.validation||{};
   const summary=(w.validation||reply?.validation||{}) as Row;
-  const {scope:_scope,stale_since:_staleSince,stale_shift_ids:_staleShifts,quota_report:_oldQuota,...base}=old;
+  const {scope:_scope,stale_since:_staleSince,stale_shift_ids:_staleShifts,counted_shift_ids:_counted,quota_report:_oldQuota,...base}=old;
   // #3846: a window lists only the findings and coverage of the sessions it shows (readWindow); a delta's rows about others stay out.
   const shown=held.partial&&exact?{ids:new Set(shifts.filter(overlaps).map(s=>String(s.id))),overlaps}:undefined;
   const findings=exact?replaceScoped(old.findings,d!.findings,true,shown):old.findings;

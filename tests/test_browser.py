@@ -228,7 +228,7 @@ def _browser_boundary(stage, completed=None):
 
 
 @pytest.fixture
-def browser(chromium,request):
+def browser(chromium,request,schedule_look):
     """One Chromium per worker session; every test still gets fresh contexts, and any it leaves open are closed.
     PW_TRACE_DIR and PW_SCREENSHOT_DIR hold trace archives and failure screenshots."""
     folder=os.getenv("PW_TRACE_DIR")
@@ -250,7 +250,7 @@ def browser(chromium,request):
         from .ui_coverage import UICoverage
         coverage=UICoverage(coverage_folder,request.node.nodeid)
         request.addfinalizer(coverage.write)
-    clocked=Clocked(raw,coverage,todays_rules=request.node.get_closest_marker('todays_rules') is not None)
+    clocked=Clocked(raw,coverage,todays_rules=request.node.get_closest_marker('todays_rules') is not None,schedule_look=schedule_look)
     traced=Traced(clocked,Path(folder) if folder else None,re.sub(r"[^\w.-]+","_",request.node.nodeid)[-150:],request.node,
                   close_browser=getattr(chromium, "close", None))
     traced.harness=request.getfixturevalue('h') if 'h' in request.fixturenames else None
@@ -276,11 +276,12 @@ def browser(chromium,request):
 # Seeded as the neutral copy with no previous-name value (storage_names.ts), which every deployment's page reads.
 PHONE_CONTINUE_ALL="try{sessionStorage.getItem('rota.phone-continue')||sessionStorage.setItem('rota.phone-continue',JSON.stringify({value:'[\"*\"]',legacy:null}))}catch(e){}"
 
-
-# Today's Rules page stays for phones and for `?look=today` until the new one has replaced it everywhere: a test marked
-# todays_rules starts there, as someone who chose it in this browser (wb_switch.ts). `?look=new` still opens the new one.
-TODAYS_RULES="""(()=>{const read=Storage.prototype.getItem;Storage.prototype.getItem=function(key){
-  return read.call(this,key)??(String(key).endsWith('page:wb-look-rules')?'"today"':null);};})()"""
+# Today's Schedule and Rules stay for phones and for `?look=today`: the tests written for them start there, as someone who
+# chose today's look in this browser (wb_switch.ts). `?look=new` still opens the new one. The Schedule's do unless they
+# pass todays_look=False or their schedule_look is 'default'; those of Rules when marked todays_rules.
+def todays(page):
+    return """(()=>{const read=Storage.prototype.getItem;Storage.prototype.getItem=function(key){
+  return read.call(this,key)??(String(key).endsWith('page:wb-look-%s')?'"today"':null);};})()"""%page
 
 
 class Clocked:
@@ -289,15 +290,16 @@ class Clocked:
     The app's service worker is blocked: it installs about a second after the first load and then takes control of the
     page, and a request that goes through it is not seen by page.route (Playwright's documented limit), so a test that
     routes /api/... would race the worker's activation (test_directory_failure_shows_retry_and_recovers did)."""
-    def __init__(self,browser,coverage=None,todays_rules=False):
+    def __init__(self,browser,coverage=None,todays_rules=False,schedule_look='earlier'):
         self._browser=browser
         self.coverage=coverage
         self.todays_rules=todays_rules
+        self.schedule_look=schedule_look
 
     def __getattr__(self,name):
         return getattr(self._browser,name)
 
-    def new_context(self,phone_notice=False,coverage_inventory=False,**options):
+    def new_context(self,phone_notice=False,coverage_inventory=False,todays_look=True,**options):
         options.setdefault("service_workers","block")
         context=self._browser.new_context(**options)
         if self.coverage is not None or coverage_inventory:
@@ -311,7 +313,8 @@ class Clocked:
         # Phone scope (DESIGN.md): every other test opens all pages on a phone as before ("Continue anyway" for all, '*'),
         # so the operator screens' phone layouts stay tested; the phone-scope tests pass phone_notice=True.
         if not phone_notice:context.add_init_script(PHONE_CONTINUE_ALL)
-        if self.todays_rules:context.add_init_script(TODAYS_RULES)
+        if todays_look and self.schedule_look=='earlier':context.add_init_script(todays('schedule'))
+        if self.todays_rules:context.add_init_script(todays('rules'))
         return context
 
 
@@ -525,7 +528,7 @@ class Traced:
 
 def new_context(browser,viewport=None,**options):
     """A fresh browser context in the department's locale and time zone."""
-    return browser.new_context(viewport=viewport or {"width":1440,"height":1000}, locale="en-GB", timezone_id="Etc/GMT-2",**options)
+    return browser.new_context(**{"viewport":viewport or {"width":1440,"height":1000},"locale":"en-GB","timezone_id":"Etc/GMT-2",**options})
 
 
 class Held:

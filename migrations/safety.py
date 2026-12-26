@@ -109,6 +109,29 @@ def needs_confirmation(path):
     return classification(path) == 'destructive'
 
 
+def compatibility_errors(script, revision):
+    """Why a statement about the one other release or schema a revision is compatible with cannot be true.
+
+    COMPATIBLE_RELEASE and COMPATIBLE_SCHEMA each name one exact earlier revision, and every migration after it, up to
+    and including this one, must be proven additive. That is necessary, not sufficient: the reviewer confirms the rest
+    of the contract (DELIVERY.md, Schema Compatibility Between Releases)."""
+    module, errors = script.get_revision(revision).module, []
+    for name in ('COMPATIBLE_RELEASE', 'COMPATIBLE_SCHEMA'):
+        named = getattr(module, name, None)
+        if named is None:
+            continue
+        earlier = {step.revision for step in script.iterate_revisions(revision, 'base')} - {revision}
+        if not isinstance(named, str) or named not in earlier:
+            errors.append(f'{name} {named!r} is not an earlier revision')
+            continue
+        with scan_cache():
+            unproved = [step.revision for step in script.iterate_revisions(revision, named)
+                        if classification(step.path) != 'additive']
+        if unproved:
+            errors.append(f'{name} {named!r}: {unproved} not proven additive')
+    return errors
+
+
 def reviewed_confirmations():
     """Reviewed revision IDs for disposable fixtures/rehearsals, never production approval."""
     with scan_cache():

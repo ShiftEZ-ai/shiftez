@@ -23,8 +23,7 @@ pytestmark = pytest.mark.browser
 def receipt(name, result):
     """Optional audit artifacts; normal test runs never overwrite an earlier candidate's evidence."""
     root = Path(__file__).resolve().parents[1]
-    bundle = bundle_directory(root / 'apps/web/dist')
-    paths = [bundle / name for name in ('requests.js', 'table_view.js', 'rules_tree.js')]
+    paths = [bundle_directory(root / 'apps/web/dist') / 'app.js']
     paths.append(root / 'apps/api/services/availability.py')
     result['artifact_sha256'] = {p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
     print(json.dumps(result, indent=2))

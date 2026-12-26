@@ -68,7 +68,7 @@ def approval_reply(db, actor, result, *, current_fingerprint=None):
         'current_availability_revision': org.availability_revision,
         'approvals': [record(row) for row in db.scalars(select(m.Approval).where(m.Approval.workspace_id == workspace.id))],
         'validation_current': validation_current,
-        'validation': schedule_check(reader_validation(db, actor, workspace, current_fingerprint=current_fingerprint)),
+        'validation': schedule_check(reader_validation(db, actor, workspace, current_fingerprint=current_fingerprint)) or None,
         'health': {**health(workspace), 'fresh': fresh},
     }
     if saved['purpose'] == 'integrated':
@@ -105,8 +105,12 @@ def compact(db, actor, workspace, *, current=None, review_progress=None):
     historical = db.scalar(select(m.AuditEvent.id).where(
         m.AuditEvent.department_id == actor.department_id, m.AuditEvent.target_id == workspace.id,
         m.AuditEvent.action.in_({'workspace.submit', 'workspace.publish'})).limit(1)) is not None
+    validation = check['validation'] or None  # an empty check is none: the page would count it as one that found nothing
+    if validation and validation.get('stale_shift_ids'):
+        from packages.domain.coverage import counted_sessions
+        validation = {**validation, 'counted_shift_ids': counted_sessions(check, org.input_revision, org.availability_revision)}
     metadata.update(name=visible_rota_name(db, actor, workspace.id, workspace.name),
-        publication_id=publication_id, validation=check['validation'],
+        publication_id=publication_id, validation=validation,
         allowed_actions=allowed_actions(db, actor, workspace, historical=historical,
                                         published=publication_id is not None))
     undo, can_redo = edit_availability(db, actor, workspace)
@@ -201,7 +205,8 @@ def part(db, actor, workspace, query, settings):
         coverage = [row for row in validation.get('coverage', []) if row['shift_id'] in ids
             and (not row.get('start') or not row.get('end') or (aware(row['start']) < hi and aware(row['end']) > lo))]
         total = len(rows)
-        projected = finding_actions(db, actor, {'findings': rows[query.offset:query.offset + limit]})
+        projected = finding_actions(db, actor, {'findings': rows[query.offset:query.offset + limit]},
+                                    own={*ids, *(row['shift_id'] for row in validation.get('coverage') or ())})
         items = disclose_leave(db, actor, projected)['findings']
     return {'workspace_id': workspace.id, 'revision': workspace.revision, 'part': query.part,
         'start': query.start, 'end': query.end, 'items': items, 'total': total, 'offset': query.offset,

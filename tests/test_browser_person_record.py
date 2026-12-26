@@ -171,6 +171,7 @@ def test_a_calendar_period_reads_only_its_own_numbers(browser, live_server, h):
 
 
 @pytest.mark.parametrize('loading', [False, True], ids=['fast', 'loading'])
+@pytest.mark.both_looks
 def test_an_open_place_opens_its_session_in_its_draft(browser, live_server, h, loading):
     """The opportunity link keeps the draft and does not filter the empty session away."""
     w, p = _open_place_seed(h)

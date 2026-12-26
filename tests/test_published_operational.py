@@ -1531,6 +1531,186 @@ def test_all_roles_only_receive_authorized_warnings_and_actions(h):
     assert all(r['person_id'] == h.seed['people'][0] and r['action'] is None for r in mine['operational']['warnings'])
 
 
+def published_days(h, role, query=''):
+    """{day of October: its published entry} of the day summaries, which Year and the week around a day are drawn from."""
+    body = h.get(role, '/api/schedule/days?start=2026-10-04&end=2026-10-11' + query)
+    ids = {source['id'] for source in body['sources'] if source['kind'] == 'published'}
+    return {int(day[-2:]): entry for day, entries in body['days'].items() for entry in entries if entry['source'] in ids}
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('why', ['recorded', 'leave', 'pattern', 'rotation', 'report'])
+def test_a_published_day_says_who_is_away_since(h, why):
+    """However somebody comes to be away, the days say it at once to the readers of the team's duties, and the numbers
+    of the published check stay as they are. Staff read the published day."""
+    _, pub, ids = issue(h)
+    identity(h, 'colleague', ['staff'], h.seed['people'][1])
+    readers, queries = ('staff', 'colleague'), ('', '&include_colleagues=true')
+    before = published_days(h, 'coordinator')
+    quiet = [published_days(h, role, query) for role in readers for query in queries]
+    tag = h.client('coordinator').get('/api/schedule/days?start=2026-10-04&end=2026-10-11').headers['etag']
+    assert set(before) == {4, 5, 6} and not any('away' in entry for entry in before.values())
+    if why == 'rotation':
+        from datetime import date
+        _, value, _ = resident(h, 'allowed', create=False)
+        with transaction(h.app.state.engine, write=True) as db:
+            db.add(m.Rotation(department_id=h.seed['department_id'], **{**value, 'starts_on': date(2026, 10, 6),
+                              'ends_on': date(2026, 10, 7)}, department_available=False))
+            db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+    elif why == 'report':
+        shift = next(s for s in h.get('coordinator', '/api/publications/' + pub)['snapshot']['shifts'] if s['id'] == ids[2])
+        report_duty(h, pub, shift['participants'][0]['id'])
+    else:
+        absence(h, why)
+    for role in ('coordinator', 'approver'):
+        after = published_days(h, role)
+        gone = after[6].pop('away')
+        assert after == before
+        assert {key: gone[key] for key in ('people', 'sessions', 'to_fix')} == {'people': 1, 'sessions': 1, 'to_fix': 1}
+        assert gone['people_on'] == before[6]['people_on'] - 1 and gone['places_filled'] == before[6]['places_filled'] - 1
+    assert h.client('coordinator').get('/api/schedule/days?start=2026-10-04&end=2026-10-11',
+                                       headers={'if-none-match': tag}).status_code == 200
+    assert [published_days(h, role, query) for role in readers for query in queries] == quiet
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_every_reader_sees_at_once_that_an_absence_came_changed_or_went(h):
+    """The days are kept between reads. Whoever records, approves or withdraws an absence, no reader keeps the old answer,
+    and a reader whose answer did not change reads nothing again."""
+    issue(h)
+    identity(h, 'second-coordinator', ['coordinator'])
+    url, tags = '/api/schedule/days?start=2026-10-04&end=2026-10-11', {}
+
+    def read():
+        said = set()
+        for role in ('coordinator', 'approver', 'second-coordinator'):
+            reply = h.client(role).get(url, headers={'if-none-match': tags.get(role, '')})
+            tags[role] = reply.headers['etag']
+            said.add('as before' if reply.status_code == 304 else
+                     sum(entry['away']['sessions'] for day in reply.json()['days'].values() for entry in day if 'away' in entry))
+        return said
+    assert read() == {0} and read() == {'as before'}
+    times = {'person_id': h.seed['people'][0], 'start': '2026-10-06T09:00:00+02:00', 'end': '2026-10-06T10:00:00+02:00'}
+    asked = h.command('staff', 'request.create', {**times, 'private_reason': 'Private leave explanation'})['record']
+    assert read() == {'as before'}  # asked for, not decided
+    h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Reviewed absence'}, asked['id'], asked['revision'])
+    assert read() == {1} and read() == {'as before'}
+    leave, = (row for row in h.get('coordinator', '/api/availability?start=2026-10-04&end=2026-10-11')['availability']
+              if row['person_id'] == times['person_id'])
+    gone = h.command('coordinator', 'availability.retract', {'reason': 'Leave cancelled'}, leave['id'], leave['revision'])['record']
+    assert read() == {0} and read() == {'as before'}
+    h.command('coordinator', 'availability.restore', {'reason': 'Cancelled by mistake'}, gone['id'], gone['revision'])
+    assert read() == {1} and read() == {'as before'}
+    h.command('coordinator', 'availability.record', {'person_id': times['person_id'], 'kind': 'actual_absence',
+        'start': '2026-10-05T09:00:00+02:00', 'end': '2026-10-05T10:00:00+02:00', 'private_reason': 'Private recorded explanation'})
+    assert read() == {2} and read() == {'as before'}
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_a_night_is_marked_on_the_day_that_counts_it_until_somebody_took_over(h):
+    """The department is two hours ahead of UTC. A night belongs to the day it starts, also when the person is away only
+    after midnight, and a duty that starts just after midnight to its own local day. Once somebody else is published in
+    their place, nobody is away there."""
+    from .test_published_changes import change
+    away = h.seed['people'][0]
+    w = fast_workspace(h, 'Issued nights')
+    for start, end in (('05T22:00', '06T08:00'), ('08T00:30', '08T06:00')):
+        w = fast_shift(h, w, f'2026-10-{start}:00+02:00', f'2026-10-{end}:00+02:00', people=[away])['workspace']
+    pub = fast_publish(h, w)['publication_id']
+    counted = lambda: {day: entry['sessions'] for day, entry in published_days(h, 'coordinator').items()}
+    marked = lambda: {day: entry['away'] for day, entry in published_days(h, 'coordinator').items() if 'away' in entry}
+    assert counted() == {5: 1, 8: 1} and marked() == {}
+    absence(h, 'recorded', '2026-10-06T02:00:00+02:00', '2026-10-06T04:00:00+02:00')
+    assert counted() == {5: 1, 8: 1}
+    assert {day: (gone['people'], gone['sessions']) for day, gone in marked().items()} == {5: (1, 1)}
+    night = next(row for row in h.get('coordinator', '/api/publications/' + pub)['snapshot']['shifts'] if row['start'].startswith('2026-10-05'))
+    w = change(h, pub, night)['workspace']
+    assert set(marked()) == {5}  # prepared, not published
+    w = h.command('coordinator', 'publication.changes.submit', {'reason': 'Somebody took over'}, target=pub, revision=w['revision'])['workspace']
+    h.lifecycle(h.lifecycle(w, 'approve', 'approver')['workspace'], 'publish')
+    assert counted() == {5: 1, 8: 1} and marked() == {}
+    absence(h, 'recorded', '2026-10-08T01:00:00+02:00', '2026-10-08T01:30:00+02:00')
+    assert counted() == {5: 1, 8: 1} and set(marked()) == {8}
+
+
+def test_who_is_away_costs_one_read_however_many_they_are(h):
+    """An absence already brought reads of its own for the live warnings; the days add one, for the kinds of absence."""
+    from apps.api.services import schedule_view
+    issue(h)
+    client, url, statements = h.client('coordinator'), '/api/schedule/days?start=2026-01-01&end=2027-01-01', []
+
+    def cost():
+        schedule_view._schedule_etags.clear()
+        schedule_view._operational_cache.clear()
+        statements.clear()
+        event.listen(h.app.state.engine, 'before_cursor_execute', read)
+        try:
+            assert client.get(url).status_code == 200
+        finally:
+            event.remove(h.app.state.engine, 'before_cursor_execute', read)
+        return len(statements), sum('availability.kind NOT IN' in ' '.join(s.split()) for s in statements)
+
+    def read(_connection, _cursor, statement, _parameters, _context, _many):
+        if statement.lstrip().upper().startswith('SELECT'):
+            statements.append(statement)
+    client.get(url)
+    assert cost()[1] == 0
+    absence(h, 'recorded')
+    client.get(url)
+    one = cost()
+    assert one[1] == 1
+    for day in (4, 5):
+        absence(h, 'recorded', f'2026-10-0{day}T09:00:00+02:00', f'2026-10-0{day}T10:00:00+02:00')
+    client.get(url)
+    assert cost() == one
+
+
+def test_a_day_that_is_over_still_says_who_was_away(h):
+    """The live warnings drop an absence once it is over; the day does not become fine by that."""
+    issue(h)
+    absence(h, 'recorded')
+    previous = now()
+    try:
+        pin_clock('2026-10-08T06:00:00+00:00')
+        h.clients.pop('coordinator').close()  # The clock jump also expires the old test session.
+        assert published_days(h, 'coordinator')[6]['away']['sessions'] == 1
+    finally:
+        pin_clock(previous)
+
+
+def test_who_is_away_is_counted_once_a_day_and_by_the_places_they_filled():
+    from types import SimpleNamespace
+    from apps.api.services.schedule_view import _day_summary, _people_away
+
+    def duty(sid, people, *, away=(), reports=(), twice=(), **more):
+        return {'id': sid, 'participants': [{'person_id': p, 'override_reason': why} for p, why in people],
+                'double_booking_conflicts': [*({'code': code, 'person_id': p, 'availability_id': f'{sid} {p}'} for p, code in away),
+                                             *({'code': 'TIME_OVERLAP', 'person_id': p} for p in twice)],
+                'absence_reports': [{'person_id': p} for p in reports], **more}
+    kept = 'Agreed with the person'
+    shifts = [
+        duty('one', [('a', None), ('b', None)], away=[('a', 'UNAVAILABLE')]),
+        duty('again', [('a', None)], away=[('a', 'UNAVAILABLE'), ('a', 'EXTERNAL_ROTATION')]),
+        duty('kept', [('a', kept)], away=[('a', 'UNAVAILABLE')]),  # still fills the place, as Week counts it
+        duty('reported', [('a', kept)], away=[('a', 'UNAVAILABLE')], reports=['a']),
+        duty('promised', [('a', kept)], away=[('a', 'UNAVAILABLE')]),  # an outside commitment: no reason admits it
+        duty('not on it', [('b', None)], away=[('c', 'UNAVAILABLE')], twice=['b']),
+        duty('closed', [('a', None)], away=[('a', 'UNAVAILABLE')], cancelled=True),
+    ]
+    away = _people_away(shifts, {'promised a'})
+    assert away == {'one': ({'a'}, 1), 'again': ({'a'}, 0), 'kept': ({'a'}, 1), 'reported': ({'a'}, 0), 'promised': ({'a'}, 0)}
+    rows = [SimpleNamespace(id=s['id']) for s in shifts]
+    # 'one' needs one of its two people; 'again' has an error of its own already.
+    source = {'rows': rows, 'day_of': {row.id: '2026-10-05' for row in rows}, 'people': {}, 'people_on': {'one': 2},
+              'sessions': [{'shift_id': row.id, 'places_needed': 1, 'places_filled': 1, 'places_open': 0, 'has_gap': False,
+                            'places_open_mandatory': 0, 'places_open_advisory': 0} for row in rows],
+              'findings': [{'shift_id': 'again', 'start': None, 'severity': 'error', 'message': 'Rest'}]}
+    day = _day_summary(source, 'UTC', away=away)['2026-10-05']
+    assert day['away'] == {'people': 1, 'sessions': 5, 'to_fix': 4, 'places_filled': 4, 'people_on': 4}
+    assert (day['sessions_to_fix'], day['places_filled'], day['people_on']) == (1, 7, 8)
+    assert _day_summary(source, 'UTC', allowed_ids={'closed'}, away=away)['2026-10-05'].get('away') is None
+
+
 def test_only_effective_future_heads_count(h):
     w, pub, ids = issue(h)
     amendment = fast_workspace(h, 'New issued head', base=pub)

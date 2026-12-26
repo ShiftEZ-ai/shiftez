@@ -258,7 +258,7 @@ def test_lane_refuses_feasibility_before_staging_a_proof(h, rota, monkeypatch):
 def test_lane_loop_claims_only_its_kinds_and_waits_for_its_own_wake(monkeypatch):
     stopped, passes, waits = threading.Event(), [], []
 
-    def one_pass(engine, *, settings, kinds):
+    def one_pass(engine, *, settings, kinds, stop):
         passes.append(kinds)
         if len(passes) == 3:
             stopped.set()

@@ -67,6 +67,7 @@ def world(h, what):
         return {}, lambda: (move(h, other), closure(h, ward), out_of_use(h, ward))
     return {}, {'the room closes': lambda: closure(h, h.seed['locations'][0]),
                 'leave': lambda: record_absence(h, START, END),
+                'into an area that is open': lambda: into(h),
                 'into an area without hours': lambda: into(h, calendar_id=calendar(h, name='Synthetic closed', week=[])['id']),
                 'into an area that is closed': lambda: closure(h, into(h)),
                 'into an area out of use': lambda: out_of_use(h, into(h))}[what]
@@ -79,6 +80,7 @@ CHANGES = {'the room gets another kind': ('LOCATION_TYPE', 'room'),
            'the hours of the room': ('CALENDAR_CLOSED', 'closed'),
            'the room closes': ('LOCATION_CLOSED', 'closed'),
            'leave': ('UNAVAILABLE', 'cover'),
+           'into an area that is open': (None, None),
            'into an area without hours': ('CALENDAR_CLOSED', 'closed'),
            'into an area that is closed': ('LOCATION_CLOSED', 'closed'),
            'into an area out of use': ('LOCATION_INACTIVE', 'closed'),
@@ -109,6 +111,8 @@ def test_every_fresh_read_names_what_a_published_duty_lacks_today(h, monkeypatch
     kept, (code, alert) = publication(h, made), CHANGES[what]
     change()
     after = says(h, made)
-    fresh = dict.fromkeys(('fresh check', 'check for today', 'fix list', 'coverage page'), [code] if code else [])
-    assert after == {'stored check': [], **fresh, 'alert': [alert] if alert else []}, after
+    named = [code] if code else []
+    fresh = ['COVERAGE_GAP', *named] if what == 'leave' else named  # the Fix list names the person on leave, not also the open place
+    assert after == {'stored check': [], 'fresh check': fresh, 'check for today': fresh, 'fix list': named, 'coverage page': fresh,
+                     'alert': [alert] if alert else []}, after
     assert publication(h, made) == kept

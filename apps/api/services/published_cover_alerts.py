@@ -75,6 +75,16 @@ def current_duty(db, event):
     return current_duties(db, event.department_id, {ref}).get(ref)
 
 
+def _hours_closed_since(workspace, finding):
+    """Whether the opening hours of the room, or of an area around it, no longer cover a duty that they covered when it was
+    published. Closed hours that its own check had named are known."""
+    if finding['code'] != 'CALENDAR_CLOSED' or not (finding.get('detail') or {}).get('location_id'):
+        return False
+    a, b = aware(finding['start']), aware(finding['end'])
+    return not any(known['code'] == 'CALENDAR_CLOSED' and known['shift_id'] == finding['shift_id'] and (known.get('detail') or {}).get('location_id')
+                   and aware(known['start']) <= a and b <= aware(known['end']) for known in finding_observations(workspace.validation or {}))
+
+
 def short_duties(db, workspace, duties):
     """The duties somebody has to look at, each with its problem: short of cover, or in a room that is closed or no longer
     suits it. Uses the published coverage check with live availability and places and the issued rules."""
@@ -85,7 +95,7 @@ def short_duties(db, workspace, duties):
     result = evaluate({**data, '_skip_staffing_quota': True}, explain_findings=False, _skip_rounds=True)
     found = {problem: set() for problem in (COVER, CLOSED, ROOM)}
     for finding in finding_observations(result):
-        if finding['severity'] == 'error' and (problem := PROBLEMS.get(finding['code'])):
+        if finding['severity'] == 'error' and (problem := PROBLEMS.get(finding['code']) or _hours_closed_since(workspace, finding) and CLOSED):
             found[problem].add(finding['shift_id'])
             if problem == COVER:
                 found[problem].update((finding.get('detail') or {}).get('affected_shift_ids', ()))

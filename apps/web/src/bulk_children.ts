@@ -6,7 +6,7 @@ import type {SearchOptions} from './search.js';
 import {registry,canRead,knownName,nounOf,resolveSelection,bulkRows,bulkContext,keepSelection,LAST_DAY,type SelectionValue} from './bulk.js';
 import {showDay,lastIncludedDate} from './date_picker.js';
 import {isTyped,kindOf} from './conditions.js';
-import {TABLE_CONDITION_DEFINITIONS} from './generated.js';
+import {TABLE_CONDITION_DEFINITIONS} from './generated_tables.js';
 import {writeAddress} from './routes.js';
 import {recordText,isStructured} from './record_text.js';
 

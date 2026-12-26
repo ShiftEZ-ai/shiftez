@@ -8,6 +8,7 @@ import {LEVEL_WORDS} from './issue_marker.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import {fixCount,dayNumber,weekdayOf,dayKeys,type LayoutBoard} from './schedule_layout.js';
 import {checkOver,waitingWords} from './planner_logic.js';
+import {tag} from './planner_rules.js';
 import type {DateSetMarker} from './types.js';
 
 export type YearShow='fix'|'fill'|'away';
@@ -99,6 +100,8 @@ export function yearLayout(host:HTMLElement,b:LayoutBoard,data:YearDays,o:YearOp
       if(day===b.today)key.mark(cell,'today-ring',el('span',{class:'lg-swatch lg-today-ring','aria-hidden':'true'}),'Today',LEGEND_ORDER.day);
       if(marks?.length)key.mark(cell,'date-mark',el('span',{class:'lg-date-mark','aria-hidden':'true'},'7'),'Named date (holiday or date off)',LEGEND_ORDER.day);
       if(list.length||marks?.length)hoverCard(cell,()=>[el('strong',{},formatDate(day,b.zone)),...(marks?.length?[el('p',{},dateMarkWords(marks))]:[]),...list.map(e=>el('p',{},describeDayEntry(e,{checked:false,...sources.get(e.source)!} as Parameters<typeof describeDayEntry>[1])))]);
+      // A day of the draft being edited is a place its rules apply to, as in Month.
+      if(b.hooks&&list.some(e=>e.source===o.drafts[0]))tag(cell,{kind:'day',day,days:[day],label:formatDate(day,b.zone)},{own:true});
       cell.addEventListener('click',()=>b.open('day',day,everyDay));cell.addEventListener('dblclick',()=>b.go(day,'week'));
       buttons.set(day,cell);grid.append(cell);
     }

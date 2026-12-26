@@ -20,7 +20,7 @@ from .test_browser import browser, live_server, sign_in, navigate, planner_tool,
 from .test_browser_qa_planner import settled
 from .test_browser_schedule_cards import paired
 from .test_browser_export_display import format_as
-from .test_browser_schedule_export import open_export
+from .test_browser_schedule_export import open_export, whole
 from .test_browser_team_box import supervision_layout
 
 pytestmark = pytest.mark.browser
@@ -174,7 +174,7 @@ def big_team_pages(page):
     dialog.get_by_role('radiogroup', name='Margins').get_by_role('radio', name='Wide', exact=True).click()
     pages = preview.locator('.export-page')
     expect(preview.locator('.export-doc')).to_have_attribute('style', re.compile(r'--pm:\s*20mm'))
-    expect(pages.nth(1)).to_be_visible()
+    whole(preview)
     count = pages.count()
     expect(dialog.locator('.export-summary')).to_contain_text(f'{count} pages')
     return dialog, preview, [pages.nth(k) for k in range(count)]

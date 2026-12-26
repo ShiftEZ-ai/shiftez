@@ -5,8 +5,10 @@ import re
 import pytest
 from playwright.sync_api import expect
 
+from scripts.system_command import LEGACY_PREFIX
+
 from .conftest import TEST_PASSWORD
-from .test_browser import browser, fill_sign_in, live_server, navigate, reads_settled, sign_in, wait_until  # noqa: F401
+from .test_browser import browser, live_server, navigate, reads_settled, sign_in, wait_until  # noqa: F401
 from .test_browser_access_pages import Reader
 from .test_browser_requests import new_request
 from .test_browser_session import end_sessions, identify_again
@@ -32,6 +34,9 @@ HELD = """words => [...document.querySelectorAll('input, textarea')].some(n => n
 # Whether these words are shown now: in a field or as text that is not hidden.
 SHOWN = """words => [...document.querySelectorAll('body *')].some(n => (n.value?.includes?.(words) || [...n.childNodes].some(c => c.nodeType === 3 && c.data.includes(words)))
   && n.checkVisibility({visibilityProperty: true}))"""
+# What is shown beside the sign-in (nothing may be), whatever rule of its own it has.
+BESIDE = """() => [...document.querySelectorAll('body > :not(.login-resume), body > :not(.login-resume) *')]
+  .filter(n => n.checkVisibility({visibilityProperty: true})).map(n => n.outerHTML.slice(0, 120))"""
 # Whether the app itself is shown: not the start-up screen, not the sign-in page.
 FRAME = """() => [...document.querySelectorAll('#department-nav, #main:not(.boot, .login-layout)')].some(n => n.checkVisibility({visibilityProperty: true}))"""
 
@@ -57,6 +62,12 @@ def typed_form(browser, live_server, viewport=None):
     return context, page, words
 
 
+def later(page, ms):
+    """The page's own clock goes on by `ms`, and what the page asked for then is answered."""
+    page.clock.run_for(ms)
+    reads_settled(page)
+
+
 def end(h, page):
     end_sessions(h, page)
     page.evaluate("window.dispatchEvent(new Event('online'))")  # the page reads its state again and finds the session ended
@@ -77,7 +88,7 @@ def test_only_the_sign_in_can_be_used_until_it_is_finished(browser, live_server,
         def note(point, act, opened=0):
             view = shown()
             act()
-            page.wait_for_timeout(250)  # a window that would open has had the time to
+            reads_settled(page)  # a window that would open is there by then
             got[point] = page.evaluate(ON_TOP, known + opened) and shown() == view
             page.evaluate("""() => { for (const d of document.querySelectorAll('dialog')) if (!window.__kept.includes(d)) d.remove();
                 const shade = document.querySelector('dialog.login-resume'); if (!shade.open) shade.showModal(); }""")
@@ -94,8 +105,8 @@ def test_only_the_sign_in_can_be_used_until_it_is_finished(browser, live_server,
         note('Escape twice', lambda: (keys.press('Escape'), keys.press('Escape'), keys.press('Escape')))
         note('Back', lambda: page.evaluate('() => history.back()'))
         note('Forward', lambda: page.evaluate('() => history.forward()'))
-        note('a notification link', lambda: page.evaluate("""() => navigator.serviceWorker?.dispatchEvent(new MessageEvent('message',
-            {data: {type: 'fmuc-open', url: location.origin + '/#people'}}))"""))
+        note('a notification link', lambda: page.evaluate("""type => navigator.serviceWorker?.dispatchEvent(new MessageEvent('message',
+            {data: {type, url: location.origin + '/#people'}}))""", LEGACY_PREFIX + '-open'))
         note('a late window', lambda: page.evaluate("""() => { const d = document.createElement('dialog'); d.textContent = 'Late';
             document.body.append(d); d.showModal(); }"""), opened=1)
         got['copy'] = page.evaluate("""() => { const main = document.querySelector('#main'); getSelection().selectAllChildren(main);
@@ -103,9 +114,11 @@ def test_only_the_sign_in_can_be_used_until_it_is_finished(browser, live_server,
             getSelection().removeAllRanges(); return e.defaultPrevented; }""")
         got['screen reader'] = TYPED not in read_out(page) and 'Main navigation' not in read_out(page)
         # What the page says late (a message, a wait, a toast) waits.
+        page.clock.install()
         page.evaluate("""() => Promise.all([importBundle('dom.js'), importBundle('loading.js')]).then(([dom, loading]) => {
             dom.announce('Late one'); dom.announce('Late two', true); loading.say('Late three'); dom.notify('Late four'); })""")
-        page.wait_for_timeout(150)
+        later(page, 1_000)
+        got['nothing beside it'] = page.evaluate(BESIDE) == []
         got['late words'] = 'Late' not in read_out(page) and 'Late' not in shade.inner_text() \
             and not page.evaluate("() => window.find('Late', false, false, true, false, true)")
         page.emulate_media(media='print')
@@ -145,11 +158,11 @@ def test_the_page_is_covered_before_the_form_is_there(browser, live_server, h, f
             expect(page.locator('dialog.palette')).to_have_count(0)
             expect(words).to_be_hidden()
 
-        covered('your session was ended', 'Loading sign-in')
+        covered('your session was ended', 'Opening sign-in')
         wait_until(page, lambda: len(asked) == 1, 'the form was not asked for')
         if form == 'takes ten seconds':
             page.clock.fast_forward(10_000)
-            covered('your session was ended', 'Loading sign-in')
+            covered('your session was ended', 'Opening sign-in')
         else:
             if form == 'fails':
                 asked[0].abort()
@@ -158,7 +171,7 @@ def test_the_page_is_covered_before_the_form_is_there(browser, live_server, h, f
             covered('your session was ended', 'Couldn’t load sign-in' if form == 'fails' else 'Didn’t load in')
             shade.get_by_role('button', name='Retry').click()
             wait_until(page, lambda: len(asked) == 2, 'Retry did not ask again')
-            covered('your session was ended', 'Loading sign-in')
+            covered('your session was ended', 'Opening sign-in')
         asked[-1].continue_()
         expect(shade.get_by_role('status')).to_be_visible()
         identify_again(shade, 'coordinator')[1].click()
@@ -176,7 +189,7 @@ def test_the_page_stays_readable_without_a_connection(browser, live_server, h):
         page.route(re.compile('/api/|/auth/'), lambda route: (failed.append(route.request.url), route.abort()))
         page.evaluate("window.dispatchEvent(new Event('online'))")
         wait_until(page, lambda: failed, 'the page asked nothing')
-        page.wait_for_timeout(500)
+        reads_settled(page)
         expect(page.locator(SHADE)).to_have_count(0)
         expect(words).to_have_value(TYPED)
     finally:
@@ -238,6 +251,7 @@ def renewed(page):
 def test_a_session_that_holds_after_all_gives_the_page_back(browser, live_server, h, typing, late):
     """By itself, but never under somebody who types: what they type stays in the sign-in, and they go back themselves."""
     context, page, words = typed_form(browser, live_server)
+    page.clock.install()
     try:
         words.press('End')
         words.press('ArrowLeft')
@@ -255,7 +269,7 @@ def test_a_session_that_holds_after_all_gives_the_page_back(browser, live_server
                 name.evaluate("n => { n.value = 'sam'; n.dispatchEvent(new Event('input', {bubbles: true})); }")
             again()
             expect(shade.get_by_role('button', name=re.compile('^Continue as '))).to_be_visible(timeout=12_000)
-            page.wait_for_timeout(6_000)  # longer than it takes to ask again
+            later(page, 6_000)  # longer than it takes to ask again
             expect(name).to_have_value('sam')
             expect(words).to_be_hidden()
             name.fill('')
@@ -271,7 +285,7 @@ def test_a_session_that_holds_after_all_gives_the_page_back(browser, live_server
             for _ in range(60):  # a key every 200 ms across the change
                 page.keyboard.type('x')
                 typed += 'x'
-                page.wait_for_timeout(200)
+                later(page, 200)
                 if back.is_visible():
                     break
             page.keyboard.type('yz')
@@ -340,7 +354,7 @@ def test_a_session_that_ends_while_the_page_is_drawn_keeps_it_covered(browser, l
         page.unroute('**/api/' + read)
         expect(page.get_by_text('your session was ended').first).to_be_visible(timeout=20_000)
         expect(page.locator('.login-form form').first).to_be_visible(timeout=20_000)
-        page.wait_for_timeout(1_000)
+        reads_settled(page)
         assert page.locator(SHADE).count() == (read == 'pulse')  # else the sign-in page itself
         assert page.evaluate('() => window.__seen') == 0
     finally:
@@ -457,6 +471,7 @@ def test_a_name_typed_while_the_page_is_drawn_stays_until_the_person_goes_back(b
 def test_the_way_back_goes_when_its_session_ends(browser, live_server, h, pressed):
     """The form says so, and no button is left dead."""
     context, page, words = typed_form(browser, live_server)
+    page.clock.install()
     try:
         shade = end(h, page)
         name = shade.get_by_label('Username or email', exact=True)
@@ -469,7 +484,7 @@ def test_the_way_back_goes_when_its_session_ends(browser, live_server, h, presse
         page.evaluate("() => { window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus')); }")
         back = shade.get_by_role('button', name=re.compile('^Continue as '))
         expect(back).to_be_visible(timeout=12_000)
-        page.wait_for_timeout(6_000)  # asked about again meanwhile, it stands
+        later(page, 6_000)  # asked about again meanwhile, it stands
         expect(back).to_be_visible()
         end_sessions(h, page)
         if pressed:
@@ -487,6 +502,7 @@ def test_the_way_back_goes_when_its_session_ends(browser, live_server, h, presse
 def test_a_new_sign_in_is_asked_about_once_and_then_on_return(browser, live_server, h):
     """The page waits under its cover and does not use the new session by itself."""
     context, page, words = typed_form(browser, live_server)
+    page.clock.install()
     assert page.evaluate(HELD, TYPED)
 
     def new_sign_in():
@@ -499,7 +515,7 @@ def test_a_new_sign_in_is_asked_about_once_and_then_on_return(browser, live_serv
         page.on('request', lambda r: sent.append(r.url) if '/api/' in r.url or r.url.endswith('/auth/session') else None)
         again()
         wait_until(page, lambda: sent, 'the session was not asked about again')
-        page.wait_for_timeout(6_000)
+        later(page, 6_000)
         assert [url.replace(live_server, '') for url in sent] == ['/auth/session']
         expect(shade).to_be_visible()
         expect(words).to_be_hidden()
@@ -545,7 +561,7 @@ def test_a_form_in_a_small_window_on_the_page_waits_too(browser, live_server, h)
         page.keyboard.press('Escape')
         identify_again(shade, 'coordinator')[1].click()
         expect(shade).to_have_count(0)
-        page.wait_for_timeout(500)
+        reads_settled(page)
         expect(reason).to_have_value(TYPED)
         expect(page.get_by_text('Close anyway?')).to_have_count(0)
     finally:

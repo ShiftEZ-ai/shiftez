@@ -90,7 +90,7 @@ def test_the_page_is_covered_at_once_whatever_the_form_does(client_modules):
     app = (client_modules / 'app.js').read_text(encoding='utf-8')
     parts = [cut(app, pattern) for pattern in (r'\n(function showResumeDialog\(.*?\n\})\n', r'\n(async function showLogin\(.*?\n\})\n')]
     script = SET_PASSWORD_DOM + f"const dom=await import({json.dumps((client_modules / 'dom.js').as_uri())});" \
-        f"const {{busy}}=await import({json.dumps((client_modules / 'loading.js').as_uri())});" + r"""
+        f"const {{busy,working}}=await import({json.dumps((client_modules / 'loading.js').as_uri())});" + r"""
 const {el,field,check,select,button,iconButton,note,avatar,announce,readFailed,signedOutCard}=dom,root=document.createElement('div');
 let me={deployment:'test'},signinChoice='',recoveryVisit=null,session=0,covers=0,asked=0,answer;
 const get=()=>{asked++;return new Promise((ok,fail)=>{answer={ok,fail};});},sessionKey=()=>session,documentTitle=()=>{},setTableAccount=()=>{},forgetSession=()=>{};
@@ -100,14 +100,14 @@ document.body.append(root);globalThis.HTMLAnchorElement??=class{};
 """ + '\n'.join(parts) + r"""
 const shade=()=>document.querySelector('dialog.login-resume'),words=()=>shade().textContent,has=text=>words().includes(text);
 void showLogin('Your session ended.','who');const first=shade();
-const at_once=[has('Your session ended.'),has('Loading sign-in…'),!!first.querySelector('form')];
+const at_once=[has('Your session ended.'),has('Opening sign-in…'),!!first.querySelector('form')];
 void showLogin('Your session ended.','who');const once=[asked,covers];
 answer.fail(new Error('No answer.'));await settle();
-const failed=[shade()===first,has('Your session ended.'),has('Couldn’t load sign-in.'),has('Loading sign-in…')];
+const failed=[shade()===first,has('Your session ended.'),has('Couldn’t load sign-in.'),has('Opening sign-in…')];
 first.querySelectorAll('button').find(b=>b.textContent==='Retry').click();
-const again=[shade()===first,has('Loading sign-in…'),asked];
+const again=[shade()===first,has('Opening sign-in…'),asked];
 answer.ok({password_login:true,institutional_login:false,deployment:'test'});await settle();
-const form=[shade()===first,has('Loading sign-in…'),!!first.querySelector('form'),covers];
+const form=[shade()===first,has('Opening sign-in…'),!!first.querySelector('form'),covers];
 first.remove();void showLogin('Your session ended.','who');shade().remove();session++;  // signed in again before the form came
 answer.ok({password_login:true,institutional_login:false,deployment:'test'});await settle();
 console.log(JSON.stringify({at_once,once,failed,again,form,left:!!shade()}));process.exit(0);"""

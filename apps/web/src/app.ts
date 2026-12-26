@@ -1292,7 +1292,7 @@ async function showLogin(reason='',resume='',again=false){
   setTableAccount();  // no table search or filter is held while signed out (it may hold private words)
   if(!resume){forgetSession();documentTitle('Sign in');}
   const why=()=>reason?el('div',{class:'notice warning'},reason):null;
-  const waiting=el('div',{},el('div',{class:'wk-loading'},el('span',{class:'spinner','aria-hidden':'true'}),'Loading sign-in…'));if(resume)waiting.setAttribute('aria-live','polite');
+  const opening=working('Opening sign-in…'),waiting=el('div',{'aria-live':'polite'},opening);opening.removeAttribute('role');  // said once, by the box around it
   const shade=resume?showResumeDialog(signedOutCard(me?.deployment??null,el('h1',{},'Sign in'),why(),waiting),resume):null;
   if(shade)stillLoading(waiting,()=>waiting.isConnected);
   const stillRecovering=()=>generation===sessionKey()&&!!shade?.isConnected;

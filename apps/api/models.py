@@ -128,6 +128,23 @@ class OrganisationSettings(Record, Base):
     values: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}", nullable=False)
 
 
+class OrganisationAuthConfiguration(Record, Base):
+    """An organisation-owned sign-in connection, with deployment settings as the fallback."""
+    __tablename__ = "organisation_auth_configurations"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), unique=True)
+    data: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}", nullable=False)
+    secret_ciphertext: Mapped[str | None] = mapped_column(Text, deferred=True)
+    previous: Mapped[dict | None] = mapped_column(JSON, deferred=True)
+
+
+class OrganisationBranding(Record, Base):
+    """An organisation-owned branding snapshot, with application branding as the fallback."""
+    __tablename__ = "organisation_branding"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), unique=True)
+    data: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}", nullable=False)
+    previous: Mapped[dict | None] = mapped_column(JSON, deferred=True)
+
+
 class OrganisationFeatureFlag(Record, Base):
     """One optional feature switched on or off for one organisation; no row means off (services/feature_flags.py)."""
     __tablename__ = "organisation_feature_flags"

@@ -2,7 +2,7 @@
 from collections import defaultdict
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
-from sqlalchemy import select
+from sqlalchemy import func, select
 from apps.api import models as m
 from apps.api.auth import department_person, require_role
 from apps.api.errors import require
@@ -19,6 +19,34 @@ from .schedule_view import published_shifts, date_markers
 from . import leave_types
 from .catalogue import membership_covers
 from .training import catalogue_scope, led_programmes, span_scope
+from .conditional_reads import revision_etag
+
+
+def calendar_etag(db, actor, start, end, workspace_id=None, programme_id=None, category_id=None, person_id=None,
+                  service_id=None, location_id=None, mode=None):
+    """Build a bounded validator before loading the calendar's published shifts and events."""
+    org, department = db.execute(select(m.Organisation, m.Department).join(
+        m.Department, m.Department.organisation_id == m.Organisation.id).where(
+            m.Organisation.id == actor.organisation_id, m.Department.id == actor.department_id)).one()
+    publication_stamp = db.execute(select(
+        func.count(m.Publication.id), func.coalesce(func.sum(m.Publication.revision), 0),
+        func.max(m.Publication.revision), func.max(m.Publication.created_at),
+        func.max(m.Publication.starts_on), func.max(m.Publication.effective_until), func.max(m.Publication.ends_on)
+    ).join(m.Workspace, m.Workspace.id == m.Publication.workspace_id).where(
+        m.Publication.department_id == actor.department_id, m.Publication.current.is_(True),
+        m.Workspace.archived_at.is_(None))).one()
+    draft_stamp = None
+    if workspace_id is not None:
+        draft_stamp = db.execute(select(m.Workspace.revision, m.Workspace.content_revision, m.Workspace.status,
+                                        m.Workspace.starts_on, m.Workspace.ends_on).where(
+            m.Workspace.id == workspace_id, m.Workspace.department_id == actor.department_id)).one_or_none()
+    tag = revision_etag(
+        "calendar-v2", actor.organisation_id, actor.department_id, actor.identity_id, actor.person_id,
+        sorted(actor.roles), start, end, workspace_id, programme_id, category_id, person_id,
+        service_id, location_id, mode, (org.revision, org.input_revision, org.availability_revision, org.timezone),
+        (department.revision, department.catalogue_revision, department.leave_reason_display),
+        tuple(publication_stamp), draft_stamp)
+    return "W/" + tag
 
 
 def calendar(db, actor, start, end, workspace_id=None, programme_id=None, category_id=None, person_id=None,

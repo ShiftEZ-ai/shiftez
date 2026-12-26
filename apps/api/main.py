@@ -1291,12 +1291,18 @@ def create_app(settings: Settings | None = None, engine=None):
                       programme_id: str | None = None, category_id: str | None = None, person_id: str | None = None,
                       service_id: str | None = None, location_id: str | None = None, mode: str | None = None):
         from .services.calendar import calendar
-        from .services.conditional_reads import conditional_json
+        from .services.conditional_reads import conditional_json, conditional_response
+        from .services.calendar import calendar_etag
         with duty_reader() as db:
             actor = actor_for(request, db)
+            tag = calendar_etag(db, actor, start, end, workspace_id, programme_id, category_id, person_id,
+                                service_id, location_id, mode)
+            cached = conditional_response(request, tag)
+            if isinstance(cached, Response):
+                return cached
             value = calendar(db, actor, start, end, workspace_id, programme_id, category_id, person_id,
                              service_id, location_id, mode)
-            return conditional_json(request, value, actor)
+            return conditional_json(request, value, actor, tag=tag)
 
     @app.get("/api/schedule/overlaps")
     def schedule_overlaps(request: Request, starts_on: s.date | None = None, ends_on: s.date | None = None,

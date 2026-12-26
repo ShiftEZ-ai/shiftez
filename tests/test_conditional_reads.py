@@ -92,6 +92,25 @@ def test_calendar_revalidates_current_rows_and_checks_access_first(h):
     assert client.get("/api/calendar", params=params, headers=headers).status_code == 401
 
 
+def test_calendar_304_skips_the_full_projection(h, monkeypatch):
+    workspace = h.shift(h.workspace())['workspace']
+    client = h.client('coordinator')
+    params = {'start': '2026-10-04', 'end': '2026-10-05', 'workspace_id': workspace['id']}
+    first = client.get('/api/calendar', params=params)
+    assert first.status_code == 200
+    calls = []
+    original = calendar_service.calendar
+
+    def counted(*args, **kwargs):
+        calls.append(True)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(calendar_service, 'calendar', counted)
+    repeated = client.get('/api/calendar', params=params, headers={'if-none-match': first.headers['etag']})
+    assert repeated.status_code == 304 and repeated.content == b''
+    assert calls == []
+
+
 def test_bulk_get_reuses_post_contract_and_keeps_conditional_methods_correct(h):
     client = h.client("coordinator")
     value = {"selection": {"collection": "people"}, "columns": ["display_name"], "limit": 1}

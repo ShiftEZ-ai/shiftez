@@ -219,7 +219,7 @@ export type TableLook={/** People with no duty in these days have a row too. */e
   /** The view's sort on people by id, given each one's load; ties by name. `day`: the one their rank is read on. */people:(load:(id:string)=>{hours:number;duties:number},day:string)=>(a:string,b:string)=>number};
 export type GridLook={heading:(toggle:HTMLElement,by:HeadBy,open:boolean,sessions:Row[])=>void;row:(head:HTMLElement,hour:number,session:Row)=>void;
   /** The colour of a session, or of one duty on it (the view's palette and colour rules). */tint?:(s:Row,p?:Row)=>string;
-  /** The groups by name in the view's order, the empty ones it shows included; null: this grid's own order. */groups?:(sessions:Row[])=>string[]|null;
+  /** The groups by name in the view's order, the empty ones it shows included; null: this grid's own order. */groups?:(sessions:Row[])=>string[]|null;/** Whether the view hides this group of its Group by, by name. */hides?:(group:string)=>boolean;
   /** Trainees a team shows; 0: the supervisor and how many. */teamRows?:()=>number|undefined;/** The view's sort on two rows, by their sessions; 0 leaves them to the grid. */rows?:(a:Row[],b:Row[])=>number;
   /** A person's name on a session, for what the view adds to it (their rank). */person?:(chip:HTMLElement,person:Row,session:Row)=>void;
   /** The grid's day columns, by how many sessions each has. */columns?:(grid:HTMLElement,heads:HTMLElement[],sessions:number[])=>void;

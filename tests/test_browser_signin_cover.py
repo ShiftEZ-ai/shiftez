@@ -348,7 +348,7 @@ def test_the_way_back_asks_the_server_again(browser, live_server, h):
 @pytest.mark.parametrize(('read', 'wait'), [('catalogues**', 0), ('catalogues**', 5), ('pulse', 0)],
                          ids=['at its lists', 'at its lists, a slow sign-in page', 'later'])
 def test_a_session_that_ends_while_the_page_is_drawn_keeps_it_covered(browser, live_server, h, read, wait):
-    """The page behind waits, however long the sign-in page takes."""
+    """The page behind waits, however long the sign-in page takes. The name given meanwhile is there again, no password."""
     context, page = sign_in(browser, live_server, 'coordinator', route='people')
     try:
         assert page.evaluate(FRAME)
@@ -359,6 +359,15 @@ def test_a_session_that_ends_while_the_page_is_drawn_keeps_it_covered(browser, l
         again()
         wait_until(page, lambda: held, 'the page was not drawn afresh')
         reads_settled(page, held=held)  # the lists and the pulse are read together: `later` is once the lists are there
+        full, name = read != 'pulse', page.get_by_label('Username or email', exact=True)  # full: the sign-in page takes over
+        if full:
+            other = shade.get_by_role('button', name='Use another account', exact=True)
+            expect(name.or_(other).first).to_be_visible()
+            if not name.is_visible():
+                other.click()
+            name.fill('sam')
+            shade.get_by_role('button', name='Continue', exact=True).click()
+            shade.get_by_label('Password', exact=True).fill('Typed too')
         end_sessions(h, page)
         page.evaluate('() => { const seen = ' + FRAME + '; window.__seen = 0; const look = () => { if (seen()) window.__seen++; requestAnimationFrame(look); }; look(); }')
         if wait:
@@ -371,7 +380,10 @@ def test_a_session_that_ends_while_the_page_is_drawn_keeps_it_covered(browser, l
         expect(page.locator('.login-form form').first).to_be_visible(timeout=20_000)
         reads_settled(page)
         assert page.evaluate('() => window.__seen') == 0
-        assert page.locator(SHADE).count() == (read == 'pulse')  # else the sign-in page itself
+        assert page.locator(SHADE).count() == (not full)  # else the sign-in page itself
+        if full:
+            expect(name).to_have_value('sam')
+            expect(page.locator('#current-password')).to_have_value('')
     finally:
         context.close()
 

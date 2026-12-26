@@ -305,7 +305,7 @@ export function treeText(tree:Conditions|null|undefined,names:Namer,none:string,
   // A date set after another where reads "Clinic A · on Public holidays (Eid al-Fitr)"; first, the caller says "on".
   // A compared value (Duty date is within 7 days before the duty, Is empty) reads as the shared sentence.
   return tree.conditions.map((c,i)=>'conditions' in c?'('+treeText(c,names,none,max)+')':c.value!=null||c.op==='empty'||c.op==='not_empty'?conditionsText({match:'all',conditions:[c]},(f,v)=>valueText(names,f,v))
-    :(c.op==='none'?'except ':i&&isDateCondition(c)?'on ':'')+c.values.slice(0,max).map(v=>valueText(names,c.field,v)).join(c.op==='all'?' + ':', ')+(c.values.length>max?' '+moreWords(c.values.length-max):'')+entriesWords(c)).join(tree.match==='any'?' or ':' · ');
+    :(negativeOp(c.op)?'except ':i&&isDateCondition(c)?'on ':'')+c.values.slice(0,max).map(v=>valueText(names,c.field,v)).join(c.op==='all'?' + ':', ')+(c.values.length>max?' '+moreWords(c.values.length-max):'')+entriesWords(c)).join(tree.match==='any'?' or ':' · ');
 }
 /** True when every leaf condition excludes values (`op: 'none'` or equivalent). */
 export const isNegatedTree=(tree:Conditions|null|undefined):boolean=>!!tree?.conditions?.length&&tree.conditions.every(c=>'conditions' in c?isNegatedTree(c):negativeOp(c.op));
@@ -334,7 +334,7 @@ export function pills(ctx:Context,tree:Conditions|null|undefined,names:Namer,non
       nouns.push(null);continue;
     }
     for(const v of c.values){const t=names.tag(v);nouns.push(fieldNoun(t?'tags':c.field));
-      items.push(t?()=>{const r=ruleMark(tagRef(ctx,t,openTag),'tag');if(c.op==='none'){r.querySelector('.chip-text')?.prepend('not ');r.classList.add('rc-not');r.setAttribute('data-negated','true');const existing=r.getAttribute('aria-label')||r.textContent?.trim()||'';if(existing)r.setAttribute('aria-label',/^not\b/i.test(existing)?existing:'Not '+existing);ruleMark(r,'not');}return key?key.stamp(r):r;}:plain((c.op==='none'?'not ':'')+valueText(names,c.field,v),`${fieldTone(c.field,v)[0]}${c.op==='none'?' except':''}`,fieldTone(c.field,v)[1]));}
+      items.push(t?()=>{const r=ruleMark(tagRef(ctx,t,openTag),'tag');if(negativeOp(c.op)){r.querySelector('.chip-text')?.prepend('not ');r.classList.add('rc-not');r.setAttribute('data-negated','true');const existing=r.getAttribute('aria-label')||r.textContent?.trim()||'';if(existing)r.setAttribute('aria-label',/^not\b/i.test(existing)?existing:'Not '+existing);ruleMark(r,'not');}return key?key.stamp(r):r;}:plain((negativeOp(c.op)?'not ':'')+valueText(names,c.field,v),`${fieldTone(c.field,v)[0]}${negativeOp(c.op)?' except':''}`,fieldTone(c.field,v)[1]));}
   }
   const list=pillList(items,{label,shown,nouns});list.classList.add('rc-pills');
   if(hasEach(tree)){const m=eachMark();list.append(key?key.mark(m,'each'):m);}
@@ -375,7 +375,7 @@ const SIDE_ORDER=['category_ids','programme_ids','tags','capability_ids','rotati
 const PEOPLE_IN_WHERE='usual_assignee_ids';
 function sideCounts(lines:readonly RuleLine[],side:'who'|'where',names:Namer,none:string):string{
   let any=false;const kinds=new Map<string,Set<string>>();
-  for(const l of lines){const v=(side==='who'?[...valuesOf(l.who),...valuesOf(l.where).filter(x=>x.field===PEOPLE_IN_WHERE)]:valuesOf(l.where).filter(x=>x.field!==PEOPLE_IN_WHERE)).filter(x=>x.op!=='none');if(!v.length)any=true;
+  for(const l of lines){const v=(side==='who'?[...valuesOf(l.who),...valuesOf(l.where).filter(x=>x.field===PEOPLE_IN_WHERE)]:valuesOf(l.where).filter(x=>x.field!==PEOPLE_IN_WHERE)).filter(x=>!negativeOp(x.op));if(!v.length)any=true;
     for(const x of v){const k=names.tag(x.value)?'tags':x.field;let set=kinds.get(k);if(!set)kinds.set(k,set=new Set());set.add(x.value);}}
   const at=(k:string)=>{const i=SIDE_ORDER.indexOf(k);return i<0?SIDE_ORDER.indexOf('person_ids')-.5:i;};
   return [...(any?[none]:[]),...[...kinds].sort((a,b)=>at(a[0])-at(b[0])).map(([k,set])=>plural(set.size,...(KIND_NOUN[k]||['value','values'])))].join(', ');
@@ -991,12 +991,12 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     {key:'rank',label:'Rank',hidden:true,cell:()=>'',facet:r=>g.rank(r.line)},
     {key:'person',label:'Person',hidden:true,cell:()=>'',facet:r=>g.person(r.line)},
     {key:'programme',label:'Programme',hidden:true,cell:()=>'',facet:r=>g.of(r.line.who,['programme_ids'],'No programme')},
-    {key:'tag',label:'Tag',hidden:true,cell:()=>'',facet:r=>g.tags(r.line)},
+    {key:'tag',label:'Tag',hidden:true,groupFirst:true,cell:()=>'',facet:r=>g.tags(r.line)},
     // Lines grouped by place: a line at two clinics is listed once, under its first (Filter still matches each clinic).
     // shortcut: grouped under its first clinic, not its where as a whole as the Rules list does; upgrade with a where facet registered in the rule-line-db contract.
     {key:'clinic',label:'Clinic',hidden:true,ordered:true,groupFirst:true,cell:()=>'',facet:r=>g.of(r.line.where,['service_ids','location_ids','assignment_type_ids'],'All clinics')},
-    {key:'clinic_type',label:'Clinic type',hidden:true,cell:()=>'',facet:r=>g.clinicType(r.line)},
-    {key:'building',label:'Building',hidden:true,cell:()=>'',facet:r=>g.building(r.line)},
+    {key:'clinic_type',label:'Clinic type',hidden:true,groupFirst:true,cell:()=>'',facet:r=>g.clinicType(r.line)},
+    {key:'building',label:'Building',hidden:true,groupFirst:true,cell:()=>'',facet:r=>g.building(r.line)},
     {key:'days_group',label:'Days',hidden:true,cell:()=>'',facet:r=>daysText(r.line)},
     {key:'level',label:'Mandatory / advisory',hidden:true,cell:()=>'',facet:r=>levelOf(r.line,appliedOf(r.line.id))},
     {key:'valid_group',label:'Valid',hidden:true,cell:()=>'',facet:r=>validFacets(r.line,data.day)},
@@ -1024,7 +1024,7 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
         if(neg.length&&'Except '+neg.map(x=>names.label(x.field,x.value)).join(', ')===key)return neg.map(x=>names.label(x.field,x.value));
       }
     }
-    return key.slice(7).split(', ').map(x=>x.trim()).filter(Boolean);
+    return [key.slice(7)].filter(Boolean);
   };
   const lineTable=()=>dataTable<LineRow>({id:'rule-line-db',noun:['line','lines'],rows,rowId:r=>r.line.id,searchLabel:'Search lines',searchPlaceholder:'Who, clinic or #tag',
     // Catalogue v2 opens on the lines that apply now or later; clearing the Valid filter shows the ended ones.
@@ -1257,9 +1257,15 @@ export function groupings(ctx:Context,names:Namer,today:string){
   const ranks=new Map<string,string[]>();
   for(const m of ctx.catalogues.memberships||[])if(on(m))ranks.set(m.person_id,[...(ranks.get(m.person_id)||[]),names.label('category_ids',m.category_id)]);
   const people=(tag:string)=>membersOf(ctx,tag).filter(m=>m.kind==='people').map(m=>m.id);
-  const named=(l:RuleLine)=>valuesOf(l.who).filter(v=>v.op!=='none');
+  const named=(l:RuleLine)=>valuesOf(l.who).filter(v=>!negativeOp(v.op));
   const places=new Map((ctx.catalogues.locations||[]).map(r=>[r.id,r]));
   const top=(id:string)=>{let r=places.get(id),n=0;while(r?.parent_id&&places.has(r.parent_id)&&n++<20)r=places.get(r.parent_id);return r?labelOf(r):'No building';};
+  const facet=(tree:Conditions|null|undefined,keep:(x:{field:string;value:string;op:string})=>boolean,label:(x:{field:string;value:string;op:string})=>string,none:string,excluded?:(values:{field:string;value:string;op:string}[])=>string|string[]):string|string[]=>{
+    const values=valuesOf(tree).filter(keep);
+    if(!values.length)return none;
+    const positive=values.filter(x=>!negativeOp(x.op));
+    return positive.length?positive.map(label):excluded?excluded(values):[`Except ${values.map(label).join(', ')}`];
+  };
   return {
     kind:(l:RuleLine)=>{const v=named(l);if(!l.who?.conditions.length)return 'Everyone';if(!v.length||l.who.conditions.some(c=>'conditions' in c))return 'Combined filters';if(tier(l)===3)return 'People';
       const k=new Set(v.map(x=>names.tag(x.value)?'Tags':x.field==='category_ids'?'Ranks':x.field==='programme_ids'?'Programmes':x.field==='person_ids'?'People':'Other groups'));
@@ -1268,7 +1274,7 @@ export function groupings(ctx:Context,names:Namer,today:string){
       return [...new Set(v.flatMap(x=>{if(names.tag(x.value)){const r=new Set(people(x.value).flatMap(p=>ranks.get(p)||[]));return r.size===1?[...r]:['Several ranks'];}
         return x.field==='category_ids'?[names.label(x.field,x.value)]:x.field==='person_ids'?ranks.get(x.value)||['No rank']:['Other groups'];}))];},
     person:(l:RuleLine)=>{const v=named(l).filter(x=>x.field==='person_ids'&&!names.tag(x.value));return v.length?v.map(x=>names.label(x.field,x.value)):'Not a person';},
-    tags:(l:RuleLine)=>{const t=[...valuesOf(l.who),...valuesOf(l.where)].filter(x=>names.tag(x.value)).map(x=>names.label(x.field,x.value));return t.length?t:'No tag';},
+    tags:(l:RuleLine)=>facet({match:'all',conditions:[...(l.who?.conditions||[]),...(l.where?.conditions||[])]},x=>!!names.tag(x.value),x=>names.label(x.field,x.value),'No tag'),
     of:(tree:Conditions|null|undefined,fields:string[],none:string)=>{
       const v=valuesOf(tree).filter(x=>fields.includes(x.field)||names.tag(x.value));
       if(!v.length)return none;
@@ -1277,8 +1283,9 @@ export function groupings(ctx:Context,names:Namer,today:string){
       return ['Except '+v.map(x=>names.label(x.field,x.value)).join(', ')];
     },
     clinicType:(l:RuleLine)=>{if(!l.where)return 'All clinics';const services=new Map((ctx.catalogues.services||[]).map(r=>[r.id,r]));
-      return valuesOf(l.where).map(x=>names.tag(x.value)?names.label(x.field,x.value):x.field==='service_ids'?words(String(services.get(x.value)?.mode||'unspecified')):'Other places');},
-    building:(l:RuleLine)=>{const v=valuesOf(l.where).filter(x=>x.field==='location_ids');return v.length?v.map(x=>top(x.value)):'No building';},
+      return facet(l.where,x=>!!names.tag(x.value)||x.field==='service_ids'||x.field==='location_ids'||x.field==='assignment_type_ids',x=>names.tag(x.value)?names.label(x.field,x.value):x.field==='service_ids'?words(String(services.get(x.value)?.mode||'unspecified')):'Other places','All clinics',()=> 'All clinics');},
+    building:(l:RuleLine)=>{const v=valuesOf(l.where).filter(x=>x.field==='location_ids');if(!v.length)return 'No building';const positive=v.filter(x=>!negativeOp(x.op));if(positive.length)return positive.map(x=>top(x.value));
+      const excluded=v.filter(x=>negativeOp(x.op));if(excluded.every(x=>!places.get(x.value)?.parent_id))return [`Except ${excluded.map(x=>top(x.value)).join(', ')}`];return 'No building';},
   };
 }
 export const levelOf=(l:RuleLine&LineNumbers,applied?:AppliedLine)=>{

@@ -749,6 +749,29 @@ answer();await Promise.all(draws);
 console.log(JSON.stringify({built,stopped}));""") == {'built': [2], 'stopped': [1]}
 
 
+def test_the_wait_for_the_page_that_shows_a_save_always_ends(client_modules):
+    """#5136: a save's message waits for the Schedule drawn after it; a page left or a read that fails ends the wait."""
+    asks = cut((client_modules / 'app.js').read_text(encoding='utf-8'), r'\n(onSaveDrawn\(.*?\n\}\);)')
+    assert node(r"""
+let ask,view,ownSaveCount,shownSaves,refreshFailed,redrawOwed,latestRender,reading;
+const onSaveDrawn=f=>{ask=f;},schedSubPage=()=>false,refreshes={running:()=>reading};
+""" + asks + r"""
+async function said(end){
+  view='schedule';ownSaveCount=1;shownSaves=0;refreshFailed=redrawOwed=false;latestRender=Promise.resolve();
+  let settle,answer='waits';reading=new Promise((ok,no)=>{settle=error=>{reading=null;error?no(error):ok();};});
+  void ask().then(fresh=>{answer=fresh;});
+  await new Promise(done=>setTimeout(done,5));const before=answer;end(settle);
+  await new Promise(done=>setTimeout(done,5));return [before,answer];
+}
+const out={shown:await said(settle=>{shownSaves=1;settle();}),
+  left:await said(settle=>{view='home';settle(new Error('PAGE_LEFT'));}),  // leaving a page aborts its reads
+  failed:await said(settle=>{refreshFailed=true;settle(new Error('offline'));}),
+  heldBack:await said(settle=>{redrawOwed=true;settle();})};
+shownSaves=1;out.there=ask();shownSaves=0;view='home';out.elsewhere=ask();
+console.log(JSON.stringify(out));""") == {'shown': ['waits', True], 'left': ['waits', True], 'failed': ['waits', False],
+                                          'heldBack': ['waits', False], 'there': None, 'elsewhere': None}
+
+
 def test_in_place_schedule_redraw_under_held_pulse_keeps_hydrated_catalogues_until_popover_closes_or_navigation(client_modules):
     """Regression for PR 3098: while a Filter popover holds a non-own catalogue pulse on the loaded Schedule, an in-place
     Schedule redraw keeps already-hydrated catalogues without reading /api/catalogues, while navigating to another route

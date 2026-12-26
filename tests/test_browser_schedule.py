@@ -16,6 +16,7 @@ from playwright.sync_api import expect
 from .browser_seed import seeded
 from .governance_support import identity
 from .test_browser import browser, live_server, sign_in, toolbar, close_popover, wait_held, view_settings, choose_radio, choose_layout  # noqa: F401
+from .test_published_staffing import approval_ends
 
 pytestmark = pytest.mark.browser
 
@@ -93,18 +94,17 @@ def _staff_shared_duty_colleague(h):
 @seeded
 def _staff_vacancy_rota(h):
     staff, colleague, _ = h.seed['people']
-    identity(h, 'staff_two', ['staff'], colleague)
+    three = h.configure('assignment_types', {'name': 'Three-person clinic', 'starts_on': '2020-01-01',
+                        'definition': {'extra_cover': True, 'requirements': [{'minimum': 3}]}})['record']['id']
     h.policy({'kind': 'minimum_cover', 'minimum': 2})
-    rota = h.workspace('Staff rota', '2026-10-04', '2026-10-11')
-    for day in (4, 5):
-        rota = h.shift(rota, *at(day), people=[staff, colleague])['workspace']
+    h.policy({'kind': 'allocation_overtime'}, severity='advisory')  # extra cover is worked as overtime
+    rota = h.shift(h.workspace('Staff rota', '2026-10-04', '2026-10-11'), *at(4), people=[staff, colleague])['workspace']
+    start, end = at(5)
+    rota = h.shift(rota, start, end, typ=three, people=[{'person_id': p, 'start': start, 'end': end, 'overtime': True}
+                                                        for p in (staff, colleague)])['workspace']
     pub = h.publish(rota)['publication_id']
+    approval_ends(h, colleague, '2026-10-04')  # the numbers stay as published
     full, gap = sorted(h.get('coordinator', f'/api/publications/{pub}')['snapshot']['shifts'], key=lambda s: s['start'])
-    away = next(p for p in gap['participants'] if p['person_id'] == colleague)
-    report = h.command('staff_two', 'request.create', {'kind': 'absence_report', 'publication_id': pub,
-                       'assignment_id': away['id'], 'reason': 'Synthetic absence'})['record']
-    h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Independent absence decision'},
-              target=report['id'], revision=report['revision'])
     return staff, colleague, full, gap
 
 

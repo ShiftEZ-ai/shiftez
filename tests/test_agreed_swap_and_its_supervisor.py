@@ -27,17 +27,18 @@ def in_review(h, department, approved=False):
     return swap, {role: len(notices(h, role)) for role in ALL}
 
 
-def another_change(h, department, *there):
+def another_change(h, department, *there, worker=True):
     """Published first: other people beside P on the second duty. The two own parts in the swap stay as they are."""
     draft = h.workspace('Another change', base=department.publication)
     duty = next(row for row in h.detail(draft)['shifts'] if row['id'] and any(
         p['person_id'] == department.ids['P'] for p in row['participants']))
     span = {key: duty[key] for key in ('start', 'end')}
-    h.publish(h.command('coordinator', 'shift.update', {'workspace_id': draft['id'], 'shift_id': duty['id'], **span,
+    department.publication = h.publish(h.command('coordinator', 'shift.update', {'workspace_id': draft['id'], 'shift_id': duty['id'], **span,
         **{key: duty[key] for key in ('assignment_type_id', 'location_id', 'service_ids', 'attributes')},
         'participants': [{'person_id': department.ids[name], **span} for name in ('P', *there)]},
-        revision=h.detail(draft)['workspace']['revision'])['workspace'])
-    audience_ready(h)
+        revision=h.detail(draft)['workspace']['revision'])['workspace'])['publication_id']
+    if worker:
+        audience_ready(h)
 
 
 def heard(h, before):
@@ -83,3 +84,43 @@ def test_the_named_supervisor_stays_although_another_would_be_named_today(rota, 
     assert heard(rota, before) == dict.fromkeys(ALL, ['Swap needs approval again'] if approved else [])
     with transaction(rota.app.state.engine) as db:
         assert 'supervisor' not in db.scalars(select(m.SwapEvent.action).where(m.SwapEvent.swap_id == now['id'])).all()
+
+
+def test_each_real_change_of_the_supervisor_is_said_once(rota):  # noqa: F811
+    department = Department(rota, further=LATER, places=1).publish()
+    swap, before = in_review(rota, department)
+    another_change(rota, department, 'R')
+    another_change(rota, department, 'S')
+    now = newest(rota, swap['id'])
+    assert department.stored(rota.detail(now['workspace_id'])['workspace'])[1]['T'] == ('trainee', 'S', False)
+    assert heard(rota, before) == dict.fromkeys(ALL, 2 * ['Swap: supervisor changed'])
+
+
+def test_a_supervisor_who_is_back_before_the_change_is_made_anew_never_changed(rota):  # noqa: F811
+    """Two publications before the worker looks: what counts is the name that both people read last."""
+    department = Department(rota, further=LATER, places=1).publish()
+    swap, before = in_review(rota, department)
+    another_change(rota, department, 'R', worker=False)
+    another_change(rota, department, 'S', 'R')
+    now = newest(rota, swap['id'])
+    assert now['status'] == 'reviewing'
+    assert department.stored(rota.detail(now['workspace_id'])['workspace'])[1]['T'] == ('trainee', 'S', False)
+    assert heard(rota, before) == dict.fromkeys(ALL, [])
+
+
+def test_nobody_reads_why_the_supervisor_changed(rota):  # noqa: F811
+    """The named supervisor is on leave and taken off the duty. The swap says that the supervisor changed, nothing more."""
+    department = Department(rota, further=LATER, places=1).publish()
+    swap, before = in_review(rota, department)
+    duty = department.duties[1]
+    rota.command('coordinator', 'availability.record', {'person_id': department.ids['S'], 'start': duty['start'], 'end': duty['end'],
+                                                        'kind': 'recorded_leave', 'private_reason': 'Synthetic private cause'})
+    another_change(rota, department, 'R')
+    now = newest(rota, swap['id'])
+    assert heard(rota, before) == dict.fromkeys(ALL, ['Swap: supervisor changed'])
+    with transaction(rota.app.state.engine) as db:
+        name = db.get(m.Person, department.ids['S']).display_name
+    for role in ALL:
+        said = [notices(rota, role)[0]['message'], *(str(event['reason']) for event in rota.get(role, '/api/swaps/' + now['id'])['events'])]
+        assert swaps.SUPERVISOR_CHANGED in said, role
+        assert not [text for text in said for word in ('leave', 'absen', 'private', name) if word.lower() in text.lower()], role

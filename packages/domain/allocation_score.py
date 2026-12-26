@@ -53,13 +53,12 @@ def rotation_leeway(rule, minimum, bound, q):
     if pct <= 0:
         return tol_units
     pct_bound = (bound * pct.numerator) // pct.denominator
-    if pct_bound <= tol_units:
-        return tol_units
+    minimum_leeway = max(tol_units, pct_bound)
     if isinstance(minimum, int):
         pct_val = (minimum * pct.numerator) // pct.denominator
-        return max(tol_units, pct_val)
-    pct_val = q.divide(minimum * pct.numerator, pct.denominator, pct_bound)
-    return q.maximum([tol_units, pct_val], max(tol_units, pct_bound))
+        return max(minimum_leeway, pct_val)
+    pct_val = q.divide(minimum * pct.numerator, pct.denominator, minimum_leeway)
+    return q.maximum([tol_units, pct_val, pct_bound], minimum_leeway)
 
 
 def _sequence_start_date(rule):

@@ -19,7 +19,7 @@ from packages.contracts.schemas import (
     PolicyDefinition,
 )
 from packages.domain import leadership
-from packages.domain.allocation_score import allocation_score_items
+from packages.domain.allocation_score import _Numbers, allocation_score_items, rotation_leeway
 from packages.domain.conditions import active_rules
 from packages.domain.cp_sat import generate as solve_cpsat
 from packages.domain.fill_priority import mandatory_order_groups, skipped_priority_services
@@ -40,6 +40,12 @@ def _uid():
 
 def _id(name):
     return str(uuid5(NAMESPACE_URL, f'hotfix-placement-seniority:{name}'))
+
+
+def test_balance_goal_ten_percent_leeway_keeps_the_bound_for_integer_turns():
+    rule = {'kind': 'balance_goal', 'tolerance_percent': 10, 'tolerance_units': 0}
+
+    assert rotation_leeway(rule, 9, 10, _Numbers()) == 1
 
 
 def _base_snapshot(*, people_specs, locations, services, types, shifts, policies=None,

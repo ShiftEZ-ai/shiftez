@@ -286,15 +286,14 @@ def test_an_older_check_says_what_is_wrong_and_that_it_is_old(h, client_modules)
 def test_a_session_changed_since_the_check_says_nothing_old(h, client_modules):
     """While the new check is on its way: only the places counted open after the change. If it ends without a result, both
     changed sessions still wait. The session nobody touched keeps what was found."""
-    h.policy({"kind": "minimum_cover", "minimum": 2})
-    me, peer, third = h.seed["people"]
-    emptied = h.shift(h.workspace("Synthetic draft"), people=[me, peer])
-    filled = h.shift(emptied["workspace"], "2026-10-06T08:00:00+02:00", "2026-10-06T12:00:00+02:00", people=[me])
-    same = h.shift(filled["workspace"], "2026-10-07T08:00:00+02:00", "2026-10-07T12:00:00+02:00", people=[me])
+    me = h.seed["people"][0]
+    emptied = h.shift(h.workspace("Synthetic draft"), people=[me])
+    filled = h.shift(emptied["workspace"], "2026-10-06T08:00:00+02:00", "2026-10-06T12:00:00+02:00", people=[])
+    same = h.shift(filled["workspace"], "2026-10-07T08:00:00+02:00", "2026-10-07T12:00:00+02:00", people=[])
     emptied, filled, same = (made["shift_id"] for made in (emptied, filled, same))
     draft = h.lifecycle(h.detail(full_workspace(h, same))["workspace"], "validate")["workspace"]
     was = in_file(h, draft_source(draft))
-    assert was[emptied] == "Covered" and was[filled].startswith("Mandatory headcount gap") and was[same] == was[filled]
+    assert was == {emptied: "Covered", filled: "Mandatory headcount gap", same: "Mandatory headcount gap"}
     worker_up(h)
 
     def both(ended):
@@ -304,10 +303,9 @@ def test_a_session_changed_since_the_check_says_nothing_old(h, client_modules):
                                      fresh=False, ended=ended)
         return said, heads(h, draft_source(detail["workspace"]))
 
-    for sid, people in ((filled, [me, peer]), (emptied, [me])):  # the last change is the one whose places are counted
+    for sid, people in ((emptied, []), (filled, [me])):
         shift = next(row for row in h.detail(draft)["shifts"] if row["id"] == sid)
-        kept = {p["person_id"]: p for p in shift["participants"]}
-        edit(h, h.detail(draft)["workspace"], shift, [kept.get(person) or {"person_id": person, "start": shift["start"], "end": shift["end"]} for person in people])
+        edit(h, h.detail(draft)["workspace"], shift, [{"person_id": person, "start": shift["start"], "end": shift["end"]} for person in people])
     said, head = both(ended=False)
     assert head == ["Coverage (being checked)"]
     assert said == {emptied: "Mandatory headcount gap · Checking", filled: "Checking", same: was[same]}

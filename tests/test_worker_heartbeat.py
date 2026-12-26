@@ -9,6 +9,7 @@ from sqlalchemy import event, select
 
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.api.services.operations import worker_state
 from apps.worker import main as worker
 
 
@@ -58,6 +59,21 @@ def test_each_engine_reports_for_itself_when_an_address_comes_back(monkeypatch, 
     for engine in (first, second, first):
         worker.ping_app_heartbeat(engine)
     assert len(monitor[0]) == 2
+
+
+def test_a_lasting_database_fault_shows_the_worker_as_not_responding(h, monkeypatch, monitor):
+    engine, now = h.app.state.engine, m.now()
+
+    def liveness():
+        with transaction(engine) as db:
+            return worker_state(db, now)['worker_liveness']
+
+    monkeypatch.setattr(worker.organisation_faults, 'lasting', lambda: True)
+    worker.heartbeat(engine)
+    assert liveness() == 'never_seen' and not monitor[0]
+    monkeypatch.setattr(worker.organisation_faults, 'lasting', lambda: False)
+    worker.heartbeat(engine)  # at once when the database serves it again
+    assert liveness() == 'running' and len(monitor[0]) == 1
 
 
 def test_unset_monitor_does_not_ping(h, monkeypatch, monitor):

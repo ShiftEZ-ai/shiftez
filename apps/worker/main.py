@@ -530,6 +530,7 @@ def due_cover_checks(engine, now, limit):
             if organisation_faults.database_fault(exc):
                 raise
             return found
+        organisation_faults.passed(engine, 'cover alerts')
         if checks:
             found[organisation_id] = checks
             left -= len(checks)
@@ -633,6 +634,8 @@ def dispatch_due(engine):
                 if organisation_faults.database_fault(exc):
                     raise
                 return departments
+        else:
+            organisation_faults.passed(engine, 'notices')
         if time.monotonic() - started >= DISPATCH_SECONDS:
             break
     organisation_faults.passed(engine, 'notices')
@@ -2497,11 +2500,13 @@ def ping_app_heartbeat(engine):
 
 
 def heartbeat(engine, *, deadline=None, record_worker=True, ping=True):
-    """Refresh the container keep-alive, and optionally record a job-worker heartbeat and tell the configured monitor."""
+    """Refresh the container keep-alive, and optionally record a job-worker heartbeat and tell the configured monitor.
+
+    None of them while the database refuses the worker's work for long: the app then shows the worker as not responding."""
     if not record_worker:
         _touch_alive_file()
         return
-    if time.monotonic() - _beat.get(engine, -60.0) < 10:
+    if time.monotonic() - _beat.get(engine, -60.0) < 10 or organisation_faults.lasting():
         return
     def write(db):
         H = m.WorkerHeartbeat
@@ -2517,7 +2522,7 @@ def heartbeat(engine, *, deadline=None, record_worker=True, ping=True):
         retry_write(engine, write, deadline=deadline, serialize=False)
         _beat[engine] = time.monotonic()
         _touch_alive_file()
-        if ping and not organisation_faults.lasting():
+        if ping:
             ping_app_heartbeat(engine)
     except Exception as exc:  # a missing heartbeat must never stop the work itself
         log.warning("worker_heartbeat_failed", extra={"error_code": type(exc).__name__})

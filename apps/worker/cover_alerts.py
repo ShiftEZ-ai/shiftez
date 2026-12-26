@@ -10,10 +10,10 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import aliased
 
 from apps.api import models as m
-from apps.api.db import DatabaseWriteTimeout, is_transient_database_error
 from apps.api.services import published_cover_alerts as cover, schedule
 from packages.contracts.schemas import COVER_ALERT_LEAD_TIMES
 from packages.domain.time import aware, local_midnight
+from . import organisation_faults
 
 log = logging.getLogger('rota.worker')
 
@@ -155,7 +155,7 @@ def catch_up(db, organisation_id, now):
             with db.begin_nested():
                 found |= _collect(db, department_id, dropped, now)
         except Exception as exc:
-            if isinstance(exc, DatabaseWriteTimeout) or is_transient_database_error(exc):
+            if organisation_faults.everyones(exc):
                 raise  # it says nothing about these checks: none is marked, and all are looked at again
             log.warning('cover_alert_catch_up_failed', extra={'department_id': department_id,
                                                               'error_code': type(exc).__name__})

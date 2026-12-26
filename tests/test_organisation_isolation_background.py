@@ -544,6 +544,8 @@ def test_a_long_look_for_cover_alerts_makes_way_and_goes_on_in_the_next_pass(ten
     h, owner, other, _ = tenants
     looks = []
     monkeypatch.setattr(cover_alerts, "due_checks", lambda db, organisation_id, now, limit: looks.append(organisation_id) or [])
+    touches = []
+    monkeypatch.setattr(worker, "_touch_alive_file", lambda: touches.append(len(looks)))
     clock = iter(range(0, 10_000, 20))
     monkeypatch.setattr(worker, "time", SimpleNamespace(monotonic=lambda: next(clock)))  # every look takes 20 seconds
     with transaction(owner) as db:
@@ -552,6 +554,39 @@ def test_a_long_look_for_cover_alerts_makes_way_and_goes_on_in_the_next_pass(ten
     assert worker.due_cover_checks(owner, now, 10) == {} and looks == [first]
     assert owner not in worker._cover_checked, "the minute is not over with before everybody was looked at"
     assert worker.due_cover_checks(owner, now, 10) == {} and looks == [first, second]
+    assert touches == [0, 1], "the health check hears of each look"
+
+
+@pytest.mark.parametrize("work", ["cover alerts", "notices", "pushes"])
+def test_one_organisation_served_ends_a_fault_of_the_whole_database(tenants, monkeypatch, work):
+    """Although the pass never reaches its end: the writer is busy for the second organisation."""
+    h, owner, other, _ = tenants
+    monkeypatch.setattr(organisation_faults, "LASTING_SECONDS", 0)
+    served = []
+
+    def once(*args, **kwargs):
+        if served:
+            raise DatabaseWriteDeferred()
+        served.append(True)
+        return []
+
+    with transaction(owner, write=True) as db:
+        availability_event(db, h.seed["department_id"], h.seed["identities"]["admin"])
+        availability_event(db, other["department_id"], other["identities"][OTHER + "admin"])
+    if work == "cover alerts":
+        monkeypatch.setattr(cover_alerts, "due_checks", once)
+    elif work == "notices":
+        monkeypatch.setattr(worker, "dispatch_batch", lambda *args, **kwargs: set(once()))
+    else:
+        monkeypatch.setattr(push, "next_batch", lambda db, resting: {h.seed["organisation_id"]: ["first"], other["organisation_id"]: ["second"]})
+        monkeypatch.setattr(push, "claim_batch", lambda *args: once() or [{"department_id": "first"}])
+    assert organisation_faults.failed(owner, work, None, refused("53100"), "synthetic") and organisation_faults.lasting()
+    if work == "pushes":
+        assert len(push.claim_pending(owner, h.settings)) == 1
+    else:
+        with pytest.raises(DatabaseWriteDeferred):
+            worker.dispatch_due(owner)
+    assert served and not organisation_faults.lasting()
 
 
 def refused(code, kind=OperationalError, cut=False):

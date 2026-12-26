@@ -294,19 +294,23 @@ def test_a_check_that_cannot_be_read_is_set_aside_alone(h, engine, clock, monkey
 
 
 @BOTH
-def test_a_short_database_trouble_marks_nothing(h, engine, clock, monkeypatch):
+@pytest.mark.parametrize('code', [None, '53100'], ids=['lost', 'full disk'])
+def test_a_short_database_trouble_marks_nothing(h, engine, clock, monkeypatch, code):
+    """It is asked again a minute later, not after ten."""
     dropped(h, clock, monkeypatch, duties=DUTIES)
     clock.now = before(DUTIES[0], hours=10)
     delivered, count, duties = ordinary(h), looks(engine, monkeypatch), cover_alerts.cover.current_duties
     with monkeypatch.context() as trouble:
         def lost(*args, **kwargs):
-            raise OperationalError('SELECT 1', {}, Exception('connection failed: database is locked'))
+            fault = Exception('synthetic: disk full' if code else 'connection failed: database is locked')
+            fault.sqlstate = code
+            raise OperationalError('SELECT 1', {}, fault)
         trouble.setattr(cover_alerts.cover, 'current_duties', lost)
         worker.dispatch_pending(engine)
         worker.dispatch_pending(engine)
     assert delivered() and count() == 1 and marked(h) == 0 and not notices(h)
     assert cover_alerts.cover.current_duties is duties
-    worker._dropped_alerts_looked[engine] -= 600
+    worker._dropped_alerts_looked[engine] -= 60
     worker.dispatch_pending(engine)
     told_once(h, '3 duties need cover')
 

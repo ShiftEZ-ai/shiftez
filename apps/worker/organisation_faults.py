@@ -63,7 +63,7 @@ def failed(engine, work, organisation_id, exc, message):
 
 
 def passed(engine, work):
-    """A pass of this work reached its end, so the database serves it."""
+    """One organisation's part of this work succeeded, or a pass found nothing to do: the database does not refuse it."""
     with _lock:
         _DATABASE_FAULTS.get(engine, {}).pop(work, None)
 

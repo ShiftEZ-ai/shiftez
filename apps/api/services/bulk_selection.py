@@ -1033,7 +1033,7 @@ def _resolve_simple_parent_count(db, actor, selection):
         _line_people(db, actor, records, day, fields=(), target_people=parent_ids)
         records = [row for row in records if set(row.get("person_ids", ())) & parent_ids]
         require(len(records) <= MAX_CANDIDATES, "BULK_SELECTION_LIMIT", "More than 5,000 candidates; narrow the filter", 422)
-        refs = [(row["id"], row["revision"]) for row in records]
+        refs = [(row["policy_id"], row["id"], row["revision"]) for row in records]
         by_parent = {person: sum(person in row.get("person_ids", ()) for row in records) for person in parent_ids}
         sample = records[:s.BULK_LIMITS["sample_rows"]]
     elif collection == "recurring_series" and parent_field == "person_id":
@@ -1069,7 +1069,9 @@ def _resolve_simple_parent_count(db, actor, selection):
             sample = _project_records(db, actor, collection, source)
     binding = {"department": actor.department_id, "actor": actor.identity_id,
                "selection": _value(selection), "inputs": [org.input_revision, org.availability_revision],
-               "records": [(row[0], row[1]) if not isinstance(row, dict) else (row["id"], row["revision"]) for row in refs]}
+               "records": sorted(tuple(row) if not isinstance(row, dict) else
+                                 ((row["policy_id"], row["id"], row["revision"]) if collection == "policy_lines" else
+                                  (row["id"], row["revision"])) for row in refs)}
     token = hashlib.sha256(json.dumps(binding, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
     return {"count": len(refs), "token": token, "sample": sample,
             "matches": [], "unmatched": [], "ambiguous": [],

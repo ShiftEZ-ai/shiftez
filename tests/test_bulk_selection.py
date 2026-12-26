@@ -247,6 +247,23 @@ def test_rule_lines_from_people_match_tag_groups_through_the_shared_evaluator(h)
     assert resolve(h, selected)["count"] == 0
 
 
+def test_simple_policy_line_parent_token_matches_full_resolution(h):
+    person = h.seed["people"][0]
+    rule_line = {"id": str(uuid.uuid4()), "who": {"conditions": [line("person_ids", person)]},
+                 "starts_on": "2026-11-01", "numbers": {"max": {"value": 3}}}
+    proposal = h.command("coordinator", "rule.propose", {"catalogue_id": "duties_per_week",
+        "lines": [rule_line], "reason": "Synthetic limits"})["record"]
+    selected = {"collection": "policy_lines", "parent": {"collection": "people",
+        "selection": {"collection": "people", "include_ids": [person]}}}
+
+    fast = resolve(h, selected)
+    with transaction(h.app.state.engine) as db:
+        canonical = bulk.resolve_targets(db, actor(db, h), selected)
+
+    assert proposal["id"] in {row["policy_id"] for row in canonical["records"]}
+    assert fast["token"] == canonical["token"]
+
+
 def test_session_conditions_bind_and_groups_to_one_assigned_person(h):
     first, second = h.seed["people"][:2]
     with transaction(h.app.state.engine, write=True) as db:

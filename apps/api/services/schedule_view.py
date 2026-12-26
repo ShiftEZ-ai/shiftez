@@ -249,7 +249,7 @@ def sources(db, actor, start, end, drafts=True, exclude=(), *, include_colleague
     if planner and drafts:
         org = db.get(m.Organisation, actor.organisation_id)
         live = list(db.execute(select(*columns).select_from(W).outerjoin(C, stored_join)
-                               .where(W.department_id == actor.department_id, W.archived_at.is_(None),
+                               .where(W.department_id == actor.department_id, W.archived_at.is_(None), schedule.own_rota(),
                                       W.status.in_(schedule.LIVE), W.starts_on < end, W.ends_on > start)
                                .order_by(W.starts_on, W.name)))
         names = rota_names(db, actor.roles, actor.person_id, {w.id: w.name for w in live})
@@ -817,9 +817,11 @@ def session_overlap_flags(db, actor, shifts, zone, *, team, people=None, service
     return shifts if team else [staff_shift(shift, actor.person_id) for shift in shifts]
 
 
-def publication_session_flags(db, actor, publication, shifts, zone):
-    """Enrich a publication response without changing its issued snapshot or check."""
-    team = actor.permits(*PERMISSIONS['publications.read_team'])
+def publication_session_flags(db, actor, publication, shifts, zone, *, team=None, partial=False, hydrated=None):
+    """Enrich a publication response without changing its issued snapshot or check. `partial`: `shifts` are some of the
+    publication's sessions, so a double booking may be with another of its own. `hydrated`: raw records from this read."""
+    if team is None:
+        team = actor.permits(*PERMISSIONS['publications.read_team'])
     if not can_read_duties(actor, team=team):
         return []
     if not shifts:
@@ -830,12 +832,15 @@ def publication_session_flags(db, actor, publication, shifts, zone):
         definitions = dict(db.execute(select(m.Shift.id, m.Shift.series_snapshot).where(m.Shift.id.in_(ids))).all())
         shifts = [{**row, 'series_snapshot': definitions.get(row['id'])} for row in shifts]
     peers = []
-    if publication.current:
+    if publication.current or partial:
         lo, hi = min(aware(row['start']) for row in shifts), max(aware(row['end']) for row in shifts)
         start, end = overlap_dates(lo, hi, zone)
         publications = [row for row in schedule.current_publications(db, [actor.department_id], start, end, light=True)
-                        if row.workspace_id != publication.workspace_id]
-        peers = viewer_published_shifts(db, actor, publications, zone, lo, hi, team=team)
+                        if row.workspace_id != publication.workspace_id] if publication.current else []
+        if partial:
+            publications.append(publication)
+        peers = [row for row in viewer_published_shifts(db, actor, publications, zone, lo, hi, team=team, hydrated=hydrated)
+                 if row['id'] not in ids]
     projected = session_overlap_flags(db, actor, shifts + peers, zone, team=team)
     return [row for row in projected if row['id'] in ids]
 

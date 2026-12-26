@@ -16,7 +16,8 @@ from .participation import presence_intervals
 from . import leadership
 from .handover import handovers
 from .duty_runs import CODES as DUTY_RUN_CODES, evaluate_duty_run
-from .time import configured_duration_matches, aware, duration_hours, local_clock, local_midnight, overlaps, parse_date, union_hours, zone_info
+from .time import (configured_duration_matches, aware, duration_hours, duration_refusal, duty_minutes, local_clock, local_midnight, overlaps, parse_date, union_hours,
+                   within_duty_duration_limit, zone_info)
 from packages.contracts.schemas import (
     INTERNAL_CHECK_KEYS, TypeDefinition, WORKLOAD_COUNT_KINDS, requirement_key, safety_rule, validate_attributes,
 )
@@ -491,6 +492,18 @@ def effective_issued_definition(issued, current, *, draft=False):
     return effective
 
 
+def staffing_rows(data, shift, definition):
+    """The staffing rows of a duty's stored definition, as every reader must see them on its own date (`time.duty_minutes`)."""
+    return duty_minutes(definition.get('requirements') or (), shift['start'], shift['end'],
+                        (data.get('organisation') or {}).get('timezone'), maximum_duration_minutes(definition))
+
+
+def on_its_date(data, shift, definition):
+    """A duty type's stored settings with their staffing rows on this duty's date. Resolved settings have them already."""
+    dated = staffing_rows(data, shift, definition)
+    return definition if dated is (definition.get('requirements') or ()) else {**definition, 'requirements': dated}
+
+
 def _effective_type_definition_parts(data, shift):
     issued = shift['type_snapshot']['definition']
     operational = bool(data.get('operational'))
@@ -505,6 +518,11 @@ def _effective_type_definition_parts(data, shift):
 
 def _effective_type_definition_view(data, shift):
     """Read-only view for internal domain readers that never mutate the resolved definition."""
+    return on_its_date(data, shift, _stored_type_definition_view(data, shift))
+
+
+def _stored_type_definition_view(data, shift):
+    """The same settings with their minutes as stored: what the contract validates. A converted row may pass the maximum."""
     issued, current, operational, published, prepared = _effective_type_definition_parts(data, shift)
     cache = data.get('_line_index_cache')
     if cache is not None:
@@ -533,7 +551,7 @@ def effective_type_definition(data, shift):
         key = id(issued), id(current), operational, published
         entry = definitions.get(key)
         if entry is not None and entry[0] is issued and entry[1] is current:
-            return pickle.loads(entry[2])
+            return on_its_date(data, shift, pickle.loads(entry[2]))
     if operational and published:
         effective = effective_issued_definition(issued, current)
     else:
@@ -544,8 +562,8 @@ def effective_type_definition(data, shift):
         # Retain the sources so their identities cannot be reused during this run.
         encoded = pickle.dumps(effective, protocol=pickle.HIGHEST_PROTOCOL)
         definitions[key] = issued, current, encoded
-        return pickle.loads(encoded)
-    return effective
+        return on_its_date(data, shift, pickle.loads(encoded))
+    return on_its_date(data, shift, effective)
 
 
 def type_may_reserve(data, shift):
@@ -1977,7 +1995,7 @@ def _closures_by_location(data):
 
 
 def validate_session_setup(data, shift, shifts, definition, add):
-    """Assignment-independent checks shared by validation and solver preflight."""
+    """Assignment-independent checks shared by validation and solver preflight. `definition`: as stored, not on its date."""
     zone = data['organisation']['timezone']
     focus = data.get('_focus_set')
     if focus is None:
@@ -2005,8 +2023,8 @@ def validate_session_setup(data, shift, shifts, definition, add):
         add('CONFIGURED_DURATION_REQUIRED', 'Book the complete configured duration; configure a shorter duty type instead', sid)
     if in_focus and definition.get('session_unit_basis', 'fixed') != 'fixed':
         add('FIXED_SESSION_UNITS_REQUIRED', 'Update this duty type to count session units per complete assignment', sid)
-    if duration_hours(start, end) * 60 > maximum_duration_minutes(definition):
-        add("DURATION_LIMIT", "Session exceeds the assignment type's maximum duration", sid)
+    if not within_duty_duration_limit(start, end, maximum_duration_minutes(definition), zone):
+        add("DURATION_LIMIT", duration_refusal(typ.get("name", ""), start, end, maximum_duration_minutes(definition), zone), sid)
     if attribute_issue := attribute_finding(authored, shift["attributes"],
                                             cache=data.get('_line_index_cache'), canonical=typ["definition"]):
         add(*attribute_issue, sid)
@@ -3185,11 +3203,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         issued = shift['type_snapshot']['definition']
         effective = effective_issued_definition(issued, data['types'][type_id]['definition'])
         start = aware(shift['start'])
-        requirements = [row for row in issued.get('requirements') or []
+        requirements = [row for row in staffing_rows(data, shift, issued)
                         if start + timedelta(minutes=row.get('from_minute', 0)) <= a
                         and b <= (start + timedelta(minutes=row['to_minute'])
                                   if row.get('to_minute') is not None else aware(shift['end']))]
-        current_requirements = [row for row in effective.get('requirements') or []
+        current_requirements = [row for row in staffing_rows(data, shift, effective)
                                 if start + timedelta(minutes=row.get('from_minute', 0)) <= a
                                 and b <= (start + timedelta(minutes=row['to_minute'])
                                           if row.get('to_minute') is not None else aware(shift['end']))]
@@ -3730,11 +3748,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         if extra_cover and person_ids and '_overtime_originals' not in data:
             data['_overtime_originals'] = {p['id']: p for p in raw_policies}
         if setup_cache is None:
-            validate_session_setup(data, shift, shifts, definition, add)
+            validate_session_setup(data, shift, shifts, _stored_type_definition_view(data, shift), add)
         else:
             if sid not in setup_cache:
                 setup = []
-                validate_session_setup(data, shift, shifts, definition,
+                validate_session_setup(data, shift, shifts, _stored_type_definition_view(data, shift),
                                        lambda *args, **kwargs: setup.append((args, kwargs)))
                 setup_cache[sid] = setup
             for args, kwargs in setup_cache[sid]:

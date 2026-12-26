@@ -550,7 +550,8 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
         # The dedicated cancellation only removes one occurrence. Retained timing issues cannot be made worse.
         if resolved_occurrence is None:
             # A batch context holds the serialized preview, which omits clock-change fields at their defaults.
-            require_series_times(overlap_preview.get('unresolved_times', []), overlap_preview.get('invalid_duration_dates', []))
+            require_series_times(overlap_preview.get('unresolved_times', []), overlap_preview.get('invalid_duration_dates', []),
+                                 overlap_preview.get('invalid_duration_reasons', {}))
             require(not overlap_preview.get('conflict_check_incomplete'), 'SERIES_OVERLAP_INCOMPLETE',
                     'A recurring duty with unresolved timing prevents a complete conflict check', 409)
         acknowledgement = (series_context or {}).get('acknowledgement') or payload.overlap_acknowledgement

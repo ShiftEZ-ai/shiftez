@@ -595,6 +595,12 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
     rule = policy['definition']['rule']
     policy = {**policy, '_throughout': True}  # every day, and the proof that there is none
     full = dated(policy, starts_on=first.isoformat(), ends_on=last.isoformat(), comparison='maximum')
+    # The denominator is the whole nominal period. A line's effective dates
+    # select its numerator, but must not discard the days before or after the
+    # line when explicit session-day proration is calculated. Live-zero probes
+    # intentionally retain their effective dates.
+    if not policy.get('_live_zero'):
+        full = {**full, 'starts_on': None, 'ends_on': None}
     session_scope = session_prefill_scope(full['definition']['scope'])
     selector = {**full, 'definition': {**full['definition'], 'scope': session_scope}}
     day_policy = full['definition']['rule']

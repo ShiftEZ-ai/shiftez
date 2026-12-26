@@ -31,8 +31,8 @@ WEEK = lambda *limits: period('this_week', '2026-12-20', '2026-12-27', 40, limit
 ROTA = lambda *limits, **more: period('this_rota', '2026-12-01', '2027-01-01', 160, limits, **more)
 
 
-def drawn(client_modules, card, lists=None, own=False, tab=True):
-    """Each group's title and words, as drawn for one reader."""
+def drawn(client_modules, card, lists=None, own=False, tab=True, breaks=False):
+    """Each group's title and words, as drawn for one reader; `breaks`: "|" where a long word may go on in the next line."""
     source = (client_modules / 'person_card.js').read_text(encoding='utf-8')
 
     source = re.sub(r"from '\./([\w-]+\.js)'", lambda name: f"from {json.dumps((client_modules / name[1]).as_uri())}", source) + '\nexport {draw as drawForTest};'
@@ -43,6 +43,7 @@ const m=await import('data:text/javascript;charset=utf-8,'+encodeURIComponent({j
 const ctx={{catalogues:{json.dumps(lists or {})},navigate(){{}},me:{{person_id:{json.dumps('p1' if own else 'me')},roles:[],organisation:{{timezone:'UTC'}}}}}};
 const words=n=>n.textContent.replace(/\\s+/g,' ').trim(),titled=n=>n.children[0]?.tagName==='H3';
 const parts=m.drawForTest(ctx,{{id:'p1',revision:1,display_name:'Dr Synthetic Person'}},{json.dumps(card)},[],{{{'tab(){}' if tab else ''}}});
+const mark=n=>{{if(n.tagName==='WBR')n.append(document.createTextNode('|'));n.children?.forEach(mark);}};if({json.dumps(breaks)})parts.forEach(mark);
 console.log(JSON.stringify(parts.map(n=>titled(n)?[words(n.children[0]),words(n.children[1])]:['',words(n)])));process.exit(0);
 """)
 
@@ -127,3 +128,12 @@ def test_the_note_of_a_leave_is_on_no_card(client_modules):
         assert 'Annual leave' in words and 'MARKER' not in words
     hover = summary(client_modules, f"m.awayLines({json.dumps(full)},'UTC',Date.parse({json.dumps(NOW)}))")
     assert [set(line) for line in hover] == [{'dates', 'label'}] and 'MARKER' not in json.dumps(hover)
+
+
+def test_a_long_address_goes_on_before_its_at_sign_or_a_dot(client_modules):
+    """On a phone the buttons leave an address less than its own width; a number keeps its spaces and gets no break."""
+    contacts = [{'contact_type_id': kind, 'name': name, 'kind': kind, 'value': value, 'can_edit': False, 'dial_target': None}
+                for kind, name, value in (('email', 'Work email', 'synthetic.long.name@example.test'), ('phone', 'Mobile', '+1 555 0177'))]
+    said = lambda **more: ' '.join(w for _, w in drawn(client_modules, card(contacts=contacts), LISTS, **more))
+    assert 'synthetic|.long|.name|@example|.test' in said(breaks=True) and 'Mobile+1 555 0177' in said(breaks=True)
+    assert 'synthetic.long.name@example.test' in said()

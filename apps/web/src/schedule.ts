@@ -3,7 +3,7 @@
  *  reuse the planner renderers unchanged. */
 import {type Legend,grants,type Capability,announce,el,icon,legend,LEGEND_ORDER,legendMark,markOrder,markTag,button,note,badge,empty,unlinkedEmpty,withIcon,formatDate,formatTime,formatDay,timeZoneLabel,toLocal,labelOf,plural,hoverCard,typeColour,statusLabel,type IconName} from './dom.js';
 import {displayName,distinctNames,fullNameOf,paperLabels} from './person_label.js';
-import {get,keptRead,pageReadSignal,request,serverNow} from './api.js';
+import {get,keptRead,keptAnswers,pageReadSignal,request,serverNow} from './api.js';
 import {addDays,touchesDay,isWeekend,rangeWords,awayOn,findingsNow,outOfDate,checkOver,checkWords,waitingWords,waitsForCheck} from './planner_logic.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import type {DateSetMarker} from './types.js';
@@ -245,15 +245,19 @@ export const chunkStarts=(days:string[],chunk:'week'|'month',weekStart:number)=>
 export const sessionPieces=(start:string,end:string,max:number)=>{const out:[string,string][]=[];
   for(let a=start;a<end;a=addDays(a,max))out.push([a,[addDays(a,max),end].sort()[0]]);return out;};
 
-const LEAVE_READS={cap:1,scopes:['availability','catalogue','access','settings']} as const;
+/** Leave is no part of a draft: an edit of one never reads it again. Four, so that going back a week, or opening a day,
+ *  finds what was read. */
+const LEAVE_READS={cap:4,scopes:['availability','catalogue','access','settings'],pastDraftEdits:true} as const;
 /** One shared leave read for the drawn days. Large export ranges use the same bounded pieces as session reads. Kept per
  *  reader and leave display setting: the server discloses a type as both allow (leave_disclosure.py), so an account
  *  whose setting changed reads again before any live change forgets the kept reply. */
 export function scheduleLeave(me:Me,start:string,end:string,source:DutyRevisions){
-  const key=JSON.stringify([me.identity_id,me.person_id,me.department.id,me.roles,me.department.leave_reason_display,me.organisation.timezone,
+  const reader=JSON.stringify([me.identity_id,me.person_id,me.department.id,me.roles,me.department.leave_reason_display,me.organisation.timezone,
     Math.max(me.organisation.input_revision,source.current_input_revision),
-    Math.max(me.organisation.availability_revision,source.current_availability_revision),start,end]);
-  return keptRead(key,()=>{
+    Math.max(me.organisation.availability_revision,source.current_availability_revision)])+'|';
+  // What was read under another setting or revision goes at once: it is never asked for again.
+  const held=keptAnswers(LEAVE_READS);for(const k of [...held.keys()])if(!k.startsWith(reader))held.delete(k);
+  return keptRead(`${reader}${start}|${end}`,()=>{
     const reads=sessionPieces(start,end,AVAILABILITY_RANGE_MAX_DAYS).map(([start,end])=>
       request<AvailabilityList>('/api/availability?'+new URLSearchParams({start,end}),{signal:pageReadSignal()}));
     return reads.length===1?reads[0]:Promise.all(reads).then(parts=>({
@@ -322,7 +326,9 @@ export function scheduleEmptyWords(unit:string,o:EmptyOptions):{kind:'filtered'|
   // A draft read by someone who does not edit it (an auditor) simply has no sessions here.
   return {kind:'none',title:o.published?`Nothing published ${where}`:`No sessions ${where}`,line:''};
 }
+/** On paper it says what is missing and offers nothing to press. */
 export function scheduleEmpty(unit:string,o:EmptyOptions):HTMLElement{
+  if(weekView.forPrint)o={...o,hooks:{mine:o.hooks?.mine,unlinked:o.hooks?.unlinked}};
   const h=o.hooks,w=scheduleEmptyWords(unit,o);
   switch(w.kind){
     case 'filtered':return empty(w.title,w.line,h?.onShowAll?button('Show all',h.onShowAll,'secondary'):null,'filter');
@@ -387,20 +393,27 @@ export type DayEntry={
   source:string;sessions:number;open?:number;places_needed?:number;places_filled?:number;
   places_open?:number;places_open_mandatory?:number;places_open_advisory?:number;
   errors:number;warnings:number;/** Sessions with something that must be fixed. */sessions_to_fix?:number;/** Sessions changed since their check. */sessions_waiting?:number;/** People on, past the places needed when more are. */people_on?:number;issue:string|null;duties?:Row[];
+  /** Published, for a reader of the team's duties: who on them cannot be there now, the sessions to fix only for that, and
+   *  the day's places filled and people on without them. The other numbers are those of the published check. */
+  away?:{people:number;sessions:number;to_fix:number;places_filled:number;people_on:number};
 };
-export type DayTone=''|'warn'|'err'|'unchecked';
-/** Single backend open-place value for a day entry (with mandatory/advisory split). */
-export const openPlacesOf=(e:Pick<DayEntry,'places_open'|'places_open_mandatory'|'places_open_advisory'>)=>
-  e.places_open??((e.places_open_mandatory??0)+(e.places_open_advisory??0));
-const placesOf=(e:Pick<DayEntry,'places_open'|'places_open_mandatory'|'places_open_advisory'>)=>{
+export type DayTone=''|'warn'|'err'|'unchecked'|'issued';
+type Places=Pick<DayEntry,'places_open'|'places_open_mandatory'|'places_open_advisory'|'places_filled'|'away'>;
+/** Single backend open-place value for a day entry (with mandatory/advisory split), the places of those away with it. */
+export const openPlacesOf=(e:Places)=>
+  (e.places_open??((e.places_open_mandatory??0)+(e.places_open_advisory??0)))+(e.away?(e.places_filled??0)-e.away.places_filled:0);
+export const awayWords=(n:number)=>n?`${n} away`:'';
+const placesOf=(e:Places)=>{
   const n=openPlacesOf(e);return n?plural(n,'open place'):'';
 };
 /** Day health tone priority: error (mandatory issues or mandatory open places), warning (warnings or open places),
- *  unchecked draft, then healthy. */
+ *  unchecked draft, then healthy. A published day's numbers are those of the check it was published with: `issued`, no
+ *  verdict, unless they or somebody away since say what is wrong. */
 export function dayTone(list:readonly DayEntry[],sources:ReadonlyMap<string,Pick<Source,'kind'|'checked'>>):DayTone{
-  if(list.some(e=>e.errors>0||(e.places_open_mandatory??0)>0))return 'err';
+  if(list.some(e=>e.errors>0||(e.places_open_mandatory??0)>0||e.away))return 'err';
   if(list.some(e=>e.warnings>0||openPlacesOf(e)>0))return 'warn';
   if(list.some(e=>{const s=sources.get(e.source);return !!e.sessions_waiting||!!s&&s.kind==='draft'&&!s.checked;}))return 'unchecked';
+  if(list.some(e=>sources.get(e.source)?.kind==='published'))return 'issued';
   return '';
 }
 /** Assistive-tool description for one source on a day: includes open-place, must-fix and could-improve counts. */
@@ -410,6 +423,7 @@ export function describeDayEntry(e:DayEntry,s:Pick<Source,'name'|'kind'|'checked
     s.name,
     s.kind==='draft'?'draft':'published',
     plural(e.sessions,'session'),
+    awayWords(e.away?.people??0),
     open?plural(open,'open place'):'',
     e.errors?mustWords(e.errors):'',
     e.warnings?couldWords(e.warnings):'',
@@ -442,7 +456,7 @@ export async function calendarDays(ctx:Context,target:HTMLElement,o:CalendarOpti
   const entriesOf=(day:string)=>(data.days[day]||[]).filter(shown);
   const key=legend(o.view==='year'?'Published and draft days':'Key');
   const toneOf=(list:DayEntry[])=>dayTone(list,sources);
-  const TONE:Record<DayTone,string>={'':'No issues',warn:`${LEVEL_WORDS.could} or open places`,err:LEVEL_WORDS.must,unchecked:'Not checked yet'};
+  const TONE:Record<Exclude<DayTone,'issued'>,string>={'':'No issues',warn:`${LEVEL_WORDS.could} or open places`,err:LEVEL_WORDS.must,unchecked:'Not checked yet'};
   const dot=(list:DayEntry[])=>{
     if(!list.length)return null;
     const state=list.length>1?'both':sources.get(list[0].source)!.kind==='draft'?'draft':'';const tone=toneOf(list);
@@ -451,7 +465,7 @@ export async function calendarDays(ctx:Context,target:HTMLElement,o:CalendarOpti
   // A day's dot is two entries: its fill (published, draft or both) and its health state.
   const stateDot=(n:HTMLElement,state:string,tone:DayTone)=>{
     const marked=key.mark(n,'s:'+state,el('span',{class:'sd-dot key '+state,'aria-hidden':'true'}),state==='both'?'Two rotas on one day':state==='draft'?'Draft':'Published',LEGEND_ORDER.state+(state===''?0:state==='draft'?0.1:0.2));
-    return o.checks===false?marked:key.mark(marked,'t:'+tone,el('span',{class:'sd-dot '+tone,'aria-hidden':'true'}),TONE[tone],LEGEND_ORDER.state+0.5);
+    return o.checks===false||tone==='issued'?marked:key.mark(marked,'t:'+tone,el('span',{class:'sd-dot '+tone,'aria-hidden':'true'}),TONE[tone],LEGEND_ORDER.state+0.5);
   };
   const marks=(day:string)=>data.date_set_markers?.[day];
   const describe=(day:string,list:DayEntry[])=>`${formatDate(day,zone)}${marks(day)?.length?' · '+dateMarkWords(marks(day)):''}: ${list.length?list.map(e=>describeDayEntry(e,sources.get(e.source)!)).join('; '):'not planned'}${day===o.today?', today':''}`;
@@ -498,10 +512,10 @@ export async function calendarDays(ctx:Context,target:HTMLElement,o:CalendarOpti
     const inMonth=(d:string)=>d.slice(0,7)===o.anchor.slice(0,7);
     for(let d=first;d<end;d=addDays(d,1)){
       const list=entriesOf(d);
-      const isErr=(e:DayEntry)=>e.errors>0||(e.places_open_mandatory??0)>0;
+      const isErr=(e:DayEntry)=>e.errors>0||(e.places_open_mandatory??0)>0||!!e.away;
       const top=list.find(isErr)||list.find(e=>openPlacesOf(e)>0)||list.find(e=>e.warnings>0);
       const topOpen=top?openPlacesOf(top):0;
-      const text=!top?'':isErr(top)?(top.issue||(top.errors?mustWords(top.errors):`${topOpen} open`)):topOpen?`${topOpen} open`:couldWords(top.warnings);
+      const text=!top?'':isErr(top)?(awayWords(top.away?.people??0)||top.issue||(top.errors?mustWords(top.errors):`${topOpen} open`)):topOpen?`${topOpen} open`:couldWords(top.warnings);
       const duties=list.flatMap(e=>e.duties||[]);
       const cell=dayButton(d,'rc-cell'+(inMonth(d)?'':' empty')+(edit&&d===edit.starts_on?' sd-start':''),
         el('span',{class:'rc-date'},el('span',{class:'rc-num'},String(Number(d.slice(8)))),d.slice(8)==='01'?el('span',{class:'rc-month'},MONTHS[Number(d.slice(5,7))-1].slice(0,3)):null,duties.length?null:dot(list)),
@@ -529,7 +543,7 @@ export async function calendarDays(ctx:Context,target:HTMLElement,o:CalendarOpti
         const tone=dayTone([e],sources),state=s.kind==='draft'?'draft':'',open=openPlacesOf(e);
         return el('li',{class:'rc-issue'},stateDot(el('span',{class:`sd-dot ${tone} ${state}`.trim(),'aria-hidden':'true'}),state,tone),el('span',{class:'issue-text'},
           el('strong',{},`${s.name} · ${s.kind==='draft'?(s.status==='submitted'?statusLabel('submitted'):s.status==='approved'?'Approved':'Draft'):'Published'}`),
-          el('small',{},[plural(e.sessions,(e.duties?'duty':'session'),e.duties?'duties':'sessions'),open?placesOf(e):'',e.errors?mustWords(e.errors):'',e.warnings?couldWords(e.warnings):'',tone==='unchecked'?'Not checked yet':''].filter(Boolean).join(' · ')),
+          el('small',{},[plural(e.sessions,(e.duties?'duty':'session'),e.duties?'duties':'sessions'),awayWords(e.away?.people??0),open?placesOf(e):'',e.errors?mustWords(e.errors):'',e.warnings?couldWords(e.warnings):'',tone==='unchecked'?'Not checked yet':''].filter(Boolean).join(' · ')),
           e.issue?el('small',{},e.issue):null,...(e.duties||[]).map(u=>el('small',{class:'mono'},`${formatTime(u.start,zone)}–${formatTime(u.end,zone)} · ${u.name}`))));}))):'',
       el('div',{class:'sd-panel-foot'},openWeek,openDay));
   }

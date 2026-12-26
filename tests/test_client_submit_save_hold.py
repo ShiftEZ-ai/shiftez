@@ -1159,21 +1159,22 @@ console.log(JSON.stringify({result,ids:api.unconfirmedRotaIds(),a:api.stepSaveBl
     assert got == {'result': 'SAVE_UNCONFIRMED', 'ids': [], 'a': 'unconfirmed'}
 
 
-@pytest.mark.parametrize('then,noted', [('ended, signed out', False), ('signed out, ended', False), ('signed in again, ended', True)])
+@pytest.mark.parametrize('then,noted', [('signed out', False), ('signed out, another person', False),
+    ('signed out, the same person', True), ('signed in again over the page', True)])
 def test_a_lost_edit_is_remembered_for_its_own_person_only(client_modules, then, noted):
-    """The next person is not warned about an edit of the person before; who signs in again while it is on its way is."""
+    """An edit still on its way when the session ends, and lost after it: who sent it is told that it may be stored; the
+    next person is not."""
     got = run_api(client_modules, f"const then={json.dumps(then)};" + r'''
-let lose,sent;const onItsWay=new Promise(r=>{sent=r;});
-const account=new Response(JSON.stringify({identity_id:'me'}),{headers:{'Content-Type':'application/json','X-Session-Id':'s2'}});
-globalThis.fetch=async path=>{if(path==='/api/me')return account;if(then==='ended, signed out')throw new TypeError('connection dropped');
-  return new Promise((_ok,no)=>{lose=()=>no(new TypeError('connection dropped'));sent();});};
-virtualClock=then==='ended, signed out';
+let lose,sent,who='first';const onItsWay=new Promise(r=>{sent=r;});
+globalThis.fetch=async path=>path==='/api/me'
+  ?new Response(JSON.stringify({identity_id:who,department:{id:'d1'}}),{headers:{'Content-Type':'application/json','X-Session-Id':'session of '+who}})
+  :new Promise((_ok,no)=>{lose=()=>no(new TypeError('connection dropped'));sent();});
+await api.request('/api/me');
 const edit=api.command('shift.update',{workspace_id:'A',shift_id:'s1'},undefined,4).catch(e=>e.code);
-if(virtualClock)await edit;else await onItsWay;
-const before=api.mayLackOwnSave('A',4);
-if(then==='signed in again, ended')(await api.probeSession()).adopt();else api.clearSessionState();
-if(lose){lose();await edit;}
-virtualClock=false;api.clearUnconfirmedSave('A');  // the page has read the rota since; a form opened before has not
-console.log(JSON.stringify({before,after:api.mayLackOwnSave('A',4)}));
+await onItsWay;const before=api.mayLackOwnSave('A',4);
+if(then==='signed in again over the page')(await api.probeSession()).adopt();
+else{api.clearSessionState();if(then.endsWith('person')){if(then.includes('another'))who='second';await api.request('/api/me');}}
+lose();await edit;api.clearUnconfirmedSave('A');  // the page has read the rota since; a window opened before has not
+console.log(JSON.stringify({before,after:api.mayLackOwnSave('A',4),newer:api.mayLackOwnSave('A',5)}));
 ''')
-    assert got == {'before': then == 'ended, signed out', 'after': noted}
+    assert got == {'before': False, 'after': noted, 'newer': False}

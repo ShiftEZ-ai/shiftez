@@ -7,6 +7,7 @@ import {plainFindings,refusalText} from './findings.js';
 import {plural,pluralWord} from './dom.js';
 import {track,setRetryAfresh,readTimeout,timedOutWords} from './loading.js';
 import {recordError,recordRequest,clearFeedbackContext} from './feedback_context.js';
+import {recoveryAccountKey} from './signin_recovery.js';
 
 export class ApiError extends Error {
   constructor(public code:string,message:string,public status:number,public details?:unknown){super(message);}
@@ -243,6 +244,9 @@ export const clientHeaders=(init?:HeadersInit)=>{const headers=new Headers(init)
   headers.set(NOTICE_KINDS_HEADER,DUTY_REMINDER_EVENT_ID);return headers;};
 type SessionBinding={id:string;csrf:string};
 let sessionBinding:SessionBinding|null=null;
+/** Whose session it is, told apart as the sign-in over a kept page does; '' while nobody is known to be signed in. */
+let signedInAs='';
+const accountOf=(me:Me|null)=>me?.identity_id&&me.department?.id?recoveryAccountKey(me):'';
 function sessionLock<T>(run:()=>Promise<T>,signal?:AbortSignal){
   const locks=globalThis.navigator?.locks;
   return locks?Promise.resolve(locks.request(SESSION_LOCK,{signal},run)):run();
@@ -421,7 +425,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
     const id=response.headers.get(SESSION_HEADER),token=id?csrf():'';
     const current=id&&token?{id,csrf:token}:null;
     if(onSession)onSession(current);
-    else if(!sessionBinding&&current)sessionBinding=current;
+    else{if(!sessionBinding&&current)sessionBinding=current;signedInAs=accountOf(payload);}
   }
   const tag=response.headers.get('ETag')||undefined;
   // A reply without an ETag that reads the same as the one kept is the kept one (as a 304 is): a page shown from it
@@ -785,17 +789,17 @@ export const clearUnconfirmedSave=(rotaId?:string,since=unconfirmedMarks)=>{
 };
 /** Per rota, the newest revision for which an own edit was sent whose outcome is unknown (Infinity: sent without one). It
  *  outlasts the hold above: that ends once the page has read the rota again, while a form opened before still shows the
- *  rota from before. */
-const maybeSavedAt=new Map<string,number>();
-const noteMaybeSaved=(kind:string,payload:Record<string,unknown>,rotas:string[],revision=Infinity)=>{
+ *  rota from before. Kept by the account that sent it: an edit may end after a sign-out, and only that person is told. */
+const maybeSavedAt=new Map<string,number>(),noteOf=(account:string,rota:string)=>account+' '+rota;
+const noteMaybeSaved=(account:string,kind:string,payload:Record<string,unknown>,rotas:string[],revision=Infinity)=>{
   if(!DRAFT_EDITS.has(kind)&&kind!=='workspace.undo'&&kind!=='workspace.redo')return;
   if(kind==='bulk.apply'&&!rotas.length&&!bulkSession(payload))return;  // people, rules or settings: no rota can lack it
-  for(const r of rotas.length?rotas:[UNCONFIRMED_ALL])maybeSavedAt.set(r,Math.max(maybeSavedAt.get(r)??0,rotas.length===1?revision:Infinity));
+  for(const r of (rotas.length?rotas:[UNCONFIRMED_ALL]).map(r=>noteOf(account,r)))maybeSavedAt.set(r,Math.max(maybeSavedAt.get(r)??0,rotas.length===1?revision:Infinity));
 };
 /** Whether the rota as it was at `revision` may lack an own edit that is stored all the same. A later revision either shows
  *  that edit or proves that it can no longer be stored. */
 export const mayLackOwnSave=(rotaId:string,revision:number)=>ownUnconfirmedNow(rotaId)
-  ||[rotaId,UNCONFIRMED_ALL].some(r=>(maybeSavedAt.get(r)??-1)>=revision);
+  ||[rotaId,UNCONFIRMED_ALL].some(r=>(maybeSavedAt.get(noteOf(signedInAs,r))??-1)>=revision);
 /** What a long save says beside the steps it holds, and how to end it there (a merge job). */
 export type WayOut={words:string;label:string;run:()=>unknown};
 const pendingWay=()=>[...pendingSaves.values()].find(p=>p.way)?.way;
@@ -970,7 +974,7 @@ export function command<T=any>(kind:string,payload:Record<string,unknown>={},tar
   });
 }
 async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_id?:string,expected_revision?:number,expected_fingerprint?:string,current?:()=>boolean,token?:symbol|null):Promise<T> {
-  const generation=sessionGeneration;
+  const generation=sessionGeneration,sender=signedInAs;
   // Re-check send boundary right before dispatch (in case state moved before entering sendCommand).
   if(STEP_DECISIONS.has(kind)){
     const blocked=stepDecisionBlock(kind,payload,target_id,token);
@@ -1048,8 +1052,7 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
     const sameSession=generation===sessionGeneration;
     // Mark unconfirmed BEFORE removing token / decrementing ownInFlight / firing rota-save-settled so Submit never unlocks.
     if(blocks&&sameSession&&(caught instanceof UnconfirmedSave||(caught as ApiError)?.code==='SAVE_UNCONFIRMED'))markUnconfirmed(rotas,{key,sentAt,confirm:found});
-    // Not after a sign-out, which has removed the token: the next person has no part in it.
-    if(mayBeSaved(caught)&&(sameSession||!!token&&pendingSaves.has(token)))noteMaybeSaved(kind,payload,rotas,expected_revision);
+    if(mayBeSaved(caught))noteMaybeSaved(sender,kind,payload,rotas,expected_revision);
     if(sameSession){
       if(checking&&own)confirming--;
       inFlight=Math.max(0,inFlight-1);
@@ -1854,6 +1857,7 @@ export async function probeSession<T>(signal?:AbortSignal):Promise<{account:T;ad
     if(changed)signedIn(null);
     else{nextSession();inflight.clear();}
     if(next)sessionBinding=next;
+    signedInAs=accountOf(account as Me);
     notifySession(sessionChanges,account as Me);
   }};
 }
@@ -1956,4 +1960,4 @@ export async function download(path:string,filename=''){
  *  registers how to forget it, and a sign-out or account switch forgets it all with the rest of the session. */
 const sessionResets=new Set<()=>void>();
 export const onSessionReset=(forget:()=>void)=>{sessionResets.add(forget);return ()=>{sessionResets.delete(forget);};};
-export function clearSessionState(){nextSession();ownUnconfirmedRotas.clear();unconfirmedKeys.clear();foundKeys.clear();maybeSavedAt.clear();const settled=settlePendingOnSessionChange(false);sessionBinding=null;for(const c of latestControllers.values())c.abort();latestControllers.clear();pageReads.abort();pageReads=new AbortController();pageUndo=null;clearFeedbackContext();pending.clear();storePending();ownKeys.clear();kept.clear();keptChars=0;forgetKept();revisions.clear();draftWrites.clear();inflight.clear();undoBatch=[];window.clearTimeout(undoTimer);undoing=false;notifySession(sessionResets,undefined);announceSessionPendingSettlement(settled);}
+export function clearSessionState(){nextSession();signedInAs='';ownUnconfirmedRotas.clear();unconfirmedKeys.clear();foundKeys.clear();maybeSavedAt.clear();const settled=settlePendingOnSessionChange(false);sessionBinding=null;for(const c of latestControllers.values())c.abort();latestControllers.clear();pageReads.abort();pageReads=new AbortController();pageUndo=null;clearFeedbackContext();pending.clear();storePending();ownKeys.clear();kept.clear();keptChars=0;forgetKept();revisions.clear();draftWrites.clear();inflight.clear();undoBatch=[];window.clearTimeout(undoTimer);undoing=false;notifySession(sessionResets,undefined);announceSessionPendingSettlement(settled);}

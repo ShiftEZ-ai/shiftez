@@ -94,6 +94,12 @@ def calendar_event(db, row, *, locations=None):
             'online_url': value.get('url', ''), 'attendance': value['type']['attendance'], 'cancelled': row.cancelled}
 
 
+def _local_event_span(start, end, timezone):
+    """Render an event's stored instants in the organisation's scheduling timezone for email prose."""
+    local_start, local_end = (aware(value).astimezone(timezone) for value in (start, end))
+    return f'{local_start:%d %b %Y %H:%M} – {local_end:%d %b %Y %H:%M}'
+
+
 def _source(db, actor, kind, rid):
     require_role(actor, 'admin', 'coordinator')
     if kind == 'content':
@@ -239,9 +245,10 @@ def _message(db, row, occurrences, addresses, sender_id, config, settings, *, dr
         for invitation in invitations:
             invitation.update(heading='Event', description=details, place='', online_url='')
     elif occurrences:
+        timezone = ZoneInfo(db.get(m.Organisation, db.get(m.Department, row.department_id).organisation_id).timezone)
         lines = []
         for data in invitations:
-            lines.append(f"{'Cancelled: ' if data['cancelled'] else ''}{data['start'].isoformat()} – {data['end'].isoformat()}\n"
+            lines.append(f"{'Cancelled: ' if data['cancelled'] else ''}{_local_event_span(data['start'], data['end'], timezone)}\n"
                          f"{data['place']}\n{data['online_url']}")
         details += '\n\n' + '\n\n'.join(lines)
     elif isinstance(row, m.DepartmentContent) and row.url:

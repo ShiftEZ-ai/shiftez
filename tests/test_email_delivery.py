@@ -492,6 +492,19 @@ def test_microsoft_event_mime_keeps_calendar_organiser_without_claiming_mailbox_
     assert len(requests) == 1 and evidence(h) == [("sent", None, "sent", 1)]
 
 
+def test_event_email_details_use_the_organisation_local_time(h):
+    """The prose invitation follows the department's zone while the calendar attachment keeps canonical instants."""
+    row = event(h, event_type(h, also_email=True))
+    response = h.client("coordinator").get(f"/api/events/{row['id']}/draft.eml")
+    assert response.status_code == 200
+    message = message_from_bytes(response.content, policy=policy.default)
+    plain = message.get_body(preferencelist=("plain",)).get_content()
+    assert "04 Oct 2026 09:00 – 04 Oct 2026 10:00" in plain
+    assert "2026-10-04T07:00:00+00:00" not in plain
+    calendar = next(part.get_content() for part in message.walk() if part.get_content_type() == "text/calendar")
+    assert "DTSTART:20261004T070000Z" in calendar and "DTEND:20261004T080000Z" in calendar
+
+
 @pytest.mark.postgres
 def test_locked_child_is_skipped_by_another_dispatcher_without_global_write_lock(pg, monkeypatch):
     configuration(pg)

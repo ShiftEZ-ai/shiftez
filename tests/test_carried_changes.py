@@ -603,7 +603,8 @@ def test_a_carried_change_is_the_same_as_one_made_fresh(h, kind, comes):
     h.command('coordinator', 'publication.change.undo', {'change_id': change['id'], 'reason': 'Make it again'}, target=new,
               revision=pending(h, new)['workspace']['revision'])
     assert in_list(h, new) != carried
-    again = {key: change[key] for key in PublicationChangeInput.model_fields if change.get(key)}
+    # The list never hands out the typed reason.
+    again = {key: change[key] for key in PublicationChangeInput.model_fields if change.get(key)} | {'reason': 'Arrange cover'}
     h.command('coordinator', 'publication.change', again, target=new, revision=pending(h, new)['workspace']['revision'])
     assert in_list(h, new) == carried
 

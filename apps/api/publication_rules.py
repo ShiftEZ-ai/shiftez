@@ -92,10 +92,13 @@ def moved_lists(lists, drafts, department_id):
             return 'department_id' in row and row['department_id'] in (None, department_id)
         if not (mine := {ident for ident in idents if own(ident)}):
             continue
-        # What a check reads of a row, and its name for the finding. Whom a tag holds stays by id; nobody's own row is kept.
+        # What a check reads of a row, and its name for the finding. No people are kept with it.
         kept[kind] = {ident: {key: json_value(row[key]) for key in ('name', *FIELDS[kind]) if key in row}
                       for ident, row in rows.items() if own(ident)}
-        if kind == 'tags':  # an older rule names a tag by its name
+        if kind == 'tags':
+            for row in kept[kind].values():
+                row['members'] = {of: idents for of, idents in (row.get('members') or {}).items() if of != 'people'}
+            # An older rule names a tag by its name.
             mine |= {view[ident]['name'].lower() for view in lists[2] for ident in mine & view.keys()}
         moved[kind] = sorted(mine)
     # The working days that sized a quota of this rota in a part of its period; an earlier release ignores them.
@@ -148,6 +151,10 @@ def bind_checked_lists(result, kept, *, operational, booked=((), ()), live=None)
                                     if ident in calendars}
         moved['working_days'] = days
     if 'tags' in lists:
+        # The people of a tag are read as the draft held them (#4819).
+        held = {ident: (row.get('members') or {}).get('people') for ident, row in (result.get('tags') or {}).items()}
+        lists['tags'] = {ident: {**row, 'members': {**(row.get('members') or {}), 'people': held[ident]}} if held.get(ident) else row
+                         for ident, row in lists['tags'].items()}
         lists['_safety_person_tags'] = {ident: {'tags': row.get('tags') or []} for ident, row in result['people'].items()}
     bind_todays_lists(result, (lists, moved, (result.get('tags') or {}, lists.get('tags') or {})))
     if lists and any(row.get('_current_safety_scope') for row in result['policies']):

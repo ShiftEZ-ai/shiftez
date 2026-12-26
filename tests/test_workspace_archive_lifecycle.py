@@ -218,6 +218,20 @@ def test_archived_published_rota_is_hidden_from_staff_until_restore(h):
     assert publication_id in {row["id"] for row in h.get("staff", "/api/publications")["publications"]}
 
 
+def test_publication_reads_include_archive_state_from_owning_rota(h):
+    workspace = _make_status(h, "published")
+    publication_id = next(row["id"] for row in h.get("coordinator", "/api/publications")["publications"]
+                           if row["workspace_id"] == workspace["id"])
+    assert next(row for row in h.get("coordinator", "/api/publications")["publications"]
+                if row["id"] == publication_id)["archived"] is False
+    archived = h.command("coordinator", "workspace.archive", {"reason": REASON}, workspace["id"], workspace["revision"])
+    assert next(row for row in h.get("coordinator", "/api/publications")["publications"]
+                if row["id"] == publication_id)["archived"] is True
+    detail = h.get("coordinator", f"/api/publications/{publication_id}")
+    assert detail["publication"]["archived"] is True
+    assert archived["workspace"]["archived_at"]
+
+
 def test_archived_publication_golden_history(golden_case):
     # The archive lifecycle suite is selected on pull requests that defer the full golden pack.
     receipt = golden_case('A-ARCHIVED-HISTORY-01')
@@ -235,6 +249,7 @@ def test_archive_and_restore_recompute_future_fairness_and_wish_inputs(request, 
     workspace, publication_id = past['workspace'], past['publication_id']
     path = '/api/publications/' + publication_id
     issued = h.get('coordinator', path)
+    assert issued['publication']['archived'] is False
     person_path = f'/api/people/{person}'
     active_reads = [('fairness', 'workspace'), ('score', 'published'), ('workload', 'workspace')]
     assert all(h.get('staff', f'{person_path}/{view}')[key] is not None for view, key in active_reads)
@@ -259,7 +274,9 @@ def test_archive_and_restore_recompute_future_fairness_and_wish_inputs(request, 
     assert inputs() == ({'value': 0, 'available': 0}, 1.0)
     assert all(h.get('staff', f'{person_path}/{view}')[key] is None for view, key in active_reads)
     readback = h.get('coordinator', path)
-    assert readback['publication'] == issued['publication']
+    assert {key: value for key, value in readback['publication'].items() if key != 'archived'} == \
+        {key: value for key, value in issued['publication'].items() if key != 'archived'}
+    assert readback['publication']['archived'] is True
     assert readback['snapshot'] == issued['snapshot']
     assert readback['original_validation'] == issued['original_validation']
     events = {event['id']: event for event in h.get('auditor', audit_path)['events']}
@@ -268,6 +285,9 @@ def test_archive_and_restore_recompute_future_fairness_and_wish_inputs(request, 
     h.lifecycle(archived, 'restore')
     assert inputs() == (history, boost)
     assert all(h.get('staff', f'{person_path}/{view}')[key] is not None for view, key in active_reads)
+    restored = h.get('coordinator', path)
+    assert restored['publication'] == issued['publication']
+    assert restored['publication']['archived'] is False
 
 
 def test_archived_publication_leaves_legacy_fairness_ledger_history(h):

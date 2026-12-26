@@ -2,11 +2,13 @@
 from collections import Counter
 from datetime import date, datetime, timedelta
 import json
+from types import SimpleNamespace
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import event, select
+from sqlalchemy.dialects import postgresql, sqlite
 
 from apps.api import models as m
 from apps.api.auth import Actor
@@ -98,6 +100,33 @@ def test_projection_contract_opt_in_counts_and_hide_fallthrough(h, monkeypatch):
     monkeypatch.setattr(whereabouts, 'projection', lambda *a, **kw: pytest.fail('ordinary timeline projected work'))
     ordinary = h.get('coordinator', '/api/timeline?start=2026-10-01&end=2026-11-01&layers=none')
     assert all('segments' not in row and 'areas' not in row for row in ordinary['people'])
+
+
+@pytest.mark.parametrize('dialect', [postgresql.dialect(), sqlite.dialect()])
+def test_assignments_union_all_projects_iso_date_text_before_boundary(dialect):
+    from apps.api.services import whereabouts
+
+    class Bind:
+        def __init__(self, dialect):
+            self.dialect = dialect
+
+    class Database:
+        bind = Bind(dialect)
+
+        def execute(self, statement):
+            sql = ' '.join(str(statement.compile(dialect=self.bind.dialect)).upper().split())
+            if self.bind.dialect.name == 'postgresql':
+                assert 'CAST(CAST(TIMEZONE(' in sql
+                assert ' AS DATE) AS VARCHAR)' in sql
+            else:
+                assert 'CAST(DATE(' in sql
+                assert ' AS VARCHAR)' in sql
+            return [SimpleNamespace(person='person', day='2026-10-04', workspace='workspace',
+                                    kind='duty', identifier='', count=1, active_until=None)]
+
+    work = whereabouts.assignments(Database(), {'person'}, date(2026, 10, 1), date(2026, 10, 5),
+                                   'Etc/UTC', {date(2026, 10, 4): 'workspace'}, set())
+    assert work['person'][date(2026, 10, 4)]['duties'] == 1
 
 
 def test_outside_segments_are_server_owned_and_reasoned(h):

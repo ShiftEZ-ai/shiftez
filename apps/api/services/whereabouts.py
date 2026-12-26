@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import load_only
-from sqlalchemy import and_, case, cast, Date, func, literal, or_, select, union_all
+from sqlalchemy import and_, case, cast, Date, func, literal, or_, select, String, union_all
 
 from apps.api import models as m
 from apps.api.errors import require
@@ -99,11 +99,15 @@ def assignments(db, ids, start, end, zone, selected, tag_ids, closed=(), overlap
         return {}
     A, S, C, T = m.Assignment, m.Shift, m.ShiftService, m.TagMember
     boundary = local_midnight(start, zone)
-    local_start = (cast(func.timezone(zone, S.start), Date) if db.bind.dialect.name == 'postgresql' else
-                   func.date(S.start, f'{int(boundary.utcoffset().total_seconds()):+d} seconds'))
+    local_date = (cast(func.timezone(zone, S.start), Date) if db.bind.dialect.name == 'postgresql' else
+                  func.date(S.start, f'{int(boundary.utcoffset().total_seconds()):+d} seconds'))
+    # Normalize every UNION ALL branch to the same strict YYYY-MM-DD text shape.
+    # PostgreSQL's date cast removes the time before its text cast, matching SQLite's date().
+    local_start = cast(local_date, String)
     # Day views carry a running duty onto their first visible day. Period views retain the true local
     # start date so a duty is counted in the same week or month as the ordinary timeline.
-    local = case((S.start < boundary, literal(start)), else_=local_start) if show_running else local_start
+    local = (case((S.start < boundary, cast(literal(start), String)), else_=local_start)
+             if show_running else local_start)
     base = select(A.id.label('assignment'), A.person_id.label('person'), local.label('day'),
                   S.start.label('shift_start'), S.end.label('shift_end'),
                   S.workspace_id.label('workspace'), C.service_id.label('clinic')).join(S, S.id == A.shift_id).join(

@@ -1606,6 +1606,11 @@ export type ContactDial = {
   "join"?: "wait" | "pause";
 };
 
+export type ContactDialPart = {
+  "value": string;
+  "dial_target"?: string | null;
+};
+
 export type ContactFormat = {
   "pattern"?: string | null;
   "max_length"?: number;
@@ -1964,6 +1969,7 @@ export type DirectoryContact = {
   "sort_order": number;
   "value": string;
   "dial_target"?: string | null;
+  "dial_parts"?: Array<ContactDialPart> | null;
   "can_edit": boolean;
   "legacy_field"?: string | null;
 };
@@ -2338,6 +2344,7 @@ export type ExceptionSpan = {
 
 export type ExplainedConflict = {
   "conflict_id": string;
+  "kind"?: "overlap" | "cannot_be_met";
   "sentence": string;
   "line_ids": Array<string>;
   "rule_ids": Array<string>;
@@ -6268,6 +6275,11 @@ export type RuleCheckComparison = {
   "recited"?: Array<FindingRecitation>;
 };
 
+export type RuleDays = {
+  "starts_on": string | null;
+  "ends_on": string | null;
+};
+
 export type RuleExplainedSentence = {
   "text": string;
   "question_group": string;
@@ -6361,6 +6373,28 @@ export type RuleInForce = {
   "safety": boolean;
 };
 
+export type RuleLeaver = {
+  "line_id": string;
+  "number": string;
+  "after": "nothing" | "wish" | "partly" | "weaker";
+  "people": number;
+  "person_ids": Array<string>;
+  "now": Array<RuleNumberAfter>;
+  "days": Array<RuleDays>;
+  "left_out_of": Array<RuleLeftOut>;
+};
+
+export type RuleLeavers = {
+  "complete": boolean;
+  "leave": Array<RuleLeaver>;
+  "join": Array<RuleLeaver>;
+};
+
+export type RuleLeftOut = {
+  "line_id": string;
+  "people": number;
+};
+
 export interface RuleLine extends Record<string, unknown> {
   "id": string;
   "who"?: Conditions | null;
@@ -6424,6 +6458,12 @@ export type RuleMigrationInput = {
   "catalogue_ids"?: Array<string>;
   "version"?: 1 | 2;
   "plan_hash"?: string | null;
+};
+
+export type RuleNumberAfter = {
+  "line_id": string;
+  "number": string;
+  "level": "mandatory" | "critical" | "high" | "medium" | "low" | "off";
 };
 
 export type RuleProposalInput = {
@@ -7485,6 +7525,7 @@ export type SettingsHistoryEntry = {
   "first"?: boolean;
   "department"?: string | null;
   "undo"?: SettingsUndo | null;
+  "no_restore"?: boolean;
 };
 
 export type SettingsUndo = {
@@ -8403,6 +8444,7 @@ export type VisibleContact = {
   "sort_order": number;
   "value": string;
   "dial_target"?: string | null;
+  "dial_parts"?: Array<ContactDialPart> | null;
   "can_edit": boolean;
   "legacy_field"?: string | null;
 };
@@ -8875,7 +8917,7 @@ export const GENERATION_WEIGHT_PRESETS = {"department_defaults": {"label": "Depa
 export const USUAL_ASSIGNEES_FIXED_DEFAULT = true as const;
 export const WEEKDAY_SHORT_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] as const;
 export const STRENGTH_LABELS = {"low": "Low", "medium": "Medium", "high": "High", "critical": "Critical"} as const;
-export const SESSION_STATE_LABELS = {"double_booked": "Double-booked", "absent": "Absent \u00b7 needs cover"} as const;
+export const SESSION_STATE_LABELS = {"double_booked": "Double-booked", "absent": "Absent \u00b7 needs cover", "needs_cover": "Needs cover", "must": "Must fix"} as const;
 export const ABSENT_WORD = "absent" as const;
 export const SCORE_WEIGHT_LABELS = {"coverage": "Coverage", "rules": "Rules & targets", "fairness": "Fairness", "preferences": "Preferences", "stability": "Stability"} as const;
 export const SCORE_WEIGHT_HELP = {"coverage": "Desired places filled. Required places always come first.", "rules": "Advisory rules and quota targets kept.", "fairness": "Work shared evenly.", "preferences": "Allocation preferences and wishes met.", "stability": "Few changes from the rota before a run."} as const;

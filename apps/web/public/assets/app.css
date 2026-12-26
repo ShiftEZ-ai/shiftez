@@ -481,8 +481,8 @@ button.is-open,.pick-button.is-open,.dt-tool.is-open{background:var(--accent-sof
 .notice.success{background:var(--ok-soft);color:var(--ok-text);border-color:var(--ok-line)}
 .notice.info{background:var(--subtle);color:var(--ink-2);border-color:var(--line)}
 .notice:is(.read-failed,.read-unavailable,.home-offline),.notice:has(>.button,>.notice-report){display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-3)}
-.notice:is(.read-failed,.read-unavailable,.home-offline)>span,.notice:has(>.button,>.notice-report)>span{min-width:0}
 .notice>:is(.button,.notice-report){flex:none;max-width:100%}
+.notice:is(.read-failed,.read-unavailable,.home-offline)>span,.notice>span:has(~.button,~.notice-report),.notice>:is(.button,.notice-report)~span{min-width:0}
 /* One failure, one box, one button: while Save says that a list did not load, the list's own box steps back. */
 form:has([data-not-loaded]) [data-list-failed]{display:none}
 .notice.read-unavailable.is-compact{font-size:calc((var(--text-xs) + var(--text-sm)) / 2);line-height:1.45;padding:calc(var(--space-2) - var(--space-px)) var(--space-2-5);margin-bottom:var(--space-2);gap:var(--space-1-5) var(--space-2-5)}
@@ -937,6 +937,11 @@ html:has(dialog:modal:not(.login-resume)){background:var(--bg-dimmed)}
 .run-metrics>div{min-width:80px}
 .run-phases{font-size:var(--text-xs);margin:calc(-1 * var(--space-1-5)) 0 var(--space-3)}
 .quota-head{display:inline-block;margin-right:var(--space-0-5);vertical-align:middle}.quota-head+.icon-button{vertical-align:middle}
+/* An answer and its "?" (Insights): the words wrap beside the button, which never goes onto a line of its own, where the pull
+   below would lay it over the words above; a badge goes under them. The line is as high as the button, less the gaps around it. */
+:is(.fx-verdict-words,.fx-answer):has(>[data-help])>strong{max-width:calc(100% - 22px - max(26px,var(--target,0px)) - 2*var(--space-2))}
+:is(.fx-verdict-words,.fx-answer)>.icon-button[data-help]{flex:none;align-self:center;margin-block:calc(-1 * var(--space-1))}
+.fx-verdict-words>.badge{order:1}
 /* A help button inside running text keeps its full target but adds no height to its line. */
 p>.icon-button[data-help]{vertical-align:middle;margin-block:calc(-1 * var(--space-3))}
 .run-metrics strong{display:block;color:var(--ink);font-size:var(--text-lg);font-weight:600;margin-top:var(--space-0-5)}
@@ -1501,8 +1506,8 @@ button.wk-lock:hover,button.wk-lock:focus-visible{color:var(--accent);background
    their code, by the cell's own width (container "pill"), never the window's. The full name stays the tip and name. */
 .wk-cell{container:pill/inline-size}
 .pchip-alt{display:none;overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0}
-@container pill (width < 120px){.pchip:has(>.pl-narrow)>.pchip-name{display:none}.pchip>.pl-narrow{display:block}}
-@container pill (width < 76px){.pchip:has(>.pl-tight)>:is(.pchip-name,.pl-narrow){display:none}.pchip>.pl-tight{display:block}}
+@container pill (width < 120px){.pchip>.pchip-name:has(~.pl-narrow){display:none}.pchip>.pl-narrow{display:block}}
+@container pill (width < 76px){.pchip>:is(.pchip-name,.pl-narrow):has(~.pl-tight){display:none}.pchip>.pl-tight{display:block}}
 /* Paper keeps whole names (print wraps them): no narrow forms there. */
 .export-body .wk-cell{container-type:normal}
 /* A pill dressed on a person link (it opens their card): the pill's look, not the link's. */
@@ -1570,7 +1575,7 @@ button.iss-go:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
    hover card covers the targets (SI-22, SI-24). */
 .is-dragging .pchip.draggable:not(.dragging){outline:1px dashed color-mix(in srgb,var(--duty) 55%,transparent);outline-offset:1px}
 .is-dragging .pchip.gap[data-move-target]{outline:1px dashed var(--accent);outline-offset:1px}
-.is-dragging .wk-cell:has(.wk-lock) .pchip{opacity:.5;cursor:not-allowed}
+.is-dragging .wk-cell.has-lock .pchip{opacity:.5;cursor:not-allowed}
 .is-dragging .hovercard{display:none}
 /* A name's menu, shown on hover or keyboard focus (SR-38); a mouse affordance inside the name (Shift+F10 for keys). */
 /* It lies over the end of the item and takes no room of its own: room that came with the pointer made a name wider, and
@@ -2267,8 +2272,8 @@ fieldset.multi-field.set-chips{border:0;padding:0;margin:0}.set-chips .check-gri
   /* A background redraw keeps the list on screen one wrapper deeper (app.ts renderPage): it keeps the same height, so
      its restored native position is not clamped to the top. */
   .page-contained :is(div:has(>.rt),div:has(>div>.rt),.rt,.rt-body),.page-contained>div:has(>div>div>.rt),
-  .page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div:has(>div>[data-table=rule-line-db]>.dt-body>.table-scroll),
-  .page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div>div:has(>[data-table=rule-line-db]>.dt-body>.table-scroll){display:flex;flex-direction:column;flex:1;min-height:0}
+  .page-contained>div:has(>div>[data-table=rule-line-db]>.dt-body>.table-scroll):not(:has(>div>:is(.rc-waiting,.rl-sec,.notice))),
+  .page-contained>div>div:has(>[data-table=rule-line-db]>.dt-body>.table-scroll):not(:has(>:is(.rc-waiting,.rl-sec,.notice))){display:flex;flex-direction:column;flex:1;min-height:0}
   .page-contained .rt>.dt-toolbar{flex:none}
   /* Rules restores native coordinates after redraw; browser anchoring must not adjust them again. */
   .page-contained .rt-body>.rt-scroll{min-height:0;max-height:none;overflow-anchor:none;padding-bottom:var(--toast-clearance,var(--space-0));scroll-padding-bottom:var(--toast-clearance,var(--space-0))}
@@ -2277,6 +2282,13 @@ fieldset.multi-field.set-chips{border:0;padding:0;margin:0}.set-chips .check-gri
   .page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div>div>[data-table=rule-line-db]:has(>.dt-body>.table-scroll),
   .page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div>div>[data-table=rule-line-db]>.dt-body:has(>.table-scroll){display:flex;flex-direction:column;flex:0 1 auto;min-height:0}
   #main.page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div>div>[data-table=rule-line-db]>.dt-body>.table-scroll{min-height:0;max-height:none;padding-bottom:var(--toast-clearance,var(--space-0));scroll-padding-bottom:var(--toast-clearance,var(--space-0))}
+  /* On a phone and in a low window what stands above and below the table left it no height at all (#5118): there the page
+     scrolls, and only a long list still scrolls in itself. */
+  @media (max-width:720px),(max-height:700px){
+    .page.page-contained:where(:has(>div>div>[data-table=rule-line-db]>.dt-body>.table-scroll)){overflow-y:auto}
+    #main.page-contained>div:has(>div>[data-table=rule-line-db]>.dt-body>.table-scroll),#main.page-contained>div>div:has(>[data-table=rule-line-db]>.dt-body>.table-scroll){flex:1 0 auto}
+    #main.page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div>div>[data-table=rule-line-db]:has(>.dt-body>.table-scroll){max-height:max(320px,55dvh)}
+  }
   .page.page-contained:where(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice))):where(:has(.rt,[data-table=rule-line-db])){padding-bottom:calc(var(--space-10) + var(--toast-clearance,var(--space-0)))}
 }
 /* A dialog's own scroll never chains to the page behind it; a sheet too short to scroll does not move it either. */
@@ -2461,8 +2473,8 @@ html:has(#main.page-planner){overflow-anchor:none}
   .workspace-shell:has(>.page-planner .wk-scroller,>.page-planner .wk-content .table-scroll,>.page-planner :is(.wk,.wk-content)>:is(.tl,.ppl)){height:100dvh;min-height:0}
   .page.page-planner:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl)){position:relative;flex:1 1 0;height:auto;min-height:0;overflow:hidden;display:flex;flex-direction:column}
   .page.page-planner:not(:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl))){height:auto;overflow:visible;display:block}
-  .page-planner:not(:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl)))>div,
-  .page-planner:not(:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl)))>div>div{display:block}
+  .page-planner>div:not(:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl),~div .wk-scroller,~div .wk-content .table-scroll,~div :is(.wk,.wk-content)>:is(.tl,.ppl))),
+  .page-planner>div>div:not(:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl))){display:block}
   .page-planner:not(:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl))) .planner-main{overflow:visible;--pad-top:0px;padding:0;--sticky-top:var(--topbar-height,var(--top-h))}
 }
 @media(min-width:721px) and (max-width:1100px){
@@ -3999,10 +4011,13 @@ th>.rk-mark,.ag-head>.rk-mark,.pg-day>.rk-mark{margin-left:var(--space-1-5)}
 @media screen{
   .rk-dim [data-rk]:not(.rk-hit):not([data-rk-quiet]),.cause-focus [data-session]:not(.cause-ring),
   .rk-dim [data-rk]:not(.rk-hit):not([data-rk-quiet]) :not(.rk-hit,.rk-hit *),.cause-focus [data-session]:not(.cause-ring) *{--duty-bg:var(--sub);--duty-ink:var(--muted);color:var(--muted)}
+  /* The new Schedule's places have a fill of their own, not the duty's. */
+  .rk-dim :is(.wl-cell,.wl-mark,.wl-session,.wl-yc,.wl-line:is(.bad,.short))[data-rk]:not(.rk-hit){background:var(--sub)}
+  .rk-dim .wl-session[data-rk]:not(.rk-hit){border-color:var(--line)}
   .rk-dim [data-rk]:not(.rk-hit):not([data-rk-quiet]) :is(svg,.dot):not(button *),.cause-focus [data-session]:not(.cause-ring) :is(svg,.dot):not(button *){opacity:.38}
 }
-.rk-dim .pchip.rk-hit,.rk-dim .pg-chip.rk-hit,.rk-dim .cov-cell.rk-hit,.rk-dim .ag-item.rk-hit{box-shadow:0 0 0 2px var(--accent);position:relative;z-index:1}
-.rk-dim .wk-day.rk-hit,.rk-dim .wk-rowhead.rk-hit,.rk-dim .pg-name.rk-hit,.rk-dim .wk-group-head.rk-hit,.rk-dim th.rk-hit,.rk-dim .pg-day.rk-hit,.rk-dim .ag-head.rk-hit{background:var(--accent-soft);box-shadow:inset 0 -2px 0 var(--accent)}
+.rk-dim :is(.pchip,.pg-chip,.cov-cell,.ag-item,.wl-cell,.wl-line,.wl-mark,.wl-session,.wl-card,.wl-yc,.mx-duty,.mx-time).rk-hit{box-shadow:0 0 0 2px var(--accent);position:relative;z-index:1}
+.rk-dim .wk-day.rk-hit,.rk-dim .wk-rowhead.rk-hit,.rk-dim .pg-name.rk-hit,.rk-dim .wk-group-head.rk-hit,.rk-dim th.rk-hit,.rk-dim .pg-day.rk-hit,.rk-dim .ag-head.rk-hit,.rk-dim .wl-day-head.rk-hit{background:var(--accent-soft);box-shadow:inset 0 -2px 0 var(--accent)}
 .rk-dim tr.rk-hit>td{background:var(--accent-soft)}
 .rk-spot{position:sticky;top:0;z-index:8;display:flex;align-items:center;gap:var(--space-2-5);margin:0 0 var(--space-2);padding:calc(var(--space-2) - var(--space-px)) var(--space-2) calc(var(--space-2) - var(--space-px)) var(--space-2-5);border:1px solid var(--accent-ring);border-radius:var(--r);background:color-mix(in srgb,var(--surface) 88%,var(--accent-soft));box-shadow:var(--sh-sm);font-size:calc((var(--text-xs) + var(--text-sm)) / 2);animation:pop .14s var(--ease)}
 .rk-spot.locked{border-color:var(--accent)}
@@ -4337,7 +4352,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 /* Phone (I-27): full-width name on line 1 (no mid-name cut), bar with value, expected and status on line 2;
    the status says its icon and signed gap (its words stay in the row's name) */
 @media (max-width:720px){
-  .fx-loads{grid-template-columns:minmax(0,1fr) max-content max-content}.fx-loads.with-days{grid-template-columns:minmax(0,1fr) max-content max-content max-content}.fx-load{min-height:44px;row-gap:var(--space-1)}.fx-load-heads>.fx-track-head{display:none}.fx-load .fx-track{grid-column:1/-1;order:1}.fx-verdict .fx-verdict-words{font-size:var(--text-xl)}.fx-verdict-words>.badge{order:1}.fx-own{min-height:44px}
+  .fx-loads{grid-template-columns:minmax(0,1fr) max-content max-content}.fx-loads.with-days{grid-template-columns:minmax(0,1fr) max-content max-content max-content}.fx-load{min-height:44px;row-gap:var(--space-1)}.fx-load-heads>.fx-track-head{display:none}.fx-load .fx-track{grid-column:1/-1;order:1}.fx-verdict .fx-verdict-words{font-size:var(--text-xl)}.fx-own{min-height:44px}
   .fx-dhead,.fx-drow{grid-template-columns:minmax(0,1fr) 5.75em 5.75em 4.5em;gap:var(--space-1) var(--space-1-5)}
   .fx-dhead span:nth-child(2){display:none}
   .fx-drow{min-height:44px;padding-block:var(--space-1-5);grid-template-areas:"name name name name" "track val exp status"}
@@ -4835,7 +4850,7 @@ button.hw-item{cursor:pointer}button.hw-item:hover{border-color:var(--accent-hov
 @container requests-table (max-width:1000px){
   .requests .dt-table :is(th,td):is([data-col=detail],[data-col=impact]){display:none}
   .requests .dt-table td:is([data-col=type],[data-col=person]),.requests .dt-table td .request-title strong{white-space:normal}
-  body:has(.dock-panel) .requests .dt-table td.dt-actions-col>:not(.dt-more,.dt-more-gap){display:none}
+  body:has(.dock-panel) .requests .dt-table td.dt-actions-col>:is(.button,.why-unavailable){display:none}
 }
 /* At the content's narrowest (360px beside a wide panel): what and who; the group heading says where it stands, and dates,
    status and the row's actions are in the panel. Only beside a panel: a phone's chosen Table keeps them (and their sort). */
@@ -5128,6 +5143,7 @@ b.tl-more{color:var(--accent-text)}
 .tl-day li{display:flex;align-items:center;gap:var(--space-2)}.tl-day .pg-chip{width:34px;flex:none}
 /* Card properties (View settings › Properties) and trainee pairing marks. */
 .pchip-meta{font-size:var(--text-3xs);font-weight:600;flex:none}
+.wk-uncounted{color:var(--muted);font-size:var(--text-2xs);white-space:nowrap}
 .pchip-sub{flex-basis:100%;min-width:0;max-width:100%;font-size:var(--text-3xs);color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pchip:has(.pchip-sub){flex-wrap:wrap}
 .wk-tag.icon{display:inline-grid;place-items:center;padding:0 var(--space-0-5)}.wk-tag.icon .icon{width:10px;height:10px}
@@ -5217,6 +5233,13 @@ b.tl-more{color:var(--accent-text)}
 .rc-more .nav-count{position:absolute;top:-5px;right:-7px;margin:0;padding:0 calc(var(--space-1-5) - var(--space-px));font-size:var(--text-3xs);line-height:15px;font-variant-numeric:tabular-nums}
 .rc-waiting{display:grid;gap:var(--space-2);margin:0 0 var(--space-3);min-width:0;max-width:100%}
 .rc-waiting-head{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap}
+/* Who leaves a mandatory line with a change: above all else it says, never folded; only the names open. */
+.rc-leavers{display:grid;gap:var(--space-2);margin:0 0 var(--space-3)}
+.rc-leavers ul{margin:0;padding:0;list-style:none;display:grid;gap:var(--space-2);font-size:var(--text-sm);min-width:0}
+.rc-leavers p{margin:0;overflow-wrap:anywhere}
+.rc-leavers>.notice{display:flex;align-items:flex-start;gap:var(--space-2);margin:0}
+.rc-leavers>.notice>.icon{flex:none;margin-top:var(--space-0-5)}
+.rc-leavers summary{padding:0;font-size:var(--text-xs)}
 /* A waiting proposal in brief: one summary line, a small table of only the changed lines, warnings as items. */
 .rc-prop-summary{margin:0;font-size:var(--text-sm);font-weight:600}
 .rc-prop-scroll{overflow-x:auto;max-width:100%;border:1px solid var(--line);border-radius:var(--r);background:var(--surface)}
@@ -5354,7 +5377,7 @@ button.rc-overlap:focus-visible{outline:2px solid var(--accent);outline-offset:2
   /* ...and the page's day heads stop sticking: the sheet holds the lower part of the screen, so a head pinned above it
      would sit under the sheet's title; they scroll with their days instead. */
   .planner-body:has(.side-panel:not([hidden],.slot-covered)) .ag-head:not(.side-panel *){position:static}
-  .planner-body:has(.side-panel:not([hidden],.slot-covered)) .pg-head>*{top:auto}  /* People and Timeline too; the names still stick sideways */
+  .planner-body:has(.side-panel:not([hidden],.slot-covered)) .pg-head>[role=columnheader]{top:auto}  /* People and Timeline too; the names still stick sideways */
   .side-panel .step-rail{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(min-content,1fr)}
   .side-panel .step-link{width:100%;height:auto;min-height:44px;max-width:none;line-height:1.2;text-align:left}
   .side-panel .step-link>.truncate{white-space:normal;overflow-wrap:normal}
@@ -6639,7 +6662,7 @@ button.tl-ag-item{cursor:pointer}
 .xl-web .xl-table thead th{position:sticky;top:0;z-index:2}
 .xl-web .xl-table :is(.xl-head,.xl-corner){position:sticky;left:0;z-index:2}.xl-web .xl-table thead .xl-corner{z-index:3}
 .xl-web .xl-row{break-inside:avoid}
-.xl-web .xl-table:not(.xl-bars){width:auto;min-width:min(100%,720px)}.xl-web .xl-item{min-width:88px;max-width:clamp(150px,calc((100vw - 370px)/var(--cols,1)),240px);overflow-wrap:break-word}.xl-web .xl-head>*,.xl-web .xl-group-name{max-width:260px}.xl-web .xl-group-name{display:block}.xl-web :is(.xl-head,.xl-group-head)[colspan]>*{max-width:none}
+.xl-web .xl-table:not(.xl-bars){width:auto;min-width:min(100%,max(720px,var(--cols,1)*240px))}.xl-web .xl-item{min-width:max(88px,100%);max-width:clamp(150px,calc((100vw - 370px)/var(--cols,1)),240px);overflow-wrap:break-word}.xl-web .xl-head>*,.xl-web .xl-group-name{max-width:260px}.xl-web .xl-group-name{display:block}.xl-web :is(.xl-head,.xl-group-head)[colspan]>*{max-width:none}
 /* A month's seven days share the window: no sideways scroll on a laptop. */
 .xl-web .xl-table.xl-calendar{table-layout:fixed;width:100%;min-width:0;overflow-wrap:anywhere}
 @media screen and (min-width:721px){.xl-web .xl-table.xl-calendar{width:calc(100vw - 48px);min-width:960px}}
@@ -6654,7 +6677,7 @@ button.tl-ag-item{cursor:pointer}
      counts keep their columns and scroll beside the names. */
   .xl-web{width:auto;padding:var(--space-4)}
   .xl-web:has(.xl-bars,.xl-counts){width:max-content}
-  .xl-web>.xl-mast,.xl-web .export-run,.xl-web-key{left:var(--space-4);max-width:calc(100vw - 32px)}.xl-web .xl-mast-side{align-items:flex-start;max-width:none;text-align:left}
+  .xl-web>.xl-mast,.xl-web .export-run,.xl-web-key{left:var(--space-4);max-width:calc(100vw - 32px)}.xl-web .xl-mast-side{align-items:flex-start;max-width:none;text-align:left}.xl-web .xl-mast .export-draft{justify-content:flex-start;max-width:none}
   .xl-web .xl-table:not(.xl-bars,.xl-counts),.xl-web .xl-table:not(.xl-bars,.xl-counts) :is(tbody,tr,th,td){display:block;width:auto;max-width:none;border:0}
   .xl-web .xl-table:not(.xl-bars,.xl-counts) thead{display:none}
   .xl-web .xl-table:not(.xl-bars,.xl-counts) .xl-row{padding:var(--space-2) 0;border-bottom:1px solid var(--line)}
@@ -6671,6 +6694,8 @@ button.tl-ag-item{cursor:pointer}
 .export-body .wk-grid{min-width:0}
 .export-body :is(.tl,.ppl,.wk-scroller,.week-scroller,.table-scroll,.calendar-scroll,.rc-scroll,.sd-tl-scroll){overflow:visible;max-height:none}
 .export-body :is(.wk-head>*,.wk-rowhead,.wk-group-head,.wk-open-head,.pg-head>*,.pg-name,.pg-group-head,.rc-head>*,th){position:relative;top:auto;bottom:auto;left:auto}
+.export-body .dt-table .dt-check+:is(td,th){left:auto;box-shadow:none}  /* nothing is ticked or held in place on paper */
+.export-body .dt-table .dt-check{display:none}
 .export-key{flex:none}
 .export-key .view-legend{position:relative;bottom:auto;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-0-5) var(--space-2-5);margin:0;padding:0;border-top:0;overflow:visible;font-size:calc(var(--text-xl) / 2);line-height:1.35;color:var(--ink-2)}
 .export-key .view-legend li{flex:none;max-width:none}
@@ -6918,7 +6943,7 @@ tr.dt-changed>td,article.dt-changed{background:var(--ok-soft)}
 .bulk-tile{display:grid;grid-template-columns:auto 1fr;align-items:center;column-gap:var(--space-2);padding:var(--space-2) var(--space-2-5);border:1px solid var(--control-line);border-radius:var(--r,var(--radius-md));background:var(--surface);color:var(--ink-2);text-align:left;min-height:44px}
 .bulk-tile strong{font-size:var(--text-xl);font-variant-numeric:tabular-nums;color:var(--ink)}
 .bulk-tile>span{grid-column:1/-1;font-size:var(--text-xs)}
-.bulk-tile:has(.icon)>span{grid-column:2}
+.bulk-tile>.icon~span{grid-column:2}
 .bulk-tile .icon{width:16px;height:16px;grid-row:1/3}
 .bulk-tile.draft .icon{color:var(--accent)}.bulk-tile.ok .icon{color:var(--ok)}.bulk-tile.err .icon{color:var(--err)}.bulk-tile.warn .icon{color:var(--warn)}.bulk-tile.info .icon{color:var(--info)}.bulk-tile.neutral .icon{color:var(--muted)}
 .bulk-tile[aria-pressed=true]{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-ring)}

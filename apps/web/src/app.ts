@@ -1,11 +1,12 @@
-import {covered,coverPage,uncover,onceUncovered} from './signin_cover.js';  // first: its listeners are heard before any other
+import {covered,coverPage,uncover,onceUncovered} from './signin_cover.js';
 import {RANKED_OFF,RANKED_TURNS} from './balance_goal.js';
 import {rankedTurnDetails} from './ranked_review.js';
-import {watchJob,watchedJobs,ownChange,serverNow,sessionHolds,SIGN_IN_UNCHECKED} from './api.js';
+import {watchJob,watchedJobs,ownChange,serverNow,sessionHolds,sessionInDoubt,SIGN_IN_UNCHECKED} from './api.js';
 import {SIGNED_OUT_AT,LEGACY_SIGNED_OUT_AT,SIGNED_OUT_KEYS,SESSION_CHANNELS,stored,store} from './storage_names.js';
 import {sameControl,type ControlKey} from './focus_key.js';
 import {checkingWords,waitingWord,summaryWaits,checkHolds,gateWarns,checkIsOver,footerCheck,checkUnfinished,checkEndedStopped,rotaCheckCurrent,checkCancellable,checkRefused,checkTakeover,checkMissedStart,checkStoppedWords,CHECK_STOPPED_WHY,CHECK_TAKEN_OVER,takeOverJob,CHECK_NOT_STARTED,CHECK_AGAIN,CHECK_WAIT,CHECK_INCOMPLETE,CHECK_RESULTS_LOADING,CHECK_RESULTS_FAILED,CHECK_RESULTS_WAIT,CHECK_NEWER,CHECK_NEWER_WAIT,CHECK_CANCELLED,CHECK_RESULTS_FOCUS,gateBusy,checkSettledWords,checkBoundMs,summaryGateCheck,createSaveCheckClock} from './rule_check_api.js';
 import type {CheckWorker,FixGateCheck} from './rule_check_api.js';
+import {forgetActiveChoices} from './rule_check_api.js';
 import {recordError} from './feedback_context.js';
 import {homePage,patchHome,homeStays,holdPlace,restoreHomeSubscription,seeNotices,dutyButtons,reviewAttention,type HomeData,type HomeSubscription} from './home.js';
 import type {DutyCalendar} from './agenda.js';
@@ -17,7 +18,7 @@ import {draftImpact} from './draft_impact.js';
 import {sendOnceMore} from './duty_now.js';
 import {configurationImpact,coverConfirmation,coverLines,notifyPublishedImpact,type Impacts} from './configuration_impact.js';
 import {dutyStaffingReviews} from './duty_staffing.js';
-import {helpHeading,aOrAn,shownName,holdOnRefusal,FOCUS_CONTROLS,returnFocus,openerOf,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,brandShort,deploymentBadge,signedOutCard,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,viewOnlyBadge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton,collator,keepPresses,holdPress,focusRedrawnMain,passArmed,pressLostWords,popoverWouldClose,pressing,pressEnds,whenPressEnds,redrawAfterPress,behind,setBehind,endPresses,orHeld,keptListFailed,pageListFailed} from './dom.js';
+import {onSaveDrawn,helpHeading,aOrAn,shownName,holdOnRefusal,FOCUS_CONTROLS,returnFocus,openerOf,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,brandShort,deploymentBadge,signedOutCard,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,viewOnlyBadge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton,collator,keepPresses,holdPress,focusRedrawnMain,passArmed,pressLostWords,popoverWouldClose,pressing,pressEnds,whenPressEnds,redrawAfterPress,behind,setBehind,endPresses,orHeld,keptListFailed,pageListFailed} from './dom.js';
 import {pillList,trackWidths} from './table_menu.js';
 import {teamOrder,teamGroups} from './planner_teams.js';
 import {teamView,teamProblem,rankOn} from './team_view.js';
@@ -28,9 +29,10 @@ import {rememberedAccount,rememberAccount,forgetAccount,signingInAs,forgetDevice
 import {recoveryAccountKey,providerRecoveryLink,providerRecoveryStart,providerRecoveryTab,rememberProviderRecovery,providerRecoveryChannel,finishProviderRecovery,type ProviderRecoveryResult} from './signin_recovery.js';
 import {applyTheme,setTheme,theme,isDark,motionStill,setMotionStill,navPinned,setNavPinned,clearPrefs,nameMode,setNameMode,type Theme,type NameMode,setDepartmentNames,ownNameMode} from './theme.js';
 import {openPalette,compactSearch,type PaletteItem} from './palette.js';
+import type {FilterName,LeftOut} from './export_filtered.js';
 import {exportDialog,awayMap,publishedExportSource,type ExportSource,type ExportGroups,type ServerExportContext,type ServerExportRota,type ServerExportShiftRef} from './schedule_export.js';
 import {checkWorth,PUBLICATION_CHECK} from './export_render.js';
-import {buildPrintData} from './schedule_print.js';
+import {buildPrintData,publishedPaper,type PrintSession} from './schedule_print.js';
 import {layoutOfView} from './export_layout.js';
 import {samePrint} from './print_presets.js';
 import {scheduleGrid} from './schedule_grid.js';
@@ -155,7 +157,8 @@ import type {AccountTestClassification,AuthLoginSummary,CalendarFeedChangeInput,
 import {describePerson,personLabel,personLink,personRef,labelPart,useLabel,useNames,onPersonOpen,personName,nameText,shortCode,labelFacts,displayName,forgetNames,fullNameOf,groupExportLabel} from './person_label.js';
 import {personCard,swapInPanel} from './person_card.js';
 import {showPersonHover} from './person_summary.js';
-import {CONTACT_KINDS,contactAudience,contactTypeLabel,legacyContactLabel,type ContactTypeLabelSource} from './contacts.js';
+import {placedOn} from './dated_facts.js';
+import {CONTACT_KINDS,contactAudience,contactLinks,contactTypeLabel,legacyContactLabel,type ContactTypeLabelSource} from './contacts.js';
 import {viewSettings,segment,labelBody,type ViewSettingsSpec} from './view_settings.js';
 import {WEB_COMMIT} from './build.js';
 import {BULK_COLLECTIONS,RUN_SUPERSEDED,AUDIT_ACTION_CATALOGUE,AUDIT_GROUPS as AUDIT_GROUP_LABELS,RULE_CATALOGUE_V2,SCORE_WEIGHT_LABELS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS,NAME_LABEL_DEFAULTS,PLANNER_COLOUR_LABELS,PLANNER_COLOUR_TAG_LIMIT,PLANNER_PERSON_DISPLAYS,PLANNER_PERSON_DISPLAY_DEFAULT,PLANNER_TEAM_ROWS_DEFAULT,PLANNER_WIDTH_KEYS,AUTO_SCHEDULE_LIMITS,GENERATION_SEARCH_FINISHED_STAGES,APP_VERSION,ROLE_NAMES,INSTALLATION_ADMIN_ROLE,LINE_SETTINGS,ANY_LINE_SETTINGS,ENDED_REASON,RULE_NUMBERS,SCHEDULE_SESSIONS_MAX_DAYS,PRINT_MIN_SCALE_DEFAULT,RECOVERY_CAUSES} from './generated.js';
@@ -163,6 +166,7 @@ import {upcoming} from './agenda.js';
 import {reloadFor,justUpdated,serverBuild,noticeServerBuild,staleHooks,updateAfter,afterSaves} from './stale_bundle.js';
 import {readAgainAfter} from './read_again.js';
 import {openSaveNow,unsentSaves,dropEarlierReads,SAVE_UNDER_WAY} from './api.js';  // own saves a reload or a new start would drop
+import {closeKeeping,giveBack} from './kept_answers.js';  // what Submit, Approve and Publish hold while they open something else
 import {guardedDirty} from './dom.js';  // unsaved changes in a dialog, popover or side panel
 import {schedulingGroupsPage,NO_ROTA_COORDINATORS} from './scheduling_groups.js';
 import {planningOf,groupRow,type PlanningContext,type GroupState} from './groups_view.js';
@@ -887,8 +891,11 @@ function completionLine(job:Row):HTMLElement|string{
   const [text,glyph,tone]=WORDS[c.status]||[`Other groups: ${c.status}`,'clock' as IconName,'neutral'];
   return el('p',{class:'g-held g-completion '+tone,role:'status'},icon(glyph),text);
 }
+// A list changed (a new clinic, place or duty type): the rule pickers read again which of them are active.
+window.addEventListener('reads-forgotten',e=>{const scopes=(e as CustomEvent).detail?.scopes as ReadonlySet<LiveScope>|null;if(!scopes||scopes.has('catalogue'))forgetActiveChoices();});
 /** The configured Rota Coordinators (drafts.ts rotaCoordinators), once read; null until then: never "none yet". */
 let rotaCoordinatorIds:string[]|null=null;
+onSessionReset(()=>{rotaCoordinatorIds=null;});
 const noCoordinators=()=>rotaCoordinatorIds?.length===0;
 /** SW3-A-11: why a private draft has no rota to merge into, and who can change that (one sentence, no full stop). */
 const mergeBlocked=()=>!noCoordinators()?'Merging needs the rota for this period. A Rota Coordinator makes one with Make this the rota'
@@ -933,20 +940,25 @@ const SECTION_PERMISSION:Record<string,Permission>={integrations:'integrations.g
 // `liveIds`: the records of a scope the page follows (none named: every record of it).
 const paths:Record<string,{title:string;/** Help that changes what someone does here (N-15: no taglines). */help?:string;roles:string[];phone?:(parts:string[],query:URLSearchParams)=>boolean;
   live:LiveScope[];liveIds?:()=>Partial<Record<LiveScope,string[]>>;
+  /** Scopes of `live` that change this page only for a reader with one of these permissions. */
+  liveFor?:Partial<Record<LiveScope,readonly string[]>>;
   /** What lets a reader see the other people's information this page shows: groups of capabilities, any one of a group is
    *  enough. A person who had one of a group and has none left leaves the page at once (followAccess). Never left out: a
    *  page with nothing of other people's says so with []. */
   holds:()=>readonly (readonly string[])[]}>=withoutPrototype({
   // Every account lands on Home, so Home always fits a phone (its phone branch keeps only phone work): never a refusal.
   // A card set per role.
-  home:{title:'Home',holds:()=>[[CAPABILITY.COORDINATOR],[CAPABILITY.APPROVER],[CAPABILITY.PROGRAMME_LEAD],[CAPABILITY.AUDITOR],[CAPABILITY.ADMIN],[CAPABILITY.CREDENTIALER]],roles:[],phone:()=>true,live:['workspace','publication','rules','catalogue','requests','swaps','availability','access','inbox','settings']},
+  home:{title:'Home',holds:()=>[[CAPABILITY.COORDINATOR],[CAPABILITY.APPROVER],[CAPABILITY.PROGRAMME_LEAD],[CAPABILITY.AUDITOR],[CAPABILITY.ADMIN],[CAPABILITY.CREDENTIALER]],roles:[],phone:()=>true,live:['workspace','publication','rules','catalogue','requests','swaps','availability','access','inbox','settings'],
+    // An edited draft shows on the Home of who reads drafts, or the audit log (Recent changes). What anyone else's Home shows of a rota
+    // is what was issued: the server names that `publication` (live.py command_changes; tests/test_staff_live_changes.py).
+    liveFor:{workspace:['planning.read',CAPABILITY.AUDIT_READ]}},
   schedule:{title:'Schedule',holds:()=>[['schedule.read_team'],...(sourcePublication?[[CAPABILITY.PUBLICATIONS_READ_TEAM]]:[]),...(showsDraft||holdsChanges()?[['planning.read']]:[]),...(showsDraft?[['planning.draft']]:[])],roles:[CAPABILITY.STAFF,CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR],
     live:['workspace','publication','availability','people','rules','catalogue','requests','swaps','settings'],
     // The Planner follows its own rota (and the one beside it); the Fix list and published views follow every rota.
     liveIds:()=>workspaceId&&!schedSubPage()?{
       workspace:[workspaceId,compareId].filter(Boolean),
-      publication:[publicationId,sourcePublication].filter(Boolean),
-    }:publicationId?{publication:[publicationId,sourcePublication].filter(Boolean)}:{},
+      publication:[publicationId,sourcePublication,...publishedOnScreen].filter(Boolean),
+    }:publicationId?{publication:[publicationId,sourcePublication,...publishedOnScreen].filter(Boolean)}:{},
     // Planners read the Fix list on a phone (D10); a coordinator also changes a published session from a phone (Replace, Mark absent).
     phone:(parts,q)=>parts[0]==='issues'?q.get('view')!=='checks'&&permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR)
       // D25 (maintenance): an approver decides a rota in review from a phone (?approve=<rota>).
@@ -1108,12 +1120,15 @@ const SIGNED_OUT:Record<string,string>={
   CSRF_FAILED:'Your sign-in needs renewing. Sign in again to save; what you entered stays on the page.',
   [SIGN_IN_UNCHECKED]:'Your sign-in could not be checked. If it still holds, the page comes back by itself.',
 };
-/** Why institutional sign-in came back without signing in (/auth/callback's ?signin_error=…): said once, then taken off
+/** Why institutional sign-in did not start or came back without signing in (?signin_error=…): said once, then taken off
  *  the address so a reload does not repeat it. */
 const SIGNIN_ERRORS:Record<string,string>={
   provider_denied:'Your organisation’s sign-in was cancelled.',
   expired:'Sign-in took too long. Try again.',
   config:'Institutional sign-in isn’t set up correctly. Contact an administrator.',
+  no_access:'You don’t have access yet. Ask your admin to add your sign-in and give you a role.',
+  unavailable:'Your organisation’s sign-in isn’t answering. Try again in a few minutes.',
+  busy:'Too many attempts. Wait a few minutes, then try again.',
   failed:'Couldn’t sign you in. Try again.',
 };
 /** Come from an account link whose password was just saved: said once, and taken off the address. */
@@ -1124,7 +1139,7 @@ function takePasswordSet(){
 function takeSigninError(){
   const url=new URL(location.href),code=url.searchParams.get('signin_error');if(code===null)return '';
   url.searchParams.delete('signin_error');writeAddress(url.pathname+url.search+url.hash);
-  return SIGNIN_ERRORS[code]||SIGNIN_ERRORS.failed;
+  return SIGNIN_ERRORS[Object.hasOwn(SIGNIN_ERRORS,code)?code:'failed'];
 }
 /** Institutional sign-in that needs a department comes back with ?signin_choice=<continuation>: taken off the address
  *  as the app loads and held only here (never stored or logged) until it is redeemed, cancelled or refused. */
@@ -1262,8 +1277,8 @@ function runProviderRecoveryTab(){
 /** Somebody is signing in: a name or a department is given, the password is asked for, or an answer is awaited. */
 const signingIn=(shade:HTMLElement)=>!!shade.querySelector('[aria-busy=true]')
   ||[...shade.querySelectorAll<HTMLInputElement>('input[type=text],input[type=password],select')].some(i=>!i.closest('[hidden]')&&(i.type!=='text'||!!i.value));
-/** Why the sign-in stands, once the session is known to have ended. */
-const sayExpired=(shade:HTMLElement)=>shade.querySelector('#signin-reason')?.replaceChildren(SIGNED_OUT.SESSION_EXPIRED);
+/** Why the sign-in stands: the session is known to have ended, unless `code` says otherwise. */
+const sayExpired=(shade:HTMLElement,code='SESSION_EXPIRED')=>shade.querySelector('#signin-reason')?.replaceChildren(SIGNED_OUT[code]);
 /** The cover never lifts by itself under somebody who types in it: the next key would reach the page. They lift it, and the
  *  server is asked again then. The offer stands only as long as its session (`id`, else the page's own) holds. */
 function offerReturn(shade:HTMLElement,who:string,id?:string){
@@ -1278,26 +1293,31 @@ function offerReturn(shade:HTMLElement,who:string,id?:string){
     if(!document.hidden&&await sessionHolds(id)===false&&offer.isConnected)ended();},5_000);
   shade.querySelector('.login-form form')?.before(offer);
 }
+let lifting:HTMLElement|null=null;  // the cover that is asked about
 /** The session could not be checked: it is asked about while the cover stands on a page in view, which does not count as
  *  use of it. One that still holds lifts the cover; any other answer ends the asking. */
 function liftWhenChecked(who:string){
   const shade=document.querySelector<HTMLDialogElement>('dialog.login-resume');let asked=false;
-  const asking=window.setInterval(async()=>{if(!shade?.isConnected){window.clearInterval(asking);return;}
+  if(!shade||lifting===shade)return;
+  lifting=shade;
+  const stop=()=>{window.clearInterval(asking);if(lifting===shade)lifting=null;};
+  const asking=window.setInterval(async()=>{if(!shade.isConnected){stop();return;}
     if(asked||recoveryRead||document.hidden||signingIn(shade)&&shade.querySelector('#signin-return'))return;  // an offer asks for itself
     asked=true;const holds=await sessionHolds();asked=false;
     if(holds===null||!shade.isConnected)return;
-    if(!holds){window.clearInterval(asking);sayExpired(shade);return;}
+    if(!holds){stop();sayExpired(shade);return;}
     if(signingIn(shade))offerReturn(shade,who);
     else if(me&&recoveryAccountKey(me)!==who)startAsAnother();  // another account starts afresh
     else if(!recoveryRead)void resumeAs(who,true,true).catch(()=>{/* not reachable yet */});},5_000);
 }
-/** `resume` covers the page at once; the form takes its place in the cover when it is there. `again`: read once more. */
-async function showLogin(reason='',resume='',again=false){
+/** `resume` covers the page at once; the form takes its place in the cover when it is there. `again`: read once more.
+ *  `typed`: the name already given in the cover, which the sign-in page takes over with it (never a password). */
+async function showLogin(reason='',resume='',again=false,typed=''){
   reason=takeSigninError()||reason;
   if(resume&&!again&&resuming())return;
   const generation=sessionKey();
   setTableAccount();  // no table search or filter is held while signed out (it may hold private words)
-  if(!resume){forgetSession();documentTitle('Sign in');}
+  if(!resume){typed||=document.querySelector('dialog.login-resume')?.querySelector<HTMLInputElement>('input[autocomplete="username"]')?.value||'';forgetSession();documentTitle('Sign in');}
   const why=()=>reason?el('div',{class:'notice warning'},reason):null;
   const opening=working('Opening sign-in…'),waiting=el('div',{'aria-live':'polite'},opening);opening.removeAttribute('role');  // said once, by the box around it
   const shade=resume?showResumeDialog(signedOutCard(me?.deployment??null,el('h1',{},'Sign in'),why(),waiting),resume):null;
@@ -1306,7 +1326,7 @@ async function showLogin(reason='',resume='',again=false){
   let config:{password_login?:boolean;development_login?:boolean;institutional_login:boolean;environment:string;deployment:string};
   try {config=await get('/auth/config');}
   catch(e){
-    if(!resume)bootFailure(e,()=>void showLogin(reason));
+    if(!resume)bootFailure(e,()=>void showLogin(reason,'',false,typed));
     else if(stillRecovering()){
       const error=readFailed('sign-in',e,()=>{stopSigninRecovery();void showLogin(reason,resume,true);});
       const card=signedOutCard(me?.deployment??null,el('h1',{},'Sign in'),why(),error);
@@ -1320,7 +1340,7 @@ async function showLogin(reason='',resume='',again=false){
   const passwords=config.password_login??!!config.development_login;
   // The account last used on this device: "Continue as <name>", with its password only (or the institutional
   // sign-in), "Use another account", and a remove button for shared computers.
-  const known=rememberedAccount(),continuing=known&&(passwords?!!known.username:config.institutional_login)?known:null;
+  const known=rememberedAccount(),continuing=known&&(!typed||typed===known.username)&&(passwords?!!known.username:config.institutional_login)?known:null;
   // The brand (the app's own mark) and "Sign in": an internal tool needs no story (N-06); the account card says who.
   // Test or production as the footer shows it: an icon in the card's corner, named in its tooltip.
   const formWrap=signedOutCard(config.deployment,el('h1',{},'Sign in'),reason?el('div',{class:'notice warning',role:'status'},reason):!resume&&takePasswordSet()?note('Password saved. Sign in with it now.','success'):null);
@@ -1375,7 +1395,7 @@ async function showLogin(reason='',resume='',again=false){
   if(passwords){
     // Always identifier first: the server decides from the username or email (the password step, or the institutional
     // provider); an unknown one behaves like any password account.
-    const username=field('Username or email','text',continuing?.username||'',{required:true,autocomplete:'username',spellcheck:false,autocorrect:'off',autocapitalize:'none'});password=field('Password','password','',{id:'current-password',required:true,autocomplete:'current-password'});
+    const username=field('Username or email','text',continuing?.username||typed,{required:true,autocomplete:'username',spellcheck:false,autocorrect:'off',autocapitalize:'none'});password=field('Password','password','',{id:'current-password',required:true,autocomplete:'current-password'});
     password.wrap.querySelector('label')!.htmlFor=password.input.id;
     if(continuing)password.input.setAttribute('aria-describedby','login-account-who');  // whose password, said with the field
     // The password step keeps the username in the form, hidden (password managers read it); continuing, the account
@@ -1471,6 +1491,7 @@ function startAsAnother(){
   writeAddress('/',{state:{step:0,signinEntriesCleared:true}});
   location.reload();
 }
+let refusedSession=-1;  // the session (sessionKey) a read was refused for, also while the cover stands
 async function resumeAs(who:string,passive=false,own=false){
   const shade=document.querySelector<HTMLDialogElement>('dialog.login-resume');
   if(!shade||passive&&recoveryRead&&!recoveryRead.passive)return;
@@ -1495,7 +1516,13 @@ async function resumeAs(who:string,passive=false,own=false){
     if(!shade.isConnected)return;  // the start itself ended at the sign-in
     // The session may have changed while it was drawn: the cover stays until that is settled.
     if(me&&recoveryAccountKey(me)!==who){if(!waits())startAsAnother();return;}
-    if(await sessionHolds()===false){if(waits())sayExpired(shade);else void showLogin(SIGNED_OUT.SESSION_EXPIRED,who,true);return;}
+    const holds=await sessionHolds();
+    // Once a read was refused only a clear yes lifts the cover; it is asked for again until there is an answer.
+    if(holds===false||holds===null&&(refusedSession===sessionKey()||sessionInDoubt())){
+      const code=holds===null?SIGN_IN_UNCHECKED:'SESSION_EXPIRED';
+      if(waits())sayExpired(shade,code);else void showLogin(SIGNED_OUT[code],who,true);
+      if(holds===null)liftWhenChecked(who);
+      return;}
     if(waits()){offerReturn(shade,who);return;}
     close();if(!stream)listen();void onPulse();  // no live update was heard under the cover
     return;}
@@ -1632,17 +1659,33 @@ async function signOut(tellTabs=true){
   again.focus();
 }
 // A page restored from the browser's back/forward cache missed the channel: signed out there, it starts afresh. Signed
-// in, it asks the server once (raw fetch: no resume dialog over the old page); a sign-out on this device since the page
+// in, it asks the server (raw fetch: no resume dialog over the old page); a sign-out on this device since the page
 // loaded, an ended session or another account replaces the page with the sign-in screen. Still the same session: kept.
+// Without an answer the page stays, and the server is asked again until there is one.
+let restores=0;
+async function askRestored(who:string,toSignIn:()=>void){
+  const mine=++restores;
+  for(let first=true;restores===mine;first=false){
+    if(!first){await new Promise(next=>window.setTimeout(next,5_000));if(document.hidden)continue;}
+    const over=()=>restores!==mine||me?.identity_id!==who||!first&&resuming();  // the page moved on, or its cover asks
+    if(over())return;
+    const stop=new AbortController(),limit=window.setTimeout(()=>stop.abort(),10_000);
+    const answer=await fetch('/api/me',{signal:stop.signal,credentials:'same-origin',cache:'no-store',headers:clientHeaders({Accept:'application/json'})})
+      .then(async r=>r.status===401||r.status===403?'':r.ok?(await r.json()).identity_id as string|undefined:undefined).catch(()=>undefined);
+    window.clearTimeout(limit);
+    if(over())return;
+    if(answer!==undefined&&answer!==who||signedOutSince())toSignIn();
+    else if(answer===undefined)continue;
+    return;
+  }
+}
 window.addEventListener('pageshow',e=>{if(!e.persisted)return;if(!me){location.reload();return;}
   // The account's page, offline copy and phone choices go at once, before the sign-in form waits on the server.
   const who=me.identity_id,toSignIn=()=>{clearOfflineDuties();forgetPhoneContinue();
     root.replaceChildren(bootScreen());
     writeAddress(location.pathname+location.search);void showLogin();};
   if(signedOutSince()){toSignIn();return;}
-  void fetch('/api/me',{credentials:'same-origin',cache:'no-store',headers:clientHeaders({Accept:'application/json'})}).then(async r=>{
-    if(me?.identity_id!==who)return;  // the page moved on meanwhile
-    if(r.status===401||r.status===403||r.ok&&(await r.json()).identity_id!==who||signedOutSince())toSignIn();}).catch(()=>{/* no answer: the periodic check decides */});});
+  void askRestored(who,toSignIn);});
 function shortcutsDialog(){
   showDialog('Keyboard shortcuts','',body=>body.append(table(['Shortcut','Action'],[
     [el('kbd',{},'Ctrl K'),'Search pages and actions'],[el('kbd',{},FEEDBACK_KEY),'Send feedback about this page'],[el('kbd',{},'?'),'Show this list'],[el('kbd',{},'Esc'),'Close a menu, panel or dialog'],
@@ -1797,6 +1840,8 @@ const rangeNow=():SchedRange=>['year','month','day'].includes(schedView)?VIEW_RA
 const LAYOUT_NAMES:[string,string][]=[['calendar','Calendar'],['coverage','Coverage'],['list','List']];
 // The Calendar's Rows and Columns say what it shows; Coverage and List say it in one line.
 const LAYOUT_HINTS:Record<string,string>={coverage:'Places filled against places needed, per duty and day.',list:'One row per session.',year:'Every day of the year by health.'};
+/** The range around the anchor whole, the weekdays the view hides included. */
+const askedDays=(anchor:string,ws:number)=>clipDays(periodFor(rangeNow(),anchor,viewDays.week_start??ws,viewDays.days).days,exportSpan);
 /** The days in view: the range around the anchor, from the view's week start, without the weekdays it hides. */
 function periodNow(anchor:string,ws:number):Period{
   const p=periodFor(rangeNow(),anchor,viewDays.week_start??ws,viewDays.days);const clipped=clipDays(p.days,exportSpan);if(clipped.length)p.days=clipped;
@@ -2361,7 +2406,8 @@ async function loadNavBadges(force=false,saved?:string[],scopes?:Set<LiveScope>|
     if(permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR)){
       const counts=await setupCounts(ctx());
       if(counts){const steps=requiredSteps(counts),done=steps.filter(stepDone).length;if(done<steps.length)next.configuration={text:`${done}/${steps.length}`,label:`${done} of ${steps.length} setup steps done`};}}
-    if(me!==account||run!==badgesRun)return;
+    // Dropped, because the account was read again meanwhile: every count is owed, not only those asked for since.
+    if(me!==account||run!==badgesRun){if(me&&run===badgesRun)badgesOwed={};return;}
     if(view==='requests'){if(navBadges.requests)next.requests=navBadges.requests;else delete next.requests;}
     // A pulse showed a newer unread count while these reads ran: the bell keeps it, never the count read before it (issue 3372).
     if(unreadShown!==unreadBefore){if(navBadges.inbox)next.inbox=navBadges.inbox;else delete next.inbox;}
@@ -2769,7 +2815,7 @@ window.addEventListener('rota-saved',e=>{const {kind,payload}=(e as CustomEvent)
 // The live scopes the account (/api/me: settings, roles, duty-type colours, training) and the lists (/api/catalogues) carry.
 const ME_SCOPES:LiveScope[]=['settings','access','catalogue','people'],LIST_SCOPES:LiveScope[]=['catalogue','people','rules','access'];
 async function refreshOnce(stale=()=>false,readsBefore?:number){
-  forgetReads(refreshScopes??null,refreshChanges,false,refreshSteady);refreshChanges=[];refreshSteady='';  // maintenance/118: kept answers (api.ts keptRead) last across redraws until a change can alter them
+  forgetReads(refreshScopes??null,refreshChanges,false,refreshSteady,!refreshHeard&&inPlace?[...savedKinds]:[]);refreshChanges=[];refreshSteady='';  // maintenance/118: kept answers (api.ts keptRead) last across redraws until a change can alter them
   if(!me)return;const start=bootAttempt,over=()=>stale()||start!==bootAttempt;accessRead=null;readAfresh();const saved=[...savedKinds];savedKinds.clear();const heard=refreshHeard;refreshHeard=false;const local=!heard&&inPlace&&saved.length>0;inPlace=true;
   const from=refreshForeground,quiet=from===null,asked=from??pageStep(),drop=drops;refreshForeground=null;refreshSkipped=false;
   const scopes=refreshScopes??null;refreshScopes=undefined;const touches=(of:LiveScope[])=>!scopes||of.some(s=>scopes.has(s));
@@ -3049,6 +3095,19 @@ function revealConfigNav(scope:ParentNode|null,keepScroll=false){
  *  (at the swap, below), as refreshOnce does before it starts. */
 /** The newest render: a first use on a window (loadWhole) waits for it, so a redraw asked meanwhile never drops the press. */
 let latestRender:Promise<void>=Promise.resolve();
+/** How many own saves the page on screen was drawn after (ownSaveCount). */
+let shownSaves=0;
+// The Schedule is drawn off screen and then takes the old one's place: a save is said once the page that holds it is there.
+onSaveDrawn(()=>{
+  const need=ownSaveCount,waits=()=>view==='schedule'&&!schedSubPage()&&shownSaves<need;
+  if(!waits())return null;
+  return (async()=>{
+    await new Promise(done=>setTimeout(done));  // whoever saved asks for the redraw right after its message
+    while(waits()){const read=refreshes.running(),draw=latestRender;await Promise.allSettled([read,draw]);
+      if(!refreshes.running()&&draw===latestRender)break;}
+    return !(waits()&&(refreshFailed||redrawOwed));
+  })();
+});
 /** `denied`: a read of this refresh was refused before its draw (refreshOnce); told as one refused in the draw. */
 function renderPage(live=false,readsBefore?:number,denied?:unknown){retireManualPress();noteVisit();return latestRender=drawPage(live,readsBefore,denied);}
 async function drawPage(live=false,readsBefore?:number,denied?:unknown){
@@ -3304,7 +3363,7 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
     main.setAttribute('data-loaded-view',view);main.setAttribute('data-loaded-tab',routeParts[0]||'');buildingPage(null);waitToolbar();waitDrafts();heldRenderSerial=serial;redrawOwed=refreshSkipped=true;
     if(behind.size)payWhenFree();  // what a press opened puts it off: marked as out of date until the owed redraw (pressEnds)
     return;}
-  if(serial===renderSerial){if(quietRenderSerial===serial)quietRenderSerial=0;renderedSerial=serial;for(const part of [...behind.keys()])if(!pressing(part))setBehind(part,false);drawnGuard(serial,true);pageFailed=false;keptFailed?.remove();renderedHash=location.hash;
+  if(serial===renderSerial){if(quietRenderSerial===serial)quietRenderSerial=0;renderedSerial=serial;shownSaves=savesAtStart;for(const part of [...behind.keys()])if(!pressing(part))setBehind(part,false);drawnGuard(serial,true);pageFailed=false;keptFailed?.remove();renderedHash=location.hash;
       if(deferredPlannerBar?.serial===serial){const apply=deferredPlannerBar.apply;deferredPlannerBar=null;apply();}
       liftHeader(content);liftFooterStatus(content);
       // The jobs may have been read while this page was still being built (markProposal then saw the previous footer).
@@ -3344,7 +3403,7 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
       if(routeQuery.has('details')){routeQuery.delete('details');writeAddress(location.hash.replace(/([?&])details=[^&]*(&|$)/,(_,a,b)=>b?a:''));}  // opened once: a reload of the page alone starts clean
       if(linked)openDetails(linked);
       if(view==='home')seeNotices(homeNow||content);
-      if(view==='schedule')drawCauseFocus(main);
+      if(view==='schedule')drawCauseFocus(main);else causeFocus=null;  // left with the page
       if(view==='schedule'&&!schedSubPage()&&!causeFocus&&routeShifts.length)drawShortFocus(main);
       if(view==='schedule'&&!schedSubPage()&&fixPanelRota)latestFixPanel=drawFixPanel();
       // A linked session is marked only after mounting; explicit detail links open the session panel (draft or published).
@@ -5430,7 +5489,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // 6 Nov 2026: 22.7 MB after 30 months at 24 or 8) and only adds a revalidation on going back (MEMLEAK round 2).
   const staffBrowsing=canBrowsePublishedDuties()&&staffAllDuties;
   const colleagueQuery=staffBrowsing?'&include_colleagues=true':'';
-  const first=period.days[0],end=addDays(period.days.at(-1)!,1);
+  // Paper counts the sessions on the weekdays a view hides, so it reads those days too.
+  const read=weekView.forPrint&&viewDays.weekdays&&schedView!=='year'?askedDays(planDay,ws):period.days,first=read[0]||period.days[0],end=addDays(read.at(-1)||period.days.at(-1)!,1);
   const rangeKey=(a:string,b:string)=>`start=${a}&end=${b}${colleagueQuery}`;
   const range=rangeKey(first,end);
   const readPublishedWindow=(range:string,fresh:boolean)=>{
@@ -5891,14 +5951,16 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   exportRota=(w||work.find(r=>r.status==='published'&&r.starts_on<=planDay&&planDay<r.ends_on)||(exportServerState.rota?{starts_on:exportServerState.rota.starts_on,ends_on:exportServerState.rota.ends_on}:null)) as typeof exportRota;
   let leavePartial=false;
   let exportPrintData:ExportSource['data'],buildExportPrintData:(()=>ExportSource['data'])|null=null,exportSchedule:ExportSource['schedule'],drawnSessions:PlannerSession[]=[];
-  /** The new look's own filters, which today's Filter cannot name. */let lookFilters=():string[]=>[];
+  /** What the new look leaves out of its own, which today's Filter cannot name. */let lookNames=(_published=!w):FilterName[]=>[];
+  /** What this view leaves out, for the line every file says it in; none for a year, which draws days. */let leftNow=():{filters:string[];left?:LeftOut|null}=>({filters:[]});
+  /** The sessions a sheet of these days would hold, by the same filters. */let paperSessions=(_days:string[]):PrintSession[]=>[];
   /** The new look draws this view itself: as on screen, a file or page copies that drawing. */let ownPaper=false;
   scheduleExport=()=>({sessions:drawnSessions,leavePartial,current_input_revision:shown.current_input_revision,current_availability_revision:shown.current_availability_revision,
     // A tab that came with the product is named as it is, unless the export draws another layout.
     title:activeView()?.name||(tabs&&tabs.view.layout===tabs.store.view.layout?tabs.store.meta.name:'')||SCHED_VIEWS.find(v=>v.key===schedView)!.label,period:periodLabel(exportSpan?period.days.length===1?'day':'custom':rangeNow(),period),department:me!.department.name,
     status:w?`${w.name} · ${stageName(w.status)}`:source?`Published version ${source.publication.sequence}${source.publication.current?'':' · superseded'}`:'Published',draft:!!w,by:me!.display_name,
     ...(w?{draft_name:String(w.name),check:draftData&&!scope.hidePlanningBadges?checkWorth(hasCheck(draftData.workspace),paperFresh):''}:paperFresh?{}:{check:PUBLICATION_CHECK}),
-    filters:[...(filter?.active?.().map(f=>f.name?`${f.name}: ${f.value}`:f.value)||[]),...lookFilters()],view:document.getElementById('schedule-view')!,data:exportPrintData??=(buildExportPrintData?.()),schedule:exportSchedule,
+    ...leftNow(),view:document.getElementById('schedule-view')!,data:exportPrintData??=(buildExportPrintData?.()),schedule:exportSchedule,
     viewLayout:exportSchedule&&!ownPaper?layoutOfView({...plannerDefinition().planner,range:rangeNow(),properties:weekView.props}):undefined});
   scheduleExport.planner=planner;
   const toolbarSlot=el('div',{class:'planner-toolbar'});
@@ -6087,9 +6149,23 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   seeksPeople=board?.view.layout==='people'&&!sideBySide;if(board)peopleView.find=seeksPeople?searchText:'';
   const kept=searchSessions(filterSessions(unfiltered),scheduleCatalogues);
   const visibleData:WorkspaceData={...shown,shifts:board?wb!.keptSessions(board,kept):kept};
-  if(board){tabs!.fold(wb!.shutGroups(board,visibleData.shifts));lookFilters=()=>schedView==='year'?[]:wb!.keptWords(board,unfiltered,[...(filter&&weekView.onlyOpen?['open']:[]),...(filter&&weekView.onlyIssues?['breaks']:[])]);}
+  if(board){tabs!.fold(wb!.shutGroups(board,visibleData.shifts));lookNames=(published=!w)=>wb!.keptNames(board,unfiltered,[...(filter&&weekView.onlyOpen?['open']:[]),...(filter&&weekView.onlyIssues?['breaks']:[])],published);}
   if(board&&weekView.forPrint)wb!.dressPaper(board,exportTable);else if(board){await wb!.dressSchedule(viewPanel,board);if(mySerial!==renderSerial)return;}
   exportSessions=drawnSessions=unfiltered;exportVisibleSessions=visibleData.shifts;
+  weekView.rowPeople=weekView.outside=null;
+  // Filters are named from the page's own Filter, a published sheet's without what says something of a person.
+  if(schedView!=='year')leftNow=()=>{
+    const own=(key:string|undefined)=>key==='person_ids'||key==='tags',find=searchText.trim(),kind=(name:string)=>scheduleFilterFields().find(f=>f.label===name)?.key;
+    const names=[...(filter?.active?.()||[]).filter(f=>w||(f.name==='Only'?f.value==='Open places':f.name?!own(kind(f.name)):!['person_ids','tags'].some(k=>conditionsMention(schedConditions!,k))))
+        .map(f=>({text:f.value,full:f.name?`${f.name}: ${f.value}`:f.value})),...(find&&w?[{text:`“${find}”`,full:`Search: ${find}`}]:[]),...(scope.ownOnly&&unfiltered.length<rota.length?[{text:'Only my duties',full:'Only my duties'}]:[]),...lookNames()];
+    const on=new Set(period.days),here=rota.filter(s=>!s.context&&on.has(toLocal(s.start,zone()).slice(0,10))),duty=here.filter(s=>!weekView.rowPeople||!isClosed(s)).flatMap(s=>s.participants.map(p=>String(p.person_id))),drawn=weekView.rowPeople,hours=viewDays.time_window;
+    // Rows of people: everybody has one where the view gives those without a duty theirs, whoever a filter then leaves out.
+    const all=drawn&&(board?!board.view.hideEmpty:schedView==='people')?rows('people').filter(p=>p.active!==false&&!p.archived_at).map(p=>String(p.id)):[];
+    // The weekdays hidden, as the sheet itself reads the rest; told where its columns, rows or headings are days.
+    const off=askedDays(planDay,ws).filter(d=>!on.has(d)),v=board?.view,axes=v?[v.rows,v.columns,v.group,v.then]:schedView==='coverage'?[coverRows,coverColumns]:[rowsNow(),gridColumns,groupNow(),gridSubgroup];
+    const told=(v?['month','hours','people'].includes(v.layout):!['list','coverage','timeline'].includes(schedView)&&!useGrid())||(v?v.layout!=='list':schedView!=='list')&&axes.some(k=>['day','date','weekday'].includes(String(k)));
+    return {filters:names.map(n=>n.full),left:{names:names.map(n=>n.text),on:!!(names.length||filter?.active?.().length||find||lookNames(false).length),
+      hours:hours&&weekView.outside?.length?{of:`${hours.start}–${hours.end}`,sessions:weekView.outside}:null,days:off.length?{told,sessions:paperSessions(off).filter(s=>!s.context).map(s=>({id:s.id,day:s.day}))}:null,sessions:here.map(s=>String(s.id)),people:shown.participantsFiltered||weekView.personView?null:[...new Set(duty)],rows:drawn&&!shown.participantsFiltered?{drawn,all:[...new Set([...duty,...all])]}:null}};};
   // Search › Show narrows only which people the renderers draw (weekView.personView); every shift keeps its whole
   // roster, so panels, checks, proposals and every command (remove, edit, assign, lead) read and write all of it.
   const about=pickedPeople(schedSearch,schedFilters,schedConditions);
@@ -6132,6 +6208,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // sessions are added, moved and copied. A Month on paper keeps its own pages (schedule_print.ts), which name everybody,
   // and a data file today's tables.
   const matrix=!!board&&!(weekView.forPrint&&exportTable)&&wb!.isMatrix(board.view);
+  // Published paper points at nobody who fills no place; its own table (below) reads the whole check and counts them itself.
+  const drawnData=weekView.forPrint&&!draftData?publishedPaper(visibleData,paperFresh&&weekHooks.checks!==false&&!scope.hidePlanningBadges):visibleData;
   const newLayout=board&&(matrix||['hours','month','year','coverage','board'].includes(board.view.layout))&&!(weekView.forPrint&&(exportTable||board.view.layout==='month'&&monthPaper==='names'))&&!(board.view.layout==='month'&&board.view.monthShow==='rows')?board.view.layout as OtherLayout:undefined;ownPaper=!!newLayout;
   monthOnPaper=!!board&&board.view.layout==='month'&&board.view.monthShow!=='rows';
   const changeView=(edit:(v:ScheduleView)=>void,o?:{showing?:boolean})=>void tabs!.store.change(edit,o);
@@ -6163,7 +6241,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       const seesAway=permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER);let awayFailed:unknown=null;const leaveRead=(from:string,to:string)=>{const l=scheduleLeave(me!,from,to,visibleData);return Promise.resolve(l.data??l.p).catch(e=>{if(sessionChanged(e))throw e;awayFailed=e;return null;});};
       const [layouts,,yearMod]=await Promise.all([import('./schedule_layouts.js'),loadStyle('wb_layouts.css'),schedView==='year'?import('./schedule_year.js'):null]);if(mySerial!==renderSerial)return;
       const of=Number(planDay.slice(0,4)),yearPath=`/api/schedule/days?start=${of}-01-01&end=${of+1}-01-01`+colleagueQuery;
-      const drawnNow=schedView==='year'?[]:applyFilters(visibleData.shifts,scheduleCatalogues),week=layouts.weekAround(planDay,viewDays.week_start??ws),weekPath=`/api/schedule/days?start=${week[0]}&end=${addDays(week[6],1)}`+colleagueQuery;
+      const drawnNow=schedView==='year'?[]:applyFilters(drawnData.shifts,scheduleCatalogues),week=layouts.weekAround(planDay,viewDays.week_start??ws),weekPath=`/api/schedule/days?start=${week[0]}&end=${addDays(week[6],1)}`+colleagueQuery;
       const summaries=(path:string)=>{let r=scheduleCache.windows.get(path);if(!r){r=get(path).catch(e=>{scheduleCache.windows.delete(path);throw e;});if(memo)scheduleCache.windows.set(path,r);}return r as Promise<unknown> as Promise<YearDays>;};
       const yearDays=schedView==='year'?await summaries(yearPath):null;
       // The week's other days are a help beside the day: a slow or failed read leaves their numbers out, never the day itself.
@@ -6181,7 +6259,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
         if(!yearDays){openDetails({kind:'day',id:day},{siblings});return;}
         dockPanel({key:'day-summary',refresh,width:320,title:formatDay(day,'UTC',true),labelWithSub:true,mark:`[data-day="${day}"]`,
           build:({body,close})=>body.append(...yearMod!.daySummary(yearDays,day,{drafts:[w?.id].filter(Boolean) as string[],zone:zone(),checks:!scope.hidePlanningBadges&&team,open:to=>{close();goTo(day,to);}}))});};
-      const drawn=layouts.drawLayout(host,{ctx:sctx(),data:weekView.forPrint&&!paperFresh?{...visibleData,old_check:true}:visibleData,sessions:drawnNow,only:{open:weekView.onlyOpen,fix:weekView.onlyIssues},days:period.days,paper:weekView.forPrint,today,zone:zone(),weekStart:ws,view:board!.view,legend:key,name:displayName,change:changeView,fill:weekHooks.fill,hooks:weekHooks,
+      const drawn=layouts.drawLayout(host,{ctx:sctx(),data:weekView.forPrint&&!paperFresh?{...drawnData,old_check:true}:drawnData,sessions:drawnNow,only:{open:weekView.onlyOpen,fix:weekView.onlyIssues},days:period.days,paper:weekView.forPrint,today,zone:zone(),weekStart:ws,view:board!.view,legend:key,name:displayName,change:changeView,fill:weekHooks.fill,hooks:weekHooks,
         dims:board!.dims,
         empty:()=>scheduleEmpty(period.unit||'week',{filtered:layouts.inDays(unfiltered,period.days,zone(),false).length>0,hooks:weekHooks,published:!draftData}),
         open:(kind,id,siblings)=>{const s=kind==='session'&&session(id),p=kind==='person'&&rows('people').find(x=>x.id===id);if(s)weekHooks.details(s);else if(p)personDetails(p);else if(kind==='person')openDetails({kind,id},{siblings});else if(kind==='day')openDay(id,siblings);},
@@ -6209,10 +6287,10 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   }else if(useGrid()){
     if(peopleBand){const band=await peopleBand;if(mySerial!==renderSerial)return;viewPanel.append(...band);}
     const covering=schedView==='coverage',rows=covering?coverRows:rowsNow();
-    const body=scheduleGrid(sctx(),visibleData,applyFilters(visibleData.shifts,scheduleCatalogues),period.days,{rows:rows==='duty'?'type':rows,columns:covering?coverColumns:gridColumns,group:covering?'none':groupNow(),subgroup:covering?'none':gridSubgroup,cells:!covering&&cellsNow()==='codes'?'codes':'counts',...(seeksPeople?{find:searchText}:{})},viewDays.week_start??ws,weekHooks,viewDays.time_window);
+    const body=scheduleGrid(sctx(),drawnData,applyFilters(drawnData.shifts,scheduleCatalogues),period.days,{rows:rows==='duty'?'type':rows,columns:covering?coverColumns:gridColumns,group:covering?'none':groupNow(),subgroup:covering?'none':gridSubgroup,cells:!covering&&cellsNow()==='codes'?'codes':'counts',...(seeksPeople?{find:searchText}:{})},viewDays.week_start??ws,weekHooks,viewDays.time_window);
     viewPanel.append(draftData?plannerPanels(sctx(),visibleData,period,weekHooks,nav,el('div',{class:'wk-layout'},el('div',{class:'wk-content'},body))).root:el('div',{class:'wk'},nav,body));
   }else if(schedView==='day'&&!phone){
-    const drawn=dayTimeline(sctx(),visibleData,applyFilters(visibleData.shifts,scheduleCatalogues),period,()=>{},weekHooks,readOnly,nav,viewDays.time_window);dayChanges=drawn.changes;
+    const drawn=dayTimeline(sctx(),drawnData,applyFilters(drawnData.shifts,scheduleCatalogues),period,()=>{},weekHooks,readOnly,nav,viewDays.time_window);dayChanges=drawn.changes;
     viewPanel.append(draftData?plannerPanels(sctx(),visibleData,period,weekHooks,nav,el('div',{class:'wk-layout'},el('div',{class:'wk-content'},drawn.root))).root:drawn.root);
   }else{
     if(weekView.groupBy!=='none'&&!SESSION_GROUPS.includes(weekView.groupBy))weekView.groupBy='service';  // the Week grid groups sessions only
@@ -6226,7 +6304,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     }
     const [layout,range]=({week:['week','week'],month:['week','month'],day:['week','day'],people:['person','2weeks'],coverage:['coverage','week'],list:['list','month']} as Record<string,[string,PlanRange]>)[schedView];
     planMode=layout;planRange=range;
-    scheduleView(sctx(),viewPanel,visibleData,filters,layout,range,0,p=>go(stepAnchor(rangeNow(),planDay,p,viewDays.days)),weekHooks,period,Object.values(schedFilters).some(v=>v.length)||!!schedConditions||!seeksPeople&&!!schedSearch&&(!!searchText.trim()||!!schedSearch.reference));
+    scheduleView(sctx(),viewPanel,drawnData,filters,layout,range,0,p=>go(stepAnchor(rangeNow(),planDay,p,viewDays.days)),weekHooks,period,Object.values(schedFilters).some(v=>v.length)||!!schedConditions||!seeksPeople&&!!schedSearch&&(!!searchText.trim()||!!schedSearch.reference));
     // The renderer's own period strip is replaced by the one navigator (with Today).
     const own=[...viewPanel.querySelectorAll<HTMLElement>('.wk-nav')].at(-1);if(own)own.replaceWith(nav);else viewPanel.prepend(nav);
   }
@@ -6258,9 +6336,9 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   }
   // Print or export › Layout and the HTML file draw these same sessions as their own table, whatever view is on screen.
   if(weekView.forPrint&&schedView!=='year'&&!(failed&&!draftData)){
-    const printCtx=sctx();
-    exportSchedule=buildPrintData(printCtx,{...visibleData,shifts:filterShifts(visibleData.shifts,printCtx.catalogues,filters)},{
-      mode:'week',days:period.days,weekStart:viewDays.week_start??ws,label:labelNow(),proposal:draftData?proposal:null,tallies:planner&&weekHooks.tallies,checks:weekHooks.checks,marks:!scope.hidePlanningBadges,fresh:paperFresh});
+    const printCtx=sctx(),on=(days:string[])=>buildPrintData(printCtx,{...visibleData,shifts:filterShifts(visibleData.shifts,printCtx.catalogues,filters)},{
+      mode:'week',days,weekStart:viewDays.week_start??ws,label:labelNow(),proposal:draftData?proposal:null,tallies:planner&&weekHooks.tallies,checks:weekHooks.checks,marks:!scope.hidePlanningBadges,fresh:paperFresh});
+    exportSchedule=on(period.days);paperSessions=days=>on(days).sessions;
   }
   const opt=(key:string,label:string)=>({key,label});
   // Each level's own order (group_sort) and Collapse all / Expand all over the heads drawn (the toolbar's Group).
@@ -6527,11 +6605,14 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const liveFooter=noDraft&&liveUnavailable&&!scope.hidePlanningBadges&&schedView!=='year'&&!(failed&&!draftData)
     ?liveCoverageFooterPill(publishedChecks):rulesNote&&noDraft&&!scope.hidePlanningBadges
     ?el('span',{class:'health-pill warn',role:'status','data-ctip':rulesNote},icon('alert'),el('span',{class:'label'},'Some rules not known')):'';
+  // Last in the footer: where the room ends the count stays, and this goes behind "+1".
+  const asPublished=!liveFooter&&noDraft&&!publishedChecks&&liveCheck?.coverage.length&&schedView!=='year'
+    ?el('span',{class:'health-pill','data-ctip':'Open and covered places as they were when the schedule was published'},icon('history'),el('span',{class:'label'},'At publication')):'';
   const unitPerson=scope.ownOnly?me?.person_id:(schedFilters.person_ids?.length===1?schedFilters.person_ids[0]:null);
   target.append(footerStatus(rotaHealth||publishedHealth,liveFooter,!scope.hidePlanningBadges&&attention>0?el('span',{class:'health-pill warn'},icon('alert'),el('span',{class:'num'},String(attention)),el('span',{class:'label'},` day${attention>1?'s':''} need${attention>1?'':'s'} attention`)):'',
     el('span',{class:'muted footer-total'},schedView==='year'||failed&&!draftData?'':(scope.footerUnit==='duty'?plural(live.length,'duty','duties'):plural(live.length,'session'))+' in view'),
     schedView==='year'||failed&&!draftData||!unitPerson?'':sessionUnitsBadge(live,unitPerson),
-    dayChanges?el('span',{class:'muted footer-total'},plural(dayChanges,'change')+' from published'):''));
+    dayChanges?el('span',{class:'muted footer-total'},plural(dayChanges,'change')+' from published'):'',asPublished));
   // Refresh an already-open session details dock in place when a live update or live coverage read redraws the Schedule.
   // Never replace an unsaved form, a coordinator's published-change sub-step, or a panel under an open dialog or popover.
   const openDockBody=mySerial===renderSerial?document.querySelector<HTMLElement>('.dock-panel .dock-body[data-session-dock]'):null;
@@ -6746,9 +6827,10 @@ function liveCoverageState(layer:ScheduleLayer|null,enabled:boolean):{evaluation
     :{evaluation:publishedLive.outcome.data,unavailable:null,rulesNote:publishedLive.rulesNote};
 }
 function liveCoverageBanner(layer:ScheduleLayer,error:unknown,publishedChecks:boolean):HTMLElement{
-  const banner=unavailableNote('live coverage',error,{
+  const what=publishedChecks?'live coverage':'the staffing at publication';
+  const banner=unavailableNote(what,error,{
     retry:()=>void loadLiveCoverage(layer,true),
-    what:'live coverage',
+    what,
     after:publishedChecks?PUBLICATION_CHECK+'.':'Showing duties as published.',
     compact:true,
     stale:true,
@@ -6771,8 +6853,8 @@ function labelHistoricalHealth(pills:HTMLElement):HTMLElement{
   return pills;
 }
 function liveCoverageFooterPill(publishedChecks:boolean):HTMLElement{
-  const text=publishedChecks?'At publication · live coverage unavailable':'Live coverage unavailable';
-  const tip=publishedChecks?PUBLICATION_CHECK+'; live coverage is unavailable':'Live coverage is unavailable';
+  const text=publishedChecks?'At publication · live coverage unavailable':'Staffing unavailable';
+  const tip=publishedChecks?PUBLICATION_CHECK+'; live coverage is unavailable':'The staffing at publication is unavailable';
   return el('span',{class:'health-pill warn live-coverage-status',role:'status','data-ctip':tip},
     icon('alert'),el('span',{class:'label'},text));
 }
@@ -6845,7 +6927,7 @@ function exportView(){
   // The List's own columns (shown, order, wrap, widths) as they are: Adjust › Columns changes them for this export alone.
   const list=holdTableState('planner-list');
   // The days asked for (the range, within the chosen dates) and those drawn (without the weekdays the view hides).
-  const asked=()=>clipDays(periodFor(rangeNow(),planDay,viewDays.week_start??ws,viewDays.days).days,exportSpan);
+  const asked=()=>askedDays(planDay,ws);
   const copy=()=>{const {sessions,...page}=scheduleExport!();
     return {sessions,page:{...page,view:document.getElementById('schedule-view')!.cloneNode(true) as HTMLElement,days:{asked:asked(),shown:periodNow(planDay,ws).days},weekStart:viewDays.week_start??ws}};};
   // Drawn for paper: every person in a month's cells, every row of the List.
@@ -7110,7 +7192,7 @@ async function overlapDialog(data:WorkspaceData){
   const shown=formDialog(o.conflict?'These days already have a published rota':'Other drafts cover these days',`${w.name} · ${range(w.starts_on,w.ends_on).join(' ')}`,form=>{
     const choice=o.conflict&&editable?overlapChoice(o,zone(),()=>{relabel(submit,choice!.verb('Use these dates'));}):null;
     if(choice)form.append(choice.root);else if(o.conflict)form.append(note('A coordinator chooses how this draft fits before it is published.','info'));
-    for(const d of o.drafts){const b=button('Compare',()=>{(form.closest('dialog') as HTMLDialogElement|null)?.remove();compareId=d.id;layerMode='side';void redraw();},'secondary small');
+    for(const d of o.drafts){const b=button('Compare',()=>{const at=form.closest('dialog');if(at)closeDialog(at);compareId=d.id;layerMode='side';void redraw();},'secondary small');
       const row=el('div',{class:'rc-issue span-2'},icon('layers'),el('span',{class:'issue-text'},el('strong',{},d.name),el('small',{},`${d.status==='draft'?'Draft':d.status==='submitted'?statusLabel('submitted'):'Approved'} · `,dateUnits(range(d.overlap.starts_on,d.overlap.ends_on)))),b);
       // A duplicate draft goes from here, as from Rota tools (its message carries Undo).
       if(editable&&d.status==='draft')row.append(button('Discard draft',async()=>{const r=(await rotaMeta(d.id)).workspace;
@@ -7174,7 +7256,12 @@ function closedSessionReview(data:WorkspaceData,start:string,end:string):HTMLEle
  *  safety rules, each with a reason (D3); the approver reads those reasons and decides them, with a reason of their own.
  *  Returns what the command adds and whether it may go ahead; `changed` runs when that changes. */
 function rotaReviewSummary(form:HTMLElement,data:WorkspaceData,{o,fix,now}:Awaited<ReturnType<typeof readRotaReview>>,mode:'submit'|'publish'|'approve',opt:{gaps?:boolean;changed?:()=>void}={}){
-  const w=data.workspace,close=()=>(form.closest('dialog') as HTMLDialogElement|null)?.remove(),s=fix.summary;
+  const w=data.workspace,s=fix.summary;
+  // What is entered here waits while something else is opened from it (kept_answers.ts); decisions are about this very
+  // revision, check, gaps and published rotas.
+  const answers=`${mode}:${w.id}`,given=JSON.stringify([w.revision,data.current_fingerprint,fix.fingerprint,fix.causes.filter(c=>c.level==='must').map(c=>[c.id,c.evidence_hash]),
+    o.starts_on,o.ends_on,o.publications.map(p=>p.id)]),close=()=>closeKeeping(form,answers,given);
+  queueMicrotask(()=>giveBack(form,answers,given));
   const must=fix.causes.filter(c=>c.level==='must'),hooks={...fixHooks(w.id,data),act:undefined};
   const sessions=data.shifts.filter(x=>!x.cancelled&&!x.context).length,prerequisite=mode==='submit'?s.submission_issue:null;
   const item=(k:string,v:string,tone='')=>el('div',{class:'summary-item '+tone},el('span',{},k),el('strong',{},v));
@@ -7201,7 +7288,7 @@ function rotaReviewSummary(form:HTMLElement,data:WorkspaceData,{o,fix,now}:Await
   }
   if(prerequisite)form.append(el('div',{class:'span-2 issues-cta'},note(prerequisite.message,'warning'),formButton('Add session',()=>{close();shiftForm(ctx(),data);},'secondary small')));
   if(replaced)form.append(note(`Replaces ${replaced.name} from ${formatDate(w.starts_on,zone())}. ${replaced.name} stays in force until then.`,'info'));
-  const state={ack:false,blocked:()=>!!prerequisite||mode!=='publish'&&mode!=='approve'&&must.length>0&&!state.ack,
+  const state={ack:false,close,blocked:()=>!!prerequisite||mode!=='publish'&&mode!=='approve'&&must.length>0&&!state.ack,
     payload:():Record<string,unknown>=>({}),gaps:0,label:()=>''};
   // Approving: every rota adjustment and every gap the coordinator acknowledged, each with its justification; the
   // approver approves them with the rota, or rejects single items, which returns the rota to its coordinator (maintenance).
@@ -7249,12 +7336,13 @@ function rotaReviewSummary(form:HTMLElement,data:WorkspaceData,{o,fix,now}:Await
   const reasons=new Map<string,HTMLTextAreaElement>(),gateKey=legend('Key'),keyed={...hooks,key:gateKey};  // the rows' level marks
   const rows=must.map(c=>{
     if(!ackable)return fixRow(c,keyed,{extra:some&&!c.acknowledgeable&&!c.safety?el('p',{class:'gap-safety'},icon('shield'),'Can’t be acknowledged'):''});
-    const id=`gap-${c.id}`,input=el('textarea',{id,rows:2,maxlength:500,placeholder:'Required'}) as HTMLTextAreaElement;reasons.set(c.id,input);
+    const id=`gap-${c.id}`,input=el('textarea',{id,rows:2,maxlength:500,placeholder:'Required','data-answer':id}) as HTMLTextAreaElement;reasons.set(c.id,input);
     const field=el('div',{class:'gap-reason'},el('label',{for:id},'Why submit with this gap'),input);field.hidden=true;
     return fixRow(c,keyed,{extra:field});});
   const box=ackable?check('Submit with these gaps acknowledged',!!opt.gaps):null;
   const sync=()=>{state.ack=!!box?.input.checked;for(const li of rows)li.querySelector<HTMLElement>('.gap-reason')?.toggleAttribute('hidden',!state.ack);
     for(const t of reasons.values())t.required=state.ack;opt.changed?.();};
+  if(box)box.input.dataset.answer='gaps';
   box?.input.addEventListener('change',sync);
   state.gaps=must.length;
   state.payload=()=>{if(!state.ack)return {};const list=[...reasons].map(([cause_id,t])=>({cause_id,reason:t.value.trim()}));
@@ -7367,12 +7455,12 @@ async function publishDialog(data:WorkspaceData,opt:{gaps?:boolean}={},resumed?:
     const choice=o.conflict?overlapChoice(o,zone(),()=>relabel(submit(),choice!.verb(approved?'Publish':'Submit'))):null;
     const competing=o.drafts.map(d=>({d,discard:approved&&permits(CAPABILITY.COORDINATOR)&&d.status==='draft'?check(`Discard ${d.name} after publishing`,false):null}));
     if(choice||competing.length){const box=el('fieldset',{class:'form-section span-2'},el('legend',{},'Changed since you started'));
-      if(choice)box.append(choice.root);
-      for(const {d,discard} of competing){const b=button('Compare',()=>{(form.closest('dialog') as HTMLDialogElement|null)?.remove();compareId=d.id;layerMode='side';void redraw();},'secondary small');
+      if(choice){box.append(choice.root);for(const n of choice.root.querySelectorAll<HTMLInputElement>('input'))n.dataset.answer='fit:'+(n.type==='radio'?n.value:'date');}
+      for(const {d,discard} of competing){if(discard)discard.input.dataset.answer='discard:'+JSON.stringify([d.id,d.name,d.starts_on,d.ends_on]);const b=button('Compare',()=>{review.close();compareId=d.id;layerMode='side';void redraw();},'secondary small');
         box.append(el('div',{class:'rc-issue'},icon('layers'),el('span',{class:'issue-text'},el('strong',{},`${o.drafts.length===1?'Another draft covers':`${o.drafts.length} drafts cover`} these days`),el('small',{},`${d.name} · ${d.status==='draft'?'Draft':d.status==='submitted'?statusLabel('submitted'):'Approved'}`)),b),...(discard?[discard.wrap]:[]));}
       form.append(box);}
     // ME-25: a note, not a decision; a submit note is shown to the approver.
-    const reason=area(approved?'Note (optional)':'Note for the approver (optional)','',2);reason.input.maxLength=500;reason.wrap.classList.add('span-2');
+    const reason=area(approved?'Note (optional)':'Note for the approver (optional)','',2);reason.input.maxLength=500;reason.wrap.classList.add('span-2');reason.input.dataset.answer='note';
     form.append(reason.wrap);
     const submit=()=>form.closest('dialog')?.querySelector<HTMLButtonElement>('button[type=submit]')||el('button');
     // SW-12: the long save says what it does and, past 3 s, for how long (loading.ts busy).
@@ -8088,7 +8176,7 @@ function drawShortFocus(main:HTMLElement){
 }
 document.addEventListener('keydown',e=>{
   if(e.defaultPrevented||e.ctrlKey||e.metaKey||e.altKey||(e.target as HTMLElement)?.closest?.('input,textarea,select,[contenteditable=true],dialog'))return;
-  if(causeFocus){
+  if(causeFocus&&view==='schedule'){
     const k=e.key.toLowerCase(),f=causeFocus;
     if(k==='j'||k==='k'){e.preventDefault();focusCause(f.id,f.causes,(f.at+(k==='j'?1:-1)+f.causes.length)%f.causes.length);}
     else if(e.key==='Escape'&&document.querySelector('.cause-bar')){e.preventDefault();causeFocus=null;const m=document.getElementById('main');if(m)drawCauseFocus(m);}
@@ -9394,9 +9482,9 @@ function ruleStemFor(p:Row,people:Map<string,string>){
   const parts=n.replace(/\d{4}-\d{2}(-\d{2})?/g,'').split(/\s+[·\-–]\s+|^\s*[·\-–]\s*|\s*[·\-–]\s*$/).map(x=>x.trim()).filter(Boolean);
   const out=parts.join(' · ');return out?out[0].toUpperCase()+out.slice(1):String(p.name);}
 const ruleFamilyFor=(p:Row,people:Map<string,string>)=>`${p.definition.rule.kind}|${ruleStemFor(p,people).toLocaleLowerCase()}`;
-/** A work phone as a dial link; several office extensions stay separate links (never one long number). */
-const dial=(value:unknown)=>{const v=String(value||'').trim();return v?el('a',{href:'tel:'+v.replace(/[^+\d]/g,'')},v):el('span',{class:'muted'},'—');};
-const extensions=(value:unknown)=>{const parts=String(value||'').split(/\s*[-,;/]\s*/).filter(Boolean);return parts.length?el('span',{},...parts.map((n,i)=>el('span',{},i?' / ':'',dial(n)))):dial('');};
+/** A phone or extension with its dial links; several office extensions stay separate links (never one long number). */
+const dial=(p:Row,field:'work_phone'|'work_extension')=>{const parts=contactLinks(p.contacts as VisibleContact[]|undefined,field,p[field]);
+  return parts.length?el('span',{},...parts.map(({value,target},i)=>el('span',{},i?' / ':'',target?el('a',{href:target},value):value))):el('span',{class:'muted'},'—');};
 /** People = the department directory and, for those who manage them, ranks, eligibility and skills: one list whose
  * columns and actions follow the role. Staff read contacts from /api/directory (they have no catalogues). */
 async function peoplePage(target:HTMLElement){
@@ -9420,19 +9508,19 @@ async function peoplePage(target:HTMLElement){
     cred&&!manager&&desk?formButton('Authorise eligibility',()=>relationshipForm(ctx(),'eligibility'),'primary'):null,cred&&desk?formButton('Authorise programme',()=>programmeEligibilityForm(ctx()),'secondary'):null));
   // Everything a row needs, worked out once per person per As of day: each record list is grouped by person in one pass.
   const byPerson=(kind:string)=>{const m=new Map<string,Row[]>();for(const r of rows(kind)){const l=m.get(r.person_id);if(l)l.push(r);else m.set(r.person_id,[r]);}return m;};
-  const eligibleOf=byPerson('eligibilities'),grantsOf=byPerson('grants'),ranksOf=byPerson('memberships'),programmesOf=byPerson('programme_memberships');
+  const eligibleOf=byPerson('eligibilities'),grantsOf=byPerson('grants'),ranksOf=byPerson('memberships');
   const infoFor=(day:string)=>{
-    const on=day||departmentToday(),current=(r:Row)=>!r.withdrawn&&activeOn(r,on);
+    const on=day||departmentToday(),current=(r:Row)=>!r.withdrawn&&activeOn(r,on),placed=day?placedOn(catalogues,day):null;
     return new Map(people.map(p=>{
       // Current rank and programmes are the server's (packages/domain/people.py: the department's local day, the same
       // dated facts as rules), so Home's "without a rank" count and this column agree.
-      // Another day: the dated memberships themselves, on that day.
-      const ranks:string[]=day?(ranksOf.get(p.id)||[]).filter(current).map(r=>String(r.category_id)):p.current_category_ids||[];
+      // Another day: the same rule over the dated records (dated_facts.ts), as on a duty's card.
+      const then=placed?.(p),ranks:string[]=then?then.ranks:p.current_category_ids||[];
       // Department membership on that day (today included): the dated memberships every list role holds, never a
       // field added to the role-safe people projection. Today is departmentToday(), the server's day for the same
       // instant (tests/test_client_department_today.py).
       const member=(ranksOf.get(p.id)||[]).some(current);
-      const programmes:string[]=day?(programmesOf.get(p.id)||[]).filter(current).map(r=>String(r.programme_id)):p.current_programme_ids||[];
+      const programmes:string[]=then?then.programmes:p.current_programme_ids||[];
       const services=[...new Set((eligibleOf.get(p.id)||[]).filter(current).map(r=>String(r.service_id)))];
       const skills=(grantsOf.get(p.id)||[]).filter(current).map(r=>String(r.capability_id));
       // What blocks scheduling (warning) or is missing from the record (neutral): the "Details to review" filter.
@@ -9446,7 +9534,7 @@ async function peoplePage(target:HTMLElement){
   };
   let info=infoFor(peopleDay);
   const activeDay=()=>peopleDay||departmentToday();
-  let awayPeople:Set<string>|null=null,awayDay='',awayLoading=false;
+  let awayPeople:Set<string>|null=null,awayDay='',awayLoading=false,awayFailed:unknown=null;
   const supFor=(day:string)=>{
     if(!full)return (_p:Row)=>false;
     const on=day||departmentToday();
@@ -9476,7 +9564,7 @@ async function peoplePage(target:HTMLElement){
     };
   };
   let isSup=supFor(peopleDay);
-  const syncDay=()=>{const day=tableAsOf(listState);if(day===peopleDay)return false;peopleDay=day;info=infoFor(day);isSup=supFor(day);awayPeople=null;awayDay='';return true;};
+  const syncDay=()=>{const day=tableAsOf(listState);if(day===peopleDay)return false;peopleDay=day;info=infoFor(day);isSup=supFor(day);awayPeople=null;awayDay='';awayFailed=null;return true;};
   const of=(p:Row)=>{syncDay();return info.get(p.id)!;};
   const membershipLabel=(p:Row)=>of(p).member?'Current member':'No current membership';
   // Rows stay one line (pillList): the first chips, then "+N" with the whole list; Wrap this column shows them all.
@@ -9541,8 +9629,8 @@ async function peoplePage(target:HTMLElement){
     // The recorded title only: the rank is its own column (P-02).
     {key:'title',label:'Title',text:p=>String(p.title??''),facet:p=>String(p.title??''),cell:p=>p.title||none()},
     {key:'section',label:'Section',field:'directory_section',text:sectionLabel,facet:sectionLabel,cell:p=>sectionLabel(p)||none()},
-    {key:'phone',label:phoneLabel,field:'work_phone',text:p=>String(p.work_phone||''),cell:p=>dial(p.work_phone)},
-    {key:'ext',label:extLabel,field:'work_extension',text:p=>String(p.work_extension||''),cell:p=>extensions(p.work_extension)},
+    {key:'phone',label:phoneLabel,field:'work_phone',text:p=>String(p.work_phone||''),cell:p=>dial(p,'work_phone')},
+    {key:'ext',label:extLabel,field:'work_extension',text:p=>String(p.work_extension||''),cell:p=>dial(p,'work_extension')},
     ...extraContacts,
   ];
   // Columns follow the role: contacts for everyone; ranks, eligibility and skills for planners; what a credentialer authorises.
@@ -9556,7 +9644,7 @@ async function peoplePage(target:HTMLElement){
     syncDay();
     const on=activeDay();
     if(!canSeeAway||(awayPeople&&awayDay===on)||awayLoading)return;
-    awayLoading=true;awayDay=on;
+    awayLoading=true;awayDay=on;awayFailed=null;
     const end=addDays(on,1);
     const readAll=async()=>{
       const first=await get<TimelineResponse>(`/api/timeline?start=${on}&end=${end}&layers=&bucket=day&limit=200`);
@@ -9564,25 +9652,25 @@ async function peoplePage(target:HTMLElement){
       while(next.has_more){next=await get<TimelineResponse>(`/api/timeline?start=${on}&end=${end}&layers=&bucket=day&limit=200&offset=${next.offset+next.people.length}`);all.push(...next.people);}
       return new Set(all.filter(tp=>(tp.segments||[]).some(g=>!!awayOf(g))).map(tp=>tp.id));
     };
-    void readAll().then(set=>{if(awayDay===on)awayPeople=set;awayLoading=false;if(alive(table.root))table.refresh();},()=>{awayLoading=false;if(alive(table.root))table.refresh();});
+    void readAll().then(set=>{if(awayDay===on)awayPeople=set;awayLoading=false;if(alive(table.root))table.refresh();},e=>{if(awayDay===on)awayFailed=e;awayLoading=false;if(alive(table.root))table.refresh();});
   };
-  let linkedPeople:Set<string>|null=null,accessLoading=false;
+  let linkedPeople:Set<string>|null=null,accessLoading=false,accessFailed:unknown=null;
   const loadAccountLinks=()=>{
     if(!canSeeAccountInvite||linkedPeople||accessLoading)return;
-    accessLoading=true;
+    accessLoading=true;accessFailed=null;
     void get<{identities:Row[]}>('/api/access').then(r=>{
       linkedPeople=new Set((r.identities||[]).map(i=>i.person_id).filter(Boolean).map(String));
       accessLoading=false;if(alive(table.root))table.refresh();
-    },()=>{accessLoading=false;if(alive(table.root))table.refresh();});
+    },e=>{accessFailed=e;accessLoading=false;if(alive(table.root))table.refresh();});
   };
   const isSupervisorOrLead=(p:Row)=>{syncDay();return isSup(p);};
   const peoplePresets=[
     ...(timeline?[{label:'Where is everyone',definition:{layout:'timeline' as const,group:'rank',filters:{status:['Active']},
       timeline:{one_line:true,zoom:'year' as const,bar_label:'short' as const,hidden:['short'],density:'comfortable' as const}}}]:[]),
     ...(full?[{label:'Active staff by rank',definition:{layout:'table' as const,group:'rank',filters:{status:['Active']}}}]:[]),
-    ...(canSeeAway?[{label:'Currently away',definition:{layout:'table' as const,filters:{status:['Active']}},onApply:loadAway,where:(p:Row)=>p.active!==false&&(awayPeople?awayPeople.has(p.id):false)}]:[]),
+    ...(canSeeAway?[{label:'Currently away',definition:{layout:'table' as const,filters:{status:['Active']}},onApply:loadAway,failed:()=>awayFailed?readFailed('who is away',awayFailed,()=>{loadAway();table.refresh();}):null,where:(p:Row)=>{syncDay();if(awayDay!==activeDay())loadAway();return p.active!==false&&!!awayPeople?.has(p.id);}}]:[]),
     ...(full?[{label:'Supervisors and team leads',definition:{layout:'table' as const,filters:{status:['Active']}},where:isSupervisorOrLead}]:[]),
-    ...(canSeeAccountInvite?[{label:'Needs account invite',definition:{layout:'table' as const,filters:{status:['Active']}},onApply:loadAccountLinks,where:(p:Row)=>p.active!==false&&(linkedPeople?!linkedPeople.has(p.id):false)}]:[]),
+    ...(canSeeAccountInvite?[{label:'Needs account invite',definition:{layout:'table' as const,filters:{status:['Active']}},onApply:loadAccountLinks,failed:()=>accessFailed?readFailed('who has an account',accessFailed,()=>{loadAccountLinks();table.refresh();}):null,where:(p:Row)=>p.active!==false&&(linkedPeople?!linkedPeople.has(p.id):false)}]:[]),
   ];
   // SW3-D-25: rows are named by the person's name; the name column's text also holds every alias (for search).
   const table=dataTable<Row>({id:'people',noun:['person','people'],rows:people,rowId:p=>p.id,rowLabel:p=>String(p.display_name||''),...(full?{collection:'people',afterChange:()=>refresh(),asOf:()=>{if(syncDay())queueMicrotask(()=>{if(alive(table.root))table.fieldsChanged();});return false;}}:{}),
@@ -11264,7 +11352,7 @@ async function exportsPage(target:HTMLElement){
   if(subscription&&full)page.append(subscription);
   // An account that is nobody's own has no duties to subscribe to: said here, with who can link it.
   if(!me?.person_id)page.append(el('section',{class:'panel subscription-unlinked'},el('h2',{class:'panel-title'},'Personal calendar subscription'),
-    el('p',{class:'muted'},'Account not linked to a person',helpButton('About linking your account',EXPORTS_UNLINKED_LINE,'page-info')),...(linkBtn?[el('div',{class:'actions'},linkBtn)]:[])));
+    el('p',{class:'muted field-head'},'Account not linked to a person',helpButton('About linking your account',EXPORTS_UNLINKED_LINE,'page-info')),...(linkBtn?[el('div',{class:'actions'},linkBtn)]:[])));
 }
 /** Subscribe once: a private link your calendar app refreshes, so amendments and swaps appear by themselves.
  *  Two rows once subscribed (I-21): the calendar apps, then the link with Copy and a ⋯ menu; replacing or stopping the
@@ -13485,9 +13573,11 @@ async function readNote(n:Row):Promise<boolean>{
 }
 /** Open what a notification is about (and mark it read). */
 async function openNote(n:Row){
-  if(!noteRead(n))await readNote(n);
+  // Its receipt goes on its own: waiting for it could take somebody off the page they moved to meanwhile.
+  if(!noteRead(n))void readNote(n).then(read=>{if(!read)return;void loadNavBadges(true);if(view==='inbox')void refresh(true);});
   if(n.kind===COVER_ALERT_EVENT_ID||n.kind===DUTY_REMINDER_EVENT_ID){
-    const current=await alertNotification(new URL('/n/'+n.id,location.origin));
+    const from=location.hash,current=await alertNotification(new URL('/n/'+n.id,location.origin));
+    if(location.hash!==from)return;
     if(current)openNoteTarget(current as Row);else navigate('inbox');
     return;
   }
@@ -14418,6 +14508,7 @@ function selfApprovedPanel(){
 // nor what the roles are (onPulse).
 let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false;
 window.addEventListener('session-expired',e=>{const code=(e as CustomEvent).detail?.code;
+  refusedSession=sessionKey();
   // Revoked access starts over; an ended session keeps the page for the same account (maintenance).
   if(!me||signingOutNow())return;
   const over=code==='ACCESS_REVOKED'||code==='FORBIDDEN',who=recoveryAccountKey(me),covers=!resuming();
@@ -14966,10 +15057,10 @@ function payWhenFree(){if(payTimer)return;
   payTimer=window.setInterval(()=>{if(!me||!redrawOwed||!behind.size){stop();return;}
     if(readerBusy()||plannerEditingNow()||polling||booting||again.paused())return;  // its last read failed: after the pause (read_again.ts)
     stop();void (deferredPulse?onPulse(deferredPulse):refresh(true)).catch(reportError);},150);}
-/** Whether the page on screen shows what a live change touched (paths[view].live, .liveIds). */
+/** Whether the page on screen shows what a live change touched (paths[view].live, .liveFor, .liveIds). */
 function liveNeeds(c:LiveChange){
-  const route=paths[view]||paths.home,ids=route.liveIds?.()[c.scope];
-  return c.scope!=='jobs'&&route.live.includes(c.scope)&&(!c.id||!ids||ids.includes(c.id)||c.scope==='workspace'&&newRota(c.id));
+  const route=paths[view]||paths.home,ids=route.liveIds?.()[c.scope],readers=route.liveFor?.[c.scope];
+  return c.scope!=='jobs'&&route.live.includes(c.scope)&&(!readers||permits(...readers))&&(!c.id||!ids||ids.includes(c.id)||c.scope==='workspace'&&newRota(c.id));
 }
 /** A rota this page never listed: a new one may cover the open rota's days (its footer counts them). Once per rota: one
  *  this person may not see is never listed, and its edits must not redraw the open rota each time. */

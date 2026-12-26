@@ -1184,7 +1184,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       panel.append(el('div',{class:'popover-section'},el('span',{class:'popover-label'},'Draw a line for'),el('div',{class:'audience-conditions'},c.root),
         el('small',{class:'muted'},`Up to ${TREND_LINES} lines; everyone chosen is in the table.`)),
         el('div',{class:'popover-section fx-pop-actions'},button('Furthest from share',()=>{close();change({trend_who:null});},'ghost small'),button('Apply',()=>{close();change({trend_who:c.read()});},'primary small')));},
-      {label:'People to draw',placement:'below'}));
+      {label:'People to draw',placement:'below',edits:true}));
     const title=planner?`${measureLabel(d.metric)} per person by month`:`Your ${measureLabel(d.metric).toLowerCase()} by month`;
     const hasMonths=all.some(r=>Object.keys(r.months||{}).length>0);
     const h=el('div',{class:'fx-head'},el('h2',{},title),chosen&&hasMonths&&all.length>rows.length?el('small',{class:'muted'},`Highest ${rows.length} of ${all.length}`):'',planner?el('div',{class:'fx-head-tools'},who):'');
@@ -1218,7 +1218,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       const b=el('button',{type:'button',class:'button secondary small',...popup('dialog')},icon('people'),el('span',{class:'label truncate'},`${text}: ${conditionsText(view[which],labelFor)||'everyone'}`));
       b.addEventListener('click',()=>popover(b,(panel,close)=>{const c=conditionBuilder(fields,view[which]||null);panel.classList.add('fx-filter-pop');
         panel.append(el('div',{class:'popover-section'},el('span',{class:'popover-label'},text),el('div',{class:'audience-conditions'},c.root)),
-          el('div',{class:'popover-section fx-pop-actions'},button('Everyone',()=>{close();change({[which]:null});},'ghost small'),button('Apply',()=>{close();change({[which]:c.read()});},'primary small')));},{label:text,placement:'below'}));
+          el('div',{class:'popover-section fx-pop-actions'},button('Everyone',()=>{close();change({[which]:null});},'ghost small'),button('Apply',()=>{close();change({[which]:c.read()});},'primary small')));},{label:text,placement:'below',edits:true}));
       return b;};
     const pairing=select('Together means',[{value:'present',label:'On the same session'},{value:'supervised',label:'Named supervisor'}],view.pairing);
     pairing.input.addEventListener('change',()=>change({pairing:pairing.input.value as View['pairing']}));

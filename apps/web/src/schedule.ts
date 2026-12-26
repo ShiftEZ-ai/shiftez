@@ -3,12 +3,12 @@
  *  reuse the planner renderers unchanged. */
 import {type Legend,grants,type Capability,announce,el,icon,legend,LEGEND_ORDER,legendMark,markOrder,markTag,button,note,badge,empty,unlinkedEmpty,withIcon,formatDate,formatTime,formatDay,timeZoneLabel,toLocal,labelOf,plural,hoverCard,typeColour,statusLabel,type IconName} from './dom.js';
 import {displayName,distinctNames,fullNameOf,paperLabels} from './person_label.js';
-import {get,keptRead,pageReadSignal,request,serverNow} from './api.js';
+import {get,keptRead,keptAnswers,pageReadSignal,request,serverNow} from './api.js';
 import {addDays,touchesDay,isWeekend,rangeWords,awayOn,findingsNow,outOfDate,checkOver,checkWords,waitingWords,waitsForCheck} from './planner_logic.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import type {DateSetMarker} from './types.js';
 import {AVAILABILITY_RANGE_MAX_DAYS,type AvailabilityList,type PublishedScheduleSource,type ScheduleWindow} from './generated.js';
-import {periodNav,dutyColour,ownDutyNotice,weekView,showPairs,teamLayout,groupWay,drawnPeople,colourRule,coverOf,markWeekend,type WeekHooks,waitMark} from './planner_week.js';
+import {periodNav,dutyColour,ownDutyNotice,weekView,showPairs,teamLayout,groupWay,drawnPeople,colourRule,coverOf,markWeekend,uncountedNote,type WeekHooks,waitMark} from './planner_week.js';
 import {dutyCode,propertiesOf,itemParts,itemNodes,itemWords,ITEM_DRAWS,type PropKey} from './schedule_item.js';
 import {personPill} from './person_pill.js';
 import {issueGlyph} from './issue_marker.js';
@@ -245,15 +245,19 @@ export const chunkStarts=(days:string[],chunk:'week'|'month',weekStart:number)=>
 export const sessionPieces=(start:string,end:string,max:number)=>{const out:[string,string][]=[];
   for(let a=start;a<end;a=addDays(a,max))out.push([a,[addDays(a,max),end].sort()[0]]);return out;};
 
-const LEAVE_READS={cap:1,scopes:['availability','catalogue','access','settings']} as const;
+/** Leave is no part of a draft: an edit of one never reads it again. Four, so that going back a week, or opening a day,
+ *  finds what was read. */
+const LEAVE_READS={cap:4,scopes:['availability','catalogue','access','settings'],pastDraftEdits:true} as const;
 /** One shared leave read for the drawn days. Large export ranges use the same bounded pieces as session reads. Kept per
  *  reader and leave display setting: the server discloses a type as both allow (leave_disclosure.py), so an account
  *  whose setting changed reads again before any live change forgets the kept reply. */
 export function scheduleLeave(me:Me,start:string,end:string,source:DutyRevisions){
-  const key=JSON.stringify([me.identity_id,me.person_id,me.department.id,me.roles,me.department.leave_reason_display,me.organisation.timezone,
+  const reader=JSON.stringify([me.identity_id,me.person_id,me.department.id,me.roles,me.department.leave_reason_display,me.organisation.timezone,
     Math.max(me.organisation.input_revision,source.current_input_revision),
-    Math.max(me.organisation.availability_revision,source.current_availability_revision),start,end]);
-  return keptRead(key,()=>{
+    Math.max(me.organisation.availability_revision,source.current_availability_revision)])+'|';
+  // What was read under another setting or revision goes at once: it is never asked for again.
+  const held=keptAnswers(LEAVE_READS);for(const k of [...held.keys()])if(!k.startsWith(reader))held.delete(k);
+  return keptRead(`${reader}${start}|${end}`,()=>{
     const reads=sessionPieces(start,end,AVAILABILITY_RANGE_MAX_DAYS).map(([start,end])=>
       request<AvailabilityList>('/api/availability?'+new URLSearchParams({start,end}),{signal:pageReadSignal()}));
     return reads.length===1?reads[0]:Promise.all(reads).then(parts=>({
@@ -322,7 +326,9 @@ export function scheduleEmptyWords(unit:string,o:EmptyOptions):{kind:'filtered'|
   // A draft read by someone who does not edit it (an auditor) simply has no sessions here.
   return {kind:'none',title:o.published?`Nothing published ${where}`:`No sessions ${where}`,line:''};
 }
+/** On paper it says what is missing and offers nothing to press. */
 export function scheduleEmpty(unit:string,o:EmptyOptions):HTMLElement{
+  if(weekView.forPrint)o={...o,hooks:{mine:o.hooks?.mine,unlinked:o.hooks?.unlinked}};
   const h=o.hooks,w=scheduleEmptyWords(unit,o);
   switch(w.kind){
     case 'filtered':return empty(w.title,w.line,h?.onShowAll?button('Show all',h.onShowAll,'secondary'):null,'filter');
@@ -562,7 +568,10 @@ export function dayTimeline(ctx:Context,data:WorkspaceData,visible:Row[],period:
   // Open places as every grid counts them (planner_week coverOf), whoever is away included. A gap with every place filled
   // (a missing team lead, skill or supervisor) is -1: short, but with no open place to fill.
   const cover=coverOf(data),gapOf=(s:Row)=>{const c=cover.get(s.id);return c?.basic||(c?.gap?-1:0);};
-  const shifts=visible.filter(s=>touchesDay(s,day,zone)&&(!weekView.onlyOpen||gapOf(s)||waitsForCheck(data.workspace,s))&&(!window||minute(s.end)>clock(window.start)&&minute(s.start)<clock(window.end))).sort((a,b)=>String(a.start).localeCompare(String(b.start)));
+  const kept=visible.filter(s=>touchesDay(s,day,zone)&&(!weekView.onlyOpen||gapOf(s)||waitsForCheck(data.workspace,s))),drawn=window?kept.filter(s=>minute(s.end)>clock(window.start)&&minute(s.start)<clock(window.end)):kept;
+  // A night that began the day before is that day's.
+  weekView.outside=window?kept.filter(s=>!s.context&&minute(s.start)>=0&&!drawn.includes(s)).map(s=>String(s.id)):null;
+  const shifts=drawn.sort((a,b)=>String(a.start).localeCompare(String(b.start)));
   const viewName=hooks.name===displayName?(weekView.forPrint?paperLabels:distinctNames)(shifts.flatMap(s=>((s.participants||[]) as Row[]).flatMap(p=>[
     people.get(String(p.person_id)),
     p.supervisor_person_id?people.get(String(p.supervisor_person_id)):undefined,
@@ -621,7 +630,7 @@ export function dayTimeline(ctx:Context,data:WorkspaceData,visible:Row[],period:
       const parts=itemParts(ctx,s,'',zone,props,{only:words}),time=parts.find(x=>x.key==='time'),said=itemWords(parts.filter(x=>x!==time&&x.key!=='duty'));  // the name says both
       const text=itemNodes(parts.filter(x=>x!==time),key,()=>'sd-part');
       const who0=on('people')&&!(boxed.length&&!rest.length&&!hidden)?[el('span',{class:'sd-part','data-part':'people'},who)]:[];
-      text.splice(peopleAfter(parts.filter(x=>x!==time)),0,...who0);
+      if(s.uncounted_people)who0.push(uncountedNote(key,s.uncounted_people));text.splice(peopleAfter(parts.filter(x=>x!==time)),0,...who0);
       const shownWords=[text.map(n=>n.textContent||'').filter(Boolean).join(' · '),time?.text].filter(Boolean).join(' ')||s.type_snapshot.name;
       const unshown=[s.type_snapshot.name,...(time?[]:[`${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`]),...said,...(on('people')?[fullWho]:[])].filter(x=>!shownWords.includes(x));
       const bar=el('button',{type:'button',class:`sd-bar${layer==='draft'?' draft':''}${overlay?' half'+(layer==='draft'?' lower':''):''}${s.cancelled?' cancelled':''}`,

@@ -84,7 +84,7 @@ function loadSentences(onLoad?:()=>void){
   if(saidKey===k){if(onLoad&&said===null)onSentences=onLoad;return;}
   saidKey=k;said=null;conflicts=[];overlaps=new Map();onSentences=onLoad||null;
   rotaSentences(dataNow.workspace.id,k).then(reply=>{if(saidKey!==k)return;said=new Map((reply.rules??[]).map(r=>[r.rule_id,r]));
-    const all=reply.conflicts??[];overlaps=ownOverlaps(all);conflicts=all.filter(c=>c.rule_ids[0]!==c.rule_ids[1]);
+    const all=reply.conflicts??[];overlaps=ownOverlaps(all);conflicts=all.filter(c=>c.kind==='cannot_be_met'||c.rule_ids[0]!==c.rule_ids[1]);
     const done=onSentences;onSentences=null;
     if(refill)refill();else if(pinned)drawPanel();done?.();},
     ()=>{if(saidKey===k){saidKey='';onSentences=null;  // the rows keep the client's sentence; the next draw asks again
@@ -378,6 +378,8 @@ let selecting=false;
 /** Whether a click should add to the selection: a modifier, or Select mode while a selection is open. */
 /** Whether a session is in the open selection (its ring where the view's own marking does not reach, e.g. a popover). */
 export const sessionSelected=(id:string)=>selectionOf().some(t=>t.kind==='session'&&t.shift===id);
+/** Whether the rules panel is open on this rota: what is pressed is chosen for it. */
+export const ruleTargetOpen=()=>!!pinned&&!!dataNow&&pinned.workspace===dataNow.workspace.id;
 export const addsToSelection=(e:MouseEvent|KeyboardEvent)=>e.ctrlKey||e.metaKey||e.shiftKey||(selecting&&!!selectionOf().length);
 /** A session added to (or taken from) the selection: a modifier-click on anything of it in a cell, or a tap in Select
  *  mode. A plain click still opens the session panel, where it is staffed. */
@@ -919,10 +921,11 @@ export function personBindingWords(told:ExplainedRule|undefined,personId:string|
   return {text:stop(b.sentence),why:stop(b.reason),number:b.number,lines,winning_line_id:b.winning_line_id};
 }
 /** One rule's overlapping lines (the server's conflicts naming the same rule twice, one per pair of lines): per rule,
- *  each line once with its department-wide number. They are that rule's row, never rows of their own. */
+ *  each line once with its department-wide number. They are that rule's row, never rows of their own. (Lines that cannot
+ *  be met together are a conflict row: "the strictest binds" would be wrong of them.) */
 export function ownOverlaps(cs:Conflict[]):Map<string,Map<string,number>>{
   const out=new Map<string,Map<string,number>>();
-  for(const c of cs)if(c.rule_ids[0]===c.rule_ids[1]){const m=out.get(c.rule_ids[0])||new Map<string,number>();
+  for(const c of cs)if(c.kind!=='cannot_be_met'&&c.rule_ids[0]===c.rule_ids[1]){const m=out.get(c.rule_ids[0])||new Map<string,number>();
     c.line_ids.forEach((id,n)=>m.set(id,c.line_refs[n]));out.set(c.rule_ids[0],m);}
   return out;
 }
@@ -950,9 +953,9 @@ function conflictRow(c:Conflict,key:Legend,both:()=>void):HTMLElement{
   const li=el('li',{class:'rk-row err rk-conflict'+(open?' open':''),'data-rk-conflict':c.conflict_id},head);
   if(open){const refs=c.line_refs,n=c.reach.sessions_count;
     li.append(el('div',{class:'rk-detail',id},
-      ...(refs.length===2?[el('p',{},`Lines #${refs[0]} and #${refs[1]}.`)]:[]),
+      ...(c.kind!=='cannot_be_met'&&refs.length===2?[el('p',{},`Lines #${refs[0]} and #${refs[1]}.`)]:[]),
       ...(n?[el('p',{},`${plural(n,'session')} ${n===1?'is':'are'} affected.`)]:[]),
-      el('div',{class:'rk-acts'},button('Open both',both,'primary small'))));}
+      el('div',{class:'rk-acts'},button(c.rule_ids[0]===c.rule_ids[1]?'Open the rule':'Open both',both,'primary small'))));}
   return li;
 }
 /** The safety lock, said in words to a screen reader and entered in the key as drawn. */

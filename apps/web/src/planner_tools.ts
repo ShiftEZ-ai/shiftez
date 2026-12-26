@@ -11,7 +11,7 @@ import {selectSearch} from './picker.js';
 import type {Row,WorkspaceData} from './types.js';
 import {ABSENT_WORD,type Command,type PlannerViewDefinition} from './generated.js';
 import {personPill} from './person_pill.js';
-import {plannerPanels,weekGrid,dayAgenda,sessionItems,weekLayoutNow,weekView,showPairs,teamLayout,drawnPeople,periodNav,periodTitle,dutyColour,coverOf,openPlaces,type WeekHooks,markWeekend,waitMark} from './planner_week.js';
+import {plannerPanels,weekGrid,dayAgenda,sessionItems,weekLayoutNow,weekView,showPairs,teamLayout,drawnPeople,periodNav,periodTitle,dutyColour,coverOf,openPlaces,type WeekHooks,markWeekend,uncountedNote,waitMark} from './planner_week.js';
 import {dataTable,type Column} from './table_view.js';
 import {workbenchOn} from './wb_switch.js';
 import {teamParts,teamGroups} from './planner_teams.js';
@@ -30,8 +30,8 @@ import {issueGlyph,SEVERITY_WORDS} from './issue_marker.js';
 function describe(ctx:Context,shift:Row|null){
   if(!shift)return 'No session';
   const zone=ctx.me.organisation.timezone;
-  const people=shift.participants.map((p:Row)=>fullNameOf(ctx.catalogues.people.find(person=>person.id===p.person_id))).join(', ')||'Unstaffed';
-  return `${shift.type_snapshot.name} · ${formatDate(shift.start,zone)} ${formatTime(shift.start,zone)} → ${formatDate(shift.end,zone)} ${formatTime(shift.end,zone)} · ${people} · ${shift.cancelled?'Closed · '+(shift.cancellation_reason||'Reason not recorded'):'Open'} · ${shift.locked?'Locked':'Unlocked'}`;
+  const people=shift.participants.flatMap((p:Row,i:number)=>[i?', ':'',bidi(fullNameOf(ctx.catalogues.people.find(person=>person.id===p.person_id)))]);
+  return el('span',{},bidi(shift.type_snapshot.name),` · ${formatDate(shift.start,zone)} ${formatTime(shift.start,zone)} → ${formatDate(shift.end,zone)} ${formatTime(shift.end,zone)} · `,...(people.length?people:['Unstaffed']),` · ${shift.cancelled?'Closed · '+(shift.cancellation_reason||'Reason not recorded'):'Open'} · ${shift.locked?'Locked':'Unlocked'}`);
 }
 
 function impactTable(ctx:Context,changes:Row[]){
@@ -117,12 +117,12 @@ export function moveAssignmentDialog(ctx:Context,data:WorkspaceData,assignmentId
   const personName=fullNameOf((ctx.catalogues.people||[]).find(p=>p.id===seat.person_id));
   const zone=ctx.me.organisation.timezone;
   const sourcePlace=labelOf((ctx.catalogues.locations||[]).find(l=>l.id===source.location_id));
-  const fromLine=`${personName} · ${formatDay(source.start,zone)} · ${source.type_snapshot.name} ${formatTime(source.start,zone)}–${formatTime(source.end,zone)}${sourcePlace?' · '+sourcePlace:''}`;
+  const fromLine=[bidi(personName),` · ${formatDay(source.start,zone)} · `,bidi(source.type_snapshot.name),` ${formatTime(source.start,zone)}–${formatTime(source.end,zone)}`,...(sourcePlace?[' · ',bidi(sourcePlace)]:[])];
   if(targetShiftId&&!choices.some(c=>c.value===targetShiftId)){
     notify('This session no longer has an available place.','warning');return;
   }
   showDialog(`Move ${personName}`,'',(body,close,tryClose,onClose)=>formInto(body,close,tryClose,form=>{
-    const from=el('div',{class:'field span-2'},el('span',{class:'field-label'},'From'),el('strong',{},fromLine));
+    const from=el('div',{class:'field span-2'},el('span',{class:'field-label'},'From'),el('strong',{},...fromLine));
     const target=select('Move to session',choices,targetShiftId);
     target.wrap.classList.add('span-2');
     const reason=area('Change reason','',2);reason.input.maxLength=500;
@@ -325,10 +325,12 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
       for(const id of new Set(ids))findingsOf.set(id,[...findingsOf.get(id)||[],f]);
     }
     const absentOf=(s:Row)=>absentFrom(s,data.workspace.status,findingsOf.get(s.id)||[]);
+    // An error counts for every session it names, also for those it only shares (a handover, a quota): none of them is "Covered".
+    const failed=(s:Row)=>(findingsOf.get(s.id)||[]).some(f=>f.severity==='error');
     const facts=scheduleFacts(data,zone);
     const current=!!v&&week.fresh!==false,coverRows=(s:Row)=>coverageRowsOf(data.workspace,s.id);
     const coverage=(s:Row)=>coverageProjection(coverRows(s),findingsOf.get(s.id)||[],current&&!old.has(String(s.id)));
-    const found=(s:Row)=>s.cancelled?'Closed':sessionNow(s,absentOf(s))||(week.checks===false?ownDutyCoverage(coverRows(s),current):!v?'Unknown':(c=>old.has(String(s.id))&&!errs.has(s.id)?c.headcount?coverageText(c):'':errs.has(s.id)&&!c.headcount&&!c.qualification?LEVEL_WORDS.must:coverageText(c))(coverage(s)));
+    const found=(s:Row)=>s.cancelled?'Closed':sessionNow(s,absentOf(s))||(week.checks===false?ownDutyCoverage(coverRows(s),current):!v?'Unknown':(c=>old.has(String(s.id))&&!failed(s)?c.headcount?coverageText(c):'':failed(s)&&!c.headcount&&!c.qualification?LEVEL_WORDS.must:coverageText(c))(coverage(s)));
     // Changed since the check: said beside whatever is known without it, so the row never looks fine.
     const waits=(s:Row)=>old.has(String(s.id))&&!s.cancelled&&week.checks!==false?checkWords(data.workspace):'',status=(s:Row)=>[found(s),waits(s)].filter(Boolean).join(WAITS);
     // One state is named, the worst; what else is wrong with the session is counted after it. A gap counts once: the open
@@ -377,7 +379,7 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
       {key:'duty',label:'Duty',text:s=>s.type_snapshot.name,facet:s=>s.type_snapshot.name,cell:s=>el('span',{class:'lane-name'},hue(el('span',{class:`lane-dot duty-${dutyColour(s)}`,'aria-hidden':'true'}),s),el('span',{class:'truncate'},s.type_snapshot.name))},
       {key:'place',label:'Place',text:place,facet:place,cell:place},
       {key:'service',label:'Service',text:s=>services(s).join(' '),facet:services,cell:s=>services(s).join(', ')},
-      {key:'people',label:'People',text:s=>who(s).filter(Boolean).join(' '),sort:s=>s.participants.length,cell:s=>el('div',{},s.participants.length?pillList(pills(s),{label:['person','people'],shown:3,rest:{count:drawnPeople(s).hidden.length,open:()=>week?.details(s)},counts:pillCounts(s)}):el('span',{class:'muted'},'No one yet'),usualAbsenceWords(s)?el('small',{class:'muted'},usualAbsenceWords(s)):'')},
+      {key:'people',label:'People',text:s=>who(s).filter(Boolean).join(' '),sort:s=>s.participants.length,cell:s=>el('div',{},s.participants.length?pillList(pills(s),{label:['person','people'],shown:3,rest:{count:drawnPeople(s).hidden.length,open:()=>week?.details(s)},counts:pillCounts(s)}):el('span',{class:'muted'},'No one yet'),usualAbsenceWords(s)?el('small',{class:'muted'},usualAbsenceWords(s)):'',s.uncounted_people?uncountedNote(key,s.uncounted_people):'')},
       {key:'status',label:'Status',text:state,facet:status,cell:s=>s.locked?el('span',{class:'tag-row'},badge(state(s),toneOf(state(s))),badge('Locked')):badge(state(s),toneOf(state(s)))},
       ...(workbenchOn('schedule')?listNumbers(data,week.fresh):[]),
     ];

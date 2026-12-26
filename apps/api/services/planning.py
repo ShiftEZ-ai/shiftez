@@ -1,4 +1,5 @@
 import copy
+from collections import defaultdict
 from contextlib import nullcontext
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace
@@ -21,7 +22,7 @@ from packages.domain.date_sets import DateSetRangeError
 from packages.domain.rule_map import (ADJUSTABLE, adjustable, adjusted_rule, adjusted_rules,
                                       scoped_adjusted_rule, weakens_safety)
 from packages.domain.validation_scope import ASSIGNMENT_FIELDS
-from packages.domain.assignment_override import assignment_reason_allowed, ZERO_LIMIT_FINDING_CODES
+from packages.domain.assignment_override import assignment_reason_allowed, retained_override_reason, ZERO_LIMIT_FINDING_CODES
 
 from apps.api import input_changes, models as m, snapshots
 from apps.api.db import require_compatible_formats
@@ -1681,20 +1682,23 @@ def edit_delta(before, workspace, changed_rows, removed_shift_ids, previous_vali
     if not current_fingerprint or not touched_shifts and not touched_people:
         return None
 
-    old_findings = {issue_key(row): row for row in (previous_validation or {}).get('findings', [])}
-    new_findings = {issue_key(row): row for row in (validation or {}).get('findings', [])}
+    def by_issue(check):
+        # One issue can have several findings: a duty too close to two others has two gaps from the same moment.
+        rows = defaultdict(list)
+        for row in (check or {}).get('findings', []):
+            rows[issue_key(row)].append(row)
+        return rows
+    old_findings, new_findings = by_issue(previous_validation), by_issue(validation)
 
     # A structural edit can change a rest/weekly/pooled finding on a neighbouring
     # session without changing that session row.  Include every finding whose
     # stable issue key or evidence changed, so the client replaces the complete
     # finding scope and can remove resolved rows as well as add new ones.
     for key in set(old_findings) | set(new_findings):
-        old, new = old_findings.get(key), new_findings.get(key)
+        old, new = old_findings.get(key, []), new_findings.get(key, [])
         if old == new or without_finding_keys(old) == without_finding_keys(new):
             continue
-        for finding in (old, new):
-            if not finding:
-                continue
+        for finding in (*old, *new):
             if finding.get('shift_id'):
                 touched_shifts.add(finding['shift_id'])
             if finding.get('person_id'):
@@ -1724,8 +1728,7 @@ def edit_delta(before, workspace, changed_rows, removed_shift_ids, previous_vali
         detail = row.get('detail') or {}
         return bool(touched_shifts.intersection(detail.get('affected_shift_ids') or []))
 
-    findings = [row for key, row in new_findings.items()
-                if finding_touched(row)]
+    findings = [row for row in (validation or {}).get('findings', []) if finding_touched(row)]
     coverage = [row for row in all_coverage if row.get('shift_id') in touched_shifts]
 
     old_quota = before_check.get('quota_report')
@@ -2157,9 +2160,9 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
         provenance = ({key: getattr(prior, key) for key in s.AssignmentSource.model_fields} if unchanged
                       else assignment_source(actor, source))
         # A reason was typed for these times: a duty that moves, also with its recurring pattern, needs its own.
-        retained = (prior and prior.id not in carried
-                    and (aware(prior.start), aware(prior.end)) == (participant.start, participant.end))
-        provenance['override_reason'] = reason if participant.person_id in needs_reason else prior.override_reason if retained else None
+        provenance['override_reason'] = (
+            reason if participant.person_id in needs_reason else None if prior and prior.id in carried
+            else retained_override_reason(previous, participant.person_id, participant.start, participant.end))
         # Keep the actual row only when both normalized content and the resulting provenance are unchanged.
         if prior and all(
             (aware(field) if key in {'start', 'end', 'source_at'} and field is not None else field)
@@ -3095,9 +3098,9 @@ def _edited_session(actor, prior, value, ids):
             continue
         source = ({key: old[key] for key in s.AssignmentSource.model_fields} if same else
                   json_value(assignment_source(actor, 'manual')))
-        kept = old is not None and (old['start'], old['end']) == (prior['start'], prior['end'])
         people.append({'id': ids[participant.person_id], 'created_at': None, 'revision': 1, 'shift_id': prior['id'],
-                       **fields, **source, 'override_reason': old['override_reason'] if kept else None})
+                       **fields, **source, 'override_reason': retained_override_reason(
+                           previous, participant.person_id, prior['start'], prior['end'])})
     return {**prior, 'revision': prior['revision'] + 1, 'series_modified': prior['series_modified'] or bool(prior['series_id']),
             'participants': sorted(people, key=lambda p: p['person_id'])}
 
@@ -4572,12 +4575,13 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         rule_changes = recorded(compare(db, workspace, checked=used_rules(acquired['policies'])))
         focus = set(acquired['focus_ids'])
         own = [row for row in acquired['shifts'] if row['id'] in focus]
-        from .published_changes import change_list, draft_changes, materialize_absences, on_published
+        from .carried_changes import waiting
+        from .published_changes import change_list, materialize_absences, on_published
         change_row = change_list(db, workspace.base_publication_id) if workspace.base_publication_id else None
         preparation = db.info.get('_planning_preparation')
         if preparation is not None and not preparation['replay']:
-            if not draft_changes(change_row):
-                # Unsent changes need successor checks later in this handler; ordinary publication has no more pure work.
+            if not waiting(change_row, workspace.id):
+                # Waiting changes need successor checks later in this handler; ordinary publication has no more pure work.
                 from .planning_preparation import RollbackPreparation
                 raise RollbackPreparation()
         workspace.validation = checked

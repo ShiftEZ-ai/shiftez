@@ -15,10 +15,12 @@ NOTE = 'Note for the approver (optional)'  # the submit note, labelled for its r
 
 
 def end_sessions(h, page):
-    """Ends the browser's session only: the harness's own API sessions (h.detail) stay signed in."""
+    """Ends the browser's session only: the harness's own API sessions (h.detail) stay signed in. Its last activity is set
+    too: a newer one, noted once a minute beside the session (session_activity.py), would keep it alive."""
     token = next(c['value'] for c in page.context.cookies() if c['name'] == 'rota_session')
     with h.app.state.engine.begin() as db:
-        db.execute(update(Session).where(Session.token_hash == digest(token)).values(expires_at=now() - timedelta(minutes=1)))
+        db.execute(update(Session).where(Session.token_hash == digest(token)).values(
+            expires_at=now() - timedelta(minutes=1), last_active_at=now()))
 
 
 def submit_typed(page, h, w, typed):

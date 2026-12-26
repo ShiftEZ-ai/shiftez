@@ -37,9 +37,9 @@ const {countFields}=await mod('rule_catalogue.js'),{RULE_CATALOGUE_V2}=await mod
 const entry=RULE_CATALOGUE_V2.find(e=>e.id==='workload_limit');
 const shown=(editable,dates)=>{const box=document.createElement('div');
   box.append(countFields(entry,{id:'l1',numbers:{max:{value:40}},measure:'scheduled_hours',period:{kind:'calendar_week',...dates}},editable,[]));
-  let n=box.querySelectorAll('input').find(x=>x.getAttribute('placeholder')&&!['number','search'].includes(x.getAttribute('type')));
+  const n=box.querySelectorAll('input').find(x=>x.getAttribute('placeholder')&&!['number','search'].includes(x.getAttribute('type')));
   assert.ok(n,'a date field is drawn');
-  for(;n&&n!==box;n=n.parentNode)if(n.hidden)return false;return true;};
+  return !n.closest('[hidden]');};
 assert.equal(shown(true,{}),true);
 assert.equal(shown(false,{}),false);
 assert.equal(shown(false,{starts_on:'2030-01-06'}),true);

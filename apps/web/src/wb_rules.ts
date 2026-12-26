@@ -188,7 +188,7 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
       const issues=toSettle(e),clash=!list.safe(e)&&!!ownClashes(list,e).length,settled=[issues?`${issues} to settle`:'',clash?'lines apply together':''].filter(Boolean).join(', '),changes=list.changes(e),fault=list.fault(e)||(list.unexplained(e)?'Cannot be put in words':''),on=list.on(e),count=list.lines(e).length;
       // The name begins with what is shown, in its order (WCAG 2.5.3): the rule, then its number or numbers here.
       const first=settle&&issues>0,said=[first?settled:'',on?'':'off',plural(count,'line'),e.proposed?'waiting for approval':'',changes?`${plural(changes,'change')} not proposed`:'',fault,first?'':settled].filter(Boolean).join(', ');
-      const name=changes?shownName([e.name,changes,first?issues:on?count:'Off'],said):`${e.name}, ${said}`;
+      const name=changes&&!narrow?shownName([e.name,changes,first?issues:on?count:'Off'],said):`${e.name}, ${said}`;
       const b=el('button',{type:'button',class:'wr-item'+(on?'':' is-off'),'data-key':'rule:'+e.id,'data-focus-key':'wr-rule:'+e.id,'data-rule':e.id,'aria-label':name,...(entry?.id===e.id?{'aria-current':'true'}:{}),...(narrow?{'data-tip':name}:{})},
         v.nav.icon||narrow?ruleIcon(e.id):'',...(narrow?[]:[el('span',{class:'wr-item-name'},e.name),' ']),
         e.proposed?el('span',{class:'wr-mark','data-tip':narrow?undefined:WAITING},wbIcon('hourglass',14)):'',changes&&!narrow?badge(String(changes),'info','',{tip:`${plural(changes,'change')} not yet proposed`}):'',changes&&!narrow?' ':'',

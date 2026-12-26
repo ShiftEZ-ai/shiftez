@@ -16,14 +16,19 @@ from apps.api.auth import _local_today, require_role
 from apps.api.errors import Problem, require
 from apps.api.serialization import record
 from apps.api.snapshots import snapshot_hash, workspace_shifts
-from packages.domain.time import aware
 from packages.contracts import schemas as s
-from packages.domain.time import local_stamp
+from packages.domain.time import aware, local_stamp
 from packages.domain.validation import person_active_on
-from . import catalogue, imports, planning
+
+from . import catalogue, former_staff, imports, planning
 from .common import expected, scoped
 from .people import active_people_on
-from .score_check_parser import prepare_score_check_file, parse_score_check_file, person_match_days, ScoreCheckParseError
+from .score_check_parser import (
+    ScoreCheckParseError,
+    parse_score_check_file,
+    person_match_days,
+    prepare_score_check_file,
+)
 
 
 def require_enabled(db, department_id):
@@ -137,6 +142,28 @@ def _corrected(extraction, assignment, *, replace_cell=True):
                      {'suggested_service_id': None, 'suggested_location_id': None})
             candidate[collection].append({label: text, **common, **extra})
     return candidate
+
+
+def _with_period_days(reading, parsed, source, read):
+    """Date a completed AI reading for its file's new period. Everything else the provider read stays as it is.
+
+    A duty the period leaves out takes the day its own cell has in that period, as a grid of day numbers does in another
+    month. Days the earlier period did not cover add the cells the provider has not read.
+    """
+    reading = copy.deepcopy(reading)
+    days = {a['cell_ref']: a['date'] for a in parsed['assignments']}
+    for item in reading['assignments']:
+        if not source.starts_on <= date.fromisoformat(item['date']) < source.ends_on:
+            item['date'] = days.get(item['cell_ref'], item['date'])
+    known = {r['cell_ref'] for kind in ('assignments', 'unparsed') for r in reading[kind]}
+    added = [a for a in parsed['assignments'] if a['cell_ref'] not in known
+             and not (all(read) and read[0] <= date.fromisoformat(a['date']) < read[1])]
+    reading['assignments'] += added
+    for kind, label, key in (('people', 'as_written', 'person'), ('duty_codes', 'code', 'duty_code'),
+                             ('clinics', 'as_written', 'clinic')):
+        missing = {a[key] for a in added} - {r[label] for r in reading[kind]}
+        reading[kind] += [r for r in parsed[kind] if r[label] in missing]
+    return reading
 
 
 def _effective_extraction(source, decisions):
@@ -303,6 +330,15 @@ def _gap_state(db, batch):
             counts[gap['kind']] += 1
             counts['unresolved'] += 1
         gaps.append(gap)
+    # The import keeps what the file said. Matched to a person whose details were removed, it is shown by today's label.
+    matched = [(gap, {gap.get('suggested_target_id'), (gap.get('decision') or {}).get('target_id')} - {None})
+               for gap in gaps if gap['entity_kind'] == 'person']
+    gone = former_staff.left(db, set().union(*(people for _, people in matched)))
+    for gap, people in matched:
+        if name := next((gone[pid] for pid in sorted(people) if pid in gone), None):
+            gap['as_written'] = name
+            if (gap.get('decision') or {}).get('replacement'):
+                gap['decision']['replacement'] = former_staff.emptied(gap['decision']['replacement'], name)
     return gaps, counts, confident
 
 
@@ -471,8 +507,14 @@ def update(db, actor, command, settings):
             extraction['files'][0]['group'] = source.group
             source.extraction = extraction
         if {'starts_on', 'ends_on'} & edit.model_fields_set and source.format in {'csv', 'tsv', 'xlsx'}:
-            source.extraction = parse_score_check_file(source.content, source.file_name, file_ref=source.file_ref,
-                                                       **extraction_context(db, actor, source, dated_people=True))
+            read = [previous['files'][-1][key] or previous[key] for key in ('starts_on', 'ends_on')]
+            covered = all(read) and source.starts_on and read[0] <= source.starts_on and source.ends_on <= read[1]
+            # A completed AI reading already holds every day of a shorter period; the effective extraction filters it.
+            if source.extraction_job_id is None or source.extraction and source.starts_on and not covered:
+                parsed = parse_score_check_file(source.content, source.file_name, file_ref=source.file_ref,
+                                                **extraction_context(db, actor, source, dated_people=True))
+                source.extraction = (parsed if source.extraction_job_id is None else
+                                     _with_period_days(source.extraction, parsed, source, read))
     batch.revision += 1
     if time_only:
         return {**view(db, actor, batch), 'previous_value': previous}

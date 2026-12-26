@@ -10,7 +10,7 @@ import uuid
 
 from apps.api import commands as api_commands
 from packages.contracts import schemas as s
-from .api_reviewed_roles import ADMIN, ALL, APPROVER, CAT_READ, COORD, CRED, INST_ADMIN, OPERATOR, SCHEDULE, TEAM, roles
+from .api_reviewed_roles import ADMIN, ALL, APPROVER, BILLING, CAT_READ, COORD, CRED, INST_ADMIN, OPERATOR, SCHEDULE, TEAM, roles
 from .api_security_support import (
     db_digest,
     enumerate_command_kinds,
@@ -140,6 +140,8 @@ COMMAND_ROLE_EXPECTATIONS: dict[str, frozenset[str]] = {
     **dict.fromkeys(("request.decide", "request.decide_many", "workspace.reopen"), roles("coordinator", "approver", "programme_lead")),
     **dict.fromkeys(("staff_import.apply", "staff_import.preview", "staff_import.undo"), roles("coordinator", "credentialer")),
     **dict.fromkeys(("rotation.request_change", "rotation.swap", "timeline.rotation"), roles("staff", "coordinator", "programme_lead")),
+    "billing.plan.save": OPERATOR,
+    **dict.fromkeys(("billing.plan.choose", "billing.subscription.end", "billing.subscription.resume"), BILLING),
     **dict.fromkeys(("branding.undo", "branding.update"), INST_ADMIN),
     "job.cancel": roles("coordinator", "operator"),
     "bulk.stage": roles("coordinator", "approver", "credentialer", "programme_lead", "operator"),

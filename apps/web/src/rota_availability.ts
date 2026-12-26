@@ -7,7 +7,7 @@ import {leaveShown} from './findings.js';
 import {collectionToolbar,builtinViewItems} from './table_view.js';
 import {working} from './loading.js';
 import {personLink} from './person_label.js';
-import {units,shortDay,plusDays} from './timeline.js';
+import {units,shortDay,plusDays} from './timeline_dates.js';
 import type {TimelinePerson,TimelineResponse,TimelineSegment} from './generated.js';
 
 export type AwayKind='out'|'leave'|'protected'|'away';

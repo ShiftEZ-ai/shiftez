@@ -113,11 +113,12 @@ def test_the_current_label_and_the_general_leave_words(h, request):
             assert bool(kinds) == bool(set(kinds_named(was[name]))) and not (kinds and role == 'auditor'), (role, name)
 
 
-HELPERS = {'with_current_labels', 'checked', 'published_check', 'publication_checks', 'of_run', 'of_job_reply'}
+HELPERS = {'with_current_labels', 'checked', 'published_check', 'publication_checks', 'of_run', 'of_job_reply', 'of_reply'}
 # Who else makes an answer with the helper, and the test that reads it.
 READ_ELSEWHERE = {
     'job_detail': 'test_a_finished_run_and_its_parts', 'job_status': 'test_each_kind_of_job_about_a_rule_for_one_person',
-    'job_reconciliation': 'test_what_changed_since_a_run', 'job_evidence': 'test_a_finished_run_and_its_parts',
+    'job_reconciliation': 'test_what_changed_since_a_run',
+    'job_input_changes': 'test_former_staff_history.test_what_changed_since_a_run_holds_no_removed_details', 'job_evidence': 'test_a_finished_run_and_its_parts',
     'operation': 'test_a_job_in_the_reply_to_a_command', 'receipt_result': 'test_a_job_in_the_reply_to_a_command',
     'pending': 'test_changes_that_are_no_longer_open',
     'download': 'test_former_staff_label.test_published_answers_and_downloads_show_the_current_label',
@@ -167,13 +168,14 @@ def test_no_answer_of_any_route_has_an_earlier_name(h, request, monkeypatch):
             '/api/bulk/rows': {'query': json.dumps({'selection': {'collection': 'people'}, 'limit': 50})}}
     issued = {**ids, 'shift_id': h.detail(made.issued)['shifts'][0]['id']}
     states, found, count = {'draft': made.draft, 'submitted': made.submitted, 'published': made.issued}, set(), 0
+    days = {'draft': '2026-10-12', 'submitted': '2026-10-19', 'published': '2026-10-05'}  # their duty in each rota
     for route, spec in GET_EXPECTATIONS.items():
         roles = [role for role in ('coordinator', 'auditor', 'admin') if spec.expected_status(role) == 200]
-        if route in ('/api/events', '/api/openapi.json', '/api/contracts') or not set(re.findall(r'{(\w+)}', route)) <= {*ids, 'workspace_id'}:
+        if route in ('/api/events', '/api/openapi.json', '/api/contracts') or not set(re.findall(r'{(\w+)}', route)) <= {*ids, 'workspace_id', 'day'}:
             continue
         for role in roles[:2]:
             for state in states if '{workspace_id}' in route else ('',):
-                reply = h.client(role).get(route.format_map({**(issued if state == 'published' else ids), 'workspace_id': states.get(state)}), params={**spec.params, **more.get(route, {}),
+                reply = h.client(role).get(route.format_map({**(issued if state == 'published' else ids), 'workspace_id': states.get(state), 'day': days.get(state)}), params={**spec.params, **more.get(route, {}),
                     **(PERIOD if 'start' in spec.params else {}), **({'other_id': made.issued} if route.endswith('/compare') else {})})
                 count += reply.status_code == 200
                 if FIRST in reply.text:

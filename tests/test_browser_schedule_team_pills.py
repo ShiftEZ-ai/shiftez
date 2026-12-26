@@ -132,8 +132,10 @@ def test_busy_cell_limits_whole_teams_atomically(browser, live_server, h, view):
         # Ten outer items: one three-person team and nine independent people.
         # Every cell says "+N" (DESIGN D8, dom.ts overflowMore); its name says it in full.
         expect(more).to_have_text('+2' if view == 'Week' else '+8')
-        expect(more).to_have_accessible_name('2 more people: show all' if view == 'Week'
-                                             else re.compile(r'^8 more entries on .+: show all$'))
+        # Month's "+8" hides the session itself, so it carries that session's advice: its mark and its name say the same.
+        expect(more).to_have_accessible_name('2 more people: show all' if view == 'Week' else re.compile(
+            r'^8 more entries on .+: show all · Could improve: More people are scheduled than the configured cover places need'))
+        expect(more.locator('.iss-mark.warning')).to_have_count(0 if view == 'Week' else 1)
         more.click()
         scope = grid if view == 'Week' else page.locator('.mo-more')
         full_names(team(scope, session['id']), people[:3])

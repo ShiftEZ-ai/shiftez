@@ -121,7 +121,7 @@ def test_a_new_overtime_fair_share_line_takes_the_catalogue_suggestion(browser, 
         navigate(page, 'home')
         out = page.evaluate("""async () => {
             const {suggestedSettings} = await window.importBundle('rule_catalogue.js');
-            const {RULE_CATALOGUE_V2} = await window.importBundle('generated.js');
+            const {RULE_CATALOGUE_V2} = await window.importBundle('generated_tables.js');
             const e = RULE_CATALOGUE_V2.find(x => x.id === 'fair_share');
             return [suggestedSettings(e, {}, {balance_goal: {metric: 'overtime_hours'}}),
                     suggestedSettings(e, {}, {balance_goal: {metric: 'overtime_duties', period: 'month'}}),

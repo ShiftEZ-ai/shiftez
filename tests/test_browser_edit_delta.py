@@ -194,6 +194,7 @@ def _whole_reads(page, w):
     return seen
 
 
+@pytest.mark.both_looks
 def test_an_edit_and_its_undo_redraw_from_the_delta_without_reading_the_rota(browser, live_server, h):
     w = two_people_week(h, 'Delta edit rota')
     context, page = sign_in(browser, live_server, 'coordinator')
@@ -225,6 +226,7 @@ def test_an_edit_and_its_undo_redraw_from_the_delta_without_reading_the_rota(bro
         context.close()
 
 
+@pytest.mark.both_looks
 def test_a_stale_delta_reads_the_rota_whole(browser, live_server, h):
     w = two_people_week(h, 'Stale delta rota')
     context, page = sign_in(browser, live_server, 'coordinator')

@@ -21,7 +21,7 @@ os.environ.setdefault("ROTA_ENV", "test")  # unset means production (fail safe);
 from packages.domain.time import pin_clock
 TEST_NOW = os.getenv("ROTA_TEST_NOW", "2026-10-03T07:00:00+00:00")
 pin_clock(TEST_NOW)
-from packages.contracts.schemas import INSTALLATION_ADMIN_ROLE
+from packages.contracts.schemas import BILLING_ROLE, INSTALLATION_ADMIN_ROLE
 
 # Integration dependencies are loaded only when a database/API fixture is actually used. This keeps collection and
 # pure unit tests independent of FastAPI, SQLAlchemy, Argon2, the migration CLI and browser seed helpers.
@@ -160,7 +160,7 @@ class Harness:
 
     def client(self, role):
         if role not in self.clients:
-            if role == INSTALLATION_ADMIN_ROLE and role not in self.seed['identities']:
+            if role in {INSTALLATION_ADMIN_ROLE, BILLING_ROLE} and role not in self.seed['identities']:
                 # The role matrices need a pure holder. Historical and last-holder fixtures start without one.
                 from tests.governance_support import identity
                 identity(self, role, [role])
@@ -395,9 +395,18 @@ def branding_editor(h):
     return grant_branding_editor(h)
 
 
+@pytest.fixture
+def schedule_look():
+    """Which look of the Schedule a test opens: 'earlier', or 'default' (what a person gets who chose none: the new one on
+    a computer, the earlier one on a phone). Marked both_looks, a test runs once in each (below)."""
+    return 'earlier'
+
+
 def pytest_generate_tests(metafunc):
     if 'score_check_enabled' in metafunc.fixturenames:
         metafunc.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+    if metafunc.definition.get_closest_marker('both_looks'):
+        metafunc.parametrize('schedule_look', ['default', 'earlier'], ids=['default_look', 'earlier_look'])
 
 
 _INTEGRATION_FIXTURES = {

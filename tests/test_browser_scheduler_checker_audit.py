@@ -16,6 +16,7 @@ from apps.api.services.jobs import create_job
 from apps.worker.main import process_one
 from packages.contracts.schemas import Command
 from packages.domain.cp_sat import generate
+from packages.domain.generation_outcome import generation_outcome
 from .browser_seed import seeded
 from .test_browser import auto_result, wait_run_created, row_action, route_fetch, browser, live_server, navigate, open_rota, open_rule, open_scheduling, planner_tool, sign_in, pause_clock  # noqa: F401
 from .test_browser_cp_sat import cp_server, _joins, _check_after_apply  # noqa: F401
@@ -512,7 +513,7 @@ def test_historical_candidate_stays_read_only_when_its_rota_inputs_change(browse
     ('candidate_with_gaps', True, False, True, False, ''),
     ('candidate_feasible', True, False, False, False, ''),
     ('candidate_feasible', True, True, False, False, 'Proposal ready · a better one may exist'),
-    ('candidate_feasible', True, True, False, True, 'Best proposal for these priorities'),
+    ('candidate_feasible', True, True, False, True, 'OPTIMAL'),  # the status says it, no line repeats it
 ])
 def test_run_details_only_claim_a_schedule_when_the_result_has_a_candidate(browser, cp_server, h, status, validated, valid, diagnostic, proven, wording):
     """Synthetic stored outcome shapes isolate wording; this is not solver qualification."""
@@ -546,6 +547,9 @@ def test_run_details_only_claim_a_schedule_when_the_result_has_a_candidate(brows
                 result['validation']['valid'] = valid
             if not wording:
                 result['additions'], result['removals'] = [], []
+            # What the server says of such a result, not what the real run before it ended with.
+            result.pop('generation_outcome')
+            result['generation_outcome'] = generation_outcome(result)
             route.fulfill(response=response, json=body)
 
         page.route('**/api/jobs/' + latest['id'], outcome)
@@ -564,7 +568,12 @@ def test_run_details_only_claim_a_schedule_when_the_result_has_a_candidate(brows
         expect(dialog).to_be_visible()
         # The words may end with why the search stopped ("… · search time used up": autoschedule_result.ts searchEnded).
         expect(dialog.get_by_text(re.compile(r'^Proposal ready · a better one may exist( · .+)?$'))).to_have_count(int(wording == 'Proposal ready · a better one may exist'))
-        expect(dialog.get_by_text('Best proposal for these priorities', exact=True)).to_have_count(int(wording == 'Best proposal for these priorities'))
+        expect(dialog.get_by_text('Best proposal for these priorities', exact=True)).to_have_count(0)
+        # The solver's own status, said once and as the server words it. It claims a schedule only where there is one.
+        solver = {'requirements_conflict': 'INFEASIBLE'}.get(status, 'UNKNOWN' if not valid or status == 'translation_error' else 'OPTIMAL' if proven else 'FEASIBLE')
+        expect(dialog.get_by_text('Solver status:')).to_have_count(int(status != 'invalid_inputs'))
+        if status != 'invalid_inputs':
+            expect(dialog.locator('.solver-receipt .badge').first).to_have_text(solver)
         expect(dialog).not_to_contain_text('Best schedule')
         if not wording:
             expect(dialog.get_by_role('button', name=re.compile(r'^Apply'))).to_have_count(0)

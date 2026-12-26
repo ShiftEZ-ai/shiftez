@@ -13,7 +13,7 @@ from apps.api.main import create_app
 from apps.api.services import score_check_provider as provider
 from apps.api.settings import quota_policy_limit
 from apps.worker import score_check as worker
-from apps.worker.main import claim_job
+from apps.worker.main import claim_job, claim_pending, switched_off_jobs
 from packages.domain.validation import ENGINE_VERSION
 
 
@@ -144,8 +144,9 @@ def test_disabling_blocks_replays_and_pauses_queued_ai_and_benchmark_jobs(depart
                         revision=source['revision'], key='retained-auto-request', status=404)
     assert refused['error']['code'] == 'SCORE_CHECK_DISABLED'
     assert worker.process_one(h.app.state.engine, h.settings) is False
+    assert claim_pending(h.app.state.engine) is None
     with transaction(h.app.state.engine, write=True) as db:
-        assert claim_job(db) is None
+        assert claim_job(db) is None  # refused under the writer lock too, if it was switched off a moment ago
         assert db.get(m.Job, auto['job']['id']).status == state
         assert db.get(m.ScoreCheckExtractionJob, extraction).state == state
         assert db.scalar(select(func.count()).select_from(m.AiCall)) == 0
@@ -153,12 +154,14 @@ def test_disabling_blocks_replays_and_pauses_queued_ai_and_benchmark_jobs(depart
     ordinary = h.shift(h.workspace('Ordinary planner'))['workspace']
     normal = h.command('coordinator', 'job.create', {'workspace_id': ordinary['id'], 'kind': 'generation'},
                        revision=ordinary['revision'])
+    paused = switched_off_jobs(h.app.state.engine)
+    assert paused == ([auto['job']['id']] if state == 'queued' else [])
     with transaction(h.app.state.engine, write=True) as db:
         if state == 'running':
             # Disabling the feature does not free a lease that a worker can still hold.
-            assert claim_job(db) is None
+            assert claim_job(db, switched_off=paused) is None
             db.get(m.Job, auto['job']['id']).heartbeat_at = m.now() - timedelta(days=1)
-        assert claim_job(db)['id'] == normal['job']['id']
+        assert claim_job(db, switched_off=paused)['id'] == normal['job']['id']
         assert db.get(m.Job, auto['job']['id']).status == state
 
 

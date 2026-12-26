@@ -374,6 +374,20 @@ def _(h, kind):
     return Change('admin', {'version_id': first['version_id'], 'reason': REASON}, second['department'])
 
 
+@case('billing.plan.save', 'billing.subscription.end', 'billing.subscription.resume')
+def _(h, kind):
+    value = {'name': 'Synthetic plan', 'currency': 'SAR', 'interval': 'month', 'price_minor': 50000, 'available': True,
+             'reason': REASON}
+    plan = h.command('operator', 'billing.plan.save', value)['record']
+    if kind == 'billing.plan.save':
+        return Change('operator', {**value, 'price_minor': 60000}, plan)
+    row = h.command('billing', 'billing.plan.choose', {'trial': False, 'subscription_revision': None, 'reason': REASON},
+                    plan['id'], plan['revision'])['subscription']
+    if kind == 'billing.subscription.resume':
+        row = h.command('billing', 'billing.subscription.end', {'reason': REASON}, row['id'], row['revision'])['subscription']
+    return Change('billing', {'reason': REASON}, row)
+
+
 @case('organisation.settings')
 def _(h, _kind):
     from .conftest import grant_branding_editor

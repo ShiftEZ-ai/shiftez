@@ -95,6 +95,35 @@ def test_kept_meeting_has_the_same_cause_and_actions_in_both_result_sections(bro
         context.close()
 
 
+def test_two_sessions_too_many_at_one_place_are_one_entry_and_show_marks_their_whole_cell(browser, cp_server, h):
+    """G12: the two entries read word for word the same, and "Show on schedule" gave only a thin ring on one small pill."""
+    from apps.worker.main import process_one
+
+    kind = h.get('admin', '/api/catalogues')['location_types'][0]['id']
+    room = h.configure('locations', {'name': 'Synthetic single room', 'starts_on': '2020-01-01', 'capacity': 1,
+                                     'location_type_id': kind})['record']['id']
+    rota = h.workspace('One room twice')
+    h.seed['locations'].append(room)
+    for _ in range(2):
+        rota = h.shift(rota, people=[], location=len(h.seed['locations']) - 1)['workspace']
+    context, page = sign_in(browser, cp_server, 'coordinator', route=f"planner/{rota['id']}")
+    try:
+        open_scheduling(page)
+        panel = page.locator('#auto-panel')
+        panel.get_by_role('button', name='Run auto-schedule', exact=True).click()
+        wait_run_created(page)
+        process_one(h.app.state.engine)
+        cards = panel.get_by_role('region', name='Resolve these first').locator('.issue-card')
+        expect(cards).to_have_count(1, timeout=15000)
+        expect(cards.locator('strong').first).to_have_text(re.compile(r' · 2 sessions$'))
+        cards.get_by_role('button', name='Show on schedule', exact=True).click()
+        cell = page.locator('#main .wk-cell:has(.issue-spot)')
+        expect(cell).to_have_count(1)
+        assert cell.evaluate("n => getComputedStyle(n).animationName") == 'issue-cell'
+    finally:
+        context.close()
+
+
 def test_resolve_from_auto_schedule_replace_with_preview_undo_and_remove(browser, cp_server, h):
     from sqlalchemy import select
     from apps.api import models as m

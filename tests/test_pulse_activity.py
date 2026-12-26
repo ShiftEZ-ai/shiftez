@@ -21,6 +21,61 @@ def test_pulse_activity_moves_when_a_rota_changes(h):
     assert before < after_create < h.get('coordinator', '/api/pulse')['activity']
 
 
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_the_look_of_an_open_page_finds_a_directly_run_check_nobody_announced(h, monkeypatch):
+    """The announcement of a check is one message. Without it, the stream's own look has to notice the check, although
+    no revision moved and no job ran it; and it asks the database for no more than before."""
+    import asyncio
+    import json
+    from sqlalchemy import event
+    from starlette.requests import Request
+    from apps.api import live
+    from apps.api.db import bind_organisation, transaction
+    w = h.workspace('Checked rota')
+    w = h.shift(w)['workspace']
+    engine, department = h.app.state.engine, h.seed['department_id']
+    monkeypatch.setattr(live, 'signal', lambda *_, **__: None)
+    monkeypatch.setattr(live, 'changed', lambda *_, **__: None)
+
+    async def at_once(*_):
+        return None
+    monkeypatch.setattr(live, 'wait', at_once)
+
+    async def receive():
+        return {'type': 'http.request', 'body': b'', 'more_body': False}
+
+    async def page():
+        cookie = h.client('approver').cookies['rota_session']
+        endpoint = next(route.endpoint for route in h.app.routes if route.path == '/api/events')
+        response = await endpoint(Request({'type': 'http', 'path': '/api/events',
+                                           'headers': [(b'cookie', f'rota_session={cookie}'.encode())]}, receive))
+        stream = response.body_iterator
+        try:
+            assert await anext(stream) == ': connected\n\n'
+            first = json.loads((await anext(stream)).split('data: ', 1)[1])
+            reply = await asyncio.to_thread(h.lifecycle, w, 'validate')
+            chunk = await asyncio.wait_for(anext(stream), 15)
+            assert chunk.startswith('event: pulse\n')
+            return first, reply, json.loads(chunk.split('data: ', 1)[1])
+        finally:
+            await stream.aclose()
+
+    first, reply, later = asyncio.run(page())
+    assert reply['workspace']['revision'] == w['revision']
+    # The page that asked for the check knows the value from its reply; every other one reads the rota again.
+    assert first['activity'] < later['activity'] == reply['activity'] and not later['changes']
+    statements = []
+    note = lambda *args: statements.append(args[2])
+    with transaction(engine) as db:
+        bind_organisation(db, h.seed['organisation_id'])
+        event.listen(engine, 'before_cursor_execute', note)
+        try:
+            assert live.activity(db, department) == later['activity']
+        finally:
+            event.remove(engine, 'before_cursor_execute', note)
+    assert len(statements) == 1
+
+
 def test_live_updates_stream_the_pulse_to_signed_in_people_only(h):
     import json
     from fastapi.testclient import TestClient

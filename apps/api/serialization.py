@@ -23,7 +23,7 @@ from packages.domain.input_manifest import digest
 
 
 CHECK_SUMMARY = ('valid', 'error_count', 'warning_count', 'evaluated_at', 'fingerprint', 'engine_version', 'scope',
-                 'stale_since', 'stale_shift_ids')
+                 'stale_since', 'stale_shift_ids', 'counted_shift_ids')
 # What the page draws of a score (score.ts: the pill and "Why this score"). The rest, every lost point and rule weight,
 # grows with the rota; it stays on the rota's own check.
 SCORE_SUMMARY = ('score', 'uncapped_score', 'blocking_count', 'publishable', 'gate', 'components', 'why')
@@ -271,6 +271,9 @@ def _finish_record(table, value, row=None):
                 if row.archived_by:
                     from .models import Identity
                     archived_by_name = db.scalar(select(Identity.display_name).where(Identity.id == row.archived_by))
+                if value.get('return_note'):
+                    from .services.former_staff import return_notes
+                    [value['return_note']] = return_notes(db, [value['return_note']])
         value['archived_by_name'] = archived_by_name
         # The durable pre-archive snapshot can contain review/check evidence;
         # expose only lifecycle metadata and keep the full state server-side.

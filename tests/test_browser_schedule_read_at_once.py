@@ -86,12 +86,11 @@ def open_held(browser, live_server, w, *, scheme='light', viewport=DESKTOP):
         context.close()
 
 
-@pytest.mark.parametrize('scheme', ['light', 'dark'])
-def test_whole_rota_facts_wait_and_session_checks_show_the_last_check(browser, live_server, h, scheme):
+def test_whole_rota_facts_wait_and_session_checks_show_the_last_check(browser, live_server, h):
     w, (clean, warned, _) = draft(h, warning=True)
     summary = h.get('coordinator', f"/api/workspaces/{w['id']}/fix-list")['summary']
     assert summary['must'] == 0 and summary['could'] > 0
-    with open_held(browser, live_server, w, scheme=scheme) as (page, view, start, release):
+    with open_held(browser, live_server, w) as (page, view, start, release):
         footer = page.locator('.app-footer')
         expect(footer.locator('.score-pill')).to_have_count(0)
         tools = page.get_by_role('button', name='Rota tools', exact=True)
@@ -156,10 +155,9 @@ def test_next_week_keeps_the_drawn_sessions_until_the_whole_rota_arrives(browser
         release()
         expect(chip(view, second)).to_be_visible()
 
-@pytest.mark.parametrize('scheme', ['light', 'dark'])
-def test_held_writes_explain_the_wait_and_do_not_queue(browser, live_server, h, scheme):
+def test_held_writes_explain_the_wait_and_do_not_queue(browser, live_server, h):
     w, _ = draft(h)
-    with open_held(browser, live_server, w, scheme=scheme) as (page, _, start, release):
+    with open_held(browser, live_server, w) as (page, _, start, release):
         posts = []
         page.on('request', lambda r: posts.append(r) if r.method == 'POST' and urlsplit(r.url).path == '/api/commands' else None)
         submit = page.get_by_role('button', name='Submit for review…', exact=True)
@@ -185,13 +183,12 @@ def submit_dialog(page):
     return page.get_by_role('dialog', name=re.compile(r'^Submit .* for review$'))
 
 
-@pytest.mark.parametrize('scheme', ['light', 'dark'])
-def test_a_bar_redrawn_while_submit_reads_still_holds_every_write(browser, live_server, h, scheme):
+def test_a_bar_redrawn_while_submit_reads_still_holds_every_write(browser, live_server, h):
     """Submit's whole read is held and a live update draws the bar and the week again: a write pressed on the new bar
     waits as one on the old bar does, and nothing it asked runs once the read is let go."""
     w, _ = draft(h)
     moved = [0]
-    with open_held(browser, live_server, w, scheme=scheme) as (page, view, start, release):
+    with open_held(browser, live_server, w) as (page, view, start, release):
         live_pulse(page, 'publication', moved)
         start(page.get_by_role('button', name='Submit for review…', exact=True))
         auto = page.get_by_role('button', name=re.compile(r'^Auto-schedule\b'))
@@ -312,6 +309,7 @@ def test_a_rota_tools_entry_never_replaces_a_submit_nor_opens_later(browser, liv
 
 
 @pytest.mark.parametrize('end', ['dialog', 'failure', 'page left'])
+@pytest.mark.both_looks
 def test_a_write_waits_for_the_second_part_of_a_submit_too(browser, live_server, h, end):
     """The rota is read and Submit still reads its overlaps and Fix list: a write pressed then is held as well, and is
     free again when the Submit ends, in its dialog, in a failure's words, or because the page was left."""
@@ -409,10 +407,9 @@ def test_the_week_keeps_tab_and_arrow_focus(browser, live_server, h, viewport):
         assert focused.evaluate('(node, previous) => node !== previous', before)
 
 
-@pytest.mark.parametrize('scheme', ['light', 'dark'])
-def test_failed_whole_read_keeps_the_week_readable_and_retry_draws_it_whole(browser, live_server, h, scheme):
+def test_failed_whole_read_keeps_the_week_readable_and_retry_draws_it_whole(browser, live_server, h):
     w, (first, _) = draft(h)
-    with open_held(browser, live_server, w, scheme=scheme) as (page, view, start, release):
+    with open_held(browser, live_server, w) as (page, view, start, release):
         start(chip(view, first))
         release(status=503)
         failed = page.locator('.toast.error').filter(has_text='Couldn’t load the whole rota.')

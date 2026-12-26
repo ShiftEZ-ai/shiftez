@@ -4,7 +4,7 @@
  *  the same rules. Every server call goes through scoreCheckApi.ts. */
 import {brand} from './brand.js';
 import {LEVEL_WORDS} from './issue_marker.js';
-import {mustWords} from './fix_list.js';
+import {mustWords} from './fix_facts.js';
 import {el,badge,icon,button,iconButton,withIcon,note,notify,empty,plural,popover,menuItem,field,footerStatus,tabs,showDialog,table,
   formatDay,announce,departmentToday,type Child,type Choice} from './dom.js';
 import {dateValue,lastIncludedDate} from './date_picker.js';
@@ -58,7 +58,7 @@ export function periodChoices(s:Pick<api.ImportSource,'period_start'|'period_end
   return out;
 }
 /** The page's name (its heading, the Schedule's action and command): the product named by its short name. */
-export const scoreCheckTitle=()=>`Compare your rota with ${brand().short_name}`;
+const {scoreCheckTitle}=api;
 /** A side in words: the department's own rota and Rota's, never their draft names. */
 export const sideName=(s:Pick<api.BenchmarkSide,'origin'|'name'>)=>s.origin==='import'?'Your rota':s.origin==='auto'?brand().short_name:s.name;
 /** The answer first, without overclaiming: a winner only when both scores are known, they differ, and the higher one

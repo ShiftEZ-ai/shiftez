@@ -856,7 +856,7 @@ def command(db, actor, command, settings):
             source['participants'].append({
                 'id': command_id(db), 'shift_id': source['id'], 'person_id': value.person_id, 'revision': 1,
                 'created_at': m.now().isoformat(), 'start': source['start'], 'end': source['end'],
-                'fixed': False, 'supervisor_person_id': None, 'team_lead': False, 'overtime': False, 'segments': []})
+                'fixed': False, 'supervisor_person_id': None, 'team_lead': False, 'segments': []})
         seat = next(p for p in source['participants'] if p['person_id'] == value.person_id)
         seat.update(**joining, supervisor_person_id=value.supervisor_person_id)
         require(value.supervisor_person_id is None or trainee_intervals(data, source, seat) and value.supervisor_person_id in {

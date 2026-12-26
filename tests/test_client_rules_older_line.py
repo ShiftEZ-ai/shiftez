@@ -52,7 +52,7 @@ def test_only_those_who_may_propose_it_are_told(screen, role, version, said):  #
 def test_it_names_the_first_of_several_reasons_and_an_unread_one_never_hides_it(screen):  # noqa: F811
     stops = [{'kind': 'max_hours', 'name': 'Night hours', 'reason': 'Not in the catalogue yet: its settings cannot be read'}, {'kind': 'proposal'}]
     got = screen(SAYS, 'coordinator', version=1, reads={'/migration': {'bindings': [], 'blocked': stops}, MANY: NONE})
-    assert got['says'] == WORDS + ' Not possible yet: Night hours: its settings cannot be read (+1 more)'
+    assert got['says'] == WORDS + ' Not possible yet: Night hours: its settings cannot be read, and 1 more'
     assert screen(SAYS, 'coordinator', version=1, unread=True, reads={MANY: NONE})['says'] == WORDS
     assert screen(SAYS, 'coordinator', version=1, reads={'/migration': {'bindings': [], 'blocked': []}, MANY: NONE})['says'] is None
 

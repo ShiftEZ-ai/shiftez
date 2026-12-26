@@ -2,7 +2,7 @@
  *  in ONE reviewed proposal — before → after, the server's proof that behaviour is unchanged, its blockers, and what
  *  each rule becomes. A coordinator or admin proposes; another approver activates; Undo brings the previous rules back
  *  exactly. Nothing here decides equivalence: the page shows what the server previewed and recorded. */
-import {el,button,armed,compact,relabel,confirmAction,empty,formatDate,labelOf,note,notify,plural,popup,ruleFacts,statusBadge,CAPABILITY} from './dom.js';
+import {el,button,armed,compact,relabel,confirmAction,empty,formatDate,labelOf,moreWords,note,notify,plural,popup,ruleFacts,statusBadge,CAPABILITY} from './dom.js';
 import {fullNameOf} from './person_label.js';
 import {get,command,sessionChanged,WITHDRAWN,awaitJob,keptRead,type KeptReadOptions} from './api.js';
 import {skeleton} from './loading.js';
@@ -63,7 +63,7 @@ export function simplifyButton(ctx:Context,refresh:()=>Promise<void>,o:Partial<O
     if(catalogueVersion(ctx)!==1||!PROPOSERS.some(key=>ctx.permits(key)))return '';
     box.append('Older rules: ',button('Simplify rules…',open,'',{class:'link-button',...popup('dialog')}));
     void read.then(async waiting=>{if(waiting)return;const {blocked=[],bindings=[]}=await keptGet<Row>(PLAN_READ);
-      if(blocked.length)box.append(el('span',{class:'muted'},` Not possible yet: ${stopWords(blocked[0])}${blocked.length>1?` (+${blocked.length-1} more)`:''}`));
+      if(blocked.length)box.append(el('span',{class:'muted'},` Not possible yet: ${stopWords(blocked[0])}${blocked.length>1?`, ${moreWords(blocked.length-1)}`:''}`));
       else if(!bindings.length){settled=true;sync();}}).catch(()=>undefined);
     return box;};
   return Object.assign(b,{drafting:(on:boolean)=>{drafting=on;sync();},line});

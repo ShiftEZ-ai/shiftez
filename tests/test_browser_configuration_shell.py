@@ -13,11 +13,11 @@ REGISTRY = "async () => (await window.importBundle('config_kinds.js')).CONFIG_KI
 
 
 def expect_coordinator_sections(page, h):
-    """Match every section to the server's edit permits, keeping settings admin-only."""
+    """Match every section to the server's edit permits, keeping settings admin-only (Email holds their own mailbox)."""
     kinds = page.evaluate(REGISTRY)
     registry = h.get('coordinator', '/api/contracts')['bulk_collections']
     roles = set(h.get('coordinator', '/api/me')['roles'])
-    sections = {'setup', 'scheduling_groups', 'auto_schedule'}
+    sections = {'setup', 'scheduling_groups', 'auto_schedule', 'closures', 'events', 'email'}
     for kind, spec in kinds.items():
         actions = registry.get(kind, {}).get('actions', {})
         edit = next((actions[name] for name in ('edit', 'update', 'update_dates', 'propose') if name in actions), {})

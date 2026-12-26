@@ -203,6 +203,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             if any(sid not in editable and hasattr(x, 'domain') and x.domain.min() == x.domain.max() == 1
                    for (sid, _), x in covered):
                 context_terms.append(Fraction(1))
+            if any(x.domain.min() == 1 for _, x in covered if hasattr(x, 'domain')):
                 kept_weekends.append(covered)
             if target_group:
                 priority_terms.append((Fraction(1), worked, covered))
@@ -274,10 +275,11 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             bound = max(upper, context_actual) if row['comparison'] == 'maximum' else upper
             name = policy_name(policy, data=data, row=row, person_ids=[pid], session_ids=session_ids)
             constraint = model.add(actual >= lower if row['comparison'] == 'minimum' else actual <= bound).with_name(name)
-            if row['comparison'] == 'maximum' and context_actual > upper:
-                # A second duty on a weekend worked already adds no weekend, so the bound allows it, but it would join a
-                # breach that was there before: that breach stays as it is, and the duty goes to somebody else.
-                for x in {id(x): x for covered in kept_weekends for _, x in covered if x.domain.min() < x.domain.max()}.values():
+            if row['comparison'] == 'maximum' and len(kept_weekends) * scale > upper:
+                # Kept work alone is over this limit, which stays as it is (cp_sat.keep_no_worse). A second duty on a
+                # weekend worked already adds no weekend, so no bound stops it, but it would join that breach.
+                for x in {id(x): x for covered in kept_weekends for _, x in covered
+                          if hasattr(x, 'domain') and x.domain.min() < x.domain.max()}.values():
                     model.add(x == 0).with_name(name)
             # An unrelated kept conflict must not turn an impossible selected-window minimum into a proposal.
             if strict_minima is not None and row['comparison'] == 'minimum' and any(

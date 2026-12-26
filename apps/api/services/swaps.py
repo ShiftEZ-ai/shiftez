@@ -1247,7 +1247,7 @@ def automatically_publish(db, row):
         with db.begin_nested():
             return automatic_lifecycle(db, actor, row, "publish")
     except Problem as exc:
-        if result := prepared_again(db, actor, row):
+        if result := with_another_supervisor(db, actor, row):
             return result
         detail = {"code": exc.code, "message": exc.message}
         if isinstance(exc.details, dict) and exc.details.get('stale_approval'):
@@ -1256,7 +1256,7 @@ def automatically_publish(db, row):
         return {}
 
 
-def prepared_again(db, actor, row):
+def with_another_supervisor(db, actor, row):
     """The supervisor named for whoever comes can no longer take them: another one is named, and the change goes back to the
     approver, who sees the new pair. Nothing where that is not the reason, or where nobody else may."""
     workspace = db.get(m.Workspace, row.workspace_id)

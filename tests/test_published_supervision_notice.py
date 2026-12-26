@@ -68,6 +68,7 @@ def test_a_trainee_hears_once_of_each_way_their_supervisor_changes(rota, way, wo
     identity(h, 'trainee_login', ['staff'], trainee)
     h.command('coordinator', 'membership.create', {'person_id': trainee, 'category_id': h.seed['trainee_category'], 'starts_on': '2020-01-01'})
     here, new = colleague(h, 'Fictional colleague'), colleague(h, 'Fictional newcomer', supervises=way == 'replaced by one who may')
+    identity(h, 'colleague_login', ['staff'], here)
     typ = h.configure('assignment_types', {'name': 'Duty with a trainee', 'starts_on': '2020-01-01', 'definition': {
         'requirements': [{'minimum': 1}], 'supervision': {'trainee_category_ids': [h.seed['trainee_category']],
             'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': 2, 'require_pairing': False}}})['record']['id']
@@ -92,10 +93,32 @@ def test_a_trainee_hears_once_of_each_way_their_supervisor_changes(rota, way, wo
     seats = next(shift for shift in h.detail(taken_back['workspace'])['shifts'] if len(shift['participants']) == 3)['participants']
     assert {p['person_id']: p['supervisor_person_id'] for p in seats} == {old: None, here: None, trainee: old}
     changed = again(taken_back['workspace']['revision'])
-    notices = told(h, publish(h, publication_id, changed)[0], 'trainee_login')
+    publication_id = publish(h, publication_id, changed)[0]
+    notices = told(h, publication_id, 'trainee_login')
     assert [words in notice['message'] for notice in notices] == ([True] if words else [])
     assert [duty.get('supervisor') for notice in notices for duty in notice['duty_changes']['added']] == ([now] if words else [])
     assert h.get('trainee_login', '/api/notifications')['notifications'] == notices
+    if words:  # the colleague's own duty stays too: they hear only of a trainee who is given to them
+        given = told(h, publication_id, 'colleague_login')
+        assert ['you supervise 1 trainee' in notice['message'] for notice in given] == ([True] if now == 'Fictional colleague' else [])
+        assert [duty['trainees'] for notice in given for duty in notice['duty_changes']['added']] == (
+            [[name_of(h, trainee)]] if now == 'Fictional colleague' else [])
+
+
+def name_of(h, person):
+    with transaction(h.app.state.engine) as db:
+        return db.get(m.Person, person).display_name
+
+
+def in_a_draft(h, publication_id, *people):
+    """A new draft of the published rota with these people on its one duty, published: (person, role, supervisor)."""
+    draft = h.workspace(base=publication_id)
+    [duty] = h.detail(draft)['shifts']
+    draft = h.command('coordinator', 'shift.update', {'workspace_id': draft['id'], 'shift_id': duty['id'],
+        **{key: duty[key] for key in ('assignment_type_id', 'location_id', 'service_ids', 'start', 'end', 'attributes')}, 'participants': [
+            {'person_id': person, 'participation': role, 'supervisor_person_id': supervisor, 'start': duty['start'], 'end': duty['end']}
+            for person, role, supervisor in people]}, revision=draft['revision'])['workspace']
+    return h.publish(draft)['publication_id']
 
 
 def with_a_trainee(h, *, needed):
@@ -168,15 +191,24 @@ def test_a_trainee_hears_it_once_from_a_draft_of_the_published_rota_too(rota):  
     logins = {'trainee_login': trainee, 'comes_login': (comes := colleague(h, 'Fictional newcomer')), 'here_login': here}
     for login, person in logins.items():
         identity(h, login, ['staff'], person)
-    draft = h.workspace(base=publication_id)
-    [duty] = h.detail(draft)['shifts']
-    at = {'start': duty['start'], 'end': duty['end']}
-    draft = h.command('coordinator', 'shift.update', {'workspace_id': draft['id'], 'shift_id': duty['id'],
-        **{key: duty[key] for key in ('assignment_type_id', 'location_id', 'service_ids', 'start', 'end', 'attributes')}, 'participants': [
-            {'person_id': comes, 'participation': 'supervisor', **at}, {'person_id': here, 'participation': 'supervisor', **at},
-            {'person_id': trainee, 'participation': 'trainee', 'supervisor_person_id': comes, **at}]}, revision=draft['revision'])['workspace']
-    published = h.publish(draft)['publication_id']
+    published = in_a_draft(h, publication_id, (comes, 'supervisor', None), (here, 'supervisor', None), (trainee, 'trainee', comes))
     heard = {login: told(h, published, login) for login in logins}
     assert {login: len(rows) for login, rows in heard.items()} == {'trainee_login': 1, 'comes_login': 1, 'here_login': 0}
     assert 'new supervisor' in heard['trainee_login'][0]['message'] and 'you supervise 1 trainee' in heard['comes_login'][0]['message']
     assert [duty['supervisor'] for duty in heard['trainee_login'][0]['duty_changes']['added']] == ['Fictional newcomer']
+
+
+def test_a_trainee_given_from_one_to_another_is_told_once_to_all_three(rota):  # noqa: F811
+    """Everybody's own duty stays. Whoever has the trainee now and whoever had them hear it, with the name; nobody hears it twice."""
+    h = rota
+    supervisor, trainee, here, publication_id, _ = with_a_trainee(h, needed=True)
+    logins = {'trainee_login': trainee, 'had_login': supervisor, 'has_login': here}
+    for login, person in logins.items():
+        identity(h, login, ['staff'], person)
+    published = in_a_draft(h, publication_id, (supervisor, 'supervisor', None), (here, 'supervisor', None), (trainee, 'trainee', here))
+    heard = {login: told(h, published, login) for login in logins}
+    assert {login: len(rows) for login, rows in heard.items()} == dict.fromkeys(logins, 1)
+    for login, words in {'trainee_login': 'new supervisor', 'had_login': 'you no longer supervise a trainee', 'has_login': 'you supervise 1 trainee'}.items():
+        assert words in heard[login][0]['message']
+    name = name_of(h, trainee)
+    assert heard['has_login'][0]['duty_changes']['added'][0]['trainees'] == heard['had_login'][0]['duty_changes']['removed'][0]['trainees'] == [name]

@@ -56,6 +56,7 @@ def test_the_trainee_of_an_absent_supervisor_gets_the_one_chosen_and_both_read_i
             page.locator('.pc-chip').click()
             changes = page.locator('.dock-panel.pc-panel')
             expect(changes.locator('.pc-changes li')).to_have_count(1)
+            expect(page.locator('.unsaved-bar')).to_have_count(0)
         row = page.locator('.dock-panel .pc-state' if phone else '.dock-panel .pc-changes li')
         expect(row).to_have_count(1)
         expect(row).to_contain_text('Staff 01(test) · absent')

@@ -88,7 +88,7 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
     const {live,closed,open,said:wrongs}=wrongOn(sessions),bad=worst(live),must=!!bad&&facts.of(bad).state==='fix',who=people(live),t=facts.tally(live);
     const ownNotice=[...new Set(live.map(s=>ownDutyNotice(s,me,!!s.context||b.data.workspace.status==='published')).filter(Boolean))].join(' · ');
     const said=bad?wrongs:live.length?who.map(b.fullName).join(', ')||'No one yet':'Closed';
-    const hideOwnCount=!!ownNotice&&!b.hooks;
+    const hideOwnCount=!!ownNotice&&!b.hooks?.editable;
     const tip=[shown.name,said,ownNotice,!hideOwnCount&&t.need?`${t.have} of ${t.need} places filled`:'',closed&&live.length?`${closed} closed`:''].filter(Boolean).join(' · ');
     const go=()=>bad?b.open('session',String(bad.id),list.map(s=>String(s.id))):live.length===1?b.open('session',String(live[0].id)):b.open('day',day);
     const more=[...live.flatMap(s=>proposed(s,shown))];

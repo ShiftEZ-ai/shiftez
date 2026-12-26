@@ -49,7 +49,7 @@ def test_schedule_layouts_keep_own_notice_private_and_planner_counts(client_modu
              'places_filled': 1, 'places_open': 0, 'scheduled': 1, 'available_eligible': 1},
         ]}},
         'shifts': [
-            session('own', ['p1'], approvedLeaveFor='p1', double_booking_conflicts=[{'code': 'UNAVAILABLE', 'person_id': 'p1'}]),
+            session('own', ['p1', 'p2'], approvedLeaveFor='p1', double_booking_conflicts=[{'code': 'UNAVAILABLE', 'person_id': 'p1'}]),
             session('peer', ['p2'], double_booking_conflicts=[{'code': 'UNAVAILABLE', 'person_id': 'p2'}]),
         ],
     }
@@ -66,7 +66,7 @@ def test_schedule_layouts_keep_own_notice_private_and_planner_counts(client_modu
       const dims={{keys:(dim,s,p)=>dim==='person'?[String(p?.person_id||'')]:[],groups:(list)=>people.map(p=>({{key:p.person_id,name:p.person_id,icon:null,hue:'slate',sessions:list.filter(s=>s.participants.some(x=>x.person_id===p.person_id))}})).filter(g=>g.sessions.length),icon:()=>null,hue:()=> 'slate',openOf:()=>0}};
       const matrixHost=document.createElement('div');matrix.matrixLayout(matrixHost,{{...base,ctx:{{...base.ctx,me:{{person_id:'p1'}}}}}},{{view:{{rows:'person',then:'none',group:'none',columns:'day',cells:'names',teamRows:3}},dims,columns:[{{key:'2027-03-01',head:'Mon',label:'Mon',day:'2027-03-01'}}],columnsOf:()=>[],toggle(){{}}}});
       const matrixLabels=matrixHost.querySelectorAll('button').map(x=>x.getAttribute('aria-label'));
-      const plannerHost=document.createElement('div');m.monthLayout(plannerHost,{{...base,hooks:{{}}}},{{show:'names',cells:'names'}});
+      const plannerHost=document.createElement('div');m.monthLayout(plannerHost,{{...base,hooks:{{editable:true}}}},{{show:'names',cells:'names'}});
       const plannerLabel=plannerHost.querySelector('.wl-line')?.getAttribute('aria-label')||'';
       console.log(JSON.stringify({{monthLabels,matrixLabels,plannerLabel}}));
     """

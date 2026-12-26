@@ -20,6 +20,7 @@ import re
 import stat
 import subprocess
 import sys
+from typing import NamedTuple
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from apps.api.settings import secret_from_env
 from scripts.backup import (
@@ -59,9 +60,16 @@ VALID_ARCHIVE = 'valid'
 INVALID_ARCHIVE = 'invalid'
 UNKNOWN_ARCHIVE = 'unknown'
 
+class StableStat(NamedTuple):
+    st_dev: int
+    st_ino: int
+    st_size: int
+    st_mtime_ns: int
+    st_ctime_ns: int
+
 def stable_stat(path: Path):
     info = path.lstat()
-    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    return StableStat(info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 def archive_state(path: Path):
     """Classify an archive without deleting files whose state may be transient."""

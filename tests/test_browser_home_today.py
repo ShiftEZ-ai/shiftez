@@ -425,15 +425,16 @@ def test_the_weeks_stay_readable_in_the_room_they_have(browser, live_server, h):
             return found
         closed = [look(width) for width in (900, 1024, 1225)]  # 1225: the first width with Needs you beside the weeks
         assert all(not c['list'] and c['days'] == 35 for c in closed), closed
-        opened = look(780)
+        # A wide window with little room for the page, as beside an open side panel.
+        page.evaluate("document.querySelector('#main').style.maxWidth = '360px'")
+        opened = look(1024)
         assert opened['list'] and opened['days'] == len(opened['items']) == 4 and not opened['hatch'], opened
         assert [i.split(' ')[0] for i in opened['items'][:3]] == ['08:00–12:00', '22:00–06:00', '13:00–17:00'], opened
         last = on(8)
         assert re.fullmatch(rf'until \w{{3}} {last.day} \w{{3}} Annual', opened['items'][3]), opened
         expect(page.locator('#main .home-weeks')).to_have_accessible_name('Coming up')
-        for width in (730, 830):
-            look(width)
-        look(780)
+        for width in (1100, 1200):
+            assert look(width)['list'], width
         # A duty in the list keeps its own menu.
         page.locator('#main .hw-item.duty:not(.cont)').nth(1).click()
         expect(page.get_by_role('menu', name=re.compile('^Actions for '))).to_be_visible()

@@ -16,7 +16,7 @@ from packages.contracts.schemas import ABSENCE_REPORT_LABEL
 from packages.domain.time import aware, local_midnight
 
 from .governance_support import identity
-from .test_browser import browser, live_server, navigate, open_rota, open_config, pick_calendar_layout, sign_in, route_fetch, holding, reconnect, restart_app, wait_held, wait_until, pause_clock  # noqa: F401
+from .test_browser import browser, live_server, navigate, open_rota, open_config, pick_calendar_layout, sign_in, route_fetch, holding, reconnect, restart_app, wait_held, wait_until, pause_clock, drawn_duty  # noqa: F401
 from .test_browser_rule_catalogue import flag
 from .test_leave_types import selected
 from .test_published_operational import absence, approved_leave_and_reclassified_meeting, issue, replace_reported_duty, report_duty, update_duty
@@ -333,6 +333,7 @@ def test_own_request_says_someone_else_decides(browser, live_server, h):
         context.close()
 
 
+# In the earlier look only until the new Month says "Leave approved" too (#5040).
 def test_staff_see_approved_leave_on_their_published_duty(browser, live_server, h):
     person, peer = h.seed['people'][:2]
     workspace = h.workspace('Published with leave')
@@ -366,7 +367,7 @@ def test_staff_see_approved_leave_on_their_published_duty(browser, live_server, 
                     else:
                         expect(duty.locator('.ag-leave')).to_have_count(0)
                 else:
-                    duty = page.locator(f'.pchip[data-shift="{sid}"][data-person="{person}"]')
+                    duty = drawn_duty(page, sid, person)
                     expect(duty).to_be_visible()
                     if words:
                         expect(duty).to_have_accessible_name(re.compile(words))

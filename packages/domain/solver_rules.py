@@ -53,6 +53,7 @@ from .rule_serialization import stored_definition
 # 93: hours published in other rotas count once against a limit for a period (#5016).
 # 94: a blank strength is taken for each choice of "Count: Each", from the days that choice counts (#4933).
 # 94: a minimum for some weekdays or dates shrinks by the share of its own days that another line took over (#4754).
+# 94: with "Count: Each", what holds when a night starts is kept apart from what holds for all of it (#5085).
 COMPILER_VERSION = 'cp-sat-94'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 

@@ -63,6 +63,7 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 93: a person's own quota line with dates takes the broader line away on those dates only (#4887).
 # 94: a blank strength is taken for each choice of "Count: Each", from the days that choice counts (#4933).
 # 94: a minimum for some weekdays or dates shrinks by the share of its own days that another line took over (#4754).
+# 94: with "Count: Each", what holds when a night starts is kept apart from what holds for all of it (#5085).
 ENGINE_VERSION = "manual-core-94"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})

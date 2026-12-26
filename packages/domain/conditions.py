@@ -1225,7 +1225,7 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHI
     holds.locations = data.get('locations', {})
     holds.date_sets = date_sets
     holds.bucket_cache = data.get('_bucket_keys_cache')
-    holds.bucket_context = (person_id if rotation_at is None else (person_id, rotation_at), shift, a, b)
+    holds.bucket_context = (person_id if rotation_at is None else (person_id, rotation_at, at_start), shift, a, b)
     holds.relative_context = (data, shift, a)
     return holds
 

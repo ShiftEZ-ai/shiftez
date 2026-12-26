@@ -167,7 +167,7 @@ def night_duty(data, copy, person_id, duties):
     restriction = _without_leave(copy) if copy['definition']['rule']['kind'] == 'restriction' else None
     for duty in duties:
         start, end = duty['start'], duty['end']
-        if not _in_period(copy['definition']['rule'], start, end, zone):
+        if not _in_period(copy['definition']['rule'], start, end, zone) or commitment and not within_dates(copy, start, end, zone):
             continue
         sessions = [duty] if 'service_ids' in duty else _sessions_to_try(
             data, copy['definition']['scope'], person_id, copy['department_id'], start, end,
@@ -175,9 +175,10 @@ def night_duty(data, copy, person_id, duties):
         try:
             periods = counted_periods(data, copy, person_id, start, end) if commitment else ()
             for session in sessions if periods or not commitment else ():
-                if policy_applies(data, copy, person_id, session, start, end) and (
-                        not commitment or session_contributes(data, periods, person_id, session, start, end)) and (
-                        restriction is None or next(applicable_restriction_intervals(data, restriction, person_id, session, start, end), None)):
+                # Whom a commitment counts a duty for is the count's own question: a maximum also takes what they are when it starts.
+                if session_contributes(data, periods, person_id, session, start, end) if commitment else (
+                        policy_applies(data, copy, person_id, session, start, end) and (restriction is None or next(
+                            applicable_restriction_intervals(data, restriction, person_id, session, start, end), None))):
                     return duty
         except LocalTimeUnresolved:
             return duty  # rather one line too many than one left out

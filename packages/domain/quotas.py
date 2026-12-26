@@ -1322,8 +1322,11 @@ def session_contributes(data, periods, pid, session, start, end):
     for policy in periods:
         a, b = period_bounds(policy, data['organisation']['timezone'])
         if adds_to_count(policy['definition']['rule']['metric'], quota_opportunity(rota, policy, pid, shift, a, b, subject=pid, nominal=True)):
-            # With none of the line's days or hours in the period, the check has no row for anybody. The duty itself mostly has some.
+            # The check has a row only for whom the line takes at some time in the period; a duty from before it is no proof of that.
             scope = policy['definition']['scope']
+            if start < a and not duty_witness(data, scope, pid, a, b, policy['department_id']):
+                continue
+            # With none of the line's days or hours in the period, it has no row for anybody. The duty itself mostly has some.
             if scope_intervals(data, scope, pid, max(a, start), min(b, end)) or scope_intervals(data, scope, pid, a, b):
                 return True
     return False

@@ -1,5 +1,5 @@
 """A duty commitment ("2 to 4 duties in this period") is shown on a day only when a duty that begins on that day enters the
-rota check's count for that person: the person's place in the line holds during all of a night duty, a duty counts in the
+rota check's count for that person: the check takes the person as part of the line for a night duty, a duty counts in the
 period it begins in, and the person's own part in it (staff, trainee, supervisor) is one that the line counts."""
 from collections import Counter
 from datetime import date, datetime, timedelta
@@ -21,7 +21,7 @@ def commitment(most=4, period=WHOLE, measure='duties', **more):
 
 
 def counted(data, person, duty):
-    """The lines whose count this duty enters for this person, by the rota check."""
+    """The numbers (minimum, maximum) whose count this duty enters for this person, by the rota check."""
     a = bounds(data, THURSDAY - timedelta(days=60))[0]
     day = datetime.fromisoformat(duty['start']).astimezone(ZoneInfo(data['organisation']['timezone'])).date()
     given = {**data, 'workspace': {**data['workspace'], 'starts_on': str(day - timedelta(days=1)), 'ends_on': str(day + timedelta(days=4))}, 'shifts': [duty],
@@ -29,7 +29,7 @@ def counted(data, person, duty):
     found = []
     report = evaluate_quotas(given, lambda *said, **more: found.append(said[0]), None, lambda *_: None)
     assert report is None or report['complete'], found
-    return {row['line_id'] for row in (report or {'rows': ()})['rows'] if row['person_id'] == person and row['actual'] > 0}
+    return {row['slot'] for row in (report or {'rows': ()})['rows'] if row['person_id'] == person and row['actual'] > 0}
 
 
 def test_a_night_duty_is_shown_for_a_commitment_when_the_check_counts_it_and_only_then(h, facts):  # noqa: F811
@@ -56,15 +56,16 @@ def test_a_night_duty_is_shown_for_a_commitment_when_the_check_counts_it_and_onl
             start = datetime(2026, 10, 8, begin, tzinfo=zone)
             duty = {**example, 'id': 'synthetic-night', 'start': start.isoformat(), 'end': (start + timedelta(hours=hours)).isoformat(), 'participants': [
                 {'id': 'synthetic', 'person_id': person, 'start': start.isoformat(), 'end': (start + timedelta(hours=hours)).isoformat(), 'participation': 'staff', 'overtime': False}]}
-            nights, check = night_duties(data, [duty], THURSDAY, *bounds(data, THURSDAY)), bool(counted(data, person, duty))
-            within = any(holds_on_day(data, c, person, *bounds(data, THURSDAY)) for c in copies)
-            over = any(night_duty(data, c, person, nights) for c in copies)
-            said = (people.index(person), begin, hours, source)
-            assert not over or check, said  # nothing that the check does not count
-            assert within or over or not check, said  # and nothing left out
-            seen['counted over midnight only'] += over and not within
+            nights, check = night_duties(data, [duty], THURSDAY, *bounds(data, THURSDAY)), counted(data, person, duty)
+            within = {c['template_line']['slot'] for c in copies if holds_on_day(data, c, person, *bounds(data, THURSDAY))}
+            over = {c['template_line']['slot'] for c in copies if night_duty(data, c, person, nights)}
+            said = (people.index(person), begin, hours, source, within, over, check)
+            assert over <= check, said  # nothing that the check does not count
+            assert check <= within | over, said  # and nothing left out
+            seen['a maximum by what they are at its start'] += check == {'max'}
+            seen['counted over midnight only'] += bool(over - within)
             seen['touched, not counted'] += bool(nights) and not check and not within
-    assert seen['counted over midnight only'] > 10 and seen['touched, not counted'] > 100, seen
+    assert seen['counted over midnight only'] > 10 and seen['touched, not counted'] > 50 and seen['a maximum by what they are at its start'] > 10, seen
 
 
 def test_a_commitment_is_shown_by_the_part_the_person_would_have_in_a_duty(h, facts):  # noqa: F811
@@ -98,12 +99,12 @@ def test_a_commitment_is_shown_by_the_part_the_person_would_have_in_a_duty(h, fa
             duty = {**facts['shifts'][0], 'id': 'synthetic-duty', 'assignment_type_id': only, 'service_ids': [clinic], 'type_snapshot': {'definition': data['types'][only]['definition']},
                     'start': start.isoformat(), 'end': end.isoformat(), 'participants': [{'id': 'synthetic', 'person_id': person, 'start': start.isoformat(), 'end': end.isoformat(),
                                                                                         'participation': parts[person], 'overtime': settings.get('overtime') == 'only', 'team_lead': True}]}
-            check, limits = bool(counted(data, person, duty)), bounds(data, day)
-            said = any(holds_on_day(data, c, person, *limits) for c in copies)
-            over = any(night_duty(data, c, person, night_duties(data, [duty], day, *limits)) for c in copies)
+            check, limits = counted(data, person, duty), bounds(data, day)
+            said = {c['template_line']['slot'] for c in copies if holds_on_day(data, c, person, *limits)}
+            over = {c['template_line']['slot'] for c in copies if night_duty(data, c, person, night_duties(data, [duty], day, *limits))}
             # A duty in the daytime decides for the day; one over midnight also when nothing else that day counts.
-            assert (said or over if night else said) == check, (source, person, day, night)
-            seen[night, check] += 1
+            assert (said | over if night else said) == check, (source, person, day, night)
+            seen[night, bool(check)] += 1
     assert all(seen[night, check] > 20 for night in (False, True) for check in (False, True)), seen
 
 

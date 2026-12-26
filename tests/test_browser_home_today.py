@@ -426,7 +426,7 @@ def test_the_weeks_stay_readable_in_the_room_they_have(browser, live_server, h):
         closed = [look(width) for width in (900, 1024, 1225)]  # 1225: the first width with Needs you beside the weeks
         assert all(not c['list'] and c['days'] == 35 for c in closed), closed
         # A wide window with little room for the page, as beside an open side panel.
-        page.evaluate("document.querySelector('#main').style.maxWidth = '360px'")
+        page.evaluate("document.querySelector('.workspace-shell').style.maxWidth = '360px'")
         opened = look(1024)
         assert opened['list'] and opened['days'] == len(opened['items']) == 4 and not opened['hatch'], opened
         assert [i.split(' ')[0] for i in opened['items'][:3]] == ['08:00–12:00', '22:00–06:00', '13:00–17:00'], opened

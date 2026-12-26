@@ -12,7 +12,7 @@ from datetime import timedelta
 from fractions import Fraction
 
 from .patterns import (SHAPE_KINDS, day_of, duty_alternation_context, effective_gap_focus, gap_touches_focus,
-                       shape_focus_days, weekend_of, wish_days, wish_shape)
+                       shape_focus_days, weekend_of, wish_days, wish_shape, wish_shape_days)
 from .allocation_score import rotation_leeway
 from .validation import counting_policy, policy_applies
 from .cp_sat_score import ScoreModel
@@ -409,8 +409,10 @@ def add_patterns(model, data, by_person, strengths, *, check=None, shape_breache
         if rule is not None:
             if wish_breaches is not None:
                 wish_breaches[wish['id']] = 0
-            shape(rule, {d: by_day[d] for d in days if by_day.get(d)}, {},
-                  1000 * medium * wish['weight'], combine=True)
+            shape_days = wish_shape_days(wish, data)
+            if shape_days:
+                shape(rule, {d: by_day[d] for d in shape_days if by_day.get(d)}, {},
+                      1000 * medium * wish['weight'], combine=True)
             continue
         cost = 1000 * medium * wish['weight'] / len(days)
         for d in days:

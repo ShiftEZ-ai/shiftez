@@ -55,6 +55,7 @@ const gridLook=(b:Board|null):GridLook=>{
     summary:cell=>b?.view.closed==='off'&&cell.shut?[]:b?.view.closed==='counts'?summaryNodes({...cell,shut:false}):summaryNodes(cell,b?.view.closed==='marks'),
     folded:()=>page?.keep(),
     groups:sessions=>b?b.dims.groups(sessions).map(g=>g.name):null,
+    hides:name=>{const by=b?.view.group;return !!b&&!!by&&by!=='none'&&b.view.hiddenGroups.some(k=>b.dims.name(by,k)===name);},
     teamRows:()=>b?.view.teamRows,
     rows:(x,y)=>{if(!b?.view.sort.length)return 0;
       // A row stands where its first session would by the same sort: its worst, its emptiest, its earliest.

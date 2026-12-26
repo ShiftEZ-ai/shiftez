@@ -516,6 +516,7 @@ def test_a_new_sign_in_is_asked_about_once_and_then_on_return(browser, live_serv
         page.on('request', lambda r: sent.append(r.url) if '/api/' in r.url or r.url.endswith('/auth/session') else None)
         again()
         wait_until(page, lambda: sent, 'the session was not asked about again')
+        expect(shade).to_contain_text('your session was ended')  # the answer is in
         later(page, 6_000)
         assert [url.replace(live_server, '') for url in sent] == ['/auth/session']
         expect(shade).to_be_visible()

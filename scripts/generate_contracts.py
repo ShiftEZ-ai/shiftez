@@ -172,6 +172,8 @@ def render():
     content += "\nexport const APP_VERSION = " + json.dumps(__version__) + ";\n"
     content += "export type WorkspaceDetailView = " + ts(TypeAdapter(s.WorkspaceDetailView).json_schema()) + ";\n"
     content += "export const SCHEDULE_DETAIL_FIELDS = " + json.dumps(s.SCHEDULE_DETAIL_FIELDS) + " as const;\n"
+    content += "export const LIVE_EDIT_SESSIONS = " + json.dumps(s.LIVE_EDIT_SESSIONS) + ";\n"
+    content += "export type WorkspacePart = WorkspacePartPage['part'];\n"
     content += "export const ROLE_NAMES = " + json.dumps(list(s.ROLE_NAMES)) + " as const;\n"
     content += "export type JobCurrency = " + " | ".join(json.dumps(value) for value in typing.get_args(s.JobCurrency)) + ";\n"
     content += "export const RUN_SUPERSEDED = " + json.dumps(s.RUN_SUPERSEDED) + " as const;\n"

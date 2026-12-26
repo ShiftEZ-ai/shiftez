@@ -26011,6 +26011,17 @@
             "default": null,
             "title": "Fix List Delta"
           },
+          "edit": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LiveEdit"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "command": {
             "anyOf": [
               {
@@ -26029,6 +26040,39 @@
           "id"
         ],
         "title": "LiveChange",
+        "type": "object"
+      },
+      "LiveEdit": {
+        "additionalProperties": false,
+        "description": "Which sessions of a rota one edit, or edits in a row, changed: their rows, cover or findings. It says nothing of them.",
+        "properties": {
+          "base_revision": {
+            "minimum": 0,
+            "title": "Base Revision",
+            "type": "integer"
+          },
+          "revision": {
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "shift_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Shift Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "base_revision",
+          "revision",
+          "shift_ids"
+        ],
+        "title": "LiveEdit",
         "type": "object"
       }
     },
@@ -27158,7 +27202,8 @@
       "part": {
         "enum": [
           "shifts",
-          "validation"
+          "validation",
+          "edit"
         ],
         "title": "Part",
         "type": "string"
@@ -27202,6 +27247,277 @@
     "type": "object"
   },
   "WorkspacePartPage": {
+    "$defs": {
+      "ChangedRule": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "change": {
+            "enum": [
+              "changed",
+              "added",
+              "removed"
+            ],
+            "title": "Change",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "name",
+          "change"
+        ],
+        "title": "ChangedRule",
+        "type": "object"
+      },
+      "ReviewedRule": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "name"
+        ],
+        "title": "ReviewedRule",
+        "type": "object"
+      },
+      "ReviewedRuleChanges": {
+        "additionalProperties": false,
+        "description": "For whoever can publish: rules changed since the review, and rules in force that this rota's check does not use.\n`same`: compared, and nothing changed. `unknown`: what was stored cannot be compared; `changed` then lists what is known.",
+        "properties": {
+          "state": {
+            "enum": [
+              "same",
+              "changed",
+              "unknown"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "changed": {
+            "items": {
+              "$ref": "#/$defs/ChangedRule"
+            },
+            "title": "Changed",
+            "type": "array"
+          },
+          "not_checked": {
+            "items": {
+              "$ref": "#/$defs/ReviewedRule"
+            },
+            "title": "Not Checked",
+            "type": "array"
+          }
+        },
+        "required": [
+          "state",
+          "changed",
+          "not_checked"
+        ],
+        "title": "ReviewedRuleChanges",
+        "type": "object"
+      },
+      "WorkspaceCompactDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "view": {
+            "const": "compact",
+            "default": "compact",
+            "title": "View",
+            "type": "string"
+          },
+          "workspace": {
+            "additionalProperties": true,
+            "title": "Workspace",
+            "type": "object"
+          },
+          "current_input_revision": {
+            "title": "Current Input Revision",
+            "type": "integer"
+          },
+          "current_availability_revision": {
+            "title": "Current Availability Revision",
+            "type": "integer"
+          },
+          "current_fingerprint": {
+            "title": "Current Fingerprint",
+            "type": "string"
+          },
+          "health": {
+            "additionalProperties": true,
+            "title": "Health",
+            "type": "object"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "review_progress": {
+            "additionalProperties": true,
+            "title": "Review Progress",
+            "type": "object"
+          },
+          "review_items": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Review Items",
+            "type": "array"
+          },
+          "reviewer_involved": {
+            "title": "Reviewer Involved",
+            "type": "boolean"
+          },
+          "can_change_fixed": {
+            "title": "Can Change Fixed",
+            "type": "boolean"
+          },
+          "can_redo": {
+            "title": "Can Redo",
+            "type": "boolean"
+          },
+          "swap_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Swap Id"
+          },
+          "approvals": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Approvals",
+            "type": "array"
+          },
+          "planning_context": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Planning Context"
+          },
+          "rule_changes": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ReviewedRuleChanges"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "workspace",
+          "current_input_revision",
+          "current_availability_revision",
+          "current_fingerprint",
+          "health",
+          "summary",
+          "review_progress",
+          "review_items",
+          "reviewer_involved",
+          "can_change_fixed",
+          "can_redo",
+          "swap_id",
+          "approvals"
+        ],
+        "title": "WorkspaceCompactDetail",
+        "type": "object"
+      }
+    },
     "additionalProperties": false,
     "properties": {
       "workspace_id": {
@@ -27216,7 +27532,8 @@
       "part": {
         "enum": [
           "shifts",
-          "validation"
+          "validation",
+          "edit"
         ],
         "title": "Part",
         "type": "string"
@@ -27278,6 +27595,49 @@
         },
         "title": "Wishes",
         "type": "array"
+      },
+      "shift_ids": {
+        "anyOf": [
+          {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Shift Ids"
+      },
+      "findings": {
+        "anyOf": [
+          {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Findings"
+      },
+      "detail": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/WorkspaceCompactDetail"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
       }
     },
     "required": [

@@ -61,6 +61,7 @@ from . import agent_transport
 from .services import agent_oauth
 from .services.job_slots import expired_validation, reported_job_status
 from .services.leave_disclosure import disclose_leave, with_leave_wording
+from .services.workspace_access import readable_changes, require_read
 from .settings import Settings
 from .read_io import IndependentFileResponse, IndependentStaticFiles, background_io
 from packages.web_assets import WEB, asset_url, available_bundle_version, is_bundle_id
@@ -1159,12 +1160,9 @@ def create_app(settings: Settings | None = None, engine=None):
             activity = live_updates.activity(db, actor.department_id)
             if changes is not None:
                 changes = live_updates.changes_for_reader(changes, actor.identity_id)
-                if not actor.permits(*s.TEAM_READER_ROLES):
-                    # Workspace edit payloads are planner data. Staff keep the compact invalidation hint.
-                    changes = [{key: value for key, value in change.items()
-                                if key not in {'delta', 'workspace', 'validation', 'health', 'fix_list_delta'}}
-                               for change in changes]
-                else:
+                # What an edit says of its rota is for those who may read that rota; the others hear that it changed.
+                changes = readable_changes(db, actor, changes, live_updates.ROTA_FIELDS)
+                if any('delta' in change for change in changes):
                     changes = with_leave_wording(db, actor, changes)
             progress = {}
             unread = db.scalar(select(func.count()).select_from(m.Notification).where(
@@ -3188,20 +3186,25 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get('/api/workspaces/{workspace_id}/parts', response_model=s.WorkspacePartPage)
     def get_workspace_part(workspace_id: str, request: Request, response: Response,
-                          query: s.WorkspacePartQuery = Depends()):
+                          query: s.WorkspacePartQuery = Depends(),
+                          shift_id: list[s.ID] = Query(default=[], max_length=s.LIVE_EDIT_SESSIONS * 2)):
+        """`part=edit`: of the same days, only what `shift_id` names, with the rota's outline (workspace_detail.edited)."""
         from .services.conditional_reads import conditional_json, conditional_response, revision_etag
         from .services.workspace_reads import fast_etag
-        with transaction(engine) as db:
+        # An edit's sessions, findings and outline are drawn as one: they describe one committed state.
+        one_state = query.part == 'edit' and engine.dialect.name == 'postgresql'
+        with transaction(engine.execution_options(isolation_level='REPEATABLE READ') if one_state else engine) as db:
+            if query.part == 'edit' and not one_state:
+                db.execute(text('BEGIN'))
             actor = actor_for(request, db)
-            require_role(actor, 'coordinator', 'approver', 'programme_lead', 'auditor')
-            workspace = scoped(db, m.Workspace, workspace_id, actor, options=(
-                defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
-            tag = revision_etag("workspace-part", fast_etag(db, actor, workspace), query.model_dump(mode="json"))
+            workspace = require_read(db, actor, workspace_id)
+            tag = revision_etag("workspace-part", fast_etag(db, actor, workspace, include_job_state=query.part == 'edit'), query.model_dump(mode="json"), sorted(set(shift_id)))
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 return cached
             response.headers.update(cached)
-            return conditional_json(request, workspace_detail.part(db, actor, workspace, query, settings), actor, tag=tag)
+            return conditional_json(request, workspace_detail.edited(db, actor, workspace, query, settings, shift_id) if query.part == 'edit'
+                                    else workspace_detail.part(db, actor, workspace, query, settings), actor, tag=tag)
 
     @app.get('/api/workspaces/{workspace_id}/baseline', response_model=s.WorkspaceBaselineResponse)
     def get_workspace_baseline(workspace_id: str, request: Request):

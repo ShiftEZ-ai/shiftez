@@ -139,7 +139,7 @@ def test_rule_view_zero_max_sentences_pills_ranges_and_non_zero_caps(client_modu
     assert got['zeroSentences']['max_participants_service'] == 'No people at Clinic A per clinic at a time.'
     assert got['zeroSentences']['max_participants_overflow'] == 'Normally no people in Main wing per session.'
     assert got['zeroSentences']['max_duties'] == 'No duties per week.'
-    assert got['zeroSentences']['max_hours_day'] == 'No hours per day.'
+    assert got['zeroSentences']['max_hours_day'] == 'No hours per calendar day.'
     assert got['zeroSentences']['max_hours_rolling'] == 'No hours in any 14 days.'
     assert got['zeroSentences']['max_consecutive_days'] == 'No working days.'
     assert got['zeroSentences']['max_consecutive_duty_days'] == 'No Night duty duties.'
@@ -157,7 +157,7 @@ def test_rule_view_zero_max_sentences_pills_ranges_and_non_zero_caps(client_modu
         'max_one_person': 'At most 1 person in Main wing per session.',
         'max_range_str': 'At most 0–3 people at Clinic A per session.',
         'quota_range': 'Between 1 and 2 duties each week.',
-        'max_hours_pos': 'At most 12 hours per day.',
+        'max_hours_pos': 'At most 12 hours per calendar day; a night counts on both days.',
     }
 
     assert got['pills'] == {

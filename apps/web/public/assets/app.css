@@ -2277,6 +2277,11 @@ fieldset.multi-field.set-chips{border:0;padding:0;margin:0}.set-chips .check-gri
   .page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div>div>[data-table=rule-line-db]:has(>.dt-body>.table-scroll),
   .page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div>div>[data-table=rule-line-db]>.dt-body:has(>.table-scroll){display:flex;flex-direction:column;flex:0 1 auto;min-height:0}
   #main.page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div>div>[data-table=rule-line-db]>.dt-body>.table-scroll{min-height:0;max-height:none;padding-bottom:var(--toast-clearance,var(--space-0));scroll-padding-bottom:var(--toast-clearance,var(--space-0))}
+  /* Under the words who leaves a mandatory line nothing shrinks away for them (on a phone the key then lay over the lines):
+     the page scrolls, and a long list still scrolls in itself. */
+  .page.page-contained:where(:has(>div>div>.rc-leaving>.rc-leavers)){overflow-y:auto}
+  #main.page-contained>div:has(>div>.rc-leaving>.rc-leavers),#main.page-contained>div>div:has(>.rc-leaving>.rc-leavers){flex:1 0 auto}
+  #main.page-contained:has(>div>div>.rc-leaving>.rc-leavers)>div>div>[data-table=rule-line-db]:has(>.dt-body>.table-scroll){max-height:max(320px,55dvh)}
   .page.page-contained:where(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice))):where(:has(.rt,[data-table=rule-line-db])){padding-bottom:calc(var(--space-10) + var(--toast-clearance,var(--space-0)))}
 }
 /* A dialog's own scroll never chains to the page behind it; a sheet too short to scroll does not move it either. */
@@ -5217,6 +5222,11 @@ b.tl-more{color:var(--accent-text)}
 .rc-more .nav-count{position:absolute;top:-5px;right:-7px;margin:0;padding:0 calc(var(--space-1-5) - var(--space-px));font-size:var(--text-3xs);line-height:15px;font-variant-numeric:tabular-nums}
 .rc-waiting{display:grid;gap:var(--space-2);margin:0 0 var(--space-3);min-width:0;max-width:100%}
 .rc-waiting-head{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap}
+/* Who leaves a mandatory line with a change: above all else it says, never folded; only the names open. */
+.rc-leavers{display:grid;gap:var(--space-2);margin:0 0 var(--space-3)}
+.rc-leavers ul{margin:0;padding:0;list-style:none;display:grid;gap:var(--space-2);font-size:var(--text-sm);min-width:0}
+.rc-leavers p{margin:0;overflow-wrap:anywhere}
+.rc-leavers summary{cursor:pointer;font-size:var(--text-xs);color:var(--muted);width:fit-content}
 /* A waiting proposal in brief: one summary line, a small table of only the changed lines, warnings as items. */
 .rc-prop-summary{margin:0;font-size:var(--text-sm);font-weight:600}
 .rc-prop-scroll{overflow-x:auto;max-width:100%;border:1px solid var(--line);border-radius:var(--r);background:var(--surface)}

@@ -1166,6 +1166,17 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
                 segment_cuts.setdefault((json.dumps(copy['definition']['scope'], sort_keys=True), copy['department_id']),
                                         set()).update(copy_span(copy))
         segment_cuts = {group: sorted(bounds) for group, bounds in segment_cuts.items()}
+    # A replacing rule is part of the scope's answer.  Its dated boundaries are
+    # evaluation boundaries too, even when the source line has no dated person
+    # facts of its own.  Without these cuts a person is tested against the
+    # replacement for the whole displayed period and disappears from the
+    # broader rule's reach outside that replacement's dates.
+    policy_boundaries = {
+        local_midnight(str(copy[field]), zone)
+        for copy in data.get('policies', ())
+        for field in ('starts_on', 'ends_on')
+        if copy.get(field)
+    }
     for copy in counted:
         if not within_dates(copy, a, b, zone):
             continue
@@ -1197,7 +1208,9 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
                     if first >= end:
                         continue
                     if pid not in dates:
-                        dates[pid] = change_points(view, pid, a, active_ends[pid])
+                        dates[pid] = sorted(set(change_points(view, pid, a, active_ends[pid]))
+                                            | {point for point in policy_boundaries
+                                               if a < point < active_ends[pid]})
                     paths = set()
                     cuts = [first, *(point for point in dates[pid] if first < point < end), end]
                     for lo, hi in zip(cuts, cuts[1:]):

@@ -10,7 +10,8 @@ import pytest
 
 from packages.contracts.schemas import PolicyDefinition
 from packages.domain.rule_map import rule_map
-from packages.domain.time import aware
+from packages.domain.rule_map import reach
+from packages.domain.time import aware, local_midnight
 from .test_rule_conditions import line, tree
 from .test_rule_templates import activate, propose
 
@@ -235,6 +236,30 @@ def test_person_conditions_follow_dates(h):
     assert entry(result, 'cohort')['people'] == {b: [[3, 5]]}
     assert entry(result, 'tag')['people'] == {c: EVERY} and entry(result, 'tag')['sessions'] == [2]
     assert all(entry(result, r)['person_side'] and not entry(result, r)['session_side'] for r in ('rank', 'skill', 'tag'))
+
+
+@pytest.mark.parametrize('selector', ['rank', 'tag'])
+def test_reach_keeps_a_person_outside_a_dated_replacing_rank_or_tag_line(h, selector):
+    _, data = base(h)
+    person = h.seed['people'][1]
+    general = rule(data, 'general limit', HOURS)
+    if selector == 'tag':
+        tag = U('dated replacement tag')
+        data['tags'] = {tag: {'name': 'Dated replacement', 'members': {'people': [person]}}}
+        data['people'][person]['tags'] = ['Dated replacement']
+        scope = {'tags': ['Dated replacement']}
+    else:
+        scope = {'category_ids': [h.seed['category']]}
+    replacing = rule(data, 'dated rank limit', {'kind': 'max_hours', 'hours': 24},
+                     {**scope, 'overrides': [general['id']]})
+    replacing.update(starts_on='2026-10-05', ends_on='2026-10-07')
+
+    result = reach(data, [general, replacing], local_midnight('2026-10-04', data['organisation']['timezone']),
+                   local_midnight('2026-10-11', data['organisation']['timezone']), details=True,
+                   policy_id=general['id'])
+    people = {row['person_id'] for line in result['details'][general['id']]['lines'] for row in line['people']}
+
+    assert person in people
 
 
 def test_skills_granted_for_some_clinics_are_exact_per_session(h):

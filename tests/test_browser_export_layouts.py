@@ -337,7 +337,7 @@ def test_a_year_in_the_web_page_has_no_words_that_only_a_tip_said(browser, live_
         assert page.locator('#schedule-view .sd-yday').first.get_attribute('aria-label')
         dialog = open_dialog(page)
         choose(dialog, 'Format', 'Web page (HTML)')
-        expect(dialog.locator('.export-preview .sd-year')).to_be_visible()
+        expect(dialog.locator('.export-preview .xl-web .sd-year')).to_be_visible()  # not the pages of the preview before it
         web = save(page, dialog, 'Save HTML', tmp_path).read_text(encoding='utf-8')
     finally:
         context.close()

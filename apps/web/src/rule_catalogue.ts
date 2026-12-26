@@ -1835,10 +1835,25 @@ function breakdown(tree:Conditions|null|undefined,n:number|null,names:Namer,at:s
     return each||c.count==='each'?`${n} ${at} each of ${text}`:'conditions' in c||words.length>1?`${n} in total across ${text}`:`${n} ${at} ${text}`;});
   return ' — '+andList(parts);
 }
+/** Where two sentences differ in one number and nothing else: the place of that word; -1 otherwise. */
+const onlyNumber=(was:string,now:string)=>{const a=was.split(' '),b=now.split(' '),at=a.findIndex((x,i)=>x!==b[i]);
+  return at>=0&&a.length===b.length&&/\d/.test(a[at])&&/\d/.test(b[at])&&a.every((x,i)=>i===at||x===b[i])?at:-1;};
+/** Below "at most 3 → 4 days in a row": who, where, when and the strength, all else the line says. null: its number is not said
+ *  that way, or the sentence holds more than these (a total for each clinic, a night, two strengths), and is then said whole. */
+export function besideNumber(e:Entry,c:Change,names:Namer,rule:Settings,applied?:Check['applied_strengths']):string|null{
+  const l=c.line,was=c.was;if(c.kind!=='changed'||!was)return null;
+  const now=amountWords(e,l,undefined,rule,applied?.[l.id]);
+  if(onlyNumber(amountWords(e,was,undefined,settingsOf(e),e.applied_strengths?.[was.id]).text,now.text)<0)return null;
+  const none={who:null,where:null},whole=el('p',{},...lineSays(e,l,names,none,undefined,rule,applied?.[l.id])).textContent||'';
+  // The sentence as it reads when it holds the number and these four alone: anything more, and it differs.
+  const at=whole.indexOf(`: ${now.text} `),who=whole.slice(0,at),rest=whole.slice(at+now.text.length+3),level=strength(now.level),where=l.where?.conditions.length?treeText(l.where,names,''):'all clinics';
+  const place=l.where?.conditions.length?placeWord(l.where):'at';
+  if(at<0||rest!==`${place} ${where}${when(l)}${level}.`)return null;
+  return [who,place==='at'?where:`${place} ${where}`,...whenParts(l),level.replace(/^ \((.*)\)$/,'$1').replace(/^./,x=>x.toUpperCase())].filter(Boolean).join(' · ');
+}
 /** A change in words: only the number when nothing else differs ("at most 3 → 4 days in a row"), else both in full. */
 function fromTo(was:string,now:string):Child[]{
-  const a=was.split(' '),b=now.split(' '),at=a.findIndex((x,i)=>x!==b[i]);
-  const one=at>=0&&a.length===b.length&&/\d/.test(a[at])&&/\d/.test(b[at])&&a.every((x,i)=>i===at||x===b[i]);
+  const a=was.split(' '),b=now.split(' '),at=onlyNumber(was,now),one=at>=0;
   return [el('span',{class:'sr-only'},`Was ${was}, now ${now}`),el('span',{'aria-hidden':'true'},one&&at?b.slice(0,at).join(' ')+' ':'',
     el('s',{},one?a[at]:was),' → ',el('b',{},one?b[at]:now),one&&at<b.length-1?' '+b.slice(at+1).join(' '):'')];
 }
@@ -1898,9 +1913,10 @@ function lineSays(e:RuleCatalogueEntry,l:RuleLine,names:Namer,links:{who:Node|st
   return [...(l.who?.conditions.length?eachOf(who,named):['Everyone']),': ',el('b',{},a.text),` ${at} `,where,breakdown(l.where,a.main,names,at),when(l),strengths,'.',nightWords(e,l,rule)];
 }
 /** ", Sun–Thu 08:00–16:00, from 1 Oct" — only what narrows the line (every day, always: nothing). */
-function when(l:RuleLine):string{
+const when=(l:RuleLine)=>whenParts(l).map(x=>', '+x).join('');
+function whenParts(l:RuleLine):string[]{
   const days=(l.weekdays?.length||7)<7||l.start_time&&l.start_time!=='00:00'||l.end_time&&l.end_time!=='24:00'?daysText(l):'',valid=validText(l);
-  return [days,valid==='Always'?'':valid.replace(/^./,c=>c.toLowerCase())].filter(Boolean).map(x=>', '+x).join('');
+  return [days,valid==='Always'?'':valid.replace(/^./,c=>c.toLowerCase())].filter(Boolean);
 }
 /** " (mandatory)", " (advisory · high)", " (strength from the broader line)", " (strength varies · mandatory, advisory · high)", " (strength couldn’t be read)"; no number: nothing. */
 function strength(level:string|null|undefined):string{
@@ -2616,9 +2632,9 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
       const section=(head:Child,...body:Child[])=>el('section',{class:'rc-lp-section'},el('h3',{class:'rc-lp-title'},head),...body);
       // What each line says now; how it stands against the broader line once the review has answered.
       const says=el('div',{class:'rc-says-list'});
-      const drawSays=(relations:Record<string,Relation>)=>says.replaceChildren(...focus.slice(0,PANEL_LINES).map(c=>{const r=relations[c.line.id],other=r&&now.find(l=>l.id===r.line_id);
-        const box=el('div',{class:'rc-says'+(r&&other&&!r.overrides?' is-warn':'')},...wasNow(e,c,names,(p.definition.rule.settings||{}) as Settings,applied),el('span',{class:'rc-says-label'},'This line says'),
-          el('p',{class:'rc-says-text'},...lineSays(e,c.line,names,{who:null,where:null},undefined,(p.definition.rule.settings||{}) as Settings,applied?.[c.line.id])));
+      const drawSays=(relations:Record<string,Relation>)=>says.replaceChildren(...focus.slice(0,PANEL_LINES).map(c=>{const r=relations[c.line.id],other=r&&now.find(l=>l.id===r.line_id),beside=besideNumber(e,c,names,(p.definition.rule.settings||{}) as Settings,applied);
+        const box=el('div',{class:'rc-says'+(r&&other&&!r.overrides?' is-warn':'')},...wasNow(e,c,names,(p.definition.rule.settings||{}) as Settings,applied),...(beside!=null?[el('p',{class:'rc-says-text'},beside)]:[el('span',{class:'rc-says-label'},'This line says'),
+          el('p',{class:'rc-says-text'},...lineSays(e,c.line,names,{who:null,where:null},undefined,(p.definition.rule.settings||{}) as Settings,applied?.[c.line.id]))]));
         if((p.check as Check|undefined)?.block_years?.includes(c.line.id))box.append(el('p',{class:'rc-says-text'},yearEnd(c.line)+'.'));
         if(c.line.apply_max_deficit!=null||c.was?.apply_max_deficit!=null)box.append(el('p',{class:'rc-says-text'},applyLimitWords(c.line)));
         if(r&&other)box.append(el('p',{class:'rc-relation'},...(relationParts(e,names,r,c.line,other,()=>{d.close();o2(other.id);}) as (Node|string)[])));

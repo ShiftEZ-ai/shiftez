@@ -2,7 +2,7 @@
  *  in ONE reviewed proposal — before → after, the server's proof that behaviour is unchanged, its blockers, and what
  *  each rule becomes. A coordinator or admin proposes; another approver activates; Undo brings the previous rules back
  *  exactly. Nothing here decides equivalence: the page shows what the server previewed and recorded. */
-import {el,button,armed,compact,relabel,confirmAction,empty,formatDate,labelOf,note,notify,plural,ruleFacts,statusBadge,CAPABILITY} from './dom.js';
+import {el,button,armed,compact,relabel,confirmAction,empty,formatDate,labelOf,note,notify,plural,popup,ruleFacts,statusBadge,CAPABILITY} from './dom.js';
 import {fullNameOf} from './person_label.js';
 import {get,command,sessionChanged,WITHDRAWN,awaitJob,keptRead,type KeptReadOptions} from './api.js';
 import {skeleton} from './loading.js';
@@ -20,8 +20,12 @@ const FACT_WORDS:Record<string,[string,string]>={workload:['personal quota','per
 /** The comparisons the proof makes, in words (strict_proof's keys). */
 const PROOF_WORDS:Record<string,string>={expanded:'rule obligations',findings:'rule checks',quota:'workload counts',fairness:'fairness',coverage:'cover',
   validation:'other check results',score:'schedule score',model:'scheduling model'};
+/** Who proposes the move (services/rule_catalogue_v2.py propose). */
+const PROPOSERS=[CAPABILITY.COORDINATOR,CAPABILITY.ADMIN];
 /** The preview answers at once; the strict proof runs as a background job (rule.catalogue.check). */
 const PREVIEW_READ='/api/rules/catalogue/migration?version=2&background=true';
+/** What the move would do and what stops it, without the behaviour check. */
+const PLAN_READ='/api/rules/catalogue/migration?version=2';
 const CHECKERS=[CAPABILITY.COORDINATOR,CAPABILITY.APPROVER];
 const day=(x:unknown)=>x?formatDate(String(x).slice(0,10)):'';
 /** Where a blocker's action goes: the Rules page's own (set by the header button, which the Rules page always draws).
@@ -46,14 +50,23 @@ export const conversion=(id:string)=>keptGet<{record:Row}>('/api/rules/catalogue
 /** The header button: in a department still on the old rules (for those who may read the preview), or while a
  *  simplification waits for approval or is in force (it carries the Undo). Hidden while rule changes are being drafted:
  *  propose or discard them first (and a phone header keeps room for Propose). */
-export function simplifyButton(ctx:Context,refresh:()=>Promise<void>,o:Partial<Options>={}):(HTMLElement&{drafting:(on:boolean)=>void})|null{
+export function simplifyButton(ctx:Context,refresh:()=>Promise<void>,o:Partial<Options>={}):(HTMLElement&{drafting:(on:boolean)=>void;line:()=>HTMLElement|''})|null{
   go=o;
   if(!readsSimplify(ctx))return null;
-  let shown=catalogueVersion(ctx)===1&&PREVIEW.some(key=>ctx.permits(key)),drafting=false;
-  const b=compact(button('Simplify rules',()=>simplifyPanel(ctx,refresh),'secondary'),'sparkle'),sync=()=>{b.hidden=!shown||drafting;};sync();
-  void conversions().then(r=>{
-    if(r.records.some(x=>x.status==='proposed'))relabel(b,'Simplify rules · waiting for approval');shown||=r.records.length>0;sync();}).catch(()=>undefined);
-  return Object.assign(b,{drafting:(on:boolean)=>{drafting=on;sync();}});
+  let shown=catalogueVersion(ctx)===1&&PREVIEW.some(key=>ctx.permits(key)),drafting=false,settled=false;
+  const open=()=>simplifyPanel(ctx,refresh),b=compact(button('Simplify rules',open,'secondary'),'sparkle'),box=note(''),sync=()=>{b.hidden=!shown||drafting;box.hidden=settled||drafting;};sync();
+  const read=conversions().then(r=>{const waiting=r.records.some(x=>x.status==='proposed');
+    if(waiting){relabel(b,'Simplify rules · waiting for approval');settled=true;}shown||=r.records.length>0;sync();return waiting;}).catch(()=>false);
+  /** Above the list, for those who may propose the move, until it is proposed: that older rules wait for it, and what stops
+   *  it. When either cannot be read the line stays; the panel it opens says what is wrong. */
+  const line=()=>{
+    if(catalogueVersion(ctx)!==1||!PROPOSERS.some(key=>ctx.permits(key)))return '';
+    box.append('Older rules: ',button('Simplify rules…',open,'',{class:'link-button',...popup('dialog')}));
+    void read.then(async waiting=>{if(waiting)return;const {blocked=[],bindings=[]}=await keptGet<Row>(PLAN_READ);
+      if(blocked.length)box.append(el('span',{class:'muted'},` Not possible yet: ${stopWords(blocked[0])}${blocked.length>1?` (+${blocked.length-1} more)`:''}`));
+      else if(!bindings.length){settled=true;sync();}}).catch(()=>undefined);
+    return box;};
+  return Object.assign(b,{drafting:(on:boolean)=>{drafting=on;sync();},line});
 }
 
 export function simplifyPanel(ctx:Context,refresh:()=>Promise<void>,conversionId?:string){
@@ -137,6 +150,9 @@ function proofCheck(ctx:Context,plan:Row,state:string,redraw:()=>Promise<void>):
   return box;
 }
 
+const reasonOf=(b:Row)=>String(b.reason||'').replace(/^Not in the catalogue yet: /,'');
+/** One thing that stops the move, short enough for a line; the panel lists them all with what to do. */
+const stopWords=(b:Row)=>b.kind==='proposal'?'rule changes are waiting for approval':[b.name,reasonOf(b)].filter(Boolean).join(': ');
 /** What stops the move, in plain words, each with the way to clear it: the server names the exact proposals, people and
  *  lines (proposal_ids, person_ids, line_ids). Propose stays off until a fresh preview has none. */
 function blockers(ctx:Context,blocked:Row[]):HTMLElement{
@@ -145,7 +161,7 @@ function blockers(ctx:Context,blocked:Row[]):HTMLElement{
   const rule=(b:Row)=>open('Open rule',b.rule_id&&go.openRule?()=>go.openRule!(policy(b.rule_id)||{id:b.rule_id,revision:0}):undefined);
   const person=(id:string)=>fullNameOf((ctx.catalogues.people||[]).find(p=>p.id===id))||'A person';
   const item=(b:Row):HTMLElement[]=>{
-    const reason=String(b.reason||'').replace(/^Not in the catalogue yet: /,''),name=String(b.name||'');
+    const reason=reasonOf(b),name=String(b.name||'');
     if(b.kind==='proposal'){
       const ids=(b.proposal_ids||[]) as string[];
       return [el('li',{class:'rs-blocker'},el('div',{},el('strong',{},'Rule changes are waiting for approval'),

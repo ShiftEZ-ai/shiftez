@@ -189,7 +189,7 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
       // A phone: one icon in the title row, in reading order before the bell, instead of a row of its own.
       ?opensForm(iconButton('New request','plus',()=>ctx.navigate('requests?new=1'),{class:'primary phone-primary'}))
       :withIcon(formButton('New request',()=>ctx.navigate('requests?new=1'),'primary'),'plus')):null;
-  const head=sectionHead('Home','',...(primary?[primary]:[]));target.append(head);
+  const head=primary?sectionHead('','',primary):null;if(head)target.append(head);
   // A rota cannot be planned before duty types and places exist: say what is missing instead of offering New rota (H-20).
   // Duty types and locations are boot lists: no deferred list is read for this (S7).
   if(primary&&!phone&&can(CAPABILITY.COORDINATOR)){const gap=missingSetupWords(ctx);if(gap&&alive(primary))
@@ -239,7 +239,7 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
   // A notice to acknowledge is work for the reader: Needs you lists it too (H-18).
   // With nothing else beside it, all this joins the main column: never an empty column.
   const beside=!!side.querySelector('.panel');if(!beside)main.append(...side.children);
-  (beside?side:main).append(noticesCard(pending=>needs.notices(pending),()=>!!hooks.shown?.querySelector('.home-notice-list[data-all]')));
+  (beside?side:main).append(noticesCard(ctx,pending=>needs.notices(pending),()=>!!hooks.shown?.querySelector('.home-notice-list[data-all]')));
 
   const parts=[main,side].filter(p=>p.querySelector('.panel'));
   target.append(parts.length>1?el('div',{class:'home-grid'},...parts,weeks):parts[0]||empty('Nothing here yet','Your department has nothing for you today.',null,'grid'),status);
@@ -555,7 +555,7 @@ function needsCard(ctx:Context,hooks:HomeHooks,phone:boolean,reading:Promise<Hom
     void get<HomeData>('/api/home',{fresh:true,quiet}).then(d=>d,(e:Error)=>e).then(d=>take(d,retried));};
   body.append(skeleton('lines','Loading what needs you…'));waiting(node,reading.then(d=>take(d)));
   return {node,notices:(pending:Row[])=>{acks=pending.map(n=>({key:'acknowledge',tone:'warn',count:1,title:'Notice to acknowledge',context:String(n.name||''),action:'Read',
-    go:()=>{const at=document.querySelector<HTMLElement>(`#main [data-notice-id="${CSS.escape(String(n.id))}"]`);at?.querySelector<HTMLElement>('.home-notice-more:not([hidden])[aria-expanded=false]')?.click();at?.scrollIntoView({block:'center'});at?.querySelector<HTMLElement>('.home-notice-ack')?.focus();}}));draw();}};
+    go:()=>ctx.navigate('inbox')}));draw();}};
 }
 
 // ---- Rota: the months around today ----
@@ -717,7 +717,7 @@ function todayCard(ctx:Context,hooks:HomeHooks){
     do{today=departmentToday();data=await get<Row>('/api/schedule/sessions?'+new URLSearchParams({start:today,end:addDays(today,1)}));}while(today!==departmentToday());
     return todayView(data,today,ctx.me.organisation.timezone,ctx.navigate,hooks.phone,{hold:run=>whenFree(()=>holdPlace(run)),
       all:!!hooks.shown?.querySelector('.home-strip[data-all]')});
-  },hooks.phone?'':link('Open in Schedule →',()=>ctx.navigate(`schedule/day/${departmentToday()}`)));
+  },hooks.phone?'':link('Open in Schedule',()=>ctx.navigate(`schedule/day/${departmentToday()}`)));
 }
 
 // ---- My next duties (Coming up) and the staff hero ----
@@ -1090,27 +1090,30 @@ function acknowledgeNotice(item:Row,after=()=>{}){
 /** The department's notices for this person: drawn only once there are some (no skeleton for an optional card, H-11),
  *  an error with Retry when they could not load. Those still waiting for this reader's acknowledgement are handed to
  *  Needs you (`pending`). */
-function noticesCard(pending:(rows:Row[])=>void,unfolded=()=>false){
+function noticesCard(ctx:Context,pending:(rows:Row[])=>void,unfolded=()=>false){
   const node:HTMLElement=card('notices','Notices',async()=>{
-    // One page of the server's largest size: Home shows four, but every pending acknowledgement and "Show all" need the rest.
+    // One page of the server's largest size: Home shows four ordinary notices, with pending acknowledgements linked separately.
     const items=(await get<DepartmentContentPage>(`/api/content?page_size=${CONTENT_PAGE_SIZE}`)).items;
     node.hidden=!items.length;
-    const waiting=()=>pending(items.filter(item=>item.acknowledgement_required&&!item.receipt?.acknowledged_at));waiting();
-    // Notices that must be acknowledged come first (the API orders them); the badge says which ask for it (H-17).
+    const pendingItems=items.filter(item=>item.acknowledgement_required&&!item.receipt?.acknowledged_at),available=items.filter(item=>!pendingItems.includes(item));
+    const refreshPending=()=>pending(items.filter(item=>item.acknowledgement_required&&!item.receipt?.acknowledged_at));refreshPending();
+    const waiting=pendingItems.length?link(`${plural(pendingItems.length,'notice')} waiting`,()=>ctx.navigate('inbox')):null;
+    // Ordinary notices keep the API order. Pending acknowledgements are represented by the count link above (H-17).
     const list=(rows:Row[])=>el('ul',{class:'home-notice-list'},...rows.map(item=>{const important=item.importance==='important'||item.importance==='must_acknowledge';
       const ask=item.acknowledgement_required&&!item.receipt?.acknowledged_at,said=String(item.description||'').trim()?noticeBody(item):null;
       return el('li',{class:important||ask?'important':'','data-notice-id':item.kind==='announcement'?item.id:undefined},
       el('strong',{},ask?badge('Read and acknowledge','warn'):important?badge('Important','warn'):'',item.name),
       said?.text||null,item.url?el('a',{href:item.url,rel:'noopener noreferrer','aria-label':`Open link: ${item.name}`},'Open link'):null,
-      el('div',{class:'home-notice-acts'},said?.more||null,acknowledgeNotice(item,waiting)));}));
-    // Four at a glance, but a notice still waiting for acknowledgement is never hidden behind the limit.
-    const every=()=>{const all=list(items);all.dataset.all='1';return all;};
-    if(unfolded())return [every()];  // "Show all" stays pressed across a background redraw
-    const shown=items.filter((item,i)=>i<4||(item.acknowledgement_required&&!item.receipt?.acknowledged_at));
+      el('div',{class:'home-notice-acts'},said?.more||null,acknowledgeNotice(item,refreshPending)));}));
+    // Four ordinary notices at a glance, while the waiting count remains visible beside them.
+    if(!available.length)return waiting?[waiting]:[];
+    const every=()=>{const all=list(available);all.dataset.all='1';return all;};
+    if(unfolded())return [every(),waiting];  // "Show all" stays pressed across a background redraw
+    const shown=available.slice(0,4);
     const first=list(shown);
-    if(shown.length===items.length)return [first];
-    const more=link(`Show all ${items.length}`,()=>{const all=every();all.tabIndex=-1;first.replaceWith(all);more.remove();all.focus();seeNotices(node);},{'aria-label':`Show all ${items.length} notices`});
-    return [first,more];
+    if(shown.length===available.length)return [first,waiting];
+    const more=link(`Show all ${available.length}`,()=>{const all=every();all.tabIndex=-1;first.replaceWith(all);more.remove();all.focus();seeNotices(node);},{'aria-label':`Show all ${available.length} notices`});
+    return [first,more,waiting];
   },'',seeNotices);
   node.hidden=true;
   return node;

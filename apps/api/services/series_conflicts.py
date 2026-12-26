@@ -495,15 +495,16 @@ def preview_many(db, actor, items, *, disclose=True, check_on=None, retained_ids
         'timezone': item.value.definition.timezone, 'conflicts': [next(decorated) for _ in grouped[index]],
         **time_issues[index], 'conflict_check_incomplete': incomplete[index],
         'invalid_duration_reasons': duration_reasons(item.value.definition, data['types'][item.value.assignment_type_id],
-                                                     time_issues[index]['invalid_duration_dates'], org.timezone)}
+                                                     time_issues[index], org.timezone)}
         for index, item in enumerate(items)], 'conflict_token': token}
 
 
-def duration_reasons(definition, duty_type, dates, zone):
-    """Why each refused date does not fit: its length, the limit and the duty type that sets it, in one sentence."""
+def duration_reasons(definition, duty_type, timing, zone):
+    """Why each refused date does not fit: its length, the limit and the duty type that sets it, in one sentence. A date
+    whose chosen time does not fit counts as unresolved, so that the choice stays open: it gets its reason too."""
     reasons, settings = {}, duty_type['definition']
     maximum = maximum_duration_minutes(settings)
-    for named in dates:
+    for named in dict.fromkeys([*timing['invalid_duration_dates'], *(issue['occurrence_on'] for issue in timing['unresolved_times'])]):
         day = date.fromisoformat(named)
         for row in expand_dated(definition, day, day + timedelta(days=1), [], invalid_choice_dates=set()):
             if not within_duty_duration_limit(row['start'], row['end'], maximum, zone):

@@ -30,9 +30,12 @@ def resolve(local, zone, choice=None, *, include_unresolved=False, whole_day=Fal
 def require_series_times(issues, invalid_duration_dates, reasons):
     """`reasons`: the sentence of each refused date, as the preview shows it (series_conflicts.duration_reasons)."""
     invalid = {'invalid_duration_dates': invalid_duration_dates, **({'invalid_duration_reasons': reasons} if reasons else {})}
+    # Every date has a chosen time, and it does not fit: that is the answer, not that the clock leaves a choice.
+    chosen = [issue['occurrence_on'] for issue in issues]
     require(not issues, 'SERIES_TIME_UNRESOLVED',
-            f'Cannot expand recurring template: {LOCAL_TIME_UNRESOLVED}',
-            details={'unresolved_times': issues, **(invalid if invalid_duration_dates else {})})
+            _refused_dates(list(dict.fromkeys(chosen)), reasons) if reasons.keys() >= set(chosen)
+            else f'Cannot expand recurring template: {LOCAL_TIME_UNRESOLVED}',
+            details={'unresolved_times': issues, **{key: value for key, value in invalid.items() if value}})
     require(not invalid_duration_dates, 'SERIES_DURATION_INVALID', _refused_dates(invalid_duration_dates, reasons), details=invalid)
 
 

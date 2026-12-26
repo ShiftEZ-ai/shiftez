@@ -16,7 +16,7 @@ import yaml
 from scripts import ci_shard_tests, ci_test_history
 from scripts.ci_shard_tests import (
     MATRIX_LIMIT, NO_TESTS_COLLECTED, STACK_DUMP_SECONDS, STARTUP_SECONDS, TEST_TIMEOUT_SECONDS, allocate, commands, is_browser,
-    item_names, matrix, pack, plan_shards, run_order, run_shard, shard_bucket, split_file,
+    browser_needs_postgres, item_names, matrix, pack, plan_shards, run_order, run_shard, shard_bucket, split_file,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -186,6 +186,40 @@ def test_workers_are_shared_by_total_time_within_the_matrix_limit():
 def test_no_selected_browser_tests_means_no_browser_shards():
     result = plan({"tests/test_a.py": "full"}, {"tests/test_a.py": {"seconds": 1}})
     assert result["browser"] == [] and matrix(result["browser"]) == []
+
+
+def test_pure_sqlite_browser_source_does_not_need_postgres():
+    source = "import pytest\npytestmark = pytest.mark.browser\ndef test_sqlite(live_server, h): pass\n"
+    assert not browser_needs_postgres(source)
+    result = plan({"tests/test_browser_sqlite.py": "full"},
+                  {"tests/test_browser_sqlite.py": {"seconds": 10, "postgres": False}},
+                  needs=lambda path: (True, False), sources={"tests/test_browser_sqlite.py": source})
+    assert result["browser"][0]["postgres"] is False
+
+
+def test_browser_direct_postgres_fixture_or_marker_needs_postgres():
+    source = "import pytest\npytestmark = pytest.mark.postgres\ndef test_postgres(pg): pass\n"
+    assert browser_needs_postgres(source)
+    result = plan({"tests/test_browser_postgres.py": "full"},
+                  {"tests/test_browser_postgres.py": {"seconds": 10, "postgres": False}},
+                  sources={"tests/test_browser_postgres.py": source})
+    assert result["browser"][0]["postgres"] is True
+
+
+def test_browser_dynamic_or_imported_postgres_fixture_needs_postgres():
+    sources = {
+        "tests/test_browser_dynamic.py": "def test_dynamic(request): request.getfixturevalue(request.param)\n",
+        "tests/test_browser_imported.py": "from .browser_pg_helper import make_pg\ndef test_imported(): make_pg()\n",
+        "tests/browser_pg_helper.py": "def make_pg(request): return request.getfixturevalue('postgres_harness')\n",
+    }
+    assert browser_needs_postgres(sources["tests/test_browser_dynamic.py"])
+    assert browser_needs_postgres(sources["tests/test_browser_imported.py"], path="tests/test_browser_imported.py",
+                                  read=sources.__getitem__)
+    files = {path: {"seconds": 10, "postgres": False} for path in sources if path.startswith("tests/test_browser")}
+    result = plan(dict.fromkeys(files, "full"), files, sources=sources)
+    assert {shard["full"][0]: shard["postgres"] for shard in result["browser"]} == {
+        "tests/test_browser_dynamic.py": True, "tests/test_browser_imported.py": True,
+    }
 
 
 def test_only_shards_that_need_postgres_or_the_web_build_ask_for_them():

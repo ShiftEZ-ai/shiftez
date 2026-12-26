@@ -61,6 +61,192 @@ def is_browser(path):
     return Path(path).name.startswith("test_browser")
 
 
+POSTGRES_FIXTURE_NAMES = frozenset({
+    "pg", "postgres", "postgres_harness", "postgres_worker_url", "postgres_template", "score_check_enabled",
+})
+BACKEND_PARAM_NAMES = frozenset({"backend", "database", "db", "fixture", "harness"})
+SAFE_BACKEND_VALUES = frozenset({"h", "sqlite", "sqlite_harness", "live_server", "cp_server"})
+
+
+def _is_postgres_name(value):
+    value = value.lower()
+    return value == "pg" or value.startswith(("postgres", "pg_")) or value == "score_check_enabled"
+
+
+def _postgres_marker(node):
+    return (isinstance(node, ast.Attribute) and node.attr in {"postgres", "postgresql"}
+            and isinstance(node.value, ast.Attribute) and node.value.attr == "mark")
+
+
+def _constant_strings(node):
+    return {value.value for value in ast.walk(node) if isinstance(value, ast.Constant) and isinstance(value.value, str)}
+
+
+def _backend_request_is_postgres(node):
+    """Classify one dynamic fixture request, retaining a conservative unknown case."""
+    if not node.args:
+        return True
+    argument = node.args[0]
+    if isinstance(argument, ast.Constant) and isinstance(argument.value, str):
+        return _is_postgres_name(argument.value)
+    if isinstance(argument, ast.Name):
+        # A variable can carry an indirect parameter value that the AST cannot resolve. Keep this fail-closed.
+        return True
+    if isinstance(argument, ast.Attribute) and argument.attr == "param":
+        return True
+    strings = _constant_strings(argument)
+    return not strings or any(_is_postgres_name(value) for value in strings)
+
+
+def _parametrize_needs_postgres(node):
+    strings = _constant_strings(node)
+    if any(_is_postgres_name(value) for value in strings):
+        return True
+    indirect = next((keyword.value for keyword in node.keywords if keyword.arg == "indirect"), None)
+    if indirect is None:
+        return False
+    targets = _constant_strings(node.args[0]) if node.args else set()
+    backend_targets = POSTGRES_FIXTURE_NAMES | BACKEND_PARAM_NAMES | {"h"}
+    if not targets & backend_targets and not any(_is_postgres_name(value) for value in targets):
+        return False
+    values = _constant_strings(node.args[1]) if len(node.args) > 1 else set()
+    return not values or any(value.lower() not in SAFE_BACKEND_VALUES for value in values)
+
+
+def _node_needs_postgres(nodes):
+    for node in nodes:
+        for current in ast.walk(node):
+            if _postgres_marker(current):
+                return True
+            if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                arguments = (*current.args.posonlyargs, *current.args.args, *current.args.kwonlyargs)
+                if any(_is_postgres_name(argument.arg) for argument in arguments):
+                    return True
+            if isinstance(current, ast.Call):
+                if (isinstance(current.func, ast.Attribute) and current.func.attr == "getfixturevalue"
+                        and _backend_request_is_postgres(current)):
+                    return True
+                if isinstance(current.func, ast.Name) and _is_postgres_name(current.func.id):
+                    return True
+                if isinstance(current.func, ast.Attribute) and _is_postgres_name(current.func.attr):
+                    return True
+                if isinstance(current.func, ast.Attribute) and current.func.attr == "parametrize":
+                    if _parametrize_needs_postgres(current):
+                        return True
+                if isinstance(current.func, ast.Attribute) and current.func.attr == "fixture":
+                    params = next((keyword.value for keyword in current.keywords if keyword.arg == "params"), None)
+                    if params is not None:
+                        values = _constant_strings(params)
+                        if not values or any(_is_postgres_name(value) for value in values):
+                            return True
+    return False
+
+
+def _import_candidates(path, node):
+    if isinstance(node, ast.Import):
+        modules = [alias.name.split(".") for alias in node.names]
+    elif isinstance(node, ast.ImportFrom):
+        package = Path(path).with_suffix("").parts[:-1]
+        if node.level:
+            package = package[:len(package) - node.level + 1]
+        module = tuple(filter(None, (node.module or "").split(".")))
+        base = (*package, *module)
+        modules = [base, *((*base, alias.name) for alias in node.names if alias.name != "*")]
+        if not modules and node.names:
+            modules = [base]
+    else:
+        return ()
+    candidates = []
+    for parts in modules:
+        if not parts or parts[0] != "tests":
+            continue
+        candidates += ["/".join(parts) + ".py", "/".join(parts) + "/__init__.py"]
+    return tuple(dict.fromkeys(candidates))
+
+
+def _imported_nodes(tree, names):
+    found = []
+    wanted = set(names)
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name in wanted:
+            found.append(node)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else (node.target,)
+            if any(isinstance(target, ast.Name) and target.id in wanted for target in targets):
+                found.append(node)
+    return found
+
+
+def _reachable_nodes(tree, nodes):
+    definitions = {node.name: node for node in tree.body
+                   if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+    found, pending = list(nodes), list(nodes)
+    seen = {id(node) for node in found}
+    while pending:
+        for current in ast.walk(pending.pop()):
+            if isinstance(current, ast.Call) and isinstance(current.func, ast.Name):
+                called = definitions.get(current.func.id)
+                if called is not None and id(called) not in seen:
+                    seen.add(id(called))
+                    found.append(called)
+                    pending.append(called)
+    return found
+
+
+def browser_needs_postgres(source, *, path=None, read=None, _seen=None, _selected=None):
+    """Whether a browser module or one of its imported helpers requires PostgreSQL.
+
+    Dynamic fixture names are classified conservatively. Relative test helpers are followed by symbol, so a helper
+    module's unrelated PostgreSQL journey cannot turn every browser module that imports it into a PostgreSQL shard.
+    Parsing, import resolution, or dynamic fixture resolution failures return ``True``.
+    """
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, TypeError, ValueError):
+        return True
+    if _seen is None:
+        _seen = set()
+    identity = (path, tuple(sorted(_selected or ())))
+    if identity in _seen:
+        return False
+    _seen.add(identity)
+    nodes = tree.body if _selected is None else _imported_nodes(tree, _selected)
+    if _selected is not None and not nodes:
+        return True
+    marker_nodes = [node for node in tree.body if isinstance(node, (ast.Assign, ast.AnnAssign))
+                    and any(target.id == "pytestmark" for target in
+                            (node.targets if isinstance(node, ast.Assign) else (node.target,))
+                            if isinstance(target, ast.Name))]
+    if _node_needs_postgres([*marker_nodes, *_reachable_nodes(tree, nodes)]):
+        return True
+    if read is None or path is None:
+        return False
+    for statement in tree.body:
+        if not isinstance(statement, (ast.Import, ast.ImportFrom)):
+            continue
+        candidates = _import_candidates(path, statement)
+        if not candidates:
+            continue
+        if isinstance(statement, ast.ImportFrom) and any(_is_postgres_name(alias.name) for alias in statement.names):
+            return True
+        names = ({alias.name for alias in statement.names} if isinstance(statement, ast.ImportFrom)
+                 else None)
+        loaded = False
+        for candidate in candidates:
+            try:
+                imported = read(candidate)
+            except (OSError, UnicodeError, TypeError, ValueError):
+                continue
+            loaded = True
+            selected = names if isinstance(statement, ast.ImportFrom) else None
+            if browser_needs_postgres(imported, path=candidate, read=read, _seen=_seen, _selected=selected):
+                return True
+            break
+        if not loaded and isinstance(statement, ast.ImportFrom) and statement.level:
+            return True
+    return False
+
+
 def percentile_75(values, default=5.0):
     values = sorted(values)
     return values[math.ceil(0.75 * len(values)) - 1] if values else default
@@ -239,6 +425,18 @@ def plan_shards(selection, history, needs, *, max_workers, target, cores, read=N
         record = records.get(path, {})
         browser = is_browser(path)
         postgres, web = needs(path)
+        if browser:
+            try:
+                source_for_flags = read(path)
+            except (OSError, UnicodeError, TypeError, ValueError):
+                source_for_flags = None
+            if source_for_flags is None:
+                # A browser source that cannot be audited must receive the PostgreSQL environment.
+                postgres = True
+            elif source_for_flags or "postgres" in record:
+                # The source audit is authoritative for browser files.  This discards helper-text fallback matches
+                # while retaining a previously recorded positive marker until the source proves otherwise.
+                postgres = bool(record.get("postgres")) or browser_needs_postgres(source_for_flags, path=path, read=read)
         flags = {"depth": depth, "postgres": postgres and depth == "full", "web": web or browser}
         seconds = expected(path, depth)
         if depth == "unit":

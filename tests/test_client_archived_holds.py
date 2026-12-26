@@ -204,6 +204,11 @@ def test_without_the_permission_a_reason_is_not_offered_and_the_draft_is_the_way
                     alone=False)
     assert got['open'] and got['off'] and got['reasons'] == 0 and got['first']
     assert 'Needs a second person' in got['text'] and 'A second person approves it before it is in force.' in got['text']
+    way = 'Take them off the duty and put them on again with the reason, or give it to somebody else.'
+    assert way not in got['text']  # Asked at Submit, as for any other limit.
+    got = restoring(client_modules, {'key': 'k', 'kind': 'reason', 'person': 'Staff 01', 'what': 'On approved leave or away', 'duties': [NIGHT],
+                                     'put_on_again': True}, alone=False)
+    assert got['text'].count(way) == 1
     assert [kind for kind, _ in got['sent']] == ['workspace.create']
 
 

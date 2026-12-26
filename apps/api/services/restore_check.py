@@ -236,7 +236,9 @@ def effect(db, actor, workspace, publication):
             person = data['people'].get(finding.get('person_id')) or {}
             found[about] = {'kind': kind, 'ids': set(ids), 'since': str(finding.get('start')), 'code': finding['code'],
                             'what': words(finding), 'person_id': finding.get('person_id'),
-                            'person': person.get('display_name'), 'rule_id': finding.get('rule_id')}
+                            'person': person.get('display_name'), 'rule_id': finding.get('rule_id'),
+                            # In a draft its reason is only taken while the person is put on the duty.
+                            'put_on_again': kind == 'reason' and assignment_reason_allowed(data, finding)}
 
     def duty(sid):
         row = known_sessions[sid]
@@ -271,7 +273,9 @@ def require_solved(db, actor, workspace, publication, reasons):
         said = '; '.join(' · '.join(filter(None, (row['person'], row['what']))) for row in stopped[:3])
         raise Problem(409, 'RESTORE_CONFLICTS', f"{said}{f' and {count - 3} more' if count > 3 else ''}. " + (
             'Solve this first: change the later rota, or change this one before it comes back.' if solve
-            else 'A second person has to approve this: change this rota before it comes back.' if second
+            else 'A second person has to approve this: change this rota before it comes back.' + (
+                ' Take the person off the duty and put them on again with the reason, or give it to somebody else.'
+                if any(row['put_on_again'] for row in second) else '') if second
             else 'Give a reason for each in Archived rotas › Restore.'), found)
     for n, row in enumerate(asked):
         # Their own decision, as at Approve: a real reason, one mark in the audit and one notice to approvers and auditors.

@@ -132,7 +132,7 @@ async function confirmDelete(w:Row,done:()=>unknown){
   }
 }
 
-type Conflict={key:string;kind:'solve'|'reason'|'over'|'advice';what:string;person?:string|null;
+type Conflict={key:string;kind:'solve'|'reason'|'over'|'advice';what:string;person?:string|null;/** A draft takes its reason only while the person is put on the duty. */put_on_again?:boolean;
   duties:{outside?:boolean;name?:string;start?:string;end?:string;workspace_id?:string;rota?:string;restored?:boolean}[]};
 /** `alone`: this person's reason is enough; anybody else needs a second person, through the draft. */
 type RestoreEffect={unchanged:boolean;alone:boolean;conflicts:Conflict[];/** Advisory: shown, asks nothing. */advice:Conflict[];drafts:Row[];/** A newer rota has its days from here on. */taken?:{name:string;from:string}|null;publication_id?:string;starts_on?:string;ends_on?:string};
@@ -163,7 +163,7 @@ function restoreDialog(w:Row,effect:RestoreEffect,send:(reasons:{cause_id:string
     // What comes back is said with its dates: a publication that was shortened never grows again.
     if(effect.taken)form.append(note(`Only ${dayRange(effect.starts_on!,lastIncludedDate(effect.ends_on!))} comes back. “${effect.taken.name}” has the days from ${formatDate(effect.taken.from)}.`,'info'));
     form.append(...part('Must be solved first',solve.map(c=>row(c,...later(c)))),
-      ...part(second?'Needs a second person':'Needs a reason',ask.map(c=>{if(second)return row(c);const f=area('Reason','',2);f.input.required=!solve.length;f.input.minLength=3;f.input.maxLength=500;reasons.set(c.key,f.input);return row(c,f.wrap);})),
+      ...part(second?'Needs a second person':'Needs a reason',ask.map(c=>{if(second)return row(c,...(c.put_on_again?[el('small',{},'Take them off the duty and put them on again with the reason, or give it to somebody else.')]:[]));const f=area('Reason','',2);f.input.required=!solve.length;f.input.minLength=3;f.input.maxLength=500;reasons.set(c.key,f.input);return row(c,f.wrap);})),
       ...part('Good to know',effect.advice.map(c=>row(c))),...part('Already over',over.map(c=>row(c))));
     if(effect.drafts.length)form.append(note(`Will be checked again: ${effect.drafts.map(d=>d.name).join(', ')}.`,'info'));
     // The way out that is always there: this rota as a draft, solved and reviewed like any other, then published in its place.

@@ -184,6 +184,8 @@ def test_leave_approved_meanwhile_needs_a_second_person_through_the_draft(rotas)
     for reasons in ((), [(row['key'], 'Agreed with the person')]):
         refused = restore(h, archived, status=409, reasons=reasons)['error']
         assert refused['code'] == 'RESTORE_CONFLICTS' and 'A second person has to approve this' in refused['message']
+        # The way that a draft takes: a reason is not asked for somebody who is on the duty already.
+        assert 'Take the person off the duty and put them on again with the reason, or give it to somebody else.' in refused['message']
     assert excused(h) == [] and h.detail(archived)['workspace']['archived_at']
     # The draft: the same person with a reason, then somebody else's approval. As in every draft, a reason is taken when
     # somebody is put on a duty, so they are taken off it first.
@@ -705,6 +707,44 @@ def test_between_two_rotas_both_sides_follow_the_safety_rule_of_today(rotas, kin
     says({code})
     assert restore(h, archived, status=409)['error']['code'] == 'RESTORE_CONFLICTS'
     safety_rule(h, kind, mild, rule)
+    says(set())
+    assert restore(h, archived)['workspace']['archived_at'] is None
+
+
+@pytest.mark.parametrize('later_one', [False, True], ids=['earlier rota restored', 'later rota restored'])
+@pytest.mark.parametrize('named', ['the restored rota', 'its neighbour'])
+def test_a_rest_named_for_one_place_holds_beside_a_rota_at_another_place(rotas, named, later_one):  # noqa: F811
+    """The limit names the place of one of the two duties only, and came after both rotas were published. Restore says what
+    an ordinary draft with the same duties says, once, whichever of the two rotas holds the named duty."""
+    h = rotas
+    person = h.seed['people'][0]
+    here, there = h.seed['locations'][:2]
+    unused = h.configure('locations', {'name': 'Unused room', 'starts_on': '2020-01-01', 'location_type_id': h.seed['location_type'],
+                                       'capacity': 4})['record']['id']
+    sides = [('October rota', '2026-10-04', '2026-10-10T14:00:00+02:00', '2026-10-10T22:00:00+02:00'),
+             ('Next rota', '2026-10-11', '2026-10-11T04:00:00+02:00', '2026-10-11T08:00:00+02:00')]
+    mine, theirs = reversed(sides) if later_one else sides
+
+    def draft_of(name, side, location):
+        _, start, begin, end = side
+        w = h.workspace(name, start, str(datetime.fromisoformat(start).date() + timedelta(days=7)))
+        return h.shift(w, begin, end, people=[person], location=location)['workspace']
+    archived = archive(h, h.publish(draft_of(mine[0], mine, 0)))
+    other = h.publish(draft_of(theirs[0], theirs, 1))['workspace']
+    draft = draft_of('The same as a draft', mine, 0)
+
+    def says(expected):
+        found = effect(h, archived)
+        assert found['unchanged'] is False and [(c['code'], c['kind']) for c in found['conflicts']] == [(code, 'solve') for code in expected]
+        assert (errors_of(h, draft), on_each_side(h, archived, other)) == (expected, [expected, expected])
+        return found['conflicts']
+    h.policy({'kind': 'min_rest', 'hours': 11}, {'location_ids': [unused]})
+    says(set())
+    rule = h.policy({'kind': 'min_rest', 'hours': 11}, {'location_ids': [here if named == 'the restored rota' else there]})
+    [row] = says({'MIN_REST'})
+    assert row['what'] == '6 h of rest, 11 h needed' and [d['rota'] for d in row['duties']] == ['October rota', 'Next rota']
+    assert restore(h, archived, status=409)['error']['code'] == 'RESTORE_CONFLICTS'
+    retire_rule(h, rule, 'No longer needed')
     says(set())
     assert restore(h, archived)['workspace']['archived_at'] is None
 

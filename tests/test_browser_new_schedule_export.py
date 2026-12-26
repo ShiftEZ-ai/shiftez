@@ -62,7 +62,7 @@ def test_an_export_from_any_tab_has_the_days_and_filters_shown_and_leaves_the_ta
         dialog, preview = open_export(page)
         expect(preview.locator('.export-title').first).to_have_text('Needs cover')
         dialog.get_by_label('Active filters', exact=True).check()
-        expect(preview.locator('.export-filters').first).to_have_text('Filtered: Quick filter: Open places or Breaks a rule · 1 of 2 sessions')
+        expect(preview.locator('.export-filters').first).to_have_text('Filtered by status · 1 of 2 sessions')
         text = as_data(dialog, 'As in the list')
         expect(text).to_contain_text('15 Oct')
         week = text.inner_text()
@@ -528,9 +528,9 @@ def test_every_wide_view_is_whole_on_its_pages(browser, live_server, h):
         context.close()
 
 
-def test_every_file_says_who_is_left_out_and_a_published_one_never_by_whom(browser, live_server, h):
-    """A search keeps one of three people. Print, picture, web page and data say so with *Active filters* off, on every page;
-    a published sheet has the count alone, a draft the word searched for too, and a whole one no such line."""
+def test_every_file_says_how_many_are_left_out_and_never_whom_was_searched_for(browser, live_server, h):
+    """A search keeps one of three people. Print, picture, web page and data say so with *Active filters* off, on every page,
+    published or draft: that a search did it and how many are left, never the word. A whole one has no such line."""
     from .test_browser_export_supervisors import transaction, m
     from .test_browser_new_schedule_layouts import show_new
     from .test_browser_published_changes import published
@@ -553,15 +553,15 @@ def test_every_file_says_who_is_left_out_and_a_published_one_never_by_whom(brows
             shown = preview.locator(pages)
             expect(shown.first, name).to_be_visible()
             if line:
-                expect(preview.locator('.export-filters').first, name).to_have_text('Filtered: ' + line)
+                expect(preview.locator('.export-filters').first, name).to_have_text('Filtered ' + line)
             expect(preview.locator('.export-filters'), name).to_have_count(shown.count() if line else 0)
         # A machine reads the data: its columns stay the same, and the window says what is left out.
         rows, said = as_data(dialog, 'As in the list').inner_text().split('\n'), dialog.locator('#export-summary')
         assert 'Filtered' not in rows[0], rows
-        expect(said).to_have_text(re.compile(f' · Filtered: {re.escape(line)}$' if line else r'^\d+ rows? · (?!.*Filtered)'))
+        expect(said).to_have_text(re.compile(f' · Filtered {re.escape(line)}$' if line else r'^\d+ rows? · (?!.*Filtered)'))
 
     try:
-        for route, line in (('none', '1 of 3 people'), (draft['id'], f'“{third}” · 1 of 2 people')):
+        for route, line in (('none', 'by search · 1 of 3 people'), (draft['id'], 'by search · 1 of 2 people')):
             show_new(page, f'schedule/week/{later.isoformat()}?edit={route}&look=new')
             for search in ('', third):
                 page.evaluate(CHANGE, {'layout': 'grid', 'range': '2weeks', 'search': search})

@@ -1,6 +1,6 @@
 """The one short line every file says what is left out in ("Filtered: Clinic A · 12 of 31 people"), from the compiled client in
-Node. It counts from the people left out, stands whatever Include says, and names nobody and no tag or leave on a
-published sheet."""
+Node. It counts from the people left out, stands whatever Include says, and names nobody and no tag or leave,
+a draft's as little as a published sheet's."""
 import csv
 import io
 import re
@@ -68,22 +68,34 @@ def test_sessions_on_no_part_of_the_sheet_are_counted_where_nothing_shows_it(cli
     assert run(client_modules, code, days_off, filteredWords='export_filtered') == [['', ''], ['', ''], ['', ''], ['', said], [said, said]]
 
 
-def test_the_view_names_what_it_hides_and_a_published_sheet_nothing_about_a_person(client_modules):
+def test_the_view_names_what_it_hides_and_only_the_kind_of_what_says_something_of_a_person(client_modules):
     code = """const b = {view: {statusMatch: 'any', status: [], hiddenGroups: [], group: 'none', ...input.view}, dims: {name: (_, k) => k.toUpperCase(), sessionKeys: (_, s) => s.keys}};
-        return [false, true].map(published => keptNames(b, input.sessions, input.said || [], published).map(n => [n.text, n.full]));"""
+        return keptNames(b, input.sessions, input.said || []).map(n => [n.text, n.full]);"""
 
     def named(view, sessions=(), said=()):
         return run(client_modules, code, {'view': view, 'sessions': list(sessions), 'said': list(said)}, keptNames='wb_schedule')
     # A hidden rank with nobody on duty is named; a clinic without a session in these days is not.
-    rank = [['1 group hidden', 'Rank: without REGISTRAR']]
-    assert named({'group': 'rank', 'hiddenGroups': ['registrar']}) == [rank, rank]
-    assert named({'group': 'service', 'hiddenGroups': ['a', 'b']}, [{'keys': ['a']}]) == [[['1 group hidden', 'Service: without A']]] * 2
-    # On a published sheet neither a tag's name nor who is away: only that a group is hidden.
-    assert named({'group': 'tag', 'hiddenGroups': ['on probation']}) == [[['1 group hidden', 'Tag: without ON PROBATION']], [['1 group hidden'] * 2]]
-    assert named({'status': ['away']}) == [[['Someone is away', 'Quick filter: Someone is away']], []]
-    assert named({'status': ['open', 'overtime']}) == [[['Open places or Overtime', 'Quick filter: Open places or Overtime']], []]
-    assert named({'status': ['open']}) == [[['Open places', 'Quick filter: Open places']]] * 2
-    assert named({'status': ['open']}, said=['open']) == [[], []]
+    assert named({'group': 'rank', 'hiddenGroups': ['registrar']}) == [['1 group hidden', 'Rank: without REGISTRAR']]
+    assert named({'group': 'service', 'hiddenGroups': ['a', 'b']}, [{'keys': ['a']}]) == [['1 group hidden', 'Service: without A']]
+    # Neither a tag's name, nor a person's, nor who is away or breaks a rule: a draft's file is passed on too.
+    assert named({'group': 'tag', 'hiddenGroups': ['on probation']}) == [['1 group hidden', 'Tag: 1 group hidden']]
+    assert named({'group': 'person', 'hiddenGroups': ['p1', 'p2']}) == [['2 groups hidden', 'Person: 2 groups hidden']]
+    assert named({'status': ['away']}) == [['by status'] * 2]
+    assert named({'status': ['open', 'overtime']}) == [['by status'] * 2]
+    assert named({'status': ['open']}) == [['Open places', 'Quick filter: Open places']]
+    assert named({'status': ['open']}, said=['open']) == []
+
+
+def test_a_filter_on_a_person_or_a_tag_and_a_search_are_named_by_their_kind_alone(client_modules):
+    code = """const keys = {Person: 'person_ids', Tag: 'tags', Service: 'service_ids'};
+        return input.map(([active, asked, search]) => filterNames(active.map(([name, value]) => ({name, value})), n => keys[n], k => asked.includes(k), search).map(n => [n.text, n.full]));"""
+    cases = [([['Service', 'Clinic A'], ['Only', 'Open places']], [], ''), ([['Person', 'Second Demo'], ['Tag', 'on probation']], [], 'Third Demo'),
+             ([['Only', 'Breaks a rule']], [], ''), ([['', 'Clinic A or Second Demo or on probation']], ['person_ids', 'tags'], ''), ([['', 'Clinic A or Clinic B']], [], '')]
+    assert run(client_modules, code, cases, filterNames='export_filtered') == [
+        [['Clinic A', 'Service: Clinic A'], ['Open places', 'Only: Open places']], [['by person'] * 2, ['by tag'] * 2, ['by search'] * 2],
+        [['by status'] * 2], [['by person'] * 2, ['by tag'] * 2], [['Clinic A or Clinic B'] * 2]]
+    lines = run(client_modules, 'return input.map(filteredLine);', ['by person · 12 of 31 people', 'Clinic A · by tag · 2 of 3 people'], filteredLine='export_filtered')
+    assert lines == ['Filtered by person · 12 of 31 people', 'Filtered: Clinic A · by tag · 2 of 3 people']
 
 
 def test_a_web_page_says_it_under_its_title_and_the_columns_of_data_never_change(client_modules):

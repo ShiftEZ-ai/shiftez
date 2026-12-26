@@ -21,7 +21,7 @@ import {renderSchedulePrint,type PrintData} from './schedule_print.js';
 import {elapsed,observeSize} from './loading.js';
 import {HOUR_BAR_DAYS,LAYOUTS,axesFit,axisName,buildLayout,changeLayout,chosenFields,csvForm,fieldName,fieldsOf,flagsOf,isPersonDim,isTimeAxis,layoutRows,layoutTitle,leftOut,sameLayout,sheetFacts,usefulFields,type FieldKey,type Layout,type LayoutModel} from './export_layout.js';
 import {DRAFT,drain,drawLayout,evenColumns,headingWidth,htmlFile,lettersFit,longCodes,markWords,masthead,onlyShown,runningHead,settleBars,standing,usedCss,webPage} from './export_render.js';
-import {filteredWords,type LeftOut} from './export_filtered.js';
+import {filteredLine,filteredWords,type LeftOut} from './export_filtered.js';
 
 export interface ExportSource{
   /** The view's name ("Week", or a saved view's name), the period on screen and the department. */
@@ -914,7 +914,7 @@ function* layoutSlice(slice:PreparedSlice,sliceCount:number,s:Print,box:ReturnTy
       el('span',{},[inc('title')?src.department:'',!isSplit&&inc('period')?period:''].filter(Boolean).join(' · ')),el('span',{class:'grow'}),
       standing(src.draft,inc('status')?src.status:'',draftOf(src,s))||''),
     isSplit?el('div',{class:'export-subtitle'},subtitle):'',
-    filtered?el('div',{class:'export-filters'},'Filtered: '+filtered):''):null;
+    filtered?el('div',{class:'export-filters'},filteredLine(filtered)):''):null;
   const sign=inc('signature')?el('div',{class:'export-sign'},...['Checked by','Signature','Date'].map(t=>el('span',{},t))):null;
   const shown=legends.filter(n=>!n.hidden&&n.querySelector('li[data-lg-entry]'));
   const sampleKey=inc('key')&&shown.length?pageKey(shown,copy,dropDutyTypes):null;
@@ -1968,7 +1968,7 @@ export function exportDialog(host:ExportHost){
           const csv=csvNow(srcs);ready=!!csv;able();
           const lines=csv?csv.split('\r\n').slice(0,-1):[];pages=0;
           stage.replaceChildren(csv?el('pre',{class:'export-csv'},lines.slice(0,40).join('\n')+(lines.length>40?`\n… ${lines.length-40} more rows`:'')):el('p',{class:'muted export-wait'},'Nothing to list for these days and filters.'));
-          if(!saving)summary.textContent=csv?`${lines.length-1} ${lines.length===2?'row':'rows'} · ${s.layout?'the rows, columns and fields chosen'+layoutNotes(srcs):`columns as in the ${sources[0].view.querySelector('table')?'List':'view'}`}${(left=>left&&' · Filtered: '+left)(leftOfData(srcs))}`:'';
+          if(!saving)summary.textContent=csv?`${lines.length-1} ${lines.length===2?'row':'rows'} · ${s.layout?'the rows, columns and fields chosen'+layoutNotes(srcs):`columns as in the ${sources[0].view.querySelector('table')?'List':'view'}`}${(left=>left&&' · '+filteredLine(left))(leftOfData(srcs))}`:'';
           info[i]={...info[i],images:csv?1:0,days:daysIn(sources)};paintSets();sync();return;
         }
         const laid=await pagesOfAsync(srcs,s,layoutOpts(stale));

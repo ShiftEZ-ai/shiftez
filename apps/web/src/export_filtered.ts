@@ -3,11 +3,20 @@
  *  decides whether the filters are written out. */
 import {plural,WEEKDAYS} from './dom.js';
 
-/** A filter as the line names it, and written out ("Service: Clinic A"). A published sheet is given none that says
- *  something of a person: a tag, a leave, a broken rule, a name or a word searched for. */
+/** A filter as the line names it, and written out ("Service: Clinic A"). One that says something of a person (a tag,
+ *  a leave, a broken rule, a name, a word searched for) is named by its kind alone, "by tag": files are passed on, a draft's too. */
 export interface FilterName{text:string;full:string}
+const KIND:Record<string,string>={person_ids:'by person',tags:'by tag'},only=(kind:string):FilterName=>({text:kind,full:kind});
+/** The page's own filters (`key`: a name's field; `mentions`: whether the nameless one, of several conditions, asks for a field) and its search. */
+export function filterNames(active:readonly {name:string;value:string}[],key:(name:string)=>string|undefined,mentions:(key:string)=>boolean,search:string):FilterName[]{
+  const named=active.flatMap(({name,value}):FilterName[]=>{
+    if(name==='Only'&&value!=='Open places')return [only('by status')];
+    const kinds=name?[KIND[key(name)||'']].filter(Boolean):Object.keys(KIND).filter(mentions).map(k=>KIND[k]);
+    return kinds.length?kinds.map(only):[{text:value,full:name?`${name}: ${value}`:value}];});
+  return search?[...named,only('by search')]:named;
+}
 /** What is there before the view's filters, quick filters, search and hidden groups. The ids are only counted: they stand in no file. */
-export interface LeftOut{names:string[];/** Whether anything filters, also what `names` may not tell; else the sheet's own rows are not counted. */on:boolean;
+export interface LeftOut{names:string[];/** Whether anything filters; else the sheet's own rows are not counted. */on:boolean;
   /** The sessions of the days shown, and who is on them (null: this reader is not shown everybody, so nobody is counted). */sessions:string[];people:string[]|null;
   /** A view with a row for each person, as it is drawn: who has a row, and who would have one. */rows?:{drawn:string[];all:string[]}|null;
   /** Sessions the view keeps, but wholly outside the hours it draws ("07:00–19:00"). */hours?:{of:string;sessions:string[]}|null;
@@ -41,6 +50,8 @@ function unseen(srcs:readonly Sheet[],data:boolean):string[]{
   const at=[...new Set([...off.values()].map(d=>(new Date(d+'T12:00:00Z').getUTCDay()+6)%7))].sort().map(n=>WEEKDAYS[n].slice(0,3));
   return [...(late.size?[`${plural(late.size,'session')} outside ${hours}`]:[]),...(off.size?[`${plural(off.size,'session')} on ${at.join(', ')}`]:[])];
 }
+/** The line itself: "Filtered: Clinic A · 12 of 31 people", "Filtered by person · 12 of 31 people". */
+export const filteredLine=(words:string)=>`Filtered${words.startsWith('by ')?'':':'} ${words}`;
 /** The line without its word: the filters written out where *Active filters* is on, else at most two by name, and how much
  *  of the schedule is left; '' where nothing is left out and nothing is to be written out. */
 export function filteredWords(srcs:readonly Sheet[],details=false,data=false):string{

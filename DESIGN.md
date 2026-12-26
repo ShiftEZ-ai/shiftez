@@ -1530,8 +1530,9 @@ and a desktop window narrowed below it gets the same rule at once.
   and under the web page's title. Machines read a CSV, so its columns never change with a filter: the window says the line and the file's name ends in "filtered". It
   stands wherever a filter, a quick filter, the search, *Only my duties* or a hidden group leaves somebody or something out, and counts
   from the people missing, those without a duty too where the view gives them a row; from the sessions where nobody is
-  missing (`export_filtered.ts`). *Active filters* only writes the filters out. A published sheet names no tag, leave, broken
-  rule, person or word searched for: there the count alone stands.
+  missing (`export_filtered.ts`). *Active filters* only writes the filters out. Files are passed on, a
+  draft's too, so no sheet names a tag, leave, broken rule, person or word searched for, only the kind: "Filtered by person · 12 of
+  31 people". Places, duty types and the like stand by name.
   Hidden hours and weekdays count only what is then on no part of the file and shown by nothing on it: "2 sessions outside 07:00–19:00", or in a
   List and the CSV, which have no day headings, "3 sessions on Sat, Sun".
 - **Every page stands alone.** A later page, and each part of a web page, has one slim line at its top: title and period on the

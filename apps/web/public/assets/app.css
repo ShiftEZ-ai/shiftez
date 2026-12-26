@@ -7885,6 +7885,8 @@ button[aria-busy=true]:disabled{cursor:progress}
 @layer utilities {
 /* High-precedence utility overrides (win over components, screens and states without !important). */
 .tab-hidden{display:none}
+/* Under the sign-in the page, its windows and its messages wait until it is finished (signin_cover.ts). */
+html[data-signin-cover]>body>:not(.login-resume){visibility:hidden}
 /* One panel slot per page (side_panel.ts): a page panel under a docked one is hidden until it comes back. */
 .slot-covered{display:none}
 /* The page copy measures where each stuck header would be unstuck (one layout pass, never painted). */

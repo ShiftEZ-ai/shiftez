@@ -610,6 +610,8 @@ class Me(Schema):
     department: dict[str, Any]
     organisation: dict[str, Any]
     can_edit_organisation_settings: bool
+    clear_leaver_absence_notes: bool | None = Field(default=None,
+        description="The organisation's setting, for whoever may remove a leaver's personal details; null for everyone else.")
     catalogue_version: Literal[1, 2]
     roles: list[RoleName]
     permissions: list[str]
@@ -8459,6 +8461,8 @@ class OrganisationSettings(Schema):
     password_reset_hours: int = Field(default=24, ge=1, le=72, strict=True)
     # Whole addresses are matched by their exact domain; an empty list allows any.
     invitation_email_domains: list[str] = Field(default_factory=list, max_length=50)
+    # Whether removing a leaver's personal details also clears the notes and document references on their absence reports.
+    clear_leaver_absence_notes: bool = Field(default=True, strict=True)
 
     @field_validator("invitation_email_domains")
     @classmethod

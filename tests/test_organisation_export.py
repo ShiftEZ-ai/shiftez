@@ -17,12 +17,16 @@ def _schema():
           Column("organisation_id", ForeignKey("organisations.id"), nullable=False), Column("name", String))
     Table("shifts", metadata, Column("id", String, primary_key=True),
           Column("department_id", ForeignKey("departments.id"), nullable=False), Column("label", String))
+    Table("memberships", metadata, Column("id", String, primary_key=True),
+          Column("department_id", ForeignKey("departments.id"), nullable=False),
+          Column("person_id", ForeignKey("people.id"), nullable=False))
     Table("platform_state", metadata, Column("id", Integer, primary_key=True), Column("value", String))
     inventory = {
         "organisations": tenancy.Table(tenancy.Owner("organisation", scope="id")),
-        "departments": tenancy.Table(tenancy.DEPARTMENT),
+        "departments": tenancy.Table(tenancy.DIRECT),
         "people": tenancy.Table(tenancy.DIRECT),
         "shifts": tenancy.Table(tenancy.via("department_id", "departments")),
+        "memberships": tenancy.Table(tenancy.via("department_id", "departments")),
         "platform_state": tenancy.Table(tenancy.platform("synthetic platform state")),
     }
     return metadata, inventory
@@ -51,10 +55,13 @@ def test_export_is_organisation_scoped_and_restores_with_readback():
         db.execute(metadata.tables["shifts"].insert(), [
             {"id": "shift-a", "department_id": "dept-a", "label": "A duty"},
             {"id": "shift-b", "department_id": "dept-b", "label": "B duty"}])
+        db.execute(metadata.tables["memberships"].insert(), [
+            {"id": "membership-a", "department_id": "dept-a", "person_id": "person-a"},
+            {"id": "membership-b", "department_id": "dept-b", "person_id": "person-b"}])
         db.execute(metadata.tables["platform_state"].insert(), {"id": 1, "value": "shared"})
         bundle = export_organisation_bundle(db, "org-a", metadata=metadata, inventory=inventory)
 
-    assert set(bundle["tables"]) == {"organisations", "departments", "people", "shifts"}
+    assert set(bundle["tables"]) == {"organisations", "departments", "people", "shifts", "memberships"}
     assert all("org-b" not in repr(part) and "person-b" not in repr(part) for part in bundle["tables"].values())
 
     target_engine = create_engine("sqlite://")
@@ -65,9 +72,14 @@ def test_export_is_organisation_scoped_and_restores_with_readback():
         _reseal(forged)
         with pytest.raises(ValueError, match="in-bundle organisation parent"):
             restore_organisation(db, forged, metadata=metadata, inventory=inventory)
+        forged = deepcopy(bundle)
+        forged["tables"]["memberships"]["rows"][0]["person_id"] = "person-b"
+        _reseal(forged)
+        with pytest.raises(ValueError, match="references an organisation row outside the bundle"):
+            restore_organisation(db, forged, metadata=metadata, inventory=inventory)
         result = restore_organisation(db, bundle, metadata=metadata, inventory=inventory)
         assert result["readback_content_sha256"] == bundle["content_sha256"]
-        for name in ("organisations", "departments", "people", "shifts"):
+        for name in ("organisations", "departments", "people", "shifts", "memberships"):
             assert db.scalar(select(func.count()).select_from(metadata.tables[name])) == 1
 
 

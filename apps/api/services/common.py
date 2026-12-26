@@ -12,6 +12,9 @@ from apps.api.errors import require
 from apps.api.serialization import record
 from packages.domain.time import local_midnight
 
+# A statement takes 65,535 values. One rota holds at most 1,500 sessions, but any number of rotas can lie around it.
+NAMED_PER_READ = 10_000
+
 CATALOGUES = {
     "contact_types": m.ContactType,
     "date_sets": m.DateSet,

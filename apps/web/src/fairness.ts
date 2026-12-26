@@ -1,20 +1,23 @@
+import {EXPORTS_UNLINKED_LINE} from './terms.js';
 import {skeleton,observeSize} from './loading.js';
 import {el,svg,sparkline,legend,icon,select,field,inlineCheck,multiPick,button,iconButton,helpButton,popover,closeOrphanPopover,keepFocus,footerStatus,empty,emptyLine,note,badge,sectionHead,panelSearch,showDialog,readFailed,couldntLoad,table,dateUnits,formatDate,formatTime,formatDay,labelOf,plural,withIcon,check,notify,reportError,alive,WEEKDAYS,departmentTimeZone,type Child,type Choice,type Field,CAPABILITY,departmentToday} from './dom.js';
 import {describePerson,nameText,personName,shownName,fullName,fullNameOf} from './person_label.js';
 import {dateRange,dateValue,dayOf,lastDayIncluded,showDay,lastIncludedDate} from './date_picker.js';
 import {request,keptRead,keptAnswers,sessionChanged,type KeptReadOptions,type ApiError,type Undone} from './api.js';
 import {conditionBuilder,conditionsSummary,conditionsText,scopeAsConditions,RULE_FIELDS,SESSION_FIELDS,type ConditionField} from './conditions.js';
-import {ruleConditionFields,type Context} from './forms.js';
+import {type Context} from './forms.js';
+import {ruleConditionFields} from './form_facts.js';
 import {tagLabel} from './tags.js';
 import {readViews,openingView,savedViewItems,collectionToolbar,keepPageState,keptPageState,type BuiltinView,type SavedView} from './table_view.js';
 import {tableColumnMenus} from './table_menu.js';
 import {recordMatcher,type SearchOptions} from './search.js';
 import {scoreWhy,scoreTone,COMPONENT_LABELS} from './score.js';
-import {levelWords} from './rule_view.js';
+import {levelWords} from './rule_numbers.js';
 import {dockPanel} from './side_panel.js';
 import {goalDates,goalPeriodWords,METRIC_WORDS,UNIT_ONE} from './balance_goal.js';
 import {periodNav} from './planner_week.js';
-import {FAIRNESS_SESSIONS_LIMIT,RULE_CATALOGUE_V2,type Conditions,type FairnessViewSettings} from './generated.js';
+import {FAIRNESS_SESSIONS_LIMIT,type Conditions,type FairnessViewSettings} from './generated.js';
+import {RULE_CATALOGUE_V2} from './generated_tables.js';
 import type {Row} from './types.js';
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {LONG_LIST} from './picker.js';
@@ -263,7 +266,6 @@ export const goalOptionLabel=(goal:Row,label:string,all:Row[])=>{
 };
 
 type Saved={fairness:View};
-let drawSerial=0;
 // maintenance: answers are kept per URL across rebuilds of the page (api.ts keptRead). The rota list and the goals follow the
 // rota in focus, a draft too, and so do a goal's own figures: any change drops them. Every other answer counts published rotas only: a draft's own change
 // (scope workspace, an auto-schedule's jobs) keeps it. shortcut: 24 newest answers in each; past that, the oldest read again.
@@ -537,7 +539,7 @@ export const workloadEmptyLine=(canOpenSchedule:boolean)=>canOpenSchedule
   ?'No one has a published duty in this version; choose another version or open Schedule.'
   :'No one has a published duty in this version; choose another version.';
 export const EXPORTS_NO_PEOPLE_LINE='No people in this version; choose another version to download a calendar.';
-export const EXPORTS_UNLINKED_LINE='Link your account to a person record to subscribe to your own duties in a calendar app.';
+export {EXPORTS_UNLINKED_LINE};
 
 /** One download row on Insights › Exports: disables Download until a required picker has an explicit choice. */
 export function exportDownloadRow(
@@ -711,6 +713,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
   const reveal=(k:Section)=>{if(open.has(k))return;open.add(k);root.querySelector<HTMLButtonElement>(`[data-section=${k}].folded .fx-fold`)?.dispatchEvent(new Event('unfold'));};
   // The collection toolbar (redrawn with the page); the Distribution list repaints on Sort without a reload.
   let bar:ReturnType<typeof collectionToolbar>|null=null,repaint=()=>{},paintScope=()=>{},findQueued=false,invalidDates=false,bring=false;
+  let filteredEmptySections=new Set<Section>();
   const activeFilters=()=>(view.who?.conditions?.length||0)+WORK.filter(k=>view[k].length).length;
   // One deduplicated list of visible Balance goal cards, shared by the section and the footer count.
   const visibleGoals=(goals:Row[])=>{
@@ -726,14 +729,17 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
   // Answers (fairnessRead, kept across rebuilds): a Measure or Group change asks again only for the sections that depend on it. A draw
   // cancels the reads still on their way that it no longer needs (typing dates), and a late answer from an older draw
   // is ignored.
-  let wanted=new Set<string>();
+  // Counted for this page alone: an update can build the page again while an earlier build still waits for its versions, and
+  // that one, drawn last and never shown, must not make the shown page ignore its answers.
+  let wanted=new Set<string>(),drawSerial=0;
   const read=(path:string)=>{wanted.add(path);return fairnessRead(path);};
   /** The month whose rota the score and goals show: as chosen, else the rota in focus's, else this month (R-3). */
   const monthInView=()=>rotaMonth||String(links.focus?.()?.starts_on||'').slice(0,7)||today.slice(0,7);
   const draw=(keepToolbar=false)=>{
     if(!keepToolbar)invalidDates=false;
     else if(invalidDates){bar?.sync();paintScope();return;}
-    wanted=new Set();
+    root.querySelector('.fx-filtered-empty')?.remove();
+    wanted=new Set();filteredEmptySections=new Set();
     footStatus.textContent='';
     root.className='fx-page'+(view.density==='compact'?' compact':'');
     const [first,last]=periodDates(view,today);
@@ -777,7 +783,9 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     /** What a part without figures says instead of its answer: its own empty line. */
     const none=(k:Section)=>slots[k].querySelector('.empty-state h2')?.textContent||'None';
     /** `answer` gives false when the page says it already, above this part: then the row is its heading alone. */
-    const done=(k:Section,build:()=>Child[],answer?:()=>Child|false)=>{if(!live())return;const t=performance.now();slots[k].removeAttribute('aria-busy');slots[k].replaceChildren(...build().filter(Boolean) as Node[]);if(answer){const said=answer();fold(k,said===false?null:said||none(k));}else slots[k].classList.remove('folded');renderMs+=performance.now()-t;settle();};
+    const done=(k:Section,build:()=>Child[],answer?:()=>Child|false)=>{if(!live())return;const t=performance.now();slots[k].removeAttribute('aria-busy');slots[k].replaceChildren(...build().filter(Boolean) as Node[]);if(answer){const said=answer();fold(k,said===false?null:said||none(k));}else slots[k].classList.remove('folded');renderMs+=performance.now()-t;
+      if(filteredEmptySections.has('distribution')&&filteredEmptySections.has('people')&&!root.querySelector('.fx-filtered-empty'))root.append(el('div',{class:'fx-filtered-empty'},empty('Nobody to show','No one in the department matches these filters in this period.',null,'people')));
+      settle();};
     if(kinds.length>1&&!WISH(view.metric)){for(const k of (['distribution','people','trends','exposure'] as Section[]).filter(show))done(k,()=>[note('Count one kind of session: duty types, clinics or locations. Change it under Filter.','warning')]);}
     const need=(k:Section)=>show(k)&&!slots[k].querySelector('.notice');
     // This report uses publications, including when its score and goals sections are hidden.
@@ -1083,7 +1091,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     const pick=select('Compare with',[{value:'',label:'General guide (not a goal)'}],'');pick.wrap.hidden=true;
     void goals.then(all=>{const list=all.filter(x=>!x.pairs?.length),labels=goalLabels(all,goalLookup,zone);if(!list.length)return;
       pick.input.append(...list.map(x=>el('option',{value:String(x.goal_id)},goalOptionLabel(x,labels.get(x)!,all))));
-      pick.input.value=goal?String(d.goal_id):'';pick.wrap.hidden=false;},()=>{});  // no goals (or none read): the reference alone, no picker
+      pick.input.value=goal?String(d.goal_id):'';if(rows.length||!activeFilters())pick.wrap.hidden=false;},()=>{});  // no goals (or none read): the reference alone, no picker
     pick.input.addEventListener('change',()=>{goalPick=pick.input.value;draw(true);});
     const basis=goal?rows.some(r=>r[BASIS_COLUMN[d.share_by]?.[1]]!=null)?BASIS_COLUMN[d.share_by]:undefined:BASIS_COLUMN[d.share_by==='offered'?'offered':'available_days'];
     // A goal's figures count its own period (Workload: the rota): it is named when it is not the toolbar's, and a figure opens
@@ -1095,8 +1103,8 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     const h=el('div',{class:'fx-head'},titled(own(d.metric),'How this is shared',basisWords(d),'fx-basis'),when,pick.wrap);
     const key=legend();
     if(!rows.length){bar?.shown(0,undefined,['person','people']);
-      return [h,activeFilters()?empty('Nobody to show','No one in the department matches these filters in this period.',null,'people')
-        :empty('Nothing published in this period',`No published ${measureLabel(d.metric).toLowerCase()} in this period.`,null,'chart')];}
+      if(activeFilters()){filteredEmptySections.add('distribution');return [h];}
+      return [h,empty('Nothing published in this period',`No published ${measureLabel(d.metric).toLowerCase()} in this period.`,null,'chart')];}
     // No days available anywhere: nothing is published in the period (the ledger counts published rotas only).
     if(rows.every(r=>r.expected==null))return [h,empty('Nothing published in this period','Choose another period.',links.publication?button('Open Schedule',()=>{location.hash='schedule';},'secondary small'):null,'chart')];
     // Everyone at 0 of an expected 0 is not "within range": nothing was counted (the same answer as the months below, I-29).
@@ -1184,13 +1192,13 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       panel.append(el('div',{class:'popover-section'},el('span',{class:'popover-label'},'Draw a line for'),el('div',{class:'audience-conditions'},c.root),
         el('small',{class:'muted'},`Up to ${TREND_LINES} lines; everyone chosen is in the table.`)),
         el('div',{class:'popover-section fx-pop-actions'},button('Furthest from share',()=>{close();change({trend_who:null});},'ghost small'),button('Apply',()=>{close();change({trend_who:c.read()});},'primary small')));},
-      {label:'People to draw',placement:'below'}));
+      {label:'People to draw',placement:'below',edits:true}));
     const title=planner?`${measureLabel(d.metric)} per person by month`:`Your ${measureLabel(d.metric).toLowerCase()} by month`;
     const hasMonths=all.some(r=>Object.keys(r.months||{}).length>0);
     const h=el('div',{class:'fx-head'},el('h2',{},title),chosen&&hasMonths&&all.length>rows.length?el('small',{class:'muted'},`Highest ${rows.length} of ${all.length}`):'',planner?el('div',{class:'fx-head-tools'},who):'');
     if(!all.length){bar?.shown(0,undefined,['person','people']);
+      if(!chosen&&activeFilters()){filteredEmptySections.add('people');return [h];}
       return [h,chosen?empty('Nobody to show','',null,'people')
-        :activeFilters()?empty('Nobody to show','No one in the department matches these filters in this period.',null,'people')
         :empty('Nothing published in this period',`No published ${measureLabel(d.metric).toLowerCase()} in this period.`,null,'chart')];}
     if(!hasMonths)return [h,empty('Nothing counted in this period','',null,'chart')];
     return [h,personLines(rows,monthsOf(first,last),d.unit,measureLabel(d.metric),r=>void drillFor(r)),
@@ -1218,7 +1226,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       const b=el('button',{type:'button',class:'button secondary small',...popup('dialog')},icon('people'),el('span',{class:'label truncate'},`${text}: ${conditionsText(view[which],labelFor)||'everyone'}`));
       b.addEventListener('click',()=>popover(b,(panel,close)=>{const c=conditionBuilder(fields,view[which]||null);panel.classList.add('fx-filter-pop');
         panel.append(el('div',{class:'popover-section'},el('span',{class:'popover-label'},text),el('div',{class:'audience-conditions'},c.root)),
-          el('div',{class:'popover-section fx-pop-actions'},button('Everyone',()=>{close();change({[which]:null});},'ghost small'),button('Apply',()=>{close();change({[which]:c.read()});},'primary small')));},{label:text,placement:'below'}));
+          el('div',{class:'popover-section fx-pop-actions'},button('Everyone',()=>{close();change({[which]:null});},'ghost small'),button('Apply',()=>{close();change({[which]:c.read()});},'primary small')));},{label:text,placement:'below',edits:true}));
       return b;};
     const pairing=select('Together means',[{value:'present',label:'On the same session'},{value:'supervised',label:'Named supervisor'}],view.pairing);
     pairing.input.addEventListener('change',()=>change({pairing:pairing.input.value as View['pairing']}));

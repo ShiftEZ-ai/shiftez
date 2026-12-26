@@ -175,7 +175,8 @@ def test_line_key_matches_legacy_and_typed_literal_choices(field, values, legacy
 
 def test_generated_contracts_carry_the_catalogue():
     from pathlib import Path
-    text = (Path(__file__).resolve().parents[1] / 'apps/web/src/generated.ts').read_text(encoding='utf-8')
+    src = Path(__file__).resolve().parents[1] / 'apps/web/src'
+    text = ''.join((src / name).read_text(encoding='utf-8') for name in ('generated.ts', 'generated_tables.ts'))
     assert 'export const RULE_CATALOGUE: readonly RuleCatalogueEntry[]' in text and 'export interface RuleLine ' in text
     assert 'export type RuleLine = RuleLine;' not in text
     assert '"people_per_session"' in text and 'export const RULE_FAMILIES' in text

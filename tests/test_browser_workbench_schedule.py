@@ -352,8 +352,8 @@ def test_settings_turn_the_people_panel_off_and_stay_open(browser, live_server, 
 
 # Changes the open view as its settings do; nothing is saved.
 CHANGE = """async edit=>{
-  const app=document.querySelector('script[type=module][src*="app.js"]').src;
-  const {openPage}=await import(app.replace('app.js','wb_schedule.js'));openPage().store.change(view=>{for(const [path,value] of Object.entries(edit)){
+  const app=document.querySelector('script[type=module][src*="start.js"]').src;
+  const {openPage}=await import(app.replace('start.js','wb_schedule.js'));openPage().store.change(view=>{for(const [path,value] of Object.entries(edit)){
     const keys=path.split('.'),last=keys.pop();keys.reduce((o,k)=>o[k],view)[last]=value;}});}"""
 
 
@@ -498,7 +498,7 @@ def test_the_keyboard_comes_back_to_the_tools_while_the_schedule_draws_again(bro
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
     try:
         show(page, f"schedule/week/2026-10-14?edit={d['id']}&look=new")
-        redraw = "async () => {const m = await import(document.querySelector('script[type=module][src*=\"app.js\"]').src.replace('app.js', 'wb_schedule.js')); m.openPage().store.change(v => {v.head.count = !v.head.count;});}"
+        redraw = "async () => {const m = await import(document.querySelector('script[type=module][src*=\"start.js\"]').src.replace('start.js','wb_schedule.js')); m.openPage().store.change(v => {v.head.count = !v.head.count;});}"
         for name in ('sort', 'filter', 'sort'):
             tool = page.locator(f'.wb-tool[data-page={name}]')
             tool.focus()

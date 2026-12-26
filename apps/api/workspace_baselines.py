@@ -511,10 +511,14 @@ def _overlay_zero_limits(frozen, current, safety_ids=(), *, bound_ids=(), draft=
     return out
 
 
+def _has_bound(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def _strict_value(kind, field, left, right):
-    if not isinstance(left, (int, float)):
+    if not _has_bound(left):
         return right
-    if not isinstance(right, (int, float)):
+    if not _has_bound(right):
         return left
     direction = s.safety_merge_policy(kind, field)
     if direction == "max":
@@ -562,7 +566,7 @@ def _strictest_team_leads(frozen, live, bound_ids):
         for slot, field in (("min", "minimum"), ("max", "maximum")):
             old_value = ((old_line.get("numbers") or {}).get(slot) or {}).get("value")
             value = ((line.get("numbers") or {}).get(slot) or {}).get("value")
-            if value is None:
+            if not _has_bound(old_value) and not _has_bound(value):
                 continue
             strict = _strict_value("team_lead_requirement", field, old_value, value)
             bounds[slot] = ({**target, "revision": live.get("revision", 1), "slot": slot, "value": value} if strict == value else
@@ -654,18 +658,25 @@ def _strictest_policy(frozen, live, kind, *, include_mandatory=False, bound_ids=
             match = next((line for line in frozen_lines if line_key(line) == line_key(live_line)), None)
             if match is None:
                 continue
-            for key, number in (live_line.get("numbers") or {}).items():
+            numbers = live_line.get("numbers") or {}
+            old_numbers = match.get("numbers") or {}
+            for key in dict.fromkeys([*old_numbers, *numbers]):
                 policy = safety_number(live_rule, live_line, key)
                 if not policy or policy[0] not in LIVE_SAFETY_KINDS:
                     continue
                 slot_kind, slot_field, direction = policy
                 if direction == "keep_both":
                     return [frozen, _projected_policy_alias(live, bound_ids, role="strictest")]
-                old = (match.get("numbers") or {}).get(key)
+                old = old_numbers.get(key)
+                number = numbers.get(key)
+                old_value = old.get("value") if isinstance(old, dict) else None
+                value = number.get("value") if isinstance(number, dict) else None
+                if not _has_bound(old_value) and not _has_bound(value):
+                    continue
                 if old is None:
                     match.setdefault("numbers", {})[key] = deepcopy(number)
-                elif "value" in old and "value" in number:
-                    old["value"] = _strict_value(slot_kind, slot_field, old.get("value"), number.get("value"))
+                else:
+                    old["value"] = _strict_value(slot_kind, slot_field, old_value, value)
         return [merged]
 
     rule = (frozen.get("definition") or {}).get("rule") or {}
@@ -706,13 +717,15 @@ def _catalogue_destination_at_least_as_strict(source, destination):
         destination_body = (target.get("definition") or {}).get("rule") or {}
         for field in s.SAFETY_STRICTNESS.get(kind, {}):
             direction = s.safety_merge_policy(kind, field)
-            if field not in source_body:
+            source_value = source_body.get(field)
+            if not _has_bound(source_value):
                 continue
-            if field not in destination_body:
+            destination_value = destination_body.get(field)
+            if not _has_bound(destination_value):
                 return False
-            if direction == "max" and destination_body[field] < source_body[field]:
+            if direction == "max" and destination_value < source_value:
                 return False
-            if direction == "min" and destination_body[field] > source_body[field]:
+            if direction == "min" and destination_value > source_value:
                 return False
         if not s.SAFETY_STRICTNESS.get(kind):
             # Non-numeric safety kinds use the contract's explicit keep-both policy;

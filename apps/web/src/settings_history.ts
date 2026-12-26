@@ -135,12 +135,13 @@ export const placeWords=(e:Pick<SettingsHistoryEntry,'changes'|'department'>,all
   ...(all?[...new Set(e.changes.map(c=>c.section))].map(kindLabel):[])].filter(Boolean).join(' · ');
 
 /** One save: a line that opens into every change and the reason in full. */
-function saveRow(e:SettingsHistoryEntry,all:boolean,undo:Node|null):HTMLElement{
+export function saveRow(e:SettingsHistoryEntry,all:boolean,undo:Node|null):HTMLElement{
   const said=changesInWords(e.changes),zone=departmentTimeZone(),time=formatTime(e.at,zone),first=said[0]?.setting,shown=said.filter(c=>c.setting===first).slice(0,CHIPS),rest=said.length-shown.length;
   const place=placeWords(e,all);
   const more=el('div',{class:'sh-more',hidden:true},
     said.length?el('dl',{class:'sh-list'},...said.flatMap((c,i)=>[el('dt',{},c.setting===said[i-1]?.setting?'':c.setting),el('dd',{},step(c))])):null,
-    el('p',{class:'sh-why'},e.reason));
+    el('p',{class:'sh-why'},e.reason),
+    e.no_restore?el('p',{class:'hint'},'This save can’t be restored: its settings were not found.'):null);
   const head=el('button',{type:'button',class:'sh-row','aria-expanded':'false'},
     el('span',{class:'sh-what'},el('b',{class:'sh-name'},first||'Settings saved'),said.length?el('b',{class:'sh-count'},plural(said.length,'change')):null,' ',...(first?shown.flatMap(c=>[step(c),' ']):[el('span',{class:'sh-said'},'earlier values were not kept')]),
       rest>0?el('span',{class:'sh-rest'},`+${rest}`,el('span',{class:'sr-only'},' more')):null),

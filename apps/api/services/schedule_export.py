@@ -52,8 +52,9 @@ def _draft_validation(db, workspace, shifts):
     from .rota_summary import NO_CHECK_JOB, checking_workspaces, current_check, workspace_validation
 
     check = workspace.validation
+    running = checking_workspaces(db, [workspace.id]).get(workspace.id, NO_CHECK_JOB)["checking"]
     if not check:
-        return None, CHECK_NONE
+        return None, CHECK_RUNNING if running else CHECK_NONE
     # A change to a published rota is checked for itself, and its proof is current_check's own.
     stored = check if workspace.base_publication_id else _complete_coverage_proof(check, shifts)
     if stored is not None:
@@ -63,7 +64,6 @@ def _draft_validation(db, workspace, shifts):
                 return files.live_coverage_index({**check, "scope": None}), ""
         except (ValidationError, KeyError, TypeError, ValueError, AttributeError):
             pass
-    running = checking_workspaces(db, [workspace.id]).get(workspace.id, NO_CHECK_JOB)["checking"]
     try:
         earlier = check if workspace.base_publication_id else workspace_validation(db, workspace)
     except (ValidationError, KeyError, TypeError, ValueError, AttributeError):

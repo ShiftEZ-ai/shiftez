@@ -34,8 +34,8 @@ const ctx={{me:{{organisation:{{timezone:'UTC',week_start:0}},department:{{}}}},
 const data={{workspace:{{id:'w',name:'Rota',revision:1,status,starts_on:days[0],ends_on:days.at(-1),validation:check}},shifts,wishes:[],leave:[]}};
 const hooks={{name:()=>'',code:()=>'',details(){{}},view(){{}},menu:()=>[],refresh(){{}},selected:new Set(),editable:false,dnd:n=>n,fresh,checks:true}};
 setCheckEnded(()=>ended);
-let columns;weekView.look={{list:own=>{{columns=own;return {{rows:[]}};}}}};
-scheduleView(ctx,at,data,{{}},'list','rota',0,()=>{{}},hooks,{{unit:'week',days,page:0,has_previous:false,has_next:false}});
+let columns;const enough=new Error('The columns are all this needs');weekView.look={{list:own=>{{columns=own;throw enough;}}}};
+try{{scheduleView(ctx,at,data,{{}},'list','rota',0,()=>{{}},hooks,{{unit:'week',days,page:0,has_previous:false,has_next:false}});}}catch(e){{if(e!==enough)throw e;}}
 const {{facet,text}}=columns.find(c=>c.key==='status');
 console.log(JSON.stringify(Object.fromEntries(shifts.map(s=>[s.id,[facet(s),text(s)]]))));process.exit(0);"""
     out = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60, input=json.dumps(
@@ -76,6 +76,9 @@ def test_every_combination_reads_the_same_in_the_file_and_in_the_list(client_mod
                          "available_eligible": available, "places_open": places})
         findings += [{"code": pair[0], "severity": pair[1], "shift_id": sid, "start": HOURS[when][0], "end": HOURS[when][1], "message": "Synthetic"}
                      for pair in dict.fromkeys((first, second)) if pair]
+    # The one intended difference: the usual colleague is away and the place is filled. Only the file says whose place it was.
+    shifts.append({**shifts[0], "id": "usual", "usual_assignee_unavailability": [{"person_id": "away"}]})
+    coverage.append({**coverage[0], "shift_id": "usual"})
     # One that names no session, and one that reaches sessions through the scope they share.
     findings.append({"code": "MAX_HOURS", "severity": "error"})
     findings.append({"code": "SCOPED_COVERAGE_GAP", "severity": "error", "detail": {
@@ -96,7 +99,8 @@ def test_every_combination_reads_the_same_in_the_file_and_in_the_list(client_mod
     said = the_list_says(client_modules, shifts, check, status="draft", fresh=moment == "checked", ended=moment == "ended")
     in_files = {shift["id"]: files._coverage_value(shift, index) for shift in shifts}
     different = {sid: (value, said[sid]) for sid, value in in_files.items() if value != said[sid]}
-    assert not different, (len(different), dict(list(different.items())[:5]))
+    assert different == ({"usual": ("Covered usual absence", "Covered")} if moment == "checked" else {}), (
+        len(different), dict(list(different.items())[:5]))
     expected = {"checked": {"Covered", "Must fix", "Advisory gap", "Mandatory headcount gap"},
                 "checking": {"Unknown", "Must fix", "Checking", "Mandatory headcount gap · Checking"},
                 "ended": {"Unknown", "Must fix", "Not checked since the last change", "Must fix · Not checked since the last change",
@@ -328,6 +332,9 @@ def test_a_draft_never_checked_says_so(h):
         db.get(m.Workspace, draft["id"]).validation = None
     assert heads(h, draft_source(draft)) == ["Coverage (not checked yet)"]
     assert set(in_file(h, draft_source(draft)).values()) == {"Unknown"}
+    h.command("coordinator", "job.create", {"workspace_id": draft["id"], "kind": "validation"}, revision=h.detail(draft)["workspace"]["revision"])
+    source = draft_source(h.detail(draft)["workspace"])
+    assert heads(h, source) == ["Coverage (being checked)"] and set(in_file(h, source).values()) == {"Unknown"}
 
 
 def test_a_checked_change_to_a_published_rota_has_its_coverage(h, rota):

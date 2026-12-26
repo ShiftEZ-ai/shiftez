@@ -265,7 +265,7 @@ def _index(validation, *, current=True, running=False):
 
 def _coverage_value(shift, validation, *, include_coverage=True, person_id=None):
     """Project only authorized, source-pinned coverage evidence into export-safe labels. `person_id`: the one person a file is
-    about. It is often passed on to them, so it does not say that a colleague is absent or double-booked."""
+    about. It is often passed on to them, so it does not say that a colleague is absent or double-booked, nor whose place they fill."""
     if not include_coverage:
         return ""
     if shift.get("cancelled") or shift.get("closed"):
@@ -318,7 +318,7 @@ def _coverage_found(shift, validation, person_id):
         active = [row for row in coverage if row.get("status") not in {"closed", "cancelled"}]
         if not validation.current or not active or not all(row.get("status") in {"covered", "not_staffed"} for row in active) or not covers_shift(shift, active):
             return "Unknown"
-        labels.append("Covered usual absence" if shift.get("usual_assignee_unavailability") else "Covered")
+        labels.append("Covered usual absence" if person_id is None and shift.get("usual_assignee_unavailability") else "Covered")
     return " | ".join(labels)
 
 

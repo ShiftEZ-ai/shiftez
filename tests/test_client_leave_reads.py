@@ -52,6 +52,9 @@ def test_an_edit_of_a_draft_keeps_the_leave_read_and_every_other_save_drops_it(c
         "const out={first:await read(),kept:{},dropped:{}};"
         "for(const k of ['shift.update','shift.action','shift.create','draft.move','draft.swap','workspace.undo','workspace.redo'])out.kept[k]=await after(k);"
         "for(const k of ['availability.record','workspace.publish','request.decide','bulk.apply','import.apply','some.new_kind'])out.dropped[k]=await after(k);"
+        # The Schedule draws itself again after a save: it forgets what the saves since its last drawing can alter.
+        "const redrawn=async kinds=>{api.forgetReads(null,[],false,'',kinds);return read();};"
+        "out.redrawn=[await redrawn(['shift.update','workspace.validate','job.create']),await redrawn(['shift.update','availability.record']),await redrawn([])];"
         "out.newer=await read(8);api.forgetReads(new Set(['workspace']));out.otherChange=await read(8);"
         "api.forgetReads(new Set(['availability']));out.leaveChange=await read(8);"
         "out.nextWeek=await read(8,'14');out.back=await read(8);console.log(JSON.stringify(out));")
@@ -62,7 +65,7 @@ def test_an_edit_of_a_draft_keeps_the_leave_read_and_every_other_save_drops_it(c
                                              'workspace.undo', 'workspace.redo'), 0)
     assert got.pop('dropped') == dict.fromkeys(('availability.record', 'workspace.publish', 'request.decide', 'bulk.apply',
                                                 'import.apply', 'some.new_kind'), 1)
-    assert got == {'first': 1, 'newer': 1, 'otherChange': 0, 'leaveChange': 1, 'nextWeek': 1, 'back': 0}
+    assert got == {'first': 1, 'redrawn': [0, 1, 1], 'newer': 1, 'otherChange': 0, 'leaveChange': 1, 'nextWeek': 1, 'back': 0}
 
 
 def test_the_people_timeline_reads_again_when_the_leave_display_setting_changes(client_modules):

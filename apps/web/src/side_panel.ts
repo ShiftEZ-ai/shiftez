@@ -365,7 +365,8 @@ function finish(back:boolean,leaving=false){
   stopRefocus?.();
   const cur=open;if(!cur)return;open=null;pending=null;
   // Only a mark it drew is cleared (a session's mark finds no row in the week grid, which keeps its own highlight).
-  cur.g.dispose();dockShell(cur.aside)?.style.removeProperty('--panel-w');cur.aside.remove();if(cur.mark&&document.querySelector(cur.mark+'.is-explained'))panelHighlight.clear();cur.onClose?.(leaving);
+  // Out before the frame lets go of its width: what holds the focus styles the page as it leaves.
+  const shell=dockShell(cur.aside);cur.aside.remove();shell?.style.removeProperty('--panel-w');cur.g.dispose();if(cur.mark&&document.querySelector(cur.mark+'.is-explained'))panelHighlight.clear();cur.onClose?.(leaving);
   if(!back)return;
   // Back to the opener (or its redrawn replacement / popover trigger); when that is gone, to the open item's row.
   const row=cur.mark?document.querySelector(cur.mark):null,rowTarget=rowFocus(row),fallback=document.querySelector<HTMLElement>('#main');

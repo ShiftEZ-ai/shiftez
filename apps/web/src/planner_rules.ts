@@ -208,8 +208,12 @@ function hits(r:MapRule,t:Target):'named'|'applies'|null{
 }
 /** Findings from the rota check that belong to this rule and this target. */
 function findingsFor(r:MapRule,t:Target):Row[]{
-  return findingsOf(t,findingsNow(dataNow?.workspace).filter(f=>f.rule_id===r.id));
+  const all=findingsNow(dataNow?.workspace);
+  // By rule once per check: a hover card and the panel ask for every rule of the rota.
+  let by=ruleFindings.get(all);if(!by){by=new Map();ruleFindings.set(all,by);for(const f of all){const l=by.get(f.rule_id);if(l)l.push(f);else by.set(f.rule_id,[f]);}}
+  const mine=by.get(r.id);return mine?findingsOf(t,mine):[];
 }
+const ruleFindings=new WeakMap<Row[],Map<unknown,Row[]>>();
 /** The findings of `all` that belong to a target. A cell (a row on one day) holds only its own sessions' findings. */
 function findingsOf(t:Target,all:Row[]):Row[]{
   if(t.kind==='rota')return all;
@@ -430,6 +434,27 @@ function wire(n:HTMLElement){
     n.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target===n){e.preventDefault();pin(t,undefined,'',e.shiftKey||(selecting&&!!selectionOf().length));}});
   }
 }
+/** In a Schedule grid it joins the roving set (planner_week.ts roving owns the one stop; arrows reach it): never a
+ *  Tab stop of its own, which roving, settled already and watching child lists only, would not take back (S-17). */
+function wirePin(n:HTMLElement){
+  if(!n.dataset.rkPin||n.classList.contains('rk-pinnable'))return;
+  if(n.dataset.rkPin!=='mouse'&&!n.matches('button,a,[tabindex]'))n.tabIndex=n.closest('[role=grid]')?-1:0;
+  n.classList.add('rk-pinnable');
+}
+/** A view drawn for the page being built (mountRules has run for its rota) is wired before it is shown and styled, not
+ *  in the frame after; any other waits for decorate. */
+export function pinEarly(workspace:string,view:HTMLElement){
+  if(main&&!main.isConnected&&alive(main)&&dataNow?.workspace.id===workspace)for(const n of view.querySelectorAll<HTMLElement>('[data-rk-pin]'))wirePin(n);
+}
+/** A mark can wrap a person's name to a second line, and the browser does not keep its place then (People by day): the row
+ *  under the pointer, else the first one in view of a scrolled grid, stays where it is. Returns what puts it back. */
+function holdRow(){
+  const grid=main!.querySelector<HTMLElement>('.people-grid.far-rows'),box=grid?.parentElement;if(!grid||!box)return ()=>{};
+  const top=box.getBoundingClientRect().top+(grid.querySelector<HTMLElement>('.pg-head>*')?.offsetHeight||0);
+  const row=grid.querySelector(':scope>.person-group:hover')||(box.scrollTop?[...grid.querySelectorAll(':scope>.person-group')].find(r=>r.getBoundingClientRect().top>=top):null);
+  const at=row?.getBoundingClientRect().top;
+  return ()=>{const by=row?row.getBoundingClientRect().top-at!:0;if(by)box.scrollBy({top:by,behavior:'instant'});};
+}
 function decorate(){
   if(!main||!main.isConnected)return;
   observer?.disconnect();
@@ -437,14 +462,9 @@ function decorate(){
   const started=performance.now();
   try{
     const nodes=[...main.querySelectorAll<HTMLElement>('[data-rk]')];
-    const ok=ready();
+    const ok=ready(),hold=ok?holdRow():null;
     for(const n of nodes){
-      // In a Schedule grid it joins the roving set (planner_week.ts roving owns the one stop; arrows reach it): never a
-      // Tab stop of its own, which roving, settled already and watching child lists only, would not take back (S-17).
-      if(n.dataset.rkPin&&!n.classList.contains('rk-pinnable')){
-        if(n.dataset.rkPin!=='mouse'&&!n.matches('button,a,[tabindex]'))n.tabIndex=n.closest('[role=grid]')?-1:0;
-        n.classList.add('rk-pinnable');
-      }
+      wirePin(n);
       // Markers: something here deviates from the general rule. Drawn where the old one was (a list row's first cell).
       const slot=n.matches('button')?n:n.querySelector<HTMLElement>(':scope>.rk-mark-slot')||n;
       slot.querySelector(':scope>.rk-mark')?.remove();
@@ -466,6 +486,7 @@ function decorate(){
     }
     applyHighlight(nodes);
     markSelection();
+    hold?.();
     // A ready signal (tests, tooling): the map is drawn onto this view. An attribute, so the observer ignores it.
     if(ok)main.dataset.rkRules=String(map!.rules.length);
   }finally{if(main?.isConnected)observer?.observe(main,{childList:true,subtree:true});performance.measure?.('rk-decorate',{start:started});}

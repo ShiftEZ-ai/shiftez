@@ -1159,19 +1159,21 @@ console.log(JSON.stringify({result,ids:api.unconfirmedRotaIds(),a:api.stepSaveBl
     assert got == {'result': 'SAVE_UNCONFIRMED', 'ids': [], 'a': 'unconfirmed'}
 
 
-@pytest.mark.parametrize('leaves', ['after', 'during'])
-def test_the_next_person_is_not_warned_about_an_edit_of_the_person_before(client_modules, leaves):
-    """Signed out after the edit ended unknown, or while it was still on its way."""
-    got = run_api(client_modules, f"const during={json.dumps(leaves == 'during')};" + r'''
+@pytest.mark.parametrize('then,noted', [('ended, signed out', False), ('signed out, ended', False), ('signed in again, ended', True)])
+def test_a_lost_edit_is_remembered_for_its_own_person_only(client_modules, then, noted):
+    """The next person is not warned about an edit of the person before; who signs in again while it is on its way is."""
+    got = run_api(client_modules, f"const then={json.dumps(then)};" + r'''
 let lose,sent;const onItsWay=new Promise(r=>{sent=r;});
-globalThis.fetch=()=>during?new Promise((_ok,no)=>{lose=()=>no(new TypeError('connection dropped'));sent();}):Promise.reject(new TypeError('connection dropped'));
-virtualClock=!during;
+const account=new Response(JSON.stringify({identity_id:'me'}),{headers:{'Content-Type':'application/json','X-Session-Id':'s2'}});
+globalThis.fetch=async path=>{if(path==='/api/me')return account;if(then==='ended, signed out')throw new TypeError('connection dropped');
+  return new Promise((_ok,no)=>{lose=()=>no(new TypeError('connection dropped'));sent();});};
+virtualClock=then==='ended, signed out';
 const edit=api.command('shift.update',{workspace_id:'A',shift_id:'s1'},undefined,4).catch(e=>e.code);
-if(during)await onItsWay;else await edit;
+if(virtualClock)await edit;else await onItsWay;
 const before=api.mayLackOwnSave('A',4);
-api.clearSessionState();
-if(during){lose();await edit;}
-virtualClock=false;
+if(then==='signed in again, ended')(await api.probeSession()).adopt();else api.clearSessionState();
+if(lose){lose();await edit;}
+virtualClock=false;api.clearUnconfirmedSave('A');  // the page has read the rota since; a form opened before has not
 console.log(JSON.stringify({before,after:api.mayLackOwnSave('A',4)}));
 ''')
-    assert got == {'before': leaves == 'after', 'after': False}
+    assert got == {'before': then == 'ended, signed out', 'after': noted}

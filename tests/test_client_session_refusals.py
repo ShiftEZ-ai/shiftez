@@ -1301,7 +1301,7 @@ found=()=>json(preview);rota.revision=4;
 const save=first,held=hold(),reached=hold();
 first=async()=>{const reply=save();rota.revision=5;reached.send();await held.promise;return renewed?reply:refusal(500,'INTERNAL_ERROR');};
 change(reason,'First');submit(form);await reached.promise;assert.equal(stored.length,1);
-if(renewed){globalThis.document.cookie='';api.clearSessionState();}
+if(renewed)(await api.probeSession()).adopt();  // the same person, signed in again over the open form
 held.send();await done();assert.ok(!closed);
 if(renewed)assert.deepEqual(alerts(),['Couldn’t confirm whether it saved. Check the rota before trying again.']);
 change(reason,'Second');await press();

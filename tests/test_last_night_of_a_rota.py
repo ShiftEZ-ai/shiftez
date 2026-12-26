@@ -314,7 +314,8 @@ def test_a_gap_after_midnight_of_the_last_night_is_not_outside_the_rota(h):
     marks = lambda code: {f['outside_rota'] for f in check['findings'] if f['code'] == code}
     assert marks('SCOPED_COVERAGE_GAP') == {False}
     assert marks('MAX_HOURS') == {True}
-    evidence = [row for cause in check['fix_list']['causes'] for row in cause['evidence'] if row['code'] == 'SCOPED_COVERAGE_GAP']
+    causes = h.get('coordinator', f"/api/workspaces/{w['id']}/fix-list")['causes']
+    evidence = [row for cause in causes for row in cause['evidence'] if row['code'] == 'SCOPED_COVERAGE_GAP']
     assert evidence and not any(row['outside_rota'] for row in evidence)
 
 

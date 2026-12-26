@@ -1,4 +1,6 @@
 """The screen capture itself (tests/route_screens.py), on a few screens. scripts/route_screens.py captures them all."""
+from dataclasses import replace
+
 import pytest
 
 from .browser_route_screens import department, listed, schedule_look  # noqa: F401 -- a fixture
@@ -30,6 +32,10 @@ def test_every_page_has_a_capture_and_two_captures_are_the_same(h, browser, requ
                 assert (first.out / image).read_bytes() == (second.out / image).read_bytes(), f"{image} differs"
             assert row["texts"] and not any("\n" in text for text in row["texts"]), row
             assert row["usable_ms"] and row["requests"] and row["bytes"], row
+        # What opens by default is what is photographed: the new Rules page with its rules, and the new Schedule.
+        for name, shows in (("rules", ".wr .wr-card"), ("schedule-week", ".wb-bar [role=tab]")):
+            row, = first.capture(replace(found[name], ready=f"#main {shows}"), "desktop")
+            assert set(row["images"]) == set(THEMES), row
         for row in first.capture(found["people"], "desktop", ("loading", "error")):
             assert set(row["images"]) == set(THEMES) and not unknown(row), str(row)
         # A phone offers no system administration: the app says so, and the record repeats it.

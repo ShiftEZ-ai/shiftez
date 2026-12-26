@@ -275,6 +275,33 @@ def test_how_a_save_ended_is_said_once_in_every_order(browser, live_server, h, e
     expect(said.locator('.toast-action').filter(has_text='Undo')).to_have_count(0)  # no longer theirs to do
 
 
+@pytest.mark.both_looks
+def test_a_message_waiting_for_its_page_gives_up_its_undo_with_the_role(browser, live_server, h):
+    """The save is answered while the page is being read again, so its message waits for that page (#5136); the coordinator
+    role goes meanwhile. The message is still said, once, without the Undo that is no longer theirs."""
+    reader = Reader(browser, live_server, h, 'staff', 'coordinator', 'auditor')
+    page = reader.page
+    w = h.workspace('Draft rota')
+    navigate(page, 'schedule/week/2026-10-06?edit=none')
+    keep_messages(page)
+    reads_settled(page)
+    lists = []
+    page.route('**/api/workspaces?*', lambda route: route.continue_() if lists else lists.append(route))
+    reader.admin.command('workspace.create', {'name': 'Colleague rota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11', 'base_publication_id': None})
+    wait_held(page, lists)
+    page.evaluate(SEND, ['shift.create', {'workspace_id': w['id'], 'assignment_type_id': h.seed['type'], 'location_id': h.seed['locations'][0],
+                         'service_ids': [h.seed['services'][0]], 'start': at(6), 'end': at(6, 12), 'participants': [],
+                         'attributes': {}, 'override_reason': 'Synthetic change'}, None, w['revision']])
+    said = page.locator('.toast').filter(has_text='Session added')
+    expect(said.filter(visible=True)).to_have_count(0)
+    reader.lose('coordinator')
+    without(page, 'Coordinator')
+    lists[0].continue_()
+    expect(said).to_be_visible()
+    expect(said.locator('.toast-action')).to_have_count(0)
+
+
+@pytest.mark.both_looks
 @pytest.mark.parametrize('kept', ['nothing', 'auditor'])
 def test_a_change_waiting_behind_another_is_said_after_a_lost_role(browser, live_server, h, kept):
     """Two changes to one rota: the first is saved but not answered, the second waits for it. `nothing`: the app starts

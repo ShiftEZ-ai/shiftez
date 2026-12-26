@@ -27,6 +27,8 @@ _KINDS = {
     'feature_flag': ('feature flag', 'feature flags', 'organisation', 'warn', 'update'),
     'feature_rollout': ('feature rollout', 'feature rollouts', 'system', 'neutral', 'update delete'),
     'release_note': ('release note', 'release notes', 'system', 'neutral', 'update'),
+    'billing.plan': ('plan', 'plans', 'organisation', 'warn', 'save choose'),
+    'billing.subscription': ('subscription', 'subscriptions', 'organisation', 'warn', 'end resume'),
     'branding': ('application branding', 'application branding', 'organisation', 'warn', 'update undo image_upload'),
     'membership': ('rank', 'ranks', 'config', 'warn', 'create end update_dates undo_create bulk_create withdraw restore'),
     'programme_membership': ('programme membership', 'programme memberships', 'config', 'warn', 'withdraw restore'),
@@ -132,7 +134,7 @@ _VERBS = {
     'set_default': 'changed the default for', 'set_tabs': 'arranged the tabs of',
     'upload': 'uploaded', 'add_files': 'added files to', 'update_source': 'changed a file in',
     'remove_source': 'removed a file from', 'restore_source': 'restored a file in',
-    'time': 'changed time for', 'profile': 'changed the provider for', 'discard': 'discarded', 'save': 'saved',
+    'time': 'changed time for', 'profile': 'changed the provider for', 'discard': 'discarded', 'save': 'saved', 'choose': 'chose',
     'auto': 'started auto-scheduling for', 'benchmark': 'compared',
     'enabled': 'changed AI availability for', 'key': 'replaced the key for',
     'rollback': 'rolled back', 'share': 'shared', 'designate': 'designated', 'archive_due': 'archived',
@@ -160,6 +162,8 @@ AUDIT_ACTION_CATALOGUE['command.refused'] = {
 # One action of a kind can reach further than the rest of it. Removing a person's sign-in stays with their department.
 for _action in ('department.create', 'auth.config.update', 'auth.config.undo', 'auth.config.reset'):
     AUDIT_ACTION_CATALOGUE[_action]['group'] = ORGANISATION_AUDIT_GROUP
+# The plans on offer belong to the installation, not to the organisation whose log holds the entry.
+AUDIT_ACTION_CATALOGUE['billing.plan.save']['group'] = 'system'
 for _action in ('organisation.create', 'organisation.pause', 'organisation.reactivate'):
     AUDIT_ACTION_CATALOGUE[_action] |= {'noun': 'organisation', 'plural': 'organisations'}
 _INVALID_AUDIT_TONES = {

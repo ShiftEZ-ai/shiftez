@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+import logging
 import secrets
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -9,7 +10,7 @@ from datetime import timedelta
 from email.utils import parsedate_to_datetime
 from types import SimpleNamespace
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import case, func, or_, select, update
 
 from apps.api import models as m
 from apps.api.auth import current_roles, department_roles, session_active, session_activity_state, session_limits
@@ -21,11 +22,11 @@ from apps.api.settings import WORKER_IDLE_MAX_SECONDS
 from apps.api.services import branding, notifications, published_cover_alerts, pwa
 from apps.api.services import pwa_transport as transport
 from apps.api.services.organisation_pause import not_paused
-from packages.contracts import schemas as s
 from packages.contracts.notification_audiences import TIMED_DUTY_UNCONFIRMED
 from packages.domain.time import aware
+from . import organisation_faults
 
-
+log = logging.getLogger('rota.worker')
 COVER_CHECK_UNAVAILABLE = 'PUSH_COVER_CHECK_UNAVAILABLE'
 
 
@@ -71,41 +72,6 @@ def _allowed(db, delivery, subscription, install, settings):
     return None if pwa.notification_reaches(db, note) else 'PUSH_ACCESS_ENDED'
 
 
-def _date_text(db, delivery):
-    """Only structured duty dates are eligible; never project arbitrary source strings."""
-    source = db.get(m.Outbox, delivery.source_outbox_id)
-    identity = db.get(m.Identity, delivery.identity_id)
-    if not source or not identity:
-        return None
-    if source.kind == published_cover_alerts.KIND:
-        return source.payload['duty_date']
-    structured = None
-    if source.kind == s.DUTY_REMINDER_EVENT_ID:
-        structured = source.payload['duty_start']
-    elif source.kind == 'request' and source.payload.get('request_id'):
-        row = db.get(m.RequestRecord, source.payload['request_id'])
-        structured = row.start if row else None
-    elif source.kind == 'event':
-        note = db.get(m.Notification, delivery.notification_id)
-        row = db.get(m.EventOccurrence, note.source_id) if note and note.source_id else None
-        structured = row.start if row else None
-    if structured:
-        from zoneinfo import ZoneInfo
-        department = db.get(m.Department, delivery.department_id)
-        zone = db.get(m.Organisation, department.organisation_id).timezone
-        return aware(structured).astimezone(ZoneInfo(zone)).date().isoformat()
-    changes = (source.payload.get('person_changes') or {}).get(identity.person_id) or {}
-    duties = changes.get('added') or changes.get('removed') or []
-    if duties and isinstance(duties[0], dict):
-        from datetime import datetime
-        try:
-            value = datetime.fromisoformat(duties[0]['start'])
-            return value.date().isoformat()
-        except (ValueError, KeyError, TypeError):
-            pass
-    return None
-
-
 def payload(db, delivery):
     policy, _ = pwa.policy(db, delivery.department_id)
     preference, _ = pwa.preferences(db, delivery.department_id, delivery.identity_id)
@@ -118,12 +84,11 @@ def payload(db, delivery):
     if session is None or not session_active(session_activity_state(db, session, department.revision),
                                              limits=session_limits(department, settings) if settings else None):
         detail = 'generic'
-    title = branding.settings(db)['short_name']
-    body = policy['test_message'] if delivery.event_id == 'test' else policy['generic_message']
-    if delivery.event_id != 'test' and detail != 'generic':
-        title = pwa.CATALOGUE[delivery.event_id]['label']
-        date = _date_text(db, delivery) if detail == 'event_date' else None
-        body = (date + ' · ' if date else '') + policy['generic_message']
+    if delivery.event_id == 'test':
+        title, body = branding.settings(db)['short_name'], policy['test_message']
+    else:
+        title, body = pwa.alert_words(db, policy, detail, delivery.event_id, db.get(m.Outbox, delivery.source_outbox_id),
+            db.get(m.Identity, delivery.identity_id), db.get(m.Notification, delivery.notification_id) if delivery.notification_id else None)
     actor = SimpleNamespace(identity_id=delivery.identity_id, department_id=delivery.department_id,
                             person_id=db.get(m.Identity, delivery.identity_id).person_id,
                             roles=current_roles(db, delivery.identity_id, delivery.department_id))
@@ -154,25 +119,50 @@ def _authorization(db, settings, config, key_id, origin):
     return authorization, state
 
 
-def claim_batch(db, settings):
+def _due():
+    return (m.Outbox.kind == 'push', not_paused(m.Outbox.department_id), m.Outbox.state.in_(('queued', 'retry')),
+            m.Outbox.next_attempt_at <= m.now(),
+            or_(m.PushTransportLease.outbox_id.is_(None), m.PushTransportLease.until <= m.now()))
+
+
+def _free_slots(db, config):
+    active_by_department = dict(db.execute(select(m.Outbox.department_id, func.count()).join(
+        m.PushTransportLease, m.PushTransportLease.outbox_id == m.Outbox.id).where(
+        m.PushTransportLease.until > m.now()).group_by(m.Outbox.department_id)).all())
+    return max(0, config.max_inflight - sum(active_by_department.values())), active_by_department
+
+
+def next_batch(db, resting=()):
+    """The due pushes of the next batch by organisation. Departments take turns, whichever organisation they are in."""
+    config = pwa.system(db)[0]
+    slots = _free_slots(db, config)[0] if config.enabled else 0
+    if not slots:
+        return {}
+    turn = func.row_number().over(partition_by=m.Outbox.department_id, order_by=(m.Outbox.next_attempt_at, m.Outbox.id))
+    batch = {}
+    for event_id, organisation_id in db.execute(select(m.Outbox.id, m.Department.organisation_id).join(
+            m.PushDelivery, m.PushDelivery.outbox_id == m.Outbox.id).join(
+            m.Department, m.Department.id == m.Outbox.department_id).outerjoin(
+            m.PushTransportLease, m.PushTransportLease.outbox_id == m.Outbox.id).where(
+            *_due(), m.Department.organisation_id.not_in(resting)).order_by(
+            turn, m.Outbox.next_attempt_at, m.Outbox.id).limit(min(slots, config.batch_size))):
+        batch.setdefault(organisation_id, []).append(event_id)
+    return batch
+
+
+def claim_batch(db, settings, event_ids):
+    """Claim these pushes of the one organisation the transaction names. What changed since next_batch is left out."""
     require_current_schema(db)
     config = pwa.system(db)[0]
     if not config.enabled:
         return []
-    active_by_department = dict(db.execute(select(m.Outbox.department_id, func.count()).join(
-        m.PushTransportLease, m.PushTransportLease.outbox_id == m.Outbox.id).where(
-        m.PushTransportLease.until > m.now()).group_by(m.Outbox.department_id)).all())
-    slots = max(0, config.max_inflight - sum(active_by_department.values()))
+    slots, active_by_department = _free_slots(db, config)
     if not slots:
         return []
-    query = select(m.Outbox, m.PushDelivery).join(m.PushDelivery, m.PushDelivery.outbox_id == m.Outbox.id).outerjoin(
-        m.PushTransportLease, m.PushTransportLease.outbox_id == m.Outbox.id).where(m.Outbox.kind == 'push', not_paused(m.Outbox.department_id),
-            m.Outbox.state.in_(('queued', 'retry')), m.Outbox.next_attempt_at <= m.now(),
-            or_(m.PushTransportLease.outbox_id.is_(None), m.PushTransportLease.until <= m.now()))
-    ranked = query.with_only_columns(m.Outbox.id.label('event_id'), func.row_number().over(
-        partition_by=m.Outbox.department_id, order_by=(m.Outbox.next_attempt_at, m.Outbox.id)).label('turn')).subquery()
-    rows = db.execute(query.join(ranked, ranked.c.event_id == m.Outbox.id).order_by(ranked.c.turn, m.Outbox.next_attempt_at, m.Outbox.id).limit(min(slots, config.batch_size))
-        .with_for_update(skip_locked=True, of=m.Outbox)).all()
+    order = {event_id: place for place, event_id in enumerate(event_ids)}
+    rows = db.execute(select(m.Outbox, m.PushDelivery).join(m.PushDelivery, m.PushDelivery.outbox_id == m.Outbox.id).outerjoin(
+        m.PushTransportLease, m.PushTransportLease.outbox_id == m.Outbox.id).where(m.Outbox.id.in_(event_ids), *_due())
+        .order_by(case(order, value=m.Outbox.id)).limit(slots).with_for_update(skip_locked=True, of=m.Outbox)).all()
     prepared, per_department = [], {}
     for event, delivery in rows:
         policy = pwa.policy(db, delivery.department_id)[0]
@@ -372,12 +362,27 @@ def _send(engine, settings, claim):
     return claim['department_id']
 
 
-def dispatch_pending(engine, settings):
+def claim_pending(engine, settings):
+    """Claim the next batch, each organisation's part in a transaction of its own that names it."""
     with transaction(engine) as db:
-        if db.scalar(select(m.Outbox.id).where(m.Outbox.kind == 'push', not_paused(m.Outbox.department_id),
-                m.Outbox.state.in_(('queued', 'retry')), m.Outbox.next_attempt_at <= m.now()).limit(1)) is None:
-            return set()
-    claims = retry_write(engine, lambda db: claim_batch(db, settings))
+        batch = next_batch(db, organisation_faults.resting(engine, 'pushes'))
+    claims = []
+    for organisation_id, event_ids in batch.items():
+        try:
+            claims += retry_write(organisation_engine(engine, organisation_id), lambda db: claim_batch(db, settings, event_ids))
+        except Exception as exc:
+            log.warning('push_claim_failed', extra={'organisation_id': organisation_id, 'error_code': type(exc).__name__})
+            if not organisation_faults.database_fault(exc):
+                organisation_faults.rest(engine, 'pushes', organisation_id)
+                continue
+            if not claims:
+                raise
+            break  # what is claimed must be sent: a timed duty alert is not claimed twice
+    return claims
+
+
+def dispatch_pending(engine, settings):
+    claims = claim_pending(engine, settings)
     if not claims:
         return set()
     with ThreadPoolExecutor(max_workers=len(claims)) as pool:

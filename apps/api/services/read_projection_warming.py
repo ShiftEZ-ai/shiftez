@@ -1,21 +1,21 @@
 """Warm one stale workspace per pass; unchanged successes and cooling failures do no work."""
 import logging
+from weakref import WeakKeyDictionary
 from sqlalchemy import and_, case, or_, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, defer
 
 from apps.api import models as m
-from apps.api.db import DatabaseWriteDeferred, DatabaseWriteTimeout, transaction
+from apps.api.db import DatabaseWriteDeferred, DatabaseWriteTimeout, organisation_engine, transaction
 from apps.api.settings import Settings
 from apps.api.snapshots import _baseline_hint, current_toolchain_digest
 from apps.api.workspace_baselines import latest_baseline_id
 from packages.domain.input_manifest import digest
 from packages.domain.time import LocalTimeChoiceMismatch, LocalTimeUnresolved
 from .events import projection_expiry
-from .read_projections import cached, fingerprint_stamp, source_identity, CANONICAL_AUDIENCE
+from .read_projections import cached, fingerprint_stamp, source_identity, CANONICAL_AUDIENCE, FINGERPRINT_VERSION
 
 log = logging.getLogger('rota.worker')
-FINGERPRINT_VERSION = 1
 
 
 def warm_process(engine):
@@ -39,7 +39,33 @@ def warm_process(engine):
             prepare_catalogue_rule(record(policy))
 
 
-def warm_one(engine, *, cursor_key='workspaces', blocking=False, settings=None):
+# An idle pass looks in this many organisations and goes on from there in the next one.
+ORGANISATIONS_PER_PASS = 16
+_last_warmed = WeakKeyDictionary()  # engine -> the organisation the last pass ended at
+
+
+def _organisations(engine):
+    with transaction(engine) as db:
+        return list(db.scalars(select(m.Organisation.id).where(m.Organisation.paused_at.is_(None)).order_by(m.Organisation.id)))
+
+
+def warm_one(engine, *, settings=None):
+    """Warm one stale workspace, if the organisations of this pass have any."""
+    organisations, last = _organisations(engine), _last_warmed.get(engine, '')
+    turn = [o for o in organisations if o > last] + [o for o in organisations if o <= last]
+    for organisation_id in turn[:ORGANISATIONS_PER_PASS]:
+        _last_warmed[engine] = organisation_id
+        warmed = _warm_organisation(engine, organisation_id, settings=settings)
+        if warmed is not None:
+            return warmed
+    return False
+
+
+def _warm_organisation(engine, organisation_id, *, cursor_key='workspaces', blocking=False, settings=None):
+    """Warm the organisation's next stale workspace: None if it has none, False if that failed or another warmer is busy.
+
+    Every reader shares what is stored, so it is worked out with the published rules they can read."""
+    engine = organisation_engine(engine, organisation_id)
     settings = settings or engine.get_execution_options().get('rota_write_settings') or Settings()
     reader = engine.execution_options(isolation_level='REPEATABLE READ') if engine.dialect.name == 'postgresql' else engine
     failed, report_failure = None, False
@@ -76,10 +102,10 @@ def warm_one(engine, *, cursor_key='workspaces', blocking=False, settings=None):
         query = select(W).options(defer(W.validation), defer(W.review_snapshot)).join(D).join(O).outerjoin(
             B, B.id == latest_baseline_id()).outerjoin(C,
             (C.workspace_id == W.id) & (C.audience == CANONICAL_AUDIENCE) & (C.kind == 'warm')).where(
-            W.archived_at.is_(None), O.paused_at.is_(None), or_(*stale)).order_by(W.id).limit(1)
+            W.archived_at.is_(None), O.id == organisation_id, O.paused_at.is_(None), or_(*stale)).order_by(W.id).limit(1)
         workspace = db.scalar(query)
         if workspace is None:
-            return False
+            return None
         source = source_identity(db)
         if engine.dialect.name == 'postgresql':
             from sqlalchemy.dialects.postgresql import insert
@@ -173,6 +199,7 @@ def warm_one(engine, *, cursor_key='workspaces', blocking=False, settings=None):
 def warm_all(engine, *, settings=None):
     """Drain current stale revisions; subsequent calls are read-only until inputs move."""
     count = 0
-    while warm_one(engine, cursor_key='deployment', blocking=True, settings=settings):
-        count += 1
+    for organisation_id in _organisations(engine):
+        while _warm_organisation(engine, organisation_id, cursor_key='deployment', blocking=True, settings=settings):
+            count += 1
     return count

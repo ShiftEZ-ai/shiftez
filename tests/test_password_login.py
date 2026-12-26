@@ -764,7 +764,7 @@ def test_correct_password_department_selection_does_not_consume_failure_budget(h
 
 @pytest.mark.parametrize("progressive", [False, True], ids=["fixed", "progressive"])
 @pytest.mark.parametrize("department_id, code, message", [
-    (None, "UNPROVISIONED_IDENTITY", "Your identity needs an active departmental role binding"),
+    (None, "UNPROVISIONED_IDENTITY", "You don’t have access to a department yet. Ask your admin to give you a role."),
     (str(uuid.UUID(int=0)), "FORBIDDEN", "No access to this department"),
 ])
 def test_verified_password_access_refusal_does_not_consume_failure_budget(

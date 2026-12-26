@@ -7,6 +7,7 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.db import bind_organisation, transaction
 from apps.api.services import feature_flags, releases
+from packages.contracts import schemas as s
 from .conftest import grant_branding_editor
 from .test_organisation_isolation import OTHER, tenants  # noqa: F401 (two organisations on SQLite and PostgreSQL)
 from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped role harness)
@@ -77,7 +78,7 @@ def test_empty_notes_are_not_published(h):
     note(h, "0.9.0", summary=" ", published=False)
 
 
-@pytest.mark.parametrize("role", [r for r in ("admin", "coordinator", "auditor", "staff")])
+@pytest.mark.parametrize("role", [r for r in s.ROLE_NAMES if r not in ("operator", "programme_lead")])  # the last has no demo sign-in
 def test_only_the_developer_role_writes_notes_and_rollouts(h, role):
     note(h, "0.9.0", 403, role=role), rollout(h, "everyone", 403, role=role)
     assert h.client(role).get(ROLLOUTS).status_code == 403

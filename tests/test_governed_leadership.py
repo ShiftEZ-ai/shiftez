@@ -208,9 +208,9 @@ def test_type_authoring_cannot_bypass_rules_or_undo(h):
         assert refusal['error']['code'] == 'USE_RULE_CATALOGUE'
     value = copy.deepcopy(base)
     del value['definition']['lead']
-    h.configure('assignment_types', value, typ['id'], typ['revision'], status=422)
-    base['name'] = 'Unrelated rename'
-    assert h.configure('assignment_types', base, typ['id'], typ['revision'])['record']['definition']['lead'] == typ['definition']['lead']
+    value['name'] = 'Unrelated rename'
+    updated = h.configure('assignment_types', value, typ['id'], typ['revision'])['record']
+    assert updated['definition']['lead'] == typ['definition']['lead']
 
 
 def test_conversion_is_equivalent_independent_and_never_resurrects(h):

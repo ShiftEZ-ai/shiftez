@@ -7,8 +7,8 @@ from alembic import op
 import sqlalchemy as sa
 
 
-revision = '0182_releases_and_rollouts'
-down_revision = '0181_organisation_settings'
+revision = '0183_releases_and_rollouts'
+down_revision = '0182_billing_plans'
 branch_labels = depends_on = None
 SAFETY_CLASS = 'additive'
 

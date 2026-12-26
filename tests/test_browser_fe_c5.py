@@ -93,6 +93,7 @@ def test_a_review_link_opens_on_the_rotas_own_week(browser, live_server, h):
         context.close()
 
 
+@pytest.mark.both_looks
 def test_approve_shows_only_to_whoever_decides_the_step(browser, live_server, all_roles):
     check_approval_step(browser, live_server, all_roles, 'week')
 

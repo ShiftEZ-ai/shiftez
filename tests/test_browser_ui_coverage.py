@@ -278,6 +278,10 @@ def walk_page(page, role, key, visit, *, whole=True, share=lambda section: True)
     """Visit every page tab, or every section of Configuration (those in its `share`), of the open page `key`. A phone
     version (not `whole`) may show fewer tabs than the role has."""
     expect_loaded(page, key)
+    if key == 'insights' and page.locator('.fx-page').count():  # the parts of Look closer are one row each until they are opened; they stay open for the walk
+        expect(page.locator('.fx-page')).to_have_attribute('data-ready', 'true', timeout=60_000)
+        for part in page.locator('.fx-fold[aria-expanded=false]').element_handles():
+            part.click()
     expect(page.locator('#main [role=alert]')).to_have_count(0)
     tabs = page.locator('#main [role=tab][id^=page-tab-]')
     names = tabs.evaluate_all('nodes => nodes.map(window.__uiCoverage.describe).map(n => n.name)')

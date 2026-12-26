@@ -3743,6 +3743,19 @@
         "title": "Can Edit Organisation Settings",
         "type": "boolean"
       },
+      "clear_leaver_absence_notes": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "The organisation's setting, for whoever may remove a leaver's personal details; null for everyone else.",
+        "title": "Clear Leaver Absence Notes"
+      },
       "catalogue_version": {
         "enum": [
           1,
@@ -111728,6 +111741,19 @@
         "default": null,
         "title": "Target Assignment Id"
       },
+      "supervisor_person_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Supervisor Person Id"
+      },
       "absence_reason": {
         "default": "",
         "maxLength": 500,
@@ -122410,6 +122436,11 @@
         "maxItems": 50,
         "title": "Invitation Email Domains",
         "type": "array"
+      },
+      "clear_leaver_absence_notes": {
+        "default": true,
+        "title": "Clear Leaver Absence Notes",
+        "type": "boolean"
       }
     },
     "title": "OrganisationSettings",
@@ -122551,6 +122582,11 @@
             "maxItems": 50,
             "title": "Invitation Email Domains",
             "type": "array"
+          },
+          "clear_leaver_absence_notes": {
+            "default": true,
+            "title": "Clear Leaver Absence Notes",
+            "type": "boolean"
           }
         },
         "title": "OrganisationSettings",

@@ -23,6 +23,10 @@ export const handoverWords=(h:DutyHandover|null|undefined,name:(id:string)=>stri
   ...(led||h.team_lead_person_id?[`Team lead: ${h.team_lead_person_id?name(h.team_lead_person_id):'nobody'}`]:[]),
   ...(h.supervisors||[]).map(t=>`${name(t.trainee_person_id)}: ${t.supervisor_person_id?`supervised by ${name(t.supervisor_person_id)}`:'no named supervisor'}`)];
 
+/** Who hears of the change: whoever comes and goes, and both people of each pair that changes. Each once. */
+export const toldWords=(ids:(string|null|undefined)[],name:(id:string)=>string)=>{const names=[...new Set(ids.filter((id):id is string=>!!id))].map(name);
+  return `${names.length>1?`${names.slice(0,-1).join(', ')} and ${names.at(-1)} are`:`${names[0]} is`} told once it is approved.`;};
+
 /** On a person's card: each role with who takes it. A choice only where there is one; it is never made silently. Where no
  *  rule asks for a lead the duty has none, unless one is picked. */
 export function handoverFields(c:Row,redraw:()=>void):HTMLElement|null{

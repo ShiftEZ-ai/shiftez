@@ -16,7 +16,7 @@ import {pendingChanges,makeChange,undoChange,submitChanges,withdrawChanges,repla
   type ChangeSet,type ChangeCommand,type ChangeReply,type PublishedChange,type Urgency,absenceWords,absenceCategoryWord,type AbsenceCategory} from './published_changes_api.js';
 import {ABSENCE_CATEGORIES,type StaffingSupervisionPlan} from './generated.js';
 import {PARTICIPATION} from './terms.js';
-import {handoverCommand,handoverWords} from './handover.js';
+import {handoverCommand,handoverWords,toldWords} from './handover.js';
 import {menu as openMenu,opens} from './dom.js';  // the shared menu (UX › controls S2b)
 import {segmented,select} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {panelSearch} from './dom.js';  // the one search box in a panel (UX › controls S10)
@@ -302,7 +302,9 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
     setHead(leaving?`Replace ${old}`:absent?`Replace ${gone}`:'Add a person',stepSub,back);
     show(working(`Checking ${joining} on this session and their other duties…`));
     let reply:ChangeReply|null=null;
-    try{reply=await makeChange(pub,cmd,set());after(reply);}
+    // Made: it is in the list now, so what was chosen on the way here is no longer "Not saved".
+    const made=()=>body.closest('[data-guarded]')?.dispatchEvent(new Event('rota-form-saved',{bubbles:true}));
+    try{reply=await makeChange(pub,cmd,set());made();after(reply);}
     // ME-01: a change that failed says so here, with Try again (the same command and key, so a save that went through is
     // not made twice) and the way back to the list; the footer's save state alone is not enough.
     catch(e){if(!offline(e)){show(el('div',{class:'pc-step'},failure(e,'This change was not made.'),el('div',{class:'actions'},
@@ -327,12 +329,12 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
     const readReach=()=>{const id=reply?.change.id;if(id&&route.active)pendingChanges(pub).then(r=>{counts=r.changes.find(x=>x.id===id)?.reach;paint();},()=>{});};
     const reach=el('p',{class:'pc-reach'});
     const approval=approvalChoice(route,urgency,u=>{urgency=u;paint();});
-    const told=el('p',{class:'pc-told muted'},leaving?`${joining} and ${old} are told once it is approved.`:`${joining} is told once it is approved.`);
+    const told=el('p',{class:'pc-told muted'},toldWords([c.person_id,leaving?.person_id,cmd.supervisor_person_id,...(cmd.handover?.supervisors||[]).flatMap(t=>[t.trainee_person_id,t.supervisor_person_id])],id=>id===c.person_id?joining:hooks.name(id)));
     const discard=button('Discard',async()=>{if(reply){after(await undoChange(pub,reply.change.id,set()));}session();},'ghost small');
     show(el('div',{class:'pc-step'},el('div',{class:'change-summary'},el('p',{},el('span',{class:'change-label'},'Was'),el('span',{},leaving?old:gone?`${gone} · absent`:'Open place',leaving&&cmd.absence_reason?el('span',{class:'muted'},' · '+cmd.absence_reason.toLowerCase()):'')),
       el('p',{},el('span',{class:'change-label'},'Now'),el('span',{},el('strong',{},joining),el('span',{class:'muted'},roleWords(reply?.change,hooks.name)))),...handoverWords(cmd.handover,hooks.name,ledBy(s,leaving?.id)).map(t=>el('p',{},el('span',{class:'change-label'}),el('span',{},t)))),check,approval,reach,told,why,sendFailed),el('footer',{class:'form-footer pc-foot'},discard,el('span',{class:'grow'}),send));
     paint();readReach();
-    const online=async()=>{if(!body.isConnected){stop();return;}if(!reply&&navigator.onLine){try{reply=await makeChange(pub,cmd,set());after(reply);readReach();}catch(e){if(!offline(e))reportError(e);}}paint();};
+    const online=async()=>{if(!body.isConnected){stop();return;}if(!reply&&navigator.onLine){try{reply=await makeChange(pub,cmd,set());made();after(reply);readReach();}catch(e){if(!offline(e))reportError(e);}}paint();};
     addEventListener('online',online);addEventListener('offline',paint);stop=()=>{removeEventListener('online',online);removeEventListener('offline',paint);};
     async function go(){if(!reply)return;const id=reply.change.id;sendFailed.replaceChildren();
       // F8: a send that failed is said in the panel (the change stays in the list, not sent); Send tries again.

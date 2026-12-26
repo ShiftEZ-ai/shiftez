@@ -51,3 +51,9 @@ def test_a_draft_session_is_saved_without_a_word_about_a_handover():
     source = (Path(__file__).resolve().parents[1] / 'apps/web/src/planner_week.ts').read_text(encoding='utf-8')
     body = source[source.index('export async function assignCandidate'):source.index('export function removeAssignment')]
     assert 'handover' not in body and 'handedOver' not in body
+
+
+def test_everybody_who_hears_of_the_change_is_named_once(client_modules):
+    said = 'm.toldWords(v[0],id=>id.toUpperCase())'
+    assert run(client_modules, said, ['new']) == 'NEW is told once it is approved.'
+    assert run(client_modules, said, ['new', 'old', None, 'trainee', 'new']) == 'NEW, OLD and TRAINEE are told once it is approved.'

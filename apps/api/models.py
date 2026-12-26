@@ -9,7 +9,7 @@ from datetime import date, datetime, timezone
 import json
 import uuid
 from typing import get_args
-from sqlalchemy import (Boolean, CheckConstraint, Column, Date, DateTime, Enum, Float, ForeignKey, Index,
+from sqlalchemy import (BigInteger, Boolean, CheckConstraint, Column, Date, DateTime, Enum, Float, ForeignKey, Index,
                         Integer, JSON, LargeBinary, String, Table, Text, ForeignKeyConstraint, UniqueConstraint, event, false, func, inspect, select, text, true, update)
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session as OrmSession, mapped_column, object_session, relationship
@@ -170,8 +170,72 @@ class OrganisationSubscription(Record, Base):
     # The first day of the first paid period; null while only a trial was taken.
     activated_on: Mapped[date | None] = mapped_column(Date)
     ends_on: Mapped[date | None] = mapped_column(Date)
+    # How many times a paid plan was agreed to: with a period's first day, it names the period an invoice is for.
+    agreement: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     __table_args__ = (CheckConstraint("trial_ends_on IS NOT NULL OR activated_on IS NOT NULL",
                                       name="ck_organisation_subscriptions_state"),)
+
+
+class InvoiceSettings(Record, Base):
+    """The seller, tax and numbering of every invoice (one row). None is issued before it is saved."""
+    __tablename__ = "invoice_settings"
+    singleton: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true(), unique=True)
+    name: Mapped[str] = mapped_column(String(160))
+    address: Mapped[str] = mapped_column(String(500))
+    tax_number: Mapped[str] = mapped_column(String(40))
+    tax_name: Mapped[str] = mapped_column(String(20))
+    tax_rate_bp: Mapped[int] = mapped_column(Integer)
+    due_days: Mapped[int] = mapped_column(Integer)
+    number_prefix: Mapped[str] = mapped_column(String(12))
+    next_number: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    __table_args__ = (CheckConstraint("singleton", name="ck_invoice_settings_singleton"),)
+
+
+class BillingDetails(Record, Base):
+    """Who an organisation's invoices are made out to."""
+    __tablename__ = "billing_details"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), unique=True)
+    name: Mapped[str] = mapped_column(String(160))
+    address: Mapped[str] = mapped_column(String(500))
+    tax_number: Mapped[str] = mapped_column(String(40))
+
+
+class BillingInvoice(Record, Base):
+    """One paid period's invoice, as issued. Money is in the currency's smallest unit; a negative total is a credit."""
+    __tablename__ = "billing_invoices"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"))
+    number: Mapped[str] = mapped_column(String(32), unique=True)
+    agreement: Mapped[int] = mapped_column(Integer)
+    period_starts_on: Mapped[date] = mapped_column(Date)
+    period_ends_on: Mapped[date] = mapped_column(Date)
+    issued_on: Mapped[date] = mapped_column(Date)
+    due_on: Mapped[date] = mapped_column(Date)
+    currency: Mapped[str] = mapped_column(String(3))
+    lines: Mapped[list] = mapped_column(JSON)
+    subtotal_minor: Mapped[int] = mapped_column(BigInteger)
+    tax_name: Mapped[str] = mapped_column(String(20))
+    tax_rate_bp: Mapped[int] = mapped_column(Integer)
+    tax_minor: Mapped[int] = mapped_column(BigInteger)
+    total_minor: Mapped[int] = mapped_column(BigInteger)
+    seller: Mapped[dict] = mapped_column(JSON)
+    buyer: Mapped[dict] = mapped_column(JSON)
+    # A period is invoiced once, however often issuing runs.
+    __table_args__ = (UniqueConstraint("organisation_id", "agreement", "period_starts_on",
+                                       name="uq_billing_invoices_organisation_id_agreement_period_starts_on"),)
+
+
+class BillingPayment(Record, Base):
+    """Money received for an organisation's account; negative for a refund or a correction."""
+    __tablename__ = "billing_payments"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"))
+    received_on: Mapped[date] = mapped_column(Date)
+    amount_minor: Mapped[int] = mapped_column(BigInteger)
+    # Who reported it and that party's own reference: a repeated or late report finds the payment already here.
+    source: Mapped[str] = mapped_column(String(32))
+    reference: Mapped[str] = mapped_column(String(120))
+    __table_args__ = (UniqueConstraint("organisation_id", "source", "reference",
+                                       name="uq_billing_payments_organisation_id_source_reference"),
+                      CheckConstraint("amount_minor <> 0", name="ck_billing_payments_amount"))
 
 
 class Department(Record, Base):

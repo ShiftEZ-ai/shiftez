@@ -124549,6 +124549,696 @@
     "title": "BillingOverview",
     "type": "object"
   },
+  "BillingDetailsInput": {
+    "additionalProperties": false,
+    "properties": {
+      "name": {
+        "maxLength": 160,
+        "minLength": 1,
+        "title": "Name",
+        "type": "string"
+      },
+      "address": {
+        "default": "",
+        "maxLength": 500,
+        "title": "Address",
+        "type": "string"
+      },
+      "tax_number": {
+        "default": "",
+        "maxLength": 40,
+        "title": "Tax Number",
+        "type": "string"
+      },
+      "reason": {
+        "maxLength": 500,
+        "minLength": 3,
+        "title": "Reason",
+        "type": "string"
+      }
+    },
+    "required": [
+      "name",
+      "reason"
+    ],
+    "title": "BillingDetailsInput",
+    "type": "object"
+  },
+  "InvoiceSettingsInput": {
+    "additionalProperties": false,
+    "description": "The seller on every invoice, and how invoices are numbered, taxed and due. None is issued before these are saved.",
+    "properties": {
+      "name": {
+        "maxLength": 160,
+        "minLength": 1,
+        "title": "Name",
+        "type": "string"
+      },
+      "address": {
+        "default": "",
+        "maxLength": 500,
+        "title": "Address",
+        "type": "string"
+      },
+      "tax_number": {
+        "default": "",
+        "maxLength": 40,
+        "title": "Tax Number",
+        "type": "string"
+      },
+      "tax_name": {
+        "maxLength": 20,
+        "minLength": 1,
+        "title": "Tax Name",
+        "type": "string"
+      },
+      "tax_rate_bp": {
+        "maximum": 10000,
+        "minimum": 0,
+        "title": "Tax Rate Bp",
+        "type": "integer"
+      },
+      "due_days": {
+        "maximum": 365,
+        "minimum": 0,
+        "title": "Due Days",
+        "type": "integer"
+      },
+      "number_prefix": {
+        "default": "",
+        "maxLength": 12,
+        "pattern": "^[A-Za-z0-9/-]*$",
+        "title": "Number Prefix",
+        "type": "string"
+      },
+      "reason": {
+        "maxLength": 500,
+        "minLength": 3,
+        "title": "Reason",
+        "type": "string"
+      }
+    },
+    "required": [
+      "name",
+      "tax_name",
+      "tax_rate_bp",
+      "due_days",
+      "reason"
+    ],
+    "title": "InvoiceSettingsInput",
+    "type": "object"
+  },
+  "InvoiceSettingsReply": {
+    "$defs": {
+      "InvoiceSettings": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "address": {
+            "default": "",
+            "maxLength": 500,
+            "title": "Address",
+            "type": "string"
+          },
+          "tax_number": {
+            "default": "",
+            "maxLength": 40,
+            "title": "Tax Number",
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "tax_name": {
+            "title": "Tax Name",
+            "type": "string"
+          },
+          "tax_rate_bp": {
+            "title": "Tax Rate Bp",
+            "type": "integer"
+          },
+          "due_days": {
+            "title": "Due Days",
+            "type": "integer"
+          },
+          "number_prefix": {
+            "title": "Number Prefix",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "id",
+          "revision",
+          "tax_name",
+          "tax_rate_bp",
+          "due_days",
+          "number_prefix"
+        ],
+        "title": "InvoiceSettings",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "settings": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/InvoiceSettings"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "settings"
+    ],
+    "title": "InvoiceSettingsReply",
+    "type": "object"
+  },
+  "PaymentInput": {
+    "additionalProperties": false,
+    "description": "Money that arrived outside the app; a refund or a correction is negative. The reference is the bank's own, so\nthe same payment cannot be recorded twice.",
+    "properties": {
+      "amount_minor": {
+        "maximum": 2147483647,
+        "minimum": -2147483647,
+        "title": "Amount Minor",
+        "type": "integer"
+      },
+      "received_on": {
+        "format": "date",
+        "title": "Received On",
+        "type": "string"
+      },
+      "reference": {
+        "maxLength": 120,
+        "minLength": 1,
+        "title": "Reference",
+        "type": "string"
+      },
+      "reason": {
+        "maxLength": 500,
+        "minLength": 3,
+        "title": "Reason",
+        "type": "string"
+      }
+    },
+    "required": [
+      "amount_minor",
+      "received_on",
+      "reference",
+      "reason"
+    ],
+    "title": "PaymentInput",
+    "type": "object"
+  },
+  "Invoice": {
+    "$defs": {
+      "InvoiceLine": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "quantity": {
+            "title": "Quantity",
+            "type": "integer"
+          },
+          "unit_minor": {
+            "title": "Unit Minor",
+            "type": "integer"
+          },
+          "amount_minor": {
+            "title": "Amount Minor",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "description",
+          "quantity",
+          "unit_minor",
+          "amount_minor"
+        ],
+        "title": "InvoiceLine",
+        "type": "object"
+      },
+      "InvoiceParty": {
+        "additionalProperties": false,
+        "description": "Who an invoice is from or to, as printed on it.",
+        "properties": {
+          "name": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "address": {
+            "default": "",
+            "maxLength": 500,
+            "title": "Address",
+            "type": "string"
+          },
+          "tax_number": {
+            "default": "",
+            "maxLength": 40,
+            "title": "Tax Number",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "InvoiceParty",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "description": "What one paid period costs. It is never edited: a credit or a later invoice corrects it.",
+    "properties": {
+      "id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Id",
+        "type": "string"
+      },
+      "number": {
+        "title": "Number",
+        "type": "string"
+      },
+      "issued_on": {
+        "format": "date",
+        "title": "Issued On",
+        "type": "string"
+      },
+      "due_on": {
+        "format": "date",
+        "title": "Due On",
+        "type": "string"
+      },
+      "period_starts_on": {
+        "format": "date",
+        "title": "Period Starts On",
+        "type": "string"
+      },
+      "period_ends_on": {
+        "format": "date",
+        "title": "Period Ends On",
+        "type": "string"
+      },
+      "currency": {
+        "title": "Currency",
+        "type": "string"
+      },
+      "lines": {
+        "items": {
+          "$ref": "#/$defs/InvoiceLine"
+        },
+        "title": "Lines",
+        "type": "array"
+      },
+      "subtotal_minor": {
+        "title": "Subtotal Minor",
+        "type": "integer"
+      },
+      "tax_name": {
+        "title": "Tax Name",
+        "type": "string"
+      },
+      "tax_rate_bp": {
+        "title": "Tax Rate Bp",
+        "type": "integer"
+      },
+      "tax_minor": {
+        "title": "Tax Minor",
+        "type": "integer"
+      },
+      "total_minor": {
+        "title": "Total Minor",
+        "type": "integer"
+      },
+      "seller": {
+        "$ref": "#/$defs/InvoiceParty"
+      },
+      "buyer": {
+        "$ref": "#/$defs/InvoiceParty"
+      },
+      "paid_minor": {
+        "title": "Paid Minor",
+        "type": "integer"
+      },
+      "status": {
+        "enum": [
+          "open",
+          "overdue",
+          "paid",
+          "credit"
+        ],
+        "title": "Status",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "number",
+      "issued_on",
+      "due_on",
+      "period_starts_on",
+      "period_ends_on",
+      "currency",
+      "lines",
+      "subtotal_minor",
+      "tax_name",
+      "tax_rate_bp",
+      "tax_minor",
+      "total_minor",
+      "seller",
+      "buyer",
+      "paid_minor",
+      "status"
+    ],
+    "title": "Invoice",
+    "type": "object"
+  },
+  "BillingAccount": {
+    "$defs": {
+      "BillingDetails": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "address": {
+            "default": "",
+            "maxLength": 500,
+            "title": "Address",
+            "type": "string"
+          },
+          "tax_number": {
+            "default": "",
+            "maxLength": 40,
+            "title": "Tax Number",
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "id",
+          "revision"
+        ],
+        "title": "BillingDetails",
+        "type": "object"
+      },
+      "Invoice": {
+        "additionalProperties": false,
+        "description": "What one paid period costs. It is never edited: a credit or a later invoice corrects it.",
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "number": {
+            "title": "Number",
+            "type": "string"
+          },
+          "issued_on": {
+            "format": "date",
+            "title": "Issued On",
+            "type": "string"
+          },
+          "due_on": {
+            "format": "date",
+            "title": "Due On",
+            "type": "string"
+          },
+          "period_starts_on": {
+            "format": "date",
+            "title": "Period Starts On",
+            "type": "string"
+          },
+          "period_ends_on": {
+            "format": "date",
+            "title": "Period Ends On",
+            "type": "string"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/$defs/InvoiceLine"
+            },
+            "title": "Lines",
+            "type": "array"
+          },
+          "subtotal_minor": {
+            "title": "Subtotal Minor",
+            "type": "integer"
+          },
+          "tax_name": {
+            "title": "Tax Name",
+            "type": "string"
+          },
+          "tax_rate_bp": {
+            "title": "Tax Rate Bp",
+            "type": "integer"
+          },
+          "tax_minor": {
+            "title": "Tax Minor",
+            "type": "integer"
+          },
+          "total_minor": {
+            "title": "Total Minor",
+            "type": "integer"
+          },
+          "seller": {
+            "$ref": "#/$defs/InvoiceParty"
+          },
+          "buyer": {
+            "$ref": "#/$defs/InvoiceParty"
+          },
+          "paid_minor": {
+            "title": "Paid Minor",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "open",
+              "overdue",
+              "paid",
+              "credit"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "number",
+          "issued_on",
+          "due_on",
+          "period_starts_on",
+          "period_ends_on",
+          "currency",
+          "lines",
+          "subtotal_minor",
+          "tax_name",
+          "tax_rate_bp",
+          "tax_minor",
+          "total_minor",
+          "seller",
+          "buyer",
+          "paid_minor",
+          "status"
+        ],
+        "title": "Invoice",
+        "type": "object"
+      },
+      "InvoiceLine": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "quantity": {
+            "title": "Quantity",
+            "type": "integer"
+          },
+          "unit_minor": {
+            "title": "Unit Minor",
+            "type": "integer"
+          },
+          "amount_minor": {
+            "title": "Amount Minor",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "description",
+          "quantity",
+          "unit_minor",
+          "amount_minor"
+        ],
+        "title": "InvoiceLine",
+        "type": "object"
+      },
+      "InvoiceParty": {
+        "additionalProperties": false,
+        "description": "Who an invoice is from or to, as printed on it.",
+        "properties": {
+          "name": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "address": {
+            "default": "",
+            "maxLength": 500,
+            "title": "Address",
+            "type": "string"
+          },
+          "tax_number": {
+            "default": "",
+            "maxLength": 40,
+            "title": "Tax Number",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "InvoiceParty",
+        "type": "object"
+      },
+      "Payment": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "received_on": {
+            "format": "date",
+            "title": "Received On",
+            "type": "string"
+          },
+          "amount_minor": {
+            "title": "Amount Minor",
+            "type": "integer"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "reference": {
+            "title": "Reference",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "received_on",
+          "amount_minor",
+          "source",
+          "reference"
+        ],
+        "title": "Payment",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "organisation_name": {
+        "title": "Organisation Name",
+        "type": "string"
+      },
+      "today": {
+        "format": "date",
+        "title": "Today",
+        "type": "string"
+      },
+      "currency": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Currency"
+      },
+      "balance_minor": {
+        "title": "Balance Minor",
+        "type": "integer"
+      },
+      "details": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/BillingDetails"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "invoices": {
+        "items": {
+          "$ref": "#/$defs/Invoice"
+        },
+        "title": "Invoices",
+        "type": "array"
+      },
+      "payments": {
+        "items": {
+          "$ref": "#/$defs/Payment"
+        },
+        "title": "Payments",
+        "type": "array"
+      }
+    },
+    "required": [
+      "organisation_name",
+      "today",
+      "currency",
+      "balance_minor",
+      "details",
+      "invoices",
+      "payments"
+    ],
+    "title": "BillingAccount",
+    "type": "object"
+  },
   "PlatformOrganisationCreate": {
     "$defs": {
       "PlatformFirstAdmin": {

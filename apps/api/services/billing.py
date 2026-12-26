@@ -107,6 +107,9 @@ def catalogue(db, actor):
 
 
 def command(db, actor, command):
+    from . import invoices
+    if command.kind.startswith(('billing.settings.', 'billing.details.', 'billing.payment.')):
+        return invoices.command(db, actor, command)
     if command.kind == 'billing.plan.save':
         return _save_plan(db, actor, command)
     require_permission(actor, 'billing.manage')
@@ -114,6 +117,7 @@ def command(db, actor, command):
     row = _subscription(db, actor.organisation_id, lock=True)
     if command.kind == 'billing.plan.choose':
         row, reason = _choose(db, actor, command, row, day)
+        invoices.issue_due(db, actor.organisation_id, day)
     else:
         reason = s.Decision.model_validate(command.payload).reason
         require(row is not None and command.target_id == row.id, 'NOT_FOUND', 'Subscription not found', 404)
@@ -126,6 +130,19 @@ def command(db, actor, command):
         row.revision += 1
     history(db, actor, 'organisation_subscription', row, reason)
     return {'subscription': _view(row, day), 'status': status(row, day)}
+
+
+def resume_trial(db, actor, organisation, reason):
+    """Reactivating an organisation gives its trial back the days it was paused, when the trial still ran on the day of the
+    pause. Paid periods keep their dates."""
+    zone = ZoneInfo(organisation.timezone)
+    paused_on, day = aware(organisation.paused_at).astimezone(zone).date(), m.now().astimezone(zone).date()
+    row = _subscription(db, organisation.id, lock=True)
+    if day <= paused_on or status(row, paused_on) != 'trial':
+        return
+    row.trial_ends_on += day - paused_on
+    row.revision += 1
+    history(db, actor, 'organisation_subscription', row, reason)
 
 
 def _save_plan(db, actor, command):
@@ -162,6 +179,9 @@ def _choose(db, actor, command, row, day):
                 'This organisation has already had its trial' if now not in {'none', 'trial'} else 'This plan has no trial', 409)
     require(now not in CURRENT or row.plan_id != plan.id or row.terms != terms or (now == 'trial') != value.trial,
             'PLAN_UNCHANGED', 'The organisation is already on this plan', 409)
+    billed = db.scalar(select(m.BillingInvoice.currency).where(m.BillingInvoice.organisation_id == actor.organisation_id).limit(1))
+    require(billed in {None, plan.currency}, 'PLAN_CURRENCY',
+            f"This organisation's invoices are in {billed}, so it cannot move to a plan in {plan.currency}", 409)
     for key, label in s.PLAN_LIMITS.items():
         limit, used = terms['limits'][key], _count(db, actor.organisation_id, key, day)
         require(limit is None or used <= limit, 'PLAN_TOO_SMALL',
@@ -175,6 +195,7 @@ def _choose(db, actor, command, row, day):
     row.plan_id, row.terms = plan.id, terms
     if not value.trial:
         row.activated_on, row.ends_on = day, None
+        row.agreement = (row.agreement or 0) + 1
     db.flush()
     return row, value.reason
 
@@ -225,9 +246,10 @@ def _left_today(db, actor, people, day):
     return found
 
 
-def require_room(db, actor):
-    """Refuse a change that adds people or departments past the plan. Run once, after the change and before commit, with the change flushed."""
-    touched = db.info.pop('plan_growth', None)
+def require_room(db, actor, *, new_departments=0):
+    """Refuse a change that adds people or departments past the plan. Run once, after the change and before commit, with the change flushed.
+    A preview, which writes nothing, passes the departments it would add."""
+    touched = {'people': {}, 'departments': True} if new_departments else db.info.pop('plan_growth', None)
     if not touched or (row := _subscription(db, actor.organisation_id, lock=True)) is None:
         return
     day = local_today(db, actor.department_id)
@@ -243,6 +265,6 @@ def require_room(db, actor):
                 f"The organisation's {'trial' if row.activated_on is None else 'plan'} has ended, so no {noun} can be added. {who}.", 409)
         limit = row.terms['limits'].get(key)
         if limit is not None:
-            used = _count(db, actor.organisation_id, key, day)
+            used = _count(db, actor.organisation_id, key, day) + (new_departments if key == 'departments' else 0)
             require(used <= limit, 'PLAN_LIMIT_REACHED',
                     f"The {row.terms['name']} plan allows {limit} {noun}, and this change would make {used}. {who}.", 409)

@@ -1,0 +1,92 @@
+/** The account both billing pages show: what is owed, the invoices and the payments, and the forms behind them. */
+import {area,badge,button,check,el,field,formButton,formDialog,formatDate,notify,ruleFacts,showDialog,table,type Child} from './dom.js';
+import {command} from './api.js';
+import {dateValue} from './date_picker.js';
+import {digits,money} from './money.js';
+import {INVOICE_LIMITS,type BillingAccount,type BillingDetails,type Invoice,type InvoiceSettings} from './generated.js';
+
+const STATUS:Record<Invoice['status'],[string,'ok'|'info'|'err'|'neutral']>={open:['To pay','info'],overdue:['Overdue','err'],paid:['Paid','ok'],credit:['Credit','neutral']};
+/** The last day of a period; the server keeps the first day after it. */
+export const lastDay=(after:string)=>{const d=new Date(after+'T00:00:00Z');d.setUTCDate(d.getUTCDate()-1);return d.toISOString().slice(0,10);};
+const percent=(bp:number)=>`${bp/100}%`;
+
+export function accountParts(a:BillingAccount):HTMLElement[]{
+  if(!a.currency||!a.invoices.length)return [];
+  const currency=a.currency,owed=a.balance_minor;
+  return [el('h3',{},'Invoices'),
+    ruleFacts([[owed<0?'In credit':'To pay',el('strong',{},money(Math.abs(owed),currency))]]),
+    table(['Invoice','Issued','Due','Total','Status',''],a.invoices.map(i=>[el('strong',{},i.number),formatDate(i.issued_on),formatDate(i.due_on),
+      money(i.total_minor,i.currency),el('span',{class:'plan-name'},badge(...STATUS[i.status]),i.paid_minor&&i.status!=='paid'?el('span',{class:'muted'},`${money(i.paid_minor,i.currency)} paid`):null),
+      el('div',{class:'actions'},formButton('View',()=>openInvoice(i),'small',{'aria-label':`View invoice ${i.number}`}))])),
+    ...a.payments.length?[el('h3',{},'Payments'),table(['Received','Reference','Amount'],a.payments.map(p=>[formatDate(p.received_on),p.reference,money(p.amount_minor,currency)]))]:[]];
+}
+
+const party=(label:string,p:Invoice['seller'],taxName:string)=>el('div',{},el('span',{class:'muted'},label),el('strong',{},p.name),
+  p.address?el('span',{},p.address):null,p.tax_number?el('span',{},`${taxName} number ${p.tax_number}`):null);
+
+function invoiceSheet(i:Invoice):HTMLElement{
+  const of=(minor:number)=>money(minor,i.currency),row=(cells:Child[],cls='')=>el('tr',{class:cls},...cells.map((c,n)=>el('td',{class:n?'num':''},c)));
+  return el('article',{class:'invoice'},
+    el('div',{class:'invoice-parties'},party('From',i.seller,i.tax_name),party('To',i.buyer,i.tax_name)),
+    ruleFacts([['Issued',formatDate(i.issued_on)],['Due',formatDate(i.due_on)],['Period',`${formatDate(i.period_starts_on)} to ${formatDate(lastDay(i.period_ends_on))}`]]),
+    el('table',{class:'plain-table'},el('thead',{},el('tr',{},...['Item','Quantity','Price','Amount'].map((h,n)=>el('th',{scope:'col',class:n?'num':''},h)))),
+      el('tbody',{},...i.lines.map(l=>row([l.description,l.quantity.toLocaleString('en-GB'),of(l.unit_minor),of(l.amount_minor)]))),
+      el('tfoot',{},row(['Before '+i.tax_name,'','',of(i.subtotal_minor)]),row([`${i.tax_name} ${percent(i.tax_rate_bp)}`,'','',of(i.tax_minor)]),
+        row(['Total','','',of(i.total_minor)],'invoice-total'))));
+}
+/** Print the invoice and nothing else of the page. The host's id and the body class are the export's (app.css), whose
+ *  print rules hide everything around it. */
+function printInvoice(i:Invoice){
+  const root=document.documentElement,theme=root.getAttribute('data-theme');root.setAttribute('data-theme','light');
+  const host=el('div',{id:'export-print'},el('div',{class:'invoice-print'},el('h1',{},`Invoice ${i.number}`),invoiceSheet(i)));
+  const done=()=>{host.remove();document.body.classList.remove('exporting');
+    if(theme===null)root.removeAttribute('data-theme');else root.setAttribute('data-theme',theme);};
+  document.body.append(host);document.body.classList.add('exporting');
+  window.addEventListener('afterprint',done,{once:true});
+  try{window.print();}catch(error){done();throw error;}
+}
+function openInvoice(i:Invoice){
+  showDialog(`Invoice ${i.number}`,'',(body,close)=>body.append(invoiceSheet(i),el('div',{class:'form-actions'},
+    button('Print or save as PDF',()=>{close();printInvoice(i);},'primary'))));
+}
+
+/** The three fields printed for either side of an invoice. */
+function partyFields(p:BillingDetails|InvoiceSettings|null,name=''){
+  const who=field('Name on the invoice','text',p?.name??name,{required:true,maxLength:160}),tax=field('Tax number','text',p?.tax_number||'',{maxLength:INVOICE_LIMITS.tax_number}),
+    address=area('Address',p?.address||'',3),reason=area('Reason','',2);
+  address.input.maxLength=INVOICE_LIMITS.address;reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;
+  return {wraps:[who.wrap,tax.wrap,address.wrap],reason,value:()=>({name:who.input.value,tax_number:tax.input.value.trim(),address:address.input.value.trim(),reason:reason.input.value.trim()})};
+}
+
+export function detailsForm(a:BillingAccount,saved:()=>Promise<void>){
+  formDialog('Billing details','Used on invoices from now on.',form=>{
+    const p=partyFields(a.details,a.organisation_name);form.append(...p.wraps,p.reason.wrap);
+    return async()=>{await command('billing.details.save',p.value(),undefined,a.details?.revision);notify('Billing details saved.');await saved();};
+  },'Save details');
+}
+
+export function invoiceSettingsForm(s:InvoiceSettings|null,saved:()=>Promise<void>){
+  formDialog('Invoice settings','For every organisation, from the next invoice on.',form=>{
+    const p=partyFields(s),taxName=field('Tax name','text',s?.tax_name||'VAT',{required:true,maxLength:INVOICE_LIMITS.tax_name}),
+      rate=field('Tax rate (%)','number',s?s.tax_rate_bp/100:'',{required:true,min:0,max:100,step:.01}),
+      due=field('Days to pay','number',s?.due_days??'',{required:true,min:0,max:INVOICE_LIMITS.due_days,step:1}),
+      prefix=field('Invoice number starts with','text',s?.number_prefix||'',{maxLength:INVOICE_LIMITS.number_prefix,pattern:'[A-Za-z0-9\\/\\-]*'});
+    form.append(...p.wraps,taxName.wrap,rate.wrap,due.wrap,prefix.wrap,p.reason.wrap);
+    return async()=>{await command('billing.settings.save',{...p.value(),tax_name:taxName.input.value,tax_rate_bp:Math.round(Number(rate.input.value)*100),
+      due_days:Number(due.input.value),number_prefix:prefix.input.value},undefined,s?.revision);notify('Invoice settings saved.');await saved();};
+  },'Save settings');
+}
+
+export function recordPayment(a:BillingAccount,saved:()=>Promise<void>){
+  const currency=a.currency!,unit=10**digits(currency);
+  formDialog('Record payment',`From ${a.organisation_name}.`,form=>{
+    const amount=field(`Amount (${currency})`,'number',a.balance_minor>0?(a.balance_minor/unit).toFixed(digits(currency)):'',{required:true,min:0,step:'any'}),
+      day=field('Received on','date',a.today,{required:true,max:a.today}),reference=field('Bank reference','text','',{required:true,maxLength:INVOICE_LIMITS.reference}),
+      refund=check('Money paid back',false),reason=area('Reason','',2);
+    reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;
+    form.append(amount.wrap,day.wrap,reference.wrap,refund.wrap,reason.wrap);
+    return async()=>{const minor=Math.round(Number(amount.input.value)*unit);
+      await command('billing.payment.record',{amount_minor:(refund.input as HTMLInputElement).checked?-minor:minor,received_on:dateValue(day.input),
+        reference:reference.input.value.trim(),reason:reason.input.value.trim()});notify('Payment recorded.');await saved();};
+  },'Record payment');
+}

@@ -62,8 +62,8 @@ EXPECTED = {
     **dict.fromkeys(('branding.update', 'branding.undo', 'pwa.system.update', 'pwa.provider.resume'), INSTALLATION),
     # A plan is every organisation's to choose, and a subscription is the whole organisation's, its other departments
     # included. test_billing_plans.py proves that no other organisation reaches it.
-    **dict.fromkeys(('billing.plan.save', 'billing.plan.choose', 'billing.subscription.end', 'billing.subscription.resume'),
-                    INSTALLATION),
+    **dict.fromkeys(('billing.plan.save', 'billing.plan.choose', 'billing.subscription.end', 'billing.subscription.resume',
+                     'billing.settings.save', 'billing.details.save', 'billing.payment.record'), INSTALLATION),
     **dict.fromkeys(('account.end_sessions', 'account.resend', 'account.reset_link', 'account.revoke_invite',
                      'account.test_classification', 'identity.disable', 'identity.enable', 'identity.link_person'), SHARED_SIGN_IN),
     **dict.fromkeys(('agent_grant.revoke', 'availability_pattern.end', 'availability_pattern.propose',

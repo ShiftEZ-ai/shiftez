@@ -5,6 +5,7 @@ then binds its transaction to the organisation it is about and is audited there,
 administrators can read it.
 """
 from dataclasses import replace
+from types import SimpleNamespace
 
 from sqlalchemy import func, or_, select
 
@@ -16,6 +17,7 @@ from apps.api.schema import require_current_schema
 from apps.api.serialization import json_value
 from packages.contracts import schemas as s
 from packages.domain.time import aware
+from . import billing
 from .audit_log import command_event
 from .departments import is_test_deployment, possible_first_admins
 from .organisations import provision
@@ -162,12 +164,16 @@ def create(engine, authorise, value, settings, correlation_id):
 
 
 def change_state(db, actor_id, organisation_id, paused, reason, correlation_id, **detail):
-    """Pausing refuses sign-ins, sessions, agents and calendar feeds, and holds background work. It deletes nothing."""
+    """Pausing refuses sign-ins, sessions, agents and calendar feeds, and holds background work. It deletes nothing.
+    Reactivating extends a trial by the days of the pause."""
     organisation = _found(db, organisation_id, lock=True)
     require((organisation.paused_at is None) == paused, 'ORGANISATION_STATE',
             'This organisation is already ' + ('paused' if paused else 'active'), 409)
+    department = _first_department(db, organisation_id)
+    if not paused:
+        billing.resume_trial(db, SimpleNamespace(identity_id=actor_id, department_id=department.id), organisation, reason)
     organisation.paused_at, organisation.paused_reason = (m.now(), reason) if paused else (None, None)
-    _audit(db, actor_id, _first_department(db, organisation_id), PAUSED if paused else REACTIVATED, reason,
+    _audit(db, actor_id, department, PAUSED if paused else REACTIVATED, reason,
            correlation_id, target_label=organisation.name, **detail)
     # Open pages check their session again at once instead of at the next ping.
     for department_id in db.scalars(select(m.Department.id).where(m.Department.organisation_id == organisation_id)):

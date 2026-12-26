@@ -388,6 +388,16 @@ def _(h, kind):
     return Change('billing', {'reason': REASON}, row)
 
 
+@case('billing.details.save', 'billing.settings.save')
+def _(h, kind):
+    role = 'operator' if kind == 'billing.settings.save' else 'billing'
+    value = {'name': 'Synthetic party', 'address': '', 'tax_number': '', 'reason': REASON}
+    if role == 'operator':
+        value |= {'tax_name': 'VAT', 'tax_rate_bp': 1500, 'due_days': 14, 'number_prefix': ''}
+    first = h.command(role, kind, value)['record']
+    return Change(role, {**value, 'address': 'Synthetic street'}, {'revision': first['revision']})
+
+
 @case('organisation.settings')
 def _(h, _kind):
     from .conftest import grant_branding_editor

@@ -477,7 +477,26 @@ def test_historical_candidate_stays_read_only_when_its_rota_inputs_change(browse
                 'job_id': job['id'], 'reason': 'Old scheduler result cannot change current assignments'},
                 revision=workspace['revision'], status=409)
             assert rejected['error']['code'] == 'STALE_SCHEDULER'
-        expect(result.get_by_role('button', name='Open Fix list', exact=True)).to_have_count(0)
+        # Read only: the old result itself offers no edit and no list of its own to work from. The one way on is the saved
+        # draft's, apart and named, to the draft's Fix list as it is now; an archived rota has none.
+        draft = result.get_by_role('region', name='In the saved draft')
+        open_list = result.get_by_role('button', name=re.compile('Fix list'))
+        if change == 'archive':
+            expect(draft).to_have_count(0)
+            expect(open_list).to_have_count(0)
+        else:
+            expect(open_list).to_have_count(1)
+            old = [c['sentence'] for c in completed['result']['fix_list_before']['causes'] if c['level'] == 'must']
+            now = [c['sentence'] for c in h.get('coordinator', f"/api/workspaces/{workspace['id']}/fix-list")['causes']
+                   if c['level'] == 'must']
+            assert now and (now != old) == (change == 'inputs')  # the draft has one more empty session than the run read
+            with page.expect_request(lambda r: f"/api/workspaces/{workspace['id']}/fix-list?" in r.url):  # read again
+                draft.get_by_role('button', name='Open Fix list', exact=True).click()
+            expect(result).to_have_count(0)
+            rows = page.get_by_role('region', name='Fix list', exact=True).locator('li[data-cause][data-level="must"]')
+            expect(rows).to_have_count(len(now))
+            for row, sentence in zip(rows.all(), now, strict=True):
+                expect(row).to_contain_text(sentence)
         assert h.snapshot(workspace) == before
         assert h.get('coordinator', '/api/jobs/' + job['id'])['job']['status'] == 'succeeded'
     finally:
@@ -579,7 +598,7 @@ def test_stored_conflicts_open_current_issues_without_editing_from_old_findings(
         expect(dialog).to_contain_text('4 Oct 2026 08:00–12:00')
         expect(dialog).not_to_contain_text(private_reason)
         expect(dialog.get_by_role('button', name=re.compile(r'^(Pick someone else|Remove .* from this session|Allow an exception)'))).to_have_count(0)
-        dialog.get_by_role('button', name=re.compile(r'^Open all in Fix list \(\d+\)$')).click()
+        dialog.get_by_role('region', name='In the saved draft').get_by_role('button', name='Open Fix list', exact=True).click()
         if width > 400:  # a desk keeps the rota and opens the Fix list beside it; a phone opens its page (openIssues)
             expect(page.get_by_role('region', name='Fix list', exact=True)).to_be_visible()
         else:
@@ -713,7 +732,7 @@ def test_stored_conflicts_open_current_issues_without_editing_from_old_findings(
             assert stored.input_snapshot == recorded_input
             assert {k: v for k, v in stored.result.items() if k not in separate} == recorded_result
         if change == 'replacement':
-            dialog.get_by_role('button', name=re.compile(r'^Open all in Fix list \(\d+\)$')).click()
+            dialog.get_by_role('region', name='In the saved draft').get_by_role('button', name='Open Fix list', exact=True).click()
             if width > 600:  # a desktop opens the Fix list beside its planner (d413c4189, app.ts openIssues)
                 expect(page.get_by_role('region', name='Fix list', exact=True)).to_be_visible()
                 expect(page).not_to_have_url(re.compile(r'#schedule/issues'))

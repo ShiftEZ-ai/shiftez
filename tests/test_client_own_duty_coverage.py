@@ -27,7 +27,7 @@ def test_a_staff_member_sees_the_cover_the_server_sends(client_modules, case, co
     source = (client_modules / 'planner_tools.js').read_text(encoding='utf-8')
     got = node(f"const {{coverageProjection,coverageRowsOf,coverageText,ownDutyCoverage}}=await import({json.dumps((client_modules / 'planner_logic.js').as_uri())});"
                f"const v={json.dumps(None if coverage is None else {'coverage': coverage, 'findings': []})},week={json.dumps({'checks': False, 'fresh': fresh})};"
-               "const data={workspace:{id:'w',validation:v}},findingsOf=new Map(),errs=new Set(),clashesOf=()=>[],absentOf=()=>new Set(),facts={of:()=>({troubles:[]})},old=new Set(),WAITS=' · ',LEVEL_WORDS={must:'Must fix'};\n"
+               "const data={workspace:{id:'w',validation:v}},findingsOf=new Map(),errs=new Set(),sessionNow=()=>'',absentOf=()=>new Set(),facts={of:()=>({troubles:[]})},old=new Set(),WAITS=' · ',LEVEL_WORDS={must:'Must fix'};\n"
                + cut(source, r'\n( *const current = !!v && .*?\n *const toneOf = [^\n]*\n)')
                + f"const s={json.dumps({'id': 's', **session})};console.log(JSON.stringify([state(s),toneOf(state(s))]));")
     assert got == [shown, tone], case
@@ -38,7 +38,7 @@ def test_a_planner_still_reads_the_rule_findings_and_staff_never_do(client_modul
     source = (client_modules / 'planner_tools.js').read_text(encoding='utf-8')
     got = node(f"const {{coverageProjection,coverageRowsOf,coverageText,ownDutyCoverage}}=await import({json.dumps((client_modules / 'planner_logic.js').as_uri())});"
                f"const v={json.dumps({'coverage': [FULL]})},out={{}};"
-               "const data={workspace:{id:'w',validation:v}},errs=new Set(['s']),clashesOf=()=>[],absentOf=()=>new Set(),facts={of:()=>({troubles:[]})},old=new Set(),WAITS=' · ',LEVEL_WORDS={must:'Must fix'};"
+               "const data={workspace:{id:'w',validation:v}},errs=new Set(['s']),sessionNow=()=>'',absentOf=()=>new Set(),facts={of:()=>({troubles:[]})},old=new Set(),WAITS=' · ',LEVEL_WORDS={must:'Must fix'};"
                "const findingsOf=new Map([['s',[{code:'REST_GAP',severity:'error'}]]]);\n"
                "for(const checks of [true,false]){const week={checks,fresh:true};\n"
                + cut(source, r'\n( *const current = !!v && .*?\n *const toneOf = [^\n]*\n)')

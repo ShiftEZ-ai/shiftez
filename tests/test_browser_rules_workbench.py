@@ -5,6 +5,7 @@ import re
 
 import pytest
 from playwright.sync_api import expect
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -707,6 +708,58 @@ def test_undo_of_ones_own_saved_view_leaves_it_ones_own(browser, live_server, h)
         page.keyboard.press('Escape')
         expect(tab).not_to_have_accessible_name(re.compile('changed by someone else'))
         size('Large')
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_a_line_that_an_exception_lifts_is_said_beside_the_rule_and_left_out_of_those_days_of_the_week(browser, live_server, h):
+    flag(h, legacy=False)
+    who, clinic = h.seed['people'][0], h.seed['services'][0]
+    rule = v2_rule(h, 'workload_limit', [line({'max': {'value': 3, 'level': 'mandatory'}}, measure='duties', period={'kind': 'day'}, who=person(who))])
+    v2_rule(h, 'days_in_a_row', [line({'max': {'value': 6, 'level': 'mandatory'}})])
+    both = {'match': 'all', 'conditions': [*at('service_ids', clinic)['conditions'], *at('assignment_type_ids', h.seed['type'])['conditions']]}
+    v2_rule(h, 'people_per_session', [line({'min': {'value': 1, 'level': 'mandatory'}}), line({'min': {'value': 2, 'level': 'mandatory'}}, where=both)])
+    h.configure('recurring_series', {'name': 'Synthetic usual session', 'starts_on': '2026-01-01', 'location_id': h.seed['locations'][0],
+                'assignment_type_id': h.seed['type'], 'definition': {'timezone': 'Etc/GMT-2', 'anchor': '2026-10-04', 'service_ids': [clinic],
+                'days': [{'weekday': 6, 'start_time': '08:00', 'end_time': '12:00'}]}})
+    day = dt.date.fromisoformat(TEST_NOW[:10])
+    with transaction(h.app.state.engine, write=True) as db:
+        for policy in db.scalars(select(m.Policy).where(m.Policy.department_id == h.seed['department_id'])):
+            policy.starts_on = dt.date(2020, 1, 1)  # in force for the whole week, not from today on
+        stored = db.get(m.Policy, rule['id'])
+        stored.definition = {**stored.definition, 'exception_allowed': True}
+    asked = h.command('coordinator', 'exception.create', {'policy_id': rule['id'], 'person_id': who, 'starts_on': str(day - dt.timedelta(days=1)),
+                      'ends_on': str(day + dt.timedelta(days=2)), 'reason': 'Synthetic exception'})['record']
+    h.command('approver', 'exception.approve', {'reason': 'Synthetic exception'}, asked['id'], asked['revision'])
+    choose = "(s, id) => { s.value = id; s.dispatchEvent(new Event('change', {bubbles: true})); }"
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules/workload_limit')
+    try:
+        side = page.get_by_role('complementary', name='Beside the rule')
+        side.locator('select').first.evaluate(choose, who)
+        row = side.locator('.wr-applies li').filter(has_text='Approved exception')
+        expect(row.locator('s .rule-num')).to_contain_text('3')
+        expect(page.locator('.wr-card').first).not_to_have_class(re.compile('is-wins'))
+        view(page, 'Week map')
+        reads = []
+        page.on('request', lambda r: '/api/policies/applies' in r.url and reads.append(r.url))
+        page.locator('.wr-week').get_by_role('radio', name='A person', exact=True).click()
+        page.locator('.wr-week select').evaluate(choose, who)
+        beside = page.locator('.wr-week-side')
+        expect(beside.get_by_role('button', name=re.compile('^Days in a row'))).to_be_visible()
+        expect(beside.get_by_role('button', name=re.compile('^Days in a row'))).not_to_contain_text('Sat')  # every day: no days said
+        # Today is Saturday: the exception lifts yesterday and today, the last two days of this week.
+        expect(beside.get_by_role('button', name=re.compile('^Workload limit'))).to_contain_text('Sun, Mon, Tue, Wed, Thu')
+        expect(beside.get_by_role('button', name=re.compile('^Workload limit'))).not_to_contain_text('Sat')
+        expect(beside).to_contain_text('Week of ')
+        assert len(reads) <= 2 and all('days=7' in url for url in reads)  # one for each person shown
+        # The clinic's usual session meets both staffing lines: neither is drawn as the one that holds.
+        page.locator('.wr-week').get_by_role('radio', name='A clinic', exact=True).click()
+        page.locator(f'[data-key="clinic:{clinic}"]').click()
+        block = page.locator('.wr-block').filter(has_text='All clinics')
+        expect(block).to_have_accessible_name(re.compile('more than one number'))
+        expect(block.locator('b')).to_have_count(0)
+        expect(page.locator('.wr-week-grid')).to_contain_text('the rota check decides which one holds')
         assert errors == []
     finally:
         context.close()

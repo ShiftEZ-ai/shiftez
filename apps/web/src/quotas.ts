@@ -4,6 +4,8 @@ import type {QuotaProration} from './generated.js';
 import {dataTable} from './table_view.js';
 import {lastIncludedDate} from './date_picker.js';
 
+/** A stored condition, or a group of them (conditions.py). */
+export interface ScopeTree {field?:string;op?:string;values?:unknown[];conditions?:ScopeTree[]}
 export interface QuotaRow {
   policy_id:string; policy_revision:number; policy_name:string; person_id:string; display_name:string;
   starts_on:string; ends_on:string; metric:string; comparison:string; amount:number; actual:number;
@@ -12,6 +14,8 @@ export interface QuotaRow {
   proration?:QuotaProration|null;
   difference:number; status:string; severity:string; overtime:string;
   /** The duty types the quota counts (none: every type). */assignment_type_ids?:string[];
+  /** The rule's line the amount comes from (none: the rule's own number), and what the line asks for. */
+  line?:number|null;line_id?:string|null;scope?:{conditions?:ScopeTree|null;[k:string]:unknown}|null;
 }
 export interface QuotaReport {metric_version:string; timezone:string; basis:string; complete:boolean; rows:QuotaRow[]; empty_policy_ids?:string[]}
 export const quotaUnits:Record<string,string>={duties:'Duties',session_units:'Session units',scheduled_hours:'Planned presence hours',reserved_hours:'Reserved hours',workload_credit:'Workload credits',training_credit:'Planned educational credits',lead_turns:'Team lead turns',weekends:'Weekends worked'};

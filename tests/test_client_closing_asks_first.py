@@ -56,6 +56,34 @@ dom.askDirtyDialog(()=>went++);press(panel,'Discard changes');assert.equal(went,
 """)
 
 
+def test_a_typed_keyed_popover_survives_a_read_that_removes_its_button(client_modules):
+    run(client_modules, POPOVERS + r"""
+const {field,panel}=open(first,{key:'answer'});type(field,'keep this answer');
+first.remove();dom.closeOrphanPopover();
+assert.ok(panel.isConnected);assert.equal(field.value,'keep this answer');
+escape();assert.ok(panel.isConnected&&asks(panel));
+press(panel,'Keep editing');assert.equal(field.value,'keep this answer');
+escape();press(panel,'Discard changes');assert.ok(!panel.isConnected);
+const clean=open(second,{key:'answer'});second.remove();dom.closeOrphanPopover();assert.ok(!clean.panel.isConnected);
+""")
+
+
+def test_setup_guide_add_ranks_asks_before_leaving_ticked_clinics(client_modules):
+    run(client_modules, r"""
+const guide=await mod('setup_guide.js');let opened=[];
+ctx.me.roles=['admin'];ctx.catalogues={categories:[],services:[]};ctx.setup={can:()=>true,catalogue:k=>opened.push(k),page(){}};
+dom.formDialog('Authorise clinics','',form=>{
+  const clinic=dom.el('input',{'aria-label':'Clinic'});form.append(clinic,guide.missingSetup(ctx,'categories'));clinic.focus();
+  return async()=>{};
+},'Save');
+const dialog=document.querySelector('dialog'),clinic=dialog.querySelector('input');clinic.value='Clinic A';clinic.dispatchEvent(new Event('input',{bubbles:true}));
+dialog.querySelectorAll('button').find(b=>b.textContent==='Add ranks').click();
+assert.ok(dialog.isConnected&&dialog.querySelector('.unsaved-bar'));
+dialog.querySelectorAll('button').find(b=>b.textContent==='Discard changes').click();
+assert.deepEqual(opened,['categories']);assert.ok(!dialog.isConnected);
+""")
+
+
 def test_answers_are_given_back_after_another_window_was_opened(client_modules):
     run(client_modules, r"""
 const {closeKeeping,giveBack}=await mod('kept_answers.js');

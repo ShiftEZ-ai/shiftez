@@ -1374,7 +1374,9 @@ export function popover(anchor: HTMLElement, build: (panel: HTMLElement, close: 
   }
   before?.close();
   const panel = el('div',{class:'popover',role:'dialog','aria-label':options.label});
-  const g = guard(panel, close, !options.edits);
+  // A keyed or kept popover can be redrawn while its button is being replaced. Its fields are still part of the
+  // unsaved answer, even when they do not sit in a form or wait for an Apply button.
+  const g = guard(panel, close, !options.edits && !options.key && !options.keep);
   // A choice of one (segmented) says nothing a field would: it counts here, as nothing in this panel acts at once.
   if (options.edits) panel.addEventListener('click', e => { if ((e.target as Element).closest('[role=radio][aria-checked=false]')) g.touch(); }, true);
   // preventDefault: a popover inside a modal dialog closes alone (a cancelled Escape keydown is no close request for the dialog).
@@ -1437,7 +1439,7 @@ export function popover(anchor: HTMLElement, build: (panel: HTMLElement, close: 
   placer = placeNear(panel, () => state.anchor, {placement: options.placement}, () => {
     if (openPopover?.node !== panel) return false;
     if (options.keep) {
-      if (opened && !rehome() && !(awaited && awaited.key === state.key)) { close(); return false; }
+      if (opened && !rehome() && !(awaited && awaited.key === state.key)) { if (!state.dirty()) close(); return false; }
       return true;
     }
     if (state.key && opened && !state.anchor.isConnected && !alive(state.anchor)) {
@@ -1446,10 +1448,10 @@ export function popover(anchor: HTMLElement, build: (panel: HTMLElement, close: 
         adoptPopover(p.key, p.anchor);
         return true;
       }
-      if (!(awaited && awaited.key === state.key)) { close(); return false; }
+      if (!(awaited && awaited.key === state.key)) { if (!state.dirty()) close(); return false; }
       return true;
     }
-    if (!state.key && opened && !state.anchor.isConnected && (panel.matches('[role=menu]') || panel.querySelector('[role=menu]'))) { close(); return false; }
+    if (!state.key && opened && !state.anchor.isConnected && (panel.matches('[role=menu]') || panel.querySelector('[role=menu]'))) { if (!state.dirty()) close(); return false; }
     return true;
   });
   state.place = placer.place;
@@ -1476,7 +1478,7 @@ export function closeOrphanPopover() {
     // Only an awaited key: a keyless popover (undefined) never matches no adoption awaited.
     if (awaited && awaited.key === openPopover.key && !(next && next.key === openPopover.key && next.anchor.isConnected)) pendingAdopt = next;
     else if (next && next.key === openPopover.key && next.anchor.isConnected) adoptPopover(next.key, next.anchor);
-    else openPopover.close();
+    else if (!openPopover.dirty()) openPopover.close();
   }
   closeOrphanPicker();
 }
@@ -1490,7 +1492,7 @@ export function awaitAdoption(key: string): () => void {
     if (awaited !== mine) return;
     awaited = null;
     // After the new button's own hand-over (a microtask queued when it was built); one waiting for a frame is pendingAdopt's.
-    queueMicrotask(() => { if (openPopover?.key === key && awaited?.key !== key && !openPopover.anchor.isConnected && pendingAdopt?.key !== key && !openPopover.rehome()) openPopover.close(); });
+    queueMicrotask(() => { if (openPopover?.key === key && awaited?.key !== key && !openPopover.anchor.isConnected && pendingAdopt?.key !== key && !openPopover.rehome() && !openPopover.dirty()) openPopover.close(); });
   };
 }
 /** A screen redrew itself while its popover was open: the popover stays open and now belongs to the new button.

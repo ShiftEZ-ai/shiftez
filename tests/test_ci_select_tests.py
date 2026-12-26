@@ -1508,11 +1508,30 @@ def test_a_draft_is_sized_like_an_ordinary_pull_request(labels):
 
 
 def test_a_draft_never_reports_the_required_check():
-    """The result of an earlier run counts until the new run reports, so auto-merge could use a draft's small run."""
+    """A draft must fail the required check until the ready-for-review run replaces it."""
     name = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["ci-gate"]["name"]
-    assert evaluate(name, "pull_request", draft=True) == "ci-gate (draft)"
-    for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
-        assert evaluate(name, event) == "ci-gate"
+    assert name == "ci-gate"
+
+
+def test_draft_ci_gate_fails_closed_and_ready_gate_passes():
+    """Execute the workflow's gate snippet so a draft can never satisfy the required check."""
+    step, = [step for step in yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["ci-gate"]["steps"]
+              if step.get("name") == "Verify required checks succeeded"]
+    names = ("EVENT_NAME", "PR_DRAFT", "STATIC_RESULT", "WEB_BUILD_RESULT", "PLAN_RESULT", "TESTS_RESULT", "BROWSER_RESULT", "BROWSER_SHARDS")
+    assert set(step["env"]) == set(names)
+
+    def run(draft):
+        return subprocess.run(
+            ["bash", "-e", "-c", step["run"]],
+            env=dict(zip(names, ("pull_request", str(draft).lower(), "success", "success", "success", "success", "skipped", "[]"), strict=True)),
+            capture_output=True,
+            text=True,
+        )
+
+    draft = run(True)
+    assert draft.returncode != 0 and "cannot satisfy the required ci-gate" in draft.stdout
+    ready = run(False)
+    assert ready.returncode == 0, ready.stderr
 
 
 def issue_line_check(body):
@@ -1602,13 +1621,13 @@ def gate_passes(event, *results, web_build="success"):
     """Run the real ci-gate script the way GitHub does, with bash -e."""
     step, report = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["ci-gate"]["steps"]
     assert report["continue-on-error"] is True  # Speed never decides the gate.
-    names = ("EVENT_NAME", "STATIC_RESULT", "PLAN_RESULT", "TESTS_RESULT", "BROWSER_RESULT", "BROWSER_SHARDS")
+    names = ("EVENT_NAME", "PR_DRAFT", "STATIC_RESULT", "PLAN_RESULT", "TESTS_RESULT", "BROWSER_RESULT", "BROWSER_SHARDS")
     assert set(step["env"]) == {*names, "WEB_BUILD_RESULT"} and step["env"]["EVENT_NAME"] == "${{ github.event_name }}"
     assert {name: value for name, value in step["env"].items() if name.endswith("_RESULT")} == {
         f"{job.upper().replace('-', '_')}_RESULT": f"${{{{ needs.{job}.result }}}}"
         for job in ("static", "web-build", "plan", "tests", "browser")}
     return subprocess.run(["bash", "-e", "-c", step["run"]],
-                          env={**dict(zip(names, (event, *results), strict=True)), "WEB_BUILD_RESULT": web_build},
+                          env={**dict(zip(names, (event, "false", *results), strict=True)), "WEB_BUILD_RESULT": web_build},
                           capture_output=True).returncode == 0
 
 

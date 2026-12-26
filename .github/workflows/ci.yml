@@ -482,9 +482,9 @@ jobs:
           key: test-history-v1-${{ github.run_id }}-${{ github.run_attempt }}
 
   ci-gate:
-    # A draft's small run reports under another name. The required check of a pull request that was just marked ready is
-    # then missing until its own run ends, so auto-merge can never use the draft's result.
-    name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && 'ci-gate (draft)' || 'ci-gate' }}
+    # Drafts use the same required check name, and the gate fails them explicitly. A ready_for_review event starts a
+    # fresh run that can replace that deliberate failure after all of its prerequisites succeed.
+    name: ci-gate
     needs: [static, web-build, plan, tests, browser]
     if: always()
     runs-on: ubuntu-24.04
@@ -496,6 +496,7 @@ jobs:
       - name: Verify required checks succeeded
         env:
           EVENT_NAME: ${{ github.event_name }}
+          PR_DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
           STATIC_RESULT: ${{ needs.static.result }}
           WEB_BUILD_RESULT: ${{ needs.web-build.result }}
           PLAN_RESULT: ${{ needs.plan.result }}
@@ -504,6 +505,10 @@ jobs:
           BROWSER_SHARDS: ${{ needs.plan.outputs.browser }}
         run: |
           echo "static=$STATIC_RESULT web-build=$WEB_BUILD_RESULT plan=$PLAN_RESULT tests=$TESTS_RESULT browser=$BROWSER_RESULT"
+          if [[ "$EVENT_NAME" == pull_request && "$PR_DRAFT" == true ]]; then
+            echo "::error::Draft pull requests cannot satisfy the required ci-gate"
+            exit 1
+          fi
           [[ "$STATIC_RESULT" == success && "$WEB_BUILD_RESULT" == success && "$PLAN_RESULT" == success && "$TESTS_RESULT" == success ]]
           # Only a pull request may plan no browser tests. Every other event runs the full suite, so an empty plan is a fault.
           if [[ "$EVENT_NAME" == pull_request && "$BROWSER_SHARDS" == '[]' ]]; then

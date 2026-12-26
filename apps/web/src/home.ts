@@ -635,7 +635,7 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
         if(isDraft){
           const emptyDraft=shownRota.health?.fresh&&shownRota.health.summary?.session_count===0;
           if(pct===null&&!emptyDraft)barFills.push(key.mark(fill('0%','100%','draft unknown'),'draft-unknown','lg-rota-draft-unknown','Draft (fill unknown)',3));
-          else if(pct>0)barFills.push(key.mark(fill('0%',`${pct}%`,'draft'),'draft','lg-rota-draft','Draft',2));
+          else if(pct>0){const draftPct=pct;barFills.push(key.mark(fill('0%',`${draftPct}%`,'draft'),'draft','lg-rota-draft','Draft',2));}
         }else{
           const fromDay=shownRota.starts_on>start?shownRota.starts_on:start,toDay=shownRota.ends_on<end?shownRota.ends_on:end;
           if(outdatedOf(shownRota))barFills.push(key.mark(fill(at(fromDay),span(fromDay,toDay),'outdated'),'outdated','lg-rota-outdated',statusLabel('outdated'),5));

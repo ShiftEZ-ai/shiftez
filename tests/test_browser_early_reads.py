@@ -1,11 +1,13 @@
 """The reads a start asks for before the app's code is here (startup.ts) are used only while nothing can have changed since."""
+from contextlib import suppress
 from datetime import timedelta
 import re
+from urllib.parse import urlsplit
 
 import pytest
-from playwright.sync_api import expect
+from playwright.sync_api import Error as PlaywrightError, expect
 
-from .test_browser import browser, bundle_file, expect_loaded, live_server, new_context, reads_settled, sign_in, wait_held, wait_until  # noqa: F401
+from .test_browser import PAGE_LOAD_MS, browser, bundle_file, expect_loaded, live_server, new_context, reads_settled, route_fetch, sign_in, wait_held, wait_until  # noqa: F401
 from .test_browser_access_pages import Reader
 from .test_browser_published_changes import local_today, published
 from .test_browser_others_changes import SEND
@@ -17,6 +19,7 @@ KNOWN = "() => location.hash in (JSON.parse(localStorage.getItem('rota.first-rea
 LEFT = "() => Object.fromEntries([...(globalThis.rotaEarly?.replies ?? [])].map(([path, r]) => [path, !!r.answered || path === '/api/publications']))"
 PUBLICATIONS = re.compile(r'/api/publications$')
 REPORTS = re.compile(r'/api/fairness/(?:distribution|exposure)\?')
+GOAL = re.compile(r'/api/fairness/distribution\?.*\bgoal_id=')
 
 
 def opened_before(page, address, name):
@@ -53,6 +56,13 @@ def test_retry_after_a_failed_start_asks_again(browser, live_server, h):
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()
+
+
+def drawn(page):
+    """Fairness with every part in its place: a part whose answer has just come still says that it is loading."""
+    expect_loaded(page, 'insights')
+    expect(page.locator('.fx-page')).to_have_attribute('data-ready', 'true', timeout=PAGE_LOAD_MS)
+    reads_settled(page)
 
 
 def slow_fairness(page):
@@ -94,15 +104,71 @@ def test_a_first_page_never_uses_what_was_read_before_a_change(browser, live_ser
             route.continue_()
         page.unroute(PUBLICATIONS)
         page.unroute(bundle_file('app.js'))
-        expect_loaded(page, 'insights')
-        reads_settled(page)
+        drawn(page)
         again = early & {url.removeprefix(live_server) for url in asked}  # the page may also ask for what was not read early
         assert again == (set() if since == 'nothing' else early)
         shown = page.locator('#main').inner_text()
         page.reload()
-        expect_loaded(page, 'insights')
-        reads_settled(page)
+        drawn(page)
         assert page.locator('#main').inner_text() == shown
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
+@pytest.mark.parametrize('order', ['before the publication', 'after the publication'])
+def test_a_goals_figures_from_before_a_publication_are_never_on_the_page(browser, live_server, h, order):
+    """The goal chart is asked for last, once the goals are there. Its early answer, which came before the publication or
+    comes only after it, says 'Read before' here; the page asks again, says that it is loading until then, and shows only
+    the new answer."""
+    w = h.workspace('Later rota', '2026-10-18', '2026-10-25')
+    at = {'start': '2026-10-20T13:00:00+02:00', 'end': '2026-10-20T16:00:00+02:00'}
+    h.publish(h.shift(w, **at, people=[{'person_id': h.seed['people'][0], **at}])['workspace'])
+    context, page = sign_in(browser, live_server, 'coordinator')
+    chart, scripts, publications, early, late, fresh, live = page.locator('.fx-page'), [], [], [], [], [], []
+    try:
+        opened_before(page, '#insights/fairness', 'insights')
+        drawn(page)
+
+        def goal(route):
+            if early and live and publications:
+                fresh.append(route)
+                return
+            response = route_fetch(route)
+            body = response.json()
+            assert body['people']
+            for person in body['people']:
+                person['name'] = 'Read before'
+            early.append(route.request.url)
+            answer = lambda: route.fulfill(response=response, json=body)
+            answer() if order == 'before the publication' else late.append(answer)
+        page.route(GOAL, goal)
+        page.route(PUBLICATIONS, lambda route: publications.append(route))
+        page.route(bundle_file('app.js'), lambda route: scripts.append(route))
+        page.reload(wait_until='commit')
+        page.on('request', lambda r: live.append(r) if '/api/events' in r.url else None)
+        wait_until(page, lambda: scripts and early and (late or any(map(GOAL.search, (p for p, there in page.evaluate(LEFT).items() if there)))),
+                   lambda: str(page.evaluate(LEFT)))
+        scripts.pop().continue_()
+        wait_until(page, lambda: publications and live, lambda: str(page.evaluate(LEFT)))
+        with page.expect_response(re.compile(r'/api/(me|catalogues)'), timeout=60000):  # the refresh after its live update
+            published(h)
+        for route in publications:
+            route.continue_()
+        page.unroute(PUBLICATIONS)
+        page.unroute(bundle_file('app.js'))
+        for answer in late:
+            with suppress(PlaywrightError):  # the page has let go of it
+                answer()
+        wait_until(page, lambda: fresh, 'the page did not ask for the goal again')
+        assert {urlsplit(r.request.url).query for r in fresh} == {urlsplit(url).query for url in early}
+        reads_settled(page, fresh)
+        expect(chart).not_to_have_attribute('data-ready', 'true')
+        expect(chart).not_to_contain_text('Read before')
+        page.unroute(GOAL, goal)  # lets the held ones through
+        drawn(page)
+        expect(chart).to_contain_text('Staff 01')
+        expect(chart).not_to_contain_text('Read before')
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()

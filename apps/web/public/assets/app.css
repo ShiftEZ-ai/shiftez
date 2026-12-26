@@ -4004,10 +4004,13 @@ th>.rk-mark,.ag-head>.rk-mark,.pg-day>.rk-mark{margin-left:var(--space-1-5)}
 @media screen{
   .rk-dim [data-rk]:not(.rk-hit):not([data-rk-quiet]),.cause-focus [data-session]:not(.cause-ring),
   .rk-dim [data-rk]:not(.rk-hit):not([data-rk-quiet]) :not(.rk-hit,.rk-hit *),.cause-focus [data-session]:not(.cause-ring) *{--duty-bg:var(--sub);--duty-ink:var(--muted);color:var(--muted)}
+  /* The new Schedule's places have a fill of their own, not the duty's. */
+  .rk-dim :is(.wl-cell,.wl-mark,.wl-session,.wl-yc,.wl-line:is(.bad,.short))[data-rk]:not(.rk-hit){background:var(--sub)}
+  .rk-dim .wl-session[data-rk]:not(.rk-hit){border-color:var(--line)}
   .rk-dim [data-rk]:not(.rk-hit):not([data-rk-quiet]) :is(svg,.dot):not(button *),.cause-focus [data-session]:not(.cause-ring) :is(svg,.dot):not(button *){opacity:.38}
 }
-.rk-dim .pchip.rk-hit,.rk-dim .pg-chip.rk-hit,.rk-dim .cov-cell.rk-hit,.rk-dim .ag-item.rk-hit{box-shadow:0 0 0 2px var(--accent);position:relative;z-index:1}
-.rk-dim .wk-day.rk-hit,.rk-dim .wk-rowhead.rk-hit,.rk-dim .pg-name.rk-hit,.rk-dim .wk-group-head.rk-hit,.rk-dim th.rk-hit,.rk-dim .pg-day.rk-hit,.rk-dim .ag-head.rk-hit{background:var(--accent-soft);box-shadow:inset 0 -2px 0 var(--accent)}
+.rk-dim :is(.pchip,.pg-chip,.cov-cell,.ag-item,.wl-cell,.wl-line,.wl-mark,.wl-session,.wl-card,.wl-yc,.mx-duty,.mx-time).rk-hit{box-shadow:0 0 0 2px var(--accent);position:relative;z-index:1}
+.rk-dim .wk-day.rk-hit,.rk-dim .wk-rowhead.rk-hit,.rk-dim .pg-name.rk-hit,.rk-dim .wk-group-head.rk-hit,.rk-dim th.rk-hit,.rk-dim .pg-day.rk-hit,.rk-dim .ag-head.rk-hit,.rk-dim .wl-day-head.rk-hit{background:var(--accent-soft);box-shadow:inset 0 -2px 0 var(--accent)}
 .rk-dim tr.rk-hit>td{background:var(--accent-soft)}
 .rk-spot{position:sticky;top:0;z-index:8;display:flex;align-items:center;gap:var(--space-2-5);margin:0 0 var(--space-2);padding:calc(var(--space-2) - var(--space-px)) var(--space-2) calc(var(--space-2) - var(--space-px)) var(--space-2-5);border:1px solid var(--accent-ring);border-radius:var(--r);background:color-mix(in srgb,var(--surface) 88%,var(--accent-soft));box-shadow:var(--sh-sm);font-size:calc((var(--text-xs) + var(--text-sm)) / 2);animation:pop .14s var(--ease)}
 .rk-spot.locked{border-color:var(--accent)}

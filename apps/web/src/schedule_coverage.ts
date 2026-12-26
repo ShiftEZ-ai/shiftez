@@ -101,7 +101,7 @@ export function coverageLayout(host:HTMLElement,b:LayoutBoard,o:CoverageOptions)
     if(c.day){const n=dayNumbers(b,mine),btn=el('button',{type:'button',class:'wl-dh','data-details':'day:'+c.day,'aria-label':dayHeadWords(b,c.day,n)},weekdayName(c.day));
       heads.push(()=>btn.replaceChildren(...dayHead(b,c.day!,n,{narrow:true})));
       markAround(b,th,c.day);btn.addEventListener('click',()=>b.open('day',c.day!,b.days));if(b.hooks){hoverCard(btn,()=>dayCard(b,c.day!,mine),400);withMenu(b,btn,'Actions for '+formatDate(c.day,b.zone),()=>dayEntries(b,c.day!,mine));}if(c.day===b.today)markToday(key,th);th.append(btn);heads.push(()=>{const marks=dateMarks(b.data.date_set_markers?.[c.day!]);if(marks)btn.after(marks);});}
-    else th.append(headed(b,c,el('b',{},c.head)),c.sub?el('small',{},' '+c.sub):null as never);
+    else th.append(headed(b,c,el('b',{},c.head)),...(c.sub?[el('small',{},' '+c.sub)]:[]));
     return th;}),o.totals?el('th',{scope:'col',class:'wl-cover-total'},'Total'):null)));
   const body=el('tbody',{});
   for(const {shown:g,sessions} of groups){

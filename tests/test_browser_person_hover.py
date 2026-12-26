@@ -303,13 +303,15 @@ def test_a_heading_that_is_a_person_shows_who_they_are(browser, live_server, h):
     d = checked(h, d)
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
     card, view, draft, faults = page.locator('.hovercard'), page.locator('#schedule-view'), f"?edit={d['id']}", {}
+    # The view writes "S. 01(test)", Coverage the whole name; the card always says the whole name.
+    written = re.compile('(' + re.escape(name) + '|' + re.escape(name[0] + '. ' + name.split(' ', 1)[1]) + ')')
 
     def look(place, node, opened=None, keyboard=False):
         """One place; the others are looked at whatever it says."""
         try:
             if opened:
                 page.evaluate(CHANGE, {'then': 'none', **opened})
-            node = node.filter(has_text=name).first if not keyboard else node
+            node = node.filter(has_text=written).first
             node.scroll_into_view_if_needed()
             if keyboard:
                 page.keyboard.press('Shift')  # the keyboard is in use: focus shows what the pointer would
@@ -332,12 +334,14 @@ def test_a_heading_that_is_a_person_shows_who_they_are(browser, live_server, h):
         show_new(page, f'schedule/week/2026-10-14{draft}&look=new')
         look('a published name in the Week', view.locator(f'button.sd-greychip[data-person="{alex}"]'))
         look('a group of a grid', view.locator('.mx-grid .wk-group-head button'), {'layout': 'grid', 'group': 'person', 'rows': 'service', 'columns': 'weekday'})
-        look('a group by the keyboard', view.locator('.mx-grid .wk-group-head button').filter(has_text=name).first, keyboard=True)
+        look('a group by the keyboard', view.locator('.mx-grid .wk-group-head button'), keyboard=True)
         look('a column of a grid', view.locator('.mx-grid .mx-day strong'), {'group': 'none', 'rows': 'service', 'columns': 'person'})
-        look('a column of the board', view.locator('.wl-col-head .truncate'), {'layout': 'board', 'group': 'none', 'columns': 'person', 'rows': 'none'})
-        look('a group of Coverage', view.locator('.wl-cover-group'), {'layout': 'coverage', 'group': 'person', 'columns': 'day'})
-        look('a group of Coverage by the keyboard', view.locator('.wl-cover-group').filter(has_text=name).first, keyboard=True)
+        look('a column of the board', view.locator('.wl-col-head .truncate'), {'layout': 'board', 'group': 'person', 'columns': 'status', 'rows': 'none'})
+        look('a group of Coverage', view.locator('.wl-cover-group'), {'layout': 'coverage', 'group': 'person', 'columns': 'day', 'rows': 'type'})
+        look('a group of Coverage by the keyboard', view.locator('.wl-cover-group'), keyboard=True)
         look('a column of Coverage', view.locator('.wl-cover thead b'), {'group': 'none', 'columns': 'person'})
+        if re.search('null|undefined', heads := view.locator('.wl-cover thead').inner_text()):
+            faults['the headings of Coverage'] = heads
         show_new(page, f'schedule/day/2026-10-14{draft}&look=new')
         look('a lane of the Day', view.locator('.wl-rh-name'), {'group': 'person'})
         show_new(page, f'schedule/week/2026-10-14{draft}&look=new')

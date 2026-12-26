@@ -14,6 +14,10 @@ from .test_browser_session import end_sessions, identify_again
 pytestmark = pytest.mark.browser
 
 
+# Where the page and each of its cards stand.
+PLACES = """() => [...document.querySelectorAll('#main, #main .panel')].map(n => {const r = n.getBoundingClientRect(); return [n.className, r.x, r.y, r.width, r.height];})"""
+
+
 def today(h):
     zone = ZoneInfo(h.get('staff', '/api/me')['organisation']['timezone'])
     return clock_now().astimezone(zone).replace(hour=0, minute=0, second=0, microsecond=0)
@@ -155,7 +159,12 @@ def test_a_colleague_on_home_stands_at_the_name_and_leaves_the_page_as_it_is(bro
         expect(page.locator('#main')).to_contain_text(TRAINEE)
         navigate(page, 'home')
         name = page.locator('.home-hero .team-box').get_by_role('button', name=TRAINEE, exact=True)
-        wide = page.locator('#main').bounding_box()
+        # Home fills after it opens: it is measured once its weeks are drawn and nothing has moved for a while.
+        expect(name).to_be_visible()
+        expect(page.locator('#main .home-weeks .hw-day')).to_have_count(35)
+        page.wait_for_function(f"() => {{const now = JSON.stringify(({PLACES})()), t = performance.now(); if (now !== window.placesSeen) {{window.placesSeen = now; window.placesSince = t;}} return t - window.placesSince > 700;}}")
+        before = page.evaluate(PLACES)
+        assert len(before) > 3, before
         name.click()
         card = page.get_by_role('dialog', name=TRAINEE, exact=True)
         expect(card.locator('.pc-duty')).to_contain_text('Fictional card clinic')
@@ -164,7 +173,7 @@ def test_a_colleague_on_home_stands_at_the_name_and_leaves_the_page_as_it_is(bro
         for value in [c['value'] for c in shown['contacts']] + [r['name'] for r in shown['person']['categorys']]:
             expect(card).to_contain_text(value)
         expect(page.locator('.dock-panel')).to_have_count(0)
-        assert page.locator('#main').bounding_box() == wide
+        assert page.evaluate(PLACES) == before
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'home')
         box, at = card.bounding_box(), name.bounding_box()
         assert box['width'] <= 360 and box['x'] >= 0 and box['x'] + box['width'] <= 1024 and box['y'] + box['height'] <= 900

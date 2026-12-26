@@ -91,19 +91,24 @@ def test_sessions_at_the_same_time_never_cover_each_other(client_modules):
 
 
 def test_a_coverage_cell_never_hides_a_gap(client_modules):
-    data = workspace([session('extra', ['p1', 'p2']), session('open'), session('lead', ['p3']), session('fine', ['p4'])],
-                     [{'code': 'LEAD_GAP', 'message': 'No lead', 'severity': 'error', 'shift_id': 'lead'}],
-                     [gap('extra', 1, 1) | {'available_eligible': 2, 'scheduled': 2}, gap('open', 1, 0), gap('lead', 1, 1), gap('fine', 1, 1)])
+    data = workspace([session('extra', ['p1', 'p2']), session('open'), session('lead', ['p3']), session('fine', ['p4']), session('rest', ['p5'])],
+                     [{'code': 'LEAD_GAP', 'message': 'No lead', 'severity': 'error', 'shift_id': 'lead'},
+                      {'code': 'REST_SHORT', 'message': 'Rest is 3 h short', 'severity': 'error', 'shift_id': 'rest', 'person_id': 'p5'}],
+                     [gap('extra', 1, 1) | {'available_eligible': 2, 'scheduled': 2}, gap('open', 1, 0), gap('lead', 1, 1), gap('fine', 1, 1), gap('rest', 1, 1)])
 
     def cell(*which):
         got = run_with_listeners(client_modules, 'schedule_coverage.js',
-                                 "(()=>{const s=input.data.shifts.filter(x=>input.which.includes(x.id)),c=m.coverSum({data:input.data,zone:'UTC'},s);return [c.tone,c.open,c.word];})()",
+                                 "(()=>{const s=input.data.shifts.filter(x=>input.which.includes(x.id)),c=m.coverSum({data:input.data,zone:'UTC'},s);return [c.tone,c.open,c.words.join(' · ')];})()",
                                  {'data': data, 'which': which})
         return got
     # One session's extra person does not fill the other's open place.
-    assert cell('extra', 'open') == ['short', 1, '']
+    assert cell('extra', 'open') == ['short', 1, '1 open']
     assert cell('lead') == ['bad', 0, 'Role gap']
     assert cell('fine') == ['ok', 0, '']
+    assert cell('rest') == ['bad', 0, 'To fix']
+    # More than one problem in a cell: all of them, in the order every layout names them.
+    assert cell('lead', 'open') == ['bad', 1, 'Role gap · 1 open']
+    assert cell('rest', 'open', 'lead') == ['bad', 1, 'Role gap · 1 open · To fix']
     assert cell('extra')[0] == 'over'
 
 

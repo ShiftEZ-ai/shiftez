@@ -23,6 +23,7 @@ from packages.domain import conditions
 from packages.domain.date_sets import resolve_date_sets
 from packages.domain.finding_identity import DUTY_TURN_CODES, public_finding_key
 from packages.domain.time import aware, local_midnight
+from packages.domain.whereabouts import short_label
 from packages.domain.recurrence import inactive
 from packages.domain.reports import shift_session_units
 from packages.domain.supervision_teams import own_and_paired, session_supervision_summary
@@ -325,8 +326,9 @@ def summary(db, kind, row, zone, former=None):
         .where(*clauses).order_by(S.start, S.id)))
     model = m.Publication if kind == 'published' else m.Workspace
     from packages.domain.rota_summary import normalized_check, rota_summary
-    check = normalized_check(former_staff.publication_checks(db, [row.id], gone={row.id: former} if former else {})[row.id] if kind == 'published'
-                             else db.scalar(select(model.validation).where(model.id == row.id))) or {}
+    stored = (former_staff.publication_checks(db, [row.id], gone={row.id: former} if former else {})[row.id] if kind == 'published'
+              else db.scalar(select(model.validation).where(model.id == row.id))) or {}
+    check = normalized_check(stored) or {}
     if any(r.project for r in found):
         if kind == 'published':
             closed = {r['shift_id'] for r in check.get('coverage', []) if r['status'] == 'closed'}
@@ -335,6 +337,16 @@ def summary(db, kind, row, zone, former=None):
             closed = {r['id'] for r in project_series_shifts(db, workspace, workspace_shifts(db, row.id)) if r.get('closed')}
         found = [r for r in found if r.id not in closed]
     ids = {r.id for r in found}
+    # Changed since the check, whose new check has not answered: what was found on them before says nothing now.
+    waiting = ids & set(check.get('stale_shift_ids') or ())
+    if waiting:
+        from packages.domain.coverage import PENDING_ASSIGNMENT_COVERAGE, counted_sessions, open_while_waiting, replace_session_coverage
+        inputs = db.execute(select(m.Organisation.input_revision, m.Organisation.availability_revision)
+                            .join(m.Department, m.Department.organisation_id == m.Organisation.id)
+                            .join(m.Workspace, m.Workspace.department_id == m.Department.id).where(m.Workspace.id == row.id)).one()
+        rows = replace_session_coverage(check.get('coverage', []), stored.get(PENDING_ASSIGNMENT_COVERAGE) or [])
+        check = {**check, 'findings': [f for f in check.get('findings', []) if f.get('shift_id') not in waiting],
+                 'coverage': open_while_waiting(rows, waiting, counted_sessions(stored, *inputs))}
     people = {}
     for person_id, shift_id in db.execute(select(A.person_id, A.shift_id).join(S).where(*clauses)):
         if shift_id in ids:
@@ -342,8 +354,9 @@ def summary(db, kind, row, zone, former=None):
     return {'rows': found, 'day_of': {r.id: aware(r.start).astimezone(ZoneInfo(zone)).date().isoformat() for r in found},
             'people': people, 'people_on': _people_on(check), 'sessions': _session_open_split(check, rota_summary(check)['sessions']),
             # A gap several sessions share is one finding on one of them: `shared` names the others.
+            'waiting': waiting,
             'findings': [{**{key: finding.get(key) for key in ('shift_id', 'start', 'severity', 'message')},
-                          'shared': (finding.get('detail') or {}).get('affected_shift_ids') or []}
+                          'shared': [x for x in (finding.get('detail') or {}).get('affected_shift_ids') or [] if x not in waiting]}
                          for finding in check.get('findings', [])]}
 
 
@@ -363,6 +376,10 @@ def _day_summary(source, zone, person_id=None, allowed_ids=None, *, staff=False)
                 "assignment_type_id": r.assignment_type_id, "start": aware(r.start).isoformat(), "end": aware(r.end).isoformat()})
     if staff or not days:
         return days
+    for shift_id in source.get('waiting', ()):
+        if shift_id in day_of:
+            entry = days[day_of[shift_id]]
+            entry['sessions_waiting'] = entry.get('sessions_waiting', 0) + 1
     to_fix = {shift_id for f in source['findings'] if f.get('severity') == 'error'
               for shift_id in (f['shift_id'], *f.get('shared', ())) if shift_id in day_of}
     for session in source['sessions']:
@@ -1200,8 +1217,8 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
             person.pop(field, None)
     # The Schedule grid and its print views use people; only the duty panel resolves these additional names.
     colleague_people = {i: people.pop(i) for i in colleague_ids - person_ids if i in people}
-    locations = {i: {"id": i, "name": n} for i, n in db.execute(select(L.id, L.name).where(L.id.in_(location_ids)))} if location_ids else {}
-    services = {i: {"id": i, "name": n} for i, n in db.execute(select(Sv.id, Sv.name).where(Sv.id.in_(service_ids)))} if service_ids else {}
+    locations = {i: {"id": i, "name": n, "code": short_label(n, c)} for i, n, c in db.execute(select(L.id, L.name, L.short_code).where(L.id.in_(location_ids)))} if location_ids else {}
+    services = {i: {"id": i, "name": n, "code": short_label(n, c)} for i, n, c in db.execute(select(Sv.id, Sv.name, Sv.short_code).where(Sv.id.in_(service_ids)))} if service_ids else {}
     return tag, {"starts_on": start.isoformat(), "ends_on": end.isoformat(), "timezone": zone, "sources": [s for s, _, _ in rows],
                  "current_input_revision": organisation.input_revision, "current_availability_revision": organisation.availability_revision,
                  "shifts": shifts, "coverage": coverage, "findings": findings, "events": events,

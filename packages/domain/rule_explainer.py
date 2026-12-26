@@ -14,9 +14,10 @@ from packages.contracts.rule_catalogue import (PRIMITIVE_CONDITION_FIELDS, QUEST
                                                 question_group_entry, question_group_for_effective_kind)
 
 from .conditions import (INHERITED_LEVEL, OUTRANKED, OVERRIDDEN, OWN_LINE, TAG_FIELDS, _requirements, absolute_values,
-                         active_rules, has_session_lines, safety_scope_inputs, scope_applies, scope_tree,
+                         active_rules, choice_scopes, has_session_lines, safety_scope_inputs, scope_applies, scope_tree,
                          scope_has_duty_witness)
 from .input_manifest import digest
+from .rank_words import rank_parts
 from .rule_map import rule_number
 from .time import local_midnight
 from .validation import exception_for, index_person_rows, person_active_end, within_dates
@@ -134,24 +135,15 @@ def _sentence_labels(data, department, people):
             'service_groups': data.get('service_groups'), 'areas': data.get('areas')}
 
 
-def _join(values):
+def _join(values, word='and'):
     values = list(dict.fromkeys(str(value) for value in values if value))
     if not values:
         return ''
     if len(values) == 1:
         return values[0]
     if len(values) == 2:
-        return f'{values[0]} and {values[1]}'
-    return ', '.join(values[:-1]) + f', and {values[-1]}'
-
-
-def _rank_text(row):
-    """Use the short rank name in prose while retaining the catalogue's id in the contract."""
-    name = row.get('name') or row.get('short_code') or ''
-    if ' · ' in name:
-        family, code = name.rsplit(' · ', 1)
-        return f'{family} {code}'
-    return name
+        return f'{values[0]} {word} {values[1]}'
+    return ', '.join(values[:-1]) + f', {word} {values[-1]}'
 
 
 def _review_rank_names(data, ids):
@@ -165,23 +157,9 @@ def _review_rank_names(data, ids):
     return ', '.join(names)
 
 
-def _rank_group(labels):
-    """Collapse adjacent resident ranks for report/UI prose without changing scope semantics."""
-    labels = list(dict.fromkeys(labels))
-    residents = []
-    for label in labels:
-        if label.casefold().startswith('resident '):
-            code = label.rsplit(' ', 1)[-1]
-            if code.startswith('R') and code[1:].isdigit():
-                residents.append((int(code[1:]), code))
-    if len(residents) == len(labels) and len(residents) > 1:
-        residents.sort()
-        if [code for _, code in residents] == [f'R{i}' for i in range(residents[0][0], residents[-1][0] + 1)]:
-            return f'Residents ({residents[0][1]}–{residents[-1][1]})'
-    if len(labels) > 1 and any(label.casefold().startswith('fellow') for label in labels) \
-            and any('consultant' in label.casefold() for label in labels):
-        return 'Fellow and above'
-    return _join(labels)
+def _rank_group(data, ids):
+    named, counted = rank_parts(data.get('categories') or {}, ids)
+    return _join([*named, *counted])
 
 
 def _value_labels(data, field, values):
@@ -196,7 +174,8 @@ def _value_labels(data, field, values):
     if not collection:
         return [str(value) for value in values]
     if field in {'category_ids', 'category_id'}:
-        return [_rank_text(data.get('categories', {}).get(value, {})) for value in values]
+        named, counted = rank_parts(data.get('categories') or {}, values, ranges=False)
+        return [*named, *counted]
     return [tags[value]['name'] if value in tags else _label(data, collection, value) for value in values]
 
 
@@ -218,11 +197,12 @@ def _compact_labels(data, field, values):
 
 
 def _who_text(data, scope, selected, allowed_categories=()):
+    """Return ``(who, audience)``: whom the rule names, and the same people after a noun ("" for everyone)."""
     values = _scope_values(scope, WHO_FIELDS, positive_only=True)
     people = [_label(data, 'people', value) for value in values.get('person_ids', ())
               if value in data.get('people', {}) and (not selected or value in selected)]
-    ranks = [_rank_text(data.get('categories', {}).get(value, {})) for value in values.get('category_ids', ())
-             if value in data.get('categories', {}) and (not allowed_categories or value in allowed_categories)]
+    ranks = values.get('category_ids', [])
+    ranks = [value for value in ranks if value in allowed_categories] or ranks
     programmes = [f'{_label(data, "programmes", value)} programme'
                   for value in values.get('programme_ids', ()) if value in data.get('programmes', {})]
     rotations = [f'{_label(data, "rotation_types", value)} rotation'
@@ -231,21 +211,19 @@ def _who_text(data, scope, selected, allowed_categories=()):
     for field in sorted(values.keys() & TAG_FIELDS.keys()):
         collection = data.get(_COLLECTIONS[field], {})
         tags.extend(_value_labels(data, field, [value for value in values[field] if value not in collection]))
-    rank = _rank_group(ranks) if ranks else ''
     memberships = [*programmes, *rotations]
-    if rank and memberships and not people and not tags:
-        return f'{rank} on {_join(memberships)}'
-    parts = [part for part in [*people, rank, *memberships, *tags] if part]
-    if parts:
-        return _join(parts)
-    if allowed_categories:
-        requested = [_rank_text(data.get('categories', {}).get(value, {}))
-                     for value in allowed_categories if value in data.get('categories', {})]
-        if requested:
-            return _rank_group(requested)
-    if len(selected) == 1:
-        return _label(data, 'people', next(iter(selected)))
-    return 'Everyone'
+    if not (people or ranks or memberships or tags):
+        ranks = [value for value in data.get('categories', {}) if value in allowed_categories]
+    if ranks and not people and not tags:
+        named, counted = rank_parts(data.get('categories') or {}, ranks)
+        on = f' on {_join(memberships)}' if memberships else ''
+        return (f'{_join([*named, *counted])}{on}',
+                f"with {'rank ' if named else ''}{_join([*named, *counted], 'or')}{on}")
+    named, counted = rank_parts(data.get('categories') or {}, ranks)
+    who = _join([*people, *named, *memberships, *tags, *counted])
+    if not who and len(selected) == 1:
+        who = _label(data, 'people', next(iter(selected)))
+    return (who, f'from {who}') if who else ('Everyone', '')
 
 
 def _restriction_allowed(data, scope, kind):
@@ -388,7 +366,7 @@ def _condition_leaf_text(data, node, *, complete=False):
         return f'{noun} {wording} {", ".join(labels)}{counting}'
     value_text = (_compact_labels(data, field, values)
                   if field in WHERE_FIELDS | {'eligible_service_ids'}
-                  else _rank_group(labels) if field in {'category_ids', 'category_id'}
+                  else _rank_group(data, values) if field in {'category_ids', 'category_id'}
                   else _join(labels))
     if op in {'any', 'is'}:
         return f'{noun} are {value_text}'
@@ -592,7 +570,6 @@ def _number_text(rule, data=None, *, exact=False, line_numbers=None, complete=Fa
     if kind == 'supervision_limit':
         maximum = rule.get('maximum')
         ranks = rule.get('trainee_category_ids') or ()
-        labels = _value_labels(data or {}, 'category_ids', ranks)
         if maximum is not None:
             limit = f'at most {maximum:g} {_singular("trainees", maximum)}'
             if complete:
@@ -605,9 +582,7 @@ def _number_text(rule, data=None, *, exact=False, line_numbers=None, complete=Fa
         if complete and ranks:
             return f'supervision applies to {_review_rank_names(data, ranks)}'
         if ranks and data:
-            labels = [label for label in labels if label]
-            if labels:
-                return f'supervision applies to {_rank_group(labels)}'
+            return f'supervision applies to {_rank_group(data, ranks)}'
         return 'supervision applies'
     if kind == 'team_lead_requirement':
         limits = []
@@ -755,22 +730,7 @@ def _singular(unit, value):
             'weekends in a row': 'weekend in a row', 'session units': 'session unit'}.get(unit, unit)
 
 
-def _person_noun(who, *, singular=False):
-    text = who.strip()
-    if text.casefold().startswith('resident '):
-        rank = text.split(' ', 1)[1]
-        return f'resident {rank}' if singular else f'residents {rank}'
-    if text.casefold().startswith('residents ('):
-        ranks = text[text.find('(') + 1:text.rfind(')')]
-        return f'resident from {ranks}' if singular else f'residents from {ranks}'
-    if text.casefold().startswith('fellow'):
-        return 'fellow or above' if text.casefold() == 'fellow and above' else text[0].lower() + text[1:]
-    if text.casefold().startswith('everyone'):
-        return 'person' if singular else 'people'
-    return f"{'person' if singular else 'people'} from {text}"
-
-
-def _text(copy, who, where, when, number, *, condition='', level='mandatory', weight=None,
+def _text(copy, who, where, when, number, *, audience='', condition='', level='mandatory', weight=None,
           restriction_allowed='', period=''):
     kind = copy['definition']['rule'].get('kind')
     subject = who if where == 'All clinics and duties' else f'{who} at {where}'
@@ -784,9 +744,7 @@ def _text(copy, who, where, when, number, *, condition='', level='mandatory', we
     elif kind in {'forbidden_transition', 'shift_succession'}:
         phrase = number if kind == 'forbidden_transition' else f'must follow {number}'
     elif kind == 'minimum_cover':
-        cover_number = number.removesuffix(' person').removesuffix(' people')
-        singular = number.endswith(' person')  # _number_text already counted
-        phrase = f'{cover_number} {_person_noun(who, singular=singular)} per session'
+        phrase = ' '.join(part for part in (number, audience, 'per session') if part)
         subject = f'{who} across all clinics and duties' if where == 'All clinics and duties' else where
     elif kind in {'supervision_limit', 'team_lead_requirement'}:
         phrase = number
@@ -947,15 +905,18 @@ def _scope_reaches_person(data, scope, person_id, first, last):
     last = person_active_end(data['people'].get(person_id), last, data['organisation']['timezone'])
     if last is None or first >= last:
         return False
-    if not has_session_lines(scope_tree(scope)):
-        return scope_applies(data, scope, person_id, None, first, last)
-    try:
-        return scope_has_duty_witness(data, scope, person_id, first, last, data['workspace']['department_id'])
-    except ValueError:
-        # A malformed or unsupported session projection cannot make a configured
-        # person line disappear from an explanation; the checker remains the
-        # authority for validation of that scope.
-        return scope_applies(data, scope, person_id, None, first, last)
+
+    def reached(scope):
+        if not has_session_lines(scope_tree(scope)):
+            return scope_applies(data, scope, person_id, None, first, last)
+        try:
+            return scope_has_duty_witness(data, scope, person_id, first, last, data['workspace']['department_id'])
+        except ValueError:
+            # A malformed or unsupported session projection cannot make a configured
+            # person line disappear from an explanation; the checker remains the
+            # authority for validation of that scope.
+            return scope_applies(data, scope, person_id, None, first, last)
+    return any(reached(one) for one in choice_scopes(data, scope))
 
 
 def _effective_scope(copy, source_line):
@@ -1315,7 +1276,7 @@ def explain_rules(data, *, who=None, where=None, rota=True, permitted_people=Non
                 raise safety_error
             labels = current_labels if scope.get('_current_safety_scope') else captured_labels
             display_scope = copy.get('_authored_scope', scope)
-            sentence_who = _who_text(labels, display_scope, matches, allowed_categories)
+            sentence_who, audience = _who_text(labels, display_scope, matches, allowed_categories)
             restriction_allowed = _restriction_allowed(labels, display_scope, kind)
             sentence_when = _when_text(copy, workspace, zone, source_line, original_rule, rota=rota)
             sentence_where = _where_text(labels, display_scope, kind=kind)
@@ -1330,7 +1291,7 @@ def explain_rules(data, *, who=None, where=None, rota=True, permitted_people=Non
             question_group = _question_group(data, original, scope, kind, sentence_level)
             cell, qualified = _cell_text(copy, number, sentence_where, period, display_rule, display_line)
             sentence = {'text': _text(copy, sentence_who, sentence_where, sentence_when, number,
-                                      condition=condition, level=level, weight=weight,
+                                      audience=audience, condition=condition, level=level, weight=weight,
                                       restriction_allowed=restriction_allowed, period=period),
                         'question_group': question_group, 'who': sentence_who, 'where': sentence_where, 'when': sentence_when,
                         'number': number, 'level': level, 'weight': weight,

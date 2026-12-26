@@ -539,8 +539,7 @@ def test_staff_browses_colleague_duties_and_returns_to_own_schedule_on_phone(bro
         card = page.get_by_role('region', name=colleague_name, exact=True).locator('.pc')
         expect(card.get_by_role('list', name='Contact')).to_contain_text(phone)
         expect(card).not_to_contain_text(email)
-        card.get_by_role('button', name='More', exact=True).click()
-        expect(card.locator('.pc-facts dd .pc-lines > span')).to_have_count(3)
+        expect(card.locator('.pc-group').filter(has=page.get_by_role('heading', name='Next', exact=True)).locator('.pc-line')).to_have_count(3)
         card_url = page.url
         card.get_by_role('button', name='Open in Schedule', exact=True).click()
         expect(first_item).to_be_visible()

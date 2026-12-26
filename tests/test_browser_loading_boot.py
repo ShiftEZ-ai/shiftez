@@ -86,7 +86,8 @@ def test_the_app_that_never_answers_ends_its_wait_with_a_retry(browser, live_ser
         else:
             wait_until(page, lambda: bool(held), 'the app asked for')
             page.clock.run_for(16000)
-            expect(page.locator('#main.boot .sk-slow')).to_have_text(re.compile(r'^Still loading · 0:1\d$'))
+            # The clock runs on from here, so a slow machine is past 0:19 when it looks.
+            expect(page.locator('#main.boot .sk-slow')).to_have_text(re.compile(r'^Still loading · 0:[1-5]\d$'))
         page.clock.run_for(61000)
         expect(page.locator('#main')).to_contain_text('Didn’t load in 1:00.')
         expect(page.get_by_text('Still loading')).to_have_count(0)

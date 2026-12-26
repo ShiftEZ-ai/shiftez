@@ -65,7 +65,8 @@ def slow_fairness(page):
     page.reload(wait_until='commit')
     page.on('request', lambda r: live.append(r) if '/api/events' in r.url else None)
     wait_until(page, lambda: scripts and (early := page.evaluate(LEFT)) and all(early.values()) and any(map(REPORTS.search, early)), lambda: str(page.evaluate(LEFT)))
-    early = set(filter(REPORTS.search, page.evaluate(LEFT)))
+    # A quick start also remembers the leading goal's own report. Its address names the rota: a newer rota has another.
+    early = {path for path in page.evaluate(LEFT) if REPORTS.search(path) and 'goal_id=' not in path}
     scripts.pop().continue_()
     # The app has taken over all that comes before the reports, and listens for changes.
     wait_until(page, lambda: held and live and '/api/publications' not in page.evaluate(LEFT), lambda: str(page.evaluate(LEFT)))
@@ -113,6 +114,33 @@ def test_a_first_page_never_uses_what_was_read_before_a_change(browser, live_ser
         expect_loaded(page, 'insights')
         sections_drawn(page)
         assert page.locator('#main').inner_text() == shown
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
+def test_an_overtaken_first_drawing_does_not_stop_the_one_on_screen(browser, live_server, h):
+    """A rota is published while Fairness opens: the page is built again, and the first build draws last, off the screen.
+    Its drawing counted as the newest, so the page on screen dropped its own answers and said "Loading…" for good."""
+    w = h.workspace('Later rota', '2026-10-18', '2026-10-25')
+    at = {'start': '2026-10-20T13:00:00+02:00', 'end': '2026-10-20T16:00:00+02:00'}
+    h.publish(h.shift(w, **at, people=[{'person_id': h.seed['people'][0], **at}])['workspace'])
+    context, page = sign_in(browser, live_server, 'coordinator')
+    figures, reports = re.compile(r'/api/(?:fairness/|home/rotas)'), []
+    try:
+        _, held, _ = slow_fairness(page)
+        published(h)
+        wait_held(page, held, count=2)  # the first build's list of published rotas, and the next one's
+        page.route(figures, lambda route: reports.append(route))
+        held[1].continue_()
+        wait_held(page, reports)  # the next build is drawn and waits for its figures
+        held[0].continue_()  # the first build draws from the same figures, so it asks for none
+        reads_settled(page, reports)
+        page.unroute(figures)
+        for route in reports:
+            route.continue_()
+        expect_loaded(page, 'insights')
+        sections_drawn(page)
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()

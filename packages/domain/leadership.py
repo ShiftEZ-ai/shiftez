@@ -417,8 +417,43 @@ def covers_required(data, participant, shift):
 
 
 def fills_lead_place(data, shift, participant):
-    return (coverage_qualified(data, participant['person_id'], shift, aware(participant['start']), aware(participant['end']))
+    a, b = aware(participant['start']), aware(participant['end'])
+    return (available_lead(data, shift, participant, a, b)
+            and coverage_qualified(data, participant['person_id'], shift, a, b)
             and covers_required(data, participant, shift))
+
+
+def available_lead(data, duty, participant, a, b, *, overlap_pairs=None):
+    """Apply the canonical available-coverage population to one named attendee."""
+    from .validation import coverage_eligible, effective_type_definition
+    reason = participant.get('override_reason')
+    if overlap_pairs is not None and (duty.get('id'), participant.get('person_id')) in overlap_pairs:
+        reason = None
+    return coverage_eligible(data, duty, effective_type_definition(data, duty), participant['person_id'], a, b,
+                             override_reason=reason)
+
+
+def shared_lead_countable(data, duty, participant, requirement, a, b, *, overlap_pairs=None):
+    """Whether a flagged attendee can satisfy a shared line's minimum on an interval.
+
+    Availability follows ``rule_coverage_people`` so approved leave is excluded unless the
+    kept assignment carries a valid typed override. This predicate is deliberately pure and
+    leaves factual named-lead counting for maximum limits to its callers.
+    """
+    if not participant.get('team_lead'):
+        return False
+    a, b = aware(a), aware(b)
+    try:
+        present = any(lo <= a and b <= hi for lo, hi in presence_intervals(participant))
+    except ValueError:
+        return False
+    if not present:
+        return False
+    if not available_lead(data, duty, participant, a, b, overlap_pairs=overlap_pairs):
+        return False
+    if not matches(data, participant['person_id'], duty, requirement, a, b):
+        return False
+    return requirement.get('continuity') != 'whole_duty' or covers_required(data, participant, duty)
 
 
 def _candidate_groups(data, shift, requirement, candidates, a, b):
@@ -734,7 +769,7 @@ def enough_leads(data, shift, before=None):
     return True
 
 
-def counts(data, shift, a, b, *, available=None, scheduled=None):
+def counts(data, shift, a, b, *, available=None, scheduled=None, overlap_pairs=None):
     """The shared numeric population: qualified available minima, all factual flags for maxima."""
     from .validation import rule_coverage_people
     a, b = aware(a), aware(b)
@@ -782,8 +817,8 @@ def counts(data, shift, a, b, *, available=None, scheduled=None):
                     named_people.add(pid)
                     if eligible is not None and pid not in eligible:
                         continue
-                    if matches(data, pid, duty, duty_req, group['start'], group['end']) \
-                            and (req['continuity'] != 'whole_duty' or covers_required(data, person, duty)):
+                    if shared_lead_countable(data, duty, person, duty_req, group['start'], group['end'],
+                                             overlap_pairs=overlap_pairs):
                         qualified_named.add(pid)
             group['available'] = len(qualified_named)
             group['scheduled'] = len(named_people)

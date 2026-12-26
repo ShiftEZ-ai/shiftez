@@ -1715,18 +1715,18 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     if not any(lo <= group['start'] and group['end'] <= hi
                                for lo, hi in presence_intervals(participants[sid, pid])):
                         continue
+                    factual_flags.append((pid, term))
                     if membership is not None:
-                        factual_flags.append((pid, term))
                         if pid not in membership:
                             continue
-                    if (leadership.matches(data, pid, duty, duty_req, group['start'], group['end'])
-                            and (req['continuity'] != 'whole_duty'
-                                 or leadership.covers_required(data, participants[sid, pid], duty))):
+                    if leadership.shared_lead_countable(data, duty, participants[sid, pid], duty_req,
+                                                       group['start'], group['end']):
                         leads_by_person[pid].append(term)
-                    else:
+                    elif not isinstance(term, int):
+                        # A mutable candidate cannot satisfy a minimum while unavailable. A kept
+                        # assignment remains factual for maximum limits and is handled by the
+                        # separate ``factual_flags`` population above.
                         model.add(term == 0).with_name('duty:' + sid)
-                        if isinstance(term, int):
-                            unqualified_kept.add(pid)
             distinct_terms = {}
             for pid, terms in sorted(leads_by_person.items()):
                 distinct_terms[pid] = terms[0] if len(terms) == 1 else model.new_bool_var('lead_shared_person')
@@ -1741,11 +1741,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                                staffed=lead_group_staffed(group), code='LEAD_GAP', start=group['start'], end=group['end'],
                                lead_requirement=req)
             if req['maximum'] is not None:
-                cap_count = sum(distinct(factual_flags).values()) if req.get('selection_order') else (
-                    len(unqualified_kept) + sum(term for pid, term in distinct_terms.items() if pid not in unqualified_kept))
+                cap_count = sum(distinct(factual_flags).values())
                 cap = model.add(cap_count <= req['maximum']).with_name('duty:' + subject)
                 if subject in editable:
-                    # The validator never keeps an excess reported by a session this run may change.
                     strict_constraints.add(cap.index)
 
     pairings = {}

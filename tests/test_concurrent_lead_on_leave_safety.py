@@ -1,0 +1,136 @@
+"""Shared team-lead minima must use the same available population as per-duty lines."""
+import copy
+from datetime import timedelta
+
+import pytest
+
+from packages.domain.cp_sat import generate as cp_sat_generate
+from packages.domain.generation import generate as greedy_generate
+from packages.domain import leadership
+from packages.domain.time import aware
+from packages.domain.validation import evaluate, finding_observations
+from tests.test_governed_leadership import activate, line, proposal
+from tests.unit_seed import SqliteScenarioPool, fast_shift, fast_workspace
+
+
+def _preauth(harness):
+    for role in ('coordinator', 'approver', 'staff', 'admin'):
+        harness.client(role)
+
+
+@pytest.fixture(scope='module')
+def _concurrent_lead_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(tmp_path_factory.mktemp('concurrent-lead-on-leave'), template_path, seed,
+                              base_setup=_preauth)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(_concurrent_lead_sqlite_pool):
+    return _concurrent_lead_sqlite_pool.prepare_test()
+
+
+def _snapshot(h, *, count_scope='concurrent_duties', leave=True, override_reason=None,
+              second_lead=False, first_start='2026-10-04T08:00:00+02:00',
+              first_end='2026-10-04T12:00:00+02:00', second_start=None, second_end=None):
+    lead, alternate, _ = h.seed['people']
+    typ = h.configure('assignment_types', {'name': 'Concurrent leave safety duty', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 2}], 'allow_shared_services': True,
+                       'shared_duty_reason': 'Synthetic concurrent leave safety'}})['record']
+    workspace = fast_workspace(h)
+    workspace = fast_shift(h, workspace, typ=typ['id'], start=first_start, end=first_end,
+                           people=[{'person_id': lead, 'start': first_start, 'end': first_end}])['workspace']
+    second_start = second_start or first_start
+    second_end = second_end or first_end
+    workspace = fast_shift(h, workspace, typ=typ['id'], start=second_start, end=second_end,
+                           people=[{'person_id': alternate, 'start': second_start, 'end': second_end}]
+                           if second_lead else [])['workspace']
+    requirement = line(typ['id'], [lead, alternate], minimum=1, maximum=1)
+    requirement['settings']['team_lead_requirement']['count_scope'] = count_scope
+    activate(h, proposal(h, [requirement]))
+    data = h.snapshot(workspace)
+    first = next(shift for shift in data['shifts']
+                 if any(p['person_id'] == lead for p in shift['participants']))
+    second = next(shift for shift in data['shifts'] if shift['id'] != first['id'])
+    if override_reason:
+        first['participants'][0]['override_reason'] = override_reason
+    first['participants'][0]['team_lead'] = True
+    if second_lead:
+        second['participants'][0]['team_lead'] = True
+    if leave:
+        data['availability'].append({'id': 'synthetic-approved-leave', 'person_id': lead,
+                                     'kind': 'approved_leave', 'start': first_start, 'end': first_end})
+    return data, first, second, lead, alternate
+
+
+def _lead_findings(data):
+    return [f for f in finding_observations(evaluate(copy.deepcopy(data))) if f['code'] == 'LEAD_GAP']
+
+
+def test_shared_minimum_excludes_named_lead_on_approved_leave_and_keeps_max_factual(h):
+    data, first, _, lead, _ = _snapshot(h)
+    findings = _lead_findings(data)
+    assert findings and findings[0]['detail']['available'] == 0
+    counted = leadership.counts(data, first, first['start'], first['end'])
+    assert counted['_groups'][0]['scheduled'] == 1
+    assert any(f['code'] == 'UNAVAILABLE' and f['person_id'] == lead
+               for f in finding_observations(evaluate(data)))
+
+
+
+def test_per_duty_minimum_still_excludes_named_lead_on_approved_leave(h):
+    per_duty, _, _, _, _ = _snapshot(h, count_scope='duty')
+    assert _lead_findings(per_duty)[0]['detail']['available'] == 0
+
+
+def test_shared_minimum_accepts_kept_lead_with_typed_leave_override(h):
+    data, *_ = _snapshot(h, override_reason='Synthetic approved leave cover')
+    assert not _lead_findings(data)
+    assert any(f['code'] == 'UNAVAILABLE' and f['severity'] == 'warning'
+               for f in finding_observations(evaluate(data)))
+
+
+def test_shared_minimum_counts_active_second_lead_and_empty_group_stays_safe(h):
+    data, first, second, _, alternate = _snapshot(h, second_lead=True)
+    findings = _lead_findings(data)
+    assert findings and findings[0]['detail']['maximum'] == 1
+    assert findings[0]['detail']['scheduled'] == 2
+    assert set(findings[0]['detail']['affected_shift_ids']) == {first['id'], second['id']}
+    assert alternate == second['participants'][0]['person_id']
+
+    empty = copy.deepcopy(data)
+    next(row for row in empty['shifts'] if row['id'] == second['id'])['participants'] = []
+    assert any(f['detail']['available'] == 0 for f in _lead_findings(empty))
+
+
+@pytest.mark.parametrize(('first_start', 'first_end', 'second_start', 'second_end'), [
+    ('2026-10-04T23:00:00+02:00', '2026-10-05T03:00:00+02:00',
+     '2026-10-05T00:00:00+02:00', '2026-10-05T04:00:00+02:00'),
+    ('2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00',
+     '2026-10-04T10:00:00+02:00', '2026-10-04T14:00:00+02:00'),
+])
+def test_shared_minimum_splits_overnight_and_partial_leave_intervals(
+        h, first_start, first_end, second_start, second_end):
+    data, _, _, lead, _ = _snapshot(h, first_start=first_start, first_end=first_end,
+                                    second_start=second_start, second_end=second_end)
+    data['availability'][-1]['end'] = (aware(second_start) + timedelta(hours=1)).isoformat()
+    gaps = _lead_findings(data)
+    assert gaps
+    assert any(row['detail']['available'] == 0 for row in gaps)
+    assert all(row['detail']['available'] == 0 for row in gaps), gaps
+    assert any(f['code'] == 'UNAVAILABLE' and f['person_id'] == lead
+               for f in finding_observations(evaluate(data)))
+
+
+def test_cp_sat_and_bounded_greedy_do_not_reinstate_leave_lead(h):
+    data, *_ = _snapshot(h)
+    solved = cp_sat_generate(copy.deepcopy(data), 10, workers=1, feasibility_only=True)
+    assert solved['solver_status'] in {'INFEASIBLE', 'UNKNOWN', 'FEASIBLE', 'OPTIMAL'}
+    assert not solved.get('translation_error')
+    greedy = greedy_generate(copy.deepcopy(data), 10)
+    observations = greedy.get('validation', {}).get('findings', [])
+    assert any(f['code'] == 'LEAD_GAP' and f['detail']['available'] == 0 for f in observations)

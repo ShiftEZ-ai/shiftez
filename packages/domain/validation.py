@@ -79,7 +79,7 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 109: a limit the department has replaced since the draft was made is a hint, as Submit reads only today's (#4746).
 # 110: a gap that a rule finds on the draft's lists and on today's is reported once (#4744).
 # 111: weekday-filtered proration and running-total split-draft rounding across legacy and explicit quotas (#4635).
-ENGINE_VERSION = "manual-core-111"
+ENGINE_VERSION = "manual-core-114"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -4508,7 +4508,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             elif sid not in (data.get('_todays_supervision') or ()) and any(  # there the duty type asks for none any more
                     chosen_role(p) == 'trainee' or p.get('supervisor_person_id') for p in scheduled):
                 add("SUPERVISION_UNCONFIGURED", "Trainees require an explicitly configured supervision rule", sid, a=a, b=b)
-            lead = leadership.counts(data, shift, a, b, available=available, scheduled=scheduled) if has_lead_shift else None
+            lead = leadership.counts(data, shift, a, b, available=available, scheduled=scheduled,
+                                    overlap_pairs=overlap_pairs) if has_lead_shift else None
             if lead:
                 for requirement, groups, people in lead.get('_outside_selected_group_details', ()):
                     for pid in sorted(people):

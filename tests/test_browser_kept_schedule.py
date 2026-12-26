@@ -151,7 +151,7 @@ def drawing(chromium, client_modules):
         return route.fulfill(status=404, body='')
     page.route('**/*', serve)
     page.goto(ORIGIN + '/')
-    page.wait_for_function("[...document.querySelectorAll('iframe')].every(f=>f.contentWindow.ready)")
+    page.wait_for_function("() => [...document.querySelectorAll('iframe')].every(f=>f.contentWindow.ready)")
     yield page
     assert errors == []
     context.close()

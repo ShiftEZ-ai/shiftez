@@ -40,7 +40,7 @@ from .common import scoped
 from .date_sets import data as date_set_data
 from .people import period_records
 from .schedule import (any_archived, as_worked, counted_publications, current_publications, in_force_snapshot, know_archived,
-                       worked_days)
+                       worked_days, zone_of)
 from apps.api.services.common import neutral_rota_name, rota_names
 
 ALL_ROLES = ("coordinator", "approver", "admin")
@@ -368,11 +368,28 @@ def in_force(db, department_id, column, archived=None):
     if not archived:
         return current
     # A goal's stored score is one number for the whole rota, so a partly worked one has none that is true.
-    # shortcut: rows are kept by the duty's first day, except a day worked: the morning after the last night is left out,
-    # because its row could as well be a withdrawn duty's. Checks and goals read the duties themselves, not these rows.
+    partly = {ident: date.fromisoformat(row['until']) for ident, row in archived.items() if not row['whole']}
+    zone = zone_of(db, department_id) if partly else None
     return or_(current, column.in_([ident for ident, row in archived.items() if row['whole']]).is_(True), *(
-        and_(column == ident, L.bucket < date.fromisoformat(row['until']), L.metric_key.not_like('goal:%'))
-        for ident, row in archived.items() if not row['whole']))
+        and_(column == ident, L.metric_key.not_like('goal:%'), or_(L.bucket < until, _ran_on(ident, until, zone)))
+        for ident, until in partly.items()))
+
+
+def _ran_on(ident, until, zone):
+    """The day after the last worked one, where that day's duty ran into it: rows are kept by the day a duty begins, except
+    `days_worked` (weekends are read from it), which has every day the duty touches. Asked of the duty itself, because the
+    same row could be a withdrawn duty's."""
+    L, A, S, P, V = m.FairnessLedger, m.Assignment, m.Shift, m.Publication, m.ShiftService
+    duty = select(A.id).join(S, S.id == A.shift_id).join(P, P.workspace_id == S.workspace_id).where(
+        P.id == ident, A.person_id == L.person_id, S.cancelled.is_(False), S.start < local_midnight(until, zone))
+    # The row's own duty type, clinic or place, if it names one (packages/domain/fairness.py filters).
+    named = or_(L.metric_key == 'days_worked', L.metric_key == 'days_worked|type:' + S.assignment_type_id,
+                L.metric_key == 'days_worked|location:' + S.location_id,
+                select(V.shift_id).where(V.shift_id == S.id, L.metric_key == 'days_worked|service:' + V.service_id).correlate(L, S).exists())
+    # A duty lasts 36 hours at most (MAX_DUTY_DURATION): it touches two later days at the outside.
+    return and_(L.metric_key.like('days_worked%'), or_(*(
+        and_(L.bucket == day, duty.where(named, A.end > local_midnight(day, zone)).correlate(L).exists())
+        for day in (until, until + timedelta(days=1)))))
 
 
 def sums(db, department_id, keys, start, end, people, pairs=False):

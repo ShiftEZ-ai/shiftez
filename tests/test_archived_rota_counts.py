@@ -271,3 +271,96 @@ def test_the_rest_noted_on_a_swap_offer_counts_no_withdrawn_duty(h):
     audience_ready(h)
     # Since midnight after 2 October, not the 6 hours since the withdrawn night.
     assert h.get('staff_two', '/api/swaps/' + offer['id'])['swap']['viewer_turnaround']['rest_before_hours'] == 150.0
+
+
+THURSDAY = '2026-10-01T18:00:00+02:00', '2026-10-02T06:00:00+02:00'  # The night of the archive's day; today is 3 October.
+FRIDAY_SATURDAY, SATURDAY_SUNDAY = {'weekend_start': 4}, {'weekend_start': 5}
+
+
+def running_until_thursday(h, *duties):
+    """Published for two weeks, and archived on Thursday 1 October (`thursday`): its later duties are withdrawn."""
+    w = h.workspace('Running rota', '2026-09-28', '2026-10-07')
+    for start, end, people in duties:
+        w = h.shift(w, start, end, people=people)['workspace']
+    return h.publish(w)['workspace']
+
+
+def on_thursday(h, w, moment='2026-10-01T10:00:00+00:00'):
+    archived = archive(h, w)
+    archived_at(h, archived, moment)
+    return archived
+
+
+def figures(h, draft, goals, person, metric):
+    """What this person did before the draft: by each goal's history, in Insights, in the list behind their own number and
+    in the lists of people."""
+    period = 'starts_on=2026-10-01&ends_on=2026-11-01'
+    history = h.snapshot(h.detail(draft)['workspace'])['fairness_history']
+    shown = {r['person_id']: r['value'] for r in h.get('coordinator', f'/api/fairness/distribution?metric={metric}&{period}')['people']}
+    own = h.get('coordinator', f'/api/fairness/sessions?person_id={person}&metric={metric}&{period}')['metric_value']
+    lists = h.client('coordinator').post('/api/people/properties', json={'person_ids': [person], 'keys': ['person.workload:' + metric],
+        'period': {'starts_on': '2026-10-01', 'ends_on': '2026-11-01'}})
+    assert lists.status_code == 200, lists.text
+    return [history.get(goal['id'], {}).get('people', {}).get(person, {}).get('value', 0) for goal in goals] + [
+        shown.get(person, 0), own, lists.json()[person]['person.workload:' + metric]]
+
+
+def goal_of(h, metric, **more):
+    return h.policy({'kind': 'balance_goal', 'metric': metric, 'period': 'month', **more}, severity='advisory')
+
+
+@pytest.mark.parametrize('duties, before, after', [
+    # The morning opens the weekend.
+    ([(*THURSDAY, 0)], 1, 1),
+    # A withdrawn duty of that Friday or Saturday adds nothing, for whoever did not work the night.
+    ([(*THURSDAY, 1), ('2026-10-02T08:00:00+02:00', '2026-10-02T12:00:00+02:00', 0)], 1, 0),
+    ([(*THURSDAY, 0), ('2026-10-03T08:00:00+02:00', '2026-10-03T12:00:00+02:00', 0)], 1, 1),
+    # The night ends at midnight: no weekend, before or after.
+    ([('2026-10-01T18:00:00+02:00', '2026-10-02T00:00:00+02:00', 0)], 0, 0),
+], ids=['into the weekend', 'only a withdrawn duty', 'also a withdrawn duty', 'not into the weekend'])
+def test_the_last_worked_night_counts_for_the_weekend_it_runs_into(rotas, duties, before, after):
+    h = rotas
+    person, goals = h.seed['people'][0], [goal_of(h, 'weekends', **FRIDAY_SATURDAY)]
+    running = running_until_thursday(h, *((start, end, [h.seed['people'][n]]) for start, end, n in duties))
+    draft = h.workspace('Next rota', '2026-10-07', '2026-10-14')
+    assert figures(h, draft, goals, person, 'weekends') == [before] * 4
+    archived = on_thursday(h, running)
+    assert figures(h, draft, goals, person, 'weekends') == [after] * 4
+    h.lifecycle(archived, 'restore')
+    assert figures(h, draft, goals, person, 'weekends') == [before] * 4
+
+
+def test_a_friday_night_counts_where_the_weekend_begins_on_saturday(rotas):
+    """Insights counts Friday and Saturday, so the Friday itself is enough there; the goal's own weekend needs the morning."""
+    h = rotas
+    person, goals = h.seed['people'][0], [goal_of(h, 'weekends', **SATURDAY_SUNDAY)]
+    running = running_until_thursday(h, ('2026-10-02T18:00:00+02:00', '2026-10-03T06:00:00+02:00', [person]))
+    draft = h.workspace('Next rota', '2026-10-07', '2026-10-14')
+    assert figures(h, draft, goals, person, 'weekends') == [1] * 4
+    on_thursday(h, running, '2026-10-02T10:00:00+00:00')
+    assert figures(h, draft, goals, person, 'weekends') == [1] * 4
+
+
+def test_a_weekend_worked_in_the_archived_rota_and_in_the_next_one_counts_once(rotas):
+    h = rotas
+    person, goals = h.seed['people'][0], [goal_of(h, 'weekends', **FRIDAY_SATURDAY)]
+    archived = on_thursday(h, running_until_thursday(h, (*THURSDAY, [person])))
+    following = h.workspace('Following rota', '2026-10-02', '2026-10-07')
+    h.publish(h.shift(following, '2026-10-02T14:00:00+02:00', '2026-10-02T18:00:00+02:00', people=[person])['workspace'])
+    draft = h.workspace('Next rota', '2026-10-07', '2026-10-14')
+    assert figures(h, draft, goals, person, 'weekends') == [1] * 4
+    assert h.detail(archived)['workspace']['archived_at']
+
+
+def test_the_weekend_of_somebody_who_left_that_morning_reads_as_before_the_archive(rotas):
+    h = rotas
+    person, goals = h.seed['people'][0], [goal_of(h, 'weekends', **FRIDAY_SATURDAY)]
+    running = running_until_thursday(h, (*THURSDAY, [person]))
+    draft = h.workspace('Next rota', '2026-10-07', '2026-10-14')
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Person, person)
+        row.active, row.inactive_from = False, datetime(2026, 10, 2).date()
+    before = figures(h, draft, goals, person, 'weekends')
+    assert before[-1] == 1
+    on_thursday(h, running)
+    assert figures(h, draft, goals, person, 'weekends') == before

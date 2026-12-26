@@ -267,7 +267,7 @@ def continue_waiting(db, actor, workspace, publication, row, reason):
     if changes:
         from apps.api.snapshots import domain_snapshot, project_series_shifts, workspace_shifts
         successor = published_changes.new_workspace(db, actor, publication)
-        previous = db.get(m.Publication, workspace.base_publication_id)
+        previous = db.get(m.Publication, publication.supersedes_id)
         # A reopened change is a draft again, but it still has the copy of the rota that it was sent with.
         candidates = sorted({c['workspace_id'] for c in changes} - {row.workspace_id})
         sent = {c['id'] for c in changes if c['workspace_id'] in candidates}

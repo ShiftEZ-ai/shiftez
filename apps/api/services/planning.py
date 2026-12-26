@@ -4675,7 +4675,9 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         own = [row for row in acquired['shifts'] if row['id'] in focus]
         from .carried_changes import waiting
         from .published_changes import change_list, materialize_absences, on_published
-        change_row = change_list(db, workspace.base_publication_id) if workspace.base_publication_id else None
+        # An archived rota that is changed before it comes back can have waiting changes too.
+        previous = workspace.base_publication_id or (schedule.takes_over(db, workspace) and workspace.replaces_publication_id)
+        change_row = change_list(db, previous) if previous else None
         preparation = db.info.get('_planning_preparation')
         if preparation is not None and not preparation['replay']:
             if not waiting(change_row, workspace.id):

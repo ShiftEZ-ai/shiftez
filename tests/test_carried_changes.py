@@ -401,6 +401,24 @@ def test_a_prepared_addition_never_takes_back_a_published_swap(h):
 
 
 @both_databases
+def test_a_waiting_change_goes_on_when_its_archived_rota_is_changed_and_comes_back(h):
+    """The rota that takes an archived one's place is made from it, so its waiting changes are not left behind (issue 4840)."""
+    one, two, three = h.seed['people'][:3]
+    pub, shifts = issued(h)
+    prepare(h, pub, shifts[0])
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.Publication, pub)
+        old, days = row.workspace_id, {'starts_on': row.starts_on.isoformat(), 'ends_on': row.ends_on.isoformat()}
+    h.lifecycle(h.detail({'id': old})['workspace'], 'archive')
+    again = h.command('coordinator', 'workspace.create', {'name': 'As worked', 'replaces_publication_id': pub, **days})['workspace']
+    new = h.publish(h.detail(again)['workspace'])['publication_id']
+    change = only(pending(h, new)['changes'])
+    assert change['status'] == 'draft' and not change['session_changed']
+    final = h.lifecycle(approved(h, send(h, new)), 'publish')['publication_id']
+    assert on(h, final) == [{one, three}, {two}]
+
+
+@both_databases
 def test_a_prepared_replacement_of_somebody_who_left_ends_and_tells_its_author(h):
     two, three = h.seed['people'][1:3]
     pub, shifts = issued(h)

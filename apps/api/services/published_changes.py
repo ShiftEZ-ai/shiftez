@@ -1123,16 +1123,17 @@ def worked_before(db, publication):
 
 
 def on_published(db, actor, workspace, publication, row, reason):
-    if not workspace.base_publication_id:
-        return {}  # In place of an archived rota: its people are found when the notice is sent (last_word).
-    person_changes = personal_changes(db, db.get(m.Publication, workspace.base_publication_id), publication)
+    amended = workspace.base_publication_id
+    # In place of an archived rota its people are found when the notice is sent (last_word).
+    person_changes = personal_changes(db, db.get(m.Publication, amended), publication) if amended else {}
     if row:
         row.changes = [{**c, 'status': 'published'} if c['workspace_id'] == workspace.id else c for c in row.changes]
         row.revision += 1
         history(db, actor, 'publication_change_lists', row, reason)
         from .carried_changes import continue_waiting
         continue_waiting(db, actor, workspace, publication, row, reason)
-    continue_open_offers(db, actor, workspace.base_publication_id, publication)
+    if amended:
+        continue_open_offers(db, actor, amended, publication)
     return person_changes
 
 

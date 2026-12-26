@@ -84,3 +84,36 @@ def test_projection_invalidation_keeps_in_flight_kept_read_shared(client_modules
     )
     got = run(script)
     assert got == {'same': True, 'first': {'version': 'same'}, 'second': {'version': 'same'}, 'sent': 1}
+
+
+def test_lru_eviction_does_not_retry_an_in_flight_kept_read(client_modules):
+    api = (client_modules / 'api.js').as_uri()
+    script = (
+        GLOBALS + "globalThis.localStorage={getItem:()=>null,setItem(){},removeItem(){}};"
+        "let release;const held=new Promise(r=>release=r),sent=[];"
+        "globalThis.fetch=async path=>{sent.push(path);await held;return new Response(JSON.stringify({version:'original'}));};"
+        f"const api=await import({json.dumps(api)}),o={{scopes:['catalogue'],cap:1}};"
+        "const first=api.keptRead('/first',s=>api.request('/first',{signal:s}),o);"
+        "api.keptRead('/second',s=>api.request('/second',{signal:s}),o);release();"
+        "console.log(JSON.stringify({data:await first.p,sent}));"
+    )
+    got = run(script)
+    assert got == {'data': {'version': 'original'}, 'sent': ['/first', '/second']}
+
+
+def test_stale_early_reply_after_page_left_throws_without_replacement_fetch(client_modules):
+    api = (client_modules / 'api.js').as_uri()
+    script = (
+        GLOBALS + "globalThis.localStorage={getItem:()=>null,setItem(){},removeItem(){}};"
+        "let release;const held=new Promise(r=>release=r),sent=[];"
+        "globalThis.rotaEarly={cookies:'',taken:false,replies:new Map([['/api/early',"
+        "{reply:held,at:Date.now(),answered:0,stop:new AbortController()}]])};"
+        "globalThis.fetch=async path=>{sent.push(path);return new Response(JSON.stringify({version:'replacement'}));};"
+        f"const api=await import({json.dumps(api)});const pending=api.get('/api/early');"
+        "api.leavePage();api.forgetReads(new Set(['catalogue']));"
+        "release(new Response(JSON.stringify({version:'old'})));let code;"
+        "try{await pending;}catch(e){code=e.code;}"
+        "console.log(JSON.stringify({code,sent}));"
+    )
+    got = run(script)
+    assert got == {'code': 'PAGE_LEFT', 'sent': []}

@@ -341,7 +341,7 @@ const earlyTaken=new Set<EarlyReply>();
 /** Lets go of every read asked ahead of its page: a start that is over or is made again, and a page that needs none. What
  *  nobody takes also ends, as an unread answer would hold its connection. */
 export function endEarlyReads(){
-  pageAhead.clear();const early=earlyReplies();if(!early)return;
+  pageAhead.clear();earlyTaken.clear();const early=earlyReplies();if(!early)return;
   early.taken=true;early.replies.forEach(r=>r.stop.abort());early.replies.clear();
 }
 /** The one place that decides whether an early reply may still be used; in doubt none is, and the server is asked. Not
@@ -421,6 +421,8 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   }}
   if(early)earlyTaken.delete(early);
   if(early?.stale){
+    try{requireSession(generation);left();}
+    catch(e){unread(response);throw e;}
     unread(response);
     if(staleAttempt>=2)throw new ApiError('READ_STALE','The answer changed while it was loading.',0);
     return sent<T>(path,options,answered,catalogueAttempt,replayed,onSession,staleAttempt+1);
@@ -1813,7 +1815,7 @@ const groupOf=(o:KeptReadOptions)=>{let g=keptGroups.get(o);if(!g)keptGroups.set
 export const keptAnswers=(o:KeptReadOptions)=>groupOf(o).entries;
 const MAX_STALE_RETRIES=2;
 export function keptRead<T>(key:string,fetch:(signal:AbortSignal)=>Promise<T>,o:KeptReadOptions,retries=0):KeptRead<T>{
-  const g=groupOf(o),had=g.entries.get(key),mine=pageReads.signal;
+  const gen=sessionGeneration,g=groupOf(o),had=g.entries.get(key),mine=pageReads.signal;
   // A page read on its way for a page since left is aborted (leavePage): the newer page's join then asks again.
   if(had)return had.done||had.page===mine?had:{...had,p:had.p.catch(e=>{
     if(e instanceof ApiError&&e.code==='PAGE_LEFT'&&!mine.aborted)return keptRead(key,fetch,o).p;throw e;})};
@@ -1831,7 +1833,7 @@ export function keptRead<T>(key:string,fetch:(signal:AbortSignal)=>Promise<T>,o:
     if(entry.stale){
       // A live change removed this read while it was on the wire. The old response is never handed to its caller.
       // Join a replacement already in the group, or create one. Explicit drops and page/session aborts do not retry.
-      if(entry.dropped||g.dropped.has(key)||entry.stop.signal.aborted||entry.page.aborted)return d;
+      if(gen!==sessionGeneration||entry.dropped||g.dropped.has(key)||entry.stop.signal.aborted||entry.page.aborted)return d;
       if(retries>=MAX_STALE_RETRIES)throw new ApiError('READ_STALE','The answer changed while it was loading.',0);
       const current=g.entries.get(key);
       return (current&&current!==entry?current:keptRead(key,fetch,o,retries+1)).p;
@@ -1839,7 +1841,7 @@ export function keptRead<T>(key:string,fetch:(signal:AbortSignal)=>Promise<T>,o:
     entry.data=d;return d;
   },
     e=>{for(const [k,v] of g.entries)if(v===entry)g.entries.delete(k);throw e;})};  // never kept, under any alias
-  g.entries.set(key,entry);while(g.entries.size>o.cap){const oldest=g.entries.keys().next().value!,evicted=g.entries.get(oldest);if(evicted&&!evicted.done)evicted.stale=true;g.entries.delete(oldest);}
+  g.entries.set(key,entry);while(g.entries.size>o.cap)g.entries.delete(g.entries.keys().next().value!);
   return entry;
 }
 /** Drop one consumer-owned answer (and any queued replacement) before a retry. Other kept-read groups and keys keep
@@ -1878,7 +1880,7 @@ if(typeof window!=='undefined')window.addEventListener('rota-saved',e=>{const d=
 const forgetKept=()=>{for(const g of keptGroups.values()){g.entries.clear();g.running.clear();g.queued.clear();g.dropped.clear();}};
 /** Any change of the signed-in identity starts with no diagnostics or prior session caches: a sign-out that failed or
  *  timed out leaves the previous account's trace in the feedback context and kept reads in memory, so sign-in clears both. */
-const signedIn=<T>(reply:T):T=>{nextSession();sessionBinding=null;inflight.clear();kept.clear();keptChars=0;forgetKept();clearFeedbackContext();rotatedNow();return reply;};
+const signedIn=<T>(reply:T):T=>{nextSession();sessionBinding=null;inflight.clear();kept.clear();keptChars=0;forgetKept();earlyTaken.clear();clearFeedbackContext();rotatedNow();return reply;};
 const startSession=<T>(path:string,body:string)=>sessionDeadline(path,signal=>
   sessionLock(()=>request<T>(path,{method:'POST',body,signal}).then(signedIn),signal));
 export const login=(username:string,password:string,departmentId?:string,rememberMe=false)=>startSession('/auth/login',JSON.stringify({username,password,department_id:departmentId,remember_me:rememberMe}));

@@ -17,6 +17,9 @@ KNOWN = "() => location.hash in (JSON.parse(localStorage.getItem('rota.first-rea
 LEFT = "() => Object.fromEntries([...(globalThis.rotaEarly?.replies ?? [])].map(([path, r]) => [path, !!r.answered || path === '/api/publications']))"
 PUBLICATIONS = re.compile(r'/api/publications$')
 REPORTS = re.compile(r'/api/fairness/(?:distribution|exposure)\?')
+GOALS = re.compile(r'/api/fairness/goals\?')
+# A goal's own figures: they follow the rota that the goals follow, whose id is in the address.
+GOAL = re.compile(r'/api/fairness/distribution\?.*\bgoal_id=.*\bworkspace_id=([\w-]+)')
 
 
 def opened_before(page, address, name):
@@ -65,14 +68,24 @@ def slow_fairness(page):
     page.reload(wait_until='commit')
     page.on('request', lambda r: live.append(r) if '/api/events' in r.url else None)
     wait_until(page, lambda: scripts and (early := page.evaluate(LEFT)) and all(early.values()) and any(map(REPORTS.search, early)), lambda: str(page.evaluate(LEFT)))
-    # A quick start also remembers the leading goal's own report. Its address names the rota: a newer rota has another.
-    early = {path for path in page.evaluate(LEFT) if REPORTS.search(path) and 'goal_id=' not in path}
+    early = set(filter(REPORTS.search, page.evaluate(LEFT)))
     scripts.pop().continue_()
     # The app has taken over all that comes before the reports, and listens for changes.
     wait_until(page, lambda: held and live and '/api/publications' not in page.evaluate(LEFT), lambda: str(page.evaluate(LEFT)))
     assert early <= set(page.evaluate(LEFT))
     asked.clear()
     return early, held, asked
+
+
+def goals_answers(page):
+    answers = []
+    page.on('response', lambda r: answers.append(r) if GOALS.search(r.url) else None)
+    return answers
+
+
+def of_the_rota_followed(url, answers):
+    """The goal's figure for the rota that the last goals answer names: a publication can make the goals follow another."""
+    return url.replace(match[1], answers[-1].json()['workspace']['id']) if (match := GOAL.search(url)) else url
 
 
 def sections_drawn(page):
@@ -88,6 +101,7 @@ def test_a_first_page_never_uses_what_was_read_before_a_change(browser, live_ser
     at = {'start': '2026-10-20T13:00:00+02:00', 'end': '2026-10-20T16:00:00+02:00'}
     h.publish(h.shift(w, **at, people=[{'person_id': h.seed['people'][0], **at}])['workspace'])
     context, page = sign_in(browser, live_server, 'coordinator')
+    answers = goals_answers(page)
     try:
         early, held, asked = slow_fairness(page)
         if since == 'published elsewhere':
@@ -98,17 +112,21 @@ def test_a_first_page_never_uses_what_was_read_before_a_change(browser, live_ser
                                                          'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-05T00:00:00+02:00'}])
         elif since == 'too old':
             page.evaluate('() => {for (const r of rotaEarly.replies.values()) r.at -= 60000;}')
-        # The last route taken away ends interception, and Playwright then reports none of the requests just going out:
-        # both stay until the page's own requests are counted.
-        page.route(PUBLICATIONS, lambda route: route.continue_())
         for route in held:
             route.continue_()
-        expect_loaded(page, 'insights')
-        sections_drawn(page)
-        again = early & {url.removeprefix(live_server) for url in asked}  # the page may also ask for what was not read early
-        assert again == (set() if since == 'nothing' else early)
         page.unroute(PUBLICATIONS)
         page.unroute(bundle_file('app.js'))
+        expect_loaded(page, 'insights')
+        sections_drawn(page)
+        if since != 'nothing':
+            early = {of_the_rota_followed(url, answers) for url in early}
+        again = early & {url.removeprefix(live_server) for url in asked}  # the page may also ask for what was not read early
+        if since == 'nothing':
+            # The goal's figure waits for the goals, and what was read ahead ends with the first drawing (app.ts boot): it
+            # is asked for a second time unless that drawing was slow.
+            assert not [url for url in again if not GOAL.search(url)], again
+        else:
+            assert again == early
         shown = page.locator('#main').inner_text()
         page.reload()
         expect_loaded(page, 'insights')

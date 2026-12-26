@@ -712,7 +712,8 @@ def ranked_report(data, shifts, policies, raw_policies, add, check, *, proof=Non
         from .generation import keep_assignment
         from .weekly_rounds import launch_proof_snapshot, launch_scope
         options = GenerationOptions.model_validate(data.get('generation_options') or {})
-        snapshot = {k: v for k, v in data.items() if not k.startswith('_') or k in COVER_AUTHORITY_KEYS}
+        snapshot = {k: v for k, v in data.items()
+                    if not k.startswith('_') or k in (*COVER_AUTHORITY_KEYS, '_draft_type_safety')}
         snapshot['policies'] = (list(data['_overtime_originals'].values()) if '_overtime_originals' in data
                                 else raw_policies)
         # A chosen selection is proved within what its launch could change, its kept assignments fixed.

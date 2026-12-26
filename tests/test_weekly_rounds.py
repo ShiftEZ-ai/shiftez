@@ -107,6 +107,19 @@ def test_an_older_draft_is_spread_by_the_supervision_of_today(supervision, befor
     old = generate(data, 5, deterministic=True)
     spread = [sorted(len(cell['links']) for cell in result['validation']['weekly_rounds']['supervisors']) for result in (old, new)]
     assert old['status'] == new['status'] and spread == [[1, 2, 2]] * 2
+    candidate = feasible(data, old)
+    checked = evaluate(candidate)
+    assert checked['weekly_rounds']['decision'] == 'proven'
+    assert checked['valid']
+    if before == {'trainees_per_supervisor': 4}:
+        supervisors = [p['person_id'] for p in candidate['shifts'][0]['participants']
+                       if p['participation'] == 'supervisor']
+        for duty in candidate['shifts']:
+            for participant in duty['participants']:
+                if participant['participation'] == 'trainee':
+                    participant['supervisor_person_id'] = supervisors[0]
+        refused = evaluate(candidate)
+        assert not refused['valid']
 
 
 def test_prior_locked_duty_outside_focus_and_distinct_trainees(supervision):

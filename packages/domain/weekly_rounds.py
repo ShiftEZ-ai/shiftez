@@ -647,7 +647,8 @@ def round_report(data, shifts, rules, raw_policies, add, check, *, proof=None, b
             matches = all(proof.get(key, 0) == observed.get(key, 0) for key in proof.keys() | observed.keys())
             decision, reason = ('proven', 'OPTIMAL') if matches else ('unverified', 'changed_links')
         else:
-            snapshot = {k: v for k, v in data.items() if not k.startswith('_') or k in COVER_AUTHORITY_KEYS}
+            snapshot = {k: v for k, v in data.items()
+                        if not k.startswith('_') or k in (*COVER_AUTHORITY_KEYS, '_draft_type_safety')}
             snapshot['policies'] = raw_policies
             snapshot['_round_breaches'] = breaches
             if '_overtime_originals' in data:

@@ -15,7 +15,7 @@ import pytest
 from packages.contracts.schemas import RANKED_TURNS, PolicyDefinition
 from packages.domain.quotas import quota_context_bounds
 from packages.domain.ranked_turns import requires_ranked_solver
-from packages.domain.validation import evaluate
+from packages.domain.validation import evaluate, prepare_draft_type_safety
 from packages.domain.weekly_rounds import verified_rounds
 from tests.golden_checks import place
 from tests.test_ranked_turns_solver import named, ranked_rule, saved_links, supervision, three_duties  # noqa: F401
@@ -46,6 +46,34 @@ def one_seat(supervision, *, lead=False):
 def decision(check):
     report = check['ranked_turns']
     return report['decision'], report['reason']
+
+
+def test_an_older_draft_keeps_ranked_proof_on_stricter_duty_type_safety(supervision, monkeypatch):
+    data, duty, a, _ = one_seat(supervision)
+    place(data, duty['id'], [a])
+    issued = deepcopy(duty['type_snapshot']['definition'])
+    issued['requirements'][0].update(minimum=1, maximum=2)
+    current = deepcopy(issued)
+    current['requirements'][0]['maximum'] = 1
+    duty['type_snapshot']['definition'] = issued
+    typ = data['types'][duty['assignment_type_id']]
+    typ['definition'] = current
+    typ['revision'] = duty['type_revision'] + 1
+    data['_draft_type_safety'] = prepare_draft_type_safety(data, data['shifts'])
+
+    from packages.domain import ranked_turns
+    captured = {}
+    original_prove = ranked_turns._prove
+
+    def capture(snapshot, *args):
+        captured['snapshot'] = snapshot
+        return original_prove(snapshot, *args)
+
+    monkeypatch.setattr(ranked_turns, '_prove', capture)
+    check = evaluate(data)
+    assert decision(check) == ('proven', 'OPTIMAL')
+    assert check['valid']
+    assert captured['snapshot']['_draft_type_safety'] == data['_draft_type_safety']
 
 
 def test_a_booked_lead_flag_never_hides_a_better_order(supervision):

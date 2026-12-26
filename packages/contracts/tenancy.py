@@ -45,7 +45,7 @@ Data split
   and the organisation rows its capture holds.
 - Every new table, stored format, cache namespace and job payload declares its owner in this module.
 
-Placement target
+Placement target (not all of it is in place: see Enforced today)
 - Default: one pooled PostgreSQL database. Every organisation-owned table carries organisation_id NOT NULL. Foreign
   keys between organisation-owned tables are composite (organisation_id, parent id), so no row can point into
   another organisation. Keys that customers choose (codes, slugs, names) are unique per organisation.
@@ -54,6 +54,23 @@ Placement target
   BYPASSRLS; migrations run as a separate owner role.
 - A customer who needs stronger isolation gets a dedicated deployment of the same build with its own database and
   one organisation; the code path is the same.
+
+Enforced today
+- The application's organisation and department filters are the boundary for most tables.
+- Forced row security is on only for the tables in ROW_SECURITY_ENFORCED. The tables in ROW_SECURITY_DORMANT
+  (rotas, publications and their duties) have policies that do nothing: row security is not switched on.
+- Only a few child tables carry a composite organisation or department foreign key. Most name their parent by id.
+- Policies bind neither superusers nor BYPASSRLS roles. Forced policies do bind the role that owns the tables:
+  without an organisation named, a migration or host command reads no row of an enforced table and cannot write one.
+  pg_dump refuses to dump such a table unless its role is a superuser or has BYPASSRLS.
+
+Next boundary: switch on the five dormant tables together, in one migration. Before it lands:
+- every API, worker and host-command path of the release already in production names the organisation before it
+  reads or writes them, because that release keeps running during the update and after a rollback;
+- the backup and restore roles can still read them in full;
+- publications gain a department composite key, after every stored row is checked;
+- the no-context, wrong-context and right-context tests pass under the production-shaped roles.
+Other tables and composite keys follow in later slices.
 
 Locks, counters and caches
 - The planned write lock is per department and per workspace rather than one global lock. Its key carries the
@@ -97,6 +114,18 @@ class Table:
 DIRECT = Owner("organisation", scope="organisation_id")
 DEPARTMENT = via("department_id", "departments")
 WORKSPACE = via("workspace_id", "workspaces")
+
+# Row security as the migrations leave it on PostgreSQL. Each table has the organisation_owner policy.
+ROW_SECURITY_ENFORCED = (
+    "organisation_feature_flags", "organisation_settings", "person_test_classifications", "publication_rules",
+    "workspace_baseline_dependencies", "workspace_baseline_manifests",
+)
+ROW_SECURITY_DORMANT = ("assignments", "publication_people", "publications", "shifts", "workspaces")
+# A migration that adds or changes a policy or row security is listed here, with the two lists above updated to match.
+ROW_SECURITY_MIGRATIONS = (
+    "0170_published_rota_ownership", "0173_person_test_classification", "0176_organisation_feature_flags",
+    "0177_workspace_baseline_manifest", "0178_publication_rules", "0181_organisation_settings",
+)
 
 TABLES = {
     "absence_report_settings": Table(DEPARTMENT),

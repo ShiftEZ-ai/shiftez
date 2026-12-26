@@ -14,7 +14,7 @@ ShiftEZ is built to support any organisation across sectors—including clinical
 ## Core Safety & Architecture
 
 - **Mandatory safety rules** — Safety rule kinds in `ALWAYS_MANDATORY_KINDS` (including clinical duty-run rest and consecutive duty limits) are strictly enforced as hard constraints and can never be weakened to advisory.
-- **Strict multi-tenant isolation** — Organisations are isolated tenants backed by per-transaction tenant scoping, composite tenant foreign keys, and PostgreSQL row-level security (`packages/contracts/tenancy.py`).
+- **Organisation isolation** — Organisations are separate tenants. The application scopes every request and job to one of them. PostgreSQL row-level security and composite tenant foreign keys back this on only some tables so far; `packages/contracts/tenancy.py` lists what the database enforces.
 - **Append-only migrations** — Schema changes follow expand/contract discipline using Alembic (`migrations/`), protecting live production data during upgrades.
 - **Single-source contracts** — Python schemas in `packages/contracts/schemas.py` generate the TypeScript types in `apps/web/src/generated.ts` with zero runtime frontend CDN or npm dependencies.
 
@@ -113,7 +113,7 @@ PostgreSQL integration tests (`-m postgres`) create and drop databases, schemas 
 
 A hardened production Compose definition is provided in [infra/compose.yml](infra/compose.yml), running:
 
-- `db` — PostgreSQL. Create the roles `rota_migrator`, `rota_app` and `rota_worker` yourself, and apply the grants in `infra/database-roles.sql` after every migration
+- `db` — PostgreSQL. Create the roles `rota_migrator`, `rota_app` and `rota_worker` yourself, and apply the grants in `infra/database-roles.sql` after every migration. Back up, and run restore drills, with a role that is a superuser or has `BYPASSRLS` (never the API or worker login): `pg_dump` refuses row-secured tables to any other role
 - `api` — FastAPI application (`apps.api.main:app`), plus optional `api-next` (`swap` profile) for rolling restarts
 - `worker` — Background scheduling and notification worker (`apps.worker.main`)
 - `migration` — One-shot migration runner (`ops` profile). By default it only checks (`check-migrations`); run it with `python scripts/manage.py migrate` to upgrade

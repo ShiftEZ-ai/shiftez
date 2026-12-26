@@ -43,7 +43,7 @@ Define every shared concept once across backend and frontend—never duplicate d
    Tests: `tests/test_mandatory_safety_rules.py`, `tests/test_mandatory_duty_runs.py`, `tests/test_cp_sat_generation.py`, `tests/test_golden_scenarios.py`.
 
 2. **Strict multi-tenant organisation isolation.**
-   Every tenant-owned record belongs to one organisation, scoped per transaction via the tenant context and protected by composite foreign keys and PostgreSQL row-level security. Follow `packages/contracts/tenancy.py` and declare ownership for every new table, cache namespace, and job payload.
+   Every tenant-owned record belongs to one organisation, scoped per transaction via the tenant context. The database backstop is partial: forced row security and composite foreign keys cover only some tables, so never leave a scope filter out because the database will catch it. Follow `packages/contracts/tenancy.py` (what is enforced today, and the next step) and declare ownership for every new table, cache namespace, and job payload.
    Tests: `tests/test_organisation_isolation.py`, `python -m scripts.check_tenancy`.
 
 3. **Append-only, expand/contract migrations.**

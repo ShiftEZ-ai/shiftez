@@ -280,8 +280,22 @@ def check_web(path, source):
     return found
 
 
+def check_row_security(migrations):
+    """Compare the row security lists with the migration sources; the PostgreSQL test compares them with a database."""
+    exact("row security migrations", (name for name, source in migrations.items()
+          if re.search(r"ROW\s+LEVEL\s+SECURITY|(CREATE|ALTER|DROP)\s+POLICY", source, re.I)), t.ROW_SECURITY_MIGRATIONS)
+    listed = (*t.ROW_SECURITY_ENFORCED, *t.ROW_SECURITY_DORMANT)
+    if len(set(listed)) != len(listed):
+        raise ValueError("row security: a table is listed twice in tenancy.py")
+    for name in listed:
+        if name not in t.TABLES or t.TABLES[name].owner.kind != "organisation":
+            raise ValueError(f"row security: {name} is not an organisation-owned table in tenancy.py")
+
+
 def check_repository():
     check_tables(Base.metadata.tables, t.TABLES)
+    check_row_security({path.stem: path.read_text(encoding="utf-8")
+                        for path in Path("migrations/versions").glob("*.py")})
     created, found = set(), set()
     for path in Path("migrations/versions").rglob("*.py"):
         created.update(check_migration(path.read_text(encoding="utf-8")))

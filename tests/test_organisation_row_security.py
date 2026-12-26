@@ -1,23 +1,28 @@
 """Database ownership of published rotas: organisation context and row policies.
 
 The PostgreSQL checks run under the production-shaped application and worker roles of a disposable database. They
-enable and force row security on the slice themselves, as the later activation migration will.
+enable and force row security on the slice themselves, as the later activation migration will. The last two check what
+the migrations alone enforce today.
 """
 from contextlib import closing
 import json
 from datetime import date
 import importlib
+import os
+import secrets
 import uuid
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
+from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
 
 from apps.api import models as m
 from apps.api.auth import PASSWORDS
 from apps.api.db import OrganisationContextError, bind_organisation, make_engine, retry_write, transaction
 from apps.api.settings import Settings
+from packages.contracts import tenancy
 from .conftest import TEST_PASSWORD
 from .test_agent_transport import call, install_grant
 from .test_organisation_isolation import OTHER, second_organisation
@@ -338,3 +343,63 @@ def test_published_rotas_under_row_security_with_production_shaped_roles(owned):
     calendar_feed_reads_its_own_organisations_published_rota(h, first, second)
     agent_tool_reads_its_own_organisations_published_rota(h, first, second)
     worker_finishes_each_organisations_jobs(h, first, second)
+
+
+@pytest.mark.postgres
+def test_the_migrated_database_has_the_row_security_the_contract_lists(pg):
+    with pg.app.state.engine.connect() as db:
+        rows = db.execute(text(
+            "SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity, "
+            "ARRAY(SELECT p.polname::text FROM pg_policy p WHERE p.polrelid = c.oid) "
+            "FROM pg_class c WHERE c.relnamespace = current_schema()::regnamespace AND c.relkind IN ('r', 'p')")).all()
+    secured = {name: (enabled, forced, policies) for name, enabled, forced, policies in rows
+               if enabled or forced or policies}
+    assert secured == {
+        **dict.fromkeys(tenancy.ROW_SECURITY_ENFORCED, (True, True, ["organisation_owner"])),
+        **dict.fromkeys(tenancy.ROW_SECURITY_DORMANT, (False, False, ["organisation_owner"]))}
+
+
+@pytest.fixture
+def table_owner(pg):
+    """A role like rota_migrator: it owns an enforced table and is neither superuser nor BYPASSRLS."""
+    if os.getenv("ROTA_ALLOW_TEST_ROLES") != "yes":
+        pytest.fail("ROTA_ALLOW_TEST_ROLES=yes is required: this creates and drops one random test-only role")
+    engine, name, password = pg.app.state.engine, "rota_migrator_" + uuid.uuid4().hex, secrets.token_hex(32)
+    with engine.begin() as db:
+        schema, owner = db.execute(text("SELECT current_schema(), current_user")).one()
+        db.execute(text("SELECT set_config('rota.test_role_password', :secret, true)"), {"secret": password})
+        db.execute(text(f"CREATE ROLE {name} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"))
+        db.execute(text(f"DO $$ BEGIN EXECUTE format('ALTER ROLE %I PASSWORD %L', '{name}', "
+                        "current_setting('rota.test_role_password')); END $$"))
+        db.execute(text(f"GRANT USAGE, CREATE ON SCHEMA {schema} TO {name}"))
+        db.execute(text(f"ALTER TABLE organisation_settings OWNER TO {name}"))
+    url = make_url(pg.settings.database_url).set(username=name, password=password)
+    role = make_engine(url.render_as_string(hide_password=False))
+    try:
+        yield role
+    finally:
+        role.dispose()
+        with engine.begin() as db:
+            db.execute(text(f'REASSIGN OWNED BY {name} TO "{owner}"'))
+            db.execute(text(f"DROP OWNED BY {name}"))
+            db.execute(text(f"DROP ROLE {name}"))
+
+
+@pytest.mark.postgres
+def test_forced_row_security_also_binds_the_table_owner(pg, table_owner):
+    organisation_id = pg.seed["organisation_id"]
+    insert = text("INSERT INTO organisation_settings (id, revision, created_at, organisation_id) "
+                  "VALUES (:id, 1, now(), :organisation)")
+    values = {"id": str(uuid.uuid4()), "organisation": organisation_id}
+    count = text("SELECT count(*) FROM organisation_settings")
+    with transaction(table_owner) as db:
+        denied(db, insert.text, values)
+        bind_organisation(db, organisation_id)
+        db.execute(insert, values)
+        assert db.scalar(count) == 1
+    with table_owner.connect() as db:
+        assert db.scalar(count) == 0  # Stored, and silently absent: a backfill here would find nothing to do.
+    with pytest.raises(DBAPIError) as error, table_owner.begin() as db:
+        db.exec_driver_sql("SET LOCAL row_security = off")  # What pg_dump sets, so its backup fails.
+        db.execute(count)
+    assert error.value.orig.sqlstate == "42501"

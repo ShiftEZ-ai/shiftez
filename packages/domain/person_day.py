@@ -165,6 +165,7 @@ def night_duty(data, copy, person_id, duties):
     zone = data['organisation']['timezone']
     commitment = _commitment(copy)
     restriction = _without_leave(copy) if copy['definition']['rule']['kind'] == 'restriction' else None
+    counted = {}  # the periods by the days that a duty touches: many duties of one night touch the same
     for duty in duties:
         start, end = duty['start'], duty['end']
         if not _in_period(copy['definition']['rule'], start, end, zone) or commitment and not within_dates(copy, start, end, zone):
@@ -173,7 +174,10 @@ def night_duty(data, copy, person_id, duties):
             data, copy['definition']['scope'], person_id, copy['department_id'], start, end,
             duty['assignment_type_id'], commitment)
         try:
-            periods = counted_periods(data, copy, person_id, start, end) if commitment else ()
+            days = tuple(at.astimezone(zone_info(zone)).date() for at in (start, end - timedelta(microseconds=1)))
+            if commitment and days not in counted:
+                counted[days] = counted_periods(data, copy, person_id, start, end)
+            periods = counted.get(days, ())
             for session in sessions if periods or not commitment else ():
                 # Whom a commitment counts a duty for is the count's own question: a maximum also takes what they are when it starts.
                 if session_contributes(data, periods, person_id, session, start, end) if commitment else (

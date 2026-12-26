@@ -3645,7 +3645,14 @@ export type LiveChange = {
   "validation"?: Record<string, unknown> | null;
   "health"?: Record<string, unknown> | null;
   "fix_list_delta"?: Record<string, unknown> | null;
+  "edit"?: LiveEdit | null;
   "command"?: string | null;
+};
+
+export type LiveEdit = {
+  "base_revision": number;
+  "revision": number;
+  "shift_ids": Array<string>;
 };
 
 export type LivePulse = {
@@ -8851,7 +8858,7 @@ export type WorkspaceMergePreviewInput = {
 export type WorkspacePartPage = {
   "workspace_id": string;
   "revision": number;
-  "part": "shifts" | "validation";
+  "part": "shifts" | "validation" | "edit";
   "start": string;
   "end": string;
   "items": Array<Record<string, unknown>>;
@@ -8863,10 +8870,13 @@ export type WorkspacePartPage = {
   "coverage_total": number;
   "coverage_has_more": boolean;
   "wishes"?: Array<Record<string, unknown>>;
+  "shift_ids"?: Array<string> | null;
+  "findings"?: Array<Record<string, unknown>> | null;
+  "detail"?: WorkspaceCompactDetail | null;
 };
 
 export type WorkspacePartQuery = {
-  "part": "shifts" | "validation";
+  "part": "shifts" | "validation" | "edit";
   "start": string;
   "end": string;
   "limit"?: number | null;
@@ -8886,6 +8896,8 @@ export type WorkspaceUndoInput = {
 export const APP_VERSION = "0.1.6";
 export type WorkspaceDetailView = "full" | "compact" | "schedule";
 export const SCHEDULE_DETAIL_FIELDS = {"session": ["series_snapshot", "series_revision", "series_modified", "series_id", "occurrence_on", "lineage_id", "template_skipped", "closure_reason", "created_at", "workspace_id"], "participant": ["created_at", "source", "source_actor_id", "source_run_id", "source_at", "shift_id", "revision"], "coverage": ["availability_basis"], "check": ["_person_parts", "_session_parts", "fix_list_context", "fix_list_state", "fix_list_delta", "input_manifest", "score_dependencies", "diagnostic_version", "goals", "weekly_rounds", "ranked_turns"]} as const;
+export const LIVE_EDIT_SESSIONS = 50;
+export type WorkspacePart = WorkspacePartPage['part'];
 export const ROLE_NAMES = ["staff", "coordinator", "approver", "credentialer", "admin", "auditor", "programme_lead", "operator", "installation_admin"] as const;
 export type JobCurrency = "current" | "revalidation_required" | "unknown" | "preparing" | "superseded";
 export const RUN_SUPERSEDED = "RUN_SUPERSEDED" as const;

@@ -358,6 +358,7 @@ def _people(db, actor, data, start, end, person_ids, q, collection_filter, led, 
 
 def _evaluate_rota_eligibility(data, person_ids):
     """Evaluate each requested person against the rota's own active sessions once per qualification key."""
+    person_ids = tuple(dict.fromkeys(person_ids))
     focus_ids = set(data.get("focus_ids", ()))
     sessions = [shift for shift in data.get("shifts", ())
                 if shift["id"] in focus_ids and not inactive(shift)]
@@ -371,16 +372,25 @@ def _evaluate_rota_eligibility(data, person_ids):
                "_capabilities_cache": data.get("_capabilities_cache") or {}}
     prepared = [(shift, aware(shift["start"]), aware(shift["end"]), effective_type_definition(context, shift))
                 for shift in sessions]
-    for person_id in person_ids:
-        seen = set()
-        for shift, start, end, definition in prepared:
-            signature = _qualification_key(context, person_id, shift, definition, start, end)
-            if signature in seen:
-                continue
-            seen.add(signature)
+    # The person-independent tail of the canonical key identifies sessions with identical qualification rules and
+    # dates.  Evaluate each remaining person once per such bucket instead of repeating the same work for every duty.
+    # Insertion order retains the old first-success semantics for each person.
+    buckets = {}
+    for shift, start, end, definition in prepared:
+        supervision = definition.get("supervision") or {}
+        signature = (_qualification_key(context, None, shift, definition, start, end)[1:],
+                     tuple(definition.get("required_programme_ids") or ()),
+                     tuple(shift.get("required_programme_ids") or ()),
+                     tuple(supervision.get("trainee_category_ids") or ()))
+        buckets.setdefault(signature, (shift, start, end, definition))
+    remaining = set(person_ids)
+    for shift, start, end, definition in buckets.values():
+        for person_id in tuple(remaining):
             if qualified(context, person_id, shift, definition, start, end):
                 result[person_id] = True
-                break
+                remaining.remove(person_id)
+        if not remaining:
+            break
     return result, len(sessions)
 
 

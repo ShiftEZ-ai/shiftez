@@ -879,7 +879,9 @@ def test_publish_refusals_keep_human_approval_and_notify_coordinators(request, d
     h = request.getfixturevalue(database)
     result, source = agree(h)
     approve = reviews.approve_step
-    expired = m.now() + timedelta(days=1, seconds=1)
+    expired = min(aware(shift["start"]) for shift in source["shifts"]) + timedelta(seconds=1)
+    # Days later by this clock the worker would also remove the sign-ins that this test reads with.
+    monkeypatch.setattr("apps.worker.main.prune_security_state", lambda _engine, **_settings: 0)
     def change_after_review(db, actor, workspace, value, **kwargs):
         complete = approve(db, actor, workspace, value, **kwargs)
         if change == "expiry":
@@ -916,8 +918,12 @@ def test_publish_refusals_keep_human_approval_and_notify_coordinators(request, d
         if not process_one(h.app.state.engine):
             break
     notes = h.get("coordinator", "/api/notifications")["notifications"]
-    assert any(n["title"] == "Swap needs coordinator attention" and "approved but could not be published" in n["message"]
-               for n in notes)
+    refusals = [n for n in notes if n["title"] == "Swap needs coordinator attention"]
+    if change == "expiry":  # the swap is over before the worker sends anything: only its end is news
+        ended, = [n for n in notes if n["title"] == "A swap ended"]
+        assert "It was not approved and published before its first duty began." in ended["message"] and refusals == []
+    else:
+        assert any("approved but could not be published" in n["message"] for n in refusals)
 
 
 @pytest.mark.parametrize("database", ["h", pytest.param("pg", marks=pytest.mark.postgres)])

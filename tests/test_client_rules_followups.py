@@ -184,6 +184,56 @@ def test_negated_scope_and_long_exclusion_headings(client_modules):
     }
 
 
+def test_rule_sentence_keeps_every_complex_scope_condition(client_modules):
+    got = _run_node(
+        client_modules,
+        """
+        const name = (kind, id) => ({s1:'Clinic North',s2:'Clinic South',s3:'Day or Night',r1:'R1',r2:'R2',l1:'Building A',l2:'Room East'}[id] || id);
+        const scope = conditions => ({conditions,weekdays:[1],start_time:'08:00',end_time:'12:00'});
+        const cases = {
+          is_not_rank: {match:'all',conditions:[
+            {field:'service_ids',op:'any',values:['s1']},
+            {field:'category_ids',op:'is_not',values:['r1']},
+          ]},
+          clinics_or: {match:'any',conditions:[
+            {field:'service_ids',op:'any',values:['s1']},
+            {field:'service_ids',op:'any',values:['s2']},
+          ]},
+          nested_group: {match:'all',conditions:[
+            {match:'any',conditions:[
+              {field:'service_ids',op:'any',values:['s1']},
+              {field:'service_ids',op:'any',values:['s2']},
+            ]},
+            {field:'location_ids',op:'any',values:['l1']},
+            {field:'category_ids',op:'any',values:['r2']},
+          ]},
+          punctuation_in_name: {match:'all',conditions:[
+            {field:'service_ids',op:'is_not',values:['s3']},
+            {field:'location_ids',op:'any',values:['l2']},
+          ]},
+        };
+        const rule = {kind:'restriction',weekdays:[1],start_time:'08:00',end_time:'12:00'};
+        console.log(JSON.stringify(Object.fromEntries(Object.entries(cases).map(([key, conditions]) => {
+          const full = scope(conditions);
+          return [key, {sentence:view.ruleSentence(rule,{scope:full},name), where:view.whereShort(full,rule,name)}];
+        }))));
+        """,
+    )
+    for value in got.values():
+        assert '08:00–12:00' in value['sentence']
+        assert '08:00–12:00' in value['where']
+    assert 'Clinic North' in got['is_not_rank']['sentence']
+    assert 'R1' in got['is_not_rank']['sentence']
+    assert 'Clinic North' in got['clinics_or']['sentence']
+    assert 'Clinic South' in got['clinics_or']['sentence']
+    assert 'Clinic North' in got['nested_group']['sentence']
+    assert 'Clinic South' in got['nested_group']['sentence']
+    assert 'Building A' in got['nested_group']['sentence']
+    assert 'R2' in got['nested_group']['sentence']
+    assert 'Day or Night' in got['punctuation_in_name']['sentence']
+    assert 'Room East' in got['punctuation_in_name']['sentence']
+
+
 def test_line_facets_keep_positive_groups_and_whole_exclusion_labels(client_modules):
     got = _run_node(
         client_modules,

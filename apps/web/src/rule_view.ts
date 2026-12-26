@@ -234,7 +234,7 @@ function simpleScope(scope:Row):Map<string,string[]>|null{
   const tree=scopeAsConditions(scope||{}),out=new Map<string,string[]>();
   if(!tree)return out;
   if(tree.match==='any'&&tree.conditions.length>1)return null;
-  for(const c of tree.conditions){if('conditions' in c||c.op==='none'||c.value!=null||c.op==='empty'||c.op==='not_empty')return null;out.set(c.field,[...(out.get(c.field)||[]),...c.values]);}
+  for(const c of tree.conditions){if('conditions' in c||(c.op||'any')!=='any'||c.value!=null||!c.values?.length)return null;out.set(c.field,[...(out.get(c.field)||[]),...c.values]);}
   return out;
 }
 /** One value in words. A tag is stored by its id (older rules: by its name) and has no record kind of its own. */
@@ -245,7 +245,7 @@ const names=(name:Name,field:string,ids:string[])=>ids.map(v=>valueName(name,fie
 export function whoShort(scope:Row,name:Name,shown=2):string{
   const parts=simpleScope(scope);
   if(!parts){const tree=scopeAsConditions(scope||{});
-    return conditionsText({match:tree!.match,conditions:tree!.conditions.filter(c=>'conditions' in c||PERSON(c.field))},(f,v)=>valueName(name,f,v))||'Everyone';}
+    return (tree&&conditionsText(tree,(f,v)=>valueName(name,f,v)))||'Everyone';}
   const all=[...parts].filter(([f])=>PERSON(f)).flatMap(([f,ids])=>names(name,f,ids));
   return !all.length?'Everyone':all.length>shown?`${all.slice(0,shown).join(', ')} +${all.length-shown}`:all.join(', ');
 }
@@ -254,19 +254,23 @@ const few=(xs:string[],all=false)=>xs.length<3?xs.join(' & '):all?`${xs.slice(0,
 /** Who and where a rule's scope names, for its sentence: "people with rank R1 & R2", any other limit on people in
  *  brackets ("people (Cardiology)"), never a bare "people" for a rule about some of them; and its duty types, clinics or
  *  locations ("on Day shift at Physical UCC & Virtual UCC"). `short`: more than two names are counted. */
-function scopeWords(scope:Row|undefined,name:Name,short=false):{who:(n:unknown)=>string;where:string}{
+function scopeWords(scope:Row|undefined,name:Name,short=false):{who:(n:unknown)=>string;where:string;complex:boolean}{
   const tree=scope?scopeAsConditions(scope):null,parts=scope?simpleScope(scope):null,person=(n:unknown)=>Number(n)===1?'person':'people';
-  if(!tree)return {who:person,where:''};
+  if(!tree)return {who:person,where:'',complex:false};
   const of=(f:string)=>names(name,f,parts?.get(f)||[]);
-  // Conditions too complex for one place phrase are told whole; else only those about people.
-  const about=parts?tree.conditions.filter(c=>'conditions' in c||PERSON(c.field)):tree.conditions;
+  // Conditions beyond plain "is any of" are kept together, so their people, clinics and places stay visible.
+  if(!parts){
+    const full=conditionsText(tree,(f,v)=>valueName(name,f,v));
+    return {who:person,where:full?`(${full})`:'',complex:true};
+  }
+  const about=tree.conditions.filter(c=>'conditions' in c||PERSON(c.field));
   const one=about.length===1&&!('conditions' in about[0])?about[0]:null;
   // A rank's name is never made into a noun or a plural.
   const who=!about.length?'':parts&&one?.field==='category_ids'&&(one.op!=='all'||one.values.length===1)?` with rank ${few(of('category_ids'),!short)}`
     :` (${(short?conditionsSummary:conditionsText)({match:tree.match,conditions:about},(f,v)=>valueName(name,f,v))})`;
   const types=of('assignment_type_ids'),clinics=of('service_ids'),places=of('location_ids');
   return {who:n=>person(n)+who,
-    where:[types.length?`on ${few(types,!short)}`:'',clinics.length?`at ${few(clinics,!short)}`:places.length?`in ${few(places,!short)}`:''].filter(Boolean).join(' ')};
+    where:[types.length?`on ${few(types,!short)}`:'',clinics.length?`at ${few(clinics,!short)}`:places.length?`in ${few(places,!short)}`:''].filter(Boolean).join(' '),complex:false};
 }
 /** Where and on which days a rule's scope counts, short ("at Pediatrics & Virtual · Thu, Fri"); '' for everywhere, every day. */
 export function whereWhen(scope:Row|undefined,name:Name):string{
@@ -291,7 +295,7 @@ const WHERE_IN_SENTENCE=['minimum_cover','maximum_participants','restriction','a
  *  ("1–2") when lines differ. How it counts in detail is in ruleDetails. `definition` gives the scope and the lines.
  *  Every name is told; `short` only where the whole list stands beside it (the Rules row's Who column). */
 export function ruleSentence(rule:Row,definition:Row|undefined,name:Name,short=false):string{
-  const {who,where}=scopeWords(definition?.scope,name,short),at=where?' '+where:'';
+  const {who,where,complex}=scopeWords(definition?.scope,name,short),at=where?' '+where:'';
   const types=(ids:string[]=[])=>few(ids.map(id=>name('assignment_types',id)));
   const ranks=(ids:string[]=[])=>ids.map(id=>name('categories',id)).join(', ');
   switch(rule.kind){
@@ -303,7 +307,7 @@ export function ruleSentence(rule:Row,definition:Row|undefined,name:Name,short=f
     case 'max_consecutive_duty_days':{const on=rule.assignment_type_ids?.length?types(rule.assignment_type_ids):'';
       return isZero(rule.maximum)?`No ${on?`${on} duties`:'duties'}.`:`At most ${plural(rule.maximum,'day')} in a row${on?` on ${on}`:''}.`;}
     case 'max_consecutive_weekends':return isZero(rule.maximum)?'No weekends worked.':`At most ${plural(rule.maximum,'weekend')} in a row.`;
-    case 'minimum_cover':return `At least ${rule.minimum} ${who(rule.minimum)}${where?at+(rule.aggregation==='service_group'?' together':''):' per session'}.`;
+    case 'minimum_cover':return `At least ${rule.minimum} ${who(rule.minimum)}${where?at+(rule.aggregation==='service_group'?' together':complex?' per session':''):' per session'}.`;
     case 'maximum_participants':{const per=rule.aggregation==='service'?'per clinic at a time':'per session';
       return isZero(rule.maximum)?`${rule.overflow_maximum?'Normally no':'No'} ${who(0)}${at} ${per}.`:`${rule.overflow_maximum?'Normally at most':'At most'} ${rule.maximum} ${who(rule.maximum)}${at} ${per}.`;}
     case 'supervision_limit':return rule.mode==='allowed_ranks'?`Supervisors supervise only ${ranks(rule.trainee_category_ids)||'no ranks'}.`
@@ -377,6 +381,13 @@ export function ruleDetails(rule:Row,zone:string):string[]{
 /** Which sessions, short: "Physical UCC, Virtual UCC, together · Day shift · Sun–Thu · 08:00–16:00". */
 export function whereShort(scope:Row,rule:Row,name:Name):string{
   // The rule's sentence already names its clinics and duty types: not again.
+  const tree=scopeAsConditions(scope||{}),complex=simpleScope(scope)===null;
+  if(complex&&tree){
+    const full=conditionsText(tree,(f,v)=>valueName(name,f,v));
+    const days=scope?.weekdays&&scope.weekdays.length<7?daysWords(scope.weekdays,true):'';
+    const hours=(scope?.start_time||'00:00')!=='00:00'||(scope?.end_time||'24:00')!=='24:00'?`${scope.start_time||'00:00'}–${scope.end_time||'24:00'}`:'';
+    return [full?`(${full})`:'',days,hours].filter(Boolean).join(' · ');
+  }
   const parts=WHERE_IN_SENTENCE.includes(rule.kind)?new Map():simpleScope(scope)||new Map(),list=(f:string)=>names(name,f,parts.get(f)||[]).join(', ');
   const days=scope?.weekdays&&scope.weekdays.length<7?daysWords(scope.weekdays,true):'';
   const hours=(scope?.start_time||'00:00')!=='00:00'||(scope?.end_time||'24:00')!=='24:00'?`${scope.start_time||'00:00'}–${scope.end_time||'24:00'}`:'';

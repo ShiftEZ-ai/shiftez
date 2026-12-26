@@ -6,7 +6,7 @@
 import {bidi,el,icon,departmentToday,formatDate,formatDutySpan,refreshHoverCard,openCardTarget,holdsLists,type IconName} from './dom.js';
 import {get,forgetInflight,keptRead,keptAnswers,onSessionReset,type KeptReadOptions} from './api.js';
 import {skeleton} from './loading.js';
-import {sessionPlace} from './schedule_item.js';
+import {sessionPlace} from './session_place.js';
 import {onPersonHover} from './person_label.js';
 import {listFacts,named,tagChips,whoChips,type MainFacts} from './person_chips.js';
 import type {Context} from './forms.js';

@@ -2,10 +2,11 @@ import {el,icon,button,formButton,desktopNotice,withIcon,armed,field,area,select
 import type {Catalogues} from './types.js';
 import {dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {request,instant,onSessionReset,sessionChanged} from './api.js';
-import {dataTable,useSheetLayout,tableAsOf,tableAsOfReady,type Column} from './table_view.js';
+import {dataTable,type SheetLayout,tableAsOf,tableAsOfReady,type Column} from './table_view.js';
 import {type Context} from './forms.js';
 import {skeleton} from './loading.js';
-import {BULK_COLLECTIONS,PERMISSIONS,TABLE_CONDITION_DEFINITIONS} from './generated.js';
+import {PERMISSIONS} from './generated.js';
+import {BULK_COLLECTIONS,TABLE_CONDITION_DEFINITIONS} from './generated_tables.js';
 import {pasteDialog,readValue,LEAVE_IMPORT_NOTE,type AddRows} from './sheet_paste.js';
 import {parseTable,toTable,joinValues} from './table_text.js';
 import {bulkContext,canRead,nounOf,lineSelection,LAST_DAY,editAction} from './bulk.js';
@@ -42,7 +43,7 @@ const groupOf=(key:string)=>{const e=REGISTRY[key],a=editAction(key);
   return a?.governed?'Rules':key==='people'||e.parent_of.people&&!/^(recurring|availability|wishes|sessions)/.test(key)?'People & permissions':e.catalogue&&!e.parent_of.people?'Configuration':'Rota';};
 
 let context:Context|null=null;
-/** The app's context (catalogues for names and choices, roles): set once at start-up and by the Bulk editor. */
+/** The app's context (catalogues for names and choices, roles): set as this module comes (openers.ts sheetCode) and by the Bulk editor. */
 export const setSheetContext=(ctx:Context)=>{context=ctx;};
 const catalogues=():Catalogues=>context?.catalogues||{people:[]};
 const cap=(s:string)=>s.replace(/^./,c=>c.toUpperCase());
@@ -508,7 +509,8 @@ function watchWidth(root:HTMLElement,fit:()=>void){
   if(!widthWatched){widthWatched=true;phoneQuery.addEventListener('change',()=>{for(const [r,f] of sheets)if(r.isConnected)f();else sheets.delete(r);});}
 }
 
-useSheetLayout(o=>sheetGrid({collection:o.collection,table:o.table,rows:o.rows,refresh:o.refresh,columns:(o as {columns?:string[]}).columns,group:o.group,sort:o.sort,onStatus:o.onStatus}));
+/** The Sheet layout of a list (table_view.ts). */
+export const sheetLayout:SheetLayout=o=>sheetGrid({collection:o.collection,table:o.table,rows:o.rows,refresh:o.refresh,columns:(o as {columns?:string[]}).columns,group:o.group,sort:o.sort,onStatus:o.onStatus});
 
 // ---- System › Bulk editor ----
 async function sheetRows(collection:string,as_of:string,offset=0,limit=5000){

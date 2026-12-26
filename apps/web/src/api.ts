@@ -1,7 +1,7 @@
 import type {Me,WorkspaceData} from './types.js';
 import {stored,store} from './storage_names.js';
 import type {BulkApply,BulkItem,BulkPreview,BulkPreviewItem,Command,IdentifierResponse,OIDCContinuation,OIDCDepartmentChoice,OIDCDepartmentChoices,OIDCDepartmentSession,LiveScope,LiveChange,CatalogueUpdating,WorkspaceDetailView,WorkspaceUndoInput,UndoEdit} from './generated.js';
-import {BULK_COLLECTIONS,BULK_ITEM_KINDS,AUDIT_ACTION_CATALOGUE,WEB_KEPT_READS,UNAVAILABLE_OUTCOME,GENERATION_TIME_FIELDS,GENERATION_STOP_FIELDS,WISH_PRIORITY_FIELDS,DUTY_REMINDER_EVENT_ID,NOTICE_KINDS_HEADER} from './generated.js';
+import {BULK_ACTION_KINDS,BULK_ITEM_KINDS,AUDIT_ACTION_CATALOGUE,WEB_KEPT_READS,UNAVAILABLE_OUTCOME,GENERATION_TIME_FIELDS,GENERATION_STOP_FIELDS,WISH_PRIORITY_FIELDS,DUTY_REMINDER_EVENT_ID,NOTICE_KINDS_HEADER} from './generated.js';
 import {CONFIG_KINDS} from './config_kinds.js';
 import {plainFindings,refusalText} from './findings.js';
 import {plural,pluralWord} from './dom.js';
@@ -85,12 +85,12 @@ function bulkSession(payload:Record<string,unknown>,index?:number){
   const matches=(item?:BulkItem)=>{
     const collection=String(selection?.collection??source_selection?.collection??item?.payload?.catalogue??common?.catalogue??'');
     if(collection==='sessions')return true;
-    const actions:Record<string,{kind:string}>=(BULK_COLLECTIONS as Record<string,{actions?:Record<string,{kind:string}>}>)[collection]?.actions??{};
+    const actions=BULK_ACTION_KINDS[collection]??{};
     const changesSession=(kind:string|null|undefined,own?:Record<string,unknown>)=>
       !!kind&&!!sessionRecoveryWords(kind,{...common,...item?.payload,...own});
     return changesSession(item?.item_kind||item?.kind||item_kind)
       ||[changes,item?.changes].some(list=>Array.isArray(list)&&list.some(c=>
-        changesSession(c?.item_kind||(c?.action?actions[c.action]?.kind??c.action:null),c?.payload)));
+        changesSession(c?.item_kind||(c?.action?actions[c.action]??c.action:null),c?.payload)));
   };
   return index!==undefined&&items[index]?matches(items[index]):items.length?items.some(matches):matches();
 }

@@ -1,4 +1,5 @@
 import {bidi,keptListFailed,hasAccess,CAPABILITY,capabilityForRole,roleForCapability,departmentToday} from './dom.js';
+import {calendarProtectionPanel,runBulk,openChange,ruleReview} from './openers.js';
 import {readFailed,alive,unavailableNote,reportError} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 /** Requests: leave, unavailability, weekly availability, wishes, swaps and other requests in one list with one status flow
  *. Staff see their own; coordinators and approvers review everyone's, waiting
@@ -12,24 +13,25 @@ import {dateRange,dateList,dateValue,lastDayIncluded,lastIncludedDate} from './d
 import {dataTable,renderMorePager,openFiltered,tableFilters,tableFiltered,tableAsOf,tableSearch,tableSearchOptions,tableSort,tableServerConditions,type RowAction} from './table_view.js';
 import {dockPanel,rowMark,type Dock,type PanelPosition} from './side_panel.js';
 import {editRoles,type BulkAction} from './bulk.js';
-import {runBulk,openChange} from './bulk_change.js';
-import {availabilityFields,availabilityEditForm,calendarProtectionPanel,peopleChoices,catalogueEntryOf,REQUEST_FORM_KINDS,type Context} from './forms.js';
-import {daysText,overtimeCapWords,numbersText,numberLabel,noNumberText,amountWords} from './rule_catalogue.js';
-import {wishData,wishFields,wishesPanel,periodName,rotaWish,wishForRota,ROTA_WISH,wishKindLabel,wishWhenParts} from './wishes.js';
+import {type Context} from './forms.js';
+import {availabilityFields,availabilityEditForm} from './leave_forms.js';
+import {peopleChoices,REQUEST_FORM_KINDS} from './form_facts.js';
+import {wishData,wishFields,wishesPanel,periodName,rotaWish,wishForRota,ROTA_WISH} from './wishes.js';
 import {turnaroundNode,turnaroundWords} from './agenda.js';
-import {swapActions,swapDeclinedBy,swapNext,swapOptions,offerFields,type SwapHistoryEvent} from './governance.js';
+import {swapActions,swapNext,swapOptions,offerFields,type SwapHistoryEvent} from './governance.js';
+import {swapDeclinedBy} from './review_facts.js';
 import {addDays} from './planner_logic.js';
-import {personRef,personName,fullName,fullNameOf} from './person_label.js';
-import {REQUEST_STAGES,REQUEST_TYPES,REQUEST_KIND_WORDS,TERMS,UNLINKED_STAFF,unlinkedCollectionBlocked,isAbsenceReport,requestTypeWord,requestKindWord,type RequestStage,type RequestType} from './terms.js';
-import {REQUEST_SORT_FIELDS,MAX_REQUEST_DECISIONS,type RuleLine,type BalanceGoalPeriod,type RequestListPage as Page,type RequestListDetail,type RequestWishPoints as WishPoints} from './generated.js';
-import {ruleReview} from './rule_review.js';
-import {levelWords} from './rule_view.js';
+import {personRef,fullName,fullNameOf} from './person_label.js';
+import {REQUEST_TYPES,TERMS,UNLINKED_STAFF,unlinkedCollectionBlocked,isAbsenceReport,requestTypeWord,requestKindWord,type RequestStage,type RequestType} from './terms.js';
+import {REQUEST_SORT_FIELDS,MAX_REQUEST_DECISIONS,type RequestListPage as Page,type RequestListDetail,type RequestWishPoints as WishPoints} from './generated.js';
 import {leaveTypeName} from './findings.js';
 import {approveWithBalance,loadLeaveBalances} from './leave_balances.js';
 import type {Row} from './types.js';
 import {mayDecide} from './independence.js';
 import {absenceWords} from './published_changes_api.js';
-import {formButton,opensForm,moreWords,markFields,weekdayNames,dayRange,selfApprovedBadge,startsDay} from './dom.js';  // the one "+N" and its words (UX › controls S9)
+import {formButton,opensForm,moreWords,markFields,weekdayNames,selfApprovedBadge,startsDay} from './dom.js';
+import {withdrawRequest,withdrawReport,when,whenParts,isOvertime,requestStageWord,declinedSwapBy,swapDecliners,stageWord,STAGES,title,typeWord,factWords,canCreateRequest} from './request_words.js';
+export {withdrawRequest,withdrawReport,absenceReason,requestStageWord,ownRequestTitle,factWords,canCreateRequest} from './request_words.js';  // the one "+N" and its words (UX › controls S9)
 
 /** What the page needs from the shell: the address query, a way to change it, the published rota at a day, and the nav badge. */
 export interface RequestHooks{query:URLSearchParams;setQuery:(q:URLSearchParams)=>void;showDay:(day:string,personId:string)=>void;onCount?:(toDecide:number)=>void}
@@ -41,88 +43,20 @@ const TYPE_ICON:Record<RequestType,IconName>={leave:'leave',weekly:'clock',wish:
 const ORDER:RequestStage[]=['waiting','reply','accepted','open','approved','declined','withdrawn','expired'];
 // Waiting for you: a built-in view's server scope (requests/all?for_me=1), not a column.
 const FOR_ME='for_me',FOR_ME_LABEL='Waiting for you';
-const STAGES:Record<string,string>=REQUEST_STAGES;
-const stageWord=(s:string)=>STAGES[s]||s;
-// Session-scoped cache of colleague decliners discovered when opening a swap's detail history (cleared at sign-out).
-const swapDecliners=new Map<string,string|null>();
 onSessionReset(()=>swapDecliners.clear());
-function declinedSwapBy(r:Row,history?:readonly SwapHistoryEvent[]):string|null{
-  if(r.source!=='swap')return null;
-  const direct=swapDeclinedBy(r,history);
-  if(direct)return direct;
-  if((r.effective_status||r.status)==='withdrawn'){const known=swapDecliners.get(String(r.id));if(known)return known;}
-  return null;
-}
 /** A swap declined by the colleague uses the declined tone and word instead of bare Withdrawn. */
 export function requestStage(r:Row,history?:readonly SwapHistoryEvent[]):string{
   return r.source==='swap'&&declinedSwapBy(r,history)?'declined':r.stage;
 }
-/** An open offer nobody has taken: only an open offer names no recipient. The name decides, not open_offer: Home's
- *  summary carries a taken offer's recipient name but not their id, and a colleague's view carries neither. */
-const untakenOffer=(r:Row)=>r.source==='swap'&&!r.recipient_person_id&&!r.recipient_name;
-/** A swap's status word: whose turn it is, "Waiting for your reply" for the reader (the line under it names the step). */
-export function requestStageWord(r:Row,ctx?:Context,history?:readonly SwapHistoryEvent[]){
-  // SX-08 (maintenance absence_progress): waiting for approval until it is approved, then finding cover; the same word for everyone.
-  if(isAbsenceReport(r)&&r.absence_progress)return ABSENCE_PROGRESS[String(r.absence_progress)]||stageWord(r.stage);
-  if(r.source==='swap'&&declinedSwapBy(r,history))return 'Declined';
-  if(r.stage!=='reply')return stageWord(r.stage);
-  if(r.effective_status==='offered'&&untakenOffer(r)){
-    if(r.audience_failed)return 'Could not find colleagues';
-    // SW-03: nobody could be told, so it never "waits for a colleague".
-    if(r.no_eligible_recipients)return 'Nobody can take it';
-    return r.audience_pending?'Finding colleagues…':'Waiting for a colleague';
-  }
-  const offered=r.effective_status==='offered';
-  const ids=offered?[r.recipient_person_id]:[r.proposer_person_id,r.person_id,r.proposer_id];
-  // Home's my_requests summary (home.py) omits recipient_person_id while keeping person_id (proposer) and recipient_name:
-  // on a personal summary row where the signed-in viewer is not the proposer, the named recipient is the viewer.
-  const waitingOnViewer=!!ctx&&(ids.some(id=>id&&(id===ctx.me.person_id||id===ctx.me.identity_id))
-    ||(offered&&!('recipient_person_id' in r)&&!!r.recipient_name&&!!r.person_id&&!!ctx.me.person_id&&r.person_id!==ctx.me.person_id));
-  return waitingOnViewer?'Waiting for your reply':`Waiting for ${offered?fullName(r.recipient_person_id,r.recipient_name)||r.recipient_name:fullName(r.proposer_person_id,r.proposer_name)||r.proposer_name}`;
-}
-const typeWord=requestTypeWord;
 const kindWord=requestKindWord;
 const rowIcon=(r:Row):IconName=>isAbsenceReport(r)?'leave':TYPE_ICON[r.type as RequestType]||'inbox';
 const keyOf=(map:Record<string,string>,label:string)=>Object.keys(map).find(k=>map[k]===label);
-const RECORD_KINDS:Record<string,string>={recorded_leave:'Leave',approved_leave:'Approved leave',off_duty:'Day off',actual_absence:'Actual absence',external_commitment:'External commitment',protected_time:'Protected time'};
 /** Staff "Can't make it" on a published duty (D13). Its reason stays private request evidence (maintenance), so it is named by
  *  its kind only. */
 export {isAbsenceReport,requestKindWord,requestTypeWord};
-export const absenceReason=(_r:Row)=>REQUEST_KIND_WORDS.absence_report;
-const ABSENCE_PROGRESS:Record<string,string>={waiting_for_approval:statusLabel('submitted'),finding_cover:'Finding cover'};
-// An overtime offer is consent to extra duties, decided by a coordinator; it never blocks duties.
-const isOvertime=(r:Row)=>r.source==='request'&&r.kind==='overtime_availability';
 const decider=(r:Row)=>r.source==='pattern'||isOvertime(r)?roleForCapability(CAPABILITY.COORDINATOR):roleForCapability(CAPABILITY.APPROVER);
 // A person's scheduling fact (quota, target, overtime offer, calendar protection) waiting for an independent approver.
 const FACT_FAMILY:Record<string,string>={workload:'person.workload',target:'person.workload',overtime_offer:'person.overtime',protected_time:'calendar.protection'};
-/** A person fact's numbers in the Rules' line sentence (amountWords, read aloud as words, never "≤"/"→"): "At most 3 duties
- *  per calendar week · Mandatory"; a number it clears as the Rules' "No limit". */
-function factNumbers(r:Row):string{
-  const e=catalogueEntryOf({kind:'catalogue',id:r.catalogue_id,catalogue_version:2})||catalogueEntryOf({kind:'catalogue',id:r.catalogue_id});
-  const l={numbers:r.numbers||{},measure:r.measure??null,period:r.period??null} as RuleLine;
-  if(r.kind==='target'&&e?.default_settings?.balance_goal){
-    // A retired goal may be unresolved. Never substitute the catalogue's default metric or the fact's validity dates.
-    const p:BalanceGoalPeriod|null=r.goal_period;
-    l.settings={balance_goal:{metric:r.goal_measure??null,period:p?.kind??null,period_days:p?.days,period_months:p?.months,
-      starts_on:p?.starts_on,ends_on:p?.ends_on}};
-  }
-  const cleared=Object.entries(l.numbers).filter(([k,n])=>n.value==null&&k!=='apply').map(([k])=>noNumberText(k,e?numberLabel(e,k,true):k));
-  const a=e&&(Object.values(l.numbers).some(n=>n.value!=null)||l.numbers.apply)?amountWords(e,l):null;
-  const said=a?a.text.replace(/^./,c=>c.toUpperCase())+(a.level===undefined?'':' · '+levelWords(a.level)):e?'':numbersText(l);
-  return [said,...cleared].filter(Boolean).join(' · ');
-}
-/** A person fact's details from its structured fields: an offer's or protection's days and times (the department's week
- *  order), a quota's or target's numbers; its dates are the Dates column's, its calendar entry the Person column's. */
-export const factWords=(r:Row)=>(['overtime_offer','protected_time'].includes(r.kind)
-  ?[daysText({weekdays:r.weekdays,start_time:r.start_time,end_time:r.end_time}),
-    r.kind==='overtime_offer'?overtimeCapWords(r.overtime_duty_cap)||'No offer cap':'']
-  :[factNumbers(r)]).filter(Boolean);
-/** A person fact's requested days: ends_on is exclusive, so the last day shown is the day before it. */
-function factWhenParts(r:Row):string[]{
-  const last=r.ends_on?lastIncludedDate(r.ends_on):'';
-  if(r.starts_on&&last)return [dayRange(r.starts_on,last)];
-  return r.starts_on?['From '+formatDate(r.starts_on)]:last?['Until '+formatDate(last)]:[];
-}
 /** Leave whose type does not count as unavailable: shown, never blocking (captured when it was asked for or recorded). */
 const nonBlocking=(r:Row)=>(r.source==='request'||r.source==='availability')&&r.counts_as_unavailable===false&&!isOvertime(r);
 const NOT_BLOCKING='Does not block duties';
@@ -426,8 +360,6 @@ export async function personRequests(ctx:Context,person:Row,hooks:RequestHooks):
 
 /** Whether this reader's server-contract capability lets them read requests or scheduling facts about other people. */
 export const canReadOthersRequests=(ctx:Context)=>ctx.permits(CAPABILITY.FAIRNESS_READ_TEAM);
-/** The kinds this person may ask for (or, as a coordinator, record). */
-export const canCreateRequest=(ctx:Context)=>ctx.permits(CAPABILITY.COORDINATOR)||!!(ctx.me.person_id&&ctx.permits(CAPABILITY.STAFF));
 /** Role-accurate empty state for All requests: reviewers see review copy, unlinked staff see the link guide,
  *  read-only auditors see neutral empty-requests copy (reserving "No person facts waiting" for Waiting for approval),
  *  and staff who can submit requests see the New request prompt. */
@@ -686,41 +618,6 @@ const panelSub=(r:Row,own=false)=>[kindWord(r)===REQUEST_TYPES.other?'':kindWord
 export const requestTypeText=(r:Row)=>[title(r),kindWord(r)!==title(r)?kindWord(r):'',calendarOnly(r)].filter(Boolean).join(' ');
 /** The reader's own request (not a swap, which always has two people). */
 const ownRequest=(ctx:Context,r:Row)=>r.source!=='swap'&&!!ctx.me.person_id&&r.person_id===ctx.me.person_id;
-function title(r:Row){
-  if(r.source==='scheduling_fact')return String(r.title);
-  // Leave reads as its type ("Annual") as far as the department's leave setting allows the reader.
-  if(isAbsenceReport(r))return absenceReason(r);
-  if(r.source==='request')return (r.kind==='leave'&&leaveTypeName(r))||REQUEST_KIND_WORDS[r.kind as keyof typeof REQUEST_KIND_WORDS]||typeWord(r.type)||'Request';
-  if(r.source==='availability')return leaveTypeName(r)||RECORD_KINDS[r.kind]||'Unavailable';
-  if(r.source==='pattern')return 'Every week';
-  if(r.source==='wish')return r.duty_type?`${wishKindLabel(r.kind,true)==='Not'?'Not':'On'} ${r.duty_type}`:wishKindLabel(r.kind)+(r.limit!=null?` (${r.limit})`:'');
-  if(untakenOffer(r))return r.kind==='give'?'Open give-away':'Open swap';
-  return `${fullName(r.proposer_person_id,r.proposer_name)||r.proposer_name} and ${fullName(r.recipient_person_id,r.recipient_name)||r.recipient_name}`;
-}
-/** The reader's own request on Home: a swap says what it is and with whom, for they know that they are in it. Home's row
- *  carries the proposer's id as person_id and never the recipient's. */
-export function ownRequestTitle(r:Row,ctx:Context){
-  if(r.source!=='swap'||untakenOffer(r))return title(r);
-  const proposed=r.person_id===ctx.me.person_id,other=proposed?fullName(r.recipient_person_id,r.recipient_name)||r.recipient_name:fullName(r.proposer_person_id,r.proposer_name)||r.proposer_name;
-  return r.kind==='give'?`Give-away ${proposed?'to':'from'} ${other}`:`Swap with ${other}`;
-}
-/** Whole days read as dates ("20 – 21 Oct 2026 · all day"); anything else keeps its times. */
-function spanParts(start:string,end:string,zone:string):string[]{
-  const a=toLocal(start,zone),b=toLocal(end,zone);
-  if(startsDay(start,zone)&&startsDay(end,zone)){const last=lastIncludedDate(b);return [formatDate(a.slice(0,10),zone),...(last===a.slice(0,10)?[]:['– '+formatDate(last,zone)]),'· all day'];}
-  return a.slice(0,10)===b.slice(0,10)?[formatDate(start,zone),`· ${formatTime(start,zone)}–${formatTime(end,zone)}`]:[formatDate(start,zone),formatTime(start,zone),'– '+formatDate(end,zone),formatTime(end,zone)];
-}
-function whenParts(r:Row,zone:string):string[]{
-  // Offered dates read as the dates themselves, not the period around them.
-  if(isOvertime(r)&&r.overtime){const o=r.overtime,d=o.dates?.length?[...o.dates as string[]].sort():[o.starts_on,lastIncludedDate(o.ends_on)];
-    return [formatDate(d[0]),...(d[d.length-1]!==d[0]?['– '+formatDate(d[d.length-1])]:[])];}
-  if(r.source==='request'||r.source==='availability')return spanParts(r.start,r.end,zone);
-  if(r.source==='pattern')return ['From '+formatDate(r.starts_on),...(r.ends_on?['to '+formatDate(lastIncludedDate(r.ends_on))]:[])];
-  if(r.source==='wish')return wishWhenParts(r);
-  if(r.source==='scheduling_fact')return factWhenParts(r);
-  return r.offered_assignment?spanParts(r.offered_assignment.start,r.offered_assignment.end,zone):[];
-}
-const when=(r:Row,zone:string)=>whenParts(r,zone).join(' ');
 /** A request's first and last day (both included) in the department's calendar: what Dates · Start / End filter on. */
 const firstDay=(r:Row,zone:string)=>{const v=r.start||r.offered_assignment?.start;return v?toLocal(v,zone).slice(0,10):r.first_day||r.starts_on||'';};
 const lastDay=(r:Row,zone:string)=>{const v=r.end||r.offered_assignment?.end;
@@ -831,17 +728,6 @@ function stageDetail(r:Row,ctx?:Context,history?:readonly SwapHistoryEvent[]){
   return r.decision_reason||'';
 }
 
-// ---- Actions ----
-/** A person's own request taken back (request.decide withdraw; maintenance: the same for a "Can't make it" report). */
-export const withdrawRequest=(r:{id:string;revision:number},reason='Withdrawn')=>command('request.decide',{decision:'withdraw',reason},r.id,r.revision);
-/** Withdraw on a "Can't make it" report waiting for cover (Home's My requests and this list): one press, the coordinator
- *  is told. */
-export function withdrawReport(r:Row,after:()=>void,zone?:string){
-  const parts=[absenceReason(r),...(zone?[fullName(r.person_id,r.person_name),when(r,zone)]:[])].filter(Boolean);
-  // Home's summary row has no revision: the request's own row is read first.
-  return button('Withdraw',async()=>{const revision=r.revision??(await get<{items:Row[]}>('/api/requests/all?id='+encodeURIComponent(r.id))).items[0]?.revision;
-    await withdrawRequest({id:r.id,revision});notify('Report withdrawn.');after();},'ghost small',{'aria-label':`Withdraw: ${parts.join(', ')}`});
-}
 const mine=(ctx:Context,r:Row)=>r.created_by===ctx.me.identity_id||(!!ctx.me.person_id&&r.person_id===ctx.me.person_id);
 // Approval follows the request's subjects. Authorship also matters when withdrawing.
 const ownDecision=(ctx:Context,r:Row)=>ownRequest(ctx,r)||(!!ctx.me.person_id&&r.source==='request'&&r.details?.swap?.person_id===ctx.me.person_id);

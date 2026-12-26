@@ -5,33 +5,36 @@ import {onlyRotaCoordinator,TERMS} from './terms.js';
 import {working,savingMark,failedMark,skeleton,elapsed,observeSize,say as sayPolitely} from './loading.js';
 import {fillOptions,assignFingerprint,askRegistry} from './candidates.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
-import {sidePanel,claimSlot,panelHead,panelResizeButton,type Leave} from './side_panel.js';
-import {type Child,select,plural,bidi,phoneQuery,typeColour,rankColour,legend,LEGEND_ORDER,legendMark,markOrder,markTag,reasoned,pairWords,autoCode,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,empty,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar,departmentToday} from './dom.js';
-import {get,request,command,knownRevision,nameSaved,onSessionReset,ownErrors,rotaWhole,ApiError,serverChecking,sessionRefusal} from './api.js';
+import {markOpen as markDocked,sidePanel,claimSlot,panelHead,panelResizeButton,type Leave} from './side_panel.js';
+import {type Child,select,plural,bidi,phoneQuery,rankColour,legend,LEGEND_ORDER,legendMark,markOrder,markTag,reasoned,pairWords,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar,departmentToday} from './dom.js';
+import {get,command,knownRevision,nameSaved,onSessionReset,ownErrors,rotaWhole,ApiError,serverChecking,sessionRefusal} from './api.js';
 import {canonicalJson,changedFields,isStaleDraftError,keep,readDuties,sendOnceMore} from './duty_now.js';
 import type {Context} from './forms.js';
-import {ABSENCE_CODES,isWeekend,addDays,isClosed,closureText,closureProvenance,usualAbsenceWords,coverageProjection,GAP_WORDS,coverageText,findingAppliesTo,findingsNow,coverageNow,outOfDate,checkOver,checkWords,waitSays,waitingWords,rangeWords,absentFrom,awayOn,unavailableOnDuty,staffingTally,staffingWords,waitsForCheck,isCoverCode,hasCheck,outsideDraft,outsideWords,publishedOn,ROLE_GAP_WORDS,UNCOUNTED,UNCOUNTED_KEY} from './planner_logic.js';
+import {ABSENCE_CODES,isWeekend,addDays,isClosed,closureText,closureProvenance,usualAbsenceWords,coverageProjection,GAP_WORDS,coverageText,findingAppliesTo,findingsNow,coverageNow,outOfDate,checkOver,checkWords,waitSays,waitingWords,absentFrom,awayOn,unavailableOnDuty,staffingTally,staffingWords,waitsForCheck,isCoverCode,hasCheck,outsideDraft,outsideWords,publishedOn,ROLE_GAP_WORDS,UNCOUNTED,UNCOUNTED_KEY} from './planner_logic.js';
 import type {PlannerSession,Row,WorkspaceData} from './types.js';
-import {setSessionOpener,tag,pinEarly,ruleSummary,pin,assignmentRules,sessionRules,endStalePreview,dayTitle,addsToSelection,selectSession,sessionSelected,type Target as RuleTarget} from './planner_rules.js';
+import {setSessionOpener,tag,pinEarly,ruleSummary,pin,assignmentRules,sessionRules,endStalePreview,addsToSelection,selectSession,sessionSelected,type Target as RuleTarget} from './planner_rules.js';
+import {dayTitle} from './rota_rule_words.js';
 import {supervisedBy,teamOrder,teamGroups,teamText,shownPeople,leadContext,leadFailureText,leadState,leadNeed,type TeamEntry,type LeadState} from './planner_teams.js';
-import {teamView,teamProblem,teamLabel,teamIssue,rankOn,BOX_CODES,statesShortfall,TEAM_LAYOUT_DEFAULT,type TeamProblem,type TeamLayout} from './team_view.js';
+import {teamView,teamProblem,teamLabel,rankOn,BOX_CODES,statesShortfall,TEAM_LAYOUT_DEFAULT,type TeamProblem,type TeamLayout} from './team_view.js';
 import {personPill} from './person_pill.js';
 import {timesOfDay,timeOfDayAt} from './times_of_day.js';
 import {issueMarker,issuesIn,carryIssues,issueGlyph,issueLabel,findingIssue,issueList,SEVERITY_WORDS,LEVEL_WORDS,type Issue as MarkIssue} from './issue_marker.js';
-import {mustWords} from './fix_list.js';
+import {mustWords} from './fix_facts.js';
 import {routeHash} from './routes.js';
 import {computeDutyTurnarounds,turnaroundNode} from './agenda.js';
 import type {DutyTurnaround,LeadContextInput,StaffingSupervisionPlan} from './generated.js';
 import {whyTab,whyOne,effectWords,signed,type WhyState,type WhyRules} from './planner_why.js';
-import type {Column,TableSpec,ToolbarSpec,SortKey} from './table_view.js';
+import type {Column,TableSpec,ToolbarSpec} from './table_view.js';
 import {columnGrip,gripHeadingName,trackWidths} from './table_menu.js';
 import {displayName,distinctNames,paperLabels,namesHidden,personLink,fullNameOf,describePerson} from './person_label.js';
 import {whoHead} from './person_chips.js';
-import {ABSENT_WORD,PLANNER_TEAM_ROWS_DEFAULT,type ViewProperty,type PlannerTotal} from './generated.js';
-import {propertiesOf,sessionCode,sessionPlace,shiftPlace,itemParts,itemNodes,itemWords,ITEM_DRAWS,type ItemSurface,type PropKey} from './schedule_item.js';
+import {ABSENT_WORD} from './generated.js';
+import {propertiesOf,sessionCode,shiftPlace,itemParts,itemNodes,itemWords,ITEM_DRAWS,type ItemSurface,type PropKey} from './schedule_item.js';
+import {sessionPlace} from './session_place.js';
 import {issueKey,findingNumbers,publishedAbsenceLabel,sayFinding as say,reasonLines,reasonsCut,warningLines,moreReasons} from './findings.js';
 import {clashMark,clashNote,clashTag,clashesOf,clashText} from './double_booking.js';
-import {scheduleEmpty,SCHED_VIEWS} from './schedule.js';
+import {scheduleEmpty} from './schedule.js';
+import {SCHED_VIEWS} from './schedule_data.js';
 import {wishWords} from './wishes.js';
 import {menu as openMenu,menuSource,alive,whenPageMounts} from './dom.js';  // the shared menu (UX › controls S2b)
 import {guard,panelSearch} from './dom.js';
@@ -44,6 +47,8 @@ import {announce} from './dom.js';
 import {overflowMore,type MoreWords} from './dom.js';  // the one "+N" (DESIGN D8)
 import {groupToggle} from './dom.js';  // a group's header is its toggle (UX › controls S5)
 import {plannerPutBack,plannerScrollWrites,scrollPlannerTo} from './dom.js';
+import {dutyColour,shownGroups,isSessionGroup,collapsed,weekView} from './week_state.js';
+export {dutyColour,shownGroups,SESSION_GROUPS,setWeekLayout,weekLayoutNow,isSessionGroup,collapsed,weekView} from './week_state.js';
 const nameOf=(c:Row)=>String(c.display_name||'');
 
 /** What the week grid needs from the planner page. */
@@ -202,10 +207,6 @@ export function personGroups(ctx:{catalogues:Record<string,Row[]>},pid:string,by
   const m=(ctx.catalogues.memberships||[]).find(r=>r.person_id===pid&&current(r));
   return [labelOf((ctx.catalogues.categories||[]).find(c=>c.id===m?.category_id))||'No rank'];
 }
-export const dutyColour=(shift:Row)=>typeColour(shift.assignment_type_id,shift.type_snapshot?.definition?.colour);
-/** The Week grid's groups are the session dimensions (Group by and Then by); person dimensions belong to the grid layouts. */
-export const SESSION_GROUPS:Dim[]=['service','type','location','time'];
-export const isSessionGroup=(k:string):k is Dim=>(SESSION_GROUPS as string[]).includes(k);
 /** What the Week grid's groups are by. */
 export type HeadBy=Dim|'none';
 /** One checked day of a group head: its sessions, whether the group is closed, its places, and how to say and open one
@@ -230,8 +231,6 @@ export type GridLook={heading:(toggle:HTMLElement,by:HeadBy,open:boolean,session
   summary:(cell:SummaryCell)=>HTMLElement[];
   /** What stands under the grid on its days (the people panel), and the choice of a place to fill in it: false leaves it
    *  to the session panel. */under:(host:BenchHost)=>HTMLElement|null;fill:(workspace:string,shift:string,replace?:string)=>boolean};
-/** Collapsed group heads: saved with the view (PlannerViewSettings.collapsed, SI-35). */
-export const collapsed=new Set<string>();
 /** Properties the Week grid shows beside each row (rowFacts), never on a person's chip. */
 export const ROW_FACTS=['time','location','service','hours'] as const;
 /** Whether supervision teams show as team boxes (the view's Supervisor property, for the kind of item drawn). */
@@ -244,14 +243,6 @@ export const showAdvisory=(surface:ItemSurface='card')=>propertiesOf(weekView.pr
 export const OPEN_PLACE_CODES=new Set(['COVERAGE_GAP','COVERAGE_TARGET','OPEN_EXTRA_COVER','DISTINCT_PERSON_GAP']);
 /** Who a session's findings say it lacks: a team lead before a supervisor. */
 export const lacking=(findings:readonly Row[])=>findings.some(f=>f.code==='LEAD_GAP'||f.code==='LEAD_NOT_QUALIFIED')?'Team lead':findings.some(f=>f.code==='SUPERVISION_GAP')?'Supervisor':findings.some(f=>f.code==='CAPABILITY_GAP')?'Skill':'';
-export const weekView={/** The new look's dressing; null: today's. Never saved. */look:null as GridLook|null,/** Whom the grid just drawn has a row for, those in closed groups included (an export counts them); null: its rows are not people. */rowPeople:null as string[]|null,/** The sessions it left out for being wholly outside the view's hours. */outside:null as string[]|null,props:null as ViewProperty[]|null,/** People's totals after the days (PlannerViewSettings.totals; null: Hours). */totals:null as PlannerTotal[]|null,/** Trainee rows a team shows before "+N more" (PlannerViewSettings.team_rows). */teamRows:PLANNER_TEAM_ROWS_DEFAULT as number,/** Staffing numbers shown (PlannerViewSettings.staffing; false hides them). */staffing:true,/** People × Days rows one line high (PlannerViewSettings.row_height 'same'); print always fits content. */sameRows:false,onlyOpen:false,onlyIssues:false,compact:false,/** Drawn for print: every person in a month's cells and every row of the List (no "+N more", no pages). */forPrint:false,groupBy:'service' as Dim|'none',/** Then by: a second session dimension inside each group (the view's `subgroup`). */thenBy:'none' as Dim|'none',sortBy:'time' as 'time'|'type'|'place'|'hours'|'code',colourBy:'type' as 'type'|'service'|'role'|'person'|'tag'|'time_of_day',
-  /** Colour by tag: the viewer's tag ids in priority order (PlannerViewSettings.colour_tags); the first one a person holds wins. */colourTags:[] as string[],
-  /** Each grouping level's own order (PlannerViewSettings.group_sort): [dimension, 'desc'] turns that level round. */groupSort:[] as SortKey[],
-  /** Resized parts of a Schedule grid (PlannerViewSettings.widths: row_heading, date, cell), px. */widths:{} as Record<string,number>,
-  /** Told when a grip gives a new width (the page keeps it with the view); undefined back to automatic. */onWidth:null as ((key:string,w:number|undefined)=>void)|null,
-  /** Search › Show (PlannerViewSettings.person_display) for a picked person: whom the renderers draw. Never applied to
-   *  the data: a shift keeps every participant for panels, checks and commands. */personView:null as {people:string[];display:'person'|'team'|'duty'}|null,
-  /** SW3-A-31: the people the Schedule search names, drawn first in their cells (order only). */matchPeople:[] as string[]};
 /** The people a renderer draws on one session and the ones a person view leaves out (counted as "+N", which opens the
  *  session with everyone). Render-only: callers keep passing the whole shift to panels and commands. */
 export function drawnPeople(s:Row):{shown:Row[];hidden:string[]}{
@@ -265,8 +256,6 @@ export function drawnPeople(s:Row):{shown:Row[];hidden:string[]}{
   const shown=all.filter(p=>keep.has(p));
   return {shown,hidden:shown.length===all.length?[]:[...new Set(all.filter(p=>!shown.includes(p)).map(p=>p.person_id as string))]};
 }
-/** The group (and Then by) heads the Schedule drew last, for Collapse all in the toolbar's Group. */
-export const shownGroups:string[]=[];
 /** A grouping level's order: 1 A → Z (the default), −1 Z → A. */
 export const groupWay=(dim:string)=>weekView.groupSort.some(([k,d])=>k===dim&&d==='desc')?-1:1;
 const WIDTH_VARS:Record<string,string>={row_heading:'--sched-head',date:'--sched-date',cell:'--sched-cell'};
@@ -450,7 +439,7 @@ export function highlightFocus(root:HTMLElement,workspace:string){
   const on=!!panel&&panel.kind!=='help'&&panel.workspace===workspace;
   const person=on&&panel!.tab==='why'&&panel!.why?.mode==='person'?panel!.why.person||'':'';
   const nodes=!on?[]:[...root.querySelectorAll<HTMLElement>(person?`[data-person~="${CSS.escape(person)}"]`:`[data-session~="${CSS.escape(panel!.shift||'')}"]`)];
-  panelHighlight.highlight(nodes);
+  panelHighlight.highlight(nodes);if(!on)markDocked();  // this panel gave way to another, such as the session editor: its row stays marked
   // Screen readers hear the ring too (SI-10): the names in what the panel explains are "current".
   for(const n of current)if(n.getAttribute('aria-current')==='true')n.removeAttribute('aria-current');
   current=nodes.flatMap(n=>n.matches('.pchip')?[n]:[...n.querySelectorAll<HTMLElement>('.pchip')]).filter(n=>!n.hasAttribute('aria-current'));
@@ -666,11 +655,6 @@ export function periodTitle(period:Period,_zone?:string){
   if(period.unit==='month'&&period.label)return new Intl.DateTimeFormat('en-GB',{month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(period.label.slice(0,7)+'-15T12:00:00Z'));
   return period.days.length===1?shortDay(period.days[0]):`${shortDay(period.days[0])} – ${shortDay(period.days.at(-1)!)}`;
 }
-/** List or grid for a week: phones default to the day list, larger screens to the grid. The viewer's pick holds for this visit,
- *  shared by the published rota and the planner (chosen from View settings › Calendar layout). */
-let weekLayout:''|'grid'|'agenda'='';
-export const weekLayoutNow=():'grid'|'agenda'=>weekLayout||(phoneQuery.matches?'agenda':'grid');
-export const setWeekLayout=(next:'grid'|'agenda')=>{weekLayout=next;};
 export function ownDutyNotice(s:Row,person:string|null,published:boolean){
   if(!published||!person||!s.participants.some((p:Row)=>p.person_id===person)||!unavailableOnDuty(s).has(person))return '';
   return s.approvedLeaveFor===person?'Leave approved':publishedAbsenceLabel(1,true);

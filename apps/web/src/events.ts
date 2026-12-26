@@ -4,7 +4,9 @@
 import {el,area,badge,button,check,empty,field,formButton,formDialog,formatDay,formatTime,helpHeading,inlineCheck,multi,note,notify,sectionHead,segmented,select,withIcon,toLocal,
   weekOrder,WEEKDAYS,CAPABILITY,type Choice} from './dom.js';
 import {command,get,instant} from './api.js';
-import {audienceFields,peopleChoices,type Context} from './forms.js';
+import {emailPanel,forms} from './openers.js';
+import {peopleChoices} from './form_facts.js';
+import type {Context} from './forms.js';
 import {createLabel,emptyLineOf,helpOf,kindLabel} from './config_kinds.js';
 import {dateValue,lastDayIncluded,setDateValue} from './date_picker.js';
 import {dataTable,type RowAction} from './table_view.js';
@@ -98,7 +100,7 @@ export async function eventsPage(target:HTMLElement,ctx:Context,zone:string,toda
       const actions:RowAction[]=[],open=Date.parse(o.start)>Date.now();
       if(open)actions.push({label:'Edit this date',icon:'edit',form:true,run:()=>eventForm(ctx,zone,today,types(),reload,{occurrence:o})});
       actions.push({label:'Edit the whole event',icon:'edit',form:true,run:async()=>{const {record}=await get<{record:Row}>(`/api/events/definitions/${encodeURIComponent(o.event_id)}`,{fresh:true});eventForm(ctx,zone,today,types(),reload,{definition:record});}});
-      actions.push({label:'Email and draft',icon:'send',form:true,run:async()=>(await import('./email.js')).emailPanel('events',o.id,dataOf(o).heading)});
+      actions.push({label:'Email and draft',icon:'send',form:true,run:()=>emailPanel('events',o.id,dataOf(o).heading)});
       if(open)actions.push({label:o.cancelled?'Restore this date':'Cancel this date',icon:o.cancelled?'undo':'close',form:true,danger:!o.cancelled,run:()=>cancelForm(o,zone,reload)});
       actions.push({label:'Cancel or restore the whole event',icon:'close',form:true,danger:true,run:async()=>{const {record}=await get<{record:Row}>(`/api/events/definitions/${encodeURIComponent(o.event_id)}`,{fresh:true});cancelWhole(record,reload);}});
       return actions;}});
@@ -129,8 +131,9 @@ function cancelWhole(row:Row,done:()=>Promise<void>){
 
 const ORDINALS=['first','second','third','fourth','fifth'];
 /** New event, one date of an event (`occurrence`) or the whole event (`definition`). */
-function eventForm(ctx:Context,zone:string,today:string,types:EventType[],done:()=>Promise<void>,on:{occurrence?:EventOccurrenceRow;definition?:Row}={}){
-  const given=on.occurrence?occurrenceInput(on.occurrence):on.definition?inputOf(on.definition):undefined,fresh=!given;
+function eventForm(ctx:Context,zone:string,today:string,types:EventType[],done:()=>Promise<void>,on:{occurrence?:EventOccurrenceRow;definition?:Row}={}):unknown{
+  const code=forms.now();if(!code)return forms.later(()=>eventForm(ctx,zone,today,types,done,on));
+  const {audienceFields}=code,given=on.occurrence?occurrenceInput(on.occurrence):on.definition?inputOf(on.definition):undefined,fresh=!given;
   const kept=on.occurrence?dataOf(on.occurrence).type:undefined,choices=kept&&!types.some(t=>t.id===kept.id)?[kept,...types]:types;
   return formDialog(fresh?'New event':on.occurrence?'Edit this date':'Edit the whole event',on.definition?.repeat?'Coming dates change; dates changed on their own and past dates stay.':'',form=>{
     const typeOf=(id:string)=>choices.find(t=>t.id===id);

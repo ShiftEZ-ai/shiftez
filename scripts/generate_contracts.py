@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Generate public TypeScript contracts from the server's Pydantic JSON schemas."""
+from collections import Counter
 from pathlib import Path
 import json
 import subprocess
@@ -93,6 +94,43 @@ for collection in s.BULK_COLLECTIONS.values():
     cls = getattr(s, collection['schema']) if collection['schema'] else None
     if cls is not None and cls not in CLASSES:
         CLASSES.append(cls)
+
+
+def shared_tables(tables):
+    """TypeScript for these JSON tables with every object or list that occurs more than once written once and named: the
+    collections repeat the same person, service and date fields, and spelled out they were most of the web client."""
+    text = lambda value: json.dumps(value, separators=(",", ":"))
+    seen, names, lines = Counter(), {}, []
+
+    def count(value):
+        if isinstance(value, (dict, list)):
+            seen[text(value)] += 1
+            if seen[text(value)] == 1:
+                for item in value.values() if isinstance(value, dict) else value:
+                    count(item)
+
+    def write(value):
+        if not isinstance(value, (dict, list)):
+            return json.dumps(value)
+        key = text(value)
+        if key in names:
+            return names[key]
+        body = ("{" + ", ".join(json.dumps(k) + ": " + write(v) for k, v in value.items()) + "}" if isinstance(value, dict)
+                else "[" + ", ".join(map(write, value)) + "]")
+        if seen[key] == 1 or len(key) <= 24:  # shorter than its own declaration
+            return body
+        names[key] = f"$s{len(names)}"
+        lines.append(f"const {names[key]} = {body} as const;\n")
+        return names[key]
+
+    tables = json.loads(json.dumps(tables))
+    for table in tables.values():
+        for value in table.values():
+            count(value)
+    for name, table in tables.items():
+        rows = "".join(f"  {json.dumps(key)}: {write(value)},\n" for key, value in table.items())
+        lines.append(f"export const {name} = {{\n{rows}}} as const;\n")
+    return "".join(lines)
 
 
 def ts(schema):
@@ -280,7 +318,6 @@ def render():
     content += "export const CONTENT_PAGE_SIZE = " + str(s.CONTENT_PAGE_SIZE) + ";\n"
     content += "export const CONDITION_FIELDS = " + json.dumps(list(s.CONDITION_FIELDS)) + " as const;\n"
     content += "export const CONDITION_FIELD_DEFINITIONS = " + json.dumps(s.CONDITION_FIELD_DEFINITIONS) + " as const;\n"
-    content += "export const TABLE_CONDITION_DEFINITIONS = " + json.dumps(s.table_condition_registry()) + " as const;\n"
     content += "export const CONDITION_OPERATORS = " + json.dumps(s.CONDITION_OPERATORS) + " as const;\n"
     content += "export const RELATIVE_TOKEN_CATALOGUE = " + json.dumps(s.RELATIVE_TOKEN_CATALOGUE) + " as const;\n"
     content += 'export type ConditionOperand = ConditionResolveInput["operand"];\n'
@@ -324,8 +361,11 @@ def render():
     from apps.api.services.search import registry as search_registry
     content += "export const SEARCH_COLLECTIONS = " + json.dumps(search_registry()) + " as const;\n"
     bulk_collections = s.bulk_collection_registry(command_roles, collection_readers)
-    content += "export const BULK_COLLECTIONS = " + json.dumps(bulk_collections) + " as const;\n"
-    content += "export type BulkCollection = keyof typeof BULK_COLLECTIONS;\n"
+    content += "export type BulkCollection = " + " | ".join(map(json.dumps, bulk_collections)) + ";\n"
+    # What every page needs of those collections (api.ts, dom.ts), so that only a page that reads the whole tables loads them.
+    content += "export const BULK_ACTION_KINDS: Readonly<Record<string, Readonly<Record<string, string>>>> = " + json.dumps(
+        {key: {name: action["kind"] for name, action in entry["actions"].items()} for key, entry in bulk_collections.items()}) + ";\n"
+    content += "export const PERSON_CODE_MAX = " + str(bulk_collections["people"]["fields"]["short_code"]["schema"]["maxLength"]) + " as const;\n"
     content += "export const EVENT_HORIZON_MAX_DAYS = " + str(s.EVENT_HORIZON_MAX_DAYS) + " as const;\n"
     # What each department setting starts as (the column's own default), so Configuration can show and put back a default.
     # Grouped settings carry their own field defaults, and the timezone is a fact about the place, never a default.
@@ -391,10 +431,8 @@ def render():
                 + json.dumps(NUMBERS, sort_keys=True) + ";\n")
     # The rule catalogue: one entry per idea, its numbers' slots and settings.
     from packages.contracts.rule_catalogue import (CATALOGUE_MAPPING, CATALOGUE_VERSION, FAMILIES,
-                                                   QUESTION_GROUP_ORDER, RULE_CATALOGUE, RULE_CATALOGUE_V2)
+                                                   QUESTION_GROUP_ORDER)
     content += "export const RULE_FAMILIES: readonly (readonly [string, string])[] = " + json.dumps(FAMILIES) + ";\n"
-    content += "export const RULE_CATALOGUE: readonly RuleCatalogueEntry[] = " + json.dumps(RULE_CATALOGUE) + ";\n"
-    content += "export const RULE_CATALOGUE_V2: readonly RuleCatalogueEntry[] = " + json.dumps(RULE_CATALOGUE_V2) + ";\n"
     content += "export const CATALOGUE_VERSION = " + str(CATALOGUE_VERSION) + " as const;\n"
     content += "export const CATALOGUE_MAPPING: Readonly<Record<string, string | null>> = " + json.dumps(CATALOGUE_MAPPING) + ";\n"
     content += "export const QUESTION_GROUP_ORDER: readonly string[] = " + json.dumps(QUESTION_GROUP_ORDER) + ";\n"
@@ -411,19 +449,35 @@ def render():
     return content, {cls.__name__: cls.model_json_schema() for cls in CLASSES}
 
 
+def render_tables():
+    """The large tables, a module of their own: a page that shows none of them never loads them."""
+    from apps.api.commands import command_roles
+    from apps.api.services.bulk_selection import collection_readers
+    from packages.contracts.rule_catalogue import RULE_CATALOGUE, RULE_CATALOGUE_V2
+    content = "// GENERATED by scripts/generate_contracts.py. Do not edit by hand.\n\nimport type { RuleCatalogueEntry } from './generated.js';\n\n"
+    content += shared_tables({"BULK_COLLECTIONS": s.bulk_collection_registry(command_roles, collection_readers),
+                              "TABLE_CONDITION_DEFINITIONS": s.table_condition_registry()})
+    content += "export const RULE_CATALOGUE: readonly RuleCatalogueEntry[] = " + json.dumps(RULE_CATALOGUE) + ";\n"
+    content += "export const RULE_CATALOGUE_V2: readonly RuleCatalogueEntry[] = " + json.dumps(RULE_CATALOGUE_V2) + ";\n"
+    return content
+
+
 def main():
-    content, schemas = render()
+    (content, schemas), tables = render(), render_tables()
     target = ROOT / "apps/web/src/generated.ts"
+    table_file = ROOT / "apps/web/src/generated_tables.ts"
     contract_file = ROOT / "packages/contracts/public-schemas.json"
     tool_file = ROOT / "packages/contracts/agent-tools.json"
     tools = json.loads(subprocess.check_output([sys.executable, "-B", "-m", "apps.api.main"], cwd=ROOT))
     if "--check" in sys.argv:
-        if (not target.exists() or target.read_text() != content or json.loads(contract_file.read_text()) != schemas
+        if (not target.exists() or target.read_text() != content
+                or not table_file.exists() or table_file.read_text() != tables or json.loads(contract_file.read_text()) != schemas
                 or not tool_file.exists() or json.loads(tool_file.read_text()) != tools):
             raise SystemExit("Generated contracts are out of date")
         print("Generated contracts match server schemas")
     else:
         target.write_text(content)
+        table_file.write_text(tables)
         contract_file.write_text(json.dumps(schemas, indent=2) + "\n")
         tool_file.write_text(json.dumps(tools, indent=2) + "\n")
         print("Generated TypeScript and JSON schemas")

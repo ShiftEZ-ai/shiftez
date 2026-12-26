@@ -1449,8 +1449,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                 '_plain_findings': True}
 
     prepared_session_findings = None
-    session_full_checked = False
-    session_is_full = False
+    session_full_cache = {}
 
     def with_person_baseline(checked, pid, mine, quota=()):
         """Existing findings on the candidate's other duties are not caused by this placement."""
@@ -1653,11 +1652,10 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                      'id': 'candidate-' + pid + ('-in-place' if holds else ''), 'shift_id': shift['id']}
         def session_full_finding():
             # A replacement keeps the existing seat, so session capacity cannot be its reason for refusal.
-            # For additions, read the shared baseline once per answer so every candidate gets the same fact.
-            nonlocal session_full_checked, session_is_full
             if replaced is not None:
                 return None
-            if not session_full_checked:
+            # Policy applicability can vary by candidate, so cache the result per person.
+            if pid not in session_full_cache:
                 maximums = [r.get('maximum') for r in definition.get('requirements', ())
                             if r.get('maximum') is not None]
                 maximums.extend(policy['definition']['rule'].get('maximum')
@@ -1665,19 +1663,15 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                                 if policy['definition']['rule'].get('kind') == 'maximum_participants'
                                 and policy['definition']['rule'].get('maximum') is not None
                                 and policy_applies(index['fast'], policy, pid, shift, start, end))
-                if not maximums:
-                    session_full_checked = True
-                    return None
-                coverage = safety_baseline()
-                existing = finding_observations(coverage)
-                if any(row.get('shift_id') == shift['id']
-                       and row.get('code') in {'MAXIMUM_PARTICIPANTS', 'SCOPED_PARTICIPANT_LIMIT'}
-                       for row in existing):
-                    session_is_full = False
+                if maximums:
+                    existing = finding_observations(safety_baseline())
+                    session_full_cache[pid] = not any(
+                        row.get('shift_id') == shift['id']
+                        and row.get('code') in {'MAXIMUM_PARTICIPANTS', 'SCOPED_PARTICIPANT_LIMIT'}
+                        for row in existing) and len(shift['participants']) >= min(maximums)
                 else:
-                    session_is_full = len(shift['participants']) >= min(maximums)
-                session_full_checked = True
-            if not session_is_full:
+                    session_full_cache[pid] = False
+            if not session_full_cache[pid]:
                 return None
             return {'code': 'SESSION_FULL', 'kind': 'RULE', 'severity': 'error', 'rule_id': None,
                     'rule_version': None, 'remediation_type': 'schedule',

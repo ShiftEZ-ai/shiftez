@@ -1,5 +1,6 @@
 /** The grid with any rows by any columns: what the Week grid (planner_week.ts: a duty's rows by days) and today's table of
  *  counts cannot draw. Its headings are the Week grid's, its people the other layouts' (schedule_people.ts). */
+import {describePerson} from './person_label.js';
 import {el,formatDate,formatTime,groupToggle,LEGEND_ORDER,plural} from './dom.js';
 import {markToday,markWeekend,roving,scheduleWidths} from './planner_week.js';
 import {sessionCode} from './schedule_item.js';
@@ -79,7 +80,7 @@ export function matrixLayout(host:HTMLElement,b:LayoutBoard,o:MatrixOptions):voi
     const icon=r.icon,load=rows==='person'&&r.key&&v.rowHead.load?r.sessions.length:0;
     // A duty's name holds its time and place: the first is the name, the rest stand under it.
     const [first,...rest]=rows==='duty'?r.name.split(' · '):[r.name];
-    grid.append(el('div',{class:'wk-row',role:'row'},el('div',{class:'wk-rowhead',role:'rowheader'},el('div',{class:'wk-rowhead-in'},v.rowHead.icon&&icon?iconTile(icon,r.hue):null,el('span',{class:'clamp-2'},first),
+    grid.append(el('div',{class:'wk-row',role:'row'},el('div',{class:'wk-rowhead',role:'rowheader'},el('div',{class:'wk-rowhead-in'},v.rowHead.icon&&icon?iconTile(icon,r.hue):null,rows==='person'&&r.key?describePerson(el('span',{class:'clamp-2'},first),r.key,b.fullName(r.key)):el('span',{class:'clamp-2'},first),
       rest.length||load?el('small',{class:'truncate'},rest.length?rest.join(' · '):plural(load,'duty','duties')):null)),...o.columns.map(c=>cell(r.sessions,within(at,rows,r.key),c,r.name))));}};
   const head=(g:DimGroup,at:Scope,open:boolean,toggle?:()=>void)=>{
     // A Then by heading only names its rows: nothing there opens or closes.

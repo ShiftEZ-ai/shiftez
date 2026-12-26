@@ -472,6 +472,19 @@ def store_check(_mapper, connection, workspace):
         connection.execute(C.delete().where(C.c.workspace_id == workspace.id, C.c.kind == 'warm'))
 
 
+def count_direct_check(db, workspace_id):
+    """Count a check a command ran itself, for the live stream's own look (live.activity): it moves no revision and
+    leaves no finished job, so a page that missed its one announcement would keep the old result."""
+    if db.bind.dialect.name == 'postgresql':
+        from sqlalchemy.dialects.postgresql import insert
+    else:
+        from sqlalchemy.dialects.sqlite import insert
+    C = m.WorkspaceReadProjection.__table__
+    first = dict(workspace_id=workspace_id, audience=CANONICAL_AUDIENCE, kind='direct_checks', stamp='1', value=None)
+    db.execute(insert(C).values(**first).on_conflict_do_update(
+        index_elements=['workspace_id', 'audience', 'kind'], set_={'stamp': cast(cast(C.c.stamp, Integer) + 1, String)}))
+
+
 _SHARED_INPUTS_CACHE: OrderedDict = OrderedDict()
 _SHARED_INPUTS_LOCK = Lock()
 

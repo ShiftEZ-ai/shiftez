@@ -1020,6 +1020,10 @@ button.health-pill:hover{filter:brightness(.97)}
 .who-name{font-size:var(--text-base);line-height:1.35}
 .who-chips{display:flex;flex-wrap:wrap;gap:var(--space-1);align-items:center}
 .who-chips :is(.role-chip,.tag-chip){max-width:100%;white-space:normal;overflow-wrap:anywhere}
+/* A long name wraps inside its chip, whole, on the hover card too (a card on hover has no tips of its own): kept on one
+   line it made the card's column, and the card, as wide as the name. */
+.who-chips .chip-text{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
+.who-chips .role-chip{border-radius:var(--r-lg)}  /* round on one line, and its corners clear of the words on two */
 .kind-chip{gap:var(--space-1)}
 .kind-chip>.icon{width:12px;height:12px;flex:none}
 .who-lines{list-style:none;margin:0;padding:var(--space-2) 0 0;border-top:1px solid var(--line);display:grid;gap:var(--space-1);font-size:var(--text-sm)}
@@ -1566,12 +1570,16 @@ button.iss-go:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .is-dragging .wk-cell:has(.wk-lock) .pchip{opacity:.5;cursor:not-allowed}
 .is-dragging .hovercard{display:none}
 /* A name's menu, shown on hover or keyboard focus (SR-38); a mouse affordance inside the name (Shift+F10 for keys). */
-.pchip-more{display:none;flex:none;place-items:center;width:16px;height:16px;margin-left:auto;border-radius:var(--r-sm);color:var(--duty-ink)}
+/* It lies over the end of the item and takes no room of its own: room that came with the pointer made a name wider, and
+   in a row that wraps the name dropped to the next line, away from the pointer (#4984). */
+.pchip-more{display:none;position:absolute;inset-block:0;inset-inline-end:var(--space-0-5);place-items:center;width:16px;height:16px;margin-block:auto;border-radius:var(--r-sm);background:color-mix(in srgb,var(--duty,var(--muted)) 22%,var(--surface));color:var(--duty-ink,var(--ink))}
 .pchip-more .icon{width:12px;height:12px}
-.pchip:hover .pchip-more,.pchip:focus-visible .pchip-more{display:inline-grid}
-@media (hover:none){.pchip:hover .pchip-more{display:none}}  /* touch has no hover: sticky :hover must not slide the pill's issue marker away under a tap */
-.pchip>.iss-mark~.pchip-more{margin-left:0}  /* the issue marker already takes the pill's end */
-.pchip-more:hover{background:color-mix(in srgb,var(--duty) 22%,transparent)}
+.pchip:is(:hover,:focus-visible):has(>.pchip-more){position:relative}
+.pchip:is(:hover,:focus-visible)>.pchip-more{display:grid}
+@media (hover:none){.pchip:hover>.pchip-more{display:none}}  /* touch has no hover: a tap's sticky :hover must not cover the name */
+:is(.pchip,.wl-line):has(>.iss-mark)>.pchip-more{inset-inline-end:var(--space-5)}  /* the issue marker keeps the end, drawn before the ⋯ or after it */
+:is(.pchip,.wl-line):has(>.iss-mark>.iss-n)>.pchip-more{inset-inline-end:var(--space-7)}
+.pchip-more:hover{background:color-mix(in srgb,var(--duty,var(--muted)) 40%,var(--surface))}
 @media print{.pchip-more{display:none!important}}
 .wk-tag{text-decoration:none;font-size:calc(var(--text-3xs) * 0.95);font-weight:700;letter-spacing:.3px;padding:0 var(--space-1);border-radius:var(--radius-xs);line-height:15px;flex:none}
 .wk-tag.tr{background:var(--violet-bg);color:var(--violet-ink);box-shadow:inset 0 0 0 1px var(--violet)}
@@ -4603,6 +4611,11 @@ button.rp.open{font:inherit;font-size:var(--text-xs);min-height:24px;cursor:poin
 .turnaround-meta svg{width:14px;height:14px;flex:none;align-self:center}
 .turnaround-meta.tight{color:var(--warn-text);font-weight:500}
 .home-duty-list .home-duty-more{margin-block:calc(-1 * var(--space-2));margin-left:auto}  /* the press area reaches into the row's own space */
+/* A phone's own duties: day, time, clinic and ⋯ on one line, a long clinic wrapping beside the ⋯; tags and short rest under it. */
+@media(max-width:720px){.home-duties .home-duty-list li:has(.home-duty-more){align-items:baseline}
+  .home-duties li:has(.home-duty-more)>:is(.home-day,.home-clinic){padding-block:calc(var(--space-1) + var(--space-px))}.home-duties li:has(.home-duty-more)>.home-clinic{flex:1 1 84px}
+  .home-duties .home-duty-more{align-self:flex-start}.home-duties li:has(.home-duty-more)>.wk-tag{order:1}.home-duties li:has(.home-duty-more)>.home-duty-turnaround{order:2}}
+@media(max-width:389px){.home-duties li:has(.home-duty-more)>.home-clinic{order:1;flex-basis:100%;padding-top:0}}
 .home-duty-list .home-duty-turnaround{flex:1 0 100%;margin-top:var(--space-0-5)}
 .home-duty-list .rested{margin-top:var(--space-2-5)}  /* a free day or more before this duty: the gap says so */
 .home-hero .home-hero-turnaround{display:flex;margin:0 0 var(--space-3)}
@@ -7726,42 +7739,60 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
    rank · programme as one muted line; today's duty is one quiet card; contacts are one grouped list with hairlines
    (label over value, Copy and the kind's action right-aligned); More is a plain text control. No borders inside, no
    nested boxes, no side bars. Same structure on a desktop, wider. */
-.pc{display:flex;flex-direction:column;gap:var(--space-4);min-width:0;padding-bottom:env(safe-area-inset-bottom)}
+.pc{display:flex;flex-direction:column;min-width:0;padding-bottom:env(safe-area-inset-bottom)}
 .pc .mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
-.pc-duty{display:flex;flex-direction:column;gap:var(--space-2);min-width:0;padding:var(--space-3) var(--space-3-5);border-radius:var(--r-lg);background:var(--sub)}
-.pc-when{margin:0;font-size:var(--text-sm);color:var(--muted)}
-.pc-when .mono{color:var(--ink);font-weight:600}
-/* The duty card is the box: its team keeps the team style (badge, indent, rank) without a second border, unless a
-   problem changes the box (team_view.ts tm-* states keep theirs). */
+.pc-who{display:grid;gap:var(--space-2);padding-bottom:var(--space-3)}
+.pc-since,.pc-line small,.pc-num small{color:var(--muted);font-size:var(--text-xs)}
+/* One group: its word, then its facts; hairlines between groups, no boxes. */
+.pc-group{display:grid;grid-template-columns:72px minmax(0,1fr);gap:var(--space-1) var(--space-4);padding:var(--space-2-5) 0;border-top:1px solid var(--line)}
+.pc-group>h3{margin:0;font-size:var(--text-sm);font-weight:600;line-height:var(--space-6)}
+.pc-body{display:grid;gap:var(--space-1);justify-items:start;min-width:0;font-size:var(--text-sm)}
+.pc-body>:is(.pc-body,.who-chips,.pc-duty,.pc-contacts,.pc-num){justify-self:stretch}
+.pc-line{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 var(--space-2-5);line-height:var(--space-6);overflow-wrap:anywhere}
+.pc-line small{min-width:72px}
+.pc-failed{padding-bottom:var(--space-3)}
+.pc-shared{line-height:var(--space-6);overflow-wrap:anywhere}
+.pc-line b{font-weight:600}
+.pc-body>.link-button{min-height:24px;padding-block:0;font-size:var(--text-sm)}
+.pc-links{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-5);padding:var(--space-2-5) 0;border-top:1px solid var(--line)}
+.pc-links .link-button{min-height:24px;padding-block:0;font-size:var(--text-sm)}
+.pc-num{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2);padding:0;border:0;background:none;color:inherit;font:inherit}
+.pc-num>b{font-size:var(--text-4xl);font-weight:650;line-height:30px;font-variant-numeric:tabular-nums}
+.pc-num.small>b{font-size:var(--text-xl);line-height:var(--space-6)}
+.pc-num>.pr-bar{flex:1;min-width:60px}
+.pc-num.over>b,.pc-over{color:var(--err-text)}
+.pc-over{display:inline-flex;align-items:center;gap:var(--space-0-5);font-weight:600}
+.pc-over>.icon{width:14px;height:14px}
+.pc-body>.pc-open{justify-self:start}
+.pc-open{cursor:pointer;border-radius:var(--r-sm)}
+.pc-open>span{color:var(--accent-text);text-decoration:underline;text-underline-offset:3px}
+.pc-duty{display:flex;flex-direction:column;gap:var(--space-2);min-width:0;padding:var(--space-1-5) var(--space-2-5);border-radius:var(--r);background:var(--accent-soft)}
+.pc-when{margin:0;overflow-wrap:anywhere}
+.pc-when .mono{font-weight:600}
+.pc-help.icon-button{width:24px;height:24px;margin-left:var(--space-1);vertical-align:middle;color:var(--muted)}
+/* The duty is the box: its team keeps the team style without a second border, unless a problem changes it. */
 .pc-duty .team-box:not(.tm-needs,.tm-elsewhere,.tm-unpaired,.tm-over){border:0;padding:0;background:none}
-.pc-contacts{list-style:none;margin:0;padding:0;border-radius:var(--r-lg);background:var(--sub);overflow:hidden}
-.pc-contact{display:flex;align-items:center;gap:var(--space-2);min-height:56px;padding:var(--space-1-5) var(--space-2) var(--space-1-5) var(--space-3-5)}
-/* Hairlines start at the text, as in a native grouped list. */
-.pc-contact+.pc-contact{background:linear-gradient(var(--line),var(--line)) 14px 0/calc(100% - 14px) 1px no-repeat}
-.pc-value{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:var(--space-0-5);flex:1;min-width:0;min-height:44px;padding:0;border:0;background:none;color:var(--ink);font:inherit;text-align:left;cursor:copy;border-radius:var(--r-sm)}
-.pc-value small{font-size:var(--text-xs);color:var(--muted)}
-.pc-value .mono{font-size:var(--text-md);overflow-wrap:anywhere}
+.pc-contacts{list-style:none;margin:0;padding:0;min-width:0}
+.pc-contact{display:flex;align-items:center;gap:var(--space-2);min-height:32px}
+.pc-value{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 var(--space-2-5);flex:1;min-width:0;min-height:28px;padding:0;border:0;background:none;color:var(--ink);font:inherit;line-height:28px;text-align:left;cursor:copy;border-radius:var(--r-sm)}
+.pc-value small{min-width:72px;font-size:var(--text-xs);color:var(--muted)}
+.pc-value .mono{overflow-wrap:anywhere}
 .pc-value:hover .mono{color:var(--accent-text)}
-.pc-value:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.pc-contact-actions{display:flex;align-items:center;gap:var(--space-1-5);flex:none}
-.pc-act.icon-button{width:36px;height:36px;border-color:transparent;border-radius:var(--r-full);background:var(--surface);color:var(--ink-2)}
+.pc-value:focus-visible,.pc-open:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.pc-contact-actions{display:flex;align-items:center;gap:var(--space-1);flex:none}
+.pc-act.icon-button{width:28px;height:28px;border-color:transparent;border-radius:var(--r-full);background:none;color:var(--muted)}
 .pc-act.icon-button:hover{background:var(--hover);color:var(--ink)}
-.pc-quiet.icon-button{background:none;color:var(--muted)}
 .pc-dial.icon-button{background:var(--accent);color:var(--accent-ink)}
 .pc-dial.icon-button:hover{background:var(--accent-hover);color:var(--accent-ink)}
-.pc-contacts-box{display:flex;flex-direction:column;gap:var(--space-1-5);align-items:stretch}
-.pc-actions{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-4)}
-.pc-actions .link-button,.pc-more{min-height:24px;font-size:var(--text-sm)}
-.pc-more-body{margin-top:var(--space-0-5)}
-.pc-facts{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:var(--space-2) var(--space-5);margin:0;font-size:var(--text-sm)}
-.pc-facts dt{color:var(--muted)}
-.pc-facts dd{margin:0;min-width:0;overflow-wrap:anywhere}
-.pc-facts dd .link-button{padding-block:0;font-size:inherit;vertical-align:baseline}
-.pc-lines{display:flex;flex-direction:column;gap:var(--space-0-5);align-items:flex-start}
-.pc-links{display:flex;flex-wrap:wrap;gap:var(--space-4);margin-top:var(--space-3)}
-.pc-links .link-button{min-height:24px}
 .team-box .person-link:not(.pchip){font-size:inherit;font-weight:inherit;padding-block:0;min-height:24px}
-@media (max-width:720px){.pc-contact{min-height:60px}}
+@media (max-width:720px){
+  /* A narrow card: the group's word stands over its facts, which take the whole width. */
+  .pc-group{grid-template-columns:minmax(0,1fr);gap:var(--space-0-5)}
+  .pc-group>h3{line-height:var(--space-5)}
+  .pc-contact,.pc-value{min-height:var(--target)}
+  :is(.pc-act,.pc-help).icon-button{width:var(--target);height:var(--target)}
+  :is(.pc-open,.pc-body>.link-button,.pc-links .link-button){min-height:var(--target)}
+}
 /* Paper print defaults across every layout: explicit light scheme, no repeated month-band weekdays, full unellipsised names. */
 @media print{
   :root{color-scheme:light;print-color-adjust:exact;-webkit-print-color-adjust:exact}
@@ -7886,6 +7917,8 @@ button[aria-busy=true]:disabled{cursor:progress}
 @layer utilities {
 /* High-precedence utility overrides (win over components, screens and states without !important). */
 .tab-hidden{display:none}
+/* Under the sign-in the page, its windows and its messages wait until it is finished (signin_cover.ts). */
+html[data-signin-cover]>body>:not(.login-resume){visibility:hidden}
 /* One panel slot per page (side_panel.ts): a page panel under a docked one is hidden until it comes back. */
 .slot-covered{display:none}
 /* The page copy measures where each stuck header would be unstuck (one layout pass, never painted). */

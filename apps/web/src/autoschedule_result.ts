@@ -1,5 +1,7 @@
 import {formButton,aOrAn,el,button,icon,badge,plural,bidi,isolate,NamedError,formatDate,formatDay,formatTime,departmentTimeZone,formDialog,field,area,type Child,disabledWhy,helpButton,unavailableNote,type Tone} from './dom.js';
-import {mustWords,type FixCause,type FixSummary} from './fix_list.js';
+import {type FixCause,type FixSummary} from './fix_list.js';
+import {APPLY_NOT_CONFIRMED} from './terms.js';
+import {mustWords} from './fix_facts.js';
 import {issueKey} from './findings.js';
 import {command,applyWrote,get,readOutcome,sessionChanged,type ReadOutcome} from './api.js';
 import {relaxSeed as readRelax,previewAdjustment,applyAdjustment,type Adjustment,type RankedFit} from './rule_check_api.js';
@@ -324,7 +326,7 @@ export function allocationReview(quality:AllocationQualityReceipt[]|undefined,lo
     :over?'Allocation round exceeds the Apply limit':'Allocation rounds within Apply limits',
     ...rounds.map(row=>bidi(roundWords(row,location,isolate))));
 }
-export const APPLY_NOT_CONFIRMED=['Suggestions were not applied','The rota changed while this proposal was being reviewed. Review the updated proposal before trying again.'] as const;
+export {APPLY_NOT_CONFIRMED};
 export const NOTHING_APPLIED=['Nothing was applied','None of its changes fit the rota as it is now. Run auto-schedule again for the current rota.'] as const;
 /** The safe-subset check reached its time allowance (`reconciliation_allowance_exhausted`): it never showed that none fit. */
 const OUT_OF_TIME=['Nothing was applied','The check ran out of time before it found which changes fit. Run auto-schedule again for the current rota.'] as const;

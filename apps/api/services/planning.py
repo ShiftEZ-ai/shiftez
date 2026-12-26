@@ -4578,12 +4578,13 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         rule_changes = recorded(compare(db, workspace, checked=used_rules(acquired['policies'])))
         focus = set(acquired['focus_ids'])
         own = [row for row in acquired['shifts'] if row['id'] in focus]
-        from .published_changes import change_list, draft_changes, materialize_absences, on_published
+        from .carried_changes import waiting
+        from .published_changes import change_list, materialize_absences, on_published
         change_row = change_list(db, workspace.base_publication_id) if workspace.base_publication_id else None
         preparation = db.info.get('_planning_preparation')
         if preparation is not None and not preparation['replay']:
-            if not draft_changes(change_row):
-                # Unsent changes need successor checks later in this handler; ordinary publication has no more pure work.
+            if not waiting(change_row, workspace.id):
+                # Waiting changes need successor checks later in this handler; ordinary publication has no more pure work.
                 from .planning_preparation import RollbackPreparation
                 raise RollbackPreparation()
         workspace.validation = checked

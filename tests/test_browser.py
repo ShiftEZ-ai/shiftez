@@ -1448,13 +1448,13 @@ def decide(page,label):
     save_dialog(dialog,label)
 
 
-SMOKE_PATHS={"admin":["overview","people","configuration","rules","programmes","governance","inbox","access"],"coordinator":["overview","setup","planner","published","people","rules","availability","programmes","reports","data","governance","swaps","inbox"],"approver":["overview","planner","published","rules","availability","reports","governance","swaps","inbox"],"credentialer":["people","inbox"],"staff":["published","availability","reports","swaps","inbox"],"operator":["operations","audit","inbox"],"installation_admin":["configuration","access","inbox"],"auditor":["planner","published","reports","operations","audit"],"programme_lead":["published","people","programmes","fairness","inbox","access"]}
+SMOKE_PATHS={"admin":["overview","people","configuration","rules","programmes","governance","inbox","access"],"coordinator":["overview","setup","planner","published","people","rules","availability","programmes","reports","data","governance","swaps","inbox"],"approver":["overview","planner","published","rules","availability","reports","governance","swaps","inbox"],"credentialer":["people","inbox"],"staff":["published","availability","reports","swaps","inbox"],"operator":["operations","audit","inbox"],"installation_admin":["configuration","access","inbox"],"billing":["configuration","inbox"],"auditor":["planner","published","reports","operations","audit"],"programme_lead":["published","people","programmes","fairness","inbox","access"]}
 
 
 def test_every_permitted_surface_loads_without_javascript_errors(browser,live_server,h):
     scripts=[]
     assert set(SMOKE_PATHS)==set(ROLE_NAMES)
-    for role in ('programme_lead', 'installation_admin'):
+    for role in ('programme_lead', 'installation_admin', 'billing'):
         identity(h, role, [role])
     paths={role:list(surfaces) for role,surfaces in SMOKE_PATHS.items()}
     for role,surfaces in paths.items():
@@ -1567,7 +1567,12 @@ def test_no_code_category_location_type_publish_second_account_and_absence(brows
     dialog.get_by_label("Reason", exact=True).fill("Private synthetic evidence, not patient data")
     save_dialog(dialog,"Record leave")
     navigate(staff,"schedule/week/2026-10-04")
-    expect(staff.locator(".pchip.gap").first).to_be_visible(timeout=16000)  # open place on the read-only week grid
+    # Their own absence stands on their duty.
+    expect(staff.locator("#schedule-view").get_by_role("button",name=re.compile("Your duty overlaps unavailability$")).first).to_be_visible(timeout=16000)
+    # The staffing says what was planned.
+    expect(staff.locator("#schedule-view .pchip.gap:not(.lg-mark)")).to_have_count(0)
+    planned=h.get("staff","/api/publications/"+pub["id"]+"/coverage")["evaluation"]["coverage"]
+    assert [(r["scheduled"],r["places_open"]) for r in planned]==[(1,0)]
     assert "Private synthetic evidence" not in staff.locator("body").inner_text()
     staff.set_viewport_size({"width":390,"height":844});staff.screenshot(path=str(evidence/"staff-mobile-absence.png"),full_page=True)
     assert staff.evaluate("document.documentElement.scrollWidth<=window.innerWidth+2")

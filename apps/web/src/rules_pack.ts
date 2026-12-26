@@ -7,10 +7,12 @@ import {pageBox,TEXT,stamp,type ExportHost,type Paged} from './schedule_export.j
 import {STANDARD,type Print,type Include} from './print_presets.js';
 import {CONDITION_FIELD_DEFINITIONS,DEPARTMENT_EXPLAINED_RULE_ID_LIMIT,type Conditions,type RuleLine} from './generated.js';
 import {departmentRules,type DepartmentRules,type RuleSummary} from './rules_explained.js';
-import {levelWords,levelTip,UNRESOLVED,UNRESOLVED_PACK_NOTE} from './rule_view.js';
+import {levelTip,UNRESOLVED_PACK_NOTE} from './rule_view.js';
+import {levelWords,UNRESOLVED} from './rule_numbers.js';
 import {TERMS} from './terms.js';
 import {get,onSessionReset} from './api.js';
-import {linesOf,lineWords,settingsOf,ruleLevels,whoWins,type Entry,type Namer,type Catalogue} from './rule_catalogue.js';
+import {type Entry,type Namer,type Catalogue} from './rule_catalogue.js';
+import {linesOf,lineWords,settingsOf,ruleLevels,whoWins} from './rule_words.js';
 import {rulesText} from './rules_tree.js';
 import type {Context} from './forms.js';
 

@@ -2,6 +2,7 @@
 from bisect import bisect_right
 from collections import defaultdict
 from datetime import date, timedelta
+from itertools import zip_longest
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 from sqlalchemy import and_, or_, select
@@ -17,7 +18,7 @@ from packages.domain.recurrence import (MAX_PREVIEW_DAYS, expand_dated, occurren
 from packages.domain.validation import maximum_duration_minutes
 from packages.domain.time import (LocalTimeUnresolved, aware, configured_wall_duration,
                                   local_midnight, local_minute_instants, local_stamp)
-from .common import scoped, expected
+from .common import NAMED_PER_READ, scoped, expected
 from .leave_disclosure import overlap_labels
 from .schedule import LIVE, current_publications, in_force_clause
 
@@ -33,11 +34,19 @@ def cancel_actions(db, actor, conflicts, *, trial=None):
     dates = {date.fromisoformat(str(row[prefix + 'occurrence_on'])) for row in conflicts for prefix in ('', 'other_')
              if row.get(prefix + 'occurrence_on')}
     virtual = any(str(sid).startswith('series:') for sid in shift_ids)
-    selection = m.Shift.id.in_(shift_ids)
-    if virtual and dates and series_ids:
-        selection = or_(selection, and_(m.Shift.series_id.in_(series_ids), m.Shift.occurrence_on.in_(dates)))
-    shifts = {row.id: row for row in db.execute(select(m.Shift.id, m.Shift.workspace_id, m.Shift.series_id,
-        m.Shift.occurrence_on, m.Shift.start, m.Shift.locked, m.Shift.cancelled).where(selection))} if shift_ids else {}
+    from .planning import chunks
+
+    def batches(ids):
+        return chunks(sorted(ids), NAMED_PER_READ)
+
+    shifts = {}
+    # One read finds the named sessions and those of the named series, so an ordinary department needs no second one.
+    for ids, templates in zip_longest(batches(shift_ids), batches(series_ids) if virtual and dates else ()):
+        named = [m.Shift.id.in_(ids)] if ids else []
+        if templates:
+            named.append(and_(m.Shift.series_id.in_(templates), m.Shift.occurrence_on.in_(dates)))
+        shifts.update((row.id, row) for row in db.execute(select(m.Shift.id, m.Shift.workspace_id, m.Shift.series_id,
+            m.Shift.occurrence_on, m.Shift.start, m.Shift.locked, m.Shift.cancelled).where(or_(*named))))
     if trial is not None:
         draft_id, sessions = trial
         days = {day.isoformat() for day in dates}
@@ -46,14 +55,14 @@ def cancel_actions(db, actor, conflicts, *, trial=None):
             'id', 'workspace_id', 'series_id', 'occurrence_on', 'start', 'locked', 'cancelled')})) for row in sessions
             if row['id'] in shift_ids or virtual and row['series_id'] in series_ids and row['occurrence_on'] in days)
     workspace_ids = {row.workspace_id for row in shifts.values()}
-    workspaces = {row.id: row for row in db.execute(select(m.Workspace.id, m.Workspace.department_id,
-        m.Workspace.status, m.Workspace.archived_at, m.Workspace.base_publication_id).where(
-            m.Workspace.id.in_(workspace_ids)))} if workspace_ids else {}
-    series = {row.id: row for row in db.execute(select(m.RecurringSeries.id, m.RecurringSeries.revision).where(
-        m.RecurringSeries.department_id == actor.department_id, m.RecurringSeries.id.in_(series_ids)))} if series_ids else {}
-    current = dict(db.execute(current_publications(db, {w.department_id for w in workspaces.values()},
-        workspace_ids=workspace_ids, as_query=True).with_only_columns(
-        m.Publication.workspace_id, m.Publication.effective_until).order_by(None)).all()) if virtual and workspace_ids else {}
+    workspaces = {row.id: row for ids in batches(workspace_ids) for row in db.execute(select(m.Workspace.id,
+        m.Workspace.department_id, m.Workspace.status, m.Workspace.archived_at, m.Workspace.base_publication_id).where(
+            m.Workspace.id.in_(ids)))}
+    series = {row.id: row for ids in batches(series_ids) for row in db.execute(select(m.RecurringSeries.id,
+        m.RecurringSeries.revision).where(m.RecurringSeries.department_id == actor.department_id, m.RecurringSeries.id.in_(ids)))}
+    current = {wid: until for ids in (batches(workspace_ids) if virtual else ()) for wid, until in db.execute(
+        current_publications(db, {w.department_id for w in workspaces.values()}, workspace_ids=ids, as_query=True).with_only_columns(
+            m.Publication.workspace_id, m.Publication.effective_until).order_by(None))}
     zone = db.get(m.Organisation, actor.organisation_id).timezone if current else None
     by_occurrence, cancellable = {}, {}
     coordinator, admin = actor.permits('coordinator'), actor.permits('admin')
@@ -101,9 +110,6 @@ def cancel_actions(db, actor, conflicts, *, trial=None):
     return result
 
 
-NAMED_PER_READ = 10_000
-
-
 def neighbour_duties(db, actor, findings, own, trial=None):
     """Names the duty of another rota that a rest, next-day or overlap finding is about: its type and times, and that
     rota's name and days. The stored finding holds only ids, and a planner has to know where to go. Other departments'
@@ -123,7 +129,6 @@ def neighbour_duties(db, actor, findings, own, trial=None):
         return lambda row: None
     from .planning import chunks
     S, W = m.Shift, m.Workspace
-    # One rota holds at most 1,500 sessions, but any number of rotas can lie around it, and a statement takes 65,535 values.
     rows = {row.id: row for batch in chunks(sorted(ids), NAMED_PER_READ) for row in db.execute(
         select(S.id, S.workspace_id, W.name, W.starts_on, W.ends_on, S.start, S.end,
                S.type_snapshot['name'].as_string().label('duty')).join(W, W.id == S.workspace_id).where(

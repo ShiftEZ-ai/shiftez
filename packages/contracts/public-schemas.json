@@ -160,11 +160,12 @@
                 "auditor",
                 "programme_lead",
                 "operator",
-                "installation_admin"
+                "installation_admin",
+                "billing"
               ],
               "type": "string"
             },
-            "maxItems": 9,
+            "maxItems": 10,
             "title": "Roles",
             "type": "array"
           }
@@ -304,11 +305,12 @@
                 "auditor",
                 "programme_lead",
                 "operator",
-                "installation_admin"
+                "installation_admin",
+                "billing"
               ],
               "type": "string"
             },
-            "maxItems": 9,
+            "maxItems": 10,
             "title": "Roles",
             "type": "array"
           }
@@ -3111,7 +3113,8 @@
             "auditor",
             "programme_lead",
             "operator",
-            "installation_admin"
+            "installation_admin",
+            "billing"
           ],
           "type": "string"
         },
@@ -3817,7 +3820,8 @@
             "auditor",
             "programme_lead",
             "operator",
-            "installation_admin"
+            "installation_admin",
+            "billing"
           ],
           "type": "string"
         },
@@ -15840,11 +15844,12 @@
                 "auditor",
                 "programme_lead",
                 "operator",
-                "installation_admin"
+                "installation_admin",
+                "billing"
               ],
               "type": "string"
             },
-            "maxItems": 9,
+            "maxItems": 10,
             "title": "Approver Roles",
             "type": "array"
           }
@@ -26099,7 +26104,8 @@
             "auditor",
             "programme_lead",
             "operator",
-            "installation_admin"
+            "installation_admin",
+            "billing"
           ],
           "type": "string"
         },
@@ -33355,7 +33361,8 @@
           "auditor",
           "programme_lead",
           "operator",
-          "installation_admin"
+          "installation_admin",
+          "billing"
         ],
         "title": "Role",
         "type": "string"
@@ -38077,11 +38084,12 @@
                 "auditor",
                 "programme_lead",
                 "operator",
-                "installation_admin"
+                "installation_admin",
+                "billing"
               ],
               "type": "string"
             },
-            "maxItems": 9,
+            "maxItems": 10,
             "title": "Roles",
             "type": "array"
           },
@@ -38586,6 +38594,764 @@
     "title": "DepartmentContentInput",
     "type": "object"
   },
+  "ClosureInput": {
+    "additionalProperties": false,
+    "properties": {
+      "start": {
+        "bulk": true,
+        "format": "date-time",
+        "title": "Start",
+        "type": "string"
+      },
+      "end": {
+        "bulk": true,
+        "format": "date-time",
+        "title": "End",
+        "type": "string"
+      },
+      "location_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Location Id",
+        "type": "string"
+      },
+      "reason": {
+        "maxLength": 500,
+        "minLength": 3,
+        "title": "Reason",
+        "type": "string"
+      }
+    },
+    "required": [
+      "start",
+      "end",
+      "location_id",
+      "reason"
+    ],
+    "title": "ClosureInput",
+    "type": "object"
+  },
+  "EmailSettings": {
+    "additionalProperties": false,
+    "properties": {
+      "smtp_enabled": {
+        "default": false,
+        "title": "Smtp Enabled",
+        "type": "boolean"
+      },
+      "smtp_host": {
+        "default": "",
+        "maxLength": 253,
+        "title": "Smtp Host",
+        "type": "string"
+      },
+      "smtp_port": {
+        "default": 587,
+        "maximum": 65535,
+        "minimum": 1,
+        "title": "Smtp Port",
+        "type": "integer"
+      },
+      "smtp_starttls": {
+        "default": true,
+        "title": "Smtp Starttls",
+        "type": "boolean"
+      },
+      "smtp_username": {
+        "default": "",
+        "maxLength": 254,
+        "title": "Smtp Username",
+        "type": "string"
+      },
+      "sender_name": {
+        "default": "",
+        "maxLength": 160,
+        "title": "Sender Name",
+        "type": "string"
+      },
+      "sender_address": {
+        "anyOf": [
+          {
+            "maxLength": 254,
+            "pattern": "^[^@\\s\\\"]+@[^@\\s\\\"]+\\.[^@\\s\\\"]+$",
+            "type": "string"
+          },
+          {
+            "const": "",
+            "type": "string"
+          }
+        ],
+        "default": "",
+        "title": "Sender Address"
+      },
+      "reply_to": {
+        "anyOf": [
+          {
+            "maxLength": 254,
+            "pattern": "^[^@\\s\\\"]+@[^@\\s\\\"]+\\.[^@\\s\\\"]+$",
+            "type": "string"
+          },
+          {
+            "const": "",
+            "type": "string"
+          }
+        ],
+        "default": "",
+        "title": "Reply To"
+      },
+      "m365_enabled": {
+        "default": false,
+        "title": "M365 Enabled",
+        "type": "boolean"
+      },
+      "m365_tenant_id": {
+        "default": "",
+        "pattern": "^[A-Za-z0-9.-]*$",
+        "title": "M365 Tenant Id",
+        "type": "string"
+      },
+      "m365_client_id": {
+        "default": "",
+        "pattern": "^[A-Za-z0-9-]*$",
+        "title": "M365 Client Id",
+        "type": "string"
+      },
+      "m365_cloud": {
+        "default": "global",
+        "enum": [
+          "global",
+          "us_gov",
+          "china"
+        ],
+        "title": "M365 Cloud",
+        "type": "string"
+      },
+      "default_sender": {
+        "default": "smtp",
+        "enum": [
+          "smtp",
+          "microsoft"
+        ],
+        "title": "Default Sender",
+        "type": "string"
+      },
+      "announcement_default": {
+        "default": false,
+        "title": "Announcement Default",
+        "type": "boolean"
+      },
+      "recipient_header": {
+        "default": "Bcc",
+        "enum": [
+          "Bcc",
+          "To"
+        ],
+        "title": "Recipient Header",
+        "type": "string"
+      },
+      "event_invites": {
+        "default": "without_calendar_link",
+        "enum": [
+          "everyone",
+          "without_calendar_link"
+        ],
+        "title": "Event Invites",
+        "type": "string"
+      },
+      "max_attempts": {
+        "default": 5,
+        "minimum": 1,
+        "title": "Max Attempts",
+        "type": "integer"
+      },
+      "retry_base_seconds": {
+        "default": 30,
+        "minimum": 1,
+        "title": "Retry Base Seconds",
+        "type": "integer"
+      },
+      "retry_max_seconds": {
+        "default": 3600,
+        "minimum": 1,
+        "title": "Retry Max Seconds",
+        "type": "integer"
+      },
+      "timeout_seconds": {
+        "default": 30,
+        "maximum": 60,
+        "minimum": 1,
+        "title": "Timeout Seconds",
+        "type": "integer"
+      },
+      "send_interval_seconds": {
+        "default": 0,
+        "minimum": 0,
+        "title": "Send Interval Seconds",
+        "type": "integer"
+      },
+      "batch_size": {
+        "default": 50,
+        "minimum": 1,
+        "title": "Batch Size",
+        "type": "integer"
+      },
+      "oauth_flow_minutes": {
+        "default": 10,
+        "minimum": 1,
+        "title": "Oauth Flow Minutes",
+        "type": "integer"
+      }
+    },
+    "title": "EmailSettings",
+    "type": "object"
+  },
+  "EmailSettingsStatus": {
+    "$defs": {
+      "EmailSettings": {
+        "additionalProperties": false,
+        "properties": {
+          "smtp_enabled": {
+            "default": false,
+            "title": "Smtp Enabled",
+            "type": "boolean"
+          },
+          "smtp_host": {
+            "default": "",
+            "maxLength": 253,
+            "title": "Smtp Host",
+            "type": "string"
+          },
+          "smtp_port": {
+            "default": 587,
+            "maximum": 65535,
+            "minimum": 1,
+            "title": "Smtp Port",
+            "type": "integer"
+          },
+          "smtp_starttls": {
+            "default": true,
+            "title": "Smtp Starttls",
+            "type": "boolean"
+          },
+          "smtp_username": {
+            "default": "",
+            "maxLength": 254,
+            "title": "Smtp Username",
+            "type": "string"
+          },
+          "sender_name": {
+            "default": "",
+            "maxLength": 160,
+            "title": "Sender Name",
+            "type": "string"
+          },
+          "sender_address": {
+            "anyOf": [
+              {
+                "maxLength": 254,
+                "pattern": "^[^@\\s\\\"]+@[^@\\s\\\"]+\\.[^@\\s\\\"]+$",
+                "type": "string"
+              },
+              {
+                "const": "",
+                "type": "string"
+              }
+            ],
+            "default": "",
+            "title": "Sender Address"
+          },
+          "reply_to": {
+            "anyOf": [
+              {
+                "maxLength": 254,
+                "pattern": "^[^@\\s\\\"]+@[^@\\s\\\"]+\\.[^@\\s\\\"]+$",
+                "type": "string"
+              },
+              {
+                "const": "",
+                "type": "string"
+              }
+            ],
+            "default": "",
+            "title": "Reply To"
+          },
+          "m365_enabled": {
+            "default": false,
+            "title": "M365 Enabled",
+            "type": "boolean"
+          },
+          "m365_tenant_id": {
+            "default": "",
+            "pattern": "^[A-Za-z0-9.-]*$",
+            "title": "M365 Tenant Id",
+            "type": "string"
+          },
+          "m365_client_id": {
+            "default": "",
+            "pattern": "^[A-Za-z0-9-]*$",
+            "title": "M365 Client Id",
+            "type": "string"
+          },
+          "m365_cloud": {
+            "default": "global",
+            "enum": [
+              "global",
+              "us_gov",
+              "china"
+            ],
+            "title": "M365 Cloud",
+            "type": "string"
+          },
+          "default_sender": {
+            "default": "smtp",
+            "enum": [
+              "smtp",
+              "microsoft"
+            ],
+            "title": "Default Sender",
+            "type": "string"
+          },
+          "announcement_default": {
+            "default": false,
+            "title": "Announcement Default",
+            "type": "boolean"
+          },
+          "recipient_header": {
+            "default": "Bcc",
+            "enum": [
+              "Bcc",
+              "To"
+            ],
+            "title": "Recipient Header",
+            "type": "string"
+          },
+          "event_invites": {
+            "default": "without_calendar_link",
+            "enum": [
+              "everyone",
+              "without_calendar_link"
+            ],
+            "title": "Event Invites",
+            "type": "string"
+          },
+          "max_attempts": {
+            "default": 5,
+            "minimum": 1,
+            "title": "Max Attempts",
+            "type": "integer"
+          },
+          "retry_base_seconds": {
+            "default": 30,
+            "minimum": 1,
+            "title": "Retry Base Seconds",
+            "type": "integer"
+          },
+          "retry_max_seconds": {
+            "default": 3600,
+            "minimum": 1,
+            "title": "Retry Max Seconds",
+            "type": "integer"
+          },
+          "timeout_seconds": {
+            "default": 30,
+            "maximum": 60,
+            "minimum": 1,
+            "title": "Timeout Seconds",
+            "type": "integer"
+          },
+          "send_interval_seconds": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Send Interval Seconds",
+            "type": "integer"
+          },
+          "batch_size": {
+            "default": 50,
+            "minimum": 1,
+            "title": "Batch Size",
+            "type": "integer"
+          },
+          "oauth_flow_minutes": {
+            "default": 10,
+            "minimum": 1,
+            "title": "Oauth Flow Minutes",
+            "type": "integer"
+          }
+        },
+        "title": "EmailSettings",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "value": {
+        "$ref": "#/$defs/EmailSettings"
+      },
+      "revision": {
+        "title": "Revision",
+        "type": "integer"
+      },
+      "smtp_password_configured": {
+        "title": "Smtp Password Configured",
+        "type": "boolean"
+      },
+      "m365_client_secret_configured": {
+        "title": "M365 Client Secret Configured",
+        "type": "boolean"
+      },
+      "data_key_configured": {
+        "title": "Data Key Configured",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "value",
+      "revision",
+      "smtp_password_configured",
+      "m365_client_secret_configured",
+      "data_key_configured"
+    ],
+    "title": "EmailSettingsStatus",
+    "type": "object"
+  },
+  "EmailOptions": {
+    "additionalProperties": false,
+    "properties": {
+      "senders": {
+        "items": {
+          "enum": [
+            "smtp",
+            "microsoft"
+          ],
+          "type": "string"
+        },
+        "title": "Senders",
+        "type": "array"
+      },
+      "default_sender": {
+        "enum": [
+          "smtp",
+          "microsoft"
+        ],
+        "title": "Default Sender",
+        "type": "string"
+      },
+      "announcement_default": {
+        "title": "Announcement Default",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "senders",
+      "default_sender",
+      "announcement_default"
+    ],
+    "title": "EmailOptions",
+    "type": "object"
+  },
+  "EmailPreview": {
+    "$defs": {
+      "EmailContact": {
+        "additionalProperties": false,
+        "properties": {
+          "identity_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Identity Id"
+          },
+          "person_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Person Id"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Address"
+          }
+        },
+        "required": [
+          "identity_id",
+          "person_id",
+          "display_name"
+        ],
+        "title": "EmailContact",
+        "type": "object"
+      },
+      "EmailDeliveryRow": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "department_id": {
+            "title": "Department Id",
+            "type": "string"
+          },
+          "outbox_id": {
+            "title": "Outbox Id",
+            "type": "string"
+          },
+          "source_outbox_id": {
+            "title": "Source Outbox Id",
+            "type": "string"
+          },
+          "receipt_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Receipt Id"
+          },
+          "identity_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Identity Id"
+          },
+          "person_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Person Id"
+          },
+          "event_occurrence_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Event Occurrence Id"
+          },
+          "sender_identity_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sender Identity Id"
+          },
+          "sender_mode": {
+            "enum": [
+              "smtp",
+              "microsoft"
+            ],
+            "title": "Sender Mode",
+            "type": "string"
+          },
+          "address": {
+            "title": "Address",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "queued",
+              "sent",
+              "failed",
+              "draft"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "sent_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sent At"
+          },
+          "channel": {
+            "const": "email",
+            "title": "Channel",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "created_at",
+          "department_id",
+          "outbox_id",
+          "source_outbox_id",
+          "receipt_id",
+          "identity_id",
+          "person_id",
+          "event_occurrence_id",
+          "sender_identity_id",
+          "sender_mode",
+          "address",
+          "state",
+          "error_code",
+          "sent_at",
+          "channel"
+        ],
+        "title": "EmailDeliveryRow",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "addresses": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Addresses",
+        "type": "array"
+      },
+      "recipients": {
+        "items": {
+          "$ref": "#/$defs/EmailContact"
+        },
+        "title": "Recipients",
+        "type": "array"
+      },
+      "missing_addresses": {
+        "items": {
+          "$ref": "#/$defs/EmailContact"
+        },
+        "title": "Missing Addresses",
+        "type": "array"
+      },
+      "recipient_header": {
+        "enum": [
+          "Bcc",
+          "To"
+        ],
+        "title": "Recipient Header",
+        "type": "string"
+      },
+      "sender_mode": {
+        "enum": [
+          "smtp",
+          "microsoft"
+        ],
+        "title": "Sender Mode",
+        "type": "string"
+      },
+      "sender_identity_id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Sender Identity Id"
+      },
+      "draft_url": {
+        "title": "Draft Url",
+        "type": "string"
+      },
+      "message": {
+        "title": "Message",
+        "type": "string"
+      },
+      "email_deliveries": {
+        "items": {
+          "$ref": "#/$defs/EmailDeliveryRow"
+        },
+        "title": "Email Deliveries",
+        "type": "array"
+      },
+      "delivery_page": {
+        "title": "Delivery Page",
+        "type": "integer"
+      },
+      "delivery_page_size": {
+        "title": "Delivery Page Size",
+        "type": "integer"
+      },
+      "delivery_total": {
+        "title": "Delivery Total",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "addresses",
+      "recipients",
+      "missing_addresses",
+      "recipient_header",
+      "sender_mode",
+      "sender_identity_id",
+      "draft_url",
+      "message",
+      "email_deliveries",
+      "delivery_page",
+      "delivery_page_size",
+      "delivery_total"
+    ],
+    "title": "EmailPreview",
+    "type": "object"
+  },
   "DepartmentContentSeen": {
     "additionalProperties": false,
     "properties": {
@@ -38922,7 +39688,8 @@
               "auditor",
               "programme_lead",
               "operator",
-              "installation_admin"
+              "installation_admin",
+              "billing"
             ],
             "type": "string"
           },
@@ -39910,11 +40677,12 @@
             "auditor",
             "programme_lead",
             "operator",
-            "installation_admin"
+            "installation_admin",
+            "billing"
           ],
           "type": "string"
         },
-        "maxItems": 9,
+        "maxItems": 10,
         "title": "Roles",
         "type": "array"
       },
@@ -47039,7 +47807,8 @@
                 "auditor",
                 "programme_lead",
                 "operator",
-                "installation_admin"
+                "installation_admin",
+                "billing"
               ],
               "type": "string"
             },
@@ -48637,11 +49406,12 @@
             "auditor",
             "programme_lead",
             "operator",
-            "installation_admin"
+            "installation_admin",
+            "billing"
           ],
           "type": "string"
         },
-        "maxItems": 9,
+        "maxItems": 10,
         "title": "Role Names",
         "type": "array"
       },
@@ -48924,11 +49694,12 @@
             "auditor",
             "programme_lead",
             "operator",
-            "installation_admin"
+            "installation_admin",
+            "billing"
           ],
           "type": "string"
         },
-        "maxItems": 9,
+        "maxItems": 10,
         "title": "Role Names",
         "type": "array"
       },
@@ -49288,11 +50059,12 @@
                 "auditor",
                 "programme_lead",
                 "operator",
-                "installation_admin"
+                "installation_admin",
+                "billing"
               ],
               "type": "string"
             },
-            "maxItems": 9,
+            "maxItems": 10,
             "title": "Role Names",
             "type": "array"
           },
@@ -51908,11 +52680,12 @@
                 "auditor",
                 "programme_lead",
                 "operator",
-                "installation_admin"
+                "installation_admin",
+                "billing"
               ],
               "type": "string"
             },
-            "maxItems": 9,
+            "maxItems": 10,
             "title": "Roles",
             "type": "array"
           },
@@ -52511,11 +53284,12 @@
                 "auditor",
                 "programme_lead",
                 "operator",
-                "installation_admin"
+                "installation_admin",
+                "billing"
               ],
               "type": "string"
             },
-            "maxItems": 9,
+            "maxItems": 10,
             "title": "Roles",
             "type": "array"
           },
@@ -53343,11 +54117,12 @@
                 "auditor",
                 "programme_lead",
                 "operator",
-                "installation_admin"
+                "installation_admin",
+                "billing"
               ],
               "type": "string"
             },
-            "maxItems": 9,
+            "maxItems": 10,
             "title": "Roles",
             "type": "array"
           },
@@ -54098,6 +54873,11 @@
         "minLength": 3,
         "title": "Reason",
         "type": "string"
+      },
+      "overridden": {
+        "default": true,
+        "title": "Overridden",
+        "type": "boolean"
       }
     },
     "required": [
@@ -54236,6 +55016,18 @@
       "cancelled": {
         "title": "Cancelled",
         "type": "boolean"
+      },
+      "location_name": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Location Name"
       },
       "event_type": {
         "anyOf": [
@@ -54393,6 +55185,18 @@
           "cancelled": {
             "title": "Cancelled",
             "type": "boolean"
+          },
+          "location_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Location Name"
           },
           "event_type": {
             "anyOf": [
@@ -57173,7 +57977,8 @@
               "auditor",
               "programme_lead",
               "operator",
-              "installation_admin"
+              "installation_admin",
+              "billing"
             ],
             "title": "Role",
             "type": "string"
@@ -58129,7 +58934,8 @@
                   "auditor",
                   "programme_lead",
                   "operator",
-                  "installation_admin"
+                  "installation_admin",
+                  "billing"
                 ],
                 "type": "string"
               },
@@ -61091,7 +61897,8 @@
               "auditor",
               "programme_lead",
               "operator",
-              "installation_admin"
+              "installation_admin",
+              "billing"
             ],
             "title": "Role",
             "type": "string"
@@ -65586,7 +66393,8 @@
               "auditor",
               "programme_lead",
               "operator",
-              "installation_admin"
+              "installation_admin",
+              "billing"
             ],
             "type": "string"
           },
@@ -66589,7 +67397,8 @@
                   "auditor",
                   "programme_lead",
                   "operator",
-                  "installation_admin"
+                  "installation_admin",
+                  "billing"
                 ],
                 "type": "string"
               },
@@ -94636,7 +95445,8 @@
                 "auditor",
                 "programme_lead",
                 "operator",
-                "installation_admin"
+                "installation_admin",
+                "billing"
               ],
               "type": "string"
             },
@@ -100875,7 +101685,8 @@
                 "auditor",
                 "programme_lead",
                 "operator",
-                "installation_admin"
+                "installation_admin",
+                "billing"
               ],
               "type": "string"
             },
@@ -101027,7 +101838,8 @@
                 "auditor",
                 "programme_lead",
                 "operator",
-                "installation_admin"
+                "installation_admin",
+                "billing"
               ],
               "type": "string"
             },
@@ -102298,7 +103110,8 @@
                 "auditor",
                 "programme_lead",
                 "operator",
-                "installation_admin"
+                "installation_admin",
+                "billing"
               ],
               "type": "string"
             },
@@ -102569,7 +103382,8 @@
                 "auditor",
                 "programme_lead",
                 "operator",
-                "installation_admin"
+                "installation_admin",
+                "billing"
               ],
               "type": "string"
             },
@@ -102721,7 +103535,8 @@
                 "auditor",
                 "programme_lead",
                 "operator",
-                "installation_admin"
+                "installation_admin",
+                "billing"
               ],
               "type": "string"
             },
@@ -103586,7 +104401,8 @@
           "auditor",
           "programme_lead",
           "operator",
-          "installation_admin"
+          "installation_admin",
+          "billing"
         ],
         "title": "Editor Role",
         "type": "string"
@@ -123549,7 +124365,8 @@
               "auditor",
               "programme_lead",
               "operator",
-              "installation_admin"
+              "installation_admin",
+              "billing"
             ],
             "title": "Role",
             "type": "string"
@@ -123769,6 +124586,767 @@
       "flags"
     ],
     "title": "FeatureFlagList",
+    "type": "object"
+  },
+  "BillingPlanInput": {
+    "$defs": {
+      "PlanLimitValues": {
+        "additionalProperties": false,
+        "description": "The most of each that a plan allows; null is no limit.",
+        "properties": {
+          "people": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "People"
+          },
+          "departments": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Departments"
+          }
+        },
+        "title": "PlanLimitValues",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "name": {
+        "maxLength": 160,
+        "minLength": 1,
+        "title": "Name",
+        "type": "string"
+      },
+      "description": {
+        "default": "",
+        "maxLength": 300,
+        "title": "Description",
+        "type": "string"
+      },
+      "currency": {
+        "pattern": "^[A-Z]{3}$",
+        "title": "Currency",
+        "type": "string"
+      },
+      "interval": {
+        "enum": [
+          "month",
+          "year"
+        ],
+        "title": "Interval",
+        "type": "string"
+      },
+      "price_minor": {
+        "maximum": 2147483647,
+        "minimum": 0,
+        "title": "Price Minor",
+        "type": "integer"
+      },
+      "person_price_minor": {
+        "default": 0,
+        "maximum": 2147483647,
+        "minimum": 0,
+        "title": "Person Price Minor",
+        "type": "integer"
+      },
+      "trial_days": {
+        "default": 0,
+        "maximum": 365,
+        "minimum": 0,
+        "title": "Trial Days",
+        "type": "integer"
+      },
+      "limits": {
+        "$ref": "#/$defs/PlanLimitValues"
+      },
+      "available": {
+        "title": "Available",
+        "type": "boolean"
+      },
+      "reason": {
+        "maxLength": 500,
+        "minLength": 3,
+        "title": "Reason",
+        "type": "string"
+      }
+    },
+    "required": [
+      "name",
+      "currency",
+      "interval",
+      "price_minor",
+      "available",
+      "reason"
+    ],
+    "title": "BillingPlanInput",
+    "type": "object"
+  },
+  "BillingPlan": {
+    "$defs": {
+      "PlanLimitValues": {
+        "additionalProperties": false,
+        "description": "The most of each that a plan allows; null is no limit.",
+        "properties": {
+          "people": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "People"
+          },
+          "departments": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Departments"
+          }
+        },
+        "title": "PlanLimitValues",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "name": {
+        "maxLength": 160,
+        "minLength": 1,
+        "title": "Name",
+        "type": "string"
+      },
+      "description": {
+        "default": "",
+        "maxLength": 300,
+        "title": "Description",
+        "type": "string"
+      },
+      "currency": {
+        "pattern": "^[A-Z]{3}$",
+        "title": "Currency",
+        "type": "string"
+      },
+      "interval": {
+        "enum": [
+          "month",
+          "year"
+        ],
+        "title": "Interval",
+        "type": "string"
+      },
+      "price_minor": {
+        "maximum": 2147483647,
+        "minimum": 0,
+        "title": "Price Minor",
+        "type": "integer"
+      },
+      "person_price_minor": {
+        "default": 0,
+        "maximum": 2147483647,
+        "minimum": 0,
+        "title": "Person Price Minor",
+        "type": "integer"
+      },
+      "trial_days": {
+        "default": 0,
+        "maximum": 365,
+        "minimum": 0,
+        "title": "Trial Days",
+        "type": "integer"
+      },
+      "limits": {
+        "$ref": "#/$defs/PlanLimitValues"
+      },
+      "id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Id",
+        "type": "string"
+      },
+      "revision": {
+        "title": "Revision",
+        "type": "integer"
+      },
+      "available": {
+        "title": "Available",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "name",
+      "currency",
+      "interval",
+      "price_minor",
+      "id",
+      "revision",
+      "available"
+    ],
+    "title": "BillingPlan",
+    "type": "object"
+  },
+  "BillingPlanList": {
+    "$defs": {
+      "BillingPlan": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "description": {
+            "default": "",
+            "maxLength": 300,
+            "title": "Description",
+            "type": "string"
+          },
+          "currency": {
+            "pattern": "^[A-Z]{3}$",
+            "title": "Currency",
+            "type": "string"
+          },
+          "interval": {
+            "enum": [
+              "month",
+              "year"
+            ],
+            "title": "Interval",
+            "type": "string"
+          },
+          "price_minor": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Price Minor",
+            "type": "integer"
+          },
+          "person_price_minor": {
+            "default": 0,
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Person Price Minor",
+            "type": "integer"
+          },
+          "trial_days": {
+            "default": 0,
+            "maximum": 365,
+            "minimum": 0,
+            "title": "Trial Days",
+            "type": "integer"
+          },
+          "limits": {
+            "$ref": "#/$defs/PlanLimitValues"
+          },
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "currency",
+          "interval",
+          "price_minor",
+          "id",
+          "revision",
+          "available"
+        ],
+        "title": "BillingPlan",
+        "type": "object"
+      },
+      "PlanLimitValues": {
+        "additionalProperties": false,
+        "description": "The most of each that a plan allows; null is no limit.",
+        "properties": {
+          "people": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "People"
+          },
+          "departments": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Departments"
+          }
+        },
+        "title": "PlanLimitValues",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "plans": {
+        "items": {
+          "$ref": "#/$defs/BillingPlan"
+        },
+        "title": "Plans",
+        "type": "array"
+      }
+    },
+    "required": [
+      "plans"
+    ],
+    "title": "BillingPlanList",
+    "type": "object"
+  },
+  "PlanChoiceInput": {
+    "additionalProperties": false,
+    "description": "Choose the target plan at the revision that was shown, so nobody agrees to a price they did not see.",
+    "properties": {
+      "trial": {
+        "title": "Trial",
+        "type": "boolean"
+      },
+      "subscription_revision": {
+        "anyOf": [
+          {
+            "minimum": 1,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Subscription Revision"
+      },
+      "reason": {
+        "maxLength": 500,
+        "minLength": 3,
+        "title": "Reason",
+        "type": "string"
+      }
+    },
+    "required": [
+      "trial",
+      "reason"
+    ],
+    "title": "PlanChoiceInput",
+    "type": "object"
+  },
+  "BillingOverview": {
+    "$defs": {
+      "BillingPlan": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "description": {
+            "default": "",
+            "maxLength": 300,
+            "title": "Description",
+            "type": "string"
+          },
+          "currency": {
+            "pattern": "^[A-Z]{3}$",
+            "title": "Currency",
+            "type": "string"
+          },
+          "interval": {
+            "enum": [
+              "month",
+              "year"
+            ],
+            "title": "Interval",
+            "type": "string"
+          },
+          "price_minor": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Price Minor",
+            "type": "integer"
+          },
+          "person_price_minor": {
+            "default": 0,
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Person Price Minor",
+            "type": "integer"
+          },
+          "trial_days": {
+            "default": 0,
+            "maximum": 365,
+            "minimum": 0,
+            "title": "Trial Days",
+            "type": "integer"
+          },
+          "limits": {
+            "$ref": "#/$defs/PlanLimitValues"
+          },
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "currency",
+          "interval",
+          "price_minor",
+          "id",
+          "revision",
+          "available"
+        ],
+        "title": "BillingPlan",
+        "type": "object"
+      },
+      "PlanLimitValues": {
+        "additionalProperties": false,
+        "description": "The most of each that a plan allows; null is no limit.",
+        "properties": {
+          "people": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "People"
+          },
+          "departments": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Departments"
+          }
+        },
+        "title": "PlanLimitValues",
+        "type": "object"
+      },
+      "PlanTerms": {
+        "additionalProperties": false,
+        "description": "What an organisation agrees to. A subscription keeps its own copy, so a later edit of the plan never changes it.\nMoney is in the currency's smallest unit.",
+        "properties": {
+          "name": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "description": {
+            "default": "",
+            "maxLength": 300,
+            "title": "Description",
+            "type": "string"
+          },
+          "currency": {
+            "pattern": "^[A-Z]{3}$",
+            "title": "Currency",
+            "type": "string"
+          },
+          "interval": {
+            "enum": [
+              "month",
+              "year"
+            ],
+            "title": "Interval",
+            "type": "string"
+          },
+          "price_minor": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Price Minor",
+            "type": "integer"
+          },
+          "person_price_minor": {
+            "default": 0,
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Person Price Minor",
+            "type": "integer"
+          },
+          "trial_days": {
+            "default": 0,
+            "maximum": 365,
+            "minimum": 0,
+            "title": "Trial Days",
+            "type": "integer"
+          },
+          "limits": {
+            "$ref": "#/$defs/PlanLimitValues"
+          }
+        },
+        "required": [
+          "name",
+          "currency",
+          "interval",
+          "price_minor"
+        ],
+        "title": "PlanTerms",
+        "type": "object"
+      },
+      "PlanUsage": {
+        "additionalProperties": false,
+        "properties": {
+          "used": {
+            "title": "Used",
+            "type": "integer"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit"
+          }
+        },
+        "required": [
+          "used",
+          "limit"
+        ],
+        "title": "PlanUsage",
+        "type": "object"
+      },
+      "PlanUsages": {
+        "additionalProperties": false,
+        "properties": {
+          "people": {
+            "$ref": "#/$defs/PlanUsage"
+          },
+          "departments": {
+            "$ref": "#/$defs/PlanUsage"
+          }
+        },
+        "required": [
+          "people",
+          "departments"
+        ],
+        "title": "PlanUsages",
+        "type": "object"
+      },
+      "Subscription": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "plan_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Plan Id",
+            "type": "string"
+          },
+          "terms": {
+            "$ref": "#/$defs/PlanTerms"
+          },
+          "started_on": {
+            "format": "date",
+            "title": "Started On",
+            "type": "string"
+          },
+          "trial_ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trial Ends On"
+          },
+          "period_starts_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Period Starts On"
+          },
+          "period_ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Period Ends On"
+          },
+          "ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ends On"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "plan_id",
+          "terms",
+          "started_on",
+          "trial_ends_on",
+          "period_starts_on",
+          "period_ends_on",
+          "ends_on"
+        ],
+        "title": "Subscription",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "status": {
+        "enum": [
+          "none",
+          "trial",
+          "trial_ended",
+          "active",
+          "ended"
+        ],
+        "title": "Status",
+        "type": "string"
+      },
+      "subscription": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Subscription"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "usage": {
+        "$ref": "#/$defs/PlanUsages"
+      },
+      "auto_schedule_runs": {
+        "title": "Auto Schedule Runs",
+        "type": "integer"
+      },
+      "trial_available": {
+        "title": "Trial Available",
+        "type": "boolean"
+      },
+      "today": {
+        "format": "date",
+        "title": "Today",
+        "type": "string"
+      },
+      "plans": {
+        "items": {
+          "$ref": "#/$defs/BillingPlan"
+        },
+        "title": "Plans",
+        "type": "array"
+      }
+    },
+    "required": [
+      "status",
+      "subscription",
+      "usage",
+      "auto_schedule_runs",
+      "trial_available",
+      "today",
+      "plans"
+    ],
+    "title": "BillingOverview",
     "type": "object"
   },
   "PlatformOrganisationCreate": {

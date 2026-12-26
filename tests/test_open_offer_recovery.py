@@ -14,7 +14,7 @@ from apps.api.db import bind_organisation, transaction
 from apps.api.services import swaps
 from apps.worker import main as worker
 from packages.domain.time import aware
-from .background_readers import watched
+from .background_readers import guard_published_rotas, watched
 from .clock_support import freeze_clock
 from .governance_support import identity
 from .test_organisation_isolation import OTHER, runtime, tenants  # noqa: F401
@@ -419,9 +419,11 @@ def test_taking_up_offers_reads_guarded_rows_only_once_named(two):
         return  # only its tables are guarded
     first.offers(1)
     second.offers(1, dead=True)
+    guard_published_rotas(first.owner)
     with watched(engine) as seen:
         assert worker.resume_refused_offers(engine) == 1
     seen.check('refused offers')
+    assert seen.organisations == {first.id, second.id} and owners_told(first.owner) == 1
 
 
 def test_an_offer_without_its_department_is_left_alone(two, monkeypatch):

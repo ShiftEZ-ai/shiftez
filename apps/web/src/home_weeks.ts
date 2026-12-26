@@ -36,6 +36,14 @@ export function weeksModel(events:Row[],publications:Row[],today:string,zone:str
   return {days:days.map(day=>({day,today:day===today,past:day<today,known:covers(day),items:out.get(day)!})),duties,until:known.at(-1)||'',later,next:!!next,published:!!current.length};
 }
 
+/** When all of it is, for the list a narrow card shows, where no neighbouring day says it: both ends of a night, the last day
+ *  away; '' when the day's own `time` says it all. */
+export function spanWords(x:WeekItem,day:string,zone:string):string{
+  const e=x.event,last=new Date(Date.parse(e.end)-1).toISOString();
+  if(toLocal(last,zone).slice(0,10)===day||x.kind==='duty'&&x.cont)return '';
+  return x.kind==='duty'?`${formatTime(e.start,zone)}–${formatTime(e.end,zone)}`:`${x.time||'until'} ${formatDay(last,zone)}`;
+}
+
 /** What stands instead of the weeks when they hold nothing and nothing follows them; '' when they are drawn. */
 export const weeksEmpty=(m:WeeksModel)=>m.later||m.days.some(d=>d.items.length)?'':m.next?'No other duties found.':m.published?'You have no duties coming up.':'No published rota includes you yet.';
 
@@ -54,28 +62,29 @@ export function restNode(t:DutyTurnaround|null|undefined,cls:string):HTMLElement
   return w.tight?el('small',{class:'turnaround-meta tight '+cls,'data-turnaround':'tight'},icon('clock'),el('span',{},w.text)):el('span',{class:'sr-only','data-turnaround':'normal'},w.text);
 }
 
-/** The calendar itself. `press`: a duty's button, on any of its days; `acts`: whether that opens its menu (else the Schedule). */
+/** The calendar itself; a card too narrow for seven days shows the same cells as a list (app.css, `@container weeks`).
+ *  `press`: a duty's button, on any of its days; `acts`: whether that opens its menu (else the Schedule). */
 export function weeksView(m:WeeksModel,zone:string,press:(e:Row,button:HTMLElement)=>void,acts:(e:Row)=>boolean):Child[]{
   const none=weeksEmpty(m);if(none)return [emptyLine(none,null,'home-none')];
   const key=legend('Key');
   const laterButton=(e:Row)=>{const when=formatDay(e.start,zone),b=el('button',{type:'button',class:'link-button','aria-label':`${when}. ${acts(e)?'Actions':'Open in Schedule'}`},when);
     b.addEventListener('click',()=>press(e,b));return acts(e)?opens(b,'menu'):b;};
   const short=(day:string,o:Intl.DateTimeFormatOptions)=>new Intl.DateTimeFormat('en-GB',{timeZone:'UTC',...o}).format(new Date(day+'T12:00:00Z')).replace('Sept','Sep');  // three-letter months (dom.ts formatDay)
-  const item=(d:WeekDay,x:WeekItem)=>{const e=x.event,what=[x.time,x.label].filter(Boolean).join(' ');
-    if(x.kind==='away')return el('span',{class:'hw-item away'},x.time?el('span',{class:'hw-time'},x.time):null,el('span',{class:'hw-label'},x.label));
+  const item=(d:WeekDay,x:WeekItem)=>{const e=x.event,all=spanWords(x,d.day,zone),span=all?el('span',{class:'hw-span'},all):null,what=[x.time,x.label].filter(Boolean).join(' ');
+    if(x.kind==='away')return el('span',{class:'hw-item away',...x.cont?{'data-cont':''}:{}},span,x.time?el('span',{class:'hw-time'},x.time):null,el('span',{class:'hw-label'},x.label));
     // What its own card would say, on the day it starts: the tags, a report already sent, and rest only when it is short.
     const rest=restWords(e.turnaround),tags=x.cont?[]:[e.team_lead?key.tag('lead'):null,e.overtime?key.tag('ot'):null].filter((t):t is NonNullable<typeof t>=>!!t);
     const notes=x.cont?[]:[e.own_report_status?'Reported':'',rest?.tight?['Short rest',rest.least].filter(Boolean).join(' · '):''].filter(Boolean);
-    const b=el('button',{type:'button',class:'hw-item duty'+(x.cont?' cont':''),
+    const b=el('button',{type:'button',class:'hw-item duty'+(x.cont?' cont':''),...x.cont?{'data-cont':''}:{},
         'aria-label':shownName([`${formatDay(d.day,zone)}, ${what}`,...tags.map(t=>t.textContent),...notes],`${[e.label!==x.label?e.label:'',rest?.text].filter(Boolean).join(', ')||'duty'}. ${acts(e)?'Actions':'Open in Schedule'}`),
         'data-tip':[x.time,x.label,e.label,rest?.text].filter(Boolean).join(' · ')},
-      el('span',{class:'hw-time'},x.time),el('span',{class:'hw-label'},x.label),...tags,...notes.map(n=>el('span',{class:'hw-note'},icon('clock'),n)));
+      span,el('span',{class:'hw-time'},x.time),el('span',{class:'hw-label'},x.label),...tags,...notes.map(n=>el('span',{class:'hw-note'},icon('clock'),n)));
     b.addEventListener('click',()=>press(e,b));return acts(e)?opens(b,'menu'):b;};
   const later=m.later?el('p',{class:'hw-later'},el('span',{class:'muted'},'Next after this: '),laterButton(m.later)):null;
   const rows=Array.from({length:WEEKS},(_,w)=>m.days.slice(w*7,w*7+7));
   const cell=(d:WeekDay,i:number,w:number)=>{const unknown=!d.known&&!d.items.length&&!d.past;
     const td=el('td',{class:['hw-day',d.today?'today':'',d.past?'past':'',unknown?'unknown':''].filter(Boolean).join(' ')},
-      el('span',{class:'hw-date'},d.today?el('strong',{},'Today'):null,el('span',{},short(d.day,w===0&&i===0||d.day.endsWith('-01')?{day:'numeric',month:'short'}:{day:'numeric'}))),
+      el('span',{class:'hw-date','data-day':formatDay(d.day,zone)},d.today?el('strong',{},'Today'):null,el('span',{},short(d.day,w===0&&i===0||d.day.endsWith('-01')?{day:'numeric',month:'short'}:{day:'numeric'}))),
       unknown?el('span',{class:'sr-only'},'Not published for you'):null,...d.items.map(x=>item(d,x)));
     return unknown?key.mark(td,'unknown','lg-swatch hw-key','Not published for you',5):td;};
   return [

@@ -36,6 +36,7 @@ def test_duties_are_read_beside_the_saved_views_and_drawn_before_the_leave_read(
         views, leave, sessions = [], [], []
         page.route(re.compile(r'/api/table-views\?'), lambda route: views.append(route))
         page.route(re.compile(r'/api/availability\?'), lambda route: leave.append(route))
+        reads_settled(page)  # Home reads the day of the next duty
         page.on('request', lambda r: sessions.append(r.url) if '/api/schedule/sessions?' in r.url else None)
         page.evaluate("day => {location.hash = '#schedule/week/' + day;}", day.isoformat())
         wait_held(page, views)

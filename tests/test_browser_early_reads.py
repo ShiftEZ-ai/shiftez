@@ -96,7 +96,8 @@ def test_a_first_page_never_uses_what_was_read_before_a_change(browser, live_ser
         page.unroute(bundle_file('app.js'))
         expect_loaded(page, 'insights')
         reads_settled(page)
-        assert {url.removeprefix(live_server) for url in asked} == (set() if since == 'nothing' else early)
+        again = early & {url.removeprefix(live_server) for url in asked}  # the page may also ask for what was not read early
+        assert again == (set() if since == 'nothing' else early)
         shown = page.locator('#main').inner_text()
         page.reload()
         expect_loaded(page, 'insights')

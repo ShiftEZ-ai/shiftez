@@ -6,7 +6,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from .governance_support import identity
 from .test_fill_options import options
-from .test_published_replace_hands_over import colleague, exactly, publish, roles, told
+from .test_published_replace_hands_over import colleague, exactly, publish, replace, roles, told
 from .test_published_supervision_notice import with_a_trainee
 from .test_reason_stays_with_its_person import rota, send, undo  # noqa: F401
 
@@ -138,7 +138,7 @@ def test_the_page_reads_who_may_take_over_if_nobody_comes(rota):  # noqa: F811
     left = options(h, ready['workspace'], shift['id'], replace_assignment_id=seat(shift, supervisor))['handover']
     [row] = left['supervision']
     assert (row['person_id'], [c['person_id'] for c in row['choices']], row['supervisor_person_id']) == (trainee, [here], here)
-    assert 'team_lead' not in left
+    assert set(left) == {'supervision'}
     assert 'handover' not in options(h, ready['workspace'], shift['id'], replace_assignment_id=seat(shift, here))
 
 
@@ -154,3 +154,41 @@ def test_an_absence_withdrawn_later_leaves_the_new_pair(rota):  # noqa: F811
         'reason': 'They come after all'}, target=publication_id)
     _, after = publish(h, publication_id, back)
     assert pairs_of(after) == {here: None, trainee: here, supervisor: None}
+
+
+def test_whoever_takes_the_place_of_the_absent_supervisor_can_be_the_one_named(rota):  # noqa: F811
+    """One step: the absence, who comes, and that they supervise the trainee."""
+    h = rota
+    supervisor, trainee, here, publication_id, duty = with_a_trainee(h, needed=True)
+    comes = colleague(h, 'Fictional further supervisor')
+    identity(h, 'trainee_login', ['staff'], trainee)
+    identity(h, 'comes_login', ['staff'], comes)
+    ready = h.command('coordinator', 'publication.changes.prepare', {'reason': 'Prepare a change'}, target=publication_id)['workspace']
+    changed = replace(h, publication_id, duty, supervisor, comes, ready, pairs={trainee: comes}, absence_reason='sick')
+    assert not changed['change']['must_fix']
+    after_id = h.lifecycle(h.lifecycle(send(h, publication_id, changed)['workspace'], 'approve', 'approver')['workspace'], 'publish')['publication_id']
+    [after] = h.get('coordinator', '/api/publications/' + after_id)['snapshot']['shifts']
+    assert pairs_of(after) == {here: None, comes: None, trainee: comes}
+    [notice] = told(h, after_id, 'trainee_login')
+    [theirs] = [n for n in h.get('comes_login', '/api/notifications')['notifications'] if n['outbox_id'] == notice['outbox_id']]
+    assert 'new supervisor' in notice['message'] and 'you supervise 1 trainee' in theirs['message']
+    with transaction(h.app.state.engine) as db:
+        assert list(db.execute(select(m.Availability.person_id, m.Availability.kind))) == [(supervisor, 'actual_absence')]
+
+
+def test_after_an_absence_somebody_who_is_added_can_supervise_the_trainee(rota):  # noqa: F811
+    h = rota
+    supervisor, trainee, here, publication_id, duty = with_a_trainee(h, needed=True)
+    comes = colleague(h, 'Fictional further supervisor')
+    first = absent(h, publication_id, duty, supervisor)
+    added = h.command('coordinator', 'publication.change', {'kind': 'add', 'shift_id': duty['id'], 'person_id': comes,
+                      'reason': 'One who may supervise'}, target=publication_id, revision=first['workspace']['revision'])
+    _, after = publish(h, publication_id, supervise(h, publication_id, duty, trainee, comes, after=added))
+    assert pairs_of(after) == {here: None, comes: None, trainee: comes}
+
+
+def test_an_absence_does_not_say_who_leads(rota):  # noqa: F811
+    h = rota
+    supervisor, trainee, here, publication_id, duty = with_a_trainee(h, needed=True)
+    refused = absent(h, publication_id, duty, supervisor, {trainee: here}, lead=here, status=422)['error']
+    assert refused['code'] == 'HANDOVER_INVALID' and 'Replace also names who leads' in refused['message']

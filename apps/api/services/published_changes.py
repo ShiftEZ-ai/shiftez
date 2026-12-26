@@ -875,6 +875,8 @@ def command(db, actor, command, settings):
             'Only Swap and Move name a supervisor for each person who comes', 422)
     require(value.handover is None or value.kind in {'replace', 'absence'}, 'HANDOVER_INVALID',
             'Only somebody who leaves hands over a role', 422)
+    require(value.handover is None or value.kind == 'replace' or value.handover.team_lead_person_id is None, 'HANDOVER_INVALID',
+            'An absence names who supervises the trainees; Replace also names who leads', 422)
     if value.kind in {'replace', 'absence', 'move', 'swap'}:
         assignment = db.get(m.Assignment, value.assignment_id)
         require(assignment is not None and assignment.shift_id == issued['id'], 'NOT_FOUND', 'Choose a person on this session', 404)

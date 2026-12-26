@@ -6735,7 +6735,7 @@ class FillOptionsResult(Schema):
     slot: dict[str, Any]
     source_fingerprint: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
     assignment_stamp: AssignmentStamp | None = None
-    # Replacing somebody on a published duty: who may take over from them if nobody comes (as each candidate's `handover`).
+    # Replacing somebody on a published duty: who may supervise their trainees if nobody comes (as each candidate's `handover`).
     handover: dict[str, Any] | None = Field(default=None, exclude_if=lambda value: value is None)
     evaluated_at: datetime
     candidates: list[dict[str, Any]]
@@ -7137,7 +7137,7 @@ class PublicationChangeInput(Decision):
     # Swap and Move: who supervises each trainee who comes.
     supervisors: SwapSupervisors = Field(default_factory=dict)
     absence_reason: str = Field(default='', max_length=500)
-    # Replace: asked for when others depend on the person who leaves. Absence: named or left open. Never decided silently.
+    # Replace: asked for when others depend on the person who leaves. Absence: who supervises, named or left open. Never decided silently.
     handover: DutyHandover | None = None
 
 

@@ -1310,7 +1310,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
     `retain_assignment`: Why compares the same seat, including its named supervisor and lead flag.
     `holds` (issues.seat_duties): each candidate is tried leading and supervising as the person replaced did.
     `own_role`: each candidate is checked as `joining_fields` says and the change then makes them (a published duty, and Replace).
-    `nobody`: a dict that receives who may take over from the person replaced if nobody comes (published duties only).
+    `nobody`: a dict that receives who may supervise the trainees of the person replaced if nobody comes (published duties only).
     `finding`: a server-validated current session issue; resolves is unknown unless the existing covered trial
     checks all its constraints. Only session-local minimum cover is supported for additions, not replacements."""
     from datetime import timedelta
@@ -1660,8 +1660,8 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
             seats = hand_over(seats, None, {ident: chosen or next((row['person_id'] for row in choices), None)})
         return seats, comes[0] if comes else None, answer
 
-    if nobody is not None and (led or trainees):
-        nobody.update(handing_over()[2])
+    if nobody is not None and trainees:
+        nobody['supervision'] = handing_over()[2]['supervision']
 
     def check(pid, mine, week, hours, qualification=None, exclusion=None, *, cover=False):
         def explained(row, report=None):

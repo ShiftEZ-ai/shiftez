@@ -228,13 +228,14 @@ export function outsideRota(f:Row):string{
   const span=days%7?`${days}-day`:`${days/7}-week`;
   return f.reach?`From the ${span} ${f.reach==='before'?'look-back before':'look-ahead after'} this rota (${dates})`:`Counted over ${dates}, partly outside this rota`;
 }
-/** A finding's numbers and, when its rule window reaches outside the rota, that window: shown beside every issue's details. */
-/** The duty of another rota that a rest or overlap finding is about ("other duty in Rota A, Sat 10 Oct 20:00–08:00"), so
- *  that the planner knows where to go (series_conflicts.py neighbour_duties). */
+/** The duty of another rota that a rest, next-day or overlap finding is about ("with Night, Sat 10 Oct 20:00–08:00, in
+ *  Rota A (4–10 Oct 2026)"), so that the planner knows where to go (series_conflicts.py neighbour_duties). */
 function otherDuty(f:Row):string{
-  const o=((f.detail||{}) as Row).other_duty as {rota:string;start:string;end:string}|undefined,zone=departmentTimeZone();
-  return o?`other duty in ${o.rota}, ${formatDay(o.start,zone)} ${formatTime(o.start,zone)}–${formatTime(o.end,zone)}`:'';
+  const o=((f.detail||{}) as Row).other_duty as {rota:string;duty:string;starts_on:string;ends_on:string;start:string;end:string}|undefined,zone=departmentTimeZone();
+  return o?`with ${o.duty}, ${formatDay(o.start,zone)} ${formatTime(o.start,zone)}–${formatTime(o.end,zone)}, in ${o.rota} (${spanLabel(o.starts_on+'T00:00:00Z',o.ends_on+'T00:00:00Z','UTC')})`:'';
 }
+/** A finding's numbers, its rule window when that reaches outside the rota, and the other rota's duty: shown beside every
+ *  issue's details. */
 export const findingNumbers=(f:Row)=>[counted(f),outsideRota(f),otherDuty(f)].filter(Boolean).join(' · ');
 
 // ---- Why a breach happened (server: packages/domain/finding_causes.py), said once for every screen ----------------

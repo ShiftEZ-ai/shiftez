@@ -101,35 +101,48 @@ def cancel_actions(db, actor, conflicts, *, trial=None):
     return result
 
 
-def neighbour_duties(db, actor, findings, trial=None):
-    """Names the duty of another rota that a rest or overlap finding is about: its rota and times. The stored finding
-    holds only ids, and a planner has to know where to go. Other departments' rotas stay unnamed. Returns the lookup for
-    one finding. `trial`: as in `cancel_actions`; its sessions are not stored."""
+NAMED_PER_READ = 10_000
+
+
+def neighbour_duties(db, actor, findings, own, trial=None):
+    """Names the duty of another rota that a rest, next-day or overlap finding is about: its type and times, and that
+    rota's name and days. The stored finding holds only ids, and a planner has to know where to go. Other departments'
+    rotas stay unnamed. Returns the lookup for one finding.
+    `own`: sessions known to be in the checked rota. A finding about these alone has nothing to name: it costs no read. `trial`: as in `cancel_actions`; its sessions are not stored."""
     def pair(row):
         detail = row.get('detail') or {}
         return [sid for sid in (detail.get('previous_shift_id'), detail.get('next_shift_id'),
+                                detail.get('from_shift_id'), detail.get('to_shift_id'),
                                 (detail.get('overlap') or {}).get('other_shift_id')) if sid and sid != row.get('shift_id')]
 
-    ids = {sid for row in findings for sid in pair(row)}
+    ids = set()
+    for row in findings:
+        if row.get('shift_id') and (others := pair(row)) and not own.issuperset(duties := {row['shift_id'], *others}):
+            ids |= duties
     if not ids:
         return lambda row: None
+    from .planning import chunks
     S, W = m.Shift, m.Workspace
-    ids |= {row['shift_id'] for row in findings if row.get('shift_id') and pair(row)}
-    rows = {row.id: row for batch in range(0, len(ids), 500) for row in db.execute(
-        select(S.id, S.workspace_id, W.name, S.start, S.end).join(W, W.id == S.workspace_id).where(
-            W.department_id == actor.department_id, S.id.in_(sorted(ids)[batch:batch + 500])))}
+    # One rota holds at most 1,500 sessions, but any number of rotas can lie around it, and a statement takes 65,535 values.
+    rows = {row.id: row for batch in chunks(sorted(ids), NAMED_PER_READ) for row in db.execute(
+        select(S.id, S.workspace_id, W.name, W.starts_on, W.ends_on, S.start, S.end,
+               S.type_snapshot['name'].as_string().label('duty')).join(W, W.id == S.workspace_id).where(
+            W.department_id == actor.department_id, S.id.in_(batch)))}
     rota = {**{sid: row.workspace_id for sid, row in rows.items()},
             **({row['id']: trial[0] for row in trial[1]} if trial is not None else {})}
 
     def other(row):
         mine = rota.get(row.get('shift_id'))
         found = next((rows[sid] for sid in pair(row) if mine and sid in rows and rota[sid] != mine), None)
-        return found and {'rota': found.name, 'workspace_id': found.workspace_id,
+        return found and {'rota': found.name, 'workspace_id': found.workspace_id, 'duty': found.duty,
+                          'starts_on': found.starts_on.isoformat(), 'ends_on': found.ends_on.isoformat(),
                           'start': aware(found.start).isoformat(), 'end': aware(found.end).isoformat()}
     return other
 
 
-def finding_actions(db, actor, validation, *, trial=None):
+def finding_actions(db, actor, validation, *, own=(), trial=None):
+    """The findings as a planner reads them. `own`: ids of the rota's sessions, where the caller knows more of them than the
+    check's cover rows, which list the rota's own sessions only."""
     if not validation:
         return validation
     findings = validation.get('findings', [])
@@ -145,7 +158,7 @@ def finding_actions(db, actor, validation, *, trial=None):
     for row in findings:
         collect(row)
     decorated = iter(cancel_actions(db, actor, conflicts, trial=trial))
-    neighbour = neighbour_duties(db, actor, findings, trial)
+    neighbour = neighbour_duties(db, actor, findings, {*own, *(row['shift_id'] for row in validation.get('coverage') or ())}, trial)
 
     def project(row):
         detail = row.get('detail') or {}

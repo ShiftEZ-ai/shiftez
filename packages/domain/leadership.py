@@ -682,8 +682,9 @@ def nomination_failures(data, shift, participant, *, boundaries, existing_order=
 
 
 def has_rule(data, shift):
-    """Whether any rule or the duty's type asks for a team lead at some time of this duty."""
-    return bool(requirements(data, shift, aware(shift['start']), aware(shift['end'])))
+    """Whether any rule or the duty's type needs a team lead at some time of this duty. One that only says who may lead, or
+    how many at most, needs none."""
+    return any(rule['minimum'] for rule in requirements(data, shift, aware(shift['start']), aware(shift['end'])))
 
 
 def still_led(data, shift):

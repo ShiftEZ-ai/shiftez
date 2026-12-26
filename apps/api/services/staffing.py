@@ -1189,9 +1189,8 @@ def pairings(index, shift, seats, trainees, first=None):
     """Who may supervise each of these trainees, decided for all of them together: one supervisor may lack room for all.
 
     `seats` names nobody to them yet; `first` is offered first. A combination works when it brings no error that the
-    session had not before and that is not there with nobody named. Returns `choices` (per trainee everybody in at least
-    one combination that works), `works` (these combinations), `pairs` (the same for the page; None when every choice goes
-    with every other one) and `complete` (False: the search stopped early, so everybody who may supervise stays on offer).
+    session had not before and that is not there with nobody named. Returns `works` (these combinations), `pools` (per
+    trainee everybody with the skill) and `complete` (False: the search stopped early); `offered` says what is on offer.
     When not everybody can have a supervisor as few as possible have none, and rather those for whom no rule asks for one."""
     from packages.domain.feasibility import compare_findings
     from packages.domain.validation import trainee_intervals
@@ -1257,15 +1256,25 @@ def pairings(index, shift, seats, trainees, first=None):
     works = [named for open_, named in found if open_ == fewest]
     # Whoever goes without is the same in every combination offered.
     works = [named for named in works if all((named[ident] is None) == (works[0][ident] is None) for ident in trainees)]
-    choices = {ident: [pid for pid in pools[ident] if stopped or any(named[ident] == pid for named in works)] for ident in trainees}
-    whole = math.prod(max(1, len(rows)) for rows in choices.values()) == len(works)
-    known[key] = {'choices': choices, 'works': works, 'pairs': None if stopped or whole else works, 'complete': not stopped}
+    known[key] = {'works': works, 'pools': pools, 'complete': not stopped}
     return known[key]
 
 
+def offered(plan, trainees, works):
+    """For these trainees, what the combinations `works` of a plan leave on offer: per trainee everybody in at least one of
+    them (everybody with the skill when the search stopped early), and the combinations, or None where every choice goes
+    with every other one."""
+    if not plan['complete']:
+        return {ident: plan['pools'][ident] for ident in trainees}, None
+    choices = {ident: [pid for pid in plan['pools'][ident] if any(named[ident] == pid for named in works)] for ident in trainees}
+    pairs = list(dict.fromkeys(tuple(named[ident] for ident in trainees) for named in works))
+    return choices, None if math.prod(max(1, len(rows)) for rows in choices.values()) == len(pairs) else [[*pair] for pair in pairs]
+
+
 def supervision_plan(index, shift, kept, candidate, info, *, selected=None, retain=False, resolution_keys=None,
-                     require_proposal=False, quota_scope=None, check_quota_baseline=None, choices_only=False):
-    """One named association, checked in the complete roster; never move any other seat."""
+                     require_proposal=False, quota_scope=None, check_quota_baseline=None, choices_only=False, arranged=None):
+    """One named association, checked in the complete roster; never move any other seat. `arranged`: the possible
+    supervisors, each with the other seats as `pairings` found them to work together."""
     from packages.domain.feasibility import compare_findings
     from packages.domain.validation import coverage_boundary_inputs, trainee_intervals, policy_applies
     data = index['fast']
@@ -1300,7 +1309,7 @@ def supervision_plan(index, shift, kept, candidate, info, *, selected=None, reta
     choices = []
     if not retain:
         # Same attendance, eligibility, restrictions, grant and independent-commitment helpers as validation.
-        supervisors = supervisor_pool(index, data, shift, kept, intervals) - {candidate['person_id']}
+        supervisors = set(arranged or supervisor_pool(index, data, shift, kept, intervals)) - {candidate['person_id']}
         from packages.domain.supervision_levelling import levelled_order, session_spread_policies
         balanced = any(session_spread_policies(
             data['policies'],
@@ -1309,6 +1318,9 @@ def supervision_plan(index, shift, kept, candidate, info, *, selected=None, reta
                        for lo, hi in intervals)
         ordered = levelled_order(supervisors, [p.get('supervisor_person_id') for p in kept]) if balanced else sorted(
             supervisors, key=lambda pid: (data['people'][pid]['display_name'].casefold(), pid))
+        if arranged:
+            choices, ordered = [{'supervisor_person_id': pid, 'display_name': data['people'][pid]['display_name'],
+                                 'proposal': proposal({**candidate, 'supervisor_person_id': pid})} for pid in ordered], []
         if require_proposal and len(ordered) == 1:
             # Best mode needs only the complete trial below for the sole possible pairing; blocked rows are discarded.
             pid = ordered[0]
@@ -1329,6 +1341,8 @@ def supervision_plan(index, shift, kept, candidate, info, *, selected=None, reta
                             'proposal': proposal(named)})
     chosen = (next((c for c in choices if c['supervisor_person_id'] == selected), None) if selected
               else choices[0] if len(choices) == 1 else None)
+    if arranged and chosen:
+        kept = arranged[chosen['supervisor_person_id']]
     if choices_only:
         return {**info, 'supervision': {'choices': choices, 'choice_required': not retain and not selected and len(choices) > 1,
                 'proposal': proposal(candidate) if retain else chosen['proposal'] if chosen else None}}
@@ -1414,7 +1428,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
     from zoneinfo import ZoneInfo
     from packages.domain.time import aware
     from packages.domain.validation import (qualification_failures, is_trainee, PERSON_ROWS, index_person_rows,
-        policy_group_tiers, rotation_blocks, available_for_coverage, blocking_restrictions, policy_applies,
+        trainee_intervals, attendance_blockers, policy_group_tiers, rotation_blocks, available_for_coverage, blocking_restrictions, policy_applies,
         pair_scope, forbidden_transition_pairs, workload_selected, workload_gaps, workload_weekend_violations, exception_for,
         effective_type_definition, joining_fields, NOT_PERSON_RULES)
     from packages.domain.date_sets import prepare_date_sets
@@ -1715,6 +1729,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                         'start': lo.isoformat(), 'end': hi.isoformat()}
         return None
 
+    arranged = {}  # per trainee who comes: each supervisor they can get, with the others as they are then
     unproven = set()  # whose trainees have too many combinations to say that none works: they stay on offer
 
     def handing_over(candidate):
@@ -1732,40 +1747,54 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         seats, answer = kept, {}
         if led and not leadership.still_led(lead_data, {**shift, 'participants': [*kept, candidate]}):
             others = [p for p in kept if not p.get('team_lead')]
-            if not leadership.has_rule(lead_data, shift):
-                # No rule asks for a lead: nobody has to be named and nobody is, unless the coordinator wants one.
-                answer['team_lead'] = {'choices': taker({p['person_id'] for p in (candidate, *others)})[0],
-                                       'person_id': None, 'optional': True}
+            needed, able = leadership.has_rule(lead_data, shift), set()
+            for seat in (candidate, *others):
+                duty = {**shift, 'participants': [p for p in (*kept, candidate) if p is not seat]}
+                failures = leadership.nomination_failures(lead_data, duty, seat, boundaries=leadership.lead_order_boundaries(lead_data, duty))
+                if not needed and {f['code'] for f in failures} == {'LEAD_NOT_ENABLED'}:  # no rule at all: whoever is there
+                    failures = [*attendance_blockers(lead_data, shift, definition, seat['person_id'], start, end)]
+                if not failures and leadership.enough_leads(  # may lead, and is there whenever a lead is needed
+                        lead_data, {**shift, 'participants': [*duty['participants'], {**seat, 'team_lead': True}]}, before=shift):
+                    able.add(seat['person_id'])
+            choices, chosen = taker(able)
+            if not needed:
+                # Nobody has to be named and nobody is, unless the coordinator wants a lead.
+                answer['team_lead'] = {'choices': choices, 'person_id': None, 'optional': True}
             else:
-                able = set()
-                for seat in (candidate, *others):
-                    duty = {**shift, 'participants': [p for p in (*kept, candidate) if p is not seat]}
-                    if not leadership.nomination_failures(
-                            lead_data, duty, seat, boundaries=leadership.lead_order_boundaries(lead_data, duty)
-                            ) and leadership.enough_leads(  # may lead, and is there whenever a lead is needed
-                            lead_data, {**shift, 'participants': [*duty['participants'], {**seat, 'team_lead': True}]}, before=shift):
-                        able.add(seat['person_id'])
-                choices, chosen = taker(able)
                 answer['team_lead'] = {'choices': choices, 'person_id': chosen}
                 trial = chosen or next((row['person_id'] for row in choices), None)
                 seats, [candidate] = hand_over(seats, trial, {}), hand_over([candidate], trial, {})
         if trainees:
             nobody = dict.fromkeys(trainees)
-            plan = pairings(index, shift, hand_over([*seats, candidate], None, nobody), trainees, first=pid)
-            fits, rows = plan['works'], []
+            # Whoever comes as a trainee needs a supervisor from the same places, so all of them are decided together.
+            joins = [pid] if trainee_intervals(index['fast'], shift, candidate) else []
+            plan = pairings(index, shift, hand_over([*seats, candidate], None, nobody), [*trainees, *joins], first=pid)
+            if joins:
+                arranged[pid] = {}
+                for named in plan['works']:
+                    if named[pid]:
+                        arranged[pid].setdefault(named[pid], hand_over(seats, None, {ident: named[ident] for ident in trainees}))
+                untried = [] if plan['complete'] else [able for able in plan['pools'][pid] if able not in arranged[pid]]
+                arranged[pid].update(dict.fromkeys(untried, hand_over(seats, None, nobody)))
+                if supervisor_person_id in untried:
+                    unproven.add(pid)
+            theirs = supervisor_person_id if supervisor_person_id in arranged.get(pid, ()) else None
+            works = [named for named in plan['works'] if not theirs or named[pid] == theirs]
+            on_offer, pairs = offered(plan, trainees, works)
+            fits, rows = works, []
             for ident in trainees:
                 able = {named[ident] for named in fits} - {None}
-                only = able if plan['complete'] else plan['choices'][ident]
+                only = able if plan['complete'] else on_offer[ident]
                 chosen = pid if pid in able else next(iter(only)) if len(only) == 1 else None
                 fits = [named for named in fits if chosen in (None, named[ident])]
-                rows.append({**person(ident), 'choices': [person(able) for able in plan['choices'][ident]], 'supervisor_person_id': chosen})
+                rows.append({**person(ident), 'choices': [person(able) for able in on_offer[ident]], 'supervisor_person_id': chosen})
             answer['supervision'] = rows
-            if plan['pairs']:
-                answer['pairs'] = [[named[ident] for ident in trainees] for named in plan['pairs']]
+            if pairs:
+                answer['pairs'] = pairs
             if not plan['works']:
                 unproven.add(pid)
             trial = fits[0] if fits else nobody
-            seats, [candidate] = hand_over(seats, None, trial), hand_over([candidate], None, trial)
+            seats = hand_over(seats, None, {ident: trial[ident] for ident in trainees})
         return seats, candidate, answer
 
     def check(pid, mine, week, hours, qualification=None, exclusion=None, *, cover=False):
@@ -1846,7 +1875,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         people = {pid} | {p['person_id'] for row in keep for p in row['participants']}
         subjects = {pid} | outgoing
         quota_scope = {'quota_subjects': subjects, 'quota_dates': quota_dates, '_quota_cache': quota_cache}
-        planned = supervision_plan(index, shift, seats, candidate, info, selected=supervisor_person_id,
+        planned = supervision_plan(index, shift, seats, candidate, info, selected=supervisor_person_id, arranged=arranged.get(pid),
                                    retain=retain_assignment, resolution_keys=resolution_keys, require_proposal=best,
                                    quota_scope=quota_scope, check_quota_baseline=quota_findings)
         if planned is not None:

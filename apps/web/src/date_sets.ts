@@ -28,7 +28,11 @@ export const occurrenceDates=(o:{first_day:string;last_day:string})=>dateUnits(o
 const occurrenceText=(o:{first_day:string;last_day:string})=>o.first_day===o.last_day?showDay(o.first_day):`${showDay(o.first_day)} – ${showDay(o.last_day)}`;
 const resolved=(start:string,end:string,ids:string[])=>get<ResolvedDateSetEntry[]>('/api/date-sets/resolved?'+new URLSearchParams([['start',start],['end',end],...ids.map(id=>['set_id',id])]));
 /** The named entries of these sets, as choices (a name shared by two sets is one choice: names are what filters match). */
-export const entryChoices=(sets:Row[]):Choice[]=>[...new Set(sets.flatMap(s=>((s.entries||[]) as DateSetEntry[]).map(e=>e.name)))].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true})).map(n=>({value:n,label:n}));
+export const entryChoices=(sets:Row[]):Choice[]=>{
+  const names=new Set<string>();
+  for(const set of sets)for(const entry of (set.entries||[]) as DateSetEntry[])names.add(entry.name);
+  return [...names].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true})).map(n=>({value:n,label:n}));
+};
 const setOf=(ctx:Context,id:string)=>(ctx.catalogues.date_sets||[]).find(r=>r.id===id);
 const editable=(ctx:Context)=>ctx.permits(CAPABILITY.ADMIN);
 

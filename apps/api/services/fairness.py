@@ -18,7 +18,7 @@ from threading import Event, RLock
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import and_, case, delete, func, literal, or_, select, true, union_all
-from sqlalchemy.orm import defer
+from sqlalchemy.orm import aliased, defer
 from sqlalchemy.exc import DBAPIError
 
 from apps.api import models as m
@@ -378,11 +378,18 @@ def in_force(db, department_id, column, archived=None):
 def _ran_on(ident, until, zone):
     """The day after the last worked one, where that day's duty ran into it: rows are kept by the day a duty begins, except
     `days_worked` (weekends are read from it), which has every day the duty touches. Asked of the duty itself, because the
-    same row could be a withdrawn duty's. An earlier release could publish a duty shared by two people: there the part that
+    same row could be a withdrawn duty's. Whether the duty was counted at all is asked of the rows of the day it began: a
+    closed session is or is not, by the rules it was published with. Two duties of one type that begin on one day, one of
+    them closed, cannot be told apart there. An earlier release could publish a duty shared by two people: the part that
     begins after midnight keeps the weekend, but not its duty and hours."""
     L, A, S, P, V = m.FairnessLedger, m.Assignment, m.Shift, m.Publication, m.ShiftService
+    own = aliased(L)
+    counted = select(own.id).where(own.department_id == L.department_id, own.publication_id == ident, own.person_id == L.person_id,
+                                   own.metric_key == 'duties|type:' + S.assignment_type_id, or_(*(
+        and_(own.bucket == day, A.start >= local_midnight(day, zone), A.start < local_midnight(day + timedelta(days=1), zone))
+        for day in (until - timedelta(days=2), until - timedelta(days=1), until)))).correlate(L, A, S).exists()
     duty = select(A.id).join(S, S.id == A.shift_id).join(P, P.workspace_id == S.workspace_id).where(
-        P.id == ident, A.person_id == L.person_id, S.cancelled.is_(False), S.start < local_midnight(until, zone))
+        P.id == ident, A.person_id == L.person_id, S.start < local_midnight(until, zone), counted)
     # The row's own duty type, clinic or place, if it names one (packages/domain/fairness.py filters).
     named = or_(L.metric_key == 'days_worked', L.metric_key == 'days_worked|type:' + S.assignment_type_id,
                 L.metric_key == 'days_worked|location:' + S.location_id,
@@ -1650,10 +1657,13 @@ def sessions(db, actor, person_id, other_person_id=None, metric='duties', pairin
     base = f.LEDGER_KEY.get(metric)
     publications, total, truncated = [], 0, False
     from .schedule import in_force_snapshot
+    archived = {} if metric in f.WISH_METRICS or goal is not None else worked_days(db, actor.department_id)
     counted = db.execute(select(P, WS.name).join(WS, WS.id == P.workspace_id).where(P.id.in_(list(value))).order_by(P.starts_on, P.sequence)).all()
     rotas = rota_names(db, actor.roles, actor.person_id, {pub.workspace_id: name for pub, name in counted})
     for pub, _ in counted:
-        snap, rows = in_force_snapshot(db, pub), []
+        # Of an archived rota only the duties that were worked: a weekend's days can hold a withdrawn one too.
+        worked = as_worked(pub, date.fromisoformat(archived[pub.id]['until'])) if pub.id in archived else pub
+        snap, rows = in_force_snapshot(db, worked), []
         zone = snap['timezone']
         context = {**goal_data, 'locations': snap.get('locations', goal_data['locations']),
                    '_policy_applies_cache': {}, '_scope_interval_cache': {}, '_bucket_keys_cache': {}} if goal is not None else None

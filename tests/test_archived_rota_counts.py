@@ -6,7 +6,7 @@ from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.event import listen, remove
 from sqlalchemy.orm import object_session
 
@@ -363,6 +363,54 @@ def test_the_last_worked_night_counts_for_the_weekend_it_runs_into(rotas, duties
     assert figures(h, draft, goals, person, 'weekends') == [after] * 4
     h.lifecycle(archived, 'restore')
     assert figures(h, draft, goals, person, 'weekends') == [before] * 4
+
+
+@pytest.mark.parametrize('metric, value', [('weekends', 1), ('duties', 1), ('hours', 8)])
+def test_the_list_behind_a_number_leaves_out_a_withdrawn_duty_of_the_morning_the_last_night_ends(rotas, metric, value):
+    """Both have a row for the Friday, but the duty of the afternoon was withdrawn."""
+    h = rotas
+    person, goals = h.seed['people'][0], [goal_of(h, metric, **(FRIDAY_SATURDAY if metric == 'weekends' else {}))]
+    running = running_until_thursday(h, ('2026-10-01T22:00:00+02:00', '2026-10-02T06:00:00+02:00', [person]),
+                                     ('2026-10-02T14:00:00+02:00', '2026-10-02T20:00:00+02:00', [person]))
+    draft = h.workspace('Next rota', '2026-10-07', '2026-10-14')
+
+    def listed():
+        found = h.get('coordinator', f'/api/fairness/sessions?person_id={person}&metric={metric}&starts_on=2026-10-01&ends_on=2026-11-01')
+        return found['total'], [row['start'][:16] for rota in found['publications'] for row in rota['sessions']]
+    night, afternoon = '2026-10-01T20:00', '2026-10-02T12:00'  # UTC
+    assert listed() == (2, [night, afternoon])
+    archived = on_thursday(h, running)
+    assert listed() == (1, [night]) and figures(h, draft, goals, person, metric) == [value] * 4
+    h.lifecycle(archived, 'restore')
+    assert listed() == (2, [night, afternoon])
+
+
+@pytest.mark.parametrize('closed, before, after', [('left out by the rule', 1, 0), ('counted by the rule', 1, 1), ('by an earlier release', 1, 0)])
+def test_a_closed_last_night_counts_for_the_weekend_as_it_did_when_it_was_published(rotas, closed, before, after):
+    """Beside it a withdrawn duty on the Friday, of the same type and place, whose rows are the same."""
+    h = rotas
+    person = h.seed['people'][0]
+    if closed == 'counted by the rule':
+        h.policy({'kind': 'absence_closure', 'exclude_from_workload_targets': False})
+    w = h.workspace('Running rota', '2026-09-28', '2026-10-07')
+    night = h.shift(w, *THURSDAY, people=[person])
+    w = h.shift(night['workspace'], '2026-10-02T14:00:00+02:00', '2026-10-02T20:00:00+02:00', people=[person])['workspace']
+    if closed != 'by an earlier release':
+        w = h.command('coordinator', 'shift.action', {'workspace_id': w['id'], 'shift_ids': [night['shift_id']], 'action': 'cancel',
+                      'reason': 'Nobody is there'}, revision=w['revision'])['workspace']
+    running = h.publish(w)['workspace']
+    if closed == 'by an earlier release':  # It said so only in what it published: the session is not cancelled, and has no rows.
+        with transaction(h.app.state.engine, write=True) as db:
+            db.execute(delete(m.FairnessLedger).where(m.FairnessLedger.person_id == person, m.FairnessLedger.bucket == datetime(2026, 10, 1).date(),
+                                                      m.FairnessLedger.metric_key != 'available_days'))
+            db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+
+    def weekends():
+        shown = h.get('coordinator', '/api/fairness/distribution?metric=weekends&starts_on=2026-10-01&ends_on=2026-11-01')['people']
+        return {r['person_id']: r['value'] for r in shown}.get(person, 0)
+    assert weekends() == before
+    on_thursday(h, running)
+    assert weekends() == after
 
 
 def test_a_friday_night_counts_where_the_weekend_begins_on_saturday(rotas):

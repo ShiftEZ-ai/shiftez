@@ -22,7 +22,7 @@ from pydantic_core import to_jsonable_python
 
 from packages.contracts.rule_catalogue import _MODELS, CATALOGUE_BY_ID, NUMBER_ORDER, catalogue_entry, slot_for_number as _slot
 from packages.contracts.schemas import DEFAULT_QUOTA_PRORATION_BASIS, BlockQuota, NEVER_OVERRIDDEN, QUOTA_PRORATION_FIELDS, SAFETY_STRICTNESS, PolicyDefinition, RANKED_TURNS, RuleLine, _canonical_tree, safety_rule
-from .conditions import FLAT_ONE, INHERITED_LEVEL, OUTRANKED, absolute_values, active_rules
+from .conditions import FLAT_ONE, INHERITED_LEVEL, OUTRANKED, OWN_LINE, absolute_values, active_rules, and_scope_conditions, covers_throughout
 
 LEVELS = ('off', 'low', 'medium', 'high', 'critical', 'mandatory')
 # Private resolver guards retained on expanded v2 copies for idempotency and mixed-source verification.
@@ -321,20 +321,22 @@ def _native_facts(policies, facts, *, match_goal_sources, strict_goal_ids=frozen
         if has_default or listed:
             policies[position] = {**base, '_v2_source_projection_only': True}
         else:
-            row_people = sorted({fact['person_id'] for fact in all_facts if fact.get('person_id')})
+            rule = base['definition']['rule']
+            named, dated = _outside_own_rows(source_id, _held_days(base, *([rule] if rule['kind'] == 'block_quota' else [])), all_facts)
+            outside = named + dated
             definition = deepcopy(base['definition'])
             definition['per_person'] = []
             scope = definition['scope']
-            if row_people:
-                exclusion = {'field': 'person_ids', 'op': 'none', 'values': row_people}
+            if outside:
                 existing = scope.get('conditions')
                 if existing and existing.get('match', 'all') == 'all':
-                    scope['conditions'] = {**existing, 'conditions': [*(existing.get('conditions') or []), exclusion]}
+                    scope['conditions'] = {**existing, 'conditions': [*(existing.get('conditions') or []), *outside]}
                 else:
-                    scope['conditions'] = {'match': 'all', 'conditions': ([existing] if existing else []) + [exclusion]}
+                    scope['conditions'] = {'match': 'all', 'conditions': ([existing] if existing else []) + outside}
             policies[position] = {**base, 'definition': {**definition, 'scope': scope}}
         templates = dict(enumerate(base['definition'].get('per_person') or []))
-        replacements = _projected_facts(source_id, base.get('revision', 1), base.get('name'), templates, all_facts)
+        replacements = _projected_facts(source_id, base.get('revision', 1), base.get('name'), templates, all_facts,
+                                        _rule_numbers(base, all_facts))
         policies[position + 1:position + 1] = replacements
         shift = len(replacements)
         if shift:
@@ -342,9 +344,76 @@ def _native_facts(policies, facts, *, match_goal_sources, strict_goal_ids=frozen
     return policies
 
 
-def _projected_facts(source_id, revision, name, templates, all_facts):
+def _held_days(*rows):
+    """The days [first, last) on which all of these hold: a rule, its counting block and a line of it."""
+    return max(str(row.get('starts_on') or '') for row in rows), min(str(row.get('ends_on') or '\uffff') for row in rows)
+
+
+def _fact_days(fact):
+    line = fact['data']['line']
+    return _held_days(line, (line.get('settings') or {}).get('block_quota') or {})
+
+
+def _outside_own_rows(source_id, days, facts):
+    """Conditions that leave the people of these personal entries out of the source rule's number on the days of their own rows:
+    [by name, for those whose rows cover all of its `days`], [by those rows, for the others]."""
+    spans = {}
+    for fact in facts:
+        if fact.get('person_id'):
+            spans.setdefault(fact['person_id'], []).append(_fact_days(fact))
+    whole = sorted(person for person, held in spans.items() if covers_throughout(held, *days))
+    return ([{'field': 'person_ids', 'op': 'none', 'values': whole}] if whole else [],
+            [{'field': OWN_LINE, 'op': 'none', 'values': [source_id]}] if len(whole) < len(spans) else [])
+
+
+def _row_pin(fact):
+    return next(iter(((fact.get('data') or {}).get('line') or {}).get('source_bindings', {}).values()), {})
+
+
+def _rule_numbers(base, facts):
+    """{(row, person): (number key, number)} for the rows of an old rule that set no number: the rule's own holds on their days, as
+    in the written rule and after its conversion. A person's approved entry of the rule itself comes before the stored rule.
+    A rule for its listed rows only has no number of its own: one that was cleared there later means no limit."""
+    from packages.contracts.schemas import line_field
+    from .rule_catalogue_migration import CATALOGUE_BY_ID, entry_of, numbers_of, row_number_key
+
+    d = base['definition']
+    field = line_field(d)
+    if d['rule']['kind'] == 'catalogue' or field is None:
+        return {}
+    entry = CATALOGUE_BY_ID[entry_of(base)]
+    numbers, _ = numbers_of(entry, d['rule'], d, field)
+    key = row_number_key(entry, d['rule']['kind'], numbers, field)
+    if key is None:
+        return {}
+    approved = {fact.get('person_id'): fact['data']['line']['numbers'].get(key) for fact in facts if _row_pin(fact).get('line_index') is None}
+    rows = d.get('per_person') or []
+    out = {}
+    for fact in facts:
+        index = _row_pin(fact).get('line_index')
+        if d.get('listed_only') and index is not None and (index >= len(rows) or rows[index].get('amount') is not None):
+            continue
+        if index is not None and (fact['data']['line']['numbers'].get(key) or {}).get('value') is None:
+            own = approved.get(fact.get('person_id')) or {}
+            out[index, fact.get('person_id')] = (key, own if own.get('value') is not None else numbers[key])
+    return out
+
+
+def _with_rule_number(fact, rule_numbers):
+    held = rule_numbers.get((_row_pin(fact).get('line_index'), fact.get('person_id')))
+    if held is None:
+        return fact
+    key, number = held
+    fact = deepcopy(fact)
+    numbers = fact['data']['line']['numbers']
+    numbers[key] = {**number, **{k: v for k, v in (numbers.get(key) or {}).items() if v is not None}}
+    return fact
+
+
+def _projected_facts(source_id, revision, name, templates, all_facts, rule_numbers):
     """Project personal destinations while conversion records are still in transit."""
     replacements = []
+    all_facts = [_with_rule_number(fact, rule_numbers) for fact in all_facts]
     grouped = {}
     for fact in all_facts:
         line = (fact.get('data') or {}).get('line') or {}
@@ -364,26 +433,29 @@ def _projected_facts(source_id, revision, name, templates, all_facts):
         merged['data']['line'] = _fact_line_people(merged['data']['line'], people)
         merged['person_id'] = None
         facts_for_source.append(merged)
-    row_people = sorted({fact['person_id'] for fact in all_facts
-                         if next(iter((fact.get('data') or {}).get('line', {}).get('source_bindings', {}).values()), {}).get('line_index') is not None
-                         and fact.get('person_id') and not _safety_fact(fact.get('data') or {})})
+    own_rows = [
+        fact for fact in all_facts
+        if next(iter((fact.get('data') or {}).get('line', {}).get('source_bindings', {}).values()), {}).get('line_index') is not None
+        and not _safety_fact(fact.get('data') or {})]
     for fact in facts_for_source:
         pin = next(iter((fact.get('data') or {}).get('line', {}).get('source_bindings', {}).values()), None)
         index = pin.get('line_index') if pin else None
         fact_for_policy = fact
-        if index is None and row_people and not _safety_fact(fact.get('data') or {}):
+        named, dated = _outside_own_rows(source_id, _fact_days(fact), own_rows) if index is None and not _safety_fact(fact.get('data') or {}) else ([], [])
+        if named:
             fact_for_policy = deepcopy(fact)
             line = fact_for_policy.setdefault('data', {}).setdefault('line', {})
             who = line.get('who')
-            exclusion = {'field': 'person_ids', 'op': 'none', 'values': row_people}
             # Exclusions constrain the entire predicate, never another branch of an authored ANY.
             if who and who.get('match', 'all') == 'all' and who.get('count') != 'each':
-                line['who'] = {**who, 'conditions': [*who['conditions'], exclusion]}
+                line['who'] = {**who, 'conditions': [*who['conditions'], *named]}
             else:
-                line['who'] = {'match': 'all', 'conditions': ([who] if who else []) + [exclusion]}
-        replacement = fact_policy(fact_for_policy)
+                line['who'] = {'match': 'all', 'conditions': ([who] if who else []) + named}
+        replacement = {**fact_policy(fact_for_policy), **({'_v2_base_exclusions': dated} if dated else {})}
         template = templates.get(index)
         replacement['_v2_template_line'] = {**template, 'line': index} if template is not None else None
+        if held := [[person, *number] for (row, person), number in rule_numbers.items() if row == index]:
+            replacement['_v2_rule_numbers'] = held
         replacements.append({**replacement, 'id': source_id, 'revision': revision,
                              'name': name or replacement.get('name')})
     return replacements
@@ -1384,12 +1456,14 @@ def _bound_policies(policies, context, *, match_goal_sources, strict_goal_ids, f
     if repeated:
         for (ident, revision), rows in projections.items():
             supplied = assembled.get(ident, [])
-            templates = {}
+            templates, rule_numbers = {}, {}
             for policy in supplied:
                 template = policy.get('_v2_template_line') or policy.get('template_line')
                 if template and isinstance(template, dict) and type(template.get('line')) is int:
                     templates[template['line']] = template
-            expected = _projected_facts(ident, revision, None, templates, rows)
+                    for person, *number in policy.get('_v2_rule_numbers') or ():
+                        rule_numbers[template['line'], person] = number
+            expected = _projected_facts(ident, revision, None, templates, rows, rule_numbers)
             _check_personal_copies(expected, supplied, [({}, row) for row in rows], context)
         return original_policies
     remaining = []
@@ -1551,7 +1625,7 @@ def named_people(line):
 
 
 def unconditional_people(line):
-    """Only an unconditional person list replaces that person's entire quota block."""
+    """Only an unconditional person list can replace a broader quota for that person for good (`_replaced_throughout`)."""
     who = line.get('who') or {}
     while len(who.get('conditions') or []) == 1 and 'conditions' in who['conditions'][0]:
         who = who['conditions'][0]
@@ -2297,10 +2371,11 @@ def expand(policy, outrank=True, *, stored_goal=True):
         d = c['definition']
         has_template = '_v2_template_line' in c
         template = c.get('_v2_template_line')
-        item = {k: v for k, v in c.items() if k != '_v2_template_line'}
+        item = {k: v for k, v in c.items() if k not in ('_v2_template_line', '_v2_base_exclusions')}
+        scope = and_scope_conditions(d['scope'], policy.get('_v2_base_exclusions') or [])
         out.append({**item, 'template_line': (deepcopy(template) if template is not None else {}) if has_template else dict(c['template_line']),
                     **({'_apply_quality': dict(c['_apply_quality'])} if '_apply_quality' in c else {}),
-                    'definition': {**d, 'scope': dict(d['scope']), 'rule': dict(d['rule'])}})
+                    'definition': {**d, 'scope': scope, 'rule': dict(d['rule'])}})
     return out
 
 
@@ -2395,6 +2470,23 @@ def _apply_quality_line(policy, line):
             'line_id': line.get('_source_identity', line['id']), 'apply_max_deficit': line['apply_max_deficit']}
 
 
+def _replaced_throughout(direct, lines, sources, policy, line):
+    """The person lines of `direct` that replace `line` on every day it holds, alone or one after the other, and their people.
+    A person line with other dates replaces it on its own days only: before and after them the broader number still holds."""
+    def held(row):
+        source = sources[source_key(policy, row)]
+        return str(source['starts_on'] or ''), str(source['ends_on'] or '\uffff')
+
+    first, last = held(line)
+    named, spans = {w: named_people(lines[w]) for w in direct}, {}
+    for w in direct:
+        for person in named[w]:
+            spans.setdefault(person, []).append(held(lines[w]))
+
+    people = {person for person, days in spans.items() if covers_throughout(days, first, last)}
+    return {w for w in direct if people.issuperset(named[w])}, sorted(people)
+
+
 def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sources, selector, stored_goal=True):
     from .conditions import and_scope_conditions, effective_severity
 
@@ -2471,7 +2563,7 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
     if winners:
         direct = {w for w, guard in winners if kind == 'block_quota' and guard is None and unconditional_people(lines[w])
                   and _slot(_entry(d['rule']), numbers[0][2], d['rule'], lines[w], list(lines[w]['numbers']))['kind'] == kind}
-        people = sorted({p for w in direct for p in named_people(lines[w])})
+        direct, people = _replaced_throughout(direct, lines, sources, policy, line)
         dynamic = [guard or source_key(policy, lines[w]) for w, guard in winners if w not in direct]
         extra = ([{'field': 'person_ids', 'op': 'none', 'values': people}] if people else []) + (
             [{'field': OUTRANKED, 'op': 'none', 'values': dynamic}] if dynamic else [])

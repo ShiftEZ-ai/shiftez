@@ -1785,7 +1785,7 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
     policies_captured = False
     projected_overrides = set()
     prospective_facts = todays_lists = None
-    captured_locations = {}
+    captured_locations, booked = {}, ((), ())
     if shared_inputs is None and not current_scheduling:
         if coverage_window is None:
             shared_inputs = _fingerprint_shared_inputs(db, workspace)
@@ -1821,6 +1821,7 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
             # catalogue rows needed to interpret that local content. The captured
             # policy/configuration is the basis for the overlay below.
             type_ids, location_ids, service_ids = draft_refs or _draft_catalogue_refs(db, workspace, window=coverage_window)
+            booked = location_ids, service_ids
             if type_ids or location_ids:
                 # Baselines freeze governed inputs, not only people already assigned in a draft.
                 # The prepared phase payload already contains every organisation person.
@@ -2152,7 +2153,8 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
         from .publication_rules import bind_checked_lists
         kept_lists = m.Publication.snapshot['fairness_qualification']['checked_lists']
         bind_checked_lists(result, (own_publication.snapshot.get('fairness_qualification') or {}).get('checked_lists') if own_publication
-                           else db.scalar(select(kept_lists).where(m.Publication.workspace_id == workspace.id)), operational=operational)
+                           else db.scalar(select(kept_lists).where(m.Publication.workspace_id == workspace.id)),
+                           operational=operational, booked=booked, live=live_inputs)
     if explain_rules:
         current_tags = (live_inputs or {}).get('tags') or {}
         # Older captures omit tag ownership. Resolve it without taking the live name.

@@ -138,12 +138,13 @@ def test_a_published_rota_answers_with_the_lists_it_was_checked_on(h, about, lim
     # A follow-up change is a draft of its own: it reads today's lists and keeps nothing of the earlier publication.
     change = h.workspace('Synthetic change', '2026-10-04', '2026-10-18', base=ident)
     assert not errors(h.lifecycle(h.detail(change)['workspace'], 'validate')['validation'], rules)
-    if about == 'area' and made_on != 'older lists':
-        return  # Nothing had moved, so no list was kept; such a rota follows its rooms into other areas, as before (#4592).
     # The entry comes back after the publication: that is for later rotas.
     join()
     after = read_everywhere(h, made, rules)
-    assert {**after, 'operational check': [], 'coverage page': []} == NOTHING  # these two read today's ranks and skills
+    if about == 'area':  # a published rota follows its booked rooms into other areas, whenever its draft was made (#4843)
+        assert {name for name, found in after.items() if found} == NOTHING.keys() - {'stored check'}, after
+    else:
+        assert {**after, 'operational check': [], 'coverage page': []} == NOTHING  # these two read today's ranks and skills
     assert publication(h, made)[1] == snapshot
 
 

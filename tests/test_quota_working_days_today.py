@@ -141,7 +141,9 @@ def test_an_older_draft_counts_like_a_new_one(h, source, side, change):
     assert not any(first.values()), first
     breaks()
     later = errors_everywhere(h, h.detail(made)['workspace'])
-    assert not any(found for name, found in later.items() if name is not True), later
+    # The calendar of a clinic is read as it is today by every fresh check of a published rota, the department's as published.
+    speaking = {False, True, 'coverage page', 'fix list'} if source == 'clinic calendar' else set()
+    assert {name for name, found in later.items() if found} == speaking and all(CODE[side] in later[name] for name in speaking), later
     assert publication(h, made) == before
 
 

@@ -176,6 +176,8 @@ def test_an_older_draft_answers_like_a_new_one(h, need, change):
 REPAIRED = ('required_programme_ids', 'programme_required', 'supervision.programme_required', 'allowed_location_type_ids',
             'resources.resource_pool_id', 'resources.resource_pool_id (the room moves)')
 PROGRAMMES = [need for need in REPAIRED if NEEDS[need][0] == 'programme']
+SAYS = {**dict.fromkeys(PROGRAMMES, 'NOT_ELIGIBLE'), 'allowed_location_type_ids': 'LOCATION_TYPE',
+        'resources.resource_pool_id': 'RESOURCE_LOCATION', 'resources.resource_pool_id (the room moves)': 'RESOURCE_LOCATION'}
 
 
 def errors_everywhere(h, made):
@@ -204,23 +206,26 @@ def alerted(h, made):
 
 
 @both
+@pytest.mark.parametrize('made_on', ['older lists', "today's lists"])
 @pytest.mark.parametrize('need', REPAIRED)
-def test_what_came_back_goes_out_and_a_later_change_leaves_the_published_rota_alone(h, need):
+def test_a_published_rota_answers_alike_whenever_its_draft_was_made(h, need, made_on):
+    """The entry came back before publishing and leaves again afterwards. Every read says the same, whether the draft was made
+    before it came back or after. A programme is read as published, except by the live coverage, which asks who may do the
+    duty today. A booked room and a pool are read as they are today, by every fresh check."""
     duty, leave, join = setting(h, need)
-    old = rota(h, 'Old', duty)
+    old = rota(h, 'Old', duty) if made_on == 'older lists' else None
     leave()
-    old = refreshed(h, old)
+    old = old and refreshed(h, old)
     join()
-    made = publish(h, old)
+    made = publish(h, old or rota(h, 'Fresh', duty))
+    assert ('checked_lists' in publication(h, made)[1]['fairness_qualification']) == (made_on == 'older lists')
     first = errors_everywhere(h, made)
     assert not any(first.values()), first
     before = publication(h, made)
     leave()
     after = errors_everywhere(h, h.detail(made)['workspace'])
-    # The live coverage is the operational check: it asks who may do the duty today, of a programme as of a rank or a skill.
-    live = [after.pop(True), after.pop('coverage page')]
-    assert live[0] == live[1] and ('NOT_ELIGIBLE' in live[0]) == (NEEDS[need][0] == 'programme'), live
-    assert not any(after.values()), after
+    speaking = {True, 'coverage page'} if need in PROGRAMMES else {False, True, 'coverage page', 'fix list'}
+    assert {name for name, found in after.items() if found} == speaking and all(SAYS[need] in after[name] for name in speaking), after
     assert publication(h, made) == before
 
 

@@ -1051,6 +1051,13 @@ def on_reviewed(db, actor, workspace, reason):
                     outbox(db, actor, key, 'absence_approved',
                            {'person_id': person, 'workspace_id': workspace.id,
                             'start': spans[0]['start'], 'end': spans[-1]['end'], 'spans': spans})
+    if workspace.status == 'submitted':
+        # Swap automation writes this event itself after submitting its amendment.
+        automated = db.scalar(select(m.Identity.id).where(
+            m.Identity.id == actor.identity_id, m.Identity.issuer == swaps.SWAP_AUTOMATION_ISSUER))
+        if not automated:
+            outbox(db, actor, f'review:{workspace.id}:{workspace.content_revision}:submitted', 'review',
+                   {'workspace_id': workspace.id, 'action': 'submitted'})
 
 
 def absences_by_person(row, workspace, status=None):
@@ -1087,9 +1094,18 @@ def draft_changes(row):
 
 
 def on_published(db, actor, workspace, publication, row, reason):
-    if not workspace.base_publication_id:
+    previous = db.get(m.Publication, workspace.base_publication_id) if workspace.base_publication_id else None
+    if previous is not None:
+        person_changes = personal_changes(db, previous, publication)
+    elif workspace.replaces_publication_id:
+        previous = db.get(m.Publication, workspace.replaces_publication_id)
+        zone = previous.snapshot.get('timezone') or schedule.zone_of(db, workspace.department_id)
+        start = local_midnight(workspace.starts_on, zone)
+        before = [shift for shift in previous.snapshot.get('shifts', []) if aware(shift['start']) >= start]
+        person_changes = personal_shift_changes(before, publication.snapshot.get('shifts', []),
+                                                previous.snapshot, publication.snapshot)
+    else:
         return {}
-    person_changes = personal_changes(db, db.get(m.Publication, workspace.base_publication_id), publication)
     if row:
         remaining = draft_changes(row)
         row.changes = [{**c, 'status': 'published'} if c['workspace_id'] == workspace.id else c for c in row.changes]
@@ -1132,7 +1148,8 @@ def on_published(db, actor, workspace, publication, row, reason):
         hidden.archived_at, hidden.archived_by = m.now(), actor.identity_id
         hidden.archive_reason = reason
         hidden.revision += 1
-    continue_open_offers(db, actor, workspace.base_publication_id, publication)
+    if workspace.base_publication_id:
+        continue_open_offers(db, actor, workspace.base_publication_id, publication)
     return person_changes
 
 

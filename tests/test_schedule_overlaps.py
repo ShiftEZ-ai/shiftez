@@ -11,6 +11,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.worker.main import deliver_notifications
 from packages.domain import time as domain_time
 
 DAY4, DAY9 = ("2026-10-04T08:00:00+02:00", "2026-10-04T12:00:00+02:00"), ("2026-10-09T08:00:00+02:00", "2026-10-09T12:00:00+02:00")
@@ -130,6 +131,23 @@ def test_replace_from_a_date_end_to_end(h, publication_clock):
     # The coverage check of P reads P as in force.
     assert {c["shift_id"] for c in h.get("coordinator", f"/api/publications/{pid}/coverage")["evaluation"]["coverage"]} == {
         s["id"] for s in h.get("coordinator", f"/api/publications/{pid}")["snapshot"]["shifts"]}
+
+
+def test_replacement_notifies_people_whose_later_duties_end(h):
+    pid = published_rota(h)
+    qid = h.publish(replacement(h, pid))['publication_id']
+    with transaction(h.app.state.engine, write=True) as db:
+        event = db.scalar(select(m.Outbox).where(m.Outbox.event_key == f'publication:{qid}'))
+        assert event is not None
+        assert event.payload['supersedes_id'] == pid
+        changes = event.payload['person_changes']
+        assert h.seed['people'][0] in changes
+        assert len(changes[h.seed['people'][0]]['removed']) == 1
+        deliver_notifications(db, event)
+        notes = list(db.scalars(select(m.Notification).where(m.Notification.outbox_id == event.id)))
+    staff_note = next(note for note in notes if note.identity_id == h.seed['identities']['staff'])
+    assert staff_note.title == 'Your duties in Replacement changed'
+    assert 'Was:' in staff_note.message and 'Now: No duty' in staff_note.message
 
 
 def test_a_replacement_must_start_inside_the_rota_it_replaces(h):

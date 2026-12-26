@@ -110,3 +110,18 @@ def test_short_rest_is_the_servers_answer_and_both_sides_are_said(client_modules
     assert words(client_modules, {**alone, 'rest_after_hours': 43})['text'] == '43 h rest after'
     assert words(client_modules, {**alone, 'consecutive_duty_days': 2})['text'] == '2 days in a row'
     assert words(client_modules, alone) is None and words(client_modules, None) is None
+
+
+def test_a_list_says_both_ends_of_a_night_and_the_last_day_away(client_modules):
+    """What a week's neighbouring days show, one row has to say; a duty of one day says nothing twice."""
+    night = event('2026-12-23T22:00:00+01:00', '2026-12-24T06:00:00+01:00')
+    leave = {'kind': 'leave', 'start': '2026-12-28T00:00:00+01:00', 'end': '2026-12-31T00:00:00+01:00', 'leave_type_name': 'Annual leave'}
+    noon = {**leave, 'start': '2027-01-04T12:00:00+01:00', 'end': '2027-01-06T00:00:00+01:00'}
+    script = (f"const m=await import({json.dumps((client_modules / 'home_weeks.js').as_uri())});const [events,today,zone]=JSON.parse(process.argv[1]);"
+              "const r=m.weeksModel(events,[],today,zone,0,e=>e.place);"
+              "console.log(JSON.stringify(Object.fromEntries(r.days.filter(d=>d.items.length).map(d=>[d.day,m.spanWords(d.items[0],d.day,zone)]))));")
+    out = subprocess.run(['node', '--input-type=module', '-e', script, json.dumps([[event('2026-12-22T08:00:00+01:00', '2026-12-22T13:00:00+01:00'), night, leave, noon], TODAY, ZONE])],
+                         capture_output=True, text=True, timeout=15)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == {'2026-12-22': '', '2026-12-23': '22:00–06:00', '2026-12-24': '', '2026-12-28': 'until Wed 30 Dec', '2026-12-29': 'until Wed 30 Dec',
+                                      '2026-12-30': '', '2027-01-04': '12:00 → Tue 5 Jan', '2027-01-05': ''}

@@ -48,7 +48,10 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 73: only sessions that take place count for a shared team lead, over midnight too (#4837).
 # 73: a rest or next-day limit holds between two rotas (#4798); the release branch has its own number.
 # 73: a person's own quota line with dates takes the broader line away on those dates only (#4887).
-ALGORITHM_VERSION = "bounded-greedy-73"
+# 74: a blank strength is taken for each choice of "Count: Each", from the days that choice counts (#4933).
+# 74: a minimum for some weekdays or dates shrinks by the share of its own days that another line took over (#4754).
+# 74: with "Count: Each", what holds when a night starts is kept apart from what holds for all of it (#5085).
+ALGORITHM_VERSION = "bounded-greedy-74"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', *DUTY_RUN_CODES.values()}

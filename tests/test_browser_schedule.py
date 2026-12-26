@@ -175,7 +175,7 @@ def test_year_dots_show_state_and_the_day_panel_opens_week_at_that_date(browser,
         expect(view_button(page)).to_have_accessible_name('View settings: Year')
         year = page.get_by_role('region', name='Year view')
         published = year.get_by_role('button', name='4 Oct 2026: October rota, published, 1 session', exact=True)
-        expect(published.locator('.sd-dot')).to_have_class(re.compile(r'^sd-dot\s*$'))  # solid: published
+        expect(published.locator('.sd-dot')).to_have_class(re.compile(r'^sd-dot issued$'))  # solid: published, no verdict
         draft_only = year.get_by_role('button', name=re.compile(r'^16 Oct 2026: Overlap draft, draft, 1 session'))
         expect(draft_only.locator('.sd-dot')).to_have_class(re.compile(r'\bdraft\b'))  # hollow: draft
         both = year.get_by_role('button', name=re.compile(r'^12 Oct 2026: October rota, published, 1 session.*; Overlap draft, draft, 2 sessions'))
@@ -538,8 +538,7 @@ def test_staff_browses_colleague_duties_and_returns_to_own_schedule_on_phone(bro
         card = page.get_by_role('region', name=colleague_name, exact=True).locator('.pc')
         expect(card.get_by_role('list', name='Contact')).to_contain_text(phone)
         expect(card).not_to_contain_text(email)
-        card.get_by_role('button', name='More', exact=True).click()
-        expect(card.locator('.pc-facts dd .pc-lines > span')).to_have_count(3)
+        expect(card.locator('.pc-group').filter(has=page.get_by_role('heading', name='Next', exact=True)).locator('.pc-line')).to_have_count(3)
         card_url = page.url
         card.get_by_role('button', name='Open in Schedule', exact=True).click()
         expect(first_item).to_be_visible()

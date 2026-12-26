@@ -1,4 +1,5 @@
 import {workspaceForm} from './openers.js';
+import {eventsCode} from './page_code.js';
 import {brand} from './brand.js';
 import {skeleton,swapWhen,sizeMounted,observeSize,SLOW_AFTER} from './loading.js';
 import {needRow,factLine,nameWords,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,unlinkedEmpty,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,moreWords,withIcon,colourOf,type Child,type BadgeTone,type Tone,needText,needCount,CAPABILITY,PUBLICATION_READERS,showDialog,departmentToday,phoneQuery} from './dom.js';
@@ -20,7 +21,7 @@ import {personPill} from './person_pill.js';
 import {todayView} from './home_today.js';
 import {personLink,personRef,personName} from './person_label.js';
 import {addDays} from './planner_logic.js';
-import {CONTENT_PAGE_SIZE,ABSENCE_REPORTER_CATEGORIES,ABSENCE_REPORT_LABEL,type PublishedOperationalAction,type DepartmentContentPage,type HomeExpiringCredentials,type HomeRotaRow,type RequestListPage} from './generated.js';
+import {CONTENT_PAGE_SIZE,ABSENCE_REPORTER_CATEGORIES,ABSENCE_REPORT_LABEL,type PublishedOperationalAction,type DepartmentContentPage,type EventOccurrenceList,type HomeExpiringCredentials,type HomeRotaRow,type RequestListPage} from './generated.js';
 import {canCreateRequest,factWords,ownRequestTitle,requestStageWord,withdrawReport,withdrawRequest,title as requestTitle,when as requestWhen} from './request_words.js';
 import {reportAbsence,openAbsenceReplacement,absenceWords,absenceCategoryWord} from './published_changes_api.js';
 import {SUPERSEDED} from './planning_context.js';
@@ -261,7 +262,7 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
   // A notice to acknowledge is work for the reader: Needs you lists it too (H-18).
   // With nothing else beside it, all this joins the main column: never an empty column.
   const beside=!!side.querySelector('.panel');if(!beside)main.append(...side.children);
-  (beside?side:main).append(noticesCard(pending=>needs.notices(pending),()=>!!hooks.shown?.querySelector('.home-notice-list[data-all]')));
+  (beside?side:main).append(eventsCard(ctx,today),noticesCard(pending=>needs.notices(pending),()=>!!hooks.shown?.querySelector('.home-notice-list[data-all]')));
 
   const parts=[main,side].filter(p=>p.querySelector('.panel'));
   target.append(parts.length>1?el('div',{class:'home-grid'},...parts,weeks):parts[0]||empty('Nothing here yet','Your department has nothing for you today.',null,'grid'),status);
@@ -740,7 +741,7 @@ function todayCard(ctx:Context,hooks:HomeHooks){
     do{today=departmentToday();data=await get<Row>(todayPath(today));}while(today!==departmentToday());
     return todayView(data,today,ctx.me.organisation.timezone,ctx.navigate,hooks.phone,{hold:run=>whenFree(()=>holdPlace(run)),
       all:!!hooks.shown?.querySelector('.home-strip[data-all]')});
-  },hooks.phone?'':link('Open in Schedule →',()=>ctx.navigate(`schedule/day/${departmentToday()}`)));
+  },hooks.phone?'':link('Open in Schedule',()=>ctx.navigate(`schedule/day/${departmentToday()}`)));
 }
 
 // ---- My next duties (Coming up) and the staff hero ----
@@ -1082,7 +1083,7 @@ const openNotices=new Set<string>();
 onSessionReset(()=>openNotices.clear());
 /** A notice's text with its line breaks: the first lines, and "More" when there is more. Its links are reached by keyboard
  *  too, so one that is still hidden opens the text. */
-function noticeBody(item:Row):{text:HTMLElement;more:HTMLElement}{
+function noticeBody(item:{id:string;name?:string;description?:unknown}):{text:HTMLElement;more:HTMLElement}{
   const id=`notice-${item.id}`,text=el('p',{class:'home-notice-text',id},...noticeText(String(item.description).trim()));
   const more=button('More',()=>show(!openNotices.has(id)),'secondary small',{class:'button secondary small home-notice-more','aria-controls':id,hidden:true});
   const show=(open:boolean)=>{if(open)openNotices.add(id);else openNotices.delete(id);text.classList.toggle('folded',!open);
@@ -1109,6 +1110,18 @@ function acknowledgeNotice(item:Row,after=()=>{}){
   return b;
 }
 
+/** How far ahead Home looks for them. */
+const EVENT_DAYS=60;
+/** Department events this person is asked to: drawn only once there are some, like the notices. */
+function eventsCard(ctx:Context,today:string){
+  const node:HTMLElement=card('events','Events',async()=>{
+    const rows=(await get<EventOccurrenceList>(`/api/events/occurrences?starts_on=${today}&ends_on=${addDays(today,EVENT_DAYS)}&mine=true`,{fresh:true})).occurrences;
+    node.hidden=!rows.length;if(!rows.length)return [];
+    return (await eventsCode.load()).eventList(rows,ctx.me.organisation.timezone,noticeBody);  // loaded only when there is one to show
+  });
+  node.hidden=true;
+  return node;
+}
 /** The department's notices for this person: drawn only once there are some (no skeleton for an optional card, H-11),
  *  an error with Retry when they could not load. Those still waiting for this reader's acknowledgement are handed to
  *  Needs you (`pending`). */

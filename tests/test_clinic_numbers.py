@@ -5,6 +5,7 @@ from datetime import date, datetime, time, timezone
 import pytest
 
 from apps.api.services import person_workload, staffing
+from packages.domain.cp_sat import generate as cp_sat
 from packages.domain.rule_map import reach
 from packages.domain.validation import EvaluationSnapshot, index_person_rows
 from tests.rota_strategies import CLINIC, RANK, policy, uid
@@ -212,3 +213,27 @@ def test_the_quota_report_has_one_row_for_a_number_that_is_looser_for_some():
     limits[0]['definition']['per_person'] = [{'person_id': uid('p1'), 'amount': 60}]
     rows = [row for row in evaluate(week('AEE', limits))['quota_report']['rows'] if row['policy_name'] == 'A' and row['person_id'] == uid('p0')]
     assert [(row['starts_on'], row['actual']) for row in rows if row['actual']] == [('2027-06-14', 24)]
+
+
+def with_others(form, severity, others):
+    """32 hours at A, which allows 24, and 40 in all; everyone 16. Another person's or another rank's number makes A looser for some only."""
+    limits = rules(form, 16, [own('A', 24), *([own('rank', 60, all_of(one_of('category_ids', OTHER_RANK)))] if others == 'a rank' else [])])
+    limits[0]['definition']['per_person'] = [{'person_id': uid('p1'), 'amount': 60}] if others == 'a person' else []
+    for row in limits:
+        row['definition']['severity'] = severity
+    return limits
+
+
+@pytest.mark.parametrize('others,severity', [('a person', 'mandatory'), ('a person', 'advisory'), ('a rank', 'advisory')])
+@pytest.mark.parametrize('form', HOURS, ids=['max_hours', 'block_quota'])
+def test_other_peoples_numbers_add_no_second_finding_and_no_weight(form, others, severity):
+    def read(others):
+        limits = with_others(form, severity, others)
+        found = sorted((row['message'], row['detail']['actual']) for row in evaluate(week('AAAAE', limits))['findings'] if row['code'] in CODES)
+        if severity == 'mandatory':
+            return found, None
+        result = cp_sat(week('AAAAE', limits, put=False), 6, deterministic=True)
+        assert len(result['additions']) == 5
+        return found, [(row['name'], row['value']) for row in result['objectives']]
+    alone, beside = read(None), read(others)
+    assert alone == beside and alone[0] == [('A', 40), ('general', 40)]

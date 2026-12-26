@@ -2525,9 +2525,24 @@ def _beside(live, made, replaced_by):
         counted_work = [counts(source, c) for copies in found.values() for c in copies]
         if all(len(copies) == len(maximums[root]) for root, copies in found.items()) and not any(people for people, _ in counted_work):
             return [{**copy, '_counted_scope': scope} for scope in limits.values()]
-        # Looser for some people only: for the others it counts its own work.
+        # Looser for some people only: for the others it counts its own work. A must reads that for everybody where who the
+        # others are can change inside a period; an advice never, or it would weigh twice.
+        if not _is_must(copy) or not any(people for people, _ in counted_work) and all(map(_same_people, (c for root in found for c in maximums[root]))):
+            others = [{'match': 'all', 'conditions': _requirements(without_level(c['definition']['scope'], OVERRIDDEN))}
+                      for root, copies in found.items() for c in maximums[root] if not any(c is x for x in copies)]
+            others += [{'field': OVERRIDDEN, 'op': 'any', 'values': people} for people, _ in counted_work if people]
+            only = [{'match': 'any', 'conditions': others}]
+            alone = {**alone, 'definition': {**alone['definition'], 'scope': and_scope_conditions(alone['definition']['scope'], only)},
+                     **({'_counted_scope': and_scope_conditions(own, only)} if values else {})}
         return [alone, *({**copy, '_counted_scope': scope} for _, scope in counted_work)]
     return read
+
+
+def _same_people(copy):
+    """Whether a copy of a limit is for the same people from its first day to its last: a person's own line without dates,
+    or the number of everyone else."""
+    line = copy.get('template_line') or {}
+    return not line or {key for key, value in line.items() if value not in (None, [], {})} <= {'person_id', 'amount', 'line', 'id', 'reason', 'note'}
 
 
 def read_once(policies, rows, key, actual=lambda row: row['actual']):

@@ -222,6 +222,7 @@ def test_connection_checks_use_inherited_app_settings_and_reject_expired_session
 @pytest.mark.parametrize("options", [
     {"status": 401}, {"status": 403}, {"status": 404}, {"status": 503}, {"status": 302},
     {"body": {"has_issues": False, "message": TOKEN}}, {"body": {"has_issues": "true"}}, {"body": []},
+    {"content": b"x" * (github.MAX_REPOSITORY_RESPONSE_BYTES + 1)},
     {"content": ("invalid JSON " + TOKEN).encode()}, {"error": httpx.ReadTimeout},
 ])
 def test_rejected_repository_is_plain_422_without_persisting_credentials(h, monkeypatch, caplog, options):

@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 import pytest
 from playwright.sync_api import Error as PlaywrightError, expect
 
-from .test_browser import PAGE_LOAD_MS, browser, bundle_file, expect_loaded, live_server, new_context, reads_settled, route_fetch, sign_in, wait_held, wait_until  # noqa: F401
+from .test_browser import browser, bundle_file, expect_loaded, live_server, new_context, reads_settled, route_fetch, sign_in, wait_held, wait_until  # noqa: F401
 from .test_browser_access_pages import Reader
 from .test_browser_published_changes import local_today, published
 from .test_browser_others_changes import SEND
@@ -58,13 +58,6 @@ def test_retry_after_a_failed_start_asks_again(browser, live_server, h):
         context.close()
 
 
-def drawn(page):
-    """Fairness with every part in its place: a part whose answer has just come still says that it is loading."""
-    expect_loaded(page, 'insights')
-    expect(page.locator('.fx-page')).to_have_attribute('data-ready', 'true', timeout=PAGE_LOAD_MS)
-    reads_settled(page)
-
-
 def slow_fairness(page):
     """Fairness starting with its reports answered early, its first drawing held at the list of published rotas."""
     opened_before(page, '#insights/fairness', 'insights')
@@ -82,6 +75,13 @@ def slow_fairness(page):
     assert early <= set(page.evaluate(LEFT))
     asked.clear()
     return early, held, asked
+
+
+def sections_drawn(page):
+    """Every read has its reply and every section shows it: a skeleton that has appeared stays for a moment (loading.ts
+    MIN_SHOWN), so on a slow machine the replies are all here while it still says "Loading…"."""
+    reads_settled(page)
+    expect(page.locator('#main [aria-busy=true]')).to_have_count(0)
 
 
 @pytest.mark.parametrize('since', ['published elsewhere', 'own save', 'too old', 'nothing'])
@@ -104,12 +104,14 @@ def test_a_first_page_never_uses_what_was_read_before_a_change(browser, live_ser
             route.continue_()
         page.unroute(PUBLICATIONS)
         page.unroute(bundle_file('app.js'))
-        drawn(page)
+        expect_loaded(page, 'insights')
+        sections_drawn(page)
         again = early & {url.removeprefix(live_server) for url in asked}  # the page may also ask for what was not read early
         assert again == (set() if since == 'nothing' else early)
         shown = page.locator('#main').inner_text()
         page.reload()
-        drawn(page)
+        expect_loaded(page, 'insights')
+        sections_drawn(page)
         assert page.locator('#main').inner_text() == shown
     finally:
         page.unroute_all(behavior='ignoreErrors')
@@ -128,7 +130,7 @@ def test_a_goals_figures_from_before_a_publication_are_never_on_the_page(browser
     chart, scripts, publications, early, late, fresh, live = page.locator('.fx-page'), [], [], [], [], [], []
     try:
         opened_before(page, '#insights/fairness', 'insights')
-        drawn(page)
+        sections_drawn(page)
 
         def goal(route):
             if early and live and publications:
@@ -166,7 +168,7 @@ def test_a_goals_figures_from_before_a_publication_are_never_on_the_page(browser
         expect(chart).not_to_have_attribute('data-ready', 'true')
         expect(chart).not_to_contain_text('Read before')
         page.unroute(GOAL, goal)  # lets the held ones through
-        drawn(page)
+        sections_drawn(page)
         expect(chart).to_contain_text('Staff 01')
         expect(chart).not_to_contain_text('Read before')
     finally:

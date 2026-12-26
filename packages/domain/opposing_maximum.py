@@ -9,6 +9,7 @@ from functools import cached_property
 import json
 from zoneinfo import ZoneInfo
 
+from .assignment_override import has_override_reason
 from .time import aware, overlaps
 
 # The maxima that count a minimum's own unit: the block quota metrics, and the workload ceiling where one exists.
@@ -65,9 +66,13 @@ class OpposingMaximum:
                 try:
                     kept = {row[0]['id']: credit for row in self.fixed.get(pid, ())
                             if (credit := self._recorded(policy, pid, row, a, b))}
+                    # Work with a typed reason that may move can also stay where nobody could place it anew, as in protected time.
+                    stays = {sid: credit for sid, p in self.capacity.booked[pid].items()
+                             if sid not in kept and sid not in credits and has_override_reason(p)
+                             and (credit := self._recorded(policy, pid, (self.sessions[sid], p, True), a, b))}
                 except InvalidQuotaPresence:
                     return None  # The check of that booking says so itself.
-                before, credits = _value(credits.values()), {**kept, **credits}
+                before, credits = _value(credits.values()), {**stays, **kept, **credits}
                 possible += _value(credits.values()) - before  # A weekend that another session already gives adds nothing.
             found = self._under(policy, pid, a, b, amount, possible, credits, kept, limit)
             if found and (best is None or found[0] + 1e-9 < best[0]):
@@ -169,14 +174,14 @@ class OpposingMaximum:
         return rows
 
     def _recorded(self, policy, pid, row, lo, hi):
-        """What a fixed booking gives this quota line in [lo, hi), as the check counts it."""
+        """What a booking gives this quota line in [lo, hi), as the check counts it."""
         from .finding_causes import metric_credit
         from .quotas import quota_contribution
-        shift, p, closed = row
+        shift, p, as_booked = row
         metric = policy['definition']['rule']['metric']
         if self.data['types'][shift['assignment_type_id']]['department_id'] != policy['department_id']:
             return metric_credit(metric, None)
-        return metric_credit(metric, quota_contribution(self.data, policy, pid, shift, p, (), lo, hi) if closed
+        return metric_credit(metric, quota_contribution(self.data, policy, pid, shift, p, (), lo, hi) if as_booked
                              else self.capacity.opportunity(policy, pid, shift, lo, hi))
 
     @cached_property
@@ -186,7 +191,7 @@ class OpposingMaximum:
                    default=timedelta()) // timedelta(days=1) + 1
 
     def _excused(self, maximum, row):
-        """Whether this maximum leaves a kept booking out of its count because of its typed reason, as the check does."""
+        """Whether this maximum leaves a booking that stays out of its count because of its typed reason, as the check does."""
         from .assignment_override import limit_excuse
         from .draft_assignment_rules import LIMIT_CODES
         from .quotas import QUOTA_DEVIATION_CODES
@@ -203,15 +208,16 @@ class OpposingMaximum:
         rule = maximum['definition']['rule']
         sid = shift['id']
         booked = next((row for row in self.fixed.get(pid, ()) if row[0]['id'] == sid), None)
-        if booked and self._excused(maximum, booked):
-            return None
+        own = self.capacity.booked[pid].get(sid)
+        stays = booked or own and (shift, own)
+        if stays and self._excused(maximum, stays):
+            return None  # Also for work that may move: it can stay, and then its reason holds.
         if rule['kind'] == 'block_quota':
             return (self._recorded(maximum, pid, booked, lo, hi) if booked else
                     metric_credit(rule['metric'], self.capacity.opportunity(maximum, pid, shift, lo, hi)))
         from .validation import policy_applies, workload_matches, workload_windows
         if booked and booked[2]:
             return None  # A workload ceiling reads no closed session.
-        own = self.capacity.booked[pid].get(sid)
         if own and not booked and own.get('segments'):
             return None  # It can stay in its booked form or be placed anew.
         form = booked[1] if booked else shift
@@ -230,7 +236,8 @@ class OpposingMaximum:
             return None
         weekends = policy['definition']['rule']['metric'] == 'weekends'
         everything = len(binding) == len(limit) and self._counts_everything(policy, pid, a, b, limit)
-        if everything and len(limit) == 1 and not kept and not (weekends and self.fixed.get(pid)):
+        if (everything and len(limit) == 1 and not kept and not (weekends and self.fixed.get(pid))
+                and not any(has_override_reason(p) for p in self.capacity.booked[pid].values())):
             # The usual case, one period over the same work: the number answers, no session has to be read.
             return min(possible, limit[0][3]), self._facts(policy, a, b, amount, limit)
         inside, free, used = defaultdict(dict), [], []

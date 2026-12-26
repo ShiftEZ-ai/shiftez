@@ -293,6 +293,39 @@ def test_a_typed_reason_counts_in_the_proof_as_in_the_check(cause_data, kind, st
     assert [(a['shift_id'], a['participant']['person_id']) for a in plan['additions']] == ([(third['id'], pid)] if left_out else [])
 
 
+@pytest.mark.parametrize('absent', [False, True])
+@pytest.mark.parametrize('kind', ['week', 'duties', 'scheduled_hours', 'weekends'])
+def test_a_booking_with_a_typed_reason_that_may_move_can_also_stay(cause_data, kind, absent):
+    """In Rebalance no booking is kept. Where this one stays, the check leaves it out of the maximum, so a second duty still fits.
+    In protected time nobody could place it anew, but its reason lets it stay."""
+    data, pid = cause_data
+    sessions(data, '2026-10-09', '2026-10-16' if kind == 'weekends' else '2026-10-10')
+    data['workspace']['ends_on'] = '2026-10-18'
+    data['generation_options'] = {'mode': 'rebalance'}
+    first, second = data['shifts']
+    booked(data, pid, first)
+    size, period = (4 if kind == 'scheduled_hours' else 1), {'ends_on': '2026-10-18', 'metric': 'duties' if kind == 'week' else kind}
+    if kind == 'weekends':
+        period.update(weekend_start=4, weekend_days=2)
+    quota(data, pid, amount=2 * size, **period)
+    cap = (policy(data, {'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, {'person_id': pid}, name='ceiling') if kind == 'week'
+           else limit(data, pid, size, **period))
+    cap['definition']['exception_allowed'] = True
+    assert (cause_of(data)[0]['code'], cause_of(data)[0]['possible']) == ('maximum_below_minimum', size)
+    first['participants'][0]['override_reason'] = 'Synthetic typed reason'
+    if absent:
+        data['availability'].append({'id': uid('protected time'), 'person_id': pid, 'kind': 'protected_time',
+                                     'start': first['start'], 'end': first['end']})
+    assert 'maximum' not in cause_of(data)[0]
+    assert 'MINIMUM_ABOVE_MAXIMUM' not in {row['code'] for row in quota_shortfalls(data)}
+    assert absent or cause_of(data)[0]['code'] == 'unfilled' and quota_shortfalls(data) == []
+    by_hand = copy.deepcopy(data)
+    booked(by_hand, pid, by_hand['shifts'][1])
+    assert not [f for f in evaluate(by_hand)['findings'] if f['severity'] == 'error' and f['person_id'] == pid]
+    cap['definition']['exception_allowed'] = False
+    assert cause_of(data)[0]['code'] == 'maximum_below_minimum'
+
+
 def in_programme(data, pid, starts_on, ends_on):
     """The person is in a programme on these dates; the scope of that programme."""
     programme, department = uid('programme'), data['workspace']['department_id']

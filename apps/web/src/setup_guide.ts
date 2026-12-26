@@ -76,7 +76,7 @@ export function setupSteps(ctx:Context,open:SetupOpeners,workspaces:number|null,
   const hoursGo=hoursNeedService
     ?(canCap(ctx,open,'catalogue.update','services')?()=>{openFiltered('catalogue-services',{c1:['Not set']});open.catalogue('services');}:undefined)
     :cat('operating_calendars').go;
-  const limits=limitsIn(counts)||(counts.limit_uncounted?undefined:knownLimits),unlimited=!limits&&(counts.limit_unread||counts.limit_uncounted)?'Rest and hours limits could not be counted':workLimitWords(limits);
+  const own=limitsIn(counts)||counts.limit_unread||counts.limit_uncounted?counts:lastRead,limits=limitsIn(own),unlimited=!limits&&(own.limit_unread||own.limit_uncounted)?'Rest and hours limits could not be counted':workLimitWords(limits);
   const deptOwner={ownerNote:'An admin or coordinator sets this up.',doneOwnerNote:'An admin or coordinator manages this'};
   return [
     {id:'location_types',title:'Location types',icon:'grid',count:n('location_types'),unit:'location types',...cat('location_types'),goLabel:'Add location types'},
@@ -100,9 +100,10 @@ const none=(ctx:Context,kind:string)=>!(ctx.catalogues[kind]||[]).some(r=>r.acti
 const noOpeners:SetupOpeners={catalogue:()=>{},page:()=>{}};
 
 let counting:{key:string;read:Promise<Record<string,number>|null>}|null=null;
-/** Who has a limit, as last read: only the server can count it, so a badge drawn without a read of its own keeps this. */
-let knownLimits:WorkLimitReach|undefined;
-onSessionReset(()=>{knownLimits=undefined;});
+/** What the last read said of the limits, also that it failed: only the server can count them, so a badge drawn without a
+ *  read of its own says this, never an older answer. */
+let lastRead:Record<string,number>={};
+onSessionReset(()=>{lastRead={};});
 /** The setup counts without the deferred lists (S7): a required step's catalogue held since boot counts itself (services,
  *  so Opening hours still sees every service without a calendar); the rest come from one counts_only read, shared while
  *  it is in flight by the Configuration badge, the guide and Home. Always asked: who has a rest or hours limit is the
@@ -112,7 +113,7 @@ export function setupCounts(ctx:Context):Promise<Record<string,number>|null>{
   const kinds=setupSteps(ctx,noOpeners,null).flatMap(s=>!s.optional&&s.kind&&(s.kind==='policies'||!(s.kind in held))?[s.kind]:[]);
   const key='/api/catalogues?counts_only=true&'+kinds.map(k=>'include='+encodeURIComponent(k)).join('&');
   if(counting?.key===key)return counting.read;
-  const read:Promise<Record<string,number>|null>=background<{counts:Record<string,number>}>(key).then(r=>{knownLimits=limitsIn(r.counts);return r.counts;},()=>null)
+  const read:Promise<Record<string,number>|null>=background<{counts:Record<string,number>}>(key).then(r=>lastRead=r.counts,()=>{lastRead={limit_unread:1};return null;})
     .finally(()=>{if(counting?.read===read)counting=null;});
   counting={key,read};
   return read;

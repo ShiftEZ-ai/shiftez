@@ -81,6 +81,19 @@ def test_who_has_a_limit_is_always_asked_and_kept_for_a_badge_drawn_without_a_re
     assert got == ['', 'no rest or hours limit yet', ['/api/catalogues?counts_only=true&include=policies']]
 
 
+def test_a_count_that_can_not_be_read_replaces_an_older_answer(client_modules):
+    """Everybody had a limit; it is archived, and the next read fails: the step says so, and never the answer from before."""
+    got = run(client_modules, {**BOOT, 'policies': [{'id': 'r'}]}, "(async()=>{const words=counts=>m.setupSteps(ctx,{catalogue:()=>{},page:()=>{}},null,counts)"
+              ".find(s=>s.id==='rules').missing||'',said=[];const answer=globalThis.fetch;"
+              "const read=async()=>{const counts=await m.setupCounts(ctx);said.push([counts===null,words(),words(counts||{limit_unread:1})]);};"
+              "await read();"
+              "globalThis.fetch=async()=>new Response(JSON.stringify({error:{code:'INTERNAL_ERROR',message:'Synthetic'}}),"
+              "{status:500,headers:{'content-type':'application/json'}});await read();"
+              "globalThis.fetch=answer;await read();return said;})()")
+    unread = 'rest and hours limits could not be counted'
+    assert got == [[False, '', ''], [True, unread, unread], [False, '', '']]
+
+
 def test_a_missing_limit_never_calls_the_department_unfinished(client_modules):
     held = {**BOOT, 'services': [{'id': 's1', 'calendar_id': 'cal1'}], 'operating_calendars': [{'id': 'cal1'}],
             'policies': [{'id': 'fair'}]}

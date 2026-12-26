@@ -2,7 +2,7 @@ import {LEGEND_ORDER,legendMark,markOrder,markTag,type Legend,phoneQuery,el,lege
 import {LEVEL_WORDS} from './issue_marker.js';
 import {fullNameOf} from './person_label.js';
 import {get} from './api.js';
-import {calendarPeriod,filterShifts,touchesDay,isWeekend,isClosed,absentFrom,awayOn,usualAbsenceWords,coverageProjection,coverageText,ownDutyCoverage,staffingTally,staffingWords,type StaffingTally,type PlanRange,findingsNow,coverageNow,outOfDate,checkWords,waitsForCheck,coverageRowsOf,hasCheck} from './planner_logic.js';
+import {calendarPeriod,filterShifts,touchesDay,isWeekend,isClosed,absentFrom,awayOn,usualAbsenceWords,coverageProjection,coverageText,ownDutyCoverage,staffingTally,staffingWords,type StaffingTally,type PlanRange,findingsNow,coverageNow,outOfDate,checkWords,waitsForCheck,coverageRowsOf,hasCheck,paperCounts} from './planner_logic.js';
 import {scheduleFacts,type Trouble} from './schedule_facts.js';
 import {checkNow,checkShown,draftImpact} from './draft_impact.js';
 import {relationshipForm,shiftForm,type Context} from './forms.js';
@@ -15,7 +15,7 @@ import {plannerPanels,weekGrid,dayAgenda,sessionItems,weekLayoutNow,weekView,sho
 import {dataTable,type Column} from './table_view.js';
 import {workbenchOn} from './wb_switch.js';
 import {teamParts,teamGroups} from './planner_teams.js';
-import {teamView,teamProblem,rankOn} from './team_view.js';
+import {teamView,teamProblem,problemSaid,rankOn} from './team_view.js';
 import {pillList,columnSizing} from './table_menu.js';
 import {coverageCell} from './planner_logic.js';
 import {peopleTimeline} from './planner_people.js';
@@ -276,12 +276,13 @@ export function comparePanel(ctx:Context,data:WorkspaceData,body:HTMLElement,oth
 
 /** Between what is known of a session in the List and that its check is out of date. */
 const WAITS=' · ';
-/** The new look's List (`?look=new`) also says how full each session is and how long it lasts, in columns like any other. */
-function listNumbers(data:WorkspaceData):Column<Row>[]{
-  const cover=coverOf(data),checked=hasCheck(data.workspace),tally=(s:Row)=>staffingTally([cover.get(s.id)],1);
+/** The new look's List (`?look=new`) also says how full each session is and how long it lasts, in columns like any other.
+ *  Paper and its file never say how full from an old check, as no sheet does. */
+function listNumbers(data:WorkspaceData,fresh?:boolean):Column<Row>[]{
+  const cover=coverOf(data),checked=weekView.forPrint?paperCounts(data.workspace,fresh):hasCheck(data.workspace),tally=(s:Row)=>staffingTally([cover.get(s.id)],1);
   const filled=(s:Row)=>{const t=tally(s);return isClosed(s)||!checked||!t.need?'':`${t.have}/${t.need}`;};
   const hours=(s:Row)=>Math.round((new Date(s.end).getTime()-new Date(s.start).getTime())/36e3)/100;
-  return [{key:'filled',label:'Filled',num:true,text:filled,sort:s=>{const t=tally(s);return t.need?t.have/t.need:-1;},cell:s=>filled(s)||'—'},
+  return [{key:'filled',label:'Filled',num:true,text:filled,sort:s=>{const t=tally(s);return checked&&t.need?t.have/t.need:-1;},cell:s=>filled(s)||'—'},
     {key:'hours',label:'Hours',num:true,text:s=>String(hours(s)),sort:hours,cell:s=>String(hours(s))}];
 }
 
@@ -351,20 +352,23 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
     const led=<T extends Element>(n:T,p:Row)=>{const sw=p.team_lead&&leadMark.on?markTag('lead'):null;return sw?mark(n,'tag:lead',sw,leadMark.label,markOrder(leadMark)):n;};
     const tl=(p:Row,s?:Row)=>(p.team_lead&&leadMark.on?' '+leadMark.short:'')+(s&&absentOf(s).has(p.person_id)?` (${ABSENT_WORD})`:'');
     // A person display (Search › Show) leaves others out: they are counted, never dropped silently.
-    const who=(s:Row)=>{const d=drawnPeople(s);return [...(showPairs()?teamParts(d.shown,nameOf,p=>tl(p,s),s.participants as Row[]):d.shown.map(p=>nameOf(p.person_id)+tl(p,s))),...(d.hidden.length?[`+${d.hidden.length} others`]:[]),usualAbsenceWords(s)];};
+    const errorsOn=(s:Row)=>(pid:string)=>(findingsOf.get(s.id)||[]).filter(f=>f.person_id===pid&&f.severity==='error');
+    // Its text is also the file's: a trainee without a supervisor says so there, as the marker says it here.
+    const alone=(s:Row,shown:Row[])=>teamGroups(shown,s.participants as Row[]).map(t=>{const p=teamProblem(t,s.participants as Row[],errorsOn(s));return p&&p.kind!=='elsewhere'?` (${problemSaid(p)})`:'';});
+    const who=(s:Row)=>{const d=drawnPeople(s),said=showPairs()?alone(s,d.shown):[];return [...(showPairs()?teamParts(d.shown,nameOf,p=>tl(p,s),s.participants as Row[]).map((x,i)=>x+said[i]):d.shown.map(p=>nameOf(p.person_id)+tl(p,s))),...(d.hidden.length?[`+${d.hidden.length} others`]:[]),usualAbsenceWords(s)];};
     // The People cell: one short pill per person, a supervision team as one one-line team box (team_view.ts), the first
     // few then "+N" (the numbered list); the relationship in words stays in the box's name and the searchable text.
     // Not one pill of team prose, which made the column thousands of pixels wide.
     const fullOf=(id:string)=>fullNameOf(peopleById.get(id));
     // People per pill: a team box holds its team (pillList's "+N" counts people).
     const pillCounts=(s:Row)=>{const d=drawnPeople(s);return showPairs()?teamGroups(d.shown,s.participants as Row[]).map(t=>t.length):d.shown.map(()=>1);};
-    const pills=(s:Row)=>{const d=drawnPeople(s),day=toLocal(s.start,zone).slice(0,10),errs=(pid:string)=>(findingsOf.get(s.id)||[]).filter(f=>f.person_id===pid&&f.severity==='error');
+    const pills=(s:Row)=>{const d=drawnPeople(s),day=toLocal(s.start,zone).slice(0,10),errs=errorsOn(s);
       // The one person pill (person_pill.ts, D78), in the session's tint.
       const pill=(p:Row)=>led(hue(personPill({label:nameOf(p.person_id)+tl(p,s),full:fullOf(p.person_id),hue:dutyColour(s)}),s),p);
       // A lone person keeps their ordinary pill; only a team (or a pairing problem) is a one-line group.
       return teamGroups(d.shown,s.participants as Row[]).flatMap(t=>{const problem=showPairs()?teamProblem(t,s.participants as Row[],errs):null;
         return !showPairs()||t.length===1&&!problem?t.map(e=>pill(e.p)):[hue(teamView(t,{density:'row',key:keyed,nameOf:id=>nameOf(id)||'Named supervisor',fullName:id=>fullOf(id)||'Named supervisor',
-        rankOf:id=>rankOn(ctx.catalogues,id,day),problem,layout:teamLayout(),hue:dutyColour(s),
+        rankOf:id=>rankOn(ctx.catalogues,id,day),problem,words:weekView.forPrint,layout:teamLayout(),hue:dutyColour(s),
         member:e=>led(personPill({label:nameOf(e.p.person_id)+tl(e.p,s),full:fullOf(e.p.person_id)}),e.p)}),s)];});};
     // The planner's toolbar owns search, filters and saved views for every layout; this table offers Group and Sort.
     const listFiltered=!!(filtered||filters.search||filters.location_id||filters.assignment_type_id||(filters.person_id&&!week?.mine)||weekView.onlyOpen||weekView.onlyIssues);
@@ -375,7 +379,7 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
       {key:'service',label:'Service',text:s=>services(s).join(' '),facet:services,cell:s=>services(s).join(', ')},
       {key:'people',label:'People',text:s=>who(s).filter(Boolean).join(' '),sort:s=>s.participants.length,cell:s=>el('div',{},s.participants.length?pillList(pills(s),{label:['person','people'],shown:3,rest:{count:drawnPeople(s).hidden.length,open:()=>week?.details(s)},counts:pillCounts(s)}):el('span',{class:'muted'},'No one yet'),usualAbsenceWords(s)?el('small',{class:'muted'},usualAbsenceWords(s)):'')},
       {key:'status',label:'Status',text:state,facet:status,cell:s=>s.locked?el('span',{class:'tag-row'},badge(state(s),toneOf(state(s))),badge('Locked')):badge(state(s),toneOf(state(s)))},
-      ...(workbenchOn('schedule')?listNumbers(data):[]),
+      ...(workbenchOn('schedule')?listNumbers(data,week.fresh):[]),
     ];
     const list=dataTable<Row>({id:'planner-list',noun:['session','sessions'],rows:visible,rowId:s=>s.id,toolbar:false,pageSize:weekView.forPrint?Math.max(visible.length,1):undefined,print:weekView.forPrint,
       // The same words as every Schedule view (schedule.ts scheduleEmpty, S-01); the table's card has no button.
@@ -397,7 +401,7 @@ function coverageMatrix(ctx:Context,data:WorkspaceData,visible:Row[],period:Retu
   const zone=ctx.me.organisation.timezone;
   // One count of places for the Week grid and this view (planner_week coverOf: the check's places_*, R-2).
   const cover=coverOf(data),gapIds=new Set([...cover].filter(([,c])=>c.gap).map(([id])=>id));
-  const checked=hasCheck(data.workspace);
+  const checked=weekView.forPrint?paperCounts(data.workspace,hooks.fresh):hasCheck(data.workspace);  // paper never prints an old check's places
   const old=outOfDate(data.workspace),findingsOf=new Map<string,Row[]>();
   for(const f of findingsNow(data.workspace)){
     const ids=[...(f.shift_id?[String(f.shift_id)]:[]),...(Array.isArray(f.detail?.affected_shift_ids)?f.detail.affected_shift_ids.map(String):[])];

@@ -62,8 +62,9 @@ const read=<T>(key:string,fallback:T):T=>{try{return {...fallback,...JSON.parse(
 const write=(key:string,value:unknown)=>{try{localStorage.setItem(key,JSON.stringify(value));}catch{/* this browser keeps nothing: the defaults apply */}};
 let state:State|null=null,viewId='',preset='',treeSession=-1,treeStore='';
 let treePosition:{scope:string;layout:'rules'|'issues';left:number;top:number}|null=null;
-/** An opened rule's lines past this many wait (`rt-far`: the browser skips their style and layout, never the reader:
- *  find, Tab and a screen reader reach them) until they are near the view: a rule can hold a thousand. */
+/** An opened rule's lines past this many wait (`rt-far`: the browser skips their style and layout) until they are near
+ *  the view: a rule can hold a thousand. Find and Tab reach them all. A screen reader has every line in its list, but in
+ *  Chrome a line's words only once it is near. */
 const NEAR_LINES=40;
 const nearView=()=>{const seen=new IntersectionObserver(rows=>{for(const r of rows)if(r.isIntersecting){r.target.classList.remove('rt-far');seen.unobserve(r.target);}},
   {rootMargin:'800px 0px',scrollMargin:'800px 0px'} as IntersectionObserverInit);return seen;};

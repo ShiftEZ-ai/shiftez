@@ -109,8 +109,8 @@ def test_ticking_or_opening_one_rule_leaves_the_other_rows_as_they_are(browser, 
 
 
 def test_a_long_rules_far_lines_wait_until_they_are_near(browser, live_server, h):
-    """All 1,000 lines are in the page (find, Tab and a screen reader reach them) and only those near the view are laid
-    out. One scrolled to shares the rule's columns with the first, and paper has every line."""
+    """All 1,000 lines are in the page (find and Tab reach them; in Chrome a screen reader has a line's words once it is
+    near) and only those near the view are laid out. One scrolled to shares the rule's columns with the first, and paper has every line."""
     big_rule(h)
     context, page = sign_in(browser, live_server, 'coordinator')
     laid_out = 'rows => rows.filter(r => r.querySelector(".rt-ln-num").checkVisibility({contentVisibilityAuto: true})).length'

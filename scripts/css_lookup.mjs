@@ -67,14 +67,18 @@ const last = selector => compounds(selector).at(-1);
 const lookup = compound => Math.max(0, ...compound.map(s => '.#'.includes(s.name[0]) ? 3 : s.name[0] === '[' ? 2 : /^[\w-]/.test(s.name) ? 1
   : (s.name === ':is' || s.name === ':where') && !isList(s) ? lookup(last(s.args)) : 0));
 
-/** One selector per argument of the list, among these compounds, that is looked up best; null if they have no list. */
+/** One selector per argument of the list, among these compounds, that is looked up best; null if they have no such list. */
 function split(selector, parts) {
   const worst = s => Math.min(...list(s.args).map(a => lookup(last(a))));
-  const chosen = parts.flat().filter(isList).sort((a, b) => worst(b) - worst(a))[0];
+  // An argument keeps the whole list beside it unless it is as specific: one that names nothing (`:is(.a,*)`) would then
+  // never be looked up, however often it is split. Such a list stays.
+  const whole = (s, a) => s.name === ':is' && String(specificity(a)) !== String(highest(s.args));
+  const chosen = parts.flat().filter(s => isList(s) && list(s.args).every(a => lookup(last(a)) || !whole(s, a)))
+    .sort((a, b) => worst(b) - worst(a))[0];
   if (!chosen) return null;
-  const {name, text, at, args} = chosen, top = String(highest(args));
+  const {name, text, at, args} = chosen;
   return list(args).map(a => selector.slice(0, at)
-    + (name === ':where' || String(specificity(a)) === top ? `${name}(${a})` : `:where(${a})${text}`) + selector.slice(at + text.length));
+    + (whole(chosen, a) ? `:where(${a})${text}` : `${name}(${a})`) + selector.slice(at + text.length));
 }
 /** `selector` as selectors that the browser can look up. Together they match the same elements, as specifically. */
 export function lookedUp(selector) {

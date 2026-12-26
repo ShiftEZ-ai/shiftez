@@ -444,6 +444,15 @@ function wirePin(n:HTMLElement){
 export function pinEarly(workspace:string,view:HTMLElement){
   if(main&&!main.isConnected&&alive(main)&&dataNow?.workspace.id===workspace)for(const n of view.querySelectorAll<HTMLElement>('[data-rk-pin]'))wirePin(n);
 }
+/** A mark can wrap a person's name to a second line, and the browser does not keep its place then (People by day): the row
+ *  under the pointer, else the first one in view of a scrolled grid, stays where it is. Returns what puts it back. */
+function holdRow(){
+  const grid=main!.querySelector<HTMLElement>('.people-grid.far-rows'),box=grid?.parentElement;if(!grid||!box)return ()=>{};
+  const top=box.getBoundingClientRect().top+(grid.querySelector<HTMLElement>('.pg-head>*')?.offsetHeight||0);
+  const row=grid.querySelector(':scope>.person-group:hover')||(box.scrollTop?[...grid.querySelectorAll(':scope>.person-group')].find(r=>r.getBoundingClientRect().top>=top):null);
+  const at=row?.getBoundingClientRect().top;
+  return ()=>{const by=row?row.getBoundingClientRect().top-at!:0;if(by)box.scrollBy({top:by,behavior:'instant'});};
+}
 function decorate(){
   if(!main||!main.isConnected)return;
   observer?.disconnect();
@@ -451,7 +460,7 @@ function decorate(){
   const started=performance.now();
   try{
     const nodes=[...main.querySelectorAll<HTMLElement>('[data-rk]')];
-    const ok=ready();
+    const ok=ready(),hold=ok?holdRow():null;
     for(const n of nodes){
       wirePin(n);
       // Markers: something here deviates from the general rule. Drawn where the old one was (a list row's first cell).
@@ -475,6 +484,7 @@ function decorate(){
     }
     applyHighlight(nodes);
     markSelection();
+    hold?.();
     // A ready signal (tests, tooling): the map is drawn onto this view. An attribute, so the observer ignores it.
     if(ok)main.dataset.rkRules=String(map!.rules.length);
   }finally{if(main?.isConnected)observer?.observe(main,{childList:true,subtree:true});performance.measure?.('rk-decorate',{start:started});}

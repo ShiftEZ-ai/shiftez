@@ -19,7 +19,6 @@ from apps.api.snapshots import (COVER_AUTHORITY_KEYS, COVER_EVIDENCE_FIELDS, COV
                                  workspace_content, workspace_shifts)
 from packages.contracts import schemas as s
 from packages.domain.time import DEFAULT_TIME_ZONE, aware, local_midnight
-from packages.domain.participation import replaced_participants
 from packages.domain.assignment_override import assignment_override_allowed
 from packages.domain.candidate_evidence import candidate_evidence
 from packages.domain.validation import STAFFING_RULE_KINDS
@@ -628,6 +627,17 @@ def overtime_left(change):
     return any(overtime for person, overtime in before.items() if person not in after) and not after.get(change['person_id'])
 
 
+def joined(change):
+    """Who comes to each session by a swap or a move, with their role there and who supervises them. `supervisor_open`: several
+    may since another publication, and the planner has not chosen one yet."""
+    if change['kind'] not in {'swap', 'move'}:
+        return []
+    was = {sh['id']: {p['person_id'] for p in sh['participants']} for sh in change['before']}
+    return [{'person_id': p['person_id'], 'role': p['participation'], 'supervisor_person_id': p.get('supervisor_person_id'),
+             **({'supervisor_open': True} if p['person_id'] in change.get('supervisors_open', ()) else {})}
+            for sh in change['after'] for p in sh['participants'] if p['person_id'] not in was.get(sh['id'], ())]
+
+
 def public_changes(row, validation=None, *, db=None, actor=None):
     from packages.domain.quotas import global_quota_error
     from packages.domain.rota_summary import rota_summary
@@ -687,7 +697,7 @@ def public_changes(row, validation=None, *, db=None, actor=None):
                 'level': 'must' if f['severity'] == 'error' else 'could', 'rule_name': source.get('name') or f.get('message')})
         status = change.get('status', 'draft')
         editable = status == 'draft' or status in {'submitted', 'approved'} and bool(returned)
-        rows.append({key: val for key, val in change.items() if key not in {'before', 'after', 'availability_ids', 'absences', 'submitted_session_ids', 'return_note'}} |
+        rows.append({key: val for key, val in change.items() if key not in {'before', 'after', 'availability_ids', 'absences', 'submitted_session_ids', 'return_note', 'supervisors_open'}} |
                     {'status': 'submitted' if returned and status == 'draft' else status,
                      'returned': returned,
                      # The new person's role on this duty: decided here, so the coordinator reads it before sending.
@@ -695,6 +705,7 @@ def public_changes(row, validation=None, *, db=None, actor=None):
                                    if p['person_id'] == change.get('person_id')), None),
                      # Said before sending: the first person's overtime did not go along, so these hours count.
                      'overtime_left': overtime_left(change),
+                     'joined': joined(change),
                      'can_edit': editable, 'can_undo': editable, 'can_resubmit': editable,
                      'sessions': sessions, 'must_fix': [f for f in findings if f['severity'] == 'error'], 'findings': findings})
     return rows
@@ -762,7 +773,7 @@ def changed_sessions(db, change, kept, seats, data, origin):
 
     The one answer for a change that is made and for one that goes on after another publication, so both give the same:
     what the planner chose comes from `change`, everything else from the sessions as they are. `seats`: the places it takes
-    somebody from. `data`: the checked inputs, for the role of who is added or replaces. `origin`: `assignment_source` of who comes."""
+    somebody from. `data`: the checked inputs, for the role of whoever comes. `origin`: `assignment_source` of who comes."""
     changed = copy.deepcopy(kept)
     source = changed[0]
     selected = next(p for p in source['participants'] if p['id'] == seats[0]) if seats else None
@@ -774,10 +785,10 @@ def changed_sessions(db, change, kept, seats, data, origin):
         require(change.person_id not in {p['person_id'] for p in source['participants']}, 'DUPLICATE_PARTICIPATION', 'Already assigned')
         # Role, overtime and supervisor were decided for the person who was there: this one gets their own by `joining_fields`, and
         # a supervisor only by name and only as a trainee. Whether that person may supervise them is for the check.
-        from packages.domain.validation import joining_fields, trainee_intervals
+        from packages.domain.validation import joined_participants, joining_fields, trainee_intervals
         joining = joining_fields(data, source, change.person_id, selected)
         if selected:
-            source['participants'] = replaced_participants(source['participants'], {selected['id']: change.person_id})
+            source['participants'] = joined_participants(data, source, {selected['id']: change.person_id})
         else:
             source['participants'].append({
                 'id': command_id(db), 'shift_id': source['id'], 'person_id': change.person_id, 'revision': 1,
@@ -789,15 +800,21 @@ def changed_sessions(db, change, kept, seats, data, origin):
             p['person_id'] for p in source['participants'] if p is not seat}, 'SUPERVISOR_SELECTION_INVALID',
             'Only a trainee gets a named supervisor, and only somebody on this duty', 422)
     elif change.kind == 'move':
+        from packages.domain.validation import joining_fields
         moved = {**selected, 'id': command_id(db), 'shift_id': changed[1]['id'], 'start': changed[1]['start'],
-                 'end': changed[1]['end'], 'segments': [], 'team_lead': False}
+                 'end': changed[1]['end'], 'segments': [], 'team_lead': False, 'supervisor_person_id': None,
+                 **joining_fields(data, changed[1], selected['person_id'])}
         source['participants'].remove(selected)
+        for p in source['participants']:  # their trainee stays, and is left without a supervisor for the check to say
+            if p.get('supervisor_person_id') == selected['person_id']:
+                p['supervisor_person_id'] = None
         changed[1]['participants'].append(moved)
     elif change.kind == 'swap':
         other = next(p for p in changed[1]['participants'] if p['id'] == seats[1])
         replacements = {selected['id']: other['person_id'], other['id']: selected['person_id']}
+        from packages.domain.validation import joined_participants
         for sh in changed:
-            sh['participants'] = replaced_participants(sh['participants'], replacements)
+            sh['participants'] = joined_participants(data, sh, replacements)
     # A typed reason and its author belong to one person on one duty: whoever comes to a duty starts without them.
     stays = {p['id']: p['person_id'] for sh in kept for p in sh['participants']}
     for sh in changed:
@@ -809,6 +826,12 @@ def changed_sessions(db, change, kept, seats, data, origin):
         if change.kind in {'replace', 'add', 'move', 'swap'} and sh.get('series_snapshot'):
             sh['series_snapshot'] = {**sh['series_snapshot'], 'definition': {**sh['series_snapshot']['definition'], 'close_when_all_usual_unavailable': False}}
     return changed
+
+
+def comers(before, after):
+    """[(session id, person id)] of whoever is on one of these sessions after a change and was not before."""
+    return [(sh['id'], p['person_id']) for was, sh in zip(before, after) for p in sh['participants']
+            if p['person_id'] not in {q['person_id'] for q in was['participants']}]
 
 
 def change_assignment_blockers(data, before, after):
@@ -892,6 +915,8 @@ def command(db, actor, command, settings):
     seats, data = [], None
     require(value.supervisor_person_id is None or value.kind in {'replace', 'add'}, 'SUPERVISOR_SELECTION_INVALID',
             'Only Replace and Add name a supervisor', 422)
+    require(not value.supervisors or value.kind in {'swap', 'move'}, 'SUPERVISOR_SELECTION_INVALID',
+            'Only Swap and Move name a supervisor for each person who comes', 422)
     if value.kind in {'replace', 'absence', 'move', 'swap'}:
         assignment = db.get(m.Assignment, value.assignment_id)
         require(assignment is not None and assignment.shift_id == issued['id'], 'NOT_FOUND', 'Choose a person on this session', 404)
@@ -908,17 +933,22 @@ def command(db, actor, command, settings):
         seats.append(participant(target['participants'], other)['id'])
     if value.kind in {'replace', 'add', 'move', 'swap'}:
         data = domain_snapshot(db, workspace)
-    changed = changed_sessions(db, value, kept, seats, data,
-                               planning.assignment_source(actor, 'swap' if value.kind == 'swap' else 'manual'))
+    origin = planning.assignment_source(actor, 'swap' if value.kind == 'swap' else 'manual')
+    changed = changed_sessions(db, value, kept, seats, data, {**origin, 'source_at': origin['source_at'].isoformat()})
     if value.kind in {'replace', 'add', 'move', 'swap'}:
         blockers = change_assignment_blockers(data, kept, changed)
         require(not blockers, 'PERSON_UNAVAILABLE',
                 'A published change cannot assign someone during leave or an external rotation', 409,
                 {'findings': blockers})
+    if value.kind in {'move', 'swap'}:
+        from .supervisor_options import name_supervisors
+        now = {sh['id']: sh for sh in changed}
+        name_supervisors(db, actor, workspace, {**before, 'shifts': [now.get(sh['id'], sh) for sh in before['shifts']]},
+                         comers(kept, changed), value.supervisors)
     restore_rows(db, actor, workspace, changed)
-    if value.supervisor_person_id:
+    if value.supervisor_person_id or value.kind in {'move', 'swap'}:
         planning.require_pairing_authority(db, actor, workspace, [
-            row for row in workspace_shifts(db, workspace.id) if row['id'] == source['id']], planning.saved_sessions(before))
+            row for row in workspace_shifts(db, workspace.id) if row['id'] in ids], planning.saved_sessions(before))
     absences = []
     if value.kind == 'absence' or value.kind == 'replace' and value.absence_reason:
         old = db.get(m.Assignment, value.assignment_id)
@@ -984,6 +1014,9 @@ def submit(db, actor, row, workspace, command):
     chosen = {sh['id'] for c in selected for sh in c['after']}
     require(not any(chosen & {sh['id'] for sh in c['after']} for c in draft if c not in selected),
             'CHANGE_HAS_DEPENDENTS', 'Send related changes to the same session together', 409)
+    unnamed = [c['id'] for c in selected if c.get('supervisors_open')]
+    require(not unnamed, 'SUPERVISOR_NOT_CHOSEN', 'The rota changed, and now several people may supervise the trainee who comes. '
+            'Undo this change and make it again to choose who does.', 409, {'change_ids': unnamed})
     publication = db.get(m.Publication, row.publication_id)
     candidate = new_workspace(db, actor, publication)
     candidate.urgency, candidate.urgency_reason = value.urgency, value.reason if value.urgency == 'urgent' else ''
@@ -1062,6 +1095,38 @@ def require_own_reasons(db, workspace):
     require(not carried_reasons(db, workspace), 'REASON_OF_ANOTHER_PERSON',
             'This change still carries a reason that was given for another person or duty. '
             'Reopen it, check it and submit it again.', 409)
+
+
+def require_own_roles(db, workspace, data):
+    """Nobody goes out with the role, overtime or supervisor of whoever had the place before them.
+
+    A change stored by an older version may hold that, and a rank or skill may have changed since it was made: so what a
+    change stores for whoever came is read again (`data`) each time it is sent, approved or published."""
+    row = change_list(db, workspace.base_publication_id) if workspace.base_publication_id else None
+    changes = [c for c in row.changes if c['workspace_id'] == workspace.id and active_change(c)] if row else []
+    if not changes:
+        return
+    from packages.domain.validation import joining_fields, trainee_intervals
+    now = {(slot(sh), p['person_id']): (sh, p) for sh in data['shifts'] if sh['workspace_id'] == workspace.id for p in sh['participants']}
+    for change in changes:
+        before = {sh['id']: sh for sh in change['before']}
+        for sh in change['after']:
+            was = before[sh['id']]
+            places = {p['id']: p for p in was['participants']}
+            for p in sh['participants']:
+                if any(q['person_id'] == p['person_id'] for q in was['participants']) or (slot(sh), p['person_id']) not in now:
+                    continue
+                duty, seat = now[slot(sh), p['person_id']]
+                own = joining_fields(data, was, p['person_id'], places.get(p['id']))
+                kept = {key: seat[key] for key in own if seat[key] == p[key]}
+                if (kept.items() <= own.items() and (not seat.get('supervisor_person_id')
+                        or trainee_intervals(data, duty, {**seat, 'participation': own['participation']}))):
+                    continue
+                day = aware(sh['start']).astimezone(ZoneInfo(schedule.zone_of(db, row.department_id)))
+                way = {'submitted': 'Return it, then undo', 'approved': 'Withdraw it, then undo'}.get(workspace.status, 'Undo')
+                require(False, 'ROLE_OF_ANOTHER_PERSON', f'The change on {day.day} {day:%B} gives somebody the role, overtime or '
+                        f'supervisor of the person who had the place. {way} that change in the list of changes and make it again.',
+                        409, {'change_ids': [change['id']]})
 
 
 def on_reviewed(db, actor, workspace, reason):

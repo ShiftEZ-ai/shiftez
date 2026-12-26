@@ -7181,11 +7181,17 @@ class ShiftCopy(Schema):
     reason: Reason
 
 
+# {trainee: supervisor} for whoever comes to a duty by a swap or a move, needed only where several may supervise them. Left
+# out of dumps when empty, so existing command fingerprints and replays are unchanged.
+SwapSupervisors = Annotated[dict[ID, ID], Field(max_length=2, exclude_if=lambda value: not value)]
+
+
 class DraftSwap(Schema):
     workspace_id: ID
     first_assignment_id: ID
     second_assignment_id: ID
     reason: Reason
+    supervisors: SwapSupervisors = Field(default_factory=dict)
 
 
 class DraftMove(Schema):
@@ -7328,6 +7334,8 @@ class PublicationChangeInput(Decision):
     target_assignment_id: ID | None = None
     # Replace and Add: who supervises the new person, only when they are a trainee on this duty.
     supervisor_person_id: ID | None = None
+    # Swap and Move: who supervises each trainee who comes.
+    supervisors: SwapSupervisors = Field(default_factory=dict)
     absence_reason: str = Field(default='', max_length=500)
 
 
@@ -14766,6 +14774,14 @@ class SwapRequestDuty(ReadProjection):
     publication_sequence: int | None = None
 
 
+class SwapSupervision(ReadProjection):
+    """Who comes to a duty as a trainee by a prepared swap, and who supervises them there."""
+    person_id: str
+    person: str
+    supervisor_person_id: str
+    supervisor: str
+
+
 class SwapRequestItem(RequestListItem):
     source: Literal['swap']
     type: Literal['swap']
@@ -14799,6 +14815,7 @@ class SwapRequestItem(RequestListItem):
     no_eligible_recipients_reason: str | None = None
     delivery_status: str | None = None
     viewer_turnaround: DutyTurnaround | None = None
+    supervision: list[SwapSupervision] = Field(default_factory=list)
 
 
 class SchedulingFactRequestItem(SchedulingFactApproval):

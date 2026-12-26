@@ -49,6 +49,7 @@ export const unpin=plannerCode.here('unpin');
 export const pin=plannerCode.here('pin');
 export const highlightRule=plannerCode.here('highlightRule');
 export const publishedSession=plannerCode.here('publishedSession');
+export const supervisorFields=plannerCode.on('supervisorFields');
 export const changesChip=plannerCode.on('changesChip');
 export const markChanges=plannerCode.here('markChanges');
 export const loadChanges=plannerCode.here('loadChanges');

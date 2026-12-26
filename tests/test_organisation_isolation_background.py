@@ -623,6 +623,7 @@ def test_a_full_disk_never_uses_up_the_tries_of_a_notice(tenants, monkeypatch):
         during.setattr(worker, "deliver_notifications", full)
         for _ in range(6):  # five tries of its own would have ended it
             assert dispatch_pending(owner) == set()
+            organisation_faults._RESTING.clear()  # some seconds later
     assert len(calls) == 12
     with transaction(owner) as db:
         rows = [db.get(m.Outbox, ident) for ident in made]
@@ -631,6 +632,62 @@ def test_a_full_disk_never_uses_up_the_tries_of_a_notice(tenants, monkeypatch):
     assert dispatch_pending(owner) == {h.seed["department_id"]}  # at once after the fault, and each once
     with transaction(owner) as db:
         assert [db.get(m.Outbox, ident).attempts for ident in made] == [1, 1]
+
+
+@pytest.mark.parametrize("work", ["notices", "pushes"])
+def test_one_organisation_that_always_fills_the_disk_rests_and_stops_nobody(tenants, monkeypatch, work):
+    h, owner, other, _ = tenants
+    mine, theirs, clock, tries = h.seed["organisation_id"], other["organisation_id"], [0.0], []
+    monkeypatch.setattr(organisation_faults, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    full = {mine}
+
+    def attempt(organisation_id, result):
+        tries.append(organisation_id)
+        if organisation_id in full:
+            raise refused("53100")
+        return result
+
+    if work == "notices":
+        monkeypatch.setattr(worker, "organisations_to_notify", lambda db: [mine, theirs])
+        monkeypatch.setattr(worker, "dispatch_batch", lambda db, *args, **kwargs: attempt(db.info["rota_organisation_id"], set()))
+        turn = lambda: worker.dispatch_due(owner)
+    else:
+        monkeypatch.setattr(push, "next_batch", lambda db, resting: {key: [key] for key in (mine, theirs) if key not in resting})
+        monkeypatch.setattr(push, "claim_batch", lambda db, settings, event_ids: attempt(event_ids[0], []))
+        turn = lambda: push.claim_pending(owner, h.settings)
+    for clock[0] in range(0, 30, 2):
+        turn()
+    assert (tries.count(mine), tries.count(theirs)) == (2, 15), "tried again after 15 seconds; the other in every pass"
+
+    # The disk is full for the second one too: the pass ends there, and once it is over nobody waits.
+    full.add(theirs)
+    clock[0], tries[:] = 100, []
+    turn()
+    full.clear()
+    turn()
+    assert tries == [mine, theirs, mine, theirs]
+
+
+def test_a_full_disk_met_by_a_single_organisation_shows_once_it_lasts(tenants, monkeypatch):
+    """Counted from its start, however often it is met. A pass in which that organisation rests does not end it."""
+    h, owner, _, _ = tenants
+    clock = [0.0]
+    monkeypatch.setattr(organisation_faults, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(worker, "organisations_to_notify", lambda db: [h.seed["organisation_id"]])
+
+    def full(*args, **kwargs):
+        raise refused("53100")
+
+    monkeypatch.setattr(worker, "dispatch_batch", full)
+    shown = []
+    for clock[0] in range(0, 70, 2):
+        worker.dispatch_due(owner)
+        shown.append(organisation_faults.lasting())
+    assert shown == [False] * 30 + [True] * 5
+    monkeypatch.setattr(worker, "dispatch_batch", lambda *args, **kwargs: set())
+    clock[0] = 80
+    worker.dispatch_due(owner)
+    assert not organisation_faults.lasting()
 
 
 def test_an_error_without_a_code_is_the_organisations_own(tenants):

@@ -373,14 +373,15 @@ def claim_pending(engine, settings):
         try:
             claims += retry_write(organisation_engine(engine, organisation_id), lambda db: claim_batch(db, settings, event_ids))
         except Exception as exc:
-            if not organisation_faults.failed(engine, 'pushes', organisation_id, exc, 'push_claim_failed'):
+            if not organisation_faults.failed(engine, 'pushes', organisation_id, exc, 'push_claim_failed',
+                                              one_may_fill_the_disk=True):
                 continue
             if not claims and organisation_faults.database_fault(exc):
                 raise
             break  # what is claimed must be sent: a timed duty alert is not claimed twice
         organisation_faults.passed(engine, 'pushes')
     else:
-        organisation_faults.passed(engine, 'pushes')
+        organisation_faults.finished(engine, 'pushes')
     return claims
 
 

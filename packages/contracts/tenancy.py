@@ -391,6 +391,7 @@ CACHES = {
     **_names("worker/main", "_RECOVERY_RETRIES _LEASES_TO_END _REFUSED_OFFER_RETRIES", platform("Worker retry times by job id")),
     "worker/main:_BENCHMARK_JOBS": scoped("jobs"),
     "worker/organisation_faults:_RESTING": platform("Worker retry times by organisation"),
+    "worker/organisation_faults:_FULL": platform("Worker retry times by organisation"),
     **_names("worker/organisation_faults", "_DATABASE_FAULTS _LOGGED", platform("Operational fault state")),
     "worker/main:_cover_look_ended": platform("Worker turn among organisations"),
     "api/services/read_projection_warming:_last_warmed": platform("Worker turn among organisations"),

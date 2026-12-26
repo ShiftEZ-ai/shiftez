@@ -443,7 +443,9 @@ def test_a_full_disk_while_claiming_cancels_no_push(ready, monkeypatch):
             raise OperationalError('SELECT 1', {}, fault)
         during.setattr(delivery, '_authorization', full)
         assert claims(h) == []
-    assert len(claims(h)) == 1  # at once after the fault
+    assert claims(h) == []  # the organisation rests for some seconds
+    delivery.organisation_faults._RESTING.clear()
+    assert len(claims(h)) == 1
 
 
 def test_provider_timeout_keeps_stored_ceiling_and_bounds_transport(ready, monkeypatch):

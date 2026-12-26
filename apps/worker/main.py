@@ -537,7 +537,7 @@ def due_cover_checks(engine, now, limit):
             if left <= 0:
                 break
     _cover_look_ended.pop(engine, None)
-    organisation_faults.passed(engine, 'cover alerts')
+    organisation_faults.finished(engine, 'cover alerts')
     if not found:
         _cover_checked[engine] = minute
     return found
@@ -630,7 +630,8 @@ def dispatch_due(engine):
             departments |= (retry_write(bound, lambda db: dispatch_batch(db, limit, cover_checks=cover, reminders=remind))
                             if cover or remind else retry_write(bound, dispatch_batch))
         except Exception as exc:
-            if organisation_faults.failed(engine, 'notices', organisation_id, exc, 'notice_dispatch_failed'):
+            if organisation_faults.failed(engine, 'notices', organisation_id, exc, 'notice_dispatch_failed',
+                                          one_may_fill_the_disk=True):
                 if organisation_faults.database_fault(exc):
                     raise
                 return departments
@@ -638,7 +639,7 @@ def dispatch_due(engine):
             organisation_faults.passed(engine, 'notices')
         if time.monotonic() - started >= DISPATCH_SECONDS:
             break
-    organisation_faults.passed(engine, 'notices')
+    organisation_faults.finished(engine, 'notices')
     return departments
 
 

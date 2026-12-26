@@ -5,7 +5,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, navigate, reads_settled, sign_in, wait_until  # noqa: F401
+from .test_browser import browser, expect_loaded, live_server, navigate, reads_settled, sign_in, wait_until  # noqa: F401
 from .test_browser_exception_states import ask, day
 
 pytestmark = pytest.mark.browser
@@ -172,3 +172,28 @@ def test_a_sheet_that_does_not_come_leaves_the_table_the_person_went_back_to(hel
     page.evaluate('() => new Promise(r => setTimeout(r, 300))')
     assert table.count() == rows
     expect(page.get_by_text('Couldn’t load the Sheet')).to_have_count(0)
+
+
+def test_a_layout_a_release_has_taken_away_opens_on_the_newer_app(browser, live_server):
+    """Week to Day needs a file of its own (schedule_layouts.ts). Gone since a release, the page moves onto the new one."""
+    context, page = sign_in(browser, live_server, 'coordinator')
+    gone = []
+    try:
+        page.add_init_script(SAVING)
+        page.route(file('schedule_layouts'), lambda route: (gone.append(1), route.abort()) if not gone else route.continue_())
+        # The server's page names another build, to the app that asks for it; the reload itself gets the page as it is.
+        page.route(live_server + '/', lambda route: route.fulfill(content_type='text/html', body=f'<script src="/assets/{"b" * 64}/start.js">')
+                   if route.request.resource_type == 'fetch' else route.continue_())
+        page.goto(live_server + '/#schedule/week?look=new')
+        page.reload()
+        expect_loaded(page, 'schedule')
+        page.evaluate('window.before = true')
+        page.get_by_role('tab', name='Day', exact=True).click()
+        page.wait_for_function('() => !window.before')
+        expect_loaded(page, 'schedule')
+        expect(page.get_by_role('tab', name='Day', exact=True)).to_have_attribute('aria-selected', 'true')
+        expect(page.locator('#schedule-view .sd-host .loading')).to_have_count(0)
+        expect(page.get_by_text('Failed to fetch')).to_have_count(0)
+        assert gone == [1]
+    finally:
+        context.close()

@@ -25,7 +25,7 @@ const PANEL='dialog,.side-panel';
 const writing=()=>document.activeElement?.matches?.('textarea,select,[contenteditable],input:not([type=checkbox],[type=radio],[type=button])')?document.activeElement:null;
 const dialogs=()=>[...document.querySelectorAll('dialog[open]:not(.login-resume)')];
 let presses=0,moves=0;
-for(const kind of ['pointerdown','keydown','input'])globalThis.document?.addEventListener(kind,()=>{moves++;},true);
+for(const kind of ['pointerdown','keydown','input'])globalThis.document?.addEventListener?.(kind,()=>{moves++;},true);
 /** The press now handled opens something whose code is still to come. What it returns opens that, unless by then the person
  *  has gone on: another page, another session, the panel it was opened from closed, another dialog open, writing in
  *  another field, or a later press that opens something else, which is then what they get. */

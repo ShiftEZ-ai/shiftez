@@ -90,7 +90,7 @@ const outcome=(_tone,_label,action)=>action,allocationQualityHeld=receipt=>recei
 const currency=()=>'',nothingToApply=()=>false,dismissedJobs=new Set(),DONE_JOB=['succeeded','applied'];
 let job,lastJobs,finished,wasRunning;
 const ours=x=>x,get=async()=>({job}),liveHooks=()=>({}),scoreDelta=()=>0;
-const liveView=async()=>({liveRun:()=>({finish:(_,card)=>{finished=card;}})});
+const liveCode={load:async()=>({liveRun:()=>({finish:(_,card)=>{finished=card;}})})};
 """ + '\n'.join((linked, jobs_helpers, current, waiting, finish)) + r"""
 function panelActions(latestRead){
   const actions=[],feedback={append:action=>actions.push(action)},sub={},w=data.workspace;
@@ -281,7 +281,7 @@ const document={querySelector:()=>shown?{dataset:shown}:null};
 async function press(name,checkpoint,after){
   const w={id:'rota-1'},latest={id:'run-1',revision:1,result:{resume_available:checkpoint}},job=latest,sent=[];
   const settings={},st=()=>settings,editable=true,cpSat=true,dismissedJobs=new Set();
-  let shortfall=latest,proposal=null,jobsKey='',liveModule,drawn=null;
+  let shortfall=latest,proposal=null,jobsKey='',liveCode={now:()=>null},drawn=null;
   const command=async(kind,_,id)=>{sent.push([kind,id]);return {};},loadQueuedJob=async()=>{},renderPage=async()=>{};
   const queue=async(kind,diagnostic,extra)=>{sent.push(['job.create',w.id,extra?.on_conflict??null]);};
   const button=(_,action)=>{drawn=action;},el=()=>null,validate=null,foot={replaceChildren(){}},runnable=()=>true,runReason=()=>'';

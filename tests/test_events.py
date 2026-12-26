@@ -881,3 +881,13 @@ def test_weekday_series_for_150_people_creates_no_receipts_on_create_or_edit(pg)
     h.configure('events', input_of(definition(h, row), heading='Edited department weekday series'),
         row['id'], row['revision'], role='coordinator')
     assert receipt_count() == 0
+
+
+def test_mine_lists_only_the_readers_own_events_without_editor_counts(h):
+    typ = event_type(h)
+    own = event(h, typ, heading='For coordinators', audience={'roles': ['coordinator']})
+    event(h, typ, heading='For staff')
+    path = '/api/events/occurrences?starts_on=2026-10-01&ends_on=2026-11-01&mine=true'
+    [row] = h.get('coordinator', path)['occurrences']
+    assert row['event_id'] == own['id'] and row.get('counts') is None
+    assert {o['data']['heading'] for o in occurrences(h)} == {'For coordinators', 'For staff'}

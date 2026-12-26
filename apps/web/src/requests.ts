@@ -16,7 +16,7 @@ import {editRoles,type BulkAction} from './bulk.js';
 import {type Context} from './forms.js';
 import {availabilityFields,availabilityEditForm} from './leave_forms.js';
 import {peopleChoices,REQUEST_FORM_KINDS} from './form_facts.js';
-import {wishData,wishFields,wishesPanel,periodName,oneOffWish} from './wishes.js';
+import {wishData,wishFields,wishesPanel,periodName,rotaWish,wishForRota,ROTA_WISH} from './wishes.js';
 import {turnaroundNode,turnaroundWords} from './agenda.js';
 import {swapActions,swapNext,swapOptions,offerFields,type SwapHistoryEvent} from './governance.js';
 import {swapDeclinedBy} from './review_facts.js';
@@ -803,8 +803,9 @@ function actions(ctx:Context,r:Row,hooks:RequestHooks,contextual=false):{buttons
     buttons.push(button('Manage protection',()=>calendarProtectionPanel(ctx,ctx.catalogues.programme_calendar_entries?.find(e=>e.id===r.calendar_entry_id)||{id:r.calendar_entry_id,name:r.calendar_entry_name} as Row),'secondary small'));
   if(r.source==='swap'){const s=swapActions(ctx,r);buttons.push(...s.buttons);menu.push(...s.menu);}
   const editableWish=r.source==='wish'&&r.stage==='open'&&!r.locked&&(coordinator||r.person_id===ctx.me.person_id);
+  if(r.source==='wish'&&r.stage==='open'&&rotaWish(ctx,r))menu.push({label:ROTA_WISH,icon:'calendar',form:true,run:()=>wishForRota(ctx,r,ctx.refresh)});
   if(editableWish){
-    if(oneOffWish(r))buttons.push(button('Change',async()=>{const data=await wishData(r.first_day,r.person_id);
+    buttons.push(button('Change',async()=>{const data=await wishData(r.first_day,r.person_id);
       formDialog('Change wish',`Wish points: ${data.budget_points} per ${data.period}.`,form=>wishFields(ctx,form,data,r.person_id,false,r.first_day,r,ctx.refresh),'Save wish');},'ghost small'));
     menu.push({label:'Withdraw wish',icon:'close',danger:true,run:async()=>{await command('wish.withdraw',{reason:'Withdrawn'},r.id,r.revision);notify('Wish withdrawn. Its points are free again.');await ctx.refresh();}});
   }

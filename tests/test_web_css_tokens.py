@@ -18,6 +18,7 @@ SHEETS = {href: (PUBLIC / href.lstrip('/')).read_text(encoding='utf-8')
           for href in re.findall(r'<link\b[^>]*href="(/assets/[^"?]+\.css)"', (PUBLIC / 'index.html').read_text(encoding='utf-8'))}
 CSS = SHEETS['/assets/app.css']
 ALL_CSS = '\n'.join(SHEETS.values())
+WORKBENCH_CSS = (PUBLIC / 'assets/workbench.css').read_text(encoding='utf-8')
 DOM = (ROOT / 'apps/web/src/dom.ts').read_text(encoding='utf-8')
 HEX = re.compile(r'#[0-9a-fA-F]{3,8}\b')
 
@@ -238,6 +239,29 @@ def test_focus_visible_indicators_meet_3_to_1_in_both_themes():
                 failures.append(f'{selector} -> uses --accent-ring without a >=3:1 focus indicator ({body})')
     assert expected <= seen, f'missing expected :focus-visible selectors: {sorted(expected - seen)}'
     assert not failures, 'low-contrast :focus-visible indicators:\n' + '\n'.join(failures)
+
+
+def test_workbench_f5_controls_use_readable_tokens_and_open_tabs_keep_focus_visible():
+    """F5: workbench grips and hidden-eye controls need a visible token, and an open tab must not erase its focus ring."""
+    for selector in (r'\.wb-ib\.off', r'\.wb-grip'):
+        rule = re.search(rf'{selector}\{{([^}}]*)\}}', WORKBENCH_CSS)
+        assert rule and 'color:var(--muted)' in rule.group(1), selector
+
+    blocks = {
+        'light': block(':root,.export-sheet'),
+        'dark': block(':root[data-theme=dark]'),
+        'system dark': block('@media (prefers-color-scheme:dark){:root:not([data-theme=light])'),
+    }
+    for theme, text in blocks.items():
+        if theme == 'system dark':
+            text = text[text.index('{') + 1:text.rindex('}')]
+        values = dict(re.findall(r'(--[\w-]+):(#[0-9A-Fa-f]{6})\b', text))
+        for background in ('--surface', '--hover'):
+            assert _contrast(values['--muted'], values[background]) >= 3, (theme, background)
+
+    open_rule = re.search(r'\.wb-tab\.is-open\{([^}]*)\}', WORKBENCH_CSS)
+    assert open_rule and 'outline' not in open_rule.group(1)
+    assert re.search(r'\.wb-tab\.is-open:not\(:focus-visible\)\{outline:0\}', WORKBENCH_CSS)
 
 
 def _parse_rgb_or_composite(value: str, host_rgb: tuple[float, float, float]) -> tuple[float, float, float]:

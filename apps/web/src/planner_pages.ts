@@ -9,7 +9,7 @@ export {publishedSession,changesChip,markChanges,loadChanges,sessionChangesSigna
 export {openAmendment} from './published_amendment.js';
 export {viewSettings} from './view_settings.js';
 export {placeLimit,fixListPage,fixPanelNodes,fixPills,fixGate,fixRow,fixLevel,reviewItemsOf,reviewedWithRota} from './fix_list.js';
-export {outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,proofSaid,readyWords,scoreTile,tile,scoreChange,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,driftChangesAction,nothingApplied,applyNeedsReview,nothingAppliedWords,allocationQualityHeld,allocationQualityMessage,allocationQualityError,allocationReview,adjustForRotaDialog,solverReceipt,solverRationale,outsideGroupLine,placeShortages,otherDiagnostics,keptExisting,nothingWhy,fairShareStopWords} from './autoschedule_result.js';
+export {outcome,breaksNote,noLimitNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,proofSaid,readyWords,scoreTile,tile,scoreChange,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,driftChangesAction,nothingApplied,applyNeedsReview,nothingAppliedWords,allocationQualityHeld,allocationQualityMessage,allocationQualityError,allocationReview,adjustForRotaDialog,solverReceipt,solverRationale,outsideGroupLine,placeShortages,otherDiagnostics,keptExisting,nothingWhy,fairShareStopWords} from './autoschedule_result.js';
 export {candidateReview} from './candidate_review.js';
 export {scoreReview} from './score_review.js';
 export {rankedTurnDetails} from './ranked_review.js';

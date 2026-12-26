@@ -10463,12 +10463,23 @@ class RotationDecision(DecisionSession):
     skipped: list[DecisionSkippedPerson]
 
 
+class WorkLimitReach(Schema):
+    """Who a mandatory rest, hours or days-in-a-row limit holds for (packages/domain/work_limits.py). `people` is 0 where
+    the rules alone answer it: none is mandatory, or one holds for everybody, every day."""
+    mandatory: bool
+    advised: bool
+    people: int = Field(ge=0)
+    without: int = Field(ge=0)
+    partly: int = Field(ge=0)
+
+
 class GenerationSummary(BaseModel):
     """A run's placement rationale; the summary's other counts and lists are retained as the engine wrote them."""
     model_config = ConfigDict(extra='allow')
     skipped_priority_services: list[SkippedPriorityService] = Field(default_factory=list)
     lead_decisions: list[LeadDecision] = Field(default_factory=list)
     rotation_decisions: list[RotationDecision] = Field(default_factory=list)
+    work_limits: WorkLimitReach | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class JobResult(BaseModel):

@@ -69,6 +69,7 @@ export const reviewItemsOf=plannerCode.on('reviewItemsOf');
 export const reviewedWithRota=plannerCode.on('reviewedWithRota');
 export const outcome=plannerCode.on('outcome');
 export const breaksNote=plannerCode.on('breaksNote');
+export const noLimitNote=plannerCode.on('noLimitNote');
 export const runFacts=plannerCode.on('runFacts');
 export const resultHead=plannerCode.on('resultHead');
 export const strictlyCurrent=plannerCode.on('strictlyCurrent');

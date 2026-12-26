@@ -281,8 +281,23 @@ def in_force_dependency_stamp(day, timezone, input_revision, versions):
     Workspaces and acknowledgements are deliberately absent because the in-force path
     never reads them.
     """
-    return ('rules-in-force-v3', str(day), timezone, input_revision,
+    return ('rules-in-force-v6', str(day), timezone, input_revision,
             tuple((kind, versions.get(kind)) for kind in ('policies', 'tags', 'tag_members')))
+
+
+def _work_limits(db, actor, data, day):
+    """Who has a mandatory rest or hours limit from this day on; None where it could not be counted. The people are read
+    only when the rules alone leave it open."""
+    from packages.domain.conditions import active_rules
+    from packages.domain.work_limits import ALWAYS, WorkLimits, attempted
+    from .policies import people_data
+    exceptions = [record(row) for row in db.scalars(select(m.PolicyException).where(
+        m.PolicyException.department_id == actor.department_id, m.PolicyException.status == 'approved', m.PolicyException.ends_on > day))]
+    limits = attempted(lambda: WorkLimits({**data, 'policies': active_rules(data), 'exceptions': exceptions}, actor.department_id, day))
+    if limits is None or not limits.needs_people:
+        return limits and limits.result()
+    people = people_data(db, actor, day, last=ALWAYS)[0]
+    return attempted(lambda: limits.read(people))
 
 
 def _in_force(data, rows, a, b):
@@ -1354,7 +1369,10 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
         data.update(capture.inputs)
     data, in_force = _in_force(data, rows, a, b)
     if in_force_only:
-        return {'catalogue_counts': {'in_force': len(in_force)}}
+        projection = {'catalogue_counts': {'in_force': len(in_force)}, 'work_limits': _work_limits(db, actor, data, day)}
+        if projection['work_limits'] is None:
+            raise _Uncounted(projection)
+        return projection
     active = [p for p in rows if p['status'] == 'active' and p['definition']['rule']['kind'] == 'catalogue'
               and not p['definition'].get('workspace_id')]
     registry = RULE_CATALOGUE_V2 if version == 2 else RULE_CATALOGUE
@@ -1624,8 +1642,19 @@ def _catalogue_overlay(db, actor, body):
             'source_options': _source_options(db, actor, body['_live_definitions'])}
 
 
-def catalogue(db, actor, version=1, include_hidden=False, day=None, *, catalogue_id=None, people=None, _stamp=None,
-              build_wait_seconds=None, in_force_only=False, workspace_id=None):
+class _Uncounted(Exception):
+    """A projection whose limits could not be counted: it is answered once and never stored, so the next read counts again."""
+
+
+def catalogue(*args, **kwargs):
+    try:
+        return _catalogue(*args, **kwargs)
+    except _Uncounted as failed:
+        return failed.args[0]
+
+
+def _catalogue(db, actor, version=1, include_hidden=False, day=None, *, catalogue_id=None, people=None, _stamp=None,
+               build_wait_seconds=None, in_force_only=False, workspace_id=None):
     """Return the catalogue from a revision-keyed disposable projection when possible.
 
     ``people`` is an explicit detail-page context and is intentionally never cached. Every other input is covered

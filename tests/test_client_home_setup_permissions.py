@@ -326,6 +326,21 @@ def test_home_setup_card_across_roles_and_every_incomplete_step(client_modules):
             'expected_action': None,
             'allowed_roles': set(),
         },
+        {
+            'name': 'only_a_limit_missing',
+            'catalogues': {
+                'location_types': [{'id': 'lt1'}], 'locations': [{'id': 'l1'}],
+                'services': [{'id': 's1', 'calendar_id': 'cal1'}], 'operating_calendars': [{'id': 'cal1'}],
+                'assignment_types': [{'id': 't1'}], 'categories': [{'id': 'c1'}],
+                'people': [{'id': 'p1'}], 'policies': [{'id': 'fair'}],
+            },
+            'rotas': 1,
+            'attention': [],
+            'next_step': None,
+            'expected_label': None,
+            'expected_action': None,
+            'allowed_roles': set(),
+        },
     ]
 
     body = r"""
@@ -346,6 +361,7 @@ for (const sc of cfg.scenarios) {
     const countsResponse = {
       operating_calendars: sc.catalogues.operating_calendars.length,
       policies: sc.catalogues.policies.length,
+      limit_mandatory: sc.catalogues.policies.some(p => p.id === 'fair') ? 0 : 1, limit_advised: 0, limit_people: 0, limit_without: 0, limit_partly: 0,
     };
     const bootCatalogues = {
       _versions: {

@@ -1956,11 +1956,17 @@ def create_app(settings: Settings | None = None, engine=None):
                 projection = rule_catalogue.catalogue(db, actor, day=today, _stamp=dependency,
                                                       build_wait_seconds=settings.catalogue_build_wait_seconds,
                                                       in_force_only=True)
-                if 'policies' in counts and not reads_rules:
+                if 'policies' in counts and reads_rules:
+                    # Who has a rest or hours limit from today on (packages/domain/work_limits.py).
+                    limits = projection['work_limits']
+                    counts |= {'limit_uncounted': 1} if limits is None else {
+                        f'limit_{key}': int(value) for key, value in limits.items()}
+                elif 'policies' in counts:
                     counts['policies'] = projection['catalogue_counts']['in_force']
+                # A count that failed is not kept by the browser either: the next read asks again.
                 return JSONResponse({'counts': counts,
                                      'rules_in_force': projection['catalogue_counts']['in_force']},
-                                    headers=cached)
+                                    headers={'Cache-Control': 'no-store'} if 'limit_uncounted' in counts else cached)
             have = set((known or "").split(",")) if known is not None else set()
             sent = [kind for kind in lists if versions[kind] not in have]
             body = ("{" + ",".join(f'"{kind}":{fragments[kind]}' for kind in sent)

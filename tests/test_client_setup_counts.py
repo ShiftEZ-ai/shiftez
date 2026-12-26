@@ -11,7 +11,7 @@ BOOT = {'_versions': {'location_types': 'lt', 'locations': 'a', 'services': 'b',
 
 def run(client_modules, catalogues, body):
     script = ("const i=JSON.parse(process.argv[1]),asked=[];"
-              "globalThis.fetch=async(url)=>{asked.push(String(url));return new Response(JSON.stringify({counts:{operating_calendars:1,policies:3}}),"
+              "globalThis.fetch=async(url)=>{asked.push(String(url));return new Response(JSON.stringify({counts:{operating_calendars:1,policies:3,limit_mandatory:1,limit_advised:0,limit_people:0,limit_without:0,limit_partly:0}}),"
               "{status:200,headers:{'content-type':'application/json'}});};"
               f"const m=await import({json.dumps((client_modules/'setup_guide.js').as_uri())});"
               "const ctx={me:{organisation:{timezone:'UTC'}},catalogues:i};"
@@ -25,7 +25,8 @@ def test_one_counts_read_for_the_deferred_steps_shared_while_in_flight(client_mo
     got = run(client_modules, BOOT, "(async()=>{const [a,b]=await Promise.all([m.setupCounts(ctx),m.setupCounts(ctx)]);"
               "const steps=m.setupSteps(ctx,{catalogue:()=>{},page:()=>{}},null,a).filter(s=>!s.optional);"
               "return {a,same:a===b,asked,steps:steps.map(s=>[s.id,s.count,m.stepDone(s)]),words:m.missingSetupWords(ctx)};})()")
-    assert got['a'] == {'operating_calendars': 1, 'policies': 3} and got['same'] is True
+    assert got['a'] == {'operating_calendars': 1, 'policies': 3, 'limit_mandatory': 1, 'limit_advised': 0,
+                        'limit_people': 0, 'limit_without': 0, 'limit_partly': 0} and got['same'] is True
     # Only the lists boot does not hold are counted, in one read; no list (no `known=`) is fetched.
     assert len(got['asked']) == 1 and 'counts_only=true' in got['asked'][0] and 'known=' not in got['asked'][0]
     assert 'include=operating_calendars' in got['asked'][0] and 'include=policies' in got['asked'][0]
@@ -48,3 +49,61 @@ def test_missing_location_types_and_services_are_said_from_the_boot_lists(client
     assert no_types == {'words': 'No location types yet', 'asked': []}
     no_services = run(client_modules, {**BOOT, 'services': []}, "Promise.resolve({words:m.missingSetupWords(ctx),asked})")
     assert no_services == {'words': 'No services yet', 'asked': []}
+
+
+def limits(mandatory=1, advised=0, people=0, without=0, partly=0):
+    return {'policies': 2, 'limit_mandatory': mandatory, 'limit_advised': advised, 'limit_people': people, 'limit_without': without,
+            'limit_partly': partly}
+
+
+def test_rules_leave_the_step_open_until_everyone_has_a_rest_or_hours_limit(client_modules):
+    cases = [limits(0), limits(0, 1), limits(1, 1), limits(people=44, without=12), limits(people=44, without=1, partly=5),
+             limits(people=44, partly=5), limits(people=1, without=1), limits(people=44), {'limit_unread': 1}, {'limit_uncounted': 1}]
+    got = run(client_modules, {**BOOT, 'policies': [{'id': 'r'}]}, "Promise.resolve(" + json.dumps(cases) + ".map(counts=>{"
+              "const s=m.setupSteps(ctx,{catalogue:()=>{},page:()=>{}},null,counts).find(s=>s.id==='rules');"
+              "return [m.stepDone(s),s.missing||'',!!s.calm];}))")
+    assert got == [
+        [False, 'no rest or hours limit yet', True], [False, 'rest and hours limits are advice only', True], [True, '', False],
+        [False, '12 of 44 people have no rest or hours limit', True],
+        [False, '1 of 44 people has no rest or hours limit, 5 may miss one on some days or duties', True],
+        [False, '5 of 44 people may miss a rest or hours limit on some days or duties', True],
+        [False, '1 of 1 person has no rest or hours limit', True], [True, '', False],
+        *[[False, 'rest and hours limits could not be counted', True]] * 2]
+
+
+def test_who_has_a_limit_is_always_asked_and_kept_for_a_badge_drawn_without_a_read(client_modules):
+    held = {**BOOT, '_versions': {**BOOT['_versions'], 'policies': 'p', 'operating_calendars': 'o'}, 'policies': [{'id': 'r'}]}
+    got = run(client_modules, held, "(async()=>{const words=()=>m.setupSteps(ctx,{catalogue:()=>{},page:()=>{}},null)"
+              ".find(s=>s.id==='rules').missing||'';const before=words();"
+              "globalThis.fetch=async url=>{asked.push(String(url));return new Response(JSON.stringify({counts:" + json.dumps(limits(0))
+              + "}),{status:200,headers:{'content-type':'application/json'}});};"
+              "await m.setupCounts(ctx);return [before,words(),asked];})()")
+    assert got == ['', 'no rest or hours limit yet', ['/api/catalogues?counts_only=true&include=policies']]
+
+
+def test_a_count_that_can_not_be_read_replaces_an_older_answer(client_modules):
+    """Everybody had a limit; it is archived, and the next read fails: the step says so, and never the answer from before."""
+    got = run(client_modules, {**BOOT, 'policies': [{'id': 'r'}]}, "(async()=>{const words=counts=>m.setupSteps(ctx,{catalogue:()=>{},page:()=>{}},null,counts)"
+              ".find(s=>s.id==='rules').missing||'',said=[];const answer=globalThis.fetch;"
+              "const read=async()=>{const counts=await m.setupCounts(ctx);said.push([counts===null,words(),words(counts||{limit_unread:1})]);};"
+              "await read();"
+              "globalThis.fetch=async()=>new Response(JSON.stringify({error:{code:'INTERNAL_ERROR',message:'Synthetic'}}),"
+              "{status:500,headers:{'content-type':'application/json'}});await read();"
+              "globalThis.fetch=answer;await read();return said;})()")
+    unread = 'rest and hours limits could not be counted'
+    assert got == [[False, '', ''], [True, unread, unread], [False, '', '']]
+
+
+def test_a_missing_limit_never_calls_the_department_unfinished(client_modules):
+    held = {**BOOT, 'services': [{'id': 's1', 'calendar_id': 'cal1'}], 'operating_calendars': [{'id': 'cal1'}],
+            'policies': [{'id': 'fair'}]}
+    body = ("Promise.resolve((()=>{const s=m.setupSteps(ctx,{catalogue:()=>{},page:()=>{},weekend:()=>{}},%s,{limit_mandatory:0,limit_advised:0,limit_people:0,limit_without:0,limit_partly:0});"
+            "return [m.setupReady(s),m.setupFooterText(s),s.filter(x=>x.ask).map(x=>x.id)];})())")
+    # Only the limit is missing: ready, and the count says nothing is left. The weekend was asked before the first hours.
+    assert run(client_modules, held, body % 1) == [True, '8 of 8 steps done', []]
+    # While something else is left, the open Rules step is counted with it.
+    assert run(client_modules, held, body % 0) == [False, '7 of 9 steps done', []]
+    # A department without any rule still has its Rules step to do, as before.
+    assert run(client_modules, {**held, 'policies': []}, body % 1)[0] is False
+    fresh = {**held, 'services': [], 'operating_calendars': []}
+    assert run(client_modules, fresh, body.replace('x=>x.ask', 'x=>x.id==="hours"&&!!x.ask') % 1)[2] == ['hours']

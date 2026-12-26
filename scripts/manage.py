@@ -600,6 +600,8 @@ def init_institution(settings, args, invite, confirmed):
                 from apps.api.services.organisations import provision
                 _, dept = provision(db, name=args.organisation, timezone=args.timezone, week_start=args.week_start,
                                     department_name=args.department)
+                if args.weekend is not None:
+                    dept.weekend_days = sorted(set(args.weekend))
                 actor = maintenance_identity(db, m, select)
                 correlation_id = m.uid()
                 [receipt] = apply(db, actor, dept, [{"kind": "account.invite", "payload": invite.model_dump(mode="json")}],
@@ -635,6 +637,8 @@ def main():
     parser.add_argument("--output", type=Path, help="New file in a private directory for the setup link or operator receipt")
     parser.add_argument("--timezone", help="IANA timezone for bootstrap, overriding the install default")
     parser.add_argument("--week-start", type=int, choices=range(7), default=6, help="Institution calendar: Monday=0 through Sunday=6")
+    parser.add_argument("--weekend", type=int, nargs="+", choices=range(7), metavar="DAY",
+                        help="The department's weekend days, Monday=0 through Sunday=6 (without it: 4 5, Friday and Saturday)")
     args = parser.parse_args()
     try:
         refuse_test_flags(os.getenv("ROTA_ENV", "development"))

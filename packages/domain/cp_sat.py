@@ -4401,8 +4401,9 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         control.phase('summary')
         control.stage('summarizing')
         from .solver_summary import summarise
+        from .work_limits import rota_work_limits
         result['summary'] = summarise(data, validation, evidence, editable, diagnostics=result.get('diagnostics', []))
-        result['summary'].update(replacement_summary(data, result['removals']))
+        result['summary'].update(replacement_summary(data, result['removals']), work_limits=rota_work_limits(data))
         result['summary']['score_before'] = before_score
         if selected_audience(before_data) and not (result['additions'] or result['removals']):
             # Apply refuses an empty proposal, so the saved rota stays the current draft and its own audience.

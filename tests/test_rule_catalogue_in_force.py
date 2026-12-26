@@ -1,6 +1,7 @@
 """The Rules read retains every department policy the checker resolves today."""
 from collections import OrderedDict
-from datetime import date
+from dataclasses import replace
+from datetime import date, timedelta
 import copy
 import uuid
 
@@ -10,11 +11,14 @@ from sqlalchemy import event, select
 from apps.api import models as m
 from apps.api.auth import authenticate
 from apps.api.db import transaction
+from apps.api.main import create_app
 from apps.api.serialization import record
 from apps.api.services.policies import people_data
 from apps.api.services.scoring_defaults import seeded_rows
 from packages.contracts import schemas as s
+from packages.domain import work_limits
 from packages.domain.conditions import active_rules, with_tags
+from packages.domain.time import now
 from packages.domain.validation import within_dates
 from .governance_support import retire_rule
 from .test_rule_conditions import line, tree
@@ -116,7 +120,7 @@ def test_catalogue_projection_keeps_full_and_in_force_shapes_separate(h):
         compact_again = rule_catalogue.catalogue(db, actor, day=day, _stamp=stamp, in_force_only=True)
 
     assert 'entries' in full and 'catalogue_counts' in full
-    assert compact == compact_again and set(compact) == {'catalogue_counts'}
+    assert compact == compact_again and set(compact) == {'catalogue_counts', 'work_limits'}
     assert full == full_again and 'entries' in full_again
 
 
@@ -133,7 +137,7 @@ def test_counts_only_requires_catalogue_read_and_returns_exact_shape(h, role):
     assert response.status_code == 200, response.text
     body = response.json()
     assert set(body) == {'counts', 'rules_in_force'}
-    assert set(body['counts']) == {'policies'}
+    assert set(body['counts']) == ({'policies', *LIMITS} if role in s.PERMISSIONS['rules.read'] else {'policies'})
     assert isinstance(body['rules_in_force'], int)
 
 
@@ -355,6 +359,128 @@ def test_catalogue_supplement_queries_do_not_grow_per_policy_or_cross_department
     assert foreign['id'] not in ids
     assert after <= before + 1, (before, after)
     h.get('coordinator', '/api/rules/catalogue/people_per_session/detail?policy_id=' + foreign['id'], status=404)
+
+
+def catalogue_rule(ident, number, *, level='mandatory', key='max', **line_fields):
+    return {'kind': 'catalogue', 'catalogue_version': 2, 'id': ident, 'lines': [
+        {'id': str(uuid.uuid4()), 'numbers': {key: {'value': number, 'level': level}}, **line_fields}]}
+
+
+HOURS = {'settings': {'max_hours': {'window': 'week'}}}
+LIMITS = ('limit_mandatory', 'limit_advised', 'limit_people', 'limit_without', 'limit_partly')
+
+
+def limited(h):
+    counts = h.get('coordinator', '/api/catalogues?counts_only=true&include=policies')['counts']
+    return [counts[key] for key in LIMITS]
+
+
+@pytest.mark.parametrize('rule,fields,limit', [
+    ({'kind': 'min_rest', 'hours': 11}, {}, [1, 0]),
+    (catalogue_rule('duty_spacing', 11, key='min'), {}, [1, 0]),
+    (catalogue_rule('days_in_a_row', 6), {}, [1, 0]),
+    (catalogue_rule('workload_limit', 48, **HOURS), {}, [1, 0]),
+    (catalogue_rule('workload_limit', 48, ends_on='2026-09-01', **HOURS), {}, [0, 0]),
+    # Advice is said as advice: no rota has to keep it.
+    (catalogue_rule('workload_limit', 48, level='high', **HOURS), {}, [0, 1]),
+    (catalogue_rule('days_in_a_row', 6, level='high'), {}, [0, 1]),
+    # Other subjects, and rules nobody has approved or that are switched off: a person could still work without a break.
+    (catalogue_rule('weekends_in_a_row', 2), {}, [0, 0]),
+    ({'kind': 'max_duties', 'maximum': 5}, {}, [0, 0]),
+    ({'kind': 'minimum_cover', 'minimum': 1}, {}, [0, 0]),
+    ({'kind': 'min_rest', 'hours': 11}, {'status': 'proposed'}, [0, 0]),
+    ({'kind': 'min_rest', 'hours': 11}, {'active': False}, [0, 0]),
+], ids=['rest', 'rest-line', 'days-line', 'hours-line', 'hours-line-over', 'hours-advice', 'days-advice', 'weekends', 'duties', 'cover',
+        'waiting', 'off'])
+def test_the_counts_say_whether_anything_limits_work(h, rule, fields, limit):
+    without_rules(h)
+    add_policy(h, rule, **fields)
+    assert limited(h) == [*limit, 0, 0, 0]  # For everybody, from today on: nobody has to be read.
+
+
+def without_rules(h):
+    with transaction(h.app.state.engine, write=True) as db:
+        for row in db.scalars(select(m.Policy).where(m.Policy.department_id == h.seed['department_id'])):
+            db.delete(row)
+
+
+def test_the_counts_say_how_many_people_have_no_limit_from_today_on(h):
+    without_rules(h)
+    with transaction(h.app.state.engine) as db:
+        rows = db.execute(select(m.Membership.person_id, m.Membership.category_id).where(
+            m.Membership.department_id == h.seed['department_id'])).all()
+    rank, people = rows[0].category_id, len({row.person_id for row in rows})
+    others = len({row.person_id for row in rows if row.category_id != rank})
+    second = h.configure('categories', {'name': 'Synthetic second rank', 'starts_on': '2020-01-01'})['record']['id']
+
+    def joins(category):
+        person = h.configure('people', {'display_name': 'Synthetic newcomer'})['record']['id']
+        h.command('admin', 'membership.create', {'person_id': person, 'category_id': category, 'starts_on': '2026-01-01'})
+    rest = {'kind': 'min_rest', 'hours': 11}
+    add_policy(h, rest, definition={'scope': {'category_ids': [rank]}})
+    assert limited(h) == [1, 0, people, others, 0]
+    # People who join move the count at once, although no rule changed: one of the limited rank, one of another.
+    joins(rank)
+    assert limited(h) == [1, 0, people + 1, others, 0]
+    joins(second)
+    assert limited(h) == [1, 0, people + 2, others + 1, 0]
+    # A rule for everybody that only begins later leaves the days until then: "may miss", no longer "no limit".
+    add_policy(h, rest, starts_on=date(2030, 1, 1))
+    assert limited(h) == [1, 0, people + 2, 0, others + 1]
+
+
+def test_an_approved_exception_counts_from_the_moment_it_is_approved(h):
+    without_rules(h)
+    day = now().date()
+    rule = add_policy(h, {'kind': 'max_hours', 'hours': 10, 'window': 'day'}, definition={'exception_allowed': True})
+    assert limited(h) == [1, 0, 0, 0, 0]  # one rule for everybody answers alone
+    asked = h.command('coordinator', 'exception.create', {'policy_id': rule['id'], 'person_id': h.seed['people'][0], 'starts_on': str(day - timedelta(days=60)),
+                                                          'ends_on': str(day + timedelta(days=300)), 'reason': 'Synthetic agreement'})['record']
+    assert limited(h) == [1, 0, 0, 0, 0]
+    given = h.command('approver', 'exception.approve', {'reason': 'Independent synthetic review'}, asked['id'], asked['revision'])['record']
+    counts = limited(h)
+    assert counts[:2] == [1, 0] and counts[2] > 1 and counts[3:] == [0, 1]  # without one until it ends, then limited again
+    h.command('approver', 'exception.end', {'reason': 'Synthetic end'}, given['id'], given['revision'])
+    assert limited(h) == [1, 0, 0, 0, 0]
+
+
+@pytest.mark.parametrize('engine', ['legacy', 'cp_sat'])
+def test_an_hours_quota_without_an_end_is_counted_and_a_failing_count_stops_neither_page_nor_run(h, engine, monkeypatch):
+    without_rules(h)
+    h.settings = replace(h.settings, generation_engine=engine)
+    h.app = create_app(h.settings)
+    h.clients.clear()
+    add_policy(h, {'kind': 'block_quota', 'metric': 'scheduled_hours', 'comparison': 'maximum', 'amount': 40, 'starts_on': '2026-01-01',
+                   'repeat': True, 'window_alignment': 'calendar_month'})
+    assert limited(h) == [1, 0, 0, 0, 0]
+
+    def run():
+        rota = h.shift(h.workspace(), people=[])['workspace']
+        job = h.command('coordinator', 'job.create', {'workspace_id': rota['id'], 'kind': 'generation'}, revision=rota['revision'])['job']
+        h.process_jobs()
+        job = h.get('coordinator', '/api/jobs/' + job['id'])['job']
+        assert job['status'] == 'succeeded', job
+        return job['result']['summary'].get('work_limits')
+    assert run() == {'mandatory': True, 'advised': False, 'people': 0, 'without': 0, 'partly': 0}  # one rule for everybody
+    works = work_limits.WorkLimits.__init__
+    monkeypatch.setattr(work_limits.WorkLimits, '__init__', lambda *_, **__: 1 / 0)
+    assert run() is None
+    add_policy(h, {'kind': 'max_duties', 'maximum': 5})  # so the counts are made anew
+    asked = h.client('coordinator').get('/api/catalogues?counts_only=true&include=policies')
+    assert asked.json()['counts']['limit_uncounted'] == 1 and 'limit_people' not in asked.json()['counts']
+    assert asked.headers['cache-control'] == 'no-store' and 'etag' not in asked.headers
+    # The cause is gone: the next read counts again, although no rule changed.
+    monkeypatch.setattr(work_limits.WorkLimits, '__init__', works)
+    assert limited(h) == [1, 0, 0, 0, 0]
+
+
+def test_the_built_in_fair_share_is_not_a_work_limit(h):
+    without_rules(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        from apps.api.services.scoring_defaults import seed
+        seed(db, h.seed['department_id'])
+    counts = h.get('coordinator', '/api/catalogues?counts_only=true&include=policies')['counts']
+    assert counts['policies'] >= 1 and counts['limit_mandatory'] == counts['limit_advised'] == 0
 
 
 def test_a_rota_over_everyones_evening_limit_is_not_submitted_after_a_morning_duty(h):

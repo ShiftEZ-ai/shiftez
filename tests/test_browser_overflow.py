@@ -445,15 +445,18 @@ def test_an_answers_help_button_stands_beside_its_words(browser, adversarial_ser
     answers = {'Everyone is within the goal': (['within'] * 3, False), '1 person is within the goal': (['within'], False),
                '45 of 45 outside the goal: 23 over, 22 under': (['above'] * 23 + ['below'] * 22, False),
                '44 of 45 under the minimum': (['within'] + ['below'] * 44, True)}  # with a badge: how it is shared
-    now = {}
+    now, used = {}, set()
 
     def answered(route):
         response = route_fetch(route)
         body = response.json()
-        goal = next(g for g in body['goals'] if g['people'] and not g.get('pairs'))
+        goal = next((g for g in body.get('goals') or [] if g.get('people') and not g.get('pairs')), None)
+        if goal is None:  # no rota in this month yet: the page asks again for the one it finds
+            return route.fulfill(response=response, body=json.dumps(body))
         states, share = answers[now['text']]
         goal.update(people=people(goal['people'], *states, share=share), **({'aim': 'equal_share', 'share_by': 'available_days'} if share else {}))
         body['goals'] = [goal]
+        used.add(now['text'])
         route.fulfill(response=response, body=json.dumps(body))
     origin, _, _ = adversarial_server
     context, page = sign_in(browser, origin, 'coordinator', route='inbox')
@@ -469,6 +472,8 @@ def test_an_answers_help_button_stands_beside_its_words(browser, adversarial_ser
             navigate(page, 'insights')
             wait_for_checks(page)
             row = page.locator('#main .fx-verdict-words')
+            expect(row).to_be_visible()
+            assert text in used, 'the page shows an answer of its own'
             expect(row.locator('strong')).to_have_text(text)
             expect(row.locator('.badge')).to_have_count(int(answers[text][1]))
             for width in (320, 360, 390, 1024):

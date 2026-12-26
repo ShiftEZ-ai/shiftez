@@ -1999,12 +1999,14 @@ def require_session_setup(typ, definition, start, end, zone, service_ids, attrib
     require(definition.purpose != "staffed" or bool(service_ids), "SERVICE_REQUIRED", "A staffed duty needs at least one service")
 
 
-def with_own_fields(db, workspace, value, previous, known, edit_sources=None):
+def with_own_fields(db, workspace, value, previous, known, edit_sources=None, afresh=()):
     """The people of a session as saved: whoever comes to it has their own role and overtime there (`joining_fields`) unless
     the save names them, so a planner's choice stays and nothing is taken over from the person before. `previous`: who was
-    on it, by person id. `known` keeps the read of ranks and skills for the sessions saved together."""
+    on it, by person id; `afresh`: whom a recurring session enters again as its usual people, also if they were on it.
+    `known` keeps the read of ranks and skills for the sessions saved together."""
     from packages.domain.validation import joining_overtime, participation_for
-    comers = [p for p in value.participants if p.person_id not in previous and not {'participation', 'overtime'} <= p.model_fields_set]
+    comers = [p for p in value.participants if (p.person_id not in previous or p.person_id in afresh)
+              and not {'participation', 'overtime'} <= p.model_fields_set]
     if not comers:
         return value
     issued = known['snapshot', value.assignment_type_id]
@@ -2082,7 +2084,7 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
         known['definition', typ.id] = s.TypeDefinition.model_validate(typ.definition)
         known['snapshot', typ.id] = record(typ)
     definition = known['definition', typ.id]
-    value = with_own_fields(db, workspace, value, previous, known, (inputs or {}).get('edit_sources'))
+    value = with_own_fields(db, workspace, value, previous, known, (inputs or {}).get('edit_sources'), source_people)
     require(all(p.start == value.start and p.end == value.end for p in value.participants),
             'FULL_ASSIGNMENT_REQUIRED', 'Every person must book the complete assignment; configure a separate shorter duty when needed')
     require_session_setup(typ, definition, value.start, value.end, zone, value.service_ids, value.attributes)

@@ -1122,13 +1122,14 @@ def worked_before(db, publication):
     return min(kept, aware(held.archived_at))  # Duties later that day had not begun: they were withdrawn too.
 
 
-def on_published(db, actor, workspace, publication, row, reason):
+def on_published(db, actor, workspace, publication, row, reason, *, replacement_snapshot=None):
     previous = db.get(m.Publication, workspace.base_publication_id) if workspace.base_publication_id else None
     if previous is not None:
         person_changes = personal_changes(db, previous, publication)
     elif workspace.replaces_publication_id:
         previous = db.get(m.Publication, workspace.replaces_publication_id)
-        person_changes = replacement_changes(db, previous, publication, workspace.starts_on)
+        person_changes = replacement_changes(db, previous, publication, workspace.starts_on,
+                                             before_snapshot=replacement_snapshot)
     else:
         person_changes = {}
     if row:
@@ -1159,12 +1160,16 @@ def personal_changes(db, previous, publication):
     return personal_shift_changes(before, after, previous.snapshot, publication.snapshot)
 
 
-def replacement_changes(db, previous, publication, starts_on):
-    """Compare only predecessor duties on or after the replacement date."""
+def replacement_changes(db, previous, publication, starts_on, *, before_snapshot=None):
+    """Compare only predecessor duties still in force from the replacement date."""
     zone = previous.snapshot.get('timezone') or schedule.zone_of(db, publication.department_id)
     start = local_midnight(starts_on, zone)
-    before = [shift for shift in previous.snapshot.get('shifts', []) if aware(shift['start']) >= start]
-    return personal_shift_changes(before, publication.snapshot.get('shifts', []),
+    snapshot = before_snapshot or schedule.in_force_snapshot(db, previous)
+    before = [shift for shift in snapshot.get('shifts', [])
+              if aware(shift['start']) >= start]
+    after = [shift for shift in schedule.in_force_snapshot(db, publication).get('shifts', [])
+             if aware(shift['start']) >= start]
+    return personal_shift_changes(before, after,
                                   previous.snapshot, publication.snapshot)
 
 

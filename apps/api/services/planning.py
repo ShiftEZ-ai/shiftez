@@ -4678,6 +4678,12 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         # An archived rota that is changed before it comes back can have waiting changes too.
         previous = workspace.base_publication_id or (schedule.takes_over(db, workspace) and workspace.replaces_publication_id)
         change_row = change_list(db, previous) if previous else None
+        replacement_snapshot = None
+        if workspace.replaces_publication_id:
+            replaced = db.get(m.Publication, workspace.replaces_publication_id)
+            if replaced is not None:
+                # make_room trims a live predecessor before on_published builds its notice.
+                replacement_snapshot = schedule.in_force_snapshot(db, replaced)
         preparation = db.info.get('_planning_preparation')
         if preparation is not None and not preparation['replay']:
             if not waiting(change_row, workspace.id):
@@ -4739,15 +4745,21 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
                                                              or trimmed or freed or effective_until) else None
         on_publish(db, publication, trimmed, own_shifts=own, data=ledger_data, shared_inputs=shared_inputs)
         swaps.published(db, actor, swap_request, publication.id, value.reason)
-        person_changes = on_published(db, actor, workspace, publication, change_row, value.reason)
+        person_changes = on_published(db, actor, workspace, publication, change_row, value.reason,
+                                      replacement_snapshot=replacement_snapshot)
         wishes.published(db, actor, workspace, publication, zone)
         db.flush()
         db.info.pop('_isolated_publication', None)
         from .common import neutral_rota_name
+        # A full takeover of an archived rota is a supersession in the last-word chain.
+        # A live rota replaced from a date remains a named replacement so its changed
+        # people receive the ordinary publication notice.
+        replaces_publication_id = (None if superseded and superseded.id == workspace.replaces_publication_id
+                                   else workspace.replaces_publication_id)
         outbox(db, actor, "publication:" + publication.id, "publication",
                {"publication_id": publication.id, "sequence": sequence, "workspace_name": neutral_rota_name(workspace.name),
-                "supersedes_id": workspace.base_publication_id,
-                "replaces_publication_id": workspace.replaces_publication_id,
+                "supersedes_id": publication.supersedes_id,
+                "replaces_publication_id": replaces_publication_id,
                 'person_changes': person_changes,
                 **({'from_told': True} if publication.supersedes_id and not workspace.base_publication_id else {})})
         # Other rotas planned for these days are now out of date: they overlap a published rota without a decision.

@@ -911,11 +911,11 @@ def supervision(db, rows):
     if not waiting:
         return {}
     A, S = m.Assignment, m.Shift
-    duty = (S.assignment_type_id, S.location_id, S.start)
-    given = {ident: tuple(at) for ident, *at in db.execute(select(A.id, *duty).join(S, S.id == A.shift_id).where(
+    session = func.coalesce(S.lineage_id, S.id)  # a time, type and place can have two: a closed session beside a new one
+    given = {ident: at for ident, at in db.execute(select(A.id, session).join(S, S.id == A.shift_id).where(
         A.id.in_([ident for row in waiting for ident in (row.first_assignment_id, row.second_assignment_id) if ident])))}
-    named = {(workspace, person, *at): supervisor for workspace, person, supervisor, *at in db.execute(
-        select(S.workspace_id, A.person_id, A.supervisor_person_id, *duty).join(S, S.id == A.shift_id).where(
+    named = {(workspace, person, at): supervisor for workspace, person, supervisor, at in db.execute(
+        select(S.workspace_id, A.person_id, A.supervisor_person_id, session).join(S, S.id == A.shift_id).where(
             S.workspace_id.in_([row.workspace_id for row in waiting]), A.supervisor_person_id.is_not(None),
             A.person_id.in_({pid for row in waiting for pid in (row.proposer_person_id, row.recipient_person_id)})))}
     if not named:
@@ -924,7 +924,7 @@ def supervision(db, rows):
         m.Person.id.in_({pid for key, supervisor in named.items() for pid in (key[1], supervisor)}))).all())
     return {row.id: [{"person_id": person, "person": called[person], "supervisor_person_id": supervisor, "supervisor": called[supervisor]}
                      for taken, person in ((row.first_assignment_id, row.recipient_person_id), (row.second_assignment_id, row.proposer_person_id))
-                     if taken in given and (supervisor := named.get((row.workspace_id, person, *given[taken])))] for row in waiting}
+                     if taken in given and (supervisor := named.get((row.workspace_id, person, given[taken])))] for row in waiting}
 
 
 def open_stamp(db, department_id):
@@ -1786,30 +1786,36 @@ def expected_content(db, publication, row, data=None):
     return agreed_content(db, publication, row, shifts)
 
 
+def session_of(shift):
+    """The identity of a session, which a change made from a version of the rota keeps (planning.copy_snapshot_into)."""
+    return shift.get('lineage_id') or shift['id']
+
+
 def comers(publication, row):
-    """{who comes to a duty by this swap: that duty, as published}."""
+    """{(who comes to a duty by this swap, that very session)}. Never found by time, type and place: the same person can be on
+    a closed session beside it, too."""
     taken = {row.first_assignment_id: row.recipient_person_id, row.second_assignment_id: row.proposer_person_id}
-    return {taken[p['id']]: shift for shift in publication.snapshot['shifts'] for p in shift['participants'] if p['id'] in taken}
+    return {(taken[p['id']], session_of(shift)) for shift in publication.snapshot['shifts'] for p in shift['participants'] if p['id'] in taken}
 
 
 def agreed_content(db, publication, row, shifts):
     """`semantic_content` without the supervisor of whoever comes by the swap: the two did not agree on that person, whom the
     preparation names and the approver sees. Everybody else's stays in it, so no other change rides along."""
-    from .published_changes import slot
-    came = {(person, slot(shift)) for person, shift in comers(publication, row).items()}
+    came = comers(publication, row)
     return semantic_content([{**shift, 'participants': [
-        {**p, 'supervisor_person_id': None} if (p['person_id'], slot(shift)) in came else p for p in shift['participants']]}
+        {**p, 'supervisor_person_id': None} if (p['person_id'], session_of(shift)) in came else p for p in shift['participants']]}
         for shift in shifts])
 
 
-def named_supervisors(db, row, workspace_id):
-    """{who comes to a duty by this swap: the supervisor that this change of it names for them there}."""
-    came = comers(db.get(m.Publication, row.publication_id), row)
+def named_supervisors(db, form):
+    """{who comes to a duty by this form of a swap: the supervisor that its prepared change names for them there}. Each form
+    is read with the version of the rota that its own change was made from."""
+    came = comers(db.get(m.Publication, form.publication_id), form)
     A, S = m.Assignment, m.Shift
-    return dict(db.execute(select(A.person_id, A.supervisor_person_id).join(S, S.id == A.shift_id).where(
-        S.workspace_id == workspace_id, A.supervisor_person_id.is_not(None), or_(*(and_(
-            A.person_id == person, S.start == aware(duty["start"]), S.assignment_type_id == duty["assignment_type_id"],
-            S.location_id == duty["location_id"]) for person, duty in came.items())))).all()) if came else {}
+    return {person: supervisor for person, supervisor, session in db.execute(
+        select(A.person_id, A.supervisor_person_id, func.coalesce(S.lineage_id, S.id)).join(S, S.id == A.shift_id).where(
+            S.workspace_id == form.workspace_id, A.supervisor_person_id.is_not(None), A.person_id.in_({person for person, _ in came})))
+            if (person, session) in came}
 
 
 def swap_rota_name(db, publication, row):
@@ -1847,7 +1853,7 @@ def prepare(db, actor, row, value):
         resolve_route(db, workspace)
     mapping = planning.copy_snapshot_into(db, actor, workspace, in_force_snapshot(db, publication))
     earlier = last_prepared(db, row)
-    named = named_supervisors(db, row, earlier.workspace_id) if earlier else None  # a change made anew keeps the name both read
+    named = named_supervisors(db, earlier) if earlier else None  # a change made anew keeps the name both read
     if row.kind == "give":
         before = planning.workspace_content(db, workspace)
         participant = db.get(m.Assignment, mapping[row.first_assignment_id])
@@ -1918,8 +1924,8 @@ def automatically_prepare(db, row, *, again=False, submit=True, notify=True, urg
         with db.begin_nested():
             result = prepare(db, actor, row, s.SwapPrepareInput(reason=urgency_reason or reason, urgency=urgency))
             earlier = last_prepared(db, row) if again else None
-            read = named_supervisors(db, row, earlier.workspace_id) if earlier else {}
-            changed = any(read.get(person, now) != now for person, now in named_supervisors(db, row, row.workspace_id).items())
+            read = named_supervisors(db, earlier) if earlier else {}
+            changed = any(read.get(person, now) != now for person, now in named_supervisors(db, row).items())
             event(db, actor, row, "prepare_again" if again else "prepare", reason, notify=notify and not changed)
             if changed:  # said to all once, and in place of the other: it says as well that it waits for approval
                 event(db, actor, row, "supervisor", SUPERVISOR_CHANGED, repeated=True)
@@ -2171,12 +2177,11 @@ def undo(db, actor, row, reason):
 def supervisors_now(db, actor, workspace, row, *, named=False):
     """[(place, supervisor)] of whoever comes by this swap as a trainee and has another supervisor now than in the change: the
     one named stays while they may take them, else the next is chosen as at the preparation. `named`: only where one was named."""
-    from .published_changes import slot
     from .supervisor_options import name_supervisors
-    came = {(person, slot(shift)) for person, shift in comers(db.get(m.Publication, row.publication_id), row).items()}
+    came = comers(db.get(m.Publication, row.publication_id), row)
     content = {'shifts': copy.deepcopy(workspace_shifts(db, workspace.id))}
     seats = [(shift['id'], p, p.get('supervisor_person_id')) for shift in content['shifts'] for p in shift['participants']
-             if (p['person_id'], slot(shift)) in came and (p.get('supervisor_person_id') or not named)]
+             if (p['person_id'], session_of(shift)) in came and (p.get('supervisor_person_id') or not named)]
     if not seats:
         return []
     name_supervisors(db, actor, workspace, content, [(shift_id, p['person_id']) for shift_id, p, _ in seats], pick=True)

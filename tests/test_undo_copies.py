@@ -177,6 +177,7 @@ def test_a_whole_copy_with_a_mark_of_another_form_is_refused_and_nothing_moves(r
     h = request.getfixturevalue(database)
     edited = move_to(h, rota(h), h.seed['people'][1])
     shift = h.detail(edited)['shifts'][0]['id']
+    history_before = history(h, edited, shift)
     with transaction(h.app.state.engine, write=True) as db:
         for change in db.scalars(select(m.ChangeSet).where(m.ChangeSet.workspace_id == edited['id'])):
             damaged_copy = {**change.before_snapshot, **mark}
@@ -187,7 +188,7 @@ def test_a_whole_copy_with_a_mark_of_another_form_is_refused_and_nothing_moves(r
     refused = undo(h, edited, status=409)['error']
     assert refused['code'] == 'UNDO_COPY_UNKNOWN' and 'Nothing was changed' in refused['message']
     assert saved(h, edited) == held and h.detail(edited)['workspace']['revision'] == edited['revision']
-    assert history(h, edited, shift, status=409)['error']['code'] == 'UNDO_COPY_UNKNOWN'
+    assert history(h, edited, shift) == history_before
     # The rota itself is not affected: it can be edited, and that edit undone.
     later = move_to(h, edited, h.seed['people'][2])
     assert people(h, undo(h, later)['workspace']) == people(h, edited)

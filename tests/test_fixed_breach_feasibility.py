@@ -162,6 +162,36 @@ def test_pinned_absence_and_its_unfillable_place_stay_fixed_breaches(h):
     assert not result['additions'] and not result['removals'] and not result['validation']['valid']
 
 
+def test_existing_rest_breach_does_not_stop_other_named_duty_from_being_filled(h):
+    """A kept rest breach stays in the receipt while unrelated open work is still scheduled."""
+    person, covering = h.seed['people'][:2]
+    evening, intervening, morning = [h.configure('assignment_types', {
+        'name': f'Synthetic rest type {name}', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]},
+    })['record']['id'] for name in ('evening', 'intervening', 'morning')]
+    h.policy({'kind': 'min_rest', 'hours': 11}, {'assignment_type_id': evening})
+    w = h.workspace('Synthetic rest breach', '2026-10-04', '2026-10-18')
+    w = h.shift(w, start='2026-10-10T14:00:00+02:00', end='2026-10-10T22:00:00+02:00',
+                typ=evening, people=[person])['workspace']
+    w = h.shift(w, start='2026-10-10T23:00:00+02:00', end='2026-10-11T01:00:00+02:00',
+                typ=intervening, people=[person])['workspace']
+    w = h.shift(w, start='2026-10-11T08:00:00+02:00', end='2026-10-11T12:00:00+02:00',
+                typ=morning, people=[{'person_id': person, 'fixed': True}])['workspace']
+    w = h.shift(w, start='2026-10-11T14:00:00+02:00', end='2026-10-11T18:00:00+02:00',
+                typ=evening, people=[])['workspace']
+    data = h.snapshot(w)
+    current = data['shifts'][-2:]
+    data['focus_ids'] = [shift['id'] for shift in current]
+    data['generation_session_ids'] = list(data['focus_ids'])
+    data['people'] = {pid: data['people'][pid] for pid in (person, covering)}
+
+    result = generate(data, 5)
+
+    assert result['status'] in {'candidate_feasible', 'candidate_with_gaps'}, result
+    assert [row['participant']['person_id'] for row in result['additions'] if row['shift_id'] == current[1]['id']] == [covering]
+    assert any(row['code'] == 'MIN_REST' for row in result.get('fixed_breaches', []))
+
+
 @pytest.mark.parametrize('protection', ['locked', 'published'])
 def test_breach_in_protected_duties_stays_fixed(h, protection):
     data = rota(h, [(DAY, 1, 2, [0, 1], []), (LATE, 1, 1, [2], [])], people=3, leave=[day_off(0)])

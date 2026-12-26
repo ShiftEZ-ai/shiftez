@@ -1281,6 +1281,12 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 return (duration_hours(b, c) < rule['hours'] and (s['id'] in focal or t['id'] in focal)
                         and (s['id'] in focus or t['id'] in focus)
                         and not exception_for(data, policy, pid, min(b, c), max(b, c)))
+
+            def immutable_pair(u, v):
+                """A retained breach must remain visible without making unrelated places unfillable."""
+                return ((pid, rows[u][0]['id']) not in decisions
+                        and (pid, rows[v][0]['id']) not in decisions)
+
             window_end = -1  # the rows up to here are in the last window added
             for i, (s, _, a, b, x) in enumerate(rows):
                 blockers = None
@@ -1292,13 +1298,16 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         exclusive(u, v) or rested(u, v) for u in window for v in window if u < v):
                     # When every pair in the window is kept apart, two chosen rows in it would include two with
                     # nothing chosen between them: the pairs mean exactly "at most one of the window".
-                    model.add(sum(row[4] for row in rows[i:last + 1]) <= 1).with_name(policy_name(
-                        policy, data=data, person_ids=[pid], session_ids=[row[0]['id'] for row in rows[i:last + 1]], start=a, end=rows[last][3]))
-                    exclusive_rest.update((pid, u, v) for u in window for v in window if u < v)
-                    window_end = last
-                    continue
+                    # Existing immutable work may already violate the limit. Keep that breach in the validation
+                    # receipt and constrain only the seats the scheduler can change.
+                    if not any(rested(u, v) and immutable_pair(u, v) for u in window for v in window if u < v):
+                        model.add(sum(row[4] for row in rows[i:last + 1]) <= 1).with_name(policy_name(
+                            policy, data=data, person_ids=[pid], session_ids=[row[0]['id'] for row in rows[i:last + 1]], start=a, end=rows[last][3]))
+                        exclusive_rest.update((pid, u, v) for u in window for v in window if u < v)
+                        window_end = last
+                        continue
                 for j in range(i + 1, last + 1):
-                    if mandatory and j <= window_end or exclusive(i, j) or not rested(i, j):
+                    if (mandatory and j <= window_end) or exclusive(i, j) or not rested(i, j) or immutable_pair(i, j):
                         continue  # in the last window, or exclusive already, or not the rule's concern
                     if blockers is None:
                         blockers = workload_gap_blockers(rows, i)

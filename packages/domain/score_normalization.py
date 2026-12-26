@@ -116,6 +116,10 @@ def workload_normalization(data, measure, *, exclude_fixed_schedule=False):
     fixed_people = fixed_schedule_people(data, shifts) if exclude_fixed_schedule else frozenset()
     active_shifts = ([s for s in shifts if not series_definition(s).get('usual_assignees_fixed', False)]
                      if exclude_fixed_schedule else shifts)
+    # Fair-share inputs are a projection of the rota.  Keep their iteration order independent of
+    # snapshot insertion order so the same issued duties produce the same audience and demand on
+    # every worker and database.
+    active_shifts = sorted(active_shifts, key=lambda shift: shift['id'])
     eligible_shifts = [{**s, 'participants': []} if series_definition(s).get('usual_assignees_fixed', False) else s
                        for s in active_shifts]
     potential = potential_candidate_people(data, eligible_shifts)
@@ -134,7 +138,19 @@ def workload_normalization(data, measure, *, exclude_fixed_schedule=False):
             if candidate_eligible(data, pid, s):
                 audience.append(pid)
                 break
-    audience = tuple(sorted(audience))
+    # A person already assigned to a focused duty remains part of workload fairness even when
+    # current eligibility facts mean they cannot take another duty.  Their held work is still
+    # workload and must not disappear from the comparison.
+    department = data['workspace']['department_id']
+    starts_on, ends_on = str(data['workspace']['starts_on']), str(data['workspace']['ends_on'])
+    members = {row['person_id'] for row in data.get('memberships', [])
+               if row['department_id'] == department and str(row['starts_on']) < ends_on
+               and (not row.get('ends_on') or str(row['ends_on']) > starts_on)}
+    assigned = {participant.get('person_id') for shift in active_shifts for participant in shift['participants']
+                if participant.get('person_id') in data['people'] and participant.get('person_id') in members
+                and data['people'][participant.get('person_id')].get('active', True)
+                and not series_definition(shift).get('usual_assignees_fixed', False) }
+    audience = tuple(sorted(set(audience) | assigned))
     total = Fraction(0)
     for s in active_shifts:
         check()

@@ -717,6 +717,74 @@ def binding_strictness(copy):
     return (kind, field, direction, value, _strictness_qualifier(kind, rule))
 
 
+WORKLOAD_LIMIT_KINDS = frozenset({'max_duties', 'max_hours', 'block_quota'})
+
+
+def workload_limit_loosening(before, after):
+    """Return auditable changes that make a workload limit less restrictive.
+
+    Workload limits are safety-adjacent constraints, but their numeric kinds are deliberately
+    outside ``NEVER_OVERRIDDEN``.  Compare their expanded copies by the same scope, measure and
+    dates used by the resolver so a rule replacement cannot silently gain capacity.  The helper
+    is pure and accepts either one policy row or a sequence of rows.
+    """
+    before = before if isinstance(before, (list, tuple)) else [before]
+    after = after if isinstance(after, (list, tuple)) else [after]
+
+    def copies(rows):
+        for row in rows:
+            if not row:
+                continue
+            for copy in expand(row):
+                info = binding_strictness(copy)
+                if not info or info[0] not in WORKLOAD_LIMIT_KINDS:
+                    continue
+                kind, field, direction, value, qualifier = info
+                definition = copy.get('definition') or {}
+                scope = json.dumps([copy.get('department_id'), definition.get('workspace_id'),
+                                    definition.get('scope')], sort_keys=True, default=str)
+                yield {
+                    'scope': scope, 'kind': kind, 'field': field, 'direction': direction,
+                    'qualifier': qualifier, 'value': value,
+                    'starts_on': str(copy.get('starts_on') or ''),
+                    'ends_on': str(copy.get('ends_on') or '\uffff'),
+                    'line_id': (copy.get('template_line') or {}).get('id'),
+                    'policy_id': copy.get('id'),
+                }
+
+    old = list(copies(before))
+    new = list(copies(after))
+    warnings = []
+    for previous in old:
+        matches = [candidate for candidate in new
+                   if (candidate['scope'], candidate['kind'], candidate['field'], candidate['direction'],
+                       candidate['qualifier']) ==
+                   (previous['scope'], previous['kind'], previous['field'], previous['direction'],
+                    previous['qualifier'])
+                   and candidate['starts_on'] <= previous['starts_on']
+                   and candidate['ends_on'] >= previous['ends_on']]
+        if not matches:
+            warnings.append({
+                'kind': 'workload_weaker', 'line_id': previous['line_id'], 'other_id': previous['line_id'],
+                'old_value': previous['value'], 'new_value': None,
+                'message': 'Workload limit is removed or no longer covers the same dates; review the extra capacity.',
+            })
+            continue
+        if previous['direction'] == 'min':
+            candidate = max(matches, key=lambda row: row['value'])
+            looser = candidate['value'] > previous['value']
+        else:
+            candidate = min(matches, key=lambda row: row['value'])
+            looser = candidate['value'] < previous['value']
+        if looser:
+            warnings.append({
+                'kind': 'workload_weaker', 'line_id': candidate['line_id'], 'other_id': previous['line_id'],
+                'old_value': previous['value'], 'new_value': candidate['value'],
+                'message': f"Workload limit loosens from {previous['value']:g} to {candidate['value']:g}; review the extra capacity.",
+            })
+    return warnings
+
+
 def strictest_copy(copies, *, tiers=None):
     """Pick the single strictest copy among comparable overlapping mandatory copies, or ``None`` when not comparable."""
     from .conditions import effective_severity

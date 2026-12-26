@@ -1029,6 +1029,22 @@ def eligible_people(data, policy, people):
             if cache[key]:
                 found.append(pid)
                 break
+    if policy is not None and policy['definition']['rule']['metric'] == 'workload':
+        # Workload fairness accounts for duties already held.  Eligibility is the right
+        # audience for an open seat, but excluding an assigned person who cannot take a
+        # second seat makes the same published rota report a different share after a
+        # qualification or availability change.
+        assigned = set()
+        from .recurrence import series_definition
+        for shift in focused:
+            a, b = aware(shift['start']), aware(shift['end'])
+            series = series_definition(shift)
+            for participant in shift['participants']:
+                pid = participant.get('person_id')
+                if (pid in people and not series.get('usual_assignees_fixed', False)
+                        and goal_applies(data, policy, pid, shift, a, b)):
+                    assigned.add(pid)
+        found = sorted(set(found) | assigned)
     return found
 
 

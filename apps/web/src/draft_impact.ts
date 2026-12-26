@@ -1,4 +1,4 @@
-import {settlesItself,holdAfterPress,whenPressEnds,disabledWhy,bidi,reportError,probeValidity,validationSummary,el,button,note,table,dateUnits,formatDate,formatTime,labelOf,namesWords,type Child} from './dom.js';
+import {keepSections,settlesItself,holdAfterPress,whenPressEnds,disabledWhy,bidi,reportError,probeValidity,validationSummary,el,button,note,table,dateUnits,formatDate,formatTime,labelOf,namesWords,type Child} from './dom.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {NOT_DRAFT,canonicalJson,draftEnded,dutyNow,isStaleDraftError,rotaClosed} from './duty_now.js';
 import {fullNameOf} from './person_label.js';
@@ -161,8 +161,10 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
   const reconcileSlot=`${previewSlot}:reconcile`;
   const reopenTarget=session?.mode==='move'?'Move':session?.sessionTarget;
   const output=el('div',{class:'span-2','aria-live':'polite'}),stopped=el('div',{class:'span-2'});
+  let sections:ReturnType<typeof keepSections>=()=>{};  // what the reader opened in the last result, while the next one is on its way too
   /** What the check says, in its place: it pushes what is below it, so it goes in once no button of the form is held down. */
-  const lay=(ask:boolean,said:(Node|string)[])=>whenPressEnds(form,()=>{output.replaceChildren(...said);painted=fingerprint;offer(ask);}),paint=(...said:(Node|string)[])=>lay(true,said);
+  const lay=(ask:boolean,said:(Node|string)[])=>whenPressEnds(form,()=>{if(output.querySelector('details'))sections=keepSections(output);
+    output.replaceChildren(...said);sections(output);painted=fingerprint;offer(ask);}),paint=(...said:(Node|string)[])=>lay(true,said);
   /** A form that checks by itself needs its button only while there is no check to read. Never taken from under the focus. */
   const offer=(on:boolean)=>{if(live==='quiet'||first)calculate.hidden=!on&&document.activeElement!==calculate;};
   // `painted`: the check on screen. `atPress`: the one that was there as Save was pressed down; a check that lands under a
@@ -477,6 +479,8 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
   let soon=()=>{};
   if(auto){let timer=0;cancelLive=()=>{window.clearTimeout(timer);timer=0;};
     const check=async()=>{
+      // The button was pressed meanwhile, and the result shown is of exactly these values.
+      if(captured){const was=epoch,now=await readForCheck().then(same,()=>'');if(was!==epoch||running||now===captured)return;}
       if(saving||!form.isConnected||ready&&!ready()||!probeValidity(form))return;
       if(supervisorRefusal){
         // Only a different, ready proposal may resume automatic calculation.

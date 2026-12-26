@@ -64,12 +64,16 @@ def test_live_input_currency_tracks_rota_reach(backend, kind, in_reach):
                    clinic_id if kind == 'clinic_deactivation' else location_id).active = False
     # A mandatory limit reads today's dates; an advice keeps its date set until the draft adopts the new ones (#4592).
     stale = in_reach and kind != 'advice_calendar_day'
+    # Two things keep a trial current. The rota's own fingerprint covers its active rules only, so a day that only the
+    # waiting rule names does not move it. The lists stored with the trial (safety_selector_currency) carry that one:
+    # `ready` below turns False and the activation is refused.
+    moved = stale and kind != 'calendar_day'
     with transaction(h.app.state.engine) as db:
         current = db.get(m.Workspace, workspace['id'])
         receipt = db.get(m.Job, job['id'])
         original_fingerprint = receipt.input_fingerprint
         assert not currency_match(receipt.read_metadata['input_snapshot']['currency_hint'], currency_hint(db, current))
-        assert (original_fingerprint == feasibility_fingerprints(db, [current])[current.id]) is (not stale)
+        assert (original_fingerprint == feasibility_fingerprints(db, [current])[current.id]) is (not moved)
     review = h.get('approver', f"/api/policies/{policy['id']}/review")
     effect, = review['effect']
     assert review['ready'] is (not stale)

@@ -1,10 +1,13 @@
-import {probeValidity,el,field,select,check,button,sparkline,duration,durationField,helpButton,attachHelp,badge,statusTone,type DurationField,type Tone} from './dom.js';
+import {lazy} from './lazy.js';
+import {reportError,probeValidity,el,field,select,check,button,sparkline,duration,durationField,helpButton,attachHelp,badge,statusTone,type DurationField,type Tone} from './dom.js';
 import {serverNow} from './api.js';
 import {RETRY_AFTER} from './loading.js';
 import {runHandedOver,runHandedOverWords,runSilent,runSilentWords,runWaits,runWaitsWords} from './run_watch.js';
 import {GENERATION_TIME_FIELDS,AUTOSCHEDULE_ANIMATION_DEFAULTS,AUTOSCHEDULE_ANIMATION_LIMITS,AUTOSCHEDULE_ANIMATION_CHOICES,type AutoscheduleAnimationSettings,type AutoscheduleBigMoveSettings,type AutoscheduleLiveEvent,type AutoscheduleLivePair,type AutoscheduleProgress,GENERATION_PROGRESS_STAGES,GENERATION_SEARCH_FINISHED_STAGES,GENERATION_WEIGHT_PRESETS,SCORE_WEIGHT_LABELS,GENERATION_STOP_FIELDS,GENERATION_CONFLICT_CHOICES,type GenerationOptions,type RotaSummary} from './generated.js';
 import type {Row} from './types.js';
 
+/** A run as it is watched, and its preview in the settings: loaded when one is shown. */
+export const liveCode=lazy(()=>import('./autoschedule_live.js'));
 // What the department's defaults (Configuration › Auto-schedule & scoring, autoschedule_settings.ts) and one run (the
 // Schedule's Auto-schedule panel) share: the presets, the choices' names, the time and stop fields and their words.
 const WEIGHTS=Object.entries(SCORE_WEIGHT_LABELS) as [string,string][];
@@ -263,7 +266,7 @@ export function animationFields(initial:AnimationSettings,onChange:(value:Animat
   // The preview plays what is typed while it is valid; the saved settings otherwise.
   const shown=()=>numbers.every(f=>probeValidity(f.input))?value():initial;
   const stage=el('div',{class:'asl-preview-stage'});let replay:(()=>void)|null=null,wait=0;
-  const play=()=>{if(replay)replay();else void import('./autoschedule_live.js').then(m=>{replay=m.preview(stage,shown);});};
+  const play=()=>{if(replay)replay();else void liveCode.load().then(m=>{replay=m.preview(stage,shown);},reportError);};
   const sync=()=>{hybrid.disabled=mode.input.value!=='hybrid';};
   const changed=()=>{sync();onChange(value());window.clearTimeout(wait);wait=window.setTimeout(play,300);};
   for(const f of [mode,big,small,step])f.input.addEventListener('change',changed);

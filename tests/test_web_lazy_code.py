@@ -1,10 +1,14 @@
 """What each visitor downloads before anything is on screen: the static import graph of the page's script (start.ts) and
 of the app it opens (app.ts), and how the code behind an import() comes (lazy.ts)."""
 import json
+import re
+from pathlib import Path
 
 from scripts.check_web_import_cycles import graph
 
 from .test_client_app_fragments import node
+
+SRC = Path(__file__).resolve().parents[1] / 'apps/web/src'
 
 
 def reached(edges, entry):
@@ -34,6 +38,14 @@ def test_the_sign_in_form_and_the_first_page_load_no_code_of_other_pages(client_
         'wb_schedule', 'wb_page', 'wb_rules', 'wb_dims', 'schedule_two', 'schedule_layouts', 'schedule_year',
         'details_records', 'details_rules', 'platform_organisations',
         'events', 'receipts', 'email', 'email_settings', 'closures', 'monitor_connection'})
+
+
+def test_all_code_that_comes_later_comes_through_lazy():
+    """Only lazy.ts knows a file that a release has taken away from a lost connection, and moves the page on."""
+    plain = {path.name: found for path in SRC.glob('*.ts') if not path.name.startswith('generated')
+             and (found := [line.strip() for line in path.read_text(encoding='utf-8').splitlines()
+                            if re.search(r"(?<!typeof )(?<!:)\bimport\('", line) and 'lazy(' not in line])}
+    assert not plain, plain
 
 
 def test_code_that_does_not_come_is_asked_for_again_and_nobody_warms_on_a_saving_connection(client_modules):

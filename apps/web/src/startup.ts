@@ -26,9 +26,12 @@ if (!/^\/(?:invite|reset)\//.test(location.pathname)) {
   };
   (globalThis as {rotaEarly?: unknown}).rotaEarly = early;
   // Signed in, the app's files (scripts/preload_web.py names them) are asked for beside the page's own script, which
-  // would ask only once it runs. Signed out, the sign-in form comes without them.
-  const app = document.querySelector<HTMLMetaElement>('meta[name=rota-app]')?.content, base = (document.currentScript as HTMLScriptElement | null)?.src;
-  if (signedIn && app && base) for (const name of app.split(' '))
+  // would ask only once it runs, then the Schedule's where the address opens it on a wide screen: a phone draws less of
+  // it. Signed out, the sign-in form comes without them.
+  const base = (document.currentScript as HTMLScriptElement | null)?.src;
+  const files = (name: string) => document.querySelector<HTMLMetaElement>(`meta[name=${name}]`)?.content.split(' ') ?? [];
+  const schedule = /^#schedule\b/.test(location.hash) && !matchMedia('(max-width: 720px)').matches;
+  if (signedIn && base) for (const name of [...files('rota-app'), ...schedule ? files('rota-schedule') : []])
     document.head.append(Object.assign(document.createElement('link'), {rel: 'modulepreload', fetchPriority: 'low', href: new URL(name, base).href}));
   const account = ask('/api/me').then(r => r.ok ? r.clone().json() : null).catch(() => null), baseline = ask(signedIn ? '/api/pulse' : '/auth/config');
   // Then what this address asked for before its first page the last time this account opened it here (api.ts

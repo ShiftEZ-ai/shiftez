@@ -14,7 +14,7 @@ import {settingsPanel,type SettingsHost} from './wb_settings.js';
 import {scheduleStore} from './wb_store.js';
 import {wbIcon} from './wb_icons.js';
 import {dayNumber,weekdayName} from './schedule_layout.js';
-import {loadStyle} from './wb_switch.js';
+import {scheduleStyles} from './wb_switch.js';
 import type {Dims} from './wb_dims.js';
 import {setAxis,setLayout,type ScheduleView,type SortField,type WbDim} from './wb_view.js';
 import type {Arrangement,Column} from './table_view.js';
@@ -93,8 +93,6 @@ const gridLook=(b:Board|null):GridLook=>{
     under:host=>b?.view.bench.on==='off'?null:peopleBench(host),fill:choosePlace,
   };
   return look;};
-/** The stylesheets every layout of the new Schedule needs. */
-export const scheduleStyles=()=>Promise.all([loadStyle('workbench.css'),loadStyle('wb_schedule.css')]).then(()=>{});
 /** An export's pages order, sort and tint as the view they are drawn from, which may not be the open tab's. `data`: a
  *  table of data, one row for each session and no headings between them. */
 export const dressPaper=(board:Board,data=false)=>{weekView.look=gridLook(board);if(data)weekView.look.list=(columns,sessions)=>{const l=listLook(board,columns,sessions);return {...l,arrange:{...l.arrange,state:{...l.arrange.state,group:'',then:''}}};};};

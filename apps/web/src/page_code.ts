@@ -2,6 +2,7 @@
  *  (app.ts drawPage), or before it while the browser is idle (lazy.ts warm). The names below are for that page's own
  *  code, which runs only once it is here; an action elsewhere uses `opens` or waits for load(). */
 import {lazy} from './lazy.js';
+import {scheduleStyles} from './wb_switch.js';
 import type {Context} from './forms.js';
 import type {Undone} from './api.js';
 
@@ -250,8 +251,20 @@ export const personalCalendarExportRow=insightsCode.on('personalCalendarExportRo
 export const wishesPanel=insightsCode.here('wishesPanel');
 
 /** The new Schedule and Rules (wb_switch.ts): what their pages load beside the page's own code. */
-export const scheduleLook=lazy(async()=>{const [look]=await Promise.all([import('./wb_schedule.js'),import('./wb_dims.js')]);await look.scheduleStyles();return look;});
+export const scheduleLook=lazy(async()=>{const [look]=await Promise.all([import('./wb_schedule.js'),import('./wb_dims.js'),scheduleStyles()]);return look;});
 export const rulesLook=lazy(()=>import('./wb_rules.js'));
+export const dimsCode=lazy(()=>import('./wb_dims.js'));
+export const layoutsCode=lazy(()=>import('./schedule_layouts.js'));
+export const yearCode=lazy(()=>import('./schedule_year.js'));
+export const twoCode=lazy(()=>import('./schedule_two.js'));
+
+/** One settings page each. */
+export const billingCode=lazy(()=>import('./billing.js'));
+export const aiProviderCode=lazy(()=>import('./ai_provider.js'));
+export const integrationsCode=lazy(()=>import('./integrations.js'));
+export const signInConfigCode=lazy(()=>import('./sign_in_config.js'));
+export const organisationsCode=lazy(()=>import('./platform_organisations.js'));
+export const membersCode=lazy(()=>import('./organisation_members.js'));
 
 /** One page, or what one press opens. */
 export const requestsCode=lazy(()=>import('./requests.js'));

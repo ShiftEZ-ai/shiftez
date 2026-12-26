@@ -164,3 +164,50 @@ def test_a_read_only_a_draft_has_is_never_asked_for_ahead(browser, live_server, 
         assert not [path for path in reads if path.endswith('/baseline/refresh-preview')]
     finally:
         context.close()
+
+
+@pytest.mark.parametrize('look', ['new', 'today'])
+def test_the_schedule_opened_by_its_address_asks_for_its_days_beside_the_lists_and_is_drawn_once(browser, live_server, h, look):
+    """A first start there, nothing remembered: the rota list and the days in view wait for no other read, and opening
+    the page's view starts no second drawing, which would ask for the list again."""
+    published(h)
+    day = local_today() + timedelta(days=1)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    lists, asked = [], []
+    try:
+        page.evaluate("() => localStorage.removeItem('rota.first-reads')")
+        page.goto('about:blank')
+        page.on('request', lambda r: asked.append(r.url.split('/api/')[-1]) if '/api/' in r.url else None)
+        page.route(re.compile(r'/api/catalogues'), lambda route: lists.append(route))
+        address = f'#schedule/week/{day.isoformat()}?look={look}'
+        page.goto(live_server + '/' + address, wait_until='commit')
+        count = lambda start: sum(url.startswith(start) for url in asked)
+        wait_until(page, lambda: lists and count('schedule/sessions?') and count('workspaces?') and count('table-views?'), lambda: str(asked))
+        for route in lists:
+            route.continue_()
+        page.unroute_all(behavior='ignoreErrors')
+        expect_loaded(page, 'schedule')
+        expect(page.locator('#schedule-view .pchip').first).to_be_visible()
+        reads_settled(page)
+        assert [count(start) for start in ('schedule/sessions?', 'workspaces?')] == [1, 1], asked
+        reads = page.evaluate("() => JSON.parse(localStorage.getItem('rota.first-reads')).reads")[address]
+        assert any('/api/schedule/sessions?' in path for path in reads), reads
+    finally:
+        context.close()
+
+
+def test_a_default_year_view_keeps_the_controls_of_the_draft_its_address_names(browser, live_server, h):
+    """Today's look: the draft was being read whole when the default view turned the page to its year."""
+    draft = h.workspace('Year draft', '2026-10-04', '2026-10-11')
+    view = h.command('coordinator', 'table_view.create', {'table_key': 'planner', 'scope': 'personal', 'name': 'My year',
+                                                          'definition': {'planner': {'mode': 'year'}}})['view']
+    h.command('coordinator', 'table_view.set_default', {'table_key': 'planner', 'scope': 'personal', 'view_id': view['id']})
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        page.goto('about:blank')
+        page.goto(live_server + f"/#schedule/week/2026-10-04?edit={draft['id']}")
+        expect_loaded(page, 'schedule')
+        expect(page.locator('#schedule-view[data-view-key*="|year|"]')).to_have_count(1)
+        expect(page.locator('.planner-bar').get_by_role('button', name='Auto-schedule')).to_be_visible()
+    finally:
+        context.close()

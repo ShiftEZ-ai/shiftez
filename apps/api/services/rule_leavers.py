@@ -5,7 +5,8 @@ from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 
 from packages.contracts import schemas as s
-from packages.domain.conditions import SCOPE_CONTEXT_BUDGET, ScopeContextLimit, change_points, scope_has_duty_witness, scope_segments
+from packages.domain.conditions import (SCOPE_CONTEXT_BUDGET, ScopeContextLimit, change_points, choice_scopes, scope_has_duty_witness,
+                                        scope_segments)
 from packages.domain.rule_lines import _earlier, _entry, _group, _later, bound_policies, expand, when
 from packages.domain.time import local_midnight
 from packages.domain.validation import index_person_rows, named_people, person_active_end, person_rows
@@ -105,6 +106,11 @@ class _Side:
         self.all, self.known = found, {}
         for number in found:
             number['who'] = named_people(number['scope'])
+
+    def by_choice(self, measures):
+        """Whether a blank strength is taken for each choice of "Count: Each" by itself: one answer for the whole line would be wrong."""
+        data = {**self.data, 'workspace': {'department_id': self.data['_department']}}
+        return any(number['measure'] in measures and len(choice_scopes(data, number['scope'])) > 1 for number in self.all)
 
     def held(self, number, person):
         """[(from, to)]: when this number holds for this person."""
@@ -252,6 +258,8 @@ def leavers(data, before, after, a, b):
     budget = [SCOPE_CONTEXT_BUDGET]
     try:
         old, new = _Side(data, before, a, b, budget), _Side(data, [after], a, b, budget)
+        if old.by_choice(measures) or new.by_choice(measures):
+            raise ScopeContextLimit('A strength differs between the choices of "Count: Each"')
         people = sorted(data['people'])
         belongs = {person: _belongs(data, person, a, b) for person in people}
         gone = _gone(old, new, measures, people, belongs)

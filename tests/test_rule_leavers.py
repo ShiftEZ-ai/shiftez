@@ -241,3 +241,18 @@ def test_a_number_of_their_own_replaces_everyones_on_its_days_only(counted, case
         row['definition']['rule']['settings'] = {'block_quota': counted}
     found = compare(*rules)
     assert found['complete'] and said(found['leave']) == leave
+
+
+@pytest.mark.parametrize('level, counted, complete', [(None, 'each', False), (None, None, True), ('mandatory', 'each', True)])
+def test_a_strength_for_each_choice_is_not_answered_for_the_whole_line(level, counted, complete):
+    """A line without a strength takes one for each choice it counts by itself (#4933): that is said as not worked out, never as nobody."""
+    facts = data(date_sets={name: {'id': name, 'name': name, 'department_id': None, 'active': True, 'starts_on': '2020-01-01', 'ends_on': None, 'revision': 1,
+                                   'entries': [{'id': name, 'name': name, 'first_day': day, 'last_day': day}]}
+                            for name, day in (('a', '2027-02-01'), ('b', '2027-02-06'))})
+    sets = {'match': 'all', 'conditions': [{'field': 'date_set_ids', 'op': 'any', 'values': ['a', 'b'], **({'count': counted} if counted else {})}]}
+    everyone, own = {**EVERYONE, 'where': sets}, {**ANA, 'numbers': most(5, level), 'where': sets}
+    advice = {**SENIORS, 'numbers': most(4, 'high'), 'where': sets, 'ends_on': '2027-02-04'}
+    rules = [rule(everyone, own), rule(everyone, advice, own)]
+    for row in rules:
+        row['definition']['rule']['settings'] = {'block_quota': FOUR_WEEKS}
+    assert compare(*rules, facts=facts)['complete'] is complete

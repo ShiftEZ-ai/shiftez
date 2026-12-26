@@ -2,6 +2,7 @@
  *  overtime marked, someone away struck through, and what is still open as a dashed place. */
 import {el,icon,labelOf,plural,LEGEND_ORDER} from './dom.js';
 import {personPill} from './person_pill.js';
+import {describePerson} from './person_label.js';
 import {teamGroups} from './planner_teams.js';
 import {drawnPeople} from './planner_week.js';
 import {teamView,teamProblem} from './team_view.js';
@@ -37,6 +38,7 @@ export function sessionPeople(b:LayoutBoard,s:Row,o:PeopleOptions={}):HTMLElemen
     if(m)draftMark(key,b.marks!,m,id,n);
     if(gone.has(String(p.id)))markGone(key,n);
     if(b.hooks&&base){dressSessions(b,base,[s],{person:id,cell:false});const issues=issuesMark(b,[s],full,{inside:true,person:id});if(issues){base.append(issues);openMarkerFrom(base);}}
+    else if(base)describePerson(base,id,full);  // two drafts side by side have no duty's card: the person's own
     return n;};
   const out:HTMLElement[]=[];
   if(o.teams===false||!shows('supervisor'))out.push(...drawn.shown.map(pill));

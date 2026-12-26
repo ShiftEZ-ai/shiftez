@@ -62,7 +62,7 @@ def test_inactive_staff_keeps_personal_pages_without_forbidden_swap_background_r
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'home', timeout=20000)
         navigate(page,'home')
         expect(page.get_by_role('heading', name='Coming up', exact=True)).to_be_visible()
-        expect(page.get_by_text('You have no duties coming up.', exact=True)).to_be_visible()
+        expect(page.get_by_text('No published rota includes you yet.' if viewport['width'] > 720 else 'You have no duties coming up.', exact=True)).to_be_visible()
         navigate(page,'insights/workload')
         expect(page.get_by_role('heading', name='Nothing published yet', exact=True)).to_be_visible()
         # Without staff swap access there is no swap to offer: New request leaves Swap out, and nothing reads /api/swaps.

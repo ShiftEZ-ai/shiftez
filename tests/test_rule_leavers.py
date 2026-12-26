@@ -213,3 +213,27 @@ def test_how_many_of_them_a_line_left_out():
 def test_an_exclusion_by_rank_is_named_as_well():
     others = {**EVERYONE, 'who': {'match': 'all', 'conditions': [{**rank(SENIOR)['conditions'][0], 'op': 'none'}]}}
     assert left_out(compare(rule(others, SENIORS), rule(others))) == [(SOME, [('all', 2)])]
+
+
+OWN_DAYS = {**ANA, 'numbers': most(8), 'starts_on': '2027-02-10', 'ends_on': '2027-03-05'}
+WISHED = {**EVERYONE, 'numbers': most(5, 'high')}
+FOUR_WEEKS = {'metric': 'duties', 'window_alignment': 'fixed', 'window_days': 28, 'repeat': True, 'starts_on': '2026-01-04'}
+DATED = [
+    ('no limit for them on those days', [EVERYONE], [EVERYONE, {**OWN_DAYS, 'numbers': most(None)}], [('all', 'nothing', ['ana'], [('2027-02-10', '2027-03-05')])]),
+    ("everyone's number becomes a wish", [EVERYONE, OWN_DAYS], [WISHED, OWN_DAYS], [('all', 'wish', ALL, [])]),
+    ("their own goes and everyone's, the stricter, takes its days", [EVERYONE, OWN_DAYS], [EVERYONE], []),
+    ('their own goes and was the stricter one', [EVERYONE, {**OWN_DAYS, 'numbers': most(3)}], [EVERYONE], [('ana', 'weaker', ['ana'], [])]),
+    ("their own takes over the days on which everyone's is only a wish now", [EVERYONE, OWN_DAYS], [WISHED, {**OWN_DAYS, 'starts_on': None, 'ends_on': None}],
+     [('all', 'wish', ['ben', 'cem'], []), ('all', 'weaker', ['ana'], [])]),
+]
+
+
+@pytest.mark.parametrize('counted', [None, FOUR_WEEKS], ids=['a week', 'four weeks'])
+@pytest.mark.parametrize('case, before, after, leave', DATED, ids=[c[0] for c in DATED])
+def test_a_number_of_their_own_replaces_everyones_on_its_days_only(counted, case, before, after, leave):
+    """Also where duties are counted over a period: everyone's number holds for a person on each day their own does not."""
+    rules = [rule(*lines) for lines in (before, after)]
+    for row in rules if counted else ():
+        row['definition']['rule']['settings'] = {'block_quota': counted}
+    found = compare(*rules)
+    assert found['complete'] and said(found['leave']) == leave

@@ -5,7 +5,7 @@ import {whenPageMounts,untilLeft,el,button,note,plural,badge,emptyLine,keepFocus
 import {onSessionReset,sessionChanged,sessionKey} from './api.js';
 import {ruleCataloguePage,readRuleCatalogue,rulePage,moreActions,ruleHistory,namer,linesOf,draftOf,keepDraft,discardDraft,changedRules,editsRules,WAITING,type Entry,type Issue,type Options,type RuleBench,type RuleHead} from './rule_catalogue.js';
 import {type RuleBenchList,type RuleGroup,type RuleList,type ShownRule,type State} from './rules_tree.js';
-import {closeDock,dockLeave} from './side_panel.js';
+import {askFirst,closeDock} from './side_panel.js';
 import {writeAddress} from './routes.js';
 import {loadStyle} from './wb_switch.js';
 import {rulesStore} from './wb_store.js';
@@ -104,7 +104,7 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     groups:()=>groupsNow.map(g=>({key:g.id,name:g.name,icon:null,count:g.rows.length})),
     get sorts(){return store.view.mode==='rules'?['name','lines','reach','attention',...list.lineSorts]:[];}};
   // ---- Undo: one step back through your changes, on every rule, until they are proposed ----
-  const undoBtn=wbButton('undo-2','Undo your last change',()=>{if(dockLeave(undo))undo();});undoBtn.disabled=!kept.past.length;
+  const undoBtn=wbButton('undo-2','Undo your last change',()=>askFirst(undo));undoBtn.disabled=!kept.past.length;
   const steps=():Steps=>new Map(changedRules(list.all).map(e=>[e.id,JSON.stringify(draftOf(e))]));
   /** Changes made in one go (a switch for every rule ticked) are one step. */
   let going=false;
@@ -136,9 +136,9 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     const go=()=>{if(entry?.id!==rule||line)closeDock();if(store.view.layout==='week')store.open('rules');kept.rule=rule;o.parts.splice(0,o.parts.length,rule,...(line?[line]:[]));
       writeAddress(`#rules/${encodeURIComponent(rule)}${line?'/'+encodeURIComponent(line):''}`);stamp='';kept.top['rule:'+rule]=0;draw();main.scrollTop=0;refocus();lookAgain();};
     if(entry?.id===rule&&line&&lines){lines.rule.open(line);return;}
-    if(dockLeave(go))go();
+    askFirst(go);
   }
-  function leave(){const go=()=>{kept.rule='';kept.every=true;o.parts.length=0;writeAddress('#rules');draw();list.redraw();refocus();toPlace();lookAgain();};if(dockLeave(go))go();}
+  function leave(){const go=()=>{kept.rule='';kept.every=true;o.parts.length=0;writeAddress('#rules');draw();list.redraw();refocus();toPlace();lookAgain();};askFirst(go);}
   /** Unsent changes hold back live updates, so each step between rules and views asks whether a rule has changed since,
    *  as going to a page does: then it is all read again, and a change to that rule is set aside to compare. */
   let looking=false;
@@ -258,12 +258,13 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     s.setAttribute('aria-valuenow',String(value()));return s;
   }
   // Another view closes the open line. One with changes of its own asks first, as leaving it any other way does: until it
-  // is answered the page stays at the view it was at.
+  // is answered the page stays at the view it was at. An open small panel is asked before the line (askFirst).
   let at={id:store.meta.id,layout:store.view.layout},turning=false;
   function heldBack():boolean{
     const to={id:store.meta.id,layout:store.view.layout};if(turning||to.id===at.id&&to.layout===at.layout){at=turning?at:to;return turning;}
     const turn=(x:typeof to)=>{if(store.meta.id!==x.id)store.open(x.id);if(store.view.layout!==x.layout)store.change(v=>{v.layout=x.layout;});};
-    if(dockLeave(()=>turn(to))){at=to;return false;}
+    let now=true,free=false;askFirst(()=>{if(now)free=true;else turn(to);});now=false;
+    if(free){at=to;return false;}
     turning=true;turn(at);turning=false;return true;
   }
   let ticked=store.meta.id,viewed=store.view;

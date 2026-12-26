@@ -39,6 +39,16 @@ def test_a_rule_for_a_clinic_says_what_holds_there_and_what_in_all(client_module
     assert until == 'Clinic A: at most 12 hours per week there, on its dates. At most 40 hours per week in all.'
 
 
+def test_a_number_for_each_clinic_never_loosens_the_limit_for_all_of_them(client_modules):
+    line = CLINIC['conditions']['conditions'][0]
+    each = {'conditions': {'match': 'all', 'conditions': [{**line, 'values': ['clinic', 'other'], 'count': 'each'}]}}
+    own, = said(client_modules, 'replacesWords', ['Each of Clinic A, Clinic B', {'scope': each, 'rule': {**WEEK, 'hours': 48}}, 'At most 48 hours per week.', [FORTY]])
+    assert own == ('Each of Clinic A, Clinic B: at most 48 hours per week there. At most 40 hours per week in all. '
+                   'This rule can’t loosen Hours: the two count differently.')
+    beside, = said(client_modules, 'replacedWords', [FORTY['definition'], [{'name': 'Each clinic', 'definition': {'scope': each, 'rule': {**WEEK, 'hours': 48}}}]])
+    assert beside == 'It also holds in all beside Each clinic.'
+
+
 def test_a_rule_for_people_says_who_keeps_the_rule_it_replaces(client_modules):
     people, two, advice = said(
         client_modules, 'replacesWords', ['', {'scope': RANK, 'rule': {**WEEK, 'hours': 48}}, '', [FORTY]],

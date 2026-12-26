@@ -1,6 +1,6 @@
 // What a rule that replaces another limit changes, in words: a stricter number for a part of the work stands beside the limit,
 // a looser one holds where all the work is its own.
-import {SESSION_FIELDS} from './conditions.js';
+import {hasEach,SESSION_FIELDS} from './conditions.js';
 import type {Conditions} from './generated.js';
 
 type Row=Record<string,any>;
@@ -20,10 +20,11 @@ const measure=(rule:Row)=>JSON.stringify(Object.entries(rule).filter(([k,v])=>v!
 
 export type Beside='people'|'stricter'|'looser'|'other';
 /** How a rule stands to a limit it replaces, as the check reads it (packages/domain/conditions.py `_beside`): one for people
- *  has all their work; one for a part of the work is stricter (or the same), looser, or of another measure. */
+ *  has all their work; one for a part of the work is stricter (or the same), looser, or of another measure, as a count for each
+ *  clinic, place or duty type of its own always is. */
 export function standing(own:Row,limit:Row):Beside{
   if(!namesWork(own.scope))return 'people';
-  if(own.rule.kind!==limit.rule.kind||measure(own.rule)!==measure(limit.rule))return 'other';
+  if(own.rule.kind!==limit.rule.kind||measure(own.rule)!==measure(limit.rule)||hasEach(own.scope?.conditions)||hasEach(limit.scope?.conditions))return 'other';
   return Number(numberOf(own.rule))>Number(numberOf(limit.rule))?'looser':'stricter';
 }
 

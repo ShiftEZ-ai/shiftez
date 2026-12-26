@@ -151,6 +151,56 @@ def test_a_rule_for_a_rank_is_what_the_clinics_number_is_compared_with(form):
     assert cited(week('AAAEEEE', other)) == {'general', 'A'} and placed(week('AAAEEEE', other, put=False)) == 5
 
 
+DAY_SHIFTS = all_of(one_of('assignment_type_ids', uid('day')))
+EACH = all_of({**one_of('service_ids', CLINIC, THIRD), 'count': 'each'})
+STEPS_BACK = {  # the limits, then (the work, what is broken, how many fit)
+    'a number for each clinic': ([(40, None), own('each', 48, EACH)], [('AAAACCC', {'general'}, 5), ('AAAAAA', {'general'}, 5), ('AACC', set(), 4)]),
+    'a limit for day shifts only': ([(40, DAY_SHIFTS), own('A', 48), own('C', 56)],
+                                    [('AAAACCC', {'A'}, 6), ('AAAAAA', set(), 6), ('AAAEEE', {'general'}, 5)]),
+    'a limit for one rank only': ([(40, all_of(one_of('category_ids', RANK))), own('A', 48), own('C', 56)],
+                                  [('AAAACCC', {'A'}, 6), ('AAAAAA', set(), 6), ('AAAEEE', {'general'}, 5)]),
+    'a chain through a rank': ([(40, None), own('rank', 24, all_of(one_of('category_ids', RANK))), own('A', 32, replaces='rank'), own('C', 40, replaces='rank')],
+                               [('AAACC', {'A'}, 4), ('AAAA', set(), 4), ('AAEE', {'rank'}, 3)]),
+}
+
+
+@pytest.mark.parametrize('form', HOURS, ids=['max_hours', 'block_quota'])
+@pytest.mark.parametrize('name', STEPS_BACK)
+def test_a_limit_steps_back_only_for_a_line_that_stands_in_for_it(name, form):
+    ((general, scope), *exceptions), weeks = STEPS_BACK[name]
+    limits = rules(form, general, exceptions)
+    limits[0]['definition']['scope'] = scope or {}
+    for work, broken, fit in weeks:
+        assert cited(week(work, limits)) == broken, work
+        assert placed(week(work, limits, put=False)) == fit, work
+
+
+@pytest.mark.parametrize('form', HOURS, ids=['max_hours', 'block_quota'])
+@pytest.mark.parametrize('changes_on,work,broken,fit', [
+    (THURSDAY, [*((day, 'day', 'E') for day in range(3)), *((day, 'night', 'A') for day in (3, 4, 5))], 'A', 5),
+    ('2027-06-16', [(0, 'day', 'A'), (2, 'day', 'E'), *((day, 'night', 'E') for day in (3, 4, 5)), (6, 'day', 'E')], 'general', 4),
+], ids=['then the clinic', 'the clinic before'])
+def test_a_rank_decides_which_work_is_judged_and_never_which_hours_count(form, changes_on, work, broken, fit):
+    """Everyone 40, one rank 60, the clinic 48; 60 hours in a week in which the person leaves that rank."""
+    def case(put=True):
+        data = week(work, rules(form, 40, [own('rank', 60, all_of(one_of('category_ids', RANK))), own('A', 48)]), put)
+        [mine] = [row for row in data['memberships'] if row['person_id'] == uid('p0')]
+        data['memberships'] = [row for row in data['memberships'] if row is not mine] + [
+            {**mine, 'id': uid('until'), 'ends_on': changes_on}, {**mine, 'id': uid('from'), 'starts_on': changes_on, 'category_id': OTHER_RANK}]
+        return data
+    found = [(row['message'], row['detail']['actual']) for row in evaluate(case())['findings'] if row['code'] in CODES]
+    assert found == [(broken, 60)]
+    assert placed(case(put=False)) == fit
+
+
+def test_somebodys_own_number_from_a_thursday_leaves_the_days_before_it_their_whole_week():
+    """Everyone 40, this person 60 from Thursday, the clinic 48: 36 hours elsewhere before it and 16 at the clinic after it."""
+    limits = rules(HOURS[0], 40, [own('A', 48)])
+    limits[0]['definition']['per_person'] = [{'person_id': uid('p0'), 'amount': 60, 'starts_on': THURSDAY}]
+    work = [*((day, 'night', 'E') for day in range(3)), (3, 'day', 'A'), (4, 'day', 'A')]
+    assert cited(week(work, limits)) == {'general'} and placed(week(work, limits, put=False)) == 4
+
+
 @pytest.mark.parametrize('measure', [{'overtime': 'exclude'}, {'window_alignment': 'rolling', 'window_days': 7},
                                      {'proration_basis': 'eligible_duty_days', 'proration_bounds': 'both'}], ids=['overtime', 'period', 'share'])
 def test_a_number_of_another_measure_loosens_nothing(measure):

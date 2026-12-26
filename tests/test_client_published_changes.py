@@ -22,6 +22,19 @@ def test_a_change_names_the_new_persons_role_unless_they_are_staff(client_module
     assert run(client_modules, "m.roleWords({role:'staff',overtime_left:true},id=>id)") == ' · as ordinary work, it was overtime before'
 
 
+def test_a_visual_supervisor_suffix_isolated_from_its_dash_and_role(client_modules):
+    """Arabic supervisor names stay one run when the role suffix is drawn beside a replacement."""
+    from tests.test_client_set_password import SET_PASSWORD_DOM
+
+    script = SET_PASSWORD_DOM + f"""
+const m=await import({json.dumps((client_modules/'published_changes.js').as_uri())});
+const parts=m.roleShown({{role:'trainee',supervisor_person_id:'sup-1'}},id=>id==='sup-1'?'سالم التجربة':id);
+console.log(JSON.stringify(parts.map(n=>n?.tagName==='BDI'?{{tag:n.tagName,text:n.textContent}}:n)));
+"""
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, check=True, timeout=15)
+    assert json.loads(out.stdout) == [' · Trainee', ' · supervised by ', {'tag': 'BDI', 'text': 'سالم التجربة'}]
+
+
 def test_a_chosen_supervisor_goes_with_the_trainee_and_the_question_is_gone(client_modules):
     trainee = {'status': 'warn', 'findings': [{'code': 'SUPERVISOR_CHOICE_REQUIRED'}], 'supervision': {'choice_required': True,
         'proposal': None, 'choices': [{'supervisor_person_id': s, 'proposal': {'supervisor_person_id': s}} for s in ('s1', 's2')]}}

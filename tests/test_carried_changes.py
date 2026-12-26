@@ -29,7 +29,7 @@ def person(name, **values):
 
 
 def session(ident, *people, **values):
-    return {'id': ident, 'lineage_id': ident, 'assignment_type_id': 'type', 'type_revision': 1, 'type_snapshot': {'name': 'Clinic'},
+    return {'id': ident, 'lineage_id': ident, 'assignment_type_id': 'type', 'type_revision': 1, 'type_snapshot': {'name': 'Clinic', 'definition': {}},
             'location_id': 'room', 'service_ids': ['clinic'], 'start': '2026-10-05T08:00:00+00:00',
             'end': '2026-10-05T12:00:00+00:00', 'cancelled': False, 'locked': False, 'attributes': {}, 'series_id': None,
             'participants': [p if isinstance(p, dict) else person(p) for p in people], **values}

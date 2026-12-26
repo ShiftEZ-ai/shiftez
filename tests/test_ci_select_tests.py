@@ -22,7 +22,7 @@ ALWAYS = {f"tests/test_{name}.py" for name in (
     "mandatory_safety_rules", "postgres_markers", "mandatory_duty_runs", "golden_coverage", "tenancy_ownership",
     "web_design", "version", "no_control_characters", "route_screens",
     "legacy_prefix_guard")}
-SOLVER = {"tests/test_cp_sat_generation.py", "tests/test_golden_scenarios.py"}
+SOLVER = {"tests/test_cp_sat_generation.py", "tests/test_golden_scenarios.py", "tests/test_cross_rota_scoped_rest_safety.py"}
 ISOLATION, DATA_SAFETY = "tests/test_organisation_isolation.py", "tests/test_data_safety.py"
 ISOLATION_BACKGROUND = "tests/test_organisation_isolation_background.py"
 FEATURE_FLAGS = "tests/test_organisation_feature_flags.py"

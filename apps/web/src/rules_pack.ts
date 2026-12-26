@@ -9,7 +9,7 @@ import {CONDITION_FIELD_DEFINITIONS,DEPARTMENT_EXPLAINED_RULE_ID_LIMIT,type Cond
 import {departmentRules,type DepartmentRules,type RuleSummary} from './rules_explained.js';
 import {levelWords,levelTip,UNRESOLVED,UNRESOLVED_PACK_NOTE} from './rule_view.js';
 import {TERMS} from './terms.js';
-import {get} from './api.js';
+import {get,onSessionReset} from './api.js';
 import {linesOf,lineWords,settingsOf,ruleLevels,whoWins,type Entry,type Namer,type Catalogue} from './rule_catalogue.js';
 import {rulesText} from './rules_tree.js';
 import type {Context} from './forms.js';
@@ -24,6 +24,7 @@ export const RULE_PRESETS=[{id:'builtin:rules',name:'Standard · A4 portrait',pr
 const FORMATS:[Print['format'],string][]=[['print','Print / PDF'],['text','Plain words (TXT)']];
 // This tab's last Rules settings (closing never asks).
 const rulesSession:{last:{id:string;print:Print}|null}={last:null};
+onSessionReset(()=>{rulesSession.last=null;});
 /** The server's fingerprint as printed: its first 12 hex characters in groups of four. */
 export const ruleSet=(fp?:string|null)=>(fp||'').slice(0,12).toUpperCase().replace(/(.{4})(?=.)/g,'$1 ');
 /** Terms: the records a printed line names, by the field whose label they print under (a "can work at" clinic is a

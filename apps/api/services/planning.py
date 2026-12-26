@@ -1064,13 +1064,14 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
             'shifts': before['shifts'] + [row for row in data['shifts'] if row['id'] not in focus_ids],
             'focus_ids': previous_ids})
     was = {row['id']: row for row in old_data['shifts'][:len(before['shifts'])]}
+    own_ids = {row['id'] for row in now if row['workspace_id'] == workspace.id}
     if db.info.get('_planner_preview'):
         # Impact comparisons consume content only; the complete check still supplies actionable findings.
         from .series_conflicts import finding_actions
         if trial is not None:
             trial.before, trial.sessions = before, now
         return {'workspace': record(workspace, exclude=('validation',)),
-                'validation': finding_actions(db, actor, result),
+                'validation': finding_actions(db, actor, result, own=own_ids),
                 'shifts': [row for row in now if was.get(row['id']) != row],
                 'removed_shift_ids': sorted(set(was) - {row['id'] for row in now})}
     from packages.domain.overlap import per_session_overlaps
@@ -1098,7 +1099,7 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
     changed_rows = snapshots.project_draft_type_labels(
         db, workspace, [row for row in now if was.get(row['id']) != row], live_types=live_types)
     changed_rows = session_actions(db, actor, changed_rows, disclose=False)
-    result = finding_actions(db, actor, {**result, **({'checking': True} if pending_reply else {})})
+    result = finding_actions(db, actor, {**result, **({'checking': True} if pending_reply else {})}, own=own_ids)
     delta = edit_delta(before, workspace, changed_rows, sorted(set(was) - {r['id'] for r in now}),
                        previous_validation, result, scope=locals().get('delta_scope'),
                        current_fingerprint=current_fingerprint,
@@ -4389,6 +4390,8 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         expire_validation(db, m.Job.workspace_id == workspace.id, m.now())
         # A check stores derived findings without invalidating edits open elsewhere.
         db.flush()
+        from .workspace_reads import count_direct_check
+        count_direct_check(db, workspace.id)
         return {'workspace': record(workspace, exclude=('validation',)), 'validation': workspace.validation,
                 'fix_list': rota_fix_list(workspace), 'fix_list_delta': workspace.validation.get('fix_list_delta', {'cleared': [], 'new': []})}
     workspace = scoped(db, m.Workspace, command.target_id, actor)

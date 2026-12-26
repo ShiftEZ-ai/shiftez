@@ -17,7 +17,7 @@ import {draftImpact} from './draft_impact.js';
 import {sendOnceMore} from './duty_now.js';
 import {configurationImpact,coverConfirmation,coverLines,notifyPublishedImpact,type Impacts} from './configuration_impact.js';
 import {dutyStaffingReviews} from './duty_staffing.js';
-import {helpHeading,aOrAn,shownName,holdOnRefusal,FOCUS_CONTROLS,returnFocus,openerOf,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,brandShort,deploymentBadge,signedOutCard,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,viewOnlyBadge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton,collator,keepPresses,holdPress,focusRedrawnMain,passArmed,pressLostWords,popoverWouldClose,pressing,pressEnds,whenPressEnds,redrawAfterPress,behind,setBehind,endPresses,orHeld,keptListFailed,pageListFailed} from './dom.js';
+import {onSaveDrawn,helpHeading,aOrAn,shownName,holdOnRefusal,FOCUS_CONTROLS,returnFocus,openerOf,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,brandShort,deploymentBadge,signedOutCard,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,viewOnlyBadge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton,collator,keepPresses,holdPress,focusRedrawnMain,passArmed,pressLostWords,popoverWouldClose,pressing,pressEnds,whenPressEnds,redrawAfterPress,behind,setBehind,endPresses,orHeld,keptListFailed,pageListFailed} from './dom.js';
 import {pillList,trackWidths} from './table_menu.js';
 import {teamOrder,teamGroups} from './planner_teams.js';
 import {teamView,teamProblem,rankOn} from './team_view.js';
@@ -3049,6 +3049,19 @@ function revealConfigNav(scope:ParentNode|null,keepScroll=false){
  *  (at the swap, below), as refreshOnce does before it starts. */
 /** The newest render: a first use on a window (loadWhole) waits for it, so a redraw asked meanwhile never drops the press. */
 let latestRender:Promise<void>=Promise.resolve();
+/** How many own saves the page on screen was drawn after (ownSaveCount). */
+let shownSaves=0;
+// The Schedule is drawn off screen and then takes the old one's place: a save is said once the page that holds it is there.
+onSaveDrawn(()=>{
+  const need=ownSaveCount,waits=()=>view==='schedule'&&!schedSubPage()&&shownSaves<need;
+  if(!waits())return null;
+  return (async()=>{
+    await new Promise(done=>setTimeout(done));  // whoever saved asks for the redraw right after its message
+    while(waits()){const read=refreshes.running(),draw=latestRender;await Promise.allSettled([read,draw]);
+      if(!refreshes.running()&&draw===latestRender)break;}
+    return !(waits()&&(refreshFailed||redrawOwed));
+  })();
+});
 /** `denied`: a read of this refresh was refused before its draw (refreshOnce); told as one refused in the draw. */
 function renderPage(live=false,readsBefore?:number,denied?:unknown){retireManualPress();noteVisit();return latestRender=drawPage(live,readsBefore,denied);}
 async function drawPage(live=false,readsBefore?:number,denied?:unknown){
@@ -3304,7 +3317,7 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
     main.setAttribute('data-loaded-view',view);main.setAttribute('data-loaded-tab',routeParts[0]||'');buildingPage(null);waitToolbar();waitDrafts();heldRenderSerial=serial;redrawOwed=refreshSkipped=true;
     if(behind.size)payWhenFree();  // what a press opened puts it off: marked as out of date until the owed redraw (pressEnds)
     return;}
-  if(serial===renderSerial){if(quietRenderSerial===serial)quietRenderSerial=0;renderedSerial=serial;for(const part of [...behind.keys()])if(!pressing(part))setBehind(part,false);drawnGuard(serial,true);pageFailed=false;keptFailed?.remove();renderedHash=location.hash;
+  if(serial===renderSerial){if(quietRenderSerial===serial)quietRenderSerial=0;renderedSerial=serial;shownSaves=savesAtStart;for(const part of [...behind.keys()])if(!pressing(part))setBehind(part,false);drawnGuard(serial,true);pageFailed=false;keptFailed?.remove();renderedHash=location.hash;
       if(deferredPlannerBar?.serial===serial){const apply=deferredPlannerBar.apply;deferredPlannerBar=null;apply();}
       liftHeader(content);liftFooterStatus(content);
       // The jobs may have been read while this page was still being built (markProposal then saw the previous footer).

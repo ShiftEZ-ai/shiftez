@@ -2132,6 +2132,12 @@ let clause:{text:string;at:number}|null=null;
 export const toastClause=(text:string)=>{clause=text?{text,at:Date.now()}:null;};
 const isUndoRedoAction=(label?:string)=>label==='Undo'||label==='Redo';
 const toastDismiss=new WeakMap<HTMLElement,(restack?:boolean)=>void>();
+/** Whether the page on screen shows the last save, answered once it does or will not (app.ts); null: it does already, or
+ *  the page is not one that is drawn again for it. */
+let saveDrawn:()=>Promise<boolean>|null=()=>null;
+export const onSaveDrawn=(ask:()=>Promise<boolean>|null)=>{saveDrawn=ask;};
+/** Draft history moved on this many times (an Undo): a save's message still waiting for its page goes, with its Undo. */
+let superseded=0;
 export function notify(message: string, tone = 'success', action?: {label:string; run:()=>unknown; saves?:boolean}, error?: unknown, next?: {label:string; run:(trigger:HTMLButtonElement)=>unknown}, options?: {undoOnWarning?:boolean; supersedesUndo?:boolean; group?:string; /** Never fades: its caller takes it away (the returned function), or the person does. */ stay?:boolean}) {
   // An action the person declined (a draft guard's Keep) or left (PAGE_LEFT), or another account's: nothing to say, as
   // reportError. Without this, every save path that notifies its own error showed an empty red message.
@@ -2143,6 +2149,16 @@ export function notify(message: string, tone = 'success', action?: {label:string
   const runUndo=():Promise<unknown>=>undo!.run().then(done=>notifyWaiting(done.map(d=>d.result))||notifyUndone(done,undo!.done||'Undone. The previous values are back.'),
     e=>notify((e as Error).message,'error',(e as {retry?:boolean}).retry?{label:'Try again',run:runUndo,saves:true}:undefined,e));
   if (undo) action = {label:'Undo', run:runUndo};
+  if(options?.supersedesUndo)superseded++;
+  // Never "saved" beside the grid from before it: its message, with the Undo it holds, waits for the changed page.
+  const drawn=undo||options?.supersedesUndo?saveDrawn():null;
+  if(!drawn)return toast(message,tone,action,error,next,options);
+  const session=sessionKey(),at=superseded;let close:(()=>void)|undefined,left=false;
+  void drawn.then(fresh=>{if(left||session!==sessionKey()||at!==superseded)return;
+    close=fresh?toast(message,tone,action,error,next,options):toast(message+' This page isn’t up to date yet.','warning',action,error,next,options);});
+  return ()=>{left=true;close?.();};
+}
+function toast(message:string,tone:string,action:Parameters<typeof notify>[2],error:unknown,next:Parameters<typeof notify>[4],options:Parameters<typeof notify>[5]):()=>void{
   // maintenance: a save that could not be confirmed offers to read the rota again (app.ts), never a blind retry.
   if (tone === 'error' && !action && (error as {code?:string}|undefined)?.code === 'SAVE_UNCONFIRMED') action = {label:'Check the rota', run:()=>window.dispatchEvent(new CustomEvent('rota-recheck'))};
   if (tone === 'error') {recordError(message,'message shown');staleFault(error);const r=reporter(error);if(!action&&r)action={label:REPORT_PROBLEM,run:()=>r.report(unisolated(message))};}

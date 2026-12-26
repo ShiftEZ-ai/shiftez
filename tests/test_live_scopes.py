@@ -49,7 +49,7 @@ def test_a_change_keeps_its_writing_command_and_never_merges_into_another_writer
     its own entry, so a page never drops it as its own echo."""
     monkeypatch.setattr(live, '_schedule', lambda loop, lifetime, callback, *args: callback(*args))  # deliver at once
     calls = []
-    db = SimpleNamespace(bind=SimpleNamespace(dialect=SimpleNamespace(name='postgresql')),
+    db = SimpleNamespace(bind=SimpleNamespace(dialect=SimpleNamespace(name='postgresql')), info={},
                          execute=lambda sql, params: calls.append(json.loads(params['payload'])))
     bare = {'scope': 'rules', 'id': None}
     key = 'shared-key-00000001'
@@ -252,7 +252,7 @@ def test_legacy_and_invalid_notifications_fall_back(history):
 @pytest.mark.parametrize('scope', get_args(s.LiveScope))
 def test_signal_carries_contract_scope_in_compact_notify(scope):
     calls = []
-    db = SimpleNamespace(bind=SimpleNamespace(dialect=SimpleNamespace(name='postgresql')),
+    db = SimpleNamespace(bind=SimpleNamespace(dialect=SimpleNamespace(name='postgresql')), info={},
                          execute=lambda sql, params: calls.append((str(sql), params)))
     live.signal(db, 'department', scope=scope, id=None)
     assert calls[0][0] == str(live.NOTIFY)  # the payload below, with its commit added by PostgreSQL
@@ -267,7 +267,7 @@ def test_signal_carries_contract_scope_in_compact_notify(scope):
 
 def test_signal_carries_validation_job_id_without_widening_the_pulse_shape():
     calls = []
-    db = SimpleNamespace(bind=SimpleNamespace(dialect=SimpleNamespace(name='postgresql')),
+    db = SimpleNamespace(bind=SimpleNamespace(dialect=SimpleNamespace(name='postgresql')), info={},
                          execute=lambda sql, params: calls.append((str(sql), params)))
     live.signal(db, 'department', scope='workspace', id='rota', job_id='check')
     value = json.loads(calls[0][1]['payload'])
@@ -277,7 +277,7 @@ def test_signal_carries_validation_job_id_without_widening_the_pulse_shape():
 
 def test_signal_drops_unknown_scope_instead_of_emitting_an_unscoped_change():
     calls = []
-    db = SimpleNamespace(bind=SimpleNamespace(dialect=SimpleNamespace(name='postgresql')),
+    db = SimpleNamespace(bind=SimpleNamespace(dialect=SimpleNamespace(name='postgresql')), info={},
                          execute=lambda sql, params: calls.append((str(sql), params)))
     live.signal(db, 'department', scope='future')
     live.signal(db, 'department')
@@ -391,6 +391,7 @@ def test_command_emission_and_pulse_compatibility(h, history, monkeypatch, reque
                 if payload.get('department_id') == department:
                     live.receive(note.payload)
                     assert payload.pop('commit').isdecimal()  # beside the change itself only its commit's number
+                    assert payload.pop('organisation_id') == h.seed['organisation_id']  # and whose department it is
                     return payload
         finally:
             notes.close()

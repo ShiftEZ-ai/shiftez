@@ -162,6 +162,12 @@ def _attach_workspace_edit(changes, result):
             for change in changes]
 
 
+def _issued(result):
+    """Whether staff can see the rota of this reply: archiving it takes their duties away, restoring it brings them back.
+    A rota that was never published is known by its state; a reply without one counts as issued."""
+    return (result.get('workspace') or {}).get('status') not in {'draft', 'submitted', 'approved'}
+
+
 def command_changes(kind, payload=None, result=None, *, target_id=None):
     """Resolve all reader scopes once at the command bus, including mixed bulk replies."""
     payload, result = payload or {}, result or {}
@@ -190,7 +196,8 @@ def command_changes(kind, payload=None, result=None, *, target_id=None):
         scopes = (*scopes, 'jobs')
     if kind.startswith(('notification.policy.', 'notification.preferences.')):
         scopes = (*scopes, 'settings')
-    if kind in {'workspace.publish', 'workspace.approve', 'workspace.reopen', 'workspace.undo', 'workspace.redo'}:
+    if (kind in {'workspace.publish', 'workspace.approve', 'workspace.reopen', 'workspace.undo', 'workspace.redo'}
+            or kind in {'workspace.archive', 'workspace.restore'} and _issued(result)):
         scopes = (*scopes, 'publication', 'swaps', 'requests', 'availability')
     if kind.startswith('catalogue.'):
         catalogue = payload.get('catalogue')

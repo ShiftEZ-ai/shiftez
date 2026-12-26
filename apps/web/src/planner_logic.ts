@@ -277,7 +277,7 @@ export function coverageProjection(rows:readonly Row[],findings:readonly Row[],c
       known=true;headcount=Math.max(headcount,head);
       if(!head&&open===0)qualification=Math.max(qualification,1);
       else qualification=Math.max(qualification,Math.max(0,open-head));
-    }else if(status==='covered'||status==='not_staffed')known=true;
+    }else if(status==='covered'||status==='not_staffed'||status==='cancelled')known=true;
   }
   for(const f of relevant){
     const sev=String(f.severity),d=(f.detail||{}) as Row,required=Math.max(0,Number(d.required)||0),available=Math.max(0,Number(d.available)||0),gap=Math.max(0,required-available),code=String(f.code);

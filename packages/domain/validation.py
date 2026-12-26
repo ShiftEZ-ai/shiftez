@@ -2185,11 +2185,7 @@ INELIGIBLE_DUTY_MESSAGE = 'Active membership, allowed category and service eligi
 def attendance_blockers(data, shift, definition, person_id, a, b):
     """Safe to recite for one booked interval, without private absence details."""
     if not qualified(data, person_id, shift, definition, a, b):
-        failures = qualification_failures(data, person_id, shift, definition, a, b)
-        message = (s.FINDING_MESSAGES['PROGRAMME_MISSING']
-                   if any(f.get('code') == 'PROGRAMME_MISSING' for f in failures)
-                   else INELIGIBLE_DUTY_MESSAGE)
-        yield 'NOT_ELIGIBLE', message, a, b
+        yield 'NOT_ELIGIBLE', INELIGIBLE_DUTY_MESSAGE, a, b
     if rotation_blocks(data, person_id, a, b):
         yield 'EXTERNAL_ROTATION', 'An away rotation makes this person unavailable to the department', a, b
     for _, lo, hi in unavailability_overlaps(data, person_id, a, b):

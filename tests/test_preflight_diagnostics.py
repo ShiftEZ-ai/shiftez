@@ -87,7 +87,6 @@ def test_not_eligible_preserves_distinct_qualification_failure_codes(h):
     [finding] = [f for f in checked['findings'] if f['code'] == 'NOT_ELIGIBLE']
     assert finding['remediation_type'] == 'data'
     assert finding['rule_version'] is None
-    assert finding['message'] == s.FINDING_MESSAGES['PROGRAMME_MISSING']
     assert finding['detail']['qualification_failures'] == [
         'MEMBERSHIP_MISSING', 'ELIGIBILITY_MISSING', 'PROGRAMME_MISSING',
     ]

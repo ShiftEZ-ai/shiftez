@@ -380,3 +380,56 @@ def test_two_significant_areas_majority_source_and_segment_spanning_periods():
     'bucket=month&hide_leave_types=invalid', 'source=published'])
 def test_projection_request_validation(h, query):
     h.get('coordinator', '/api/timeline?start=2026-10-01&end=2026-11-01&' + query, status=422)
+
+
+@pytest.mark.parametrize(('night', 'replacement'), [
+    (date(2026, 10, 25), date(2026, 10, 26)),  # autumn clock change
+    (date(2026, 3, 28), date(2026, 3, 29)),   # spring clock change
+])
+def test_whereabouts_keeps_a_running_overnight_duty_from_replaced_rota(h, night, replacement):
+    """The visible day keeps one duty that started before a replacement across either London clock change."""
+    ids = fixture(h, people=h.seed['people'][:1], starts=night, ends=replacement + timedelta(days=2))
+    zone = 'Europe/London'
+    person = ids['people'][0]
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Organisation, h.seed['organisation_id']).timezone = zone
+        old_pub = db.scalar(select(m.Publication).where(m.Publication.workspace_id == ids['workspace']))
+        old_pub.effective_until = replacement
+        old = db.get(m.Workspace, ids['workspace'])
+        typ = db.get(m.AssignmentType, h.seed['type'])
+        start = local_midnight(night, zone) + timedelta(hours=20)
+        end = local_midnight(replacement, zone) + timedelta(hours=8)
+        shift = m.Shift(workspace_id=old.id, assignment_type_id=typ.id, type_revision=typ.revision,
+            type_snapshot={'name': typ.name, 'definition': typ.definition}, location_id=h.seed['locations'][0],
+            start=start, end=end)
+        db.add(shift); db.flush()
+        db.add(m.ShiftService(shift_id=shift.id, service_id=h.seed['services'][0]))
+        db.add(m.Assignment(shift_id=shift.id, person_id=person, start=start, end=end))
+        new = m.Workspace(department_id=h.seed['department_id'], name='Synthetic replacement rota',
+            starts_on=replacement, ends_on=replacement + timedelta(days=2), status='published',
+            created_by=h.seed['identities']['coordinator'], last_edited_by=h.seed['identities']['coordinator'])
+        db.add(new); db.flush()
+        db.add(m.Publication(department_id=h.seed['department_id'], workspace_id=new.id, sequence=2,
+            starts_on=new.starts_on, ends_on=new.ends_on, published_by=h.seed['identities']['coordinator'],
+            snapshot={}, validation={'contracts': {'block_quota': METRIC_VERSION, 'programmes': 'programmes-v1'}},
+            fingerprint='1' * 64))
+    body = h.get('coordinator', f'/api/timeline?start={replacement}&end={replacement + timedelta(days=1)}&bucket=day&layers=none&source=published&person_ids={person}')
+    row = body['people'][0]
+    segments = [segment for segment in row['segments'] if segment['kind'] == 'work']
+    assert len(segments) == 1
+    assert segments[0]['starts_on'] == replacement.isoformat()
+    assert segments[0]['status'] == 'On duty until 08:00'
+    assert sum(clinic['count'] for clinic in segments[0]['clinics']) == 1
+
+
+def test_whereabouts_never_crosses_department_boundaries(h):
+    ids = fixture(h, people=h.seed['people'][:1])
+    with transaction(h.app.state.engine, write=True) as db:
+        other = m.Department(organisation_id=h.seed['organisation_id'], name='Synthetic other department')
+        db.add(other); db.flush()
+        category = m.Category(department_id=other.id, name='Other rank', starts_on=START)
+        person = m.Person(organisation_id=h.seed['organisation_id'], display_name='Synthetic other person', short_code='OTHER')
+        db.add_all([category, person]); db.flush()
+        db.add(m.Membership(department_id=other.id, person_id=person.id, category_id=category.id, starts_on=START))
+    visible = h.get('coordinator', PATH)['people']
+    assert person.id not in {row['id'] for row in visible}

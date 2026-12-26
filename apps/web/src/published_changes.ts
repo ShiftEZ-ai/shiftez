@@ -16,7 +16,7 @@ import {pendingChanges,makeChange,undoChange,submitChanges,withdrawChanges,repla
   type ChangeSet,type ChangeCommand,type ChangeReply,type PublishedChange,type Urgency,absenceWords,absenceCategoryWord,type AbsenceCategory} from './published_changes_api.js';
 import {ABSENCE_CATEGORIES,type StaffingSupervisionPlan} from './generated.js';
 import {PARTICIPATION} from './terms.js';
-import {handoverCommand,handoverWords,toldWords} from './handover.js';
+import {chooseSupervisorOf,handoverCommand,handoverWords,toldWords,type Handover} from './handover.js';
 import {menu as openMenu,opens} from './dom.js';  // the shared menu (UX › controls S2b)
 import {segmented,select} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {panelSearch} from './dom.js';  // the one search box in a panel (UX › controls S10)
@@ -123,6 +123,7 @@ export const roleWords=(c:Pick<PublishedChange,'role'|'supervisor_person_id'|'ov
 export function withSupervisor(c:Row,supervisor:string){const plan=c.supervision as StaffingSupervisionPlan,chosen=plan.choices.find(x=>x.supervisor_person_id===supervisor);
   if(!chosen)return;
   c.supervision={...plan,proposal:chosen.proposal,choice_required:false};
+  const handed=c.handover as Handover|undefined;if(handed)chooseSupervisorOf(handed,(handed.supervision||[]).length,supervisor);
   c.findings=((c.findings||[]) as Row[]).filter(f=>f.code!=='SUPERVISOR_CHOICE_REQUIRED');
   if(c.status==='warn'&&!c.findings.length)c.status='ok';}
 function chooseSupervisor(c:Row,plan:StaffingSupervisionPlan,redraw:()=>void){

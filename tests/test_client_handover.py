@@ -70,6 +70,20 @@ def test_the_choice_for_one_trainee_is_followed_by_the_others(client_modules):
     assert run(client_modules, after, two, [[0, 'aaa'], [0, 'bbb']]) == ['bbb', 'aaa']
 
 
+def test_the_supervisor_of_a_trainee_who_comes_counts_for_those_who_stay(client_modules):
+    """One place at each supervisor: whoever is chosen for the one who comes is no longer left for the one who stays."""
+    card = {'status': 'ok', 'findings': [], 'supervision': {'choice_required': True, 'proposal': None, 'choices': [
+                {'supervisor_person_id': s, 'display_name': s, 'proposal': {'supervisor_person_id': s}} for s in ('aaa', 'bbb')]},
+            'handover': {'supervision': [{**person('stays'), 'choices': [person('aaa'), person('bbb')], 'supervisor_person_id': None}],
+                         'pairs': [['aaa', 'bbb'], ['bbb', 'aaa']]}}
+    changes = json.dumps((client_modules/'published_changes.js').as_uri())
+    after = '''await (async()=>{const h=v[0].handover,changes=await import(''' + changes + ''');for(const [at,id] of v[1]){if(at<0)changes.withSupervisor(v[0],id);else m.chooseSupervisorOf(h,at,id);}
+      return [h.supervision[0].supervisor_person_id,v[0].supervision.proposal?.supervisor_person_id??null];})()'''
+    assert run(client_modules, after, card, [[-1, 'aaa']]) == ['bbb', 'aaa']
+    assert run(client_modules, after, card, [[0, 'aaa'], [-1, 'aaa']]) == ['bbb', 'aaa']
+    assert run(client_modules, after, card, [[0, 'aaa'], [-1, 'bbb']]) == ['aaa', 'bbb']
+
+
 def test_a_choice_that_no_longer_fits_is_asked_for_again(client_modules):
     three = {'supervision': [{**person(t), 'choices': [person(s) for s in 'abc'], 'supervisor_person_id': None} for t in ('one', 'two', 'three')],
              'pairs': [list(p) for p in ('abc', 'acb', 'bac', 'bca', 'cab', 'cba')]}

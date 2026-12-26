@@ -339,6 +339,7 @@ def test_the_supervisor_chosen_for_a_trainee_who_comes_leaves_the_other_for_the_
     rows, workspace = listed(h, publication_id, leaving)
     assert rows[comes]['supervision']['choice_required'] and rows[comes]['status'] != 'blocked'
     assert [row['supervisor_person_id'] for row in rows[comes]['supervision']['choices']] == [aaa, bbb]
+    assert sorted(rows[comes]['handover']['pairs']) == sorted([[aaa, bbb], [bbb, aaa]])  # who stays, then who comes
     [shift] = h.detail(workspace)['shifts']
     place = next(p['id'] for p in shift['participants'] if p['person_id'] == leaving)
     for mine, other in ((aaa, bbb), (bbb, aaa)):

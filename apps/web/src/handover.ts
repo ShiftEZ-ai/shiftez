@@ -8,8 +8,11 @@ import type {Row} from './types.js';
 type Choice={person_id:string;display_name:string};
 export type Handover={team_lead?:{choices:Choice[];person_id:string|null;optional?:boolean};
   supervision?:{person_id:string;display_name:string;choices:Choice[];supervisor_person_id:string|null}[];
-  /** Two or more trainees whose supervisors depend on each other: the combinations that work, in the order of `supervision`. */
-  pairs?:(string|null)[][]};
+  /** Two or more trainees whose supervisors depend on each other: the combinations that work, in the order of `supervision`,
+   *  then the supervisor of whoever comes when that person needs one too. */
+  pairs?:(string|null)[][];
+  /** The supervisor chosen here for whoever comes. */
+  joining?:string|null};
 const of=(c:Row)=>c.handover as Handover|undefined;
 
 /** Somebody has to be chosen first: the person who comes may not take the role, and several already there may. A lead that
@@ -30,14 +33,16 @@ export const toldWords=(ids:(string|null|undefined)[],name:(id:string)=>string)=
   return `${names.length>1?`${names.slice(0,-1).join(', ')} and ${names.at(-1)} are`:`${names[0]} is`} told once it is approved.`;};
 
 /** Whom this trainee can still get: each list follows the choices above it, so every combination can be reached. */
-const fitting=(h:Handover,at:number)=>{const rows=h.supervision||[],chosen=rows.slice(0,at).map(t=>t.supervisor_person_id);
+const fitting=(h:Handover,at:number)=>{const rows=h.supervision||[],chosen=rows.map((t,i)=>i<at?t.supervisor_person_id:null).concat(h.joining??null);
   return !h.pairs?rows[at]!.choices:rows[at]!.choices.filter(x=>h.pairs!.some(p=>p[at]===x.person_id&&chosen.every((id,i)=>!id||p[i]===id)));};
-/** One supervisor chosen. A choice elsewhere that does not go with it is asked for again, or made where only one is left. */
-export const chooseSupervisorOf=(h:Handover,at:number,id:string)=>{const rows=h.supervision||[],now=rows.map((t,i)=>i===at?id:h.pairs?null:t.supervisor_person_id);
+/** One supervisor chosen. A choice elsewhere that does not go with it is asked for again, or made where only one is left.
+ *  The place after the last trainee is that of whoever comes. */
+export const chooseSupervisorOf=(h:Handover,at:number,id:string)=>{const rows=h.supervision||[],now=rows.map(t=>h.pairs?null:t.supervisor_person_id).concat(h.joining??null);
+  now[at]=id;
   const fits=()=>h.pairs!.filter(p=>now.every((x,i)=>!x||p[i]===x));
   if(h.pairs)rows.forEach((t,i)=>{if(i===at||!t.supervisor_person_id)return;now[i]=t.supervisor_person_id;if(!fits().length)now[i]=null;});
   if(h.pairs)rows.forEach((_,i)=>{const left=now[i]?[]:[...new Set(fits().map(p=>p[i]))];if(left.length===1)now[i]=left[0]??null;});
-  rows.forEach((t,i)=>{t.supervisor_person_id=now[i]!;});};
+  rows.forEach((t,i)=>{t.supervisor_person_id=now[i]!;});h.joining=now[rows.length]!;};
 
 /** On a person's card: each role with who takes it. A choice only where there is one; it is never made silently. Where no
  *  rule asks for a lead the duty has none, unless one is picked. */

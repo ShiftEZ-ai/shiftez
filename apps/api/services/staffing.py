@@ -1780,7 +1780,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                     unproven.add(pid)
             theirs = supervisor_person_id if supervisor_person_id in arranged.get(pid, ()) else None
             works = [named for named in plan['works'] if not theirs or named[pid] == theirs]
-            on_offer, pairs = offered(plan, trainees, works)
+            on_offer, pairs = offered(plan, [*trainees, *joins], works)  # with one more place for whoever comes
             fits, rows = works, []
             for ident in trainees:
                 able = {named[ident] for named in fits} - {None}

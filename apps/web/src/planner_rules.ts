@@ -378,6 +378,8 @@ let selecting=false;
 /** Whether a click should add to the selection: a modifier, or Select mode while a selection is open. */
 /** Whether a session is in the open selection (its ring where the view's own marking does not reach, e.g. a popover). */
 export const sessionSelected=(id:string)=>selectionOf().some(t=>t.kind==='session'&&t.shift===id);
+/** Whether the rules panel is open on this rota: what is pressed is chosen for it. */
+export const ruleTargetOpen=()=>!!pinned&&!!dataNow&&pinned.workspace===dataNow.workspace.id;
 export const addsToSelection=(e:MouseEvent|KeyboardEvent)=>e.ctrlKey||e.metaKey||e.shiftKey||(selecting&&!!selectionOf().length);
 /** A session added to (or taken from) the selection: a modifier-click on anything of it in a cell, or a tap in Select
  *  mode. A plain click still opens the session panel, where it is staffed. */

@@ -7,7 +7,7 @@ import {coverOf,dutyColour,weekView,collapsed,placeRow,groupWay,scheduleWidths,s
 import {propertiesOf,sessionCode,shiftPlace,itemParts,itemNodes,itemWords,itemHead,itemSaysWords,ITEM_DRAWS} from './schedule_item.js';
 import {leaveLayer,rotationLayer,personBreaches,breachTag,peopleView,findsPerson,tagChips,dutyIssues,dutyProblems,awayProblems,supervisorOn} from './planner_people.js';
 import {issueList,findingIssue,carryIssues,type Issue} from './issue_marker.js';
-import {tag,addsToSelection} from './planner_rules.js';
+import {tag,addsToSelection,ruleTargetOpen} from './planner_rules.js';
 import {openDetails} from './details.js';
 import {totalsOf,totalName,totalCount,indexQuotas,quotaOver,totalText,totalLabel} from './planner_totals.js';
 import {timesOfDay} from './times_of_day.js';
@@ -50,8 +50,8 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   const look=weekView.forPrint||counts&&axes.rows!=='person'&&axes.columns!=='day'?null:weekView.look,table=look?.table;
   // Search in people rows: whom it finds, with or without a duty (as People × Days).
   const q=axes.rows==='person'?(axes.find||'').trim().toLowerCase():'',hits=q?new Set(ctx.catalogues.people.filter(p=>findsPerson(p,q,hooks.code)).map(p=>p.id)):null;
-  // Everybody has a row when the view asks for it, unless a filter says who is shown; those a search finds, in any grouping.
-  const everyone=axes.rows==='person'&&table?.everyone()&&(hits||!group||personDim(group))?ctx.catalogues.people.filter(p=>p.active!==false&&!p.archived_at&&(!hits||hits.has(p.id))):[];
+  // Everybody has a row when the view asks for it (on paper too), unless a filter says who is shown; those a search finds, in any grouping.
+  const everyone=axes.rows==='person'&&weekView.look?.table?.everyone()&&(hits||!group||personDim(group))?ctx.catalogues.people.filter(p=>p.active!==false&&!p.archived_at&&(!hits||hits.has(p.id))):[];
   // The view's names: only people whose labels clash among those shown expand (paper strips honorifics via paperLabels).
   const named=(weekView.forPrint?paperLabels:distinctNames)([...shown.flatMap(s=>(s.participants as Row[]).map(p=>people.get(String(p.person_id)))),...everyone].filter(p=>!hits||!!p&&hits.has(p.id))),read=dimensionReader(ctx.catalogues,named);
   const units:Unit[]=shown.flatMap(s=>{const day=dayOf(s);return byPerson?(s.participants as Row[]).filter(p=>!hits||hits.has(String(p.person_id))).map(p=>({s,pid:String(p.person_id),day})):[{s,pid:'',day}];});
@@ -87,6 +87,8 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
       if(sub&&!personDim(sub))for(const sg of values(sub,u))if(!a.has(sg))a.set(sg,new Map());
     }
   }
+  // A group the view hides stays away with everybody in it, on paper too: a session both have still stands under the other.
+  if(group&&weekView.look?.hides)for(const g of [...tree.keys()])if(weekView.look.hides(g))tree.delete(g);
   const hoursOf=(u:Unit)=>{const p=(u.s.participants as Row[]).find(x=>x.person_id===u.pid);return (Date.parse(p?.end||u.s.end)-Date.parse(p?.start||u.s.start))/36e5;};
   const sumHours=(list:Unit[])=>list.reduce((a,u)=>a+hoursOf(u),0);
   const sessionsOf=(list:Unit[])=>[...new Set(list.map(u=>u.s))];
@@ -286,10 +288,10 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   // Before the row's own listener, which selects it.
   const openPerson=(e:MouseEvent|KeyboardEvent)=>{
     const t=e.target as Element,pid=t.closest('.pg-name')&&!t.closest('button')?t.closest<HTMLElement>('[data-row-person]')?.dataset.rowPerson:'';
-    if(!pid||addsToSelection(e)||e instanceof KeyboardEvent&&e.key!=='Enter')return;
+    if(!pid||addsToSelection(e)||ruleTargetOpen()||e instanceof KeyboardEvent&&e.key!=='Enter')return;
     e.preventDefault();e.stopPropagation();openDetails({kind:'person',id:pid},{siblings:[...new Set([...grid.querySelectorAll<HTMLElement>(':scope>[data-row-person]')].map(r=>r.dataset.rowPerson!))]});};
   if(table){grid.addEventListener('click',openPerson,true);grid.addEventListener('keydown',openPerson,true);}
-  /** A person's name opens their details, and with Ctrl, Shift or Select joins the selection; their breach of a rule of their own is said on it. */
+  /** A person's name opens their details; with Ctrl, Shift or Select it joins the selection, and while the rules panel is open it is chosen there; their breach of a rule of their own is said on it. */
   const asPerson=(line:Line,node:HTMLElement)=>{
     const p=table&&line.pid?people.get(line.pid):null;if(!p)return node;
     const list=breaches?.get(p.id),code=hooks.code(p);

@@ -30,14 +30,17 @@ Tag = Annotated[str, Field(min_length=1, max_length=TAG_LIMITS["length"])]
 Clock = Annotated[str, StringConstraints(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$")]
 # The one list of roles: the server, the database check and the generated frontend types all read it.
 RoleName = Literal["staff", "coordinator", "approver", "credentialer", "admin", "auditor", "programme_lead", "operator",
-                   "installation_admin"]
+                   "installation_admin", "billing"]
 ROLE_NAMES: tuple[RoleName, ...] = get_args(RoleName)
 TEAM_READER_ROLES: tuple[RoleName, ...] = ("admin", "coordinator", "approver", "programme_lead", "auditor")
 SYSTEM_ROLES: tuple[RoleName, ...] = ("operator",)
 INSTALLATION_ADMIN_ROLE: RoleName = "installation_admin"
-EXPLICIT_ROLES: frozenset[RoleName] = frozenset((*SYSTEM_ROLES, "auditor", INSTALLATION_ADMIN_ROLE))
+# Plan and payment information is this role's alone: an administrator does not inherit it.
+BILLING_ROLE: RoleName = "billing"
+EXPLICIT_ROLES: frozenset[RoleName] = frozenset((*SYSTEM_ROLES, "auditor", INSTALLATION_ADMIN_ROLE, BILLING_ROLE))
 ROLE_LABELS: dict[RoleName, str] = {role: role.replace("_", " ").capitalize() for role in ROLE_NAMES}
 ROLE_LABELS["operator"] = "Developer"
+ROLE_LABELS["billing"] = "Billing manager"
 ROLE_WITH_ARTICLE: dict[RoleName, str] = {
     role: ("an " if label[0] in "AEIOU" else "a ") + label for role, label in ROLE_LABELS.items()}
 COMMAND_WRITE_TIMEOUT = 'COMMAND_WRITE_TIMEOUT'
@@ -140,6 +143,8 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     "department.create": SYSTEM_ROLES,
     "platform.organisations": SYSTEM_ROLES,
     "branding.configure": (INSTALLATION_ADMIN_ROLE, *SYSTEM_ROLES),
+    "billing.manage": (BILLING_ROLE,),
+    "billing.plans": SYSTEM_ROLES,
     "feedback.read_all": ("operator", "auditor"),
     "feedback.triage": ("operator",),
     "feedback.export_github": ("operator",),
@@ -230,7 +235,7 @@ for _family in ('membership', 'eligibility', 'programme_membership'):
 # registry unchanged: `/api/me.permissions` is an action list, while this UI map also carries role-shaped gates.
 PERMISSION_NAMES: tuple[str, ...] = tuple(PERMISSIONS)
 ROLE_GRANT_PERMISSIONS: dict[RoleName, str] = {
-    role: ("access.installation_admin" if role == INSTALLATION_ADMIN_ROLE else
+    role: ("access.installation_admin" if role in (INSTALLATION_ADMIN_ROLE, BILLING_ROLE) else
            "access.system_roles" if role in EXPLICIT_ROLES else "role.grant")
     for role in ROLE_NAMES
 }
@@ -4745,6 +4750,91 @@ class FeatureFlagEntry(Schema):
 
 class FeatureFlagList(Schema):
     flags: list[FeatureFlagEntry]
+
+
+# What a plan can limit, in words. A limit stops growth only: nothing already saved is hidden, changed or removed.
+PLAN_LIMITS = {'people': 'Active people', 'departments': 'Departments'}
+PLAN_FIELD_LIMITS = {'trial_days': 365, 'description': 300, 'price_minor': MAX_DB_INT}
+PlanInterval = Literal['month', 'year']
+SubscriptionStatus = Literal['none', 'trial', 'trial_ended', 'active', 'ended']
+PlanCount = Annotated[int, Field(strict=True, ge=1, le=MAX_DB_INT)]
+PlanMoney = Annotated[int, Field(strict=True, ge=0, le=PLAN_FIELD_LIMITS['price_minor'])]
+
+
+class PlanLimitValues(Schema):
+    """The most of each that a plan allows; null is no limit."""
+    people: PlanCount | None = None
+    departments: PlanCount | None = None
+
+
+class PlanTerms(Schema):
+    """What an organisation agrees to. A subscription keeps its own copy, so a later edit of the plan never changes it.
+    Money is in the currency's smallest unit."""
+    name: Name
+    description: str = Field(default='', max_length=PLAN_FIELD_LIMITS['description'])
+    currency: str = Field(pattern=r'^[A-Z]{3}$')
+    interval: PlanInterval
+    price_minor: PlanMoney
+    person_price_minor: PlanMoney = 0
+    trial_days: int = Field(default=0, strict=True, ge=0, le=PLAN_FIELD_LIMITS['trial_days'])
+    limits: PlanLimitValues = Field(default_factory=PlanLimitValues)
+
+
+class BillingPlanInput(PlanTerms):
+    # Whether organisations can choose it. Those already on it keep it either way.
+    available: bool = Field(strict=True)
+    reason: Reason
+
+
+class BillingPlan(PlanTerms):
+    id: ID
+    revision: int
+    available: bool
+
+
+class BillingPlanList(Schema):
+    plans: list[BillingPlan]
+
+
+class PlanChoiceInput(Schema):
+    """Choose the target plan at the revision that was shown, so nobody agrees to a price they did not see."""
+    trial: bool = Field(strict=True)
+    subscription_revision: int | None = Field(default=None, ge=1)
+    reason: Reason
+
+
+class PlanUsage(Schema):
+    used: int
+    limit: int | None
+
+
+class PlanUsages(Schema):
+    people: PlanUsage
+    departments: PlanUsage
+
+
+class Subscription(Schema):
+    id: ID
+    revision: int
+    plan_id: ID
+    terms: PlanTerms
+    started_on: date
+    trial_ends_on: date | None
+    # The current paid period; both null outside one.
+    period_starts_on: date | None
+    period_ends_on: date | None
+    # The first day without the plan, once its end is set.
+    ends_on: date | None
+
+
+class BillingOverview(Schema):
+    status: SubscriptionStatus
+    subscription: Subscription | None
+    usage: PlanUsages
+    auto_schedule_runs: int
+    trial_available: bool
+    today: date
+    plans: list[BillingPlan]
 
 # Numeric safety limits are combined when a frozen and live revision describe
 # the same obligation.  The direction belongs to the primitive kind, not to
@@ -10916,6 +11006,8 @@ class SettingsHistoryEntry(Schema):
     # A shared setting saved from another department of the organisation: its name.
     department: str | None = None
     undo: SettingsUndo | None = None
+    # Its page has a restore, but the version this save made was not found: nothing is offered instead of a neighbour.
+    no_restore: bool = False
 
 
 # Where the next page goes on: the next save of each table it reads, '.' between them.
@@ -11745,6 +11837,11 @@ class PersonContactInput(Schema):
     reason: Reason
 
 
+class ContactDialPart(Schema):
+    value: str
+    dial_target: str | None = None
+
+
 class VisibleContact(Schema):
     id: ID | None = None
     revision: int | None = None
@@ -11755,6 +11852,8 @@ class VisibleContact(Schema):
     sort_order: int
     value: str
     dial_target: str | None = None
+    dial_parts: list[ContactDialPart] | None = Field(default=None, exclude_if=lambda value: value is None,
+        description='Several extensions in one value, each with its own target; absent otherwise.')
     can_edit: bool
     legacy_field: str | None = None
 
@@ -13941,10 +14040,11 @@ TEAM_PROBLEM_WORDS = {
     'unpaired': 'Unpaired',
     'over': '{n} · limit {limit}',
 }
-# What a session says instead of its coverage while someone on it is double-booked or absent: the List and every file.
 # Someone who cannot come, beside their name: every screen and file.
 ABSENT_WORD = 'absent'
-SESSION_STATE_LABELS = {'double_booked': 'Double-booked', 'absent': 'Absent · needs cover'}
+# What a session says instead of its coverage: someone on it is double-booked or absent, or a rule other than cover is broken.
+# `needs_cover`: a colleague is absent, in a file about one person.
+SESSION_STATE_LABELS = {'double_booked': 'Double-booked', 'absent': 'Absent · needs cover', 'needs_cover': 'Needs cover', 'must': 'Must fix'}
 
 
 FINDING_MESSAGES = {

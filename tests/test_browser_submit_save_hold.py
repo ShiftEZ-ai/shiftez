@@ -58,6 +58,12 @@ def _assert_step_held_and_blocked(page, step_btn, commands, *, blocked_kind='wor
     assert len([c for c in commands if c == blocked_kind]) == before
 
 
+def _save_ended(page, save):
+    """How the save whose promise the page keeps under this name ended. Aborting a held request only tells the browser; the
+    page's hold ends when the page has heard of it, so that is waited for before the page is asked or pressed once."""
+    return page.wait_for_function('name => window[name]', arg=save).json_value()
+
+
 def _trigger_all_four_redraws(page, submit, commands, *, expect_tip=None, expect_way_out=False):
     """Run Search, view switch, period switch, and filter change with event/DOM-driven waits (zero wait_for_timeout)."""
     # 1. Search (typing in Search sessions replaces the planner bar on redraw).
@@ -390,6 +396,7 @@ def test_bulk_undo_non_defer_and_new_session_mid_save_in_chromium(browser, live_
         page.evaluate("() => window.importBundle('api.js').then(async m => (await m.probeSession()).adopt())")
         held.pop().abort('failed')
         page.unroute('**/api/commands')
+        assert _save_ended(page, '__sessSave') == 'SESSION_CHANGED'
 
         # Must NOT hang on 'Saving…' or 'Waits for the rota check · 0:00'; must show unconfirmed + 'Check the rota'.
         assert page.evaluate("() => window.importBundle('api.js').then(m => m.ownSavingNow())") is False
@@ -452,7 +459,7 @@ def test_save_starting_mid_submit_read_and_while_dialog_open_refuses_with_change
         rev_now = h.detail(w)['workspace']['revision']
         page.evaluate("""([id, rev]) => {
           window.__dialogSave = window.importBundle('api.js').then(m =>
-            m.command('workspace.context', {context_draft_id: null, reason: 'save while dialog open'}, id, rev).catch(() => null));
+            m.command('workspace.context', {context_draft_id: null, reason: 'save while dialog open'}, id, rev).catch(e => e.code));
         }""", [w['id'], rev_now])
         wait_held(page, held_saves)
 
@@ -465,6 +472,7 @@ def test_save_starting_mid_submit_read_and_while_dialog_open_refuses_with_change
         # 3. Convert that held save to unconfirmed via session adopt while dialog is still open -> dialog says CHANGE is unconfirmed!
         page.evaluate("() => window.importBundle('api.js').then(async m => (await m.probeSession()).adopt())")
         held_saves.pop().abort('failed')
+        assert _save_ended(page, '__dialogSave') == 'SESSION_CHANGED'
         confirm_btn.click()
         expect(dlg.locator('[aria-live="assertive"]')).to_contain_text('Couldn’t confirm whether your last change was saved', timeout=15000)
         assert 'workspace.submit' not in commands

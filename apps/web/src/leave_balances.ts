@@ -1,7 +1,8 @@
 import {ApiError,background,command,get,sessionChanged} from './api.js';
 import {alive,area,button,el,field,formatDate,formDialog,labelOf,plural,readFailed,select} from './dom.js';
 import {dateValue} from './date_picker.js';
-import {peopleChoices,type Context} from './forms.js';
+import {type Context} from './forms.js';
+import {peopleChoices} from './form_facts.js';
 import type {LeaveAllowanceLine,LeaveBalance,LeaveBalanceSettings} from './generated.js';
 
 const calendarDays=(days:number)=>(days<0?'-':'')+plural(Math.abs(days),'calendar day');

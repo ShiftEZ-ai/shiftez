@@ -2,6 +2,7 @@
  *  values, item by item (workspace.input.preview), with Keep and Use default per item, per group and for the whole
  *  rota. Desktop only (issue 195, condition 2). The facts, values and counts are the server's (draft_config.ts says them);
  *  this file draws them and sends the per-item commands. Edit waits for the draft store's own edits (issue 196). */
+import {DRAFT_CONFIG_TITLE} from './terms.js';
 import type {InputUseAllDefaults} from './generated.js';
 import {el,icon,badge,button,popover,field,notify,plural,readFailed,reportError,opens,alive} from './dom.js';
 import {ApiError,ownErrors} from './api.js';
@@ -22,7 +23,7 @@ export type DraftConfigHooks={read:()=>Promise<InputPreview>;
   command:(kind:string,payload:Record<string,unknown>,revision:number)=>Promise<unknown>;
   /** After a change or a stale refusal: forget the kept read and draw the page (and this panel) again. */
   changed:()=>Promise<unknown>;rules:()=>void};
-export const DRAFT_CONFIG_TITLE='This rota’s configuration';
+export {DRAFT_CONFIG_TITLE};
 const RULES='rules';
 /** The groups listed item by item, in the panel's order; rules have one row that opens Rules (issue 199). */
 const LISTED=['duties','calendars','score','auto','display'];

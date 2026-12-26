@@ -4,6 +4,7 @@ import base64
 from dataclasses import replace
 import json
 import multiprocessing
+import uuid
 from datetime import date
 
 import pytest
@@ -427,6 +428,64 @@ def test_rights_changed_from_another_department_are_told_where_the_person_sits(h
         assert again['roles'] == since['roles'] and again['changes'] is None
 
     on_streams(h, monkeypatch, scenario)
+
+
+def test_a_page_never_gets_the_organisation_a_notification_names(h, monkeypatch):
+    """Not where a change is named, not where everything is read again, and not where a stream is refused."""
+    from apps.api.errors import Problem
+    job, here, organisation = _job(h, h.workspace()), h.seed['department_id'], h.seed['organisation_id']
+
+    async def scenario(streams):
+        first, following = await streams.first()
+        say = lambda number, scope='availability': live.receive(json.dumps({**json.loads(_commit(number, 'x', here, organisation)), 'scope': scope}))
+        say(7)
+        await told()
+        _, named = await following()
+        went_on, _ = await streams.first(first['cursor'], [job])
+        assert named['changes'] == went_on['changes'] == [{'scope': 'availability', 'id': 'x'}]
+        say(8, 'access')
+        await told()
+        _, access = await following()
+        everything, _ = await streams.first(first['cursor'], [job])
+        assert everything['changes'] is None
+        say(9, 'no such scope')
+        await told()
+        _, unnamed = await following()
+        assert unnamed['changes'] is None
+        with pytest.raises(Problem) as refused:
+            await streams.first(first['cursor'], [str(uuid.uuid4())])
+        for told_to_the_page in (named, went_on, access, everything, unnamed, vars(refused.value)):
+            text = json.dumps(told_to_the_page, default=str)
+            assert organisation not in text and 'organisation_id' not in text and 'commit' not in text
+
+    on_streams(h, monkeypatch, scenario)
+
+
+def test_processes_of_two_versions_beside_each_other_miss_nothing():
+    """During an update a server of the version before still writes: it names neither its commit nor the organisation."""
+    organisation, before = 'organisation', lambda ident, topic='department': json.dumps({'department_id': topic, 'scope': 'availability', 'id': ident})
+    heard = [_commit(7, 'new 1', 'department', organisation), before('old 1'), _commit(8, 'new 2', 'department', organisation),
+             before('x', 'job:department:1'), before('old 2'), before('old 3'), _commit(9, 'new 3', 'department', organisation)]
+    ids = [json.loads(payload)['id'] for payload in heard if json.loads(payload)['department_id'] == 'department']
+
+    async def scenario():
+        try:
+            places = []
+            for upto in range(1, len(heard) + 1):
+                await _process(heard[:upto])
+                here = live.position('department')
+                places.append((here, [i for i in ids[sum(json.loads(p)['department_id'] == 'department' for p in heard[:upto]):]]))
+                assert live.continued(('department',), here) == []
+            assert live.changes_since('department', 0) and len(live._held) == 1  # one organisation, whoever wrote first
+            await _process(heard[1:])  # and one where the version before was heard first
+            assert len(live._held) == 1
+            await _process(heard)
+            for place, later in places:
+                named = live.continued(('department',), place)
+                assert named is not None and set(later) <= {change['id'] for change in named}, place
+        finally:
+            live.detach(asyncio.get_running_loop())
+    asyncio.run(scenario())
 
 
 def test_a_longer_text_than_any_position_reads_everything(h):

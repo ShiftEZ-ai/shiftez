@@ -230,7 +230,8 @@ def test_places_of_a_changed_session_are_only_what_is_known_after_the_change(cov
         state = covered(cover, name)[layout]
         assert 'error' not in state, state
         assert name == 'checked' or state['clocks'] or layout == 'panel' or re.search('checking|not checked', state['said'], re.I), state['said'][:600]
-        return re.findall(OLD_PLACES, state['said'])
+        # "Staff A Example, +2: …" counts the other people on the session, who are known without a check: no places.
+        return re.findall(OLD_PLACES, re.sub(r'(?<=Staff A Example, )\+2(?=: )', '', state['said']))
     for cover in ('open', 'filled', 'over'):
         assert places(cover, 'checking') == [], cover
     for cover in ('filled', 'over'):

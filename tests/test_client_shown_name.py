@@ -33,10 +33,12 @@ def test_a_name_holds_every_visible_word_in_order_then_the_rest(client_modules, 
     (['Wk 42', '11–17 Oct'], 'Wk 42, 11–17 Oct. Open the week', None, 'Wk 42, 11–17 Oct. Open the week'),
     (['4', ' · ', '32 h'], 'Duties: 4, Hours: 32 h', None, '4, 32 h: Duties: 4, Hours: 32 h'),
     ([], 'Continuity clinic', None, 'Continuity clinic'),
+    (['13', '1'], None, None, '13, 1'),  # no words beside the shown ones: named all the same
+    ([], None, None, None),  # nothing at all: left alone
 ])
 def test_a_control_is_named_by_what_is_written_on_it(client_modules, parts, more, whole, name):
     said = """(()=>{const text=words=>({textContent:words,childNodes:[],before(){}}),
         n={childNodes:input.parts.map(text),attrs:{},setAttribute(k,v){this.attrs[k]=v;}};
         globalThis.document??={};document.createTextNode??=words=>words;
-        return m.nameByShown(n,input.more,input.whole??undefined).attrs['aria-label'];})()"""
+        return m.nameByShown(n,input.more,input.whole??undefined).attrs['aria-label']??null;})()"""
     assert run(client_modules, 'dom.js', said, {'parts': parts, 'more': more, 'whole': whole}) == name

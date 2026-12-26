@@ -11,7 +11,7 @@ from .test_browser_home import PHONE, populated
 from .test_browser_home_today import changed, home
 from .test_browser_new_schedule_layouts import show_new
 from .test_browser_overflow import ALLOW, GUARD_SETTLED
-from .test_browser_schedule import october
+from .test_browser_schedule import october as october_rota
 from .test_browser_screens_accessibility import NAMES
 
 pytestmark = pytest.mark.browser
@@ -82,11 +82,10 @@ LAYOUTS = {'day': ['wl-dh'], 'coverage': ['wl-dh', 'wl-cell'], 'month': ['wl-mon
 def test_the_new_schedule_is_named_by_what_it_shows_and_cuts_no_ring_or_width(browser, live_server, h, layout):
     """Days, week buttons, session lines, cells and people: the words on them begin their name. Beside them in the same
     picture: no ring lies outside the box that clips it, and nothing is wider than its place."""
-    _, d = october(h)
-    d = h.shift(d, '2026-10-13T08:00:00+02:00', '2026-10-13T12:00:00+02:00', people=[])['workspace']  # a day with something to fix
+    _, d = october_rota(h)  # 14 October is staffed, 15 October has nobody
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}, todays_look=False)
     try:
-        show_new(page, f"schedule/{layout}/2026-10-13?edit={d['id']}")
+        show_new(page, f"schedule/{layout}/2026-10-15?edit={d['id']}")
         named(page, '#schedule-view', *LAYOUTS[layout])
         page.keyboard.press('Shift')  # keyboard modality: a focused control draws its ring
         found = page.evaluate(GUARD_SETTLED, {'allow': list(ALLOW), 'focus': True})

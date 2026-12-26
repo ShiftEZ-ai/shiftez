@@ -702,16 +702,18 @@ const wordsIn=(text:string)=>text.toLowerCase().match(/[\p{L}\p{N}]+/gu)||[],spo
 /** Names a finished control by what is written on it (shownName), read from the control itself, so the two never part: its
  *  words in order, then `more`; `more` alone when it begins with them. The space it puts between the parts is what a reader
  *  hears. `whole`: how many of the first parts are one ("Sun", "27"), and the words to use when nothing else is shown. */
-export function nameByShown<T extends HTMLElement>(n:T,more:string,whole?:{parts:number;words:string}):T{
+export function nameByShown<T extends HTMLElement>(n:T,more:string|null|undefined,whole?:{parts:number;words:string}):T{
+  more=more||'';  // nothing beside what it shows: a name, never the end of the whole drawing
   const parts:string[]=[];
   const read=(at:Node)=>{let before=false,last='';for(const c of [...at.childNodes]){
     if((c as Element).matches?.('.sr-only,.pchip-alt,[hidden]'))continue;  // a pill's shorter forms stand in for its name, never beside it
     const had=parts.length;if(c.childNodes?.length)read(c);else{const words=(c.textContent||'').trim();if(wordsIn(words).length)parts.push(words);}
     const text=c.textContent||'';if(parts.length>had){if(before&&!/\s$/.test(last)&&!/^\s/.test(text))(c as Element).before?.(document.createTextNode(' '));before=true;}last=text||last;}};
   read(n);spoken.set(n,more);
+  if(!more&&!parts.length)return n;
   if(whole)parts.splice(0,whole.parts,parts.slice(0,whole.parts).join(' '));
   const shown=wordsIn(parts.join(' ')),begins=(text:string)=>{const said=wordsIn(text);return shown.every((w,i)=>said[i]===w);};
-  n.setAttribute('aria-label',begins(more)?more:whole&&begins(whole.words)?whole.words:/^\p{L}/u.test(parts[0])&&!whole?shownName(parts,more):`${parts.join(', ')}: ${more}`);
+  n.setAttribute('aria-label',!more?parts.join(', '):begins(more)?more:whole&&begins(whole.words)?whole.words:/^\p{L}/u.test(parts[0])&&!whole?shownName(parts,more):`${parts.join(', ')}: ${more}`);
   return n;
 }
 /** What nameByShown was given beside the shown words, for a control whose words change later; undefined: named otherwise. */

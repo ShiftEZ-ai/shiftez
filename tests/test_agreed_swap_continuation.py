@@ -578,6 +578,7 @@ def test_a_swap_that_expired_before_the_update_waits_again_and_all_three_hear_it
     for role in READERS:
         notice, = waiting_notices(h, role)
         assert notice['title'] == 'This agreed swap still waits for approval' and 'withdraw it' in notice['message']
+        assert ' Both people agreed. It can be approved until the first duty begins. ' in notice['message']
     swap = h.get('staff', '/api/swaps/' + row['id'])['swap']
     assert swap['effective_status'] == row['status']
     due = begins(h, first, second) - timedelta(hours=24)
@@ -586,6 +587,39 @@ def test_a_swap_that_expired_before_the_update_waits_again_and_all_three_hear_it
     if prepare:
         approve(h, swap)
         assert h.get('staff', '/api/swaps/' + row['id'])['swap']['status'] == 'published'
+
+
+@pytest.mark.parametrize('goes_on', [True, False], ids=['goes on', 'ends'])
+@pytest.mark.parametrize('when', ['before the first look', 'before it is sent'])
+def test_an_expired_swap_whose_change_is_made_anew_is_told_once_how_it_goes_on(both, monkeypatch, when, goes_on):  # noqa: F811
+    h = both  # noqa: F811
+    row, _, first, second = agreed_before_the_update(h, monkeypatch)
+
+    def leave():
+        who, day = (h.seed['people'][2], '2026-10-07') if goes_on else (h.seed['people'][1], '2026-10-04')
+        h.command('coordinator', 'availability.record', {'person_id': who, 'kind': 'recorded_leave', 'private_reason': 'Synthetic',
+                                                         'start': day + 'T08:00:00+02:00', 'end': day + 'T12:00:00+02:00'})
+    if when == 'before the first look':
+        leave()
+    worker._agreed_swaps_watched.clear()
+    assert worker.watch_agreed_swaps(h.app.state.engine) == 1
+    if when == 'before it is sent':
+        leave()
+    audience_ready(h)
+    assert [waiting_notices(h, role) for role in READERS] == [[], [], []]
+    watched(h)
+    audience_ready(h)
+    watched(h)
+    swap = newest(h, row['id'])
+    assert swap['id'] != row['id'] and swap['status'] == ('reviewing' if goes_on else 'withdrawn')
+    assert [(len(waiting_notices(h, role)), len(ended_notices(h, role))) for role in READERS] == [(int(goes_on), int(not goes_on))] * 3
+    if goes_on:
+        assert ' Both people agreed. It can be approved until the first duty begins. ' in waiting_notices(h, 'staff')[0]['message']
+        due = begins(h, first, second) - timedelta(hours=20)
+        freeze_clock(monkeypatch, lambda: due)
+        assert watched(h) == 0  # that notice was the reminder
+        approve(h, swap)
+        assert h.get('staff', '/api/swaps/' + swap['id'])['swap']['status'] == 'published'
 
 
 @pytest.mark.parametrize('role', ['staff', 'staff_two'])

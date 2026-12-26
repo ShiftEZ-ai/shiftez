@@ -1271,14 +1271,17 @@ def watched_step(db, row, outdated=None):
         return again
     # One reminder, at the longest lead time the agreement was in time for.
     lead = max((lead for lead in leads if aware(row.confirmed_at) + lead < begins), default=None)
-    if lead is None or begins > now + lead or effective_status(db, row) not in AGREED_STATES:
+    due = lead is not None and begins <= now + lead
+    if not (due or row.reopened_from_id) or effective_status(db, row) not in AGREED_STATES:
         return None
-    def told(idents):
-        return m.Outbox.event_key.in_([f"swap:{ident}:{said}" for ident in idents for said in ("approval_due", "still_waits")])
-    # One of an earlier form that was never sent (swap_notice_outdated) told nobody.
-    earlier = [form.id for form in continued_offers(db, row)]
-    heard = db.scalar(select(m.Outbox.id).where(or_(told([row.id]), and_(told(earlier), m.Outbox.state != "superseded"))).limit(1))
-    return None if heard else again if cannot_be_approved(db, row) else "remind"
+    # One of an earlier form that was never sent (swap_notice_outdated) told nobody. If it was to say that an expired swap
+    # waits again, both people still have to hear it: now, for the form that goes on.
+    said = dict(db.execute(select(m.Outbox.event_key, m.Outbox.state).where(m.Outbox.event_key.in_(
+        [f"swap:{form.id}:{notice}" for form in (row, *continued_offers(db, row)) for notice in ("approval_due", "still_waits")]))).all())
+    if any(state != "superseded" or key.startswith(f"swap:{row.id}:") for key, state in said.items()):
+        return None
+    renew = any(key.endswith(":still_waits") for key in said)
+    return None if not (due or renew) else again if cannot_be_approved(db, row) else "renew" if renew else "remind"
 
 
 def being_checked(db, row):

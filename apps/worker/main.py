@@ -239,7 +239,7 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
             if event.payload['notice'] == 'still_waits':
                 return (f"This agreed {'give-away' if row.kind == 'give' else 'swap'} still waits for approval",
                         notification_summary('', [('', duty_text(duty, zone)) for duty in event.payload['duties']],
-                            ' Both people agreed and nothing has changed since. It can be approved until the first duty begins. '
+                            ' Both people agreed. It can be approved until the first duty begins. '
                             'Until then either person can withdraw it in Requests.'))
             step = db.info['swap_steps'][event.id]
             return (f"{'Give-away' if row.kind == 'give' else 'Swap'} still waits for {'approval' if step == 'approve' else 'a coordinator'}",
@@ -607,7 +607,7 @@ def swap_notice_outdated(db, event):
         return True
     from apps.api.services.swaps import AGREED_STATES, cannot_be_approved, effective_status
     row = db.get(m.SwapRequest, event.payload['swap_id']) if notice != 'ended_earlier' else None
-    return row is not None and (effective_status(db, row) not in AGREED_STATES or notice == 'approval_due' and cannot_be_approved(db, row))
+    return row is not None and (effective_status(db, row) not in AGREED_STATES or cannot_be_approved(db, row))
 
 
 def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):

@@ -77,7 +77,7 @@ const heard=job=>[m.generationAnnouncement(job,false,up),m.generationLiveness(jo
 const queued={...run,status:'queued',error_code:'WORKER_LEASE_EXPIRED'};
 console.log(JSON.stringify({first,last,silent:heard(run),label:m.generationLiveness(run,up).label,queued:heard(queued)}));""")
     waits = 'The run was interrupted and waits for the scheduler to take it up again. Restarted · attempt 2'
-    assert out == {'first': SILENT, 'last': LAST, 'label': 'No sign of life', 'silent': ['4/5 Scoring. ' + SILENT[:-1], SILENT],
+    assert out == {'first': SILENT, 'last': LAST, 'label': 'No sign of life', 'silent': ['4/5 Checking result. ' + SILENT[:-1], SILENT],
                    'queued': ['Waiting for the scheduler to restart. ' + waits, waits]}
 
 
@@ -116,3 +116,25 @@ console.log(JSON.stringify([words(wait('2026-12-24T10:15:00Z')),words(wait('2026
         'The run was interrupted and could not be taken up again yet. Next try about 10:15.' + end,
         ['stalled', True, 'Waits for its next try', 'Your schedule is saved but not finished yet. It is tried again.' + end],
         False, False]
+
+
+def test_a_run_whose_scheduler_was_stopped_for_an_update_says_that_it_goes_on(client_modules):
+    """`handed_over` names the attempt that the stopped worker gave back (issue 4562)."""
+    out = watch(client_modules, """
+const show=more=>{const l=m.generationLiveness({...run,...more});return [l.state,l.nonresponding,l.label,l.said??''];};
+const given={attempts:1,handed_over:1},taken={attempts:2,handed_over:1};
+const read={given:show(given),queued:show({...given,status:'queued'}),taken:show(taken),later:show({attempts:3,handed_over:null}),
+  ended:r.runHandedOver({...run,...taken,status:'succeeded'}),older:r.runHandedOver(run),
+  spoken:m.generationAnnouncement({...run,...taken}),
+  waits:show({...given,recovery_wait:{next_try_at:'2026-12-24T10:15:00Z',schedule_saved:false}})[2]};
+said(0,99,()=>['b0','s0'],given);
+console.log(JSON.stringify({...read,silent:show(given)[2]}));""")
+    goes_on = 'The scheduler was restarted, your run goes on.'
+    assert out['given'] == ['active', False, 'Restarting', 'The scheduler is being restarted. Your run then goes on.']
+    assert out['queued'] == ['requeued', False, 'Restarted', goes_on]
+    assert out['taken'] == ['active', False, 'Restarted', goes_on]
+    assert out['later'] == ['active', False, 'Restarted · attempt 3', '']
+    assert not out['ended'] and not out['older']
+    assert out['spoken'].endswith(goes_on[:-1])
+    # If no worker comes, or the next one cannot take it up, that is said instead.
+    assert out['silent'] == 'No sign of life' and out['waits'] == 'Waits for its next try'

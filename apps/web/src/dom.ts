@@ -3,13 +3,13 @@ import {adoptPicker,closeOrphanPicker,enhanceSelects,openPicker,LONG_LIST} from 
 import {sameControl,type ControlKey} from './focus_key.js';
 import type {NotPerson,Catalogues} from './types.js';
 import type {TableViewDefaults} from './generated.js';
-import {ApiError,notReadable,UnavailableChange,get,onSessionReset,sessionChanged,sessionKey,takeUndo,unexpectedError,savingWords,awaitingApproval,staffingApprovalWaiting,withdrawApprovals,redoable,redoDraft,ownErrors,maybeSavedKind,savedAfterAll,ownSavesSent,SAVED_AFTER_ALL,SAVED_WITHOUT_EDITS,STILL_UNCONFIRMED,detailWords,type Undone} from './api.js';
+import {ApiError,notReadable,UnavailableChange,get,onSessionReset,sessionChanged,sessionKey,takeUndo,unexpectedError,savingWords,awaitingApproval,staffingApprovalWaiting,withdrawApprovals,redoable,redoDraft,ownErrors,maybeSavedKind,foundMeanwhile,savedAfterAll,ownSavesSent,SAVED_AFTER_ALL,SAVED_WITHOUT_EDITS,STILL_UNCONFIRMED,detailWords,type Undone} from './api.js';
 import {fieldRules,dateInput,dateTimeInput,timeInput,dayOf,showDay,dateController,dateValue,watchDateForm,lastIncludedDate} from './date_picker.js';
 import {busy,dropOffPage,LIVE_CLEAR_MS,observeSize,retrying,say,READ_TIMEOUT,sizeMounted} from './loading.js';
 import {tableColumnMenus} from './table_menu.js';
 import {recordError,unisolated} from './feedback_context.js';
 import {PRIVATE} from './feedback_capture.js';
-import {BULK_COLLECTIONS,CAPABILITIES,PERMISSIONS,ROLE_NAMES,ROLE_LABELS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS} from './generated.js';
+import {WEEKEND_START_DEFAULT,WEEKEND_DAYS_DEFAULT,BULK_COLLECTIONS,CAPABILITIES,PERMISSIONS,ROLE_NAMES,ROLE_LABELS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS} from './generated.js';
 import {staleFault} from './stale_bundle.js';
 import {brand,brandKnown,brandLogo,emblemImage} from './brand.js';
 const iconPaths = {
@@ -56,6 +56,8 @@ const iconPaths = {
   monitor:'M3 5h18v11H3zM8 20h8M12 16v4',
   phone:'M7 2h10a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1ZM11 18h2',
   pin:'M9 4h6l-1 6 4 3v2H6v-2l4-3-1-6ZM12 15v6',
+  // A place on a duty (Home's next duty).
+  place:'M12 21s7-6.3 7-11.5a7 7 0 0 0-14 0C5 14.7 12 21 12 21ZM14.5 9.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Z',
   chevronUp:'m7 15 5-5 5 5',
   chevronDown:'m6 9 6 6 6-6',
   logout:'M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10',
@@ -282,6 +284,11 @@ export const departmentTimeZone=()=>departmentZone||'UTC';
 export const departmentToday=()=>departmentZone?toLocal(new Date().toISOString(),departmentZone).slice(0,10):new Date().toISOString().slice(0,10);
 /** Weekday numbers in the department's display order (Sunday first here). */
 export const weekOrder=()=>Array.from({length:7},(_,i)=>(firstWeekday+i)%7);
+/** Every IANA time zone this browser knows, searchable in the shared picker; the saved one is always a choice. */
+export function timeZoneChoices(saved:string):Choice[]{
+  const known=(Intl as unknown as {supportedValuesOf?:(k:string)=>string[]}).supportedValuesOf?.('timeZone')||[];
+  return [...new Set([saved,...known,'UTC'])].map(z=>({value:z,label:z.replaceAll('_',' '),group:z.includes('/')?z.split('/')[0]:'Other',keywords:z}));
+}
 export const weekdayOptions=()=>weekOrder().map(i=>({value:String(i),label:WEEKDAYS[i]}));
 /** Chosen weekdays (server numbers) named in the department's week order, whatever order they were stored in
  *  ("Sunday, Monday" for a Sunday-first week); `short` gives "Sun, Mon". */
@@ -290,6 +297,13 @@ export const weekdayNames=(days:readonly number[],short=false)=>weekOrder().filt
  *  One array, updated in place, so every calendar that shades weekends reads the same setting. */
 export const WEEKEND_DAYS=[4,5];
 export function setWeekend(days:number[]|undefined){if(days)WEEKEND_DAYS.splice(0,WEEKEND_DAYS.length,...days);}
+/** The department's weekend as a rule's first day and length, for a new rule or goal (packages/domain/weekends.py
+ *  `weekend_shape`): days that are not one run of up to three keep the contract's defaults. */
+export function departmentWeekend(minimum=1,days:readonly number[]=WEEKEND_DAYS):{weekend_start:number;weekend_days:number}{
+  const starts=days.filter(d=>!days.includes((d+6)%7));
+  return starts.length!==1||days.length>3?{weekend_start:WEEKEND_START_DEFAULT,weekend_days:WEEKEND_DAYS_DEFAULT}
+    :{weekend_start:starts[0],weekend_days:Math.max(days.length,minimum)};
+}
 /** Duty type colours, the one assignment every view and key reads (typeColour): a chosen colour stays; the others
  *  get the hues no chosen colour uses, one each in creation order, so a department's duty types are told apart (they
  *  repeat only when there are more types than free hues). Types not in the list (old snapshots) fall back to colourOf. */
@@ -574,10 +588,15 @@ export function legend(label='Legend'){
       const lis=[...root.querySelectorAll<HTMLElement>(':scope>li[data-lg-entry]')];for(const l of lis)l.hidden=false;
       const list=()=>lis.map(l=>{const k=l.dataset.lgK||'',i=live.get(k);return i?el('span',{class:'lg-pop'},...entry(k,{...i,mark:i.mark.cloneNode(true) as HTMLElement})):'';});
       let keep:(()=>HTMLElement|null)|undefined;
-      for(let i=lis.length-1,n=1;i>0&&root.scrollWidth>width+1;i--,n++){lis[i].hidden=true;root.querySelector(':scope>.lg-more')?.remove();
-        const more=overflowMore(n,['legend item','legend items'],{all:live.size,title:label,list,keep:keep??=successor()});
-        more.replaceChildren(el('span',{class:'lg-more-mark','aria-hidden':'true'},more.textContent));
-        root.append(el('li',{class:'lg-more'},more));}
+      // Read once, with the widest "+N" it can need: a read after each entry it hides would lay the whole page out again.
+      if(lis.length<2||root.scrollWidth<=width+1)return;
+      const mark=el('span',{class:'lg-more-mark','aria-hidden':'true'}),said=(n:number)=>{const more=overflowMore(n,['legend item','legend items'],{all:live.size,title:label,list,keep:keep??=successor()});mark.textContent=more.textContent;more.replaceChildren(mark);return more;};
+      const last=el('li',{class:'lg-more'},said(lis.length-1));root.append(last);
+      const box=root.getBoundingClientRect(),ends=[...lis,last].map(l=>{const r=l.getBoundingClientRect();return [r.left-box.left,r.right-box.left];}),at=ends.length-1;
+      const more=ends[at][1]-ends[at-1][1],edge=ends[0][0];let shown=lis.length;
+      while(shown>1&&ends[shown-1][1]+more+edge>width+1)shown--;
+      const put=()=>{lis.forEach((l,i)=>{l.hidden=i>=shown;});last.replaceChildren(said(lis.length-shown));};put();
+      while(shown>1&&root.scrollWidth>width+1){shown--;put();}  // what no box says, one at a time
     });
   };
   legendFits.set(root,(force=false)=>queued||force?paint(force):fit(undefined,false));
@@ -650,10 +669,11 @@ export const byLabel = (a: {label: string}, b: {label: string}) => collator.comp
  *  names go through person_label.ts (`personName`, `fullNameOf`, `nameText`); tests/test_name_guard.py covers the paths
  *  the compiler cannot see. */
 export const labelOf = (row: ({name?: string; display_name?: string} & NotPerson) | undefined) => row?.name || row?.display_name || 'Unavailable record';
-/** A noun's English plural ("consultant" → "consultants", "match" → "matches", "entry" → "entries"): the default of
- *  `plural`, and a plain name's plural (a rank). Irregular words pass their own ("person", "people"). */
 /** "a duty", "an offer", and by its sound "a username", "a unit". */
 export const aOrAn=(w:string)=>(/^(?!u(?:se|ni))[aeiou]/i.test(w)?'an ':'a ')+w;
+/** A noun's English plural ("consultant" → "consultants", "match" → "matches", "entry" → "entries"): the default of
+ *  `plural`, and a role's plural; never for a name a department chose (a rank). Irregular words pass their own
+ *  ("person", "people"). */
 export const pluralWord=(w:string)=>/(s|x|z|ch|sh)$/.test(w)?w+'es':/[^aeiou]y$/.test(w)?w.slice(0,-1)+'ies':w+'s';
 /** "1 duty", "2 duties": the one place counts are worded. */
 export const plural=(n:number,one:string,many=pluralWord(one))=>`${n} ${n===1?one:many}`;
@@ -1237,8 +1257,10 @@ export function placeNear(panel:HTMLElement,anchor:HTMLElement|(()=>HTMLElement)
 /** The put-back of the Schedule's scroll after a redraw (app.ts plannerScroll sets `end` while one is in force): ended by
  *  the person's input, another view, the next draw or the client's own scroll of the planner. After fitting, a newer
  *  scroll without input becomes the kept position for that scroller. A fit samples either side of a layout measurement
- *  that temporarily changes what is visible or how much room the grid has. */
-export const plannerPutBack={end:()=>{},fit:(measure:()=>void)=>measure()};
+ *  that temporarily changes what is visible or how much room the grid has. Ended, it is `noPutBack` again: a function
+ *  made where the put-back was would keep the page it was for (#4993). */
+export const noPutBack=()=>{};
+export const plannerPutBack={end:noPutBack,fit:(measure:()=>void)=>measure()};
 declare global {interface HTMLElementTagNameMap {'planner-scroll-box':HTMLElement}}
 export const PLANNER_BOX_CHANGE='planner-box-change';
 export type PlannerScrollAxes={top?:number;left?:number};
@@ -1338,8 +1360,11 @@ export function popover(anchor: HTMLElement, build: (panel: HTMLElement, close: 
   // preventDefault: a popover inside a modal dialog closes alone (a cancelled Escape keydown is no close request for the dialog).
   // A menu opened from inside this panel (childMenu) closes first, on its own.
   // A search box with text in it (panelSearch) takes Esc first: it clears, the panel stays.
-  const onKey = (e: KeyboardEvent) => { if (e.key !== 'Escape' || (e.target as HTMLInputElement | null)?.matches?.('input[type=search]') && (e.target as HTMLInputElement).value) return; e.preventDefault(); e.stopPropagation(); if (childMenu) childMenu.close(true); else g.tryClose(); };
+  // Under the sign-in over a kept page it waits with the page: no key or press there closes it.
+  const waits = () => !panel.closest('.login-resume') && !!document.querySelector('.login-resume');
+  const onKey = (e: KeyboardEvent) => { if (e.key !== 'Escape' || waits() || (e.target as HTMLInputElement | null)?.matches?.('input[type=search]') && (e.target as HTMLInputElement).value) return; e.preventDefault(); e.stopPropagation(); if (childMenu) childMenu.close(true); else g.tryClose(); };
   const onDown = (e: Event) => {
+    if (waits()) return;
     const t = e.target as Node;
     // Its own button toggles it (menu()); anywhere else closes it first.
     if (childMenu) { if (childMenu.node.contains(t) || childMenu.anchor.contains(t)) return; childMenu.close(false); }
@@ -2191,8 +2216,9 @@ export function notifyUndone(done:Undone,message:string|[before:string,name:stri
 /** An on-screen keyboard covers the lower part of the page (pinch zoom is not one). */
 const keyboardOpen=()=>{const v=window.visualViewport;return !!v&&innerHeight-v.height*v.scale>120;};
 /** Toasts live in the top-most open modal dialog (a modal makes the rest of the page inert, so an Undo behind it could
- *  not be pressed, e.g. a change made from the People side panel), else in the page. Dialogs open in document order. */
-function trayHost():HTMLElement{const open=[...document.querySelectorAll('dialog')].filter(d=>d.open&&d.matches(':modal'));return open[open.length-1]||document.body;}
+ *  not be pressed, e.g. a change made from the People side panel), else in the page. Dialogs open in document order.
+ *  Never in the sign-in over a kept page (signin_cover.ts): they wait with the page. */
+function trayHost():HTMLElement{const open=[...document.querySelectorAll('dialog')].filter(d=>d.open&&d.matches(':modal')&&!d.classList.contains('login-resume'));return open[open.length-1]||document.body;}
 /** Moves the tray to the top-most host. While it sits in a dialog, the dialog's closing or removal by any path (a redraw,
  *  page change) hands the tray back, so its toasts and their Undo survive. */
 let trayWatch:MutationObserver|null=null;
@@ -2434,14 +2460,25 @@ type MountWaiter={node:Node;run:()=>void;abandon?:()=>void};
 let pageBuilding:HTMLElement|null=null;
 let mountWaiters:MountWaiter[]=[];
 let mountResetWired=false;
+/** What a drawing listens to that outlives it (the open view, its settings) ends with the drawing: once another is shown
+ *  in its place, when the page it was made for is given up, and with the session. One put back after a failed read goes
+ *  on, and so does one of a page still being built, whatever is shown meanwhile. */
+type Drawing={stop:()=>void;shown:boolean;/** The page being built when it was made. */page:Node|null};
+const drawings=new Map<Node,Drawing>();
+const endDrawings=(left:(x:Drawing)=>boolean,all=false)=>{for(const [d,x] of drawings){x.shown||=d.isConnected;if(all||!d.isConnected&&left(x)){drawings.delete(d);x.stop();}}};
+export function untilLeft(drawing:Node,stop:()=>void){
+  wireMountReset();drawings.set(drawing,{stop,shown:false,page:pageBuilding});
+  // Drawn into the page on screen: no page is shown for it, so it ends the one it replaced itself.
+  queueMicrotask(()=>{if(drawing.isConnected)endDrawings(x=>x.shown);});
+}
 // A page given up before it was shown never comes on the page: its waiters are abandoned and its observed boxes
 // (headings, toolbars, scrollers it drew off-page, before or after) leave the size observer at its next frame.
-const giveUp=(page:HTMLElement|null,waiters:MountWaiter[])=>{if(page&&!page.isConnected)dropOffPage(page);for(const w of waiters)w.abandon?.();};
+const giveUp=(page:HTMLElement|null,waiters:MountWaiter[])=>{if(page&&!page.isConnected){dropOffPage(page);endDrawings(x=>x.page===page);}for(const w of waiters)w.abandon?.();};
 const abandonBuildingPage=()=>{
   const page=pageBuilding,waiters=mountWaiters;
   pageBuilding=null;mountWaiters=[];
   settingsSavedTimes.clear();
-  giveUp(page,waiters);
+  giveUp(page,waiters);endDrawings(()=>true,true);
 };
 const wireMountReset=()=>{if(mountResetWired)return;mountResetWired=true;onSessionReset(abandonBuildingPage);};
 /** `into`: the page on screen that took over the built page's parts (home.ts patchHome). */
@@ -2455,6 +2492,7 @@ export const buildingPage=(content:HTMLElement|null,into:HTMLElement|null=null)=
     // The legend can paint off-page. Fit it on mount before the first resize callback.
     fitLegends(shown);
     for(const w of waiters){if(w.node.isConnected)w.run();else w.abandon?.();}
+    endDrawings(x=>x.shown||!x.page||x.page===prev);
   }else giveUp(prev,waiters);
 };
 /** Whether a late answer may still draw into `node`: it is on screen, or in the page being built. Never `isConnected`
@@ -2777,9 +2815,10 @@ export function trackStatusFooter(footer:HTMLElement|null){
 }
 // A reversible save the screen did not report: say so, with Undo.
 if (typeof window !== 'undefined') window.addEventListener('undo-unclaimed', e => notify(String((e as CustomEvent).detail) + '.'));
-/** The live regions announce() keeps (one each; a removed one is put back) and where they belong: the top modal, else the page. */
+/** The live regions announce() keeps (one each; a removed one is put back) and where they belong: the top modal, else the page.
+ *  Never the sign-in over a kept page: nothing of the page is said while it stands. */
 const liveRegions = new Map<string, HTMLElement>();
-const topModal = (): HTMLElement => { const modals = document.querySelectorAll<HTMLElement>('dialog:modal'); return modals[modals.length - 1] || document.body; };
+const topModal = (): HTMLElement => { const modals = [...document.querySelectorAll<HTMLElement>('dialog:modal')].filter(d => !d.classList?.contains('login-resume')); return modals[modals.length - 1] || document.body; };
 /** Say something to screen readers only; `polite` waits for what is being said (a form's problem after its focus move). */
 export function announce(message: string, polite = false) {
   const id = polite ? 'sr-live-polite' : 'sr-live';
@@ -3448,7 +3487,7 @@ export function showDialog(title: string, description: string, build: (body:HTML
 export function closeDialog(d:HTMLDialogElement){(closers.get(d)||(()=>{d.close();releaseToasts(d);d.remove();}))();}
 /** Going to another page closes the dialogs left open on the previous one, each through its own close (its `onClose`
  *  runs now, before the next page reads the state). `keepWords`: but not the window with someone's own words (showTyped). */
-export function closeDialogs(keepWords=false){for(const d of document.querySelectorAll<HTMLDialogElement>('dialog[open]'))if(!keepWords||!('typed' in d.dataset))closeDialog(d);}
+export function closeDialogs(keepWords=false){for(const d of document.querySelectorAll<HTMLDialogElement>('dialog[open]:not(.login-resume)'))if(!keepWords||!('typed' in d.dataset))closeDialog(d);}
 /** Text fields someone types in (never a pick from a list or a search), with what each held before they did and what it
  *  held after their last touch: what the page filled in and nobody touched is not theirs. */
 const TYPED_FIELD='textarea,input:is([type=text],:not([type])):not([role=combobox],[aria-autocomplete],[list])';
@@ -3482,7 +3521,7 @@ export const typedWords=(scopes:readonly ParentNode[]):string[]=>{
   return [...(settings.length?[settings.join('\n')]:[]),...typedTexts(scopes).filter(w=>!settings.some(line=>line.endsWith(': '+w)))];
 };
 const typedTexts=(scopes:readonly ParentNode[])=>[...new Set(scopes.flatMap(s=>[...s.querySelectorAll<HTMLInputElement|HTMLTextAreaElement>(TYPED_FIELD)]))]
-  .map(f=>{const h=typedIn.get(f);if(!h?.own||h.before===f.value||!sameText(h.last,f.value))return '';
+  .map(f=>{const h=f.closest('.login-resume')?null:typedIn.get(f);if(!h?.own||h.before===f.value||!sameText(h.last,f.value))return '';
     return h.before&&f.matches(OTHERS_TEXT)?addedWords(h.before,f.value):f.value.trim();}).filter(Boolean);
 /** Gives them back once the form around them had to go: the words alone. */
 export function showTyped(why:string,words:string[]):HTMLDialogElement{
@@ -3660,6 +3699,15 @@ export function keepFocus(old:Element,swap:()=>void){
   if(!next)return;dismissedHover=next;returningFocus=true;try{next.focus({preventScroll:true});}finally{returningFocus=false;}
   if(caret!==null&&textInput(next))try{next.setSelectionRange(caret,caret);}catch{/* a type without a caret */}
 }
+/** The sections (<details>) the reader opened or folded in `old` stay so in what replaces it, matched by their own words
+ *  without the counts, in order. Read before the redraw; the answer sets the new ones. */
+export function keepSections(old:ParentNode):(next:ParentNode)=>void{
+  const sections=(root:ParentNode)=>{const seen=new Map<string,number>();
+    return [...root.querySelectorAll('details')].map(d=>{const name=(d.querySelector(':scope>summary')?.textContent||'').replace(/\d+/g,''),n=seen.get(name)||0;
+      seen.set(name,n+1);return [`${n}:${name}`,d] as const;});};
+  const was=new Map(sections(old).map(([key,d])=>[key,d.open]));
+  return next=>{if(was.size)for(const [key,d] of sections(next)){const open=was.get(key);if(open!==undefined&&d.open!==open)d.open=open;}};
+}
 /** One Tab stop across a vertical list of controls (DESIGN.md roving focus): the active item keeps tabindex="0",
  *  the rest tabindex="-1", and ArrowUp / ArrowDown / Home / End move focus within the list. */
 export function rovingList(items:readonly HTMLElement[]){
@@ -3831,7 +3879,8 @@ export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build
       const first=unsure,kind=first&&maybeSavedKind(first.error);
       if(!first||!kind){unsure=undefined;return false;}  // none, or a refusal of the same values has settled it since
       const edited=touched||values()!==first.values;
-      if(!edited&&kind!=='bulk.apply')return false;
+      // Found by the page meanwhile (api.ts settleUnconfirmed), its key is spent: the same values would be a second record.
+      if(!edited&&kind!=='bulk.apply'&&!foundMeanwhile(first.error))return false;
       unsure=undefined;  // asked once: the next press is the person's answer
       if(!await savedAfterAll(first.error)){error.replaceChildren(note(STILL_UNCONFIRMED,'warning'));return true;}
       const said=edited?SAVED_WITHOUT_EDITS:SAVED_AFTER_ALL;
@@ -4094,12 +4143,14 @@ export function revealSelectedTab(strip:HTMLElement){
   syncTabStripFade(strip);
 }
 
+/** The row the tabs are in, for tabs() and for tabs that change the page itself (saved views): its arrow keys are el()'s. */
+export const tabStrip=(label:string,cls:string,activation?:Activation)=>el('div',{class:cls,role:'tablist',activation,'aria-label':label});
 /** Tabs over panels, each built the first time it opens (arrows move focus; Enter/Space or a click selects). */
 /** The one tab set (WAI-ARIA APG Tabs): a tablist and lazily built panels. `activation` 'auto' for cheap local panels
  *  (default manual: arrows move, Enter/Space opens); `cls` / `panelsCls`: the surface's own classes. */
 export function tabs(label:string,items:[string,Child,()=>Node][],initial='',onSelect?:(key:string)=>void,
   o:{activation?:Activation;cls?:string;panelsCls?:string}={}):HTMLElement{
-  const id='tabs-'+(++fieldSequence),list=el('div',{class:o.cls||'rule-tabs page-tabs',role:'tablist',activation:o.activation,'aria-label':label}),body=el('div',{class:o.panelsCls||'tab-panels'});
+  const id='tabs-'+(++fieldSequence),list=tabStrip(label,o.cls||'rule-tabs page-tabs',o.activation),body=el('div',{class:o.panelsCls||'tab-panels'});
   const entries=items.map(([key,text,build])=>{
     const tab=el('button',{type:'button',role:'tab',id:`${id}-${key}-tab`,'aria-controls':`${id}-${key}`,'aria-selected':'false'},text);
     const panel=el('div',{role:'tabpanel',id:`${id}-${key}`,'aria-labelledby':`${id}-${key}-tab`,tabindex:0,hidden:true});

@@ -30,6 +30,7 @@ from .test_browser import (
     save_dialog,
     sign_in,
 )
+from .test_browser_draft_snapshot import open_comparison
 from .test_organisation_isolation import create_sibling_department
 
 pytestmark = pytest.mark.browser
@@ -224,6 +225,7 @@ def test_legacy_manifest_state_renders_cleanly_and_upgrades_on_refresh(browser, 
         context.close()
 
 
+@pytest.mark.both_looks
 def test_e2e_draft_create_change_refresh_decision_undo_redo_and_restore(browser, live_server, h):
     with transaction(h.app.state.engine, write=True) as db:
         department = db.get(m.Department, h.seed["department_id"])
@@ -258,6 +260,7 @@ def test_e2e_draft_create_change_refresh_decision_undo_redo_and_restore(browser,
         planner_tool(page, "Refresh draft baseline")
         refresh_dialog = page.get_by_role("dialog", name="Refresh draft baseline", exact=True)
         expect(refresh_dialog).to_be_visible()
+        open_comparison(refresh_dialog)
         refresh_dialog.get_by_label("Decision for Duties and places", exact=True).select_option("use_department")
         refresh_dialog.get_by_label("Decision for Display defaults", exact=True).select_option("keep_draft")
         refresh_dialog.get_by_label("Reason", exact=True).fill("Synthetic accept duties and keep display")

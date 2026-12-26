@@ -139,13 +139,14 @@ def stack():
 
 
 def queues_another(h):
-    """A solver during whose search somebody asks for a rota check; `waiting` has its id."""
-    workspace, waiting = h.workspace('Synthetic rota that waits'), []
+    """A solver during whose search somebody asks for independent interactive work; `waiting` has its id."""
+    workspace, waiting = h.shift(h.workspace('Synthetic rota that waits'), people=[])['workspace'], []
     drain(h)
 
     def solve(snapshot, **_kwargs):
         if not waiting:
-            waiting.append(queue_check(h, workspace)['id'])
+            shift_id = h.detail(workspace)['shifts'][0]['id']
+            waiting.append(queue_preview(h, workspace, shift_id)['id'])
         return dict(SOLVED)
     return solve, waiting
 
@@ -263,6 +264,9 @@ def test_a_database_that_is_away_while_storing_is_nobodys_fault(h, monkeypatch, 
     ended = job(h, job_id)
     assert (ended['status'], ended['error_code'], ended['attempts']) == ('succeeded' if back else 'running', None, 1)
     assert storing.computed == 1 and not [record for record in caplog.records if 'finish_failed' in record.getMessage()]
+    # The fake clock above forces the first lease to expire while the database is away. Restore it before checking
+    # that a healthy pass can take the waiting job, rather than making that check compete with lease recovery.
+    monkeypatch.setattr(worker, 'time', time)
     works(h, waiting[0])
     assert job(h, waiting[0])['status'] == 'succeeded'
 
@@ -366,6 +370,54 @@ def test_the_second_try_never_writes_over_what_happened_meanwhile(h, monkeypatch
 
 
 @both
+def test_an_unstored_end_commits_before_a_failed_job_signal(h, monkeypatch, caplog, stack):
+    job_id = queue(h, 'validation', monkeypatch, stack)
+    finish = worker.finish_job
+
+    def broken(db, claim, result, error, **kwargs):
+        if claim['id'] == job_id:
+            raise RuntimeError(PRIVATE)
+        return finish(db, claim, result, error, **kwargs)
+
+    monkeypatch.setattr(worker, 'finish_job', broken)
+    monkeypatch.setattr(worker.live, 'signal', lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError(PRIVATE)))
+    works(h, job_id)
+    ended = job(h, job_id)
+    assert (ended['status'], ended['error_code'], ended['attempts']) == ('failed', 'RuntimeError', 1)
+    assert 'job_end_not_told' in caplog.text
+
+
+@both
+def test_a_result_storage_failure_still_drops_the_held_job(h, monkeypatch, caplog, stack):
+    job_id = queue(h, 'validation', monkeypatch, stack)
+    storing = Storing(h, monkeypatch, caplog, job_id, FAULTS['unknown'][1])
+    stack.callback(storing.end)
+    stop = worker.OrderlyStop()
+    dropped = []
+    drop = stop.drop
+
+    def record_drop(held):
+        dropped.append(held.job_id)
+        return drop(held)
+
+    monkeypatch.setattr(stop, 'drop', record_drop)
+    worker.process_one(h.app.state.engine, scheduler=solver, settings=h.settings, stop=stop)
+    assert dropped == [job_id]
+
+
+@both
+@pytest.mark.parametrize('kind', ['validation', 'swap_audience'])
+def test_three_database_losses_end_every_kind_of_job(h, monkeypatch, caplog, stack, quick, kind):
+    job_id = queue(h, kind, monkeypatch, stack)
+    storing = Storing(h, monkeypatch, caplog, job_id, loses_the_connection, times=3)
+    stack.callback(storing.end)
+    works(h, job_id)
+    ended = job(h, job_id)
+    assert (ended['status'], ended['error_code'], ended['attempts']) == ('failed', 'DATABASE_UNAVAILABLE', 1)
+    assert storing.tries == worker.OWN_LOSSES == 3
+
+
+@both
 @pytest.mark.parametrize('fault', FAULTS)
 @pytest.mark.parametrize('kind', ['validation', 'swap_audience', 'generation', 'generation_sequence'])
 def test_a_job_whose_failure_cannot_be_stored_either_still_ends_with_the_first_reason(
@@ -404,7 +456,8 @@ def test_a_job_that_cannot_even_be_ended_is_left_to_its_lease_and_the_others_go_
         patch.setattr(worker, 'end_unstored_job', broken)
         assert worker.process_one(h.app.state.engine)
     assert job(h, job_id) == {'status': 'running', 'error_code': None, 'attempts': 1, 'result': None}
-    follows = queue_check(h, h.workspace('Synthetic rota that follows'))['id']
+    # Use the independent interactive lane so the held lease cannot consume the waiting job's check slot.
+    follows = queue(h, 'planner_preview', monkeypatch, stack)
     works(h, follows)
     assert job(h, follows)['status'] == 'succeeded'
 
@@ -548,11 +601,14 @@ def test_an_accepted_email_whose_row_is_locked_is_recorded_once_it_is_free(pg, m
     engine = pg.app.state.engine
     with transaction(engine) as db:
         outbox_id = db.scalar(select(m.Outbox.id).where(m.Outbox.kind == 'email'))
+        organisation_id = db.scalar(select(m.Department.organisation_id).join(m.Outbox, m.Outbox.department_id == m.Department.id)
+                                    .where(m.Outbox.id == outbox_id))
     monkeypatch.setattr(email_delivery, '_ACCEPTED', {outbox_id})
     with ThreadPoolExecutor(1) as pool:
         with transaction(engine) as holder:
             holder.scalar(select(m.Outbox.id).where(m.Outbox.id == outbox_id).with_for_update())
-            recording = pool.submit(email_delivery._after_fault, engine, outbox_id, RuntimeError(PRIVATE))
+            recording = pool.submit(email_delivery._after_fault, engine, outbox_id, RuntimeError(PRIVATE),
+                                    organisation_id=organisation_id)
             with transaction(engine) as db:
                 waiting = text('SELECT count(*) FROM pg_locks WHERE NOT granted AND pg_backend_pid() <> pid')
                 limit = time.monotonic() + 30

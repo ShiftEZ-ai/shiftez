@@ -30,7 +30,9 @@ Every pull request and every push to `main` or a `release/*` hotfix branch runs 
 
 A browser shard restores Chromium and its system packages from the cache. When the packages install and the cached browser is complete, it skips `playwright install`; otherwise it downloads the browser again.
 
-Each shard's matrix entry says which services it needs. Only shards with `needs_web: true` install Node and build the web client. A file that runs Node or reads the web client (`WEB_REQUIRED` in `scripts/ci_select_tests.py`) always needs it, whatever its history says.
+Each shard's matrix entry says which services it needs. Only shards with `needs_web: true` install Node and fetch the web client. A file that runs Node or reads the web client (`WEB_REQUIRED` in `scripts/ci_select_tests.py`) always needs it, whatever its history says.
+
+**Static checks** builds the web client once per run. The `web-client` artifact holds `apps/web/dist` and the compiled modules in `.run/web-build/modules`, with a stamp (`client-source.sha256`) of the sources they were built from. The shards start when **Static checks** and **Plan** have passed, download it, and check it with `python scripts/compiled_client.py`. A shard whose artifact is missing or was built from other sources fails; it never builds its own. The check hands the modules to the tests in `ROTA_CLIENT_MODULES`. Outside CI that variable is not set, and the tests compile the modules themselves. The artifact is kept for one day: after that, re-run all jobs, not only the failed ones.
 
 A test that hangs fails by name after 600 seconds, or 400 in a browser shard (`TEST_TIMEOUT_SECONDS` in `scripts/ci_shard_tests.py`). `@pytest.mark.timeout(...)` replaces the limit for one test, `PYTEST_TIMEOUT` for a whole run. A test stuck inside native code, such as a solver call, only ends with its shard: after 24 minutes (`SHARD_LIMIT_SECONDS`, less with `CI_SHARD_LIMIT_SECONDS`) a shard names the tests that still run, prints their stacks, stops every process it started and fails, so that its log and records survive the 30-minute job limit. Any test still running after 180 seconds (`STACK_DUMP_SECONDS`) prints the stack of every thread to the log once, which names it, and then runs on.
 
@@ -254,7 +256,7 @@ Use when service must be restored immediately and the target image is compatible
      - `prod`: requests a rollback of `prod` only (`run_dev=false, run_stg=false, run_prod=true`) — still gated on owner approval in the private deploy repository — without touching or downgrading `dev` or `stg`.
      - `all`: rolls back `dev` -> `stg` -> owner-approved `prod` (`run_dev=true, run_stg=true, run_prod=true`).
    - `plan-release` strictly validates `^sha256:[0-9a-f]{64}$` and `rollback_target`, verifies the digest exists in `ghcr.io/shiftez-ai/shiftez-public` via `docker buildx imagetools inspect`, verifies build provenance attestation via `gh attestation verify` against this repository (failing closed on unverified or foreign-repo images), skips `build-and-publish` completely (zero rebuild), and sends the exact verified digest to the private deploy repository with `mode=rollback`. Check there that the rollback finished.
-   - `scripts/deploy_digest.sh` swaps cleanly via `api-next` when the database `alembic_version` matches the rollback digest's schema. Under expand/contract migrations, if the database schema already moved forward to a revision the older image does not contain, `check-migrations` fails closed loudly before touching live containers — proceed to Tier 1 or Tier 2 to roll forward.
+   - `scripts/deploy_digest.sh` swaps cleanly via `api-next` when the database `alembic_version` matches the rollback digest's schema, or when the migration that moved it forward names that exact release as compatible ([Schema Compatibility Between Releases](#schema-compatibility-between-releases)). For any other revision the older image does not contain, `check-migrations` fails closed loudly before touching live containers — proceed to Tier 1 or Tier 2 to roll forward.
 
 ### Tier 1 — Default Hotfix (Roll Forward from `main`)
 
@@ -308,7 +310,11 @@ CP-SAT search memory scales with worker count because each search worker maintai
 | 4 | ~1.49 GiB (1,530 MiB) | 3–4 GiB |
 | 8 | ~2.71 GiB (2,776 MiB) | 5–6 GiB |
 
-The recommended floors leave margin for allocator overhead, longer search budgets, and concurrent interactive or check lanes. Applying `WORKER_CPUS`, `WORKER_MEMORY`, and `ROTA_SOLVER_WORKERS` on real staging or production hosts is a host-side operational step outside this repository; verify cgroup peak memory on the target host before raising `ROTA_SOLVER_WORKERS` above `1`.
+The recommended floors leave margin for allocator overhead, longer search budgets, and concurrent interactive or check lanes in a department of this size.
+
+**A larger department needs more.** For about 830 sessions with one search worker, set `WORKER_MEMORY` to at least 3 GiB. A real worker with a synthetic department of 160 people and 829 sessions peaked at about 2.4 GiB (2,430 MiB) in two runs, one of them under a hard 3 GiB limit. Two runs are no guarantee; #4257 tracks the peak and this recommendation.
+
+Applying `WORKER_CPUS`, `WORKER_MEMORY`, and `ROTA_SOLVER_WORKERS` on real staging or production hosts is a host-side operational step outside this repository; verify cgroup peak memory on the target host before raising `ROTA_SOLVER_WORKERS` above `1`.
 
 ## Load Testing
 
@@ -330,6 +336,26 @@ The report also shows where the time of a save goes, read from the server's own 
 
 The run writes `<profile>.json` and `<profile>.md` to `--out` (default `reports/load-self`). A failed run also leaves a shortened `failed/server.log` there. On the normal day, wrong or lost data, data of another organisation, any 5xx and any unexpected refusal fail it. Times and growth are reported only. The solver uses one worker unless `ROTA_SOLVER_WORKERS` is set. `scripts/performance_load_200.py` remains the only harness for a deployed target.
 
+## Schema Compatibility Between Releases
+
+During a rolling deploy the old and the new release use one database, and after a rollback the old release uses the new schema. A release runs on its own schema revision. On top of that, a migration can name **one exact** other revision, never a range:
+
+| Constant in the migration | What it states | Who reads it |
+|---|---|---|
+| `COMPATIBLE_RELEASE = '<revision>'` | The release packaged with that earlier revision also runs on this schema (old code, new schema). | `manage.py migrate` records it in the database, in the migration's transaction, as the comment of `alembic_version`. The old release, which does not contain the migration, reads it there. |
+| `COMPATIBLE_SCHEMA = '<revision>'` | The release that ends with this migration also runs on that earlier schema (new code, old schema). | The new release reads it from its own files. |
+
+Name the revision of the release that production runs. The API's saves and `/health/ready`, the worker, the deploy gate and the rollback all use this one rule (`apps/api/schema.py`). An unknown revision, a newer revision that does not name the release, any other older revision and several recorded heads are refused with `MIGRATION_REQUIRED`. The record needs PostgreSQL, and only the owner of the table can write it.
+
+`check-migrations` and `migrate` refuse a statement unless every migration after the named revision, up to and including this one, is proven `additive`. A `fill_only` or `destructive` migration cannot be covered, whatever it does in practice (a new table with row security is often classed as `destructive`): release it separately and roll forward if it fails. The proof is necessary, not sufficient. The author and the reviewer also confirm, for the named release:
+
+- **Reads:** every column and table it reads keeps its name, type and meaning. The new release writes no value there that the named release cannot read (a new status, kind or JSON shape), queued jobs included.
+- **Writes:** its inserts and updates, which leave out everything new, still succeed: new columns are nullable or have a server default, and no new constraint, unique index or trigger refuses them. The new release reads rows without the new values.
+- **Row-level security:** the policies and grants on existing tables stay as they are, both releases still see and write only the rows of the bound organisation, and the named release needs no new grant. `publications` has column grants, so a new column there that the runtime must update needs its own grant.
+- **`COMPATIBLE_SCHEMA` only:** the new release does not read or write anything the migration adds until it is there. Mapping a new column in `apps/api/models.py` already breaks this, so most migrations leave it out.
+
+A release from before this rule accepts only its own revision. Updating from such a release therefore refuses saves on the old containers from the moment the migration is committed until the new ones serve, and has no automatic rollback; roll forward if it fails.
+
 ## Data Safety & Backups
 
 - **Expand/contract migrations:** Never edit, rename, or delete landed migrations. Introduce schema changes additively, deploy code that supports both shapes, backfill safely, and only remove legacy columns or tables in a later release.
@@ -337,5 +363,6 @@ The run writes `<profile>.json` and `<profile>.md` to `--out` (default `reports/
 - **Stored rules that do not do what they say:** The app names them by itself, so an upgrade needs no check on the host: a rule with a date relative to the duty, a mandatory limit without a number, and a rule that is damaged where it is stored. Those in force stand on Home, on Rules under Needs attention, in the rota list and in the Submit, Approve and Publish dialogs; those waiting for approval on Rules. None changes a check. Not shown: a line whose dates have passed, and a waiting rule that is for one rota only.
 - **Rules with a date relative to the duty, on the host:** Such a date holds for every duty or for none, so the rule applies on every date or never. New ones are refused, stored ones are not changed. As an optional list, `python scripts/manage.py check-rule-dates` names each stored one, active or waiting, and what it does now. It only reads, says how many organisations and rules it checked, and fails if its database role cannot see them all: run it as the role that runs the migrations. Its output names real rules, so keep it on the host.
 - **Host-side backups:** Deployment hosts must run automated, encrypted PostgreSQL backups stored off-host and verified with periodic restore drills (`scripts/backup.py`, `scripts/restore_drill.py`) before and between releases.
-- **Schema-pinned rollback:** Because migrations are additive and images are immutable by digest, application rollbacks redeploy the previous verified `@sha256:...` digest without destructive database downgrades whenever the prior digest's recorded schema revision matches the current database (`PRIOR_SCHEMA_REV == SCHEMA_REV_AFTER` and no schema migration was applied). If a migration already advanced `alembic_version` or the schema pin is missing/mismatched, `scripts/deploy_digest.sh` refuses automatic downgrade and fails loudly for roll-forward.
+- **After a restore, remove former staff details again:** A backup holds the personal details of everyone whose details were removed after it was taken. Before the restored system is opened to users, repeat each of those removals on People: mark the person as left if the backup still has them active, then use Remove personal details. Keep the list of removals (person ID and date, no names) outside the database, because the restored audit log ends at the backup. Published rotas are kept unchanged as the record of what was issued, while pages and downloads show "Former staff member" instead of the name.
+- **Schema-pinned rollback:** Because migrations are additive and images are immutable by digest, application rollbacks redeploy the previous verified `@sha256:...` digest without destructive database downgrades whenever the prior digest's recorded schema revision matches the current database (`PRIOR_SCHEMA_REV == SCHEMA_REV_AFTER` and no schema migration was applied). After a migration, `scripts/deploy_digest.sh` asks the prior image itself, before it replaces any container, whether it accepts the exact current revision. Without that answer, or without a recorded schema pin, it refuses automatic downgrade and fails loudly for roll-forward.
 - **Known limitation (first administrator recovery):** `python scripts/manage.py reissue-first-admin` works only on installations initialised with v0.1.2 or later (which record verifiable bootstrap setup evidence). On older installations, the command refuses with: "No unique pending first administrator with verifiable setup evidence. Use the original setup link if it still works. Otherwise ask the installation owner for verified recovery before upgrading."

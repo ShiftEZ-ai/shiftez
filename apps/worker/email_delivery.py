@@ -17,10 +17,12 @@ from sqlalchemy import select, text, update
 
 from apps.api import models as m
 from apps.api.auth import current_roles, roles_of
-from apps.api.db import DatabaseWriteTimeout, bind_organisation, transaction
+from apps.api.db import DatabaseWriteTimeout, bind_organisation, organisation_engine, transaction
 from apps.api.errors import Problem
 from apps.api.services import pwa, announcements, audiences, email_audiences, email_messages, event_delivery, mailboxes, published_cover_alerts
+from apps.api.services.email_settings import sender_allowed
 from apps.api.services.independence import today
+from apps.api.services.organisation_pause import not_paused
 from apps.api.settings import env_alias, int_env_alias, secret_from_env_alias
 from packages.contracts import schemas as s
 from packages.contracts.notification_audiences import TIMED_DUTY_UNCONFIRMED
@@ -29,7 +31,8 @@ from .failure_logging import failure_code
 
 log = logging.getLogger("rota.worker.email")
 
-# Outbox ids of emails a provider accepted while their row could not say so yet: the next try records that and sends nothing.
+# This process-local marker closes the provider-accepted/row-commit window while the worker stays alive. A crash in that
+# window can still duplicate delivery because these providers offer no idempotency key, so the limit is explicit here.
 _ACCEPTED: set[str] = set()
 FAULT_ATTEMPTS = 5  # as for an inbox event (worker dispatch_batch); an email's own limit may be what cannot be read
 
@@ -95,7 +98,8 @@ def _pending(row, receipt, parent):
     return receipt.acknowledged_at is None if row.importance == "must_acknowledge" else receipt.read_at is None
 
 
-def _queue_recipient(db, parent, source, mode, sender_id, identity, address, *, receipt=None):
+def _queue_recipient(db, parent, source, mode, sender_id, identity, person, account, *, receipt=None):
+    address = email_messages._address(identity, person, account)
     occurrence_id = source.id if isinstance(source, m.EventOccurrence) else None
     suffix = receipt.id if receipt else f"person:{identity.person_id}:{occurrence_id or ''}"
     child = m.Outbox(department_id=parent.department_id, event_key=f"email:{parent.id}:{suffix}",
@@ -105,7 +109,7 @@ def _queue_recipient(db, parent, source, mode, sender_id, identity, address, *, 
     db.flush()
     db.add(m.EmailDelivery(department_id=parent.department_id, outbox_id=child.id,
         source_outbox_id=parent.id, receipt_id=receipt.id if receipt else None, identity_id=identity.id,
-        person_id=identity.person_id, event_occurrence_id=occurrence_id,
+        person_id=person.id if person else None, event_occurrence_id=occurrence_id,
         sender_identity_id=sender_id, sender_mode=mode, address=address,
         state="queued" if address else "failed", error_code=None if address else "EMAIL_ADDRESS_MISSING"))
     if not address:
@@ -138,6 +142,7 @@ def queue(db, parent):
     count = 0
     policy = pwa.policy(db, parent.department_id)[0]
     contacts_prefs = None
+    organisation_id = db.get(m.Department, parent.department_id).organisation_id
     for source in sources:
         mode = _choice(source, config)
         is_event = isinstance(source, m.EventOccurrence)
@@ -148,7 +153,7 @@ def queue(db, parent):
         from apps.api.services.notification_audience import filter_people, filter_recipients
         target_ids = filter_recipients(db, parent, target_ids)
         contact_rows = list(db.execute(select(m.Identity, m.Person, m.Account).outerjoin(
-            m.Person, m.Person.id == m.Identity.person_id).outerjoin(
+            m.Person, email_messages.linked_person(organisation_id)).outerjoin(
             m.Account, m.Account.identity_id == m.Identity.id).where(m.Identity.id.in_(target_ids)))) if target_ids else []
         contacts_prefs = pwa.preference_rows(db, parent.department_id, target_ids)
         eligible = set()
@@ -169,7 +174,7 @@ def queue(db, parent):
         sender_id = email_messages.sender_identity_id(db, source, parent)
         contacts = query.add_columns(m.Identity, m.Person, m.Account).join(
             m.Identity, m.Identity.id == m.AnnouncementReceipt.identity_id).outerjoin(
-            m.Person, m.Person.id == m.Identity.person_id).outerjoin(
+            m.Person, email_messages.linked_person(organisation_id)).outerjoin(
             m.Account, m.Account.identity_id == m.Identity.id)
         contact_rows = list(db.execute(contacts.where(m.AnnouncementReceipt.identity_id.in_(eligible)))) if eligible else []
         contacts_prefs = pwa.preference_rows(db, parent.department_id, eligible)
@@ -183,7 +188,7 @@ def queue(db, parent):
             if receipt.id in done or not _pending(row, receipt, parent):
                 continue
             _queue_recipient(db, parent, source, recipient_mode, sender_id, identity,
-                email_messages._address(identity, person, account), receipt=receipt)
+                person, account, receipt=receipt)
             done.add(receipt.id)
             count += 1
         people = {person.id: person for person in email_audiences.extra_people(db, parent.department_id, audience, day)}
@@ -199,7 +204,7 @@ def queue(db, parent):
             if key not in done_people:
                 identity = SimpleNamespace(id=None, person_id=person.id, disabled=False)
                 _queue_recipient(db, parent, source, mode, sender_id, identity,
-                    email_messages._address(identity, person, None))
+                    person, None)
                 done_people.add(key)
                 count += 1
     db.flush()
@@ -212,8 +217,9 @@ def queue_notifications(db, parent):
     config = s.EmailSettings.model_validate(db.get(m.Department, parent.department_id).email_settings)
     if not config.sender_enabled(config.default_sender) or _switches_at_enqueue(db, parent).get(config.default_sender) is not True:
         return 0
+    organisation_id = db.get(m.Department, parent.department_id).organisation_id
     contacts = list(db.execute(select(m.Notification, m.Identity, m.Person, m.Account).join(
-        m.Identity, m.Identity.id == m.Notification.identity_id).outerjoin(m.Person, m.Person.id == m.Identity.person_id)
+        m.Identity, m.Identity.id == m.Notification.identity_id).outerjoin(m.Person, email_messages.linked_person(organisation_id))
         .outerjoin(m.Account, m.Account.identity_id == m.Identity.id).where(m.Notification.outbox_id == parent.id)))
     prefs = pwa.preference_rows(db, parent.department_id, [identity.id for _, identity, _, _ in contacts])
     policy = pwa.policy(db, parent.department_id)[0]
@@ -237,7 +243,7 @@ def queue_notifications(db, parent):
                          payload={'notification_id': note.id, 'event_id': event_id})
         db.add(child); db.flush()
         db.add(m.EmailDelivery(department_id=parent.department_id, outbox_id=child.id, source_outbox_id=parent.id,
-            identity_id=identity.id, person_id=identity.person_id, sender_identity_id=sender_id,
+            identity_id=identity.id, person_id=person.id if person else None, sender_identity_id=sender_id,
             sender_mode=config.default_sender, address=email_messages._address(identity, person, account), state='queued'))
         count += 1
     return count
@@ -268,7 +274,7 @@ def _notification_message(db, child, identity, config, settings):
     generic = pwa.policy(db, child.department_id)[0]['generic_message']
     return build_message(heading=title, details=generic,
         acknowledge_url=settings.public_origin + '/n/' + child.payload['notification_id'],
-        recipients=[email_messages.address_for(db, identity)],
+        recipients=[email_messages.address_for(db, identity, child.department_id)],
         sender=formataddr((config.sender_name, config.sender_address)) if config.default_sender == 'smtp' else None,
         draft=False)
 
@@ -309,6 +315,8 @@ def send_smtp(db, delivery, message, config, settings):
         password = secret_from_env_alias("SMTP_PASSWORD") if config.smtp_username else ""
         if config.smtp_username and not password:
             raise DeliveryError("SMTP_UNCONFIGURED", draft=True)
+        if not sender_allowed(config, settings):
+            raise DeliveryError("SMTP_SENDER_NOT_ALLOWED", draft=True)
         # Deployment credentials must never follow an administrator's relay destination.
         host = env_alias("SMTP_HOST", "") if password else config.smtp_host
         port = int_env_alias("SMTP_PORT", 587) if password else config.smtp_port
@@ -445,7 +453,7 @@ def _sender_available(db, delivery):
 
 
 def _pending_children(department_id):
-    query = select(m.Outbox).where(m.Outbox.kind == "email", m.Outbox.state.in_(["queued", "retry"]),
+    query = select(m.Outbox).where(not_paused(m.Outbox.department_id), m.Outbox.kind == "email", m.Outbox.state.in_(["queued", "retry"]),
         m.Outbox.next_attempt_at <= m.now())
     if department_id is not None:
         query = query.where(m.Outbox.department_id == department_id)
@@ -459,27 +467,33 @@ def dispatch_one(engine, settings, department_id):
     try:
         departments = _dispatch_one(engine, settings, department_id, taken)
     except Exception as exc:
-        for outbox_id in taken:
-            _after_fault(engine, outbox_id, exc)
+        for outbox_id, organisation_id in taken:
+            _after_fault(engine, outbox_id, exc, organisation_id=organisation_id)
         raise
-    _ACCEPTED.difference_update(taken)
+    _ACCEPTED.difference_update(outbox_id for outbox_id, _ in taken)
     return departments
 
 
-def _after_fault(engine, outbox_id, exc):
+def _after_fault(engine, outbox_id, exc, *, organisation_id=None):
     """The transaction of this email was undone, and what it said with it. Say it on its own."""
     accepted = outbox_id in _ACCEPTED
     if not accepted and (isinstance(exc, DatabaseWriteTimeout) or failure_code(exc) == 'DATABASE_UNAVAILABLE'):
         return  # nobody's fault, and nothing was sent
     try:
-        with transaction(engine) as db:
+        recovery_engine = organisation_engine(engine, organisation_id) if organisation_id else engine
+        with transaction(recovery_engine) as db:
             child = db.scalar(select(m.Outbox).where(m.Outbox.id == outbox_id, m.Outbox.state.in_(('queued', 'retry')))
                               .with_for_update(skip_locked=not accepted))  # an accepted one must not be forgotten
             if child is not None:
                 bind_organisation(db, db.get(m.Department, child.department_id).organisation_id)
                 delivery = db.scalar(select(m.EmailDelivery).where(m.EmailDelivery.outbox_id == outbox_id))
+                try:
+                    max_attempts = s.EmailSettings.model_validate(
+                        db.get(m.Department, child.department_id).email_settings).max_attempts
+                except Exception:
+                    max_attempts = FAULT_ATTEMPTS
                 child.attempts += 1
-                over = child.attempts >= FAULT_ATTEMPTS
+                over = child.attempts >= max_attempts
                 child.state = 'sent' if accepted else 'failed' if over else 'retry'
                 child.last_error = None if accepted else 'EMAIL_DELIVERY_ERROR'
                 child.next_attempt_at = m.now() + timedelta(seconds=min(3600, 30 * 2 ** child.attempts))
@@ -501,7 +515,8 @@ def _dispatch_one(engine, settings, department_id, taken):
         child = db.scalar(_pending_children(department_id).limit(1).with_for_update(skip_locked=True))
         if child is None:
             return set()
-        taken.append(child.id)
+        department = db.get(m.Department, child.department_id)
+        taken.append((child.id, department.organisation_id))
         if child.payload.get('event_id') not in TIMED_DUTY_UNCONFIRMED:
             return dispatch(db, settings, children=[child])
         delivery = db.scalar(select(m.EmailDelivery).where(m.EmailDelivery.outbox_id == child.id))
@@ -570,7 +585,7 @@ def dispatch(db, settings, limit=200, department_id=None, *, children=None):
                                                identity_ids=identity_ids.get(child.department_id, set()))
                 if identity.id and pwa.channel_setting(db, child.department_id, identity.id, parent.kind, 'email') == 'off':
                     raise DeliveryError('EMAIL_DISABLED')
-            delivery.address = email_messages.address_for(db, identity) or ""
+            delivery.address = email_messages.address_for(db, identity, child.department_id) or ""
             if not delivery.address:
                 raise DeliveryError("EMAIL_ADDRESS_MISSING")
             if not _sender_available(db, delivery):

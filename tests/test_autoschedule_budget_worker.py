@@ -1289,7 +1289,7 @@ def test_a_finished_schedule_outlives_a_database_that_is_away_for_a_moment(budge
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_a_schedule_whose_early_save_always_loses_the_connection_ends_its_run(budget_h, monkeypatch):
-    """The database answers everybody else: three tries, not the whole lease (issue 4750). The heartbeat goes on meanwhile."""
+    """The database answers everybody else: three tries, not the whole lease (issue 4750)."""
     from sqlalchemy.exc import OperationalError
     h, engine = budget_h, budget_h.app.state.engine
     job_id, _, _ = _finishing_run(h, monkeypatch)

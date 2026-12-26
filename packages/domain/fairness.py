@@ -1261,12 +1261,13 @@ def planned(data, policy, who=None, partners=None):
                for start, end in [goal_period(data, policy, pid)]}
     partner_tree = rule.get('partners')
     values, pairs, days = defaultdict(float), defaultdict(float), defaultdict(set)
+    focus, partners = set(data['focus_ids']), set(partners or ())
+    closure_policies = active_absence_closure_policies(data)
     shared_leads = None
     if rule['metric'] == 'lead_turns':
         from . import leadership
-        shared_leads = leadership.lead_turn_pairs(data)
-    focus, partners = set(data['focus_ids']), set(partners or ())
-    closure_policies = active_absence_closure_policies(data)
+        shared_leads = leadership.lead_turn_pairs(data, [
+            shift for shift in data['shifts'] if counts_in_workload_targets(data, shift, policies=closure_policies)])
     metric = rule['metric']
     for shift in data['shifts']:
         data.get('_check_budget', lambda: None)()

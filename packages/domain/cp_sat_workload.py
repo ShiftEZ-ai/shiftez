@@ -278,6 +278,11 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                     e['policy_id'] == policy['id'] and e['person_id'] == pid for e in data['exceptions'])
                 context_days = {day: any(fixed_context(row) for row in rows)
                                 for day, rows in groups.items()}
+                # Validation reports a run from its first day, so rota work kept earlier in it counts too.
+                kept_runs = {}
+                for day in days:
+                    kept_runs[day] = kept(day_terms[day]) and (
+                        kept(focal_terms[day]) or kept_runs.get(day - timedelta(days=1), False))
                 if policy['definition']['severity'] == 'mandatory' and not has_exceptions and not extension:
                     # A run longer than the maximum that touches rota work always contains maximum+1
                     # consecutive worked days with rota work among them, and vice versa: one sliding
@@ -285,11 +290,6 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                     # do not count, so a window runs on over them until new work ends their excuse.
                     k = rule['maximum']
                     focal_ids = {id(row) for row in focal}  # by row: all fixed work shares one constant literal
-                    # Validation reports a run from its first day, so rota work kept earlier in it counts too.
-                    kept_runs = {}
-                    for day in days:
-                        kept_runs[day] = kept(day_terms[day]) and (
-                            kept(focal_terms[day]) or kept_runs.get(day - timedelta(days=1), False))
                     for window in consecutive_windows(days, ended, k):
                         focal_here = [x for day in window for x in focal_terms[day]]
                         if not focal_here:
@@ -308,9 +308,14 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                             constraint.only_enforce_if(either(focal_here))
                     continue
                 previous_run, previous_focus, previous_ordinary, previous_excused = 0, 0, 0, 0
+                stays = {}  # day: (days, ordinary days, excused days) of the run up to it that kept work alone makes
                 for i, day in enumerate(days):
                     if not i or day - days[i - 1] != timedelta(days=1):
                         previous_run, previous_focus, previous_ordinary, previous_excused = 0, 0, 0, 0
+                    if kept(day_terms[day]):
+                        run, plain, reasoned = stays.get(day - timedelta(days=1), (0, 0, 0))
+                        stays[day] = (run + 1, plain + kept([row[4] for row in groups[day] if not row[1]['overtime']]),
+                                      reasoned + (day in ended))
                     length = model.new_int_var(0, len(days), 'consecutive_days')
                     model.add(length == previous_run + 1).only_enforce_if(worked[day])
                     model.add(length == 0).only_enforce_if(worked[day].Not())
@@ -335,6 +340,14 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                         model.add(excused_length == 0).only_enforce_if(worked[day].Not())
                         unexcused = counted - excused_length
                         previous_excused = excused_length
+                    # A run that kept work alone makes too long stays as it is: report-only, but never a day longer and
+                    # never with more ordinary days. Every other run has the limit itself.
+                    limit, kept_length = rule['maximum'], None
+                    if policy['definition']['severity'] == 'mandatory' and kept_runs[day]:
+                        run, plain, reasoned = stays[day]
+                        made = consecutive_day_count(rule, run, plain) - reasoned
+                        if made > limit:
+                            limit, kept_length = made, run
                     current_focus = either([previous_focus] + focal_terms[day])
                     focused_run = model.new_bool_var('focused_run')
                     model.add_min_equality(focused_run, [worked[day], current_focus])
@@ -350,7 +363,10 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                             model.add(length == n).only_enforce_if(exact)
                             model.add(length != n).only_enforce_if(exact.Not())
                             if policy['definition']['severity'] == 'mandatory':
-                                model.add(unexcused <= rule['maximum']).with_name(focal_name()).only_enforce_if([exact, focused_run])
+                                model.add(unexcused <= (limit if n == kept_length else rule['maximum'])
+                                          ).with_name(focal_name()).only_enforce_if([exact, focused_run])
+                                if extension and n == kept_length:
+                                    model.add(ordinary_length <= plain).with_name(focal_name()).only_enforce_if([exact, focused_run])
                             elif extension:
                                 excess = soft_excess(counted, rule['maximum'], [exact, focused_run], len(days), 'consecutive_preference')
                                 penalise(excess, policy, min(3, max(1, len(days) - rule['maximum'])), len(days))
@@ -360,7 +376,10 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                                 penalise((n - rule['maximum']) * violation, policy,
                                     min(3, max(1, len(days) - rule['maximum'])), len(days))
                     elif policy['definition']['severity'] == 'mandatory':
-                        model.add(unexcused <= rule['maximum']).with_name(focal_name()).only_enforce_if(focused_run)
+                        model.add(unexcused <= limit).with_name(focal_name()).only_enforce_if(focused_run)
+                        if kept_length is not None:
+                            model.add(length <= kept_length).with_name(focal_name()).only_enforce_if(focused_run)
+                            model.add(ordinary_length <= plain).with_name(focal_name()).only_enforce_if(focused_run)
                     else:
                         excess = soft_excess(counted, rule['maximum'], [focused_run], len(days), 'consecutive_preference')
                         # Excess days along a run; three days over is the worst plausible value.

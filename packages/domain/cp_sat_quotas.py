@@ -119,7 +119,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             and (not category_scope_ids(scope) or m['category_id'] in category_scope_ids(scope))]
         terms, intervals, priority_terms, session_ids = [], [], [], set()
         context_terms = []
-        weekends = defaultdict(list)
+        weekends, kept_weekends = defaultdict(list), []
         context_hours = []
         # A restricted repair or round comparison cannot establish capacity for the full run.
         check_shortfall = (structural_shortfalls is not None and data.get('_minimum_repair_people') is None
@@ -203,6 +203,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             if any(sid not in editable and hasattr(x, 'domain') and x.domain.min() == x.domain.max() == 1
                    for (sid, _), x in covered):
                 context_terms.append(Fraction(1))
+                kept_weekends.append(covered)
             if target_group:
                 priority_terms.append((Fraction(1), worked, covered))
         # Hours are a union, including overlapping protected historical duties.
@@ -271,8 +272,13 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             # that fact for reporting, while keeping the maximum binding for
             # any new contribution from the editable sessions.
             bound = max(upper, context_actual) if row['comparison'] == 'maximum' else upper
-            constraint = model.add(actual >= lower if row['comparison'] == 'minimum' else actual <= bound).with_name(
-                policy_name(policy, data=data, row=row, person_ids=[pid], session_ids=session_ids))
+            name = policy_name(policy, data=data, row=row, person_ids=[pid], session_ids=session_ids)
+            constraint = model.add(actual >= lower if row['comparison'] == 'minimum' else actual <= bound).with_name(name)
+            if row['comparison'] == 'maximum' and context_actual > upper:
+                # A second duty on a weekend worked already adds no weekend, so the bound allows it, but it would join a
+                # breach that was there before: that breach stays as it is, and the duty goes to somebody else.
+                for x in {id(x): x for covered in kept_weekends for _, x in covered if x.domain.min() < x.domain.max()}.values():
+                    model.add(x == 0).with_name(name)
             # An unrelated kept conflict must not turn an impossible selected-window minimum into a proposal.
             if strict_minima is not None and row['comparison'] == 'minimum' and any(
                     overlaps(a, b, lo, hi) for lo, hi in selected_intervals):

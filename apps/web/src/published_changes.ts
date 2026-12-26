@@ -441,13 +441,14 @@ export function changedSessions(diff:ChangeDiff|null|undefined,h:{zone:string;na
   return el('section',{class:'span-2 pc-diff','aria-label':'What changes'},el('div',{class:'decide-head'},el('h3',{},'What changes'),badge(n===rows.length?plural(n,'change'):`${plural(n,'change')} · ${plural(rows.length,'session')}`,'neutral')),
     allRows(rows.map(({before,after,changes})=>()=>{const s=(after||before)!;
       const was=people(before),now=people(after),gone=was.filter(x=>!now.includes(x)),came=now.filter(x=>!was.includes(x));
-      const what=!before?'Added session':!after||after.cancelled||after.closed&&!before.closed?'Closes the session':gone.length||came.length?`${gone.join(', ')||'Open place'} → ${came.join(', ')||'open place'}`:'Changed';
+      // Who supervises somebody who joins the session, or whose supervisor changed: the approver decides the pair too.
+      const led=(row?:Row|null)=>new Map(((row?.participants||[]) as Row[]).map(p=>[String(p.person_id),String(p.supervisor_person_id||'')])),had=led(before),
+        links=after&&!after.cancelled?[...led(after)].filter(([id,now])=>!!before&&(had.has(id)?had.get(id)!==now:!!now)).map(([id,now])=>now
+          ?`${h.name(id)}: supervised by ${h.name(now)}${had.get(id)?`, was ${h.name(had.get(id)!)}`:''}`:`${h.name(id)}: no named supervisor, was ${h.name(had.get(id)!)}`):[];
+      const what=!before?'Added session':!after||after.cancelled||after.closed&&!before.closed?'Closes the session':gone.length||came.length?`${gone.join(', ')||'Open place'} → ${came.join(', ')||'open place'}`:links.length?'Supervision changed':'Changed';
       // Why, as the coordinator gave it (Sick, Leave…), beside who left, as the change list says it.
       const why=[...new Set((changes||[]).map(c=>absenceWords(c.absence_reason)).filter(Boolean))].join(', ').toLowerCase();
-      // Whoever comes, or gets another supervisor, with the name: the approver decides about that person too.
-      const seats=(after&&!after.cancelled?after.participants||[]:[]) as Row[],named=before?seats.filter(p=>p.supervisor_person_id&&!((before.participants||[]) as Row[]).some(b=>
-        b.person_id===p.person_id&&b.supervisor_person_id===p.supervisor_person_id)).map(p=>`${h.name(String(p.person_id))} supervised by ${h.name(String(p.supervisor_person_id))}`):[];
-      return el('li',{},needText([what,named.length?` · ${named.join(', ')}`:'',why?el('span',{class:'muted'},` · ${why}`):''],`${sessionWhen(s,h.zone)} · ${String(s.type_snapshot?.name||'Session')} · ${h.place(s)}`));}),LIMIT,'home-needs-list pc-changes'));
+      return el('li',{},needText([what,why?el('span',{class:'muted'},` · ${why}`):'',...links.map(words=>el('span',{class:'muted'},` · ${words}`))],`${sessionWhen(s,h.zone)} · ${String(s.type_snapshot?.name||'Session')} · ${h.place(s)}`));}),LIMIT,'home-needs-list pc-changes'));
 }
 /** One change's state: Not sent, Returned (SW-06), or Waiting / approved. */
 const changeBadge=(c:PublishedChange,waiting='Waiting for approval')=>c.status==='draft'?badge('Not sent','draft'):c.returned?badge('Returned','warn')

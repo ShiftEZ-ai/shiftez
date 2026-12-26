@@ -106,8 +106,8 @@ console.log(JSON.stringify([
     out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=15)
     assert out.returncode == 0, out.stderr
     came, another, same = json.loads(out.stdout)
-    assert 'P → T · T supervised by S' in came
-    assert 'T supervised by R' in another
+    assert 'P → T · T: supervised by S' in came
+    assert 'Supervision changed · T: supervised by R, was S' in another
     assert 'P → Q' in same and 'supervised' not in same
 
 

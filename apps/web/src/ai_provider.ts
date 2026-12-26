@@ -29,7 +29,7 @@ export async function aiProviderPage(target:HTMLElement,zone:string,host:Setting
   /** Why a provider cannot be tested now (the server refuses the same), said before the press. */
   const held=(p:api.AiProviderProfileRecord)=>!s.enabled?'Turn on Read rota files with AI first.':!p.enabled?'Turn this provider on first.':!p.key_set?'Save its API key first.':'';
   const hold=(b:HTMLButtonElement,why:string)=>why?notYet(b,why):b;
-  const number=(n:number)=>n.toLocaleString('en-GB');
+  const number=(n:number)=>n.toLocaleString();
   function draw(){
     const rows=s.profiles.map(p=>[
       el('span',{class:'ai-name'},el('strong',{},p.name),p.is_default?badge('Default','draft'):null,p.enabled?null:badge('Off','neutral'),el('span',{class:'mono muted'},p.model)),

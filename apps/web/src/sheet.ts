@@ -275,7 +275,7 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
     const scroll=el('div',{class:'table-scroll sheet-scroll'},grid);
     root.replaceChildren(cellbar,scroll,
       ...(rest>0?[el('div',{class:'dt-more-row'},button(`Show ${Math.min(rest,PAGE)} more`,()=>{shownRows.set(o.table,limit()+PAGE);const at={...cur};draw();move(at.r,at.c);},'',{class:'link-button'}),
-        el('span',{class:'muted'},` · ${rest.toLocaleString('en')} more ${rest===1?'row':'rows'}`))]:[]),stageBar,
+        el('span',{class:'muted'},` · ${rest.toLocaleString()} more ${rest===1?'row':'rows'}`))]:[]),stageBar,
       ...(ownFooter&&!ownFooter.closest('.app-footer')?[ownFooter]:[]));
     cur={r:Math.min(cur.r,n-1),c:Math.min(cur.c,cols.length-1)};anchor={...cur};fillPick=null;rangePick=null;marked=new Set();
     paint(false);paintStage();
@@ -603,7 +603,7 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
       {label:'All permissions',filters:{status:[]}},
     ]:undefined;
     // The sheet holds up to 5,000 rows of a type: past that it says so (filter or choose a day to narrow).
-    const capped=total>rows.length?note(`Showing the first ${rows.length.toLocaleString('en')} of ${total.toLocaleString('en')} ${noun[1]}. Filter or choose an As of day to narrow; Paste from Excel matches only these.`,'warning'):null;
+    const capped=total>rows.length?note(`Showing the first ${rows.length.toLocaleString()} of ${total.toLocaleString()} ${noun[1]}. Filter or choose an As of day to narrow; Paste from Excel matches only these.`,'warning'):null;
     host.replaceChildren(...(capped?[capped]:[]),dataTable<SheetRow>({id:'bulk-editor-'+key,collection:key,noun,rows:tableRows,rowId:r=>r.id,columns,
       rowLabel:titleOf,searchLabel:'Search rows',searchPlaceholder:'Search rows',
       ...(views?{views}:{}),
@@ -631,7 +631,7 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
         for(let i=types.length-1;i>=0;i--)if(!r.collections[types[i].key]&&types[i].key!==editorType)types.splice(i,1);}
       catch(e){countsRead=null;if(sessionChanged(e))return;}
       if(!b.isConnected)return;
-      const choices=groups.flatMap(g=>types.filter(t=>groupOf(t.key)===g).map(t=>({value:t.key,label:t.label,group:g,hint:counts.get(t.key)?.toLocaleString('en')})));
+      const choices=groups.flatMap(g=>types.filter(t=>groupOf(t.key)===g).map(t=>({value:t.key,label:t.label,group:g,hint:counts.get(t.key)?.toLocaleString()})));
       openPicker(b,b.parentElement!,{label:'Record types',choices,multiple:false,selected:new Set([editorType]),recentKey:'bulk-editor-types',
         footer:'From the shared record definitions — new types appear here on their own.',
         onPick:key=>{if(key===editorType)return;editorType=key;try{localStorage.setItem(LAST_TYPE,key);}catch{/* not kept */}asOf=tableAsOf('bulk-editor-'+key);void load();}});});

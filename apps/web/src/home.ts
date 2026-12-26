@@ -2,7 +2,7 @@ import {workspaceForm} from './openers.js';
 import {eventsCode} from './page_code.js';
 import {brand} from './brand.js';
 import {skeleton,swapWhen,sizeMounted,observeSize,SLOW_AFTER} from './loading.js';
-import {needRow,factLine,nameWords,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,unlinkedEmpty,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,moreWords,withIcon,colourOf,type Child,type BadgeTone,type Tone,needText,needCount,CAPABILITY,PUBLICATION_READERS,showDialog,departmentToday,phoneQuery} from './dom.js';
+import {needRow,factLine,nameWords,bidi,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,unlinkedEmpty,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,moreWords,withIcon,colourOf,type Child,type BadgeTone,type Tone,needText,needCount,CAPABILITY,PUBLICATION_READERS,showDialog,departmentToday,phoneQuery} from './dom.js';
 import {refused,ROLE_REFUSED,alive,readFailed,failedNote,errorWords} from './dom.js';  // a refused read is the role's (maintenance)
 import {couldntLoad,keepFocus,closeOrphanPopover} from './dom.js';  // couldntLoad: a failed read's words (DL-045)
 import {rotaOutdated,statusLabel} from './dom.js';  // one rota verdict
@@ -284,9 +284,9 @@ function greet(ctx:Context){
   const words=nameWords(String(me.display_name||'')),first=[words.given[0]||words.family].filter(n=>/^\p{Lu}\p{L}*$/u.test(n)||/^[؀-ۿ]+$/.test(n))[0]||'';
   const title=document.querySelector('.topbar .page-title');
   if(!title)return;
-  title.querySelector('h1')!.textContent=`Good ${hour<12?'morning':hour<18?'afternoon':'evening'}${first?', '+first:''}`;
+  title.querySelector('h1')!.replaceChildren(`Good ${hour<12?'morning':hour<18?'afternoon':'evening'}`,...(first?[', ',bidi(first)]:[]));
   title.querySelector('.page-info')?.remove();title.querySelector('.page-sub')?.remove();
-  title.append(el('span',{class:'page-sub'},new Intl.DateTimeFormat('en-GB',{weekday:'long',day:'numeric',month:'long',timeZone:zone}).format(now)+' · '+me.department.name));
+  title.append(el('span',{class:'page-sub'},new Intl.DateTimeFormat(undefined,{weekday:'long',day:'numeric',month:'long',timeZone:zone}).format(now)+' · ',bidi(me.department.name)));
 }
 
 /** Setup progress for those permitted to perform its next step (UX review H-02): each step in setupSteps carries `go`

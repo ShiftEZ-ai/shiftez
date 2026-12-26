@@ -13,9 +13,9 @@ const LIMITS=Object.keys(PLAN_LIMITS) as Limit[];
 const WARN_DAYS=7,DAY=86_400_000;
 const EVERY={month:'a month',year:'a year'} as const;
 
-const digits=(currency:string)=>new Intl.NumberFormat('en-GB',{style:'currency',currency}).resolvedOptions().maximumFractionDigits??2;
+const digits=(currency:string)=>new Intl.NumberFormat(undefined,{style:'currency',currency}).resolvedOptions().maximumFractionDigits??2;
 /** "SAR 1,250.00": the code, never a symbol that several currencies share. */
-export const money=(minor:number,currency:string)=>new Intl.NumberFormat('en-GB',{style:'currency',currency,currencyDisplay:'code'}).format(minor/10**digits(currency)).replace(/\u00a0/g,' ');
+export const money=(minor:number,currency:string)=>new Intl.NumberFormat(undefined,{style:'currency',currency,currencyDisplay:'code'}).format(minor/10**digits(currency)).replace(/\u00a0/g,' ');
 /** "SAR 500.00 a month + SAR 15.00 for each active person". */
 export function priceWords(t:PlanTerms):string{
   const person=t.person_price_minor||0;
@@ -25,13 +25,13 @@ export function priceWords(t:PlanTerms):string{
 }
 /** What a period costs with this many active people. */
 export const priceFor=(t:PlanTerms,people:number)=>t.price_minor+(t.person_price_minor||0)*people;
-const limitWords=(t:PlanTerms,key:Limit)=>t.limits?.[key]==null?'No limit':t.limits[key].toLocaleString('en-GB');
+const limitWords=(t:PlanTerms,key:Limit)=>t.limits?.[key]==null?'No limit':t.limits[key].toLocaleString();
 const daysTo=(day:string,today:string)=>Math.round((Date.parse(day)-Date.parse(today))/DAY);
 
 const STATUS:Record<BillingOverview['status'],[string,'ok'|'info'|'err'|'neutral']>={none:['No plan','neutral'],trial:['Trial','info'],trial_ended:['Trial ended','err'],active:['Active','ok'],ended:['Ended','err']};
 
 function useRow(label:string,used:number,limit:number|null):HTMLElement{
-  const words=limit===null?used.toLocaleString('en-GB'):`${used.toLocaleString('en-GB')} of ${limit.toLocaleString('en-GB')}`;
+  const words=limit===null?used.toLocaleString():`${used.toLocaleString()} of ${limit.toLocaleString()}`;
   return el('div',{class:'plan-use'},el('span',{},label),el('strong',{},words),
     limit===null?null:el('progress',{max:limit,value:Math.min(used,limit),'aria-label':`${label}: ${words}`,class:used>=limit?'full':''}));
 }

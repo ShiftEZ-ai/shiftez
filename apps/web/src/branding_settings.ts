@@ -14,7 +14,7 @@ import {BRANDING_IMAGE_FORMATS,BRANDING_IMAGE_LIMITS,ROLE_WITH_ARTICLE,type Bran
 // The image types and limits POST /api/admin/branding/images accepts (its contract): checked here first, so a file it
 // would refuse is never read into a preview or sent.
 const IMAGE_TYPES=Object.keys(BRANDING_IMAGE_FORMATS),MB=1024*1024;
-const imageProblem=`Use a ${new Intl.ListFormat('en',{type:'disjunction'}).format(Object.values(BRANDING_IMAGE_FORMATS))} image of at most ${BRANDING_IMAGE_LIMITS.file_bytes/MB} MB and ${BRANDING_IMAGE_LIMITS.image_pixels/1e6} million pixels.`;
+const imageProblem=`Use a ${new Intl.ListFormat(undefined,{type:'disjunction'}).format(Object.values(BRANDING_IMAGE_FORMATS))} image of at most ${(BRANDING_IMAGE_LIMITS.file_bytes/MB).toLocaleString()} MB and ${(BRANDING_IMAGE_LIMITS.image_pixels/1e6).toLocaleString()} million pixels.`;
 type Logo='emblem'|'wordmark';
 const SECTION='Name and logo';
 const LOGOS:[Logo,string][]=[['emblem',SETTINGS.branding.emblem.label],['wordmark',SETTINGS.branding.wordmark.label]];

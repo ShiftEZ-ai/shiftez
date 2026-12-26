@@ -8,7 +8,7 @@ export const DETAILS:{value:Detail;label:string}[]=LOCK_SCREEN_CHOICES;
 /** The inbox's unread count in words, the one source for the bell (its number, name and tooltip) and the inbox's own
  *  counts: the server's unread total (the pulse's `unread`, the list's `unread_total`), never the rows one page holds
  *  (maintenance: the bell said 525 while the first page of 100 said 100). */
-export const unreadCount=(n:number)=>({text:n>99?'99+':String(n),label:n?`${n.toLocaleString('en-GB')} unread`:'All caught up'});
+export const unreadCount=(n:number)=>({text:n>99?'99+':String(n),label:n?`${n.toLocaleString()} unread`:'All caught up'});
 const MAX_ANNOUNCED_IDS=500;
 export function freshInboxAlerts():InboxAlertState{
   return {seen:null,toasted:null,readSeq:0,settledSeq:0,announced:new Set()};

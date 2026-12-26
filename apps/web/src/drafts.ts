@@ -7,7 +7,7 @@
  *  - Merge into rota… previews a three-way merge (base, rota now, draft) and applies the chosen changes at once
  *    (`workspace.merge.preview` / `workspace.merge.apply`, P2-BE). Merging shares the draft and archives it. Both run as
  *    worker jobs (PERF-5): waited for in the panel, cancelled with job.cancel; a failed one keeps the draft and choices. */
-import {el,icon,button,badge,note,plural,notify,confirmAction,rolePlural,reportError,type Child,needText,needCount,needRow} from './dom.js';import {get,background,command,sessionChanged,onSessionChange,onSessionReset,awaitJob,ApiError,stepSaveBlock,beginSaveHold,UNCONFIRMED_MESSAGE} from './api.js';
+import {el,icon,button,badge,note,plural,notify,confirmAction,isolate,rolePlural,reportError,type Child,needText,needCount,needRow} from './dom.js';import {get,background,command,sessionChanged,onSessionChange,onSessionReset,awaitJob,ApiError,stepSaveBlock,beginSaveHold,UNCONFIRMED_MESSAGE} from './api.js';
 import {elapsed,working} from './loading.js';
 import {dockPanel,closeDock} from './side_panel.js';
 import {outcome,tile,change} from './autoschedule_result.js';
@@ -26,18 +26,18 @@ export async function newPrivateDraft(source:Row,mine:Row[]):Promise<Row>{
   const base=String(source.name).replace(/ · draft \d+$/,''),n=mine.filter(x=>String(x.name).startsWith(base+' · draft ')).length+1;
   const r=await command<{workspace:Row}>('workspace.create',{name:`${base} · draft ${n}`,starts_on:source.starts_on,ends_on:source.ends_on,
     visibility:'private',purpose:'sandbox',fork_from:{workspace_id:source.id,revision:source.revision}});
-  notify(`${r.workspace.name} created. Only you can see it.`);
+  notify(`${isolate(r.workspace.name)} created. Only you can see it.`);
   return r.workspace;
 }
 /** Share with schedulers… (D18): who will see it, said before; one-way, so the button is armed. */
 export function shareDraft(w:Row,done:()=>unknown){
-  const who=new Intl.ListFormat('en').format(CAPABILITIES['planning.read'].map(r=>rolePlural(r).toLowerCase()));
-  confirmAction(`Share ${w.name}`,'',async reason=>{await command('workspace.share',{reason},w.id,w.revision);notify(`${w.name} is shared. Planners can view and copy it.`);await done();},
+  const who=new Intl.ListFormat(undefined).format(CAPABILITIES['planning.read'].map(r=>rolePlural(r).toLowerCase()));
+  confirmAction(`Share ${isolate(w.name)}`,'',async reason=>{await command('workspace.share',{reason},w.id,w.revision);notify(`${isolate(w.name)} is shared. Planners can view and copy it.`);await done();},
     'Share',el('p',{class:'span-2'},`${who.replace(/^./,c=>c.toUpperCase())} can view it and copy it. Only you can change it. A shared draft can’t be made private again.`),true,true);
 }
 /** Make this the rota (maintenance workspace.designate): a configured Rota Coordinator makes a shared draft the period's rota. */
 export function designateDraft(w:Row,done:()=>unknown){
-  confirmAction(`Make ${w.name} the rota`,'',async reason=>{await command('workspace.designate',{reason},w.id,w.revision);notify(`${w.name} is now the rota for its period.`);await done();},
+  confirmAction(`Make ${isolate(w.name)} the rota`,'',async reason=>{await command('workspace.designate',{reason},w.id,w.revision);notify(`${isolate(w.name)} is now the rota for its period.`);await done();},
     'Make it the rota',el('p',{class:'span-2'},'Every scheduling group edits its own people in it. Other drafts stay as they are.'));
 }
 let coordinators:Promise<string[]>|null=null;
@@ -121,7 +121,7 @@ export async function mergePanel(w:Row,h:MergeHooks,kept=new Map<string,Choice>(
   // A new preview reads the rota as it is now: a failed merge may mean the rota moved on since this page read it.
   // Only its revision is asked for, so the summary's small view is enough.
   const again=async(choices:Map<string,Choice>)=>{const now=await get<WorkerSummary>(`/api/workspaces/${h.rota.id}/summary?view=worker`);await mergePanel(w,{...h,rota:{...h.rota,revision:now.revision}},choices);};
-  dockPanel({key:'merge',className:'merge-panel',title:'Merge into rota',sub:`${w.name} → ${h.rota.name}`,width:480,build:({body,close})=>{
+  dockPanel({key:'merge',className:'merge-panel',title:'Merge into rota',sub:`${isolate(w.name)} → ${isolate(h.rota.name)}`,width:480,build:({body,close})=>{
     body.append(working('Checking your changes against the rota…'));
     mergeJob<{merge:MergePreview}>('workspace.merge.preview',{source_workspace_id:w.id,reason:'Preview merge into the rota'},h.rota,h.rota.revision,line=>body.replaceChildren(line),()=>!body.isConnected)
       .then(r=>{if(r)draw(r.merge);},e=>{if(sessionChanged(e))return;body.replaceChildren(note((e as Error).message,'error',e),el('div',{class:'actions'},button('Try again',()=>again(kept),'secondary small')));});
@@ -186,7 +186,7 @@ export async function mergePanel(w:Row,h:MergeHooks,kept=new Map<string,Choice>(
           // Its panel closed meanwhile, the person stays where they are: that page only reads again (`replayed`).
           const open=body.isConnected;
           window.dispatchEvent(new CustomEvent('rota-saved',{detail:{kind:'workspace.merge.apply',payload,result,replayed:!open}}));
-          if(open)closeDock();notify(`${plural(merging(),'change')} merged into ${h.rota.name}. ${w.name} is archived.`);if(open)await h.done(h.rota.id);}
+          if(open)closeDock();notify(`${plural(merging(),'change')} merged into ${isolate(h.rota.name)}. ${isolate(w.name)} is archived.`);if(open)await h.done(h.rota.id);}
         catch(e){
           if(!body.isConnected){if((e as ApiError).code==='CANCELLED')notify((e as Error).message,'info');else notify((e as Error).message,'error',undefined,e);return;}
           label();dismiss.hidden=false;slot.replaceChildren(UNDO);

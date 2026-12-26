@@ -5860,6 +5860,8 @@ class WorkerSummary(Schema):
     revision: int
     worker_liveness: WorkerLiveness
     worker_heartbeat_max_age_seconds: int = Field(ge=1, le=86400, strict=True)
+    # A check of this rota waits or runs: a page that may not read its jobs asks here whether an answer is still to come.
+    checking: bool = False
 
 
 class RotaSummary(Schema):

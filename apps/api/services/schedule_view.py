@@ -314,7 +314,9 @@ def _people_on(check):
 
 
 def _source_facts(db, sources, zone, former):
-    """{source id: (sessions, their people, stored check)}, read in the same statements however many sources there are."""
+    """{source id: (sessions, their people, stored check, the inputs in force if it waits for a new check)}, read in the
+    same statements however many sources there are."""
+    from packages.domain.coverage import COUNTED_SESSIONS, PENDING_ASSIGNMENT_COVERAGE
     if not sources:
         return {}
     S, A, P, W = m.Shift, m.Assignment, m.Publication, m.Workspace
@@ -324,7 +326,7 @@ def _source_facts(db, sources, zone, former):
                      for kind, row in sources)), S.cancelled.is_(False))
     projection = or_(*(S.series_snapshot['definition'][key].as_boolean().is_(True)
                        for key in ('usual_assignees_fixed', 'close_when_all_usual_unavailable'))).label('project')
-    facts = {ident: ([], [], {}) for ident in owner.values()}
+    facts = {ident: ([], [], {}, []) for ident in owner.values()}
     for r in db.execute(select(S.id, S.workspace_id, S.start, S.end, S.assignment_type_id,
             S.type_snapshot['name'].as_string().label('name'),
             S.type_snapshot['short_code'].as_string().label('short_code'),
@@ -337,11 +339,21 @@ def _source_facts(db, sources, zone, former):
     # The rest of a stored check (its Fix list, score and rule receipts) is large and is not read here. Rewording for
     # somebody who left looks at the names in all of it, so such a check is read whole.
     reworded = {ident: former[ident] for ident in published if former.get(ident)}
-    for model, idents in ((P, [i for i in published if i not in reworded]), (W, [row.id for kind, row in sources if kind != 'published'])):
+    # Only a draft's check can wait for a newer one: what it says of that is read with it (`summary`).
+    held = ('coverage', 'findings')
+    for model, idents, keys in ((P, [i for i in published if i not in reworded], held),
+                                (W, [row.id for kind, row in sources if kind != 'published'],
+                                 (*held, 'stale_shift_ids', PENDING_ASSIGNMENT_COVERAGE, COUNTED_SESSIONS))):
         if idents:
-            for ident, *parts in db.execute(select(model.id, model.validation['coverage'], model.validation['findings'])
-                                            .where(model.id.in_(idents))):
-                facts[ident][2].update((key, part) for key, part in zip(('coverage', 'findings'), parts) if part is not None)
+            for ident, *parts in db.execute(select(model.id, *(model.validation[key] for key in keys)).where(model.id.in_(idents))):
+                facts[ident][2].update((key, part) for key, part in zip(keys, parts) if part is not None)
+    if any(check.get('stale_shift_ids') for _, _, check, _ in facts.values()):
+        # The inputs in force, for every waiting draft at once: what an edit counted holds only while they do.
+        for ident, *inputs in db.execute(select(W.id, m.Organisation.input_revision, m.Organisation.availability_revision)
+                .join(m.Department, m.Department.id == W.department_id)
+                .join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
+                .where(W.id.in_([ident for ident, fact in facts.items() if fact[2].get('stale_shift_ids')]))):
+            facts[ident][3].extend(inputs)
     if reworded:
         for ident, check in former_staff.publication_checks(db, reworded, gone=reworded).items():
             facts[ident][2].update(check or {})
@@ -351,8 +363,8 @@ def _source_facts(db, sources, zone, former):
 def summary(db, kind, row, zone, facts):
     """One source's facts from `_source_facts`; viewer and collection filters are applied after the shared memo."""
     from packages.domain.rota_summary import normalized_check, session_places
-    tz, (found, links, check) = ZoneInfo(zone), facts
-    check = normalized_check(check) or {}
+    tz, (found, links, stored, inputs) = ZoneInfo(zone), facts
+    check = normalized_check(stored) or {}
     if any(r.project for r in found):
         if kind == 'published':
             closed = {r['shift_id'] for r in check.get('coverage', []) if r['status'] == 'closed'}
@@ -361,6 +373,13 @@ def summary(db, kind, row, zone, facts):
             closed = {r['id'] for r in project_series_shifts(db, workspace, workspace_shifts(db, row.id)) if r.get('closed')}
         found = [r for r in found if r.id not in closed]
     ids = {r.id for r in found}
+    # Changed since the check, whose new check has not answered: what was found on them before says nothing now.
+    waiting = ids & set(check.get('stale_shift_ids') or ())
+    if waiting:
+        from packages.domain.coverage import PENDING_ASSIGNMENT_COVERAGE, counted_sessions, open_while_waiting, replace_session_coverage
+        rows = replace_session_coverage(check.get('coverage', []), stored.get(PENDING_ASSIGNMENT_COVERAGE) or [])
+        check = {**check, 'findings': [f for f in check.get('findings', []) if f.get('shift_id') not in waiting],
+                 'coverage': open_while_waiting(rows, waiting, counted_sessions(stored, *inputs))}
     people = {}
     for person_id, shift_id in links:
         if shift_id in ids:
@@ -368,8 +387,9 @@ def summary(db, kind, row, zone, facts):
     return {'rows': found, 'day_of': {r.id: aware(r.start).astimezone(tz).date().isoformat() for r in found},
             'people': people, 'people_on': _people_on(check), 'sessions': _session_open_split(check, session_places(check)),
             # A gap several sessions share is one finding on one of them: `shared` names the others.
+            'waiting': waiting,
             'findings': [{**{key: finding.get(key) for key in ('shift_id', 'start', 'severity', 'message')},
-                          'shared': (finding.get('detail') or {}).get('affected_shift_ids') or []}
+                          'shared': [x for x in (finding.get('detail') or {}).get('affected_shift_ids') or [] if x not in waiting]}
                          for finding in check.get('findings', [])]}
 
 
@@ -389,6 +409,10 @@ def _day_summary(source, zone, person_id=None, allowed_ids=None, *, staff=False)
                 "assignment_type_id": r.assignment_type_id, "start": aware(r.start).isoformat(), "end": aware(r.end).isoformat()})
     if staff or not days:
         return days
+    for shift_id in source.get('waiting', ()):
+        if shift_id in day_of:
+            entry = days[day_of[shift_id]]
+            entry['sessions_waiting'] = entry.get('sessions_waiting', 0) + 1
     to_fix = {shift_id for f in source['findings'] if f.get('severity') == 'error'
               for shift_id in (f['shift_id'], *f.get('shared', ())) if shift_id in day_of}
     for session in source['sessions']:

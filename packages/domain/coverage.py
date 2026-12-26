@@ -5,6 +5,7 @@ from .time import aware
 
 COVERAGE_CONTRACT = 'cover-places-v2'
 PENDING_ASSIGNMENT_COVERAGE = '_pending_assignment_coverage'
+COUNTED_SESSIONS = '_counted_sessions'
 
 COVERAGE_PLACE_CODES = frozenset({'COVERAGE_GAP', 'SCOPED_COVERAGE_GAP', 'CAPABILITY_GAP',
                                 'DISTINCT_PERSON_GAP', 'SUPERVISION_GAP', 'SUPERVISION_LEVEL', 'OPEN_EXTRA_COVER'})
@@ -35,6 +36,20 @@ def replace_session_coverage(rows, refreshed):
         return rows
     shifts = {row['shift_id'] for row in refreshed}
     return [row for row in rows if row['shift_id'] not in shifts] + refreshed
+
+
+def counted_sessions(check, input_revision, availability_revision):
+    """Sessions an edit counted anew from the rota after the change, while the inputs it counted with still hold.
+
+    Every other session waiting for its check still has its old places: a reader must not show those."""
+    held = (check or {}).get(COUNTED_SESSIONS) or {}
+    return sorted(held.get('shift_ids') or ()) if held.get('inputs') == [input_revision, availability_revision] else []
+
+
+def open_while_waiting(rows, waiting, counted):
+    """The rows that hold while a check runs: of a changed session only the open places counted after its change."""
+    return [row for row in rows if row['shift_id'] not in waiting
+            or row['shift_id'] in counted and row.get('places_open', 0) > 0]
 
 
 def coverage_rows(check):

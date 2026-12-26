@@ -184,8 +184,8 @@ def test_worker_summary_is_lean_and_matches_full_summary(h, monkeypatch):
 
     assert lean_response.status_code == 200
     lean = lean_response.json()
-    assert set(lean) == {'workspace_id', 'revision', 'worker_liveness', 'worker_heartbeat_max_age_seconds'}
-    assert lean == {key: full[key] for key in lean}
+    assert set(lean) == {'workspace_id', 'revision', 'worker_liveness', 'worker_heartbeat_max_age_seconds', 'checking'}
+    assert lean == {**{key: full[key] for key in lean if key != 'checking'}, 'checking': full['fix_list']['summary']['checking']}
     assert counts['lean'] < counts['full']
     assert full_response.status_code == 200
 

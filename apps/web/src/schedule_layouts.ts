@@ -1,7 +1,7 @@
 /** The new Schedule's other layouts behind one door: what the page has (its sessions, its view, how the view names and
  *  colours things) becomes the board each layout is drawn from. The page loads this only when it draws one of them. */
 import {el,labelOf,toLocal} from './dom.js';
-import {addDays,isWeekend} from './planner_logic.js';
+import {addDays,isWeekend,waitsForCheck} from './planner_logic.js';
 import {coverOf} from './planner_week.js';
 import {bucketsOf} from './schedule_axes.js';
 import {isTime} from './schedule_dimensions.js';
@@ -85,7 +85,7 @@ export function awayByDay(leave:readonly {person_id:string;start:string;end:stri
 /** What the page's footer says of the layout drawn. */
 export interface Drawn{/** The layout's own switch, beside the key. */tools?:HTMLElement;/** Year: days that need attention. */attention?:number;/** Day: sessions that differ from what is published. */changes?:number}
 export function drawLayout(host:HTMLElement,given:LayoutsInput):Drawn{
-  const f=factsOf(given),cover=coverOf(given.data),kept=given.sessions.filter(s=>(!given.only?.open||!!cover.get(s.id)?.gap)&&(!given.only?.fix||f.of(s).must.length>0)),flat=given.view.layout==='month'||given.view.layout==='board';
+  const f=factsOf(given),cover=coverOf(given.data),kept=given.sessions.filter(s=>waitsForCheck(given.data.workspace,s)||(!given.only?.open||!!cover.get(s.id)?.gap)&&(!given.only?.fix||f.of(s).must.length>0)),flat=given.view.layout==='month'||given.view.layout==='board';
   const i={...given,sessions:inDays(flat?planned(given,kept):kept,given.days,given.zone,given.view.layout==='hours')},{view:v,dims}=i,b=boardOf(i);host.classList.add('wl-host');host.classList.toggle('wl-paper',!!i.paper);
   if(v.size.text)host.style.setProperty('--wl-text',v.size.text+'px');
   if(v.layout==='year'){if(i.year)return yearLayout(host,b,i.year.days,{year:i.year.of,show:v.yearShow,setShow:show=>i.change(x=>{x.yearShow=show;}),drafts:i.year.drafts,create:i.paper?undefined:i.year.create,checks:i.year.checks});return {};}
@@ -103,7 +103,7 @@ export function drawLayout(host:HTMLElement,given:LayoutsInput):Drawn{
       const e=others?.days[day]?.find(x=>x.source===i.week!.source)||others?.days[day]?.find(x=>others!.sources.find(s=>s.id===x.source)?.kind==='published');
       if(!e)return null;
       const have=e.people_on??e.places_filled??0,need=e.places_needed??0,short=(e.places_open??0)>0||have<need;
-      return {fix:e.sessions_to_fix??0,have,need,short,over:!short&&have>need,pct:need?Math.min(100,Math.round(have/need*100)):0,sessions:e.sessions};};
+      return {fix:e.sessions_to_fix??0,have,need,short,over:!short&&have>need,pct:need?Math.min(100,Math.round(have/need*100)):0,sessions:e.sessions,old:e.sessions_waiting??0};};
     const drawn=hoursLayout(host,b,{window:v.window,props:v.props,still:i.paper,week:i.paper?undefined:weekAround(i.days[0],b.weekStart),numbers,later:i.week?.days.then(d=>{others=d;})});if(none)host.append(none);return drawn;}
   // Coverage and Board: their columns are days, buckets of days (week, weekday, month) or the values of a dimension.
   const by=v.columns==='day'||v.columns==='date'?'day':v.columns,places=new Map((i.ctx.catalogues.locations||[]).map(l=>[String(l.id),labelOf(l)]));

@@ -548,8 +548,9 @@ export const UNCONFIRMED_CHANGE_MESSAGE='Couldn’t confirm whether your last ch
 export const staleSessionInputs=(error:unknown,fingerprint?:string)=>error instanceof ApiError
   &&error.status===409&&(error.code==='STALE_INPUTS'||fingerprint&&error.code==='STALE_PREVIEW')?'Scheduling inputs changed.':undefined;
 /** The unconfirmed save's words name the record only when it is one: a command on a rota says "the rota" (just as
- *  staleUndoWords names the rota only for a rota command), any other "it" (Design Lead, D-061's rule). */
-export const unconfirmedWords=(kind:string)=>/^(shift|workspace|draft|issues|publication|series)\./.test(kind)?UNCONFIRMED_MESSAGE
+ *  staleUndoWords names the rota only for a rota command), any other "it" (Design Lead, D-061's rule). A check saves
+ *  nothing on the rota: its words follow "The check stopped after m:ss.". */
+export const unconfirmedWords=(kind:string)=>kind==='workspace.validate'?'No clear answer came back. A check does not change the rota.':/^(shift|workspace|draft|issues|publication|series)\./.test(kind)?UNCONFIRMED_MESSAGE
   :'Couldn’t confirm whether it saved. Check it before trying again.';
 let confirming=0;
 /** The person's own saves whose outcome is being confirmed (the footer's "Checking whether it saved…"; D-4). */
@@ -1572,9 +1573,11 @@ export const get=<T=any>(path:string,o:{quiet?:boolean;fresh?:boolean}={}):Promi
  *  for a decision, a revision or a fingerprint. Never its sessions or findings: those are the full read (WorkspaceData). */
 type RotaMeta=Pick<WorkspaceData,'workspace'|'current_fingerprint'|'review_progress'|'rule_changes'>&{health:Record<string,any>};
 const rotaPath=(id:string,view:Exclude<WorkspaceDetailView,'full'>)=>'/api/workspaces/'+encodeURIComponent(id)+'?view='+view;
-export const rotaMeta=(id:string,reader:typeof get=get)=>reader<RotaMeta>(rotaPath(id,'compact'));
+/** A rota never checked: an older server answers an empty check, which is none, so nothing here counts it as one that found nothing. */
+const withoutEmptyCheck=<T extends {workspace:Row}>(d:T):T=>{const w=d.workspace;if(w?.validation&&!Object.keys(w.validation).length)w.validation=null;return d;};
+export const rotaMeta=(id:string,reader:typeof get=get)=>reader<RotaMeta>(rotaPath(id,'compact')).then(withoutEmptyCheck);
 const wholePath=(id:string)=>rotaPath(id,'schedule');
-export const rotaWhole=(id:string,reader:(path:string)=>Promise<WorkspaceData>=get<WorkspaceData>)=>reader(wholePath(id));
+export const rotaWhole=(id:string,reader:(path:string)=>Promise<WorkspaceData>=get<WorkspaceData>)=>reader(wholePath(id)).then(withoutEmptyCheck);
 /** Drops any in-flight reads for `path` across scopes so the next reader asks the server anew. */
 export function forgetInflight(path:string){
   inflight.delete('page|'+path);inflight.delete('app|'+path);

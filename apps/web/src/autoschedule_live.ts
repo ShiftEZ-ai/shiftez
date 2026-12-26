@@ -8,6 +8,7 @@
  * menu, theme.ts) shows the run as the department's Off does: the grid holds still and the result lands at Done. */
 import {holdOnRefusal,el,icon,button,iconButton,badge,phoneQuery,duration,legend,paintMore} from './dom.js';
 import {markOpen,paintOpenGap,CELL_MORE} from './planner_week.js';
+import {carryIssues,issuesIn} from './issue_marker.js';
 import {motionStill} from './theme.js';
 import {diff,dutiesChanged,styleOf,fallback,frameBatcher,arcFrames,key,liveModel,runOf,type Op,type Style} from './autoschedule_motion.js';
 import {liveProgress,liveSolution,generationLiveness,LIVE_STEPS,type AnimationSettings,type GenerationLiveness,type GenerationWorker,type LiveProgress} from './generation_options.js';
@@ -199,7 +200,9 @@ export function weekView(grid:HTMLElement,c:Ctx):View{
     chips.forEach((x,i)=>{x.hidden=i>=limit;});
     if(!more)continue;
     if(chips.length<=limit){more.remove();continue;}
-    const n=chips.length-limit;chips[limit-1].after(more);paintMore(more,n,CELL_MORE);}};
+    const n=chips.length-limit;chips[limit-1].after(more);
+    // Still no quieter than the chips it hides: they keep their marks as they move.
+    carryIssues(paintMore(more,n,CELL_MORE),issuesIn(chips.slice(limit)),{title:more.dataset.cell?.split('|')[0]||''});}};
   return {kind:'week',grid,rows:()=>0,ring:op=>(op.t==='fill'?[chipOf(op.s,op.p)]:op.t==='leave'?[gapOf(op.s)]:op.t==='person'?[chipOf(op.s,op.to)]:op.t==='shift'?[chipOf(op.to,op.p),gapOf(op.from)]
     :[chipOf(op.s1,op.b),chipOf(op.s2,op.a)]).map(n=>cellOf(n)),apply(op,style,f,m){const flights=change(op,style,f,m);f.add({write:refit});return flights;}};
   function change(op:Op,style:Style,f:Batch,m:Motion):number{

@@ -8678,6 +8678,7 @@ export type WorkerSummary = {
   "revision": number;
   "worker_liveness": "running" | "not_responding" | "never_seen";
   "worker_heartbeat_max_age_seconds": number;
+  "checking"?: boolean;
 };
 
 export type WorkloadPeriod = {

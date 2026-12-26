@@ -24,7 +24,7 @@ import json
 from typing import Any, Mapping
 from uuid import UUID
 
-from sqlalchemy import false, select
+from sqlalchemy import and_, false, select, tuple_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.sql.schema import MetaData, Table
 
@@ -274,6 +274,112 @@ def _content_digest(bundle: Mapping[str, Any], *, replace_from: str | None = Non
                     "files": bundle["files"]})
 
 
+def _organisation_foreign_keys(metadata: MetaData, inventory: Mapping[str, tenancy.Table], name: str):
+    table = metadata.tables[name]
+    for constraint in table.foreign_key_constraints:
+        elements = tuple(constraint.elements)
+        if not elements:
+            continue
+        parent = elements[0].column.table.name
+        if parent in inventory and inventory[parent].owner.kind == "organisation":
+            yield parent, tuple(element.parent.name for element in elements), tuple(element.column.name for element in elements)
+
+
+def _validate_foreign_keys(db, bundle: Mapping[str, Any], metadata: MetaData,
+                           inventory: Mapping[str, tenancy.Table]) -> None:
+    rows_by_table = _bundle_rows(bundle)
+    for name, rows in rows_by_table.items():
+        table = metadata.tables[name]
+        for parent, local_names, parent_names in _organisation_foreign_keys(metadata, inventory, name):
+            parent_table = metadata.tables[parent]
+            parent_keys = {tuple(row[column] for column in parent_names) for row in rows_by_table[parent]}
+            for row in rows:
+                values = tuple(row.get(column) for column in local_names)
+                if any(value is None for value in values):
+                    continue
+                if values not in parent_keys:
+                    raise OrganisationExportError(f"Export row in {name} references an organisation row outside the bundle")
+
+        # Platform-owned parents must already exist in the target. The bundle is
+        # intentionally tenant data only and must never invent platform rows.
+        for constraint in table.foreign_key_constraints:
+            elements = tuple(constraint.elements)
+            if not elements:
+                continue
+            parent = elements[0].column.table.name
+            if parent not in inventory or inventory[parent].owner.kind != "platform":
+                continue
+            parent_table = elements[0].column.table
+            for row in rows:
+                values = tuple(row.get(element.parent.name) for element in elements)
+                if any(value is None for value in values):
+                    continue
+                predicate = and_(*[column == value for column, value in zip(parent_table.primary_key, values)])
+                if db.scalar(select(parent_table.c[tuple(parent_table.primary_key)[0]]).where(predicate).limit(1)) is None:
+                    raise OrganisationExportError(f"Restore target is missing platform parent for {name}")
+
+
+def _insert_rows(db, bundle: Mapping[str, Any], target_id: str, metadata: MetaData,
+                 inventory: Mapping[str, tenancy.Table]) -> dict[str, int]:
+    source_id = bundle["organisation_id"]
+    pending = {name: [{key: _from_json_value(value) for key, value in row.items()}
+                      for row in bundle["tables"][name]["rows"]] for name in bundle["tables"]}
+    inserted_rows: dict[str, list[dict[str, Any]]] = {name: [] for name in pending}
+    deferred: list[tuple[Table, dict[str, Any], dict[str, Any]]] = []
+    counts = dict.fromkeys(pending, 0)
+
+    def remap(row, name):
+        row = dict(row)
+        if name == "organisations" and row.get("id") == source_id:
+            row["id"] = target_id
+        if row.get("organisation_id") == source_id:
+            row["organisation_id"] = target_id
+        return row
+
+    while pending:
+        progressed = False
+        for name in list(pending):
+            table = metadata.tables[name]
+            remaining = []
+            for original in pending[name]:
+                row = remap(original, name)
+                missing = []
+                for parent, local_names, parent_names in _organisation_foreign_keys(metadata, inventory, name):
+                    values = tuple(row.get(column) for column in local_names)
+                    if any(value is None for value in values):
+                        continue
+                    parent_rows = inserted_rows.get(parent, ())
+                    if not any(tuple(parent_row.get(column) for column in parent_names) == values
+                               for parent_row in parent_rows):
+                        missing.append(local_names)
+                if missing:
+                    nullable = all(table.c[column].nullable for group in missing for column in group)
+                    if not nullable:
+                        remaining.append(original)
+                        continue
+                    saved = dict(row)
+                    for group in missing:
+                        for column in group:
+                            row[column] = None
+                    deferred.append((table, row, saved))
+                db.execute(table.insert().values(row))
+                inserted_rows[name].append(row)
+                counts[name] += 1
+                progressed = True
+            if remaining:
+                pending[name] = remaining
+            else:
+                del pending[name]
+        if not progressed:
+            raise OrganisationExportError("Organisation restore has an unresolvable foreign-key cycle")
+
+    for table, inserted, original in deferred:
+        values = {column: value for column, value in original.items() if column in table.c}
+        pk = {column.name: inserted[column.name] for column in table.primary_key}
+        db.execute(table.update().where(and_(*[table.c[key] == value for key, value in pk.items()])).values(values))
+    return counts
+
+
 def _audit(db, actor, action: str, organisation_id: str, bundle: Mapping[str, Any], reason: str,
            correlation_id: str | None) -> None:
     if getattr(actor, "organisation_id", None) != organisation_id:
@@ -315,26 +421,11 @@ def restore_organisation(db, payload: bytes | bytearray | str | Mapping[str, Any
     if unknown or missing:
         raise OrganisationExportError(f"Export ownership inventory mismatch: missing={missing}, unknown={unknown}")
     _validate_bundle_ownership(bundle, metadata, inventory)
+    _validate_foreign_keys(db, bundle, metadata, inventory)
 
-    by_name = {table.name: table for table in metadata.sorted_tables}
-    ordered = [name for name in by_name if name in bundle["tables"]]
-    ordered.extend(name for name in sorted(bundle["tables"]) if name not in ordered)
-    counts: dict[str, int] = {}
     try:
         _hold_restore_revisions(db, target_id)
-        for name in ordered:
-            table = metadata.tables[name]
-            rows = []
-            for encoded in bundle["tables"][name]["rows"]:
-                row = {key: _from_json_value(value) for key, value in encoded.items()}
-                if name == "organisations" and row.get("id") == source_id:
-                    row["id"] = target_id
-                if "organisation_id" in row and row["organisation_id"] == source_id:
-                    row["organisation_id"] = target_id
-                rows.append(row)
-            if rows:
-                db.execute(table.insert(), rows)
-            counts[name] = len(rows)
+        counts = _insert_rows(db, bundle, target_id, metadata, inventory)
         if hasattr(db, "flush"):
             db.flush()
     except (IntegrityError, KeyError, TypeError, ValueError) as exc:

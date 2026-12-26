@@ -572,7 +572,9 @@ def test_every_file_says_how_many_are_left_out_and_never_whom_was_searched_for(b
             dialog.get_by_role('button', name='Save Excel (.xlsx)', exact=True).click()
         assert saved.value.suggested_filename.endswith('-filtered.xlsx') == bool(line), saved.value.suggested_filename
         with ZipFile(saved.value.path()) as book:
-            header = re.search(r'<row r="1">(.*?)</row>', book.read('xl/worksheets/sheet1.xml').decode())[1]
+            table = book.read('xl/worksheets/sheet1.xml').decode()
+            header = re.search(r'<row r="1">(.*?)</row>', table)[1]
+            assert ('<row r="3"' in table) == (not line), 'the two sessions, or the one the search keeps'
             assert '>Date<' in header and (f'>{escape(line)}<' in book.read('xl/worksheets/sheet2.xml').decode() if line else 'xl/worksheets/sheet2.xml' not in book.namelist())
         expect(dialog).to_have_count(0)
 

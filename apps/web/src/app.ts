@@ -6108,7 +6108,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const visibleData:WorkspaceData={...shown,shifts:board?wb!.keptSessions(board,kept):kept};
   if(board){tabs!.fold(wb!.shutGroups(board,visibleData.shifts));lookNames=()=>wb!.keptNames(board,unfiltered,[...(filter&&weekView.onlyOpen?['open']:[]),...(filter&&weekView.onlyIssues?['breaks']:[])]);}
   if(board&&weekView.forPrint)wb!.dressPaper(board,exportTable);else if(board){await wb!.dressSchedule(viewPanel,board);if(mySerial!==renderSerial)return;}
-  exportSessions=drawnSessions=unfiltered;exportVisibleSessions=visibleData.shifts;exportBefore=()=>{const left=leftNow().left,rows=left?.rows,drawn=rows&&new Set(rows.drawn);
+  exportSessions=drawnSessions=unfiltered;/* A plain search leaves sessions out as they are drawn; a file of what is shown leaves them out too. */exportVisibleSessions=['people','year'].includes(schedView)?visibleData.shifts:applyFilters(visibleData.shifts,scheduleCatalogues);exportBefore=()=>{const left=leftNow().left,rows=left?.rows,drawn=rows&&new Set(rows.drawn);
     return {sessions:rota,names:left?.names||[],drawn:left?.on&&drawn&&rows.all.some(id=>!drawn.has(id))?drawn:undefined};};
   weekView.rowPeople=weekView.outside=null;
   // Filters are named from the page's own Filter; one that says something of a person only by its kind (a draft is mailed too).

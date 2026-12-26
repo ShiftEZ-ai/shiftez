@@ -11,6 +11,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.worker.main import deliver_notifications
 from packages.domain import time as domain_time
 
 DAY4, DAY9 = ("2026-10-04T08:00:00+02:00", "2026-10-04T12:00:00+02:00"), ("2026-10-09T08:00:00+02:00", "2026-10-09T12:00:00+02:00")
@@ -130,6 +131,34 @@ def test_replace_from_a_date_end_to_end(h, publication_clock):
     # The coverage check of P reads P as in force.
     assert {c["shift_id"] for c in h.get("coordinator", f"/api/publications/{pid}/coverage")["evaluation"]["coverage"]} == {
         s["id"] for s in h.get("coordinator", f"/api/publications/{pid}")["snapshot"]["shifts"]}
+
+
+def test_replacement_notifies_person_who_loses_a_later_duty(h):
+    a, b, c = h.seed["people"]
+    from .governance_support import identity
+    identity(h, "staff_b", ["staff"], b)
+    identity(h, "staff_c", ["staff"], c)
+    pid = published_rota(h)
+    q = h.command("coordinator", "workspace.create", {"name": "Replacement notices", "starts_on": "2026-10-08",
+        "ends_on": "2026-10-15", "replaces_publication_id": pid})["workspace"]
+    # B keeps the same duty. C joins the new rota. A loses the 9 Oct duty.
+    q = h.shift(q, "2026-10-09T08:00:00+02:00", "2026-10-09T12:00:00+02:00", people=[b])["workspace"]
+    q = h.shift(q, "2026-10-09T13:00:00+02:00", "2026-10-09T17:00:00+02:00", people=[c])["workspace"]
+    qid = h.publish(q)["publication_id"]
+    with transaction(h.app.state.engine, write=True) as db:
+        event = db.scalar(select(m.Outbox).where(m.Outbox.event_key == f"publication:{qid}"))
+        assert event.payload["replaces_publication_id"] == pid
+        assert set(event.payload["person_changes"]) == {a, c}
+        deliver_notifications(db, event)
+        notes = {note.identity_id: note for note in db.scalars(select(m.Notification).where(m.Notification.outbox_id == event.id))}
+    assert h.seed["identities"]["staff"] in notes
+    assert notes[h.seed["identities"]["staff"]].title == "Your duties in Replacement notices changed"
+    assert "Was:" in notes[h.seed["identities"]["staff"]].message
+    assert "Now: No duty" in notes[h.seed["identities"]["staff"]].message
+    assert h.seed["identities"]["staff_b"] in notes
+    assert notes[h.seed["identities"]["staff_b"]].title == "Replacement notices published"
+    assert h.seed["identities"]["staff_c"] in notes
+    assert notes[h.seed["identities"]["staff_c"]].title == "Replacement notices published"
 
 
 def test_a_replacement_must_start_inside_the_rota_it_replaces(h):

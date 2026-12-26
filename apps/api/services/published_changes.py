@@ -1123,17 +1123,22 @@ def worked_before(db, publication):
 
 
 def on_published(db, actor, workspace, publication, row, reason):
-    amended = workspace.base_publication_id
-    # In place of an archived rota its people are found when the notice is sent (last_word).
-    person_changes = personal_changes(db, db.get(m.Publication, amended), publication) if amended else {}
+    previous = db.get(m.Publication, workspace.base_publication_id) if workspace.base_publication_id else None
+    if previous is not None:
+        person_changes = personal_changes(db, previous, publication)
+    elif workspace.replaces_publication_id:
+        previous = db.get(m.Publication, workspace.replaces_publication_id)
+        person_changes = replacement_changes(db, previous, publication, workspace.starts_on)
+    else:
+        person_changes = {}
     if row:
         row.changes = [{**c, 'status': 'published'} if c['workspace_id'] == workspace.id else c for c in row.changes]
         row.revision += 1
         history(db, actor, 'publication_change_lists', row, reason)
         from .carried_changes import continue_waiting
         continue_waiting(db, actor, workspace, publication, row, reason)
-    if amended:
-        continue_open_offers(db, actor, amended, publication)
+    if workspace.base_publication_id:
+        continue_open_offers(db, actor, workspace.base_publication_id, publication)
     return person_changes
 
 
@@ -1152,6 +1157,15 @@ def personal_changes(db, previous, publication):
     """Own before/after duties, prepared once per publication for bounded notification delivery."""
     before, after = (schedule.in_force_snapshot(db, pub)['shifts'] for pub in (previous, publication))
     return personal_shift_changes(before, after, previous.snapshot, publication.snapshot)
+
+
+def replacement_changes(db, previous, publication, starts_on):
+    """Compare only predecessor duties on or after the replacement date."""
+    zone = previous.snapshot.get('timezone') or schedule.zone_of(db, publication.department_id)
+    start = local_midnight(starts_on, zone)
+    before = [shift for shift in previous.snapshot.get('shifts', []) if aware(shift['start']) >= start]
+    return personal_shift_changes(before, publication.snapshot.get('shifts', []),
+                                  previous.snapshot, publication.snapshot)
 
 
 def duty_entries(shifts, snapshot):

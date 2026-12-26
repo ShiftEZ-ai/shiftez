@@ -1,5 +1,6 @@
 """Every field of a person record and of the directory is classified; anonymising a leaver clears each personal one."""
 import csv
+from datetime import date, datetime, timezone
 import io
 import json
 from urllib.parse import quote
@@ -43,9 +44,103 @@ def test_every_person_and_directory_field_is_classified():
     assert fields == PERSONAL.keys() | NOT_PERSONAL | CONTAINERS, "classify each new field as personal or not"
 
 
+# The other tables whose rows stay after a removal: which columns it clears and which it keeps. Kept columns hold
+# dates, states, links and choices from a list, never words about the person that somebody typed for them.
+RECORD = {"id", "revision", "created_at"}
+CLEARED_COLUMNS = {
+    m.RequestRecord: {"private_reason", "private_undo_note"},
+    m.Availability: {"private_reason"},
+    m.AvailabilityPattern: {"note"},
+    m.StaffWish: {"note"},
+    m.PersonContact: {"value", "visibility_override"},
+    m.EmailDelivery: {"address"},
+    m.CalendarFeed: set(),  # the link is ended (revoked)
+    m.Identity: {"subject", "subject_normalized", "display_name"},
+    m.Account: {"username", "username_normalized", "email", "email_normalized"},
+}
+KEPT_COLUMNS = {
+    # decision_reason: the decider's words; the parts that tell of a removed person are replaced (tests/test_audit_filters.py).
+    m.RequestRecord: {"department_id", "person_id", "kind", "leave_type_id", "counts_as_unavailable", "overtime", "start", "end",
+                      "status", "created_by", "decided_by", "decided_at", "decision_reason", "workspace_id", "rotation_id"},
+    m.Availability: {"department_id", "person_id", "start", "end", "kind", "leave_type", "leave_type_id", "manual_type_override",
+                     "counts_as_unavailable", "recorded_by", "request_id", "retracted"},
+    m.AvailabilityPattern: {"department_id", "person_id", "weekdays", "start_time", "end_time", "starts_on", "ends_on", "status",
+                            "created_by", "decided_by", "decided_at"},
+    m.StaffWish: {"department_id", "person_id", "first_day", "last_day", "kind", "assignment_type_id", "limit", "weekend_start",
+                  "weekend_days", "points", "repeat", "status", "outcome", "outcome_reasons", "publication_id", "created_by"},
+    m.PersonContact: {"department_id", "person_id", "contact_type_id"},
+    m.EmailDelivery: {"department_id", "outbox_id", "source_outbox_id", "receipt_id", "identity_id", "person_id",
+                      "event_occurrence_id", "sender_identity_id", "sender_mode", "state", "error_code", "sent_at"},
+    m.CalendarFeed: {"department_id", "identity_id", "person_id", "token_hash", "revoked", "last_used_at",
+                     "hidden_event_type_ids", "detail"},
+    m.Identity: {"issuer", "password_hash", "disabled", "person_id", "last_sign_in_at"},
+    m.Account: {"identity_id", "accepted_at", "password_changed_at"},
+}
+# Columns that hold both: classified by their parts below.
+MIXED_COLUMNS = {m.RequestRecord: {"details"}}
+# An absence report keeps its answers in requests.details. The first set is what a removal clears unless the organisation
+# keeps it (clear_leaver_absence_notes); the kind of absence is a choice from a list and stays, as the type of a leave does.
+CLEARED_REPORT_DETAILS = {"note", "document_reference"}
+KEPT_REPORT_DETAILS = {"replace_action", "availability_kind", "leave_type", "document_policy", "reporter_category"}
+CLEARED_REPORT_FIELDS = {"reason", *CLEARED_REPORT_DETAILS}
+KEPT_REPORT_FIELDS = {"kind", "category", "publication_id", "assignment_id"}
+
+
+@pytest.mark.parametrize("model", list(CLEARED_COLUMNS), ids=lambda model: model.__tablename__)
+def test_every_column_beside_a_leaver_is_classified(model):
+    cleared, kept = CLEARED_COLUMNS[model], KEPT_COLUMNS[model] | RECORD
+    mixed = MIXED_COLUMNS.get(model, set())
+    assert not cleared & kept and not mixed & (cleared | kept)
+    assert {column.key for column in model.__mapper__.column_attrs} == cleared | kept | mixed, (
+        "say whether removing a leaver's details clears or keeps each new column, and clear it in services/leavers.py")
+
+
+def test_every_answer_of_an_absence_report_is_classified():
+    assert not CLEARED_REPORT_FIELDS & KEPT_REPORT_FIELDS
+    assert set(s.AbsenceReportInput.model_fields) == CLEARED_REPORT_FIELDS | KEPT_REPORT_FIELDS, (
+        "say whether removing a leaver's details clears or keeps each new answer, and clear it in services/leavers.py")
+
+
 @pytest.fixture(params=["h", pytest.param("pg", marks=pytest.mark.postgres)], ids=["sqlite", "postgres"])
 def harness(request):
     return request.getfixturevalue(request.param)
+
+
+def test_a_removal_clears_every_column_classified_as_cleared(harness):
+    h = harness
+    publication = h.publish(h.shift(h.workspace())["workspace"])["publication_id"]
+    duty = h.get("coordinator", f"/api/publications/{publication}")["snapshot"]["shifts"][0]["participants"][0]["id"]
+    pid, created_by, department = h.seed["people"][0], h.seed["identities"]["coordinator"], h.seed["department_id"]
+    word = lambda model, field: f"Synthetic {model.__tablename__} {field}"  # noqa: E731
+    report = h.command("staff", "request.create", {"kind": "absence_report", "publication_id": publication,
+        "assignment_id": duty, "category": "sick", **{field: word(m.RequestRecord, field) for field in CLEARED_REPORT_FIELDS}})
+    owner, days = {"person_id": pid, "department_id": department}, {"start": datetime(2026, 11, 2, tzinfo=timezone.utc),
+                                                                    "end": datetime(2026, 11, 3, tzinfo=timezone.utc)}
+    day = date(2026, 11, 2)
+    with transaction(h.app.state.engine, write=True) as db:
+        rows = [m.RequestRecord(**owner, **days, created_by=created_by),
+                m.Availability(**owner, **days, kind="recorded_leave", recorded_by=created_by),
+                m.AvailabilityPattern(**owner, weekdays=[0], start_time="08:00", end_time="12:00", starts_on=day,
+                                      status="active", created_by=created_by),
+                m.StaffWish(**owner, first_day=day, last_day=day, kind="prefer_off", points=1, created_by=created_by)]
+        for row in rows:
+            for field in CLEARED_COLUMNS[type(row)]:
+                setattr(row, field, word(type(row), field))
+        db.add_all(rows)
+        db.flush()
+        seeded = [(type(row), row.id) for row in rows]
+        details = db.get(m.RequestRecord, report["record"]["id"]).details
+        # What is stored is what is classified: a new part fails here until it is.
+        assert set(details) == CLEARED_REPORT_DETAILS | KEPT_REPORT_DETAILS
+    person = next(row for row in h.get("admin", "/api/catalogues?include=people&people_scope=department")["people"] if row["id"] == pid)
+    person = h.configure("people", {"display_name": person["display_name"], "active": False}, pid, person["revision"])["record"]
+    h.command("admin", "person.anonymise", {"reason": "Synthetic leaver"}, pid, person["revision"])
+    with transaction(h.app.state.engine) as db:
+        for model, ident in [*seeded, (m.RequestRecord, report["record"]["id"])]:
+            row = db.get(model, ident)
+            assert {field: getattr(row, field) for field in CLEARED_COLUMNS[model] if getattr(row, field)} == {}, model
+        assert db.get(m.RequestRecord, report["record"]["id"]).details == {
+            key: value for key, value in details.items() if key in KEPT_REPORT_DETAILS}
 
 
 # Words somebody typed about the person, beside the numbers of a rule.

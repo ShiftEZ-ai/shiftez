@@ -193,22 +193,27 @@ def _xlsx(data, prepared, *, times=True):
                     time_styles.add(index)
         props = workbook.find('./{*}workbookPr')
         epoch = date(1904, 1, 1) if props is not None and props.get('date1904') in ('1', 'true') else None
-        read, cell_count = set(), 0
+        read, cell_count, sheet_names = set(), 0, set()
         for sheet in workbook.findall('./{*}sheets/{*}sheet'):
             name = sheet.get('name', '')
-            if not name or len(name) > 100 or '!' in name or name in prepared.sheets:
+            if not name or len(name) > 100 or '!' in name or name in sheet_names:
                 raise ScoreCheckParseError('Workbook sheet names must be unique and unambiguous')
-            prepared.sheets[name] = {}
+            sheet_names.add(name)
             rel_id = next((v for k, v in sheet.attrib.items() if k.endswith('}id')), None)
             if rel_id not in targets:
                 raise ScoreCheckParseError('The workbook is missing a worksheet')
             if targets[rel_id] in read:
                 raise ScoreCheckParseError('Workbook sheets must not share one worksheet')
             read.add(targets[rel_id])
-            cells = _xml(archive, targets[rel_id]).findall('./{*}sheetData/{*}row/{*}c')
+            if sheet.get('state', 'visible') in {'hidden', 'veryHidden'}:
+                continue
+            prepared.sheets[name] = {}
+            worksheet = _xml(archive, targets[rel_id])
+            cells = worksheet.findall('./{*}sheetData/{*}row/{*}c')
             cell_count += len(cells)
             if cell_count > MAX_WORKBOOK_CELLS:
                 raise ScoreCheckParseError('The spreadsheet has too many cells')
+            cell_reasons = {}
             for cell in cells:
                 row, col = _coordinates(cell.get('r', ''))
                 kind = cell.get('t', '')
@@ -253,6 +258,29 @@ def _xlsx(data, prepared, *, times=True):
                         except (ValueError, OverflowError):
                             reason = 'Unsupported spreadsheet date or time value'
                 _store(prepared, name, row, col, raw, reason)
+                if raw:
+                    cell_reasons[row, col] = reason
+            for merged in worksheet.findall('./{*}mergeCells/{*}mergeCell'):
+                refs = merged.get('ref', '').split(':')
+                if len(refs) == 1 and refs[0]:
+                    refs.append(refs[0])
+                if len(refs) != 2:
+                    raise ScoreCheckParseError('Invalid merged worksheet cell reference')
+                start_row, start_col = _coordinates(refs[0])
+                end_row, end_col = _coordinates(refs[1])
+                if start_row > end_row or start_col > end_col:
+                    raise ScoreCheckParseError('Invalid merged worksheet cell reference')
+                if ((end_row - start_row + 1) * (end_col - start_col + 1)
+                        > MAX_CELLS):
+                    raise ScoreCheckParseError('The spreadsheet has too many populated cells')
+                value = prepared.sheets[name].get((start_row, start_col))
+                if value is None:
+                    continue
+                reason = cell_reasons.get((start_row, start_col), '')
+                for row in range(start_row, end_row + 1):
+                    for col in range(start_col, end_col + 1):
+                        if (row, col) not in prepared.sheets[name]:
+                            _store(prepared, name, row, col, value, reason)
 
 
 def prepare_score_check_file(data: bytes, filename: str, *, file_ref: str | None = None, times: bool = True):

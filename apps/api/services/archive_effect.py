@@ -96,9 +96,11 @@ def is_final(db, workspace):
 
 
 def on_final(db, event):
-    """What ends together with an archived rota ends here. The worker calls this once per archive, in the savepoint in which
-    it delivers the withdrawal (`event`): either both are stored or neither, and a failure is tried again with both.
-    Nothing ends here yet."""
+    """What ends together with an archived rota ends here: its swaps. The worker calls this once per archive, in the
+    savepoint in which it delivers the withdrawal (`event`): either both are stored or neither, and a failure is tried
+    again with both."""
+    from .swaps import end_with_archive
+    end_with_archive(db, db.get(m.Publication, event.payload['publication_id']), datetime.fromisoformat(event.payload['archived_at']))
 
 
 def withdrawn_key(publication_id):

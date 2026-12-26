@@ -350,6 +350,8 @@ SWAP_STEP_WORDS = {
 
 def ended_words(event, said):
     """The end of a swap as it reads when it is sent: a worker that comes back late speaks of a duty that has begun."""
+    if event.payload.get('rota_archived'):  # No word about the duties: the rota's own message says what became of them.
+        return f' {said} Nothing was swapped. Open Schedule for the current duties.'
     moved, start = event.payload.get('moved'), event.payload.get('duty_start')
     if start is not None and aware(start) <= m.now() and not moved:
         return f' It ended before its first duty began. {said} Nothing was swapped, the published rota counted.'

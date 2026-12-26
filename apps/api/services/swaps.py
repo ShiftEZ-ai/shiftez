@@ -65,6 +65,7 @@ ENDED_WORDS = {COLLEAGUE_NOT_FREE: ONE_NOT_FREE, "MAX_HOURS": TOO_MANY_HOURS, **
                **dict.fromkeys(("SUPERVISION_GAP", "SUPERVISION_PAIRING"), NO_SUPERVISOR)}
 SUPERVISOR_CHANGED = "The supervisor named before can no longer take this"
 CONTINUED = "A new version of the rota was published. Both duties are unchanged, so the swap goes on."
+ROTA_ARCHIVED = "The rota it was made for was archived."
 NOT_DECIDED = "It was not approved and published before its first duty began."
 NOT_READY = "No rota change was ready for approval before its first duty began."
 STILL_WAITS = "Both people agreed. It waits for approval until its first duty begins."
@@ -1165,13 +1166,13 @@ def reason_for(reason, detail, person_id, reviewer):
     return detail["reason"] if reviewer or person_id in about else detail.get("own", {}).get(person_id, reason)
 
 
-def end_swap(db, row, reason, *, about=None, own=None):
+def end_swap(db, row, reason, *, about=None, own=None, rota_archived=False):
     """Close a swap that cannot go on. Both people and whoever decides swaps get one notice, however late it is sent.
 
     `about`: the people whom the reason is about, if it is not about the rota (reason_for). `own`: another reason that the
     other person has, by person."""
     detail = None if about is None else {"reason": reason, "about": [pid for pid in about if pid], **({"own": own} if own else {})}
-    ended = {**ending(db, row, reason), "detail": detail}
+    ended = {**ending(db, row, reason), "detail": detail, "rota_archived": rota_archived}
     if detail is not None:
         ended["reason"] = reason = ENDED_FOR_THE_OTHER
     starts = min(aware(duty["start"]) for duty in ended["duties"])
@@ -1181,6 +1182,19 @@ def end_swap(db, row, reason, *, about=None, own=None):
     if starts > m.now():
         ended["duty_start"] = starts.isoformat()  # sent after that moment, it says that the swap ended before (ended_words)
     event(db, system_actor(db, row.department_id), row, "ended", reason, detail, ended=ended)
+
+
+def end_with_archive(db, publication, archived_at):
+    """The archive of a rota is final: every swap still under way on it ends, once, and no Restore brings it back. Whoever
+    loses a duty hears that from the rota's own message, so this one only says that nothing was swapped (`rota_archived`,
+    ended_words). One whose first duty had begun by then was over before, and ends for that reason."""
+    S = m.SwapRequest
+    for row in list(db.scalars(select(S).where(S.department_id == publication.department_id, S.publication_id == publication.id,
+                                               S.status.in_(OPEN_STATES)).order_by(S.created_at, S.seq))):
+        if live_until(db, row) > archived_at:
+            end_swap(db, row, ROTA_ARCHIVED, rota_archived=True)
+        elif db.scalar(select(S.id).where(S.id == row.id, undecided())) is not None:
+            end_undecided(db, row, rota_archived=True)
 
 
 def drop_unsent(db, row):
@@ -1230,18 +1244,18 @@ def undecided():
                 ~select(m.SwapEvent.id).where(m.SwapEvent.swap_id == S.id, m.SwapEvent.action == "expired").exists())
 
 
-def end_undecided(db, row):
+def end_undecided(db, row, *, rota_archived=False):
     """An agreed swap that nobody approved in time: its rota change is archived, and both people and whoever decides swaps
     hear it once, with the reason why nobody could if there is one. Its state is "expired" by the clock already."""
     if about := unavailable_parties(db, row):
-        end_swap(db, row, PERSON_UNAVAILABLE, about=about)
+        end_swap(db, row, PERSON_UNAVAILABLE, about=about, rota_archived=rota_archived)
         return
     reason = NOT_READY if (being_checked(db, row) or cannot_be_approved(db, row)
                            or row.workspace_id is None and prepare_refusal(db, row)) else NOT_DECIDED
     archive_amendment(db, row, "Automatic archive: the swap this rota change carried was not approved before its first duty began")
     db.flush()
     drop_unsent(db, row)
-    event(db, system_actor(db, row.department_id), row, "expired", reason, ended=ending(db, row, reason))
+    event(db, system_actor(db, row.department_id), row, "expired", reason, ended={**ending(db, row, reason), "rota_archived": rota_archived})
 
 
 def _agreed_ahead(db):
@@ -1729,7 +1743,8 @@ def event(db, actor, row, action, reason, detail=None, *, notify=True, repeated=
     if ended:
         # Each key is written out: which records a notice names decides who may get it (notification_audience).
         payload.update(notice="ended", reason=ended["reason"], detail=ended.get("detail"), moved=ended["moved"],
-                       review_route=ended["review_route"], duties=ended["duties"], duty_start=ended.get("duty_start"))
+                       review_route=ended["review_route"], duties=ended["duties"], duty_start=ended.get("duty_start"),
+                       rota_archived=ended.get("rota_archived", False))
     pending = row.open_offer and row.recipient_person_id is None and action in {"offered", "reopened"}
     # Publication can be refused again after reapproval, and a change prepared again, without changing protected consent.
     key = f"swap:{row.id}:{event_id if repeated or action == 'publish_refused' else row.revision}:{action}"

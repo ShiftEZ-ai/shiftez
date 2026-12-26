@@ -15,12 +15,12 @@ from sqlalchemy import select, update
 
 from apps.api import data_crypto, models as m
 from apps.api.auth import PASSWORDS
-from apps.api.db import retry_write, transaction
+from apps.api.db import DatabaseWriteDeferred, retry_write, transaction
 from apps.api.errors import Problem
-from apps.api.services import mailboxes, score_check_provider as provider
+from apps.api.services import announcements, mailboxes, score_check_provider as provider
 from apps.api.settings import Settings
-from apps.worker import email_delivery as email, push_delivery as push, score_check as reading
-from apps.worker.main import dispatch_batch
+from apps.worker import email_delivery as email, main as worker, push_delivery as push, score_check as reading
+from apps.worker.main import dispatch_batch, dispatch_pending
 from packages.contracts import schemas as s
 from .api_command_cases import DATA_KEY_ATTR
 from .conftest import TEST_PASSWORD
@@ -246,7 +246,7 @@ def test_one_browser_of_a_sign_in_in_both_organisations_gets_each_ones_own_push(
 
     monkeypatch.setattr(push.transport, "encode", keep)
     monkeypatch.setattr(push.transport, "post", lambda *args: (201, None))
-    push.dispatch_pending(owner, h.settings)  # one batch mixes both organisations
+    push.dispatch_pending(owner, h.settings)  # one batch serves both organisations
     with transaction(owner) as db:
         by_department = {here: [], there: []}
         for delivery_id, value in sent.items():
@@ -455,3 +455,65 @@ def test_an_ai_reading_uses_only_its_own_departments_key_and_file(tenants, monke
         assert [(db.get(m.ScoreCheckExtractionJob, ident).state, db.get(m.ScoreCheckExtractionJob, ident).error_code) for ident in ids] == [
             ("failed", "SCORE_PROVIDER_DISABLED"), ("failed", "SCORE_SOURCE_CHANGED")]
         assert db.scalar(select(m.AiCall.id)) is None
+
+
+def test_a_push_that_is_claimed_is_sent_although_the_next_organisations_claim_fails(tenants, monkeypatch):
+    h, owner, other, _ = tenants
+    monkeypatch.setattr(push, "next_batch", lambda db: {h.seed["organisation_id"]: ["first"], other["organisation_id"]: ["second"]})
+
+    def claim(db, settings, event_ids):
+        if event_ids == ["second"]:
+            raise RuntimeError("synthetic fault")
+        return [{"department_id": "first"}]
+
+    monkeypatch.setattr(push, "claim_batch", claim)
+    monkeypatch.setattr(push, "_send", lambda engine, settings, claim: claim["department_id"])
+    assert push.dispatch_pending(owner, h.settings) == {"first"}
+
+
+def test_one_pass_delivers_the_notices_of_every_organisation(tenants):
+    h, owner, other, _ = tenants
+    with transaction(owner, write=True) as db:
+        made = {availability_event(db, h.seed["department_id"], h.seed["identities"]["admin"]),
+                availability_event(db, other["department_id"], other["identities"][OTHER + "admin"])}
+    assert dispatch_pending(owner) == {h.seed["department_id"], other["department_id"]}
+    with transaction(owner) as db:
+        assert set(db.scalars(select(m.Outbox.state).where(m.Outbox.id.in_(made)))) == {"available_in_app"}
+
+
+def test_an_organisation_whose_notices_fail_does_not_hold_up_the_others(tenants, monkeypatch, caplog):
+    h, owner, other, _ = tenants
+    with transaction(owner, write=True) as db:
+        failing = availability_event(db, h.seed["department_id"], h.seed["identities"]["admin"])
+    with transaction(owner, write=True) as db:
+        good = availability_event(db, other["department_id"], other["identities"][OTHER + "admin"])
+    reconcile = announcements.reconcile
+
+    def broken(db, organisation_id):
+        if organisation_id == h.seed["organisation_id"]:
+            raise RuntimeError("synthetic fault")
+        return reconcile(db, organisation_id)
+
+    monkeypatch.setattr(announcements, "reconcile", broken)
+    assert dispatch_pending(owner) == {other["department_id"]}
+    assert "notice_dispatch_failed" in [record.message for record in caplog.records]
+    with transaction(owner) as db:
+        assert [db.get(m.Outbox, row).state for row in (failing, good)] == ["queued", "available_in_app"]
+
+    def busy(db, organisation_id):
+        raise DatabaseWriteDeferred()
+
+    monkeypatch.setattr(announcements, "reconcile", busy)
+    with pytest.raises(DatabaseWriteDeferred):
+        dispatch_pending(owner)
+
+
+def test_a_long_pass_of_notices_goes_on_in_the_next_one(tenants, monkeypatch):
+    h, owner, other, _ = tenants
+    departments = [h.seed["department_id"], other["department_id"]]
+    for department, actor in zip(departments, (h.seed["identities"]["admin"], other["identities"][OTHER + "admin"])):
+        with transaction(owner, write=True) as db:
+            availability_event(db, department, actor)
+    monkeypatch.setattr(worker, "DISPATCH_SECONDS", 0)
+    assert dispatch_pending(owner) == {departments[0]}
+    assert dispatch_pending(owner) == {departments[1]}

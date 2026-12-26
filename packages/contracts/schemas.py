@@ -2023,6 +2023,62 @@ class EmailSettings(Schema):
         return self
 
 
+class EmailOptions(Schema):
+    senders: list[Literal['smtp', 'microsoft']]
+    default_sender: Literal['smtp', 'microsoft']
+    announcement_default: bool
+
+
+class EmailSettingsStatus(Schema):
+    value: EmailSettings
+    revision: int
+    smtp_password_configured: bool
+    m365_client_secret_configured: bool
+    data_key_configured: bool
+
+
+class EmailContact(Schema):
+    identity_id: str | None
+    person_id: str | None
+    display_name: str
+    address: str | None = None
+
+
+class EmailDeliveryRow(Schema):
+    id: str
+    revision: int
+    created_at: datetime
+    department_id: str
+    outbox_id: str
+    source_outbox_id: str
+    receipt_id: str | None
+    identity_id: str | None
+    person_id: str | None
+    event_occurrence_id: str | None
+    sender_identity_id: str | None
+    sender_mode: Literal['smtp', 'microsoft']
+    address: str
+    state: Literal['queued', 'sent', 'failed', 'draft']
+    error_code: str | None
+    sent_at: datetime | None
+    channel: Literal['email']
+
+
+class EmailPreview(Schema):
+    addresses: list[str]
+    recipients: list[EmailContact]
+    missing_addresses: list[EmailContact]
+    recipient_header: Literal['Bcc', 'To']
+    sender_mode: Literal['smtp', 'microsoft']
+    sender_identity_id: str | None
+    draft_url: str
+    message: str
+    email_deliveries: list[EmailDeliveryRow]
+    delivery_page: int
+    delivery_page_size: int
+    delivery_total: int
+
+
 class EmailSettingsInput(Schema):
     value: EmailSettings
     reason: Reason
@@ -8243,6 +8299,8 @@ class EventInput(Schema):
 class EventOccurrenceEdit(Schema):
     value: EventInput
     reason: Reason
+    # False: the date follows its event again (an Undo of its first own change).
+    overridden: bool = True
 
 
 class EventRSVP(Schema):
@@ -8283,6 +8341,8 @@ class EventOccurrenceRow(Schema):
     data: dict[str, Any]
     overridden: bool
     cancelled: bool
+    # The place in words: staff hold no list of locations.
+    location_name: str | None = None
     event_type: dict[str, Any] | None = None
     audience_summary: str = ''
     counts: EventCounts | None = None

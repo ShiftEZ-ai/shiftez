@@ -599,7 +599,7 @@ def test_csrf_rate_limit_and_serialization_failure_leave_no_audit(h, monkeypatch
     assert client.post(s.SCHEDULE_EXPORT_PATH, json=value, headers={"x-csrf-token": ""}).status_code == 403
     assert client.post(s.SCHEDULE_EXPORT_PATH + "?include_colleagues=true", json=value).status_code == 422
 
-    def fail(*args):
+    def fail(*args, **kwargs):
         raise ValueError("Synthetic serialization failure")
 
     with monkeypatch.context() as patch:

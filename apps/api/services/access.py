@@ -528,7 +528,7 @@ def require_role_change(db, actor, role, *, grant=False):
     allowed = s.PERMISSIONS[permission]
     if permission == "access.installation_admin":
         require(actor.permits(*allowed), "FORBIDDEN",
-                f"Ask an {s.ROLE_LABELS[role]} to change this access", 403)
+                f"Ask an {s.ROLE_LABELS[s.INSTALLATION_ADMIN_ROLE]} to change this access", 403)
         if db is not None and db.info.get("bulk"):
             # Bulk commands defer flushing; read revocations already made by this batch.
             db.flush()
@@ -538,7 +538,7 @@ def require_role_change(db, actor, role, *, grant=False):
                 db, actor.identity_id, organisation_id=actor.organisation_id)
             require(identity is not None and not identity.disabled and
                     (installation_admin or bool(held.intersection(allowed, actor.roles))), "INSTALLATION_ADMIN_REQUIRED",
-                    f"Ask an {s.ROLE_LABELS[role]} to change this role", 403)
+                    f"Ask an {s.ROLE_LABELS[s.INSTALLATION_ADMIN_ROLE]} to change this role", 403)
         return
     if permission == "role.grant":
         require_role(actor, *allowed)

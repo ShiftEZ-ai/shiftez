@@ -56,6 +56,29 @@ def test_bulk_preview_rollback_apply_idempotency_and_undo(h):
         assert len(history) == 2
 
 
+def test_bulk_leave_reports_approval_request_as_waiting(h):
+    from .test_rotation_leave_policy import resident
+
+    resident(h, policy='needs_approval')
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
+    items = [
+        {'payload': {'person_id': h.seed['people'][0], 'kind': 'recorded_leave',
+                     'start': start, 'end': end, 'private_reason': 'Synthetic approval request'}},
+        {'payload': {'person_id': h.seed['people'][1], 'kind': 'recorded_leave',
+                     'start': start, 'end': end, 'private_reason': 'Synthetic recorded leave'}},
+    ]
+    payload = {'item_kind': 'availability.record', 'items': items, 'reason': 'Synthetic bulk leave'}
+
+    checked = preview(h, 'coordinator', payload)
+    assert checked['counts']['waiting'] == 1
+    assert checked['counts']['ready'] == 1
+
+    applied = h.command('coordinator', 'bulk.apply', payload)
+    assert applied['counts']['waiting'] == 1
+    assert applied['counts']['changed'] == 1
+    assert [row['result'] for row in applied['items']] == ['waiting', 'changed']
+
+
 def test_bulk_people_updates_batch_contact_and_tag_reads(h):
     department = h.seed['department_id']
     other = second_department(h)

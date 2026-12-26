@@ -32,7 +32,7 @@ class Held:
         self.job_id, self.attempt, self.organisation_id, self.brief = job_id, attempt, organisation_id, brief
         self.stopped, self.leaving, self.handed = threading.Event(), threading.Event(), threading.Event()
         self.save = None  # stores what was found since the last heartbeat, until the time it is given
-        self._lock, self._storing = threading.Lock(), False
+        self._lock, self._storing, self._said = threading.Lock(), False, False
         self._computed, self._over = threading.Event(), threading.Event()
 
     def computed(self):
@@ -57,6 +57,12 @@ class Held:
                 self.leaving.set()  # before the search ends: its end must not be stored as the job's result
                 self.stopped.set()
 
+    def say_unfinished(self):
+        """Whether this is the first time that somebody asks."""
+        with self._lock:
+            said, self._said = self._said, True
+            return not said
+
     def finish(self, brief_until, store_until):
         """Wait for work that may still end by itself, then break off what has not."""
         if self.brief and not self.leaving.is_set():
@@ -73,7 +79,7 @@ class OrderlyStop:
         self.asked = threading.Event()
         self.sleeping = False  # the main thread only waits for its next pass
         self._write, self._lock = hand_over, threading.Lock()
-        self._held, self._threads, self._deadline = set(), [], None
+        self._held, self._begun, self._deadline = set(), [], None
 
     def hold(self, job_id, attempt, *, organisation_id=None, brief=False):
         held = Held(job_id, attempt, organisation_id, brief)
@@ -110,7 +116,7 @@ class OrderlyStop:
         if not held.brief:
             held.break_off()
         thread = threading.Thread(target=self._hand_over, args=(held,), name='job-hand-over', daemon=True)
-        self._threads.append(thread)
+        self._begun.append((held, thread))
         thread.start()
 
     def _hand_over(self, held):
@@ -129,11 +135,15 @@ class OrderlyStop:
             held.handed.set()
 
     def wait(self):
-        """Until every job is handed over or the time for it is up."""
+        """Until every job is handed over or the time for it is up. The process may end right after, so a hand-over that
+        still waits for the database is said here: its own words would come too late."""
         with self._lock:
-            threads, until = list(self._threads), self._deadline
-        for thread in threads:
+            begun, until = list(self._begun), self._deadline
+        for _, thread in begun:
             thread.join(max(0, until - time.monotonic()))
+        for held, _ in begun:
+            if not held.handed.is_set() and held.say_unfinished():
+                log.warning('job_hand_over_unfinished', extra={'job_id': held.job_id, 'attempt': held.attempt})
 
     def listen(self, wake):
         """Act on SIGTERM; returns what ends that. Only the main thread may do this.

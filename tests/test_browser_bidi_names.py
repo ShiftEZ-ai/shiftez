@@ -23,6 +23,7 @@ from .test_browser import (
     toolbar,
 )
 from .test_browser_bulk_changes import caret
+from .test_browser_message_room import home_drawn
 from .test_browser_qa_planner import settled
 
 pytestmark = pytest.mark.browser
@@ -153,6 +154,7 @@ def test_mixed_script_names_keep_render_order_and_raw_values(browser, live_serve
 
         # A plain shared chip (without the planner's rich card) exercises the dotted hover renderer.
         navigate(page, 'people')
+        home_drawn(page)  # the table is drawn again when its saved views are read
         clinic_chip = page.locator('#main tbody tr[data-row]').filter(has_text=PERSON_A).first.locator('.role-chip').first
         clinic_chip.evaluate("n => n.setAttribute('data-tip', 'عيادة ب · 3')")
         clinic_chip.hover()

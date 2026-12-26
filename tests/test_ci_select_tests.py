@@ -1122,14 +1122,15 @@ def test_backend_only_critical_pr_narrows_browser_with_populated_history(
     all_browser = {path for path in repository.tests if ci_select_tests.is_browser(path)}
     browser_invariants = {path for path in all_browser if invariant_guards(repository.text[path]) is not None}
     direct_importers = {path for path in all_browser if repository.imports[path] & set(changed)}
-    expected_browser = {(path, "full") for path in browser_invariants | set(affected) | direct_importers}
+    unrecorded_browser = all_browser - set(known["files"])
+    expected_browser = {(path, "full") for path in browser_invariants | set(affected) | direct_importers | unrecorded_browser}
 
     assert not seen and "changed" not in plan and "web_blast_radius" not in plan
     assert SMOKE in browser_invariants
     assert files_of(plan["tests"]) == all_python
     assert files_of(plan["browser"]) == expected_browser
-    assert len(expected_browser) < 20 < len(all_browser)
-    assert 1 <= len(plan["browser"]) < 10
+    assert len(expected_browser) < len(all_browser)
+    assert 1 <= len(plan["browser"]) < len(all_browser)
     assert api_calls == [] and "::warning::" not in printed
 
     escalation = plan["full_ci_escalation"]
@@ -1151,10 +1152,11 @@ def test_backend_only_critical_selection_includes_static_importers_and_test_help
     assert direct_cp_sat  # Real browser tests directly importing packages/domain/cp_sat.py.
     known = {**seed, "sources": {"packages/domain/cp_sat.py": ["tests/test_cp_sat_generation.py", "tests/test_browser_cp_sat.py"],
                                  "packages/domain/fairness.py": ["tests/test_browser_fairness.py"]}}
+    unrecorded_browser = all_browser - set(known["files"])
     selected, reason = ci_select_tests.select_backend_critical_browser_tests(
         ["packages/domain/cp_sat.py"], repository, known)
     assert reason is None
-    assert selected == {SMOKE} | direct_cp_sat
+    assert selected == {SMOKE} | direct_cp_sat | unrecorded_browser
 
     # Editing a browser test module also pulls in any browser test that directly imports it.
     schedule_users = {path for path in all_browser if "tests/test_browser_schedule.py" in repository.imports[path]}
@@ -1162,7 +1164,21 @@ def test_backend_only_critical_selection_includes_static_importers_and_test_help
     selected_with_helper, reason = ci_select_tests.select_backend_critical_browser_tests(
         ["packages/domain/fairness.py", "tests/test_browser_schedule.py"], repository, known)
     assert reason is None
-    assert selected_with_helper == {SMOKE, "tests/test_browser_fairness.py", "tests/test_browser_schedule.py"} | schedule_users
+    assert selected_with_helper == ({SMOKE, "tests/test_browser_fairness.py", "tests/test_browser_schedule.py"}
+                                    | schedule_users | unrecorded_browser)
+
+
+def test_backend_only_critical_selection_includes_unrecorded_browser_test(repository):
+    new_browser = "tests/test_browser_unrecorded.py"
+    add(repository, {new_browser: ""})
+    known = history({"packages/domain/fairness.py": ["tests/test_browser_fairness.py"]},
+                    files=[path for path in repository.tests if path != new_browser])
+
+    selected, reason = ci_select_tests.select_backend_critical_browser_tests(
+        ["packages/domain/fairness.py"], repository, known)
+
+    assert reason is None
+    assert {SMOKE, "tests/test_browser_fairness.py", new_browser} <= selected
 
 
 def test_backend_only_critical_selection_requires_browser_history_per_source(repository):
@@ -1265,9 +1281,10 @@ def test_backend_only_critical_pr_saves_browser_shards_and_work_on_real_duration
         "packages/domain/conditions.py": sorted(p for p in all_browser if "rule" in p),
         "apps/api/services/access.py": sorted(p for p in all_browser if "access" in p),
     }
+    complete_files = {**seed["files"], **{path: {"seconds": 1} for path in all_browser}}
     for source, affected in representative.items():
         assert affected, source
-        known = {**seed, "sources": {source: ["tests/test_about.py", *affected]}}
+        known = {**seed, "files": complete_files, "sources": {source: ["tests/test_about.py", *affected]}}
         selected_browser, reason = ci_select_tests.select_backend_critical_browser_tests([source], repository, known)
         assert reason is None and SMOKE in selected_browser and set(affected) <= selected_browser
         narrow_selection = dict.fromkeys(all_python | selected_browser, "full")

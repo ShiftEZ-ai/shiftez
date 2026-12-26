@@ -580,7 +580,7 @@ def select_backend_critical_browser_tests(changed, repository, history):
         for test in sources.get(path, ())
         if test in all_browser
     }
-    return invariant_browser | changed_browser | static_browser | history_browser, None
+    return invariant_browser | changed_browser | static_browser | history_browser | (all_browser - set(history.get("files", ()))), None
 
 
 def worker_limit(full_pr=False, most=None):

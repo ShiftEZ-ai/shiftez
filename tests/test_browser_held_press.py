@@ -1117,18 +1117,23 @@ def test_an_answer_that_waits_for_a_held_button_never_comes_back_over_a_refusal(
     the button; the next one is refused and drawn at once. Letting go brings nothing of the older one back."""
     context, page = on_phone(browser, live_server, h, 390, 568, has_touch=pointer == 'touch')
     try:
-        needs, reads = page.locator('#main .home-needs'), []
+        needs, reads, second = page.locator('#main .home-needs'), [], []
 
         def home(route):
             reads.append(route)
-            if len(reads) == 3:
+            if len(reads) == 2:
+                second.append(route)  # answered once the button is held, however long the page took to draw
+            elif len(reads) == 3:
                 route.fulfill(**refusal(403, 'FORBIDDEN'))
             else:
-                reply = route_fetch(route)
-                route.fulfill(response=reply, json={**reply.json(), 'review_refresh_in_ms': 1000})
+                good(route)
+
+        def good(route):
+            reply = route_fetch(route)
+            route.fulfill(response=reply, json={**reply.json(), 'review_refresh_in_ms': 1000})
         page.route(HOME, home)
         page.reload()
-        home_drawn(page)
+        home_drawn(page, second)
         expect(needs).to_contain_text('A required notice')
         button = page.get_by_role('button', name='I acknowledge: A required notice', exact=True)
         button.evaluate("n => {window.clicks = 0; n.addEventListener('click', e => {window.clicks++; e.stopImmediatePropagation();}, true);}")
@@ -1136,6 +1141,8 @@ def test_an_answer_that_waits_for_a_held_button_never_comes_back_over_a_refusal(
         pause_clock(page)
         for count in (2, 3):  # the good one, then the refused one, while the button is held
             wait_until(page, lambda: len(reads) >= count or page.clock.run_for(100), 'the card never read itself again')
+            if count == 2:
+                good(second.pop())
             reads_settled_in_press(page)
         refused = needs.get_by_text('Not available for your role.')
         wait_until(page, lambda: refused.count() or step_clock(page), 'the refusal waits for the press')

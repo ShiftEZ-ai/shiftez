@@ -7,6 +7,7 @@ from sqlalchemy.orm import aliased, load_only
 
 from apps.api import models as m
 from apps.api.auth import current_roles
+from apps.api.services import hand_over
 from apps.api.serialization import CANDIDATE_EVIDENCE_REF, valid_diagnostic, valid_result_shape
 from packages.contracts.schemas import AUTO_SCHEDULE_LIMITS
 from packages.domain.generation_outcome import GENERATION_RUN_ERROR_RESULTS
@@ -131,10 +132,12 @@ def search_seconds(value):
     return value if valid_search_seconds(value) else 0
 
 
-def attempts_left(job):
-    """Attempts this job still has after the current one: a manual continuation (job.continue) starts them anew."""
+def attempts_left(job, *, handed=...):
+    """Attempts this job still has after the current one: a manual continuation (job.continue) starts them anew, and one that
+    was handed over in an orderly stop does not count. `handed`: its entry, where the job was read without its metadata."""
     prior = (job.search_control or {}).get('attempts_before_requeue', 0) if job.kind == 'generation' else 0
-    return max(0, JOB_MAX_ATTEMPTS - (job.attempts - prior))
+    handed = hand_over.entry_of(job) if handed is ... else handed
+    return max(0, JOB_MAX_ATTEMPTS - (job.attempts - prior - hand_over.handed_over_since(handed, prior)))
 
 
 def prior_clash_attempt(job):
@@ -230,6 +233,20 @@ def may_run(db, identity, job):
         return bool(roles & {"coordinator", "approver"} or
                     staff_identity(db, identity.id, identity.person_id, job.department_id))
     return "coordinator" in roles or (job.kind in {"feasibility", "catalogue_proof"} and "approver" in roles)
+
+
+def requester_refused(db, identity, job):
+    """Whether whoever asked for this job may no longer have it run.
+
+    A disabled, removed or other-department sign-in never may. The one exception is the department's own swap automation:
+    it is stored as disabled because nobody signs in with it, and it asks only for the colleagues of an open offer that
+    goes on after a publication. Its issuer and subject name it. No sign-in can be registered or linked with that issuer
+    (access.require_sign_in), and a display name says nothing."""
+    if identity is not None and job.kind == "swap_audience":
+        from .access import SWAP_AUTOMATION_ISSUER
+        if (identity.issuer, identity.subject) == (SWAP_AUTOMATION_ISSUER, job.department_id):
+            return False
+    return identity is None or identity.disabled or not may_run(db, identity, job)
 
 
 def proposal_digest(result):

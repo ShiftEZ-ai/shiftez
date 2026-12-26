@@ -6,6 +6,7 @@ when one of them reads such a table too early (`watched`). A new function that o
 tests/test_worker_background_readers.py says so, and its case then has to run it."""
 import ast
 from contextlib import contextmanager
+import importlib
 from pathlib import Path
 import re
 import sys
@@ -58,6 +59,8 @@ READERS = {
     'main.recover_lost_jobs': 'lost run',
     'main.note_recovery_wait': 'lost run',
     'main.end_lease': 'lost run',
+    'main.hand_over_job': 'orderly stop',
+    'main.resume_refused_offers': 'refused offers',
     'score_check.score_check_pending': 'file reading',
     'score_check.process_one': 'file reading',
     'score_check._run': 'file reading',
@@ -83,10 +86,21 @@ WITHIN = {
     'swaps.compute_audience': 'swap_audience',
     'swaps.Eligibility': 'swap_audience',
     'swaps.store_audience': 'swap_audience',
+    'swaps.organisations_with_refused_automation': 'refused offers',
+    'swaps.refused_automation': 'refused offers',
+    'swaps.resume_audience': 'refused offers',
     'catalogue_proof.run': 'catalogue_proof',
     'workspace_merge.execute': 'merge_apply',
     'score_check.claim_job': 'file reading',
 }
+
+
+def guard_published_rotas(owner):
+    """Switch on row security for published rotas as a later migration will. Their tables are then guarded ones too."""
+    with owner.begin() as db:
+        for table in importlib.import_module('migrations.versions.0170_published_rota_ownership').TABLES:
+            db.exec_driver_sql(f'ALTER TABLE {table} ENABLE ROW LEVEL SECURITY')
+            db.exec_driver_sql(f'ALTER TABLE {table} FORCE ROW LEVEL SECURITY')
 
 
 def defined(paths):

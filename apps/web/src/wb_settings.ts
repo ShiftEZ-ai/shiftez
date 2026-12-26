@@ -1,6 +1,6 @@
 /** The settings of a view, beside the page they change: every option of the Schedule and of Rules, a page for each topic.
  *  The page behind follows each choice at once; nothing is saved until Save. */
-import {check,CAPABILITY,colourOf,el,field,formDialog,keepFocus,notify,openerOf,returnFocus,weekOrder,WEEKDAYS,type Child,type Choice,type Opener} from './dom.js';
+import {check,CAPABILITY,colourOf,el,field,formDialog,keepFocus,notify,openerOf,returnFocus,untilLeft,weekOrder,WEEKDAYS,type Child,type Choice,type Opener} from './dom.js';
 import {conditionBuilder,conditionsText,type BuilderOptions,type ConditionField} from './conditions.js';
 import {splitFilter,type SearchOptionsSpec} from './table_view.js';
 import {timeInput} from './date_picker.js';
@@ -301,6 +301,6 @@ export function settingsPanel(store:ViewStore<any>,host:SettingsHost):HTMLElemen
   root.append(head,body,foot);
   root.addEventListener('keydown',e=>{if(e.key!=='Escape'||e.defaultPrevented)return;e.stopPropagation();if(panel.inside)go(UP[panel.page]||'main');else close();});
   panel.draw=draw;
-  let seen=false;const off=store.on(()=>{if(seen&&!root.isConnected){off();return;}seen||=root.isConnected;if(!quiet&&panel.page)draw();});
+  untilLeft(root,store.on(()=>{if(!quiet&&panel.page)draw();}));
   draw();return root;
 }

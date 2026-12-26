@@ -2,7 +2,6 @@
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
-import importlib
 import threading
 import time
 
@@ -15,7 +14,7 @@ from apps.api.db import make_engine, transaction
 from apps.api.services import pwa_transport
 from apps.worker import cover_alerts, email_delivery, main as worker, push_delivery
 from packages.domain.time import aware
-from .background_readers import watched
+from .background_readers import guard_published_rotas, watched
 from .test_cover_lead_alerts import enable_channels, record_absence, reopen
 from .test_postgres_roles import runtime  # noqa: F401 (the worker's own connection)
 from .test_published_operational import update_duty
@@ -374,10 +373,7 @@ def test_each_organisations_dropped_alerts_are_looked_up_in_its_own_name(pg, run
     """With row security on for published rotas too, a look without the name would find no duty and mark every check."""
     dropped(pg, clock, monkeypatch, duties=DUTIES, places=[home(pg), neighbour(pg)])
     clock.now = before(DUTIES[0], hours=10)
-    with pg.app.state.engine.begin() as db:
-        for table in importlib.import_module('migrations.versions.0170_published_rota_ownership').TABLES:
-            db.exec_driver_sql(f'ALTER TABLE {table} ENABLE ROW LEVEL SECURITY')
-            db.exec_driver_sql(f'ALTER TABLE {table} FORCE ROW LEVEL SECURITY')
+    guard_published_rotas(pg.app.state.engine)
     with watched(runtime.worker_engine) as seen:
         worker.dispatch_pending(runtime.worker_engine)
     seen.check('dropped alerts')

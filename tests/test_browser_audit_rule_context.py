@@ -215,7 +215,8 @@ def test_catalogue_exception_count_independent_approval_reload_and_person_source
         db.get(m.Identity, h.seed['identities']['admin']).person_id = person_id
     flag(h)
     person_name = next(p for p in h.get('admin', '/api/catalogues')['people'] if p['id'] == person_id)['display_name']
-    policy = h.policy({'kind': 'max_duties', 'maximum': 2, 'window': 'week'}, exception=True)
+    ranks = [h.configure('categories', {'name': f'Synthetic rank {n}', 'starts_on': '2020-01-01'})['record'] for n in 'ABC']
+    policy = h.policy({'kind': 'max_duties', 'maximum': 2, 'window': 'week'}, {'category_ids': [r['id'] for r in ranks]}, exception=True)
     payload = {'policy_id': policy['id'], 'person_id': person_id, 'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}
     earlier = h.command('coordinator', 'exception.create', {**payload, 'reason': 'Previously reviewed bounded exception'})['record']
     h.command('approver', 'exception.approve', {'reason': 'Independent earlier review'}, earlier['id'], earlier['revision'])
@@ -264,6 +265,7 @@ def test_catalogue_exception_count_independent_approval_reload_and_person_source
                     dialog = page.get_by_role('dialog', name='Approve bounded exception', exact=True)
                     # RU-15: the approver decides on the facts: the person, the dates and the reason given.
                     expect(dialog).to_contain_text(person_name)
+                    expect(dialog).to_contain_text('Applies to Synthetic rank A, Synthetic rank B, Synthetic rank C')  # every rank, never "+1"
                     expect(dialog).to_contain_text('4 Oct 2026 – 10 Oct 2026')
                     expect(dialog).to_contain_text(proposed['reason'])
                     dialog.get_by_label('Reason', exact=True).fill('Independent review of the bounded person exception')

@@ -48,6 +48,7 @@ def _setup_sandbox(
     repo_digests_override: str | None = None,
     revision_label_override: str | None = None,
     consume_stdin_on_run: bool = False,
+    prior_schema_check: str = "",
 ) -> tuple[Path, Path, Path, Path, dict[str, str]]:
     """Create mocked docker, curl, compose file, state file, and smoke script."""
     bin_dir = tmp_path / "bin"
@@ -133,6 +134,12 @@ if [[ "${cmd}" == "compose" ]]; then
   args="$*"
   if [[ "${args}" == *"check-migrations"* ]]; then
     [[ "${MOCK_FAIL_ON:-}" == "check-migrations" ]] && exit 1
+    exit 0
+  fi
+  if [[ "${args}" == *"require_current_schema"* ]]; then
+    # Only the prior image can say whether it runs on this schema. A refusal is an error exit without an answer.
+    [[ "${APP_IMAGE_SHA256:-}" == "${PRIOR_HEX}" && -n "${MOCK_PRIOR_SCHEMA_CHECK:-}" ]] || exit 1
+    printf '%s\\n' "${MOCK_PRIOR_SCHEMA_CHECK}"
     exit 0
   fi
   if [[ "${args}" == *"MigrationContext"* ]]; then
@@ -229,6 +236,8 @@ esac
         "MOCK_REPO_DIGESTS": TARGET_REF if repo_digests_override is None else repo_digests_override,
         "MOCK_REVISION_LABEL": COMMIT_SHA if revision_label_override is None else revision_label_override,
         "MOCK_CONSUME_STDIN": "1" if consume_stdin_on_run else "0",
+        "MOCK_PRIOR_SCHEMA_CHECK": prior_schema_check,
+        "PRIOR_HEX": PRIOR_HEX,
         "TARGET_HEX": TARGET_HEX,
         "DEPLOY_HEALTH_ATTEMPTS": "2",
         "DEPLOY_HEALTH_RETRY_SLEEP": "0",
@@ -482,6 +491,51 @@ def test_deploy_digest_refuses_incompatible_rollback_after_migration_applied(tmp
         f"[APP={PRIOR_HEX} SWAP={PRIOR_HEX}]" in line and "up -d" in line
         for line in calls
     )
+
+
+def _failed_deploy(tmp_path, **sandbox_kwargs):
+    compose_file, state_file, _smoke_script, log_file, env = _setup_sandbox(
+        tmp_path, prior_schema_rev="0147_prev", **{"rev_before": "0147_prev", "rev_after": "0148_next", **sandbox_kwargs})
+    res = subprocess.run(
+        [BASH, str(SCRIPT), "--digest", TARGET_REF, "--compose-file", str(compose_file), "--state-file", str(state_file),
+         "--health-url", "https://staging.example.invalid/health/ready"],
+        env=env, capture_output=True, text=True, check=False)
+    assert res.returncode != 0
+    # A failed deploy never becomes the recorded release.
+    assert state_file.read_text(encoding="utf-8").strip() == f"{PRIOR_DIGEST} 0147_prev"
+    calls = log_file.read_text(encoding="utf-8").splitlines()
+    rolled_back = any(f"[APP={PRIOR_HEX} SWAP={PRIOR_HEX}]" in line and line.endswith("api worker") for line in calls)
+    return res, calls, rolled_back
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+@pytest.mark.parametrize(("sandbox_kwargs", "reason"), [
+    ({"fail_on": "api-next-up"}, "api-next startup failed"),
+    ({"unhealthy_service": "api-next"}, "api-next health check failed"),
+    ({"fail_on": "api-up"}, "primary api rollout failed"),
+    ({"unhealthy_service": "worker"}, "worker heartbeat health check failed"),
+    ({"curl_behavior": "fail_on_target"}, "post-swap /health/ready probe failed"),
+    # A second attempt finds the schema already migrated by the first.
+    ({"fail_on": "api-next-up", "rev_before": "0148_next"}, "api-next startup failed"),
+])
+def test_deploy_digest_rolls_back_after_a_migration_the_prior_image_accepts(tmp_path, sandbox_kwargs, reason):
+    res, calls, rolled_back = _failed_deploy(tmp_path, prior_schema_check="accepted 0148_next", **sandbox_kwargs)
+    assert rolled_back, res.stderr
+    assert reason in res.stderr and f"automatic rollback to {PRIOR_DIGEST} succeeded" in res.stderr
+    assert any("--profile swap stop api-next" in line for line in calls)
+    # The prior image is asked after the migration and before any container is replaced.
+    asked = next(i for i, line in enumerate(calls) if "require_current_schema" in line)
+    migrated = next(i for i, line in enumerate(calls) if "manage.py migrate" in line)
+    assert migrated < asked < next(i for i, line in enumerate(calls) if " up -d " in line)
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+@pytest.mark.parametrize("fail_on", ["api-next-up", "api-up"])
+@pytest.mark.parametrize("answer", ["", "accepted", "accepted 0147_prev", "accepted 0149_other", "0148_next", "refused 0148_next"])
+def test_deploy_digest_refuses_rollback_unless_the_prior_image_accepts_this_exact_schema(tmp_path, answer, fail_on):
+    res, _calls, rolled_back = _failed_deploy(tmp_path, prior_schema_check=answer, fail_on=fail_on)
+    assert not rolled_back
+    assert "ROLL-FORWARD REQUIRED" in res.stderr and "0147_prev -> 0148_next" in res.stderr
 
 
 @pytest.mark.skipif(not BASH, reason="bash is unavailable")
@@ -1595,6 +1649,9 @@ def test_delivery_doc_covers_lkgr_schema_pinned_rollback_and_three_tier_runbook(
         "release/vX.Y",
         "vX.Y.(Z+1)",
         "migrations/versions/",
+        "COMPATIBLE_RELEASE",
+        "COMPATIBLE_SCHEMA",
+        "## Schema Compatibility Between Releases",
     ):
         assert required in delivery, f"Expected {required!r} in DELIVERY.md"
 

@@ -16,6 +16,10 @@ def app_fn(source, name):
     return cut(source, rf'\n((?:async )?function {name}\([^\n]*\{{.*?\n\}})\n') + '\n'
 
 
+def forget_day_numbers(source):
+    return cut(source, r'\n(const forgetDayNumbers = .*?\};)\n') + '\n'
+
+
 def test_busy_preview_shows_warning_without_blocking_save_and_save_aborts_competing_preview(client_modules):
     run(client_modules, r"""
 const {draftImpact}=await mod('draft_impact.js');
@@ -368,7 +372,7 @@ const manualRequests=new Map(),checksEnded=new Set(),checkGone='',checkTaken=new
   fixCache=new Map(),saveCheckClock={since:()=>0,clear:()=>{}},
   serverChecking=()=>true,workersKnown=()=>true,probeWorkers=()=>{},reprobeWorkers=()=>Promise.resolve(),
   ownSavingNow=()=>false,keepCheckRow=()=>{},forgetReads=()=>{},applyCheckDelta=()=>null,inputsMoved=()=>false,
-  forgetWholeRead=()=>{},checkViewDraft=()=>'w1',readAfresh=()=>{},adoptCheckActivity=()=>{},
+  forgetWholeRead=()=>{},forgetDayNumbers=()=>{},checkViewDraft=()=>'w1',readAfresh=()=>{},adoptCheckActivity=()=>{},
   checkBusy=()=>false,sayChecked=()=>Promise.resolve(),loadNavBadges=()=>Promise.resolve(),
   checkStoppable=()=>{},say=()=>{},reportError=()=>{},sessionChanged=()=>false,transientRead=()=>false,
   stoppedWords=()=>({lead:'',cause:''}),checkRefused=()=>false,CHECK_AGAIN='Check again',
@@ -410,7 +414,7 @@ const scheduleCache={drafts:new Map(),windows:new Map([[keyNow,Promise.resolve({
 const plannerMemo={id:'w1',page:{workspaces:[{id:'w1',revision:4,starts_on:'2026-10-01',ends_on:'2026-11-01',health:{checked:true}}],has_more:false},window:win,windowKey:keyNow};
 let lastJobs=null,windowCuts=0,workspaceListOffset=0,navBadges={};
 const forgetChanges=()=>{},forgetWholeRead=()=>{},scheduleBadge=()=>0,applyNavBadges=()=>{},outcomeData=()=>null,applyWrote=()=>false;
-const knownRevision=()=>5,serverChecking=v=>v?.scope==='command_changes';
+const knownRevision=()=>5,serverChecking=v=>v?.scope==='command_changes',forgetDayNumbers=()=>{};
 """ + patch_draft + r"""
 const updated={...s1,participants:[{...s1.participants[0],supervisor_person_id:'sup2'}]};
 const ok=patchDraft({
@@ -637,7 +641,7 @@ def save_harness(client_modules, page=''):
                            ('api.js', 'ApiError,serverChecking,transientRead'),
                            ('rule_check_api.js', 'footerCheck,CHECK_RESULTS_FOCUS,CHECK_RESULTS_LOADING,CHECK_RESULTS_FAILED'))
             + (modules(client_modules, ('dom.js', 'returnFocus,openerOf,el,icon,footerAct')) if page else NO_PAGE)
-            + SAVE_HARNESS + ''.join(app_fn(source, name) for name in SAVE_FUNCTIONS)
+            + SAVE_HARNESS + forget_day_numbers(source) + ''.join(app_fn(source, name) for name in SAVE_FUNCTIONS)
             # Compiled onto one line: app_fn would run on into the next function.
             + cut(source, r'\n(function retryResults\([^\n]*\})\n') + '\n')
 
@@ -1084,7 +1088,7 @@ const said=[],manualRequests=new Map(),checksEnded=new Set(),checkGone='',checkT
   fixCache=new Map(),saveCheckClock={since:()=>0,clear:()=>{}},
   serverChecking=()=>true,workersKnown=()=>true,probeWorkers=()=>{},reprobeWorkers=()=>Promise.resolve(),
   ownSavingNow=()=>false,keepCheckRow=()=>{},forgetReads=()=>{},applyCheckDelta=()=>null,inputsMoved=()=>false,
-  forgetWholeRead=()=>{},checkViewDraft=()=>'w1',readAfresh=()=>{},adoptCheckActivity=()=>{},
+  forgetWholeRead=()=>{},forgetDayNumbers=()=>{},checkViewDraft=()=>'w1',readAfresh=()=>{},adoptCheckActivity=()=>{},
   checkBusy=()=>false,sayChecked=()=>{said.push('checked');return Promise.resolve();},loadNavBadges=()=>Promise.resolve(),
   checkStoppable=()=>{},say=words=>said.push(words),reportError=()=>{},sessionChanged=()=>false,transientRead=()=>false,
   stoppedWords=()=>({lead:'The rota check stopped.',cause:''}),checkRefused=()=>false,CHECK_AGAIN='Check again',checkMissedStart=()=>false,
@@ -1212,7 +1216,7 @@ console.log(JSON.stringify({out,replay,control}));
 
 def test_marked_reply_invalidates_fix_lists_and_a_late_read_cannot_restore_them(client_modules):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    freshness = ''.join(cut(source, rf'\n(const {name} ?=.*?;)\n(?=/\*\*|const |//)') + '\n' for name in ('fixInputs', 'freshFix', 'readFix'))
+    freshness = ''.join(cut(source, rf'\n(const {name} ?=.*?;)\n(?=const )') + '\n' for name in ('fixInputs', 'freshFix', 'readFix'))
     run(client_modules, ''.join(app_fn(source, name) for name in ('forgetDraftFixes', 'applyFixReply', 'fixListFor')) + freshness + r"""
 const me={organisation:{input_revision:1}};
 const {readFixList,forgetFixList,lastFixList,heldFixList,fixSummaryOf,fixDeltaOf,deltaWords}=await mod('fix_list.js');

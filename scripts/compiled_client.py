@@ -9,7 +9,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from packages.web_assets import bundle_directory
+from packages.web_assets import COMPILED
 
 STAMP = 'client-source.sha256'
 CLIENT_MODULES_ENV = 'ROTA_CLIENT_MODULES'
@@ -35,7 +35,7 @@ def prepare(cache, root=ROOT):
             modules = Path(temporary) / 'modules'
             bundle = root / 'apps/web/dist'
             if (bundle / STAMP).is_file() and (bundle / STAMP).read_text() == key:
-                shutil.copytree(bundle_directory(bundle), modules, ignore=shutil.ignore_patterns('*.gz'))
+                shutil.copytree(root / COMPILED, modules)
             else:
                 node = shutil.which('node')
                 compiler = root / 'node_modules/typescript/bin/tsc'

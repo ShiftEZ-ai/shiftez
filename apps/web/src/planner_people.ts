@@ -3,8 +3,8 @@ import {SEVERITY_WORDS,LEVEL_WORDS} from './issue_marker.js';
 import type {LiveHost} from './autoschedule_live.js';
 import {describePerson,fullNameOf,distinctNames,paperLabels,withoutContact} from './person_label.js';
 import {get,onSessionReset,sessionChanged} from './api.js';
-import {addDays,isWeekend,LAYER_DEFAULTS} from './planner_logic.js';
-import {dutyColour,attachMenu,weekView,coverOf,openPlaces,openAssignment,scheduleWidths,colourRule,type WeekHooks,markOpen,markWeekend,markToday,roving,showPairs,emptyRow} from './planner_week.js';
+import {ABSENCE_CODES,addDays,isClosed,isWeekend,LAYER_DEFAULTS,findingsNow,outOfDate,checkWords} from './planner_logic.js';
+import {dutyColour,attachMenu,weekView,coverOf,openPlaces,openAssignment,scheduleWidths,colourRule,type WeekHooks,markOpen,markWeekend,markToday,roving,showPairs,emptyRow,waitMark} from './planner_week.js';
 import {propertiesOf,sessionCode,itemParts,itemNodes,itemWords,itemHead,itemSaysWords,ITEM_DRAWS} from './schedule_item.js';
 import {teamOf} from './planner_teams.js';
 import {wishWords} from './wishes.js';
@@ -15,7 +15,8 @@ import {scheduleLeave} from './schedule.js';
 import {TERMS} from './terms.js';
 import {tag,ruleSummary,dayTitle,addsToSelection,selectSession} from './planner_rules.js';
 import {leaveTypeName,causeText} from './findings.js';
-import {issueMarker,issueLabel,issueList,findingIssue,openMarkerFrom} from './issue_marker.js';
+import {issueMarker,issueLabel,issueList,findingIssue,openMarkerFrom,carryIssues,type Issue} from './issue_marker.js';
+import {clashesOf,clashText} from './double_booking.js';
 import {totalsOf,totalName,totalCount,indexQuotas,quotaOver,totalText,totalLabel} from './planner_totals.js';
 import {timesOfDay} from './times_of_day.js';
 
@@ -32,8 +33,19 @@ export const findsPerson=(p:Row,q:string,code:(p:Row)=>string)=>fullNameOf(p).to
 export const tagChips=(p:Row)=>((p.tags||[]) as string[]).slice(0,2).map(t=>{const c=tagChip(t);c.dataset.lgSelf='';return c;});
 /** Each person's must-fix findings on a session, by "person:session". */
 export function dutyIssues(w:WorkspaceData['workspace']):Map<string,Row[]>{
-  const out=new Map<string,Row[]>();for(const f of (w.validation?.findings||[]) as unknown as Row[])if(f.person_id&&f.shift_id&&f.severity==='error'){const k=f.person_id+':'+f.shift_id;out.set(k,[...(out.get(k)||[]),f]);}
+  const out=new Map<string,Row[]>();for(const f of findingsNow(w))if(f.person_id&&f.shift_id&&f.severity==='error'){const k=f.person_id+':'+f.shift_id;out.set(k,[...(out.get(k)||[]),f]);}
   return out;}
+/** Somebody away on their own duty (leave, another rotation, a reported absence), which the server sends with the session:
+ *  said without waiting for a check, unless the check has said it already. */
+export function awayProblems(found:ReadonlyMap<string,Row[]>|null,s:Row,person:string):Issue[]{
+  if(isClosed(s)||found?.get(person+':'+s.id)?.some(f=>ABSENCE_CODES.includes(String(f.code))))return [];
+  const at={severity:'error' as const,shift:String(s.id)},sent=clashesOf(s,person,true).filter(c=>ABSENCE_CODES.includes(String(c.code))),said=new Set(sent.map(c=>c.person_id));
+  return [...sent.map(c=>({...at,code:c.code,words:clashText(c)})),
+    ...((s.absence_reports||[]) as Row[]).filter(r=>(person?r.person_id===person:(s.participants as Row[]).some(p=>p.person_id===r.person_id))&&!said.has(r.person_id)).map(()=>({...at,code:'UNAVAILABLE',words:'Reported absent'}))];}
+/** What is wrong with one person's duty: the check's must fixes, and an absence or a double booking the rota holds that the check has not said. */
+export function dutyProblems(found:ReadonlyMap<string,Row[]>|null,s:Row,person:string):Issue[]{
+  const mine=found?.get(person+':'+s.id)||[],clash=mine.some(f=>f.code==='TIME_OVERLAP')?undefined:clashesOf(s,person)[0];
+  return [...mine.map(f=>findingIssue(f)),...awayProblems(found,s,person),...(clash?[{severity:'error' as const,code:'TIME_OVERLAP',words:clashText(clash),shift:String(s.id)}]:[])];}
 /** A trainee's recorded supervisor on the same session (never rank or team lead): their id, or ''. */
 export const supervisorOn=(s:Row,p:Row):string=>p.participation==='trainee'&&p.supervisor_person_id&&(s.participants as Row[]).some(x=>x.person_id===p.supervisor_person_id)?String(p.supervisor_person_id):'';
 let redrawPeople:(()=>void)|null=null;
@@ -188,7 +200,7 @@ export function rotationLayer(ctx:Context,key:Legend,days:string[],on:boolean){
 /** Each person's breaches of their own rules (a quota, no one session), by their causes. */
 export function personBreaches(w:WorkspaceData['workspace']):Map<string,string[]>{
   const out=new Map<string,string[]>();
-  for(const f of (w.validation?.findings||[]) as unknown as Row[])if(f.person_id&&!f.shift_id&&f.cause){const t=causeText(f);out.set(f.person_id,[...new Set([...(out.get(f.person_id)||[]),t])]);}
+  for(const f of findingsNow(w))if(f.person_id&&!f.shift_id&&f.cause){const t=causeText(f);out.set(f.person_id,[...new Set([...(out.get(f.person_id)||[]),t])]);}
   return out;}
 export const breachTag=(key:Legend,list:string[])=>key.mark(el('span',{class:'pg-breach',role:'img','aria-label':'Rule breach: '+list.join('; '),'data-tip':list.join(' · ')},icon('alert'),'Breach'),
   'breach',el('span',{class:'pg-breach lg-mark','aria-hidden':'true'},icon('alert'),'Breach'),'Breach of their own rule (hover for the cause)');
@@ -300,7 +312,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
     scheduleWidths(grid,{row:grid.querySelector<HTMLElement>(':scope>.pg-head>.pg-name'),col:grid.querySelector<HTMLElement>(':scope>.pg-head>.pg-day'),colKey:'date'});
     // Open places, a row under the dates: where a place filled by auto-schedule visibly comes from (dashed, as the
     // Week view's "+ 1 open place"). Only while some day has one.
-    const cover=coverOf(data),open=new Map<string,number>();
+    const cover=coverOf(data),old=outOfDate(data.workspace),open=new Map<string,number>();
     for(const s of visible)if(!s.context&&!s.cancelled){const n=openPlaces(cover.get(s.id));if(n)open.set(dayOf(s),(open.get(dayOf(s))||0)+n);}
     if(open.size)grid.append(el('div',{class:'pg-row pg-open-row',role:'row'},el('div',{class:'pg-name',role:'rowheader'},el('strong',{class:'truncate'},'Open places')),
       ...days.map(d=>{const n=open.get(d)||0;return el('div',{class:'pg-cell'+ctxCls(d),role:'gridcell','data-day':d,...(n?{'aria-label':`${n} open place${n>1?'s':''}`}:{})},
@@ -331,14 +343,14 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
           const cell=el('div',{class:'pg-cell'+ctxCls(d)+(more?' two':''),role:'gridcell','data-day':d});
           layer.wish(cell,person.id,d);
           for(const {shift,p} of more?items.slice(0,1):items){
-            const problem=(issues.get(person.id+':'+shift.id)||[]).map(f=>findingIssue(f));
+            const problem=dutyProblems(issues,shift,person.id);
             // A trainee on the same session as their named supervisor is paired: with Supervision teams on, ↳ and the
             // supervisor's code (paper: their name, on a line of its own); its accessible name and card always say who.
             const trainee=p.participation==='trainee',lead=leadOf(shift,p);
             const parts=itemParts(ctx,shift,person.id,zone,props,{only:ITEM_DRAWS.chip}),words=itemWords(parts);
             if(itemSaysWords(parts))grid.classList.add('it-words');  // what is drawn decides, never the property alone
             const chip=el('button',{type:'button','data-session':shift.id,'data-person':person.id,class:`pg-chip${shift.cancelled?' cancelled':''}${shift.context?' sd-greychip':''}${trainee&&!lead?' alone':''}`,
-              'aria-label':`${fullNameOf(person)} · ${shift.type_snapshot.name}${shift.cancelled?' · cancelled':''}${parts.some(x=>x.key==='location')?'':' · '+labelOf(placeOf.get(shift.location_id))} · ${formatDate(shift.start,zone)} ${formatTime(p.start,zone)}–${formatTime(p.end,zone)}${lead?' · with '+fullNameOf(lead):trainee?' · without their supervisor':''}${words.length?' · '+words.join(' · '):''}${problem.length?' · '+issueLabel(problem):''}`},
+              'aria-label':`${fullNameOf(person)} · ${shift.type_snapshot.name}${shift.cancelled?' · cancelled':''}${shift.locked&&!shift.context?' · locked':''}${parts.some(x=>x.key==='location')?'':' · '+labelOf(placeOf.get(shift.location_id))} · ${formatDate(shift.start,zone)} ${formatTime(p.start,zone)}–${formatTime(p.end,zone)}${lead?' · with '+fullNameOf(lead):trainee?' · without their supervisor':''}${words.length?' · '+words.join(' · '):''}${problem.length?' · '+issueLabel(problem):''}`},
               // The view's properties in its order and form (TL and OT as the key's tags by default); the head in bold.
               ...itemNodes(parts,key,x=>x===itemHead(parts)?'pg-chip-head':x.key==='time'?'pg-chip-time':'pg-chip-meta',{head:true}),...(lead&&pairs?[key.mark(el('span',{class:'pr'},'↳ '+(weekView.forPrint?leadName(lead):hooks.code(lead))),'pair',el('span',{class:'vs-pair','aria-hidden':'true'},'↳'),'On the same session as their supervisor',1)]:[]));
             // The chip is the drawn mark of its code, its hue and each state it shows (dom.ts legend `mark`).
@@ -346,12 +358,13 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
             // The shared issue marker (D78) at the chip's end, drawn inside it (the chip says the words); its key entry is
             // Must fix, and a click on the mark opens its popover.
             const mark=problem.length?issueMarker(problem,{title:fullNameOf(person),inside:true,key}):null;if(mark){chip.append(mark);openMarkerFrom(chip);}
+            const waits=!shift.cancelled&&!shift.context&&old.has(String(shift.id));if(waits){chip.append(waitMark(data.workspace,key));chip.setAttribute('aria-label',chip.getAttribute('aria-label')+' · '+checkWords(data.workspace).toLowerCase());}
             if(shift.cancelled)key.mark(chip,'closed',el('span',{class:'pg-chip cancelled','aria-hidden':'true'},sessionCode(ctx,shift)),'Session closed',LEGEND_ORDER.state);
             if(shift.context)key.mark(chip,'ctx',el('span',{class:'pg-chip sd-greychip lg-mark','aria-hidden':'true'},sessionCode(ctx,shift)),'Published, read-only',LEGEND_ORDER.layer);
             if(trainee&&!lead)key.mark(chip,'alone',el('span',{class:'pg-chip alone','aria-hidden':'true'},'TR'),'Trainee without their supervisor',1);
             tag(chip,{kind:'assignment',person:person.id,shift:shift.id,day:d,label:fullNameOf(person),sub:shift.type_snapshot.name},{own:true});
             hoverCard(chip,()=>[el('div',{class:'hc-head'},el('span',{class:`hc-badge duty-${dutyColour(shift)}`},sessionCode(ctx,shift)),el('div',{},el('strong',{},shift.type_snapshot.name),el('small',{},`${formatDate(shift.start,zone)} · ${formatTime(p.start,zone)}–${formatTime(p.end,zone)} · ${labelOf(ctx.catalogues.locations.find(l=>l.id===shift.location_id))}${lead?' · with '+fullNameOf(lead):''}`))),
-              problem.length?issueList(problem,{interactive:false}):el('ul',{class:'hc-lines'},el('li',{class:'hc-line ok'},el('span',{class:'hc-icon'},'✓'),el('span',{},el('strong',{},'No broken rules for this person here')))),
+              problem.length?issueList(problem,{interactive:false}):waits?el('p',{},checkWords(data.workspace)):el('ul',{class:'hc-lines'},el('li',{class:'hc-line ok'},el('span',{class:'hc-icon'},'✓'),el('span',{},el('strong',{},'No broken rules for this person here')))),
               // One line per cell: the day's protected time, which a narrow cell shows only as the chip's PT corner.
               ...(cell.dataset.pt?[el('p',{class:'hc-pt'},cell.dataset.pt)]:[]),
               ...ruleSummary({kind:'assignment',person:person.id,shift:shift.id,day:d,label:fullNameOf(person)})],400);
@@ -369,10 +382,9 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
             const first=items[0].shift,chip=cell.querySelector(':scope>.pg-chip')!;
             const fold=el('span',{class:'pg-fold','aria-hidden':'true'},sessionCode(ctx,first));fold.classList.add('duty-'+stampChip(fold,first,person.id));
             m.prepend(fold);m.setAttribute('aria-label',m.getAttribute('aria-label')+' · '+chip.getAttribute('aria-label'));
-            const issuesOf=(s:Row)=>(issues.get(person.id+':'+s.id)||[]).map(f=>findingIssue(f));
-            const own=issuesOf(first),held=items.slice(1).flatMap(({shift})=>issuesOf(shift));
-            const rest=issueMarker(held,{title:fullNameOf(person),inside:true,key});
-            if(rest){m.append(rest);m.setAttribute('aria-label',m.getAttribute('aria-label')+' · '+issueLabel(held));}
+            const own=dutyProblems(issues,first,person.id),held=items.slice(1).flatMap(({shift})=>dutyProblems(issues,shift,person.id));
+            carryIssues(m,held,{title:fullNameOf(person),key,wait:items.slice(1).some(({shift})=>old.has(String(shift.id)))?{mark:waitMark(data.workspace,key),words:checkWords(data.workspace).toLowerCase()}:null});
+            const rest=m.querySelector(':scope>.iss-mark');
             // The first duty's must-fix is on its chip; folded, one mark stands for the whole day's (app.css).
             if(own.length){const all=issueMarker([...own,...held],{title:fullNameOf(person),inside:true,key})!;all.classList.add('pg-fold-iss');rest?.classList.add('pg-held');m.append(all);}
             cell.append(key.mark(m,'more',el('b',{class:'pg-more lg-mark','aria-hidden':'true'},'+1'),'More duties',3));

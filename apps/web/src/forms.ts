@@ -38,7 +38,7 @@ import {tagChoices,tagLabel} from './tags.js';
 import {conditionBuilder,conditionsText,lineMatches,treeMatches,scopeAsConditions,supervisorConditions,withoutFields,ownLines,RULE_FIELDS,SESSION_FIELDS,type ConditionField} from './conditions.js';
 import {goalBuilder,goalPreview,RANKED_OFF,RANKED_TURNS,rankedSentence,turnSettings,STRENGTHS} from './balance_goal.js';
 import {dateRange,dateList,dateValue,dayOf,lastDayIncluded,setDateValue,shiftDay,showDay,lastIncludedDate} from './date_picker.js';
-import {addDays,needsClinic} from './planner_logic.js';
+import {addDays,needsClinic,findingsNow,outOfDate,checkWords} from './planner_logic.js';
 import {dateSetEntries,entryChoices} from './date_sets.js';
 import {liveClashCheck} from './double_booking.js';
 import {clockRange,seriesClockEditor,type ClockCorrections} from './clock_choice.js';
@@ -1010,7 +1010,7 @@ export async function workspaceForm(ctx:Context,base?:Row,preset?:NewRotaPreset)
 /** Session editor tabs: Session (the form), Suggested staff, Checks and History. Only the form saves. */
 function sessionTabs(ctx:Context,data:WorkspaceData,shift:Row,form:HTMLFormElement,add:(personId:string)=>void){
   const zone=ctx.me.organisation.timezone,w=data.workspace;
-  const findings=((w.validation?.findings||[]) as unknown as Row[]).filter(f=>f.shift_id===shift.id);
+  const findings=findingsNow(w).filter(f=>f.shift_id===shift.id);
   const tabs:[string,string][]=[['session','Session'],['staff','Suggested staff'],['checks',`Checks${findings.length?' · '+findings.length:''}`],['history','History']];
   const bar=el('div',{class:'span-2 sheet-tabs',role:'tablist','aria-label':'Session editor'});
   const prefix='session-editor-'+shift.id;
@@ -1040,7 +1040,7 @@ function sessionTabs(ctx:Context,data:WorkspaceData,shift:Row,form:HTMLFormEleme
   }
   function loadChecks(){
     const box=panels.checks,name=(id:string)=>fullNameOf(ctx.catalogues.people.find(p=>p.id===id));
-    box.replaceChildren(el('h3',{},'Rota check for this session'),findings.length?issueList(findings.map(f=>findingIssue(f,f.person_id?name(f.person_id):'Whole session'))):note(w.validation?'No issues on this session at the last check.':'Not checked yet.',w.validation?'success':'info'),
+    box.replaceChildren(el('h3',{},'Rota check for this session'),findings.length?issueList(findings.map(f=>findingIssue(f,f.person_id?name(f.person_id):'Whole session'))):outOfDate(w).has(String(shift.id))?note(checkWords(w),'info'):note(w.validation?'No issues on this session at the last check.':'Not checked yet.',w.validation?'success':'info'),
       el('h3',{},'Rules applied'),skeleton('lines','Loading the rules applied…'));
     get<Row>(`/api/workspaces/${w.id}/shifts/${shift.id}/rules`).then(r=>{
       box.lastElementChild!.replaceWith(el('div',{},...r.people.map((person:Row)=>el('div',{class:'rules-person'},el('strong',{},name(person.person_id)),

@@ -621,6 +621,9 @@ dialog #toast-tray{bottom:20px}
 .publish-issues{display:flex;flex-direction:column;gap:var(--space-2);max-height:40vh;overflow:auto}
 .issue-spot{animation:issue-spot 1.6s var(--ease) 2}
 @keyframes issue-spot{0%,100%{box-shadow:none}50%{box-shadow:0 0 0 3px var(--accent)}}
+/* Its whole cell answers too: a ring on one small pill in view reads as nothing happened. */
+.wk-cell:has(.issue-spot){animation:issue-cell 1.6s var(--ease) 2}
+@keyframes issue-cell{0%,100%{box-shadow:none}50%{box-shadow:inset 0 0 0 3px var(--accent);background-color:var(--accent-soft)}}
 .card-status{display:inline-flex;align-items:center;gap:var(--space-1);font-size:var(--text-xs);line-height:1.4;color:var(--muted)}
 .card-status.success{color:var(--ok-text)}
 .card-status.error{color:var(--err-text)}
@@ -1476,7 +1479,8 @@ body:has(#schedule-view .empty-state .button.primary) .planner-bar .add-session{
 .wk-cell>.wk-first:not(.team-box),.wk-cell>.team-box.wk-first>.tm-row:first-child{margin-inline-end:var(--wk-clear)}
 /* A session's own issue marker: at the cell's top right, or beside its "1 open" place when the issue is that place. */
 .wk-cell-mark{position:absolute;top:0;right:0;z-index:1;display:flex;align-items:center}
-.wk-pending{display:grid;place-items:center;width:var(--pill-h);height:var(--pill-h);color:var(--muted)}
+.wk-pending{display:grid;flex:none;place-items:center;width:var(--pill-h);height:var(--pill-h);color:var(--muted)}
+.wk-pending:has(>small){display:inline-flex;align-items:center;gap:var(--space-0-5);width:auto;height:auto}  /* on paper, in words */
 .wk-pending>.icon{width:12px;height:12px}
 .wk-coverage-state{display:block;font-size:var(--text-2xs);color:var(--muted);overflow-wrap:anywhere}  /* a usual-team absence or checked coverage state, in words under the session's people */
 .wk-open-row{display:flex;align-items:center;gap:var(--pill-gap);min-width:0}
@@ -1569,12 +1573,16 @@ button.iss-go:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .is-dragging .wk-cell:has(.wk-lock) .pchip{opacity:.5;cursor:not-allowed}
 .is-dragging .hovercard{display:none}
 /* A name's menu, shown on hover or keyboard focus (SR-38); a mouse affordance inside the name (Shift+F10 for keys). */
-.pchip-more{display:none;flex:none;place-items:center;width:16px;height:16px;margin-left:auto;border-radius:var(--r-sm);color:var(--duty-ink)}
+/* It lies over the end of the item and takes no room of its own: room that came with the pointer made a name wider, and
+   in a row that wraps the name dropped to the next line, away from the pointer (#4984). */
+.pchip-more{display:none;position:absolute;inset-block:0;inset-inline-end:var(--space-0-5);place-items:center;width:16px;height:16px;margin-block:auto;border-radius:var(--r-sm);background:color-mix(in srgb,var(--duty,var(--muted)) 22%,var(--surface));color:var(--duty-ink,var(--ink))}
 .pchip-more .icon{width:12px;height:12px}
-.pchip:hover .pchip-more,.pchip:focus-visible .pchip-more{display:inline-grid}
-@media (hover:none){.pchip:hover .pchip-more{display:none}}  /* touch has no hover: sticky :hover must not slide the pill's issue marker away under a tap */
-.pchip>.iss-mark~.pchip-more{margin-left:0}  /* the issue marker already takes the pill's end */
-.pchip-more:hover{background:color-mix(in srgb,var(--duty) 22%,transparent)}
+.pchip:is(:hover,:focus-visible):has(>.pchip-more){position:relative}
+.pchip:is(:hover,:focus-visible)>.pchip-more{display:grid}
+@media (hover:none){.pchip:hover>.pchip-more{display:none}}  /* touch has no hover: a tap's sticky :hover must not cover the name */
+:is(.pchip,.wl-line):has(>.iss-mark)>.pchip-more{inset-inline-end:var(--space-5)}  /* the issue marker keeps the end, drawn before the ⋯ or after it */
+:is(.pchip,.wl-line):has(>.iss-mark>.iss-n)>.pchip-more{inset-inline-end:var(--space-7)}
+.pchip-more:hover{background:color-mix(in srgb,var(--duty,var(--muted)) 40%,var(--surface))}
 @media print{.pchip-more{display:none!important}}
 .wk-tag{text-decoration:none;font-size:calc(var(--text-3xs) * 0.95);font-weight:700;letter-spacing:.3px;padding:0 var(--space-1);border-radius:var(--radius-xs);line-height:15px;flex:none}
 .wk-tag.tr{background:var(--violet-bg);color:var(--violet-ink);box-shadow:inset 0 0 0 1px var(--violet)}
@@ -4606,6 +4614,11 @@ button.rp.open{font:inherit;font-size:var(--text-xs);min-height:24px;cursor:poin
 .turnaround-meta svg{width:14px;height:14px;flex:none;align-self:center}
 .turnaround-meta.tight{color:var(--warn-text);font-weight:500}
 .home-duty-list .home-duty-more{margin-block:calc(-1 * var(--space-2));margin-left:auto}  /* the press area reaches into the row's own space */
+/* A phone's own duties: day, time, clinic and ⋯ on one line, a long clinic wrapping beside the ⋯; tags and short rest under it. */
+@media(max-width:720px){.home-duties .home-duty-list li:has(.home-duty-more){align-items:baseline}
+  .home-duties li:has(.home-duty-more)>:is(.home-day,.home-clinic){padding-block:calc(var(--space-1) + var(--space-px))}.home-duties li:has(.home-duty-more)>.home-clinic{flex:1 1 84px}
+  .home-duties .home-duty-more{align-self:flex-start}.home-duties li:has(.home-duty-more)>.wk-tag{order:1}.home-duties li:has(.home-duty-more)>.home-duty-turnaround{order:2}}
+@media(max-width:389px){.home-duties li:has(.home-duty-more)>.home-clinic{order:1;flex-basis:100%;padding-top:0}}
 .home-duty-list .home-duty-turnaround{flex:1 0 100%;margin-top:var(--space-0-5)}
 .home-duty-list .rested{margin-top:var(--space-2-5)}  /* a free day or more before this duty: the gap says so */
 .home-hero .home-hero-turnaround{display:flex;margin:0 0 var(--space-3)}

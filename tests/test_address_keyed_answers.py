@@ -7,7 +7,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from packages.domain import conditions, fairness, fairness_distribution, finding_causes, leadership, quota_capacity, rule_lines, solver_provenance
+from packages.domain import (conditions, fairness, fairness_distribution, finding_causes, leadership, opposing_maximum, quota_capacity,
+                             rule_lines, solver_provenance)
 
 
 class Record(dict):
@@ -125,6 +126,24 @@ def test_each_limit_gets_its_own_daily_ceiling(reused):
     def ceiling(maximum):
         return capacity._budget(Record(definition={'rule': {'kind': 'max_duties', 'maximum': maximum}}), 'a', a, a + timedelta(days=1))
     assert [ceiling(3), ceiling(1)] == [3, 1]
+
+
+def test_each_minimum_gets_its_own_answer_about_a_maximum(reused):
+    """Whether a maximum counts all the work of a minimum. One check can read the minima twice, from two lists."""
+    reused(opposing_maximum)
+    against = object.__new__(opposing_maximum.OpposingMaximum)
+    against.data, against.zone, against.applies = {}, timezone.utc, {}
+    a = datetime(2026, 10, 4, tzinfo=timezone.utc)
+    b = a + timedelta(days=7)
+    ward, clinic = ({'assignment_type_id': name} for name in ('ward', 'clinic'))
+
+    def rule(scope):
+        return {'scope': scope, 'rule': {'metric': 'duties', 'assignment_type_ids': [], 'participation': []}}
+    maximum = {'definition': rule(ward)}
+
+    def counts_everything(scope):
+        return against._counts_everything(Record(definition=rule(scope)), 'a', a, b, [(maximum, a, b, 1)])
+    assert [counts_everything(ward), counts_everything(clinic)] == [True, False]
 
 
 def test_each_rule_is_named_by_its_own_definition(reused):

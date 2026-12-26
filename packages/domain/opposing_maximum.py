@@ -309,11 +309,12 @@ class OpposingMaximum:
             days = [first + timedelta(days=n) for n in range(-before, (last - first).days + 1 + (self.longest if whole else 0))]
             dated = ((not maximum.get('starts_on') or maximum['starts_on'] <= first.isoformat())
                      and (not maximum.get('ends_on') or last.isoformat() < maximum['ends_on']))
-            self.applies[key] = dated and maximum.get('count_bucket') is None and (
+            counts = dated and maximum.get('count_bucket') is None and (
                 scope == policy['definition']['scope'] and not whole or _names_people_only(scope) and all(
                     scope_applies(self.data, scope, pid, None, local_midnight(day, self.zone.key),
                                   local_midnight(day + timedelta(days=1), self.zone.key)) for day in days))
-        return self.applies[key]
+            self.applies[key] = policy, maximum, counts  # Both rules stay alive with their address.
+        return self.applies[key][-1]
 
     def _facts(self, minimum, a, b, needed, used):
         from .conditions import reported_rule_id

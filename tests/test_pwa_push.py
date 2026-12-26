@@ -22,6 +22,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from fastapi.testclient import TestClient
 from PIL import Image
 from sqlalchemy import func, select, text, update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.exc import DBAPIError
 
 from apps.api import models as m
@@ -429,6 +430,22 @@ def test_claim_discards_legacy_push_fanned_out_from_an_off_period(ready, monkeyp
         child = db.get(m.Outbox, push.outbox_id)
         assert push.source_outbox_id == old
         assert (child.state, child.attempts, push.failure_code) == ('superseded', 0, 'PUSH_DISABLED_AT_ENQUEUE')
+
+
+def test_a_full_disk_while_claiming_cancels_no_push(ready, monkeypatch):
+    h = ready
+    subscribe(h)
+    event(h)
+    with monkeypatch.context() as during:
+        def full(*args):
+            fault = Exception('synthetic: disk full')
+            fault.sqlstate = '53100'
+            raise OperationalError('SELECT 1', {}, fault)
+        during.setattr(delivery, '_authorization', full)
+        assert claims(h) == []
+    assert claims(h) == []  # the organisation rests for some seconds
+    delivery.organisation_faults._RESTING.clear()
+    assert len(claims(h)) == 1
 
 
 def test_provider_timeout_keeps_stored_ceiling_and_bounds_transport(ready, monkeypatch):

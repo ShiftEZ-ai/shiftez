@@ -13,9 +13,13 @@ from .failure_logging import failure_code
 
 log = logging.getLogger('rota.worker')
 REST_SECONDS = 60
+FULL_DISK, FULL_DISK_REST_SECONDS = '53100', 15
+LOG_SECONDS = 60  # a fault of the whole database is logged once in this time, however many passes meet it
 LASTING_SECONDS = 60  # after this long a fault of the whole database shows in the health check
 _RESTING = WeakKeyDictionary()  # engine -> {(kind of work, organisation): the time.monotonic() of its next try}
-_DATABASE_FAULTS = WeakKeyDictionary()  # engine -> {kind of work: (the time.monotonic() it began, its code)}
+_DATABASE_FAULTS = WeakKeyDictionary()  # engine -> {kind of work: the time.monotonic() it began}
+_FULL = WeakKeyDictionary()  # engine -> {kind of work: (the organisation that rests after a full disk, until when)}
+_LOGGED = WeakKeyDictionary()  # engine -> {code of a fault of the whole database: the time.monotonic() of its last line}
 _lock = threading.Lock()
 
 
@@ -42,28 +46,52 @@ def _code(exc):
     return getattr(getattr(exc, 'orig', None), 'sqlstate', None) or failure_code(exc)
 
 
-def failed(engine, work, organisation_id, exc, message):
-    """Log the fault. Whether the pass ends, because every organisation would meet it. If not, this one waits a minute."""
+def failed(engine, work, organisation_id, exc, message, *, one_may_fill_the_disk=False):
+    """Log the fault. Whether the pass ends, because every organisation would meet it. If not, this one waits a minute.
+
+    A full disk can come from one organisation's own work, which would then end every pass and write its batch again each
+    time. With `one_may_fill_the_disk` it rests for a moment, and the pass ends once a second organisation meets the same."""
     if database_fault(exc):
         if not isinstance(exc, DatabaseWriteDeferred):  # a busy writer is routine
             log.warning(message, extra={'organisation_id': organisation_id, 'error_code': _code(exc), 'retry_seconds': 0})
         return True
     if _refusing(exc):
-        code = _code(exc)
+        code, now = _code(exc), time.monotonic()
         with _lock:
-            faults = _DATABASE_FAULTS.setdefault(engine, {})
-            known = code in [seen for _, seen in faults.values()]
-            faults[work] = (faults[work][0] if work in faults else time.monotonic(), code)
-        if not known:
-            log.error('worker_database_refuses_work', extra={'error_code': code})
+            _DATABASE_FAULTS.setdefault(engine, {}).setdefault(work, now)
+            logged = _LOGGED.setdefault(engine, {})
+            if say := now - logged.get(code, -LOG_SECONDS) >= LOG_SECONDS:
+                logged[code] = now
+        if say:  # with the organisation that met it: now and then it is one's own, such as a query that fills the disk
+            log.error('worker_database_refuses_work', extra={'organisation_id': organisation_id, 'error_code': code})
+        if not one_may_fill_the_disk or code != FULL_DISK:
+            return True
+        first = _full(engine, work)
+        if first in (None, organisation_id):
+            rest(engine, work, organisation_id, FULL_DISK_REST_SECONDS)
+            _FULL.setdefault(engine, {})[work] = organisation_id, now + FULL_DISK_REST_SECONDS
+            return False
+        _FULL[engine].pop(work)
+        _RESTING[engine].pop((work, first), None)  # it is everyone's, so nobody waits
         return True
     rest(engine, work, organisation_id)
     log.warning(message, extra={'organisation_id': organisation_id, 'error_code': _code(exc), 'retry_seconds': REST_SECONDS})
     return False
 
 
+def _full(engine, work):
+    organisation_id, until = _FULL.get(engine, {}).get(work, (None, 0))
+    return organisation_id if until > time.monotonic() else None
+
+
+def finished(engine, work):
+    """A pass reached its end. If it left out nobody after a full disk, the database does not refuse this work."""
+    if _full(engine, work) is None:
+        passed(engine, work)
+
+
 def passed(engine, work):
-    """A pass of this work reached its end, so the database serves it."""
+    """One organisation's part of this work succeeded: the database does not refuse it."""
     with _lock:
         _DATABASE_FAULTS.get(engine, {}).pop(work, None)
 
@@ -72,11 +100,11 @@ def lasting():
     """Whether a fault of the whole database has lasted so long that the worker is not healthy."""
     now = time.monotonic()
     with _lock:
-        return any(now - since >= LASTING_SECONDS for faults in _DATABASE_FAULTS.values() for since, _ in faults.values())
+        return any(now - since >= LASTING_SECONDS for faults in _DATABASE_FAULTS.values() for since in faults.values())
 
 
-def rest(engine, work, organisation_id):
-    _RESTING.setdefault(engine, {})[work, organisation_id] = time.monotonic() + REST_SECONDS
+def rest(engine, work, organisation_id, seconds=REST_SECONDS):
+    _RESTING.setdefault(engine, {})[work, organisation_id] = time.monotonic() + seconds
 
 
 def resting(engine, work):

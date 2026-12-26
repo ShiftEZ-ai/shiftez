@@ -538,7 +538,7 @@ def test_every_file_says_how_many_are_left_out_and_never_whom_was_searched_for(b
     from .test_browser_published_changes import published
     from .test_browser_schedule import settled, watch
     from .test_browser_schedule_export import open_export
-    _, later = published(h)
+    first, later = published(h)  # two days apart, so the two weeks shown begin with the first one's
     with transaction(h.app.state.engine) as db:
         third = db.get(m.Person, h.seed['people'][2]).display_name
     draft = h.workspace('Own draft', later.isoformat(), (later + timedelta(days=7)).isoformat())
@@ -572,13 +572,13 @@ def test_every_file_says_how_many_are_left_out_and_never_whom_was_searched_for(b
             dialog.get_by_role('button', name='Save Excel (.xlsx)', exact=True).click()
         assert saved.value.suggested_filename.endswith('-filtered.xlsx') == bool(line), saved.value.suggested_filename
         with ZipFile(saved.value.path()) as book:
-            first = re.search(r'<row r="1">(.*?)</row>', book.read('xl/worksheets/sheet1.xml').decode())[1]
-            assert '>Date<' in first and (f'>{escape(line)}<' in book.read('xl/worksheets/sheet2.xml').decode() if line else 'xl/worksheets/sheet2.xml' not in book.namelist())
+            header = re.search(r'<row r="1">(.*?)</row>', book.read('xl/worksheets/sheet1.xml').decode())[1]
+            assert '>Date<' in header and (f'>{escape(line)}<' in book.read('xl/worksheets/sheet2.xml').decode() if line else 'xl/worksheets/sheet2.xml' not in book.namelist())
         expect(dialog).to_have_count(0)
 
     try:
         for route, line, counted in (('none', 'by search · 1 of 3 people', 'by search · 1 of 2 sessions'), (draft['id'], 'by search · 1 of 2 people', 'by search · 1 of 2 sessions')):
-            show_new(page, f'schedule/week/{later.isoformat()}?edit={route}&look=new')
+            show_new(page, f'schedule/week/{first.isoformat()}?edit={route}&look=new')
             for search in ('', third):
                 page.evaluate(CHANGE, {'layout': 'grid', 'range': '2weeks', 'search': search})
                 settled(page)

@@ -3,10 +3,12 @@
 Availability expansion and conflict detection belong to schedule_view. This projection clips those reservations
 through canonical planned presence and gives Home and published consumers the same deduplicated task facts.
 """
+from bisect import bisect_right
 from collections import defaultdict
+from operator import itemgetter
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, false, or_, select, tuple_
+from sqlalchemy import and_, false, func, or_, select, tuple_
 from sqlalchemy.orm import aliased
 
 from apps.api import models as m
@@ -42,6 +44,69 @@ def amendment_targets(db, publications, amendments, shifts):
             target = choices[0]['id'] if state == 'matched' else None
             result.update({row['id']: (target, state) for row in old})
     return result
+
+
+def absent_duties(db, actor, publications, zone, start, end):
+    """The published duties `project` can warn about, each with the people away during it and when: what
+    `schedule_view.session_overlap_flags` would say of them, without every other duty of the window (thousands in a
+    year). Only an issued record closes a duty for its series (recurrence.series_state), so only those are looked up."""
+    from .availability_patterns import expand
+    if not publications:
+        return []
+    team = actor.permits(*s.PERMISSIONS['schedule.read_team'])
+    S, A, V = m.Shift, m.Assignment, m.Availability
+    lo, hi = local_midnight(start, zone), local_midnight(end, zone)
+    duty = [or_(*(schedule.in_force_clause(p, zone) for p in publications)), S.start < hi, S.end > lo, S.cancelled.is_(False)]
+    if not team:
+        duty.append(A.person_id == actor.person_id)
+    people, first, last = [], None, None
+    for pid, a, b in db.execute(select(A.person_id, func.min(S.start), func.max(S.end)).join(S, S.id == A.shift_id)
+                                .where(*duty).group_by(A.person_id)):
+        people.append(pid)
+        first, last = min(first or aware(a), aware(a)), max(last or aware(b), aware(b))
+    if not people:
+        return []
+    departments = list(db.scalars(select(m.Department.id).where(m.Department.organisation_id == actor.organisation_id)))
+    away = defaultdict(list)
+    for pid, a, b in db.execute(select(V.person_id, V.start, V.end).where(V.person_id.in_(people), V.start < last, V.end > first,
+                                V.retracted.is_(False), V.counts_as_unavailable.is_(True))):
+        away[pid].append((aware(a), aware(b)))
+    for row in expand(db, departments, people, first, last, zone):
+        away[row['person_id']].append((aware(row['start']), aware(row['end'])))
+    if not away:
+        return []
+    away = {pid: merged_windows(windows) for pid, windows in away.items()}
+    owner = {p.workspace_id: p.id for p in publications}
+    closes = or_(*(S.series_snapshot['definition'][key].as_boolean().is_(True)
+                   for key in ('usual_assignees_fixed', 'close_when_all_usual_unavailable')))
+    found, closable = {}, set()
+    for sid, wid, a, b, closes_itself, *values in db.execute(select(S.id, S.workspace_id, S.start, S.end, closes,
+            A.id, A.person_id, A.start, A.end, A.participation, A.overtime, A.segments).join(S, S.id == A.shift_id)
+            .where(*duty, A.person_id.in_(away))):
+        aid, pid, begins, ends, participation, overtime, segments = values
+        begins, ends = aware(begins), aware(ends)
+        windows = away[pid]
+        clashes = []
+        for x, y in windows[max(0, bisect_right(windows, begins, key=itemgetter(0)) - 1):]:
+            if x >= ends:
+                break
+            if y > begins:
+                clashes.append({'code': 'UNAVAILABLE', 'person_id': pid, 'start': max(x, begins), 'end': min(y, ends)})
+        if not clashes:
+            continue
+        if closes_itself:
+            closable.add(owner[wid])
+        row = found.setdefault(sid, {'id': sid, 'workspace_id': wid, 'publication_id': owner[wid], 'start': aware(a),
+                                     'end': aware(b), 'participants': [], 'double_booking_conflicts': []})
+        row['participants'].append({'id': aid, 'person_id': pid, 'start': begins, 'end': ends,
+                                    'participation': participation, 'overtime': overtime, 'segments': segments})
+        row['double_booking_conflicts'] += clashes
+    if closable:
+        for issued in db.scalars(select(m.Publication.snapshot['shifts']).where(m.Publication.id.in_(closable))):
+            for row in issued or ():
+                if row.get('series_state_frozen') and row.get('closed'):
+                    found.pop(row['id'], None)
+    return list(found.values())
 
 
 def project(db, actor, publications, shifts, zone, start, end, *, flagged=False):

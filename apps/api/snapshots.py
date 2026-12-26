@@ -421,9 +421,14 @@ def shift_record(db, row) -> dict:
     return result
 
 
+def series_closes(row):
+    """Whether a session's own series can close it, or hold it for its usual people."""
+    definition = (row.get('series_snapshot') or {}).get('definition', {})
+    return bool(definition.get('usual_assignees_fixed') or definition.get('close_when_all_usual_unavailable'))
+
+
 def frozen_series_states(rows, publication):
-    if not any((row.get('series_snapshot') or {}).get('definition', {}).get(key) for row in rows
-               for key in ('usual_assignees_fixed', 'close_when_all_usual_unavailable')):
+    if not any(series_closes(row) for row in rows):
         return rows
     frozen = {row['id']: row for row in publication.snapshot.get('shifts', []) if row.get('series_state_frozen')}
     return [{**row, **{key: frozen[row['id']].get(key) for key in SERIES_STATE_FIELDS}, 'series_state_frozen': True}

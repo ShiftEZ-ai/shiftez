@@ -8,16 +8,17 @@ from collections import Counter, OrderedDict
 from datetime import date, datetime, timedelta
 from functools import cache
 from threading import Lock
+from types import SimpleNamespace
 from weakref import ref
 from zoneinfo import ZoneInfo
-from sqlalchemy import Integer, String, bindparam, case, cast, false, func, literal, or_, select, union_all
+from sqlalchemy import Integer, String, bindparam, case, cast, false, func, inspect, literal, or_, select, union_all
 from apps.api import models as m
 from apps.api.auth import department_person
-from apps.api.snapshots import shift_records, workspace_shifts, project_series_shifts, frozen_series_states
+from apps.api.snapshots import series_closes, shift_records, workspace_shifts, project_series_shifts, frozen_series_states
 from apps.api.services import former_staff, schedule
 from apps.api.services.events import schedule_occurrences
 from apps.api.services.date_sets import data as date_set_data
-from packages.contracts.schemas import PERMISSIONS
+from packages.contracts.schemas import PERMISSIONS, SCHEDULE_SESSIONS_MAX_DAYS
 from packages.contracts import schemas as s
 from packages.domain import conditions
 from packages.domain.date_sets import resolve_date_sets
@@ -37,7 +38,7 @@ _SUMMARIES_LOCK = Lock()
 _schedule_etags: OrderedDict = OrderedDict()
 _operational_cache: OrderedDict = OrderedDict()
 _SCHEDULE_CACHE_LOCK = Lock()
-_DAYS_ETAG_VERSION = "days-v5"
+_DAYS_ETAG_VERSION = "days-v6"  # v6: a longer window than the sessions read answers counts its absence warnings
 _SESSIONS_ETAG_VERSION = "v7"  # v7: every finding carries its finding_key
 
 
@@ -312,22 +313,46 @@ def _people_on(check):
     return on
 
 
-def summary(db, kind, row, zone, former=None):
-    """Read source facts once; viewer and collection filters are applied after the shared memo."""
-    S, A = m.Shift, m.Assignment
-    clauses = (schedule.in_force_clause(row, zone) if kind == 'published' else S.workspace_id == row.id,
-               S.cancelled.is_(False))
+def _source_facts(db, sources, zone, former):
+    """{source id: (sessions, their people, stored check)}, read in the same statements however many sources there are."""
+    if not sources:
+        return {}
+    S, A, P, W = m.Shift, m.Assignment, m.Publication, m.Workspace
+    published = [row.id for kind, row in sources if kind == 'published']
+    owner = {row.workspace_id if kind == 'published' else row.id: row.id for kind, row in sources}
+    clauses = (or_(*(schedule.in_force_clause(row, zone) if kind == 'published' else S.workspace_id == row.id
+                     for kind, row in sources)), S.cancelled.is_(False))
     projection = or_(*(S.series_snapshot['definition'][key].as_boolean().is_(True)
                        for key in ('usual_assignees_fixed', 'close_when_all_usual_unavailable'))).label('project')
-    found = list(db.execute(select(S.id, S.start, S.end, S.assignment_type_id,
-        S.type_snapshot['name'].as_string().label('name'),
-        S.type_snapshot['short_code'].as_string().label('short_code'),
-        S.type_snapshot['definition']['colour'].as_string().label('colour'), projection)
-        .where(*clauses).order_by(S.start, S.id)))
-    model = m.Publication if kind == 'published' else m.Workspace
-    from packages.domain.rota_summary import normalized_check, rota_summary
-    check = normalized_check(former_staff.publication_checks(db, [row.id], gone={row.id: former} if former else {})[row.id] if kind == 'published'
-                             else db.scalar(select(model.validation).where(model.id == row.id))) or {}
+    facts = {ident: ([], [], {}) for ident in owner.values()}
+    for r in db.execute(select(S.id, S.workspace_id, S.start, S.end, S.assignment_type_id,
+            S.type_snapshot['name'].as_string().label('name'),
+            S.type_snapshot['short_code'].as_string().label('short_code'),
+            S.type_snapshot['definition']['colour'].as_string().label('colour'), projection)
+            .where(*clauses).order_by(S.start, S.id)):
+        facts[owner[r.workspace_id]][0].append(r)
+    for workspace_id, person_id, shift_id in db.execute(select(S.workspace_id, A.person_id, A.shift_id)
+                                                        .select_from(A).join(S).where(*clauses)):
+        facts[owner[workspace_id]][1].append((person_id, shift_id))
+    # The rest of a stored check (its Fix list, score and rule receipts) is large and is not read here. Rewording for
+    # somebody who left looks at the names in all of it, so such a check is read whole.
+    reworded = {ident: former[ident] for ident in published if former.get(ident)}
+    for model, idents in ((P, [i for i in published if i not in reworded]), (W, [row.id for kind, row in sources if kind != 'published'])):
+        if idents:
+            for ident, *parts in db.execute(select(model.id, model.validation['coverage'], model.validation['findings'])
+                                            .where(model.id.in_(idents))):
+                facts[ident][2].update((key, part) for key, part in zip(('coverage', 'findings'), parts) if part is not None)
+    if reworded:
+        for ident, check in former_staff.publication_checks(db, reworded, gone=reworded).items():
+            facts[ident][2].update(check or {})
+    return facts
+
+
+def summary(db, kind, row, zone, facts):
+    """One source's facts from `_source_facts`; viewer and collection filters are applied after the shared memo."""
+    from packages.domain.rota_summary import normalized_check, session_places
+    tz, (found, links, check) = ZoneInfo(zone), facts
+    check = normalized_check(check) or {}
     if any(r.project for r in found):
         if kind == 'published':
             closed = {r['shift_id'] for r in check.get('coverage', []) if r['status'] == 'closed'}
@@ -337,11 +362,11 @@ def summary(db, kind, row, zone, former=None):
         found = [r for r in found if r.id not in closed]
     ids = {r.id for r in found}
     people = {}
-    for person_id, shift_id in db.execute(select(A.person_id, A.shift_id).join(S).where(*clauses)):
+    for person_id, shift_id in links:
         if shift_id in ids:
             people.setdefault(person_id, set()).add(shift_id)
-    return {'rows': found, 'day_of': {r.id: aware(r.start).astimezone(ZoneInfo(zone)).date().isoformat() for r in found},
-            'people': people, 'people_on': _people_on(check), 'sessions': _session_open_split(check, rota_summary(check)['sessions']),
+    return {'rows': found, 'day_of': {r.id: aware(r.start).astimezone(tz).date().isoformat() for r in found},
+            'people': people, 'people_on': _people_on(check), 'sessions': _session_open_split(check, session_places(check)),
             # A gap several sessions share is one finding on one of them: `shared` names the others.
             'findings': [{**{key: finding.get(key) for key in ('shift_id', 'start', 'severity', 'message')},
                           'shared': (finding.get('detail') or {}).get('affected_shift_ids') or []}
@@ -493,21 +518,22 @@ def _filter_shifts(shifts, filtering, collection_filter):
     return shifts
 
 
-def operational_sources(db, actor, rows, zone, start, end, *, shifts=None, flagged=False):
-    from .published_operational import project
+def operational_sources(db, actor, rows, zone, start, end, *, shifts=None):
+    """`shifts`: the reader's published duties with their current flags; without them only the absent duties are read."""
+    from .published_operational import absent_duties, project
     pubs = [row for source, row, _ in rows if source['kind'] == 'published']
     if not pubs:
         return rows
     if shifts is None:
-        shifts = viewer_published_shifts(db, actor, pubs, zone, start, end,
-            team=actor.permits(*PERMISSIONS['schedule.read_team']))
-    projections = project(db, actor, pubs, shifts, zone, start, end, flagged=flagged)
+        shifts = absent_duties(db, actor, pubs, zone, start, end)
+    projections = project(db, actor, pubs, shifts, zone, start, end, flagged=True)
     return [({**source, 'operational': projections[source['id']]} if source['kind'] == 'published' else source, row, version)
             for source, row, version in rows]
 
 
 def days(db, actor, start, end, if_none_match=None, collection_filter=None, *, include_colleagues=False):
-    """Day summaries of every source in [start, end). Returns (ETag, body), body None when the tag matches."""
+    """Day summaries of every source in [start, end). Returns (ETag, body), body None when the tag matches. A window longer
+    than one read of the sessions (SCHEDULE_SESSIONS_MAX_DAYS) counts its absence warnings and leaves the list empty."""
     planner = actor.permits(*PERMISSIONS['schedule.read_team'])
     include_colleagues = include_colleagues and not planner and actor.permits('staff') and actor.person_id is not None
     zone, rows = sources(db, actor, start, end, include_colleagues=include_colleagues)
@@ -602,17 +628,21 @@ def days(db, actor, start, end, if_none_match=None, collection_filter=None, *, i
         allowed_by_source = {}
         for shift in _filter_shifts(shifts, filtering, collection_filter):
             allowed_by_source.setdefault(shift.get('publication_id') or shift['workspace_id'], set()).add(shift['id'])
-    for source, row, version in rows:
-        key = (engine_ref, actor.organisation_id, actor.department_id, source['id'], version, zone,
-               tuple(sorted(former.get(source['id'], {}).items())))
-        found = None
-        if not writing:
-            with _SUMMARIES_LOCK:
-                found = _summaries.get(key)
-                if found is not None and isinstance(_summaries, OrderedDict):
-                    _summaries.move_to_end(key)
+    keys = {source['id']: (engine_ref, actor.organisation_id, actor.department_id, source['id'], version, zone,
+                           tuple(sorted(former.get(source['id'], {}).items()))) for source, _, version in rows}
+    kept = {}
+    if not writing:
+        with _SUMMARIES_LOCK:
+            for ident, key in keys.items():
+                if (found := _summaries.get(key)) is not None:
+                    kept[ident] = found
+                    if isinstance(_summaries, OrderedDict):
+                        _summaries.move_to_end(key)
+    facts = _source_facts(db, [(source['kind'], row) for source, row, _ in rows if source['id'] not in kept], zone, former)
+    for source, row, _ in rows:
+        key, found = keys[source['id']], kept.get(source['id'])
         if found is None:
-            found = summary(db, source['kind'], row, zone, former.get(source['id']))
+            found = summary(db, source['kind'], row, zone, facts.pop(source['id']))
             if not writing:
                 with _SUMMARIES_LOCK:
                     for old_key in [k for k in _summaries
@@ -632,7 +662,11 @@ def days(db, actor, start, end, if_none_match=None, collection_filter=None, *, i
         for d, counts in _day_summary(found, zone, person, allowed, staff=not planner).items():
             if first <= d < last:
                 result.setdefault(d, []).append({"source": source["id"], **counts})
-    return tag, {"starts_on": first, "ends_on": last, "timezone": zone, "sources": [s for s, _, _ in rows],
+    listed = [s for s, _, _ in rows]
+    if (end - start).days > SCHEDULE_SESSIONS_MAX_DAYS:
+        # Year draws days, never single duties: one row per person and duty away would be most of the answer (#5088).
+        listed = [{**s, 'operational': {**s['operational'], 'warnings': []}} if s.get('operational') else s for s in listed]
+    return tag, {"starts_on": first, "ends_on": last, "timezone": zone, "sources": listed,
                  "days": dict(sorted(result.items())), "events": events, "date_set_markers": markers}
 
 
@@ -642,6 +676,17 @@ def viewer_published_shifts(db, actor, pubs, zone, start, end, *, team, hydrated
     person_id = None if team or include_colleagues else actor.person_id
     shifts = published_shifts(db, pubs, zone, start, end, person_id=person_id, hydrated=hydrated)
     return [shift for shift in shifts if not inactive(shift)] if include_colleagues else shifts
+
+
+def _with_issued_states(db, pubs, by_workspace):
+    """These publications for `frozen_series_states`: the deferred snapshots it would load one by one, read together."""
+    ids = [p.id for p in pubs if 'snapshot' in inspect(p).unloaded
+           and any(series_closes(row) for row in by_workspace.get(p.workspace_id, ()))]
+    if len(ids) < 2:
+        return pubs
+    P = m.Publication
+    issued = dict(db.execute(select(P.id, P.snapshot['shifts']).where(P.id.in_(ids))).all())
+    return [SimpleNamespace(workspace_id=p.workspace_id, snapshot={'shifts': issued[p.id] or []}) if p.id in issued else p for p in pubs]
 
 
 def published_shifts(db, pubs, zone, start, end, before=None, person_id=None, *, shift_ids=None, hydrated=None):
@@ -672,7 +717,8 @@ def published_shifts(db, pubs, zone, start, end, before=None, person_id=None, *,
     by_workspace = {}
     for r in rows:
         by_workspace.setdefault(r['workspace_id'], []).append(r)
-    frozen = {r['id']: r for p in pubs for r in frozen_series_states(by_workspace.get(p.workspace_id, []), p)}
+    frozen = {r['id']: r for p in _with_issued_states(db, pubs, by_workspace)
+              for r in frozen_series_states(by_workspace.get(p.workspace_id, []), p)}
     return [{**frozen[r['id']], "publication_id": owner[r["workspace_id"]]} for r in rows
             if person_id is None or not inactive(frozen[r['id']])]
 
@@ -1087,7 +1133,7 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
     if session_id is not None:
         shifts = [shift for shift in shifts if shift['id'] == session_id]
     # Source warnings and the rendered duties share one current overlap evaluation, before display filtering.
-    rows = operational_sources(db, actor, rows, zone, start, end, shifts=shifts, flagged=True)
+    rows = operational_sources(db, actor, rows, zone, start, end, shifts=shifts)
     tag = etag(representation, start, end, actor.organisation_id, actor.department_id,
                actor.identity_id, actor.person_id, sorted(actor.roles), planner, include_colleagues,
                zone, organisation.input_revision,

@@ -1125,6 +1125,8 @@ def reach(data, policies, a, b, *, details=False, policy_id=None, line_id=None):
         if not within_dates(c, a, b, zone):
             continue
         scope = c['definition']['scope']
+        if '_counted_scope' in c:  # a rule for a clinic, a place or a date takes work, not people: the same people as in the details
+            scope = replaced_people(data, scope)
         lo = max(a, local_midnight(date.fromisoformat(str(c['starts_on'])), zone)) if c.get('starts_on') else a
         hi = min(b, local_midnight(date.fromisoformat(str(c['ends_on'])), zone)) if c.get('ends_on') else b
         key = (json.dumps(scope, sort_keys=True), lo, hi, c['department_id'])

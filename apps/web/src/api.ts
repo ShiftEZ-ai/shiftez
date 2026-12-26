@@ -1246,6 +1246,10 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
     ...(p.catalogue==='tags'&&(x.removed?.length||x.added?.length)?{members:{add:x.removed||[],remove:x.added||[]}}:{}),reason:'Undo'},x.record):[]}),
   // Many records: one bulk command puts them all back (one transaction, one rate-limit hit, refused as a whole if any
   // record changed since).
+  'closure.create':(_,x)=>({said:'Closure added',undo:back('closure.remove',{reason:'Undo'},x?.record)}),
+  'closure.update':(_,x)=>({said:'Closure saved',undo:x?.previous_value?back('closure.update',x.previous_value,x.record):[]}),
+  'closure.remove':(_,x)=>({said:'Closure removed',undo:x?.previous_value?[{kind:'closure.create',payload:x.previous_value}]:[]}),
+  'event.occurrence.update':(_,x)=>({said:'Event saved',undo:x?.previous_value?back('event.occurrence.update',{value:x.previous_value,overridden:x.previous_overridden,reason:'Undo'},x.occurrence):[]}),
   'catalogue.bulk_update':(_,x)=>({said:'Saved',undo:served(x)}),
   // Scheduling groups and their settings (maintenance): versioned rows; the server returns the version-appending reverse.
   'planning_group.create':(_,x)=>({said:'Scheduling group added',undo:served(x)}),'planning_group.update':(_,x)=>({said:'Scheduling group saved',undo:served(x)}),
@@ -1281,6 +1285,7 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   'trainee_note.delete':(_,x)=>({said:'Note deleted',undo:back('trainee_note.restore',{},x?.record)}),
   'role.grant':(_,x)=>({said:'Role granted',undo:back('role.revoke',{reason:'Undo'},x?.record)}),
   'identity.disable':(_,x)=>({said:'Sign-in disabled',undo:back('identity.enable',{reason:'Undo'},x?.record)}),
+  'email.settings':(_,x)=>({said:'Email settings saved',undo:x?.previous_value?back('email.settings',{value:x.previous_value,reason:'Undo'},x.department):[]}),
   'organisation.settings':(_,x)=>({said:'Organisation settings saved',undo:x?.previous?back('organisation.settings',{...x.previous,reason:'Undo'},x.organisation):[]}),
   'department.sessions':(_,x)=>({said:'Session settings saved',undo:x?.previous?back('department.sessions',{...x.previous,reason:'Undo'},x.department):[]}),
   // Application branding: the server keeps the version before the latest change and puts it back (revision-bound).
@@ -1321,6 +1326,7 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   // Restore the same wish so recurrence and linked overrides survive Undo; admission is checked again.
   'wish.create':(_,x)=>({said:'Wish saved',undo:back('wish.withdraw',{reason:'Undo'},x?.wish)}),
   'wish.update':(_,x)=>({said:'Wish saved',undo:x?.previous?back('wish.update',x.previous,x.wish):[]}),
+  'wish.override':(_,x)=>({said:'Wish changed for this rota',undo:x?.previous?back('wish.override',x.previous,x.wish):[]}),
   'wish.withdraw':(_,x)=>({said:'Wish withdrawn',undo:back('wish.restore',{reason:'Undo withdrawal'},x?.wish)}),
   'wish.restore':(_,x)=>({said:'Wish restored',undo:back('wish.withdraw',{reason:'Undo restoration'},x?.wish)}),
   'policy.create':(p,x)=>({said:'Rule proposed',done:p?.definition?.replaces_id?'Change withdrawn.':'Proposal withdrawn.',undo:back('policy.decline',{reason:WITHDRAWN},x?.record)}),

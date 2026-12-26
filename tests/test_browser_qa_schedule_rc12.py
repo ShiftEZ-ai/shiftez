@@ -7,7 +7,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in, navigate, new_draft  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, new_draft, drawn_people  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -47,6 +47,7 @@ def test_the_day_view_stacks_sessions_at_the_same_time_in_lanes(browser, live_se
         context.close()
 
 
+@pytest.mark.both_looks
 def test_publishing_shows_the_rota_just_published_not_the_next_draft(browser, live_server, h):
     w = h.shift(h.workspace('Published now'))['workspace']
     h.workspace('Next draft', '2026-10-11', '2026-10-18')
@@ -63,7 +64,7 @@ def test_publishing_shows_the_rota_just_published_not_the_next_draft(browser, li
         expect(page.locator('.toast').filter(has_text='Published · staff are told.')).to_be_visible(timeout=20000)
         expect(page.get_by_role('heading', name='Next draft')).to_have_count(0)
         names = {p['id']: p['display_name'] for p in h.get('coordinator', '/api/catalogues')['people']}
-        expect(page.locator('#schedule-view')).to_contain_text(names[h.seed['people'][0]])  # the published session
+        expect(drawn_people(page.locator('#schedule-view'), names[h.seed['people'][0]]).first).to_be_visible()  # the published session
     finally:
         context.close()
 

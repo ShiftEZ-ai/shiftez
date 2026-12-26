@@ -13,7 +13,7 @@ from playwright.sync_api import expect
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.serialization import record
-from .test_browser import browser, live_server, navigate, sign_in, route_fetch, reconnect  # noqa: F401
+from .test_browser import browser, live_server, navigate, sign_in, route_fetch, reconnect, drawn_people  # noqa: F401
 from .test_browser_published_changes import FakeChanges, published, open_session, local_today
 from .test_browser_fairness_dashboard import october, section
 from .test_browser_rule_catalogue import flag
@@ -102,6 +102,7 @@ def test_a_published_rota_at_department_scale_opens_responsive_and_reads_its_pub
         context.close()
 
 
+@pytest.mark.both_looks
 def test_a_published_rota_link_after_an_amendment_shows_the_days_as_published_now(browser, live_server, h):
     """G-01 (side): a link to a rota amended and published again opens its days as they are published now, not the
     superseded version (no ?source= of the old publication)."""
@@ -118,7 +119,7 @@ def test_a_published_rota_link_after_an_amendment_shows_the_days_as_published_no
         navigate(page, f"schedule/week/{tomorrow.isoformat()}?edit={w['id']}")
         expect(page.locator(f'#schedule-view {DRAFT_CHIP}').first).to_be_visible()
         assert 'source=' + pub not in page.url
-        expect(page.locator('#schedule-view').get_by_text(names(h)[h.seed['people'][2]], exact=True).first).to_be_visible()
+        expect(drawn_people(page.locator('#schedule-view'), names(h)[h.seed['people'][2]]).first).to_be_visible()
     finally:
         context.close()
 

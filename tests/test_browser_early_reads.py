@@ -74,6 +74,13 @@ def slow_fairness(page):
     return early, held, asked
 
 
+def sections_drawn(page):
+    """Every read has its reply and every section shows it: a skeleton that has appeared stays for a moment (loading.ts
+    MIN_SHOWN), so on a slow machine the replies are all here while it still says "Loading…"."""
+    reads_settled(page)
+    expect(page.locator('#main [aria-busy=true]')).to_have_count(0)
+
+
 @pytest.mark.parametrize('since', ['published elsewhere', 'own save', 'too old', 'nothing'])
 def test_a_first_page_never_uses_what_was_read_before_a_change(browser, live_server, h, since):
     w = h.workspace('Later rota', '2026-10-18', '2026-10-25')
@@ -95,14 +102,42 @@ def test_a_first_page_never_uses_what_was_read_before_a_change(browser, live_ser
         page.unroute(PUBLICATIONS)
         page.unroute(bundle_file('app.js'))
         expect_loaded(page, 'insights')
-        reads_settled(page)
+        sections_drawn(page)
         again = early & {url.removeprefix(live_server) for url in asked}  # the page may also ask for what was not read early
         assert again == (set() if since == 'nothing' else early)
         shown = page.locator('#main').inner_text()
         page.reload()
         expect_loaded(page, 'insights')
-        reads_settled(page)
+        sections_drawn(page)
         assert page.locator('#main').inner_text() == shown
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
+def test_fairness_built_twice_shows_its_figures_whichever_build_is_drawn_last(browser, live_server, h):
+    """A live update builds Fairness again while its first build still waits for the published versions. The first build
+    gets them last and is never shown; the page on screen still fills every part."""
+    published(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    versions, figures = [], []
+    try:
+        page.route(PUBLICATIONS, lambda route: versions.append(route))
+        page.evaluate("() => {location.hash = '#insights/fairness';}")
+        wait_held(page, versions)
+        h.publish(h.shift(h.workspace('Later rota', '2026-11-08', '2026-11-15'), start='2026-11-09T13:00:00+02:00',
+                          end='2026-11-09T16:00:00+02:00')['workspace'])
+        wait_held(page, versions, count=2)
+        page.route(re.compile(r'/api/fairness/'), lambda route: figures.append(route))
+        versions[1].continue_()
+        wait_held(page, figures)
+        expect(page.locator('.fx-page [aria-busy=true]')).not_to_have_count(0)
+        versions[0].continue_()
+        reads_settled(page, figures)
+        page.unroute(PUBLICATIONS)
+        page.unroute(re.compile(r'/api/fairness/'))  # lets the held ones through
+        sections_drawn(page)
+        expect(page.locator('.fx-page')).to_have_attribute('data-ready', 'true')
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()

@@ -372,6 +372,13 @@ def recipients_of(db, event, publication, roles, identities=None):
         if (access['visibility'] == 'private' or access['purpose'] == 'sandbox') and workspace.created_by != identity.id:
             return set()
         return {identity.id}
+    if event.kind == "review":
+        workspace = _get(db, m.Workspace, event.payload.get("workspace_id"))
+        if workspace is None:
+            return set()
+        from apps.api.services.reviews import next_review_audience
+        targets = next_review_audience(db, workspace)
+        return targets if identities is None else targets.intersection(identities)
     if event.kind == "feedback":
         identity_id = event.payload.get("reporter_identity_id")
         identity = db.get(m.Identity, identity_id) if identity_id in roles else None
@@ -388,7 +395,13 @@ def recipients_of(db, event, publication, roles, identities=None):
     if publication:
         from apps.api.services.notification_audience import publication_audience
         person_changes = (set(event.payload['person_changes'])
-                          if event.payload.get('supersedes_id') and 'person_changes' in event.payload else None)
+                          if (event.payload.get('supersedes_id') or event.payload.get('replaces_publication_id'))
+                          and 'person_changes' in event.payload else None)
+        if person_changes is not None and event.payload.get('replaces_publication_id'):
+            # A replacement keeps the publication notice for every person on the new rota,
+            # while the change details remain limited to people whose duties changed.
+            person_changes |= set(db.scalars(select(m.PublicationPerson.person_id).where(
+                m.PublicationPerson.publication_id == publication.id)))
         return publication_audience(db, publication, roles, identities, exclude_identity_id=publication.published_by,
                                     person_changes=person_changes, event=event).identities
     elif event.kind == "swap":

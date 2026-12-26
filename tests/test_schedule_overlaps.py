@@ -139,7 +139,8 @@ def test_replacement_notifies_people_whose_later_duties_end(h):
     with transaction(h.app.state.engine, write=True) as db:
         event = db.scalar(select(m.Outbox).where(m.Outbox.event_key == f'publication:{qid}'))
         assert event is not None
-        assert event.payload['supersedes_id'] == pid
+        assert event.payload['supersedes_id'] is None
+        assert event.payload['replaces_publication_id'] == pid
         changes = event.payload['person_changes']
         assert h.seed['people'][0] in changes
         assert len(changes[h.seed['people'][0]]['removed']) == 1
@@ -339,3 +340,28 @@ def test_migration_keeps_existing_publications_and_guards_new_ones(tmp_path):
             db.execute(text("UPDATE publications SET current = 0 WHERE id = 'p0'"))
     finally:
         engine.dispose()
+
+
+def test_replacement_audience_covers_old_changed_unchanged_and_new_people_once(h):
+    from .governance_support import identity
+    a, b, c = h.seed["people"]
+    identity(h, "staff_b", ["staff"], b)
+    identity(h, "staff_c", ["staff"], c)
+    pid = published_rota(h)
+    q = h.command("coordinator", "workspace.create", {"name": "Replacement matrix", "starts_on": "2026-10-08",
+        "ends_on": "2026-10-15", "replaces_publication_id": pid})["workspace"]
+    q = h.shift(q, "2026-10-09T08:00:00+02:00", "2026-10-09T12:00:00+02:00", people=[b])["workspace"]
+    q = h.shift(q, "2026-10-09T13:00:00+02:00", "2026-10-09T17:00:00+02:00", people=[a, c])["workspace"]
+    qid = h.publish(q)["publication_id"]
+    with transaction(h.app.state.engine, write=True) as db:
+        event = db.scalar(select(m.Outbox).where(m.Outbox.event_key == f"publication:{qid}"))
+        assert event.payload["replaces_publication_id"] == pid
+        assert set(event.payload["person_changes"]) == {a, c}
+        deliver_notifications(db, event)
+        notes = {note.identity_id: note for note in db.scalars(select(m.Notification).where(m.Notification.outbox_id == event.id))}
+    assert h.seed["identities"]["staff"] in notes
+    assert "Was:" in notes[h.seed["identities"]["staff"]].message
+    assert h.seed["identities"]["staff_b"] in notes
+    assert notes[h.seed["identities"]["staff_b"]].title == "Replacement matrix published"
+    assert h.seed["identities"]["staff_c"] in notes
+    assert notes[h.seed["identities"]["staff_c"]].title == "Replacement matrix published"

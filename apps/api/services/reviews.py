@@ -4,7 +4,7 @@ from sqlalchemy import select
 from packages.contracts import schemas as s
 from packages.domain.time import aware
 from apps.api import models as m
-from apps.api.auth import current_roles, require_role
+from apps.api.auth import Actor, current_roles, department_roles, require_role
 from apps.api.errors import require
 from apps.api.serialization import record
 from apps.api.snapshots import fingerprints, snapshot_hash
@@ -342,9 +342,8 @@ def withdraw(db, actor, workspace, reason, *, return_note=None):
     workspace.content_revision += 1
     from .generation_resume import clear_generation_resume
     clear_generation_resume(db, workspace_id=workspace.id)
-    if workspace.base_publication_id:
-        from .published_changes import on_reviewed
-        on_reviewed(db, actor, workspace, reason)
+    from .published_changes import on_reviewed
+    on_reviewed(db, actor, workspace, reason)
     bump_inputs(db, actor)
 
 
@@ -586,6 +585,38 @@ def require_complete(db, workspace):
     assert_route_current(db, workspace)
     validate_existing(db, workspace)
     require(progress(db, workspace, stale_inputs=False)["complete"], "REVIEW_INCOMPLETE", "Every configured review step must be completed", 409)
+
+
+def next_review_audience(db, workspace):
+    """Return identities that can take the current review seat.
+
+    This delegates eligibility to ``decision_access``, the same route, delegation,
+    independence, and self-approval check used by the approval command.
+    """
+    if workspace.status != "submitted" or workspace.archived_at is not None:
+        return set()
+    progress_value = progress(db, workspace)
+    pending = progress_value.get("pending_step")
+    if pending is None:
+        return set()
+    roles = department_roles(db, workspace.department_id)
+    candidates = [identity_id for identity_id, held in roles.items()
+                  if held.intersection(REVIEW_ROLES)]
+    if not candidates:
+        return set()
+    department = db.get(m.Department, workspace.department_id)
+    identities = {identity.id: identity for identity in db.scalars(
+        select(m.Identity).where(m.Identity.id.in_(candidates), m.Identity.disabled.is_(False)))}
+    audience = set()
+    for identity_id in candidates:
+        identity = identities.get(identity_id)
+        if identity is None:
+            continue
+        actor = Actor(identity.id, workspace.department_id, department.organisation_id,
+                      identity.display_name, roles.get(identity.id, frozenset()), identity.person_id, "worker")
+        if decision_access(db, actor, workspace, progress_value).get("can_decide"):
+            audience.add(identity_id)
+    return audience
 
 
 def decision_access(db, actor, workspace, progress, *, context=None):

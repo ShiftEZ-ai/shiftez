@@ -1400,6 +1400,8 @@ def with_another_supervisor(db, actor, row):
     approver, who sees the new pair. Nothing where that is not the reason, or where nobody else may."""
     workspace = db.get(m.Workspace, row.workspace_id)
     try:
+        if not supervisors_now(db, actor, workspace, row, named=True):
+            return None  # refused for another reason: the approval stands
         with db.begin_nested():
             before = workspace.content_revision
             automatic_lifecycle(db, actor, row, "reopen")
@@ -1611,23 +1613,31 @@ def undo(db, actor, row, reason):
     return again
 
 
+def supervisors_now(db, actor, workspace, row, *, named=False):
+    """[(place, supervisor)] of whoever comes by this swap as a trainee and has another supervisor now than in the change: the
+    one named stays while they may take them, else the next is chosen as at the preparation. `named`: only where one was named."""
+    from .published_changes import slot
+    from .supervisor_options import name_supervisors
+    came = {(person, slot(shift)) for person, shift in comers(db.get(m.Publication, row.publication_id), row).items()}
+    content = {'shifts': copy.deepcopy(workspace_shifts(db, workspace.id))}
+    seats = [(shift['id'], p, p.get('supervisor_person_id')) for shift in content['shifts'] for p in shift['participants']
+             if (p['person_id'], slot(shift)) in came and (p.get('supervisor_person_id') or not named)]
+    if not seats:
+        return []
+    name_supervisors(db, actor, workspace, content, [(shift_id, p['person_id']) for shift_id, p, _ in seats], pick=True)
+    return [(p['id'], p.get('supervisor_person_id')) for _, p, was in seats if p.get('supervisor_person_id') != was]
+
+
 def keep_supervised(db, actor, workspace):
     """Before a swap goes to the approver: whoever comes by it as a trainee keeps the supervisor in the change while that one
     may still take them; else the next is named as at the preparation, and the two are told, not asked again. True if one changed."""
-    from .published_changes import slot
-    from .supervisor_options import name_supervisors
     row = db.scalar(select(m.SwapRequest).where(m.SwapRequest.workspace_id == workspace.id))
     if row is None or row.status != 'reviewing':
         return False
-    came = {(person, slot(shift)) for person, shift in comers(db.get(m.Publication, row.publication_id), row).items()}
-    content = {'shifts': copy.deepcopy(workspace_shifts(db, workspace.id))}
-    seats = {p['id']: (shift['id'], p, p.get('supervisor_person_id')) for shift in content['shifts'] for p in shift['participants']
-             if (p['person_id'], slot(shift)) in came}
-    name_supervisors(db, actor, workspace, content, [(shift_id, p['person_id']) for shift_id, p, _ in seats.values()], pick=True)
-    lost = [p for _, p, supervisor in seats.values() if p.get('supervisor_person_id') != supervisor]
-    for p in lost:
-        seat = db.get(m.Assignment, p['id'])
-        seat.supervisor_person_id = p['supervisor_person_id']
+    lost = supervisors_now(db, actor, workspace, row)
+    for place, supervisor in lost:
+        seat = db.get(m.Assignment, place)
+        seat.supervisor_person_id = supervisor
         seat.revision += 1
     if lost:
         event(db, actor, row, "supervisor", "The supervisor named before can no longer take this", repeated=True)

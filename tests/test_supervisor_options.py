@@ -878,7 +878,7 @@ def test_options_need_group_authority_over_the_exact_edit_in_both_passes(h, monk
 def test_an_exchange_checks_group_authority_before_any_pairing(h):
     """A refused group never learns which pairing would fail: the exchange is refused for group authority first.
     The Rota Coordinator passes the group check and still meets the pairing check; an exchange within the group
-    saves."""
+    saves. No link stays on a place for the next person, so nobody is tied to a colleague who may not be named."""
     from .test_planning_groups_drafts import integrated, tree
     own, outsider, third = h.seed['people']
     w, shift, _ = integrated(h, people=[outsider], membership=tree(own, third))
@@ -895,23 +895,30 @@ def test_an_exchange_checks_group_authority_before_any_pairing(h):
         seats = {row.person_id: row.id for row in db.scalars(select(m.Assignment).join(m.Shift).where(
             m.Shift.workspace_id == w['id']))}
 
-    def exchange(first, second, role='coordinator', status=200):
+    def exchange(first, second, role='coordinator', status=200, **named):
         return h.command(role, 'draft.swap', {'workspace_id': w['id'], 'first_assignment_id': seats[first],
-                                              'second_assignment_id': seats[second], 'reason': REASON},
+                                              'second_assignment_id': seats[second], 'reason': REASON, **named},
                          revision=w['revision'], status=status)
     before = state(h, w)
     with transaction(h.app.state.engine) as db:
         audit_ids = set(db.scalars(select(m.AuditEvent.id)))
-    assert exchange(outsider, own, status=403)['error']['code'] == 'GROUP_EDIT_AUTHORITY'
-    assert_generic_refusal(exchange(outsider, own, role='admin', status=404)['error'])
+    naming = {'supervisors': {own: hidden}}
+    refused = [exchange(outsider, own, status=403, **named)['error'] for named in ({}, naming)]
+    assert refused[0] == refused[1] and refused[0]['code'] == 'GROUP_EDIT_AUTHORITY'
+    wrong = [exchange(outsider, own, role='admin', status=422, supervisors={own: person})['error'] for person in (hidden, m.uid())]
+    assert wrong[0] == wrong[1] and wrong[0]['code'] == 'SUPERVISOR_SELECTION_INVALID'
     after = state(h, w)
     assert (after[0], after[1][0], after[1][2:]) == (before[0], before[1][0], before[1][2:]), 'Nothing exchanged'
-    # The only new audit evidence is the payload-free refusal of the coordinator's exchange for group authority.
+    # The only new audit evidence is the payload-free refusal of the coordinator's exchanges for group authority.
     with transaction(h.app.state.engine) as db:
         audits = [(row.action, (row.detail or {}).get('error_code'), row.actor_id, (row.detail or {}).get('command_kind'))
                   for row in db.scalars(select(m.AuditEvent).where(m.AuditEvent.id.notin_(audit_ids)))]
-    assert audits == [('command.refused', 'GROUP_EDIT_AUTHORITY', h.seed['identities']['coordinator'], 'draft.swap')]
-    exchange(own, third)  # allowed: both seats in the owner's group, no link
+    assert audits == 2 * [('command.refused', 'GROUP_EDIT_AUTHORITY', h.seed['identities']['coordinator'], 'draft.swap')]
+    w = exchange(own, third)['workspace']  # allowed: both seats in the owner's group, no link
+    exchange(outsider, third, role='admin')
+    with transaction(h.app.state.engine) as db:
+        came = db.get(m.Assignment, seats[outsider])
+        assert (came.person_id, came.supervisor_person_id) == (third, None)
 
 
 LATER_DAY = ('2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00')

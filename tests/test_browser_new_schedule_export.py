@@ -370,6 +370,48 @@ def test_a_data_file_has_one_line_for_each_session_whatever_the_groups(browser, 
         context.close()
 
 
+def test_a_sheet_of_a_draft_whose_new_check_has_not_answered_counts_no_places(browser, live_server, h):
+    """Its heading says "Check out of date" and no sheet or file gives a number of places; from the new check they are back."""
+    from .test_be18_command_latency import edit, worker_up
+    from .test_browser_new_schedule_layouts import show_new
+    from .test_browser_schedule import october
+    from .test_browser_schedule_export import open_export
+    _, d = october(h)
+    shift = next(s for s in h.detail(d)['shifts'] if s['participants'])
+    worker_up(h)
+    d = edit(h, d, shift, [])['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    old, places = 'Check out of date', re.compile(r'\d ?/ ?\d')
+
+    def sheets():
+        dialog, preview = open_export(page)
+        body = preview.locator('.export-body').first
+        dialog.get_by_role('radiogroup', name='Layout', exact=True).get_by_role('radio', name='Services by day', exact=True).click()
+        expect(preview.locator('.xl-table').first).to_be_visible()
+        yield preview, body
+        dialog.get_by_role('radiogroup', name='Layout', exact=True).get_by_role('radio', name='As on screen', exact=True).click()
+        expect(preview.locator('.xl-table')).to_have_count(0)
+        expect(body).to_be_visible()
+        yield preview, body
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+        expect(dialog).to_have_count(0)
+
+    try:
+        show_new(page, f"schedule/week/2026-10-14?edit={d['id']}&look=new")
+        for preview, body in sheets():
+            expect(preview.locator('.export-page').first).to_contain_text(old)
+            expect(body).not_to_contain_text(places)
+            expect(body).not_to_contain_text('Covered')
+        h.lifecycle(h.detail(d)['workspace'], 'validate')
+        page.reload()
+        show_new(page, f"schedule/week/2026-10-14?edit={d['id']}&look=new")
+        for preview, body in sheets():
+            expect(preview.locator('.export-page').first).not_to_contain_text(old)
+            expect(body).to_contain_text(places)
+    finally:
+        context.close()
+
+
 def test_the_sheets_are_offered_from_the_new_schedule_and_keep_its_filters(browser, live_server, h):
     """Print or export's own sheets draw the sessions the tab shows, and no other; "As on screen" is the new Schedule's drawing,
     in the web page as on paper."""

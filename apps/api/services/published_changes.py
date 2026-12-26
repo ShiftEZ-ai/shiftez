@@ -526,7 +526,7 @@ def validation_scope(db, workspace, data, *, own=None, evidence=None):
 
 
 def retain_issued_checks(db, workspace, data, result):
-    """Carry the unchanged issued checks forward; never re-evaluate them under today's configuration."""
+    """Carry unchanged issued checks forward, refreshing legacy missing-supervisor findings under today's safety rules."""
     publication = db.get(m.Publication, workspace.base_publication_id)
     # The next publication records its people by their current labels, so words carried forward have to name them alike.
     issued = former_staff.checked(db, publication.validation, publication.snapshot.get('people'))
@@ -538,6 +538,10 @@ def retain_issued_checks(db, workspace, data, result):
     retained = [{**f, 'shift_id': mapping.get(f.get('shift_id'))} for f in issued.get('findings', [])
                 if (f.get('shift_id') is None or f['shift_id'] in mapping) and f.get('person_id') not in people
                 and f['code'] != 'TYPE_VERSION_CHANGED']
+    # A legacy publication may have recorded a missing supervisor as an excused warning because a reason on another
+    # duty was allowed to stand in for it.  Recheck only those retained findings against the current snapshot.  This
+    # keeps unrelated amendments unblocked while making the carried problem obey the canonical #4719 rule today.
+    retained = _refresh_retained_supervisor_findings(data, retained)
     findings = retained + result['findings']
     covered = {r['shift_id'] for r in result['coverage']}
     coverage = [{**r, 'shift_id': mapping[r['shift_id']]} for r in issued.get('coverage', [])
@@ -566,6 +570,24 @@ def retain_issued_checks(db, workspace, data, result):
             'error_count': sum(f['severity'] == 'error' for f in findings),
             'warning_count': sum(f['severity'] == 'warning' for f in findings),
             'retained_checks': {'publication_id': publication.id, 'session_count': len(mapping)}}
+
+
+def _refresh_retained_supervisor_findings(data, retained):
+    """Recheck legacy carried missing-supervisor findings without expanding the amendment's blocking scope."""
+    retained_supervisors = [finding for finding in retained if finding.get('code') == 'SUPERVISOR_REQUIRED'
+                            and finding.get('shift_id')]
+    if not retained_supervisors:
+        return retained
+    from packages.domain.validation import evaluate
+
+    refreshed = {key: value for key, value in data.items()
+                 if key not in {'_published_session_checks', 'person_rule_subjects', 'quota_subjects'}}
+    refreshed['focus_ids'] = sorted({finding['shift_id'] for finding in retained_supervisors})
+    current = evaluate(refreshed, explain_findings=False, _skip_rounds=True)
+    by_identity = {(finding.get('code'), finding.get('shift_id'), finding.get('person_id'), finding.get('rule_id')): finding
+                   for finding in current['findings'] if finding.get('code') == 'SUPERVISOR_REQUIRED'}
+    return [by_identity.get((finding.get('code'), finding.get('shift_id'), finding.get('person_id'), finding.get('rule_id')), finding)
+            if finding.get('code') == 'SUPERVISOR_REQUIRED' else finding for finding in retained]
 
 
 def urgent_route(db, workspace):

@@ -83,6 +83,11 @@ def test_a_new_organisation_is_ready_for_its_invited_administrator(harbour):
     me = client.get("/api/me").json()
     assert me["organisation"]["id"] == organisation and me["organisation"]["timezone"] == "Europe/Dublin"
     assert {"admin", s.INSTALLATION_ADMIN_ROLE} <= set(me["roles"]) and "operator" not in me["roles"]
+    with transaction(h.app.state.engine) as db:
+        department = db.get(m.Department, me["department"]["id"])
+        assert department.generation_defaults == s.GenerationOptions().model_dump(mode="json")
+        assert department.wish_settings == s.WishSettings().model_dump(mode="json")
+        assert department.bulk_settings == s.BulkSettings().model_dump(mode="json")
     assert client.get("/api/access").status_code == 200
     row = listed(h)[organisation]
     assert (row["name"], row["departments"], row["sign_ins"], row["own"], row["paused_at"]) == (

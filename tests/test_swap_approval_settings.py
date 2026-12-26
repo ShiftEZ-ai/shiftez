@@ -4,7 +4,7 @@ import uuid
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import event, func, select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError
 
 from apps.api import models as m
@@ -961,28 +961,20 @@ def test_refused_publication_rolls_back_partial_publication_and_can_be_published
 
 
 def test_a_refused_swap_without_a_trainee_looks_for_no_supervisor(h, monkeypatch):
-    """Refused for anything but supervision nothing is read at all; else its own places only, and no rota is checked."""
+    """After a refused publication its own places are read once; nobody comes as a trainee, so no rota is checked for one."""
     result, _ = agree(h)
 
     def never(*args, **kwargs):
         raise AssertionError("nobody comes as a trainee, so there is nothing to choose")
     monkeypatch.setattr(supervisor_options, "name_supervisors", never)
+    monkeypatch.setattr(swaps, "domain_snapshot", never)
     monkeypatch.setattr(swaps, "automatic_lifecycle", never)
-    asked, places, read = [], [], swaps.workspace_shifts
+    places, read = [], swaps.workspace_shifts
     monkeypatch.setattr(swaps, "workspace_shifts", lambda *args, **kwargs: places.append(1) or read(*args, **kwargs))
-    engine = h.app.state.engine
-
-    def count(conn, cursor, statement, *rest):
-        asked.append(statement)
-    with transaction(engine, write=True) as db:
+    with transaction(h.app.state.engine, write=True) as db:
         row = db.get(m.SwapRequest, result["swap"]["id"])
-        actor = swaps.system_actor(db, row.department_id)
-        event.listen(db.connection(), "before_cursor_execute", count)
-        for code, looks in (("MIN_REST", 0), ("SUPERVISION_GAP", 1)):
-            asked.clear(), places.clear()
-            refused = Problem(422, "VALIDATION_FAILED", "Refused", {"findings": [{"code": code, "severity": "error"}]})
-            assert swaps.with_another_supervisor(db, actor, row, refused) is None
-            assert len(places) == looks and bool(asked) == bool(looks)
+        assert swaps.with_another_supervisor(db, swaps.system_actor(db, row.department_id), row) is None
+    assert len(places) == 1
 
 
 @pytest.mark.parametrize("database", ["h", pytest.param("pg", marks=pytest.mark.postgres)])

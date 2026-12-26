@@ -3,37 +3,24 @@
  * The numbers each kind has come from the server (RULE_NUMBERS, generated); who matches is never decided here. */
 import {probeValidity,formatDay,el,icon,plural,formatDate,badge,field,select,button,iconButton,armed,announce,compact,WEEKDAYS,weekOrder,avatar,departmentToday,statusLabel,statusTone,type Tone} from './dom.js';
 import {dateRange,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
-import {RULE_CATALOGUE_V2,RULE_NUMBERS,STRENGTH_LABELS} from './generated.js';
+import {RULE_NUMBERS} from './generated.js';
+import {RULE_CATALOGUE_V2} from './generated_tables.js';
 import {quotaUnits} from './quotas.js';
 import {SESSION_FIELDS,RULE_FIELDS,scopeAsConditions,conditionsText,conditionsSummary} from './conditions.js';
 import type {Row} from './types.js';
 import type {PersonAmount} from './generated.js';
-import {bindsNote,type MapRule} from './planner_rules.js';
+import {type MapRule} from './planner_rules.js';
+import {bindsNote} from './rota_rule_words.js';
 import {goalSentence} from './balance_goal.js';
-import {isOrder,catalogueEntryOf} from './forms.js';
-import {ZERO_MAX_LABEL} from './terms.js';
+import {isOrder,catalogueEntryOf} from './form_facts.js';
+import {levelWords,VARIES,UNRESOLVED,variesWords,variesOf,isZeroMax,num,isZero,rangeParts,ZERO_MAX_LABEL,runWords,CALENDAR_DAY,NIGHT_ON_BOTH,runEnds,oneLevel} from './rule_numbers.js';
+export {appliesWords,levelWords,VARIES,UNRESOLVED,isZeroMax,variesLevel,rangeParts,ZERO_MAX_LABEL,runWords,CALENDAR_DAY,NIGHT_ON_BOTH,partsText,withUnitParts} from './rule_numbers.js';
 
 type Name=(kind:string,id:string)=>string;
 export type Limits={min:number|null;max:number|null;target:number|null;unit:string;strength?:string|null};
-const num=(v:unknown)=>v==null||v===''||Number.isNaN(Number(v))?null:Number(v);
-const isZero=(v:unknown)=>num(v)===0;
-/** Plain-language label when a maximum is zero with no positive minimum or target (a prohibition, never "≤ 0"). */
-export {ZERO_MAX_LABEL};
-/** True when a rule or line sets a zero maximum with no positive minimum or target (a prohibition, not a numeric cap). */
-export const isZeroMax=(min:unknown,max:unknown,target?:unknown):boolean=>
-  isZero(max)&&(num(min)===null||isZero(min))&&(num(target)===null||isZero(target));
-const partNum=(p:NumberPart|null)=>p?num(p.text.replace(/↰$/,'')):null;
-const isZeroMaxPart=(p:NumberPart)=>p.text===ZERO_MAX_LABEL||p.text===`${ZERO_MAX_LABEL}↰`;
-/** Turn a standalone zero-max part ("Not allowed") into "No" when followed by a unit ("No people", "No duties per week"). */
-export function withUnitParts(parts:NumberPart[],unit:string):NumberPart[]{
-  if(!unit||parts.length!==1||!isZeroMaxPart(parts[0]))return parts;
-  return [{...parts[0],text:parts[0].text.replace(ZERO_MAX_LABEL,'No')}];
-}
 
 /** The rules that one person's day could not settle, all by name: none is missing without a word. '' when there are none. */
 export const openRulesWords=(names:string[])=>names.length?`${plural(names.length,'rule')} could not be worked out for this day: ${names.join(', ')}`:'';
-/** The person card's short form: "5 apply · 1 could not be worked out". */
-export const appliesWords=(n:number,left:number)=>`${n} appl${n===1?'ies':'y'}${left?` · ${left} could not be worked out`:''}`;
 
 /** A rule's minimum, maximum and target (null: not set) and their unit; null for rules without a number. */
 export function ruleLimits(rule:Row):Limits|null{
@@ -69,51 +56,7 @@ export function allLimits(definition:Row):Limits[]{
 /** One piece of a rule's numbers: its text ("3", "2↰", "1–2"), its strength (`level`: "mandatory", an advisory level,
  *  null taken from the broader line; absent on a separator) and, for a number taken from a broader line, that line. */
 export type NumberPart={text:string;from?:string;level?:string|null;reason?:string};
-/** A live number whose applied strength (the server's applied_strengths) differs across who and where it matches on the
- *  day (VARIES, with the levels that apply: `variesLevel`), or could not be read from the catalogue: words, never a level. */
-export const VARIES='varies',UNRESOLVED='unresolved';
-/** A varying strength and the levels that apply: "varies:mandatory,high". */
-export const variesLevel=(levels:readonly string[])=>`${VARIES}:${levels.join(',')}`;
-/** The levels a varying strength applies at (none: bare VARIES); null for any other strength. */
-const variesOf=(level:string|null|undefined)=>level===VARIES?[]:level?.startsWith(VARIES+':')?level.slice(VARIES.length+1).split(','):null;
 export const isVaries=(level:string|null|undefined)=>variesOf(level)!==null;
-const variesWords=(levels:string[])=>levels.map(x=>levelWords(x)).join(', ');
-/** A strength in words: "Mandatory", "Advisory · high", "Inherited strength", "Strength varies · Mandatory, Advisory ·
- *  high" (bare VARIES: "Strength varies", the Rules list's badge), "Strength couldn’t be read". */
-export function levelWords(level:string|null|undefined):string{
-  const varies=variesOf(level);
-  if(varies)return ['Strength varies',...(varies.length?[variesWords(varies)]:[])].join(' · ');
-  return level==='mandatory'?'Mandatory':level==='advisory'?'Advisory':level==='off'?'Off':level===UNRESOLVED?'Strength couldn’t be read'
-    :level?`Advisory · ${(STRENGTH_LABELS[level as keyof typeof STRENGTH_LABELS]||level).toLowerCase()}`:'Inherited strength';
-}
-/** Rule numbers, one style everywhere: min – max → target as "1 – 2", "≥ 1", "≤ 5",
- *  "2 – 5 → 4" ("↰" inherited), or "Not allowed" for a zero maximum, in parts so an inherited number can be drawn muted;
- *  the strength is a labelled badge. */
-export function rangeParts(min:NumberPart|null,max:NumberPart|null,target:NumberPart|null):NumberPart[]{
-  const out:NumberPart[]=[],at=(x:NumberPart,before:string)=>({...x,text:before+x.text});
-  if(max&&isZeroMax(partNum(min),partNum(max),partNum(target))){
-    const inherited=!!max.from||max.text.endsWith('↰');
-    return [{...max,text:inherited?`${ZERO_MAX_LABEL}↰`:ZERO_MAX_LABEL,reason:max.reason||min?.reason||target?.reason}];
-  }
-  const same=!!min&&!!max&&min.text===max.text&&(min.from??'')===(max.from??'')&&(min.level??null)===(max.level??null);
-  if(same)out.push({...min!,reason:min!.reason||max!.reason});
-  else if(min&&max)out.push(min,{text:' – '},max);else if(min)out.push(at(min,'≥ '));else if(max)out.push(at(max,'≤ '));
-  if(target)out.push(...(out.length?[{text:' '}]:[]),at(target,'→ '));
-  return out;
-}
-/** The strengths of numbered parts: one when they agree (shown once, after them), else null (shown after each). */
-const oneLevel=(parts:NumberPart[])=>{const ls=[...new Set(parts.filter(x=>x.level!=null).map(x=>x.level))];return ls.length===1?{level:ls[0],reason:parts.find(x=>x.reason)?.reason}:ls.length?null:undefined;};
-/** "≥ 11 · Mandatory", "≤ 6 duties per week · Mandatory", "No people · Mandatory", "2 – 5 mandatory → 4 advisory · medium":
- *  numbers (then what they count, `unit`) with their strength in words (titles, search, sentences). */
-export function partsText(parts:NumberPart[],unit=''):string{
-  const shown=withUnitParts(parts,unit),one=oneLevel(shown),u=unit?' '+unit:'';
-  if(one===undefined)return shown.map(x=>x.text).join('')+u;
-  if(one)return shown.map(x=>x.text).join('')+u+' · '+levelWords(one.level);
-  return shown.map((x,i)=>x.level==null||!runEnds(shown,i)?x.text:`${x.text} ${levelWords(x.level).toLowerCase()}`).join('')+u;
-}
-/** Numbers that differ in strength: a strength is said once after each run of numbers that share it ("2 – 5
- *  mandatory → 4 advisory · medium"). */
-const runEnds=(parts:NumberPart[],i:number)=>{const next=parts.slice(i+1).find(x=>x.level!=null);return !next||next.level!==parts[i].level;};
 /** The strength as a small labelled badge (never a "!" to decode): solid accent for Mandatory, outline for Advisory. */
 /** What an advisory strength weighs in the schedule score (Configuration › Auto-schedule & scoring), once read. */
 let weights:Record<string,number>={};
@@ -174,10 +117,6 @@ export function limitPill(ls:Limits[]):string{
   const text=rangeParts(p(min),p(max),p(target)).map(x=>x.text).join('');
   return text&&u?`${text} ${u}`:text;
 }
-/** Any run of days. A limit counts real time, so a night across midnight counts whole. A quota (a line with a minimum or a
- *  target, its maximum too) counts calendar days, from midnight to midnight (quotas.applicable_policies). */
-export const runWords=(days:number,quota:boolean)=>quota?(days===1?CALENDAR_DAY:`in any ${days} calendar days`):days===1?'in any 24 hours':`in any ${days} days`;
-export const CALENDAR_DAY='per calendar day',NIGHT_ON_BOTH='a night counts on both days';
 /** A count over a window: "per calendar day", "per week", "in any 7 days", "in any 24 hours". */
 const windowWords=(rule:Row)=>rule.window==='rolling'?runWords(Number(rule.window_days),false):rule.window==='day'?CALENDAR_DAY:'per week';
 /** A quota's period: "each week", "each month", "every 14 days", "in any 7 calendar days", "over the whole period". */
@@ -346,7 +285,7 @@ export function ruleSentence(rule:Row,definition:Row|undefined,name:Name,short=f
     case 'run_length':return isZeroMax(rule.minimum,rule.maximum)?'Prefer no working days.':`Prefer ${[rule.minimum?`at least ${rule.minimum}`:'',rule.maximum?`at most ${rule.maximum}`:''].filter(Boolean).join(' and ')} working days in a row.`;
     case 'days_off_run':return `Prefer days off in blocks of at least ${plural(rule.minimum,'day')}.`;
     case 'weekend_shape':return rule.shape==='complete'?'Prefer whole weekends on or off.':'Prefer the same duty on each weekend day.';
-    case 'shift_succession':return rule.mode==='forward'?`Forward rotation: ${(rule.type_order||[]).map((id:string)=>name('assignment_types',id)).join(' → ')}.`
+    case 'shift_succession':return rule.mode==='forward'?`Forward rotation: ${(rule.type_order||[]).map((id:string)=>name('assignment_types',id)).join(', then ')}.`
       :rule.mode==='avoid'?`Avoid ${types(rule.to_type_ids)} within ${plural(rule.within_days,'day')} after ${types(rule.from_type_ids)}.`
       :`After ${rule.series_length}+ days in a row of ${types(rule.from_type_ids)}, prefer ${plural(rule.rest_days,'day')} off.`;
     case 'together_apart':return `Prefer ${(rule.person_ids||[]).map((id:string)=>name('people',id)).join(', ')} ${rule.mode==='apart'?'not ':''}on duty ${rule.level==='session'?'in the same session':'on the same day'}.`;

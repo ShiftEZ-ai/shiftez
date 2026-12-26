@@ -10,7 +10,8 @@ import pytest
 from playwright.sync_api import expect
 from packages.contracts.schemas import BRANDING_DEFAULTS
 from .test_browser import (  # noqa: F401
-    browser, live_server, sign_in, navigate, bundle_file, route_fetch, reconnect, holding, wait_held,
+    browser, live_server, sign_in, navigate, bundle_file, route_fetch, reconnect, holding, wait_held, new_context,
+    fill_sign_in, wait_until,
 )
 
 pytestmark = pytest.mark.browser
@@ -31,7 +32,7 @@ def test_start_up_screen_is_centred_and_recovers_a_module_that_never_answers(bro
     held, hold = [], [True]
     # Held, not aborted (an abort is a failed load, the other screen). Retry's reload drops the held request; unrouting
     # instead would release it (Chromium continues paused requests) and the app would start under the click.
-    page.route(bundle_file('app.js'), lambda route: held.append(route) if hold[0] else route.continue_())
+    page.route(bundle_file('start.js'), lambda route: held.append(route) if hold[0] else route.continue_())
     try:
         page.clock.install()
         page.goto(live_server, wait_until='commit')
@@ -68,10 +69,60 @@ def test_start_up_screen_is_centred_and_recovers_a_module_that_never_answers(bro
         context.close()
 
 
+@pytest.mark.parametrize('signs_in', [False, True])
+def test_the_app_that_never_answers_ends_its_wait_with_a_retry(browser, live_server, signs_in):
+    """The page's first module (start.js) answers and the app's own (app.js) does not: somebody signed in waits on the
+    start-up screen, somebody signing in on the form. Both waits end in the words and the Retry of any read."""
+    context, page = (new_context(browser), None) if signs_in else sign_in(browser, live_server, 'coordinator')
+    page = page or context.new_page()
+    held, hold = [], [True]
+    page.route(bundle_file('app.js'), lambda route: held.append(route) if hold[0] else route.continue_())
+    try:
+        page.clock.install()
+        page.goto(live_server, wait_until='commit')
+        if signs_in:
+            fill_sign_in(page, 'coordinator')
+            expect(page.get_by_role('button', name='Signing in…')).to_be_visible()
+        else:
+            wait_until(page, lambda: bool(held), 'the app asked for')
+            page.clock.run_for(16000)
+            # The clock runs on from here, so a slow machine is past 0:19 when it looks.
+            expect(page.locator('#main.boot .sk-slow')).to_have_text(re.compile(r'^Still loading · 0:[1-5]\d$'))
+        page.clock.run_for(61000)
+        expect(page.locator('#main')).to_contain_text('Didn’t load in 1:00.')
+        expect(page.get_by_text('Still loading')).to_have_count(0)
+        retry = page.get_by_role('button', name='Retry', exact=True)
+        if signs_in:
+            expect(retry).to_be_focused()
+        hold[0] = False
+        retry.click()
+        expect(page.get_by_role('button', name=re.compile(r'^Account menu, '))).to_be_visible()
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('lost', ['**/api/me*', '**/auth/config*'])
+def test_a_lost_first_read_and_an_app_that_never_answers_end_in_a_reload(browser, live_server, lost):
+    """Signed out, start.js reads the account and the ways to sign in itself. What it then needs the app for ends too."""
+    context = new_context(browser)
+    page = context.new_page()
+    held = []
+    page.route(lost, lambda route: route.abort())
+    page.route(bundle_file('app.js'), lambda route: held.append(route))
+    try:
+        page.clock.install()
+        page.goto(live_server, wait_until='commit')
+        wait_until(page, lambda: held or page.clock.run_for(1000), 'the app asked for')
+        page.clock.run_for(61000)
+        expect(page.locator('#main.boot-failed').get_by_role('button', name='Reload', exact=True)).to_be_focused()
+    finally:
+        context.close()
+
+
 def test_reduced_motion_keeps_the_start_up_screen_still(browser, live_server):
     context = browser.new_context(viewport={'width': 390, 'height': 844}, reduced_motion='reduce')
     page = context.new_page()
-    page.route(bundle_file('app.js'), lambda route: None)  # never answers
+    page.route(bundle_file('start.js'), lambda route: None)  # never answers
     try:
         page.goto(live_server, wait_until='commit')
         emblem = page.locator('#main.boot .brand-logo')
@@ -155,5 +206,17 @@ def test_a_role_change_waits_for_any_dialog_then_says_why(browser, live_server, 
         expect(page.get_by_role('status').filter(has_text='Your access changed.')).to_be_visible()
         expect(dialog).to_have_count(0)
         assert len(reads) == 1, reads
+    finally:
+        context.close()
+
+
+def test_the_badge_of_the_installed_app_goes_when_the_page_opens_signed_out(browser, live_server):
+    context = new_context(browser)
+    page = context.new_page()
+    try:
+        page.add_init_script('navigator.clearAppBadge=async()=>{window.cleared=(window.cleared||0)+1;}')
+        page.goto(live_server)
+        expect(page.get_by_label('Username or email', exact=True)).to_be_visible()
+        assert page.evaluate('window.cleared') == 1
     finally:
         context.close()

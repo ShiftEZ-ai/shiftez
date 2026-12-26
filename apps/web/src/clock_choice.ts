@@ -146,7 +146,7 @@ export function seriesClockEditor(form:HTMLFormElement,zone:string,days:()=>Seri
           close();form.dispatchEvent(new Event('change',{bubbles:true}));
         }catch(e){error.replaceChildren(note((e as Error).message,'warning'));}
       },'primary'));
-    },{label:'Choose time for '+dayLabel(day)});
+    },{label:'Choose time for '+dayLabel(day),edits:true});
   }
   function draw(p?:SeriesOverlapPreview){
     if(!p){previous='';if(blocked)reason('Check the occurrence times before saving.');box.replaceChildren();return;}

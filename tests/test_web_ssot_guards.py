@@ -513,7 +513,7 @@ def test_one_resize_observer():
 
 # Pages whose answers outlive a rebuild keep them only in api.ts keptRead (QA-115/118); `available` is the session's
 # one capability check (does the server have the timeline), not an answer cache.
-KEPT_READERS = ('fairness.ts', 'rules_explained.ts', 'person_timeline.ts', 'rule_simplify.ts', 'branding_settings.ts', 'fix_list.ts')
+KEPT_READERS = ('fairness.ts', 'rules_explained.ts', 'person_timeline.ts', 'rule_simplify.ts', 'branding_settings.ts', 'fix_facts.ts')
 OWN_CACHE_ALLOWED = {('person_timeline.ts', 'available')}
 
 
@@ -604,7 +604,7 @@ def test_every_popover_close_gives_focus_back_through_the_one_return_path():
     region = _body(DOM_TS, 'function focusRegion(')
     assert 'document.body' not in region and "querySelector<HTMLElement>('#main')" in region
     # No second close path for a popover: its unsaved-changes guard closes through the same close().
-    assert 'guard(panel, close, true)' in popover
+    assert 'guard(panel, close, !options.edits)' in popover
 
 
 def test_status_indicators_are_not_tab_stops():
@@ -627,7 +627,7 @@ def test_one_collator_orders_every_list_and_choices_by_name():
     assert [p.name for p, text in every for _ in range(text.count('Intl.Collator('))] == ['dom.ts']
     other = [f'{p.name}:{line_of(text, m.start())}' for p, text in every for m in re.finditer(r'label[.]localeCompare', text)]
     assert not other, other
-    forms = (SRC / 'forms.ts').read_text(encoding='utf-8')
+    forms = (SRC / 'form_facts.ts').read_text(encoding='utf-8')
     # peopleChoices is the one place the order of people is set: by name, each with its rank and that rank's place in
     # the department's rank order (the categories catalogue as served). The one picker draws a single choice flat and a
     # multiple choice in rank sections (picker.ts), so no caller sorts the list again.
@@ -688,10 +688,10 @@ def test_the_department_today_has_one_definition():
     assert lines == {line_of(DOM_TS, DOM_TS.index('export const departmentToday='))}, 'dom.ts works it out once'
 
 
-# The page loads every client module at start, so each byte counts against LCP < 2.5 s (DESIGN.md). Measured 22 Dec 2026:
-# 7,561,028 bytes of compiled modules and 691,612 of app.css, plus about 18%. Raw bytes: a compressed size would depend on
-# the zlib build. Load a module on demand or remove dead code before raising a budget.
-SCRIPT_BUDGET_BYTES = 8_900_000
+# The page loads every client module at start, so each byte counts against LCP < 2.5 s (DESIGN.md). Measured 26 Dec 2026:
+# 7,674,682 bytes of compiled modules and 796,946 of app.css on origin/main, with about 275 kB of script headroom.
+# Raw bytes: a compressed size would depend on the zlib build. Load a module on demand or remove dead code before raising a budget.
+SCRIPT_BUDGET_BYTES = 7_950_000
 STYLE_BUDGET_BYTES = 815_000
 
 

@@ -58,7 +58,7 @@ def test_system_delivery_uses_source_creator_for_every_channel(ready, monkeypatc
         row = notice(h, also_email=True)
         with transaction(h.app.state.engine, write=True) as db:
             db.get(m.Department, h.seed["department_id"]).announcement_auto_reminder_days = 1
-            announcements.reconcile(db)
+            announcements.reconcile(db, h.seed['organisation_id'])
             source = db.scalar(select(m.Outbox).where(m.Outbox.kind == "announcement",
                 m.Outbox.payload["reminder"].as_boolean().is_(True)))
             assert source is not None and source.payload["actor_id"] is None
@@ -73,7 +73,7 @@ def test_system_delivery_uses_source_creator_for_every_channel(ready, monkeypatc
         with transaction(h.app.state.engine, write=True) as db:
             if path == "event_extension":
                 freeze_clock(monkeypatch, m.now() + timedelta(days=3))
-                events.reconcile(db)
+                events.reconcile(db, h.seed['organisation_id'])
                 source = db.scalar(select(m.Outbox).where(m.Outbox.kind == "event",
                     m.Outbox.event_key.contains(":window:")))
                 assert source is not None and source.payload["actor_id"] != author

@@ -1374,9 +1374,7 @@ export function popover(anchor: HTMLElement, build: (panel: HTMLElement, close: 
   }
   before?.close();
   const panel = el('div',{class:'popover',role:'dialog','aria-label':options.label});
-  // A keyed or kept popover can be redrawn while its button is being replaced. Its fields are still part of the
-  // unsaved answer, even when they do not sit in a form or wait for an Apply button.
-  const g = guard(panel, close, !options.edits && !options.key && !options.keep);
+  const g = guard(panel, close, !options.edits);
   // A choice of one (segmented) says nothing a field would: it counts here, as nothing in this panel acts at once.
   if (options.edits) panel.addEventListener('click', e => { if ((e.target as Element).closest('[role=radio][aria-checked=false]')) g.touch(); }, true);
   // preventDefault: a popover inside a modal dialog closes alone (a cancelled Escape keydown is no close request for the dialog).

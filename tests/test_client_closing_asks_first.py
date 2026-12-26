@@ -58,13 +58,21 @@ dom.askDirtyDialog(()=>went++);press(panel,'Discard changes');assert.equal(went,
 
 def test_a_typed_keyed_popover_survives_a_read_that_removes_its_button(client_modules):
     run(client_modules, POPOVERS + r"""
-const {field,panel}=open(first,{key:'answer'});type(field,'keep this answer');
+const {field,panel}=open(first,{key:'answer',edits:true});type(field,'keep this answer');
 first.remove();dom.closeOrphanPopover();
 assert.ok(panel.isConnected);assert.equal(field.value,'keep this answer');
 escape();assert.ok(panel.isConnected&&asks(panel));
 press(panel,'Keep editing');assert.equal(field.value,'keep this answer');
 escape();press(panel,'Discard changes');assert.ok(!panel.isConnected);
 const clean=open(second,{key:'answer'});second.remove();dom.closeOrphanPopover();assert.ok(!clean.panel.isConnected);
+""")
+
+
+def test_a_clean_keyed_filter_closes_after_a_redraw_without_asking(client_modules):
+    run(client_modules, POPOVERS + r"""
+const filter=open(first,{key:'filter'}),check=dom.el('input',{type:'checkbox'});filter.panel.append(check);check.click();
+first.remove();dom.closeOrphanPopover();escape();
+assert.ok(!filter.panel.isConnected);assert.ok(!asks(filter.panel));
 """)
 
 

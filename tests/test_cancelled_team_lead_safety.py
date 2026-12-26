@@ -384,10 +384,13 @@ def test_the_basic_scheduler_counts_turns_once_beside_a_counted_closure(h, first
     assert len(calls) == excluded
 
 
-def test_a_new_lead_takes_over_the_turn_it_displaces_under_least_used_lead(h):
+@pytest.mark.parametrize('governed', [True, False], ids=['their-goal', 'goal-of-somebody-else'])
+def test_a_new_lead_takes_over_the_turn_it_displaces(h, governed):
     """One person covers half of each of two sessions at the same time and leads the second. Naming them on the first
-    moves their one shared turn there. The next day shows the count: it is a tie, not one turn more."""
+    moves their one shared turn there. The next day shows the count: it is a tie, not one turn more. Their goal
+    compares earlier turns; for people outside every such goal the running number of turns decides."""
     lead, other = sorted(h.seed['people'][:2])
+    third = h.seed['people'][2]
     typ = h.configure('assignment_types', {'name': 'Synthetic shared duty', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 0, 'maximum': 3}]}})['record']['id']
     made = [h.shift(h.workspace(), '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00', typ=typ, people=[other])]
@@ -405,7 +408,7 @@ def test_a_new_lead_takes_over_the_turn_it_displaces_under_least_used_lead(h):
     name_lead(data, before)
     with_rule(data, typ, [lead, other], maximum=None)
     goal = policy(data, {'kind': 'balance_goal', 'metric': 'lead_turns', 'aim': 'least_used_lead',
-                         'tolerance_percent': 0, 'tolerance_units': 0}, severity='advisory')
+                         'tolerance_percent': 0, 'tolerance_units': 0}, {} if governed else {'person_id': third}, severity='advisory')
     goal['id'] = '00000000-0000-4000-8000-000000000097'
     data['policies'].append(goal)
     data['generation_options'] = {'mode': 'fill_gaps'}

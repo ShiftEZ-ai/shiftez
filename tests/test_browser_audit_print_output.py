@@ -235,9 +235,9 @@ def test_staff_paired_publication_does_not_offer_another_person_export_or_print_
     context.add_init_script('window.print = () => {};')
     try:
         navigate(page, 'insights/exports')
-        expect(page.locator('.export-row').filter(has_text='Personal calendar').get_by_label('Person', exact=True)).to_have_count(0)
+        expect(page.locator('.export-row').filter(has_text='My duties').get_by_label('Person', exact=True)).to_have_count(0)
         with page.expect_download() as pending:
-            page.get_by_role('button', name='Download Personal calendar', exact=True).click()
+            page.get_by_role('button', name='Download My duties', exact=True).click()
         calendar = Path(pending.value.path()).read_text(encoding='utf-8-sig').replace('\n ', '')
         uid = next(line for line in calendar.splitlines() if line.startswith('UID:'))
         assert mine in uid and supervisor not in uid

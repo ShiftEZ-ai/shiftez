@@ -225,6 +225,7 @@ def test_legacy_manifest_state_renders_cleanly_and_upgrades_on_refresh(browser, 
         context.close()
 
 
+@pytest.mark.both_looks
 def test_e2e_draft_create_change_refresh_decision_undo_redo_and_restore(browser, live_server, h):
     with transaction(h.app.state.engine, write=True) as db:
         department = db.get(m.Department, h.seed["department_id"])

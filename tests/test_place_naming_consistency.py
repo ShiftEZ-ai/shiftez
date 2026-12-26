@@ -65,6 +65,20 @@ def test_session_place_rules_match_between_python_and_web(client_modules, servic
     assert got == expected
 
 
+@pytest.mark.parametrize('services,location,expected', [
+    (['Eye clinic'], 'Eye clinic rooms', 'Eye clinic rooms'),
+    (['Eye clinic'], 'eye clinic', 'Eye clinic'),
+    (['Eye clinic'], 'Eye clinics floor', 'Eye clinic · Eye clinics floor'),  # another word, not the clinic's name
+    (['Eye clinic'], 'Main floor', 'Eye clinic · Main floor'),
+    (['Eye clinic'], 'Eye clinic · Room 2', 'Eye clinic · Room 2'),
+    (['Eye clinic', 'Skin clinic'], 'Eye clinic rooms', 'Skin clinic · Eye clinic rooms'),
+    (['Eye clinic'], None, 'Eye clinic'),
+    ([], 'Eye clinic rooms', 'Eye clinic rooms'),
+])
+def test_a_persons_own_duty_says_a_clinics_name_once(client_modules, services, location, expected):
+    assert _run_node(client_modules, "return si.dutyPlaceWords(input.services, input.location);", {'services': services, 'location': location}) == expected
+
+
 def test_agenda_default_properties_show_service_before_location_and_deduplicate_identical_place(client_modules):
     assert 'service' in s.VIEW_ITEM_SHOWN_BY_DEFAULT['agenda']
     assert 'location' in s.VIEW_ITEM_SHOWN_BY_DEFAULT['agenda']

@@ -1,31 +1,28 @@
-import {type Legend,tagChip,rankColour,colourOf,legend,LEGEND_ORDER,el,icon,popover,hoverCard,formatDate,formatTime,toLocal,labelOf,empty,button,plural,CAPABILITY,hostLegend,readFailed,overflowMore,note,departmentToday} from './dom.js';
-import {SEVERITY_WORDS,LEVEL_WORDS} from './issue_marker.js';
+import {type Legend,tagChip,rankColour,legend,LEGEND_ORDER,el,icon,hoverCard,formatDate,formatTime,toLocal,labelOf,empty,button,plural,CAPABILITY,hostLegend,readFailed,overflowMore,note,departmentToday} from './dom.js';
 import type {LiveHost} from './autoschedule_live.js';
 import {describePerson,fullNameOf,distinctNames,paperLabels,withoutContact} from './person_label.js';
 import {get,onSessionReset,sessionChanged} from './api.js';
-import {ABSENCE_CODES,addDays,isClosed,isWeekend,LAYER_DEFAULTS,findingsNow,outOfDate,checkWords} from './planner_logic.js';
-import {dutyColour,attachMenu,weekView,coverOf,openPlaces,openAssignment,scheduleWidths,colourRule,type WeekHooks,markOpen,markWeekend,markToday,roving,showPairs,emptyRow,waitMark} from './planner_week.js';
+import {ABSENCE_CODES,addDays,isClosed,isWeekend,findingsNow,outOfDate,checkWords} from './planner_logic.js';
+import {attachMenu,coverOf,openPlaces,openAssignment,scheduleWidths,colourRule,type WeekHooks,markOpen,markWeekend,markToday,roving,showPairs,emptyRow,waitMark} from './planner_week.js';
+import {dutyColour,weekView} from './week_state.js';
 import {propertiesOf,sessionCode,itemParts,itemNodes,itemWords,itemHead,itemSaysWords,ITEM_DRAWS} from './schedule_item.js';
 import {teamOf} from './planner_teams.js';
 import {wishWords} from './wishes.js';
 import type {Context} from './forms.js';
 import type {Row,WorkspaceData} from './types.js';
 import type {AvailabilityList,AvailabilityListItem,TimelineItem,TimelineResponse} from './generated.js';
-import {scheduleLeave} from './schedule.js';
+import {scheduleLeave} from './schedule_data.js';
 import {TERMS} from './terms.js';
-import {tag,ruleSummary,dayTitle,addsToSelection,selectSession} from './planner_rules.js';
+import {tag,ruleSummary,addsToSelection,selectSession} from './planner_rules.js';
+import {dayTitle} from './rota_rule_words.js';
 import {leaveTypeName,causeText} from './findings.js';
 import {issueMarker,issueLabel,issueList,findingIssue,openMarkerFrom,carryIssues,type Issue} from './issue_marker.js';
 import {clashesOf,clashText} from './double_booking.js';
 import {totalsOf,totalName,totalCount,indexQuotas,quotaOver,totalText,totalLabel} from './planner_totals.js';
 import {timesOfDay} from './times_of_day.js';
+import {state} from './people_state.js';
+export {PEOPLE_SORTS,PEOPLE_GROUPS,peopleView} from './people_state.js';
 
-type Group='rank'|'tag'|'team'|'none';type Sort='hours-desc'|'hours-asc'|'name'|'name-desc';
-// Viewer choices for this page visit (not saved). The planner's collection toolbar sets find, group and sort.
-const state={find:'',group:'rank' as Group,sort:'hours-desc' as Sort,collapsed:new Set<string>(),/** Schedule's Leave & wishes layer. */leave:LAYER_DEFAULTS.leave,/** Its Rotations layer. */rotations:LAYER_DEFAULTS.rotations};
-export const peopleView=state;
-export const PEOPLE_GROUPS=[{key:'rank',label:'Rank'},{key:'tag',label:'Tag'},{key:'team',label:'Supervision team'}];
-export const PEOPLE_SORTS=[{key:'hours',label:'Hours'},{key:'name',label:'Name'}];
 /** Whether the People search finds a person (`q` trimmed, lower case): their name, code or one of their tags. Print or
  *  export reads the same when it lists a People view's sessions as data. */
 export const findsPerson=(p:Row,q:string,code:(p:Row)=>string)=>fullNameOf(p).toLowerCase().includes(q)||code(p).toLowerCase().includes(q)||((p.tags||[]) as string[]).some(t=>t.toLowerCase().includes(q));

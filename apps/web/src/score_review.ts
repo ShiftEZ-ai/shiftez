@@ -8,7 +8,8 @@ import {get,ApiError} from './api.js';
 import {dataTable} from './table_view.js';
 import {conditionsSummary} from './conditions.js';
 import {COMPONENT_LABELS} from './score.js';
-import {propose,linesOf,isOn,settingsOf,type Entry} from './rule_catalogue.js';
+import {propose,isOn,type Entry} from './rule_catalogue.js';
+import {linesOf,settingsOf} from './rule_words.js';
 import {STRENGTH_LABELS,type RuleLine,type ScoreReview,type ScoreReviewLine} from './generated.js';
 
 export type ScoreReviewHooks={

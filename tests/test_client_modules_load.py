@@ -8,9 +8,13 @@ import subprocess
 NEEDS_A_PAGE = {
     'app': 'starts the app',
     'startup': 'draws the start-up screen',
+    'start': 'starts the page',
+    'sign_in': 'draws in the page',
     'drafts': 'listens to the window',
     'sheet': 'listens to the window',
     'wb_rules': 'asks how wide the screen is',
+    'config_pages': 'loads sheet',
+    'planner_pages': 'loads drafts',
 }
 LOAD = """
 const failed = {};

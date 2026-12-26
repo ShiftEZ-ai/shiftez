@@ -665,7 +665,9 @@ def test_a_phones_duty_keeps_its_actions_beside_the_clinic(browser, live_server,
         page.set_viewport_size(PHONE)
         head = page.locator('#main .home-requests .home-head')
         parts = [head.get_by_role('heading'), head.get_by_text('1 waiting', exact=True), head.get_by_role('button', name=re.compile('^All'))]
-        at = [middle({'y': b['y'], 'h': b['height']}) for b in (part.bounding_box() for part in parts)]
+        # All at one moment: the page above may still settle after the resize.
+        at = page.evaluate('nodes => nodes.map(n => {const r = n.getBoundingClientRect(); return r.y + r.height / 2;})',
+                           [part.element_handle() for part in parts])
         assert max(at) - min(at) <= 4, at
 
 

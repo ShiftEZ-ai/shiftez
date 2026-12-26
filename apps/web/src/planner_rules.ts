@@ -3,7 +3,7 @@ import {sidePanel,panelResizeButton} from './side_panel.js';
 /* Rules in context on the schedule: what applies to whatever you point at, which rule wins, where something deviates
  * from the general rule, and a highlight of everything one rule applies to. The server decides every match
  * (GET /api/workspaces/{id}/rule-map, the same evaluator the checks use); this file only maps ids to the screen. */
-import {el,icon,plural,overflowMore,hoverCard,refreshHoverCard,restingHover,notify,reportError,button,guard,labelOf,formatDate,formatTime,formatDutySpan,formatDutyDays,note,unavailableNote,announce,toLocal,tabs,legend,segmented,menu,menuSource,awaitAdoption,opens,openerOf,returnFocus,alive,whenPageMounts,type Opener,type Legend,type Child,type MenuEntry,legendAt,roleMenuAction,onlyHolders} from './dom.js';
+import {el,icon,plural,overflowMore,hoverCard,refreshHoverCard,restingHover,notify,reportError,button,guard,labelOf,formatDate,formatTime,formatDutySpan,formatDutyDays,unavailableNote,announce,toLocal,tabs,legend,segmented,menu,menuSource,awaitAdoption,opens,openerOf,returnFocus,alive,whenPageMounts,type Opener,type Legend,type Child,type MenuEntry,legendAt,roleMenuAction,onlyHolders} from './dom.js';
 import {availabilityPanel} from './rota_availability.js';
 import {personLink,fullNameOf} from './person_label.js';
 import {rotaSentences,unexplainedLine,type ExplainedRule,type Conflict} from './rules_explained.js';
@@ -18,10 +18,10 @@ import {dateInput,dateValue,lastDayIncluded,lastIncludedDate} from './date_picke
 import {causeText} from './findings.js';
 import {recordMatcher,type SearchOptions} from './search.js';
 import {staffingTally,findingsNow} from './planner_logic.js';
+import {bindsNote,both,numText,numOne,bindsNow,ROTA_TARGETS} from './rota_rule_words.js';
+export {bindsNote,ROTA_TARGETS,dayTitle} from './rota_rule_words.js';
 
 export type Num={field:string;value:number;maximum?:number|null;unit:string;stricter:'higher'|'lower'|null};
-/** The rota's workload targets dock (app.ts): rules for this rota are this panel's, the server's rule map. */
-export const ROTA_TARGETS='Workload targets for this rota';
 export type MapRule={id:string;name:string;kind:string;severity:string;strength?:string;safety:boolean;exception_allowed:boolean;adjustable:boolean;overridable?:boolean;
   number:Num|null;department_value:number|null;binding_value?:number|null;adjusted:null|{mode:'set'|'off';amount:number|null;by:string|null;by_name?:string|null;at:string|null;applied?:boolean;unapplied_reason?:string};off:boolean;workspace_only:boolean;
   overrides:string[];overridden_by:string[];person_side?:boolean;session_side?:boolean;starts_on?:string;ends_on?:string|null;block?:[string,string]|null;
@@ -136,8 +136,6 @@ let pending='';
 // Read when used, not at load: record_text pulls this module into Node-run logic tests, which have no matchMedia.
 const touch={get matches(){return typeof matchMedia==='function'&&matchMedia('(hover: none)').matches;}};
 
-/** "Monday 5 Oct": a day as the panel names it. */
-export const dayTitle=(day:string)=>new Intl.DateTimeFormat('en-GB',{weekday:'long',day:'numeric',month:'short',timeZone:'UTC'}).format(new Date(day+'T12:00:00Z'));
 /** The rota version a rule map answers for. */
 export const keyOf=(d:WorkspaceData)=>`${d.workspace.id}:${d.workspace.revision}:${d.workspace.validation?.evaluated_at||''}:${d.current_fingerprint}`;
 export function loadRuleMap(d:WorkspaceData):Promise<RuleMap>{
@@ -302,19 +300,9 @@ function markersAt(t:Target):Marker[]{
   return xs.map(x=>x.m);
 }
 
-// ---- Words ------------------------------------------------------------------------------------------------------
-const unitWord=(n:Num)=>n.unit==='hours'?'h':n.unit==='minutes'?'min':n.value===1&&n.maximum==null?n.unit==='people'?'person':n.unit.replace(/ies$/,'y').replace(/s$/,''):n.unit;
 export const ruleNumber=(n:Num|null)=>numText(n);
-const numOne=(v:number)=>Number.isInteger(v)?String(v):v.toFixed(1);
-const numRange=(n:Num)=>`${numOne(n.value)}${n.maximum!=null?`–${numOne(n.maximum)}`:""}`;
-const numText=(n:Num|null)=>n?`${numRange(n)} ${unitWord(n)}`.trim():"";
-/** The live value when it differs from the number shown (a safety rule's map may already show the live value). */
-const bindsNow=(n:Num|null,binds?:number|null)=>n&&binds!=null&&binds!==n.value?binds:null;
-const both=(n:Num,binds:number)=>`${numRange(n)}, now binds ${numText({...n,value:binds,maximum:null})}`;
 /** A number a revised mandatory rule now binds stricter than the draft captured (the rule map's binding_value): both. */
 export const numBoth=(n:Num|null,binds?:number|null)=>{const v=bindsNow(n,binds);return v!=null?'captured '+both(n!,v):numText(n);};
-/** The same as a sentence for secondary text; nothing when the captured number still binds. */
-export const bindsNote=(n:Num|null,binds?:number|null)=>{const v=bindsNow(n,binds);return v!=null?`Captured ${both(n!,v)}.`:'';};
 /** The binding value for the number shown: a person's own line's, else the rule's. */
 const bindsOf=(r:MapRule,own?:Row)=>(own?own.binding_value:r.binding_value)??null;
 const STATE:Record<string,[string,string,string]>={breach:['err','!','Broken'],warning:['warn','!','Warning'],met:['ok','✓','Met'],unchecked:['na','–','Not checked yet'],off:['na','–','Switched off for this rota'],replaced:['na','↷','Replaced here']};

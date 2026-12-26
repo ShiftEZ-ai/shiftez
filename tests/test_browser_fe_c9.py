@@ -150,7 +150,7 @@ def test_the_list_and_its_csv_say_an_absent_doctor_is_absent_not_covering(browse
         expect(row).to_contain_text('Absent · needs cover')
         expect(row).to_contain_text('(absent)')
         expect(row).not_to_contain_text('Covered')
-        csv = page.evaluate("async () => (await import(new URL('schedule_export.js', document.querySelector('script[type=module][src$=\"/app.js\"]').src).href)).csvOf(document.querySelector('#main'))")
+        csv = page.evaluate("async () => (await import(new URL('schedule_export.js', document.querySelector('script[type=module]').src).href)).csvOf(document.querySelector('#main'))")
         line = next(x for x in csv.split('\r\n') if '(absent)' in x)
         assert 'Absent · needs cover' in line and 'Covered' not in line
     finally:

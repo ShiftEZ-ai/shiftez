@@ -1,5 +1,6 @@
 /** The person hub's tabs (People › a person). Each tab reads its own permitted source; mutation forms, request
  *  decisions and rule sources stay with their canonical owners. Sections with nothing to say are left out. */
+import {catalogueForm} from './openers.js';
 import {formButton,isolate,el,button,field,select,note,empty,badge,statusBadge,armed,notify,roleLabel,grants,weekdayNames,dateUnits,formatDate,formatTime,toLocal,labelOf,tabs,type Child,type IconName,emptyLine,CAPABILITY,departmentToday} from './dom.js';
 import {readFailed,holdsLists,alive,startsDay} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {get,command,newest,readOutcome,sessionChanged,sessionKey,ApiError} from './api.js';
@@ -11,7 +12,7 @@ import {skeleton} from './loading.js';
 import {dateRange,dateValue,lastIncludedDate} from './date_picker.js';
 import {addDays} from './planner_logic.js';
 import {dataTable,renderPager} from './table_view.js';
-import {catalogueForm,type Context} from './forms.js';
+import {type Context} from './forms.js';
 import {personRequests} from './requests.js';
 import {wishesPanel} from './wishes.js';
 import {personLink,fullNameOf} from './person_label.js';
@@ -19,7 +20,7 @@ import {personFacts} from './person_facts.js';
 import {whereWhen} from './rule_view.js';
 import {prorated} from './findings.js';
 import {personTimelineTab} from './person_timeline.js';
-import {sessionPlace} from './schedule_item.js';
+import {sessionPlace} from './session_place.js';
 import type {Row,Catalogues} from './types.js';
 
 export type PersonPanel=[string,string,()=>Node];

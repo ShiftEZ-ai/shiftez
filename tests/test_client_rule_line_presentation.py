@@ -13,7 +13,7 @@ def _evaluate(client_modules, expression, payload):
     script = (
         f"const m=await import({json.dumps((client_modules / 'rule_catalogue.js').as_uri())});"
         f"const d=await import({json.dumps((client_modules / 'dom.js').as_uri())});"
-        f"const g=await import({json.dumps((client_modules / 'generated.js').as_uri())});"
+        f"const g=await import({json.dumps((client_modules / 'generated_tables.js').as_uri())});"
         "d.setWeekStart(6);"
         f"const p=JSON.parse(process.argv[1]);console.log(JSON.stringify({expression}));"
     )

@@ -6,8 +6,9 @@ import {LABEL_PARTS,LABEL_PART_DEFINITIONS,LABEL_SEPARATORS,LABEL_HONORIFIC_MODE
 import {ROW_FACTS} from './planner_week.js';
 import {PROPERTY_NAMES,PROPERTY_FORMS,PROPERTY_EXAMPLES,FORM_NAMES,ITEM_DRAWS} from './schedule_item.js';
 import {LABEL_NAMES,type LabelPart} from './person_label.js';
+import {segment,type Options} from './segment.js';
+export {segment} from './segment.js';
 
-type Options=[string,string][];
 export interface ViewSettingsSpec{
   /** The active saved view's name (renamed in place), or null for the default view. */
   name:string|null;rename:(name:string)=>void;
@@ -63,14 +64,6 @@ export interface ViewSettingsSpec{
   /** Print or export: only what a page shows (Rows and columns, Properties, Colour by, List columns, Density), for that export alone;
    *  `reset` returns to the chosen view's own settings. Nothing here is saved. */
   display?:boolean;
-}
-/** A labelled single-choice row of buttons that marks the choice in place (the popover stays open across the redraw).
- *  Each choice redraws the schedule, so arrow keys only move focus; Enter or Space chooses. */
-export function segment(label:string,options:Options,value:string,pick:(key:string)=>void,after?:()=>void):HTMLElement[]{
-  const g=el('div',{class:'segmented dt-layouts',role:'radiogroup',activation:'manual','aria-label':label},...options.map(([k,t])=>{
-    const b=el('button',{type:'button',role:'radio','aria-checked':String(k===value)},t);
-    b.addEventListener('click',()=>{if(b.getAttribute('aria-checked')==='true')return;g.querySelectorAll('[role=radio]').forEach(n=>n.setAttribute('aria-checked',String(n===b)));pick(k);after?.();});return b;}));
-  return [el('div',{class:'dt-pop-label'},label),g];
 }
 const summary=(l:PersonLabel)=>l.parts.map(p=>LABEL_NAMES[p]).join(', ');
 const nameOf=(options:Options|{key:string;label:string}[],key:string)=>(options as {key?:string;label?:string}[]).map(o=>Array.isArray(o)?{key:o[0],label:o[1]}:o).find(o=>o.key===key)?.label||'';

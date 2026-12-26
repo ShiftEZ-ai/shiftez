@@ -10,11 +10,12 @@ import {el,button,withIcon,select,check,field,notify,showDialog,popover,menu as 
 import {rotaVisit} from './rota_visit.js';
 import {ApiError,downloadBlob,onSessionReset,sessionChanged,type BinaryDownloadOptions,type BinaryDownloadResult} from './api.js';
 import {dateRange,dateValue,lastIncludedDate} from './date_picker.js';
-import {orderRows,segment} from './view_settings.js';
+import {orderRows} from './view_settings.js';
+import {segment} from './segment.js';
 import {render} from './feedback_capture.js';
 import {zipStore} from './zip.js';
 import {savedViewItems,builtinViewItems,fetchViewList,type SavedView} from './table_view.js';
-import {PLANNER_TIME_AXES,PRINT_COLOUR_LABELS,PRINT_COVERAGE_KEYS,PRINT_TEAM_KEYS,PRINT_DIMENSIONS,PRINT_IMAGE_DPI,PRINT_MIN_SCALE_DEFAULT,PRINT_MIN_SCALE_LIMITS,PRINT_SETS_LIMIT,PRINT_SORT_LABELS,SCHEDULE_EXPORT_MAX_ROWS,SCHEDULE_EXPORT_MAX_SHIFTS,SCHEDULE_EXPORT_PATH,type PrintSettings,type PublishedScheduleSource,type ScheduleExportDraft,type ScheduleExportInput,type ScheduleExportPublished,type ScheduleExportRange,type TableViewDefinition,type TableViewDefaults} from './generated.js';
+import {PLANNER_TIME_AXES,PRINT_COLOUR_LABELS,PRINT_COVERAGE_KEYS,PRINT_TEAM_KEYS,PRINT_DIMENSIONS,PRINT_IMAGE_DPI,PRINT_MIN_SCALE_DEFAULT,PRINT_MIN_SCALE_LIMITS,PRINT_SETS_LIMIT,PRINT_SORT_LABELS,SCHEDULE_EXPORT_MAX_ROWS,SCHEDULE_EXPORT_MAX_SHIFTS,SCHEDULE_EXPORT_PATH,type PrintSettings,type ScheduleExportDraft,type ScheduleExportInput,type ScheduleExportPublished,type ScheduleExportRange,type TableViewDefinition,type TableViewDefaults} from './generated.js';
 import {BUILT_INS,INCLUDES,normalise,samePrint,samePreset,applyPreset,startingPreset,session,openingPrint,dpiOf,PRINT_KEY,type Print,type Include} from './print_presets.js';
 import {TERMS} from './terms.js';
 import {renderSchedulePrint,type PrintData} from './schedule_print.js';
@@ -22,6 +23,8 @@ import {elapsed,observeSize} from './loading.js';
 import {HOUR_BAR_DAYS,LAYOUTS,axesFit,axisName,buildLayout,changeLayout,chosenFields,csvForm,fieldName,fieldsOf,flagsOf,isPersonDim,isTimeAxis,layoutRows,layoutTitle,leftOut,sameLayout,sheetFacts,usefulFields,type FieldKey,type Layout,type LayoutModel} from './export_layout.js';
 import {DRAFT,drain,drawLayout,evenColumns,headingWidth,htmlFile,lettersFit,longCodes,markWords,masthead,onlyShown,runningHead,settleBars,standing,usedCss,webPage} from './export_render.js';
 import {filteredWords,type LeftOut} from './export_filtered.js';
+import {csvText} from './export_data.js';
+export {publishedExportSource,awayMap,csvText,csvCell} from './export_data.js';
 
 export interface ExportSource{
   /** The view's name ("Week", or a saved view's name), the period on screen and the department. */
@@ -158,10 +161,6 @@ export const WORKBOOK_SHEETS:[string,string][]=[
 ];
 const GROUPING_LABELS:Record<ScheduleExportGrouping,string>={day:'By day',person:'By person',service:'By service'};
 const shiftIsoDay=(day:string,delta:number)=>new Date(Date.parse(day+'T12:00:00Z')+delta*864e5).toISOString().slice(0,10);
-/** Convert a generated PublishedScheduleSource (carrying `sequence` and `in_force_until`) into the export source contract. */
-export function publishedExportSource(src:Pick<PublishedScheduleSource,'id'|'sequence'|'in_force_until'>,current=true):ScheduleExportPublished{
-  return {kind:'published',id:src.id,sequence:src.sequence,current,in_force_until:src.in_force_until};
-}
 /** True when the chosen format + CSV row grouping uses POST /api/schedule/export rather than client-side list export. */
 export const isServerScheduleExport=(format:ExportFormat,csvRows:CsvRows):boolean=>format==='xlsx'||(format==='csv'&&csvRows!=='list');
 /** Build the exact POST /api/schedule/export JSON body: omits `grouping` for .xlsx, preserves `sequence` on published
@@ -1113,19 +1112,6 @@ export async function pagePng(doc:HTMLElement,index:number,dpi:number,stop:()=>b
     }finally{sheet.width=sheet.height=0;}
   }finally{host.remove();}
 }
-/** What a spreadsheet could read as a formula: = + - @ after any white space (JavaScript's \s, as Python's strip reads it),
- *  or a tab or line break. Read on the NFKC form, so full-width and small forms count too. */
-const FORMULA=/^(?: *[\t\r\n]|(?:(?!\uFEFF)[\s\x1c-\x1f\x85])*[=+\-@])/;
-/** One CSV field as a spreadsheet reads it (RFC 4180 quoting; OWASP CSV injection). Formula text, and text that already
- *  looks guarded (formula text behind apostrophes), gains one apostrophe, exactly as the server's safe_cell does
- *  (tests/csv_guard_cases.py); here every cell is text, so a plain number (-5, 3.5) stays a number. A field holding a quote,
- *  comma, semicolon, tab or line break is quoted, so no locale's separator starts a new cell inside it. */
-export function csvCell(v:string):string{
-  const text=/^-?\d+(?:\.\d+)?$/.test(v)||!FORMULA.test(v.replace(/^'+/,'').normalize('NFKC'))?v:"'"+v;
-  return /[",;\t\r\n]/.test(text)?`"${text.replace(/"/g,'""')}"`:text;
-}
-/** Rows of fields as CSV text: CRLF after every row (the file adds the BOM). */
-export const csvText=(rows:string[][])=>rows.map(r=>r.map(csvCell).join(',')).join('\r\n')+'\r\n';
 /** CSV of the view's table (List, Coverage): headers, then each row, as shown. */
 export function csvOf(view:HTMLElement):string|null{
   const copy=cleanCopy(view,normalise({include:[]})),table=copy.querySelector('table');
@@ -1200,14 +1186,6 @@ export function bundleName(department:string,items:BundleItem[],include:readonly
 export interface ExportGroups{everyone:Set<string>;of(view_id:string):{members:Set<string>;keeps(session_id:string,person_id:string):boolean}}
 /** Everyone else's place among a set's groups (never a view id). */
 const EVERYONE='everyone-else';
-/** Blocking leave on the days asked: person → the days away (a group image says Away alone, never the type). */
-export function awayMap(entries:{person_id:string;first:string;last:string}[],days:string[]):Map<string,Set<string>>{
-  const out=new Map<string,Set<string>>(),on=[...days].sort();if(!on.length)return out;
-  for(const a of entries){if(a.last<on[0]||a.first>on.at(-1)!)continue;
-    let m=out.get(a.person_id);if(!m)out.set(a.person_id,m=new Set());
-    for(const d of on)if(d>=a.first&&d<=a.last)m.add(d);}
-  return out;
-}
 /** The saved toast: the images, and the groups skipped because no one is in them (two named, then "+N"). */
 export function groupsSaved(images:number,skipped:string[]):{text:string;tone:'success'|'warning'}{
   const n=plural(images,'image');if(!skipped.length)return {text:`${n} saved in one file.`,tone:'success'};

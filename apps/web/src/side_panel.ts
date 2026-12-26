@@ -1,4 +1,4 @@
-import {keepSections,el,icon,guard,panelHighlight,whenPageMounts,openerOf,returnFocus,suppressRestingHover,restackToasts,pressing,redrawAfterPress,announce,closePopover,menu,menuItem,opens,type Opener,type Child} from './dom.js';
+import {keepSections,el,icon,guard,panelHighlight,whenPageMounts,openerOf,pressedFrom,returnFocus,suppressRestingHover,restackToasts,pressing,redrawAfterPress,announce,closePopover,menu,menuItem,opens,type Opener,type Child} from './dom.js';
 
 /** Width a panel may take reviewed: at least 360px, at most 60% of the window, and never so wide
  *  that the content beside it has less than 360px. */
@@ -298,7 +298,7 @@ export function dockPanel(o:DockOptions){
   const cur=live();
   // Drawn again in place while one of its buttons is held down: once it is let go, unless another item took its place.
   if(o.refresh&&cur?.key===o.key&&pressing(cur.aside)){redrawAfterPress(cur.aside,()=>{const now=live();if(now?.at===cur.at&&now.key===o.key)dockPanel(o);});return;}
-  const from=o.trigger?o.trigger.deref():document.activeElement,slot=cur?.aside||pageShown();
+  const from=o.trigger?o.trigger.deref():pressedFrom(),slot=cur?.aside||pageShown();
   // Opened from inside the panel in the slot (not ↑ ↓ or a redraw of the same one): it can go back there.
   const how=!o.refresh&&!sameItem(cur?.o,o)&&!!from&&!!slot?.contains(from)&&!(o.item&&from.closest('.side-head-actions'))?'within':'replace';
   if(cur&&cur.g.dirty()){pending=()=>show(o,how);cur.g.tryClose();return;}
@@ -309,7 +309,7 @@ function show(o:DockOptions,how:'within'|'replace'|'back'='replace',to?:Return){
   if(!o.refresh)suppressRestingHover();
   stopRefocus?.();
   focusReturn=null;
-  const cur=live(),active=document.activeElement as HTMLElement|null,within=!!cur&&!!active&&cur.aside.contains(active);
+  const cur=live(),active=pressedFrom(),within=!!cur&&!!active&&cur.aside.contains(active);
   // ↑ ↓ keep focus on the arrow pressed, so it can be pressed again.
   const step=within&&active?.closest('.side-head-actions')?active.getAttribute('aria-label'):null;
   const scrollTop=o.refresh&&cur?.key===o.key?cur.aside.querySelector<HTMLElement>('.dock-body')?.scrollTop||0:0,sections=o.refresh&&cur?.key===o.key?keepSections(cur.inner):null;

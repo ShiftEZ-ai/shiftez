@@ -25,6 +25,11 @@ if (!/^\/(?:invite|reset)\//.test(location.pathname)) {
     return reply;
   };
   (globalThis as {rotaEarly?: unknown}).rotaEarly = early;
+  // Signed in, the app's files (scripts/preload_web.py names them) are asked for beside the page's own script, which
+  // would ask only once it runs. Signed out, the sign-in form comes without them.
+  const app = document.querySelector<HTMLMetaElement>('meta[name=rota-app]')?.content, base = (document.currentScript as HTMLScriptElement | null)?.src;
+  if (signedIn && app && base) for (const name of app.split(' '))
+    document.head.append(Object.assign(document.createElement('link'), {rel: 'modulepreload', fetchPriority: 'low', href: new URL(name, base).href}));
   const account = ask('/api/me').then(r => r.ok ? r.clone().json() : null).catch(() => null), baseline = ask(signedIn ? '/api/pulse' : '/auth/config');
   // Then what this address asked for before its first page the last time this account opened it here (api.ts
   // endFirstReads), unless the app is here and asks itself. After the baseline, which must be older than what is shown.

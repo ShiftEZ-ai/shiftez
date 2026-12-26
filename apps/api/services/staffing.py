@@ -1439,6 +1439,8 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                 '_plain_findings': True}
 
     prepared_session_findings = None
+    session_full_checked = False
+    session_is_full = False
 
     def with_person_baseline(checked, pid, mine, quota=()):
         """Existing findings on the candidate's other duties are not caused by this placement."""
@@ -1639,10 +1641,16 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                      'team_lead': bool(holds and holds['team_lead'] or retain_assignment and replaced and replaced.get('team_lead')),
                      'id': 'candidate-' + pid + ('-in-place' if holds else ''), 'shift_id': shift['id']}
         def session_full_finding():
-            # A factual full-session reason is useful alongside an exclusion that already blocks the
-            # person. Read it once from the shared baseline so picker, Why and refusal details agree.
-            coverage = safety_baseline().get('coverage') or []
-            if not any(row.get('shift_id') == shift['id'] and not row.get('places_open') for row in coverage):
+            # A replacement keeps the existing seat, so session capacity cannot be its reason for refusal.
+            # For additions, read the shared baseline once per answer so every candidate gets the same fact.
+            nonlocal session_full_checked, session_is_full
+            if replaced is not None:
+                return None
+            if not session_full_checked:
+                coverage = safety_baseline().get('coverage') or []
+                session_is_full = any(row.get('shift_id') == shift['id'] and not row.get('places_open') for row in coverage)
+                session_full_checked = True
+            if not session_is_full:
                 return None
             return {'code': 'SESSION_FULL', 'kind': 'RULE', 'severity': 'error', 'rule_id': None,
                     'rule_version': None, 'remediation_type': 'schedule',

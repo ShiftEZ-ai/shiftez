@@ -8,10 +8,25 @@ from sqlalchemy.exc import IntegrityError
 from apps.api import models as m
 from apps.api.db import transaction
 from .governance_support import identity, route
+from apps.worker.main import deliver_notifications
 
 
 def submitted(h):
     return h.lifecycle(h.shift(h.workspace())["workspace"], "submit")["workspace"]
+
+
+def test_submitting_a_rota_notifies_the_first_reviewer_once(h):
+    w = submitted(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        event = db.scalar(select(m.Outbox).where(
+            m.Outbox.event_key == f"review:{w['id']}:{w['content_revision']}:submitted"))
+        assert event is not None and event.payload['action'] == 'submitted'
+        deliver_notifications(db, event)
+        notes = list(db.scalars(select(m.Notification).where(
+            m.Notification.outbox_id == event.id)))
+    assert h.seed['identities']['approver'] in {note.identity_id for note in notes}
+    assert len(notes) == len({note.identity_id for note in notes})
+    assert notes[0].title.endswith('ready for review')
 
 
 def test_effective_route_requires_all_sequential_reviewers(h):

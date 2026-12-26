@@ -1680,12 +1680,18 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                 return explained({**info, 'status': 'blocked', 'fills': False, 'findings': findings})
         if failures:
             from packages.domain.validation import remediation_type_for
+            # A required programme is the deciding qualification. Keep the picker on the same short sentence
+            # as the save refusal and the session panel instead of making one cause read like several repairs.
+            failures = ([next(f for f in failures if f['code'] == 'PROGRAMME_MISSING')]
+                        if any(f['code'] == 'PROGRAMME_MISSING' for f in failures) else failures[:1])
             reasons = [{'code': f['code'], 'kind': 'NOT ELIGIBLE', 'severity': 'error', 'rule_id': None,
                         'rule_version': None, 'remediation_type': remediation_type_for(f['code']),
                         'start': shift['start'], 'end': shift['end'],
                         'message': QUALIFICATION_TEXT.get(f['code'])
                         or 'Not eligible for ' + (services.get(f.get('service_id')) or {}).get('name', 'this service') + '.'}
                        for f in failures]
+            if full := session_full_finding():
+                reasons.append(full)
             return explained({**info, 'status': 'blocked', 'fills': False, 'findings': reasons})
         before = [d[0]['id'] for d in mine if d[0]['start'] < shift['start']][-1:]
         after = [d[0]['id'] for d in mine if d[0]['start'] > shift['start']][:1]
@@ -1799,6 +1805,9 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
             if resolution_keys is not None:
                 # Compare every line/bucket over the session: a deficit moving to another subinterval still remains.
                 info['resolves'] = _resolves_target(covered, resolution_keys)
+        if status == 'blocked' and not any(f.get('code') == 'SESSION_FULL' for f in new):
+            if full := session_full_finding():
+                new.append(full)
         return explained({**info, 'status': status, 'fills': fills,
                           'findings': [reason(f) for f in new]}, trial.get('quota_report'))
 

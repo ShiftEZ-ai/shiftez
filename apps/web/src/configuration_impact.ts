@@ -18,7 +18,9 @@ export function coverLines(r:Impacts, zone=departmentTimeZone(), committed=false
     const who=new Set(list.map(x=>x.person).filter(Boolean)),only=who.size===1?[...who][0]:'';
     const items=list.map((x,i)=>el('li',{hidden:i>=10},[draft?x.rota_name:'',only?'':x.person,x.type,x.start?`${formatDate(String(x.start),zone)} ${formatTime(String(x.start),zone)}`:''].filter(Boolean).join(' · ')));
     const rest=el('li',{class:'muted'}),more=list.length>10?button(`Show ${list.length-10} more`,()=>{items.forEach(x=>{x.hidden=false;});more!.parentElement!.remove();},'link-button'):null;
-    if(more)rest.append(more);else if(n>list.length)rest.textContent=`Showing ${list.length} of ${n}`;
+    const omitted=n-list.length;
+    if(more)rest.append(more);
+    else if(omitted>0)rest.append(button(`Open all ${n} in schedule`,()=>{location.hash=routeHash('schedule');},'link-button'));
     return [note(`${only?only+'’s ':''}${plural(n,one,many)} ${committed?'affected.':'would need cover:'}`,'warning'),el('ul',{class:'impact-list'},...items,...(rest.childNodes.length?[rest]:[]))];};
   const lines=[...part(r.published_impact,'published duty','published duties'),...part(r.draft_impact,'duty in a draft','duties in drafts',true)];
   // SW3-D-27: nothing affected is said too (an empty preview read as not worked out).

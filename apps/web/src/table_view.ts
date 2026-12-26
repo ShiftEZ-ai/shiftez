@@ -1612,6 +1612,8 @@ export function dataTable<T>(spec:TableSpec<T>){
   else root.append(...content);
   if(bulk)root.append(bulk.bar);bulk?.keys?.(body);
   const values=(c:Column<T>)=>{const m=new Map<string,number>();for(const x of c.options||[])m.set(x,0);for(const r of base())for(const x of list(c.facet!(r)))m.set(x,(m.get(x)||0)+1);return [...m.entries()].sort((a,b)=>collator.compare(a[0],b[0]));};
+  /** Whether `values` has any, without reading, counting and sorting every row's: each heading asks on every draw. */
+  const hasValues=(c:Column<T>)=>!!c.options?.length||spec.rows.some(r=>(!spec.where||spec.where(r))&&list(c.facet!(r)).length>0);
   // The rows the current draw matches, kept until the next draw: ticking a row (bulk "matching") or reading the order
   // again never filters and sorts the whole list anew (AD-2). A draw or new rows start afresh.
   // Holds only between draws (draw() resets it): a change of sort, conditions or a row replaced in place needs a draw first.
@@ -1789,7 +1791,7 @@ export function dataTable<T>(spec:TableSpec<T>){
       const b=columnHeader({label:c.label,
         content:c.unit?el('span',{class:'dt-column-label'},c.label,' ',el('span',{class:'dt-col-unit'},`(${c.unit})`)):undefined,
         sort:sortableCols.includes(c)?{dir,set:d=>{v.sort=d?[c.key,d]:null;v.then_sort=[];v.page=0;redraw();}}:undefined,
-        filter:own&&c.facet&&values(c).length?panel=>panel.append(multiPick(c.label,values(c).map(([x,n])=>({value:x,label:x,hint:c.options?undefined:String(n)})),v.filters[c.key]||[],
+        filter:own&&c.facet&&hasValues(c)?panel=>panel.append(multiPick(c.label,values(c).map(([x,n])=>({value:x,label:x,hint:c.options?undefined:String(n)})),v.filters[c.key]||[],
           picked=>{if(picked.length)v.filters[c.key]=picked;else delete v.filters[c.key];v.page=0;drawLive();},'Any',false,undefined,`table:${stateId}:col-filter:${c.key}`).wrap):undefined,
         group:c.facet?{on:v.group===c.key,set:g=>{v.group=g?c.key:'';if(!g||v.then===c.key)v.then='';v.page=0;draw();}}:undefined,
         wrap:{on:v.wrap.includes(c.key),set:w=>{v.wrap=w?[...v.wrap,c.key]:v.wrap.filter(k=>k!==c.key);draw();}},

@@ -6275,6 +6275,11 @@ export type RuleCheckComparison = {
   "recited"?: Array<FindingRecitation>;
 };
 
+export type RuleDays = {
+  "starts_on": string | null;
+  "ends_on": string | null;
+};
+
 export type RuleExplainedSentence = {
   "text": string;
   "question_group": string;
@@ -6368,6 +6373,28 @@ export type RuleInForce = {
   "safety": boolean;
 };
 
+export type RuleLeaver = {
+  "line_id": string;
+  "number": string;
+  "after": "nothing" | "wish" | "partly" | "weaker";
+  "people": number;
+  "person_ids": Array<string>;
+  "now": Array<RuleNumberAfter>;
+  "days": Array<RuleDays>;
+  "left_out_of": Array<RuleLeftOut>;
+};
+
+export type RuleLeavers = {
+  "complete": boolean;
+  "leave": Array<RuleLeaver>;
+  "join": Array<RuleLeaver>;
+};
+
+export type RuleLeftOut = {
+  "line_id": string;
+  "people": number;
+};
+
 export interface RuleLine extends Record<string, unknown> {
   "id": string;
   "who"?: Conditions | null;
@@ -6431,6 +6458,12 @@ export type RuleMigrationInput = {
   "catalogue_ids"?: Array<string>;
   "version"?: 1 | 2;
   "plan_hash"?: string | null;
+};
+
+export type RuleNumberAfter = {
+  "line_id": string;
+  "number": string;
+  "level": "mandatory" | "critical" | "high" | "medium" | "low" | "off";
 };
 
 export type RuleProposalInput = {

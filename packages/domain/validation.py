@@ -57,7 +57,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 77: advice never replaces a must through a blank strength (#4577; 76 is taken by unmerged work).
 # 90: count a quota whose period begins or ends on a midnight that the clocks skip (#4561); main counts from 90, the release branch from 78.
 # 91: a strength taken from above is kept for the hours it was asked for (#4802); the release branch has its own number.
-ENGINE_VERSION = "manual-core-91"
+# 92: only an unsupervised duty's own reason waives its missing supervisor (#4719).
+ENGINE_VERSION = "manual-core-92"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -684,6 +685,22 @@ def participation_for(data, person_id, shift, a, b):
     if cache is not None:
         cache[key] = result
     return result
+
+
+def joining_overtime(shift, replaced=None):
+    """Whether somebody who comes to a published duty works overtime there: only on extra cover, by the duty as it was
+    issued, where it stays with the place, so that the limits on overtime count them. On any other duty they start without
+    it, whoever they replace: the limits that leave out overtime then count their hours."""
+    extra = ((shift.get('type_snapshot') or {}).get('definition') or {}).get('extra_cover', False)
+    place = replaced or next(iter(shift['participants']), {})
+    return bool(extra and place.get('overtime'))
+
+
+def joining_fields(data, shift, person_id, replaced=None):
+    """What somebody is on a published duty they come to, for the list of people and for the change itself: their own role
+    there, never that of the person who leaves, and overtime by `joining_overtime`."""
+    return {'participation': participation_for(data, person_id, shift, aware(shift['start']), aware(shift['end'])),
+            'overtime': joining_overtime(shift, replaced)}
 
 
 def lead_qualified(data, person_id, shift, lead, a, b):
@@ -2778,12 +2795,14 @@ def weakens_type_staffing(before, after):
     from math import inf
     from packages.contracts.schemas import RequirementSegment
 
-    def spans(definition):
+    def spans(definition, longest=0):
+        """The rows with their ends. A row that lasts until the longest duty also covers `longest`, if that is longer."""
         end_of_duty = maximum_duration_minutes(definition)
+        until_end = max(end_of_duty, longest)
         open_cover = is_open_extra_cover(definition)
         defaults = RequirementSegment.model_fields
         return [(row.get('from_minute', defaults['from_minute'].default),
-                 min(row.get('to_minute') or end_of_duty, end_of_duty),
+                 until_end if (row.get('to_minute') or end_of_duty) >= end_of_duty else row['to_minute'],
                  0 if open_cover else row.get('minimum', defaults['minimum'].default),
                  inf if row.get('maximum') is None else row['maximum'],
                  row.get('capabilities') or (), row.get('distinct_capability_seats', False))
@@ -2810,7 +2829,8 @@ def weakens_type_staffing(before, after):
     # Open extra cover gates every floor (skills, seats, team leads) on someone being booked, so switching to it is a reduction.
     if not is_open_extra_cover(before) and is_open_extra_cover(after):
         return True
-    old, new = spans(before), spans(after)
+    # Longer duties than before keep the limits that lasted until the end of the longest one.
+    old, new = spans(before, maximum_duration_minutes(after)), spans(after)
     if old == new:
         return False
     for minute in {point for start, end, *_ in old + new for point in (start, end)}:
@@ -4198,7 +4218,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             if defer_limit and kind != 'travel_buffer':
                 return
 
-            def violation(code, message, a, b, chosen=None, detail=None):
+            def violation(code, message, a, b, chosen=None, detail=None, unsupervised=frozenset()):
                 exc = exception_for(data, policy, pid, a, b)
                 overridden = False
                 if not exc and severity == 'error' and not safety_rule(policy['definition']):
@@ -4218,7 +4238,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                             if kind == 'max_hours':
                                 overridden = workload_actual(rule, unoverridden, a, b, zone)[0][1] <= rule['hours'] + 1e-9
                             elif kind == 'max_duties':
-                                if rule.get('group_by') == 'weekday' and detail and 'weekday' in detail:
+                                if code == 'SUPERVISOR_REQUIRED':
+                                    # The limit's own count says nothing about a missing supervisor: only the
+                                    # unsupervised duty's own reason answers for it.
+                                    overridden = unsupervised.isdisjoint(s['id'] for s, _, _, _ in unoverridden)
+                                elif rule.get('group_by') == 'weekday' and detail and 'weekday' in detail:
                                     overridden = dict(workload_actual(rule, unoverridden, a, b, zone)).get(detail['weekday'], 0) <= rule['maximum'] + 1e-9
                                 elif rule.get('group_by') == 'supervisor' and detail and 'supervisor_person_id' in detail:
                                     overridden = dict(workload_actual(rule, unoverridden, a, b, zone)).get(detail['supervisor_person_id'], 0) <= rule['maximum'] + 1e-9
@@ -4303,8 +4327,14 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                                             'weekday': weekday, 'group_by': 'weekday'})
                         continue
                     if per_supervisor:
-                        if any(a <= c < b and not p.get('supervisor_person_id') for _, p, c, _ in window_selected):
-                            violation('SUPERVISOR_REQUIRED', 'Select a supervisor for matching duties to check this limit', a, b)
+                        missing = {s['id']: s for s, p, c, _ in window_selected
+                                   if a <= c < b and not p.get('supervisor_person_id')}
+                        # Each finding names its duty. One outside this check shows on the person's first duty here.
+                        for chosen, ids in ((None, missing.keys() - targets),
+                                            *((s, {sid}) for sid, s in missing.items() if sid in targets)):
+                            if ids:
+                                violation('SUPERVISOR_REQUIRED', 'Select a supervisor for matching duties to check this limit',
+                                          a, b, chosen, unsupervised=ids)
                         for supervisor, actual in workload_actual(rule, window_selected, a, b, zone):
                             if actual > rule['maximum'] and any(s['id'] in targets and a <= c < b
                                     and p.get('supervisor_person_id') == supervisor for s, p, c, _ in window_selected):

@@ -1189,11 +1189,12 @@ def rules_source(db, actor, workspace_id, *, baseline_id=None) -> RulesCapture:
 
 def source_stamp(db, actor):
     """What the page tag adds for _source_options(): a draft can capture its settings without a new revision."""
+    from .schedule import own_rota
     baseline = m.WorkspaceBaseline
     return tuple(db.execute(select(func.count(baseline.id), func.max(baseline.created_at)).join(
         m.Workspace, m.Workspace.id == baseline.workspace_id).where(
             m.Workspace.department_id == actor.department_id, m.Workspace.status == 'draft',
-            m.Workspace.archived_at.is_(None))).one())
+            m.Workspace.archived_at.is_(None), own_rota())).one())
 
 
 def _source_options(db, actor, live):
@@ -1201,9 +1202,10 @@ def _source_options(db, actor, live):
     options = [{'workspace_id': None, 'label': 'Live', 'captured_at': None, 'changed': 0}]
     if not actor.permits(*s.PERMISSIONS['planning.read']):
         return options
+    from .schedule import own_rota
     workspaces = db.scalars(select(m.Workspace).where(
         m.Workspace.department_id == actor.department_id,
-        m.Workspace.status == 'draft', m.Workspace.archived_at.is_(None)).order_by(
+        m.Workspace.status == 'draft', m.Workspace.archived_at.is_(None), own_rota()).order_by(
             m.Workspace.name, m.Workspace.id)).all()
     if not workspaces:
         return options
@@ -1892,7 +1894,7 @@ def _dated_lines(current, catalogue_id, settings, given, version, today, start):
     return out, ended
 
 
-def check(db, actor, catalogue_id, body, *, display_strengths=False):
+def check(db, actor, catalogue_id, body, *, display_strengths=False, reach_preview=True):
     """What a catalogue rule with these lines would do, before anything is saved: duplicates (the same line twice on
     overlapping dates and days), overlaps (a more specific line outranking another, for how many people today, and what
     changes), warnings (a narrower safety line weaker than a broader one: the broader still binds; lines of equal tier
@@ -1909,7 +1911,7 @@ def check(db, actor, catalogue_id, body, *, display_strengths=False):
         found = _check(db, actor, entry, {**body, 'lines': preview['lines']}, reach_preview=True,
                        strength_context=strength_context)
         return {**found, **preview}
-    result = _check(db, actor, entry, body, reach_preview=True, strength_context=strength_context)
+    result = _check(db, actor, entry, body, reach_preview=reach_preview, strength_context=strength_context)
     if body.get('include_affected_drafts') and not result['issues'] and not result['duplicates']:
         from .rule_effects import affected_workspaces
         current = catalogue_version(db, actor, catalogue_id, 'active')
@@ -2421,7 +2423,8 @@ def propose(db, actor, command):
                 "volunteer_required", default if default is not None else prior.get(
                     line["id"], True))
     balance = value.balance_between_people
-    found = check(db, actor, value.catalogue_id, {**body, 'balance_between_people': balance})
+    # The writer is held here, and nobody reads the reach details (the editor's preview) from this reply or its receipt.
+    found = check(db, actor, value.catalogue_id, {**body, 'balance_between_people': balance}, reach_preview=False)
     for line, checked_line in zip(body['lines'], found.get('lines', [])):
         if line['id'] not in previous:
             line['numbers'] = checked_line['numbers']

@@ -388,7 +388,7 @@ CACHES = {
     **_names("api/db", "_live_relationship_options live_mentorship_clause", platform("Query structure")),
     **_names("api/db", "_faults _engine_faults", platform("Operational fault counters")),
     "api/db:_deadline_connection": platform("Database deadline state"),
-    "api/schema:supported_revision": platform("Schema head"),
+    **_names("api/schema", "supported_revision earlier_schema", platform("Schema head")),
     **_names("api/services/catalogue", "_referencing_tables _json_reference_columns", platform("Schema references")),
     **_names("api/serialization", "_RECORD_PLAN _SHIFT_LINK_PLAN", platform("SQLAlchemy column projection metadata")),
     "api/workspace_baselines:_review_adapter": platform("Validation adapter"),

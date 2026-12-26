@@ -53,6 +53,7 @@ READERS = {
     'main.recover_lost_jobs': 'lost run',
     'main.note_recovery_wait': 'lost run',
     'main.end_lease': 'lost run',
+    'main.hand_over_job': 'orderly stop',
     'main.resume_refused_offers': 'refused offers',
     'score_check.score_check_pending': 'file reading',
     'score_check.process_one': 'file reading',

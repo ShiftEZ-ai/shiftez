@@ -175,6 +175,7 @@ def test_an_older_draft_answers_like_a_new_one(h, need, change):
 # The requirements an open draft did not read from today's lists before this change.
 REPAIRED = ('required_programme_ids', 'programme_required', 'supervision.programme_required', 'allowed_location_type_ids',
             'resources.resource_pool_id', 'resources.resource_pool_id (the room moves)')
+PROGRAMMES = [need for need in REPAIRED if NEEDS[need][0] == 'programme']
 
 
 def errors_everywhere(h, made):
@@ -192,6 +193,15 @@ def errors_everywhere(h, made):
     return {**found, 'fix list': [cause['title'] if 'title' in cause else cause for cause in causes if cause['level'] == 'must']}
 
 
+def alerted(h, made):
+    """Whether the coordinators would be told that a duty of the published rota needs cover."""
+    from apps.api import models as m
+    from apps.api.db import transaction
+    from apps.api.services.published_cover_alerts import short_duties
+    with transaction(h.app.state.engine) as db:
+        return bool(short_duties(db, db.get(m.Workspace, made['id']), db.query(m.Shift).filter_by(workspace_id=made['id']).all()))
+
+
 @both
 @pytest.mark.parametrize('need', REPAIRED)
 def test_what_came_back_goes_out_and_a_later_change_leaves_the_published_rota_alone(h, need):
@@ -206,9 +216,55 @@ def test_what_came_back_goes_out_and_a_later_change_leaves_the_published_rota_al
     before = publication(h, made)
     leave()
     after = errors_everywhere(h, h.detail(made)['workspace'])
-    # Only the operational check asks what is so today, as it always did.
-    assert not any(found for name, found in after.items() if name is not True), after
+    # The live coverage is the operational check: it asks who may do the duty today, of a programme as of a rank or a skill.
+    live = [after.pop(True), after.pop('coverage page')]
+    assert live[0] == live[1] and ('NOT_ELIGIBLE' in live[0]) == (NEEDS[need][0] == 'programme'), live
+    assert not any(after.values()), after
     assert publication(h, made) == before
+
+
+@pytest.mark.parametrize('need', ['allowed_category_ids', *PROGRAMMES])
+def test_the_live_coverage_speaks_for_a_programme_as_for_a_rank(h, need):
+    """Whoever stops being one of those a duty is for is named by the live coverage, and by no other read of the published
+    rota. The cover alert speaks where a place is then short; a trainee without a programme leaves none open."""
+    duty, leave, _ = setting(h, need)
+    made = publish(h, rota(h, 'Published', duty))
+    assert not any(errors_everywhere(h, made).values()) and not alerted(h, made)
+    before = publication(h, made)
+    leave()
+    after = errors_everywhere(h, h.detail(made)['workspace'])
+    assert {name for name, found in after.items() if found} == {True, 'coverage page'}, after
+    assert after[True] == after['coverage page'] and 'NOT_ELIGIBLE' in after[True]
+    assert alerted(h, made) == ('COVERAGE_GAP' in after[True]) == (not need.startswith('supervision.'))
+    assert publication(h, made) == before
+
+
+@both
+@pytest.mark.parametrize('need', PROGRAMMES)
+def test_what_a_duty_type_asks_after_publishing_is_not_asked_of_the_published_rota(h, need):
+    from apps.api import models as m
+    from apps.api.db import transaction
+    from apps.api.snapshots import domain_snapshot
+    ident, leave, _ = entry_of(h, 'programme')
+    h.lead, h.trainee = False, None
+    asked = NEEDS[need][1](h, ident)
+    duty = duty_type(h, {key: {**value, 'programme_required': False} for key, value in asked.items() if key == 'supervision'})
+    made = publish(h, rota(h, 'Published', duty))
+    before = publication(h, made)
+    leave()
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.AssignmentType, duty)
+        now = {**row.definition, **asked, **({'supervision': {**row.definition['supervision'], 'programme_required': True}} if 'supervision' in asked else {})}
+        row.definition, row.revision = now, row.revision + 1
+        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+    after = errors_everywhere(h, h.detail(made)['workspace'])
+    assert not any(after.values()) and not alerted(h, made), after
+    assert publication(h, made) == before
+    # The same duties under the new definition: the check does find somebody without a programme.
+    with transaction(h.app.state.engine) as db:
+        data = domain_snapshot(db, db.get(m.Workspace, made['id']), operational=True)
+        data['shifts'] = [{**row, 'type_snapshot': {**row['type_snapshot'], 'definition': now}} for row in data['shifts'] if row.get('assignment_type_id') == duty]
+        assert 'NOT_ELIGIBLE' in {row['code'] for row in finding_observations(evaluate(data)) if row['severity'] == 'error'}
 
 
 @pytest.mark.parametrize('need', REPAIRED)

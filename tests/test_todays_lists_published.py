@@ -449,8 +449,8 @@ def test_a_neighbouring_rota_counts_a_published_duty_in_the_old_and_the_new_area
 
 
 @pytest.mark.parametrize('own_list', ['stays as it is', 'changes too'])
-def test_a_publication_keeps_the_lists_of_its_own_department(h, own_list):
-    """Another department changes a tag on its people, a rank and a date set between our draft and our Publish."""
+def test_a_publication_keeps_the_lists_it_needs(h, own_list):
+    """Lists that no rule of the rota needs change between the draft and Publish; none of them is kept."""
     from .governance_support import other_department_person
     person = other_department_person(h)
     names = ('Synthetic elsewhere group', 'Synthetic elsewhere days', 'Synthetic elsewhere rank')
@@ -477,14 +477,16 @@ def test_a_publication_keeps_the_lists_of_its_own_department(h, own_list):
     made = publish(h, made)
     with transaction(h.app.state.engine) as db:
         row = db.query(m.Publication).filter_by(workspace_id=made['id']).one()
-        stored = json.dumps([row.snapshot, row.validation, db.get(m.Workspace, made['id']).validation], default=str)
-    assert not [text for text in (*names, 'Synthetic elsewhere day', tag_id, dates_id, rank_id, person) if text in stored]
-    kept = publication(h, made)[1]['fairness_qualification'].get('checked_lists')
+        checks = [row.validation, db.get(m.Workspace, made['id']).validation]
+        kept, whole = row.snapshot['fairness_qualification'].get('checked_lists'), json.dumps([row.snapshot, *checks], default=str)
+        stored = json.dumps([kept, *checks], default=str)
+    others = (*names, 'Synthetic elsewhere day', tag_id, dates_id)
+    assert not [text for text in others if text in whole] and not [text for text in (*others, rank_id, person) if text in stored]
     assert (kept and set(kept['lists'])) == ({'categories'} if own_list == 'changes too' else None)
     assert read_everywhere(h, made, rules) == NOTHING
 
 
-def test_only_rows_of_the_own_department_or_of_none_are_kept():
+def test_which_rows_a_publication_keeps():
     """No list belongs to the whole organisation today. One that did would be kept, and count when it is read back."""
     from apps.api.publication_rules import bind_checked_lists, moved_lists
     row = lambda ident, department, **more: {'id': ident, 'department_id': department, 'name': ident, 'ends_on': None, 'active': True, **more}

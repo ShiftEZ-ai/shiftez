@@ -16,6 +16,11 @@ from .test_todays_lists_published import catalogue, publication, publish
 both = pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 WEEK = [{'weekday': day, 'windows': [{'start_time': '00:00', 'end_time': '24:00'}]} for day in range(7)]
 DUTIES = tuple((f'2026-10-{day:02d}T08:00:00+02:00', f'2026-10-{day:02d}T12:00:00+02:00') for day in (5, 6, 7))
+# Every part of a publication's snapshot that its readers get. What only the server needs
+# is taken out in one place (`public_projection`); a new part fails here until somebody says that it may be read.
+SENT = {'workspace', 'shifts', 'timezone', 'week_start', 'score_baseline', 'fairness_semantics', 'fairness_default_window', 'fairness_history_start',
+        'leadership', 'department', 'wishes', 'wish_worked', 'availability_revision', 'input_revision', 'people', 'place_capacity', 'locations',
+        'services', 'resource_pools', 'operating_calendars', 'date_sets', 'metric_version', 'overtime_offered_intervals', 'quota_report'}
 # The rota is the first half of the period. Closed days in the other half make its share larger, closed days in it smaller.
 OTHER_HALF, THIS_HALF, NEVER = ('2026-10-18', '2026-10-31'), ('2026-10-04', '2026-10-17'), ('2026-12-01', '2026-12-02')
 PERIOD = {'kind': 'block_quota', 'metric': 'duties', 'starts_on': '2026-10-04', 'ends_on': '2026-11-01', 'amount': 4}
@@ -241,7 +246,11 @@ def test_what_is_kept_of_places_and_working_days_stays_on_the_server(h):
     kept = snapshot['fairness_qualification']['checked_lists']
     assert kept['places']['rooms'].keys() == {h.seed['locations'][0]} and kept['working_days']['moved'] == ['department']
     assert spare['id'] not in str(kept['places']) and unused['id'] not in str(kept['places'])
-    signs = ('checked_lists', '_duty_places', '_working_days', 'department_calendar', 'clinic_calendars', '"areas"')
+    assert 'fairness_qualification' in snapshot and snapshot.keys() - SENT <= {'fairness_qualification', 'staffing_role_bindings'}
+    for role in ('coordinator', 'staff'):
+        assert h.get(role, f'/api/publications/{ident}')['snapshot'].keys() <= SENT, role
+    # As whole keys: a quota's line has a `full_working_days` of its own for everybody.
+    signs = tuple(f'"{key}"' for key in ('fairness_qualification', 'checked_lists', '_duty_places', '_working_days', 'department_calendar', 'clinic_calendars', 'areas'))
     assert every_row_that_names(h, 'department_calendar') == every_row_that_names(h, '"areas"') == {'publications'}
     asked = [('GET', route.path.replace('{publication_id}', ident).replace('{workspace_id}', made['id']), None) for route in h.app.routes
              if 'GET' in (getattr(route, 'methods', None) or ()) and route.path.startswith('/api/') and not route.path.startswith('/api/events')]

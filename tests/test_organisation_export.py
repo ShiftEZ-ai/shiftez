@@ -1,9 +1,10 @@
 """Organisation logical export and restore isolation proof."""
 
+from copy import deepcopy
+import pytest
 from sqlalchemy import Column, ForeignKey, Integer, MetaData, String, Table, create_engine, func, select
-from sqlalchemy.orm import Session
 
-from apps.api.services.organisation_export import export_organisation_bundle, restore_organisation
+from apps.api.services.organisation_export import (_digest, export_organisation_bundle, restore_organisation)
 from packages.contracts import tenancy
 
 
@@ -27,11 +28,18 @@ def _schema():
     return metadata, inventory
 
 
+def _reseal(bundle):
+    for part in bundle["tables"].values():
+        part["sha256"] = _digest(part["rows"])
+    bundle["content_sha256"] = _digest({"organisation_id": bundle["organisation_id"],
+                                        "tables": bundle["tables"], "files": bundle["files"]})
+
+
 def test_export_is_organisation_scoped_and_restores_with_readback():
     metadata, inventory = _schema()
     source_engine = create_engine("sqlite://")
     metadata.create_all(source_engine)
-    with Session(source_engine) as db:
+    with source_engine.begin() as db:
         db.execute(metadata.tables["organisations"].insert(), [
             {"id": "org-a", "name": "Synthetic A"}, {"id": "org-b", "name": "Synthetic B"}])
         db.execute(metadata.tables["departments"].insert(), [
@@ -44,7 +52,6 @@ def test_export_is_organisation_scoped_and_restores_with_readback():
             {"id": "shift-a", "department_id": "dept-a", "label": "A duty"},
             {"id": "shift-b", "department_id": "dept-b", "label": "B duty"}])
         db.execute(metadata.tables["platform_state"].insert(), {"id": 1, "value": "shared"})
-        db.commit()
         bundle = export_organisation_bundle(db, "org-a", metadata=metadata, inventory=inventory)
 
     assert set(bundle["tables"]) == {"organisations", "departments", "people", "shifts"}
@@ -52,7 +59,12 @@ def test_export_is_organisation_scoped_and_restores_with_readback():
 
     target_engine = create_engine("sqlite://")
     metadata.create_all(target_engine)
-    with Session(target_engine) as db:
+    with target_engine.begin() as db:
+        forged = deepcopy(bundle)
+        forged["tables"]["shifts"]["rows"][0]["department_id"] = "dept-b"
+        _reseal(forged)
+        with pytest.raises(ValueError, match="in-bundle organisation parent"):
+            restore_organisation(db, forged, metadata=metadata, inventory=inventory)
         result = restore_organisation(db, bundle, metadata=metadata, inventory=inventory)
         assert result["readback_content_sha256"] == bundle["content_sha256"]
         for name in ("organisations", "departments", "people", "shifts"):
@@ -63,16 +75,13 @@ def test_restore_does_not_touch_a_second_organisation():
     metadata, inventory = _schema()
     engine = create_engine("sqlite://")
     metadata.create_all(engine)
-    with Session(engine) as db:
+    with engine.begin() as db:
         db.execute(metadata.tables["organisations"].insert(), [
             {"id": "org-a", "name": "A"}, {"id": "org-b", "name": "B"}])
         db.execute(metadata.tables["departments"].insert(), {"id": "dept-b", "organisation_id": "org-b", "name": "B"})
-        db.commit()
         source = export_organisation_bundle(db, "org-b", metadata=metadata, inventory=inventory)
         # A different target id is allowed only when that slot is empty. Existing B remains unchanged.
-        try:
+        with pytest.raises(ValueError):
             restore_organisation(db, source, target_organisation_id="org-b", metadata=metadata, inventory=inventory)
-        except ValueError:
-            pass
         assert db.scalar(select(metadata.tables["organisations"].c.name).where(
             metadata.tables["organisations"].c.id == "org-b")) == "B"

@@ -16,6 +16,7 @@ the requested organisation.  It never deletes or updates an existing row.
 from __future__ import annotations
 
 import base64
+from copy import deepcopy
 from datetime import date, datetime, time
 from decimal import Decimal
 import hashlib
@@ -38,6 +39,7 @@ _DATETIME = "datetime"
 _DECIMAL = "decimal"
 _TIME = "time"
 _UUID = "uuid"
+_TAG = "__shiftez_export_type__"
 
 
 class OrganisationExportError(ValueError):
@@ -46,17 +48,17 @@ class OrganisationExportError(ValueError):
 
 def _json_value(value: Any) -> Any:
     if isinstance(value, bytes):
-        return {_BYTES: base64.b64encode(value).decode("ascii")}
+        return {_TAG: _BYTES, "value": base64.b64encode(value).decode("ascii")}
     if isinstance(value, datetime):
-        return {_DATETIME: value.isoformat()}
+        return {_TAG: _DATETIME, "value": value.isoformat()}
     if isinstance(value, date):
-        return {_DATE: value.isoformat()}
+        return {_TAG: _DATE, "value": value.isoformat()}
     if isinstance(value, time):
-        return {_TIME: value.isoformat()}
+        return {_TAG: _TIME, "value": value.isoformat()}
     if isinstance(value, Decimal):
-        return {_DECIMAL: str(value)}
+        return {_TAG: _DECIMAL, "value": str(value)}
     if isinstance(value, UUID):
-        return {_UUID: str(value)}
+        return {_TAG: _UUID, "value": str(value)}
     if isinstance(value, Mapping):
         return {str(key): _json_value(child) for key, child in value.items()}
     if isinstance(value, (list, tuple)):
@@ -69,18 +71,20 @@ def _from_json_value(value: Any) -> Any:
         return [_from_json_value(child) for child in value]
     if not isinstance(value, dict):
         return value
-    if set(value) == {_BYTES}:
-        return base64.b64decode(value[_BYTES], validate=True)
-    if set(value) == {_DATE}:
-        return date.fromisoformat(value[_DATE])
-    if set(value) == {_DATETIME}:
-        return datetime.fromisoformat(value[_DATETIME])
-    if set(value) == {_DECIMAL}:
-        return Decimal(value[_DECIMAL])
-    if set(value) == {_TIME}:
-        return time.fromisoformat(value[_TIME])
-    if set(value) == {_UUID}:
-        return UUID(value[_UUID])
+    if set(value) == {_TAG, "value"}:
+        kind = value[_TAG]
+        if kind == _BYTES:
+            return base64.b64decode(value["value"], validate=True)
+        if kind == _DATE:
+            return date.fromisoformat(value["value"])
+        if kind == _DATETIME:
+            return datetime.fromisoformat(value["value"])
+        if kind == _DECIMAL:
+            return Decimal(value["value"])
+        if kind == _TIME:
+            return time.fromisoformat(value["value"])
+        if kind == _UUID:
+            return UUID(value["value"])
     return {key: _from_json_value(child) for key, child in value.items()}
 
 
@@ -130,7 +134,7 @@ def _owned_rows(db, metadata: MetaData, inventory: Mapping[str, tenancy.Table], 
                 parent_key = next(iter(parent.primary_key), None)
                 if parent_key is None or column_name not in table.c:
                     raise OrganisationExportError(f"Invalid ownership path {name}.{column_name} -> {parent_name}")
-                parent_values = [row[parent_key.name] for row in rows(parent)]
+                parent_values = [row[parent_key.name] for row in rows(parent_name)]
                 if parent_values:
                     predicates.append(table.c[column_name].in_(parent_values))
             predicate = false() if not predicates else predicates[0]
@@ -200,7 +204,8 @@ def _load_bundle(payload: bytes | bytearray | str | Mapping[str, Any]) -> dict[s
     if not isinstance(tables, dict) or not isinstance(bundle.get("files"), list):
         raise OrganisationExportError("Organisation export is missing its table or file inventory")
     for name, part in tables.items():
-        if not isinstance(name, str) or not isinstance(part, dict) or not isinstance(part.get("rows"), list):
+        if (not isinstance(name, str) or not isinstance(part, dict) or not isinstance(part.get("rows"), list)
+                or not all(isinstance(row, dict) for row in part["rows"])):
             raise OrganisationExportError("Organisation export has an invalid table section")
         if part.get("count") != len(part["rows"]) or part.get("sha256") != _digest(part["rows"]):
             raise OrganisationExportError(f"Checksum mismatch for exported table {name}")
@@ -208,6 +213,62 @@ def _load_bundle(payload: bytes | bytearray | str | Mapping[str, Any]) -> dict[s
     if bundle.get("content_sha256") != _digest(content):
         raise OrganisationExportError("Organisation export content checksum mismatch")
     return bundle
+
+
+def _bundle_rows(bundle: Mapping[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    return {name: [{key: _from_json_value(value) for key, value in row.items()}
+                   for row in part["rows"]] for name, part in bundle["tables"].items()}
+
+
+def _validate_bundle_ownership(bundle: Mapping[str, Any], metadata: MetaData,
+                               inventory: Mapping[str, tenancy.Table]) -> None:
+    """Reject validly-checksummed rows that point outside the exported tenant."""
+    source_id = bundle["organisation_id"]
+    rows_by_table = _bundle_rows(bundle)
+    primary_values = {
+        name: {row[next(iter(metadata.tables[name].primary_key)).name] for row in rows}
+        for name, rows in rows_by_table.items() if rows and metadata.tables[name].primary_key
+    }
+    for name, rows in rows_by_table.items():
+        declaration = inventory[name].owner
+        if declaration.scope:
+            column = "id" if name == "organisations" and declaration.scope == "id" else declaration.scope
+            if any(row.get(column) != source_id for row in rows):
+                raise OrganisationExportError(f"Export row in {name} is outside its organisation scope")
+            continue
+        paths = declaration.parents
+        for row in rows:
+            if not any(row.get(column) in primary_values.get(parent, set()) for column, parent in paths):
+                raise OrganisationExportError(f"Export row in {name} has no in-bundle organisation parent")
+            if "organisation_id" in row and row["organisation_id"] != source_id:
+                raise OrganisationExportError(f"Export row in {name} is outside its organisation scope")
+
+
+def _hold_restore_revisions(db, organisation_id: str) -> None:
+    """Restoring a captured snapshot must not make it stale during its insert flush."""
+    info = getattr(db, "info", None)
+    if info is None:
+        return
+    state = info.setdefault("_snapshot_input_revisions", {
+        "general": set(), "availability": set(), "savepoints": {}, "organisations": {},
+    })
+    state.setdefault("general", set()).add(organisation_id)
+    state.setdefault("availability", set()).add(organisation_id)
+
+
+def _content_digest(bundle: Mapping[str, Any], *, replace_from: str | None = None,
+                    replace_to: str | None = None) -> str:
+    tables = deepcopy(bundle["tables"])
+    if replace_from is not None:
+        for name, part in tables.items():
+            for row in part["rows"]:
+                if name == "organisations" and row.get("id") == replace_from:
+                    row["id"] = replace_to
+                if row.get("organisation_id") == replace_from:
+                    row["organisation_id"] = replace_to
+            part["sha256"] = _digest(part["rows"])
+    return _digest({"organisation_id": replace_to or bundle["organisation_id"], "tables": tables,
+                    "files": bundle["files"]})
 
 
 def _audit(db, actor, action: str, organisation_id: str, bundle: Mapping[str, Any], reason: str,
@@ -250,12 +311,14 @@ def restore_organisation(db, payload: bytes | bytearray | str | Mapping[str, Any
     missing = sorted({name for name, item in inventory.items() if item.owner.kind == "organisation"} - set(bundle["tables"]))
     if unknown or missing:
         raise OrganisationExportError(f"Export ownership inventory mismatch: missing={missing}, unknown={unknown}")
+    _validate_bundle_ownership(bundle, metadata, inventory)
 
     by_name = {table.name: table for table in metadata.sorted_tables}
     ordered = [name for name in by_name if name in bundle["tables"]]
     ordered.extend(name for name in sorted(bundle["tables"]) if name not in ordered)
     counts: dict[str, int] = {}
     try:
+        _hold_restore_revisions(db, target_id)
         for name in ordered:
             table = metadata.tables[name]
             rows = []
@@ -269,16 +332,18 @@ def restore_organisation(db, payload: bytes | bytearray | str | Mapping[str, Any
             if rows:
                 db.execute(table.insert(), rows)
             counts[name] = len(rows)
-        db.flush()
+        if hasattr(db, "flush"):
+            db.flush()
     except (IntegrityError, KeyError, TypeError, ValueError) as exc:
         raise OrganisationExportError("Organisation restore failed; transaction must be rolled back") from exc
 
     result = {"organisation_id": target_id, "source_content_sha256": bundle["content_sha256"], "table_counts": counts}
-    if target_id == source_id:
-        readback = export_organisation_bundle(db, target_id, metadata=metadata, inventory=inventory)
-        if readback["content_sha256"] != bundle["content_sha256"]:
-            raise OrganisationExportError("Organisation restore readback checksum mismatch")
-        result["readback_content_sha256"] = readback["content_sha256"]
+    readback = export_organisation_bundle(db, target_id, metadata=metadata, inventory=inventory)
+    readback_digest = (_content_digest(readback, replace_from=target_id, replace_to=source_id)
+                       if target_id != source_id else readback["content_sha256"])
+    if readback_digest != bundle["content_sha256"]:
+        raise OrganisationExportError("Organisation restore readback checksum mismatch")
+    result["readback_content_sha256"] = readback_digest
     if actor is not None:
         _audit(db, actor, "organisation.restore", target_id, bundle, reason, correlation_id)
     return result

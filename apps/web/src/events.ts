@@ -36,13 +36,15 @@ const placeOf=(o:EventOccurrenceRow)=>[...new Set([o.location_name,dataOf(o).pla
 // ---- Home: the events a person is asked to, and their answer ----
 const HOME_DAYS=60,HOME_SHOWN=4;
 export const myEvents=(today:string)=>read(today,addDays(today,HOME_DAYS),true);
+/** What an event says, as Home draws a notice: the first lines, and "More" when there is more (home.ts). */
+type Body=(item:{id:string;name:string;description:string})=>{text:HTMLElement;more:HTMLElement};
 /** One event as the people it is for see it. */
-export function eventItem(o:EventOccurrenceRow,zone:string):HTMLElement{
-  const d=dataOf(o),place=placeOf(o);
-  const item=el('li',{class:o.cancelled?'cancelled':'','data-event-id':o.id},
+function eventItem(o:EventOccurrenceRow,zone:string,body:Body):HTMLElement{
+  const d=dataOf(o),place=placeOf(o),said=d.description?.trim()?body({id:o.id,name:d.heading,description:d.description}):null;
+  const acts=el('div',{class:'home-notice-acts'},said?.more||null),item=el('li',{class:o.cancelled?'cancelled':'','data-event-id':o.id},
     el('strong',{},o.cancelled?badge('Cancelled','neutral'):null,d.heading),
     el('p',{},[eventWhen(o,zone),place].filter(Boolean).join(' · ')),
-    d.description?el('p',{class:'home-notice-text'},d.description):null,
+    said?.text||null,
     d.url&&!o.cancelled?el('a',{href:d.url,rel:'noopener noreferrer',target:'_blank','aria-label':`Join: ${d.heading}`},'Join'):null);
   if(d.type.rsvp&&!o.cancelled){
     let given=answerOf(o);
@@ -50,15 +52,16 @@ export function eventItem(o:EventOccurrenceRow,zone:string):HTMLElement{
       void command('event.rsvp',{response,reason:'Answer to an event'},o.id,o.revision).then(()=>{given=response;o.receipt={...o.receipt,response};notify(response==='going'?'You are going.':'You are not going.');},
         (e:Error)=>{choice.set(given);notify(e.message,'error',undefined,e);});
     });
-    item.append(el('div',{class:'home-notice-acts'},choice));
+    acts.append(choice);
   }
+  item.append(acts);
   return item;
 }
 /** The list on Home: a few at a glance, the rest on request. */
-export function eventList(rows:EventOccurrenceRow[],zone:string):HTMLElement[]{
-  const list=el('ul',{class:'home-event-list'},...rows.slice(0,HOME_SHOWN).map(o=>eventItem(o,zone)));
+export function eventList(rows:EventOccurrenceRow[],zone:string,body:Body):HTMLElement[]{
+  const list=el('ul',{class:'home-event-list'},...rows.slice(0,HOME_SHOWN).map(o=>eventItem(o,zone,body)));
   if(rows.length<=HOME_SHOWN)return [list];
-  const more=button(`Show all ${rows.length}`,()=>{const rest=rows.slice(HOME_SHOWN).map(o=>eventItem(o,zone));list.append(...rest);more.remove();rest[0].tabIndex=-1;rest[0].focus();},'secondary small',{'aria-label':`Show all ${rows.length} events`});
+  const more=button(`Show all ${rows.length}`,()=>{const rest=rows.slice(HOME_SHOWN).map(o=>eventItem(o,zone,body));list.append(...rest);more.remove();rest[0].tabIndex=-1;rest[0].focus();},'secondary small',{'aria-label':`Show all ${rows.length} events`});
   return [list,more];
 }
 

@@ -123,7 +123,7 @@ def test_staff_week_without_their_duties_says_so_not_nothing_published(browser, 
         expect(duty).to_be_visible()
         expect(view.get_by_role('heading', name='You have no duties this week', exact=True)).to_have_count(0)
         navigate(page, 'home')
-        expect(page.get_by_text('You have no duties coming up.', exact=True)).to_be_visible()
+        expect(page.get_by_text('No published rota includes you yet.' if not viewport or viewport['width'] > 720 else 'You have no duties coming up.', exact=True)).to_be_visible()
         expect(page.get_by_role('button', name='Add to calendar', exact=True)).to_have_count(0)  # L18: nothing to add
     finally:
         context.close()

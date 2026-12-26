@@ -27,7 +27,7 @@ PROPS = [{'key': 'code', 'on': True, 'form': 'chip'}, {'key': 'time', 'on': Fals
 # Per page: the place and service words its body draws, and its key's entries as [symbol, words].
 PAGES = '''ps=>ps.map(p=>[[...p.querySelectorAll('.export-body :is([data-part=service],[data-part=location])')].map(n=>n.textContent),
   [...p.querySelectorAll('.export-key li[data-lg-entry]')].map(l=>[l.firstElementChild?.textContent||'',l.querySelector('.lg-words')?.textContent||''])])'''
-# Every page each saved image is drawn from (pagePng's offscreen copy of the document), as PAGES reads them.
+# The page each saved image is drawn from (pagePng's offscreen copy of it), as PAGES reads it.
 SAVED = '''()=>{window.saved=[];new MutationObserver(ms=>{for(const m of ms)for(const n of m.addedNodes)
   if(n instanceof HTMLElement&&n.isConnected&&n.matches('.export-offscreen.export-png')&&n.querySelector('.export-doc'))
     window.saved.push((PAGES)([...n.querySelectorAll('.export-doc>.export-page')]));}).observe(document.body,{childList:true});}'''.replace('PAGES', PAGES)
@@ -111,7 +111,10 @@ def test_each_printed_page_and_image_keys_only_the_codes_it_draws(browser, live_
         dialog, preview = open_export(page)
         dialog.get_by_label('Page break', exact=True).select_option('group')
         expect(preview.locator('.export-page')).to_have_count(2)
+        expect(preview.locator('.export-alone')).to_have_count(0)
         format_as(dialog, 'Image (PNG)')
+        # A picture is passed on alone: it says itself that there is more.
+        expect(preview.locator('.export-alone')).to_have_text(['Page 1 of 2 · more on the next page', 'Page 2 of 2'])
         dialog.get_by_label('Page to save', exact=True).select_option('all')
         page.evaluate(SAVED)
         with page.expect_download() as download:
@@ -120,9 +123,7 @@ def test_each_printed_page_and_image_keys_only_the_codes_it_draws(browser, live_
             images = [n for n in bundle.namelist() if n.endswith('.png')]
             assert len(images) == 2 and all(bundle.read(n)[:8] == b'\x89PNG\r\n\x1a\n' for n in images), images
         saved = page.evaluate('window.saved')
-        assert len(saved) == 2, saved
-        for drawn in saved:
-            assert keyed(drawn) == {'ZA1', 'ZA2'}
+        assert [keyed(drawn) for drawn in saved] == [{'ZA1'}, {'ZA2'}], saved  # each image, from its own page alone
     finally:
         context.close()
 
@@ -207,5 +208,37 @@ def test_a_code_another_active_record_holds_is_refused_in_its_form(browser, live
         expect(page.get_by_text(f'{kind.title()} short code ZQC1 is already used by an active {kind} in this department').first).to_be_visible()
         expect(dialog).to_be_visible()
         assert next(r for r in h.get('admin', '/api/catalogues')[catalogue] if r['id'] == other['id'])['short_code'] == ''
+    finally:
+        context.close()
+
+
+def test_a_service_renamed_in_its_list_prints_its_new_code_at_once(browser, live_server, h):
+    """The list takes the save's answer and reads nothing again: the bars exported next say the new short form."""
+    service = h.seed['services'][0]
+    coded(h, 'service', 0, '', 'Fictional Old Service')
+    w = h.shift(h.workspace('Fictional renamed service'), '2026-10-05T08:00:00+03:00', '2026-10-05T16:00:00+03:00',
+                people=[h.seed['people'][0]])['workspace']
+    context, page = sign_in(browser, live_server, 'admin', viewport=DESKTOP)
+
+    def exported(code, name):
+        navigate(page, f'schedule/week/2026-10-05?edit={w["id"]}'); settled(page)
+        dialog, preview = open_export(page)
+        dialog.get_by_role('radiogroup', name='Layout').get_by_role('radio', name='Coverage bars', exact=True).click()
+        entry = preview.locator('.export-key li[data-lg-entry]', has=page.locator('.xl-code'))
+        expect(entry).to_contain_text([name])
+        expect(entry.locator('.xl-code')).to_have_text([code])
+    try:
+        exported('FOS', 'Fictional Old Service')
+        page.keyboard.press('Escape')
+        expect(page.get_by_role('dialog', name='Print or export', exact=True)).to_have_count(0)
+        navigate(page, 'configuration/services')
+        cell = page.locator(f'tr[data-row="{service}"] td.dt-edit[data-col=name]')
+        cell.focus()
+        page.keyboard.press('Enter')
+        page.locator('.dt-editor input').fill('Fictional New Unit')
+        page.keyboard.press('Enter')
+        expect(page.locator('.dt-editor')).to_have_count(0)
+        expect(cell).to_contain_text('Fictional New Unit')
+        exported('FNU', 'Fictional New Unit')
     finally:
         context.close()

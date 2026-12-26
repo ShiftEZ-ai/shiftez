@@ -97,7 +97,7 @@ The question for every screen: **can a planner tell in ten seconds what to do ne
   The CI guard `tests/legend_guard.py` (`assert_legend_matches`) renders each view with every kind of mark, then fails
   on a stamped mark with no entry, an entry with no mark, or a mark of the shared vocabulary (`MARKS`) drawn unstamped.
   `data-lg-self` is the only exception: an element whose own words are its whole meaning (the Rotation board's palette,
-  and a #tag or rank chip that names its own tag or rank on a screen without a key). A band, swatch or mark that stands
+  a #tag or rank chip that names its own tag or rank on a screen without a key, and Home's **Away today**, whose rows each say their kind). A band, swatch or mark that stands
   for a value it does not name is never self-explained: it goes through the key (`tests/test_web_ssot_guards.py` lists the
   allowed places). The session panel has its own key (its pills' duty hue and its team boxes); Year keys its today ring
   and the underline of a named date.
@@ -249,20 +249,41 @@ name and tooltip, the same number the Inbox says: `unreadCount`). One page
 per subject; a page that merged several old ones uses tabs, each tab with the roles of the page it replaced, and the open
 tab lives in the address (`#system/audit`). Old addresses redirect through one alias map (`apps/web/src/routes.ts`).
 Home is everyone's landing page (the approved coordinator and staff Home mockups; `home.ts`), never a wall of tiles: main column
-and a 340px side column (one column on phones). **Needs you** is one ranked list (server priority order): a tone count pill,
-a title, one muted context line and one action per row; zero rows hidden; "All clear ✓" when empty. Planners also get
-**Rota** (last, this and the next two months: the published days teal where they fall and named as ranges, the draft
-amber by sessions filled, today marked, Open / Start for that month; after its months, one line for each submitted rota
-outside them that is not yet decided or published, with its one status badge and Open) and **Today** (the shared table: a row per clinic, a
-column per session time as the rota sets it, a duty still running from yesterday included with its day, each cell the
-people on duty against its places ("90/90"), a dashed red "1 open" pill for an open place; the names
-as `.rp` person pills behind **Show people**, and Open in Schedule for that day). The setup card shows only to someone who
+and a 340px side column (one column on phones; with Today on the page the side cards go below it under 1160px of page width, so the day keeps its room). **Needs you** is one ranked list (server priority order): a tone count pill,
+a title, one muted context line and one action per row; zero rows hidden; "All clear ✓" when empty. **Today** follows it (`home_today.ts`;
+one read of today's published sessions, a duty still running from yesterday included with its day) and answers three questions. The strip shows
+who is on now and what starts next, so only the open places are put in words, in its corner ("No open places" only when the check covers every session still
+ahead; otherwise nothing is claimed); a phone, which has no strip, also says how many people are on duty now, and each of its rows shows the count by the people mark. Then a row per clinic: a **strip of the day** with a block per session time (the people on duty, never a
+ratio; teal while it runs; dashed red for an open place or another gap, dashed grey ("Was not filled") once that duty is over; flat-edged where it runs past the strip) and the now line, beside a
+**Now** column with the people there by name, each gap not over yet as a dashed "1 open · 13:30" button, or else "From 14:00" / "Finished 12:00". A clinic with a gap still to
+come is first, one with any gap today is never hidden, then who is on now, what is next, what is over; ten clinics, then **Show all**. A small department names everyone on duty, a large one
+the first few of each clinic and "+N". A block or a gap opens that published duty, and a block's name and tip list its people (the first eight, then "+N"). The strip
+redraws when a duty starts or ends and its line moves each half minute, with no read; when the department's day ends, also while the tab or the device slept, the card reads the new day and says nothing about now until it has, and all of Home is drawn again once for every role (`newDayOnHome` in `app.ts`), after an open menu or form. One clock serves whichever Today is on screen; a live update keeps what was opened on it (Show all clinics). A phone lists every gap still to come, then up to five sessions on now or next, with "Until" or "From" and names.
+Long clinic and people's names wrap, never cut. Planners also get
+**Rota** at the top of the side column (last, this and the next two months, stacked there and side by side in a wide card: the published days teal where they fall and named as ranges, the draft
+amber by sessions filled, today marked, Open / Start for that month, a state the bar and key already show said only to a screen reader; after its months, one line for each submitted rota
+outside them that is not yet decided or published, with its one status badge and Open). The setup card shows only to someone who
 can act on its next step and never repeats a Needs you row; a credentialer gets **Expiring in 30 days**, an approver who
 is not a coordinator **Decided requests**. Needs you holds only what this person may act
-on (never their own request, rule or rota to decide); their own waiting requests are a **My requests** side card. The side column holds **My next duties**
-(staff: **Coming up**, after a hero card for the next duty with Offer swap and Add to calendar), **My requests** (own,
-not decided yet: also a swap both people confirmed; "Swap with …", "Give-away to …"), **Away today** (a dot per kind, "N people"; the reason only as Department details allow) and **Notices** (the first four lines as written, **Read** when there is more; line breaks kept, web addresses are links, nothing else is markup). Every card loads, fails and retries alone; a planner's footer
+on (never their own request, rule or rota to decide); their own waiting requests are a **My requests** side card. The side column then holds **My next duties**
+(staff on a phone: **Coming up**, after a hero card for the next duty: when, the place, the duty, who they are with, then Offer swap, Add to calendar and Can’t make it; the colleagues come from one read of that duty's day, which fails and retries on its own line and says when the role may not read it; Add to calendar is drawn once its place is known, on the card, or beside Coming up when the duties could not be read, so it never moves under a tap), **My requests** (own,
+not decided yet: also a swap both people confirmed; "Swap with …", "Give-away to …"), **Away today** (a dot per kind beside its word, so no key; "N people", or "Nobody"; the reason only as Department details allow) and **Notices** (the first four lines as written, **More** when there is more; line breaks kept, web addresses are links, nothing else is markup). Every card loads, fails and retries alone; a planner's footer
 is empty unless a draft or an amendment has something to say, then it says that one line. Staff Home: no screen status in the footer — the hero card already shows the next duty.
+**Events** (`events.ts`) stands above Notices while this person is asked to one: what, when, where, the first lines and **More**, then their answer.
+With nothing else for the side column, Events and Notices join the main column, so no column stands empty.
+On a desktop staff Home's **Coming up** is a calendar under the next duty (`home_weeks.ts`), so the same duties are never listed twice: this week and the four after it, from the organisation's first weekday, their own duties and time
+away on their days, and one line for the first duty after them ("Next after this: Tue 10 Nov", never the one the card above names), from two reads of their own calendar (31 days each, the most the server gives; two more, as far as that card looks, when nothing was found and a published rota goes on) and the published rotas; a duty, pressed on any of its days, opens a menu: Offer swap, Can’t make it, Open in Schedule (never Add to calendar, which is for all duties; a duty over or already reported opens there at once). A day no published rota covers for them is hatched, with a key entry, never shown as free; grey is a past day, nothing else, also under the pointer.
+Needs you then stands beside both. Rooms that already carry the clinic's name say it for both ("Eye clinic rooms", `dutyPlaceWords`). Rest is a gap in the list; only a short rest is put in words ("Short rest · 11 h before · 40 h after"; "Short rest · 11 h" on the calendar), and a screen reader hears every one, days in a row too (`restWords`). What is short is the server's `tight_turnaround` alone.
+**Insights**: each tab leads with its answer in one short headline, worked out only from figures the tab already shows; the picture says the rest and a caveat is one help tip away. **Fairness** answers in this order: is it fair, who carries too much or
+too little, by how much, what to do. The first card is the department's own goal most people are outside of (`goalVerdict`, `goalDots`): a headline ("24 of 45 over the limit"), a dot per person over the allowed range with the equal share and **what the goal
+allows** written at their lines (the server's limits, never the share alone: they differ), then who is over or under (top five, **All N** docks the rest), with the
+lightest loads beside them when the goal sets no minimum, and the ways on (the rota, the goal's rule). A column's heading says what its figures are ("Over by", "Below limit by"), so no row repeats it; the dots and lists share one key. A bar means one thing in every list: all the person has, from 0, on one shared scale with their limit
+marked. A light load is never called spare: the days each person is available in this rota (a number, never a reason) are a column when someone listed is away for part of it, else nothing; the dots name an equal share where it falls, any other way of sharing is one badge. **About this goal** ("?") says what that share leaves out (`goalBasis`: leave, days away,
+part-time work), asks the coordinator to check who can take more and names what the page cannot show. Other goals are small cards under it with their own **Allowed** line. People with limits
+of their own are placed by the distance from their share, and no single range is claimed. The rota behind the figures is always named: by the page's Version picker, or on the card when that shows another (a month may have two) or it is a draft. The score is one row, left out when no rota has one. **Look closer** then holds every other count, folded: one row per part with its one-line answer ("19 of 25 outside the goal’s range", "Highest month: 20 duties, Oct 2026"), which it leaves out when the goal above says the same, opened by its heading and remembered for that person on that device until they sign out; a part that failed is never folded, and Find, Sort or Group opens the list of people. The first part compares with the goal the page leads with, in the rota the cards show, so the page never holds two standards; a goal’s name shows everyone against that goal, a chosen **Measure** the goal that counts it. The general guide is a choice in **Compare with**, and stands where no goal counts the chosen measure or a filter or grouping is on. A goal’s own period is named when it is not the toolbar’s, and people the goal does not count are said above the list with the way to everyone ("3 people are not in this goal"). A range that is not a goal is called
+the expected range, its key says "General guide (not a goal’s)", and it never takes a warning colour in its headline. People with no expected share are said to be not compared, and staff read only their own figure against the same limit. Workload says the lowest and highest scheduled hours; its "?" says they are not adjusted for leave or part-time
+work; its bars start on one line. Fairness's heads and rows share one set of columns, so a column is as wide as its longest words and all bars share one start and end (the score's parts too). An answer loads and leaves with its section. Its rows, bars and key follow **A control is named by the words it shows** through `shownName` ("Dr A, 12, 10.8, +1.2: 12 duties, expected 10.8 …"), as Home's do. **Exports** is one list of what this rota can leave as, an icon, what you get (Hours per person, Every duty, Commitments, One person’s duties, Printed rota, Full report)
+and one short format label (Spreadsheet, Calendar, PDF, JSON); paper and PDF stay the Schedule's own print dialog, one press away. The calendar subscription, the one copy that keeps itself up to date, stands beside it, first for staff.
 A person or a request opens in a side panel with tabs, not a dialog. The person hub (`person_profile.ts`) has the tabs the reader's role may read — Overview, Schedule, Workload, Requests, Rules, Quotas, History and Access — each reading its own permitted source; its sections are a heading with at most one action and compact dated rows (a badge only when a record is not simply current), and a section with nothing to say is left out. Its Overview is the **person card** (`person_card.ts`): today's duty as one quiet card (`--sub`, no border; its team box keeps the team style without a second border unless a problem changes it); every contact the reader may see as one grouped list like a native contact card (`--sub`, hairlines starting at the text, no borders or nested boxes): the type's label over the value in full, then right-aligned icon buttons, **Copy** on every row and the kind's action from the contract's one mapping `CONTACT_KIND_ACTIONS` (Call `tel:` for phone-like kinds, Email `mailto:` for email) where the server gives that dial target (a type may switch it off); tapping the value copies too, and both say "Copied." through the announced toast; 44px targets and the bottom safe-area inset on a phone; and **More** (a text button, More / Show less) with next duty, hours, fairness, can work, leave and rules, exactly as `GET /api/people/{id}/card` permits the reader; every person name (`personLink`) opens it in place, for every role. Labels, order, visibility and dialling come from the contact types and the card, never from code. Contact types (Configuration › People) are configuration rows: name, kind, who can see it and one-tap call. Side panels (`sidePanel` in `side_panel.ts`) are
 docked beside the content, which reflows (never floating over it), carry no coloured edge stripe and resize from a grip
 on their left edge (drag, double-click resets, ←/→ when focused; width kept per panel in this browser); narrower screens
@@ -489,6 +510,7 @@ and a desktop window narrowed below it gets the same rule at once.
   control. An address that ever opened a setting still does (`ROUTE_ALIASES`, old tabs included).
   Organisation details holds what applies to every department (`organisation_settings.py`); only an admin who may change
   organisation-wide settings sees its invitation settings, departments and members (`organisation_members.ts`); other admins see the rest locked.
+  The audit log's Organisation-wide group shows each change, with its values, to every audit reader of the organisation.
   Where a side panel leaves the page too narrow for the menu beside it (836 px), the menu is one closed row beside the
   search, "Messages & alerts › Notifications" (`menuRow`): a press opens it, Escape or choosing a section closes it.
 - **Search settings** sits above the menu and answers plain words ("how long can people stay signed in"): the settings
@@ -526,6 +548,7 @@ and a desktop window narrowed below it gets the same rule at once.
 - **Setup guide** leads with the next step, then what is left, then what is optional; done steps are a short list last.
 - While a section is read its menu and search are already there and work; only the pane waits, as a skeleton from the
   first frame, and what replaces it is never faded in from nothing. A read that fails says so in the pane, with Retry.
+  The pressed section is marked at once and its button never turns busy: no spinner beside a name, and nothing moves.
 - Sign-in (`sign_in_config.ts`) is the
   server-wide method: password only, institutional only or both; the provider fields show once institutional sign-in is
   on; the client secret is write-only ("Set"); the redirect URI is read-only with Copy; Remember me for (days), 1–90; each linked account shows its issuer and is confirmed for a new issuer
@@ -1474,9 +1497,94 @@ and a desktop window narrowed below it gets the same rule at once.
 
 ## Print and export
 
-- One *Print or export* dialog: paged preview left (the pages that print, white paper on `--sub`), settings right in
-  labelled groups (Content, Page, Appearance, Include) under the Preset button; summary ("N pages · A4 landscape")
-  and *Published sheet…* in the footer. Settings last for the session; closing never asks.
+- One *Print or export* dialog, a studio the size of the window: the sheets to choose from on the left, the page itself in the
+  middle (white paper on `--sub`, one whole page in sight), the settings in labelled groups (Content, Page, Appearance,
+  Include) under the Preset button on the right, and along the foot what to save it as, the summary ("2 pages · A4
+  landscape · 49 sessions") and the action. On a phone the page stays pinned above its controls and the foot below them.
+  Settings last for the session; closing never asks. A sheet for the wall is two clicks: a sheet, then Print or Save.
+- Formats: Print / PDF, Image (PNG), Web page (HTML), Data (CSV) and Excel. The preview is what is saved.
+- **What is off is nowhere in the file**: no text, tip, name for a screen reader, tab title, file name, ZIP or contents row, and
+  no column of the CSV, which has the page's own fields. A name made of nothing that is on is "Schedule". For a CSV
+  *Include* offers only what changes it: *Title* and *Period* name the file, *Status* is a layout's or a ZIP's; Excel has none. A view drawn as on
+  screen (Year) goes into a file without its tips. One mark cannot be switched off: *Draft, not published* is on every page,
+  picture and part of a draft, and in its file name (never a CSV row, so an import is not broken). Beside it, whatever is off,
+  a draft without a check says **Not checked** and one changed since its check **Check out of date**, and neither prints places
+  filled. Published paper waits for today's cover; where that read failed it says **Showing the check from publication**, as the screen
+  does, and prints none either. The draft's own name goes with *Status*, so two plans of the same days are told apart. What a switch leaves out
+  (closed sessions) is counted in the dialog, not in the file. With *Status* off nothing says published or closed, so closed
+  sessions, which would read as open ones, are left out. With *Open places* off *Places filled* keeps its figure and counts
+  none that is open. A trainee without a supervisor says **Needs supervisor** beside the name, in an open place's dashed box, on
+  every sheet and in the CSV (`team_view.ts` `teamProblem`, the screen's marker in words); that place is not counted beside it
+  again. A session whose places are filled but that lacks a team lead or a skill says so (`ROLE_GAP_WORDS`) wherever an open place is
+  said, with **!** where only numbers fit, and its day has no tick. Someone the check lets fill no place (not eligible, a restriction) says **not counted** wherever places are counted, never
+  why, and only from a finding this reader's screen marks too: **NC** at the name on a draft (keyed; in words in the CSV), a number
+  beside the count on published paper, which may hang on a wall, and nobody's name. That number stands only where more people are
+  named than it counts (one of two, never one of one), and sums add only those. A part of the dates lists who works in it and counts the rest, and a
+  picture of one page of several says so at its top. A switch that changes nothing for the sheet and
+  format chosen is not offered (`flagsOf`, `usefulFields`). A new switch gets a row in `tests/test_browser_export_switches.py`, which fails until it has one.
+- **Every page stands alone.** A later page, and each part of a web page, has one slim line at its top: title and period on the
+  left as far as they are on, the draft mark at the right as large as on the first page; with nothing to say there is none. It
+  stands in the top margin, 5 mm from the edge at the least, so a normal or wide margin loses no row.
+- *Layout*, chosen by a small picture of each in its own hues, with a name and no description: **As on screen** (the default, and what a preset saved before layouts
+  reads as), **Services by day**, **Daily rota** (days down, services across), **Calendar** (weeks down; it takes the whole
+  month), **People by day**, **Coverage bars**, **Totals** and **List**. Everything a layout can change sits
+  behind one step, *Customise*, drawn as the table's own shape (columns along the top, rows down the side, dragged or swapped): rows and columns (any Schedule dimension, time of day, or days, weeks, weekdays and
+  months; two time axes only as a calendar) with a swap, duties or counts, group, sort, colour, the fields shown in order
+  (the same order list as Properties), names, places filled, totals, closed sessions, compact cells and the title. A choice
+  that no longer fits is settled at once, so every choice offered draws. Rank, programme, tag and places filled are offered
+  only where this role's Schedule offers them. A built-in preset is a paper choice and keeps the layout; a saved preset
+  holds its own.
+- **The sheet is designed, not a printed screen.** A masthead says what it is and when, large, with the department, the
+  sessions, people and places filled, and Published or Draft at the right, over one 2px rule; a day's date is larger than
+  its name; hairlines, no boxes; a session is a tint of its own hue; the key and the page number share the foot. Rows and
+  type grow to fill the page or shrink a little to save one, never below the readable size. *Fit on one A3 page* appears
+  beside the summary when a layout runs to several pages; where even A3 is too small to read, the summary says so.
+- **Said once.** Neighbouring days that say the same are one cell across them with "×3" (a weekend starts anew); every place
+  filled is a tick, so only a short day has numbers; a time is in the key or the row's heading, not in each cell; the month is
+  on the page's first day and the first of a month; a weekday sheet of one week dates its headings, not its cards; a colour
+  its own card or heading names is not in the key again; a group of one is not counted. Whatever is grouped
+  is counted, every mark is in the key and has its words for a screen reader, and the CSV keeps one full value per cell.
+- *Compact cells* (on for Daily rota, Calendar and People by day, offered for every sheet of sessions) run each session on in one line by its
+  short code; the key gives its name and, where *Time* is on, its time; where one code has several times, or there is no key,
+  the cell says its own. While a large sheet is laid out the last one is dimmed and Save waits.
+- One plain model (`export_layout.ts`) and one renderer (`export_render.ts`) feed the preview, print, PNG, HTML and CSV, from
+  the sessions the Schedule already drew: an export never shows more than the screen. Every session in range is drawn, or
+  counted in the dialog ("2 closed sessions not shown"); open places and sessions with no one on them have rows of their own.
+- **Coverage bars**: one row per person, once, days across. Colour says the coverage chosen (duty type, service or location):
+  on this sheet no two share a colour while one is free, each has two letters, and the key names both. Rows may group by rank,
+  programme or tag, or by the coverage itself; not grouping is the default.
+  - *Up to 8 days* the bars go by hour or by day, as chosen. By hour a bar runs from its true start to its true end by the clock, on a day the clocks change too, and one night
+    is one bar across midnight; the last one ends on a day of its own.
+  - *By day*, and always on a longer sheet, a bar fills its day, whatever its hours, and neighbouring days join ("×3") only where duty, service, location, time and
+    marks are all the same, shown or not. A night is the dark shade of its coverage and runs half a day on
+    into the next when that is free, whenever it ends; *Overnight* off, it is a day like the others. Duties on one day share the row's height. The key says "Bars show days, not hours";
+    the web page's tip and a screen reader have the fields that are on, also those with no room in the bar.
+  - A bar says what fits inside it, clear of its edges, whole or not at all: letters, "×3", then the chosen fields. What does
+    not fit is taken out of the page (a bar too short for its letters has them beside it where that side is free), and each page's key explains only what is drawn on it, as it is drawn.
+  - **One short form** of a service or place everywhere: the stored code, else from its name, finished by the server
+    (`whereabouts.short_label`) and sent with the sessions. A sheet of bars writes it where every bar has room, inside or
+    beside it; else, and always past 8 days, the whole sheet goes by two letters: a stored code of two, else two of the name.
+    The key says only the form drawn and the name. The same code twice on a sheet is numbered.
+  - One kind of code on a sheet: the coverage's letters on every bar, published and closed ones too (or the duty's code where a
+    group's heading says the coverage). The duty's code is a field to switch on. Grey alone says published or closed.
+  - *Places filled* is a band over the days, from the check alone: a quiet line where all are, a number where some are open,
+    "+1" where there are more people than needed, "?" where the check does not say. Open places have the first row, dashed. No one assigned, closed and published read-only
+    duties are neutral. Greyscale adds a pattern to each colour.
+- A drawing that takes over 2 s says for how long over the preview, with Cancel: the choices stay, nothing can be saved, and
+  *Draw again* draws it.
+- Nothing is cut: words wrap or widen their column, a hyphenated name breaks at its hyphens, and only a run of more than 22
+  letters gets places to break at. Two people whose labels read alike get their codes, and a short code two duties share is
+  numbered (JTL-1, JTL-2). A page keeps footer room for its own key only. A layout wider than its paper at the
+  department's readable size takes several parts of whole columns (days by week), never a smaller size; long ones take pages,
+  so an image is always one page of paper. Rows are measured in batches, so the dialog answers at hundreds of people.
+- **The HTML file** is one self-contained page (`htmlFile`): the table with its headers, the rules it uses (`usedCss`), light
+  colours, no script, link, font file or request, and a policy of its own that refuses them; typed text is always escaped.
+  On a laptop a week or a month's calendar fits the window; on a phone a table of words becomes a list per row; bars and
+  counts scroll beside their names. As on screen, it is the
+  table that says what the view shows (`layoutOfView`).
+- **The CSV** of a layout holds the chosen rows, columns and fields (for bars *Time* is on by default, as the field list shows); bars and lists give one row per duty or session with ISO
+  dates and times in columns of their own. The rota download (By day, By person, By service, Excel) holds at most
+  `SCHEDULE_EXPORT_MAX_SHIFTS` sessions: past it the dialog says so before Save and offers the List layout, which has no limit.
 - Several views (*What*, in the order picked) times several date ranges (*Range › Choose dates*) are sets: with two or
   more, the set list (view, dates, days shown of asked and why, images, progress) sits above the preview, its selected
   row the one previewed, and Save writes one ZIP (department · first – last day) of numbered files with

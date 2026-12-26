@@ -1,5 +1,6 @@
 """Configuration › Events and Home › Events: a coordinator makes, changes, cancels and follows an event; the people it is
 for see it on Home and answer. Everything goes through the real screens; what was stored is read back through the API."""
+import re
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -103,13 +104,19 @@ def test_coordinator_cancels_and_restores_the_whole_event(browser, live_server, 
 
 @pytest.mark.parametrize('viewport', [None, PHONE], ids=['desktop', 'phone'])
 def test_staff_answer_on_home_and_the_coordinator_sees_it(browser, live_server, h, viewport):
-    coming(h, format='online', url='https://example.org/join')
+    long = ' '.join(['Synthetic words about the meeting.'] * 40)
+    coming(h, format='online', url='https://example.org/join', description=long)
     context, page = sign_in(browser, live_server, 'staff', **({'viewport': viewport} if viewport else {}))
     try:
         navigate(page, 'home')
         card = page.locator('.home-events')
         expect(card).to_contain_text('Synthetic meeting')
         expect(card.get_by_role('link', name='Join: Synthetic meeting')).to_have_attribute('href', 'https://example.org/join')
+        # The first lines, and the rest on request, as a notice.
+        more = card.get_by_role('button', name='More: Synthetic meeting')
+        expect(card.locator('.home-notice-text')).to_have_class(re.compile('folded'))
+        more.click()
+        expect(card.locator('.home-notice-text')).not_to_have_class(re.compile('folded'))
         card.get_by_role('radio', name='Going', exact=True).click()
         expect(page.get_by_text('You are going.')).to_be_visible()
         page.reload()

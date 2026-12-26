@@ -168,6 +168,10 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
         # Stored text names no time: a moved or lost duty never leaves a stale start in the Inbox. Current
         # clients show the live start from the Inbox link; predecessor tabs never receive this row.
         return 'Duty reminder', 'Your published duty starts soon. Open it for the current time and details.'
+    if event.kind == "cover_offer":
+        return "Cover available", "A published duty needs cover. Reserve it in one tap. Approval is still required before the rota changes."
+    if event.kind == "cover_review":
+        return "Cover reservation needs approval", "A colleague reserved a cover duty. Open the cover call to review and approve it."
     if event.kind == published_cover_alerts.KIND:
         return published_cover_alerts.describe(cover_duty, event.payload.get('duties', 1))
     if event.kind == "generation_finished":
@@ -376,6 +380,15 @@ def recipients_of(db, event, publication, roles, identities=None):
         identity_id = event.payload.get("reporter_identity_id")
         identity = db.get(m.Identity, identity_id) if identity_id in roles else None
         return {identity_id} if identity is not None and not identity.disabled else set()
+    if event.kind == "cover_offer":
+        people = set(event.payload.get("person_ids", []))
+        invited = set(event.payload.get("identity_ids", []))
+        return {iid for iid, held in roles.items()
+                if iid in invited and "staff" in held and (identities is None or iid in identities)
+                and (db.get(m.Identity, iid) or SimpleNamespace(person_id=None)).person_id in people}
+    if event.kind == "cover_review":
+        return {iid for iid, held in roles.items() if held & {"coordinator", "approver"}
+                and (identities is None or iid in identities)}
     if event.kind == "announcement":
         from apps.api.services import audiences
         from apps.api.services.independence import today

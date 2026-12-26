@@ -10951,6 +10951,8 @@ PWA_NOTIFICATION_EVENTS = [
     {'id': 'generation_finished', 'label': 'Auto-schedule finished', 'audience': audience_definition('generation_finished').description, 'roles': ['coordinator'], 'required': False, 'default_push': 'off'},
     {'id': 'credential_impact', 'label': 'Eligibility review needed', 'audience': audience_definition('credential_impact').description, 'roles': ['staff', 'coordinator', 'approver', 'credentialer'], 'required': False},
     {'id': COVER_ALERT_EVENT_ID, 'label': 'Published duty needs cover', 'audience': audience_definition(COVER_ALERT_EVENT_ID).description, 'roles': ['coordinator'], 'required': False},
+    {'id': 'cover_offer', 'label': 'Cover available', 'audience': 'Invited colleagues only', 'roles': ['staff'], 'required': False},
+    {'id': 'cover_review', 'label': 'Cover reservation needs approval', 'audience': 'Coordinators and approvers', 'roles': ['coordinator', 'approver'], 'required': False},
     {'id': 'bulk_review', 'label': 'Bulk review needed', 'audience': audience_definition('bulk_review').description, 'roles': list(ROLE_NAMES), 'required': False},
     {'id': 'self_approval', 'label': 'Self-approval used', 'audience': audience_definition('self_approval').description, 'roles': ['coordinator', 'approver', 'auditor'], 'required': False},
 ]
@@ -11952,6 +11954,21 @@ class SwapOfferInput(Schema):
         if value.tzinfo is None:
             raise ValueError("Consent expiry requires an explicit UTC offset")
         return _utc_instant(value)
+
+
+class CoverStartInput(Schema):
+    """Open one published duty for colleagues.  Starting a call never changes the rota."""
+    publication_id: ID
+    assignment_id: ID
+    counts_as_overtime: bool = Field(default=False, strict=True)
+
+
+class CoverTakeInput(Schema):
+    """The reservation has no override or free-text consent field."""
+
+
+class CoverDecisionInput(Decision):
+    """Coordinator or approver decision with the standard recorded reason."""
 
 
 class SwapCounterofferInput(SwapNote):

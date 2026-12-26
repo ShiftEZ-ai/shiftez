@@ -155,6 +155,12 @@ def command_roles(command):
         return ["admin", "approver", "programme_lead"]
     if kind in {"swap.offer", "swap.accept", "swap.counteroffer", "swap.confirm", "swap.withdraw"}:
         return ["staff"]
+    if kind in {"cover.take", "cover.decline"}:
+        return ["staff"]
+    if kind in {"cover.start", "cover.stop"}:
+        return ["coordinator"]
+    if kind == "cover.approve":
+        return ["approver"]
     if kind == "swap.reject":
         return ["coordinator", "approver"]
     if kind == "swap.undo":  # whoever took the step being undone (checked in swaps.undo)
@@ -380,6 +386,20 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
         return independence.permission_command(db, actor, command)
     if kind.startswith("swap."):
         return swaps.read_command_result(actor, swaps.swap_command(db, actor, command))
+    if kind.startswith("cover."):
+        from .services import cover
+        if kind == "cover.start":
+            return cover.start(db, actor, s.CoverStartInput.model_validate(command.payload))
+        if kind == "cover.take":
+            return cover.take(db, actor, command.target_id)
+        if kind == "cover.decline":
+            return cover.decline(db, actor, command.target_id)
+        if kind == "cover.approve":
+            return cover.approve(db, actor, command.target_id)
+        if kind == "cover.stop":
+            value = s.CoverDecisionInput.model_validate(command.payload)
+            return cover.stop(db, actor, command.target_id, value.reason)
+        require(False, "UNKNOWN_COMMAND", "The requested cover command is not supported")
     if kind in {"wish.create", "wish.update", "wish.restore"}:
         from .services import wishes
         return wishes.save(db, actor, command)

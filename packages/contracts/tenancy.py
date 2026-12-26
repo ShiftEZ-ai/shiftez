@@ -133,6 +133,8 @@ TABLES = {
     "cohorts": Table(DEPARTMENT),
     "command_receipts": Table(DEPARTMENT, "required_roles result"),
     "contact_types": Table(DEPARTMENT, "dial visibility validation_format"),
+    "cover_calls": Table(DEPARTMENT, "plan"),
+    "cover_invites": Table(DEPARTMENT, "reasons"),
     "date_sets": Table(DEPARTMENT, "entries"),
     "definition_history": Table(DEPARTMENT, "snapshot"),
     "department_content": Table(DEPARTMENT, "audience"),

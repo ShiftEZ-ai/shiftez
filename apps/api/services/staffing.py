@@ -1831,7 +1831,8 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         existing_codes.update(f.get('code') for f in exclusion_reasons)
         new.extend(f for f in qualification_reasons if f.get('code') not in existing_codes)
         status = candidate_status(new)
-        if status == 'blocked' and not any(f.get('code') == 'SESSION_FULL' for f in new):
+        if status == 'blocked' and not any(f.get('code') in {
+                'SESSION_FULL', 'MAXIMUM_PARTICIPANTS', 'SCOPED_PARTICIPANT_LIMIT'} for f in new):
             if full := session_full_finding():
                 new.append(full)
         return explained({**info, 'status': status, 'fills': fills,

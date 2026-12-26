@@ -279,7 +279,8 @@ def test_replacement_preserves_whole_segmented_slot_and_others(h):
     original=next(p for p in sh['participants'] if p['person_id']==h.seed['people'][0])
     result=ask(h,w,sh,replace_assignment_id=original['id'])
     assert result['total']==1 and result['candidates'][0]['person_id']==h.seed['people'][1]
-    assert len(result['slot']['segments'])==2 and result['slot']['overtime']==original['overtime']
+    # The hours are those of the place; the overtime was the other person's and stays behind.
+    assert len(result['slot']['segments'])==2 and result['slot']['overtime'] is False
     assert result['candidates'][0]['whole_candidate_valid']
     assert h.detail(w)['shifts'][0]==sh
 

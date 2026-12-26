@@ -109,10 +109,10 @@ def reference_replacements(source, targets, people):
             # itself judges each of them in that role. Nobody can: the place is covered without it, and the row says so.
             holds = {'team_lead': bool(seat.get('team_lead')),
                      'trainee_ids': [p['id'] for p in shift['participants'] if p['supervisor_person_id'] == person_id]}
-            best = reference_check_people(work, shift, seat, people, best=True, holds=holds, own_role=True)[0] if any(holds.values()) else []
+            best = reference_check_people(work, shift, seat, people, best=True, holds=holds)[0] if any(holds.values()) else []
             taken = {name: held for name, held in holds.items() if held} if best else {}
             if not best:
-                best, _ = reference_check_people(work, shift, seat, people, best=True, own_role=True)
+                best, _ = reference_check_people(work, shift, seat, people, best=True)
             if not best:
                 row['why'] = 'No one free who no rule stops'
             else:
@@ -137,7 +137,7 @@ def reference_replacements(source, targets, people):
     return rows
 
 
-def reference_check_people(source, shift, replaced, candidates, best=False, holds=None, own_role=False):
+def reference_check_people(source, shift, replaced, candidates, best=False, holds=None):
     from datetime import timedelta
     from zoneinfo import ZoneInfo
     from packages.domain.time import aware
@@ -267,7 +267,7 @@ def reference_check_people(source, shift, replaced, candidates, best=False, hold
         own = {d[0]['id'] for d in mine}
         keep = [row for row in live if row['id'] in near or row['id'] in own or row['id'] == shift['id']]
         people = {pid} | {p['person_id'] for row in keep for p in row['participants']}
-        candidate = {**slot, **(joining_fields(full, shift, pid, replaced) if own_role else {}), 'person_id': pid, 'fixed': False, 'supervisor_person_id': None,
+        candidate = {**slot, **joining_fields(full, shift, pid, replaced), 'person_id': pid, 'fixed': False, 'supervisor_person_id': None,
                      'team_lead': bool(holds and holds['team_lead']), 'id': 'candidate-' + pid, 'shift_id': shift['id']}
         others = [dict(p, supervisor_person_id=pid) if holds and p['id'] in holds['trainee_ids'] else p for p in kept]
         subjects = {pid} | outgoing

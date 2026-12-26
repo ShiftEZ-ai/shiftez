@@ -1019,7 +1019,7 @@ def _goals_uncached(db, actor, workspace, who, first, last):
         people = [r for r in report['people'] if allowed is None or r['person_id'] in allowed]
         pairs = [r for r in report['pairs'] if allowed is None or r['person_id'] in allowed]
         label = names(data, {r['person_id'] for r in people + pairs} | {r['partner_id'] for r in pairs})
-        shared = {'share_by': shares[report['policy_id']]} if report['metric'] == 'workload' and report['policy_id'] in shares else {}
+        shared = {'share_by': shares[report['policy_id']]} if report.get('metric') == 'workload' and report['policy_id'] in shares else {}
         result.append({**report, **shared, 'trend': trend,
                        'people': [{**r, 'name': label[r['person_id']]} for r in people],
                        'pairs': [{**r, 'name': label[r['person_id']], 'partner_name': label[r['partner_id']]} for r in pairs]})

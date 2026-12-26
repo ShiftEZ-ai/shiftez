@@ -389,7 +389,7 @@ location.hash='#schedule';opened.length=0;const p=slow();open(p,'it');location.h
 def test_nobody_decides_before_the_part_beside_it_is_drawn(client_modules):
     run(client_modules, SLOW + r"""
 const held=b=>b.getAttribute('aria-disabled')==='true',form=dom.el('form',{});main.append(form);
-const button=name=>dom.button(name,()=>{}),say=b=>{b.click();return toasts().at(-1)||'';};
+const button=name=>dom.button(name,()=>{}),say=b=>{b.click();return toasts()[0]||'';};  // the newest message is first
 // Made after the part, as a form's own button is.
 const p=slow();form.append(lazy.partNode(p.part,'the issues',()=>dom.el('p',{},'drawn'),()=>[save,more]));const save=button('Save'),more=button('More');form.append(save,more);
 await turn();assert.ok(held(save)&&held(more));assert.match(say(save),/Loading the issues…/);

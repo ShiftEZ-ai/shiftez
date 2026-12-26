@@ -46,7 +46,10 @@ def test_programme_blocker_uses_one_contract_sentence_in_panel_and_picker(client
     finding = {'code': 'NOT_ELIGIBLE', 'message': 'Not in a programme this duty is for',
                'detail': {'qualification_failures': ['MEMBERSHIP_MISSING', 'PROGRAMME_MISSING']}}
     got = run(client_modules, "console.log(JSON.stringify([m.findingMessage(i),m.sayFinding({code:'PROGRAMME_MISSING'})]));", finding)
-    assert got == ['Not in a programme this duty is for', 'Not in a programme this duty is for']
+    assert got == [
+        'This person has no current rank in the department — add one under People · Not in a programme this duty is for',
+        'Not in a programme this duty is for',
+    ]
 
 
 def test_overlapping_causes_keep_all_references_and_count_unique_findings(client_modules):

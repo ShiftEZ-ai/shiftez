@@ -3566,6 +3566,8 @@ def refusal_details(findings):
                 'code', 'severity', 'person_id', 'shift_id', 'start', 'end',
                 'record_id', 'availability_id', 'rotation_id', 'rule_id') if key in row}
             item['code'] = code
+            if expanded:
+                item['detail'] = {'qualification_failures': list(expanded)}
             item['message'] = qualification_words or s.FINDING_MESSAGES.get(code, row.get('message', ''))
             result.append(item)
     return {'findings': result}

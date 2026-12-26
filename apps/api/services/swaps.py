@@ -1219,9 +1219,14 @@ def _agreed_ahead(db):
 
 
 def organisations_with_agreed(db):
-    D = m.Department
-    return list(db.scalars(_agreed_ahead(db).where(not_paused(D.id)).with_only_columns(D.organisation_id, maintain_column_froms=True).distinct()
-                           .order_by(D.organisation_id)))
+    return organisations_with(db, AGREED_STATES)
+
+
+def organisations_with(db, states):
+    """Which organisations have swaps in these states. Nothing of a rota is read: that needs the organisation's name first."""
+    S, D = m.SwapRequest, m.Department
+    return list(db.scalars(select(D.organisation_id).join(S, S.department_id == D.id).where(S.status.in_(states), not_paused(D.id))
+                           .distinct().order_by(D.organisation_id)))
 
 
 def agreed_to_watch(db, organisation_id):

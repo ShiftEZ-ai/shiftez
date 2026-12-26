@@ -17,7 +17,7 @@ from packages.domain import cp_sat
 from packages.domain.solver_control import Cancelled
 from packages.domain.time import aware
 from . import test_catalogue_proof_jobs_rc12 as proof, test_generation_sequence as sequence, test_score_check_ai as reading
-from .background_readers import READERS, opens_the_database, watched
+from .background_readers import READERS, guard_published_rotas, opens_the_database, watched
 from .clock_support import freeze_clock
 from .governance_support import transition
 from .test_current_label_in_answers import start_job
@@ -195,6 +195,7 @@ def test_an_agreed_swap_is_carried_on_and_watched_in_its_organisation(h, runtime
     work(h, engine)
     change_published_by_a_person(h, publication, duties[2]['participants'][0]['id'], person_id=h.seed['people'][0])
     soon = aware(duties[0]['start']) - timedelta(hours=1)
+    guard_published_rotas(h.app.state.engine)
     with watched(engine) as seen:
         work(h, engine)
         freeze_clock(monkeypatch, lambda: soon)
@@ -213,6 +214,7 @@ def test_swaps_that_ended_earlier_are_told_in_their_organisation(h, runtime, mon
     with monkeypatch.context() as earlier:
         earlier.setattr(published_changes, 'continue_swaps', lambda *_args: None)
         change_published_by_a_person(h, publication, duties[2]['participants'][0]['id'], person_id=h.seed['people'][0])
+    guard_published_rotas(h.app.state.engine)
     with watched(engine) as seen:
         worker._ended_earlier_due[engine] = 0
         assert worker.tell_swaps_ended_earlier(engine) == 2

@@ -25,7 +25,6 @@ from packages.domain.assignment_override import assignment_override_allowed
 from packages.domain.candidate_evidence import candidate_evidence
 from packages.domain.validation import STAFFING_RULE_KINDS
 from .common import bump_inputs, expected, history, outbox, scoped
-from .organisation_pause import not_paused
 from .workspace_access import access_record
 from . import former_staff, notification_audience, planning, pwa, reviews, schedule, swaps, wishes
 from .planning_preparation import command_id
@@ -1364,9 +1363,7 @@ def _ended_earlier():
 
 
 def organisations_with_ended_earlier(db):
-    D = m.Department
-    return list(db.scalars(_ended_earlier().where(not_paused(D.id)).with_only_columns(D.organisation_id, maintain_column_froms=True).distinct()
-                           .order_by(D.organisation_id)))
+    return swaps.organisations_with(db, ('counteroffered', *swaps.AGREED_STATES))
 
 
 def _ended_earlier_key(department_id, person_id):

@@ -457,7 +457,7 @@ def create_app(settings: Settings | None = None, engine=None):
                  and (exc.status == 429 or exc.code in {"RULE_CATALOGUE_BUSY", "SIGN_IN_BUSY"}) else None)
         if exc.code == "RULE_CATALOGUE_BUSY" and retry is None:
             retry = getattr(getattr(request.app.state, "settings", None), "catalogue_build_wait_seconds", 1)
-        if request.url.path == "/auth/start" and "text/html" in request.headers.get("accept", ""):
+        if request.url.path == "/auth/start" and re.search(r"text/html(?!\s*;\s*q=0(\.0*)?\s*(,|$))", request.headers.get("accept", ""), re.I):
             # A person's browser opened this address: the sign-in page says why. Any other caller gets the answer itself.
             why = "busy" if exc.status == 429 else "config" if exc.code in SIGNIN_SETUP_ERRORS else "unavailable"
             return RedirectResponse("/?signin_error=" + why, status_code=303)

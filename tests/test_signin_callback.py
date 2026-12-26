@@ -226,12 +226,14 @@ def test_a_sign_in_that_cannot_start_is_said_on_the_sign_in_page(h, callback, mo
         with transaction(h.app.state.engine, write=True) as db:
             row = db.get(m.AuthConfiguration, "environment")
             row.data = row.data | {"mode": "password_only", "institutional_enabled": False}
-    page = client.get("/auth/start", headers={"accept": "text/html,application/xhtml+xml,*/*;q=0.8"}, follow_redirects=False)
-    assert (page.status_code, page.headers["location"]) == (303, "/?signin_error=" + public)
-    assert not page.content and SENSITIVE not in str(page.headers) and page.headers["cache-control"] == "no-store"
-    other = client.get("/auth/start", follow_redirects=False)
-    assert (other.status_code, other.json()["error"]["code"]) == (status, code)
-    assert other.headers.get("retry-after") == ("60" if failure == "limit" else None)
+    for accept in ("text/html,application/xhtml+xml,*/*;q=0.8", "Text/HTML;q=0.9"):
+        page = client.get("/auth/start", headers={"accept": accept}, follow_redirects=False)
+        assert (page.status_code, page.headers["location"]) == (303, "/?signin_error=" + public)
+        assert not page.content and SENSITIVE not in str(page.headers) and page.headers["cache-control"] == "no-store"
+    for accept in ("*/*", "application/json, text/html;q=0"):
+        other = client.get("/auth/start", headers={"accept": accept}, follow_redirects=False)
+        assert (other.status_code, other.json()["error"]["code"]) == (status, code)
+        assert other.headers.get("retry-after") == ("60" if failure == "limit" else None)
 
 
 @pytest.mark.parametrize("mutation", ["issuer", "nonce"])

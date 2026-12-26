@@ -3015,9 +3015,10 @@ def _apply_prepared(db, actor, value, items, settings, *, only, undo_source, sta
                 row, reverse = _run_item(db, actor, item, value, settings, batch_id)
             except Exception as caught:
                 error = _problem(caught)
-                raise Problem(error.status, error.code, error.message,
-                    {**_details(error), "failed_index": index, "completed": 0, "total": len(items),
-                     "target_id": item.get("target_id")}) from error
+                details = {**_details(error), "failed_index": index, "completed": 0, "total": len(items)}
+                if error.code != "NOT_FOUND":
+                    details["target_id"] = item.get("target_id")
+                raise Problem(error.status, error.code, error.message, details) from error
             undo[0:0] = reverse
             if row["result"] == "ready":
                 row["result"] = "changed"

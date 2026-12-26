@@ -55,11 +55,11 @@ def rank(h, person_id):
                                                    'starts_on': '2020-01-01'})
 
 
-def moving(h, *, supervised=True, others_with='first', attached=False, source_lead=False):
+def moving(h, *, supervised=True, others_with='first', attached=False, source_lead=False, pairing=True):
     """A trainee on an earlier session, named to the first of two supervisors, and a target session with an open
     place where both supervisors are and another trainee is named to `others_with` (one trainee each).
 
-    `supervised=False`: the target duty has no supervision. `attached`: a required attachment to the second
+    `supervised=False`: the target duty has no supervision. `pairing=False`: no trainee has to have a named supervisor. `attached`: a required attachment to the second
     supervisor. `source_lead`: the trainee is the only lead of a lead duty at the source."""
     trainee, first, second = h.seed['people']
     other = colleague(h, 'Synthetic second trainee', h.seed['trainee_category'])
@@ -71,7 +71,7 @@ def moving(h, *, supervised=True, others_with='first', attached=False, source_le
     typ = h.configure('assignment_types', {'name': 'Synthetic supervised move', 'starts_on': '2020-01-01',
         'definition': {'requirements': requirements, 'supervision': {
             'trainee_category_ids': [h.seed['trainee_category']], 'capability_id': h.seed['supervisor_capability'],
-            'trainees_per_supervisor': 1, 'require_pairing': True}}})['record']['id']
+            'trainees_per_supervisor': 1, 'require_pairing': pairing}}})['record']['id']
     plain = None if supervised else h.configure('assignment_types', {'name': 'Synthetic unsupervised move',
         'starts_on': '2020-01-01', 'definition': {'requirements': requirements}})['record']['id']
     led = historical_type(h, {'name': 'Synthetic led session', 'starts_on': '2020-01-01', 'definition': {
@@ -614,6 +614,17 @@ def test_an_exchange_is_refused_where_nobody_may_be_named(h):
     assert [(row['code'], row['person_id']) for row in refused['error']['details']['findings']] == [('SUPERVISION_PAIRING', f.other)]
     assert f.first not in json.dumps(refused), 'The refusal names no supervisor'
     assert state(h, f.w) == before, 'Neither side was saved'
+
+
+@BOTH
+def test_an_exchange_leaves_a_trainee_without_a_supervisor_where_none_is_demanded(h):
+    """The same people on a duty whose rules ask for no named supervisor: saved, and still nobody is named who may not be."""
+    f = moving(h, pairing=False)
+    local_membership(h, f.first, starts_on=date(2026, 10, 5))
+    theirs = target_seat(h, f, f.other)
+    post(h, exchange(f, theirs, supervisors={f.trainee: f.second}))
+    seats = {row[0]: row[1:4] for row in state(h, f.w)[0]}
+    assert seats[f.seat['id']] == (f.source['id'], f.other, None) and seats[theirs] == (f.target['id'], f.trainee, f.second)
 
 
 @BOTH

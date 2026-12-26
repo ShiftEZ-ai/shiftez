@@ -230,3 +230,81 @@ process.exit(0);
     assert diff['sharedChangedNodes'] == 1
     assert diff['changedNodeAttrs'] == {'sr': True, 'hidden': 'true', 'text': 'changed in this amendment'}
     assert diff['anyAriaDescription'] == 0
+
+
+def test_a_change_that_ended_shows_why_and_yours_beside_now(client_modules):
+    """Another change was published first: the reason, what was prepared and who is on the session now."""
+    from tests.test_client_set_password import SET_PASSWORD_DOM
+
+    script = SET_PASSWORD_DOM + r"""
+globalThis.HTMLAnchorElement = class extends N { constructor() { super('a'); } };
+const at = {start: '2026-10-05T08:00:00Z', end: '2026-10-05T12:00:00Z'};
+const over = {id: 'c1', kind: 'replace', status: 'withdrawn', shift_id: 's', person_id: 'p-3',
+  sessions: [{id: 's', ...at, before_person_ids: ['p-1'], after_person_ids: ['p-3']}],
+  ended: {code: 'person_left', message: 'The person it changes is no longer on this session', at: at.start,
+    sessions: [{id: 's', ...at, person_ids: ['p-2']}]}};
+const gone = {...over, id: 'c2', kind: 'cancel', ended: {...over.ended, code: 'removed', message: 'This session is no longer on the rota', sessions: []}};
+const pc = await import(__PC_URI__);
+const hooks = {zone: 'UTC', name: id => 'Staff ' + id.slice(-1), redraw() {}, sessions: () => [], sources: () => [], place: () => '', open() {}};
+const dismissed = [];
+const hours = {...over, id: 'c4', sessions: [over.sessions[0], {id: 't', ...at, before_person_ids: ['p-2'], after_person_ids: ['p-2']}]};
+const box = pc.endedChanges([over, gone, hours], hooks, c => { dismissed.push(c.id); });
+const rows = box.querySelectorAll('li').map ? box.querySelectorAll('li') : [...box.querySelectorAll('li')];
+const drawn = n => [...n.querySelectorAll('bdi')].map(x => x.textContent);
+console.log(JSON.stringify({rows: rows.map(r => r.textContent), names: rows.map(drawn),
+  labels: rows.map(r => r.querySelector('button').getAttribute('aria-label')), none: pc.endedChanges([], hooks, () => {})}));
+process.exit(0);
+""".replace('__PC_URI__', json.dumps((client_modules / 'published_changes.js').as_uri()))
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=20)
+    assert out.returncode == 0, out.stderr
+    got = json.loads(out.stdout)
+    first, second, third = got['rows']
+    assert 'The person it changes is no longer on this session' in first
+    assert 'YoursStaff 1 → Staff 3' in first and 'NowStaff 2' in first
+    assert 'This session is no longer on the rota' in second and 'NowRemoved' in second
+    assert 'YoursStaff 1 → Staff 3 · Hours or other details' in third
+    # Each name stands on its own, whatever letters it is written in; a label says the order in a word (#5122).
+    assert got['names'] == [['Staff 1', 'Staff 3', 'Staff 2'], ['Staff 1', 'Staff 3'], ['Staff 1', 'Staff 3', 'Staff 2']]
+    assert got['labels'][0] == 'Take this ended change off the list: Staff 1 to Staff 3'
+    assert got['none'] == ''
+
+
+def test_the_top_bar_counts_changes_that_ended_until_their_line_is_taken_away(client_modules):
+    from tests.test_client_set_password import SET_PASSWORD_DOM
+
+    script = SET_PASSWORD_DOM + r"""
+globalThis.HTMLAnchorElement = class extends N { constructor() { super('a'); } };
+const over = {id: 'c1', kind: 'replace', status: 'withdrawn', shift_id: 's', ended: {code: 'person_left', message: 'Gone', sessions: []}};
+const lists = {'pub-both': [over, {id: 'c2', kind: 'add', shift_id: 's', status: 'draft'}], 'pub-over': [over],
+  'pub-seen': [{...over, ended: {...over.ended, dismissed: true}}]};
+globalThis.fetch = async path => new Response(JSON.stringify({workspace: null, urgent_route: {active: false, approver_count: 0},
+  changes: lists[Object.keys(lists).find(pub => String(path).includes(pub))]}), {status: 200, headers: {'Content-Type': 'application/json'}});
+const pc = await import(__PC_URI__);
+const hooks = {zone: 'UTC', name: id => id, redraw() {}, sessions: () => [], sources: () => [], place: () => '', open() {}};
+for (const pub of Object.keys(lists)) pc.loadChanges([pub], () => {});
+await new Promise(done => setTimeout(done, 50));
+console.log(JSON.stringify(Object.keys(lists).map(pub => pc.changesChip([pub], hooks)?.textContent ?? null)));
+process.exit(0);
+""".replace('__PC_URI__', json.dumps((client_modules / 'published_changes.js').as_uri()))
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=20)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == ['1 change · not sent · 1 ended', '1 ended', None]
+
+
+def test_the_approver_sees_that_a_session_changed_after_its_change_was_prepared(client_modules):
+    from tests.test_client_set_password import SET_PASSWORD_DOM
+
+    script = SET_PASSWORD_DOM + r"""
+globalThis.HTMLAnchorElement = class extends N { constructor() { super('a'); } };
+const pc = await import(__PC_URI__);
+const row = (id, changed) => ({before: {id, participants: [{person_id: 'p-2'}]}, after: {id, start: '2026-10-05T08:00:00Z',
+  end: '2026-10-05T12:00:00Z', type_snapshot: {name: 'Clinic'}, participants: [{person_id: 'p-2'}, {person_id: 'p-3'}]},
+  changes: [{kind: 'add', ...(changed ? {session_changed: true} : {})}]});
+const box = pc.changedSessions({sessions: [row('s', true), row('t', false)]}, {zone: 'UTC', name: id => 'Staff ' + id.slice(-1), place: () => 'Room'});
+console.log(JSON.stringify([...box.querySelectorAll('li')].map(r => r.textContent)));
+process.exit(0);
+""".replace('__PC_URI__', json.dumps((client_modules / 'published_changes.js').as_uri()))
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=20)
+    assert out.returncode == 0, out.stderr
+    changed, same = json.loads(out.stdout)
+    assert 'Staff 3' in changed and 'Session changed since' in changed and 'Session changed since' not in same

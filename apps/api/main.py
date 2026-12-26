@@ -3617,6 +3617,20 @@ def create_app(settings: Settings | None = None, engine=None):
                 days.setdefault(day, {"date": day, "added": 0, "removed": 0, "changed": 0})[kind] += 1
             return {"publication_id": pub.id, "supersedes_id": previous.id, "days": sorted(days.values(), key=lambda d: d["date"])}
 
+    def published_staffing(pub, own, org):
+        """What a person reads of the staffing of their own published duties (`own`): places needed and people planned, from
+        the check stored when the rota was published. Nothing is checked again; a duty without a stored check has no row."""
+        from packages.domain.coverage import planned_places
+        rows = {}
+        for row in (pub.validation or {}).get("coverage", []):
+            rows.setdefault(row["shift_id"], []).append(row)
+        said = {"label": s.ISSUED_ASSESSMENT_LABEL, "basis": s.ISSUED_ASSESSMENT_BASIS}
+        return {"evaluation": {"valid": True, "error_count": 0, "warning_count": 0, "findings": [],
+                               "coverage": [planned_places(shift, rows[shift["id"]]) for shift in own if shift["id"] in rows]},
+                "publication_id": pub.id, "input_revision": org.input_revision, "availability_revision": org.availability_revision,
+                "as_of": pub.created_at.isoformat(), **said, "issued": {**said, "valid": (pub.validation or {}).get("valid")},
+                "input_changes": [], "rules_note": None}
+
     @app.get("/api/publications/{publication_id}/coverage")
     def coverage(publication_id: str, request: Request, response: Response):
         with duty_reader() as db:
@@ -3638,43 +3652,32 @@ def create_app(settings: Settings | None = None, engine=None):
             own_only = not actor.permits(*s.PERMISSIONS['publications.read_team'])
             db.refresh(pub, attribute_names=("snapshot", "validation") if own_only else ("validation",))
             if own_only:
-                visible = {sh["id"] for sh in schedule.in_force_shifts(
+                own = [sh for sh in schedule.in_force_shifts(
                     pub, pub.snapshot.get("shifts", []), pub.snapshot.get("timezone") or org.timezone)
-                           if any(p["person_id"] == actor.person_id for p in sh["participants"])}
-                require(bool(visible), "NOT_FOUND", "Publication not found", 404)
+                       if any(p["person_id"] == actor.person_id for p in sh["participants"])]
+                require(bool(own), "NOT_FOUND", "Publication not found", 404)
+                return published_staffing(pub, own, org)
             from .services.published_coverage import live_check
-            entry = live_check(db, actor, pub, workspace, tag, own_only=own_only)
+            entry = live_check(db, actor, pub, workspace, tag)
             result = without_round_evidence(dict(entry["evaluation"]))
             note = result.pop("rules_note", None)
-            if own_only:
-                result["coverage"] = [r for r in result["coverage"] if r["shift_id"] in visible]
-                # Rule findings are operator information, including on the staff member's own published duties.
-                result["findings"] = []
-                result["error_count"] = result["warning_count"] = 0
-                if "quota_report" in result:
-                    from packages.domain.quotas import project_report
-                    result["quota_report"] = project_report(result["quota_report"], actor.person_id)
-                from .services.fairness import personal_goals
-                result['goals'] = personal_goals(result.get('goals', []), actor.person_id)
-                result["valid"] = result["error_count"] == 0
             # The issued assessment is the publication's own stored evidence, never re-run or rewritten.
             from packages.domain.rota_summary import normalized_check
             from .services.former_staff import checked, without_removed_names
             issued_check = checked(db, normalized_check(pub.validation) or {}, pub.snapshot.get('people'))
             issued = {"label": s.ISSUED_ASSESSMENT_LABEL, "basis": s.ISSUED_ASSESSMENT_BASIS,
                       "valid": issued_check.get("valid")}
-            input_changes = [] if own_only else without_removed_names(db, entry["input_changes"])
-            if not own_only:
-                from .serialization import CHECK_SUMMARY
-                issued.update({key: issued_check[key] for key in CHECK_SUMMARY if key in issued_check},
-                              findings=issued_check.get("findings", []))
+            input_changes = without_removed_names(db, entry["input_changes"])
+            from .serialization import CHECK_SUMMARY
+            issued.update({key: issued_check[key] for key in CHECK_SUMMARY if key in issued_check},
+                          findings=issued_check.get("findings", []))
             result, issued = with_leave_wording(db, actor, [result, issued])
             return {"evaluation": result, "publication_id": pub.id,
                     "input_revision": org.input_revision, "availability_revision": org.availability_revision,
                     "as_of": m.now().isoformat(), "label": s.CURRENT_ASSESSMENT_LABEL,
                     "basis": f"As published, re-checked against {s.LIVE_RECHECK_BASIS}. Not attendance.",
                     "issued": issued, "input_changes": input_changes,
-                    "rules_note": None if own_only else note}
+                    "rules_note": note}
 
     @app.get("/api/reports/{publication_id}")
     def report(publication_id: str, request: Request, format: str = "json", person_id: str | None = None, grouping: str | None = None,

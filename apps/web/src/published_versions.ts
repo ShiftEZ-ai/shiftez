@@ -14,7 +14,7 @@ export interface PublishedVersionRow {
   supersedes_id?: string | null;
 }
 
-export function publishedVersionState(p: Pick<PublishedVersionRow, 'current' | 'archived'>): 'archived' | 'published' | 'superseded' {
+export function publishedVersionState(p: {current?: unknown; archived?: unknown}): 'archived' | 'published' | 'superseded' {
   return p.archived ? 'archived' : p.current ? 'published' : 'superseded';
 }
 

@@ -2,6 +2,7 @@
 import logging
 
 from ortools import __version__ as solver_version
+from pydantic import ValidationError
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import aliased
@@ -73,6 +74,8 @@ def candidate_evidence_for_followup(engine, claim):
             rows = list(db.scalars(select(stored.payload).where(stored.job_id == job_id)
                                    .order_by(stored.ordinal).limit(count + 1)))
         return rows if len(rows) == count and valid_candidate_rows(rows, reuse=True) and digest(rows) == reference['digest'] else None
-    except (SQLAlchemyError, KeyError, TypeError, ValueError) as exc:
+    except (SQLAlchemyError, KeyError, TypeError, ValueError, ValidationError) as exc:
+        # Candidate reuse is an optional shortcut. A malformed persisted option must fall back to a fresh
+        # preparation instead of escaping into the worker pass and stopping unrelated jobs.
         log.warning('generation_preparation_reuse_unavailable', extra={'error_code': type(exc).__name__})
         return None

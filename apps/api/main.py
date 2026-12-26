@@ -2912,7 +2912,8 @@ def create_app(settings: Settings | None = None, engine=None):
                     winners.setdefault(target, []).append(p)
             plain = active_rules([p for p in raw_policies if p["id"] in winners], overrides=False, context=data) if winners else ()
             data = {**data, "policies": policies, "_policy_applies_cache": {}, "_policy_applies_people": True,
-                    "_scope_interval_cache": {}, "_person_dates_cache": {}, "_categories_cache": {}, "_capabilities_cache": {}}
+                    "_scope_interval_cache": {}, "_person_dates_cache": {}, "_categories_cache": {}, "_capabilities_cache": {},
+                    "_line_index_cache": {}}
             approver_ids = {exc["approved_by"] for exc in data.get("exceptions", ()) if exc.get("approved_by")}
             names = (dict(db.execute(select(m.Identity.id, m.Identity.display_name)
                                      .where(m.Identity.id.in_(approver_ids))).all())
@@ -3048,7 +3049,6 @@ def create_app(settings: Settings | None = None, engine=None):
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 return cached
-            db.refresh(workspace, attribute_names=("validation",))
             from .services.former_staff import published_check
             validation = published_check(db, workspace, normalized_check(workspace.validation) or {})
             # The map omits scheduling inputs. Label it from a proven hint or the

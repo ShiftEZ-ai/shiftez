@@ -785,10 +785,13 @@ def _question_group(data, original, scope, effective_kind=None, effective_severi
     catalogue_id = rule.get('id')
     version = rule.get('catalogue_version', 1)
     entry = question_group_entry(catalogue_id, version)
-    values = _scope_values(scope, WHO_FIELDS, positive_only=True)
-    scope_kind = 'person' if values.get('person_ids') or values.get('person_id') else 'group'
+
+    def names_people():
+        return any(_scope_values(scope, {'person_ids', 'person_id'}, positive_only=True).values())
+
     if not entry:
-        return (question_group_for_effective_kind(effective_kind, severity=effective_severity, scope=scope_kind)
+        return (question_group_for_effective_kind(effective_kind, severity=effective_severity,
+                                                  scope='person' if names_people() else 'group')
                 or QUESTION_GROUPS['who_where'])
     aliases = entry.get('question_group_aliases') or {}
     if rule.get('id') in aliases:
@@ -799,13 +802,7 @@ def _question_group(data, original, scope, effective_kind=None, effective_severi
     group = entry.get('question_group')
     by_scope = entry.get('question_group_by_scope') or {}
     if by_scope:
-        if values.get('person_ids') or values.get('person_id'):
-            return by_scope.get('person', group)
-        if any(values.get(field) for field in ('category_ids', 'category_id', 'programme_ids', 'programme_id',
-                                                'rotation_type_ids', 'rotation_type_id', 'cohort_ids', 'cohort_id',
-                                                'tags', 'capability_ids')):
-            return by_scope.get('group', group)
-        return by_scope.get('group', group)
+        return by_scope.get('person' if names_people() else 'group', group)
     return group or QUESTION_GROUPS['who_where']
 
 

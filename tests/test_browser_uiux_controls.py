@@ -248,7 +248,7 @@ def test_failed_publication_rule_checks_show_a_neutral_unchecked_day(browser, li
         expect(page.locator("#schedule-view .pchip").first).to_be_visible()
         navigate(page, "schedule/year/2026-10-04?edit=none")
         day = year_day(page, "2026-10-04")
-        expect(day).to_have_attribute("aria-label", re.compile("Coverage unavailable regression, published, 1 session|published, nothing to fix$"))
+        expect(day).to_have_attribute("aria-label", re.compile("Coverage unavailable regression, published, 1 session|^4 Oct 2026, published$"))
         expect(page.locator("#main [role=alert]")).to_have_count(0)
         assert not errors, errors
     finally:

@@ -1537,8 +1537,8 @@ and a desktop window narrowed below it gets the same rule at once.
   stands wherever a filter, a quick filter, the search, *Only my duties* or a hidden group leaves somebody or something out, and counts
   from the people missing, those without a duty too where the view gives them a row; from the sessions where nobody is
   missing (`export_filtered.ts`). *Active filters* only writes the filters out. Files are passed on, a
-  draft's too, so no sheet names a tag, leave, broken rule, person or word searched for, only the kind: "Filtered by person · 12 of
-  31 people". Places, duty types and the like stand by name.
+  draft's too, so no sheet names a tag, leave, person or word searched for, only the kind: "Filtered by person · 12 of
+  31 people". Places, duty types and a session's state ("Open places", "Breaks a rule") stand by name.
   Hidden hours and weekdays count only what is then on no part of the file and shown by nothing on it: "2 sessions outside 07:00–19:00", or in a
   List and the CSV, which have no day headings, "3 sessions on Sat, Sun". Closed sessions a chosen layout leaves out are counted
   the same way: "2 closed sessions left out".

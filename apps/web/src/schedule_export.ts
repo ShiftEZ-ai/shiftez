@@ -132,12 +132,14 @@ export interface ServerExportContext{
   myPersonId:string|null;
   filteredPersonId?:string|null;
   filteredPersonName?:string;
-  shownShifts:readonly ServerExportShiftRef[];
-  myShownShifts:readonly ServerExportShiftRef[];
+  /** What the page shows; none where nobody can tell (yet), and "Shown here" is not offered then. */
+  shownShifts?:readonly ServerExportShiftRef[];
+  myShownShifts?:readonly ServerExportShiftRef[];
   /** The filters of the view by name, as every file has them (LeftOut), and all sessions of its days before them. */
   filters?:readonly string[];
   allShifts?:readonly ServerExportShiftRef[];
   screenDays:[string,string];
+  /** For a page still being drawn: the same, with what it shows, once it is. */drawn?:()=>Promise<ServerExportContext|null>;
   download?:(path:string,options?:BinaryDownloadOptions)=>Promise<BinaryDownloadResult>;
 }
 export interface ServerExportRequestOptions{
@@ -179,7 +181,7 @@ export function buildScheduleExportRequest(opts:ServerExportRequestOptions):Sche
   let range:ScheduleExportRange|undefined;
   if(opts.rangeMode==='dates'&&opts.customDates){
     range={start:opts.customDates[0],end:shiftIsoDay(opts.customDates[1],1)};
-  }else if(opts.rangeMode==='view'&&opts.screenDays){
+  }else if((opts.rangeMode==='view'||opts.what==='shown')&&opts.screenDays){
     const rawStart=opts.screenDays[0],rawEnd=shiftIsoDay(opts.screenDays[1],1);
     if(rawStart<opts.rota.ends_on&&rawEnd>opts.rota.starts_on){
       const start=rawStart<opts.rota.starts_on?opts.rota.starts_on:rawStart;
@@ -188,6 +190,11 @@ export function buildScheduleExportRequest(opts:ServerExportRequestOptions):Sche
     }else{
       range={start:rawStart,end:rawEnd};
     }
+  }
+  // What is shown is of the days shown: longer dates would name days the file has nothing of.
+  if(opts.what==='shown'&&opts.rangeMode==='dates'&&range&&opts.screenDays){
+    const start=range.start>opts.screenDays[0]?range.start:opts.screenDays[0],last=shiftIsoDay(opts.screenDays[1],1),end=range.end<last?range.end:last;
+    if(start<end)range={start,end};
   }
   if(range)body.range=range;
   if(!opts.teamRead){
@@ -1373,7 +1380,7 @@ export function exportDialog(host:ExportHost){
   const opening=paged?kept.last:openingPrint(host.kept,session.last),fresh=!opening;
   let presets:View[]=[],defaults:TableViewDefaults|undefined,presetId=opening?.id||builtIns[0].id;
   let s:Print={...(opening?.print||builtIns[0].print)},sources:ExportSource[]=[],drawn='',serial=0,closed=false;
-  const serverCtx=!paged?host.serverExport:undefined;
+  let serverCtx=!paged?host.serverExport:undefined;
   let exportFormat:ExportFormat=s.format,csvRows:CsvRows='list';
   const L=paged?undefined:host.layouts;if(!L)s.layout=null;
   const serverMode=()=>!!serverCtx&&isServerScheduleExport(exportFormat,s.layout?'list':csvRows);
@@ -1580,15 +1587,16 @@ export function exportDialog(host:ExportHost){
       }):[];
       if(rowsChoice.length)rowsChoice[1].classList.add('export-seg-2col');
       if(serverTabular){
+        const shownHere:[ServerExportWhat,string][]=serverCtx!.shownShifts?[['shown','Shown here']]:[];
         const whatOpts:[ServerExportWhat,string][]=serverCtx!.teamRead
-          ?[['rota','Whole rota'],['shown','Shown here'],...(serverCtx!.myPersonId?[['mine','My duties'] as [ServerExportWhat,string]]:[])]
-          :[['mine','My duties'],['shown','Shown here']];
+          ?[['rota','Whole rota'],...shownHere,...(serverCtx!.myPersonId?[['mine','My duties'] as [ServerExportWhat,string]]:[])]
+          :[['mine','My duties'],...shownHere];
         if(!whatOpts.some(([k])=>k===serverWhat))serverWhat=whatOpts[0][0];
         const whatSeg=segment('What',whatOpts,serverWhat,k=>{
           if(closed||saving)return;
-          serverError='';serverWhat=k as ServerExportWhat;renderServerPreview();sync();
+          serverError='';serverWhat=k as ServerExportWhat;rebuild();renderServerPreview();sync();
         });
-        const rangeSel=select('Range',[{value:'rota',label:'This rota'},{value:'view',label:'As on screen'},{value:'dates',label:'Choose dates'}],serverRange);
+        const rangeSel=select('Range',[...(serverWhat==='shown'?[]:[{value:'rota',label:'This rota'}]),{value:'view',label:'As on screen'},{value:'dates',label:'Choose dates'}],serverWhat==='shown'&&serverRange==='rota'?'view':serverRange);
         rangeSel.input.addEventListener('change',()=>{
           if(closed||saving)return;
           serverError='';serverRange=rangeSel.input.value as ServerExportRangeMode;
@@ -2160,6 +2168,8 @@ export function exportDialog(host:ExportHost){
       host.publishedSheet?button('Published sheet…',()=>{close();host.publishedSheet!();},'ghost'):'',summary,onePage,el('span',{class:'grow'}),button('Cancel',close,'secondary'),go));
     build();
     requestAnimationFrame(()=>void draw());
+    // Opened early: "Shown here" joins what is offered once the page is drawn; everything chosen meanwhile stays.
+    void serverCtx?.drawn?.().then(now=>{if(now?.shownShifts&&!closed&&!saving){serverCtx=now;rebuild();}});
     // Saved presets and defaults: a default applies only when this session has not chosen settings yet.
     if(!paged)void reload(true).catch(()=>{/* built-ins still work */});
   });

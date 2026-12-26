@@ -4,13 +4,12 @@
 import {plural,WEEKDAYS} from './dom.js';
 
 /** A filter as the line names it, and written out ("Service: Clinic A"). One that says something of a person (a tag,
- *  a leave, a broken rule, a name, a word searched for) is named by its kind alone, "by tag": files are passed on, a draft's too. */
+ *  a leave, a name, a word searched for) is named by its kind alone, "by tag": files are passed on, a draft's too. */
 export interface FilterName{text:string;full:string}
 const KIND:Record<string,string>={person_ids:'by person',tags:'by tag'},only=(kind:string):FilterName=>({text:kind,full:kind});
 /** The page's own filters (`key`: a name's field; `mentions`: whether the nameless one, of several conditions, asks for a field) and its search. */
 export function filterNames(active:readonly {name:string;value:string}[],key:(name:string)=>string|undefined,mentions:(key:string)=>boolean,search:string):FilterName[]{
   const named=active.flatMap(({name,value}):FilterName[]=>{
-    if(name==='Only'&&value!=='Open places')return [only('by status')];
     const kinds=name?[KIND[key(name)||'']].filter(Boolean):Object.keys(KIND).filter(mentions).map(k=>KIND[k]);
     return kinds.length?kinds.map(only):[{text:value,full:name?`${name}: ${value}`:value}];});
   return search?[...named,only('by search')]:named;

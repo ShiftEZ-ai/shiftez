@@ -184,6 +184,21 @@ def test_a_server_file_is_told_what_the_view_leaves_out(run):
                    None, 'by person · 1 person', '1 person', None, 'Only my duties', None, True]
 
 
+def test_a_file_of_what_is_shown_is_of_the_days_shown(run):
+    """It holds sessions of the screen's days alone, so it names no other days, whatever range is chosen."""
+    rota = {'source': {'kind': 'draft', 'id': 'ws-1', 'revision': 5}, 'name': 'Draft rota', 'starts_on': '2026-10-01', 'ends_on': '2026-11-01', 'draft': True}
+    out = run('''
+        const shown = [{id: 's-1', day: '2026-10-04', endDay: '2026-10-05'}, {id: 's-2', day: '2026-10-07', endDay: '2026-10-07'}];
+        const asked = more => {const x = exp.buildScheduleExportRequest({rota: input, format: 'xlsx', what: 'shown', rangeMode: 'rota', teamRead: true,
+            screenDays: ['2026-10-05', '2026-10-11'], shownShifts: shown, ...more}); return [x.range ? [x.range.start, x.range.end] : null, x.shift_ids ?? null];};
+        const dates = (a, b) => ({rangeMode: 'dates', customDates: [a, b]});
+        return [asked({}), asked({rangeMode: 'view'}), asked(dates('2026-10-01', '2026-10-31')), asked(dates('2026-10-06', '2026-10-31')), asked({what: 'rota', ...dates('2026-10-01', '2026-10-31')}), asked({what: 'rota'})];
+    ''', rota)
+    week = ['2026-10-05', '2026-10-12']
+    assert out == [[week, ['s-1', 's-2']], [week, ['s-1', 's-2']], [week, ['s-1', 's-2']], [['2026-10-06', '2026-10-12'], ['s-2']],
+                   [['2026-10-01', '2026-11-01'], None], [None, None]]
+
+
 def test_schedule_export_error_mapping_for_403_404_409_422_and_429(run):
     now_ms = 1_791_000_000_000  # fixed synthetic timestamp for deterministic HTTP-date delta
     out = run('''

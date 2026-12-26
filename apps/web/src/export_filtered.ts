@@ -6,14 +6,6 @@ import {plural,WEEKDAYS} from './dom.js';
 /** A filter as the line names it, and written out ("Service: Clinic A"). One that says something of a person (a tag,
  *  a leave, a name, a word searched for) is named by its kind alone, "by tag": files are passed on, a draft's too. */
 export interface FilterName{text:string;full:string}
-const KIND:Record<string,string>={person_ids:'by person',tags:'by tag'},only=(kind:string):FilterName=>({text:kind,full:kind});
-/** The page's own filters (`key`: a name's field; `mentions`: whether the nameless one, of several conditions, asks for a field) and its search. */
-export function filterNames(active:readonly {name:string;value:string}[],key:(name:string)=>string|undefined,mentions:(key:string)=>boolean,search:string):FilterName[]{
-  const named=active.flatMap(({name,value}):FilterName[]=>{
-    const kinds=name?[KIND[key(name)||'']].filter(Boolean):Object.keys(KIND).filter(mentions).map(k=>KIND[k]);
-    return kinds.length?kinds.map(only):[{text:value,full:name?`${name}: ${value}`:value}];});
-  return search?[...named,only('by search')]:named;
-}
 /** What is there before the view's filters, quick filters, search and hidden groups. The ids are only counted: they stand in no file. */
 export interface LeftOut{names:string[];/** Whether anything filters; else the sheet's own rows are not counted. */on:boolean;
   /** The sessions of the days shown, and who is on them (null: this reader is not shown everybody, so nobody is counted). */sessions:string[];people:string[]|null;

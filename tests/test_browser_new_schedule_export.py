@@ -12,7 +12,7 @@ from .test_browser import browser, close_popover, live_server, planner_tool, rea
 
 pytestmark = pytest.mark.browser
 
-STORE = "(await import(new URL('wb_schedule.js', document.querySelector('script[src*=\"app.js\"]').src).href)).openPage().store"
+STORE = "(await import(new URL('wb_schedule.js', document.querySelector('script[src*=\"start.js\"]').src).href)).openPage().store"
 TAB = f"""async () => {{const s = {STORE}; return {{id: s.meta.id, view: s.view, dirty: s.dirty, changed: !!s.meta.changed, locked: s.meta.locked,
   days: document.querySelector('#schedule-view').dataset.days, at: location.hash}};}}"""
 CHANGE = f"async part => {{const s = {STORE}; return s.change(v => Object.assign(v, part));}}"
@@ -511,7 +511,7 @@ def test_every_wide_view_is_whole_on_its_pages(browser, live_server, h):
     No view, over two weeks or a month, has a cell outside its page or inside a box that hides it."""
     from .test_browser_new_schedule_layouts import show_new
     from .test_browser_schedule import october, settled, watch
-    from .test_browser_schedule_export import open_export
+    from .test_browser_schedule_export import open_export, whole
     _, d = october(h)
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
     errors = watch(page)
@@ -529,6 +529,7 @@ def test_every_wide_view_is_whole_on_its_pages(browser, live_server, h):
             for name in ('2 weeks', 'This month'):
                 pick_range(dialog, name)
                 expect(preview.get_by_text('Drawing…', exact=True)).to_have_count(0)
+                whole(preview)
                 assert preview.locator('.export-page').evaluate_all(lost) == [], (layout, name)
                 if layout == 'coverage':
                     expect(preview.locator('.wl-cover thead .wl-cover-total').first).to_be_visible()
@@ -565,6 +566,7 @@ def test_every_file_says_how_many_are_left_out_and_never_whom_was_searched_for(b
             expect(dialog.get_by_label('Active filters', exact=True)).not_to_be_checked()
             shown = preview.locator(pages)
             expect(shown.first, name).to_be_visible()
+            expect(preview, name).not_to_have_attribute('aria-busy', 'true')
             if line:
                 expect(preview.locator('.export-filters').first, name).to_have_text('Filtered ' + line)
             expect(preview.locator('.export-filters'), name).to_have_count(shown.count() if line else 0)

@@ -1,3 +1,5 @@
+import {workspaceForm} from './openers.js';
+import {eventsCode} from './page_code.js';
 import {brand} from './brand.js';
 import {skeleton,swapWhen,sizeMounted,observeSize,SLOW_AFTER} from './loading.js';
 import {needRow,factLine,nameWords,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,unlinkedEmpty,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,moreWords,withIcon,colourOf,type Child,type BadgeTone,type Tone,needText,needCount,CAPABILITY,PUBLICATION_READERS,showDialog,departmentToday,phoneQuery} from './dom.js';
@@ -6,29 +8,30 @@ import {couldntLoad,keepFocus,closeOrphanPopover} from './dom.js';  // couldntLo
 import {rotaOutdated,statusLabel} from './dom.js';  // one rota verdict
 import {openAsOf,openFiltered} from './table_view.js';
 import {setupSteps,missingSetupWords,stepDone,setupCounts,canActOnSetup} from './setup_guide.js';
-import {workspaceForm,type Context} from './forms.js';
-import {upcoming,type DutyCalendar} from './agenda.js';
+import {type Context} from './forms.js';
+import {upcoming,upcomingPaths,type DutyCalendar} from './agenda.js';
 import {restNode,weekOf,weeksModel,weeksView,READ_DAYS} from './home_weeks.js';
 import {onSessionReset,get,command,download,sessionChanged,ApiError,pageReadSignal} from './api.js';
 import {summaryCheckWords} from './rule_check_api.js';
 import {publishedAbsenceLabel,leaveDates,leaveShown,leaveTypes} from './findings.js';
-import {fixSummaryOf,checkedAgo,couldWords} from './fix_list.js';
+import {fixSummaryOf,checkedAgo,couldWords} from './fix_facts.js';
 import type {Row} from './types.js';
 import {teamView} from './team_view.js';
 import {personPill} from './person_pill.js';
 import {todayView} from './home_today.js';
 import {personLink,personRef,personName} from './person_label.js';
 import {addDays} from './planner_logic.js';
-import {CONTENT_PAGE_SIZE,ABSENCE_REPORTER_CATEGORIES,ABSENCE_REPORT_LABEL,type PublishedOperationalAction,type DepartmentContentPage,type HomeExpiringCredentials,type HomeRotaRow,type RequestListPage} from './generated.js';
-import {canCreateRequest,factWords,requestTitle,ownRequestTitle,requestWhen,requestStageWord,isAbsenceReport,withdrawReport,withdrawRequest} from './requests.js';
+import {CONTENT_PAGE_SIZE,ABSENCE_REPORTER_CATEGORIES,ABSENCE_REPORT_LABEL,type PublishedOperationalAction,type DepartmentContentPage,type EventOccurrenceList,type HomeExpiringCredentials,type HomeRotaRow,type RequestListPage} from './generated.js';
+import {canCreateRequest,factWords,ownRequestTitle,requestStageWord,withdrawReport,withdrawRequest,title as requestTitle,when as requestWhen} from './request_words.js';
 import {reportAbsence,openAbsenceReplacement,absenceWords,absenceCategoryWord} from './published_changes_api.js';
 import {SUPERSEDED} from './planning_context.js';
-import {actsOn} from './schedule.js';  // D-162: only a rota this reader acts on shows its planner state
-import {dutyPlaceWords} from './schedule_item.js';
-import {unlinkedStaff} from './terms.js';
+import {dutyPlaceWords,sessionPlace} from './session_place.js';
+import {unlinkedStaff,isAbsenceReport} from './terms.js';
+import {actsOn} from './schedule_data.js';
 import {openAmendment} from './published_amendment.js';
 import {offerRow,offerAlertsAfterReport} from './pwa.js';
-import {freshReceiptSends,sendReceipts,type ReceiptSends} from './notifications.js';  // the one acknowledgement step
+import {type ReceiptSends} from './notifications.js';
+import {freshReceiptSends,sendReceipts} from './inbox_alerts.js';  // the one acknowledgement step
 import {clearOfflineDuties,saveOfflineDuties,offlineDutiesGeneration} from './offline_duties.js';
 import {menu,opens,type MenuItem,opensForm,formButton} from './dom.js';  // the shared menu (UX › controls S2b)
 import {whenPressEnds} from './dom.js';  // a button held down keeps its place
@@ -165,6 +168,30 @@ export function holdPlace(run:()=>void,root=homeRoot){
 }
 const link=(label:string,go:()=>void,attrs:Record<string,unknown>={})=>button(label,go,'',{class:'link-button',...attrs});
 
+/** Which of Home's shared cards this reader gets. */
+function homeParts(ctx:Context,phone:boolean){
+  const can=(...keys:string[])=>!phone&&ctx.permits(...keys);
+  return {team:can(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.CREDENTIALER,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.OPERATOR),
+    planner:can(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD),
+    // A coordinator's phone keeps Today (a short list) and Away today: who covers what now (B6, D10).
+    showToday:can(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD)||phone&&ctx.permits(CAPABILITY.COORDINATOR)};
+}
+const rotasPath=(today:string)=>'/api/home/rotas?'+new URLSearchParams({start:monthStart(today,-1),end:monthStart(today,3),limit:'100'});
+const todayPath=(today:string)=>'/api/schedule/sessions?'+new URLSearchParams({start:today,end:addDays(today,1)});
+const awayPath=(today:string)=>'/api/calendar?'+new URLSearchParams({start:today,end:addDays(today,1)});
+const NOTICES_PATH=`/api/content?page_size=${CONTENT_PAGE_SIZE}`;
+/** The weeks ahead read the calendar in pairs of windows; `from`: the first window of a pair. */
+const weekPaths=(ctx:Context,today:string,from:number)=>[from,from+1].map(n=>{const start=addDays(weekOf(today,ctx.me.organisation.week_start),n*READ_DAYS);
+  return '/api/calendar?'+new URLSearchParams({start,end:addDays(start,READ_DAYS),person_id:ctx.me.person_id!});});
+/** The reads this reader's Home starts with, most important first. None needs the shared lists, so app.ts asks for them
+ *  beside those at start-up (api.ts readPageAhead). */
+export function homeReads(ctx:Context,phone:boolean,allowed:(page:string)=>boolean):string[]{
+  const today=departmentToday(),{team,planner,showToday}=homeParts(ctx,phone),person=ctx.me.person_id,wide=!team&&!phone&&!phoneQuery.matches;
+  const duties=!person||!allowed('schedule')?[]:wide?[upcomingPaths(person,today)[0],...weekPaths(ctx,today,0),'/api/publications']:upcomingPaths(person,today);
+  return ['/api/home',...duties,...planner?[rotasPath(today)]:[],
+    ...showToday?[todayPath(today),awayPath(today)]:[],NOTICES_PATH];
+}
+
 /** Home: what needs you, the rota months,
  *  today by clinic, your next duties, who is away and the department's notices. Counts come from GET /api/home
  *  (role-scoped COUNT/LIMIT reads); every other section reads one bounded window and loads, fails and retries alone. */
@@ -177,11 +204,7 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
     .then(d=>d,(e:Error)=>e);
   const today=departmentToday();
   const phone=hooks.phone;
-  const team=!phone&&can(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.CREDENTIALER,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.OPERATOR);
-  const planner=!phone&&can(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD);
-  const glance=!phone&&can(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD);
-  // A coordinator's phone keeps Today (a short list) and Away today: who covers what now (B6, D10).
-  const showToday=glance||phone&&can(CAPABILITY.COORDINATOR);
+  const {team,planner,showToday}=homeParts(ctx,phone);
 
   // One primary action: a coordinator starts a rota; anyone who asks for time off starts a request.
   const primary=!phone&&can(CAPABILITY.COORDINATOR)?withIcon(formButton('New rota',()=>workspaceForm(ctx),'primary'),'plus')
@@ -239,7 +262,7 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
   // A notice to acknowledge is work for the reader: Needs you lists it too (H-18).
   // With nothing else beside it, all this joins the main column: never an empty column.
   const beside=!!side.querySelector('.panel');if(!beside)main.append(...side.children);
-  (beside?side:main).append(noticesCard(pending=>needs.notices(pending),()=>!!hooks.shown?.querySelector('.home-notice-list[data-all]')));
+  (beside?side:main).append(eventsCard(ctx,today),noticesCard(pending=>needs.notices(pending),()=>!!hooks.shown?.querySelector('.home-notice-list[data-all]')));
 
   const parts=[main,side].filter(p=>p.querySelector('.panel'));
   target.append(parts.length>1?el('div',{class:'home-grid'},...parts,weeks):parts[0]||empty('Nothing here yet','Your department has nothing for you today.',null,'grid'),status);
@@ -574,7 +597,7 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
   const first=monthStart(today,-1),after=monthStart(today,3);
   let rotas:Row[]|null=null,reviewIds=new Set<string>(),reviewRows:ReviewRota[]=[],reviewKey='',drawnKey='';
   const node=card('rota','Rota',async()=>{
-    rotas=(await get<{workspaces:Row[]}>('/api/home/rotas?'+new URLSearchParams({start:first,end:after,limit:'100'}))).workspaces;
+    rotas=(await get<{workspaces:Row[]}>(rotasPath(today))).workspaces;
     return draw(rotas);
   },'',body=>{if(rotas&&drawnKey!==reviewKey){body.replaceChildren(...draw(rotas));sizeMounted();}});
   const openMonth=(id:string,month:string,proposal='')=>()=>{ctx.setWorkspace(id);
@@ -633,8 +656,9 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
         for(const [a,b] of ranges)barFills.push(key.mark(fill(at(a),`${((Date.parse(b)-Date.parse(a))/864e5+1)/length*100}%`,'published'),'published','lg-rota-published','Published',1));
       }else if(shownRota){
         if(isDraft){
-          if(pct===null)barFills.push(key.mark(fill('0%','100%','draft unknown'),'draft-unknown','lg-rota-draft-unknown','Draft (fill unknown)',3));
-          else if(pct>0)barFills.push(key.mark(fill('0%',`${pct}%`,'draft'),'draft','lg-rota-draft','Draft',2));
+          const emptyDraft=shownRota.health?.fresh&&shownRota.health.summary?.session_count===0;
+          if(pct===null&&!emptyDraft)barFills.push(key.mark(fill('0%','100%','draft unknown'),'draft-unknown','lg-rota-draft-unknown','Draft (fill unknown)',3));
+          else if(pct!==null&&pct>0)barFills.push(key.mark(fill('0%',`${pct}%`,'draft'),'draft','lg-rota-draft','Draft',2));
         }else{
           const fromDay=shownRota.starts_on>start?shownRota.starts_on:start,toDay=shownRota.ends_on<end?shownRota.ends_on:end;
           if(outdatedOf(shownRota))barFills.push(key.mark(fill(at(fromDay),span(fromDay,toDay),'outdated'),'outdated','lg-rota-outdated',statusLabel('outdated'),5));
@@ -714,10 +738,10 @@ function todayCard(ctx:Context,hooks:HomeHooks){
   return card('today','Today',async()=>{
     // The department's day when it is read: a page left open reads the next one, also when midnight passes under the read.
     let today:string,data:Row;
-    do{today=departmentToday();data=await get<Row>('/api/schedule/sessions?'+new URLSearchParams({start:today,end:addDays(today,1)}));}while(today!==departmentToday());
+    do{today=departmentToday();data=await get<Row>(todayPath(today));}while(today!==departmentToday());
     return todayView(data,today,ctx.me.organisation.timezone,ctx.navigate,hooks.phone,{hold:run=>whenFree(()=>holdPlace(run)),
       all:!!hooks.shown?.querySelector('.home-strip[data-all]')});
-  },hooks.phone?'':link('Open in Schedule →',()=>ctx.navigate(`schedule/day/${departmentToday()}`)));
+  },hooks.phone?'':link('Open in Schedule',()=>ctx.navigate(`schedule/day/${departmentToday()}`)));
 }
 
 // ---- My next duties (Coming up) and the staff hero ----
@@ -789,8 +813,7 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean,today:string,wide:
  *  the next duty's card names. A duty after the weeks is named under them, looked for as far as that card looks (107 days). */
 async function readWeeks(ctx:Context,today:string,card:Promise<Row|undefined>):Promise<Node[]>{
   const zone=ctx.me.organisation.timezone,start=weekOf(today,ctx.me.organisation.week_start);
-  const read=(from:string)=>get<DutyCalendar>('/api/calendar?'+new URLSearchParams({start:from,end:addDays(from,READ_DAYS),person_id:ctx.me.person_id!}));
-  const windows=(from:number)=>Promise.all([from,from+1].map(n=>read(addDays(start,n*READ_DAYS))));
+  const windows=(from:number)=>Promise.all(weekPaths(ctx,today,from).map(path=>get<DutyCalendar>(path)));
   const [near,{publications},next]=await Promise.all([windows(0),get<{publications:Row[]}>('/api/publications'),card]);
   // One that runs over the seam between two reads is in both.
   const model=(calendars:DutyCalendar[])=>weeksModel([...new Map(calendars.flatMap(c=>c.events).filter(e=>e.person_id===ctx.me.person_id).map(e=>[JSON.stringify([e.kind,e.source_id,e.id]),e])).values()],
@@ -992,7 +1015,7 @@ function cantMakeIt(ctx:Context,e:Row,span:string,clinic:string){
 function awayToday(ctx:Context,today:string){
   const zone=ctx.me.organisation.timezone;
   return card('away','Away today',async aside=>{
-    const data=await get<Row>('/api/calendar?'+new URLSearchParams({start:today,end:addDays(today,1)}));
+    const data=await get<Row>(awayPath(today));
     const names=new Map((data.people as Row[]).map(p=>[p.id,p.display_name] as [string,string]));
     const seen=new Map<string,Row>();
     for(const e of data.events as Row[])if(e.counts_as_unavailable!==false&&e.kind!=='duty'&&!(e.kind==='rotation'&&e.state==='Assignable')&&!seen.has(e.person_id))seen.set(e.person_id,e);
@@ -1060,7 +1083,7 @@ const openNotices=new Set<string>();
 onSessionReset(()=>openNotices.clear());
 /** A notice's text with its line breaks: the first lines, and "More" when there is more. Its links are reached by keyboard
  *  too, so one that is still hidden opens the text. */
-function noticeBody(item:Row):{text:HTMLElement;more:HTMLElement}{
+function noticeBody(item:{id:string;name?:string;description?:unknown}):{text:HTMLElement;more:HTMLElement}{
   const id=`notice-${item.id}`,text=el('p',{class:'home-notice-text',id},...noticeText(String(item.description).trim()));
   const more=button('More',()=>show(!openNotices.has(id)),'secondary small',{class:'button secondary small home-notice-more','aria-controls':id,hidden:true});
   const show=(open:boolean)=>{if(open)openNotices.add(id);else openNotices.delete(id);text.classList.toggle('folded',!open);
@@ -1087,13 +1110,25 @@ function acknowledgeNotice(item:Row,after=()=>{}){
   return b;
 }
 
+/** How far ahead Home looks for them. */
+const EVENT_DAYS=60;
+/** Department events this person is asked to: drawn only once there are some, like the notices. */
+function eventsCard(ctx:Context,today:string){
+  const node:HTMLElement=card('events','Events',async()=>{
+    const rows=(await get<EventOccurrenceList>(`/api/events/occurrences?starts_on=${today}&ends_on=${addDays(today,EVENT_DAYS)}&mine=true`,{fresh:true})).occurrences;
+    node.hidden=!rows.length;if(!rows.length)return [];
+    return (await eventsCode.load()).eventList(rows,ctx.me.organisation.timezone,noticeBody);  // loaded only when there is one to show
+  });
+  node.hidden=true;
+  return node;
+}
 /** The department's notices for this person: drawn only once there are some (no skeleton for an optional card, H-11),
  *  an error with Retry when they could not load. Those still waiting for this reader's acknowledgement are handed to
  *  Needs you (`pending`). */
 function noticesCard(pending:(rows:Row[])=>void,unfolded=()=>false){
   const node:HTMLElement=card('notices','Notices',async()=>{
     // One page of the server's largest size: Home shows four, but every pending acknowledgement and "Show all" need the rest.
-    const items=(await get<DepartmentContentPage>(`/api/content?page_size=${CONTENT_PAGE_SIZE}`)).items;
+    const items=(await get<DepartmentContentPage>(NOTICES_PATH)).items;
     node.hidden=!items.length;
     const waiting=()=>pending(items.filter(item=>item.acknowledgement_required&&!item.receipt?.acknowledged_at));waiting();
     // Notices that must be acknowledged come first (the API orders them); the badge says which ask for it (H-17).

@@ -43,12 +43,14 @@ export interface LayoutsInput{
 const CARD_WORDS=new Set<PropKey>([...ITEM_DRAWS.card].filter(k=>!['label','time','lead','overtime','supervisor','open','rule'].includes(k)));
 /** "Heart failure": HF, "Room 12": R12. */
 export const shortMark=(name:string)=>{const words=name.match(/[\p{L}]+|\d+/gu)||[];return words.length===1?words[0].slice(0,2):words.slice(0,3).map(w=>/\d/.test(w)?w:w[0].toUpperCase()).join('').slice(0,3);};
+/** A value of the person dimension is that person; an open place ('') is nobody. */
+const personOf=(dim:WbDim,key:string)=>dim==='person'&&key?{person:key}:{};
 export function boardOf(i:LayoutsInput):LayoutBoard{
   const {view:v,dims}=i,people=new Map((i.ctx.catalogues.people||[]).map(p=>[String(p.id),p])),names=new Map<string,string>();
   // Two people whose short names are the same say more of them, as the grid does.
   const said=i.name===displayName?(i.paper?paperLabels:distinctNames)(i.sessions.flatMap(s=>(s.participants as Row[]).map(p=>people.get(String(p.person_id))))):i.name;
   // A value without an icon of its own is told apart by its initials: the same icon on every row would say nothing.
-  const shown=(dim:WbDim,key:string):Shown=>{const icon=dims.icon(dim,key),name=dims.name(dim,key);return {key,name,hue:dims.hue(dim,key),icon:()=>icon&&(icon!==wbDim(dim).icon||dim==='part')?wbIcon(icon,12):icon?el('span',{class:'wl-code'},shortMark(name)):null};};
+  const shown=(dim:WbDim,key:string):Shown=>{const icon=dims.icon(dim,key),name=dims.name(dim,key);return {key,name,hue:dims.hue(dim,key),icon:()=>icon&&(icon!==wbDim(dim).icon||dim==='part')?wbIcon(icon,12):icon?el('span',{class:'wl-code'},shortMark(name)):null,...personOf(dim,key)};};
   const duties=new Map<string,Shown>(),wishes=new Map<string,number>();
   for(const w of i.data.wishes||[])for(let d=String(w.first_day);d<=String(w.last_day);d=addDays(d,1))wishes.set(d,(wishes.get(d)||0)+1);
   const shows=new Map(propertiesOf(v.props,v.layout==='month'?'pill':v.layout==='hours'?'bar':'card').map(p=>[p.key,!!p.on]));
@@ -111,11 +113,11 @@ export function drawLayout(host:HTMLElement,given:LayoutsInput):Drawn{
   let columns:CoverColumn[],columnOf:(s:Row)=>string;
   if(by==='day'){columns=dayColumns(b);columnOf=s=>factsOf(b).of(s).day;}
   else if(isTime(by)){const buckets=bucketsOf([...i.days],by,b.weekStart,i.zone,i.today);columns=buckets.list.map(c=>({key:c.key,head:c.head,sub:c.sub,label:c.label}));columnOf=s=>buckets.of(factsOf(b).of(s).day);}
-  else{const dim=by as WbDim;columns=dims.ordered(dim,new Set(i.sessions.flatMap(s=>dims.sessionKeys(dim,s)))).map(k=>({key:k,head:dims.name(dim,k),label:dims.name(dim,k)}));columnOf=s=>dims.keys(dim,s)[0];}
+  else{const dim=by as WbDim;columns=dims.ordered(dim,new Set(i.sessions.flatMap(s=>dims.sessionKeys(dim,s)))).map(k=>({key:k,head:dims.name(dim,k),label:dims.name(dim,k),...personOf(dim,k)}));columnOf=s=>dims.keys(dim,s)[0];}
   if(v.layout==='board'){
     const dim=isTime(by as string)||by==='day'?null:by as WbDim,put=new Map<string,Row[]>();
     for(const s of i.sessions){const k=columnOf(s),l=put.get(k);if(l)l.push(s);else put.set(k,[s]);}
-    const shown=(c:CoverColumn):Shown=>{const icon=dim&&dims.icon(dim,c.key);return {key:c.key,name:c.label,hue:dim?dims.hue(dim,c.key):'slate',icon:()=>icon?wbIcon(icon,12):null};};
+    const shown=(c:CoverColumn):Shown=>{const icon=dim&&dims.icon(dim,c.key);return {key:c.key,name:c.label,hue:dim?dims.hue(dim,c.key):'slate',icon:()=>icon?wbIcon(icon,12):null,person:c.person};};
     const props=v.props?.length?propertiesOf(v.props,'card'):null;
     boardLayout(host,b,{still:i.paper,written:props?s=>itemWords(itemParts(b.ctx,s,'',b.zone,props,{only:CARD_WORDS})).join(' · '):undefined,compare:v.sort.length?dims.compare:undefined,columns:by==='status'?undefined:columns.filter(c=>put.has(c.key)).map(c=>({shown:shown(c),sessions:put.get(c.key)!}))});return {};}
   // A group is kept by its name, as the Week and People grids keep it: closed in one, it can be opened in the other.

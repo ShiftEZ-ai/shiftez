@@ -118,7 +118,7 @@ def test_a_filter_on_a_person_or_a_tag_and_a_search_are_named_by_their_kind_alon
         return input.map(([active, asked, search]) => filterNames(active.map(([name, value]) => ({name, value})), n => keys[n], k => asked.includes(k), search).map(n => [n.text, n.full]));"""
     cases = [([['Service', 'Clinic A'], ['Only', 'Open places']], [], ''), ([['Person', 'Second Demo'], ['Tag', 'on probation']], [], 'Third Demo'),
              ([['Only', 'Breaks a rule']], [], ''), ([['', 'Clinic A or Second Demo or on probation']], ['person_ids', 'tags'], ''), ([['', 'Clinic A or Clinic B']], [], '')]
-    assert run(client_modules, code, cases, filterNames='export_filtered') == [
+    assert run(client_modules, code, cases, filterNames='export_data') == [
         [['Clinic A', 'Service: Clinic A'], ['Open places', 'Only: Open places']], [['by person'] * 2, ['by tag'] * 2, ['by search'] * 2],
         [['Breaks a rule', 'Only: Breaks a rule']], [['by person'] * 2, ['by tag'] * 2], [['Clinic A or Clinic B'] * 2]]
     lines = run(client_modules, 'return input.map(filteredLine);', ['by person · 12 of 31 people', 'Clinic A · by tag · 2 of 3 people'], filteredLine='export_filtered')

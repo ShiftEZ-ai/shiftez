@@ -2,7 +2,8 @@ import {get,command,request,ApiError,rotaMeta,sessionChanged,sessionKey,onSessio
 import {weekdayOptions,el,button,note,select,area,check,showDialog,table,notify,field,formDialog,multi,toLocal,icon,plural,spanLabel,bidi,holdAfterPress} from './dom.js';
 import type {Row} from './types.js';
 import {conditionBuilder,scopeAsConditions} from './conditions.js';
-import {ruleConditionFields,safetyRule,type Context} from './forms.js';
+import {type Context} from './forms.js';
+import {ruleConditionFields,safetyRule} from './form_facts.js';
 import {candidateReview,diagnosticContext} from './candidate_review.js';
 import {clock,skeleton} from './loading.js';
 import {waitingWord,checkStoppedWords,checkEndedStopped,CHECK_AGAIN,USE_CHECKS,proposalProtection} from './rule_check_api.js';

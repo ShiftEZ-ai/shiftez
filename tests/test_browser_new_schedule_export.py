@@ -1,5 +1,6 @@
 """Print or export from the new Schedule (`?look=new`): the pages are of the days, filters and view chosen in the dialog,
 from any tab, and the open tab keeps its view, its unsaved changes, its lock and its days."""
+from datetime import timedelta
 import re
 
 import pytest
@@ -61,7 +62,7 @@ def test_an_export_from_any_tab_has_the_days_and_filters_shown_and_leaves_the_ta
         dialog, preview = open_export(page)
         expect(preview.locator('.export-title').first).to_have_text('Needs cover')
         dialog.get_by_label('Active filters', exact=True).check()
-        expect(preview.locator('.export-filters').first).to_have_text('Filtered: Quick filter: Open places or Breaks a rule')
+        expect(preview.locator('.export-filters').first).to_have_text('Filtered: Quick filter: Open places or Breaks a rule · 1 of 2 sessions')
         text = as_data(dialog, 'As in the list')
         expect(text).to_contain_text('15 Oct')
         week = text.inner_text()
@@ -370,6 +371,48 @@ def test_a_data_file_has_one_line_for_each_session_whatever_the_groups(browser, 
         context.close()
 
 
+def test_a_sheet_of_a_draft_whose_new_check_has_not_answered_counts_no_places(browser, live_server, h):
+    """Its heading says "Check out of date" and no sheet or file gives a number of places; from the new check they are back."""
+    from .test_be18_command_latency import edit, worker_up
+    from .test_browser_new_schedule_layouts import show_new
+    from .test_browser_schedule import october
+    from .test_browser_schedule_export import open_export
+    _, d = october(h)
+    shift = next(s for s in h.detail(d)['shifts'] if s['participants'])
+    worker_up(h)
+    d = edit(h, d, shift, [])['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    old, places = 'Check out of date', re.compile(r'\d ?/ ?\d')
+
+    def sheets():
+        dialog, preview = open_export(page)
+        body = preview.locator('.export-body').first
+        dialog.get_by_role('radiogroup', name='Layout', exact=True).get_by_role('radio', name='Services by day', exact=True).click()
+        expect(preview.locator('.xl-table').first).to_be_visible()
+        yield preview, body
+        dialog.get_by_role('radiogroup', name='Layout', exact=True).get_by_role('radio', name='As on screen', exact=True).click()
+        expect(preview.locator('.xl-table')).to_have_count(0)
+        expect(body).to_be_visible()
+        yield preview, body
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+        expect(dialog).to_have_count(0)
+
+    try:
+        show_new(page, f"schedule/week/2026-10-14?edit={d['id']}&look=new")
+        for preview, body in sheets():
+            expect(preview.locator('.export-page').first).to_contain_text(old)
+            expect(body).not_to_contain_text(places)
+            expect(body).not_to_contain_text('Covered')
+        h.lifecycle(h.detail(d)['workspace'], 'validate')
+        page.reload()
+        show_new(page, f"schedule/week/2026-10-14?edit={d['id']}&look=new")
+        for preview, body in sheets():
+            expect(preview.locator('.export-page').first).not_to_contain_text(old)
+            expect(body).to_contain_text(places)
+    finally:
+        context.close()
+
+
 def test_the_sheets_are_offered_from_the_new_schedule_and_keep_its_filters(browser, live_server, h):
     """Print or export's own sheets draw the sessions the tab shows, and no other; "As on screen" is the new Schedule's drawing,
     in the web page as on paper."""
@@ -405,6 +448,167 @@ def test_the_sheets_are_offered_from_the_new_schedule_and_keep_its_filters(brows
         expect(preview.locator('.wl-hours-body').first).to_be_visible()
         dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Web page (HTML)', exact=True).click()
         expect(preview.locator('.xl-web .wl-hours-body').first).to_be_visible()
+        assert not errors, errors
+    finally:
+        context.close()
+
+
+def test_published_paper_names_who_is_absent_and_nobody_who_does_not_count(browser, live_server, h):
+    """One of two people on a published duty loses the clinic's eligibility, and another goes on leave. On screen the new
+    Schedule marks both; on paper, which may hang on a wall, each of its views says how many do not count and never who, and
+    Coverage, which has only figures, writes who is absent."""
+    from .test_browser_export_supervisors import transaction, m
+    from .test_browser_new_schedule_layouts import show_new
+    from .test_browser_published_changes import published
+    from .test_browser_schedule import settled, watch
+    from .test_browser_schedule_export import open_export
+    day, later = published(h)
+    first, _, third = h.seed['people']
+    with transaction(h.app.state.engine) as db:
+        row = db.query(m.Eligibility).filter_by(department_id=h.seed['department_id'], person_id=first, service_id=h.seed['services'][0]).one()
+        target, revision = row.id, row.revision
+    h.command('credentialer', 'eligibility.end', {'ends_on': day.isoformat(), 'reason': 'Authorisation ends before the duty'}, target, revision)
+    h.command('coordinator', 'availability.record', {'person_id': third, 'kind': 'recorded_leave', 'start': f'{later.isoformat()}T00:00:00+02:00',
+                                                     'end': f'{later.isoformat()}T23:00:00+02:00', 'private_reason': 'Approved leave'})
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    errors = watch(page)
+    try:
+        show_new(page, f'schedule/week/{day.isoformat()}?edit=none&look=new')
+        for layout in ('coverage', 'board', 'hours', 'month', 'list', 'grid', 'people'):
+            page.evaluate(CHANGE, {'layout': layout})
+            settled(page)
+            dialog, preview = open_export(page)
+            pick_range(dialog, '2 weeks')
+            body = preview.locator('.export-body').first
+            if layout != 'people':  # each person's own row: a number beside it would be about them
+                expect(body.get_by_text('1 not counted', exact=True).first, layout).to_be_visible()
+            expect(preview.locator('.wl-breaks, .pchip .iss-mark, .pg-chip .iss-mark, .mx-item .iss-mark'), layout).to_have_count(0)
+            expect(preview, layout).not_to_contain_text('NC')
+            if layout == 'coverage':
+                expect(preview.locator('.wl-cell-absent')).to_have_text(re.compile(r'^\S.* absent$'))
+            page.keyboard.press('Escape')
+            expect(dialog).to_have_count(0)
+        assert not errors, errors
+    finally:
+        context.close()
+
+
+def test_every_wide_view_is_whole_on_its_pages(browser, live_server, h):
+    """Coverage scrolls on screen; on paper its last days and its Total were cut off while the dialog said one page (#4945).
+    No view, over two weeks or a month, has a cell outside its page or inside a box that hides it."""
+    from .test_browser_new_schedule_layouts import show_new
+    from .test_browser_schedule import october, settled, watch
+    from .test_browser_schedule_export import open_export
+    _, d = october(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    errors = watch(page)
+    lost = """pages => pages.flatMap((p, at) => { const paper = p.getBoundingClientRect();
+        return [...p.querySelectorAll('th,td,[role=columnheader],[role=gridcell],[role=cell],.wl-day,.wl-session')].filter(n => { const r = n.getBoundingClientRect(); if (!r.width || n.closest('.sr-only')) return false;
+            if (r.right > paper.right + 1 || r.left < paper.left - 1) return true;
+            for (let q = n.parentElement; q && q !== p; q = q.parentElement) if (getComputedStyle(q).overflowX !== 'visible' && r.right > q.getBoundingClientRect().right + 1) return true;
+            return false; }).map(n => [at, n.className, n.textContent.slice(0, 40)]); }).slice(0, 5)"""
+    try:
+        show_new(page, f"schedule/week/2026-10-05?edit={d['id']}&look=new")
+        for layout in ('coverage', 'board', 'hours', 'month', 'list', 'grid', 'people'):
+            page.evaluate(CHANGE, {'layout': layout})
+            settled(page)
+            dialog, preview = open_export(page)
+            for name in ('2 weeks', 'This month'):
+                pick_range(dialog, name)
+                expect(preview.get_by_text('Drawing…', exact=True)).to_have_count(0)
+                assert preview.locator('.export-page').evaluate_all(lost) == [], (layout, name)
+                if layout == 'coverage':
+                    expect(preview.locator('.wl-cover thead .wl-cover-total').first).to_be_visible()
+                    days = preview.locator('.wl-cover thead').first.locator('.wl-dh').count()
+                    assert days == (14 if name == '2 weeks' else 31), days
+            page.keyboard.press('Escape')
+            expect(dialog).to_have_count(0)
+        assert not errors, errors
+    finally:
+        context.close()
+
+
+def test_every_file_says_who_is_left_out_and_a_published_one_never_by_whom(browser, live_server, h):
+    """A search keeps one of three people. Print, picture, web page and data say so with *Active filters* off, on every page;
+    a published sheet has the count alone, a draft the word searched for too, and a whole one no such line."""
+    from .test_browser_export_supervisors import transaction, m
+    from .test_browser_new_schedule_layouts import show_new
+    from .test_browser_published_changes import published
+    from .test_browser_schedule import settled, watch
+    from .test_browser_schedule_export import open_export
+    _, later = published(h)
+    with transaction(h.app.state.engine) as db:
+        third = db.get(m.Person, h.seed['people'][2]).display_name
+    draft = h.workspace('Own draft', later.isoformat(), (later + timedelta(days=7)).isoformat())
+    draft = h.shift(draft, start=f'{later.isoformat()}T13:00:00+02:00', end=f'{later.isoformat()}T16:00:00+02:00', people=[h.seed['people'][2]])['workspace']
+    draft = h.shift(draft, start=f'{later.isoformat()}T17:00:00+02:00', end=f'{later.isoformat()}T19:00:00+02:00', people=[h.seed['people'][0]])['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    errors = watch(page)
+
+    def files(dialog, preview, line):
+        """Each format's preview has `line`, or with '' no such line."""
+        for name, pages in (('Print / PDF', '.export-page'), ('Image (PNG)', '.export-page'), ('Web page (HTML)', '.xl-web')):
+            dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name=name, exact=True).click()
+            expect(dialog.get_by_label('Active filters', exact=True)).not_to_be_checked()
+            shown = preview.locator(pages)
+            expect(shown.first, name).to_be_visible()
+            if line:
+                expect(preview.locator('.export-filters').first, name).to_have_text('Filtered: ' + line)
+            expect(preview.locator('.export-filters'), name).to_have_count(shown.count() if line else 0)
+        # A machine reads the data: its columns stay the same, and the window says what is left out.
+        rows, said = as_data(dialog, 'As in the list').inner_text().split('\n'), dialog.locator('#export-summary')
+        assert 'Filtered' not in rows[0], rows
+        expect(said).to_have_text(re.compile(f' · Filtered: {re.escape(line)}$' if line else r'^\d+ rows? · (?!.*Filtered)'))
+
+    try:
+        for route, line in (('none', '1 of 3 people'), (draft['id'], f'“{third}” · 1 of 2 people')):
+            show_new(page, f'schedule/week/{later.isoformat()}?edit={route}&look=new')
+            for search in ('', third):
+                page.evaluate(CHANGE, {'layout': 'grid', 'range': '2weeks', 'search': search})
+                settled(page)
+                dialog, preview = open_export(page)
+                files(dialog, preview, search and line)
+                # The next one opens with the format last chosen.
+                dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Print / PDF', exact=True).click()
+                expect(preview.locator('.export-page').first).to_be_visible()
+                page.keyboard.press('Escape')
+                expect(dialog).to_have_count(0)
+        assert not errors, errors
+    finally:
+        context.close()
+
+
+def test_a_session_outside_the_hours_or_days_shown_is_counted_where_the_sheet_does_not_tell(browser, live_server, h):
+    """A Day tab from 7 to 12 leaves an afternoon out: its page says so, and the data, which has it, does not. A List without
+    one weekday says how many sessions that takes away; a Week, whose headings lack the day, does not."""
+    from .test_browser_new_schedule_layouts import show_new
+    from .test_browser_published_changes import published
+    from .test_browser_schedule import settled, watch
+    from .test_browser_schedule_export import open_export
+    day, later = published(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    errors = watch(page)
+    away = later.weekday()
+    cases = (({'layout': 'hours', 'range': 'day', 'window': {'start': '07:00', 'end': '12:00'}}, '1 session outside 07:00–12:00', ''),
+             ({'layout': 'hours', 'range': 'day', 'window': {'start': '07:00', 'end': '14:00'}}, '', ''),
+             ({'layout': 'list', 'range': '2weeks', 'weekdays': [d for d in range(7) if d != away]}, *[f'1 session on {later:%a}'] * 2),
+             ({'layout': 'grid', 'range': '2weeks', 'weekdays': [d for d in range(7) if d != away]}, '', f'1 session on {later:%a}'))
+    try:
+        show_new(page, f'schedule/week/{day.isoformat()}?edit=none&look=new')
+        for part, sheet, data in cases:
+            page.evaluate(CHANGE, {'window': None, 'weekdays': None, **part})
+            settled(page)
+            dialog, preview = open_export(page)
+            if sheet:
+                expect(preview.locator('.export-filters').first).to_have_text('Filtered: ' + sheet)
+            else:
+                expect(preview.locator('.export-filters')).to_have_count(0)
+            assert 'Filtered' not in as_data(dialog, 'As in the list').inner_text().split('\n')[0]
+            expect(dialog.locator('#export-summary')).to_have_text(re.compile(f' · Filtered: {re.escape(data)}$' if data else r'^\d+ rows? · (?!.*Filtered)'))
+            dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Print / PDF', exact=True).click()
+            expect(preview.locator('.export-page').first).to_be_visible()
+            page.keyboard.press('Escape')
+            expect(dialog).to_have_count(0)
         assert not errors, errors
     finally:
         context.close()

@@ -115,6 +115,16 @@ The question for every screen: **can a planner tell in ten seconds what to do ne
   (`Tone`: ok, warn, err, info, draft, neutral; `badge()` accepts nothing else, a duty hue aside); a record's state goes
   through `statusBadge`, never a state name or a synonym as a class. `badge()` builds every badge (an icon, a tip, a
   button that opens something); nothing else writes `class:'badge …'` (`tests/test_web_ssot_guards.py`).
+- **A session changed since the last check never looks fine**: until the new check answers, every layout, panel, card and
+  page of paper shows the clock (`waitMark`, "Checking") and none of the old result; beside it only the places still open
+  after the change, which the server counts at the save (`counted_shift_ids`), never "full". A total leaves the rest out
+  and says so ("12 open · 2 being checked"); no action comes from an old result. A check that ended without an answer
+  keeps the clock ("Not checked since the last change") and shows again what was wrong, never what was fine. Read a check
+  only through `findingsNow`, `coverageNow`, `outOfDate` (`planner_logic.ts`) and `coverOf`: `tests/test_client_old_check.py`
+  draws every layout and finds every reader.
+- **A "+N" is never quieter than what it hides**: it carries the worst mark of the people or sessions behind it with the
+  count, the clock of a check under way, and their words in its name; a press on the mark lists them (`carryIssues`;
+  the Schedule's own layouts: `markMore`). `tests/test_client_more_marks.py` draws every one.
 - Words: the Fix list's two levels have one map (`SEVERITY_WORDS` in `issue_marker.ts`: Must fix, Could improve) and a
   rule's strength one wording (`levelWords`: Mandatory, Advisory · high, Strength varies · <the levels>, Strength
   couldn’t be read); "open places", "Fix list" and "session" are the
@@ -272,7 +282,7 @@ is empty unless a draft or an amendment has something to say, then it says that 
 With nothing else for the side column, Notices joins the main column, so no column stands empty.
 On a desktop staff Home's **Coming up** is a calendar under the next duty (`home_weeks.ts`), so the same duties are never listed twice: this week and the four after it, from the organisation's first weekday, their own duties and time
 away on their days, and one line for the first duty after them ("Next after this: Tue 10 Nov", never the one the card above names), from two reads of their own calendar (31 days each, the most the server gives; two more, as far as that card looks, when nothing was found and a published rota goes on) and the published rotas; a duty, pressed on any of its days, opens a menu: Offer swap, Can’t make it, Open in Schedule (never Add to calendar, which is for all duties; a duty over or already reported opens there at once). A day no published rota covers for them is hatched, with a key entry, never shown as free; grey is a past day, nothing else, also under the pointer.
-Needs you then stands beside both. Rooms that already carry the clinic's name say it for both ("Eye clinic rooms", `dutyPlaceWords`). Rest is a gap in the list; only a short rest is put in words ("Short rest · 11 h before · 40 h after"; "Short rest · 11 h" on the calendar), and a screen reader hears every one, days in a row too (`restWords`). What is short is the server's `tight_turnaround` alone.
+By the room it has, not the window's (a side panel takes some): Needs you stands beside both from 1160 px of page, below that the calendar takes the whole width, and a card with less than 100 px a day, where a duty's time would break, shows the same duties and time away as a list (a night with both its ends, time away with its last day; no hatch, as no empty day is drawn). Rooms that already carry the clinic's name say it for both ("Eye clinic rooms", `dutyPlaceWords`). Rest is a gap in the list; only a short rest is put in words ("Short rest · 11 h before · 40 h after"; "Short rest · 11 h" on the calendar), and a screen reader hears every one, days in a row too (`restWords`). What is short is the server's `tight_turnaround` alone.
 **Insights**: each tab leads with its answer in one short headline, worked out only from figures the tab already shows; the picture says the rest and a caveat is one help tip away. **Fairness** answers in this order: is it fair, who carries too much or
 too little, by how much, what to do. The first card is the department's own goal most people are outside of (`goalVerdict`, `goalDots`): a headline ("24 of 45 over the limit"), a dot per person over the allowed range with the equal share and **what the goal
 allows** written at their lines (the server's limits, never the share alone: they differ), then who is over or under (top five, **All N** docks the rest), with the
@@ -472,7 +482,8 @@ and a desktop window narrowed below it gets the same rule at once.
   rota** is its own dock: the check's targets, saved target adjustments with their reasons, Adjust workload target.
 - **The selection panel**: on the
   Schedule, a day, row, group, person or any cell selects (Ctrl/⌘/Shift + click or Shift + Enter adds, Esc clears),
-  shown with the accent ring; the rules panel follows it: one-line identity, then tabs Details (person card, a cell's
+  shown with the accent ring (in the new look a plain press on a person's name opens their details, and chooses them once
+  the rules panel is open); the rules panel follows it: one-line identity, then tabs Details (person card, a cell's
   sessions) or Summary, Rules (This selection | All rules; Change for this rota; Make it the department default…, a
   waiting proposal shown as Proposed), Issues (the one issue list) and a person's Duties. A single session or a person
   on one keeps the session panel (the staffing tool), with the same rule rows.
@@ -1277,8 +1288,10 @@ and a desktop window narrowed below it gets the same rule at once.
   names the step that happens. The sidebar logo is the link Home.
 - **People × Days › Rotations** (Layers, on by default, saved with the view): a day with no duty and no leave names the person's rotation by its type's short name, muted and centred, with no chip or edge mark (a long name ends in …; tip and accessible name "Rotation · name"); protected time is an outlined, unfilled PT chip on any day, under that day's duties, or beside them with Same for every row (Row height below; tip and accessible name "Protected time · reason"). Both come from the person timeline as the server scopes it, are entries in the view's key and print as drawn.
 - Dots (Year, Month): one per day. Fill = state (solid published, hollow draft, half = two
-  rotas on the day); colour = health (green no issues, amber open places, red rule broken,
-  grey not checked); no dot = not planned. Colour by never recolours dots. Every dot has an
+  rotas on the day); colour = health (green a checked draft without issues, amber open places, red rule
+  broken or somebody on duty away, grey not checked or published); no dot = not planned. A published day's numbers
+  are those of the check it was published with, and only who is away is known since: Year and Month say what is
+  wrong with it, and never that nothing is. Colour by never recolours dots. Every dot has an
   accessible name; a month is a group of named day buttons with one tab stop.
 - Week groups sessions into collapsible lanes (Group: service, duty type, location or duty time — a session's own
   start–end, never a named part of the day; Then by nests one more level); day headers show sessions and
@@ -1323,7 +1336,8 @@ and a desktop window narrowed below it gets the same rule at once.
     whole words, on as many lines as it needs, with no …, and a pill is never narrower than its longest word. A
     supervisor is weight 600, everyone else 400, with no SUP/TR badge. On screen, one line per person: the name ends in …, and the
     full name is in its tip and accessible name. A Week chip is the pill dressed on the chip's own button (menu, drag,
-    hover card).
+    hover card). Its ⋯ comes with the pointer or the focus and lies over the end of the item, in every layout: what comes
+    on hover takes no room, so nothing moves away from the pointer.
   - **One team** (`teamView` in `team_view.ts`, one renderer). Pairs use one helper (`pairsOf`/`pairWords` in
     `dom.ts`) and one team order (`teamOrder`/`teamText` in `planner_teams.ts`). The supervisor's pill comes first, then the trainees'
     pills one indent in, then a quiet "+N more" pill after the view's "Trainees per team" (`team_rows`). View ›
@@ -1508,14 +1522,24 @@ and a desktop window narrowed below it gets the same rule at once.
   none that is open. A trainee without a supervisor says **Needs supervisor** beside the name, in an open place's dashed box, on
   every sheet and in the CSV (`team_view.ts` `teamProblem`, the screen's marker in words); that place is not counted beside it
   again. A session whose places are filled but that lacks a team lead or a skill says so (`ROLE_GAP_WORDS`) wherever an open place is
-  said, with **!** where only numbers fit, and its day has no tick. Someone the check lets fill no place (not eligible, a restriction) says **not counted** wherever places are counted, never
+  said, with **!TL** or **!** where only numbers fit, and its day has no tick. Someone the check lets fill no place (not eligible, a restriction) says **not counted** wherever places are counted, never
   why, and only from a finding this reader's screen marks too: **NC** at the name on a draft (keyed; in words in the CSV), a number
   beside the count on published paper, which may hang on a wall, and nobody's name. That number stands only where more people are
-  named than it counts (one of two, never one of one), and sums add only those. A part of the dates lists who works in it and counts the rest, and a
+  named than it counts (one of two, never one of one), and sums add only those. The Schedule's own views
+  keep the same rule (`publishedPaper`): what the check found stands at the session, never at a person. What scrolls on
+  screen is drawn whole on paper and scaled to the page, and Coverage writes who is absent under its figure. A part of the dates lists who works in it and counts the rest, and a
   picture of one page of several says so at its top. A switch that changes nothing for the sheet and
   format chosen is not offered (`flagsOf`, `usefulFields`). A new switch gets a row in `tests/test_browser_export_switches.py`, which fails until it has one.
+- **A filtered sheet says so**, whatever is off: one short line, "Filtered: Clinic A · 12 of 31 people", on every page and picture,
+  and under the web page's title. Machines read a CSV, so its columns never change with a filter: the window says the line and the file's name ends in "filtered". It
+  stands wherever a filter, a quick filter, the search, *Only my duties* or a hidden group leaves somebody or something out, and counts
+  from the people missing, those without a duty too where the view gives them a row; from the sessions where nobody is
+  missing (`export_filtered.ts`). *Active filters* only writes the filters out. A published sheet names no tag, leave, broken
+  rule, person or word searched for: there the count alone stands.
+  Hidden hours and weekdays count only what is then on no part of the file and shown by nothing on it: "2 sessions outside 07:00–19:00", or in a
+  List and the CSV, which have no day headings, "3 sessions on Sat, Sun".
 - **Every page stands alone.** A later page, and each part of a web page, has one slim line at its top: title and period on the
-  left as far as they are on, the draft mark at the right as large as on the first page; with nothing to say there is none. It
+  left as far as they are on, what is left out, the draft mark at the right as large as on the first page; with nothing to say there is none. It
   stands in the top margin, 5 mm from the edge at the least, so a normal or wide margin loses no row.
 - *Layout*, chosen by a small picture of each in its own hues, with a name and no description: **As on screen** (the default, and what a preset saved before layouts
   reads as), **Services by day**, **Daily rota** (days down, services across), **Calendar** (weeks down; it takes the whole

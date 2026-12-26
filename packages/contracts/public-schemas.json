@@ -33138,6 +33138,11 @@
         "minimum": 1,
         "title": "Worker Heartbeat Max Age Seconds",
         "type": "integer"
+      },
+      "checking": {
+        "default": false,
+        "title": "Checking",
+        "type": "boolean"
       }
     },
     "required": [
@@ -41341,12 +41346,21 @@
     "$defs": {
       "ExplainedConflict": {
         "additionalProperties": false,
-        "description": "Two authored lines that the server found applying together.",
+        "description": "Authored lines that the server found applying together. `cannot_be_met`: the line that needs people, then every\nline that allows fewer; its sentence names them all.",
         "properties": {
           "conflict_id": {
             "maxLength": 200,
             "minLength": 1,
             "title": "Conflict Id",
+            "type": "string"
+          },
+          "kind": {
+            "default": "overlap",
+            "enum": [
+              "overlap",
+              "cannot_be_met"
+            ],
+            "title": "Kind",
             "type": "string"
           },
           "sentence": {
@@ -41358,7 +41372,7 @@
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "type": "string"
             },
-            "maxItems": 2,
+            "maxItems": 2000,
             "minItems": 2,
             "title": "Line Ids",
             "type": "array"
@@ -41378,7 +41392,7 @@
               "minimum": 1,
               "type": "integer"
             },
-            "maxItems": 2,
+            "maxItems": 2000,
             "minItems": 2,
             "title": "Line Refs",
             "type": "array"
@@ -41863,12 +41877,21 @@
       },
       "ExplainedConflict": {
         "additionalProperties": false,
-        "description": "Two authored lines that the server found applying together.",
+        "description": "Authored lines that the server found applying together. `cannot_be_met`: the line that needs people, then every\nline that allows fewer; its sentence names them all.",
         "properties": {
           "conflict_id": {
             "maxLength": 200,
             "minLength": 1,
             "title": "Conflict Id",
+            "type": "string"
+          },
+          "kind": {
+            "default": "overlap",
+            "enum": [
+              "overlap",
+              "cannot_be_met"
+            ],
+            "title": "Kind",
             "type": "string"
           },
           "sentence": {
@@ -41880,7 +41903,7 @@
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "type": "string"
             },
-            "maxItems": 2,
+            "maxItems": 2000,
             "minItems": 2,
             "title": "Line Ids",
             "type": "array"
@@ -41900,7 +41923,7 @@
               "minimum": 1,
               "type": "integer"
             },
-            "maxItems": 2,
+            "maxItems": 2000,
             "minItems": 2,
             "title": "Line Refs",
             "type": "array"
@@ -105899,6 +105922,204 @@
       "overrides"
     ],
     "title": "RuleRelation",
+    "type": "object"
+  },
+  "RuleLeavers": {
+    "$defs": {
+      "RuleDays": {
+        "additionalProperties": false,
+        "properties": {
+          "starts_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Starts On"
+          },
+          "ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Exclusive; null: from then on.",
+            "title": "Ends On"
+          }
+        },
+        "required": [
+          "starts_on",
+          "ends_on"
+        ],
+        "title": "RuleDays",
+        "type": "object"
+      },
+      "RuleLeaver": {
+        "additionalProperties": false,
+        "description": "People for whom one mandatory number of a line stops, or begins, to hold with the proposed version.",
+        "properties": {
+          "line_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Line Id",
+            "type": "string"
+          },
+          "number": {
+            "title": "Number",
+            "type": "string"
+          },
+          "after": {
+            "description": "What holds instead (for who joins: what held before): nothing, only a wish, fewer days, hours or places, or a weaker mandatory number.",
+            "enum": [
+              "nothing",
+              "wish",
+              "partly",
+              "weaker"
+            ],
+            "title": "After",
+            "type": "string"
+          },
+          "people": {
+            "minimum": 0,
+            "title": "People",
+            "type": "integer"
+          },
+          "person_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Person Ids",
+            "type": "array"
+          },
+          "now": {
+            "description": "The numbers that hold instead.",
+            "items": {
+              "$ref": "#/$defs/RuleNumberAfter"
+            },
+            "title": "Now",
+            "type": "array"
+          },
+          "days": {
+            "description": "The days it stops, when the person keeps the number on others; empty: on every day it held.",
+            "items": {
+              "$ref": "#/$defs/RuleDays"
+            },
+            "title": "Days",
+            "type": "array"
+          },
+          "left_out_of": {
+            "description": "The mandatory lines that would hold these people if they were not left out of them (\"is not\").",
+            "items": {
+              "$ref": "#/$defs/RuleLeftOut"
+            },
+            "title": "Left Out Of",
+            "type": "array"
+          }
+        },
+        "required": [
+          "line_id",
+          "number",
+          "after",
+          "people",
+          "person_ids",
+          "now",
+          "days",
+          "left_out_of"
+        ],
+        "title": "RuleLeaver",
+        "type": "object"
+      },
+      "RuleLeftOut": {
+        "additionalProperties": false,
+        "properties": {
+          "line_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Line Id",
+            "type": "string"
+          },
+          "people": {
+            "minimum": 1,
+            "title": "People",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "line_id",
+          "people"
+        ],
+        "title": "RuleLeftOut",
+        "type": "object"
+      },
+      "RuleNumberAfter": {
+        "additionalProperties": false,
+        "properties": {
+          "line_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Line Id",
+            "type": "string"
+          },
+          "number": {
+            "title": "Number",
+            "type": "string"
+          },
+          "level": {
+            "enum": [
+              "mandatory",
+              "critical",
+              "high",
+              "medium",
+              "low",
+              "off"
+            ],
+            "title": "Level",
+            "type": "string"
+          }
+        },
+        "required": [
+          "line_id",
+          "number",
+          "level"
+        ],
+        "title": "RuleNumberAfter",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "description": "Whom a proposed version of a rule takes out of, or brings under, a mandatory line, from today on. Not complete: it could not\nbe worked out, which never means nobody.",
+    "properties": {
+      "complete": {
+        "title": "Complete",
+        "type": "boolean"
+      },
+      "leave": {
+        "items": {
+          "$ref": "#/$defs/RuleLeaver"
+        },
+        "title": "Leave",
+        "type": "array"
+      },
+      "join": {
+        "items": {
+          "$ref": "#/$defs/RuleLeaver"
+        },
+        "title": "Join",
+        "type": "array"
+      }
+    },
+    "required": [
+      "complete",
+      "leave",
+      "join"
+    ],
+    "title": "RuleLeavers",
     "type": "object"
   },
   "PromoteAdjustmentInput": {

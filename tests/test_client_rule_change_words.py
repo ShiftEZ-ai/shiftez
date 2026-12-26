@@ -66,6 +66,17 @@ def test_saved_fair_share_never_borrows_the_new_rule_metric(client_modules):
     ]
 
 
+def test_a_commitment_that_counts_overtime_only_says_so_beside_its_number(client_modules):
+    script = (
+        f"const m=await import({json.dumps((client_modules/'rule_catalogue.js').as_uri())});"
+        f"const g=await import({json.dumps((client_modules/'generated.js').as_uri())});"
+        "const e=g.RULE_CATALOGUE_V2.find(x=>x.id==='workload_limit'),only={block_quota:{overtime:'only'}},counted={block_quota:{overtime:'include'}};"
+        "const line={id:'l1',numbers:{max:{value:4,level:'mandatory'}},measure:'duties',period:{kind:'calendar_month'}};"
+        "console.log(JSON.stringify([m.unitText(e,line,{}),m.unitText(e,{...line,settings:only},{}),m.unitText(e,line,only),m.unitText(e,{...line,settings:counted},only)]));")
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, check=True, timeout=15)
+    assert json.loads(out.stdout) == ['duties per calendar month', 'overtime duties per calendar month', 'overtime duties per calendar month', 'duties per calendar month']
+
+
 def test_one_team_lead_across_concurrent_duties_says_so(client_modules):
     entry = {'id': 'team_leads', 'name': 'Team leads', 'unit': 'people', 'default_settings': {},
              'numbers': {'min': [{'kind': 'team_lead_requirement'}], 'max': [{'kind': 'team_lead_requirement'}]}}

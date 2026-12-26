@@ -7,6 +7,7 @@ from sqlalchemy import select, update
 from apps.api import models as m, undo_copies
 from apps.api.db import transaction
 from apps.api.errors import Problem
+from apps.api.services import session_history
 from apps.api.snapshots import workspace_content
 from packages.contracts import schemas
 from tests.test_be18_command_latency import optional_type
@@ -110,6 +111,23 @@ def copies(h, w):
 
 def history(h, w, shift, **expected):
     return h.get('coordinator', f"/api/workspaces/{w['id']}/shifts/{shift}/history", **expected)
+
+
+@BOTH
+def test_old_form_session_history_keeps_one_copy_read(request, monkeypatch, database):
+    h = request.getfixturevalue(database)
+    edited = move_to(h, rota(h), h.seed['people'][1])
+    shift = h.detail(edited)['shifts'][0]['id']
+    reads = []
+    original = session_history.read
+
+    def counted(db, query, otherwise):
+        reads.append(query)
+        return original(db, query, otherwise)
+
+    monkeypatch.setattr(session_history, 'read', counted)
+    assert history(h, edited, shift)['entries']
+    assert len(reads) == 1
 
 
 @BOTH

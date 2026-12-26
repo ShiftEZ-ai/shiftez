@@ -129,3 +129,15 @@ document.querySelectorAll('[role=option]').find(o=>o.textContent==='Waiting for 
 assert.deepEqual(JSON.parse(asked).conditions,{match:'all',conditions:[{field:'stage',op:'none',values:['waiting']}]});
 assert.match(main.textContent,/Declined/);
 """)
+
+
+def test_an_empty_number_is_asked_for_at_the_field_and_never_sent_as_zero(client_modules):
+    run(client_modules, FORM + r"""
+const empty=n=>(n.required||n.hasAttribute('required'))&&n.value==='';
+N.prototype.checkValidity=N.prototype.reportValidity=function(){return !(this.tagName==='INPUT'?empty(this):this.querySelectorAll('input').some(empty));};
+await open('categories',[{id:'rank-1',sort_order:7}]);await choose('Sort order');
+form.querySelector('.bulk-foot').querySelectorAll('button').find(b=>b.className.includes('primary')).click();await settle();
+assert.deepEqual(sent,[]);
+fill('Sort order','0');
+assert.deepEqual(await preview(),[{field:'sort_order',how:'set',value:0}]);
+""")

@@ -4163,7 +4163,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/policies/applies")
     def policy_applies_to(request: Request, person_id: str, day: s.date | None = None, partial: bool = False,
-                          days: int = Query(1, ge=1, le=7)):
+                          view: bool = False, days: int = Query(1, ge=1, le=7)):
         """Which rule applies to a person on a day, the number they get, and why. `partial`: rather a part, with the rules
         that could not be worked out by name, than a refusal. `days`: instead, which lines hold on each of so many days from
         `day` on, in one answer."""
@@ -4174,7 +4174,7 @@ def create_app(settings: Settings | None = None, engine=None):
             day = day or independence.today(db, actor.department_id)
             if days > 1:
                 return week_for_person(db, actor, person_id, day, days)
-            return rules_for_person(db, actor, person_id, day, partial=partial)
+            return rules_for_person(db, actor, person_id, day, partial=partial, view=view)
 
     @app.get("/api/policies/reach")
     def policy_reach_count(request: Request, day: s.date | None = None, workspace_id: str | None = None,

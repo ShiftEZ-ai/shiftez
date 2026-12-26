@@ -10299,6 +10299,79 @@ class GenerationOutcome(Schema):
     optimality_proven: bool = False
 
 
+MAX_SUPERVISION_SPREAD_EXPLANATIONS = 50
+MAX_SUPERVISION_SPREAD_BLOCKERS = 100
+MAX_SUPERVISION_SPREAD_PEOPLE = 100
+MAX_SUPERVISION_SPREAD_AFFECTED_SHIFTS = 200
+MAX_SUPERVISION_SPREAD_NAME_LENGTH = 200
+MAX_SUPERVISION_SPREAD_MESSAGE_LENGTH = 500
+
+
+class SupervisionSpreadDetail(Schema):
+    """Allowlisted structural and numeric detail for uneven supervision pairing explanations."""
+    within: Literal['session', 'calendar_week'] | None = None
+    reason: Literal['imbalance', 'unpaired', 'unavoidable_gap', 'eligibility', 'capacity',
+                    'no_eligible_supervisor'] | None = None
+    trainees: int | None = Field(default=None, ge=0)
+    supervisors: int | None = Field(default=None, ge=0)
+    assigned: int | None = Field(default=None, ge=0)
+    missing: int | None = Field(default=None, ge=0)
+    actual: dict[ID, Annotated[int, Field(ge=0)]] = Field(
+        default_factory=dict, max_length=MAX_SUPERVISION_SPREAD_PEOPLE,
+    )
+    maximum: int | None = Field(default=None, ge=0)
+    minimum: int | None = Field(default=None, ge=0)
+    maximum_gap: int | None = Field(default=None, ge=0)
+    expected: dict[ID, Annotated[int, Field(ge=0)]] | None = Field(
+        default=None, max_length=MAX_SUPERVISION_SPREAD_PEOPLE,
+    )
+    expected_maximum: int | None = Field(default=None, ge=0)
+    expected_minimum: int | None = Field(default=None, ge=0)
+    affected_shift_ids: list[ID] = Field(
+        default_factory=list, max_length=MAX_SUPERVISION_SPREAD_AFFECTED_SHIFTS,
+    )
+
+
+class SupervisionSpreadBlocker(Schema):
+    code: str = Field(max_length=MAX_SUPERVISION_SPREAD_NAME_LENGTH)
+    category: Literal['eligibility', 'capacity', 'fixed_assignment', 'unavailable',
+                      'single_supervisor', 'rest_or_overlap', 'supervision_rule', 'other'] = 'other'
+    message: str = Field(max_length=MAX_SUPERVISION_SPREAD_MESSAGE_LENGTH)
+    person_id: ID | None = None
+    rule_id: ID | None = None
+
+
+class SupervisionSpreadExplanation(Schema):
+    rule_id: ID | None = None
+    shift_id: ID | None = None
+    assignment_type_name: str | None = Field(default=None, max_length=MAX_SUPERVISION_SPREAD_NAME_LENGTH)
+    start: str | None = Field(default=None, max_length=MAX_SUPERVISION_SPREAD_NAME_LENGTH)
+    end: str | None = Field(default=None, max_length=MAX_SUPERVISION_SPREAD_NAME_LENGTH)
+    severity: str | None = Field(default=None, max_length=MAX_SUPERVISION_SPREAD_NAME_LENGTH)
+    code: Literal['SUPERVISION_SPREAD_EXPLANATION'] = 'SUPERVISION_SPREAD_EXPLANATION'
+    finding_code: Literal['SUPERVISION_LEVEL', 'UNEVEN_SUPERVISION_PAIRING'] = 'SUPERVISION_LEVEL'
+    scope: Literal['session', 'calendar_week'] = 'session'
+    session_mode: Literal['single_supervisor', 'multi_supervisor', 'mixed'] | None = None
+    status: Literal['unavailable', 'search_ended_early', 'not_configured']
+    reason_code: Literal[
+        'single_supervisor_session',
+        'eligibility_mismatch',
+        'capacity_limit',
+        'fixed_or_locked',
+        'unavailability',
+        'higher_priority_constraints',
+        'search_ended_early',
+        'tiebreak_not_configured',
+    ] = 'higher_priority_constraints'
+    proven: bool
+    actual: dict[ID, Annotated[int, Field(ge=0)]] = Field(max_length=MAX_SUPERVISION_SPREAD_PEOPLE)
+    maximum: int | None = Field(default=None, ge=0)
+    minimum: int | None = Field(default=None, ge=0)
+    blockers: list[SupervisionSpreadBlocker] = Field(default_factory=list, max_length=MAX_SUPERVISION_SPREAD_BLOCKERS)
+    detail: SupervisionSpreadDetail = Field(default_factory=SupervisionSpreadDetail)
+    message: str = Field(max_length=MAX_SUPERVISION_SPREAD_MESSAGE_LENGTH)
+
+
 class GenerationContinuation(Schema):
     """Search-time accounting for a run continued from a saved checkpoint."""
     from_job_id: ID
@@ -10486,6 +10559,11 @@ class JobResult(BaseModel):
     reconciliation: ProposalReconciliation | None = None
     generation_manifest: GenerationManifestSummary | None = Field(default=None, exclude_if=lambda value: value is None)
     allocation_quality: list[AllocationQualityReceipt] | None = Field(default=None, exclude_if=lambda value: value is None)
+    supervision_spread_explanations: list[SupervisionSpreadExplanation] = Field(
+        default_factory=list, max_length=MAX_SUPERVISION_SPREAD_EXPLANATIONS
+    )
+    supervision_spread_explanations_omitted: int = Field(default=0, ge=0)
+    supervision_spread_explanations_unavailable: bool = False
     conflict: SolverConflictExplanation | None = Field(default=None, exclude_if=lambda value: value is None)
     on_conflict: Literal['report', 'continue_flagged'] = 'report'
     stop_reason: Literal['optimal', 'time_limit', 'plateau', 'target_gap', 'target_score', 'stop_by',

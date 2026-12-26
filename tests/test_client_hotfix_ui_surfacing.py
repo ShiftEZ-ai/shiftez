@@ -119,6 +119,88 @@ assert.deepEqual(bdis,['Dr. Sara Senior','Dr. Amir Junior','Dr. Maya Rested','Dr
 """)
 
 
+def test_solver_rationale_renders_supervision_spread_explanations_truthfully_under_strict_csp(client_modules):
+    run_dom(client_modules, r"""
+const r=await mod('autoschedule_result.js');
+assert.equal(r.solverRationale({result:{summary:{},supervision_spread_explanations:[]}}),null);
+
+const names={supA:'Dr. Dana Supervisor',supB:'Dr. Omar Supervisor'};
+const job={
+  result:{
+    summary:{},
+    supervision_spread_explanations:[
+      {
+        shift_id:'s1',assignment_type_name:'Morning Clinic',
+        start:'2026-10-04T08:00:00Z',end:'2026-10-04T12:00:00Z',
+        scope:'session',session_mode:'multi_supervisor',
+        status:'unavailable',reason_code:'eligibility_mismatch',proven:true,
+        actual:{supA:2,supB:0},
+        blockers:[{code:'SUPERVISION_RANK_LIMIT',category:'eligibility',person_id:'supB',
+                   message:'Supervisor eligibility rules restrict which trainees this supervisor may take.'}],
+        message:'A more even supervision pairing was unavailable under the proven priorities because supervisor eligibility limits restricted which trainees could be paired.',
+      },
+      {
+        shift_id:'s2',start:'2026-10-05T08:00:00Z',scope:'calendar_week',session_mode:'mixed',
+        status:'search_ended_early',reason_code:'search_ended_early',proven:false,
+        actual:{supA:3,supB:1},blockers:[],
+        message:'Search ended early before proving whether a more even supervision pairing was available.',
+      },
+      {
+        shift_id:'s3',assignment_type_name:'Afternoon Clinic',start:'2026-10-06T13:00:00Z',
+        scope:'session',status:'not_configured',reason_code:'tiebreak_not_configured',proven:false,
+        actual:{supA:2,supB:0},blockers:[],message:'',
+      },
+    ],
+  },
+};
+const el=r.solverRationale(job,{zone:'UTC',name:(kind,id)=>kind==='people'?(names[id]||id):''});
+assert.ok(el,'expected details element for supervision spread explanations');
+const section=[...el.querySelectorAll('section')].find(s=>s.getAttribute('aria-label')==='Supervision pairing explanations');
+assert.ok(section,'expected Supervision pairing explanations section');
+const txt=section.textContent;
+assert.match(txt,/Morning Clinic/);
+assert.match(txt,/supervisor eligibility limits restricted/);
+assert.match(txt,/Pairings:/);
+assert.match(txt,/Dr\. Dana Supervisor: 2/);
+assert.match(txt,/Dr\. Omar Supervisor: 0/);
+assert.match(txt,/Blockers:/);
+assert.match(txt,/Search ended early before proving/);
+assert.match(txt,/The supervision spread tie-break was not run\./);
+assert.doesNotMatch(txt,/proven optimal/i);
+// Strict CSP: zero inline styles anywhere in rendered DOM.
+const walk=node=>[node,...(node.children||[]).flatMap(walk)];
+assert.equal(walk(section).filter(n=>n.getAttribute?.('style')).length,0);
+const bdis=[...section.querySelectorAll('bdi')].map(n=>n.textContent);
+assert.ok(bdis.includes('Dr. Dana Supervisor')&&bdis.includes('Dr. Omar Supervisor'));
+
+// Omitted count renders cleanly when capped at MAX_SUPERVISION_SPREAD_EXPLANATIONS.
+const capped=r.solverRationale({
+  result:{
+    summary:{},
+    supervision_spread_explanations:job.result.supervision_spread_explanations,
+    supervision_spread_explanations_omitted:750,
+  },
+},{zone:'UTC',name:(kind,id)=>kind==='people'?(names[id]||id):''});
+const cappedSec=[...capped.querySelectorAll('section')].find(s=>s.getAttribute('aria-label')==='Supervision pairing explanations');
+assert.match(cappedSec.textContent,/Showing 3 most uneven; 750 more not shown\./);
+assert.equal(walk(cappedSec).filter(n=>n.getAttribute?.('style')).length,0);
+
+// Unavailable notice renders cleanly under strict CSP even when list is empty.
+const unavail=r.solverRationale({
+  result:{
+    summary:{},
+    supervision_spread_explanations:[],
+    supervision_spread_explanations_unavailable:true,
+  },
+},{zone:'UTC'});
+assert.ok(unavail,'expected details element when supervision spread explanations are unavailable');
+const unavailSec=[...unavail.querySelectorAll('section')].find(s=>s.getAttribute('aria-label')==='Supervision pairing explanations');
+assert.ok(unavailSec,'expected unavailable Supervision pairing explanations section');
+assert.match(unavailSec.textContent,/Supervision pairing explanations are unavailable for this run\./);
+assert.equal(walk(unavailSec).filter(n=>n.getAttribute?.('style')).length,0);
+""")
+
+
 def test_closure_provenance_and_reconcile_policy_button(client_modules):
     run_dom(client_modules, r"""
 const logic=await mod('planner_logic.js');

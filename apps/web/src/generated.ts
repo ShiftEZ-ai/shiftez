@@ -3519,6 +3519,9 @@ export type JobResult = {
   "reconciliation"?: ProposalReconciliation | null;
   "generation_manifest"?: GenerationManifestSummary | null;
   "allocation_quality"?: Array<AllocationQualityReceipt> | null;
+  "supervision_spread_explanations"?: Array<SupervisionSpreadExplanation>;
+  "supervision_spread_explanations_omitted"?: number;
+  "supervision_spread_explanations_unavailable"?: boolean;
   "conflict"?: SolverConflictExplanation | null;
   "on_conflict"?: "report" | "continue_flagged";
   "stop_reason"?: "optimal" | "time_limit" | "plateau" | "target_gap" | "target_score" | "stop_by" | "slice_limit" | "operator_stop" | "conflict" | "failed" | null;
@@ -8006,6 +8009,53 @@ export type SupervisionLimit = {
   "overflow_category_ids"?: Array<string>;
 };
 
+export type SupervisionSpreadBlocker = {
+  "code": string;
+  "category"?: "eligibility" | "capacity" | "fixed_assignment" | "unavailable" | "single_supervisor" | "rest_or_overlap" | "supervision_rule" | "other";
+  "message": string;
+  "person_id"?: string | null;
+  "rule_id"?: string | null;
+};
+
+export type SupervisionSpreadDetail = {
+  "within"?: "session" | "calendar_week" | null;
+  "reason"?: "imbalance" | "unpaired" | "unavoidable_gap" | "eligibility" | "capacity" | "no_eligible_supervisor" | null;
+  "trainees"?: number | null;
+  "supervisors"?: number | null;
+  "assigned"?: number | null;
+  "missing"?: number | null;
+  "actual"?: Record<string, number>;
+  "maximum"?: number | null;
+  "minimum"?: number | null;
+  "maximum_gap"?: number | null;
+  "expected"?: Record<string, number> | null;
+  "expected_maximum"?: number | null;
+  "expected_minimum"?: number | null;
+  "affected_shift_ids"?: Array<string>;
+};
+
+export type SupervisionSpreadExplanation = {
+  "rule_id"?: string | null;
+  "shift_id"?: string | null;
+  "assignment_type_name"?: string | null;
+  "start"?: string | null;
+  "end"?: string | null;
+  "severity"?: string | null;
+  "code"?: "SUPERVISION_SPREAD_EXPLANATION";
+  "finding_code"?: "SUPERVISION_LEVEL" | "UNEVEN_SUPERVISION_PAIRING";
+  "scope"?: "session" | "calendar_week";
+  "session_mode"?: "single_supervisor" | "multi_supervisor" | "mixed" | null;
+  "status": "unavailable" | "search_ended_early" | "not_configured";
+  "reason_code"?: "single_supervisor_session" | "eligibility_mismatch" | "capacity_limit" | "fixed_or_locked" | "unavailability" | "higher_priority_constraints" | "search_ended_early" | "tiebreak_not_configured";
+  "proven": boolean;
+  "actual": Record<string, number>;
+  "maximum"?: number | null;
+  "minimum"?: number | null;
+  "blockers"?: Array<SupervisionSpreadBlocker>;
+  "detail"?: SupervisionSpreadDetail;
+  "message": string;
+};
+
 export type SupervisorOptionDecision = {
   "supervisor_person_id": string;
   "eligible": boolean;
@@ -9103,6 +9153,12 @@ export const TIGHT_TURNAROUND_DEFAULT_HOURS = 12 as const;
 export const ROTATION_BLOCK_UNITS = ["weeks", "months"] as const;
 export const GOAL_WINDOWS = {"duties": {"period": "rolling", "period_months": 12, "period_days": null}, "hours": {"period": "rolling", "period_months": 12, "period_days": null}, "session_units": {"period": "rolling", "period_months": 12, "period_days": null}, "weekends": {"period": "rolling", "period_months": 12, "period_days": null}, "overtime_duties": {"period": "rolling", "period_months": 12, "period_days": null}, "overtime_hours": {"period": "rolling", "period_months": 12, "period_days": null}, "lead_turns": {"period": "rolling", "period_months": 12, "period_days": null}, "supervision": {"period": "rolling", "period_months": 12, "period_days": null}, "pair_exposure": {"period": "rolling", "period_months": 12, "period_days": null}, "workload": {"period": "rota"}} as const;
 export const SPREAD_GAP_LIMITS = {"bounds": [0, 100], "levelled": 1} as const;
+export const MAX_SUPERVISION_SPREAD_EXPLANATIONS = 50;
+export const MAX_SUPERVISION_SPREAD_BLOCKERS = 100;
+export const MAX_SUPERVISION_SPREAD_PEOPLE = 100;
+export const MAX_SUPERVISION_SPREAD_AFFECTED_SHIFTS = 200;
+export const MAX_SUPERVISION_SPREAD_NAME_LENGTH = 200;
+export const MAX_SUPERVISION_SPREAD_MESSAGE_LENGTH = 500;
 export const AUTOSCHEDULE_ANIMATION_DEFAULTS = {"mode": "hybrid", "big_move": {"min_row_distance": 4, "swaps": true, "fills_from_open": true, "cross_session": true}, "big_style": "fly", "small_style": "roll", "max_concurrent_flights": 16, "max_updates_per_second": 3, "step_change": "roll", "speed": 1.0} as const;
 export const AUTOSCHEDULE_ANIMATION_LIMITS = {"max_concurrent_flights": [4, 32], "max_updates_per_second": [1, 8], "speed": [0.5, 2.0], "min_row_distance": [1, 40]} as const;
 export const AUTOSCHEDULE_ANIMATION_CHOICES = {"mode": ["hybrid", "fly", "roll", "fade", "retype", "off"], "big_style": ["fly", "roll", "fade"], "small_style": ["roll", "fade", "retype"], "step_change": ["roll", "retype"]} as const;

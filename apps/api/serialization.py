@@ -10,10 +10,11 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.inspection import inspect
 from packages.contracts.schemas import (AutoscheduleAnimationSettings, GENERATION_STOP_REASONS, GenerationOptions,
-                                        GenerationScope, JobInput,
+                                        GenerationScope, JobInput, MAX_SUPERVISION_SPREAD_EXPLANATIONS,
                                         OFFLINE_DUTIES_TTL_HOURS_DEFAULT, OFFLINE_DUTIES_TTL_HOURS_LIMITS,
                                         PRINT_MIN_SCALE_DEFAULT, PRINT_MIN_SCALE_LIMITS,
-                                        ProposalReconciliation, SCHEDULE_DETAIL_FIELDS, WishSettings)
+                                        ProposalReconciliation, SCHEDULE_DETAIL_FIELDS, SupervisionSpreadBlocker,
+                                        SupervisionSpreadDetail, SupervisionSpreadExplanation, WishSettings)
 from packages.domain.time import aware
 from packages.domain.rota_summary import normalized_check, normalized_score
 from packages.domain.serialization import PLAIN, json_default, json_value
@@ -642,6 +643,58 @@ def clear_generation_recovery_marker(result):
     return {key: value for key, value in result.items() if key != GENERATION_RECOVERY_MARKER}
 
 
+_SPREAD_EXPLANATION_FIELDS = frozenset(SupervisionSpreadExplanation.model_fields)
+_SPREAD_BLOCKER_FIELDS = frozenset(SupervisionSpreadBlocker.model_fields)
+_SPREAD_DETAIL_FIELDS = frozenset(SupervisionSpreadDetail.model_fields)
+
+
+def _public_supervision_spread_explanations(value):
+    """Allowlist only known supervision spread explanation fields; drop malformed stored items into omitted."""
+    has_list = 'supervision_spread_explanations' in value
+    has_meta = ('supervision_spread_explanations_omitted' in value
+                or 'supervision_spread_explanations_unavailable' in value)
+    if not has_list and not has_meta:
+        return
+    raw_omitted = value.get('supervision_spread_explanations_omitted', 0)
+    omitted = raw_omitted if type(raw_omitted) is int and raw_omitted >= 0 else 0
+    if 'supervision_spread_explanations_omitted' in value:
+        value['supervision_spread_explanations_omitted'] = omitted
+    if 'supervision_spread_explanations_unavailable' in value:
+        value['supervision_spread_explanations_unavailable'] = value['supervision_spread_explanations_unavailable'] is True
+    if not has_list:
+        return
+    raw = value['supervision_spread_explanations']
+    if not isinstance(raw, list):
+        value['supervision_spread_explanations'] = []
+        value['supervision_spread_explanations_omitted'] = omitted
+        value['supervision_spread_explanations_unavailable'] = True
+        return
+    valid, dropped = [], 0
+    for item in raw:
+        if not isinstance(item, dict):
+            dropped += 1
+            continue
+        cleaned = {k: item[k] for k in _SPREAD_EXPLANATION_FIELDS if k in item}
+        if isinstance(cleaned.get('blockers'), list):
+            cleaned['blockers'] = [
+                {k: blocker[k] for k in _SPREAD_BLOCKER_FIELDS if k in blocker}
+                if isinstance(blocker, dict) else blocker
+                for blocker in cleaned['blockers']
+            ]
+        if isinstance(cleaned.get('detail'), dict):
+            cleaned['detail'] = {k: cleaned['detail'][k] for k in _SPREAD_DETAIL_FIELDS if k in cleaned['detail']}
+        try:
+            valid.append(SupervisionSpreadExplanation.model_validate(cleaned).model_dump(mode='json'))
+        except ValidationError:
+            dropped += 1
+    if len(valid) > MAX_SUPERVISION_SPREAD_EXPLANATIONS:
+        dropped += len(valid) - MAX_SUPERVISION_SPREAD_EXPLANATIONS
+        valid = valid[:MAX_SUPERVISION_SPREAD_EXPLANATIONS]
+    value['supervision_spread_explanations'] = valid
+    if dropped > 0 or 'supervision_spread_explanations_omitted' in value:
+        value['supervision_spread_explanations_omitted'] = omitted + dropped
+
+
 def _public_precheck_issues(issues, *, focus=None):
     """Strip precheck sample dicts to minimal reference IDs on read (including stored legacy rows)."""
     if not isinstance(issues, list):
@@ -740,6 +793,7 @@ def job_result_summary(result):
         value['new_or_worse_findings'] = [_public_quota_proof(item) for item in result['new_or_worse_findings']]
     if 'precheck_issues' in value:
         value['precheck_issues'] = _public_precheck_issues(value['precheck_issues'])
+    _public_supervision_spread_explanations(value)
     if 'checks' in result:
         value['checks'] = {phase: job_result_summary(check) for phase, check in result['checks'].items()}
     return value

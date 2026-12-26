@@ -5097,7 +5097,8 @@ def create_app(settings: Settings | None = None, engine=None):
             query = select(m.RoleBinding).join(m.Identity).where(
                 m.RoleBinding.department_id == actor.department_id, m.Identity.issuer != SWAP_AUTOMATION_ISSUER)
             if not full_access:
-                query = query.where(m.RoleBinding.role == s.INSTALLATION_ADMIN_ROLE)
+                query = query.where(m.RoleBinding.role.in_([
+                    role for role, permission in s.ROLE_GRANT_PERMISSIONS.items() if permission == "access.installation_admin"]))
             bindings = list(db.scalars(query))
             # Include sign-ins without bindings so authorized role managers can select them.
             from .services.access import ROLE_TARGET_IDENTITY_FIELDS, sign_in_identities
@@ -5123,6 +5124,18 @@ def create_app(settings: Settings | None = None, engine=None):
                     "accounts_enabled": store_for(settings) is not None,
                     "institutional_provider": {"issuer": provider.issuer, "enabled": provider.institutional_enabled},
                     "sessions": accounts.session_view(db.get(m.Department, actor.department_id), settings)}
+
+    @app.get("/api/billing", response_model=s.BillingOverview)
+    def billing_overview(request: Request):
+        from .services import billing
+        with transaction(engine) as db:
+            return billing.overview(db, actor_for(request, db))
+
+    @app.get("/api/billing/plans", response_model=s.BillingPlanList)
+    def billing_plans(request: Request):
+        from .services import billing
+        with transaction(engine) as db:
+            return billing.catalogue(db, actor_for(request, db))
 
     @app.get("/api/organisation", response_model=s.OrganisationOverview)
     def organisation_overview(request: Request):

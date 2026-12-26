@@ -482,7 +482,8 @@ and a desktop window narrowed below it gets the same rule at once.
   rota** is its own dock: the check's targets, saved target adjustments with their reasons, Adjust workload target.
 - **The selection panel**: on the
   Schedule, a day, row, group, person or any cell selects (Ctrl/⌘/Shift + click or Shift + Enter adds, Esc clears),
-  shown with the accent ring; the rules panel follows it: one-line identity, then tabs Details (person card, a cell's
+  shown with the accent ring (in the new look a plain press on a person's name opens their details, and chooses them once
+  the rules panel is open); the rules panel follows it: one-line identity, then tabs Details (person card, a cell's
   sessions) or Summary, Rules (This selection | All rules; Change for this rota; Make it the department default…, a
   waiting proposal shown as Proposed), Issues (the one issue list) and a person's Duties. A single session or a person
   on one keeps the session panel (the staffing tool), with the same rule rows.

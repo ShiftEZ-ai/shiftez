@@ -194,6 +194,8 @@ function team(ctx:Context,p:Row,d:PersonCardDuty):HTMLElement|null{
       ?personPill({label:nameOf(id),full:fullName(id)}):personPill({base:personLink(id,nameOf(id),ctx.navigate,fullName(id)),label:nameOf(id)});},words:true});
 }
 
+/** An address too long for its line goes on before its "@" or a dot, never in the middle of a word. */
+const breakable=(value:string):(string|HTMLElement)[]=>value.includes('@')?value.split(/(?=[@.])/).flatMap((part,i)=>i?[el('wbr'),part]:[part]):[value];
 /** Every contact this reader may see, always shown (owner): its type's label, then the value in full. Tapping the value
  *  copies it; Message and Call sit on the row only where the type's configuration gives a dial target; Edit where the
  *  server says this reader may change it; Add for an empty type they may fill. Order and labels are the server's. */
@@ -206,7 +208,7 @@ function contactRows(ctx:Context,p:Row,name:string,contacts:VisibleContact[],typ
   const copy=async(c:VisibleContact)=>{try{await navigator.clipboard.writeText(c.value);notify('Copied.');}catch{notify(`Copying is blocked here. ${c.name} ${c.value}`,'info');}};
   // Like a native contact card: label over the value (tap it to copy), then Copy and the kind's action on the right.
   const row=(c:VisibleContact)=>{const t=types.find(x=>x.id===c.contact_type_id),act=actionOf(c),label=contactTypeLabel(c);
-    const value=el('button',{type:'button',class:'pc-value','aria-label':`Copy ${label} ${c.value}`,'data-tip':'Copy'},el('small',{},label),el('span',{class:'mono'},c.value));
+    const value=el('button',{type:'button',class:'pc-value','aria-label':`Copy ${label} ${c.value}`,'data-tip':'Copy'},el('small',{},label),el('span',{class:'mono'},...breakable(c.value)));
     value.addEventListener('click',()=>void copy(c));
     return el('li',{class:'pc-contact'},value,el('span',{class:'pc-contact-actions'},
       c.can_edit&&t?opensForm(iconButton('Edit '+label,'edit',()=>contactForm(p,[t],own,c),{class:'pc-act pc-quiet'})):'',

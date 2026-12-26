@@ -238,6 +238,26 @@ def test_a_maximum_counts_a_night_for_what_the_person_is_at_its_start(cause_data
     assert cause_of(data)[0]['code'] == ('unfilled' if free else 'maximum_below_minimum') and feasible(data) == free
 
 
+@pytest.mark.parametrize('metric, least, most, settings', [
+    ('scheduled_hours', 8, 6, {}), ('reserved_hours', 8, 6, {}), ('weekends', 1, 0, {'weekend_start': 6, 'weekend_days': 2}),
+    ('workload_credit', 4, 3, {}), ('training_credit', 4, 3, {})])
+def test_a_night_begun_before_the_period_counts_for_the_minimum_alone(cause_data, metric, least, most, settings):
+    """A night into 11 October, where both periods begin. Its time after midnight is the minimum's; the maximum counts it only
+    for whoever was in the programme when it started."""
+    frozen, pid = cause_data
+    for joined, free in (('2026-10-11', True), ('2026-10-10', False)):
+        data = copy.deepcopy(frozen)
+        data['workspace']['ends_on'] = '2026-10-18'
+        sessions(data, '2026-10-10')
+        data['shifts'][0].update(start='2026-10-10T20:00:00+02:00', end='2026-10-11T08:00:00+02:00')
+        if metric.endswith('credit'):
+            type_definition(data, **{metric + '_per_hour': 1})
+        period = {'metric': metric, 'starts_on': '2026-10-11', 'ends_on': '2026-10-18', **settings}
+        quota(data, pid, amount=least, **period)
+        limit(data, pid, most, scope=in_programme(data, pid, joined, None), **period)
+        assert (cause_of(data)[0]['code'] == 'unfilled', feasible(data)) == (free, free), joined
+
+
 def test_more_sessions_are_not_asked_for_when_the_two_lines_name_different_people(cause_data):
     """A minimum for everyone and one person's maximum. A maximum for a skill, a clinic or some days can leave a new session free."""
     data, pid = cause_data

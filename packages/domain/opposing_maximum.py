@@ -283,7 +283,10 @@ class OpposingMaximum:
             # A maximum counts a duty for what the person is when it starts. A period without a day of its own
             # counts only duties that are its own to their end (quotas.py, `_throughout`), so read on past the last day.
             whole = any(row[0].get('_throughout') for row in limit)
-            days = [first + timedelta(days=n) for n in range((last - first).days + 1 + (self.longest if whole else 0))]
+            # Hours, credits and weekends are cut to the period, so a night begun before it counts here too: whoever joined
+            # at that midnight was not in the maximum's scope when the night started. Read from before the first day.
+            before = 0 if rule['metric'] in {'duties', 'lead_turns'} else self.longest
+            days = [first + timedelta(days=n) for n in range(-before, (last - first).days + 1 + (self.longest if whole else 0))]
             dated = ((not maximum.get('starts_on') or maximum['starts_on'] <= first.isoformat())
                      and (not maximum.get('ends_on') or last.isoformat() < maximum['ends_on']))
             self.applies[key] = dated and maximum.get('count_bucket') is None and (

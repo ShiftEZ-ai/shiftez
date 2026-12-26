@@ -20,7 +20,7 @@ pytestmark = pytest.mark.browser
 FIRST, DAYS, SESSIONS = date(2027, 3, 1), 31, 500
 # Every painted state of the save message beside the edited chip: a message shown for one frame is still recorded.
 WATCH = """([shift, person]) => { const seen = window.__seen = []; const look = () => {
-  const said = [...document.querySelectorAll('#toast-tray .toast')].some(t => /session saved/i.test(t.textContent));
+  const said = [...document.querySelectorAll('#toast-tray .toast:not([hidden])')].some(t => /session saved/i.test(t.textContent));
   const chip = document.querySelector(`#schedule-view .pchip[data-shift="${shift}"][data-person="${person}"]`);
   seen.push([said, chip?.getAttribute('aria-label') || '']); requestAnimationFrame(look); }; look(); }"""
 
@@ -73,13 +73,23 @@ def month(h, sessions=SESSIONS):
     return w, targets, names
 
 
+def drawn(shift):
+    """Where a session is drawn: a name of it, or what stands for the session (the new Month and Day, People)."""
+    return f"#schedule-view .pchip[data-shift='{shift}'], #schedule-view button[data-session~='{shift}'], #schedule-view .wl-session[data-session='{shift}'] button"
+
+
 def open_editor(page, target):
     """The session editor of a drawn chip, once its supervisor list is ready."""
     shift, person, _ = target
-    page.locator(f"#schedule-view .pchip[data-shift='{shift}'][data-person='{person}']").first.click()
+    chip = page.locator(drawn(shift)).first
+    # On a narrow name all but its first pixels is its ⋯; on a Day bar the start is.
+    chip.click(position={'x': 1, 'y': 8} if chip.evaluate("n => n.classList.contains('pchip')") else None)
     panel = page.locator('.wk-panel')
-    panel.get_by_text('Whole session', exact=True).click()
-    panel.get_by_role('button', name='Edit session', exact=True).click()
+    whole, edit = panel.get_by_text('Whole session', exact=True), panel.get_by_role('button', name='Edit session', exact=True)
+    expect(whole.or_(edit).first).to_be_visible(timeout=20000)
+    if whole.is_visible():  # a name opens the person on the session, the session itself its panel
+        whole.click()
+    edit.click()
     row = page.locator('.dock-panel form .nested-card').filter(
         has=page.locator(f'select[name="Participant"] option[value="{person}"]:checked'))
     box = row.get_by_label('Named supervisor', exact=True)
@@ -100,12 +110,15 @@ def save(page):
     assert answer.value.ok, answer.value.text()
 
 
-def test_a_check_that_ends_under_the_next_editor_tells_the_truth_at_once(browser, live_server, h):
+@pytest.mark.both_looks
+def test_a_check_that_ends_under_the_next_editor_tells_the_truth_at_once(browser, live_server, h, schedule_look):
+    # The new Month writes a session as one line; the new Week draws the name whose words this reads.
+    layout = 'week' if schedule_look == 'default' else 'month'
     w, (first, second, _), names = month(h)
     worker_up(h)
     h.live_worker = True
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 1000},
-                            route=f"schedule/month/{FIRST}?edit={w['id']}")
+                            route=f"schedule/{layout}/{FIRST}?edit={w['id']}")
     held, holding, asked, whole_reads = [], [False], [], []
     rota_path = '/api/workspaces/' + w['id']
     page.on('request', lambda r: asked.append(r.post_data_json) if r.url.endswith('/api/planner/supervisor-options')
@@ -119,7 +132,7 @@ def test_a_check_that_ends_under_the_next_editor_tells_the_truth_at_once(browser
 
     try:
         page.route('**/api/workspaces/**', refresh)
-        page.locator('#schedule-view .team-box').first.wait_for()
+        page.locator(drawn(first[0])).first.wait_for()
         box = open_editor(page, first)
         page.evaluate(WATCH, list(first[:2]))
         choose(page, box, names[first[2]])
@@ -166,6 +179,7 @@ def test_a_check_that_ends_under_the_next_editor_tells_the_truth_at_once(browser
         context.close()
 
 
+@pytest.mark.both_looks
 @pytest.mark.parametrize('order', ['save-reply-only', 'refresh-before-save-reply', 'quick-saves', 'leave-recorded'])
 def test_submit_opens_under_the_next_editor_only_for_the_inputs_on_screen(browser, live_server, h, order):
     """Save, open the next session, then the check ends. This page's own saves are the state on screen, so Submit opens:

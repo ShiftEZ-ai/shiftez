@@ -45,7 +45,7 @@ def resource_url(settings):
 
 def requested_resource(value):
     target = agent_clients.uri(value)
-    if target is None or target.query or target.scheme not in {"http", "https"}:
+    if target is None or target.query or target.fragment or target.scheme not in {"http", "https"}:
         return None
     return urlunsplit((target.scheme.lower(), target.netloc.lower(), target.path.rstrip("/"), "", ""))
 

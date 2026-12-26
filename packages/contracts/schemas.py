@@ -11747,6 +11747,11 @@ class PersonContactInput(Schema):
     reason: Reason
 
 
+class ContactDialPart(Schema):
+    value: str
+    dial_target: str | None = None
+
+
 class VisibleContact(Schema):
     id: ID | None = None
     revision: int | None = None
@@ -11757,6 +11762,8 @@ class VisibleContact(Schema):
     sort_order: int
     value: str
     dial_target: str | None = None
+    dial_parts: list[ContactDialPart] | None = Field(default=None, exclude_if=lambda value: value is None,
+        description='Several extensions in one value, each with its own target; absent otherwise.')
     can_edit: bool
     legacy_field: str | None = None
 
@@ -13943,10 +13950,11 @@ TEAM_PROBLEM_WORDS = {
     'unpaired': 'Unpaired',
     'over': '{n} · limit {limit}',
 }
-# What a session says instead of its coverage while someone on it is double-booked or absent: the List and every file.
 # Someone who cannot come, beside their name: every screen and file.
 ABSENT_WORD = 'absent'
-SESSION_STATE_LABELS = {'double_booked': 'Double-booked', 'absent': 'Absent · needs cover'}
+# What a session says instead of its coverage: someone on it is double-booked or absent, or a rule other than cover is broken.
+# `needs_cover`: a colleague is absent, in a file about one person.
+SESSION_STATE_LABELS = {'double_booked': 'Double-booked', 'absent': 'Absent · needs cover', 'needs_cover': 'Needs cover', 'must': 'Must fix'}
 
 
 FINDING_MESSAGES = {

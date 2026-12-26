@@ -184,6 +184,69 @@ def test_negated_scope_and_long_exclusion_headings(client_modules):
     }
 
 
+def test_line_facets_keep_positive_groups_and_whole_exclusion_labels(client_modules):
+    got = _run_node(
+        client_modules,
+        """
+        const ctx = {
+          catalogues: {
+            categories: [], services: [
+              {id:'s1',name:'Clinic 1',mode:'outpatient'},
+              {id:'s2',name:'Clinic 2',mode:'inpatient'},
+            ],
+            tags: [
+              {id:'t1',name:'Night'},
+              {id:'t2',name:'Tag, urgent'},
+            ],
+            memberships: [],
+            locations: [
+              {id:'l1',name:'Room, East',parent_id:'b1'},
+              {id:'b1',name:'Building A',parent_id:null},
+              {id:'l2',name:'Ward West',parent_id:null},
+            ],
+          }
+        };
+        const names = cat.namer(ctx);
+        const g = cat.groupings(ctx, names, '2026-10-04');
+        const line = (who, where) => ({who, where});
+        const positiveTag = line({match:'all',conditions:[
+          {field:'tags',op:'any',values:['t1']},
+          {field:'tags',op:'none',values:['t2']},
+        ]}, null);
+        const onlyTagExcluded = line({match:'all',conditions:[
+          {field:'tags',op:'none',values:['t2']},
+        ]}, null);
+        const onlyClinicExcluded = line(null, {match:'all',conditions:[
+          {field:'service_ids',op:'none',values:['s1']},
+        ]});
+        const positiveBuilding = line(null, {match:'all',conditions:[
+          {field:'location_ids',op:'any',values:['l2']},
+          {field:'location_ids',op:'none',values:['l1']},
+        ]});
+        const onlyBuildingExcluded = line(null, {match:'all',conditions:[
+          {field:'location_ids',op:'none',values:['l1']},
+        ]});
+        const rootBuildingExcluded = line(null, {match:'all',conditions:[
+          {field:'location_ids',op:'none',values:['b1']},
+        ]});
+        console.log(JSON.stringify({
+          positiveTag:g.tags(positiveTag), onlyTagExcluded:g.tags(onlyTagExcluded),
+          onlyClinicExcluded:g.clinicType(onlyClinicExcluded),
+          positiveBuilding:g.building(positiveBuilding), onlyBuildingExcluded:g.building(onlyBuildingExcluded),
+          rootBuildingExcluded:g.building(rootBuildingExcluded),
+        }));
+        """,
+    )
+    assert got == {
+        'positiveTag': ['#Night'],
+        'onlyTagExcluded': ['Except #Tag, urgent'],
+        'onlyClinicExcluded': 'All clinics',
+        'positiveBuilding': ['Ward West'],
+        'onlyBuildingExcluded': 'No building',
+        'rootBuildingExcluded': ['Except Building A'],
+    }
+
+
 def test_actionable_only_attention_excludes_pure_safety_and_unreachable_overlaps(client_modules):
     got = _run_node(
         client_modules,

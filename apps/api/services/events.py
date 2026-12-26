@@ -470,27 +470,36 @@ def _reconcile_department(db, department):
         return False
     horizon = day + timedelta(days=department.event_horizon_days)
     actor = None
-    for row in db.scalars(select(m.Event).where(m.Event.department_id == department.id, m.Event.cancelled.is_(False))):
-        value = s.EventInput.model_validate({key: aware(getattr(row, key)) if key in {'start', 'end'} else getattr(row, key)
-            for key in s.EventInput.model_fields if hasattr(row, key)})
-        data = row.occurrence_data or {**value.model_dump(mode='json'),
-            'type': record(db.get(m.EventType, row.event_type_id)), 'timezone': timezone,
-            'repeat': None, 'repeat_until': None}
-        # Stored snapshots may predate input rules; only effective dates constrain extension.
-        effective = s.EffectiveInput.model_validate({key: data['type'][key] for key in s.EffectiveInput.model_fields if key in data['type']})
-        times = window_times(value, data['timezone'], horizon, effective.ends_on)
-        created = materialise(db, row, value, times, data, update=True, extend_only=True)
-        if not created:
-            continue
-        if actor is None:
-            from scripts.system_command import maintenance_identity
-            identity = maintenance_identity(db, m, select)
-            actor = SimpleNamespace(department_id=department.id, organisation_id=department.organisation_id,
-                                    identity_id=identity.id)
-        history_many(db, actor, [('event_occurrence', occurrence, 'Daily event window extension') for occurrence in created])
-        event_delivery.queue(db, actor, row, [occurrence.id for occurrence in created], key_suffix=f':window:{day}:{horizon}')
-        if data['type']['blocks_duties']:
-            bump_inputs(db, actor, availability=True)
+    rows = list(db.scalars(select(m.Event).where(m.Event.department_id == department.id, m.Event.cancelled.is_(False))))
+    for row in rows:
+        try:
+            # A damaged legacy event must not roll back valid events in the
+            # same department or keep the daily pass permanently pending.
+            with db.begin_nested():
+                value = s.EventInput.model_validate({key: aware(getattr(row, key)) if key in {'start', 'end'} else getattr(row, key)
+                    for key in s.EventInput.model_fields if hasattr(row, key)})
+                data = row.occurrence_data or {**value.model_dump(mode='json'),
+                    'type': record(db.get(m.EventType, row.event_type_id)), 'timezone': timezone,
+                    'repeat': None, 'repeat_until': None}
+                # Stored snapshots may predate input rules; only effective dates constrain extension.
+                effective = s.EffectiveInput.model_validate({key: data['type'][key] for key in s.EffectiveInput.model_fields if key in data['type']})
+                times = window_times(value, data['timezone'], horizon, effective.ends_on)
+                created = materialise(db, row, value, times, data, update=True, extend_only=True)
+                if not created:
+                    continue
+                if actor is None:
+                    from scripts.system_command import maintenance_identity
+                    identity = maintenance_identity(db, m, select)
+                    actor = SimpleNamespace(department_id=department.id, organisation_id=department.organisation_id,
+                                            identity_id=identity.id)
+                history_many(db, actor, [('event_occurrence', occurrence, 'Daily event window extension') for occurrence in created])
+                event_delivery.queue(db, actor, row, [occurrence.id for occurrence in created], key_suffix=f':window:{day}:{horizon}')
+                if data['type']['blocks_duties']:
+                    bump_inputs(db, actor, availability=True)
+        except Exception as exc:
+            log.warning('event_reconcile_event_failed', extra={'department_id': department.id,
+                                                               'event_id': row.id,
+                                                               'error_code': type(exc).__name__})
     near = list(db.scalars(select(m.EventOccurrence).where(m.EventOccurrence.department_id == department.id,
         m.EventOccurrence.cancelled.is_(False), m.EventOccurrence.end > local_midnight(day, timezone),
         m.EventOccurrence.start < local_midnight(day + timedelta(days=department.event_receipt_window_days), timezone))))

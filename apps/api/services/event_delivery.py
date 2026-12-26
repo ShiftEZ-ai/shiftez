@@ -10,6 +10,7 @@ from .announcements import _id, _insert
 from .common import outbox
 
 
+EVENT_OCCURRENCE_BATCH_SIZE = 32
 def local_day(db, occurrence):
     department = db.get(m.Department, occurrence.department_id)
     return aware(occurrence.start).astimezone(ZoneInfo(db.get(m.Organisation, department.organisation_id).timezone)).date()
@@ -69,19 +70,27 @@ def deliver(db, event, *, recipient_context=None):
         return 0
     query = select(m.EventOccurrence).where(m.EventOccurrence.event_id == row.id,
                                             m.EventOccurrence.department_id == event.department_id)
-    if "occurrence_ids" in event.payload:
-        query = query.where(m.EventOccurrence.id.in_(event.payload["occurrence_ids"]))
-    occurrences = list(db.scalars(query.order_by(m.EventOccurrence.start, m.EventOccurrence.id)))
+    requested_ids = event.payload.get("occurrence_ids")
+    if requested_ids is not None:
+        query = query.where(m.EventOccurrence.id.in_(requested_ids))
+    ordered_ids = list(db.scalars(query.with_only_columns(m.EventOccurrence.id)
+                                  .order_by(m.EventOccurrence.start, m.EventOccurrence.id)))
+    offset = event.payload.get('_delivery_offset', 0)
+    selected_ids = ordered_ids[offset:offset + EVENT_OCCURRENCE_BATCH_SIZE]
+    remaining_ids = ordered_ids[offset + EVENT_OCCURRENCE_BATCH_SIZE:]
+    occurrences = list(db.scalars(query.where(m.EventOccurrence.id.in_(selected_ids))
+                                  .order_by(m.EventOccurrence.start, m.EventOccurrence.id))) if selected_ids else []
     contexts = recipient_context if recipient_context is not None else db.info.setdefault("event_recipient_contexts", {})
+    facts = audiences.recipient_facts(db, event.department_id)
     already = set(db.scalars(select(m.Notification.identity_id).where(m.Notification.outbox_id == event.id)))
-    receipt, inserted = m.AnnouncementReceipt, 0
+    receipt = m.AnnouncementReceipt
     for occurrence in occurrences:
         if not occurrence.data.get("type", {}).get("notify_inbox", True):
             continue
         day = local_day(db, occurrence)
         key = (event.department_id, day)
         if key not in contexts:
-            contexts[key] = audiences.recipient_context(db, *key)
+            contexts[key] = audiences.recipient_context(db, *key, facts=facts)
         context = contexts[key]
         raw_recipients = targets(db, occurrence, context)
         from .notification_audience import filter_recipients
@@ -102,7 +111,6 @@ def deliver(db, event, *, recipient_context=None):
                    literal("event"), literal(occurrence.id)).where(
                        receipt.event_occurrence_id == occurrence.id, receipt.identity_id.in_(pending)),
             ["outbox_id", "identity_id"])
-        inserted += result.rowcount
         already |= pending
         # The revision notification covers this event's occurrences, even though its link opens the first one.
         from .notification_audience import valid_notice_source
@@ -112,4 +120,9 @@ def deliver(db, event, *, recipient_context=None):
         db.execute(update(receipt).where(receipt.event_occurrence_id == occurrence.id,
             receipt.identity_id.in_(recipients), receipt.identity_id.in_(delivered), receipt.delivered_at.is_(None))
             .values(delivered_at=m.now(), revision=receipt.revision + 1))
-    return inserted
+    if remaining_ids:
+        event.payload = {**event.payload, 'occurrence_ids': ordered_ids,
+                         '_delivery_offset': offset + len(selected_ids)}
+    elif '_delivery_offset' in event.payload:
+        event.payload = {key: value for key, value in event.payload.items() if key != '_delivery_offset'}
+    return bool(remaining_ids)

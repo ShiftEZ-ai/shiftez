@@ -54,6 +54,16 @@ NOTIFICATION_AUDIENCES = {
     'self_approval': NotificationAudienceDefinition('Authorised governance recipients'),
 }
 
+# Parent outbox kinds that the notification worker knows how to render. Child
+# transport rows are claimed by their own workers. An older worker therefore
+# has an explicit allow-list when it sees a row from a newer release.
+KNOWN_NOTIFICATION_KINDS = frozenset({
+    'announcement', 'event', 'availability', 'request', 'swap', 'feedback',
+    'publication', 'review', 'self_approval', 'rule', 'generation_finished',
+    'credential_impact', 'bulk_review', 'cover_shortfall', 'duty_reminder',
+    'returned', 'absence_approved',
+})
+
 
 def audience_definition(kind: str) -> NotificationAudienceDefinition:
     return NOTIFICATION_AUDIENCES[kind]

@@ -88,8 +88,8 @@ def test_schedule_leave_uses_the_shared_cache_cleared_on_session_reset():
 
 def test_sign_in_screen_clears_the_session():
     app = (SRC / "app.ts").read_text(encoding="utf-8")
-    show_login = app[app.index("async function showLogin("):]
-    assert "forgetSession()" in show_login[:show_login.index("\nasync function ", 1)]
+    show_login = (SRC / "sign_in.ts").read_text(encoding="utf-8").split("async function showLogin(")[1]
+    assert "forgetSession()" in show_login and "signInFor({boot,bootFailure,forgetSession," in app
     forget = app[app.index("function forgetSession("):]
     body = forget[:forget.index("\n/**")]
     assert "clearSessionState()" in body

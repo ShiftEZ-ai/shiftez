@@ -16,9 +16,16 @@ from packages.web_assets import PRECOMPRESSED, bundle_directory, bundle_version
 SCHEDULE = ("planner_pages", "wb_schedule", "wb_dims")
 
 
-def module_names(dist: Path, *, later: bool = False, entry: str = "app.js") -> list[str]:
-    """The files app.js imports, directly or through another file; cycles and shared imports appear once. With `later`,
-    also those behind an import(). Reads the bundler's output and the compiler's."""
+def page_script(dist: Path) -> str:
+    """The page's one module script: start.js, which opens the app (app.js) or draws the sign-in form."""
+    return re.search(r'<script type="module" src="/assets/(?:[0-9a-f]{64}/)?([\w-]+\.js)"',
+                     (dist / "index.html").read_text(encoding="utf-8")).group(1)
+
+
+def module_names(dist: Path, *, later: bool = False, entry: str = "") -> list[str]:
+    """The files the page's script (or `entry`) imports, directly or through another file; cycles and shared imports
+    appear once. With `later`, also those behind an import(). Reads the bundler's output and the compiler's."""
+    entry = entry or page_script(dist)
     assets = dist / 'assets'
     if not (assets / 'app.js').is_file():
         assets = bundle_directory(dist)
@@ -36,13 +43,18 @@ def add_preloads(dist: Path) -> None:
     """Run after copying public/index.html: retain its contents and add the required module links."""
     index = dist / "index.html"
     html = index.read_text(encoding="utf-8")
-    # Only what app.js needs to start, never a file behind an import(). Low: over one slow connection the app's code,
-    # asked for at once, kept the logo waiting behind it for 13 s.
-    names = module_names(dist)
+    # Only what the page's script needs to start, never a file behind an import(). Low: over one slow connection the app's
+    # code, asked for at once, kept the logo waiting behind it for 13 s.
+    names, script = module_names(dist), page_script(dist)
     links = "".join(f'<link rel="modulepreload" fetchpriority="low" href="/assets/{name}">' for name in names)
+    app = module_names(dist, entry="app.js")
+    if script != "app.js":
+        # The app's own files, for a device that is signed in: startup.ts asks for them beside the page's script.
+        rest = [name for name in ["app.js", *app] if name not in names]
+        html = html.replace('<script src="/assets/startup.js"', f'<meta name="rota-app" content="{" ".join(rest)}"><script src="/assets/startup.js"', 1)
     # The Schedule's, which a coordinator's desktop fetches while its first page waits for its reads (lazy.ts preload).
     pages = [path.name for page in SCHEDULE for path in sorted((dist / "assets").glob(f"{page}-????????.js"))]
-    files = {name for page in pages for name in [page, *module_names(dist, entry=page)]}.difference(names, ["app.js"])
+    files = {name for page in pages for name in [page, *module_names(dist, entry=page)]}.difference(names, app, ["app.js"])
     if files:
         links += f'<meta name="rota-schedule" content="{" ".join(sorted(files))}">'
     index.write_text(html.replace('<script type="module"', links + "\n" + '<script type="module"', 1), encoding="utf-8")
@@ -92,7 +104,7 @@ def version_assets(dist: Path) -> None:
     index.write_text(index.read_text(encoding='utf-8').replace('/assets/', f'/assets/{version}/'), encoding='utf-8')
     if worker_source is not None:
         # The files tests import modules by (bundle_web.mjs --module-files) are no part of the app.
-        code = {'app.js', 'startup.js', *module_names(dist, later=True)}
+        code = {page_script(dist), 'startup.js', *module_names(dist, later=True)}
         shell = ['/'] + ['/' + path.relative_to(dist).as_posix() for path in files
                          if path.suffix != '.js' or path.name in code]
         (dist / 'sw.js').write_text(worker_source.replace('__BUNDLE_VERSION__', version)

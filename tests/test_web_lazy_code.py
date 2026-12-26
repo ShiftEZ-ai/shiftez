@@ -1,5 +1,5 @@
-"""What each visitor downloads before anything is on screen: the static import graph of the app
-(app.ts), and how the code behind an import() comes (lazy.ts)."""
+"""What each visitor downloads before anything is on screen: the static import graph of the page's script (start.ts) and
+of the app it opens (app.ts), and how the code behind an import() comes (lazy.ts)."""
 import json
 
 from scripts.check_web_import_cycles import graph
@@ -17,8 +17,12 @@ def reached(edges, entry):
     return seen
 
 
-def test_the_first_page_loads_no_code_of_other_pages(client_modules):
-    app = reached(graph(client_modules), 'app')
+def test_the_sign_in_form_and_the_first_page_load_no_code_of_other_pages(client_modules):
+    edges = graph(client_modules)
+    signed_out, app = reached(edges, 'start'), reached(edges, 'app')
+    assert 'sign_in' in signed_out
+    assert signed_out.isdisjoint({'app', 'home', 'table_view', 'conditions', 'generated_tables'})
+    assert len(signed_out) <= 40, sorted(signed_out)
     # Each of these opens from a press or a page of its own: page_code.ts and openers.ts.
     assert app.isdisjoint({
         'forms', 'leave_forms', 'bulk_change', 'rule_review', 'draft_impact', 'configuration_impact',
@@ -37,7 +41,7 @@ globalThis.window=globalThis;globalThis.addEventListener=()=>{};globalThis.dispa
 globalThis.location={hash:'',href:'http://x/'};globalThis.document={cookie:'',addEventListener(){},querySelector:()=>null,querySelectorAll:()=>[]};
 const net={saveData:true,effectiveType:'4g'};Object.defineProperty(globalThis,'navigator',{value:{connection:net},configurable:true});
 globalThis.requestIdleCallback=run=>setTimeout(run,0);
-let pages=0;globalThis.fetch=async()=>{pages++;return new Response('<script type="module" src="/assets/'+'b'.repeat(64)+'/app.js">');};
+let pages=0;globalThis.fetch=async()=>{pages++;return new Response('<script type="module" src="/assets/'+'b'.repeat(64)+'/start.js">');};
 const {lazy,warm}=await import(base+'lazy.js'),stale=await import(base+'stale_bundle.js'),wait=()=>new Promise(r=>setTimeout(r,30));
 let asked=0,lost=true;
 const code=lazy(async()=>{asked++;if(lost)throw new TypeError('Failed to fetch dynamically imported module');return {twice:n=>2*n};});

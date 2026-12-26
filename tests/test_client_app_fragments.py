@@ -125,7 +125,7 @@ def tab_alert_script(client_modules):
     show_unread = cut(app, r'\n(function showUnread\(unread\) \{.*?\n\})\n')
     inbox_pulse = cut(app, r'\n(async function inboxPulse\(unread, pushEnabled\) \{.*?\n\})\n')
     tab_alerts = cut(pwa, r'\nexport (const tabAlertsOn = .*?;)\n')
-    set_badge = cut(pwa, r'\nexport (function setBadge\(unread\) \{.*?\n\})\n')
+    set_badge = cut('\n' + (client_modules / 'badge.js').read_text(encoding='utf-8'), r'\nexport (function setBadge\(unread\) \{.*?\n\})\n')
     apply_pulse = cut(app, r'\n\s*(if \(typeof pulse.unread === .number.\)\s+void inboxPulse\(pulse.unread, pulse.push_enabled === true\)'
                            r'\.catch\(.*?\}\);)')
     return (

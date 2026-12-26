@@ -20,7 +20,7 @@ import {personFacts} from './person_facts.js';
 import {whereWhen} from './rule_view.js';
 import {prorated} from './findings.js';
 import {personTimelineTab} from './person_timeline.js';
-import {sessionPlace} from './schedule_item.js';
+import {sessionPlace} from './session_place.js';
 import type {Row,Catalogues} from './types.js';
 
 export type PersonPanel=[string,string,()=>Node];

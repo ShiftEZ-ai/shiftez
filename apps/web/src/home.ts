@@ -24,7 +24,7 @@ import {CONTENT_PAGE_SIZE,ABSENCE_REPORTER_CATEGORIES,ABSENCE_REPORT_LABEL,type 
 import {canCreateRequest,factWords,ownRequestTitle,requestStageWord,withdrawReport,withdrawRequest,title as requestTitle,when as requestWhen} from './request_words.js';
 import {reportAbsence,openAbsenceReplacement,absenceWords,absenceCategoryWord} from './published_changes_api.js';
 import {SUPERSEDED} from './planning_context.js';
-import {dutyPlaceWords} from './schedule_item.js';
+import {dutyPlaceWords,sessionPlace} from './session_place.js';
 import {unlinkedStaff,isAbsenceReport} from './terms.js';
 import {actsOn} from './schedule_data.js';
 import {openAmendment} from './published_amendment.js';

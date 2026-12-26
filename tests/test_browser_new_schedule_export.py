@@ -10,7 +10,7 @@ from .test_browser import browser, close_popover, live_server, planner_tool, rea
 
 pytestmark = pytest.mark.browser
 
-STORE = "(await import(new URL('wb_schedule.js', document.querySelector('script[src*=\"app.js\"]').src).href)).openPage().store"
+STORE = "(await import(new URL('wb_schedule.js', document.querySelector('script[src*=\"start.js\"]').src).href)).openPage().store"
 TAB = f"""async () => {{const s = {STORE}; return {{id: s.meta.id, view: s.view, dirty: s.dirty, changed: !!s.meta.changed, locked: s.meta.locked,
   days: document.querySelector('#schedule-view').dataset.days, at: location.hash}};}}"""
 CHANGE = f"async part => {{const s = {STORE}; return s.change(v => Object.assign(v, part));}}"

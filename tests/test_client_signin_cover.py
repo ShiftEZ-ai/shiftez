@@ -98,12 +98,12 @@ def test_the_app_hears_the_cover_before_anything_else(client_modules):
 
 def sign_in_page(client_modules, body):
     """`body` with the app's own sign-in, which asks the server through `answer`."""
-    app = (client_modules / 'app.js').read_text(encoding='utf-8')
-    parts = [cut(app, pattern) for pattern in (r'\n(function showResumeDialog\(.*?\n\})\n', r'\n(async function showLogin\(.*?\n\})\n')]
+    app = (client_modules / 'sign_in.js').read_text(encoding='utf-8')
+    parts = [cut(app, pattern) for pattern in (r'\n(function showResumeDialog\(.*?\n\})\n', r'\n(?:export )?(async function showLogin\(.*?\n\})\n')]
     script = SET_PASSWORD_DOM + f"const dom=await import({json.dumps((client_modules / 'dom.js').as_uri())});" \
         f"const {{busy,working}}=await import({json.dumps((client_modules / 'loading.js').as_uri())});" + r"""
 const {el,field,check,select,button,iconButton,note,avatar,announce,readFailed,signedOutCard}=dom,root=document.createElement('div');
-let me={deployment:'test'},signinChoice='',recoveryVisit=null,session=0,covers=0,asked=0,known=null,answer;
+const host={deployment:()=>'test'};let signinChoice='',recoveryVisit=null,session=0,covers=0,asked=0,known=null,answer;
 const get=()=>{asked++;return new Promise((ok,fail)=>{answer={ok,fail};});},sessionKey=()=>session,documentTitle=()=>{},setTableAccount=()=>{},forgetSession=()=>shade()?.remove();
 const takeSigninError=()=>'',takePasswordSet=()=>false,rememberedAccount=()=>known,resumeAs=async()=>{},stopSigninRecovery=()=>{},stillLoading=()=>{};
 const resuming=()=>!!document.querySelector('dialog.login-resume'),coverPage=d=>{covers++;d.showModal();};
@@ -153,11 +153,12 @@ console.log(JSON.stringify([await seen('ben'),await seen('')]));""")
     assert got == [[False, 'ben', False, '', False], [False, 'anna' if kept else '', kept, '', kept]]
 
 
-def test_the_packed_client_adds_these_listeners_first(client_modules, tmp_path):
-    """As the image packs it: files shared by several parts of the app start before app.js."""
+@pytest.mark.parametrize('entry', ['start', 'app'])
+def test_the_packed_client_adds_these_listeners_first(client_modules, tmp_path, entry):
+    """As the image packs it: files shared by several parts of the client start before the page's script and the app."""
     (tmp_path / 'assets').mkdir()
     subprocess.run(['node', 'scripts/bundle_web.mjs', str(client_modules), str(tmp_path)], cwd=ROOT, check=True, timeout=120)
-    out = subprocess.run(['node', '--input-type=module', '-e', PACKED.replace('APP', json.dumps((tmp_path / 'assets/app.js').as_uri()))],
+    out = subprocess.run(['node', '--input-type=module', '-e', PACKED.replace('APP', json.dumps((tmp_path / f'assets/{entry}.js').as_uri()))],
                          capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
     added = json.loads(out.stdout)

@@ -270,7 +270,7 @@ def test_the_side_list_is_grouped_filtered_sorted_and_saved_as_a_view(browser, l
 
 
 def test_a_search_redraws_the_open_rule_only_when_other_lines_of_it_match(browser, live_server, h):
-    """Its cards are the dearest part of a letter typed: at a hundred lines, drawing them for each one was felt."""
+    """And never what stands beside it: a hundred lines, or a choice of everybody, drawn for each letter typed was felt."""
     flag(h, legacy=False)
     workload(h)
     context, page, errors = opened(browser, live_server, 'coordinator', 'rules/workload_limit')
@@ -282,17 +282,21 @@ def test_a_search_redraws_the_open_rule_only_when_other_lines_of_it_match(browse
         expect(cards).to_have_count(3)
         expect(lines.locator('.wr-reach')).to_have_count(3)  # how many people each reaches: the last thing read for them
         lines.evaluate("n => n.dataset.drawn = 'first'")
+        beside = page.locator('.wr-side-body')
+        beside.evaluate("n => n.dataset.drawn = 'first'")
         search.fill('workload limit')
         expect(names).to_have_text(['Workload limit'])
         search.fill('days in')
         expect(names).to_have_text(['Days in a row'])
         expect(lines).to_have_attribute('data-drawn', 'first')
+        expect(beside).to_have_attribute('data-drawn', 'first')
 
         person = page.get_by_role('region', name='Person', exact=True).locator('.wr-card')
         search.fill(who)
         expect(lines).to_contain_text('1 line of 5 match')
         expect(cards).to_have_count(1)
         expect(person).to_have_count(1)
+        expect(beside).to_have_attribute('data-drawn', 'first')
         strip.get_by_role('button', name='Show all').click()
         expect(cards).to_have_count(3)
         assert errors == []

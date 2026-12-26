@@ -161,6 +161,8 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
   function rowsNow():ShownRule[]{
     if(store.view.mode==='rules')return list.shown();
     return list.found().map(e=>({e,lines:linesOf(e).map((line,n)=>({line,n})),hit:false}));}
+  /** What was last drawn: the search, the rest of the view, and the lines of the open rule that matched. */
+  let searched='',drawnFor='',matching='';
   function draw(){
     if(!list)return;const v=store.view;shown=rowsNow();
     // To settle opens on the first rule that has something; All findings lists them all.
@@ -169,7 +171,10 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     root.style.setProperty('--wr-nav',`${v.nav.width}px`);root.style.setProperty('--wr-side',`${v.side.width}px`);
     if(v.size.text)root.style.setProperty('--wr-text',`${v.size.text}px`);else root.style.removeProperty('--wr-text');
     nav.classList.toggle('is-narrow',v.nav.width<110);
-    const was=entry;drawMain();drawNav();drawSide();counts();record();
+    // A letter typed in the search changes which rules and lines match and nothing beside them: the right side, with a choice of
+    // everybody in it, is drawn again only for another rule, and the open rule only when other lines of it match.
+    const was=entry,rest=canonical({...v,search:''}),typed=v.search!==searched&&rest===drawnFor;searched=v.search;drawnFor=rest;
+    drawMain(typed);drawNav();if(!typed||was!==entry)drawSide();counts();record();
     if(was&&!entry)list.paint();  // what held the closed rule's changes back no longer shows
     if(sideBtn){sideBtn.setAttribute('aria-pressed',String(v.side.on));sideBtn.hidden=v.layout==='week'||list.captured;}
   }
@@ -205,16 +210,13 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     nav.scrollTop=top;rovingList([...nav.querySelectorAll<HTMLElement>('button')]);
     const now=nav.querySelector<HTMLElement>('[aria-current]');if(now){for(const b of nav.querySelectorAll<HTMLElement>('button'))b.tabIndex=b===now?0:-1;}
   }
-  /** The search the open rule was last drawn for, and what else of the view and which of its lines it showed then. */
-  let searched='',looked='';
-  function drawMain(){
+  function drawMain(typed=false){
     const v=store.view;
     if(listed()){entry=null;lines=null;head=null;if(list.body.parentElement!==main){main.className='wr-main is-list';main.replaceChildren(list.captured?note('These are the rules as a rota captured them. They cannot be changed here.','info'):'',list.body,list.key);}return;}
     if(v.layout==='week'&&!kept.rule){entry=null;lines=null;head=null;main.className='wr-main is-week';main.replaceChildren(weekMap(ctx,desk,shown));return;}
     const wanted=list.all.find(e=>e.id===kept.rule)||shown[0]?.e;
     if(!wanted){entry=null;lines=null;main.className='wr-main';main.replaceChildren(el('div',{class:'wr-empty'},wbIcon(filtered()?'search':'list',20),el('p',{},filtered()?'No rule matches':total()?'Choose a rule from the list.':list.canEdit?'No rules in use. Add rule starts one, from its first line.':'No rules in use'),filtered()?button('Clear search and filter',()=>showAll(store),'secondary small'):''));return;}
-    // Typing in the search redraws the open rule only when other lines of it match: its cards are the dearest part of a letter.
-    const typed=v.search!==searched,seen=canonical([{...v,search:''},[...desk.matched(wanted)||['every line']]]),same=typed&&seen===looked;searched=v.search;looked=seen;
+    const match=canonical([...desk.matched(wanted)||['every line']]),same=typed&&match===matching;matching=match;
     if(entry?.id===wanted.id&&stamp===stampOf(wanted)){if(!same)lines?.refresh();return;}
     const top=kept.top['rule:'+wanted.id]||0;entry=wanted;stamp=stampOf(wanted);head=null;
     const host=el('div',{class:'wr-rule'});main.className='wr-main';main.replaceChildren(v.layout!=='ladder'?el('div',{class:'wr-back'},wbButton('chevron-left','All rules',leave,{words:true})):'',host);

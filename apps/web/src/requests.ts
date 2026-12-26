@@ -194,7 +194,7 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
   // shared not-linked empty state without collection controls.
   if(!person&&unlinkedCollectionBlocked(me)&&!readsOthers&&!canCreateRequest(ctx)&&!me.staff_swap_access){
     liveRefresh=null;
-    target.append(unlinkedEmpty(),footerStatus(''));
+    target.append(sectionHead('Requests',''),unlinkedEmpty(),footerStatus(''));
     hooks.onCount?.(0);
     return;
   }
@@ -238,7 +238,7 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
   // A phone: the primary is one icon in the title row (as on Home), not a row of its own.
   const headerNew=!person&&kinds.length?(phoneQuery.matches?opensForm(iconButton(TERMS.newRequest,'plus',()=>open(),{class:'primary phone-primary'}))
     :withIcon(formButton(TERMS.newRequest,()=>open(),'primary'),'plus')):null;
-  const head=!person&&headerNew?sectionHead('','',headerNew):null;
+  const head=!person?sectionHead('Requests','',headerNew):null;
   if(head)target.append(head);
   if(!person&&!scope&&me.person_id)target.append(loadLeaveBalances('/api/my-leave-balances'));
   const wishes=!person&&page.wishes?wishControls(ctx,page.wishes):null;

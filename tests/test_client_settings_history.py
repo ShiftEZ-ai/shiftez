@@ -89,3 +89,16 @@ console.log(JSON.stringify([placeWords(own,false),placeWords(own,true),placeWord
     assert run.returncode == 0, run.stderr[-2000:]
     assert json.loads(run.stdout.strip().splitlines()[-1]) == [
         '', 'Swaps · Reminders & alerts', 'from Synthetic sibling', 'from Synthetic sibling · Name and logo']
+
+
+def test_a_save_without_a_safe_restore_says_so_where_its_reason_is(client_modules):
+    script = FOOTER_DOM + f"""
+const {{saveRow}} = await import({json.dumps((client_modules / 'settings_history.js').as_uri())});
+const save={{id:'1',at:'2026-01-05T09:00:00Z',actor:'Synthetic Admin',reason:'Synthetic reason',changes:[{{section:'swaps',field:'swap_open_offers',known:true,was:false,now:true}}]}};
+const text=e=>saveRow(e,false,null).querySelector('.sh-more').textContent;
+console.log(JSON.stringify([text(save),text({{...save,no_restore:true}})]));process.exit(0);
+"""
+    run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert run.returncode == 0, run.stderr[-2000:]
+    plain, lost = json.loads(run.stdout.strip().splitlines()[-1])
+    assert 'cannot be restored' not in plain and 'can’t be restored' in lost

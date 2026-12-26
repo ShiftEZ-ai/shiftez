@@ -257,6 +257,21 @@ class _Versions:
             held.append(row)
         return held, len(self.top) < BATCH
 
+    @cached_property
+    def changed(self):
+        """The newest version that brought today's settings, within the bounded history scan."""
+        found, rows = None, self.top
+        for _ in range(max(1, (SCAN + BATCH - 1) // BATCH)):
+            for row, _held in rows:
+                part = self.part(row.definition)
+                if part != self.now:
+                    return found if part is not None else None
+                found = row
+            if len(rows) < BATCH:
+                break
+            rows = self._below(rows[-1][0].revision)
+        return None
+
     def way_back(self, was, part, version, first):
         """Return the version that safely restores what the save found, if it is the latest change."""
         if part != self.now:
@@ -266,7 +281,7 @@ class _Versions:
             return None
         held, complete = self.lately
         if not (first or version and version.id in {row.id for row in held}):
-            return None if complete or version is None else (version, False)
+            return (None, False) if version is None else (None if complete else (version, False))
         self.settled = True
         brought = held[-1] if complete and held else None if complete else version
         if brought and was is not None and self._before(brought) == was:

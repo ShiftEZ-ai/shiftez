@@ -621,6 +621,17 @@ def test_latest_undo_survives_a_page_boundary_when_save_times_are_equal_or_go_ba
     assert later['id'] == top['id'] and top['undo']['latest'] and later['undo']['latest']
 
 
+def test_a_display_save_far_below_other_display_versions_offers_undo_or_explains_why(h, monkeypatch):
+    """A page never leaves a distant display save silent when unrelated display versions fill the bounded scan."""
+    monkeypatch.setattr(settings_history, 'BATCH', 3)
+    monkeypatch.setattr(settings_history, 'SCAN', 5)
+    display(h, names_default='short')
+    for step in range(8):
+        save(h, print_min_scale=round(.6 + step / 100, 2))
+    listed = entries(h, section='names')
+    assert listed and (listed[0].get('undo') or listed[0].get('no_restore'))
+
+
 def test_a_page_reads_only_the_display_versions_it_needs_however_many_there_are(on_each):
     from sqlalchemy import event
     h = on_each

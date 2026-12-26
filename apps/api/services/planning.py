@@ -358,6 +358,9 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
     """Check the rota, or its published changes (read-only when store=False). `own` receives all owned sessions.
 
     With a preview ``trial``, a draft's check is left to compute after the trial has rolled back: this returns None."""
+    if store and any(group.get('shifts') or group.get('links')
+                     for group in db.info.get('bulk', {}).get('session_creation', {}).values()):
+        raise RuntimeError('A rota check cannot be stored while new sessions of its batch are still unwritten')
     db.flush()
     data = acquired_data if acquired_data is not None else domain_snapshot(
         db, workspace, external_snapshot=external_snapshot, shared_inputs=shared_inputs, mandatory_rules=mandatory_rules,
@@ -2003,6 +2006,11 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
         require(not existing.locked, "ASSIGNMENT_LOCKED", "Explicitly unlock the session before editing", 409)
     previous = {p.person_id: p for p in db.scalars(select(m.Assignment).where(
         m.Assignment.shift_id == existing.id))} if existing else {}
+    carried = set()
+    if any(p.override_reason for p in previous.values()):
+        # This edit renews the date of a placement: a reason given for somebody else would then count as typed here.
+        from .published_changes import carried_reasons
+        carried = {seat.id for seat in carried_reasons(db, workspace)}
     known = batch.setdefault('inputs', {}) if batch is not None else inputs if inputs is not None else {}
     def checked(cls, object_id):
         key = (cls, object_id)
@@ -2049,7 +2057,8 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
     require_session_setup(typ, definition, value.start, value.end, zone, value.service_ids, value.attributes)
     reason = getattr(value, 'override_reason', None)
     reason = reason.strip() if reason is not None else None
-    overridden = (assignment_override_people(db, workspace, value, previous, existing, typ, known,
+    overridden = (assignment_override_people(db, workspace, value,
+                                             {pid: p for pid, p in previous.items() if p.id not in carried}, existing, typ, known,
                                              blockers=override_blockers)
                   if override_refusal else set())
     allowed = known.get('override_allowed_people', set())
@@ -2138,7 +2147,9 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
             for key, field in fields.items() if key != 'fixed'))
         provenance = ({key: getattr(prior, key) for key in s.AssignmentSource.model_fields} if unchanged
                       else assignment_source(actor, source))
-        retained = prior and (preserve_source or (aware(prior.start), aware(prior.end)) == (participant.start, participant.end))
+        # A reason was typed for these times: a duty that moves, also with its recurring pattern, needs its own.
+        retained = (prior and prior.id not in carried
+                    and (aware(prior.start), aware(prior.end)) == (participant.start, participant.end))
         provenance['override_reason'] = reason if participant.person_id in needs_reason else prior.override_reason if retained else None
         # Keep the actual row only when both normalized content and the resulting provenance are unchanged.
         if prior and all(
@@ -4436,6 +4447,9 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         has_session = db.scalar(select(m.Shift.id).where(m.Shift.workspace_id == workspace.id).limit(1)) is not None
         if prerequisite := submission_prerequisite(int(has_session)):
             require(False, prerequisite['code'], prerequisite['message'], 422, prerequisite)
+        from .published_changes import drop_carried_reasons, on_reviewed
+        if drop_carried_reasons(db, workspace):
+            validation = None
         result, data = review_gate_check(db, workspace, reuse=True) if validation is None else validation
         require_verified_rounds(data, result)
         acknowledged_gaps.submit(db, actor, workspace, result, value.acknowledgements, value.reason,
@@ -4454,7 +4468,6 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         workspace.submitted_at = m.now()
         workspace.status = "submitted"
         workspace.return_note = None
-        from .published_changes import on_reviewed
         on_reviewed(db, actor, workspace, value.reason)
         # Submission can change preference reservations. Preserve the checked inputs when there are none.
         if data['wishes']:
@@ -4489,9 +4502,10 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
             require_verified_rounds(data, result)
             acknowledged_gaps.require_gap_decisions(workspace, result, value)
             swaps.validate_publication(db, workspace)
+            from .published_changes import on_reviewed, require_own_reasons
+            require_own_reasons(db, workspace)
             review_organisation = _lock_review_check_inputs(db, actor, data)
         decision = reviews.approve_step(db, actor, workspace, value)
-        from .published_changes import on_reviewed
         on_reviewed(db, actor, workspace, value.recorded_reason)
         acknowledged_gaps.record_decision(actor, workspace, value, decision)
     elif action == "publish":
@@ -4504,6 +4518,8 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
             real_people = non_test_assignee_count(db, workspace.id, actor.organisation_id)
             require(real_people == 0, "PUBLISH_TEST_PEOPLE_ONLY",
                     f"DEV test accounts publish only test people: {real_people} non-test people assigned", 422)
+        from .published_changes import require_own_reasons
+        require_own_reasons(db, workspace)
         swap_request = swaps.validate_publication(db, workspace)
         # Publication mutates duties, availability and ledgers, never these raw configuration rows.
         # Each transaction acquires them independently; post-publication snapshots still read current history.

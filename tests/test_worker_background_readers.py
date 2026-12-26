@@ -11,8 +11,10 @@ from apps.api.main import create_app
 from apps.api.services import published_changes
 from apps.api.services.read_projection_warming import warm_all, warm_process
 from apps.worker import main as worker, score_check
+from apps.worker.orderly_stop import OrderlyStop
 from packages.contracts.tenancy import JOB_PAYLOADS
 from packages.domain import cp_sat
+from packages.domain.solver_control import Cancelled
 from packages.domain.time import aware
 from . import test_catalogue_proof_jobs_rc12 as proof, test_generation_sequence as sequence, test_score_check_ai as reading
 from .background_readers import READERS, opens_the_database, watched
@@ -120,6 +122,33 @@ def test_a_lost_run_names_its_organisation_first(h, runtime, monkeypatch):  # no
         work(h, engine)
     seen.check('lost run')
     assert [state for state, _ in states(h, 'generation')] == ['succeeded']
+
+
+@pytest.mark.postgres
+def test_an_orderly_stop_names_its_organisation_first(h, runtime, monkeypatch):  # noqa: F811
+    """A stop breaks off the search of a run and gives the run up; the next pass takes it at once and finishes it."""
+    engine = runtime.worker_engine
+    queue(h, 'generation')
+    stop = OrderlyStop(lambda job_id, attempt, **given: worker.hand_over_job(engine, job_id, attempt, **given))
+
+    def searching(*args, cancelled, **kwargs):
+        stop.ask()
+        assert cancelled()
+        raise Cancelled()
+
+    def run():
+        with transaction(h.app.state.engine) as db:
+            return tuple(db.execute(select(m.Job.status, m.Job.attempts, m.Job.worker_id, m.Job.error_code)
+                                    .where(m.Job.kind == 'generation')).one())
+    with watched(engine) as seen:
+        with monkeypatch.context() as at:
+            at.setattr(cp_sat, 'generate', searching)
+            assert worker.process_one(engine, settings=h.settings, solver_workers=1, stop=stop)
+        stop.wait()
+        assert run() == ('running', 1, None, None)  # given up, without a failed try
+        work(h, engine)
+    seen.check('orderly stop')
+    assert run() == ('succeeded', 2, worker.WORKER_ID, None)
 
 
 @pytest.mark.postgres

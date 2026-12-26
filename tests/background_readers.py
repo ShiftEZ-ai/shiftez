@@ -53,6 +53,7 @@ READERS = {
     'main.recover_lost_jobs': 'lost run',
     'main.note_recovery_wait': 'lost run',
     'main.end_lease': 'lost run',
+    'main.hand_over_job': 'orderly stop',
     'main.resume_refused_offers': 'refused offers',
     'main.watch_agreed_swaps': 'agreed swaps',
     'main.tell_swaps_ended_earlier': 'swaps ended earlier',

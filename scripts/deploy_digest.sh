@@ -8,8 +8,8 @@
 #   3. Snapshot Alembic schema revision -> run additive migration -> detect whether schema changed
 #   4. Zero-downtime api-next swap (infra/compose.yml swap profile) + api rollout
 #   5. Worker rollout + /health/ready + worker heartbeat + optional smoke check + optional soak
-#   6. Automatic rollback to prior verified digest ONLY when no schema migration was applied;
-#      if a migration ran, refuse incompatible image downgrade and fail loudly for roll-forward.
+#   6. Automatic rollback to prior verified digest ONLY when no schema migration was applied, or when the
+#      prior image itself accepts the exact migrated schema; otherwise refuse and fail loudly for roll-forward.
 #
 # Wrapped in main() with </dev/null on every docker/compose/curl/python call so piping
 # via `ssh ... bash -s -- ... < scripts/deploy_digest.sh` can never lose script stdin.
@@ -50,6 +50,7 @@ API_NEXT_ACTIVE=0
 API_NEXT_HEALTHY=0
 PRIMARY_API_DISRUPTED=0
 MIGRATION_APPLIED=0
+PRIOR_ACCEPTS_SCHEMA=0
 SCHEMA_REV_BEFORE=""
 SCHEMA_REV_AFTER=""
 compose_base_args=()
@@ -104,8 +105,9 @@ cleanup_api_next() {
 }
 
 can_auto_rollback() {
-  (( MIGRATION_APPLIED == 0 )) || return 1
   [[ -n "${PRIOR_SHA256}" && "${PRIOR_SHA256}" != "${TARGET_SHA256}" ]] || return 1
+  (( PRIOR_ACCEPTS_SCHEMA == 0 )) || return 0
+  (( MIGRATION_APPLIED == 0 )) || return 1
   [[ -n "${PRIOR_SCHEMA_REV}" && -n "${SCHEMA_REV_AFTER}" && "${PRIOR_SCHEMA_REV}" == "${SCHEMA_REV_AFTER}" ]] || return 1
   return 0
 }
@@ -152,6 +154,30 @@ inspect_service_healthy() {
 get_schema_revision() {
   dc --profile ops run --rm -T --no-deps migration python -c \
     "from alembic.runtime.migration import MigrationContext; from apps.api.db import make_engine; from apps.api.settings import secret_from_env; e = make_engine(secret_from_env('DATABASE_URL')); conn = e.connect(); print(','.join(sorted(MigrationContext.configure(conn).get_current_heads()))); conn.close(); e.dispose()"
+}
+
+# Runs in the PRIOR image, which knows only its own revision and what the migration recorded for it.
+# An image from before this check has the same function and accepts its own revision only.
+PRIOR_SCHEMA_CHECK='
+from sqlalchemy import text
+from apps.api.db import make_engine, transaction
+from apps.api.schema import require_current_schema
+from apps.api.settings import secret_from_env
+engine = make_engine(secret_from_env("DATABASE_URL"))
+with transaction(engine) as db:
+    require_current_schema(db)
+    head = db.scalar(text("SELECT version_num FROM alembic_version"))
+engine.dispose()
+print("accepted", head)
+'
+
+# Anything but the exact answer for the current revision counts as a refusal.
+prior_image_accepts_schema() {
+  local answer=""
+  [[ -n "${PRIOR_SCHEMA_REV}" && -n "${SCHEMA_REV_AFTER}" ]] || return 1
+  answer="$(APP_IMAGE_SHA256="${PRIOR_SHA256}" dc --profile ops run --rm -T --no-deps migration \
+    python -c "${PRIOR_SCHEMA_CHECK}" | tail -n 1)" || return 1
+  [[ "${answer}" == "accepted ${SCHEMA_REV_AFTER}" ]]
 }
 
 check_health_url() {
@@ -257,17 +283,17 @@ rollback_to_prior() {
     fi
 
     if (( MIGRATION_APPLIED == 1 )); then
-      die "ROLL-FORWARD REQUIRED: Deployment of sha256:${TARGET_SHA256} failed (${reason}) after database schema migration (${SCHEMA_REV_BEFORE:-<empty>} -> ${SCHEMA_REV_AFTER:-<unknown>}). Skipping automatic rollback to sha256:${PRIOR_SHA256:-<none>} because /health/ready requires exact alembic_version match and the prior image is incompatible with the upgraded schema."
+      die "ROLL-FORWARD REQUIRED: Deployment of sha256:${TARGET_SHA256} failed (${reason}) after database schema migration (${SCHEMA_REV_BEFORE:-<empty>} -> ${SCHEMA_REV_AFTER:-<unknown>}). Skipping automatic rollback to sha256:${PRIOR_SHA256:-<none>} because the prior image does not accept the upgraded schema."
     fi
     if [[ -z "${PRIOR_SHA256}" || "${PRIOR_SHA256}" == "${TARGET_SHA256}" ]]; then
       die "Deployment failed (${reason}); no distinct prior verified digest available for automatic rollback."
     fi
-    die "ROLL-FORWARD REQUIRED: Deployment of sha256:${TARGET_SHA256} failed (${reason}); prior digest sha256:${PRIOR_SHA256} recorded schema revision '${PRIOR_SCHEMA_REV:-<unknown>}' does not match current database revision '${SCHEMA_REV_AFTER:-<unknown>}'. Skipping automatic rollback because /health/ready requires exact alembic_version match."
+    die "ROLL-FORWARD REQUIRED: Deployment of sha256:${TARGET_SHA256} failed (${reason}); prior digest sha256:${PRIOR_SHA256} recorded schema revision '${PRIOR_SCHEMA_REV:-<unknown>}' does not match current database revision '${SCHEMA_REV_AFTER:-<unknown>}'. Skipping automatic rollback because the prior image does not accept the current schema."
   fi
 
   cleanup_api_next
 
-  log "Schema revision unchanged and matches prior digest (${PRIOR_SCHEMA_REV}); rolling back api and worker to prior verified digest sha256:${PRIOR_SHA256}."
+  log "The prior digest runs on the current schema (${SCHEMA_REV_AFTER}); rolling back api and worker to prior verified digest sha256:${PRIOR_SHA256}."
   export APP_IMAGE_REPOSITORY
   export APP_IMAGE_SHA256="${PRIOR_SHA256}"
   export SWAP_IMAGE_SHA256="${PRIOR_SHA256}"
@@ -530,7 +556,16 @@ main() {
     log "Schema revision unchanged (${SCHEMA_REV_AFTER}); automatic rollback remains safe if post-swap checks fail."
   else
     MIGRATION_APPLIED=1
-    log "Schema migration applied (${SCHEMA_REV_BEFORE:-<empty>} -> ${SCHEMA_REV_AFTER:-<unknown>}); automatic downgrade rollback disabled."
+    log "Schema migration applied (${SCHEMA_REV_BEFORE:-<empty>} -> ${SCHEMA_REV_AFTER:-<unknown>})."
+  fi
+  if [[ -n "${PRIOR_SHA256}" && "${PRIOR_SHA256}" != "${TARGET_SHA256}" ]] && ! can_auto_rollback; then
+    log "Asking the prior image whether it runs on the current schema."
+    if prior_image_accepts_schema; then
+      PRIOR_ACCEPTS_SCHEMA=1
+      log "The prior image accepts schema ${SCHEMA_REV_AFTER}; automatic rollback remains safe if post-swap checks fail."
+    else
+      log "The prior image does not accept schema ${SCHEMA_REV_AFTER:-<unknown>}; automatic rollback disabled."
+    fi
   fi
 
   # Zero-downtime swap: start api-next on the new digest while existing api keeps serving.

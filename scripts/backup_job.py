@@ -55,24 +55,39 @@ def keep_set(found,keep_daily:int,keep_weekly:int,keep_all_days:int=0):
 def companions(path:Path):
     return [path,path.with_name(path.name+'.manifest.json'),checksum_path(path)]
 
-def valid_archive(path: Path):
-    """Return whether an archive is complete and still matches its metadata."""
+VALID_ARCHIVE = 'valid'
+INVALID_ARCHIVE = 'invalid'
+UNKNOWN_ARCHIVE = 'unknown'
+
+def archive_state(path: Path):
+    """Classify an archive without deleting files whose state may be transient."""
     manifest = path.with_name(path.name + '.manifest.json')
+    marker = checksum_path(path)
     try:
-        if (path.is_symlink() or not path.is_file() or
-                manifest.is_symlink() or not manifest.is_file()):
-            return False
-        size = path.stat().st_size
+        before = tuple(item.lstat() for item in (path, manifest, marker))
+        if not all(stat.S_ISREG(info.st_mode) for info in before):
+            return UNKNOWN_ARCHIVE
+        size = before[0].st_size
         if not size:
-            return False
+            return INVALID_ARCHIVE
         digest = recorded_checksum(path)
-        if digest is None or sha256(path) != digest:
-            return False
+        if digest is None:
+            return UNKNOWN_ARCHIVE
+        actual = sha256(path)
         metadata = json.loads(manifest.read_text())
-        return (isinstance(metadata, dict) and metadata.get('sha256') == digest and
-                metadata.get('bytes') == size)
+        after = tuple(item.lstat() for item in (path, manifest, marker))
+        if before != after:
+            return UNKNOWN_ARCHIVE
     except (OSError, TypeError, ValueError, json.JSONDecodeError):
-        return False
+        return UNKNOWN_ARCHIVE
+    if actual != digest or not isinstance(metadata, dict):
+        return INVALID_ARCHIVE
+    if metadata.get('sha256') != digest or metadata.get('bytes') != size:
+        return INVALID_ARCHIVE
+    return VALID_ARCHIVE
+
+def valid_archive(path: Path):
+    return archive_state(path) == VALID_ARCHIVE
 
 def retention_archives(directory: Path):
     return [(stamp, path) for stamp, path in archives(directory) if valid_archive(path)]
@@ -80,10 +95,17 @@ def retention_archives(directory: Path):
 def prune(directory:Path,keep_daily:int,keep_weekly:int,keep_all_days:int=0,*,current:Path|None=None):
     if keep_daily<1:raise ValueError('Keep at least one daily backup')
     found=archives(directory)
-    keep=keep_set(retention_archives(directory),keep_daily,keep_weekly,keep_all_days)
+    states={path:archive_state(path) for _,path in found}
+    keep=keep_set([(stamp,path) for stamp,path in found if states[path] == VALID_ARCHIVE],
+                  keep_daily,keep_weekly,keep_all_days)
+    if keep_all_days and found:
+        anchor=found[0][0]
+        keep.update(path for stamp,path in found
+                    if anchor-stamp < timedelta(days=keep_all_days))
     removed=[]
     for _,path in found:
-        if path != current and path not in keep:
+        if (path != current and path not in keep and
+                states[path] != UNKNOWN_ARCHIVE):
             for item in companions(path):item.unlink(missing_ok=True)
             removed.append(path.name)
     return removed

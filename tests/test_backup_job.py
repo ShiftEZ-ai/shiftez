@@ -38,13 +38,41 @@ def test_retention_ignores_broken_newest_weekly_archive(tmp_path):
     older=datetime(2026,9,20,2,tzinfo=timezone.utc)
     valid=touch_archive(tmp_path,older)
     broken=touch_archive(tmp_path,older+timedelta(days=7))
-    backup_job.checksum_path(broken).unlink()
+    broken.write_bytes(b'corrupt archive')
 
     removed=backup_job.prune(tmp_path,1,1)
 
     assert valid.exists()
     assert broken.name in removed
     assert all(not item.exists() for item in backup_job.companions(broken))
+
+def test_retention_preserves_unreadable_archive_on_transient_read_error(tmp_path,monkeypatch):
+    older=datetime(2026,9,20,2,tzinfo=timezone.utc)
+    valid=touch_archive(tmp_path,older)
+    unreadable=touch_archive(tmp_path,older+timedelta(days=1))
+    real_sha256=backup_job.sha256
+
+    def read_archive(path):
+        if path == unreadable:
+            raise OSError('synthetic concurrent read error')
+        return real_sha256(path)
+
+    monkeypatch.setattr(backup_job,'sha256',read_archive)
+    removed=backup_job.prune(tmp_path,1,1)
+
+    assert valid.exists() and unreadable.exists()
+    assert unreadable.name not in removed
+
+def test_retention_preserves_incomplete_archive_in_safety_window(tmp_path):
+    older=datetime(2026,9,20,2,tzinfo=timezone.utc)
+    valid=touch_archive(tmp_path,older)
+    incomplete=touch_archive(tmp_path,older+timedelta(days=1))
+    backup_job.checksum_path(incomplete).unlink()
+
+    removed=backup_job.prune(tmp_path,1,1,keep_all_days=7)
+
+    assert valid.exists() and incomplete.exists()
+    assert incomplete.name not in removed
 
 def fake_utilities(listing='1; 2 TABLE public identities rota\n',fail=None):
     def run(argv,**kw):

@@ -9,7 +9,7 @@
 .wb-schedule .wk-grid:not(.mo){grid-template-columns:var(--wk-head) var(--wg-days,repeat(var(--days),minmax(var(--wk-col),1fr)))}
 /* Headings: one line each, on the page's own surface. Colour is on the duties, not on whole rows. */
 .wb-schedule .wk-group>*{background:var(--surface)}
-.wb-schedule .wk-group:has([aria-expanded=true])>*{background:var(--subtle)}
+.wb-schedule .wk-group.wk-group-open>*{background:var(--subtle)}
 .wb-schedule .wk-subgroup>*{background:var(--surface)}
 .wb-schedule .wk-group-head{padding-block:var(--space-0-5)}
 .wb-schedule .wk-group-head .wk-toggle strong{color:var(--ink);font-weight:600}

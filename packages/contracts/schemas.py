@@ -10918,6 +10918,8 @@ class SettingsHistoryEntry(Schema):
     # A shared setting saved from another department of the organisation: its name.
     department: str | None = None
     undo: SettingsUndo | None = None
+    # Its page has a restore, but the version this save made was not found: nothing is offered instead of a neighbour.
+    no_restore: bool = False
 
 
 # Where the next page goes on: the next save of each table it reads, '.' between them.
@@ -11747,6 +11749,11 @@ class PersonContactInput(Schema):
     reason: Reason
 
 
+class ContactDialPart(Schema):
+    value: str
+    dial_target: str | None = None
+
+
 class VisibleContact(Schema):
     id: ID | None = None
     revision: int | None = None
@@ -11757,6 +11764,8 @@ class VisibleContact(Schema):
     sort_order: int
     value: str
     dial_target: str | None = None
+    dial_parts: list[ContactDialPart] | None = Field(default=None, exclude_if=lambda value: value is None,
+        description='Several extensions in one value, each with its own target; absent otherwise.')
     can_edit: bool
     legacy_field: str | None = None
 

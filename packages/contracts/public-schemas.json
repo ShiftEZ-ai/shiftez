@@ -363,6 +363,32 @@
   },
   "PersonCard": {
     "$defs": {
+      "ContactDialPart": {
+        "additionalProperties": false,
+        "properties": {
+          "value": {
+            "title": "Value",
+            "type": "string"
+          },
+          "dial_target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Dial Target"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "ContactDialPart",
+        "type": "object"
+      },
       "PersonAvailability": {
         "additionalProperties": false,
         "properties": {
@@ -1802,6 +1828,22 @@
             ],
             "default": null,
             "title": "Dial Target"
+          },
+          "dial_parts": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/ContactDialPart"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Several extensions in one value, each with its own target; absent otherwise.",
+            "title": "Dial Parts"
           },
           "can_edit": {
             "title": "Can Edit",
@@ -103706,6 +103748,11 @@
               }
             ],
             "default": null
+          },
+          "no_restore": {
+            "default": false,
+            "title": "No Restore",
+            "type": "boolean"
           }
         },
         "required": [
@@ -122601,6 +122648,32 @@
   },
   "DirectoryResponse": {
     "$defs": {
+      "ContactDialPart": {
+        "additionalProperties": false,
+        "properties": {
+          "value": {
+            "title": "Value",
+            "type": "string"
+          },
+          "dial_target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Dial Target"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "ContactDialPart",
+        "type": "object"
+      },
       "DirectoryContact": {
         "additionalProperties": false,
         "properties": {
@@ -122665,6 +122738,22 @@
             ],
             "default": null,
             "title": "Dial Target"
+          },
+          "dial_parts": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/ContactDialPart"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Several extensions in one value, each with its own target; absent otherwise.",
+            "title": "Dial Parts"
           },
           "can_edit": {
             "title": "Can Edit",

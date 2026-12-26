@@ -368,6 +368,31 @@ def test_leave_recorded_meanwhile_ends_the_swap_without_saying_so(both, prepare)
     assert swaps.ONE_NOT_FREE not in str(h.get('staff', '/api/requests/all?id=' + row['id']))
 
 
+@pytest.mark.parametrize('doubles', [0, 2], ids=['no doubles', 'two alike before it'])
+@pytest.mark.parametrize('away', [(1,), (0, 1)], ids=['one of them', 'both'])
+def test_a_reason_keeps_its_reader(both, monkeypatch, away, doubles):  # noqa: F811
+    """Also when others before it read the same and are said only once."""
+    h = both  # noqa: F811
+    publication, first, second, _ = _base_source_pair(h)
+    row = agree(h, publication, first, second)
+    for person, day in ((0, 5), (1, 4)):
+        if person in away:
+            h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][person], 'kind': 'recorded_leave',
+                'start': f'2026-10-{day:02}T08:00:00+02:00', 'end': f'2026-10-{day:02}T12:00:00+02:00', 'private_reason': 'Synthetic'})
+    unrelated_change(h, publication)
+
+    def check(data, _check=swaps.evaluate, **options):
+        gap = {'code': 'CAPABILITY_GAP', 'message': 'Synthetic gap', 'severity': 'error', 'person_id': None, 'shift_id': None}
+        result = _check(data, **options)
+        return {**result, 'session_findings': [*({**gap} for _ in range(doubles)), *result['session_findings']]}
+    monkeypatch.setattr(swaps, 'evaluate', check)
+    audience_ready(h)
+    assert newest(h, row['id'])['status'] == 'withdrawn'
+    for role, own in (('staff', 0 in away), ('staff_two', True), ('approver', True)):
+        notice, = ended_notices(h, role)
+        assert (swaps.ONE_NOT_FREE in notice['message']) == own and (swaps.ENDED_FOR_THE_OTHER in notice['message']) != own, role
+
+
 def test_a_worker_that_comes_back_after_the_duty_began_still_says_once_that_the_swap_ended(both, monkeypatch):  # noqa: F811
     """Nobody may go on believing in a swap. The words speak of a duty that has begun."""
     h = both  # noqa: F811

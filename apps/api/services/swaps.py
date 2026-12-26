@@ -777,11 +777,10 @@ class Eligibility:
         # The recipient cannot take the offered duty whatever they give back (see `recipient`).
         self.offered_blocked = any(f["code"] in RECIPIENT_DUTY_CODES and f.get("shift_id") == one["id"]
                                    and f.get("person_id") == recipient_id for f in errors)
-        findings = staff_overlap_labels(errors)
-        self.concerned = [f.get("person_id") for f in findings]  # whom each finding is about; never part of the answer
-        findings = [{"code": f["code"], "message": self.explain(f, {one["id"]} if public_only else changed)}
-                    for f in findings]
-        findings = list({(f["code"], f["message"]): f for f in findings}.values())  # Two gaps can read the same.
+        findings = [({"code": f["code"], "message": self.explain(f, {one["id"]} if public_only else changed)}, f.get("person_id"))
+                    for f in staff_overlap_labels(errors)]
+        self.concerned = findings  # each with the person it is about, who is never part of the answer
+        findings = list({(f["code"], f["message"]): f for f, _ in findings}.values())  # Two gaps can read the same.
         return s.SwapEligibility(eligible=not findings, message=findings[0]["message"] if findings else None,
                                  findings=findings).model_dump()
 
@@ -1411,9 +1410,10 @@ def check_agreed(db, swap_id):
         row.first_assignment_id, row.second_assignment_id, recipient_id=row.recipient_person_id)
     if result["eligible"]:
         return {"refusal": None}
-    found = [(staff_refusal(f), pid) for f, pid in zip(result["findings"], preview.concerned)]
-    finding, person_id = next((one for one in found if one[0]["code"] in ENDED_WORDS), found[0])
-    return {"refusal": ENDED_WORDS.get(finding["code"], finding["message"]), "about": [person_id] if person_id else None}
+    found = [(staff_refusal(f), pid) for f, pid in preview.concerned]
+    finding = next((f for f, _ in found if f["code"] in ENDED_WORDS), found[0][0])
+    about = sorted({pid for f, pid in found if f == finding and pid})
+    return {"refusal": ENDED_WORDS.get(finding["code"], finding["message"]), "about": about or None}
 
 
 def settle_agreed(db, swap_id, result, error=None):

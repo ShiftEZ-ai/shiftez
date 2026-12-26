@@ -233,6 +233,7 @@ answers(async url => {
   if (path.startsWith('/api/schedule/sessions')) return json({ shifts: [], coverage: [], findings: [], people: {}, services: {}, locations: {} });
   if (path.startsWith('/api/calendar')) return json({ events: [], people: [], pair_names: {} });
   if (path.startsWith('/api/content')) return json({ items: [] });
+  if (path.startsWith('/api/events')) return json({ occurrences: [] });
   if (path.startsWith('/api/requests/all')) return json({ items: [] });
   return json({});
 }, cfg.slow_ms);

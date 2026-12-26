@@ -3,17 +3,18 @@
  *  high-contrast pill headers, vertical start-time stacking separated by dashed rules, hierarchical `├`/`└`
  *  supervision trees, collision-aware `paperLabels`, and enforces `sessionsRendered === sessionsInView`. */
 import {colourOf,el,labelOf,legend,LEGEND_ORDER,legendMark,markOf,markOrder,plural,rankColour,toLocal,WEEKEND_DAYS,type Legend,type LegendItem,type MarkKey,type MarkMode} from './dom.js';
+import {breakable} from './export_render.js';
 import type {Context} from './forms.js';
 import type {PersonLabel,ViewProperty} from './generated.js';
 import {fullNameOf,paperLabels} from './person_label.js';
 import {personPill} from './person_pill.js';
-import {absentFrom,addDays,isClosed,staffingTally} from './planner_logic.js';
+import {NC,NO_PLACE_CODES,OVER_KEY,UNCOUNTED,UNCOUNTED_KEY,absentFrom,addDays,isClosed,staffingTally,type RoleGap} from './planner_logic.js';
 import {teamGroups} from './planner_teams.js';
 import {coverOf,dutyColour,drawnPeople,openBeside,roleGap,showPairs as pairsShown,teamLayout,weekView} from './planner_week.js';
-import {byValue,dutyTime,personTags,priorityTag,type Dim} from './schedule_dimensions.js';
+import {byValue,dimensionReader,dutyTime,personTags,priorityTag,type Dim} from './schedule_dimensions.js';
 import {propertiesOf,sessionCode,sessionPlace} from './schedule_item.js';
 import type {SortKey} from './table_view.js';
-import {BOX_CODES,statesShortfall,teamProblem,type TeamLayout} from './team_view.js';
+import {BOX_CODES,PROBLEM_KEY,problemSaid,statesShortfall,teamProblem,type TeamLayout} from './team_view.js';
 import {timeOfDayAt,timesOfDay} from './times_of_day.js';
 import type {Row,WorkspaceData} from './types.js';
 
@@ -42,11 +43,21 @@ export interface PrintParticipant{
   end:string;
   participation?:string;
   supervisor_person_id?:string|null;
+  /** Their supervisor is absent on this session, so nothing says they work with them. */
+  supervisor_absent?:boolean;
+  /** What the screen's marker says of the team this person heads, a trainee without a supervisor above all (team_view.ts
+   *  teamProblem). `open`: a place nobody fills, which the session's own open places leave to these words. */
+  team_problem?:{words:string;open:boolean};
+  /** The rota check does not let them fill a place here (not eligible, a mandatory restriction): the count beside their
+   *  name leaves them out, so their name says that too, never why. Someone absent says that instead. A draft's alone. */
+  uncounted?:boolean;
   team_lead?:boolean;
   overtime?:boolean;
   external?:boolean;
   absent?:boolean;
   proposed_remove?:boolean;
+  /** Their ranks, programmes and tags on the day (export_layout.ts rows, columns and groups). */
+  dims?:Record<'rank'|'programme'|'tag',string[]>;
   rank?:string;
   hue?:string;
   colour_key?:PrintColourKey;
@@ -79,12 +90,28 @@ export interface PrintSession{
   context?:boolean;
   open_places?:number;
   open_form?:'chip'|'count'|'text';
-  role_gap?:'lead'|'role'|null;
+  role_gap?:RoleGap|null;
+  /** The same as the check says, whether or not the view on screen shows it; `role_said`: its people's own words say it (team_problem). */
+  role_known?:RoleGap|null;role_said?:boolean;
   proposed_additions?:{person_id:string}[];
   required?:number;
   /** Everyone who counts towards `required`, also past it, as the check says and the screen counts. */
   available?:number;
+  /** The checked coverage of this session as recorded; null or absent: not known, never read as none needed. */
+  cover?:{required:number;available:number;open:number}|null;
+  /** Open places as the check says, whether or not the view on screen shows them. */
+  open_known?:number;
+  /** Those of `open_known` that are a missing supervisor's, for a card that says so in words (team_problem). */
+  open_said?:number;
+  /** On published paper: how many here fill no place, so that nobody's name says it. 0 where that number would point at
+   *  them all the same, because nobody else on it is named here; every sum adds these alone, so none can be worked out. */
+  uncounted_people?:number;
+  /** Its colour and short code by each thing an export may colour by, and the time of day it starts in. */
+  hues?:Record<PrintColourBy,string>;
+  codes?:Record<PrintColourBy,string>;
+  part?:{key:string;name:string;start:string};
 }
+export type PrintColourBy='type'|'service'|'location'|'time_of_day';
 
 export interface PrintData{
   mode:'week'|'month';
@@ -116,6 +143,12 @@ export interface PrintData{
   empty_title?:string;
   empty_line?:string;
   self_keyed_duties?:boolean;
+  /** Whether this reader's Schedule shows places filled and needed. */
+  tallies?:boolean;
+  /** The server kept some participants from this reader: a session without names is never said to have no one. */
+  people_partial?:boolean;
+  /** Sessions of the day before the first that run on into it: they belong to that day, so an export counts them. */
+  earlier?:number;
 }
 
 export interface PrintRenderResult{
@@ -172,16 +205,11 @@ function markBadge(item:LegendItem,mode:Exclude<MarkMode,'off'>):HTMLElement{
 }
 
 /** Build the compact paper representation of a Week or Month schedule directly from `PrintData`. */
-const LONG=22,PIECE=11;
-/** Lets a run of letters longer than any day column wants break, so one name neither prints over the next day nor
- *  shrinks the whole sheet to make room. Shorter words stay whole and may widen their day; nothing is added to the text. */
+/** Lets a run of letters longer than any day column wants break (export_render.ts breakable), so one name neither prints
+ *  over the next day nor shrinks the whole sheet to make room. Nothing is added to the text. */
 function breakLong(n:Element){
-  if(!(n.textContent||'').split(/[\s-]+/).some(w=>w.length>LONG))return;
-  n.replaceChildren(...[...n.childNodes].flatMap((c):(Node|string)[]=>c.nodeType!==3?[c]:c.textContent!.split(/([\s-]+)/).flatMap(w=>{
-    if(w.length<=LONG)return [w];
-    const chars=[...new Intl.Segmenter(undefined,{granularity:'grapheme'}).segment(w)].map(s=>s.segment),out:(Node|string)[]=[];
-    for(let i=0;i<chars.length;i+=PIECE)out.push(...(i?[el('wbr')]:[]),chars.slice(i,i+PIECE).join(''));
-    return out;})));
+  if(breakable(n.textContent||'').length<2)return;  // nearly every name: left as it is
+  n.replaceChildren(...[...n.childNodes].flatMap((c):(Node|string)[]=>c.nodeType!==3?[c]:breakable(c.textContent!) as (Node|string)[]));
 }
 export function renderSchedulePrint(data:PrintData):PrintRenderResult{
   const key=legend('Key');
@@ -192,6 +220,11 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
   const markMode:MarkMode=data.marks??'icons';
   const showPairs=data.show_pairs!==false;
   const prop=(k:ViewProperty['key'])=>propOf(data.properties,k);
+  // Places are counted on this paper: who fills none is said beside the count, and what the count's two numbers are.
+  const counts=data.checked&&data.checks!==false&&(prop('open').on||data.staffing);
+  const ratio=<T extends Element>(n:T,t:{have:number;need:number;over:boolean}):T=>{if(!data.checked||data.checks===false||!t.need)return n;
+    key.mark(n,'cover',el('b',{class:'lg-mark','aria-hidden':'true'},'2/3'),'Places filled / needed',LEGEND_ORDER.state);
+    return t.over?key.mark(n,'cover-over',el('b',{class:'lg-mark','aria-hidden':'true'},'5/2'),OVER_KEY,LEGEND_ORDER.state):n;};
   const weekendSet=new Set(data.weekend_days);
   const isWknd=(d:string)=>weekendSet.has((dayDow(d)+6)%7);
   const outside=(d:string)=>!!data.draft_bounds&&(d<data.draft_bounds[0]||d>=data.draft_bounds[1]);
@@ -204,7 +237,7 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
     let row=personRows.get(id);
     if(!row){
       const p=data.people[id];
-      row=p?asRow(p):{id,revision:0,display_name:id};
+      row=p?asRow(p):{id,revision:0,display_name:fullNameOf(undefined)};
       personRows.set(id,row);
     }
     return row;
@@ -214,8 +247,10 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
     for(const a of s.proposed_additions||[])printedRows.set(a.person_id,rowFor(a.person_id));
   }
   const labelFor=paperLabels(printedRows.values(),data.label);
-  const shownName=(id:string)=>labelFor(rowFor(id));
-  const fullName=(id:string)=>data.people[id]?.display_name||id;
+  // Someone on a draft whose record is gone has the screen's words for one, two of them told apart, and never an id.
+  const gone=[...printedRows.keys()].filter(id=>!data.people[id]).sort(),noRecord=(id:string)=>fullNameOf(undefined)+(gone.length>1&&gone.includes(id)?` (${gone.indexOf(id)+1})`:'');
+  const shownName=(id:string)=>data.people[id]?labelFor(rowFor(id)):noRecord(id);
+  const fullName=(id:string)=>data.people[id]?.display_name||noRecord(id);
 
   // Legend stamping helpers (every mark drawn registers itself for per-page filtering).
   const stampWeekend=<T extends Element>(n:T)=>key.mark(n,'weekend','lg-weekend','Weekend',LEGEND_ORDER.day);
@@ -279,6 +314,7 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
     else if(p.colour_key&&!(dropDutyTypes&&isDutyKey(p.colour_key.key)))stampColour(chip,p.colour_key);
     else if(s.colour_key&&!(dropDutyTypes&&isDutyKey(s.colour_key.key)))stampColour(chip,s.colour_key);
     if(p.absent)key.mark(chip,'absent',el('span',{class:'pchip absent lg-mark','aria-hidden':'true'},'Name'),'Absent: leave or rotation',3);
+    if(p.uncounted&&counts)marks.push(key.mark(markOf(NC,markMode==='icons'?'icons':'letters'),'nc',markOf(NC,markMode==='icons'?'icons':'letters'),NC.label,3));
     if(p.proposed_remove)key.mark(chip,'remove',el('span',{class:'pchip proposed-remove lg-mark','aria-hidden':'true'},'Name'),'Proposed removal',3);
 
     // Person pill via SSOT personPill (no screen narrow/tight alt forms on paper); marks + first tag attach via
@@ -320,9 +356,12 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
     }
     const groups=showPairs?teamGroups(s.participants):s.participants.map(p=>[{p,depth:0,missing:false,trainees:0}]);
     for(const team of groups){
-      if(showPairs&&team.length>1){
-        const [sup,...kids]=team;
-        const supChip=personChip(s,sup.p,true,true);
+      const problem=showPairs&&!s.context?team[0]?.p.team_problem:undefined;
+      if(showPairs&&(team.length>1||problem)){
+        // With no supervisor here, what is missing stands in their place, over the trainee.
+        const sup=team.length>1?team[0]:null,kids=sup?team.slice(1):team;
+        const shape=problem?.open?'pchip gap sp-need':'sp-need',note=problem?key.mark(el('span',{class:shape},el('span',{class:'pchip-text'},problem.words)),'need',
+          el('span',{class:shape+' lg-mark','aria-hidden':'true'},problem.words),PROBLEM_KEY,LEGEND_ORDER.state):null;
         const rows=kids.map((k,idx)=>el('div',{class:'tm-row tm-tr sp-tree-row'},
           el('span',{class:'sp-branch','aria-hidden':'true'},idx===kids.length-1?'└':'├'),
           personChip(s,k.p,false,true)));
@@ -330,8 +369,8 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
           class:`team-box ${data.team_layout||'tree'} sp-team${s.context?'':' duty-'+s.colour}`,
           role:'group',
           'data-shift':s.id,
-          'aria-label':`${fullName(sup.p.person_id)} supervising ${kids.map(k=>fullName(k.p.person_id)).join(', ')}`,
-        },el('div',{class:'tm-row tm-sup'},supChip),el('div',{class:'tm-kids sp-tree-kids'},...rows));
+          'aria-label':(problem?problem.words+': ':'')+(sup?fullName(sup.p.person_id)+' supervising ':'')+kids.map(k=>fullName(k.p.person_id)).join(', '),
+        },el('div',{class:'tm-row tm-sup'},sup?personChip(s,sup.p,true,true):null,note),el('div',{class:'tm-kids sp-tree-kids'},...rows));
         stampTree(box);
         out.push(box);
       }else{
@@ -363,6 +402,8 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
       if(s.context)stampCtx(n);
       out.push(n);
     }
+    if(s.uncounted_people&&counts)out.push(key.mark(el('span',{class:'pchip-meta sp-uncounted','data-shift':s.id},`${s.uncounted_people} ${UNCOUNTED}`),'uncounted',
+      el('i',{class:'lg-mark','aria-hidden':'true'},`3 ${UNCOUNTED}`),UNCOUNTED_KEY,LEGEND_ORDER.state));
     return out;
   }
 
@@ -401,7 +442,7 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
     const head=el('div',{class:'wk-row wk-head',role:'row'},el('div',{class:'wk-corner',role:'columnheader'},cornerLabel));
     for(const d of days){
       const wknd=isWknd(d),out=outside(d),t=tally(onDay(d));
-      const cov=data.staffing&&!out?el('span',{class:'wk-cov'},!t.sessions?'—':data.checked&&data.checks!==false?`${t.have}/${t.need}`:String(t.sessions)):null;
+      const cov=data.staffing&&!out?ratio(el('span',{class:'wk-cov'},!t.sessions?'—':data.checked&&data.checks!==false?`${t.have}/${t.need}`:String(t.sessions)),t):null;
       const markers=(data.date_markers?.[d]||[]).map(m=>el('span',{class:`sp-date-mark${m.colour?' duty-'+m.colour:''}`},m.name));
       const cell=el('div',{class:`wk-day${wknd?' weekend':''}${t.short?' short':t.over?' over':''}${out?' sd-ctx':''}${data.draft_bounds&&d===data.draft_bounds[0]?' sd-edge':''}`,role:'columnheader'},
         el('div',{class:'wk-day-top'},el('strong',{},dayName(d)),el('span',{},String(Number(d.slice(8)))),cov),
@@ -454,7 +495,7 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
         const t=tally(all.filter(s=>s.day===d));
         const showSum=data.staffing&&!out&&(ordered.length>1||sub);
         const cell=el('div',{class:`wk-cell${showSum?' wk-sum':''}${wknd?' weekend':''}${out?' sd-ctx':''}`,role:'cell'},
-          !showSum?'':!t.sessions?el('span',{class:'wk-none'},'—'):data.checked&&t.need?el('span',{class:t.short?'short':t.over?'over':'ok'},el('b',{},`${t.have}/${t.need}`),t.short?' short':t.over?' over':' filled'):el('span',{class:'wk-none'},plural(t.sessions,'session')));
+          !showSum?'':!t.sessions?el('span',{class:'wk-none'},'—'):data.checked&&t.need?ratio(el('span',{class:t.short?'short':t.over?'over':'ok'},el('b',{},`${t.have}/${t.need}`),t.short?' short':t.over?' over':' filled'),t):el('span',{class:'wk-none'},plural(t.sessions,'session')));
         if(wknd)stampWeekend(cell);
         row.append(cell);
       }
@@ -533,7 +574,7 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
         const daySessions=inMonth?[...onDay(d)].sort((a,b)=>a.start.localeCompare(b.start)):[];
         const num=Number(d.slice(8)),dayTag=num===1||d===days[0]?`${num} ${monthShort(d)}`:String(num);
         const t=tally(daySessions);
-        const cov=inMonth&&data.staffing&&!out&&t.sessions?el('span',{class:'wk-cov'},data.checked&&data.checks!==false?`${t.have}/${t.need}`:String(t.sessions)):null;
+        const cov=inMonth&&data.staffing&&!out&&t.sessions?ratio(el('span',{class:'wk-cov'},data.checked&&data.checks!==false?`${t.have}/${t.need}`:String(t.sessions)),t):null;
         const markers=inMonth?(data.date_markers?.[d]||[]).map(m=>el('span',{class:`sp-date-mark${m.colour?' duty-'+m.colour:''}`},m.name)):[];
         const cell=el('div',{class:`wk-cell sp-cell sp-mo-cell${inMonth?'':' mo-out'}${wknd&&inMonth?' weekend':''}${out?' sd-ctx':''}`,role:'cell','data-day':d},
           el('div',{class:'sp-mo-dayhead'},el('span',{class:'sp-day-num'},dayTag),cov,markers.length?el('span',{class:'sp-date-marks'},...markers):''));
@@ -586,10 +627,14 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
   proposal?:{additions:Row[];removals:Row[]}|null;
   tallies?:boolean;
   checks?:boolean;
+  /** False: the check is older than the draft's last change, so its places filled are not printed as if they held. */
+  fresh?:boolean;
+  /** False: the Schedule draws no rule marks for this reader (WeekHooks hidePlanningBadges), so nothing here may say one. */
+  marks?:boolean;
   ownPersonId?:string|null;
   emptyTitle?:string;
 }):PrintData{
-  const zone=ctx.me.organisation.timezone,w=data.workspace,checked=!!w.validation,checks=o.checks!==false;
+  const zone=ctx.me.organisation.timezone,w=data.workspace,stale=!!(w.validation?.stale_shift_ids as unknown[]|undefined)?.length,checked=!!w.validation&&o.fresh!==false&&!stale,checks=o.checks!==false;
   const props=propertiesOf(weekView.props,o.mode==='month'?'pill':'card');
   const openProp=props.find(p=>p.key==='open');
   const services=new Map((ctx.catalogues.services||[]).map(s=>[s.id,s]));
@@ -607,6 +652,13 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
       if(f.person_id){const k=f.shift_id+'|'+f.person_id;const pe=errsByPerson.get(k)||[];pe.push(f);errsByPerson.set(k,pe);}
     }
   }
+  // Nobody is marked from a check that is out of date, as nothing is counted from it.
+  const fillsNone=(s:Row,p:Row)=>(errsByPerson.get(s.id+'|'+p.person_id)||[]).some(f=>NO_PLACE_CODES.has(String(f.code)));
+  const marks=checked&&checks&&o.marks!==false,published=w.status==='published';
+  const uncountedOf=(s:Row,named:readonly Row[],absent:ReadonlySet<string>):number=>{if(!marks||!published||s.context)return 0;
+    const here=(list:readonly Row[])=>new Map(list.filter(p=>!absent.has(String(p.person_id))).map(p=>[String(p.person_id),p]));
+    const none=[...here(s.participants as Row[]).values()].filter(p=>fillsNone(s,p)).length;
+    return here(named).size>none?none:0;};
   const dayOf=(s:Row)=>toLocal(s.start,zone).slice(0,10);
   const daySet=new Set(o.days);
   const inPeriod=(data.shifts as Row[]).filter(s=>daySet.has(dayOf(s))&&(!weekView.onlyOpen||!!cover.get(s.id)?.gap)&&(!weekView.onlyIssues||(errsByShift.get(s.id)?.length||0)>0));
@@ -665,17 +717,22 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
   const service_hues:Record<string,string>={};
   for(const [id,s] of services)service_hues[id]=colourOf(s,id);
 
+  // A place's or service's short form comes finished from the server (whereabouts.short_label), the one rule for it.
+  const placeCode=(r:Row|undefined)=>String(r?.code||'');
+  const read=dimensionReader(ctx.catalogues,fullNameOf);
   const sessions:PrintSession[]=inPeriod.map(s=>{
-    const c=cover.get(s.id),base=sessionColour(s);
+    const c=cover.get(s.id),base=sessionColour(s),day=dayOf(s),time=partOf(s),first=services.get(String(s.service_ids?.[0]||''));
     const drawn=drawnPeople(s),removed=new Set((o.proposal?.removals||[]).filter(r=>r.shift_id===s.id).map(r=>r.assignment_id));
     const adds=(o.proposal?.additions||[]).filter(a=>a.shift_id===s.id);
     const absent=absentFrom(s,data.workspace.status,byShift.get(s.id)||[]);
+    const problemIn=(t:Parameters<typeof teamProblem>[0])=>teamProblem(t,s.participants as Row[],pid=>errsByPerson.get(s.id+'|'+pid)||[]);
     const teams=showPairs?teamGroups(s.participants as Row[]):[];
-    const boxShortfall=teams.some(t=>statesShortfall(teamProblem(t,s.participants as Row[],pid=>errsByPerson.get(s.id+'|'+pid)||[])));
+    const problems=new Map((s.context?[]:teamGroups(drawn.shown,s.participants as Row[])).flatMap(t=>{const p=problemIn(t);return p?[[t[0].p,{words:problemSaid(p),open:statesShortfall(p)}] as const]:[];}));
+    const boxShortfall=teams.some(t=>statesShortfall(problemIn(t)));
     const errs=errsByShift.get(s.id)||[];
-    const boxTells=showPairs&&errs.length>0&&errs.every(f=>BOX_CODES.has(String(f.code)))&&teams.some(t=>!!teamProblem(t,s.participants as Row[],pid=>errsByPerson.get(s.id+'|'+pid)||[]));
+    const boxTells=showPairs&&errs.length>0&&errs.every(f=>BOX_CODES.has(String(f.code)))&&teams.some(t=>!!problemIn(t));
     const open=openProp?.on?Math.max(0,openBeside(c,boxShortfall)-adds.length+removed.size):0;
-    const rg=openProp?.on&&!open&&!adds.length&&!boxTells?(roleGap(data,s.id,c)||null):null;
+    const lacks=!adds.length&&roleGap(data,s.id,c)||null,rg=openProp?.on&&!open&&!boxTells?lacks:null;
     const h=(Date.parse(s.end)-Date.parse(s.start))/36e5;
     const def=(s.type_snapshot?.definition||{}) as Row;
     const rawUnits=def.session_units??s.session_units;
@@ -685,7 +742,7 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
     const sName=sIds.map(id=>labelOf(services.get(id))).sort().join(' + ')||'No service';
     return {
       id:String(s.id),
-      day:dayOf(s),
+      day,
       start:String(s.start),
       end:String(s.end),
       time:dutyTime(s,zone),
@@ -710,11 +767,16 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
           end:String(p.end||s.end),
           participation:p.participation?String(p.participation):undefined,
           supervisor_person_id:p.supervisor_person_id?String(p.supervisor_person_id):null,
-          team_lead:!!p.team_lead,
+          supervisor_absent:!!p.supervisor_person_id&&absent.has(String(p.supervisor_person_id)),
+          team_problem:problems.get(p),
+          uncounted:marks&&!published&&!s.context&&!absent.has(String(p.person_id))&&fillsNone(s,p),
+          // Beside "Needs a team lead" on published paper, a mark at the one who does not count as one would point at them.
+          team_lead:!!p.team_lead&&!(published&&lacks==='lead'&&(errsByPerson.get(s.id+'|'+p.person_id)||[]).some(f=>f.code==='LEAD_NOT_QUALIFIED')),
           overtime:!!p.overtime,
           external:!!p.external,
           absent:absent.has(String(p.person_id)),
           proposed_remove:removed.has(String(p.id)),
+          dims:{rank:read('rank',s,String(p.person_id),day),programme:read('programme',s,String(p.person_id),day),tag:read('tag',s,String(p.person_id),day)},
           rank:typeof p.rank==='string'?p.rank:undefined,
           hue:pc.hue,
           colour_key:pc.colour_key,
@@ -727,9 +789,18 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
       open_places:open,
       open_form:openProp?.form as PrintSession['open_form'],
       role_gap:rg,
+      role_known:lacks,
+      role_said:!!lacks&&problems.size>0&&errs.length>0&&errs.every(f=>BOX_CODES.has(String(f.code))),
       proposed_additions:adds.map(a=>({person_id:String(a.participant.person_id)})),
       required:c?.required||0,
       available:c&&Number.isFinite(c.available)?c.available:0,
+      cover:c?{required:c.required,available:c.available,open:c.open}:null,
+      open_known:Math.max(0,openBeside(c,false)-adds.length+removed.size),
+      uncounted_people:uncountedOf(s,drawn.shown,absent),
+      open_said:[...problems.values()].some(p=>p.open)?openBeside(c,false)-openBeside(c,true):0,
+      hues:{type:dutyColour(s),service:first?colourOf(first,first.id):'slate',location:locations.has(s.location_id)?colourOf(locations.get(s.location_id),String(s.location_id)):'slate',time_of_day:time.colour},
+      codes:{type:sessionCode(ctx,s),service:sIds.map(id=>placeCode(services.get(id))).join('+'),location:placeCode(locations.get(s.location_id)),time_of_day:time.code},
+      part:{key:time.code,name:time.name,start:time.start},
     };
   });
 
@@ -768,5 +839,8 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
     service_hues,
     own_person_id:o.ownPersonId||null,
     empty_title:o.emptyTitle,
+    tallies:o.tallies!==false,
+    people_partial:!!data.participantsFiltered,
+    earlier:(data.shifts as Row[]).filter(s=>dayOf(s)<firstDay&&!isClosed(s)&&toLocal(new Date(Date.parse(s.end)-1).toISOString(),zone).slice(0,10)>=firstDay).length,
   };
 }

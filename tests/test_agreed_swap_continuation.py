@@ -1248,6 +1248,27 @@ def test_an_expired_swap_is_not_forgotten_when_a_new_rota_comes_before_the_first
         approved_and_published(h, row, 'exchange')
 
 
+def test_a_closed_session_beside_the_duty_does_not_hide_that_it_can_be_offered_again(both):  # noqa: F811
+    """The first person stands on closed sessions of the same time and type as well: what counts is the open one."""
+    h = both  # noqa: F811
+    _base_source_pair(h)
+    w = fast_workspace(h, start='2026-11-01', end='2026-11-15')
+    for _ in range(4):
+        made = fast_shift(h, w, '2026-11-03T08:00:00+01:00', '2026-11-03T12:00:00+01:00')
+        w = h.command('coordinator', 'shift.action', {'workspace_id': w['id'], 'shift_ids': [made['shift_id']], 'action': 'cancel',
+                      'reason': 'Room not free'}, revision=made['workspace']['revision'])['workspace']
+    publication = fast_publish(h, november_duties(h, w, (3, 0), (5, 1)))['publication_id']
+    first, second = (shift['participants'][0]['id'] for shift in sorted(published_shifts(h, publication), key=lambda s: s['start'])
+                     if not shift['cancelled'])
+    row = agree(h, publication, first, second)
+    audience_ready(h)
+    change_published_by_a_person(h, publication, second)
+    audience_ready(h)
+    assert newest(h, row['id'])['status'] == 'withdrawn'
+    notice, = ended_notices(h, 'staff')
+    assert swaps.DUTY_REASSIGNED in notice['message'] and notice['message'].endswith('The duty can be offered again.')
+
+
 def test_a_new_rota_after_the_duties_that_leaves_too_little_rest_ends_the_swap(both):  # noqa: F811
     """The first person would get the 5th, and has the 6th in the new rota."""
     h = both  # noqa: F811

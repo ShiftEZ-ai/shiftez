@@ -2347,14 +2347,23 @@ GENERATION_HEARTBEAT_SECONDS = 1
 # renewed. Both together stay below the silence after which the page says that the scheduler may have stopped (run_watch.ts).
 EVIDENCE_PORTION_SECONDS, EVIDENCE_SECONDS = 10, 60
 ALIVE_FILE = os.getenv("ROTA_WORKER_ALIVE_FILE", "")
+_alive_file_disabled = False
 _beat = WeakKeyDictionary()  # per database engine
 _app_beat = WeakKeyDictionary()
 
 
 def _touch_alive_file():
-    if ALIVE_FILE:
+    global _alive_file_disabled
+    if not ALIVE_FILE or _alive_file_disabled:
+        return
+    try:
         with open(ALIVE_FILE, 'w') as handle:
             handle.write(m.now().isoformat())
+    except OSError as exc:
+        # This optional signal must never stop database work or recovery. Disable it for
+        # this process after the first failure so a broken mount cannot flood the logs.
+        _alive_file_disabled = True
+        log.warning("worker_alive_file_failed", extra={"error_code": type(exc).__name__})
 
 
 def ping_app_heartbeat(engine):

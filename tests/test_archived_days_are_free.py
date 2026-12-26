@@ -2,14 +2,16 @@
 and all of a rota that was not worked, are free. They become the new rota's when that is published, in the same
 transaction, and never before. The tests' today is Saturday 3 October, 09:00."""
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from threading import Barrier
 
 from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
-from .governance_support import retire_rule
-from .test_archived_rota_counts import archive, day, rest, rotas, short_rests  # noqa: F401
+from packages.domain.time import aware
+from .governance_support import identity, retire_rule
+from .test_archived_rota_counts import archive, day, figures, goal_of, rest, rotas, short_rests  # noqa: F401
 from .test_archived_rota_withdrawn import deliver, inbox
 from .test_planning_groups_drafts import edit
 
@@ -273,3 +275,43 @@ def test_with_both_rotas_archived_every_worked_day_still_counts_once(rotas):  # 
     assert (totals()['duties'], totals()['hours']) == (2, 8)  # 1 and 2 October were worked, 6 October is withdrawn
     later = h.workspace('Later rota', '2026-10-20', '2026-10-27')
     assert sorted(s['start'][5:10] for s in h.snapshot(later)['shifts']) == ['10-01', '10-02']
+
+
+def test_a_night_into_the_new_rotas_first_morning_goes_along_when_the_archived_rota_is_changed_first(rotas):  # noqa: F811
+    """The archived rota ends at midnight now, its last night at 08:00. The night belongs to the day it begins, so the draft
+    that brings the rota back has it whole, everybody hears of it once and it counts once (issues 4620 and 4840)."""
+    h = rotas
+    a, b = h.seed['people'][:2]
+    identity(h, 'staff_b', ['staff'], person=b)
+    goal = goal_of(h, 'duties')
+    w = h.shift(h.workspace('Running rota', '2026-09-28', '2026-10-14'), *day(1, '08:00', '12:00'), people=[a])['workspace']
+    night = '2026-10-03T20:00:00+02:00', '2026-10-04T08:00:00+02:00'
+    old = h.publish(h.shift(w, *night, people=[b])['workspace'])
+    deliver(h)
+    archive(h, old['workspace'])
+    deliver(h)
+    new = h.publish(following(h, who=A, when=(4, '14:00', '18:00')))
+    deliver(h)
+    assert stored(h, old) == (True, '2026-10-04')
+
+    def nights(rows):
+        return [(aware(row['start']), aware(row['end'])) for row in rows if [p['person_id'] for p in row['participants']] == [b]]
+    whole = [tuple(datetime.fromisoformat(moment) for moment in night)]
+    draft = h.command('coordinator', 'workspace.create', {'name': 'Running rota', 'starts_on': '2026-09-28', 'ends_on': '2026-10-04',
+                      'replaces_publication_id': old['publication_id']})['workspace']
+    found = h.detail(draft)
+    assert len(found['shifts']) == 2 and nights(found['shifts']) == whole
+    back = h.publish(found['workspace'])
+    for _ in range(2):
+        deliver(h)
+    assert stored(h, back) == (True, None) and stored(h, new) == (True, None)
+    assert [title for title, _ in reversed(inbox(h))] == ['Running rota published', 'New rota published']
+    mine = list(reversed(inbox(h, 'staff_b')))
+    assert [title for title, _ in mine] == ['Running rota published', *['Your duties in Running rota changed'] * 2]
+    assert 'Was: ' in mine[1][1] and 'Now: No duty' in mine[1][1]
+    assert mine[2][1].startswith('Was: No duty. Now: ') and 'Sat 03 Oct 2026 20:00–08:00' in mine[2][1]
+    # Once for the check and Auto-schedule of a change to its neighbour, and once in every figure.
+    change = h.workspace('New rota', '2026-10-04', '2026-10-14', base=new['publication_id'])
+    assert nights(h.snapshot(h.detail(change)['workspace'])['shifts']) == whole
+    later = h.workspace('Later rota', '2026-10-14', '2026-10-21')
+    assert figures(h, later, [goal], b, 'duties') == [1] * 4

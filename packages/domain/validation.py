@@ -58,7 +58,10 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 90: count a quota whose period begins or ends on a midnight that the clocks skip (#4561); main counts from 90, the release branch from 78.
 # 91: a strength taken from above is kept for the hours it was asked for (#4802); the release branch has its own number.
 # 92: only an unsupervised duty's own reason waives its missing supervisor (#4719).
-ENGINE_VERSION = "manual-core-92"
+# 93: only sessions that take place count for a shared team lead, over midnight too (#4837).
+# 93: a rest or next-day limit holds between two rotas (#4798); the release branch has its own number.
+# 93: a person's own quota line with dates takes the broader line away on those dates only (#4887).
+ENGINE_VERSION = "manual-core-93"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -2665,14 +2668,34 @@ def workload_gap_blockers(selected, index, *, limit=None):
     return result
 
 
-def workload_gaps(data, rule, selected, targets):
-    """Latest-end rest/travel gaps with the target, ancestor and unknown-place gates."""
+def pair_scope(data, policy, pid):
+    """The one answer to which duties a rest or next-day limit names, for the check, the solver, trials and reach.
+
+    A limit holds for a pair when its scope names either duty and either duty is in the rota being checked. The two
+    need not be the same duty: the named one may stand in the rota before or after. External work has no scope."""
+    known = {}
+
+    def names(row):
+        shift, _, a, b, *_ = row
+        if shift.get('assignment_type_id') is None:
+            return False
+        key = shift['id'], a, b
+        if key not in known:
+            known[key] = policy_applies(data, policy, pid, shift, a, b)
+        return known[key]
+    return names
+
+
+def workload_gaps(data, rule, selected, focus, names=None):
+    """Latest-end rest/travel gaps beside a focus duty, with the scope (`pair_scope`), ancestor and unknown-place gates."""
     kind = rule['kind']
     required = rule['hours'] if kind == 'min_rest' else rule['minutes'] / 60
     for previous, current in workload_predecessors(selected):
         s, _, _, b = previous
         t, _, c, _ = current
-        if s['id'] not in targets and t['id'] not in targets:
+        if s['id'] not in focus and t['id'] not in focus:
+            continue
+        if names is not None and not (names(previous) or names(current)):
             continue
         unknown = kind == 'travel_buffer' and (not s['location_id'] or not t['location_id'])
         if kind == 'travel_buffer' and not unknown and not (
@@ -2769,8 +2792,8 @@ def participation_start_day(participant, zone):
     return aware(participant["start"]).astimezone(zone_info(zone)).date()
 
 
-def forbidden_transition_pairs(rule, rows, local, targets):
-    """Indexes of earlier and later participations in a prohibited next-day combination."""
+def forbidden_transition_pairs(rule, rows, local, focus, names):
+    """Indexes of earlier and later participations in a prohibited next-day combination. `names`: see `pair_scope`."""
     following = defaultdict(list)
     for j, (shift, _, start, *_) in enumerate(rows):
         if shift.get('assignment_type_id') in rule['to_type_ids']:
@@ -2780,8 +2803,9 @@ def forbidden_transition_pairs(rule, rows, local, targets):
             continue
         for j in following[start.astimezone(local).date() + timedelta(days=1)]:
             later, next_participant = rows[j][:2]
-            if ((shift['id'] in targets or later['id'] in targets)
-                    and (not rule.get('overtime_only') or participant['overtime'] or next_participant['overtime'])):
+            if ((shift['id'] in focus or later['id'] in focus)
+                    and (not rule.get('overtime_only') or participant['overtime'] or next_participant['overtime'])
+                    and (names(rows[i]) or names(rows[j]))):
                 yield i, j
 
 
@@ -3615,6 +3639,12 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     from .coverage import coverage_places
     from .supervision_teams import session_supervision_summary
 
+    # A shared lead finding is reported by a session this check reports on, never by one it only reads.
+    lead_focus = set(focus if partial is None else partial.get('coverage_focus', focus))
+    if '_published_session_checks' in data:
+        lead_focus &= set(data['_published_session_checks'])
+    lead_selected = lead_focus.intersection(selected_session_ids(data))
+
     for shift in checked_sessions:
         if (shift["id"] not in focus
                 or "_published_session_checks" in data and shift["id"] not in data["_published_session_checks"]):
@@ -3641,6 +3671,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 if other != sid and overlaps(start, end, lo, hi)}))) for pid in supervisor_candidates)
             # Shared lead counts read the other concurrent duties' attendees: reuse only while they match too.
             concurrent = leadership.concurrent_peer_participants(data, shift)
+            if concurrent:  # Which of them reports the shared count depends on the sessions being checked.
+                concurrent = (concurrent, tuple((other in lead_selected, other in lead_focus)
+                                                for other in (sid, *(peer for peer, _ in concurrent))))
             if same and cached[4][1:] == (dependencies, concurrent):
                 findings.extend(cached[1])
                 coverage.extend(cached[2])
@@ -3987,17 +4020,23 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                             sid, pid, a, b, rule=requirement.get('policy'),
                             extra={'lead_sources': [leadership.source(requirement)], **order_detail})
                 for requirement in lead['_requirements']:
-                    count = lead['available']
+                    count, optional = lead['available'], empty_open_extra
                     if leadership.count_conflict_at(blocked_lead_counts, sid, requirement, a, b):
                         continue
                     if requirement.get('count_scope', 'duty') == 'concurrent_duties':
                         groups = [g for g in lead.get('_groups', ())
                                   if g['key'] == leadership.requirement_key(requirement)
                                   and g['start'] < b and a < g['end']]
-                        if not groups or not leadership.is_group_anchor(data, shift, requirement, a, b):
+                        if not groups:
                             continue
                         group = next((g for g in groups if g['start'] <= a and b <= g['end']), groups[0])
+                        if sid != leadership.group_anchor(group, lead_selected, lead_focus):
+                            continue
                         count, scheduled_count = group['available'], group['scheduled']
+                        # The gap is advice only while nobody has to come: one duty of the group that takes place
+                        # makes it a must, whichever of them reports it.
+                        optional = all(is_open_extra_cover(definitions[duty['id']]) and not duty['participants']
+                                       for duty, _ in group['duties'])
                         extra = {'lead_sources': [leadership.source(requirement)],
                                  'affected_shift_ids': [duty['id'] for duty, _ in group['duties']]}
                     else:
@@ -4005,7 +4044,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                         extra = {'lead_sources': [leadership.source(requirement)]}
                     if count < requirement['minimum']:
                         detail = {'required': requirement['minimum'], 'available': count, **extra}
-                        if empty_open_extra:
+                        if optional:
                             derived_findings.append({'code': 'LEAD_GAP', 'severity': 'warning', 'detail': detail})
                         else:
                             add('LEAD_GAP', 'This session needs a team lead' if requirement['minimum'] == 1 else
@@ -4162,14 +4201,22 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             # unscoped total/rest limit counts all their institutional commitments.
             # Moving a duty to another department cannot erase its hours or rest.
             observed = hours_by_person.get(pid) if hours_by_person is not None else None
-            if observed is not None:
+            if kind == 'min_rest':
+                focal = ()  # Its scope is read for each pair below.
+            elif observed is not None:
                 focal = observed[0]
             else:
                 focal = [
                     (s, p, a, b) for s, p, a, b in entries if s["id"] in focus
                     and policy_applies(data, policy, pid, s, a, b)
                     and (p_include_ot or not p["overtime"])]
-            if not focal:
+            names = None
+            if kind in {'min_rest', 'forbidden_transition'}:
+                # These limits bind a pair of duties, and the one they name can stand in the rota before or after.
+                if not any(s['id'] in focus for s, _, _, _ in entries):
+                    return
+                names = pair_scope(data, policy, pid)
+            elif not focal:
                 if hours_by_person is not None and observed is None:
                     hours_by_person[pid] = (focal, (), (), ())
                 return
@@ -4177,13 +4224,14 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             if kind == 'forbidden_transition':
                 # Compare start dates, not elapsed rest or adjacent list entries.
                 # An intervening duty cannot erase a prohibited next-day pair.
-                for i, j in forbidden_transition_pairs(rule, entries, zone_info(zone), targets):
+                for i, j in forbidden_transition_pairs(rule, entries, zone_info(zone), focus, names):
                     s, _, a, _ = entries[i]
                     t, _, _, d = entries[j]
                     exc = exception_for(data, policy, pid, a, d)
                     add('RULE_EXCEPTION' if exc else 'FORBIDDEN_TRANSITION',
                         'Approved exception applies' if exc else policy['name'],
-                        t['id'] if t['id'] in targets else s['id'], pid, a, d,
+                        next((row['id'] for row in (t, s) if row['id'] in targets),
+                             t['id'] if t['id'] in focus else s['id']), pid, a, d,
                         'warning' if exc else severity, policy,
                         {'exception_id': exc['id']} if exc else {'from_shift_id': s['id'], 'to_shift_id': t['id']})
                 for external in person_rows(data, 'availability', pid):
@@ -4293,8 +4341,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                     out_detail)
 
             if kind in {"min_rest", "travel_buffer"}:
-                rest_targets = {s["id"] for s, _, _, _ in focal}
-                for gap in workload_gaps(data, rule, selected, rest_targets if kind == 'min_rest' else focus):
+                for gap in workload_gaps(data, rule, selected, focus, names):
                     s, t = gap['previous'], gap['current']
                     detail = {"required_hours": gap['required_hours'], "actual_hours": gap['actual_hours'],
                               "previous_shift_id": s['id'], "next_shift_id": t['id']}

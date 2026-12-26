@@ -109,6 +109,32 @@ def test_fill_options_rank_and_explain_and_match_the_full_check(h, extra):
             (f['code'], f['rule_id']) for f in row['findings']}, row['display_name']
 
 
+def test_staffing_and_greedy_count_closed_duties_kept_in_workload_targets(h):
+    from packages.domain import generation
+
+    counted_person, other_person = h.seed['people'][:2]
+    h.policy({'kind': 'absence_closure', 'exclude_from_workload_targets': False})
+    quota = h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 1,
+                      'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}, {'person_id': counted_person})
+    w = h.workspace('Closed duties count', '2026-10-04', '2026-10-11')
+    w = h.shift(w, '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00', people=[counted_person])['workspace']
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[])['workspace']
+    source = h.snapshot(w)
+    closed = next(row for row in source['shifts'] if row['participants'])
+    closed.update(closed=True, cancelled=True)
+    target = next(row for row in source['shifts'] if not row['participants'])
+
+    rows, _ = staffing.check_people(source, target, None, {counted_person})
+    [candidate] = rows
+    assert candidate['status'] == 'blocked'
+    assert any(f['code'] == 'QUOTA_ABOVE_MAXIMUM' and f['rule_id'] == quota['id']
+               for f in candidate['findings'])
+
+    planned = generation.generate(source, 5, deterministic=True)
+    assert planned['status'] == 'candidate_feasible', planned
+    assert [row['participant']['person_id'] for row in planned['additions']] == [other_person]
+
+
 @pytest.mark.parametrize(('service', 'queued'), [(0, False), (1, True)], ids=['improves', 'unchanged'])
 def test_fill_options_keep_eligible_candidates_with_existing_quota_targets(h, service, queued):
     person = h.seed['people'][0]

@@ -2269,6 +2269,58 @@ class SwapEvent(InsertionOrdered, Record, Base):
     detail: Mapped[dict | None] = mapped_column(JSON)
 
 
+class CoverCall(InsertionOrdered, Record, DepartmentRecord, Base):
+    """A published duty that a coordinator has opened for safe colleague cover.
+
+    A call is a reservation workflow.  It never changes a published assignment directly.
+    The eventual rota amendment remains subject to the normal review and publish checks.
+    """
+    __tablename__ = "cover_calls"
+    publication_id: Mapped[str] = mapped_column(ForeignKey("publications.id"), index=True)
+    assignment_id: Mapped[str] = mapped_column(ForeignKey("assignments.id"), index=True)
+    duty_lineage_id: Mapped[str] = mapped_column(String(36), index=True)
+    seat_key: Mapped[str] = mapped_column(String(80))
+    seat_person_id: Mapped[str | None] = mapped_column(ForeignKey("people.id"))
+    seat_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    seat_end: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    counts_as_overtime: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    plan: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
+    status: Mapped[str] = mapped_column(String(16), default="open", server_default="open")
+    taken_by_person_id: Mapped[str | None] = mapped_column(ForeignKey("people.id"))
+    taken_by_id: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
+    taken_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    workspace_id: Mapped[str | None] = mapped_column(ForeignKey("workspaces.id"))
+    expected_content_hash: Mapped[str | None] = mapped_column(String(64))
+    result_publication_id: Mapped[str | None] = mapped_column(ForeignKey("publications.id"))
+    started_by: Mapped[str] = mapped_column(ForeignKey("identities.id"))
+    stop_code: Mapped[str | None] = mapped_column(String(40))
+    __table_args__ = (
+        CheckConstraint("status IN ('open','taken','reviewing','filled','unfilled','stopped')"),
+        Index("uq_cover_calls_open_seat", "department_id", "duty_lineage_id", "seat_key", unique=True,
+              postgresql_where=text("status IN ('open','taken','reviewing')"),
+              sqlite_where=text("status IN ('open','taken','reviewing')")),
+    )
+
+
+class CoverInvite(Record, DepartmentRecord, Base):
+    """One private invitation.  Reasons are safe, candidate-local evidence only."""
+    __tablename__ = "cover_invites"
+    call_id: Mapped[str] = mapped_column(ForeignKey("cover_calls.id", ondelete="CASCADE"), index=True)
+    person_id: Mapped[str] = mapped_column(ForeignKey("people.id"), index=True)
+    step: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    rank: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    reasons: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
+    state: Mapped[str] = mapped_column(String(16), default="asked", server_default="asked")
+    notify_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    replied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (UniqueConstraint("call_id", "person_id"),
+                      CheckConstraint("state IN ('asked','declined','standby','taken','lapsed')"),
+                      Index("ix_cover_invites_person_state", "department_id", "person_id", "state"),
+                      Index("uq_cover_invites_taken", "call_id", unique=True,
+                            postgresql_where=text("state = 'taken'"),
+                            sqlite_where=text("state = 'taken'")))
+
+
 class AvailabilityPattern(InsertionOrdered, Record, DepartmentRecord, Base):
     """A recurring weekly time someone cannot work. Counts as unavailability only while active."""
     __tablename__ = "availability_patterns"

@@ -88,7 +88,7 @@ def _rows(db, actor, *filters, limit=100, offset=0):
     rule_policies = (dict(db.execute(select(m.Policy.id, m.Policy.name).where(
         m.Policy.department_id == actor.department_id, m.Policy.id.in_(rule_policy_ids))).all())
         if rule_policy_ids and actor.permits("admin", "coordinator", "approver") else {})
-    links = ("workspace_id", "publication_id", "request_id", "swap_id", "feedback_report_id", "event_id", "staged_id")
+    links = ("workspace_id", "publication_id", "request_id", "swap_id", "cover_call_id", "feedback_report_id", "event_id", "staged_id")
     from .notification_names import current_labels
     from .swaps import stored_audience_reason
     labels = current_labels(db, rows, actor.person_id)

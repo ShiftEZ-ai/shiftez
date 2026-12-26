@@ -4,7 +4,7 @@ import {closePicker,selectEmptyState} from './picker.js';
 import {TERMS} from './terms.js';
 import {CONFIG_KINDS,purposeOf} from './config_kinds.js';
 import type {Context} from './forms.js';
-import {seriesGroups} from './recurring_sessions.js';
+import {seriesGroups} from './series_groups.js';
 import {background,outcomeData,type ReadOutcome} from './api.js';
 
 /** `go` is missing when this person lacks permission to perform the step (packages/contracts PERMISSIONS). `kind`: the catalogue it fills. */

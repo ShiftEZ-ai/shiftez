@@ -1,4 +1,4 @@
-import {el,icon,button,releaseToasts,openerOf,returnFocus,type IconName} from './dom.js';
+import {el,icon,button,takeAway,releaseToasts,openerOf,returnFocus,type IconName} from './dom.js';
 import {announce,plural} from './dom.js';
 import {couldntLoad} from './dom.js';  // a failed read's words (DL-045)
 
@@ -15,8 +15,8 @@ export function openPalette(items:PaletteItem[],load?:(query:string)=>Promise<Pa
   const dialog=el('dialog',{class:'palette','aria-label':'Command menu'},
     // No key legend (N-19): the Esc chip says how to leave, on a desktop only (app.css).
     el('div',{class:'palette-search'},icon('search'),input,el('kbd',{},'Esc')),list,status);
-  let active=0,shown:PaletteItem[]=[],serial=0,saying=0,timer:ReturnType<typeof setTimeout>|undefined,loading=false;
-  const close=()=>{serial++;clearTimeout(timer);dialog.close();releaseToasts(dialog);dialog.remove();returnFocus(previous);};
+  let active=0,shown:PaletteItem[]=[],drawn='',serial=0,saying=0,timer:ReturnType<typeof setTimeout>|undefined,loading=false;
+  const close=()=>{serial++;clearTimeout(timer);takeAway(dialog);returnFocus(previous);};
   const run=(item:PaletteItem)=>{
     close();
     // The existing dialog owner decides whether Cancel may close it. A dirty refusal must not run the action.
@@ -51,20 +51,25 @@ export function openPalette(items:PaletteItem[],load?:(query:string)=>Promise<Pa
     // A search shows at most 8 of a group, so one long group (a rule's lines, many rotas) cannot hide the others.
     const per=new Map<string,number>(),fits=(g:string)=>!q||(per.set(g,(per.get(g)||0)+1).get(g)!<=8);
     shown=scored.sort((a,b)=>rank(a)[0]-rank(b)[0]||rank(a)[1]-rank(b)[1]||a.score-b.score||a.i-b.i).filter(x=>fits(x.item.group)).slice(0,40).map(x=>x.item);
-    active=Math.min(active,Math.max(0,shown.length-1));list.replaceChildren();sayCount(shown.length);
-    if(!shown.length){input.removeAttribute('aria-activedescendant');list.append(el('li',{class:'palette-empty',role:'presentation'},loading?'Searching…':'No matches. Try a page name, a person or an action.'));return;}
-    let group='';
+    active=Math.min(active,Math.max(0,shown.length-1));sayCount(shown.length);
+    if(!shown.length){drawn='';input.removeAttribute('aria-activedescendant');list.replaceChildren(el('li',{class:'palette-empty',role:'presentation'},loading?'Searching…':'No matches. Try a page name, a person or an action.'));return;}
+    // The server's answer most often lists what is there already: rows that say the same stay, and take the new items.
+    const said=JSON.stringify(shown.map(x=>[x.group,x.label,x.hint,x.icon]));
+    if(said===drawn){mark();return;}
+    drawn=said;let group='';const rows:HTMLElement[]=[];
     shown.forEach((item,i)=>{
-      if(item.group!==group){group=item.group;list.append(el('li',{class:'palette-group',role:'presentation'},group));}
+      if(item.group!==group){group=item.group;rows.push(el('li',{class:'palette-group',role:'presentation'},group));}
       const row=el('li',{class:'palette-item',role:'option',id:`palette-${i}`,'aria-selected':String(i===active)},el('span',{class:'icon-chip','aria-hidden':'true'},icon(item.icon)),el('span',{class:'truncate'},item.label),item.hint?el('span',{class:'hint'},item.hint):null);
       row.addEventListener('mousemove',()=>{if(active!==i){active=i;sync();}});
-      row.addEventListener('click',()=>run(item));list.append(row);
+      row.addEventListener('click',()=>run(shown[i]));rows.push(row);
     });
+    list.replaceChildren(...rows);
     input.setAttribute('aria-activedescendant',`palette-${active}`);
   };
-  const sync=()=>{if(!shown.length)return;list.querySelectorAll('.palette-item').forEach(n=>n.setAttribute('aria-selected',String(n.id===`palette-${active}`)));input.setAttribute('aria-activedescendant',`palette-${active}`);list.querySelector(`#palette-${active}`)?.scrollIntoView({block:'nearest'});};
+  const mark=()=>{list.querySelectorAll('.palette-item').forEach(n=>n.setAttribute('aria-selected',String(n.id===`palette-${active}`)));input.setAttribute('aria-activedescendant',`palette-${active}`);};
+  const sync=()=>{if(!shown.length)return;mark();list.querySelector(`#palette-${active}`)?.scrollIntoView({block:'nearest'});};
   const search=()=>{
-    if(!load)return;clearTimeout(timer);const turn=++serial,query=input.value.trim();loading=true;
+    if(!load){render();return;}clearTimeout(timer);const turn=++serial,query=input.value.trim();loading=true;
     list.setAttribute('aria-busy','true');status.hidden=false;status.replaceChildren('Searching…');render();
     timer=setTimeout(async()=>{
       if(!dialog.isConnected||turn!==serial)return;
@@ -73,7 +78,7 @@ export function openPalette(items:PaletteItem[],load?:(query:string)=>Promise<Pa
       finally{if(dialog.isConnected&&turn===serial){loading=false;list.removeAttribute('aria-busy');render();}}
     },150);
   };
-  input.addEventListener('input',()=>{active=0;render();search();});
+  input.addEventListener('input',()=>{active=0;search();});
   input.addEventListener('keydown',e=>{
     if(e.isComposing)return;
     if(e.key==='ArrowDown'){e.preventDefault();active=Math.min(active+1,Math.max(0,shown.length-1));sync();}
@@ -84,6 +89,6 @@ export function openPalette(items:PaletteItem[],load?:(query:string)=>Promise<Pa
   dialog.addEventListener('keydown',e=>{if(e.key==='Escape'&&!e.defaultPrevented&&!e.isComposing){e.preventDefault();e.stopPropagation();close();}});
   dialog.addEventListener('cancel',e=>{e.preventDefault();close();});
   dialog.addEventListener('click',e=>{if(e.target===dialog)close();});
-  document.body.append(dialog);render();dialog.showModal();input.focus();search();
+  search();document.body.append(dialog);dialog.showModal();input.focus();
   return next=>{if(dialog.isConnected){items=next;render();}};
 }

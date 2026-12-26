@@ -1,20 +1,23 @@
+import {EXPORTS_UNLINKED_LINE} from './terms.js';
 import {skeleton,observeSize} from './loading.js';
 import {el,svg,sparkline,legend,icon,select,field,inlineCheck,multiPick,button,iconButton,helpButton,popover,closeOrphanPopover,keepFocus,footerStatus,empty,emptyLine,note,badge,sectionHead,panelSearch,showDialog,readFailed,couldntLoad,table,dateUnits,formatDate,formatTime,formatDay,labelOf,plural,withIcon,check,notify,reportError,alive,WEEKDAYS,departmentTimeZone,type Child,type Choice,type Field,CAPABILITY,departmentToday} from './dom.js';
 import {describePerson,nameText,personName,shownName,fullName,fullNameOf} from './person_label.js';
 import {dateRange,dateValue,dayOf,lastDayIncluded,showDay,lastIncludedDate} from './date_picker.js';
 import {request,keptRead,keptAnswers,sessionChanged,type KeptReadOptions,type ApiError,type Undone} from './api.js';
 import {conditionBuilder,conditionsSummary,conditionsText,scopeAsConditions,RULE_FIELDS,SESSION_FIELDS,type ConditionField} from './conditions.js';
-import {ruleConditionFields,type Context} from './forms.js';
+import {type Context} from './forms.js';
+import {ruleConditionFields} from './form_facts.js';
 import {tagLabel} from './tags.js';
 import {readViews,openingView,savedViewItems,collectionToolbar,keepPageState,keptPageState,type BuiltinView,type SavedView} from './table_view.js';
 import {tableColumnMenus} from './table_menu.js';
 import {recordMatcher,type SearchOptions} from './search.js';
 import {scoreWhy,scoreTone,COMPONENT_LABELS} from './score.js';
-import {levelWords} from './rule_view.js';
+import {levelWords} from './rule_numbers.js';
 import {dockPanel} from './side_panel.js';
 import {goalDates,goalPeriodWords,METRIC_WORDS,UNIT_ONE} from './balance_goal.js';
 import {periodNav} from './planner_week.js';
-import {FAIRNESS_SESSIONS_LIMIT,RULE_CATALOGUE_V2,type Conditions,type FairnessViewSettings} from './generated.js';
+import {FAIRNESS_SESSIONS_LIMIT,type Conditions,type FairnessViewSettings} from './generated.js';
+import {RULE_CATALOGUE_V2} from './generated_tables.js';
 import type {Row} from './types.js';
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {LONG_LIST} from './picker.js';
@@ -537,7 +540,7 @@ export const workloadEmptyLine=(canOpenSchedule:boolean)=>canOpenSchedule
   ?'No one has a published duty in this version; choose another version or open Schedule.'
   :'No one has a published duty in this version; choose another version.';
 export const EXPORTS_NO_PEOPLE_LINE='No people in this version; choose another version to download a calendar.';
-export const EXPORTS_UNLINKED_LINE='Link your account to a person record to subscribe to your own duties in a calendar app.';
+export {EXPORTS_UNLINKED_LINE};
 
 /** One download row on Insights › Exports: disables Download until a required picker has an explicit choice. */
 export function exportDownloadRow(
@@ -1087,7 +1090,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     const pick=select('Compare with',[{value:'',label:'General guide (not a goal)'}],'');pick.wrap.hidden=true;
     void goals.then(all=>{const list=all.filter(x=>!x.pairs?.length),labels=goalLabels(all,goalLookup,zone);if(!list.length)return;
       pick.input.append(...list.map(x=>el('option',{value:String(x.goal_id)},goalOptionLabel(x,labels.get(x)!,all))));
-      pick.input.value=goal?String(d.goal_id):'';pick.wrap.hidden=false;},()=>{});  // no goals (or none read): the reference alone, no picker
+      pick.input.value=goal?String(d.goal_id):'';if(rows.length||!activeFilters())pick.wrap.hidden=false;},()=>{});  // no goals (or none read): the reference alone, no picker
     pick.input.addEventListener('change',()=>{goalPick=pick.input.value;draw(true);});
     const basis=goal?rows.some(r=>r[BASIS_COLUMN[d.share_by]?.[1]]!=null)?BASIS_COLUMN[d.share_by]:undefined:BASIS_COLUMN[d.share_by==='offered'?'offered':'available_days'];
     // A goal's figures count its own period (Workload: the rota): it is named when it is not the toolbar's, and a figure opens
@@ -1188,7 +1191,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       panel.append(el('div',{class:'popover-section'},el('span',{class:'popover-label'},'Draw a line for'),el('div',{class:'audience-conditions'},c.root),
         el('small',{class:'muted'},`Up to ${TREND_LINES} lines; everyone chosen is in the table.`)),
         el('div',{class:'popover-section fx-pop-actions'},button('Furthest from share',()=>{close();change({trend_who:null});},'ghost small'),button('Apply',()=>{close();change({trend_who:c.read()});},'primary small')));},
-      {label:'People to draw',placement:'below'}));
+      {label:'People to draw',placement:'below',edits:true}));
     const title=planner?`${measureLabel(d.metric)} per person by month`:`Your ${measureLabel(d.metric).toLowerCase()} by month`;
     const hasMonths=all.some(r=>Object.keys(r.months||{}).length>0);
     const h=el('div',{class:'fx-head'},el('h2',{},title),chosen&&hasMonths&&all.length>rows.length?el('small',{class:'muted'},`Highest ${rows.length} of ${all.length}`):'',planner?el('div',{class:'fx-head-tools'},who):'');
@@ -1222,7 +1225,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       const b=el('button',{type:'button',class:'button secondary small',...popup('dialog')},icon('people'),el('span',{class:'label truncate'},`${text}: ${conditionsText(view[which],labelFor)||'everyone'}`));
       b.addEventListener('click',()=>popover(b,(panel,close)=>{const c=conditionBuilder(fields,view[which]||null);panel.classList.add('fx-filter-pop');
         panel.append(el('div',{class:'popover-section'},el('span',{class:'popover-label'},text),el('div',{class:'audience-conditions'},c.root)),
-          el('div',{class:'popover-section fx-pop-actions'},button('Everyone',()=>{close();change({[which]:null});},'ghost small'),button('Apply',()=>{close();change({[which]:c.read()});},'primary small')));},{label:text,placement:'below'}));
+          el('div',{class:'popover-section fx-pop-actions'},button('Everyone',()=>{close();change({[which]:null});},'ghost small'),button('Apply',()=>{close();change({[which]:c.read()});},'primary small')));},{label:text,placement:'below',edits:true}));
       return b;};
     const pairing=select('Together means',[{value:'present',label:'On the same session'},{value:'supervised',label:'Named supervisor'}],view.pairing);
     pairing.input.addEventListener('change',()=>change({pairing:pairing.input.value as View['pairing']}));

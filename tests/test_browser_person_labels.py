@@ -141,7 +141,8 @@ def test_duty_team_shows_the_label_and_says_the_full_names(browser, live_server,
         expect(trainee).to_have_text(short)
         shot(page, 'home-team', view, scheme)
         trainee.click()
-        card = page.get_by_role('region', name=TRAINEE, exact=True)  # the hub and the card's heading keep the full name
+        # The card stands at the name on a computer and over the page on a phone; its heading keeps the full name.
+        card = page.get_by_role('region' if view['width'] < 600 else 'dialog', name=TRAINEE, exact=True)
         box = card.locator('.pc .team-box:not(.lg-mark)')
         expect(box).to_have_attribute('aria-label', re.compile(f'supervising {TRAINEE}'))
         expect(box.locator('.pchip-name', has_text=re.compile('^' + re.escape(short) + '$'))).to_have_count(1)

@@ -4171,7 +4171,7 @@ export type RoleName=typeof ROLE_NAMES[number];
 /** Access gates use generated capability keys; role names live only in the contract data. */
 export const CAPABILITY={
   STAFF:'ui.staff',COORDINATOR:'ui.coordinator',APPROVER:'ui.approver',CREDENTIALER:'ui.credentialer',
-  ADMIN:'ui.admin',AUDITOR:'ui.auditor',PROGRAMME_LEAD:'ui.programme_lead',OPERATOR:'ui.operator',
+  ADMIN:'ui.admin',AUDITOR:'ui.auditor',BILLING:'ui.billing',PROGRAMME_LEAD:'ui.programme_lead',OPERATOR:'ui.operator',
   PUBLICATIONS_READ_TEAM:'publications.read_team',FAIRNESS_READ_TEAM:'fairness.read_team',ACCESS_SYSTEM_ROLES:'access.system_roles',ACCESS_INSTALLATION_ADMIN:'access.installation_admin',
   SYSTEM_OPERATIONS:'system.operations',SYSTEM_AUTH_SUMMARY:'system.auth_summary',AGENT_CALLS_READ:'agent_calls.read',AUDIT_READ:'audit.read',FEEDBACK_READ_ALL:'feedback.read_all',CATALOGUE_READ:'catalogue.read',
   RULES_PAGE:'ui.rules',RULES_READ:'rules.read',

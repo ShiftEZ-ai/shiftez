@@ -121,6 +121,7 @@ TABLES = {
     "availability": Table(DEPARTMENT),
     "availability_patterns": Table(DEPARTMENT, "weekdays"),
     "benchmark_results": Table(DEPARTMENT, "workspace_ids report"),
+    "billing_plans": Table(platform("Plans every organisation can choose from"), "limits"),
     "branding_icon_artifacts": Table(platform("Installation icons"), "content"),
     "branding_images": Table(platform("Installation artwork"), "content"),
     "bulk_staged": Table(DEPARTMENT, "payload"),
@@ -178,6 +179,7 @@ TABLES = {
     "operating_calendars": Table(DEPARTMENT, "definition"),
     "organisation_feature_flags": Table(DIRECT),
     "organisation_settings": Table(DIRECT, "values"),
+    "organisation_subscriptions": Table(DIRECT, "terms"),
     "organisations": Table(Owner("organisation", scope="id")),
     "outbox": Table(DEPARTMENT, "payload"),
     "people": Table(DIRECT, "rota_aliases tags"),
@@ -336,6 +338,7 @@ def _names(namespace: str, names: str, owner: Owner) -> dict[str, Owner]:
 CACHES = {
     "session:identity_test_flags": platform("Sign-in classifications"),
     "session:person_test_flags": scoped("people"),
+    "session:plan_growth": scoped("people"),
     **_names("projection", """
         direct_checks fairness_eligible fairness_goals feasibility_fingerprint fingerprint generation_defaults home
         publication_coverage requests review_currency rule_catalogue rule_map score_review stored_check

@@ -47,7 +47,8 @@ def test_a_stream_error_reconnects_without_signing_out(browser, live_server):
 def test_an_expired_stream_shows_the_session_ended_sign_in(browser, live_server):
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
-        stream_says(page, 'expired', '{}')  # the sign-in may cover the page as soon as it is drawn
+        stream_says(page, 'expired', '{}')
+        # The sign-in may come before the page's first draw or after it, so nothing else is waited for.
         expect(page.get_by_text(ENDED)).to_be_visible(timeout=PAGE_LOAD_MS)
     finally:
         context.close()

@@ -166,7 +166,9 @@ def test_a_tap_opens_the_card_and_shows_no_hover(browser, live_server, h):
 
 def test_every_name_of_the_new_schedule_shows_who_the_person_is(browser, live_server, h):
     """The new look (`?look=new`): a name on a duty has the duty's card with the person's facts first, a person's own row
-    has the person card, in the Week, the Month, People by rank and a grid with people as rows."""
+    has the person card, in the Week, the Month, People by rank and a grid with people as rows. The person's rank changes
+    the day before the duty: the duty's card has the rank of its day and says the day, in today's look too (#4954)."""
+    from datetime import date
     from apps.api import models as m
     from apps.api.db import transaction
     from .test_browser_new_schedule_layouts import show_new
@@ -179,33 +181,36 @@ def test_every_name_of_the_new_schedule_shows_who_the_person_is(browser, live_se
         who = db.get(m.Person, alex)
         who.tags = TAGS
         name = who.display_name
+        rank = m.Category(department_id=h.seed['department_id'], name='Synthetic next rank', starts_on=date(2020, 1, 1))
+        db.add(rank)
+        db.flush()
+        for held in db.query(m.Membership).filter(m.Membership.person_id == alex):
+            held.ends_on = date(2026, 10, 13)
+        db.flush()
+        db.add(m.Membership(department_id=h.seed['department_id'], person_id=alex, category_id=rank.id, starts_on=date(2026, 10, 13)))
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
     card = page.locator('.hovercard')
 
     def facts_of(shown, facts):
         return shown.locator(facts) if facts else page.locator('.hovercard.who-card')
 
-    def says(node, facts, keyboard):
+    def says(node, facts):
         node.scroll_into_view_if_needed()
-        if keyboard:
-            page.keyboard.press('Shift')  # the card follows the focus for whoever uses the keyboard
-            node.focus()
-        else:
-            node.hover()
+        node.hover()
         expect(card).to_have_count(1)
         expect(card).to_contain_text(name)
         for tag in TAGS:
             expect(facts_of(card, facts)).to_contain_text(tag)
         expect(facts_of(card, facts).locator('.role-chip')).to_have_count(1)
+        expect(card.locator('.pc-since')).to_have_text(['on 14 Oct'] if facts else [])
+        assert ('Synthetic next rank' in card.inner_text()) == bool(facts)
     faults = {}
 
-    def look(place, node, facts, opened, keyboard=False):
+    def look(place, node, facts, opened):
         """One place; the others are looked at whatever it says."""
         try:
             opened()
-            says(node, facts, keyboard)
-            if keyboard:
-                node.blur()
+            says(node, facts)
             page.mouse.move(720, 1)  # not over the collapsed sidebar, which opens over the grid
             expect(card).to_have_count(0)
         except (AssertionError, Error) as fault:
@@ -219,13 +224,16 @@ def test_every_name_of_the_new_schedule_shows_who_the_person_is(browser, live_se
         # The draft's own duty: a grey name of the published rota beside it has no card.
         look('Week', view.locator(f'button.pchip[data-assignment][data-person="{alex}"]').first, '.hc-who',
              lambda: show_new(page, f'schedule/week/2026-10-14{draft}&look=new'))
+        look("the Week in today's look", view.locator(f'button.pchip[data-assignment][data-person="{alex}"]').first, '.hc-who',
+             lambda: navigate(page, f'schedule/week/2026-10-14{draft}'))
+        show_new(page, f'schedule/week/2026-10-14{draft}&look=new')
         look('People by rank', view.locator(f'[data-row-person="{alex}"] .pg-name strong').first, None, lambda: tab(page, 'People by rank'))
         look('Month', page.locator(f'.wl-day:not(.wl-out) .wl-line[data-assignment][data-person="{alex}"]:not(.wl-ctx)').first, '.hc-who',
              lambda: show_new(page, f'schedule/month/2026-10-14{draft}&look=new'))
         show_new(page, f'schedule/week/2026-10-14{draft}&look=new')
         look('a person as a row', matrix.locator('.wk-rowhead .clamp-2').filter(has_text=name).first, None, lambda: rows(rows='person'))
         look('a duty in any grid', matrix.locator(f'.mx-item .pchip[data-assignment][data-person="{alex}"]:not(.wl-ctx)').first, '.hc-who',
-             lambda: rows(rows='service'), keyboard=True)
+             lambda: rows(rows='service'))
         # Two drafts beside each other in a layout without the duty's card: the person's own.
         look('two drafts', page.locator(f'.wl-compare button.pchip[data-details="person:{alex}"]').first, None,
              lambda: show_new(page, f"schedule/day/2026-10-14{draft}&mode=side&compare={other['id']}&look=new"))

@@ -175,7 +175,7 @@ def test_year_dots_show_state_and_the_day_panel_opens_week_at_that_date(browser,
         expect(view_button(page)).to_have_accessible_name('View settings: Year')
         year = page.get_by_role('region', name='Year view')
         published = year.get_by_role('button', name='4 Oct 2026: October rota, published, 1 session', exact=True)
-        expect(published.locator('.sd-dot')).to_have_class(re.compile(r'^sd-dot\s*$'))  # solid: published
+        expect(published.locator('.sd-dot')).to_have_class(re.compile(r'^sd-dot issued$'))  # solid: published, no verdict
         draft_only = year.get_by_role('button', name=re.compile(r'^16 Oct 2026: Overlap draft, draft, 1 session'))
         expect(draft_only.locator('.sd-dot')).to_have_class(re.compile(r'\bdraft\b'))  # hollow: draft
         both = year.get_by_role('button', name=re.compile(r'^12 Oct 2026: October rota, published, 1 session.*; Overlap draft, draft, 2 sessions'))
@@ -367,12 +367,13 @@ def test_period_moves_across_rota_boundaries_and_today_returns(browser, live_ser
         context.close()
 
 
-def test_moving_back_to_a_week_already_seen_reads_nothing_again(browser, live_server, h):
+@pytest.mark.parametrize('todays', [True, False], ids=['today', 'new-look'])
+def test_moving_back_to_a_week_already_seen_reads_nothing_again(browser, live_server, h, todays):
     _, d = october(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', todays_look=todays)
     errors = watch(page)
     try:
-        show(page, f"schedule/week/2026-10-14?edit={d['id']}")
+        show(page, f"schedule/week/2026-10-14?edit={d['id']}{'' if todays else '&look=new'}")  # each look has its own toolbar to wait for
         page.get_by_role('button', name='Next week', exact=True).click()
         expect(page.get_by_role('group', name='Schedule').locator('strong').first).to_have_text('Sun 18 Oct – Sat 24 Oct')
         settled(page)

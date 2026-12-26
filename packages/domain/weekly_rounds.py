@@ -2,7 +2,7 @@
 from collections import defaultdict
 from time import monotonic
 
-from .conditions import COVER_AUTHORITY_KEYS
+from .conditions import DRAFT_PROOF_AUTHORITY_KEYS
 from .fill_priority import allocation_week, trainee_place_credit
 from .generation_scope import pooled_anchor, selected_session_ids
 
@@ -648,7 +648,7 @@ def round_report(data, shifts, rules, raw_policies, add, check, *, proof=None, b
             decision, reason = ('proven', 'OPTIMAL') if matches else ('unverified', 'changed_links')
         else:
             snapshot = {k: v for k, v in data.items()
-                        if not k.startswith('_') or k in (*COVER_AUTHORITY_KEYS, '_draft_type_safety')}
+                        if not k.startswith('_') or k in DRAFT_PROOF_AUTHORITY_KEYS}
             snapshot['policies'] = raw_policies
             snapshot['_round_breaches'] = breaches
             if '_overtime_originals' in data:

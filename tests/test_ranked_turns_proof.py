@@ -13,11 +13,13 @@ from uuid import uuid4
 import pytest
 
 from packages.contracts.schemas import RANKED_TURNS, PolicyDefinition
+from packages.domain.cp_sat import generate
 from packages.domain.quotas import quota_context_bounds
 from packages.domain.ranked_turns import requires_ranked_solver
 from packages.domain.validation import evaluate, prepare_draft_type_safety
 from packages.domain.weekly_rounds import verified_rounds
-from tests.golden_checks import place
+from tests.golden_checks import feasible, place
+from tests.scheduler_departments import apply
 from tests.test_ranked_turns_solver import named, ranked_rule, saved_links, supervision, three_duties  # noqa: F401
 
 
@@ -48,32 +50,40 @@ def decision(check):
     return report['decision'], report['reason']
 
 
-def test_an_older_draft_keeps_ranked_proof_on_stricter_duty_type_safety(supervision, monkeypatch):
-    data, duty, a, _ = one_seat(supervision)
+def test_an_older_draft_keeps_ranked_proof_on_stricter_duty_type_safety(supervision):
+    """The new and older #5315 ranked rows agree between auto-schedule and the check."""
+    data, duty, a, b = one_seat(supervision)
     place(data, duty['id'], [a])
+
+    new = generate(deepcopy(data), 10, deterministic=True)
+    new_draft = apply(data, new)
+    new_check = evaluate(new_draft)
+    assert new['status'] == 'candidate_feasible'
+    assert (new['validation']['ranked_turns']['decision'], new['validation']['ranked_turns']['reason']) == \
+        (decision(new_check)) == ('proven', 'OPTIMAL')
+    assert new_check['valid']
+
     issued = deepcopy(duty['type_snapshot']['definition'])
-    issued['requirements'][0].update(minimum=1, maximum=2)
+    issued['requirements'][0].update(minimum=0, maximum=1)
     current = deepcopy(issued)
-    current['requirements'][0]['maximum'] = 1
+    current['requirements'][0]['minimum'] = 1
     duty['type_snapshot']['definition'] = issued
     typ = data['types'][duty['assignment_type_id']]
     typ['definition'] = current
     typ['revision'] = duty['type_revision'] + 1
     data['_draft_type_safety'] = prepare_draft_type_safety(data, data['shifts'])
 
-    from packages.domain import ranked_turns
-    captured = {}
-    original_prove = ranked_turns._prove
+    old = generate(data, 10, deterministic=True)
+    old_draft = feasible(data, old)
+    old_check = evaluate(old_draft)
+    assert (old['validation']['ranked_turns']['decision'], old['validation']['ranked_turns']['reason']) == \
+        (decision(old_check)) == ('proven', 'OPTIMAL')
+    assert old_check['valid']
 
-    def capture(snapshot, *args):
-        captured['snapshot'] = snapshot
-        return original_prove(snapshot, *args)
-
-    monkeypatch.setattr(ranked_turns, '_prove', capture)
-    check = evaluate(data)
-    assert decision(check) == ('proven', 'OPTIMAL')
-    assert check['valid']
-    assert captured['snapshot']['_draft_type_safety'] == data['_draft_type_safety']
+    worse = deepcopy(old_draft)
+    place(worse, duty['id'], [b])
+    refused = evaluate(worse)
+    assert not refused['valid'] and decision(refused) == ('avoidable', 'OPTIMAL')
 
 
 def test_a_booked_lead_flag_never_hides_a_better_order(supervision):

@@ -4,13 +4,13 @@ import uuid
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import func, select, text
+from sqlalchemy import event, func, select, text
 from sqlalchemy.exc import DBAPIError
 
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.errors import Problem
-from apps.api.services import jobs, planning, reviews, swaps
+from apps.api.services import jobs, planning, reviews, supervisor_options, swaps
 from apps.worker.main import CHECK_KINDS, process_one
 from packages.contracts.schemas import AssignmentSource
 from packages.domain.time import aware
@@ -958,6 +958,31 @@ def test_refused_publication_rolls_back_partial_publication_and_can_be_published
     assert h.lifecycle(approved, "publish")["workspace"]["status"] == "published"
     assert h.get("staff", "/api/swaps/" + result["swap"]["id"])["swap"]["publish_refusal"] is None
     assert h.get("coordinator", "/api/swaps")["swaps"][0]["publish_refusal"] is None
+
+
+def test_a_refused_swap_without_a_trainee_looks_for_no_supervisor(h, monkeypatch):
+    """Refused for anything but supervision nothing is read at all; else its own places only, and no rota is checked."""
+    result, _ = agree(h)
+
+    def never(*args, **kwargs):
+        raise AssertionError("nobody comes as a trainee, so there is nothing to choose")
+    monkeypatch.setattr(supervisor_options, "name_supervisors", never)
+    monkeypatch.setattr(swaps, "automatic_lifecycle", never)
+    asked, places, read = [], [], swaps.workspace_shifts
+    monkeypatch.setattr(swaps, "workspace_shifts", lambda *args, **kwargs: places.append(1) or read(*args, **kwargs))
+    engine = h.app.state.engine
+
+    def count(conn, cursor, statement, *rest):
+        asked.append(statement)
+    with transaction(engine, write=True) as db:
+        row = db.get(m.SwapRequest, result["swap"]["id"])
+        actor = swaps.system_actor(db, row.department_id)
+        event.listen(db.connection(), "before_cursor_execute", count)
+        for code, looks in (("MIN_REST", 0), ("SUPERVISION_GAP", 1)):
+            asked.clear(), places.clear()
+            refused = Problem(422, "VALIDATION_FAILED", "Refused", {"findings": [{"code": code, "severity": "error"}]})
+            assert swaps.with_another_supervisor(db, actor, row, refused) is None
+            assert len(places) == looks and bool(asked) == bool(looks)
 
 
 @pytest.mark.parametrize("database", ["h", pytest.param("pg", marks=pytest.mark.postgres)])

@@ -8,6 +8,7 @@ from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.api.errors import Problem
 from apps.api.services import published_changes, supervisor_options, swaps
 from apps.api.services.issues import issue_key
 from packages.domain import validation
@@ -356,6 +357,53 @@ def test_a_supervisor_who_may_no_longer_is_replaced_without_asking_the_two_again
     assert candidate['status'] == 'submitted' and department.stored(candidate)[1]['T'] == ('trainee', 'R', False)
     candidate = rota.lifecycle(rota.lifecycle(candidate, 'approve', 'approver')['workspace'], 'publish')['workspace']
     assert candidate['status'] == 'published'
+
+
+@pytest.mark.parametrize('reason, code', [('rest', 'MIN_REST'), ('a rule', 'MAX_DUTIES'), ('leave', 'UNAVAILABLE'), ('unknown', None),
+                                          ('rest, and the supervisor may no longer', 'MIN_REST')])
+def test_a_publication_refused_for_another_reason_leaves_the_approval_alone(rota, monkeypatch, reason, code):  # noqa: F811
+    """A trainee comes by the swap and somebody else could supervise them, too: still the approver is asked again only when the
+    supervisor is what stops it. Where something else stops it as well it cannot be sent again, however often it is tried."""
+    department = Department(rota, further=LATER).publish()
+    swap = department.between_colleagues()
+    candidate = rota.lifecycle(swap['workspace'], 'submit')['workspace']
+    candidate = rota.lifecycle(candidate, 'approve', 'approver')['workspace']
+    if reason.startswith('rest'):
+        rota.policy({'kind': 'min_rest', 'hours': 48})
+    if reason == 'a rule':
+        rota.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week'})
+    if reason == 'leave':
+        duty = department.duties[1]
+        rota.command('coordinator', 'availability.record', {'person_id': department.ids['T'], 'start': duty['start'], 'end': duty['end'],
+                                                            'kind': 'actual_absence', 'private_reason': 'Synthetic leave'})
+    if reason == 'unknown':
+        def refuse(*args, **kwargs):
+            raise Problem(409, 'PUBLICATION_REFUSED', 'Publication could not complete')
+        monkeypatch.setattr(swaps, 'published', refuse)
+    if 'supervisor' in reason:
+        lost(rota, department, 'S')
+
+    def kept():
+        with transaction(rota.app.state.engine) as db:
+            workspace = db.get(m.Workspace, candidate['id'])
+            return (workspace.status, workspace.revision, workspace.content_revision, workspace.submitted_fingerprint,
+                    list(db.scalars(select(m.ReviewDecision.id).where(m.ReviewDecision.workspace_id == workspace.id))))
+
+    def sent():
+        with transaction(rota.app.state.engine) as db:
+            return {row.event_key.rsplit(':', 1)[-1] + ' ' + row.id for row in db.scalars(select(m.Outbox))}
+    before, seats, outbox = kept(), department.stored(candidate), sent()
+    attempts = 2 if 'supervisor' in reason else 1
+    for _ in range(attempts):
+        with transaction(rota.app.state.engine, write=True) as db:
+            assert swaps.automatically_publish(db, db.get(m.SwapRequest, swap['swap']['id'])) == {}
+    assert before[0] == 'approved' and kept() == before and department.stored(candidate) == seats
+    after = rota.get('coordinator', '/api/swaps/' + swap['swap']['id'])
+    assert [e['action'] for e in after['events']].count('publish_refused') == attempts and after['events'][-1]['action'] == 'publish_refused'
+    assert after['swap']['publish_refusal']['code'] == ('VALIDATION_FAILED' if code else 'PUBLICATION_REFUSED')
+    if code:
+        assert code in {f['code'] for f in rota.lifecycle(candidate, 'publish', status=422)['error']['details']['findings']}
+    assert [key.split()[0] for key in sent() - outbox] == ['publish_refused'] * attempts, 'one notice each time, and none about a new approval'
 
 
 def test_a_swap_ends_with_the_reason_when_nobody_may_supervise_any_more(rota):  # noqa: F811

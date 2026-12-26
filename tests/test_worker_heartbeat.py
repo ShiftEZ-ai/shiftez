@@ -117,6 +117,20 @@ def test_failed_database_heartbeat_never_pings(h, monkeypatch, monitor):
     assert worker._beat == {}
 
 
+def test_notification_dispatch_does_not_record_worker_liveness(h, monkeypatch):
+    stopped = threading.Event()
+
+    def dispatch(engine, settings, *, record_worker_heartbeat=True):
+        assert record_worker_heartbeat is False
+        stopped.set()
+        return False
+
+    monkeypatch.setattr(worker, 'process_push_one', dispatch)
+    worker.notification_loop(h.app.state.engine, h.settings, stopped)
+    with transaction(h.app.state.engine) as db:
+        assert db.scalar(select(m.WorkerHeartbeat.worker_id)) is None
+
+
 def test_monitor_failure_is_bounded_and_logs_no_url(h, monkeypatch, monitor, caplog):
     def fail(request):
         raise httpx.ConnectTimeout(str(request.url))

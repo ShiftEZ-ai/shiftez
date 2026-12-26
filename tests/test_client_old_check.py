@@ -199,8 +199,9 @@ def test_published_paper_takes_nothing_from_a_check_that_no_longer_holds(client_
     sheets = ['listSheet', 'monthPaper', 'coveragePaper', 'boardPaper', 'panel']
     now, checking, ended, never = (drawn(client_modules, sheets, published=True, **state) for state in ({}, {'changed': True}, {'changed': True, 'ended': True}, {'never': True}))
     covered = [state['listSheet']['badges'].count('Covered') for state in (now, checking, ended, never)]
-    # Of three sessions one had something to fix, so two are covered; that one and one of the two were changed since.
-    assert covered == [2, 1, 1, 0], covered
+    # Of three sessions one had something to fix, so two are covered. A sheet whose check no longer holds says it of none,
+    # as it gives no number of places.
+    assert covered == [2, 0, 0, 0], covered
     assert 'Covered' in now['panel']['said'] and all('Covered' not in state['panel']['said'] for state in (checking, ended, never))
     for sheet in sheets:
         assert OLD not in checking[sheet]['said'] and checking[sheet]['fine'] == 0, (sheet, checking[sheet])

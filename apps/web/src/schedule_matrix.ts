@@ -45,7 +45,8 @@ export function matrixLayout(host:HTMLElement,b:LayoutBoard,o:MatrixOptions):voi
     const personal=at.length>0||byColumn,who=personal?about(s,at,column):null,time=formatTime(s.start,b.zone),type=b.duty(s),own=rows==='person',day=facts.of(s).day,
       // A column that is not a day (a weekday of several weeks, a rank) says which day each one is.
       when=o.columns[0]?.day?time:`${weekdayName(day)} ${dayNumber(day)} ${time}`;
-    const notice=ownDutyNotice(s,b.ctx.me.person_id,!!s.context||b.data.workspace.status==='published');
+    const personKey=at.find(([dim])=>dim==='person')?.[1],ownPerson=rows!=='person'||personKey===b.ctx.me.person_id;
+    const notice=ownPerson?ownDutyNotice(s,b.ctx.me.person_id,!!s.context||b.data.workspace.status==='published'):'';
     const label=`${type.name}, ${formatDate(day,b.zone)} ${time}–${formatTime(s.end,b.zone)}${notice?', '+notice:''}${[lockWords(b,[s]),facts.of(s).old?waitWords(b,1):''].filter(Boolean).map(w=>', '+w).join('')}`;
     // One person's row names the duty and its own availability notice. Every other row names the people, after the duty's time.
     const open=el('button',{type:'button',class:own?`mx-duty duty-${b.tint(s)}`:'mx-time','data-details':'session:'+s.id,'aria-label':label,...(b.hooks?{'data-ctip':label}:{'data-tip':label})},

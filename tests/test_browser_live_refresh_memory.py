@@ -39,10 +39,11 @@ def grown_by(before, after):
     return {'in_document': after['all'] - before['all'], 'top': [(k, d) for d, k in diff[:15] if d]}
 
 
-def test_live_refreshes_after_changes_elsewhere_keep_the_heap_bounded(browser, live_server, h):
+@pytest.mark.parametrize("todays_look", [True, False], ids=["todays look", "new look"])
+def test_live_refreshes_after_changes_elsewhere_keep_the_heap_bounded(browser, live_server, h, todays_look):
     seed_department_scale(h)
     service = h.configure("services", {"name": "Changed elsewhere clinic", "starts_on": "2020-01-01"})["record"]
-    context, page = sign_in(browser, live_server, "coordinator", route="schedule/month/2026-11-10?edit=none")
+    context, page = sign_in(browser, live_server, "coordinator", route="schedule/month/2026-11-10?edit=none", todays_look=todays_look)
     cdp = page.context.new_cdp_session(page)
     cdp.send("Performance.enable")
     main = page.locator("#main")
@@ -89,6 +90,43 @@ def test_live_refreshes_after_changes_elsewhere_keep_the_heap_bounded(browser, l
             detached = (after_nodes - nodes) - grew['in_document']
             pytest.fail(f'nodes {nodes} -> {after_nodes}; in the document {grew["in_document"]:+}, detached {detached:+}; '
                         f'grew by selector {grew["top"]}; held by {detached_paths(snapshot(cdp))}')
+    finally:
+        cdp.detach()
+        context.close()
+
+
+def test_live_refreshes_of_the_new_rules_page_keep_the_heap_bounded(browser, live_server, h):
+    from .test_browser_rule_catalogue import flag
+    from .test_browser_rules_workbench import workload
+    flag(h, legacy=False)
+    workload(h)
+    service = h.configure("services", {"name": "Changed elsewhere clinic", "starts_on": "2020-01-01"})["record"]
+    context, page = sign_in(browser, live_server, "coordinator", route="rules", todays_look=False)
+    cdp = page.context.new_cdp_session(page)
+    cdp.send("Performance.enable")
+    main = page.locator("#main")
+
+    def drawn_after_change(n):
+        nonlocal service
+        main.evaluate("m => m.removeAttribute('data-loaded-view')")
+        service = h.command("admin", "catalogue.update", {"catalogue": "services", "value": {
+            **{k: service[k] for k in ("name", "starts_on", "ends_on", "active")}, "description": f"Changed elsewhere {n}"},
+            "reason": "Live refresh memory"}, service["id"], service["revision"])["record"]
+        reconnect(page)  # reads what changed at once, without a minute of the page's clock for each round
+        expect(main).to_have_attribute("data-loaded-view", "rules", timeout=120_000)
+        expect(page.locator("#main .wr .wb-tools")).to_be_visible()
+
+    try:
+        expect(page.locator("#main .wr .wb-tools")).to_be_visible()
+        for n in range(2):
+            drawn_after_change(n)
+        heap, nodes = measured(page, cdp)
+        for n in range(2, 10):
+            drawn_after_change(n)
+        after_heap, after_nodes = measured(page, cdp)
+        print("live refresh memory, Rules", {"heap_mb": round((after_heap - heap) / 2**20, 2), "nodes": after_nodes - nodes})
+        assert (after_heap - heap) / 2**20 < 6, (heap, after_heap)
+        assert after_nodes - nodes < 500, (nodes, after_nodes, detached_paths(snapshot(cdp)))
     finally:
         cdp.detach()
         context.close()

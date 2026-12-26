@@ -1607,6 +1607,7 @@ def test_every_reader_sees_at_once_that_an_absence_came_changed_or_went(h):
 
 
 def test_who_is_away_costs_one_read_however_many_they_are(h):
+    """An absence already brought reads of its own for the live warnings; the days add one, for the kinds of absence."""
     from apps.api.services import schedule_view
     issue(h)
     client, url, statements = h.client('coordinator'), '/api/schedule/days?start=2026-01-01&end=2027-01-01', []
@@ -1620,20 +1621,21 @@ def test_who_is_away_costs_one_read_however_many_they_are(h):
             assert client.get(url).status_code == 200
         finally:
             event.remove(h.app.state.engine, 'before_cursor_execute', read)
-        return len(statements)
+        return len(statements), sum('availability.kind NOT IN' in ' '.join(s.split()) for s in statements)
 
     def read(_connection, _cursor, statement, _parameters, _context, _many):
         if statement.lstrip().upper().startswith('SELECT'):
             statements.append(statement)
     client.get(url)
-    nobody = cost()
+    assert cost()[1] == 0
     absence(h, 'recorded')
     client.get(url)
     one = cost()
+    assert one[1] == 1
     for day in (4, 5):
         absence(h, 'recorded', f'2026-10-0{day}T09:00:00+02:00', f'2026-10-0{day}T10:00:00+02:00')
     client.get(url)
-    assert cost() == one <= nobody + 1
+    assert cost() == one
 
 
 def test_a_day_that_is_over_still_says_who_was_away(h):

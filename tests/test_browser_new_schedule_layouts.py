@@ -294,7 +294,7 @@ def test_year_never_says_that_a_published_day_with_somebody_away_is_well(browser
         expect(key).to_contain_text('Published')
         expect(key).not_to_contain_text('Nothing to fix')
         day(5).click()
-        expect(page.locator('.wk-panel, .dock').first).to_contain_text('1 session · 1 away · 1 open place')
+        expect(page.locator('.dock-panel')).to_contain_text('1 session · 1 away · 1 open place')
         page.keyboard.press('Escape')
         page.get_by_role('radio', name='Filled', exact=True).click()
         expect(day(5)).to_have_accessible_name('5 Oct 2026, published, 1 away, 0 of 1 places filled')

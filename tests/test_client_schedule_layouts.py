@@ -1,8 +1,11 @@
 """The Schedule's other layouts (apps/web/src/schedule_month.ts, _year.ts, _hours.ts, _coverage.ts, _compare.ts): what
 stays on a day card, what a day of the year says, where hours fall, what a coverage cell adds up to, and what differs
 between two drafts."""
+import json
+
 import pytest
 
+from .test_client_autoschedule_live import CLICKS, FAKE_DOM, node
 from .test_client_impact_and_drag import run_with_listeners
 from .test_client_schedule_facts import gap, session, workspace
 
@@ -71,12 +74,12 @@ def test_every_view_of_the_day_numbers_says_who_is_away(client_modules):
     entry = {'source': 'p', 'sessions': 3, 'warnings': 0, 'issue': None, **AWAY}
     data = {'sources': [{'id': 'p', 'kind': 'published', 'name': 'October rota', 'starts_on': '2026-10-01', 'ends_on': '2026-11-01'}],
             'days': {'2026-10-05': [entry]}}
-    got = run_with_listeners(client_modules, 'schedule_year.js', """(async()=>{
+    got = node(client_modules, 'schedule_year.js', FAKE_DOM + CLICKS + 'const input=' + json.dumps({'data': data, 'schedule': (client_modules / 'schedule.js').as_uri()}) + """;
       const s=await import(input.schedule);
       const e=input.data.days['2026-10-05'][0],source=input.data.sources[0],text=checks=>{const l=m.daySummary(input.data,'2026-10-05',{drafts:[],zone:'UTC',checks,open(){}});
         return l.map(n=>n.textContent).join(' | ');};
-      return [s.describeDayEntry(e,source),s.dayTone([e],new Map([['p',source]])),s.openPlacesOf(e),text(true).includes('3 sessions · 1 away · 1 open place'),text(false).includes('away')];})()""",
-                             {'data': data, 'schedule': (client_modules / 'schedule.js').as_uri()})
+      console.log(JSON.stringify([s.describeDayEntry(e,source),s.dayTone([e],new Map([['p',source]])),s.openPlacesOf(e),
+        text(true).includes('3 sessions · 1 away · 1 open place'),text(false).includes('away')]));""")
     assert got == ['October rota, published, 3 sessions, 1 away, 1 open place', 'err', 1, True, False]
 
 

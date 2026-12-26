@@ -10,6 +10,7 @@ pytestmark = pytest.mark.browser
 
 
 @pytest.mark.parametrize('scheme,undo', [('light', False), ('dark', True)])
+@pytest.mark.both_looks
 def test_move_into_training_place_requires_the_exact_name(browser, live_server, h, scheme, undo, record_property):
     w, _, target, trainee, supervisor, _ = world(h)
     created = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[trainee])

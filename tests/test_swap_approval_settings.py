@@ -10,7 +10,7 @@ from sqlalchemy.exc import DBAPIError
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.errors import Problem
-from apps.api.services import jobs, planning, reviews, swaps
+from apps.api.services import jobs, planning, reviews, supervisor_options, swaps
 from apps.worker.main import CHECK_KINDS, process_one
 from packages.contracts.schemas import AssignmentSource
 from packages.domain.time import aware
@@ -958,6 +958,23 @@ def test_refused_publication_rolls_back_partial_publication_and_can_be_published
     assert h.lifecycle(approved, "publish")["workspace"]["status"] == "published"
     assert h.get("staff", "/api/swaps/" + result["swap"]["id"])["swap"]["publish_refusal"] is None
     assert h.get("coordinator", "/api/swaps")["swaps"][0]["publish_refusal"] is None
+
+
+def test_a_refused_swap_without_a_trainee_looks_for_no_supervisor(h, monkeypatch):
+    """After a refused publication its own places are read once; nobody comes as a trainee, so no rota is checked for one."""
+    result, _ = agree(h)
+
+    def never(*args, **kwargs):
+        raise AssertionError("nobody comes as a trainee, so there is nothing to choose")
+    monkeypatch.setattr(supervisor_options, "name_supervisors", never)
+    monkeypatch.setattr(swaps, "domain_snapshot", never)
+    monkeypatch.setattr(swaps, "automatic_lifecycle", never)
+    places, read = [], swaps.workspace_shifts
+    monkeypatch.setattr(swaps, "workspace_shifts", lambda *args, **kwargs: places.append(1) or read(*args, **kwargs))
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.SwapRequest, result["swap"]["id"])
+        assert swaps.with_another_supervisor(db, swaps.system_actor(db, row.department_id), row) is None
+    assert len(places) == 1
 
 
 @pytest.mark.parametrize("database", ["h", pytest.param("pg", marks=pytest.mark.postgres)])

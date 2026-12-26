@@ -87,7 +87,9 @@ export function pageOf(workspace:Row,range:PlanRange,day:string,weekStart=6){
 }
 
 export function filterShifts(shifts:PlannerSession[],catalogues:Catalogues,filters:PlannerViewDefinition){
-  const label=(kind:string,id:string)=>labelOf((catalogues[kind]||[]).find(row=>row.id===id));
+  // Each record's name once per search, not a walk of its list per session and person.
+  const names=new Map<string,Map<string,Row>>();
+  const label=(kind:string,id:string)=>{let by=names.get(kind);if(!by){names.set(kind,by=new Map());for(const row of catalogues[kind]||[])if(!by.has(row.id))by.set(row.id,row);}return labelOf(by.get(id));};
   const search=(filters.search||'').toLocaleLowerCase();
   return shifts.filter(shift=>(!filters.location_id||shift.location_id===filters.location_id)
     &&(!filters.assignment_type_id||shift.assignment_type_id===filters.assignment_type_id)
@@ -126,6 +128,8 @@ export function awayOn(s:Row,status:string,findings:readonly Row[],name:(id:stri
  *  beside the absences absentFrom reads; and how paper says it, without the reason: beside their name on a draft, as a number
  *  beside the count on published paper, which may hang on a wall. */
 export const NO_PLACE_CODES:ReadonlySet<string>=new Set(['NOT_ELIGIBLE','RESTRICTION']);
+/** Assigned and not there, beside a name on paper. */
+export const ABSENT_WORD='absent';
 export const UNCOUNTED='not counted',OVER_KEY='More people than needed: 5 for 2 places',
   UNCOUNTED_KEY='On duty without filling a place',NC={kind:'mark',key:'nc',short:'NC',label:'Not counted: does not fill a place',colour:'slate',on:true,order:5} as const;
 export type AwayPerson={person_id:string;code?:string;codes?:string[];fully_unavailable?:boolean;leave?:Pick<WhyLeave,'type'>|null};

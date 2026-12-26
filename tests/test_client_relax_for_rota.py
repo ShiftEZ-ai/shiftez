@@ -4,7 +4,7 @@ from .test_client_read_recovery import run
 
 def test_a_number_relaxed_for_one_rota_says_what_holds_and_is_never_none(client_modules):
     run(client_modules, r"""
-const {numberFields}=await mod('rule_catalogue.js'),{RULE_CATALOGUE_V2}=await mod('generated.js');
+const {numberFields}=await mod('rule_catalogue.js'),{RULE_CATALOGUE_V2}=await mod('generated_tables.js');
 const entry=RULE_CATALOGUE_V2.find(e=>e.id==='workload_limit'),e={...entry,numbers:{min:entry.numbers.min,max:entry.numbers.max}};
 const draw=rota=>{const w={id:'l1',numbers:{min:{value:10,level:'mandatory'},max:{value:40,level:'mandatory'}}},read=[];
   const {node}=numberFields(e,w,true,read,undefined,()=>'',undefined,undefined,!rota,rota);main.replaceChildren(node);
@@ -23,7 +23,7 @@ rota.max.value='45';rota.read();assert.equal(rota.w.numbers.max.value,45);assert
 def test_the_window_for_one_rota_opens_with_what_the_line_counts(client_modules):
     """Measure and Period are required choices: filled from the line the server sends, nothing is left to choose."""
     run(client_modules, r"""
-const {countFields}=await mod('rule_catalogue.js'),{RULE_CATALOGUE_V2}=await mod('generated.js');
+const {countFields}=await mod('rule_catalogue.js'),{RULE_CATALOGUE_V2}=await mod('generated_tables.js');
 const entry=RULE_CATALOGUE_V2.find(e=>e.id==='workload_limit');
 const node=countFields(entry,{id:'l1',numbers:{max:{value:40}},measure:'scheduled_hours',period:{kind:'calendar_week'}},true,[]);
 assert.deepEqual(node.querySelectorAll('select').slice(0,2).map(n=>n.value),['scheduled_hours','calendar_week']);

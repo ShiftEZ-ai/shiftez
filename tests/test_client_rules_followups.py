@@ -37,7 +37,7 @@ def _run_node(client_modules, body: str, payload: dict | None = None):
         f"const cat=await import({json.dumps((client_modules / 'rule_catalogue.js').as_uri())});\n"
         f"const view=await import({json.dumps((client_modules / 'rule_view.js').as_uri())});\n"
         f"const tree=await import({json.dumps((client_modules / 'rules_tree.js').as_uri())});\n"
-        f"const gen=await import({json.dumps((client_modules / 'generated.js').as_uri())});\n"
+        f"const gen=await import({json.dumps((client_modules / 'generated_tables.js').as_uri())});\n"
         f"const dom=await import({json.dumps((client_modules / 'dom.js').as_uri())});\n"
         "dom.setWeekStart(6);\n"
         "const p=JSON.parse(process.argv[1]);\n"
@@ -181,6 +181,69 @@ def test_negated_scope_and_long_exclusion_headings(client_modules):
         'text': 'Except Clinic 1, Clinic 2',
         'remainder': ['Clinic 3', 'Clinic 4', 'Clinic 5'],
         'full': 'Except Clinic 1, Clinic 2, Clinic 3, Clinic 4, Clinic 5',
+    }
+
+
+def test_line_facets_keep_positive_groups_and_whole_exclusion_labels(client_modules):
+    got = _run_node(
+        client_modules,
+        """
+        const ctx = {
+          catalogues: {
+            categories: [], services: [
+              {id:'s1',name:'Clinic 1',mode:'outpatient'},
+              {id:'s2',name:'Clinic 2',mode:'inpatient'},
+            ],
+            tags: [
+              {id:'t1',name:'Night'},
+              {id:'t2',name:'Tag, urgent'},
+            ],
+            memberships: [],
+            locations: [
+              {id:'l1',name:'Room, East',parent_id:'b1'},
+              {id:'b1',name:'Building A',parent_id:null},
+              {id:'l2',name:'Ward West',parent_id:null},
+            ],
+          }
+        };
+        const names = cat.namer(ctx);
+        const g = cat.groupings(ctx, names, '2026-10-04');
+        const line = (who, where) => ({who, where});
+        const positiveTag = line({match:'all',conditions:[
+          {field:'tags',op:'any',values:['t1']},
+          {field:'tags',op:'none',values:['t2']},
+        ]}, null);
+        const onlyTagExcluded = line({match:'all',conditions:[
+          {field:'tags',op:'none',values:['t2']},
+        ]}, null);
+        const onlyClinicExcluded = line(null, {match:'all',conditions:[
+          {field:'service_ids',op:'none',values:['s1']},
+        ]});
+        const positiveBuilding = line(null, {match:'all',conditions:[
+          {field:'location_ids',op:'any',values:['l2']},
+          {field:'location_ids',op:'none',values:['l1']},
+        ]});
+        const onlyBuildingExcluded = line(null, {match:'all',conditions:[
+          {field:'location_ids',op:'none',values:['l1']},
+        ]});
+        const rootBuildingExcluded = line(null, {match:'all',conditions:[
+          {field:'location_ids',op:'none',values:['b1']},
+        ]});
+        console.log(JSON.stringify({
+          positiveTag:g.tags(positiveTag), onlyTagExcluded:g.tags(onlyTagExcluded),
+          onlyClinicExcluded:g.clinicType(onlyClinicExcluded),
+          positiveBuilding:g.building(positiveBuilding), onlyBuildingExcluded:g.building(onlyBuildingExcluded),
+          rootBuildingExcluded:g.building(rootBuildingExcluded),
+        }));
+        """,
+    )
+    assert got == {
+        'positiveTag': ['#Night'],
+        'onlyTagExcluded': ['Except #Tag, urgent'],
+        'onlyClinicExcluded': 'All clinics',
+        'positiveBuilding': ['Ward West'],
+        'onlyBuildingExcluded': 'No building',
+        'rootBuildingExcluded': ['Except Building A'],
     }
 
 

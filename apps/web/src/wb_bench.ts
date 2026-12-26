@@ -198,7 +198,7 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
   if(cover&&cover.workspace!==w.id)cover=null;
   if(cover){
     const who=people.get(cover.person),name=fullNameOf(who!);
-    title.append(iconTile('users'),el('strong',{class:'wg-name truncate',tabindex:-1},`Cover for ${name}`));
+    title.append(iconTile('users'),describePerson(el('strong',{class:'wg-name truncate',tabindex:-1},`Cover for ${name}`),cover.person,name));
     bar.append(button('Everyone',clearPlace,'secondary small'));
     const person=cover.person;if(!folded)fillBody=()=>planned(person,name);
   }else if(chosen&&place){

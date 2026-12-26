@@ -94,24 +94,24 @@ def contact_row(panel, label):
 
 
 def copies(page, panel, label, value):
-    """Both ways copy the value in full (tapping it, and its Copy button) and say so through the announced toast."""
+    """Tapping the value copies it in full and says so through the announced toast; the row has no second way."""
     line = contact_row(panel, label)
-    for target in (line.get_by_role('button', name=f'Copy {label} {value}', exact=True), line.get_by_role('button', name=f'Copy {label}', exact=True)):
-        page.evaluate("navigator.clipboard.writeText('')")
-        page.locator('#toast-tray .toast').evaluate_all('ts => ts.forEach(t => t.remove())')
-        target.click()
-        expect(page.locator('#toast-tray')).to_have_attribute('aria-live', 'polite')
-        expect(page.locator('#toast-tray .toast').filter(has_text='Copied.')).to_have_count(1)
-        assert page.evaluate('navigator.clipboard.readText()') == value
+    expect(line.get_by_role('button', name=re.compile('^Copy '))).to_have_count(1)
+    page.evaluate("navigator.clipboard.writeText('')")
+    page.locator('#toast-tray .toast').evaluate_all('ts => ts.forEach(t => t.remove())')
+    line.get_by_role('button', name=f'Copy {label} {value}', exact=True).click()
+    expect(page.locator('#toast-tray')).to_have_attribute('aria-live', 'polite')
+    expect(page.locator('#toast-tray .toast').filter(has_text='Copied.')).to_have_count(1)
+    assert page.evaluate('navigator.clipboard.readText()') == value
 
 
 def expect_actions(panel, card):
-    """Every row: Copy, and the kind's action from the contract's one mapping (CONTACT_KIND_ACTIONS) exactly where the
+    """Every row: its value (tap to copy), and the kind's action from the contract's one mapping (CONTACT_KIND_ACTIONS) exactly where the
     server's dial target has that action's scheme (a type's setting can switch it off)."""
     for c in card['contacts']:
         line = contact_row(panel, c['name'])
         expect(line).to_contain_text(c['value'])
-        expect(line.get_by_role('button', name='Copy ' + c['name'], exact=True)).to_be_visible()
+        expect(line.get_by_role('button', name=f"Copy {c['name']} {c['value']}", exact=True)).to_be_visible()
         action = s.CONTACT_KIND_ACTIONS.get(c['kind'])
         verb, scheme = VERBS[action] if action else ('', '')
         if action and (c.get('dial_target') or '').startswith(scheme):

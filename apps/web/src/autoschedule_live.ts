@@ -203,8 +203,10 @@ export function weekView(grid:HTMLElement,c:Ctx):View{
     const n=chips.length-limit;chips[limit-1].after(more);
     // Still no quieter than the chips it hides: they keep their marks as they move.
     carryIssues(paintMore(more,n,CELL_MORE),issuesIn(chips.slice(limit)),{title:more.dataset.cell?.split('|')[0]||''});}};
+  // Once per frame, after its last change: a grid redrawn mid-run replays every change so far in one frame.
+  let changes=0;const settle=()=>{if(!--changes)refit();};
   return {kind:'week',grid,rows:()=>0,ring:op=>(op.t==='fill'?[chipOf(op.s,op.p)]:op.t==='leave'?[gapOf(op.s)]:op.t==='person'?[chipOf(op.s,op.to)]:op.t==='shift'?[chipOf(op.to,op.p),gapOf(op.from)]
-    :[chipOf(op.s1,op.b),chipOf(op.s2,op.a)]).map(n=>cellOf(n)),apply(op,style,f,m){const flights=change(op,style,f,m);f.add({write:refit});return flights;}};
+    :[chipOf(op.s1,op.b),chipOf(op.s2,op.a)]).map(n=>cellOf(n)),apply(op,style,f,m){const flights=change(op,style,f,m);changes++;f.add({write:settle});return flights;}};
   function change(op:Op,style:Style,f:Batch,m:Motion):number{
     const st=style==='fly'?'fade':style;
     if(op.t==='fill'){f.add({write:()=>{const home=homeOf(op.s);if(!home)return;const n=make(op.s,op.p);put(op.s,n);gapBy(op.s,-1,m);enter(n,st,m);}});return 0;}
@@ -517,7 +519,8 @@ function start(id:string,first:LiveHooks):Run{
     if(!done&&s.mode==='off'){if(!held){held=true;flush();if(view)endNow(view.grid.getAnimations({subtree:true}));}}
     else if(held){held=false;model.take();if(view&&!model.lost){flush(diff(shown,target,day));shown=new Set(target);}}
     // No grid bound yet (the first read can carry events): the queue waits, or its changes would be taken unshown.
-    if(done||model.lost||!queue.length||!view)return;
+    // A page nobody sees plays nothing: the changes wait, and seen again it shows their sum, not every step missed.
+    if(done||model.lost||!queue.length||!view||document.hidden)return;
     model.take();
     if(s.mode==='off'||held)return;  // the model follows; the grid is drawn at the end
     stream(diff(shown,target,day));shown=new Set(target);

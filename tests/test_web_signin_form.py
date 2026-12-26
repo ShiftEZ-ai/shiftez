@@ -4,13 +4,13 @@ test_browser_loading.py::test_enter_submits_each_sign_in_step presses Enter on e
 import re
 from pathlib import Path
 
-APP = (Path(__file__).resolve().parents[1] / 'apps/web/src/app.ts').read_text(encoding='utf-8')
+SIGN_IN = (Path(__file__).resolve().parents[1] / 'apps/web/src/sign_in.ts').read_text(encoding='utf-8')
 
 
 def sign_in_source():
-    start = APP.index('async function showLogin(')
-    end = re.compile(r'^(?:async function|function) ', re.M).search(APP, start + 10)
-    return APP[start:end.start()]
+    start = SIGN_IN.index('async function showLogin(')
+    end = re.compile(r'^(?:async function|function) |\Z', re.M).search(SIGN_IN, start + 10)
+    return SIGN_IN[start:end.start()]
 
 
 def test_each_step_is_a_native_form():

@@ -694,5 +694,6 @@ function widget(collection:string,key:string,f:FieldSpec,how:string,optional=fal
   const options=choicesOf(collection,key,f);
   if(options.length){const s=select(label,optional?[{value:'',label:'Not set'},...options]:options,optional?'':options[0].value,!optional);s.input.setAttribute('aria-label',label);return {node:s.input,read:async()=>s.input.value||(optional?undefined:s.input.value)};}
   const t=field(label,type==='integer'||type==='number'?'number':'text','',{required:!!f.required,...(f.schema?.maxLength?{maxLength:f.schema.maxLength}:{})});t.input.setAttribute('aria-label',label);
-  t.input.required=!optional&&!!f.required;return {node:t.input,read:async()=>t.input.value===''&&optional?undefined:type==='integer'||type==='number'?Number(t.input.value):t.input.value};
+  // A number has no empty value: left blank, it is asked for at the field, never sent as 0.
+  t.input.required=!optional&&(!!f.required||type==='integer'||type==='number');return {node:t.input,read:async()=>t.input.value===''&&optional?undefined:type==='integer'||type==='number'?Number(t.input.value):t.input.value};
 }

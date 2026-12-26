@@ -550,6 +550,35 @@ def test_person_chip_menu_is_discoverable_without_right_click(browser, live_serv
         context.close()
 
 
+@pytest.mark.both_looks
+def test_a_press_on_a_short_name_opens_it_and_never_its_menu(browser, live_server, h):
+    """The ⋯ lies over the end of a name: it is there only where it covers a third of the name at most, so the middle of a
+    name, however short, opens the session or the person. The menu stays with right-click and Shift+F10."""
+    w = h.shift(h.workspace('Short names'))['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-04?edit={w['id']}")
+    try:
+        chip = page.locator('#schedule-view button.pchip[data-assignment]').first
+        chip.scroll_into_view_if_needed()
+        covered = {}
+        for width in (24, 30, 36, 42, 48, 60, 120):
+            chip.evaluate("(c, width) => { c.style.flex = 'none'; c.style.width = width + 'px'; }", width)
+            page.mouse.move(1, 1)
+            chip.hover()
+            covered[width] = chip.evaluate("""c => { const name = c.getBoundingClientRect(), more = c.querySelector('.pchip-more').getBoundingClientRect();
+                return [Math.round(more.width), !!document.elementFromPoint(name.x + name.width / 2, name.y + name.height / 2).closest('.pchip-more')]; }""")
+        assert all(not middle and more <= width / 3 for width, (more, middle) in covered.items()), covered
+        assert covered[120][0] == 16, covered
+        chip.evaluate("c => { c.style.width = '30px'; }")
+        chip.click()
+        expect(page.locator('.wk-panel')).to_be_visible()
+        actions = page.get_by_role('menu', name=re.compile('^Actions for '))  # the panel has a list of its own
+        expect(actions).to_have_count(0)
+        page.locator('#schedule-view button.pchip[data-assignment]').first.click(button='right')
+        expect(actions).to_contain_text('Replace…')
+    finally:
+        context.close()
+
+
 SMALL_TARGETS = r"""() => {
   // The shared small controls, built as the client builds them (FE-06, LIVE-13): each is a 24 px pointer target, or its
   // hit area (a ::before inset) reaches 24 px.
@@ -1407,7 +1436,7 @@ def test_account_menu_sign_out_focus_ring_stays_whole_in_its_scrolling_list(brow
             expect(page.locator('.popover[aria-label=Account] + .pop-arrow')).to_be_hidden()
         else:
             assert menu.get_by_role('menu').evaluate('list => list.scrollHeight > list.clientHeight')
-        page.evaluate("() => Promise.all(document.querySelector('.popover').getAnimations().map(a => a.finished))")
+        page.evaluate("() => Promise.allSettled(document.querySelector('.popover').getAnimations().map(a => a.finished))")
         page.wait_for_function('() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))')
         page.keyboard.press('End')
         expect(menu.get_by_role('menuitem', name='Sign out')).to_be_focused()

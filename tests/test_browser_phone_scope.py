@@ -16,6 +16,7 @@ from .browser_seed import authenticated, seeded
 from .conftest import TEST_PASSWORD
 from .governance_support import identity
 from .test_browser import PRIOR_APP, browser, live_server, prior_app_server, new_context, open_app, sign_in, navigate, expect_loaded, save_dialog, fill_sign_in  # noqa: F401
+from .test_browser_fairness_dashboard import against_guide
 from .test_browser_requests import published, day, new_request
 
 pytestmark = pytest.mark.browser
@@ -283,7 +284,7 @@ def test_staff_open_my_hours_directly_on_a_phone(browser, live_server, h, theme)
         expect(page.locator('.topbar h1')).to_have_text('My hours')
         expect(page.get_by_role('tab')).to_have_count(0)
         expect(page.locator('[data-section=score]')).to_have_count(0)
-        dist = page.locator('[data-section=distribution]')
+        dist = against_guide(page)
         expect(dist.locator('h2')).to_have_text('Your duties')
         expect(dist.locator('.fx-drow')).to_have_count(1)
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')

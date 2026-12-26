@@ -9,7 +9,9 @@ import uuid
 import httpx
 import pytest
 from playwright.sync_api import expect
+from sqlalchemy import select
 
+from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts.schemas import ROLE_NAMES
 from .browser_seed import seeded
@@ -115,6 +117,8 @@ def inventory_server(tmp_path_factory, database_template):
         for extra_role in ('programme_lead', 'installation_admin', 'billing'):
             identity(harness, extra_role, [extra_role])
         with transaction(harness.app.state.engine, write=True) as db:
+            # The programme lead has one of their own, with its trainee: otherwise their lists hold nothing to change.
+            db.scalars(select(m.Programme)).one().owner_identity_id = harness.seed['identities']['programme_lead']
             for role_name in ROLE_NAMES:
                 unread_item(db, harness, harness.seed['identities'][role_name], 'Fictional inventory item')
         harness.app.state.engine.dispose()
@@ -274,10 +278,19 @@ def test_inventory_page_contract_lists_every_route():
     assert set(ROLE_PAGES) == set(ROLE_NAMES)
 
 
+def unfold_insights(page):
+    """The parts of Look closer are one row each until they are opened; they stay open for the walk."""
+    if page.locator('.fx-page').count():
+        expect(page.locator('.fx-page')).to_have_attribute('data-ready', 'true', timeout=60_000)
+        for part in page.locator('.fx-fold[aria-expanded=false]').element_handles():
+            part.click()
+
+
 def walk_page(page, role, key, visit, *, whole=True, share=lambda section: True):
     """Visit every page tab, or every section of Configuration (those in its `share`), of the open page `key`. A phone
     version (not `whole`) may show fewer tabs than the role has."""
     expect_loaded(page, key)
+    unfold_insights(page)
     expect(page.locator('#main [role=alert]')).to_have_count(0)
     tabs = page.locator('#main [role=tab][id^=page-tab-]')
     names = tabs.evaluate_all('nodes => nodes.map(window.__uiCoverage.describe).map(n => n.name)')
@@ -381,6 +394,12 @@ def test_inventory_discovers_new_controls_in_a_toolbar_popup(browser):
         context.close()
 
 
+def test_the_daily_walk_presses_a_row_that_counts_nothing_and_one_that_counts_something():
+    from .ui_coverage_walk import kind
+    assert kind('Staff 01, 4, 2.7: 4 h (Sun 4 Oct)') == kind('Staff 02, 10, 2.0: 10 h (Mon 12 Oct)')
+    assert kind('Staff 01, 4, 2.7: 4 h (Sun 4 Oct)') != kind('Staff 03, 0, 2.7: 0 h (Sun 4 Oct)')
+
+
 def test_the_daily_walk_names_a_control_that_does_not_do_or_say_what_it_opens(browser):
     from .ui_coverage_walk import walk_popups
     context = new_context(browser, viewport(DESKTOP_WIDTH), coverage_inventory=True)
@@ -403,10 +422,11 @@ def test_the_daily_walk_names_a_control_that_does_not_do_or_say_what_it_opens(br
 
 
 def test_the_daily_walk_tells_what_each_press_changed_and_closes_what_it_opened(browser):
-    from .ui_coverage_walk import walk_popups
+    from .ui_coverage_walk import walk_local_tabs
     context = new_context(browser, viewport(DESKTOP_WIDTH), coverage_inventory=True)
     try:
         page = context.new_page()
+        # The footer has a button of the same name, which is not the page's own.
         page.set_content('''<main id="main" data-loaded-view="example"><button>Dead</button>
             <button onclick="this.after('Counted')">Count</button><button onclick="fetch('data:,1')">Send</button>
             <button onclick="say()">Copy one</button><button onclick="say()">Copy two</button>
@@ -414,15 +434,23 @@ def test_the_daily_walk_tells_what_each_press_changed_and_closes_what_it_opened(
             <button onclick="document.body.append(document.querySelector('template').content.cloneNode(true))">Details</button></main>
             <template><aside class="side-panel" role="region" aria-label="Details"><button aria-label="Close panel"
             onclick="this.parentNode.remove()">×</button><button>Dead too</button>
-            <button type="submit" onclick="document.title = 'Sent'">Save</button></aside></template>''')
+            <button type="submit" onclick="document.title = 'Sent'">Save</button></aside></template>
+            <footer class="service-status"><button aria-haspopup="dialog">Details</button></footer>''')
         page.evaluate("""() => { window.say = () => {  // As in the app: a message shown again replaces the same one.
             document.querySelector('.toast')?.remove();
             document.body.insertAdjacentHTML('beforeend', '<div class="toast">Copied.</div>');
         }; }""")
+        page.evaluate('''() => {  // A card whose placeholder stays for a moment after the answer, hidden at first.
+            const card = document.querySelector('main').appendChild(document.createElement('div'));
+            card.innerHTML = '<div class="loading" style="visibility:hidden">Loading</div>';
+            let frames = 30;
+            const draw = () => { if (frames--) requestAnimationFrame(draw); else card.innerHTML = '<button>Late</button>'; };
+            draw();
+        }''')
         reached = Counter()
-        walk_popups(browser, page, 'coordinator', 'example', reached)
+        walk_local_tabs(browser, page, 'coordinator', 'example', reached)
         # Close panel is one of the controls in the panel, so it is pressed as well.
-        assert reached == Counter(nothings=2, states=4, requests=1, panels=1)
+        assert reached == Counter(pages=1, nothings=3, states=4, requests=1, panels=1)
         assert page.title() == '' and page.locator('.side-panel').count() == 0
     finally:
         context.close()

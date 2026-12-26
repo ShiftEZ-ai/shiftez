@@ -130,8 +130,13 @@ def test_published_duties_stay_as_possibly_old_and_come_back_by_themselves(brows
         context.close()
 
 
-@pytest.mark.parametrize('role,size,status,code', [('staff', PHONE, 403, 'FORBIDDEN'), ('staff', DESKTOP, 404, 'NOT_FOUND'),
-                                                   ('coordinator', DESKTOP, 403, 'FORBIDDEN')])
+@pytest.mark.parametrize('schedule_look,role,size,status,code', [
+    pytest.param('default', 'staff', DESKTOP, 404, 'NOT_FOUND', id='default_look-staff-404'),
+    pytest.param('earlier', 'staff', DESKTOP, 404, 'NOT_FOUND', id='earlier_look-staff-404'),
+    pytest.param('default', 'coordinator', DESKTOP, 403, 'FORBIDDEN', id='default_look-coordinator-403'),
+    pytest.param('earlier', 'coordinator', DESKTOP, 403, 'FORBIDDEN', id='earlier_look-coordinator-403'),
+    pytest.param('earlier', 'staff', PHONE, 403, 'FORBIDDEN', id='phone-staff-403'),  # a phone has the earlier page only
+])
 def test_nothing_stays_of_published_duties_that_may_no_longer_be_read(browser, live_server, h, role, size, status, code):
     """At once, with the open panel and the notice of an earlier failure, and neither Back nor another page brings it again."""
     _, days, _ = my_duties(h)

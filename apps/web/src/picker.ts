@@ -373,6 +373,8 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
     // A single choice never sections a group with a configured place (a person's rank): the row says it instead.
     const onRow = (it: Item) => !cfg.multiple && it.c.groupOrder !== undefined;
     const sectionOf = (it: Item) => lead(it) ? '' : firstChosen.has(it.c.value) ? 'Chosen' : recent.has(it.c.value) && !onlyGroups.size ? 'Recent' : (!onRow(it) && it.c.group) || 'Others';
+    // A group's box and count take the whole group, also the people drawn under Chosen or Recent instead.
+    const inGroup = (it: Item, name: string) => !lead(it) && (it.c.group || 'Others') === name;
     // A short list keeps the groups its values have (Relative values, a rank) but no Chosen / Recent sections.
     // One section alone ("Others · 26" and nothing else) is no grouping: its header is left out (F-R8).
     const sectionNames = new Set(drawn.map(sectionOf));
@@ -381,7 +383,7 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
     for (const it of drawn) {
       if (grouped) {
         const name = sectionOf(it);
-        if (name !== group) { group = name; if (name) startGroup(name, shown.filter(s => sectionOf(s) === name)); else section = list; }
+        if (name !== group) { group = name; if (name) startGroup(name, shown.filter(s => cfg.multiple && name !== 'Chosen' && name !== 'Recent' ? inGroup(s, name) : sectionOf(s) === name)); else section = list; }
       }
       // SW3-D-11: on-row groups (ranks) follow the opened list; sectioned groups only name their group on ungrouped rows that mix groups.
       const row = rowFor(it, words, onRow(it) ? groupNames.length > 1 : !grouped && mixedGroups, onlyGroups.size === 1); rows.push(row); section.append(row);
@@ -437,8 +439,9 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
     if ((k === 'Home' || k === 'End') && e.ctrlKey) { e.preventDefault(); setActive(k === 'Home' ? 0 : rows.length - 1); return; }
     if (k === 'Enter') { e.preventDefault(); rows[active]?.click(); }
     // Backspace in an empty search takes back the last value chosen (as in a chip field).
-    if (k === 'Backspace' && !search.value && cfg.multiple && cfg.selected.size) {
+    if (k === 'Backspace' && !e.repeat && !search.value && cfg.multiple && cfg.selected.size) {
       e.preventDefault(); const last = [...cfg.selected].pop()!; cfg.selected.delete(last); cfg.onToggle?.([last], false); draw(false);
+      status.textContent = `${cfg.choices.find(c => c.value === last)?.label || 'Last choice'} removed`;
     }
   }
   // Esc is handled before dialogs and outer popovers: first clear the search, then close this list only.

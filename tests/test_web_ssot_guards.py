@@ -63,8 +63,8 @@ def test_rank_hues_come_only_from_rank_colour():
 
 # `data-lg-self` exempts a mark from the key. tests/legend_guard.py allows it only on an element whose own visible words
 # are its whole meaning: a chip naming its value (a #tag, a rank, a clinic: `tag-chip`, `role-chip`, `.rp`, `det-chip`, the tinted scope chip)
-# and the Rotation board's palette; never a band, row head or pattern, which go through the view's key (`key.mark`).
-SELF_NAMING = ('tag-chip', 'role-chip', '`rp ', 'rp pick-chip', 'det-chip', 'rb-palette', 'const tinted=', 'chipsOf=')
+# and the Rotation board's palette, and a row of Home's Away today (its dot stands beside the kind's own word); never a band, row head or pattern, which go through the view's key (`key.mark`).
+SELF_NAMING = ('tag-chip', 'role-chip', '`rp ', 'rp pick-chip', 'det-chip', 'rb-palette', 'const tinted=', 'chipsOf=', 'home-away-list')
 # Ratchet: existing exemptions may only shrink.
 SELF_RATCHET = {
     'app.ts': 1,            # Rules list group toggle (rule-group-toggle)
@@ -604,7 +604,7 @@ def test_every_popover_close_gives_focus_back_through_the_one_return_path():
     region = _body(DOM_TS, 'function focusRegion(')
     assert 'document.body' not in region and "querySelector<HTMLElement>('#main')" in region
     # No second close path for a popover: its unsaved-changes guard closes through the same close().
-    assert 'guard(panel, close, true)' in popover
+    assert 'guard(panel, close, !options.edits)' in popover
 
 
 def test_status_indicators_are_not_tab_stops():
@@ -688,10 +688,10 @@ def test_the_department_today_has_one_definition():
     assert lines == {line_of(DOM_TS, DOM_TS.index('export const departmentToday='))}, 'dom.ts works it out once'
 
 
-# The page loads every client module at start, so each byte counts against LCP < 2.5 s (DESIGN.md). Measured 22 Dec 2026:
-# 7,561,028 bytes of compiled modules and 691,612 of app.css, plus about 18%. Raw bytes: a compressed size would depend on
-# the zlib build. Load a module on demand or remove dead code before raising a budget.
-SCRIPT_BUDGET_BYTES = 8_900_000
+# The page loads every client module at start, so each byte counts against LCP < 2.5 s (DESIGN.md). Measured 26 Dec 2026:
+# 7,674,682 bytes of compiled modules and 796,946 of app.css on origin/main, with about 275 kB of script headroom.
+# Raw bytes: a compressed size would depend on the zlib build. Load a module on demand or remove dead code before raising a budget.
+SCRIPT_BUDGET_BYTES = 7_950_000
 STYLE_BUDGET_BYTES = 815_000
 
 

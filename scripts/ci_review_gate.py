@@ -4,7 +4,8 @@ A pull request is critical when it changes a path below or carries the needs-rev
 Standard library only, so the job needs no installation. Whatever cannot be read fails the check.
 
 --rerun-from-comment runs for a new or edited comment instead. When the comment is such a verdict, it re-runs the pull
-request's latest unsuccessful review-gate run. It never approves anything itself: that run reads every verdict again.
+request's latest review-gate run, unless it passed. It never approves anything itself: that run reads every verdict
+again.
 """
 import argparse
 from functools import cache
@@ -117,11 +118,13 @@ def post(url, token):
             raise GateError(f"GitHub answered HTTP {response.status}")
 
 
-def pages(url, token):
-    """Every row of a paginated list."""
+def pages(url, token, key=None):
+    """Every row of a paginated list, or of the list under this key of each page."""
     rows, origin = [], urlsplit(url)[:2]
     for _ in range(MAX_PAGES):
         page, url = request(url, token)
+        if key:
+            page = page[key]
         if not isinstance(page, list):
             raise GateError("GitHub did not return a list")
         rows += page
@@ -225,7 +228,11 @@ def check(environment):
 
 
 def rerun_from_comment(environment):
-    """Re-run the pull request's latest review-gate run when the comment is a verdict that counts. Says what it did."""
+    """Re-run the pull request's latest review-gate run when the comment is a verdict that counts. Says what it did.
+
+    A run that a ruleset requires has another workflow ID than an ordinary run of the same file, and the list of that
+    file's runs leaves it out. So this looks through every run of the head commit for the file's path, and takes the
+    latest run of each workflow ID."""
     number, repo, token, workflow = inputs(environment, "PR_NUMBER", "REPO", "GH_TOKEN", "WORKFLOW_FILE")
     root = repository_url(environment, repo)
 
@@ -248,17 +255,26 @@ def rerun_from_comment(environment):
     if not any(is_head(sha, head_sha) for sha in verdicts):
         return f"No re-run: the verdict is for {', '.join(verdicts)}, but the head commit is now {head_sha[:7]}"
 
-    answer, _ = request(f"{root}/actions/workflows/{workflow}/runs?event=pull_request&head_sha={head_sha}&per_page=10",
-                        token)
-    if not answer["workflow_runs"]:
+    runs = pages(f"{root}/actions/runs?event=pull_request&head_sha={head_sha}&per_page=100", token, "workflow_runs")
+    latest = {}
+    for run in sorted(runs, key=lambda run: (run["created_at"], run["id"])):
+        if run["path"].partition("@")[0] == f".github/workflows/{workflow}":  # GitHub may add "@" and a ref.
+            latest[run["workflow_id"]] = run
+    if not latest:
         return f"No re-run: {workflow} has no pull request run for {head_sha[:7]}"
-    run = max(answer["workflow_runs"], key=lambda run: (run["created_at"], run["id"]))
-    if run["status"] != "completed":
-        return f"No re-run: run {run['id']} is already {run['status']}"
-    if run["conclusion"] == "success":
-        return f"No re-run: run {run['id']} has already passed"
-    post(f"{root}/actions/runs/{int(run['id'])}/rerun", token)
-    return f"Re-running review-gate for {head_sha[:7]}: run {run['id']}, verdict by {author}"
+
+    rerun, settled = [], []
+    for run in latest.values():
+        if run["status"] != "completed":
+            settled.append(f"run {run['id']} is already {run['status']}")
+        elif run["conclusion"] == "success":
+            settled.append(f"run {run['id']} has already passed")
+        else:
+            post(f"{root}/actions/runs/{int(run['id'])}/rerun", token)
+            rerun.append(f"run {run['id']}")
+    if not rerun:
+        return f"No re-run: {', '.join(settled)}"
+    return f"Re-running review-gate for {head_sha[:7]}: {', '.join(rerun)}, verdict by {author}"
 
 
 def main(arguments=()):

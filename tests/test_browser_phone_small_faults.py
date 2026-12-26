@@ -8,6 +8,7 @@ from playwright.sync_api import expect
 
 from .governance_support import identity, swap_automation
 from .test_browser import browser, live_server, navigate, new_context, reads_settled, sign_in  # noqa: F401
+from .test_browser_message_room import home_drawn
 from .test_browser_requests import new_request, published
 from .test_home import agreed_home_swap
 
@@ -70,13 +71,14 @@ def test_a_dropdowns_words_end_before_its_arrow(browser, live_server, h, width, 
     context, page = on_phone(browser, live_server, width, height, theme)
     try:
         navigate(page, 'insights')
+        home_drawn(page)
         period = page.get_by_label('Period', exact=True)
         expect(period).to_be_visible()
         fits = period.evaluate(FITS)
         assert fits['need'] <= fits['room'], fits
         for route in ('insights', 'requests', 'people', 'home'):
             navigate(page, route)
-            reads_settled(page)
+            home_drawn(page)
             for one in page.locator('select:visible').all():
                 if one.evaluate("n => getComputedStyle(n).backgroundImage.includes('gradient')"):
                     assert one.evaluate(FITS)['right'] >= 22, (route, one.evaluate('n => n.outerHTML.slice(0, 120)'))

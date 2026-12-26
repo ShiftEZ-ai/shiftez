@@ -4,6 +4,7 @@
  *  link, no request). */
 import {bidi,el,legend,LEGEND_ORDER,legendMark,markOf,plural,type Child,type LegendItem} from './dom.js';
 import {PRINT_DIMENSIONS} from './generated.js';
+import {filteredLine} from './export_filtered.js';
 import {NC,OVER_KEY,ROLE_GAP_WORDS,UNCOUNTED,UNCOUNTED_KEY,type RoleGap} from './planner_logic.js';
 import {PROBLEM_KEY} from './team_view.js';
 import {axisName,barColumns,countWords,coverOfCell,coverWords,dayBlocks,fieldName,hiddenWords,hoursWords,isOvernight,isTimeAxis,lackWords,lineTotal,openLeft,openWords,dayWords,timeWords,STATE_WORDS,saidOf,UNSAID,
@@ -428,7 +429,7 @@ export const standing=(draft:boolean,status:string,of?:DraftOf|null):HTMLElement
  *  the right that it is a draft; `filtered`: what is left out. Nothing where there is nothing to say. */
 export function runningHead(said:string[],draft:boolean,heading=false,of?:DraftOf|null,filtered=''):HTMLElement|null{
   const name=said.filter(Boolean).join(' · '),is=standing(draft,'',of);
-  return name||is||filtered?el('header',{class:'export-run'},name?el(heading?'h2':'strong',{},words(name)):null,filtered?el('span',{class:'export-filters'},'Filtered: ',words(filtered)):null,is):null;
+  return name||is||filtered?el('header',{class:'export-run'},name?el(heading?'h2':'strong',{},words(name)):null,filtered?el('span',{class:'export-filters'},words(filteredLine(filtered))):null,is):null;
 }
 /** A sheet's masthead, on paper and in the file: what it is and when, large; whose it is, what is on it and whether it is
  *  published, beside it. */
@@ -439,7 +440,7 @@ export function masthead(h:Omit<WebHead,'printed'|'warning'>&{part?:string},pape
   return el('header',{class:'export-head xl-mast'},
     el('div',{class:'xl-mast-main'},h.title?el(paper?'strong':'h1',{class:'export-title'},words(h.title)):null,when?el('span',{class:'xl-mast-when'},when):null),
     side.length?el('div',{class:'xl-mast-side'},...side):null,
-    h.filters.length?el('p',{class:'export-filters'},'Filtered: ',words(h.filters.join(' · '))):null);
+    h.filters.length?el('p',{class:'export-filters'},words(filteredLine(h.filters.join(' · ')))):null);
 }
 /** The file's body and its preview: the title block, each part (a week or month of its own, when pages break so), its
  *  key, and who saved it when. */

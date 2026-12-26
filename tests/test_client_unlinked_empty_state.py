@@ -333,7 +333,7 @@ const {unlinkedCollectionBlocked}=terms;
 
 let me=null, plannerViewId='', routeParts=[], workspaceId='', planDay='2026-12-15', schedView='week';
 let plannerRota='stale', dragWorkspace='stale', lastScheduleLayer='stale', exportRota='stale';
-let exportSessions=['stale'], exportVisibleSessions=['stale'], scheduleSettings='stale', scheduleSync='stale', drawFailure='stale';
+let exportSessions=['stale'], exportVisibleSessions=['stale'], exportBefore, scheduleSettings='stale', scheduleSync='stale', drawFailure='stale';
 let exportServerState={rota:{id:'stale'}}, scheduleExport=null;
 let enteredCollection=0, toolbarCalls=0, readViewsCalls=0, notifications=[];
 const permits=(...ks)=>ks.some(k=>hasAccess(me.roles,k));

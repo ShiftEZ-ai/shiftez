@@ -177,11 +177,11 @@ def test_a_server_file_is_told_what_the_view_leaves_out(run):
             shownShifts: few, allShifts: all, filters: ['Clinic A'], ...more}).filtered ?? null;
         return [said({}), said({filters: ['Clinic A', 'Clinic B', 'Clinic C']}), said({filters: []}),
             said({rangeMode: 'dates', customDates: ['2026-10-07', '2026-10-08']}), said({rangeMode: 'dates', customDates: ['2026-10-07', '2026-10-07']}),
-            said({shownShifts: all}), said({shownShifts: all, filteredPersonId: 'p-1', filters: ['Synthetic Person']}), said({shownShifts: all, filteredPersonId: 'p-1', filters: []}),
+            said({shownShifts: all}), said({shownShifts: all, filteredPersonId: 'p-1', filters: ['by person']}), said({shownShifts: all, filteredPersonId: 'p-1', filters: []}),
             said({what: 'rota'}), said({what: 'mine'}), said({what: 'mine', teamRead: false}), said({filters: ['x'.repeat(90)]}).length < 70];
     ''', {'rota': rota, 'all': everything})
     assert out == ['Clinic A · 2 of 5 sessions', 'Clinic A · Clinic B · +1 · 2 of 5 sessions', '2 of 5 sessions', 'Clinic A · 1 of 2 sessions', None,
-                   None, 'Synthetic Person · 1 person', '1 person', None, 'Only my duties', None, True]
+                   None, 'by person · 1 person', '1 person', None, 'Only my duties', None, True]
 
 
 def test_schedule_export_error_mapping_for_403_404_409_422_and_429(run):

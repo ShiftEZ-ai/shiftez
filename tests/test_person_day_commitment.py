@@ -137,3 +137,38 @@ def test_a_commitment_is_not_shown_for_somebody_who_is_not_in_the_department_in_
     # They left on the 6th: the check still counts what they do in the period they were there for, and nothing after it.
     assert earlier['id'] in shown(h, person, THURSDAY)
     assert later['id'] not in shown(h, person, date(2026, 10, 14))
+
+
+def test_somebody_who_holds_something_again_later_in_the_period_keeps_its_limits_on_the_page(h):
+    """A night duty before a break in what they hold: its hours after midnight count in a period in which they hold it again."""
+    from sqlalchemy import select
+    from apps.api import models as m
+    from apps.api.db import transaction
+    away, moves, renews = h.seed['people'][:3]
+    rank, other, department = h.seed['category'], h.seed['trainee_category'], h.seed['department_id']
+    begins = {**WHOLE, 'starts_on': str(FRIDAY)}
+    with transaction(h.app.state.engine, write=True) as db:
+        skill = db.scalars(select(m.Capability.id).where(m.Capability.department_id == department).order_by(m.Capability.id)).first()
+        for kind in (m.Membership, m.CapabilityGrant):
+            for row in db.scalars(select(kind).where(kind.person_id.in_((away, moves, renews)), kind.department_id == department)):
+                db.delete(row)
+        db.flush()
+        for person, kind, starts, ends in ((away, rank, date(2026, 1, 1), FRIDAY), (away, rank, date(2026, 10, 20), None), (renews, rank, date(2026, 1, 1), None),
+                                           (moves, rank, date(2026, 1, 1), FRIDAY), (moves, other, FRIDAY, date(2026, 10, 20)), (moves, rank, date(2026, 10, 20), None)):
+            db.add(m.Membership(person_id=person, department_id=department, category_id=kind, starts_on=starts, ends_on=ends))
+        for starts, ends in ((date(2026, 1, 1), FRIDAY), (date(2026, 10, 12), None)):
+            db.add(m.CapabilityGrant(person_id=renews, department_id=department, capability_id=skill, granted_by=h.seed['identities']['credentialer'],
+                                     evidence='synthetic', starts_on=starts, ends_on=ends))
+        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+    everybody, ranked, skilled = (line(numbers={'max': number(most)}, measure='scheduled_hours', period=begins, **who) for most, who in (
+        (40, {}), (30, {'who': tree(among('category_ids', rank))}), (20, {'who': tree(among('capability_ids', skill))})))
+    lines = [everybody, ranked, skilled]
+    approve(h, propose(h, 'workload_limit', lines, catalogue_version=2, acknowledged=[row['id'] for row in lines])['record'])
+    h.shift(h.workspace(), '2026-10-08T23:00:00+02:00', '2026-10-09T02:00:00+02:00', people=[])
+    missing = []
+    for name, person, limit in (('away', away, ranked), ('moves', moves, ranked), ('renews', renews, skilled)):
+        week = h.get('coordinator', f'/api/policies/applies?person_id={person}&day={THURSDAY - timedelta(days=2)}&days=7')
+        thursday = next(day for day in week['days'] if day['day'] == str(THURSDAY))
+        missing += [(name, 'day')] * (limit['id'] not in shown(h, person, THURSDAY))
+        missing += [(name, 'week')] * (limit['id'] not in {row['line_id'] for row in thursday['lines'] if row['state'] == 'holds'})
+    assert not missing

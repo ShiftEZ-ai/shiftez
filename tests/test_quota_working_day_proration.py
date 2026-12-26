@@ -125,6 +125,35 @@ def test_session_horizon_uses_the_selected_proration_weekdays(working_data):
     assert row['proration']['working_days'] == row['proration']['full_working_days'] == 1
 
 
+def test_explicit_session_proration_uses_the_whole_period_denominator(working_data):
+    from datetime import date, timedelta
+    from packages.domain.quotas import window_proration
+
+    data, pid = working_data
+    first, last = date(2027, 3, 1), date(2027, 4, 1)
+    data['workspace'].update(starts_on=first.isoformat(), ends_on=last.isoformat())
+    data['quota_context'].update(start=f'{first}T00:00:00+02:00', end=f'{last}T00:00:00+02:00')
+    data['department'] = {'id': data['workspace']['department_id'], 'weekend_days': [5, 6]}
+    template = data['shifts'][0]
+    data['shifts'] = []
+    for offset in range((last - first).days):
+        day = first + timedelta(days=offset)
+        if day.weekday() >= 5:
+            continue
+        data['shifts'].append({**template, 'id': uid(f'explicit-session-{day}'),
+            'start': f'{day}T08:00:00+02:00', 'end': f'{day}T12:00:00+02:00'})
+
+    policy = add_quota(data, pid, starts_on=first.isoformat(), ends_on=last.isoformat(), amount=10,
+                       comparison='maximum', proration_basis='eligible_duty_days', proration_bounds='both')
+    policy['_quota_full_window'] = (first.isoformat(), last.isoformat())
+    policy['starts_on'] = '2027-03-16'
+
+    amount, proration = window_proration(data, policy, pid, 10, {}, [1000])
+
+    assert (proration['working_days'], proration['full_working_days']) == (12, 23)
+    assert amount == 5
+
+
 @pytest.mark.parametrize('basis', ['eligible_duty_days', 'countable_session_days'])
 @pytest.mark.parametrize('comparison', ['minimum', 'target', 'maximum'])
 @pytest.mark.parametrize('case', ['present', 'closed', 'leave', 'partial-absent', 'partial-missing'])

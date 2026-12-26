@@ -1,0 +1,124 @@
+/** Configuration › Plan & billing (the Billing manager's): the organisation's plan, its use against the limits, and the
+ *  plans to choose from. Configuration › Plans (the Developer's): the plans every organisation can choose.
+ *  Prices are whole numbers of the currency's smallest unit; a choice names the revision that was read, so the server
+ *  refuses it when the price changed meanwhile. */
+import {alive,area,badge,button,check,confirmAction,el,empty,factLine,field,footerStatus,formButton,formDialog,formatDate,note,notify,opensForm,plural,roleLabel,ruleFacts,sectionHead,select,table,withIcon,type Child} from './dom.js';
+import {command,get} from './api.js';
+import {kindLabel} from './config_kinds.js';
+import {PERMISSIONS,PLAN_FIELD_LIMITS,PLAN_LIMITS,type BillingOverview,type BillingPlan,type BillingPlanInput,type BillingPlanList,type PlanTerms} from './generated.js';
+
+type Limit=keyof typeof PLAN_LIMITS;
+const LIMITS=Object.keys(PLAN_LIMITS) as Limit[];
+/** A trial this close to its end is a warning. */
+const WARN_DAYS=7,DAY=86_400_000;
+const EVERY={month:'a month',year:'a year'} as const;
+
+const digits=(currency:string)=>new Intl.NumberFormat('en-GB',{style:'currency',currency}).resolvedOptions().maximumFractionDigits??2;
+/** "SAR 1,250.00": the code, never a symbol that several currencies share. */
+export const money=(minor:number,currency:string)=>new Intl.NumberFormat('en-GB',{style:'currency',currency,currencyDisplay:'code'}).format(minor/10**digits(currency)).replace(/\u00a0/g,' ');
+/** "SAR 500.00 a month + SAR 15.00 for each active person". */
+export function priceWords(t:PlanTerms):string{
+  const person=t.person_price_minor||0;
+  if(!t.price_minor&&!person)return 'Free';
+  const each=person?`${money(person,t.currency)} for each active person`:'';
+  return t.price_minor?`${money(t.price_minor,t.currency)} ${EVERY[t.interval]}${each?' + '+each:''}`:`${each} ${EVERY[t.interval]}`;
+}
+/** What a period costs with this many active people. */
+export const priceFor=(t:PlanTerms,people:number)=>t.price_minor+(t.person_price_minor||0)*people;
+const limitWords=(t:PlanTerms,key:Limit)=>t.limits?.[key]==null?'No limit':t.limits[key].toLocaleString('en-GB');
+const daysTo=(day:string,today:string)=>Math.round((Date.parse(day)-Date.parse(today))/DAY);
+
+const STATUS:Record<BillingOverview['status'],[string,'ok'|'info'|'err'|'neutral']>={none:['No plan','neutral'],trial:['Trial','info'],trial_ended:['Trial ended','err'],active:['Active','ok'],ended:['Ended','err']};
+
+function useRow(label:string,used:number,limit:number|null):HTMLElement{
+  const words=limit===null?used.toLocaleString('en-GB'):`${used.toLocaleString('en-GB')} of ${limit.toLocaleString('en-GB')}`;
+  return el('div',{class:'plan-use'},el('span',{},label),el('strong',{},words),
+    limit===null?null:el('progress',{max:limit,value:Math.min(used,limit),'aria-label':`${label}: ${words}`,class:used>=limit?'full':''}));
+}
+
+export async function billingPage(target:HTMLElement,current:()=>boolean){
+  let b=await get<BillingOverview>('/api/billing');if(!current())return;
+  const body=el('div',{class:'billing'});target.append(body);
+  const reload=async()=>{const next=await get<BillingOverview>('/api/billing');if(!alive(body))return;b=next;draw();};
+  /** What the choice costs now, and that a trial costs nothing. */
+  function choose(plan:BillingPlan,trial:boolean){
+    const cost=money(priceFor(plan,b.usage.people.used),plan.currency),running=b.status==='trial';
+    const ends=running&&b.subscription?.trial_ends_on?formatDate(b.subscription.trial_ends_on):plural(plan.trial_days||0,'day');
+    const facts:[string,Child][]=trial?[['Trial',running?`Until ${ends}`:ends],['Price after it, if you choose the plan',priceWords(plan)]]
+      :[['Price',priceWords(plan)],[`With ${plural(b.usage.people.used,'active person','active people')}`,`${cost} ${EVERY[plan.interval]}`],['Starts','Today']];
+    confirmAction(trial?`Try ${plan.name}`:`Choose ${plan.name}`,trial?'Nothing is charged, and the trial never becomes a paid plan by itself.':'You agree to this price for the organisation.',async reason=>{
+      await command('billing.plan.choose',{trial,subscription_revision:b.subscription?.revision??null,reason},plan.id,plan.revision);
+      notify(trial?`${plan.name} trial started.`:`${plan.name} chosen.`);await reload();
+    },trial?'Start trial':'Choose plan',ruleFacts(facts),true);
+  }
+  const change=(kind:'end'|'resume')=>async(reason:string)=>{const row=b.subscription!;
+    await command('billing.subscription.'+kind,{reason},row.id,row.revision);notify(kind==='end'?'The plan is set to end.':'The plan continues.');await reload();};
+  function notices():HTMLElement[]{
+    const row=b.subscription;if(!row)return [];
+    if(b.status==='trial'&&row.trial_ends_on){const left=daysTo(row.trial_ends_on,b.today);
+      return left<=WARN_DAYS?[note(`The trial ends in ${plural(left,'day')}. Choose a plan to keep adding people and departments.`,'warning')]:[];}
+    if(b.status==='trial_ended'||b.status==='ended')
+      return [note(`The ${b.status==='ended'?'plan':'trial'} has ended. Everything already here keeps working; choose a plan to add people or departments.`,'error')];
+    return row.ends_on?[note(`The plan ends on ${formatDate(row.ends_on)}.`,'warning')]:[];
+  }
+  function draw(){
+    const row=b.subscription,[words,tone]=STATUS[b.status],live=b.status==='active',terms=row?.terms;
+    const actions:Child[]=live&&row?[row.ends_on?formButton('Keep the plan',()=>confirmAction('Keep the plan','It continues at the same price.',change('resume'),'Keep plan',undefined,true),'primary')
+      :formButton('End plan',()=>confirmAction('End the plan',`It stays until ${formatDate(row.period_ends_on!)}. After that nobody can be added until a plan is chosen.`,change('end'),'End plan'))]:[];
+    const facts:[string,Child][]=[['Plan',el('span',{class:'plan-name'},terms?.name||'None',' ',badge(words,tone))]];
+    if(terms)facts.push(['Price',priceWords(terms)]);
+    if(b.status==='trial'&&row)facts.push(['Trial ends',formatDate(row.trial_ends_on!)]);
+    if(live&&row&&terms)facts.push([`This ${terms.interval}, with ${plural(b.usage.people.used,'active person','active people')}`,money(priceFor(terms,b.usage.people.used),terms.currency)],
+      ['Current period',factLine([`${formatDate(row.period_starts_on!)} to ${formatDate(row.period_ends_on!)}`])]);
+    const rows=b.plans.map(p=>{
+      const same=!!row&&row.plan_id===p.id,on=same&&(b.status==='trial'||live);
+      const tries=(p.trial_days||0)>0&&(b.trial_available||b.status==='trial'&&!same);
+      return [el('span',{class:'plan-name'},el('strong',{},p.name),on?badge('Current','draft'):null,p.description?el('span',{class:'muted'},p.description):null),
+        priceWords(p),...LIMITS.map(k=>limitWords(p,k)),
+        el('div',{class:'actions'},tries?opensForm(button('Start trial',()=>choose(p,true),'small',{'aria-label':`Start a trial of ${p.name}`})):null,
+          same&&live?null:opensForm(button('Choose',()=>choose(p,false),'small',{'aria-label':`Choose ${p.name}`})))];});
+    body.replaceChildren(sectionHead(kindLabel('billing'),'',...actions),...notices(),
+      el('section',{class:'panel'},ruleFacts(facts)),
+      el('h3',{},'Use'),el('section',{class:'panel plan-uses'},...LIMITS.map(k=>useRow(PLAN_LIMITS[k],b.usage[k].used,b.usage[k].limit)),useRow('Auto-schedule runs this month',b.auto_schedule_runs,null)),
+      el('h3',{},'Plans'),rows.length?table(['Plan','Price',...LIMITS.map(k=>PLAN_LIMITS[k]),''],rows)
+        :empty('No plans to choose yet',`A ${roleLabel(PERMISSIONS['billing.plans'][0])} adds them.`,null,'layers'));
+  }
+  draw();
+}
+
+export async function plansPage(target:HTMLElement,current:()=>boolean){
+  let plans=(await get<BillingPlanList>('/api/billing/plans')).plans;if(!current())return;
+  const body=el('div',{class:'billing'}),count=el('span',{class:'muted'});
+  target.append(sectionHead(kindLabel('billing_plans'),'',withIcon(formButton('Add plan',()=>edit(null),'primary'),'plus')),body,footerStatus(count));
+  const reload=async()=>{plans=(await get<BillingPlanList>('/api/billing/plans')).plans;if(alive(body))draw();};
+  function draw(){
+    count.textContent=plural(plans.length,'plan');
+    body.replaceChildren(plans.length?table(['Plan','Price',...LIMITS.map(k=>PLAN_LIMITS[k]),'Trial',''],plans.map(p=>[
+      el('span',{class:'plan-name'},el('strong',{},p.name),p.available?null:badge('Not offered','neutral'),p.description?el('span',{class:'muted'},p.description):null),
+      priceWords(p),...LIMITS.map(k=>limitWords(p,k)),p.trial_days?plural(p.trial_days,'day'):'None',
+      el('div',{class:'actions'},formButton('Edit',()=>edit(p),'small',{'aria-label':`Edit ${p.name}`}))]))
+      :empty('No plans yet','Until an organisation has a plan, nothing is limited.',null,'layers'));
+  }
+  function edit(p:BillingPlan|null){
+    formDialog(p?`Edit ${p.name}`:'Add plan',p?'Organisations already on this plan keep the terms they agreed to.':'',form=>{
+      const shown=(minor:number|undefined,currency:string)=>((minor||0)/10**digits(currency)).toFixed(digits(currency));
+      const name=field('Name','text',p?.name||'',{required:true,maxLength:160}),about=field('Description','text',p?.description||'',{maxLength:PLAN_FIELD_LIMITS.description});
+      const currency=select('Currency',((Intl as unknown as {supportedValuesOf?:(k:string)=>string[]}).supportedValuesOf?.('currency')||['SAR','USD','EUR','GBP']).map(c=>({value:c,label:c})),p?.currency||'');
+      const interval=select('Billed',[{value:'month',label:'Every month'},{value:'year',label:'Every year'}],p?.interval||'month');
+      const amount=(label:string,minor?:number)=>field(label,'number',p?shown(minor,p.currency):'0',{required:true,min:0,step:'any'});
+      const price=amount('Price',p?.price_minor),person=amount('Price for each active person',p?.person_price_minor);
+      const limits=LIMITS.map(k=>field(`Most ${PLAN_LIMITS[k].toLowerCase()}`,'number',p?.limits?.[k]??'',{min:1,step:1,placeholder:'No limit'}));
+      const trial=field('Trial days','number',p?.trial_days||0,{required:true,min:0,max:PLAN_FIELD_LIMITS.trial_days,step:1}),offered=check('Offer to organisations',p?.available??false),reason=area('Reason','',2);
+      reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;
+      form.append(name.wrap,about.wrap,currency.wrap,interval.wrap,price.wrap,person.wrap,...limits.map(l=>l.wrap),trial.wrap,offered.wrap,reason.wrap);
+      return async()=>{
+        const unit=10**digits(currency.input.value),minor=(input:HTMLInputElement|HTMLTextAreaElement|HTMLSelectElement)=>Math.round(Number(input.value)*unit);
+        const value:BillingPlanInput={name:name.input.value,description:about.input.value,currency:currency.input.value,interval:interval.input.value as 'month'|'year',
+          price_minor:minor(price.input),person_price_minor:minor(person.input),trial_days:Number(trial.input.value),
+          limits:Object.fromEntries(LIMITS.map((k,i)=>[k,limits[i].input.value===''?null:Number(limits[i].input.value)])),
+          available:(offered.input as HTMLInputElement).checked,reason:reason.input.value.trim()};
+        await command('billing.plan.save',{...value},p?.id,p?.revision);notify('Plan saved.');await reload();};
+    },'Save plan');
+  }
+  draw();
+}

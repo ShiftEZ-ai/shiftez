@@ -160,11 +160,12 @@
                 "auditor",
                 "programme_lead",
                 "operator",
-                "installation_admin"
+                "installation_admin",
+                "billing"
               ],
               "type": "string"
             },
-            "maxItems": 9,
+            "maxItems": 10,
             "title": "Roles",
             "type": "array"
           }
@@ -304,11 +305,12 @@
                 "auditor",
                 "programme_lead",
                 "operator",
-                "installation_admin"
+                "installation_admin",
+                "billing"
               ],
               "type": "string"
             },
-            "maxItems": 9,
+            "maxItems": 10,
             "title": "Roles",
             "type": "array"
           }
@@ -3111,7 +3113,8 @@
             "auditor",
             "programme_lead",
             "operator",
-            "installation_admin"
+            "installation_admin",
+            "billing"
           ],
           "type": "string"
         },
@@ -3817,7 +3820,8 @@
             "auditor",
             "programme_lead",
             "operator",
-            "installation_admin"
+            "installation_admin",
+            "billing"
           ],
           "type": "string"
         },
@@ -15840,11 +15844,12 @@
                 "auditor",
                 "programme_lead",
                 "operator",
-                "installation_admin"
+                "installation_admin",
+                "billing"
               ],
               "type": "string"
             },
-            "maxItems": 9,
+            "maxItems": 10,
             "title": "Approver Roles",
             "type": "array"
           }
@@ -26099,7 +26104,8 @@
             "auditor",
             "programme_lead",
             "operator",
-            "installation_admin"
+            "installation_admin",
+            "billing"
           ],
           "type": "string"
         },
@@ -33355,7 +33361,8 @@
           "auditor",
           "programme_lead",
           "operator",
-          "installation_admin"
+          "installation_admin",
+          "billing"
         ],
         "title": "Role",
         "type": "string"
@@ -38077,11 +38084,12 @@
                 "auditor",
                 "programme_lead",
                 "operator",
-                "installation_admin"
+                "installation_admin",
+                "billing"
               ],
               "type": "string"
             },
-            "maxItems": 9,
+            "maxItems": 10,
             "title": "Roles",
             "type": "array"
           },
@@ -38922,7 +38930,8 @@
               "auditor",
               "programme_lead",
               "operator",
-              "installation_admin"
+              "installation_admin",
+              "billing"
             ],
             "type": "string"
           },
@@ -39910,11 +39919,12 @@
             "auditor",
             "programme_lead",
             "operator",
-            "installation_admin"
+            "installation_admin",
+            "billing"
           ],
           "type": "string"
         },
-        "maxItems": 9,
+        "maxItems": 10,
         "title": "Roles",
         "type": "array"
       },
@@ -47039,7 +47049,8 @@
                 "auditor",
                 "programme_lead",
                 "operator",
-                "installation_admin"
+                "installation_admin",
+                "billing"
               ],
               "type": "string"
             },
@@ -48637,11 +48648,12 @@
             "auditor",
             "programme_lead",
             "operator",
-            "installation_admin"
+            "installation_admin",
+            "billing"
           ],
           "type": "string"
         },
-        "maxItems": 9,
+        "maxItems": 10,
         "title": "Role Names",
         "type": "array"
       },
@@ -48924,11 +48936,12 @@
             "auditor",
             "programme_lead",
             "operator",
-            "installation_admin"
+            "installation_admin",
+            "billing"
           ],
           "type": "string"
         },
-        "maxItems": 9,
+        "maxItems": 10,
         "title": "Role Names",
         "type": "array"
       },
@@ -49288,11 +49301,12 @@
                 "auditor",
                 "programme_lead",
                 "operator",
-                "installation_admin"
+                "installation_admin",
+                "billing"
               ],
               "type": "string"
             },
-            "maxItems": 9,
+            "maxItems": 10,
             "title": "Role Names",
             "type": "array"
           },
@@ -51908,11 +51922,12 @@
                 "auditor",
                 "programme_lead",
                 "operator",
-                "installation_admin"
+                "installation_admin",
+                "billing"
               ],
               "type": "string"
             },
-            "maxItems": 9,
+            "maxItems": 10,
             "title": "Roles",
             "type": "array"
           },
@@ -52511,11 +52526,12 @@
                 "auditor",
                 "programme_lead",
                 "operator",
-                "installation_admin"
+                "installation_admin",
+                "billing"
               ],
               "type": "string"
             },
-            "maxItems": 9,
+            "maxItems": 10,
             "title": "Roles",
             "type": "array"
           },
@@ -53343,11 +53359,12 @@
                 "auditor",
                 "programme_lead",
                 "operator",
-                "installation_admin"
+                "installation_admin",
+                "billing"
               ],
               "type": "string"
             },
-            "maxItems": 9,
+            "maxItems": 10,
             "title": "Roles",
             "type": "array"
           },
@@ -57173,7 +57190,8 @@
               "auditor",
               "programme_lead",
               "operator",
-              "installation_admin"
+              "installation_admin",
+              "billing"
             ],
             "title": "Role",
             "type": "string"
@@ -58129,7 +58147,8 @@
                   "auditor",
                   "programme_lead",
                   "operator",
-                  "installation_admin"
+                  "installation_admin",
+                  "billing"
                 ],
                 "type": "string"
               },
@@ -61091,7 +61110,8 @@
               "auditor",
               "programme_lead",
               "operator",
-              "installation_admin"
+              "installation_admin",
+              "billing"
             ],
             "title": "Role",
             "type": "string"
@@ -65586,7 +65606,8 @@
               "auditor",
               "programme_lead",
               "operator",
-              "installation_admin"
+              "installation_admin",
+              "billing"
             ],
             "type": "string"
           },
@@ -66589,7 +66610,8 @@
                   "auditor",
                   "programme_lead",
                   "operator",
-                  "installation_admin"
+                  "installation_admin",
+                  "billing"
                 ],
                 "type": "string"
               },
@@ -94636,7 +94658,8 @@
                 "auditor",
                 "programme_lead",
                 "operator",
-                "installation_admin"
+                "installation_admin",
+                "billing"
               ],
               "type": "string"
             },
@@ -100862,7 +100885,8 @@
                 "auditor",
                 "programme_lead",
                 "operator",
-                "installation_admin"
+                "installation_admin",
+                "billing"
               ],
               "type": "string"
             },
@@ -101014,7 +101038,8 @@
                 "auditor",
                 "programme_lead",
                 "operator",
-                "installation_admin"
+                "installation_admin",
+                "billing"
               ],
               "type": "string"
             },
@@ -102285,7 +102310,8 @@
                 "auditor",
                 "programme_lead",
                 "operator",
-                "installation_admin"
+                "installation_admin",
+                "billing"
               ],
               "type": "string"
             },
@@ -102556,7 +102582,8 @@
                 "auditor",
                 "programme_lead",
                 "operator",
-                "installation_admin"
+                "installation_admin",
+                "billing"
               ],
               "type": "string"
             },
@@ -102708,7 +102735,8 @@
                 "auditor",
                 "programme_lead",
                 "operator",
-                "installation_admin"
+                "installation_admin",
+                "billing"
               ],
               "type": "string"
             },
@@ -103573,7 +103601,8 @@
           "auditor",
           "programme_lead",
           "operator",
-          "installation_admin"
+          "installation_admin",
+          "billing"
         ],
         "title": "Editor Role",
         "type": "string"
@@ -123621,7 +123650,8 @@
               "auditor",
               "programme_lead",
               "operator",
-              "installation_admin"
+              "installation_admin",
+              "billing"
             ],
             "title": "Role",
             "type": "string"
@@ -123841,6 +123871,767 @@
       "flags"
     ],
     "title": "FeatureFlagList",
+    "type": "object"
+  },
+  "BillingPlanInput": {
+    "$defs": {
+      "PlanLimitValues": {
+        "additionalProperties": false,
+        "description": "The most of each that a plan allows; null is no limit.",
+        "properties": {
+          "people": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "People"
+          },
+          "departments": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Departments"
+          }
+        },
+        "title": "PlanLimitValues",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "name": {
+        "maxLength": 160,
+        "minLength": 1,
+        "title": "Name",
+        "type": "string"
+      },
+      "description": {
+        "default": "",
+        "maxLength": 300,
+        "title": "Description",
+        "type": "string"
+      },
+      "currency": {
+        "pattern": "^[A-Z]{3}$",
+        "title": "Currency",
+        "type": "string"
+      },
+      "interval": {
+        "enum": [
+          "month",
+          "year"
+        ],
+        "title": "Interval",
+        "type": "string"
+      },
+      "price_minor": {
+        "maximum": 2147483647,
+        "minimum": 0,
+        "title": "Price Minor",
+        "type": "integer"
+      },
+      "person_price_minor": {
+        "default": 0,
+        "maximum": 2147483647,
+        "minimum": 0,
+        "title": "Person Price Minor",
+        "type": "integer"
+      },
+      "trial_days": {
+        "default": 0,
+        "maximum": 365,
+        "minimum": 0,
+        "title": "Trial Days",
+        "type": "integer"
+      },
+      "limits": {
+        "$ref": "#/$defs/PlanLimitValues"
+      },
+      "available": {
+        "title": "Available",
+        "type": "boolean"
+      },
+      "reason": {
+        "maxLength": 500,
+        "minLength": 3,
+        "title": "Reason",
+        "type": "string"
+      }
+    },
+    "required": [
+      "name",
+      "currency",
+      "interval",
+      "price_minor",
+      "available",
+      "reason"
+    ],
+    "title": "BillingPlanInput",
+    "type": "object"
+  },
+  "BillingPlan": {
+    "$defs": {
+      "PlanLimitValues": {
+        "additionalProperties": false,
+        "description": "The most of each that a plan allows; null is no limit.",
+        "properties": {
+          "people": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "People"
+          },
+          "departments": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Departments"
+          }
+        },
+        "title": "PlanLimitValues",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "name": {
+        "maxLength": 160,
+        "minLength": 1,
+        "title": "Name",
+        "type": "string"
+      },
+      "description": {
+        "default": "",
+        "maxLength": 300,
+        "title": "Description",
+        "type": "string"
+      },
+      "currency": {
+        "pattern": "^[A-Z]{3}$",
+        "title": "Currency",
+        "type": "string"
+      },
+      "interval": {
+        "enum": [
+          "month",
+          "year"
+        ],
+        "title": "Interval",
+        "type": "string"
+      },
+      "price_minor": {
+        "maximum": 2147483647,
+        "minimum": 0,
+        "title": "Price Minor",
+        "type": "integer"
+      },
+      "person_price_minor": {
+        "default": 0,
+        "maximum": 2147483647,
+        "minimum": 0,
+        "title": "Person Price Minor",
+        "type": "integer"
+      },
+      "trial_days": {
+        "default": 0,
+        "maximum": 365,
+        "minimum": 0,
+        "title": "Trial Days",
+        "type": "integer"
+      },
+      "limits": {
+        "$ref": "#/$defs/PlanLimitValues"
+      },
+      "id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Id",
+        "type": "string"
+      },
+      "revision": {
+        "title": "Revision",
+        "type": "integer"
+      },
+      "available": {
+        "title": "Available",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "name",
+      "currency",
+      "interval",
+      "price_minor",
+      "id",
+      "revision",
+      "available"
+    ],
+    "title": "BillingPlan",
+    "type": "object"
+  },
+  "BillingPlanList": {
+    "$defs": {
+      "BillingPlan": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "description": {
+            "default": "",
+            "maxLength": 300,
+            "title": "Description",
+            "type": "string"
+          },
+          "currency": {
+            "pattern": "^[A-Z]{3}$",
+            "title": "Currency",
+            "type": "string"
+          },
+          "interval": {
+            "enum": [
+              "month",
+              "year"
+            ],
+            "title": "Interval",
+            "type": "string"
+          },
+          "price_minor": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Price Minor",
+            "type": "integer"
+          },
+          "person_price_minor": {
+            "default": 0,
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Person Price Minor",
+            "type": "integer"
+          },
+          "trial_days": {
+            "default": 0,
+            "maximum": 365,
+            "minimum": 0,
+            "title": "Trial Days",
+            "type": "integer"
+          },
+          "limits": {
+            "$ref": "#/$defs/PlanLimitValues"
+          },
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "currency",
+          "interval",
+          "price_minor",
+          "id",
+          "revision",
+          "available"
+        ],
+        "title": "BillingPlan",
+        "type": "object"
+      },
+      "PlanLimitValues": {
+        "additionalProperties": false,
+        "description": "The most of each that a plan allows; null is no limit.",
+        "properties": {
+          "people": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "People"
+          },
+          "departments": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Departments"
+          }
+        },
+        "title": "PlanLimitValues",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "plans": {
+        "items": {
+          "$ref": "#/$defs/BillingPlan"
+        },
+        "title": "Plans",
+        "type": "array"
+      }
+    },
+    "required": [
+      "plans"
+    ],
+    "title": "BillingPlanList",
+    "type": "object"
+  },
+  "PlanChoiceInput": {
+    "additionalProperties": false,
+    "description": "Choose the target plan at the revision that was shown, so nobody agrees to a price they did not see.",
+    "properties": {
+      "trial": {
+        "title": "Trial",
+        "type": "boolean"
+      },
+      "subscription_revision": {
+        "anyOf": [
+          {
+            "minimum": 1,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Subscription Revision"
+      },
+      "reason": {
+        "maxLength": 500,
+        "minLength": 3,
+        "title": "Reason",
+        "type": "string"
+      }
+    },
+    "required": [
+      "trial",
+      "reason"
+    ],
+    "title": "PlanChoiceInput",
+    "type": "object"
+  },
+  "BillingOverview": {
+    "$defs": {
+      "BillingPlan": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "description": {
+            "default": "",
+            "maxLength": 300,
+            "title": "Description",
+            "type": "string"
+          },
+          "currency": {
+            "pattern": "^[A-Z]{3}$",
+            "title": "Currency",
+            "type": "string"
+          },
+          "interval": {
+            "enum": [
+              "month",
+              "year"
+            ],
+            "title": "Interval",
+            "type": "string"
+          },
+          "price_minor": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Price Minor",
+            "type": "integer"
+          },
+          "person_price_minor": {
+            "default": 0,
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Person Price Minor",
+            "type": "integer"
+          },
+          "trial_days": {
+            "default": 0,
+            "maximum": 365,
+            "minimum": 0,
+            "title": "Trial Days",
+            "type": "integer"
+          },
+          "limits": {
+            "$ref": "#/$defs/PlanLimitValues"
+          },
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "currency",
+          "interval",
+          "price_minor",
+          "id",
+          "revision",
+          "available"
+        ],
+        "title": "BillingPlan",
+        "type": "object"
+      },
+      "PlanLimitValues": {
+        "additionalProperties": false,
+        "description": "The most of each that a plan allows; null is no limit.",
+        "properties": {
+          "people": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "People"
+          },
+          "departments": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Departments"
+          }
+        },
+        "title": "PlanLimitValues",
+        "type": "object"
+      },
+      "PlanTerms": {
+        "additionalProperties": false,
+        "description": "What an organisation agrees to. A subscription keeps its own copy, so a later edit of the plan never changes it.\nMoney is in the currency's smallest unit.",
+        "properties": {
+          "name": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "description": {
+            "default": "",
+            "maxLength": 300,
+            "title": "Description",
+            "type": "string"
+          },
+          "currency": {
+            "pattern": "^[A-Z]{3}$",
+            "title": "Currency",
+            "type": "string"
+          },
+          "interval": {
+            "enum": [
+              "month",
+              "year"
+            ],
+            "title": "Interval",
+            "type": "string"
+          },
+          "price_minor": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Price Minor",
+            "type": "integer"
+          },
+          "person_price_minor": {
+            "default": 0,
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Person Price Minor",
+            "type": "integer"
+          },
+          "trial_days": {
+            "default": 0,
+            "maximum": 365,
+            "minimum": 0,
+            "title": "Trial Days",
+            "type": "integer"
+          },
+          "limits": {
+            "$ref": "#/$defs/PlanLimitValues"
+          }
+        },
+        "required": [
+          "name",
+          "currency",
+          "interval",
+          "price_minor"
+        ],
+        "title": "PlanTerms",
+        "type": "object"
+      },
+      "PlanUsage": {
+        "additionalProperties": false,
+        "properties": {
+          "used": {
+            "title": "Used",
+            "type": "integer"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit"
+          }
+        },
+        "required": [
+          "used",
+          "limit"
+        ],
+        "title": "PlanUsage",
+        "type": "object"
+      },
+      "PlanUsages": {
+        "additionalProperties": false,
+        "properties": {
+          "people": {
+            "$ref": "#/$defs/PlanUsage"
+          },
+          "departments": {
+            "$ref": "#/$defs/PlanUsage"
+          }
+        },
+        "required": [
+          "people",
+          "departments"
+        ],
+        "title": "PlanUsages",
+        "type": "object"
+      },
+      "Subscription": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "plan_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Plan Id",
+            "type": "string"
+          },
+          "terms": {
+            "$ref": "#/$defs/PlanTerms"
+          },
+          "started_on": {
+            "format": "date",
+            "title": "Started On",
+            "type": "string"
+          },
+          "trial_ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trial Ends On"
+          },
+          "period_starts_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Period Starts On"
+          },
+          "period_ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Period Ends On"
+          },
+          "ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ends On"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "plan_id",
+          "terms",
+          "started_on",
+          "trial_ends_on",
+          "period_starts_on",
+          "period_ends_on",
+          "ends_on"
+        ],
+        "title": "Subscription",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "status": {
+        "enum": [
+          "none",
+          "trial",
+          "trial_ended",
+          "active",
+          "ended"
+        ],
+        "title": "Status",
+        "type": "string"
+      },
+      "subscription": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Subscription"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "usage": {
+        "$ref": "#/$defs/PlanUsages"
+      },
+      "auto_schedule_runs": {
+        "title": "Auto Schedule Runs",
+        "type": "integer"
+      },
+      "trial_available": {
+        "title": "Trial Available",
+        "type": "boolean"
+      },
+      "today": {
+        "format": "date",
+        "title": "Today",
+        "type": "string"
+      },
+      "plans": {
+        "items": {
+          "$ref": "#/$defs/BillingPlan"
+        },
+        "title": "Plans",
+        "type": "array"
+      }
+    },
+    "required": [
+      "status",
+      "subscription",
+      "usage",
+      "auto_schedule_runs",
+      "trial_available",
+      "today",
+      "plans"
+    ],
+    "title": "BillingOverview",
     "type": "object"
   },
   "PlatformOrganisationCreate": {

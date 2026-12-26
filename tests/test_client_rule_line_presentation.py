@@ -13,7 +13,7 @@ def _evaluate(client_modules, expression, payload):
     script = (
         f"const m=await import({json.dumps((client_modules / 'rule_catalogue.js').as_uri())});"
         f"const d=await import({json.dumps((client_modules / 'dom.js').as_uri())});"
-        f"const g=await import({json.dumps((client_modules / 'generated.js').as_uri())});"
+        f"const g=await import({json.dumps((client_modules / 'generated_tables.js').as_uri())});"
         "d.setWeekStart(6);"
         f"const p=JSON.parse(process.argv[1]);console.log(JSON.stringify({expression}));"
     )
@@ -49,6 +49,16 @@ def _tree(client_modules, anchor, exception, replaces=None):
         "instead:m.replacedWords(g.RULE_CATALOGUE_V2.find(e=>e.id==='workload_limit'),x.item,[p.anchor,p.exception],p.replaces)}))",
         {'anchor': anchor, 'exception': exception, 'replaces': replaces},
     )
+
+
+def test_exceptions_are_ordered_with_one_read_of_each_who(client_modules):
+    """300 person lines after their anchor, in the order they were given; how specific each is was read per comparison."""
+    lines = [_maximum(5), *({**_maximum(3, who=_person(f'p{n}')), 'id': f'x{n}'} for n in range(300))]
+    out = _evaluate(client_modules, """(()=>{const real=JSON.stringify;let texts=0;JSON.stringify=(...a)=>{texts++;return real(...a);};
+        const e=g.RULE_CATALOGUE_V2.find(e=>e.id==='workload_limit');
+        try{const t=m.exceptionTree(e,[...p.slice(1),p[0]],x=>x);return {texts,ids:t.map(x=>x.item.id),under:t.map(x=>x.under)};}finally{JSON.stringify=real;}})()""", lines)
+    assert out['ids'] == [line['id'] for line in lines] and out['under'] == [False] + [True] * 300
+    assert out['texts'] <= 3 * len(lines), out['texts']
 
 
 def test_same_bound_requires_matching_line_settings_and_strength(client_modules):

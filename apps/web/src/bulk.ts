@@ -3,7 +3,7 @@ import {request,onSessionReset,sessionChanged} from './api.js';
 import {selectionBar} from './selection_bar.js';
 import {setTriState,triStateOf} from './check_tree.js';
 import {conditionBuilder,isTyped,type ConditionField} from './conditions.js';
-import {BULK_COLLECTIONS} from './generated.js';
+import {BULK_COLLECTIONS} from './generated_tables.js';
 import type {Conditions} from './generated.js';
 import type {ContactTypeLabelSource} from './contacts.js';
 
@@ -340,8 +340,10 @@ export function bulkSelection(noun:[string,string],actions:(ids:string[])=>BulkA
   },{placement:'below'});});
   return {
     bar,all,head,banner,selected,
-    /** Call before drawing rows: the ids now shown (for select-all). */
-    show(ids:string[]){shown=ids;boxes.clear();groups.clear();sync();},
+    /** Call before drawing rows: the ids now shown (for select-all). `kept`: rows on the page may stay, with their boxes. */
+    show(ids:string[],kept=false){shown=ids;groups.clear();
+      const now=new Set(ids);for(const [id,list] of boxes){const live=kept&&now.has(id)?list.filter(b=>b.isConnected):[];live.length?boxes.set(id,live):boxes.delete(id);}
+      sync();},
     box(id:string,label:string){
       const b=el('input',{type:'checkbox',class:'bulk-check','aria-label':'Select '+label}) as HTMLInputElement;b.checked=selected.has(id);
       b.addEventListener('change',()=>{mark(id,b.checked);sync();});
@@ -454,3 +456,12 @@ export function byCondition(anchor:HTMLElement,noun:[string,string],base:Selecti
     panel.append(el('div',{class:'dt-pop-label'},'Select by condition'),b.root,count,el('div',{class:'actions'},...acts.reverse()));
   },{label:'Select by condition',placement:'below',edits:true});
 }
+
+// Rows of a bulk change held back to resolve (owner's own, until they expire). Whether this person has any: the session's
+// own replies say so, and the signed-in summary (`stagedCount`) for rows kept earlier; only then is the list of kept
+// changes read (a list opens with no extra request otherwise).
+let keptHere=false;
+onSessionReset(()=>{keptHere=false;});
+export const keepRows=()=>{keptHere=true;};
+/** One's own kept rows, or another's change sent for review that this person may review (a different qualified person). */
+export const stagedRows=()=>{const ctx=bulkContext();return {kept:keptHere||ctx.stagedCount?.(),review:ctx.reviewCount?.()};};

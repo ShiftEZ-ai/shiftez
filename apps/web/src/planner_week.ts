@@ -5,33 +5,36 @@ import {onlyRotaCoordinator,TERMS} from './terms.js';
 import {working,savingMark,failedMark,skeleton,elapsed,observeSize,say as sayPolitely} from './loading.js';
 import {fillOptions,assignFingerprint,askRegistry} from './candidates.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
-import {sidePanel,claimSlot,panelHead,panelResizeButton,type Leave} from './side_panel.js';
-import {type Child,select,plural,bidi,phoneQuery,typeColour,rankColour,legend,LEGEND_ORDER,legendMark,markOrder,markTag,reasoned,pairWords,autoCode,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,empty,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar,departmentToday} from './dom.js';
-import {get,request,command,knownRevision,nameSaved,onSessionReset,ownErrors,rotaWhole,ApiError,serverChecking,sessionRefusal} from './api.js';
+import {markOpen as markDocked,sidePanel,claimSlot,panelHead,panelResizeButton,type Leave} from './side_panel.js';
+import {type Child,select,plural,bidi,phoneQuery,rankColour,legend,LEGEND_ORDER,legendMark,markOrder,markTag,reasoned,pairWords,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar,departmentToday} from './dom.js';
+import {get,command,knownRevision,nameSaved,onSessionReset,ownErrors,rotaWhole,ApiError,serverChecking,sessionRefusal} from './api.js';
 import {canonicalJson,changedFields,isStaleDraftError,keep,readDuties,sendOnceMore} from './duty_now.js';
 import type {Context} from './forms.js';
-import {ABSENCE_CODES,isWeekend,addDays,isClosed,closureText,closureProvenance,usualAbsenceWords,coverageProjection,GAP_WORDS,coverageText,findingAppliesTo,findingsNow,coverageNow,outOfDate,checkOver,checkWords,waitSays,waitingWords,rangeWords,absentFrom,awayOn,unavailableOnDuty,staffingTally,staffingWords,waitsForCheck,isCoverCode,hasCheck,outsideDraft,outsideWords,publishedOn,ROLE_GAP_WORDS,UNCOUNTED,UNCOUNTED_KEY} from './planner_logic.js';
+import {ABSENCE_CODES,isWeekend,addDays,isClosed,closureText,closureProvenance,usualAbsenceWords,coverageProjection,GAP_WORDS,coverageText,findingAppliesTo,findingsNow,coverageNow,outOfDate,checkOver,checkWords,waitSays,waitingWords,absentFrom,awayOn,unavailableOnDuty,staffingTally,staffingWords,waitsForCheck,isCoverCode,hasCheck,outsideDraft,outsideWords,publishedOn,ROLE_GAP_WORDS,UNCOUNTED,UNCOUNTED_KEY} from './planner_logic.js';
 import type {PlannerSession,Row,WorkspaceData} from './types.js';
-import {setSessionOpener,tag,ruleSummary,pin,assignmentRules,sessionRules,endStalePreview,dayTitle,addsToSelection,selectSession,sessionSelected,type Target as RuleTarget} from './planner_rules.js';
+import {setSessionOpener,tag,pinEarly,ruleSummary,pin,assignmentRules,sessionRules,endStalePreview,addsToSelection,selectSession,sessionSelected,type Target as RuleTarget} from './planner_rules.js';
+import {dayTitle} from './rota_rule_words.js';
 import {supervisedBy,teamOrder,teamGroups,teamText,shownPeople,leadContext,leadFailureText,leadState,leadNeed,type TeamEntry,type LeadState} from './planner_teams.js';
-import {teamView,teamProblem,teamLabel,teamIssue,rankOn,BOX_CODES,statesShortfall,TEAM_LAYOUT_DEFAULT,type TeamProblem,type TeamLayout} from './team_view.js';
+import {teamView,teamProblem,teamLabel,rankOn,BOX_CODES,statesShortfall,TEAM_LAYOUT_DEFAULT,type TeamProblem,type TeamLayout} from './team_view.js';
 import {personPill} from './person_pill.js';
 import {timesOfDay,timeOfDayAt} from './times_of_day.js';
 import {issueMarker,issuesIn,carryIssues,issueGlyph,issueLabel,findingIssue,issueList,SEVERITY_WORDS,LEVEL_WORDS,type Issue as MarkIssue} from './issue_marker.js';
-import {mustWords} from './fix_list.js';
+import {mustWords} from './fix_facts.js';
 import {routeHash} from './routes.js';
 import {computeDutyTurnarounds,turnaroundNode} from './agenda.js';
 import type {DutyTurnaround,LeadContextInput,StaffingSupervisionPlan} from './generated.js';
 import {whyTab,whyOne,effectWords,signed,type WhyState,type WhyRules} from './planner_why.js';
-import type {Column,TableSpec,ToolbarSpec,SortKey} from './table_view.js';
+import type {Column,TableSpec,ToolbarSpec} from './table_view.js';
 import {columnGrip,gripHeadingName,trackWidths} from './table_menu.js';
-import {displayName,distinctNames,paperLabels,namesHidden,personLink,fullNameOf} from './person_label.js';
+import {displayName,distinctNames,paperLabels,namesHidden,personLink,fullNameOf,describePerson} from './person_label.js';
 import {whoHead} from './person_chips.js';
-import {ABSENT_WORD,PLANNER_TEAM_ROWS_DEFAULT,type ViewProperty,type PlannerTotal} from './generated.js';
-import {propertiesOf,sessionCode,sessionPlace,shiftPlace,itemParts,itemNodes,itemWords,ITEM_DRAWS,type ItemSurface,type PropKey} from './schedule_item.js';
+import {ABSENT_WORD} from './generated.js';
+import {propertiesOf,sessionCode,shiftPlace,itemParts,itemNodes,itemWords,ITEM_DRAWS,type ItemSurface,type PropKey} from './schedule_item.js';
+import {sessionPlace} from './session_place.js';
 import {issueKey,findingNumbers,publishedAbsenceLabel,sayFinding as say,reasonLines,reasonsCut,warningLines,moreReasons} from './findings.js';
 import {clashMark,clashNote,clashTag,clashesOf,clashText} from './double_booking.js';
-import {scheduleEmpty,SCHED_VIEWS} from './schedule.js';
+import {scheduleEmpty} from './schedule.js';
+import {SCHED_VIEWS} from './schedule_data.js';
 import {wishWords} from './wishes.js';
 import {menu as openMenu,menuSource,alive,whenPageMounts} from './dom.js';  // the shared menu (UX › controls S2b)
 import {guard,panelSearch} from './dom.js';
@@ -44,6 +47,8 @@ import {announce} from './dom.js';
 import {overflowMore,type MoreWords} from './dom.js';  // the one "+N" (DESIGN D8)
 import {groupToggle} from './dom.js';  // a group's header is its toggle (UX › controls S5)
 import {plannerPutBack,plannerScrollWrites,scrollPlannerTo} from './dom.js';
+import {dutyColour,shownGroups,isSessionGroup,collapsed,weekView} from './week_state.js';
+export {dutyColour,shownGroups,SESSION_GROUPS,setWeekLayout,weekLayoutNow,isSessionGroup,collapsed,weekView} from './week_state.js';
 const nameOf=(c:Row)=>String(c.display_name||'');
 
 /** What the week grid needs from the planner page. */
@@ -202,10 +207,6 @@ export function personGroups(ctx:{catalogues:Record<string,Row[]>},pid:string,by
   const m=(ctx.catalogues.memberships||[]).find(r=>r.person_id===pid&&current(r));
   return [labelOf((ctx.catalogues.categories||[]).find(c=>c.id===m?.category_id))||'No rank'];
 }
-export const dutyColour=(shift:Row)=>typeColour(shift.assignment_type_id,shift.type_snapshot?.definition?.colour);
-/** The Week grid's groups are the session dimensions (Group by and Then by); person dimensions belong to the grid layouts. */
-export const SESSION_GROUPS:Dim[]=['service','type','location','time'];
-export const isSessionGroup=(k:string):k is Dim=>(SESSION_GROUPS as string[]).includes(k);
 /** What the Week grid's groups are by. */
 export type HeadBy=Dim|'none';
 /** One checked day of a group head: its sessions, whether the group is closed, its places, and how to say and open one
@@ -230,8 +231,6 @@ export type GridLook={heading:(toggle:HTMLElement,by:HeadBy,open:boolean,session
   summary:(cell:SummaryCell)=>HTMLElement[];
   /** What stands under the grid on its days (the people panel), and the choice of a place to fill in it: false leaves it
    *  to the session panel. */under:(host:BenchHost)=>HTMLElement|null;fill:(workspace:string,shift:string,replace?:string)=>boolean};
-/** Collapsed group heads: saved with the view (PlannerViewSettings.collapsed, SI-35). */
-export const collapsed=new Set<string>();
 /** Properties the Week grid shows beside each row (rowFacts), never on a person's chip. */
 export const ROW_FACTS=['time','location','service','hours'] as const;
 /** Whether supervision teams show as team boxes (the view's Supervisor property, for the kind of item drawn). */
@@ -244,14 +243,6 @@ export const showAdvisory=(surface:ItemSurface='card')=>propertiesOf(weekView.pr
 export const OPEN_PLACE_CODES=new Set(['COVERAGE_GAP','COVERAGE_TARGET','OPEN_EXTRA_COVER','DISTINCT_PERSON_GAP']);
 /** Who a session's findings say it lacks: a team lead before a supervisor. */
 export const lacking=(findings:readonly Row[])=>findings.some(f=>f.code==='LEAD_GAP'||f.code==='LEAD_NOT_QUALIFIED')?'Team lead':findings.some(f=>f.code==='SUPERVISION_GAP')?'Supervisor':findings.some(f=>f.code==='CAPABILITY_GAP')?'Skill':'';
-export const weekView={/** The new look's dressing; null: today's. Never saved. */look:null as GridLook|null,/** Whom the grid just drawn has a row for, those in closed groups included (an export counts them); null: its rows are not people. */rowPeople:null as string[]|null,/** The sessions it left out for being wholly outside the view's hours. */outside:null as string[]|null,props:null as ViewProperty[]|null,/** People's totals after the days (PlannerViewSettings.totals; null: Hours). */totals:null as PlannerTotal[]|null,/** Trainee rows a team shows before "+N more" (PlannerViewSettings.team_rows). */teamRows:PLANNER_TEAM_ROWS_DEFAULT as number,/** Staffing numbers shown (PlannerViewSettings.staffing; false hides them). */staffing:true,/** People × Days rows one line high (PlannerViewSettings.row_height 'same'); print always fits content. */sameRows:false,onlyOpen:false,onlyIssues:false,compact:false,/** Drawn for print: every person in a month's cells and every row of the List (no "+N more", no pages). */forPrint:false,groupBy:'service' as Dim|'none',/** Then by: a second session dimension inside each group (the view's `subgroup`). */thenBy:'none' as Dim|'none',sortBy:'time' as 'time'|'type'|'place'|'hours'|'code',colourBy:'type' as 'type'|'service'|'role'|'person'|'tag'|'time_of_day',
-  /** Colour by tag: the viewer's tag ids in priority order (PlannerViewSettings.colour_tags); the first one a person holds wins. */colourTags:[] as string[],
-  /** Each grouping level's own order (PlannerViewSettings.group_sort): [dimension, 'desc'] turns that level round. */groupSort:[] as SortKey[],
-  /** Resized parts of a Schedule grid (PlannerViewSettings.widths: row_heading, date, cell), px. */widths:{} as Record<string,number>,
-  /** Told when a grip gives a new width (the page keeps it with the view); undefined back to automatic. */onWidth:null as ((key:string,w:number|undefined)=>void)|null,
-  /** Search › Show (PlannerViewSettings.person_display) for a picked person: whom the renderers draw. Never applied to
-   *  the data: a shift keeps every participant for panels, checks and commands. */personView:null as {people:string[];display:'person'|'team'|'duty'}|null,
-  /** SW3-A-31: the people the Schedule search names, drawn first in their cells (order only). */matchPeople:[] as string[]};
 /** The people a renderer draws on one session and the ones a person view leaves out (counted as "+N", which opens the
  *  session with everyone). Render-only: callers keep passing the whole shift to panels and commands. */
 export function drawnPeople(s:Row):{shown:Row[];hidden:string[]}{
@@ -265,8 +256,6 @@ export function drawnPeople(s:Row):{shown:Row[];hidden:string[]}{
   const shown=all.filter(p=>keep.has(p));
   return {shown,hidden:shown.length===all.length?[]:[...new Set(all.filter(p=>!shown.includes(p)).map(p=>p.person_id as string))]};
 }
-/** The group (and Then by) heads the Schedule drew last, for Collapse all in the toolbar's Group. */
-export const shownGroups:string[]=[];
 /** A grouping level's order: 1 A → Z (the default), −1 Z → A. */
 export const groupWay=(dim:string)=>weekView.groupSort.some(([k,d])=>k===dim&&d==='desc')?-1:1;
 const WIDTH_VARS:Record<string,string>={row_heading:'--sched-head',date:'--sched-date',cell:'--sched-cell'};
@@ -450,7 +439,7 @@ export function highlightFocus(root:HTMLElement,workspace:string){
   const on=!!panel&&panel.kind!=='help'&&panel.workspace===workspace;
   const person=on&&panel!.tab==='why'&&panel!.why?.mode==='person'?panel!.why.person||'':'';
   const nodes=!on?[]:[...root.querySelectorAll<HTMLElement>(person?`[data-person~="${CSS.escape(person)}"]`:`[data-session~="${CSS.escape(panel!.shift||'')}"]`)];
-  panelHighlight.highlight(nodes);
+  panelHighlight.highlight(nodes);if(!on)markDocked();  // this panel gave way to another, such as the session editor: its row stays marked
   // Screen readers hear the ring too (SI-10): the names in what the panel explains are "current".
   for(const n of current)if(n.getAttribute('aria-current')==='true')n.removeAttribute('aria-current');
   current=nodes.flatMap(n=>n.matches('.pchip')?[n]:[...n.querySelectorAll<HTMLElement>('.pchip')]).filter(n=>!n.hasAttribute('aria-current'));
@@ -666,11 +655,6 @@ export function periodTitle(period:Period,_zone?:string){
   if(period.unit==='month'&&period.label)return new Intl.DateTimeFormat('en-GB',{month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(period.label.slice(0,7)+'-15T12:00:00Z'));
   return period.days.length===1?shortDay(period.days[0]):`${shortDay(period.days[0])} – ${shortDay(period.days.at(-1)!)}`;
 }
-/** List or grid for a week: phones default to the day list, larger screens to the grid. The viewer's pick holds for this visit,
- *  shared by the published rota and the planner (chosen from View settings › Calendar layout). */
-let weekLayout:''|'grid'|'agenda'='';
-export const weekLayoutNow=():'grid'|'agenda'=>weekLayout||(phoneQuery.matches?'agenda':'grid');
-export const setWeekLayout=(next:'grid'|'agenda')=>{weekLayout=next;};
 export function ownDutyNotice(s:Row,person:string|null,published:boolean){
   if(!published||!person||!s.participants.some((p:Row)=>p.person_id===person)||!unavailableOnDuty(s).has(person))return '';
   return s.approvedLeaveFor===person?'Leave approved':publishedAbsenceLabel(1,true);
@@ -914,7 +898,6 @@ export function plannerPanels(ctx:Context,data:WorkspaceData,period:Period,hooks
   const leave:Leave=next=>{if(typed().length)panelGuard!.tryCloseThen(()=>{typed().forEach(f=>f.remove());next();});else next();};
   // Published renderers keep their read-only opener and never consume planner panel state.
   if(hooks.open)return {root,redraw,openPanel,rulesFor};
-  openCurrent={open:openPanel,close:leavePanel,leave,root};hearEscape();setSessionOpener(openSession);
   if(panel&&panel.workspace!==w.id){panel=null;panelOpener='';}
   function rulesFor(s:Row){
     const key=`${w.id}:${held().workspace.revision}:${s.id}`;
@@ -975,7 +958,12 @@ export function plannerPanels(ctx:Context,data:WorkspaceData,period:Period,hooks
     document.querySelector<HTMLButtonElement>('.planner-bar button[aria-label="How to read this schedule"]')?.setAttribute('aria-pressed',String(helpOpen()));
   }
   drawPanels();
-  redrawCurrent=redraw;
+  // Drawn off screen: the page still shown keeps its panel until this one takes its place, with what was opened meanwhile.
+  const drew=panel;
+  whenPageMounts(root,()=>{
+    openCurrent={open:openPanel,close:leavePanel,leave,root};redrawCurrent=redraw;hearEscape();setSessionOpener(openSession);
+    if(panel!==drew){if(document.activeElement===document.body)redraw(undefined,true);else drawPanels();}
+  });
   return {root,redraw,openPanel,rulesFor};
 }
 /** Sessions by their local day, in the list's order: built once per draw, so a day's header or cell reads its bucket
@@ -1301,11 +1289,17 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   // The tallest group head: a narrower grid (a side panel open) wraps some names to two lines, and whichever group is
   // stuck, a row's duty must stick below it.
   const groupHeads=()=>[...grid.querySelectorAll<HTMLElement>(':scope>.wk-group:not(.wk-subgroup)>.wk-group-head')];
+  const stickAt=([h,g]:[number,number])=>{lastTops=[h,g];
+    for(const [k,v] of [['--wk-head-h',h],['--wk-group-h',g],['--wk-group-min',g]] as const)if(grid.style.getPropertyValue(k)!==v+'px')grid.style.setProperty(k,v+'px');};
   const stickTops=()=>{if(!grid.isConnected)return;
-    const scroller=grid.parentElement,top=scroller?.scrollTop??0,prev=grid.style.getPropertyValue('--wk-group-min');
-    grid.style.removeProperty('--wk-group-min');const h=head.querySelector<HTMLElement>(':scope>.wk-corner')?.offsetHeight||0,g=Math.max(0,...groupHeads().map(n=>n.offsetHeight));
-    grid.style.setProperty('--wk-head-h',h+'px');grid.style.setProperty('--wk-group-h',g+'px');grid.style.setProperty('--wk-group-min',g+'px');
-    // Removing --wk-group-min to remeasure can clamp scrollTop near the bottom when no put-back owns the scroller.
+    const scroller=grid.parentElement,top=scroller?.scrollTop??0,prev=grid.style.getPropertyValue('--wk-group-min'),heads=groupHeads();
+    // The heads alone let go of the kept height to be measured: every cell inherits the grid's variables, so those are
+    // written once, and only when a height changed.
+    if(prev)for(const n of heads)n.style.setProperty('min-height','0');
+    const h=head.querySelector<HTMLElement>(':scope>.wk-corner')?.offsetHeight||0,g=Math.max(0,...heads.map(n=>n.offsetHeight));
+    if(prev)for(const n of heads)n.style.removeProperty('min-height');
+    stickAt([h,g]);
+    // Letting go of the kept height to remeasure can clamp scrollTop near the bottom when no put-back owns the scroller.
     if(scroller&&prev&&!plannerScrollWrites.has(scroller)&&scroller.scrollTop!==top)scroller.scrollTo({top,behavior:'instant'});};
   // Measured once laid out (a grid may be mounted after its build) and again when the header's or a group head's height
   // changes (a side panel opening or closing, a window resize). Rows are `display:contents` (no box, never observed):
@@ -1315,7 +1309,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   let owed=false;const stick=()=>{if(owed)return;owed=true;queueMicrotask(()=>{owed=false;plannerPutBack.fit(stickTops);});};
   const watched=new WeakSet<Element>();  // a head observed once, however often the groups are drawn
   const sizes=!bands&&!weekView.forPrint&&corner?{observe:(n:Element)=>{if(!watched.has(n)){watched.add(n);observeSize(n,stick);}}}:null;
-  sizes?.observe(corner!);
+  if(sizes){sizes.observe(corner!);if(lastTops)stickAt(lastTops);}  // as measured last, most often right already
 
   // Open places are shown where they are (the dashed "+1 needed" chips) and listed by the "need staff" pill; no extra lane.
   // The published-only schedule (no draft) has nothing to check or add to.
@@ -1621,8 +1615,8 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
       // Published around the draft: names only, grey (the pill's .sd-greychip modifier), read-only (opens its details).
       // Each is the one person pill, given the person: the same short forms in a narrow cell, tip and name as a draft chip,
       // and the same data-person mark (a person's highlight and a published change's leaving mark reach it too).
-      const grey=(label:string,name:string,id?:string)=>ctxMark(personPill({base:el('button',{type:'button',class:'sd-greychip','data-open':'view','data-shift':s.id,...(id?{'data-person':id}:{}),'aria-label':name}),
-        label,full:id?fullNameOf(people.get(id)):undefined,person:id}));
+      const grey=(label:string,name:string,id?:string)=>{const pill=ctxMark(personPill({base:el('button',{type:'button',class:'sd-greychip','data-open':'view','data-shift':s.id,...(id?{'data-person':id}:{}),'aria-label':name}),
+        label,full:id?fullNameOf(people.get(id)):undefined,person:id}));return id?describePerson(pill,id,fullNameOf(people.get(id))):pill;};
       if(isClosed(s))return [grey('Closed',`${s.type_snapshot.name} closed, published`)];
       const others=hiddenChip(s);
       return s.participants.length?[...teamGroups(drawnPeople(s).shown,s.participants as Row[]).flatMap(team=>drawnMarks(()=>teamBox(s,team,team.map(({p})=>{const person=people.get(p.person_id);
@@ -1770,6 +1764,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   // last; Enter opens it; Shift+F10 or the menu key opens its menu (the ⋯ buttons stay for the mouse, out of the tab order).
   for(const n of groupHeads())sizes?.observe(n);
   const scroller=el('planner-scroll-box',{class:'wk-scroller','aria-label':'Week grid · scrollable'},grid);
+  pinEarly(w.id,grid);
   roving(grid,scroller);
   // x ticks the focused session (its name, open place or box); Shift+x ticks every session from the last one ticked, in
   // grid order (SI-13). Esc closes the innermost layer: the help card (dom.ts), the selection (selection_bar.ts), then the
@@ -1793,6 +1788,8 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   return root;
 }
 
+/** The Week's day header and tallest group head, as measured last: the next grid starts from them. */
+let lastTops:[number,number]|null=null;
 /** The roving item focused last, by its name (focusKey): a grid drawn again gives its Tab stop back to it (maintenance). */
 let lastRoving='';
 /** One tab stop for a grid of controls (S-17, the APG grid's roving tabindex): the item last focused (else today's first
@@ -1806,24 +1803,30 @@ export function roving(grid:HTMLElement,scroller:HTMLElement){
   const grip=(n:Element)=>n.classList.contains('dt-resize');
   // In the roving set: not a grip, not a ⋯ (a mouse affordance), not disabled, not inside something hidden.
   const member=(n:HTMLElement)=>!grip(n)&&!n.closest('.wk-more,[hidden]')&&!n.matches(':disabled');
-  const items=()=>[...grid.querySelectorAll<HTMLElement>(focusable)].filter(n=>member(n)&&n.getClientRects().length>0);
   let current:HTMLElement|null=null;
   const settle=()=>{const all=[...grid.querySelectorAll<HTMLElement>(focusable)];
     // The focused item drawn again in place (a live run, a "+N more"): focus goes to its successor, never to the page.
     const lost=!!current&&!current.isConnected&&(!document.activeElement||document.activeElement===document.body);
     // A control the layout hides (People × Days' one-line rows fold a narrow day's chip into its "+n") is never the
     // way in: once the grid is laid out, the first pick is one drawn.
-    const drawn=(n:HTMLElement)=>n.getClientRects().length>0;
-    if(!current||!grid.contains(current)||!drawn(current)&&all.some(n=>member(n)&&drawn(n))){const every=all.filter(member),shown=every.filter(drawn),pool=shown.length?shown:every;
-      const cell=(n:HTMLElement)=>!!n.closest('[role=gridcell]');
-      current=pool.find(n=>lastRoving&&focusKey(n)===lastRoving)||pool.find(n=>cell(n)&&n.closest('.today'))||pool.find(cell)||pool[0]||null;}
-    for(const n of all)n.tabIndex=(grip(n)?n.parentElement===current:n===current)?0:-1;
+    const drawn=(n:HTMLElement)=>grid.isConnected&&n.getClientRects().length>0;
+    if(!current||!grid.contains(current)||!drawn(current)&&all.some(n=>member(n)&&drawn(n))){const every=all.filter(member),any=every.some(drawn);
+      // One at a time, the drawn check last: it lays out a row outside the view (People).
+      const pool={find:(is:(n:HTMLElement)=>unknown)=>every.find(n=>is(n)&&(!any||drawn(n)))},cell=(n:HTMLElement)=>!!n.closest('[role=gridcell]');
+      current=pool.find(n=>lastRoving&&focusKey(n)===lastRoving)||pool.find(n=>cell(n)&&n.closest('.today'))||pool.find(cell)||pool.find(()=>true)||null;}
+    for(const n of all){const at=(grip(n)?n.parentElement===current:n===current)?'0':'-1';if(n.getAttribute('tabindex')!==at)n.setAttribute('tabindex',at);}
+    // Chrome leaves the cells of a row away from the view out of the accessibility tree until it comes near: each row says
+    // its place among all.
+    if(grid.classList.contains('far-rows')){const rows=[...grid.querySelectorAll(':scope>[role=row]')],set=(n:Element,name:string,v:number)=>{if(n.getAttribute(name)!==String(v))n.setAttribute(name,String(v));};
+      set(grid,'aria-rowcount',rows.length);rows.forEach((n,i)=>set(n,'aria-rowindex',i+1));}
     if(current)scroller.removeAttribute('tabindex');else scroller.tabIndex=0;
     if(lost)current?.focus({preventScroll:true});};
   // Drawn after this returns (the grid is filled in, then mounted): settle once it is in the page, and again on changes.
   // Once per frame however many changes (SI-39/45: a live run or the rule marks change the grid many times a frame).
   // Settles a still-detached grid too: one mounted frames after it was filled gets no later mutation to settle it.
   let queued=false;const later=()=>{if(queued)return;queued=true;requestAnimationFrame(()=>{queued=false;settle();});};
+  // A grid filled already takes its stops now, before it is shown and styled; the frame then changes only what differs.
+  if(!grid.isConnected&&grid.childElementCount)settle();
   later();
   new MutationObserver(later).observe(grid,{childList:true,subtree:true});
   const reveal=(n:HTMLElement)=>scrollPlannerTo(n,{block:'nearest',inline:'nearest'});
@@ -1834,8 +1837,17 @@ export function roving(grid:HTMLElement,scroller:HTMLElement){
     lastRoving=focusKey(t);if(t!==current){current=t;settle();}
   });
   const centre=(r:DOMRect)=>[r.left+r.width/2,r.top+r.height/2];
-  const rowOf=(n:HTMLElement)=>{const r=n.getBoundingClientRect();return items().filter(m=>{const q=m.getBoundingClientRect();return q.top<r.bottom-2&&q.bottom>r.top+2;})
-    .sort((x,y)=>x.getBoundingClientRect().left-y.getBoundingClientRect().left);};
+  // The controls by the row they are in, with that row's box (none: the row has no box of its own). A row outside the view
+  // may not be laid out (People): its controls are measured only when its box can hold the answer.
+  const rowsOf=()=>{const rows=new Map<Element|null,{row:Element|null;box:DOMRect|null;list:{n:HTMLElement;i:number}[]}>();
+    [...grid.querySelectorAll<HTMLElement>(focusable)].filter(member).forEach((n,i)=>{const row=n.closest('[role=row]');let at=rows.get(row);
+      if(!at){const box=row?.getClientRects()[0]||null;rows.set(row,at={row,box,list:[]});}at.list.push({n,i});});
+    return [...rows.values()];};
+  const drawnBox=(n:HTMLElement)=>n.getClientRects().length?n.getBoundingClientRect():null;
+  // Its own row's: the heading, which stays put, can lie over a row scrolled under it.
+  const rowOf=(n:HTMLElement)=>{const own=n.closest('[role=row]'),r=n.getBoundingClientRect(),level=(q:DOMRect)=>q.top<r.bottom-2&&q.bottom>r.top+2;
+    return rowsOf().filter(x=>x.row===own).flatMap(x=>x.list).flatMap(({n:m,i})=>{const q=drawnBox(m);return q&&level(q)?[{m,i,left:q.left}]:[];})
+      .sort((x,y)=>x.left-y.left||x.i-y.i).map(x=>x.m);};
   grid.addEventListener('keydown',e=>{
     const from=(e.target as HTMLElement).closest<HTMLElement>('button,[tabindex]');if(!from||grip(from)||from.closest('.wk-more')||!grid.contains(from))return;
     if(e.key==='ContextMenu'||e.key==='F10'&&e.shiftKey){
@@ -1846,14 +1858,22 @@ export function roving(grid:HTMLElement,scroller:HTMLElement){
       host.querySelector<HTMLElement>('.wk-more')?.click();return;
     }
     let to:HTMLElement|undefined;
-    if(e.key==='Home'||e.key==='End'){const pool=e.ctrlKey?items():rowOf(from);to=e.key==='Home'?pool[0]:pool.at(-1);}
+    if(e.key==='Home'||e.key==='End'){const home=e.key==='Home';
+      if(e.ctrlKey){const all=[...grid.querySelectorAll<HTMLElement>(focusable)].filter(member);to=(home?all:all.reverse()).find(drawnBox);}
+      else to=rowOf(from).at(home?0:-1);}
     else{
       const dir=({ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]} as Record<string,number[]>)[e.key];if(!dir)return;
-      const [ax,ay]=centre(from.getBoundingClientRect());let score=Infinity;
-      for(const b of items()){if(b===from)continue;const [bx,by]=centre(b.getBoundingClientRect()),dx=bx-ax,dy=by-ay;
-        const along=dx*dir[0]+dy*dir[1],across=Math.abs(dx*dir[1])+Math.abs(dy*dir[0]);if(along<=1)continue;const d=along+across*3;if(d<score){score=d;to=b;}}
+      const [ax,ay]=centre(from.getBoundingClientRect());let score=Infinity,at=Infinity;
+      // Nearest rows first: a row whose box is already further than the best control is not looked into.
+      const rows=rowsOf().map(x=>{const gap=x.box?Math.max(0,x.box.top-ay,ay-x.box.bottom):0;return {...x,least:gap*(dir[0]?3:1)};}).sort((x,y)=>x.least-y.least);
+      for(const {least,list} of rows){if(least>score)break;
+        for(const {n:b,i} of list){const q=b===from?null:drawnBox(b);if(!q)continue;const [bx,by]=centre(q),dx=bx-ax,dy=by-ay;
+          const along=dx*dir[0]+dy*dir[1],across=Math.abs(dx*dir[1])+Math.abs(dy*dir[0]);if(along<=1)continue;const d=along+across*3;if(d<score||d===score&&i<at){score=d;at=i;to=b;}}}
     }
-    if(to&&to!==from){e.preventDefault();to.focus();reveal(to);}
+    // Home and End at the row's end already stay there: the browser's own would scroll the grid away from the row.
+    if(to&&(to!==from||!e.ctrlKey&&(e.key==='Home'||e.key==='End'))){const next=to;e.preventDefault();next.focus();reveal(next);
+      // Rows drawn on the way there can be taller than the room they had: seen to again once they are laid out.
+      requestAnimationFrame(()=>requestAnimationFrame(()=>{if(document.activeElement===next)reveal(next);}));}
   });
 }
 

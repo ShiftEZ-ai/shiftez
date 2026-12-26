@@ -314,7 +314,7 @@ def test_incomplete_policy_in_published_snapshot_keeps_issued_fairness_without_r
         return snapshot if row.id == publication_id else original_in_force_snapshot(db, row)
 
     monkeypatch.setattr(main, 'in_force_snapshot', published_snapshot_with_incomplete_row)
-    monkeypatch.setattr(main, 'evaluate', no_rescore)
+    monkeypatch.setattr('apps.api.services.published_coverage.evaluate', no_rescore)
     monkeypatch.setattr('packages.domain.validation.evaluate', no_rescore)
     monkeypatch.setattr('packages.domain.rule_lines.bound_policies', no_rescore)
     body = h.get('coordinator', f'/api/publications/{publication_id}')

@@ -10,6 +10,7 @@ from .test_browser_fairness_dashboard import published_month, october as fairnes
 from .test_browser_home import populated
 from .test_browser_rules_sheet import rules
 from .test_browser_schedule import at, checked, october, overlapping, show
+from .test_browser_schedule_export import whole
 from .test_browser_date_sets import date_set
 
 pytestmark = pytest.mark.browser
@@ -77,6 +78,7 @@ def test_export_pages_keep_the_stamps_and_the_key_on_every_page(browser, live_se
         planner_tool(page, 'Export…')
         preview = page.get_by_role('dialog', name='Print or export', exact=True).get_by_role('img', name='Preview of the pages', exact=True)
         expect(preview.locator('.export-page .sd-tl').first).to_be_visible()
+        whole(preview)
         pages = page.evaluate(_PAGES, MARKS)
         assert pages
         drawn = set().union(*(set(p['stamped']) for p in pages))

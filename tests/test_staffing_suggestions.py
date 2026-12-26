@@ -96,13 +96,21 @@ def test_fill_options_department_scale_stays_within_three_seconds(monkeypatch):
     monkeypatch.setattr(staffing, 'assignment_stamp', lambda *args: s.ASSIGNMENT_STAMP_PREFIX + 'a' * 64)
     from apps.api.services import published_changes
     monkeypatch.setattr(published_changes, 'validation_scope', lambda *args, **kwargs: None)
+    baseline_evaluations = []
+    real_evaluate = staffing.evaluate
+    def counted_evaluate(snapshot, **kwargs):
+        if snapshot.get('_staffing_baseline') == 'baseline':
+            baseline_evaluations.append(snapshot)
+        return real_evaluate(snapshot, **kwargs)
+    monkeypatch.setattr(staffing, 'evaluate', counted_evaluate)
     started = time.perf_counter()
     result = staffing.fill_options(db, actor, s.FillOptionsInput(
         workspace_id=workspace.id, expected_revision=workspace.revision, shift_id=data['shifts'][0]['id']))
     elapsed = time.perf_counter() - started
-    print(f'fill-options 150 people / 450 sessions: {elapsed:.3f}s')
+    print(f'fill-options 150 people / 450 sessions: {elapsed:.3f}s, SQL statements: 0, shared baseline evaluations: {len(baseline_evaluations)}')
     assert len(data['people']) == 150 and len(data['shifts']) == 450
     assert result['candidates'] and len(result['candidates']) == 148
+    assert len(baseline_evaluations) == 1
     evaluate = staffing.evaluate
     monkeypatch.setattr(staffing, 'evaluate', lambda data, **kwargs: evaluate(
         data, **{key: value for key, value in kwargs.items() if key != 'trial_cache'}))

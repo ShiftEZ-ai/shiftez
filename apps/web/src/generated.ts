@@ -5427,6 +5427,8 @@ export type QuotaProration = {
   "weekdays"?: Array<number> | null;
   "planned_days"?: number | null;
   "window_days"?: number | null;
+  "kept_days"?: number | null;
+  "counted_days"?: number | null;
   "status"?: "full" | "prorated" | "zero" | "fixed" | null;
   "bounds"?: "none" | "minimum" | "maximum" | "both" | null;
   "workload_mode"?: "exact" | null;
@@ -8683,6 +8685,7 @@ export type WorkerSummary = {
   "revision": number;
   "worker_liveness": "running" | "not_responding" | "never_seen";
   "worker_heartbeat_max_age_seconds": number;
+  "checking"?: boolean;
 };
 
 export type WorkloadPeriod = {

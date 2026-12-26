@@ -103,16 +103,16 @@ def test_published_impact_notice_is_shared_for_grants_and_eligibilities(client_m
     assert got == [expected for _, _, _, expected in cases]
 
 
-def test_a_cut_configuration_impact_leads_to_the_schedule_for_the_rest(client_modules):
+def test_a_cut_configuration_impact_does_not_claim_a_schedule_link_for_hidden_rows(client_modules):
     script = FAKE_DOM + f"const m=await import({json.dumps((client_modules / 'configuration_impact.js').as_uri())});" + r"""
 const rows=Array.from({length:2},(_,i)=>({type:'Duty '+i,start:'2026-10-0'+(i+1)+'T08:00:00Z'}));
 const root=m.coverLines({published_impact:{count:5,sessions:rows}},'UTC');body.append(...root);
-const open=body.querySelector('button');open.click();
-console.log(JSON.stringify({text:open.textContent,hash:location.hash}));
+const rest=body.querySelector('.muted');
+console.log(JSON.stringify({text:rest.textContent,buttons:body.querySelectorAll('button').length}));
 """
     result = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout) == {'text': 'Open all 5 in schedule', 'hash': '#schedule'}
+    assert json.loads(result.stdout) == {'text': 'Showing 2 of 5', 'buttons': 0}
 
 
 def test_grant_published_impact_notice_has_one_owner():

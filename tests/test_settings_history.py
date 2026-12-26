@@ -592,6 +592,35 @@ def test_a_clock_set_back_neither_hides_a_save_nor_shows_it_twice(on_each, monke
             assert [n for n in made if n % 2 == table] == sorted((n for n in made if n % 2 == table), reverse=True), (limit, made)
 
 
+@pytest.mark.parametrize('section', ['display', 'auto_schedule'])
+@pytest.mark.parametrize('clock_back', [False, True])
+def test_latest_undo_survives_a_page_boundary_when_save_times_are_equal_or_go_back(h, section, clock_back):
+    """A, B, A keeps the latest Undo when its page starts at that row, with equal or backward save times."""
+    if section == 'display':
+        display(h, names_default='short')
+        display(h, names_default='full')
+        display(h, names_default='short')
+        history_kind, version_model = 'department_display', m.DisplaySettingsVersion
+    else:
+        weights = s.GenerationOptions().model_dump(mode='json')['scoring']['weights']
+        for fairness in (10, 20, 10):
+            save(h, generation_defaults={'scoring': {'weights': {**weights, 'fairness': fairness}}})
+        history_kind, version_model = 'department_settings', m.ScoreSettingsVersion
+    moment = datetime(2026, 1, 5, 9, tzinfo=timezone.utc)
+    with transaction(h.app.state.engine, write=True) as db:
+        histories = list(db.scalars(select(m.DefinitionHistory).where(
+            m.DefinitionHistory.department_id == h.seed['department_id'], m.DefinitionHistory.kind == history_kind
+        ).order_by(m.DefinitionHistory.object_revision.desc()).limit(3)))
+        versions = list(db.scalars(select(version_model).where(
+            version_model.department_id == h.seed['department_id']
+        ).order_by(version_model.revision.desc()).limit(3)))
+        for index, row in enumerate((*histories, *versions)):
+            row.created_at = moment - timedelta(hours=1) if clock_back and index in (0, 3) else moment
+    top = entries(h, section=section)[0]
+    later = h.get('admin', f'{PATH}?section={section}&cursor={on_from({0: top["id"]})}')['entries'][0]
+    assert later['id'] == top['id'] and top['undo']['latest'] and later['undo']['latest']
+
+
 def test_a_page_reads_only_the_display_versions_it_needs_however_many_there_are(on_each):
     from sqlalchemy import event
     h = on_each

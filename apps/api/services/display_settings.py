@@ -12,6 +12,14 @@ from .common import expected, history, scoped
 STORED_BEFORE_DEFAULTS = {'rule_catalogue': False}
 
 
+def form_part(stored, reason='Restore'):
+    """The display-form settings held by a stored version."""
+    return s.DisplaySettingsInput.model_validate({
+        **{key: val for key, val in {**STORED_BEFORE_DEFAULTS, **(stored or {})}.items()
+           if key in s.DisplaySettingsInput.model_fields},
+        'reason': reason}).model_dump(mode='json', exclude={'reason'})
+
+
 def latest(db, department_id):
     return db.scalar(select(m.DisplaySettingsVersion).where(
         m.DisplaySettingsVersion.department_id == department_id)
@@ -47,11 +55,7 @@ def change(db, actor, command):
         value = s.DisplaySettingsRestore.model_validate(command.payload)
         source = scoped(db, m.DisplaySettingsVersion, value.version_id, actor)
         # Only restore display form fields, preserving newer unrelated controls in the shared projection.
-        restored = s.DisplaySettingsInput.model_validate({
-            **{key: val for key, val in {**STORED_BEFORE_DEFAULTS, **source.definition}.items()
-               if key in s.DisplaySettingsInput.model_fields},
-            'reason': value.reason}).model_dump(mode='json', exclude={'reason'})
-        definition = {**current, **restored}
+        definition = {**current, **form_part(source.definition, value.reason)}
     else:
         value = s.DisplaySettingsInput.model_validate(command.payload, context={'label_write': True})
         definition = {**current, **{key: val if key in value.model_fields_set or key not in current else current[key]

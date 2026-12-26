@@ -17,6 +17,13 @@ def definition_from_options(options):
     ).model_dump(mode='json')
 
 
+def scoring_part(definition):
+    """The weights and strengths held by a score-settings version."""
+    part = (definition or {}).get('scoring', definition) or {}
+    return s.ScoreSettingsDefinition.model_validate(
+        {key: part[key] for key in s.ScoreSettingsDefinition.model_fields if key in part}).model_dump(mode='json')
+
+
 def latest(db, department_id):
     return db.scalar(select(m.ScoreSettingsVersion).where(
         m.ScoreSettingsVersion.department_id == department_id)

@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import form_submit, route_fetch, browser, live_server, sign_in, open_config, open_rota, navigate, view_settings, choose_layout, close_popover, wait_held  # noqa: F401
+from .test_browser import form_submit, route_fetch, browser, live_server, sign_in, open_config, open_rota, navigate, view_settings, choose_layout, close_popover, wait_held, drawn_people  # noqa: F401
 from .test_series_overlap_api import candidate, overnight_peer_proposal, preview, reviewed, save, value_of
 from .test_series_reconciliation import materialise
 from .test_browser_recurring_sessions import layout
@@ -182,6 +182,7 @@ def test_double_booking_journey_warns_live_saves_with_acknowledgement_marks_both
         context.close()
 
 
+@pytest.mark.both_looks
 @pytest.mark.parametrize('mode', ['none', 'type'])
 def test_leave_clash_reads_as_the_server_words_it(browser, live_server, h, mode):
     """A published session's leave flag shows the server's wording for the department's leave display setting, and
@@ -201,7 +202,7 @@ def test_leave_clash_reads_as_the_server_words_it(browser, live_server, h, mode)
     try:
         # The Schedule (GET /api/schedule/sessions), as everyone reads published rotas.
         navigate(page, 'schedule/week/2026-10-05')
-        page.locator('.pchip', has_text=person).first.click()
+        drawn_people(page, person).first.click()
         dialog = page.locator('.dock-panel')  # a published session opens docked, read-only (S-22)
         expect(dialog.locator('.clash-note')).to_contain_text(f'{person}: {words}, Mon 5 Oct 08:00–12:00')
         expect(dialog).not_to_contain_text(NOTE)

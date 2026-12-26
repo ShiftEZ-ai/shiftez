@@ -9,7 +9,7 @@ from playwright.sync_api import expect
 from sqlalchemy import select
 
 from .browser_seed import seeded
-from .test_browser import browser, live_server, sign_in, route_fetch, wait_held, save_dialog, planner_tool, planner_filter, filter_pick, navigate, view_settings, pick_calendar_layout, choose_radio, close_popover, retained_grid_scroll_listeners  # noqa: F401
+from .test_browser import browser, live_server, sign_in, route_fetch, wait_held, save_dialog, planner_tool, planner_filter, filter_pick, navigate, view_settings, pick_calendar_layout, choose_radio, close_popover, retained_grid_scroll_listeners, cover_cells  # noqa: F401
 from datetime import date, datetime, timedelta, timezone
 
 from apps.api import models as m
@@ -559,6 +559,7 @@ def test_a_person_filter_hiding_every_session_says_hidden_by_filters(browser, li
         context.close()
 
 
+@pytest.mark.both_looks
 def test_a_never_checked_draft_says_not_checked_and_an_absence_is_not_a_double_booking(browser, live_server, h):
     """Review maintenance: "Checking…" only while a check runs. An approver reading a draft with no check (its read carries no
     validation; nobody re-checks it for them) sees "Not checked yet", not a spinner that never stops. Coverage
@@ -587,9 +588,9 @@ def test_a_never_checked_draft_says_not_checked_and_an_absence_is_not_a_double_b
         expect(status.locator('.spinner')).to_have_count(0)
         show(page, f"schedule/coverage/2026-10-18?edit={d['id']}")
         cov = view(page, 'Coverage')
-        cell = cov.locator('button.cov-cell')  # who is away is known without a check, and named as that
+        cell = cover_cells(page, 'issue')  # who is away is known without a check, and named as that
+        expect(cell).to_have_count(1)
         expect(cell).to_have_accessible_name(re.compile('1 away'))
-        expect(cell).to_have_class(re.compile(r'\bissue\b'))
         expect(cell).not_to_have_accessible_name(re.compile('double.booked', re.IGNORECASE))
     finally:
         context.close()

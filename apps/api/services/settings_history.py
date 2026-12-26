@@ -255,31 +255,40 @@ class _Versions:
 
     @cached_property
     def lately(self):
-        """The newest versions that hold what is in force, by id, and whether that is all of them up to the last change."""
-        held = set()
+        """The newest versions that hold what is in force, and whether that is all of them down to the last change: then
+        the last of them brought it."""
+        held = []
         for row, _ in self.top:
             if self.part(row.definition) != self.now:
                 return held, True
-            held.add(row.id)
+            held.append(row)
         return held, len(self.top) < BATCH
 
     def way_back(self, was, part, version, first):
         """What a save offers: (the version it made, whether it is the latest change, to be taken back), or None. `was` and
         `part` are what it found and left behind, `first` whether the newest save of all was read. No version: not found.
 
-        Saves are read newest first, so the first change that left what is in force is the latest one. A page that starts
-        further down asks the newest versions; where they do not reach that far, the save's own version is offered, which
-        changes nothing if it is in force."""
+        Saves are read newest first, so the first change that left what is in force is the latest one, and the order of
+        the versions says which it made, whatever the clock said. Where the newest versions do not reach that far, Undo
+        is offered only if it brings back what the save found; else its own version, which changes nothing."""
         if part != self.now:
             self.settled = True
             return version if part is not None else None, False
         if self.settled or was == part:
             return None
         held, complete = self.lately
-        if first or version and version.id in held:
-            self.settled = True
-            return (version, True) if version is None or version.previous_id and was is not None else None
-        return None if complete or version is None else (version, False)
+        if not (first or version and version.id in {row.id for row in held}):
+            return None if complete or version is None else (version, False)
+        self.settled = True
+        if complete and held:
+            return (held[-1], True) if held[-1].previous_id and was is not None else None
+        if complete or version is None:
+            return None if version else (None, False)
+        return version, was is not None and self._before(version) == was
+
+    def _before(self, version):
+        found = self.db.scalar(select(self.model.definition).where(self.of, self.model.id == version.previous_id))
+        return None if found is None else self.part(found)
 
     def _below(self, revision, count=1):
         query = self.query if revision is None else self.query.where(self.key < revision)
@@ -296,7 +305,7 @@ class _Versions:
             if found := [row for row, held in window if held == settings]:
                 # The next save may be far from this one again: other pages save into the same table.
                 self.held, self.sought = window, False
-                return min(found, key=lambda row: abs(row.created_at - moment))
+                return min(found, key=lambda row: (abs(row.created_at - moment), row.revision))
         return None
 
     def _held(self, _):
@@ -307,11 +316,13 @@ class _Versions:
         return [*self.held[-2 * BATCH:], *self._below(self.held[-1][0].revision)]
 
     def _near(self, moment):
-        """A batch on either side of where the clock says the save was; not again until a save is found."""
+        """A batch on either side of where the clock says the save was, and the newest versions: after a clock was set back
+        its own is one of those. Not again until a save is found."""
         if self.sought:
             return []
         self.sought = True
-        return self._below(self._first_after(moment, self.latest.revision + 1) + BATCH, 2)
+        near = self._below(self._first_after(moment, self.latest.revision + 1) + BATCH, 2)
+        return [*(pair for pair in self.top if not near or pair[0].revision > near[0][0].revision), *near]
 
     def _first_after(self, moment, revision):
         """The oldest revision newer than a save, by halving: few one-row reads on the revision's index, however many

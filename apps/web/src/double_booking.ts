@@ -1,6 +1,6 @@
 import {holdOnRefusal,probeValidity,el,icon,button,check,note,notify,popover,showDialog,formatDay,formatTime,departmentTimeZone,plural} from './dom.js';
 import {command,request,ApiError,knownRevision} from './api.js';
-import type {SeriesOverlapConflict as Clash,OverlapCancelAction,SeriesOverlapPreview} from './generated.js';
+import {SESSION_STATE_LABELS,type SeriesOverlapConflict as Clash,type OverlapCancelAction,type SeriesOverlapPreview} from './generated.js';
 import type {Row} from './types.js';
 import {working} from './loading.js';
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
@@ -64,6 +64,9 @@ const clashesOf=(s:Row,person?:string,all=false)=>{
   const assigned=assignedOn(s);
   return ((s.double_booking_conflicts||[]) as Clash[]).filter(c=>(all||c.code==='TIME_OVERLAP')&&(!person||c.person_id===person)&&(!assigned||!ABSENCE_CODES.includes(String(c.code))||assigned.has(String(c.person_id))));
 };
+/** What a session says before its coverage, or '' (`away`: planner_logic absentFrom). The files say the same
+ *  (packages/domain/schedule_export.py _coverage_value; tests/test_export_says_absent.py runs both). */
+export const sessionNow=(s:Row,away:ReadonlySet<string>)=>clashesOf(s).length?SESSION_STATE_LABELS.double_booked:away.size?SESSION_STATE_LABELS.absent:'';
 const headline=(n:number)=>n===1?'Double-booked: someone is on two sessions at the same time.':`Double-booked ${plural(n,'time')}: someone is on two sessions at the same time.`;
 /** SX-16: the one name for cancelling a session or an occurrence, as everywhere else (Close the session). */
 const CLOSE={this:'Close this session',other:'Close the other session'} as const;

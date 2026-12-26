@@ -13,6 +13,7 @@ the refusals were about who asked, and changes nothing in the other organisation
 from sqlalchemy import select
 
 from apps.api import models as m
+from apps.api.services import settings_history
 
 from .api_command_cases import CASES
 from .api_refusal_sweep import Expected, headers, older, refuse_then_accept
@@ -59,6 +60,10 @@ EXPECTED = {
     **dict.fromkeys(('account.end_other_sessions', 'feedback.create',
                      'notification.ack_all'), ELSEWHERE),
     **dict.fromkeys(('branding.update', 'branding.undo', 'pwa.system.update', 'pwa.provider.resume'), INSTALLATION),
+    # A plan is every organisation's to choose, and a subscription is the whole organisation's, its other departments
+    # included. test_billing_plans.py proves that no other organisation reaches it.
+    **dict.fromkeys(('billing.plan.save', 'billing.plan.choose', 'billing.subscription.end', 'billing.subscription.resume'),
+                    INSTALLATION),
     **dict.fromkeys(('account.end_sessions', 'account.resend', 'account.reset_link', 'account.revoke_invite',
                      'account.test_classification', 'identity.disable', 'identity.enable', 'identity.link_person'), SHARED_SIGN_IN),
     **dict.fromkeys(('agent_grant.revoke', 'availability_pattern.end', 'availability_pattern.propose',
@@ -134,12 +139,49 @@ def input_revisions(world):
                           .order_by(m.Organisation.id)).all()
 
 
+DISPLAY, SCORING = m.DisplaySettingsVersion, m.ScoreSettingsVersion
+# Every command that writes a settings version. The settings history finds a save's version by the settings both hold,
+# so each writes one version and, in the save's own record, the same settings (settings_versions).
+VERSIONED = {**dict.fromkeys(('department.display', 'department.display.restore'), {DISPLAY}),
+             **dict.fromkeys(('score.settings', 'score.settings.rollback'), {SCORING}),
+             'department.settings:versions': {DISPLAY, SCORING}}
+READ = {DISPLAY: lambda settings: settings or {}, SCORING: settings_history._scoring}
+
+
+def settings_versions(world):
+    """Per department and table: the revisions there are, what the newest holds, what the department has in force, and
+    what the latest record of a department save holds."""
+    record, found = m.DefinitionHistory, {}
+    with world.owner.connect() as db:
+        for department in db.execute(select(m.Department.id, m.Department.display_settings, m.Department.generation_defaults)).all():
+            saved = db.scalar(select(record.snapshot).where(record.object_id == department.id, record.kind.in_(
+                settings_history.DEPARTMENT_KINDS)).order_by(record.object_revision.desc()).limit(1)) or {}
+            for table, read in READ.items():
+                key = settings_history.SNAPSHOT_KEY[table]
+                versions = db.execute(select(table.revision, table.definition).where(
+                    table.department_id == department.id).order_by(table.revision)).all()
+                found[department.id, table] = (len(versions), read(versions[-1].definition) if versions else None,
+                                               read(getattr(department, key)), read(saved.get(key)))
+    return found
+
+
+def check_settings_versions(name, before, after):
+    wrote = {place for place, now in after.items() if place in before and now[0] != before[place][0]}
+    changed = {place for place, now in after.items() if place in before and now[2] != before[place][2]}
+    assert changed <= wrote, f'{name} changed settings without a version of them'
+    assert {table for _, table in wrote} == VERSIONED.get(name, set()), f'{name}: say in VERSIONED which settings versions it writes'
+    for place in wrote:
+        count, version, in_force, saved = after[place]
+        assert count == before[place][0] + 1, f'{name} wrote more than one version'
+        assert version == in_force == saved, f'{name}: its save does not hold the settings of its version'
+
+
 def check_command(prepared, name):
     world, change = prepared(CASES[name], name)
     body = request_body(name, change)
 
     def send(client, value, csrf):
-        before = input_revisions(world)
+        before, versions = input_revisions(world), settings_versions(world)
         reply = client.post('/api/commands', headers=headers(world, client, csrf), json=value)
         if reply.status_code < 300:
             moved, said = input_revisions(world) != before, reply.json()
@@ -147,6 +189,7 @@ def check_command(prepared, name):
                 assert 'inputs_moved' not in said and not moved, name
             else:
                 assert said['inputs_moved'] is moved, name
+            check_settings_versions(name, versions, settings_versions(world))
         return reply
 
     stale = {**body, **change.stale} if change.stale else older(body)

@@ -1,7 +1,10 @@
 """People rows of the new Schedule drawn as codes (schedule_grid.ts), in the real compiled client: a large department is
 drawn in batches with its open places first, the live auto-schedule view finds every row, a search shows only the people
 it finds, and a trainee's supervisor and a broken rule are said on the duty."""
-from .test_print_paper_layout_defects import _run_node
+import json
+import subprocess
+
+from .test_print_paper_layout_defects import PRINT_DOM, _run_node
 
 SETUP = """
   const days=['2026-10-05','2026-10-06'],at=(d,h)=>`${d}T${String(h).padStart(2,'0')}:00:00Z`;
@@ -60,3 +63,70 @@ def test_a_duty_says_its_supervisor_and_what_must_be_fixed(client_modules):
     assert 'with Staff 001 Example' in got['with'] and 'Must fix' in got['with'], got
     assert got['pair'] == '↳ S001' and got['marks'] == 1, got
     assert 'without their supervisor' in got['alone'][0] and got['alone'][1:] == [True, 0], got
+
+
+def test_a_name_in_two_compared_drafts_has_the_persons_own_card(client_modules):
+    """A comparison has no hooks, so no duty's card: each name shows who the person is. A picture has no card at all."""
+    modules = {k: (client_modules / f'{k}.js').as_uri() for k in ('dom', 'person_label', 'schedule_people')}
+    script = PRINT_DOM + f'const M={json.dumps(modules)};' + """
+      // The cards as they are registered: dom.ts keeps them by element.
+      const cards=new Map(),set=WeakMap.prototype.set;
+      WeakMap.prototype.set=function(k,v){if(v&&typeof v.build==='function')cards.set(k,v);return set.call(this,k,v);};
+      const {legend}=await import(M.dom),{onPersonHover}=await import(M.person_label),{sessionPeople}=await import(M.schedule_people);
+      onPersonHover((n,id,full)=>[id,full]);
+      const s={id:'s1',start:'2026-10-05T08:00:00Z',end:'2026-10-05T12:00:00Z',type_snapshot:{name:'Clinic',definition:{}},participants:['p1','p2'].map(p=>({id:'s1-'+p,person_id:p}))};
+      const full={p1:'Synthetic Person One',p2:'Synthetic Person Two'},b={ctx:{me:{person_id:null},catalogues:{}},data:{workspace:{id:'w',status:'draft'},shifts:[s]},sessions:[s],days:['2026-10-05'],zone:'UTC',
+        legend:legend('Key'),name:id=>id.toUpperCase(),fullName:id=>full[id],tint:()=>'teal',open(){},
+        marks:{by:new Map([['s1',{people:new Set(['p2']),only:false,moved:false}]]),here:'Only in this draft',there:'Only in Option B'}};
+      const said=o=>sessionPeople(b,s,{teams:false,gaps:false,...o}).map(n=>{const c=cards.get(n);return c?[c.cls,...c.build()]:null;});
+      console.log(JSON.stringify({read:said({}),still:said({still:true})}));process.exit(0);"""
+    run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert run.returncode == 0, run.stderr[-2000:]
+    got = json.loads(run.stdout)
+    assert got['read'] == [['who-card', 'p1', 'Synthetic Person One'], ['who-card', 'p2', 'Synthetic Person Two']], got
+    assert got['still'] == [None, None], got
+
+
+def test_an_open_place_is_pressed_by_planners_and_read_by_staff(client_modules):
+    """Both looks: the number is the same; only who chooses somebody for the place gets something to press."""
+    got = _run_node(client_modules, SETUP + """
+      N.prototype.contains=function(n){for(;n;n=n.parentElement)if(n===this)return true;return false;};
+      pw.weekView.look=null;const cover={shift_id:'s1',required:4,scheduled:2,available_eligible:2,places_needed:4,places_filled:2,places_open:2,status:'gap'},plan={...data,shifts:[shifts[0]],
+        workspace:{...data.workspace,status:'published',validation:{findings:[],coverage:[cover,{...cover,shift_id:'s3',required:2,scheduled:0,available_eligible:0,places_needed:2,places_filled:0}]}}};
+      const marks=(root,cls)=>root.querySelectorAll(cls).filter(n=>!n.classList.contains('lg-mark')).map(n=>[n.tagName.toLowerCase(),n.getAttribute('aria-label')]);
+      const week=checks=>marks(pw.weekGrid(ctx,plan,plan.shifts,{days,page:0,has_previous:false,has_next:false,unit:'week'},()=>{},
+        {...hooks,checks,proposal:null,editable:false,fresh:true,selected:new Set(),onSelect(){},refresh:async()=>{},dnd:n=>n}),'.gap');
+      const board=checks=>marks(dom.el('div',{},...spl.sessionPeople({ctx,data:plan,sessions:plan.shifts,days,today:days[0],zone:'UTC',weekStart:0,
+        legend:dom.legend(),tint:()=>'',open(){},hooks:{...hooks,checks}},shifts[2])),'.wl-gap');
+      return {week:[week(true),week(false)],board:[board(true),board(false)]};""")
+    assert [[tag for tag, _ in marks] for look in got.values() for marks in look] == [['button'], ['span'], ['button'], ['span']], got
+    assert got['board'][1][0][1] == '2 open places' and got['week'][1][0][1].startswith('2 open places on '), got
+
+
+def test_paper_lists_everybody_as_the_screen_does_and_offers_nothing_to_press(client_modules):
+    got = _run_node(client_modules, SETUP + """
+      let look=pw.weekView.look;const none=[],empty=()=>sg.scheduleGrid(ctx,data,none,days,{rows:'person',columns:'day',group:'none',subgroup:'none',cells:'codes'},0,
+        {...hooks,create:'New rota',onCreate(){},onAddRecurring(){},unfiltered:none});
+      const said=r=>({people:r.querySelectorAll('.pg-row[data-row-person]').length,buttons:r.querySelectorAll('.empty-state button').length,words:r.textContent});
+      pw.weekView.forPrint=true;const listed=said(empty());
+      // A view that hides people with no duty has nobody to list.
+      pw.weekView.look={...look,table:{...look.table,everyone:()=>false}};const paper=said(empty());
+      pw.weekView.forPrint=false;const screen=said(empty());
+      return {listed,paper,screen};""")
+    assert got['listed']['people'] == 160 and 'New rota' not in got['listed']['words'], got['listed']
+    assert got['paper']['buttons'] == 0 and 'No sessions' in got['paper']['words'], got['paper']
+    assert 'Add sessions' not in got['paper']['words'], got['paper']
+    assert got['screen']['buttons'] == 2 and 'New rota' in got['screen']['words'], got['screen']
+
+
+def test_a_hidden_rank_stays_away_on_screen_and_on_paper(client_modules):
+    got = _run_node(client_modules, SETUP + """
+      ctx.catalogues.categories=[{id:'r1',name:'Senior'},{id:'r2',name:'Junior'}];
+      ctx.catalogues.memberships=staff.map(p=>({person_id:p.id,category_id:p.id==='p001'?'r1':'r2',starts_on:'2020-01-01'}));
+      const all=()=>{const g=draw();g.live?.ready();return {people:rows(g),groups:g.querySelectorAll('.pg-group').map(r=>r.dataset.group)};},open=all();
+      pw.weekView.look.hides=n=>n==='Junior';const screen=all();
+      pw.weekView.forPrint=true;const paper=all();pw.weekView.forPrint=false;
+      return {open:[open.people.length,open.groups.sort()],screen,paper};""")
+    assert got['open'] == [160, ['Junior', 'Senior']], got['open']
+    for where in ('screen', 'paper'):  # p002 is on duty with p001, everybody else has none
+        assert got[where] == {'people': ['p001'], 'groups': ['Senior']}, (where, got[where])

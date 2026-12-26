@@ -20,9 +20,11 @@ from apps.api.services.date_sets import data as date_set_data
 from packages.contracts.schemas import PERMISSIONS
 from packages.contracts import schemas as s
 from packages.domain import conditions
+from packages.domain.assignment_override import REASON_ALLOWED_AVAILABILITY, has_override_reason
 from packages.domain.date_sets import resolve_date_sets
 from packages.domain.finding_identity import DUTY_TURN_CODES, public_finding_key
 from packages.domain.time import aware, local_midnight
+from packages.domain.whereabouts import short_label
 from packages.domain.recurrence import inactive
 from packages.domain.reports import shift_session_units
 from packages.domain.supervision_teams import own_and_paired, session_supervision_summary
@@ -36,7 +38,7 @@ _SUMMARIES_LOCK = Lock()
 _schedule_etags: OrderedDict = OrderedDict()
 _operational_cache: OrderedDict = OrderedDict()
 _SCHEDULE_CACHE_LOCK = Lock()
-_DAYS_ETAG_VERSION = "days-v5"
+_DAYS_ETAG_VERSION = "days-v6"  # v6: a published day says who is away since
 _SESSIONS_ETAG_VERSION = "v7"  # v7: every finding carries its finding_key
 
 
@@ -249,7 +251,7 @@ def sources(db, actor, start, end, drafts=True, exclude=(), *, include_colleague
     if planner and drafts:
         org = db.get(m.Organisation, actor.organisation_id)
         live = list(db.execute(select(*columns).select_from(W).outerjoin(C, stored_join)
-                               .where(W.department_id == actor.department_id, W.archived_at.is_(None),
+                               .where(W.department_id == actor.department_id, W.archived_at.is_(None), schedule.own_rota(),
                                       W.status.in_(schedule.LIVE), W.starts_on < end, W.ends_on > start)
                                .order_by(W.starts_on, W.name)))
         names = rota_names(db, actor.roles, actor.person_id, {w.id: w.name for w in live})
@@ -325,8 +327,9 @@ def summary(db, kind, row, zone, former=None):
         .where(*clauses).order_by(S.start, S.id)))
     model = m.Publication if kind == 'published' else m.Workspace
     from packages.domain.rota_summary import normalized_check, rota_summary
-    check = normalized_check(former_staff.publication_checks(db, [row.id], gone={row.id: former} if former else {})[row.id] if kind == 'published'
-                             else db.scalar(select(model.validation).where(model.id == row.id))) or {}
+    stored = (former_staff.publication_checks(db, [row.id], gone={row.id: former} if former else {})[row.id] if kind == 'published'
+              else db.scalar(select(model.validation).where(model.id == row.id))) or {}
+    check = normalized_check(stored) or {}
     if any(r.project for r in found):
         if kind == 'published':
             closed = {r['shift_id'] for r in check.get('coverage', []) if r['status'] == 'closed'}
@@ -335,6 +338,16 @@ def summary(db, kind, row, zone, former=None):
             closed = {r['id'] for r in project_series_shifts(db, workspace, workspace_shifts(db, row.id)) if r.get('closed')}
         found = [r for r in found if r.id not in closed]
     ids = {r.id for r in found}
+    # Changed since the check, whose new check has not answered: what was found on them before says nothing now.
+    waiting = ids & set(check.get('stale_shift_ids') or ())
+    if waiting:
+        from packages.domain.coverage import PENDING_ASSIGNMENT_COVERAGE, counted_sessions, open_while_waiting, replace_session_coverage
+        inputs = db.execute(select(m.Organisation.input_revision, m.Organisation.availability_revision)
+                            .join(m.Department, m.Department.organisation_id == m.Organisation.id)
+                            .join(m.Workspace, m.Workspace.department_id == m.Department.id).where(m.Workspace.id == row.id)).one()
+        rows = replace_session_coverage(check.get('coverage', []), stored.get(PENDING_ASSIGNMENT_COVERAGE) or [])
+        check = {**check, 'findings': [f for f in check.get('findings', []) if f.get('shift_id') not in waiting],
+                 'coverage': open_while_waiting(rows, waiting, counted_sessions(stored, *inputs))}
     people = {}
     for person_id, shift_id in db.execute(select(A.person_id, A.shift_id).join(S).where(*clauses)):
         if shift_id in ids:
@@ -342,12 +355,33 @@ def summary(db, kind, row, zone, former=None):
     return {'rows': found, 'day_of': {r.id: aware(r.start).astimezone(ZoneInfo(zone)).date().isoformat() for r in found},
             'people': people, 'people_on': _people_on(check), 'sessions': _session_open_split(check, rota_summary(check)['sessions']),
             # A gap several sessions share is one finding on one of them: `shared` names the others.
+            'waiting': waiting,
             'findings': [{**{key: finding.get(key) for key in ('shift_id', 'start', 'severity', 'message')},
-                          'shared': (finding.get('detail') or {}).get('affected_shift_ids') or []}
+                          'shared': [x for x in (finding.get('detail') or {}).get('affected_shift_ids') or [] if x not in waiting]}
                          for finding in check.get('findings', [])]}
 
 
-def _day_summary(source, zone, person_id=None, allowed_ids=None, *, staff=False):
+def _people_away(shifts, no_reason=frozenset()):
+    """{session: (people on it who are away, how many are there)}, from its current flags (session_overlap_flags).
+    One count with the other views: planner_logic.ts absentFrom, and planner_week.ts coverOf for who still fills a place:
+    somebody kept on with a written reason, unless the absence is one of `no_reason`, which no reason can admit."""
+    result = {}
+    for shift in shifts:
+        if inactive(shift):
+            continue
+        conflicts = shift.get('double_booking_conflicts', ())
+        reported = {row['person_id'] for row in shift.get('absence_reports', ())}
+        away = reported | {row['person_id'] for row in conflicts if row['code'] in ('UNAVAILABLE', 'EXTERNAL_ROTATION')}
+        away &= {p['person_id'] for p in shift['participants']}
+        if away:
+            never = reported | {row['person_id'] for row in conflicts
+                                if row['code'] == 'TIME_OVERLAP' or row.get('availability_id') in no_reason}
+            result[shift['id']] = away, sum(p['person_id'] not in away or has_override_reason(p) and p['person_id'] not in never
+                                            for p in shift['participants'])
+    return result
+
+
+def _day_summary(source, zone, person_id=None, allowed_ids=None, *, staff=False, away=None):
     """Project only this viewer's permitted sessions; staff responses never include source check facts."""
     mine = source['people'].get(person_id, set()) if person_id else None
     found = [r for r in source['rows'] if (mine is None or r.id in mine)
@@ -363,6 +397,10 @@ def _day_summary(source, zone, person_id=None, allowed_ids=None, *, staff=False)
                 "assignment_type_id": r.assignment_type_id, "start": aware(r.start).isoformat(), "end": aware(r.end).isoformat()})
     if staff or not days:
         return days
+    for shift_id in source.get('waiting', ()):
+        if shift_id in day_of:
+            entry = days[day_of[shift_id]]
+            entry['sessions_waiting'] = entry.get('sessions_waiting', 0) + 1
     to_fix = {shift_id for f in source['findings'] if f.get('severity') == 'error'
               for shift_id in (f['shift_id'], *f.get('shared', ())) if shift_id in day_of}
     for session in source['sessions']:
@@ -392,6 +430,18 @@ def _day_summary(source, zone, person_id=None, allowed_ids=None, *, staff=False)
         entry["sessions_to_fix"] = 0
     for shift_id in to_fix:
         days[day_of[shift_id]]["sessions_to_fix"] += 1
+    # The stored numbers are those of the published check. `away` stands beside them: who cannot be there now, the
+    # sessions to fix only for that, and the day's places filled and people on without them.
+    gone = {shift_id: found for shift_id, found in (away or {}).items() if shift_id in day_of}
+    filled = {session['shift_id']: session['places_filled'] for session in source['sessions']}
+    for day in {day_of[shift_id] for shift_id in gone}:
+        ids = [shift_id for shift_id in gone if day_of[shift_id] == day]
+        on = {i: source.get('people_on', {}).get(i, filled.get(i, 0)) for i in ids}
+        days[day]['away'] = {
+            'people': len(set().union(*(gone[i][0] for i in ids))), 'sessions': len(ids),
+            'to_fix': len(set(ids) - to_fix),
+            'places_filled': days[day].get('places_filled', 0) - sum(max(0, filled.get(i, 0) - gone[i][1]) for i in ids),
+            'people_on': days[day].get('people_on', 0) - sum(max(0, on[i] - gone[i][1]) for i in ids)}
     return days
 
 
@@ -541,28 +591,37 @@ def days(db, actor, start, end, if_none_match=None, collection_filter=None, *, i
                     _schedule_etags.move_to_end(etag_key)
                     if if_none_match == cached_tag:
                         return cached_tag, None
-    cached_ops = None
+    cached_ops, away = None, {}
     if reusable:
         with _SCHEDULE_CACHE_LOCK:
             entry = _operational_cache.get(op_key)
             if entry is not None:
-                projections, created_at_now, next_expiry = entry
+                projections, created_at_now, next_expiry, away_then = entry
                 if created_at_now <= now and (next_expiry is None or now < next_expiry):
                     _operational_cache.move_to_end(op_key)
-                    cached_ops = projections
+                    cached_ops, away = projections, away_then
     if cached_ops is not None:
         now_iso = aware(now).isoformat().replace('+00:00', 'Z')
         rows = [({**source, 'operational': {**cached_ops[source['id']], 'as_of': now_iso}}
                  if source['kind'] == 'published' else source, row, version)
                 for source, row, version in rows]
     else:
-        rows = operational_sources(db, actor, rows, zone, start, end)
+        shifts = None
+        if planner:  # one reading of the current flags, for the warnings and for the days
+            shifts = session_overlap_flags(db, actor, viewer_published_shifts(
+                db, actor, [row for source, row, _ in rows if source['kind'] == 'published'], zone, start, end,
+                team=True), zone, team=True)
+            absences = {row['availability_id'] for shift in shifts for row in shift.get('double_booking_conflicts', ())
+                        if row['code'] == 'UNAVAILABLE'}
+            away = _people_away(shifts, absences and set(db.scalars(select(m.Availability.id).where(
+                m.Availability.id.in_(absences), m.Availability.kind.not_in(REASON_ALLOWED_AVAILABILITY)))))
+        rows = operational_sources(db, actor, rows, zone, start, end, shifts=shifts, flagged=planner)
         if reusable:
             projections = {s['id']: s['operational'] for s, _, _ in rows if s['kind'] == 'published'}
             next_expiry = _operational_expiry(rows)
             with _SCHEDULE_CACHE_LOCK:
                 _prune_dead_engines(_operational_cache)
-                _operational_cache[op_key] = (projections, now, next_expiry)
+                _operational_cache[op_key] = (projections, now, next_expiry, away)
                 _operational_cache.move_to_end(op_key)
                 while len(_operational_cache) > 128:
                     _operational_cache.popitem(last=False)
@@ -571,7 +630,7 @@ def days(db, actor, start, end, if_none_match=None, collection_filter=None, *, i
     tag = etag(_DAYS_ETAG_VERSION, start, end, actor.organisation_id, actor.department_id, actor.identity_id, actor.person_id,
                sorted(actor.roles), planner, zone, include_colleagues, former,
                [(s["id"], v, (s.get("operational") or {}).get("fingerprint")) for s, _, v in rows],
-               events, markers, filtering['signature'])
+               events, markers, filtering['signature'], sorted((i, sorted(gone), there) for i, (gone, there) in away.items()))
     if reusable:
         next_expiry = _operational_expiry(rows)
         with _SCHEDULE_CACHE_LOCK:
@@ -628,7 +687,7 @@ def days(db, actor, start, end, if_none_match=None, collection_filter=None, *, i
                         else:
                             _summaries.pop(next(iter(_summaries)), None)
         allowed = allowed_by_source.get(source['id'], set()) if allowed_by_source is not None else None
-        for d, counts in _day_summary(found, zone, person, allowed, staff=not planner).items():
+        for d, counts in _day_summary(found, zone, person, allowed, staff=not planner, away=away).items():
             if first <= d < last:
                 result.setdefault(d, []).append({"source": source["id"], **counts})
     return tag, {"starts_on": first, "ends_on": last, "timezone": zone, "sources": [s for s, _, _ in rows],
@@ -817,9 +876,11 @@ def session_overlap_flags(db, actor, shifts, zone, *, team, people=None, service
     return shifts if team else [staff_shift(shift, actor.person_id) for shift in shifts]
 
 
-def publication_session_flags(db, actor, publication, shifts, zone):
-    """Enrich a publication response without changing its issued snapshot or check."""
-    team = actor.permits(*PERMISSIONS['publications.read_team'])
+def publication_session_flags(db, actor, publication, shifts, zone, *, team=None, partial=False, hydrated=None):
+    """Enrich a publication response without changing its issued snapshot or check. `partial`: `shifts` are some of the
+    publication's sessions, so a double booking may be with another of its own. `hydrated`: raw records from this read."""
+    if team is None:
+        team = actor.permits(*PERMISSIONS['publications.read_team'])
     if not can_read_duties(actor, team=team):
         return []
     if not shifts:
@@ -830,12 +891,15 @@ def publication_session_flags(db, actor, publication, shifts, zone):
         definitions = dict(db.execute(select(m.Shift.id, m.Shift.series_snapshot).where(m.Shift.id.in_(ids))).all())
         shifts = [{**row, 'series_snapshot': definitions.get(row['id'])} for row in shifts]
     peers = []
-    if publication.current:
+    if publication.current or partial:
         lo, hi = min(aware(row['start']) for row in shifts), max(aware(row['end']) for row in shifts)
         start, end = overlap_dates(lo, hi, zone)
         publications = [row for row in schedule.current_publications(db, [actor.department_id], start, end, light=True)
-                        if row.workspace_id != publication.workspace_id]
-        peers = viewer_published_shifts(db, actor, publications, zone, lo, hi, team=team)
+                        if row.workspace_id != publication.workspace_id] if publication.current else []
+        if partial:
+            publications.append(publication)
+        peers = [row for row in viewer_published_shifts(db, actor, publications, zone, lo, hi, team=team, hydrated=hydrated)
+                 if row['id'] not in ids]
     projected = session_overlap_flags(db, actor, shifts + peers, zone, team=team)
     return [row for row in projected if row['id'] in ids]
 
@@ -1195,8 +1259,8 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
             person.pop(field, None)
     # The Schedule grid and its print views use people; only the duty panel resolves these additional names.
     colleague_people = {i: people.pop(i) for i in colleague_ids - person_ids if i in people}
-    locations = {i: {"id": i, "name": n} for i, n in db.execute(select(L.id, L.name).where(L.id.in_(location_ids)))} if location_ids else {}
-    services = {i: {"id": i, "name": n} for i, n in db.execute(select(Sv.id, Sv.name).where(Sv.id.in_(service_ids)))} if service_ids else {}
+    locations = {i: {"id": i, "name": n, "code": short_label(n, c)} for i, n, c in db.execute(select(L.id, L.name, L.short_code).where(L.id.in_(location_ids)))} if location_ids else {}
+    services = {i: {"id": i, "name": n, "code": short_label(n, c)} for i, n, c in db.execute(select(Sv.id, Sv.name, Sv.short_code).where(Sv.id.in_(service_ids)))} if service_ids else {}
     return tag, {"starts_on": start.isoformat(), "ends_on": end.isoformat(), "timezone": zone, "sources": [s for s, _, _ in rows],
                  "current_input_revision": organisation.input_revision, "current_availability_revision": organisation.availability_revision,
                  "shifts": shifts, "coverage": coverage, "findings": findings, "events": events,

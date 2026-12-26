@@ -238,6 +238,7 @@ def test_view_settings_show_range_start_and_labels(browser, live_server, h):
     context, page = sign_in(browser, live_server, "coordinator", {"width": 1440, "height": 900})
     try:
         people, asked = serve(page, h)
+        timeline_request = re.compile(r".*/api/timeline\?.*")
         navigate(page, "people")
         board = where_is_everyone(page)
         a = row(board, people[0])
@@ -259,35 +260,41 @@ def test_view_settings_show_range_start_and_labels(browser, live_server, h):
         # A leave type off: only that type goes.
         sick = show.get_by_role("group", name="Leave types").get_by_role("button", name="Fictional sick leave")
         expect(sick).to_have_attribute("aria-pressed", "true")
-        sick.click()
+        with page.expect_request(timeline_request):
+            sick.click()
         expect(sick).to_have_attribute("aria-pressed", "false")
         expect(a.locator(".tl-leave")).to_have_count(1)
         assert asked[-1]["hide_leave_types"] == [t["id"] for t in h.get("coordinator", "/api/catalogues")["leave_types"] if t["name"] == "Fictional sick leave"][0]
         # Leave off: the leave goes, its days read as worked again, and its types hide with it.
-        show.get_by_role("checkbox", name="Leave", exact=True).uncheck()
+        with page.expect_request(timeline_request):
+            show.get_by_role("checkbox", name="Leave", exact=True).uncheck()
         expect(a.locator(".tl-leave")).to_have_count(0)
         assert asked[-1]["hide"] == "leave"  # the server lets its days fall through to what they were
         expect(show.get_by_role("group", name="Leave types")).to_be_hidden()
         # Two choices in one open popover both stay (Leave and Sick leave are both still hidden).
-        show.get_by_role("checkbox", name="Not published yet", exact=True).uncheck()
+        with page.expect_request(timeline_request):
+            show.get_by_role("checkbox", name="Not published yet", exact=True).uncheck()
         expect(a.locator(".tl-bar.draft")).to_have_count(0)
         assert asked[-1]["source"] == "published" and asked[-1]["hide"] == "leave" and "hide_leave_types" in asked[-1]
         expect(a.locator(".tl-leave")).to_have_count(0)
-        show.get_by_role("checkbox", name="Academic or protected", exact=True).uncheck()
+        with page.expect_request(timeline_request):
+            show.get_by_role("checkbox", name="Academic or protected", exact=True).uncheck()
         expect(row(board, people[1]).locator(".tl-protected")).to_have_count(0)
         # Labels: full names; at 12 months a month is too narrow for them, so it keeps the short name (never "Urge…").
         panel.get_by_role("radiogroup", name="Labels").get_by_role("radio", name="Full").click()
         expect(a.locator(".tl-lbl").first).to_have_text("ZZ · AA")
         # Range: 3 months by week columns; Starts moves the window.
         period = page.locator(".dt-period strong")
-        panel.get_by_role("radiogroup", name="Range").get_by_role("radio", name="3 months").click()
+        with page.expect_request(timeline_request):
+            panel.get_by_role("radiogroup", name="Range").get_by_role("radio", name="3 months").click()
         expect(period).to_have_text(re.compile(r"^\d+ \w+ \d{4} – "))  # weeks: the days are named
         expect(row(board, people[0]).locator(".tl-lane>.tl-bar").first).to_be_visible()
         assert asked[-1]["bucket"] == "week"
         expect(a.locator(".tl-lbl").filter(has_text=re.compile(r"^Urgent cover"))).not_to_have_count(0)  # wide enough now
         shown = period.inner_text()
         later = month(asked[-1]["start"][:8] + "01", 2)
-        panel.get_by_label("Starts", exact=True).select_option(str(later))
+        with page.expect_request(timeline_request):
+            panel.get_by_label("Starts", exact=True).select_option(str(later))
         expect(period).not_to_have_text(shown)
         assert asked[-1]["start"] > str(later - timedelta(days=7))
         close_popover(page)
@@ -451,13 +458,20 @@ def test_a_phone_opens_people_as_where_is_everyone(browser, live_server, h):
         lefts = board.locator(".tl-gtoggle").evaluate_all("ns=>ns.map(n=>n.getBoundingClientRect().left)")
         edge = board.evaluate("n=>n.getBoundingClientRect().left+n.clientLeft")
         assert lefts and min(lefts) >= edge - 0.5, (lefts, edge)
-        # A person's record is desktop work (M29): the name is not a button on a phone.
-        assert who.evaluate("n=>n.tagName") == "DIV"
+        assert who.evaluate("n=>n.tagName") == "BUTTON" and who.bounding_box()["height"] >= 44
         # One person per row: every row is one line, the same height whatever it holds.
         heights = board.locator(".tl-row").evaluate_all("ns=>[...new Set(ns.map(n=>n.getBoundingClientRect().height))]")
         assert len(heights) == 1, heights
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
         shot(page, "390-phone")
+        # The name opens that person's page, on the card, with the tabs this reader has from any other name.
+        who.click()
+        panel = page.locator(".dock-panel.person-panel")
+        expect(panel.locator(".pc .loading")).to_have_count(0)
+        expect(panel.locator(".pc-group h3").first).to_be_visible()
+        expect(panel.get_by_role("tab", name="Overview", exact=True)).to_have_attribute("aria-selected", "true")
+        expect(panel.get_by_role("tab", name="Leave & requests", exact=True)).to_be_attached()
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
     finally:
         context.close()
 

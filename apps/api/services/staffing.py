@@ -938,6 +938,7 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
     # A publication's change list takes no override (publication.change has no reason for one); a draft's reasoned
     # assign (planning.write_shift) accepts one for anything but eligibility, so its fill panel offers it (RUL-E04).
     change_list = bundle['change_list']
+    from packages.domain.validation import joining_overtime
     # Per expanded line and number, as the Fix list reads it (rota_summary.fix_list_context): a mixed rule's safety
     # number blocks, its other numbers keep the reasoned override.
     safety = bundle['safety']
@@ -950,7 +951,9 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
     base = {'workspace_id': workspace.id, 'workspace_revision': workspace.revision, 'shift_id': shift['id'],
             **({'assignment_stamp': stamp} if stamp else {}),
             'replace_assignment_id': value.replace_assignment_id, 'replace_refusal': fixed_refusal,
-            'slot': fill_slot(shift, replaced), 'source_fingerprint': source['fingerprint'],
+            'slot': {**fill_slot(shift, replaced), **(
+                {'participation': 'staff', 'overtime': joining_overtime(shift, replaced)} if change_list else {})},
+            'source_fingerprint': source['fingerprint'],
             'evaluated_at': m.now().isoformat(),
             'basis': 'Checked against every active rule for this session and each person’s neighbouring duties. '
                      'Best fit first: no new issues, then fewest hours this week. Nothing is saved until you assign.'}
@@ -1001,7 +1004,8 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
 
     rows, _ = check_people(source, shift, replaced, candidates, index=index, finding=finding,
                           supervisor_person_id=value.supervisor_person_id, include_reason_short=True,
-                          prohibits_override=prohibits_override, progress=page if progress else None, cancelled=cancelled)
+                          prohibits_override=prohibits_override, progress=page if progress else None, cancelled=cancelled,
+                          own_role=change_list)
     return {**base, 'evaluated_at': m.now().isoformat(), 'candidates': ready_rows(rows)}
 
 
@@ -1309,7 +1313,7 @@ def supervision_plan(index, shift, kept, candidate, info, *, selected=None, reta
 
 def check_people(source, shift, replaced, candidates, best=False, index=None, *, retain_assignment=False, finding=None,
                  supervisor_person_id=None, include_reason_short=False, session_safety=True, prohibits_override=None,
-                 progress=None, cancelled=None, holds=None):
+                 progress=None, cancelled=None, holds=None, own_role=False):
     """Each of `candidates` (not already on the session) checked for one place on it: eligibility, then only the
     findings adding them creates (see fill_options). Returns (rows in name order, the slot they would take).
 
@@ -1323,6 +1327,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
     `index`: `people_index(source)` when the caller checks many places on the same rota (kept current by `move_seat`).
     `retain_assignment`: Why compares the same seat, including its named supervisor and lead flag.
     `holds` (issues.seat_duties): each candidate is tried leading and supervising as the person replaced did.
+    `own_role`: a published duty, where each candidate is checked as `joining_fields` says and the change then makes them.
     `finding`: a server-validated current session issue; resolves is unknown unless the existing covered trial
     checks all its constraints. Only session-local minimum cover is supported for additions, not replacements."""
     from datetime import timedelta
@@ -1330,8 +1335,8 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
     from packages.domain.time import aware
     from packages.domain.validation import (qualification_failures, is_trainee, PERSON_ROWS, index_person_rows,
         policy_group_tiers, rotation_blocks, available_for_coverage, blocking_restrictions, policy_applies,
-        workload_selected, workload_gaps, workload_weekend_violations, participation_start_day, exception_for,
-        effective_type_definition, NOT_PERSON_RULES)
+        pair_scope, forbidden_transition_pairs, workload_selected, workload_gaps, workload_weekend_violations, exception_for,
+        effective_type_definition, joining_fields, NOT_PERSON_RULES)
     from packages.domain.date_sets import prepare_date_sets
     from packages.domain.validation import supervision_commitments
     if index is None:
@@ -1341,6 +1346,10 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
     live, times, duties, rows_of = index['live'], index['times'], index['duties'], index['rows_of']
     kept = [p for p in shift['participants'] if not replaced or p['id'] != replaced['id']]
     slot = fill_slot(shift, replaced)
+
+    def seat_of(pid):
+        return {**slot, **(joining_fields(index['fast'], shift, pid, replaced) if own_role else {}),
+                'person_id': pid, 'fixed': False, 'id': 'candidate-' + pid, 'shift_id': shift['id']}
     start, end = aware(shift['start']), aware(shift['end'])
     lead_data = dict(index['fast'])
     leadership.prepare(lead_data)
@@ -1531,18 +1540,22 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
             return {'code': 'RESTRICTION', 'rule_id': reported_rule_id(restriction)}
         if any(a < end and start < b for _, _, a, b in mine):
             return {'code': 'TIME_OVERLAP'}
-        candidate = {**slot, 'person_id': pid, 'fixed': False, 'id': 'candidate-' + pid, 'shift_id': shift['id']}
+        candidate = seat_of(pid)
         entries = sorted([*mine, (shift, candidate, start, end)], key=lambda row: (row[2], row[3], row[0]['id']))
         zone = source['organisation']['timezone']
         for policy in safety_policies:
             rule = policy['definition']['rule']
-            if not policy_applies(index['fast'], policy, pid, shift, start, end) or exception_for(index['fast'], policy, pid, start, end):
+            # A rest or next-day limit may name the other duty of the pair, in this rota or a neighbouring one.
+            names = pair_scope(index['fast'], policy, pid)
+            if (rule['kind'] == 'travel_buffer' and not names((shift, candidate, start, end))
+                    or exception_for(index['fast'], policy, pid, start, end)):
                 continue
             if counting_policies_present and not best:
                 continue
             if rule['kind'] in {'min_rest', 'travel_buffer'}:
                 selected, _ = workload_selected(index['fast'], policy, pid, entries)
-                for gap in workload_gaps(index['fast'], rule, selected, {shift['id']}):
+                for gap in workload_gaps(index['fast'], rule, selected, {shift['id']},
+                                         names if rule['kind'] == 'min_rest' else None):
                     if gap['actual_hours'] < gap['required_hours']:
                         previous, current = gap['previous'], gap['current']
                         return {'code': 'MIN_REST' if rule['kind'] == 'min_rest' else 'TRAVEL_BUFFER',
@@ -1553,23 +1566,11 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                                            'previous_shift_id': previous['id'],
                                            'next_shift_id': current['id']}}
             else:
-                from_ids, to_ids = set(rule.get('from_type_ids', [])), set(rule.get('to_type_ids', []))
-                candidate_day = participation_start_day(candidate, zone)
-                for other, participant, other_start, other_end in entries:
-                    if other['id'] == shift['id']:
-                        continue
-                    other_day = participation_start_day(participant, zone)
-                    if (shift['assignment_type_id'] in to_ids and other['assignment_type_id'] in from_ids
-                            and candidate_day == other_day + timedelta(days=1)) or (
-                            shift['assignment_type_id'] in from_ids and other['assignment_type_id'] in to_ids
-                            and other_day == candidate_day + timedelta(days=1)):
-                        from_id, to_id, detail_start, detail_end = (
-                            (other['id'], shift['id'], other_start, end)
-                            if shift['assignment_type_id'] in to_ids
-                            else (shift['id'], other['id'], start, other_end))
-                        return {'code': 'FORBIDDEN_TRANSITION', 'rule_id': reported_rule_id(policy),
-                                'start': detail_start.isoformat(), 'end': detail_end.isoformat(),
-                                'detail': {'from_shift_id': from_id, 'to_shift_id': to_id}}
+                for i, j in forbidden_transition_pairs(rule, entries, ZoneInfo(zone), {shift['id']}, names):
+                    (earlier, _, detail_start, _), (later, _, _, detail_end) = entries[i], entries[j]
+                    return {'code': 'FORBIDDEN_TRANSITION', 'rule_id': reported_rule_id(policy),
+                            'start': detail_start.isoformat(), 'end': detail_end.isoformat(),
+                            'detail': {'from_shift_id': earlier['id'], 'to_shift_id': later['id']}}
         for policy in weekend_policies:
             if not policy_applies(index['fast'], policy, pid, shift, start, end):
                 continue
@@ -1653,7 +1654,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         person = source['people'][pid]
         prev = [d[3] for d in mine if d[3] <= start]
         nxt = [d[2] for d in mine if d[2] >= end]
-        candidate = {**slot, 'person_id': pid, 'fixed': False,
+        candidate = {**seat_of(pid),
                      'supervisor_person_id': replaced.get('supervisor_person_id') if retain_assignment and replaced else None,
                      'team_lead': bool(holds and holds['team_lead'] or retain_assignment and replaced and replaced.get('team_lead')),
                      'id': 'candidate-' + pid + ('-in-place' if holds else ''), 'shift_id': shift['id']}

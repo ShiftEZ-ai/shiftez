@@ -8130,6 +8130,9 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
    effect, stands under it, small and struck out. */
 .dialog.which-rule-dialog{max-width:960px}
 .person-day{container-type:inline-size;margin-top:var(--space-2)}
+.pd-severity>h2{margin:var(--space-4) 0 0;font-size:var(--text-sm);font-weight:700;color:var(--muted)}
+.pd-severity:first-of-type>h2{margin-top:0}
+.pd-severity>.pd-topic:first-of-type{border-top:0}
 .pd-topic{display:grid;grid-template-columns:136px minmax(0,1fr) auto;gap:var(--space-1) var(--space-4);padding:var(--space-3) 0;border-top:1px solid var(--line)}
 .pd-topic:first-child,.pd-gone+.pd-topic{border-top:0}
 .pd-topic h3{margin:0;padding-top:var(--space-1-5);font-size:var(--text-base);font-weight:600;line-height:1.4}

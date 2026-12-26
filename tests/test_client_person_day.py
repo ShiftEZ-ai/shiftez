@@ -213,7 +213,7 @@ const names={json.dumps(NAMES)},all=n=>[n,...[...(n.childNodes||[])].flatMap(all
 const seen=more=>{{const view=m.personDayView({{lines:{json.dumps(rows)},sessions:{json.dumps(sessions)}}},{{person:'me',name:(k,id)=>names[id]||id,open:()=>{{}},...more}});
   return [all(view).filter(n=>has(n,'pd-topic')).map(t=>all(t).find(n=>String(n.tagName).toUpperCase()==='H3').textContent),all(view).some(n=>has(n,'pd-sessions'))];}};
 console.log(JSON.stringify([seen({{}}),seen({{first:'min_rest',noSessions:true}})]));process.exit(0);
-""") == [[['This weekduties', 'Rest', 'Days in a row'], True], [['Rest', 'This weekduties', 'Days in a row'], False]]
+""") == [[['This week · duties', 'Rest', 'Days in a row'], True], [['Rest', 'This week · duties', 'Days in a row'], False]]
 
 
 def test_a_line_that_holds_with_any_of_its_numbers_holds_for_the_marks_of_the_open_rule(client_modules):

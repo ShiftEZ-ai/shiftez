@@ -45,8 +45,8 @@ export function weekMap(ctx:Context,desk:RulesDesk,shown:readonly ShownRule[]):H
   let holding:ReadonlyMap<string,ReadonlySet<number>>|null=null,asked='',unsettled='';
   const today=desk.list().data.day,weekday=(day:string)=>(new Date(day+'T00:00:00Z').getUTCDay()+6)%7,first=shiftDay(today,-((weekday(today)-weekOrder()[0]+7)%7));
   function ask(){const person=week.person;if(asked===person)return;asked=person;holding=null;unsettled='';
-    void get<{days:{day:string;lines:{line_id:string|null;state:string}[];incomplete:{name:string}[]}[]}>(`/api/policies/applies?person_id=${encodeURIComponent(person)}&day=${first}&days=7`).then(r=>{if(week.person!==person)return;
-      const held=new Map<string,Set<number>>();for(const d of r.days)for(const l of d.lines)if(l.line_id&&l.state!=='replaced')(held.get(l.line_id)||held.set(l.line_id,new Set()).get(l.line_id)!).add(weekday(d.day));
+    void get<{days:{day:string;lines:{line_id:string|null;state:string;lifted?:boolean}[];incomplete:{name:string}[]}[]}>(`/api/policies/applies?person_id=${encodeURIComponent(person)}&day=${first}&days=7`).then(r=>{if(week.person!==person)return;
+      const held=new Map<string,Set<number>>();for(const d of r.days)for(const l of d.lines)if(l.line_id&&l.state!=='replaced'&&!l.lifted)(held.get(l.line_id)||held.set(l.line_id,new Set()).get(l.line_id)!).add(weekday(d.day));
       holding=held;unsettled=openRulesWords([...new Set(r.days.flatMap(d=>d.incomplete.map(x=>x.name)))]);draw();}).catch(err=>{if(!sessionChanged(err)&&week.person===person)root.querySelector('.wr-week-side')?.replaceChildren(readFailed('the rules',err,()=>{asked='';ask();}));});}
   const reaches=(l:RuleLine)=>week.lens==='clinic'?holdsAt(l.where,{service_ids:week.clinic}):!!holding?.has(l.id);
   /** The days on which any of these lines holds for the person, when it is not every day. */

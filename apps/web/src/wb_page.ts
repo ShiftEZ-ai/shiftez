@@ -1,6 +1,6 @@
 /** The open view of the new Schedule's tabs and the page's own state, kept as one. The page's renderers, menus and saves
  *  read and change its state as they always did; before each draw whichever side changed is carried to the other. */
-import {canonical,extraOf,fromSaved,toSaved,type ScheduleView} from './wb_view.js';
+import {canonical,extraOf,fromSaved,ownLayout,toSaved,type ScheduleView} from './wb_view.js';
 import {collapsed} from './planner_week.js';
 import type {ViewStore} from './wb_store.js';
 import {unhide} from './wb_tabs.js';
@@ -82,11 +82,13 @@ export class PageView{
     if(this.#paper)return;
     const now=canonical(this.#page.read());if(!this.#read||now===this.#read)return;
     const before=fromSaved('schedule',JSON.parse(this.#read) as Definition),after=fromSaved('schedule',JSON.parse(now) as Definition),next=carry(this.view,before,after);
-    // An address or a link that asks for another layout opens the tab that has it, and leaves the one open as it is.
-    const tab=next.layout!==this.view.layout?this.#store.find(v=>v.layout===next.layout):'';
+    // An address or a link that asks for another layout opens the tab that was saved with it, or one that shows it now,
+    // and leaves the one open as it is. A tab turned to another layout since goes back to its own.
+    const has=(v:ScheduleView)=>v.layout===next.layout,tab=has(this.view)?'':this.#store.find(has,true)||this.#store.find(has);
     if(tab){this.#busy=true;
       // What the link shows beside the layout (a comparison with another draft, only one's own duties) comes along.
-      try{this.#store.open(tab);const view=carry(this.view,{...before,layout:after.layout},after);this.#store.change(v=>{v.layers=view.layers;if(link)v.filter=after.filter;},{showing:true});}finally{this.#busy=false;}
+      try{this.#store.open(tab);const view=carry(this.view,{...before,layout:after.layout},after);
+        this.#store.change(v=>{if(!has(v))ownLayout(v,this.#store.saved);v.layers=view.layers;if(link)v.filter=after.filter;},{showing:true});}finally{this.#busy=false;}
       this.#show(false);return;}
     // A group opened or closed by hand changes nothing the view decides: a locked one allows it.
     const showing=link||canonical({...next,flipped:this.view.flipped})===canonical(this.view);

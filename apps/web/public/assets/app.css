@@ -937,6 +937,11 @@ html:has(dialog:modal:not(.login-resume)){background:var(--bg-dimmed)}
 .run-metrics>div{min-width:80px}
 .run-phases{font-size:var(--text-xs);margin:calc(-1 * var(--space-1-5)) 0 var(--space-3)}
 .quota-head{display:inline-block;margin-right:var(--space-0-5);vertical-align:middle}.quota-head+.icon-button{vertical-align:middle}
+/* An answer and its "?" (Insights): the words wrap beside the button, which never goes onto a line of its own, where the pull
+   below would lay it over the words above; a badge goes under them. The line is as high as the button, less the gaps around it. */
+:is(.fx-verdict-words,.fx-answer):has(>[data-help])>strong{max-width:calc(100% - 22px - max(26px,var(--target,0px)) - 2*var(--space-2))}
+:is(.fx-verdict-words,.fx-answer)>.icon-button[data-help]{flex:none;align-self:center;margin-block:calc(-1 * var(--space-1))}
+.fx-verdict-words>.badge{order:1}
 /* A help button inside running text keeps its full target but adds no height to its line. */
 p>.icon-button[data-help]{vertical-align:middle;margin-block:calc(-1 * var(--space-3))}
 .run-metrics strong{display:block;color:var(--ink);font-size:var(--text-lg);font-weight:600;margin-top:var(--space-0-5)}
@@ -4345,7 +4350,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 /* Phone (I-27): full-width name on line 1 (no mid-name cut), bar with value, expected and status on line 2;
    the status says its icon and signed gap (its words stay in the row's name) */
 @media (max-width:720px){
-  .fx-loads{grid-template-columns:minmax(0,1fr) max-content max-content}.fx-loads.with-days{grid-template-columns:minmax(0,1fr) max-content max-content max-content}.fx-load{min-height:44px;row-gap:var(--space-1)}.fx-load-heads>.fx-track-head{display:none}.fx-load .fx-track{grid-column:1/-1;order:1}.fx-verdict .fx-verdict-words{font-size:var(--text-xl)}.fx-verdict-words>.badge{order:1}.fx-own{min-height:44px}
+  .fx-loads{grid-template-columns:minmax(0,1fr) max-content max-content}.fx-loads.with-days{grid-template-columns:minmax(0,1fr) max-content max-content max-content}.fx-load{min-height:44px;row-gap:var(--space-1)}.fx-load-heads>.fx-track-head{display:none}.fx-load .fx-track{grid-column:1/-1;order:1}.fx-verdict .fx-verdict-words{font-size:var(--text-xl)}.fx-own{min-height:44px}
   .fx-dhead,.fx-drow{grid-template-columns:minmax(0,1fr) 5.75em 5.75em 4.5em;gap:var(--space-1) var(--space-1-5)}
   .fx-dhead span:nth-child(2){display:none}
   .fx-drow{min-height:44px;padding-block:var(--space-1-5);grid-template-areas:"name name name name" "track val exp status"}

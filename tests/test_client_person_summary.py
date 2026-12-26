@@ -77,3 +77,16 @@ def test_leave_says_its_first_and_last_day_nearest_first(client_modules):
     got = summary(client_modules, f"m.awayLines({{...card,availability:{{availability:{json.dumps(rows)}}}}},'UTC',Date.parse('2026-12-24T09:00:00Z'))")
     assert [x['label'] for x in got] == ['Annual leave', 'Course']
     assert '–' not in got[0]['dates'] and '–' in got[1]['dates']
+
+
+def test_the_hover_and_the_opened_card_share_one_answer_until_something_changes(client_modules):
+    """The real personCard and the hover's read: one request, also while it is on its way; a live change asks again, news in the Inbox does not."""
+    got = summary(client_modules, f"""await (async()=>{{
+  const api=await import({json.dumps((client_modules / 'api.js').as_uri())}),pc=await import({json.dumps((client_modules / 'person_card.js').as_uri())}),out=[];
+  globalThis.fetch=async path=>{{asked.push(String(path));return new Response(JSON.stringify(card),{{status:200}});}};
+  const c=ctx(lists);c.me.roles=['staff'];const settle=()=>new Promise(r=>setTimeout(r,30)),open=async()=>{{pc.personCard(c,lists.people[0]);await settle();out.push(asked.length);}};
+  const resting=m.cardRead('p1',true);await open();await resting;await open();
+  api.forgetReads(new Set(['inbox']));await open();
+  api.forgetReads(new Set(['catalogue']));await open();await open();
+  return {{out,paths:[...new Set(asked)]}};}})()""")
+    assert got == {'out': [1, 1, 1, 2, 2], 'paths': ['/api/people/p1/card?partial=true']}

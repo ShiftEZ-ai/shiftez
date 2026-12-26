@@ -102,6 +102,8 @@ def replaced_participants(participants, replacements, *, redirect_supervision=Tr
         if redirect_supervision is True or (callable(redirect_supervision)
                                             and redirect_supervision(participant, old, new)):
             people[old] = new
+    # A typed reason was given for one person: the next one on this place starts without it.
     return [{**p, 'person_id': replacements.get(p['id'], p['person_id']),
-             'supervisor_person_id': people.get(p.get('supervisor_person_id'), p.get('supervisor_person_id'))}
+             'supervisor_person_id': people.get(p.get('supervisor_person_id'), p.get('supervisor_person_id')),
+             **({'override_reason': None} if replacements.get(p['id'], p['person_id']) != p['person_id'] else {})}
             for p in participants]

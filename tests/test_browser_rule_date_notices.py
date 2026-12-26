@@ -165,6 +165,7 @@ def test_a_rule_the_rules_page_no_longer_lists_is_explained_when_a_rota_opens_it
 
 
 @pytest.mark.parametrize('check', ['could_improve', 'none'])
+@pytest.mark.both_looks
 def test_a_published_rota_never_says_all_clear_beside_it(browser, live_server, h, store, check):
     flag(h, legacy=False)
     if check == 'could_improve':

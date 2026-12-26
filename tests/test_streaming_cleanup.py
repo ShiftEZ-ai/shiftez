@@ -1,5 +1,6 @@
 """Interrupted streaming must release generator-owned transactions before returning."""
 import asyncio
+import logging
 from threading import Event
 
 import anyio
@@ -135,6 +136,32 @@ def test_stream_accepts_async_iterators_without_a_close_method():
             {"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send)
 
     anyio.run(run)
+
+
+def test_stream_failure_is_logged_without_exception_text(caplog):
+    def rows():
+        yield "first"
+        raise ValueError("SYNTHETIC-PRIVATE-INPUT")
+
+    async def run():
+        response = ClosingStreamingResponse(rows())
+
+        async def receive():
+            return {"type": "http.disconnect"}
+
+        async def send(_message):
+            pass
+
+        with pytest.raises(ValueError, match="SYNTHETIC-PRIVATE-INPUT"):
+            await response({"type": "http", "asgi": {"spec_version": "2.4"},
+                            "state": {"correlation_id": "stream-correlation"}}, receive, send)
+
+    with caplog.at_level(logging.ERROR, logger="rota.api"):
+        anyio.run(run)
+    records = [record for record in caplog.records if record.message == "response_stream_failed"]
+    assert len(records) == 1
+    assert records[0].correlation_id == "stream-correlation"
+    assert records[0].error_code == "ValueError"
 
 
 @pytest.mark.postgres

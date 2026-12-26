@@ -10,7 +10,7 @@ from datetime import date, timedelta
 from operator import itemgetter
 from typing import Literal, NamedTuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-from sqlalchemy import Date, DateTime, and_, false, func, or_, select, true, tuple_
+from sqlalchemy import Date, DateTime, Text, and_, cast, false, func, or_, select, true, tuple_
 from sqlalchemy.engine import Row, RowMapping
 from sqlalchemy.orm import defer, object_session
 from . import models as m
@@ -326,6 +326,11 @@ def publication_score_baseline(db, workspace, rows=None, own_publication=None):
 
 
 _SHIFT_COLUMNS = tuple(getattr(m.Shift, key) for key in m.Shift.__mapper__.column_attrs.keys())
+# Published checks never write their session rows. Decode repeated issued duty types and series once per distinct
+# stored value while leaving the normal reader's independent containers intact.
+SHARED_SESSION_JSON = ('type_snapshot', 'series_snapshot')
+_SHARED_SHIFT_COLUMNS = tuple(cast(column, Text).label(column.key) if column.key in SHARED_SESSION_JSON else column
+                              for column in _SHIFT_COLUMNS)
 _SHIFT_DATE_KEYS = tuple(attr.key for attr in m.Shift.__mapper__.column_attrs
                          if isinstance(attr.columns[0].type, (Date, DateTime)))
 
@@ -334,10 +339,10 @@ def _has_pending_shift_edits(db):
     return any(isinstance(obj, (m.Shift, m.Assignment, m.ShiftService)) for obj in (*db.new, *db.dirty, *db.deleted))
 
 
-def workspace_shifts(db, workspace_id: str, *, window=None, shift_ids=None) -> list[dict]:
+def workspace_shifts(db, workspace_id: str, *, window=None, shift_ids=None, shared=False) -> list[dict]:
     """Every session with its clinics and people, acquired in bounded batches."""
     use_core = db.autoflush or not _has_pending_shift_edits(db)
-    query = select(*_SHIFT_COLUMNS) if use_core else select(m.Shift)
+    query = select(*(_SHARED_SHIFT_COLUMNS if shared else _SHIFT_COLUMNS)) if use_core else select(m.Shift)
     query = query.where(m.Shift.workspace_id == workspace_id)
     if window is not None:
         lo, hi = window
@@ -349,10 +354,12 @@ def workspace_shifts(db, workspace_id: str, *, window=None, shift_ids=None) -> l
     return shift_records(db, rows)
 
 
-def full_shifts(db, workspace_id):
+def full_shifts(db, workspace_id, *, shared=False):
+    """Every session, optionally sharing decoded duty-type and series JSON for an immutable read."""
     shift = m.Shift
     # Mapped columns retain workspace visibility criteria without creating Shift instances.
-    rows = db.execute(select(*_SHIFT_COLUMNS).where(shift.workspace_id == workspace_id)
+    columns = _SHARED_SHIFT_COLUMNS if shared else _SHIFT_COLUMNS
+    rows = db.execute(select(*columns).where(shift.workspace_id == workspace_id)
                       .order_by(shift.start, shift.id)).mappings()
     return shift_records(db, rows)
 
@@ -376,10 +383,16 @@ def shift_records(db, rows, *, include_participants=True) -> list[dict]:
     for assignments in people.values():
         assignments.sort(key=by_person)
     result = []
+    decoded = {}
     for row, sid in zip(rows, ids):
         if isinstance(row, (Row, RowMapping)):
             # Selected columns already own their decoded JSON. Format only the typed dates.
             shift = dict(row._mapping if isinstance(row, Row) else row)
+            for key in SHARED_SESSION_JSON:
+                if isinstance(stored := shift.get(key), str):
+                    if stored not in decoded:
+                        decoded[stored] = json.loads(stored)
+                    shift[key] = decoded[stored]
             for key in _SHIFT_DATE_KEYS:
                 if (value := shift.get(key)) is not None and isinstance(value, date):
                     shift[key] = json_default(value)
@@ -2333,11 +2346,12 @@ def _checked_place_capacity(shifts, captured, live, issued):
     return {'duties': duties, 'limits': limits}
 
 
-def _own_snapshot_shifts(db, workspace, *, window=None):
+def _own_snapshot_shifts(db, workspace, *, window=None, shared=False):
     if window is not None:
-        return workspace_shifts(db, workspace.id, window=window)
+        return workspace_shifts(db, workspace.id, window=window, shared=shared)
     edited = db.info.get('_prepared_shift_edit')
-    return edited[1] if edited is not None and edited[0] == workspace.id else workspace_shifts(db, workspace.id)
+    return edited[1] if edited is not None and edited[0] == workspace.id else workspace_shifts(
+        db, workspace.id, shared=shared)
 
 
 def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides: list[dict] | None = None, *, wish_debt_cap: float | None = None,
@@ -2446,7 +2460,10 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
     from .services.schedule import in_force_shifts
     from packages.contracts.schemas import GenerationOptions
     scoring = GenerationOptions.model_validate(department_settings.get('generation_defaults') or {}).scoring
-    own = own_shifts if own_shifts is not None else _own_snapshot_shifts(db, workspace, window=coverage_window)
+    share_session_json = (workspace.status == 'published' and own_shifts is None and coverage_window is None
+                          and _edit_sources is None)
+    own = own_shifts if own_shifts is not None else _own_snapshot_shifts(
+        db, workspace, window=coverage_window, shared=share_session_json)
     if own_publication is not None and own_publication.effective_until:
         # A published rota partly replaced by a later one: only the days it is still in force.
         own = in_force_shifts(own_publication, own, org.timezone)

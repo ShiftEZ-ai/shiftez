@@ -9,7 +9,7 @@ from sqlalchemy import event, select
 
 from apps.api import models as m
 from apps.api.db import transaction
-from apps.api.snapshots import shift_record, workspace_shifts
+from apps.api.snapshots import full_shifts, shift_record, workspace_shifts
 from tests.test_backend_scale import scale_department
 
 
@@ -62,6 +62,21 @@ def test_workspace_shifts_batch_reads_without_constructing_assignments(request, 
         rows = db.scalars(select(m.Shift).where(m.Shift.workspace_id == workspace['id'])
                           .order_by(m.Shift.start, m.Shift.id))
         assert shifts == [shift_record(db, row) for row in rows]
+
+
+@pytest.mark.parametrize('fixture', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+def test_shared_shift_read_decodes_repeated_session_json_once(request, fixture):
+    h = request.getfixturevalue(fixture)
+    workspace = h.shift(h.workspace(), people=[])['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T12:00:00Z', end='2026-10-05T13:00:00Z', people=[])['workspace']
+    with transaction(h.app.state.engine) as db:
+        shared = full_shifts(db, workspace['id'], shared=True)
+        ordinary = workspace_shifts(db, workspace['id'])
+
+    assert shared == ordinary
+    assert len({id(row['type_snapshot']) for row in shared}) == 1
+    assert len({id(row['series_snapshot']) for row in shared}) == 1
+    assert len({id(row['type_snapshot']) for row in ordinary}) == len(ordinary)
 
 
 def test_department_scale_shift_links_use_the_workspace_in_both_arms(scale_harness):

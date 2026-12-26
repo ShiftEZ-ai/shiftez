@@ -10,7 +10,7 @@ from sqlalchemy import event
 from apps.api import models as m
 from apps.api.auth import Actor
 from apps.api.db import transaction
-from apps.api.services.person_workload import _limits, _totals, read
+from apps.api.services.person_workload import _limits, _rota_display_end, _totals, read
 from packages.contracts.schemas import PERMISSIONS, ROLE_NAMES
 from packages.domain.quotas import METRIC_VERSION as QUOTA_METRIC_VERSION
 from packages.domain.time import aware, local_midnight
@@ -85,6 +85,48 @@ def test_workload_uses_effective_until_for_replaced_rotas(h):
     result = periods(h.get('coordinator', endpoint(person)))
     assert result['this_month']['totals']['duties'] == 2  # October 4 + 9; October 8 is no longer in force.
     assert result['this_rota']['ends_on'] == '2026-10-07'
+
+
+def test_workload_rota_period_reaches_the_limit_window_of_an_overnight_duty(h):
+    person = h.seed['people'][0]
+    workspace = h.workspace('Synthetic Sunday night', '2026-10-04', '2026-10-13')
+    workspace = h.shift(workspace, '2026-10-11T22:00:00+02:00', '2026-10-12T06:00:00+02:00',
+                        people=[person])['workspace']
+    h.publish(workspace)
+    h.policy({'kind': 'max_hours', 'hours': 4}, {'person_id': person}, severity='advisory')
+
+    rota = periods(h.get('coordinator', endpoint(person)))['this_rota']
+
+    assert rota['starts_on'] == '2026-10-04'
+    assert rota['ends_on'] == '2026-10-18'
+
+
+def test_workload_rota_period_reaches_the_month_quota_of_an_overnight_duty(h):
+    person = h.seed['people'][0]
+    workspace = h.workspace('Synthetic Sunday night quota', '2026-10-04', '2026-10-13')
+    workspace = h.shift(workspace, '2026-10-11T22:00:00+02:00', '2026-10-12T06:00:00+02:00',
+                        people=[person])['workspace']
+    h.publish(workspace)
+    h.policy({'kind': 'block_quota', 'starts_on': '2026-10-01', 'ends_on': '2026-11-01',
+              'metric': 'duties', 'comparison': 'target', 'amount': 1}, {'person_id': person}, severity='advisory')
+
+    rota = periods(h.get('coordinator', endpoint(person)))['this_rota']
+
+    assert rota['ends_on'] == '2026-11-01'
+    assert any(row['starts_on'] == '2026-10-01' and row['ends_on'] == '2026-11-01'
+               for row in rota['quotas'])
+
+
+def test_rota_display_end_includes_a_quota_window_reached_by_an_overnight_duty():
+    person = 'synthetic-person'
+    data = {'organisation': {'timezone': 'Etc/GMT-2', 'week_start': 6}, 'policies': []}
+    shifts = [{'start': '2026-10-11T22:00:00+02:00', 'end': '2026-10-12T06:00:00+02:00',
+               'participants': [{'person_id': person, 'start': '2026-10-11T22:00:00+02:00',
+                                 'end': '2026-10-12T06:00:00+02:00'}]}]
+
+    assert _rota_display_end(data, person, date(2026, 10, 4), date(2026, 10, 12), shifts,
+                             [(local_midnight(date(2026, 10, 1), 'Etc/GMT-2'),
+                               local_midnight(date(2026, 11, 1), 'Etc/GMT-2'))]) == date(2026, 11, 1)
 
 
 def test_workload_compares_exact_quota_bounds_and_dated_person_line_limits(h):

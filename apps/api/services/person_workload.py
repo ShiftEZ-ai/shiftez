@@ -285,6 +285,56 @@ def _limits(data, person_id, first, last):
     return result
 
 
+def _rota_display_end(data, person_id, first, last, shifts, quota_windows=()):
+    """Extend a rota display to a workload window reached by one of its duties.
+
+    A reserved duty on the rota's final local day can reach the next calendar
+    period.  The check already includes that window.  This helper only chooses
+    the visible end of the rota card and does not add any work or alter the
+    period used by rule evaluation.
+    """
+    zone = data['organisation']['timezone']
+    boundary = local_midnight(last, zone)
+    final_day = local_midnight(last - timedelta(days=1), zone)
+    entries = [(shift, participant, aware(participant['start']), aware(participant['end']))
+               for shift in shifts if not inactive(shift)
+               for participant in shift['participants']
+               if participant['person_id'] == person_id and aware(participant['start']) < boundary
+               and aware(participant['end']) > final_day]
+    if not entries:
+        return last
+    display = boundary
+    duty_end = max(end for _, _, _, end in entries)
+    weekend_defaults = ConsecutiveWeekends(kind='max_consecutive_weekends')
+    for window_start, window_end in quota_windows:
+        if window_start < duty_end and window_end > display:
+            display = window_end
+    policies = active_rules(data['policies'], context=data)
+    for policy in policies:
+        rule = policy['definition']['rule']
+        if (rule['kind'] == 'max_consecutive_weekends' or rule.get('metric') == 'weekends') and any(
+                _applies_during(data, policy, person_id, start, end)
+                for _, _, start, end in entries):
+            weekend = {'weekend_start': rule.get('weekend_start', weekend_defaults.weekend_start),
+                       'weekend_days': rule.get('weekend_days', weekend_defaults.weekend_days)}
+            for _, participant, _, _ in entries:
+                for weekend_start in participant_weekends(participant, zone, weekend):
+                    weekend_end = local_midnight(weekend_start + timedelta(days=weekend['weekend_days']), zone)
+                    display = max(display, weekend_end)
+        if rule['kind'] not in {'max_hours', 'max_duties'}:
+            continue
+        if not any(_applies_during(data, policy, person_id, start, end)
+                   for _, _, start, end in entries):
+            continue
+        selected, _ = workload_selected(data, policy, person_id, entries)
+        for _, _, start, end in selected:
+            for window_start, window_end in workload_windows(
+                    start, end, rule, zone, data['organisation']['week_start']):
+                if window_start < end and window_end > display:
+                    display = window_end
+    return display.astimezone(ZoneInfo(zone)).date()
+
+
 def read(db, actor, person_id, on: date | None = None, workspace_id=None):
     viewer(actor)
     require_person(db, actor, person_id, READERS)
@@ -323,12 +373,15 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None):
                                        for p in data['policies']) if q is not None]
     bounds = [(local_midnight(first - timedelta(days=32), organisation.timezone),
                local_midnight(last + timedelta(days=32), organisation.timezone))]
+    quota_windows = set()
     for key, start, end in periods:
         if chosen and key == 'this_rota':
             continue
         for policy in applicable_policies(_period_data({**data, 'policies': current_policies}, start, end)):
             try:
-                bounds.append(quota_context_bounds(policy, organisation.timezone))
+                quota_window = quota_context_bounds(policy, organisation.timezone)
+                bounds.append(quota_window)
+                quota_windows.add(quota_window)
             except ValueError:
                 pass  # The quota evaluator returns an explicit incomplete result for an ambiguous boundary.
     start, end = min(a for a, _ in bounds), max(b for _, b in bounds)
@@ -354,6 +407,15 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None):
         planned_intervals.append((chosen.starts_on.isoformat(), chosen.ends_on.isoformat()))
         own_shifts = workspace_shifts(db, chosen.id)
         shifts.extend(project_series_shifts(db, chosen, own_shifts))
+    if workspace and not chosen:
+        display_end = _rota_display_end(data, person_id, workspace.starts_on, until(rota), shifts, quota_windows)
+        if display_end > until(rota):
+            periods = [(key, start, display_end if key == 'this_rota' else end)
+                       for key, start, end in periods]
+    elif chosen:
+        display_end = _rota_display_end(data, person_id, chosen.starts_on, chosen.ends_on, shifts, quota_windows)
+        periods = [(key, start, display_end if key == 'this_rota' else end)
+                   for key, start, end in periods]
     # Quota and limit windows can extend beyond the displayed periods, including edge duties' full envelopes.
     data.update(period_records(db, actor.department_id, *overlap_dates(start, end, organisation.timezone)))
     data.update(shifts=shifts, focus_ids=[s['id'] for s in shifts], quota_subjects={person_id},

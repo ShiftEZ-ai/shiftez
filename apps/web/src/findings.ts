@@ -194,7 +194,7 @@ const REASON_CODE_WORDS:Readonly<Record<string,string>>={
   SUPERVISOR_CAPACITY:'would exceed supervision capacity',SUPERVISOR_SCOPED_CAPACITY:'would exceed supervision capacity for a group',
   EXTERNAL_CLASSIFICATION_UNKNOWN:'needs external duty classification',SUPERVISION_UNAVAILABLE:'no eligible supervisor',
   DUTY_NOT_EDITABLE:'session outside this run',OUTSIDE_GENERATION_POPULATION:'outside the selected group',
-  USUAL_ASSIGNEES_FIXED:'session keeps its usual assignees',
+  USUAL_ASSIGNEES_FIXED:'session keeps its usual assignees',ELIGIBILITY_ENDED:'clinic eligibility ended',
 };
 export const reasonText=(r:{kind?:string;code?:string;rule?:string|null})=>
   (REASON_CODE_WORDS[r.code||'']||REASON_WORDS[r.kind||'']||REASON_WORDS.RULE)+(r.rule&&r.kind!=='LEAVE'?` (${r.rule})`:'');

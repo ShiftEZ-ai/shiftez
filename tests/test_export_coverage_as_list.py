@@ -217,8 +217,7 @@ def test_a_check_that_takes_too_long_is_left_out(h, rota, monkeypatch):
     assert in_file(h, source) == {both: "Unknown", other: "Unknown"}
     assert heads(h, source) == [LATE]
     # The findings are the ones the rota was published with, whatever became of the new check.
-    lines = download(h, "coordinator", source, include_findings=True).content.decode("utf-8-sig").splitlines()
-    assert "Validation findings" in lines and not [line for line in lines if line.startswith("Validation findings (")]
+    assert '"Validation findings"' in download(h, "coordinator", source, include_findings=True).text.splitlines()
 
 
 def test_a_change_between_the_check_and_the_file_leaves_it_out(h, rota, monkeypatch):

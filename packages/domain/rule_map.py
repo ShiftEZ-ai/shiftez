@@ -1230,11 +1230,17 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
     # facts of its own.  Without these cuts a person is tested against the
     # replacement for the whole displayed period and disappears from the
     # broader rule's reach outside that replacement's dates.
+    asked_policy_ids = {copy['id'] for copy in counted}
+    replacing_policy_ids = {
+        copy['id']
+        for copy in data.get('policies', ())
+        if any(override in asked_policy_ids for override in copy.get('definition', {}).get('overrides', ()))
+    }
     policy_boundaries = {
         local_midnight(str(copy[field]), zone)
         for copy in data.get('policies', ())
         for field in ('starts_on', 'ends_on')
-        if copy.get(field)
+        if copy.get(field) and copy.get('id') in replacing_policy_ids
     }
     for copy in counted:
         if not within_dates(copy, a, b, zone):

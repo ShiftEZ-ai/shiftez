@@ -3,9 +3,9 @@
  * The numbers each kind has come from the server (RULE_NUMBERS, generated); who matches is never decided here. */
 import {probeValidity,formatDay,el,icon,plural,formatDate,badge,field,select,button,iconButton,armed,announce,compact,WEEKDAYS,weekOrder,avatar,departmentToday,statusLabel,statusTone,type Tone} from './dom.js';
 import {dateRange,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
-import {RULE_CATALOGUE_V2,RULE_NUMBERS,STRENGTH_LABELS} from './generated.js';
+import {RULE_CATALOGUE_V2,RULE_NUMBERS,STRENGTH_LABELS,type Condition,type Conditions} from './generated.js';
 import {quotaUnits} from './quotas.js';
-import {SESSION_FIELDS,RULE_FIELDS,scopeAsConditions,conditionsText,conditionsSummary} from './conditions.js';
+import {SESSION_FIELDS,RULE_FIELDS,scopeAsConditions,conditionsText,conditionsSummary,negativeOp} from './conditions.js';
 import type {Row} from './types.js';
 import type {PersonAmount} from './generated.js';
 import {bindsNote,type MapRule} from './planner_rules.js';
@@ -234,16 +234,17 @@ function simpleScope(scope:Row):Map<string,string[]>|null{
   const tree=scopeAsConditions(scope||{}),out=new Map<string,string[]>();
   if(!tree)return out;
   if(tree.match==='any'&&tree.conditions.length>1)return null;
-  for(const c of tree.conditions){if('conditions' in c||c.op==='none'||c.value!=null||c.op==='empty'||c.op==='not_empty')return null;out.set(c.field,[...(out.get(c.field)||[]),...c.values]);}
+  for(const c of tree.conditions){if('conditions' in c||negativeOp(c.op)||c.value!=null||c.op==='empty'||c.op==='not_empty')return null;out.set(c.field,[...(out.get(c.field)||[]),...c.values]);}
   return out;
 }
 /** Keep people and session predicates separate when a scope needs its full condition wording. */
 function conditionPart(tree:Conditions, keep:(field:string)=>boolean):Conditions|null{
-  const conditions=tree.conditions.flatMap(c=>{
-    if(!('conditions' in c))return keep(c.field)?[c]:[];
+  const conditions:(Condition|Conditions)[]=[];
+  for(const c of tree.conditions){
+    if(!('conditions' in c)){if(keep(c.field))conditions.push(c);continue;}
     const nested=conditionPart(c,keep);
-    return nested?.conditions.length?[{...nested}]:[];
-  });
+    if(nested?.conditions.length)conditions.push(nested);
+  }
   return conditions.length?{match:tree.match,conditions}:null;
 }
 /** One value in words. A tag is stored by its id (older rules: by its name) and has no record kind of its own. */
@@ -264,9 +265,9 @@ const few=(xs:string[],all=false)=>xs.length<3?xs.join(' & '):all?`${xs.slice(0,
 /** Who and where a rule's scope names, for its sentence: "people with rank R1 & R2", any other limit on people in
  *  brackets ("people (Cardiology)"), never a bare "people" for a rule about some of them; and its duty types, clinics or
  *  locations ("on Day shift at Physical UCC & Virtual UCC"). `short`: more than two names are counted. */
-function scopeWords(scope:Row|undefined,name:Name,short=false):{who:(n:unknown)=>string;where:string}{
+function scopeWords(scope:Row|undefined,name:Name,short=false):{who:(n:unknown)=>string;where:string;complex:boolean}{
   const tree=scope?scopeAsConditions(scope):null,parts=scope?simpleScope(scope):null,person=(n:unknown)=>Number(n)===1?'person':'people';
-  if(!tree)return {who:person,where:''};
+  if(!tree)return {who:person,where:'',complex:false};
   const of=(f:string)=>names(name,f,parts?.get(f)||[]);
   // Conditions too complex for one place phrase are told whole; else only those about people.
   const about=parts?tree.conditions.filter(c=>'conditions' in c||PERSON(c.field)):conditionPart(tree,PERSON)?.conditions||[];
@@ -278,7 +279,8 @@ function scopeWords(scope:Row|undefined,name:Name,short=false):{who:(n:unknown)=
   const types=of('assignment_type_ids'),clinics=of('service_ids'),places=of('location_ids');
   const complexWhere=session?`where ${conditionsText(session,(f,v)=>valueName(name,f,v))}`:'';
   return {who:n=>person(n)+who,
-    where:complexWhere||[types.length?`on ${few(types,!short)}`:'',clinics.length?`at ${few(clinics,!short)}`:places.length?`in ${few(places,!short)}`:''].filter(Boolean).join(' ')};
+    where:complexWhere||[types.length?`on ${few(types,!short)}`:'',clinics.length?`at ${few(clinics,!short)}`:places.length?`in ${few(places,!short)}`:''].filter(Boolean).join(' '),
+    complex:!parts};
 }
 /** Where and on which days a rule's scope counts, short ("at Pediatrics & Virtual · Thu, Fri"); '' for everywhere, every day. */
 export function whereWhen(scope:Row|undefined,name:Name):string{
@@ -303,7 +305,7 @@ const WHERE_IN_SENTENCE=['minimum_cover','maximum_participants','restriction','a
  *  ("1–2") when lines differ. How it counts in detail is in ruleDetails. `definition` gives the scope and the lines.
  *  Every name is told; `short` only where the whole list stands beside it (the Rules row's Who column). */
 export function ruleSentence(rule:Row,definition:Row|undefined,name:Name,short=false):string{
-  const {who,where}=scopeWords(definition?.scope,name,short),at=where?' '+where:'';
+  const {who,where,complex}=scopeWords(definition?.scope,name,short),at=!complex&&where?' '+where:'',sentenceWho=complex?(n:unknown)=>`${Number(n)===1?'person':'people'} with exceptions`:who;
   const types=(ids:string[]=[])=>few(ids.map(id=>name('assignment_types',id)));
   const ranks=(ids:string[]=[])=>ids.map(id=>name('categories',id)).join(', ');
   switch(rule.kind){
@@ -315,19 +317,20 @@ export function ruleSentence(rule:Row,definition:Row|undefined,name:Name,short=f
     case 'max_consecutive_duty_days':{const on=rule.assignment_type_ids?.length?types(rule.assignment_type_ids):'';
       return isZero(rule.maximum)?`No ${on?`${on} duties`:'duties'}.`:`At most ${plural(rule.maximum,'day')} in a row${on?` on ${on}`:''}.`;}
     case 'max_consecutive_weekends':return isZero(rule.maximum)?'No weekends worked.':`At most ${plural(rule.maximum,'weekend')} in a row.`;
-    case 'minimum_cover':return `At least ${rule.minimum} ${who(rule.minimum)}${where?at+(rule.aggregation==='service_group'?' together':''):' per session'}.`;
+    case 'minimum_cover':return `At least ${rule.minimum} ${sentenceWho(rule.minimum)}${where&&!complex?at+(rule.aggregation==='service_group'?' together':''):' per session'}.`;
     case 'maximum_participants':{const per=rule.aggregation==='service'?'per clinic at a time':'per session';
-      return isZero(rule.maximum)?`${rule.overflow_maximum?'Normally no':'No'} ${who(0)}${at} ${per}.`:`${rule.overflow_maximum?'Normally at most':'At most'} ${rule.maximum} ${who(rule.maximum)}${at} ${per}.`;}
+      return isZero(rule.maximum)?`${rule.overflow_maximum?'Normally no':'No'} ${sentenceWho(0)}${at} ${per}.`:`${rule.overflow_maximum?'Normally at most':'At most'} ${rule.maximum} ${sentenceWho(rule.maximum)}${at} ${per}.`;}
     case 'supervision_limit':return rule.mode==='allowed_ranks'?`Supervisors supervise only ${ranks(rule.trainee_category_ids)||'no ranks'}.`
       :isZero(rule.maximum)?`${rule.overflow_maximum?'Normally no':'No'} trainees per supervisor${rule.trainee_category_ids?.length?` (${ranks(rule.trainee_category_ids)})`:''}.`
       :`${rule.overflow_maximum?'Normally at most':'At most'} ${plural(rule.maximum,'trainee')} per supervisor${rule.trainee_category_ids?.length?` (${ranks(rule.trainee_category_ids)})`:''}.`;
     case 'team_lead_requirement':{const scope=rule.count_scope==='concurrent_duties'?' across these duties together':'';
-      if(isZeroMax(rule.minimum,rule.maximum))return `No team leads${at}${scope}.`;
-      if(rule.minimum!=null&&rule.maximum!=null&&rule.minimum===rule.maximum)return `${plural(rule.maximum,'team lead')}${at}${scope}.`;
-      if(rule.minimum!=null&&rule.maximum!=null)return `Between ${rule.minimum} and ${plural(rule.maximum,'team lead')}${at}${scope}.`;
-      if(rule.minimum!=null)return `At least ${plural(rule.minimum,'team lead')}${at}${scope}.`;
-      if(rule.maximum!=null)return `At most ${plural(rule.maximum,'team lead')}${at}${scope}.`;
-      return `Team lead requirement${at}${scope}.`;}
+      const exception=complex?' with exceptions':'';
+      if(isZeroMax(rule.minimum,rule.maximum))return `No team leads${at}${scope}${exception}.`;
+      if(rule.minimum!=null&&rule.maximum!=null&&rule.minimum===rule.maximum)return `${plural(rule.maximum,'team lead')}${at}${scope}${exception}.`;
+      if(rule.minimum!=null&&rule.maximum!=null)return `Between ${rule.minimum} and ${plural(rule.maximum,'team lead')}${at}${scope}${exception}.`;
+      if(rule.minimum!=null)return `At least ${plural(rule.minimum,'team lead')}${at}${scope}${exception}.`;
+      if(rule.maximum!=null)return `At most ${plural(rule.maximum,'team lead')}${at}${scope}${exception}.`;
+      return `Team lead requirement${at}${scope}${exception}.`;}
     case 'spread_evenly':{
       const weekly=RULE_CATALOGUE_V2.find(entry=>entry.id==='spread_evenly')?.setting_option_labels?.within?.calendar_week;
       const period=rule.within==='calendar_week'&&weekly?weekly.toLowerCase():'per session';
@@ -337,7 +340,7 @@ export function ruleSentence(rule:Row,definition:Row|undefined,name:Name,short=f
       return `At least ${plural(rule.minimum_pairings,'pairing')} with ${who} every ${plural(rule.period_days,'day')}.`;}
     case 'handover_overlap':return `At least ${plural(rule.minutes,'minute')} together for handover at ${name('services',rule.service_id)} from ${types([rule.from_type_id])} ${rule.from_start}${rule.from_days_before?` (${plural(rule.from_days_before,'day')} earlier)`:''} to ${types([rule.to_type_id])} ${rule.to_start}.`;
     case 'forbidden_transition':return `No ${types(rule.to_type_ids)} the day after ${types(rule.from_type_ids)}.`;
-    case 'restriction':{const days=daysWords(rule.weekdays);return `No duties${at} ${days==='every day'?days:'on '+days}, ${rule.start_time}–${rule.end_time}.`;}
+    case 'restriction':{const days=daysWords(rule.weekdays);return `No duties${at} ${days==='every day'?days:'on '+days}, ${rule.start_time}–${rule.end_time}${complex?', with exceptions':''}.`;}
     case 'travel_buffer':return `At least ${plural(rule.minutes,'minute')} to travel from ${name('locations',rule.from_location_id)} to ${name('locations',rule.to_location_id)}.`;
     case 'block_quota':{
       const counted=rule.assignment_type_ids?.length?types(rule.assignment_type_ids):'',amount=(a:unknown)=>{const q=quotaAmount(rule,a);
@@ -366,7 +369,7 @@ export function ruleSentence(rule:Row,definition:Row|undefined,name:Name,short=f
       return `Fills sessions in this order: ${steps.slice(0,5).join(' → ')}${steps.length>5?` → … (${steps.length-5} more)`:''}.`;}
       return `Allocation priority ${rule.priority}${rule.session_priority?` · session priority ${rule.session_priority}`:''}${rule.overtime_priority?` · overtime priority ${rule.overtime_priority}`:''}${rule.supervisor_relationship==='mentor'?' · assigned mentor only':''}.`;
     case 'balance_goal':return goalSentence(rule,name);
-    case 'allocation_overtime':return `Offer overtime${at} after regular candidates.`;
+    case 'allocation_overtime':return `Offer overtime${at} after regular candidates${complex?' with exceptions':''}.`;
     // A catalogue rule says what its catalogue entry is for; its lines carry the numbers.
     case 'catalogue':return catalogueEntryOf(rule as unknown as {kind:string;id?:string;catalogue_version?:number})?.description||`${String(rule.id||'Catalogue rule').replaceAll('_',' ')}.`;
     default:return String(rule.kind).replaceAll('_',' ')+'.';

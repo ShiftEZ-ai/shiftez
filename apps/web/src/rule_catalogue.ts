@@ -110,12 +110,14 @@ export const isOn=(e:Entry)=>!!e.rule&&e.rule.definition.rule.on!==false;
 
 const lineScopeKey=(line:RuleLine)=>JSON.stringify({who:line.who||null,where:line.where||null,weekdays:line.weekdays||[]});
 /** A rest-after-run line needs a matching hard cap to make its run end. */
-export const missingRunCap=(rest:Entry,caps:Entry|undefined):RuleLine[]=>{
+export const missingRunCap=(rest:Entry,caps:Entry|undefined,day?:string):RuleLine[]=>{
   if(rest.id!=='rest_after_duty_run'||!caps||caps.proposed)return [];
-  const capLines=linesOf(caps),missing:RuleLine[]=[];
+  const active=(line:RuleLine)=>!day||(!line.starts_on||line.starts_on<=day)&&(!line.ends_on||line.ends_on>day);
+  const capLines=linesOf(caps).filter(active),missing:RuleLine[]=[];
   for(const line of linesOf(rest)){
+    if(!active(line))continue;
     const settings=line.settings?.rest_after_duty_run||{},types=(settings.assignment_type_ids||[]) as string[];
-    if(!types.length||!line.numbers?.min?.value)continue;
+    if(!types.length||line.numbers?.min?.value==null)continue;
     const found=capLines.some(cap=>capScopeMatches(cap,line,types));
     if(!found)missing.push(line);
   }
@@ -834,7 +836,7 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     // Sent or failed, the page is drawn again then (editable again, or showing the new proposal).
     redrawWhenSettled(target,refresh);}
   const saved=linesOf(e),draft=pageDraft(e),own=new Set([e.rule,e.proposed,...e.also_in_force||[]].map(r=>r?.id)),dateNotices=(data.rule_notices||[]).filter(n=>n.source_kind!=='fact'&&own.has(n.rule_id));
-  const capEntry=data.entries.find(x=>x.id==='consecutive_duty_days'),missingRunLines=missingRunCap(e,capEntry);
+  const capEntry=data.entries.find(x=>x.id==='consecutive_duty_days'),missingRunLines=missingRunCap(e,capEntry,data.day);
   const runAdvice=editable&&missingRunLines.length&&capEntry?(()=>{
     const source=missingRunLines[0],types=(source.settings?.rest_after_duty_run?.assignment_type_ids||[]) as string[],days=Number(source.settings?.rest_after_duty_run?.run_days||0);
     const add=button('Add Duty types in a row',()=>confirmAction('Add Duty types in a row',`Adds a maximum of ${days} ${days===1?'day':'days'} for the same duty types and scope. It applies after approval.`,async reason=>{

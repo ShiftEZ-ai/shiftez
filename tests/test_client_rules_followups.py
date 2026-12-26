@@ -184,6 +184,55 @@ def test_negated_scope_and_long_exclusion_headings(client_modules):
     }
 
 
+def test_complex_scope_words_keep_exceptions_short_and_group_excluded_values(client_modules):
+    got = _run_node(
+        client_modules,
+        """
+        const ctx = {
+          catalogues: {
+            categories: [{id:'r1',name:'Rank A'}],
+            services: [{id:'s1',name:'Clinic 1',mode:'clinic'}],
+            locations: [{id:'b1',name:'Building 1',parent_id:null}],
+            tags: [{id:'t1',name:'night-team'}], memberships: [],
+          }
+        };
+        const names = cat.namer(ctx), g = cat.groupings(ctx, names, '2026-10-04');
+        const scope = {match:'any',conditions:[
+          {field:'category_ids',op:'any',values:['r1']},
+          {field:'service_ids',op:'is_not',values:['s1']},
+        ]};
+        const restriction = view.ruleSentence(
+          {kind:'restriction',weekdays:[0,1,2,3,4,5,6],start_time:'08:00',end_time:'16:00'},
+          {scope:{conditions:scope}}, (_, id) => id==='s1'?'Clinic 1':id,
+        );
+        const where = view.whereShort({conditions:scope,weekdays:[0,1,2,3,4,5,6]}, {kind:'restriction'}, (_, id) => id==='s1'?'Clinic 1':id);
+        const line = (where, who) => ({id:'l1', where, who, weekdays:[0,1,2,3,4,5,6], numbers:{max:{value:1,level:'mandatory'}}, settings:{}});
+        const negTag = {match:'all',conditions:[{field:'tags',op:'is_not',values:['t1']}]};
+        const negPlace = {match:'all',conditions:[{field:'location_ids',op:'none',values:['b1']}]};
+        const rest = {id:'rest_after_duty_run', proposed:null, rule:{definition:{rule:{lines:[
+          {id:'rest',who:null,where:null,weekdays:[0,1,2,3,4,5,6],numbers:{min:{value:48,level:'mandatory'}},settings:{rest_after_duty_run:{assignment_type_ids:['night'],run_days:3}},}
+        ]}}}};
+        const cap = (extra={}) => ({id:'consecutive_duty_days',proposed:null,rule:{definition:{rule:{lines:[
+          {id:'cap',who:null,where:null,weekdays:[0,1,2,3,4,5,6],numbers:{max:{value:3,level:'mandatory'}},settings:{max_consecutive_duty_days:{assignment_type_ids:['night']}},...extra}
+        ]}}}});
+        console.log(JSON.stringify({
+          restriction, where,
+          tags:g.tags(line(null,negTag)), building:g.building(line(negPlace,null)),
+          missing:cat.missingRunCap(rest,cap(), '2026-10-04').length,
+          future:cat.missingRunCap(rest,cap({starts_on:'2026-10-05'}), '2026-10-04').length,
+          pending:cat.missingRunCap(rest,{...cap(),proposed:{id:'pending'}}).length,
+        }));
+        """,
+    )
+    assert got['restriction'] == 'No duties every day, 08:00–16:00, with exceptions.'
+    assert 'Clinic 1' in got['where']
+    assert got['tags'] == ['Except #night-team']
+    assert got['building'] == ['Except Building 1']
+    assert got['missing'] == 0
+    assert got['future'] == 1
+    assert got['pending'] == 0
+
+
 def test_actionable_only_attention_excludes_pure_safety_and_unreachable_overlaps(client_modules):
     got = _run_node(
         client_modules,

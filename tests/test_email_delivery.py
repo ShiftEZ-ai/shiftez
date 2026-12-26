@@ -22,6 +22,7 @@ from apps.api.services.email_audiences import extra_people
 from apps.worker import email_delivery as email
 from apps.worker import main as worker
 from tests.outbox_support import dispatch_batch_after_undo
+from packages.contracts import schemas as s
 from packages.domain.time import aware
 from .clock_support import freeze_clock
 from .governance_support import identity
@@ -286,6 +287,42 @@ def test_retry_after_accepts_http_date_and_invalid_value(monkeypatch):
     freeze_clock(monkeypatch)
     assert 119 <= email.retry_after(format_datetime(m.now() + timedelta(seconds=120), usegmt=True)) <= 120
     assert email.retry_after("invalid") == email.retry_after(None) == email.retry_after("-1") == 0
+
+
+def test_email_retry_attempts_are_bounded_and_delay_jitter_is_capped(monkeypatch):
+    with pytest.raises(ValueError):
+        s.EmailSettings(max_attempts=101)
+    config = s.EmailSettings(retry_base_seconds=8, retry_max_seconds=10)
+    monkeypatch.setattr(email.secrets, "randbelow", lambda upper: upper - 1)
+    assert email._retry_delay(config, 1) == 9
+    assert email._retry_delay(config, 4) == 10
+    assert email._retry_delay(config, 1, provider_delay=20) == 20
+
+
+class WorkerStopped(BaseException):
+    """Synthetic worker stop used to prove the committed fence survives a rollback."""
+
+
+def test_regular_email_send_fence_commits_before_provider_call(h, monkeypatch):
+    configuration(h)
+    _, parent_id = source(h)
+    queued(h, parent_id)
+    original_dispatch = email.dispatch
+
+    def stopped(*args, **kwargs):
+        raise WorkerStopped()
+
+    monkeypatch.setattr(email, "dispatch", stopped)
+    with pytest.raises(WorkerStopped):
+        email.dispatch_one(h.app.state.engine, h.settings, h.seed["department_id"])
+    assert evidence(h) == [("failed", "EMAIL_DELIVERY_UNCONFIRMED", "available_in_app", 0)]
+
+    sent = []
+    monkeypatch.setattr(email, "dispatch", original_dispatch)
+    monkeypatch.setattr(email, "send", lambda db, delivery, *args: sent.append(delivery.id))
+    assert email.dispatch_one(h.app.state.engine, h.settings, h.seed["department_id"]) == set()
+    assert sent == []
+    assert evidence(h) == [("failed", "EMAIL_DELIVERY_UNCONFIRMED", "available_in_app", 0)]
 
 
 def test_graph_throttle_defers_other_mailbox_recipients_and_retry_exhaustion_is_bounded(h, monkeypatch):

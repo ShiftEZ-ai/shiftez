@@ -168,6 +168,40 @@ def test_saving_a_recurring_session_is_refused_in_the_words_of_its_preview(londo
     assert refused['details']['invalid_duration_reasons'] == shown['invalid_duration_reasons'] == {'2027-10-30': TOO_LONG}
 
 
+def test_a_chosen_time_that_does_not_fit_says_why_and_can_be_chosen_again(new_york):
+    """02:30 does not exist on 14 March 2027. 01:30 to 03:00 is not the whole duty: refused with that reason, and the choice stays open."""
+    from apps.api import models as m
+    from apps.api.db import transaction
+    from .test_series_overlap_api import preview
+    h = new_york
+    typ = h.configure('assignment_types', {'name': 'Early hour', 'starts_on': '2020-01-01', 'definition': {
+        'maximum_duration_minutes': 60, 'default_timing': {'start_time': '01:30', 'end_time': '02:30'}}})['record']
+    value = {'name': 'Early Sundays', 'starts_on': '2027-03-08', 'ends_on': '2027-03-22', 'assignment_type_id': typ['id'],
+             'location_id': h.seed['locations'][0], 'definition': {'timezone': 'America/New_York', 'anchor': '2027-03-08',
+             'service_ids': [h.seed['services'][0]], 'days': [{'weekday': 6, 'start_time': '01:30', 'end_time': '02:30'}]}}
+    open_choice = preview(h, value)
+    assert [row['occurrence_on'] for row in open_choice['unresolved_times']] == ['2027-03-14'] and 'invalid_duration_reasons' not in open_choice
+    whole = {'start': '2027-03-14T03:00:00-04:00', 'end': '2027-03-14T04:00:00-04:00'}
+    value['definition']['time_overrides'] = {'2027-03-14': {'start': '2027-03-14T01:30:00-05:00', 'end': '2027-03-14T03:00:00-04:00'}}
+    why = {'2027-03-14': 'These are not the full hours of the duty type Early hour, 01:30–02:30 (Configuration › Duty types).'}
+    said = f"Sun 14 Mar 2027: {why['2027-03-14']} Change the weekly hours or exclude this date."
+    shown = preview(h, value)
+    assert [row['occurrence_on'] for row in shown['unresolved_times']] == ['2027-03-14'] and shown['invalid_duration_reasons'] == why
+    several = h.client('admin').post('/api/series/preview', json={'items': [{'value': value}]}).json()['items'][0]
+    assert several['invalid_duration_reasons'] == why
+    refused = h.configure('recurring_series', value, status=422)['error']
+    assert (refused['code'], refused['message'], refused['details']['invalid_duration_reasons']) == ('SERIES_TIME_UNRESOLVED', said, why)
+    # Saved while it fitted; the choice no longer does when it is added to a rota.
+    value['definition']['time_overrides'] = {'2027-03-14': whole}
+    series = h.configure('recurring_series', value)['record']
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.RecurringSeries, series['id'])
+        row.definition = {**row.definition, 'time_overrides': {'2027-03-14': {**whole, 'end': '2027-03-14T04:30:00-04:00'}}}
+    w = h.workspace(start='2027-03-08', end='2027-03-22')
+    refused = h.command('coordinator', 'series.expand', {'workspace_id': w['id'], 'series_ids': [series['id']]}, revision=w['revision'], status=422)['error']
+    assert (refused['message'], refused['details']['invalid_duration_reasons']) == (said, why)
+
+
 def test_several_refused_dates_name_the_first_and_count_the_others():
     from apps.api.errors import Problem
     from apps.api.services.time_resolution import require_series_times

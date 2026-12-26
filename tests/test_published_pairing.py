@@ -45,6 +45,11 @@ def assignment(shift, participation):
     return next(p for p in shift['participants'] if p['participation'] == participation)
 
 
+def handing(shift, supervisor):
+    """Whoever replaces a supervisor says who takes the trainee: here the person who comes."""
+    return {'handover': {'supervisors': [{'trainee_person_id': assignment(shift, 'trainee')['person_id'], 'supervisor_person_id': supervisor}]}}
+
+
 @pytest.mark.parametrize('kind', ['replace_supervisor', 'replace_trainee', 'swap_supervisors', 'move_trainee', 'move_with_supervisor'])
 def test_published_pairing_survives_changes(h, kind):
     pub, shifts = paired_publication(h, move=kind if kind.startswith('move') else None)
@@ -53,7 +58,9 @@ def test_published_pairing_survives_changes(h, kind):
     trainee = assignment(source, 'trainee')
     replacement = assignment(target, 'supervisor')
     values = {'assignment_id': supervisor['id'], 'person_id': replacement['person_id']}
-    if kind == 'replace_trainee':
+    if kind == 'replace_supervisor':
+        values.update(handing(source, replacement['person_id']))
+    elif kind == 'replace_trainee':
         values.update(assignment_id=trainee['id'])
     elif kind == 'swap_supervisors':
         values.update(kind='swap', target_shift_id=target['id'], target_assignment_id=replacement['id'], person_id=None)
@@ -105,7 +112,8 @@ def test_another_trainee_in_the_place_keeps_the_named_supervisor(h):
 def test_ineligible_supervisor_is_flagged_and_cannot_submit(h):
     pub, shifts = paired_publication(h)
     person = h.configure('people', {'display_name': 'Unqualified replacement'})['record']
-    result = change(h, pub, shifts[0], assignment_id=assignment(shifts[0], 'supervisor')['id'], person_id=person['id'])
+    result = change(h, pub, shifts[0], assignment_id=assignment(shifts[0], 'supervisor')['id'], person_id=person['id'],
+                    **handing(shifts[0], person['id']))
     assert 'SUPERVISION_PAIRING' in {f['code'] for f in result['validation']['findings']}
     assert result['change']['must_fix']
     h.command('coordinator', 'publication.changes.submit', {'reason': 'Attempt unsafe pairing'},
@@ -135,7 +143,8 @@ def test_replacement_enforces_configured_supervisor_capacity(h):
     pub, shifts = paired_publication(h)
     replacement = assignment(shifts[1], 'supervisor')['person_id']
     h.policy({'kind': 'supervision_limit', 'mode': 'capacity', 'maximum': 0}, {'person_id': replacement})
-    result = change(h, pub, shifts[0], assignment_id=assignment(shifts[0], 'supervisor')['id'], person_id=replacement)
+    result = change(h, pub, shifts[0], assignment_id=assignment(shifts[0], 'supervisor')['id'], person_id=replacement,
+                    **handing(shifts[0], replacement))
     assert 'SUPERVISOR_SCOPED_CAPACITY' in {f['code'] for f in result['validation']['findings']}
     h.command('coordinator', 'publication.changes.submit', {'reason': 'Attempt excess supervision'},
               target=pub, revision=result['workspace']['revision'], status=422)

@@ -9,7 +9,7 @@ from datetime import timedelta
 from zoneinfo import ZoneInfo
 
 from .time import aware, local_midnight
-from .validation import categories_for, draft_type_safety_key, index_person_rows, role_on_duty
+from .validation import categories_for, chosen_role, draft_type_safety_key, index_person_rows, role_on_duty
 
 
 def team_order(participants, roster=None):
@@ -111,9 +111,7 @@ def with_duty_ranks(data, shifts, *, issued=None):
                 ranks[pid, since] = ' / '.join(sorted({r.get('short_code') or r['name'] for r in held}))
             if frozen is not None:
                 role = frozen.get(p['id'])
-            elif (p.get('participation') or 'staff') != 'staff':
-                role = role_on_duty(context, shift, p)
-            else:
+            elif (role := chosen_role(p)) is None:
                 key = pid, duty, stretch(aware(p['start']))[1], stretch(aware(p['end']) - timedelta.resolution)[1]
                 if key not in roles:
                     roles[key] = role_on_duty(context, shift, p)

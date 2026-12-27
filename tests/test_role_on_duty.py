@@ -202,8 +202,26 @@ def test_only_a_role_chosen_against_the_rank_goes_along_with_a_move_and_a_swap(h
               revision=now['revision'])
     [(_, seat)] = places(h, rota, person)
     h.command('coordinator', 'draft.move', {'workspace_id': rota['id'], 'assignment_id': seat['id'], 'target_shift_id': second['id'],
-        'reason': 'Synthetic move'}, revision=h.detail(rota)['workspace']['revision'])
+        'reason': 'Synthetic move', **({'supervisor_person_id': h.seed['people'][1]} if chosen else {})}, revision=h.detail(rota)['workspace']['revision'])
     assert role(second) == expected
+
+
+def test_a_notice_and_the_history_say_what_was_changed_and_never_a_role_that_nobody_chose(h):
+    from apps.worker.main import duty_changes_text
+    rota, person, _ = staffed(h, 'basic')
+    published = h.publish(rota)
+    amendment = h.workspace('Synthetic amendment', '2026-10-04', '2026-10-18', base=published['publication_id'])
+    shift, seat = places(h, amendment, person)[0]
+    assert seat['participation'] == 'trainee'  # as Auto-schedule stored it
+    amendment = save(h, amendment, shift, person, overtime=True)
+    edits = str(h.get('coordinator', f"/api/workspaces/{amendment['id']}/shifts/{shift['id']}/history"))
+    assert 'Overtime changed for' in edits and 'Participation changed for' not in edits
+    done = h.publish(amendment)
+    with transaction(h.app.state.engine) as db:
+        [told] = db.query(m.Outbox).filter(m.Outbox.event_key == 'publication:' + done['publication_id'])
+        assert set(told.payload['person_changes']) == {person}
+        was, now = duty_changes_text(told.payload['person_changes'][person], 'Etc/GMT-2')
+    assert was.endswith(' · as trainee') and now.endswith(' · as trainee, overtime')
 
 
 def test_a_role_of_an_earlier_version_is_asked_about_once_and_blocks_nothing(h):

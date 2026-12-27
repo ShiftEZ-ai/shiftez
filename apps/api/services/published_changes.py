@@ -1301,11 +1301,14 @@ def roles_of(shift, person):
 
 
 def only_changed(change):
-    """Without the duties that are the same on both sides: only somebody else on their session changed."""
+    """Without the duties that are the same on both sides: only somebody else on their session changed. The role a duty is
+    shown with is no change by itself."""
+    def same(row):
+        return {key: value for key, value in row.items() if key != 'role_on_duty'}
     removed, added = [], list(change['added'])
     for duty in change['removed']:
-        if duty in added:
-            added.remove(duty)
+        if other := next((row for row in added if same(row) == same(duty)), None):
+            added.remove(other)
         else:
             removed.append(duty)
     return {'removed': removed, 'added': added}
@@ -1314,13 +1317,15 @@ def only_changed(change):
 def duty_entries(shifts, snapshot, now):
     """(person, session, the duty as a notice names it) for everybody in the sessions that take place. Who leads or
     supervises a duty that is over (`now`: one moment for all that is compared) is no news, so it is not in it."""
+    from packages.domain.supervision_teams import shown_role
     from packages.domain.validation import said_role
     for shift in shifts:
         if shift.get('cancelled') or shift.get('closed'):
             continue
         service_ids = sorted(shift['service_ids'])
         for person in shift['participants']:
-            entry = {'start': person['start'], 'end': person['end'], 'participation': said_role(person), 'overtime': person['overtime']}
+            entry = {'start': person['start'], 'end': person['end'], 'participation': said_role(person),
+                     'role_on_duty': shown_role(person), 'overtime': person['overtime']}
             if aware(person['end']) > now:
                 entry.update(roles_of(shift, person))
             entry.update(type=shift['type_snapshot']['name'], location=snapshot['locations'][shift['location_id']]['name'],

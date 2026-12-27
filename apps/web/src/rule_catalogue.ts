@@ -2588,11 +2588,12 @@ function proposalNote(ctx:Context,e:Entry,names:Namer,refresh:()=>Promise<void>,
   // While the approver's panel is open beside it the card rests (wb_rules.css): its buttons are the panel's, and all of it is
   // one line when the panel says everything the card does. A warning, a setting or a fourth line is said here alone.
   const whole=changes.length<=PANEL_LINES&&!settings&&!said.length;
-  const card=el('section',{class:'notice warning rc-waiting'+(whole?' is-whole':''),'aria-label':'Proposed change, waiting for approval'},
+  // Everything below the head has one class of its own, so the style that hides it never asks the browser about the whole page.
+  const parts=[summary,table,settings||'',proposalReplaces(e,names),checked,who];
+  for(const part of parts)if(part instanceof Element)part.classList.add('rc-waiting-part');
+  return el('section',{class:'notice warning rc-waiting'+(whole?' is-whole':''),'aria-label':'Proposed change, waiting for approval'},
     el('div',{class:'rc-waiting-head'},el('strong',{},'Proposed change · waiting for approval'),el('span',{class:'rc-waiting-beside muted'},'open beside'),el('span',{class:'grow'}),...actions),
-    summary,table,settings||'',proposalReplaces(e,names),checked,who);
-  for(const part of [...card.children].slice(1))part.classList.add('rc-waiting-more');  // what rests, by a name of its own
-  return card;
+    ...parts);
 }
 /** Two dates nobody can change here: an open end reads as words, not as an example to type. */
 function datesAsWords(node:HTMLElement){

@@ -65,3 +65,25 @@ def test_a_view_hides_whoever_is_only_in_groups_it_hides(client_modules):
                {'layout': 'board', 'group': 'rank', 'hiddenGroups': ['r2']}, {'layout': 'people', 'group': 'service', 'hiddenGroups': ['r2']}, {'layout': 'people', 'group': 'rank'}, {'layout': 'people', 'group': 'none', 'hiddenGroups': ['r2']}],
               hidesPeople='wb_schedule')
     assert got == [['b'], ['a', 'd'], ['a', 'b', 'c'], None, None, None, None], json.dumps(got)
+
+
+def test_the_interactive_page_holds_only_whom_people_shows(client_modules):
+    """The others are nowhere in the object: no name, code, rank or place in a list; the night has one more, the trainee no supervisor to point at."""
+    def page(**how):
+        return run(client_modules, SHEETS + """
+            const rows = {away: new Map(names.map(([id]) => [id, new Set(['2026-10-06'])])), targets: names.map(([id]) => ({person_id: id, have: 8, amount: 40, period: 'Week'})), rotations: names.map(([id, n]) => ({person_id: id, first: '2026-10-05', last: '2026-10-07', name: 'Block ' + n, hue: 'sky'}))};
+            const page = pageData({schedule: data, title: 'Week', department: 'Dept', period: '5–7 Oct', draft: true, status: 'Draft', by: 'Me', made: 'now', revision: 1, left, filters: ['by search'], name: pageNames(data), ...rows}, PAGE_PARTS, true);
+            return {text: embedded(page), page, says: pageHolds(page).says};""",
+                   {'names': NAMES, 'rota': ROTA, 'check': CHECK, 'find': '', 'hidden': None, **how}, buildPrintData='schedule_print', whomShown='planner_people',
+                   pageData='page_data', pageNames='page_data', pageHolds='page_data', PAGE_PARTS='page_data', embedded='page_data')
+    whole = page()
+    assert all(f'{n} Sample' in whole['text'] and f'Block {n}' in whole['text'] for n in NAMES.values()) and whole['page']['left'] == 'Filtered by search'
+    line = 'Filtered by search · 1 of 4 people · places count everybody'
+    for how in ({'find': 'ALPHA'}, {'hidden': ['b', 'c', 'd']}):
+        got = page(**how)
+        assert not [n for n in ('Beta', 'Gamma', 'Delta', 'QX', 'ALPHA') if n in got['text']], (how, got['text'])
+        assert [p['n'] for p in got['page']['people']] == ['Alpha Sample'], how
+        assert [([w['p'] for w in s.get('w', [])], s.get('more'), s.get('e')) for s in got['page']['sessions']] == [([0], 1, None), ([0], 1, 1), ([], None, None)], how
+        assert not any('s' in w for s in got['page']['sessions'] for w in s.get('w', [])), how
+        assert (len(got['page']['away']), len(got['page']['rot']), len(got['page']['goal'])) == (1, 1, 1), how
+        assert got['page']['left'] == line and line in got['says'], how

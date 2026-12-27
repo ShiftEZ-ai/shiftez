@@ -7,8 +7,10 @@ from playwright.sync_api import expect
 from apps.api import models as m
 from apps.api.db import transaction
 from .test_browser import browser, live_server, navigate, sign_in  # noqa: F401
+from .test_browser_export_layouts import choose, open_dialog, save
 from .test_browser_schedule import at, checked, settled, watch
 from .test_browser_schedule_export import open_export
+from .test_browser_schedule_page import held_by
 
 pytestmark = pytest.mark.browser
 
@@ -64,11 +66,15 @@ def test_the_sheets_and_the_web_page_show_whom_people_shows(browser, live_server
             expect(preview).not_to_have_attribute('aria-busy', 'true')
             look(name, preview.evaluate(SAID))
         dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Web page (HTML)', exact=True).click()
-        with page.expect_download() as saved:
-            dialog.get_by_role('button', name='Save HTML', exact=True).click()
-        file = tmp_path / 'sheet.html'
-        saved.value.save_as(str(file))
-        look('Web page', file.read_text(encoding='utf-8'))
+        look('Web page', save(page, dialog, 'Save HTML', tmp_path).read_text(encoding='utf-8'))
+        dialog = open_dialog(page)
+        choose(dialog, 'Layout', 'Interactive')
+        expect(dialog.locator('.export-page-card')).to_contain_text(f'{len(shown)} of 4 people')
+        file = save(page, dialog, 'Save HTML', tmp_path)
+        look('Interactive page', file.read_text(encoding='utf-8'))
+        held = held_by(file)
+        assert {p['n'] for p in held['people']} == {names[p] for p in shown}
+        assert [s.get('more') for s in held['sessions']] == ([None, 1, None] if how == 'a hidden rank' else [1, 1, 1])
         assert not wrong, '\n'.join(map(str, wrong))
         assert not errors, errors
     finally:

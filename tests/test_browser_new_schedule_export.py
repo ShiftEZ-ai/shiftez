@@ -426,12 +426,15 @@ def test_a_sheet_of_a_draft_whose_new_check_has_not_answered_counts_no_places(br
         context.close()
 
 
-def test_the_sheets_are_offered_from_the_new_schedule_and_keep_its_filters(browser, live_server, h):
+def test_the_sheets_are_offered_from_the_new_schedule_and_keep_its_filters(browser, live_server, h, tmp_path):
     """Print or export's own sheets draw the sessions the tab shows, and no other; "As on screen" is the new Schedule's drawing,
-    in the web page as on paper."""
+    and the interactive page holds the same sessions."""
     from .test_browser_new_schedule_layouts import show_new
+    from .test_browser_export_layouts import choose, open_dialog, save
+    from .test_browser_export_supervisors import transaction, m
     from .test_browser_schedule import at, october, watch
     from .test_browser_schedule_export import open_export
+    from .test_browser_schedule_page import held_by
     _, d = october(h, ends='2026-10-28')
     d = h.shift(d, *at(22), people=[])['workspace']
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
@@ -459,8 +462,22 @@ def test_the_sheets_are_offered_from_the_new_schedule_and_keep_its_filters(brows
         open_tab(page, 'Day')
         dialog, preview = open_export(page)
         expect(preview.locator('.wl-hours-body').first).to_be_visible()
-        dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Web page (HTML)', exact=True).click()
-        expect(preview.locator('.xl-web .wl-hours-body').first).to_be_visible()
+        close(page, dialog, page.evaluate(TAB))
+
+        # The interactive page has the sessions the filter keeps, and nobody of those it leaves out.
+        with transaction(h.app.state.engine) as db:
+            alex = db.get(m.Person, h.seed['people'][0]).display_name
+        for name, days, on in (('Week', {'2026-10-14', '2026-10-15'}, True), ('Needs cover', {'2026-10-15'}, False)):
+            open_tab(page, name)
+            dialog = open_dialog(page)
+            choose(dialog, 'Format', 'Web page (HTML)')
+            card = dialog.locator('.export-page-card')
+            expect(card).to_be_visible()
+            expect(card.get_by_text(re.compile('^Filtered: Open places or Breaks a rule · 1 of 2 '))).to_have_count(0 if on else 1)
+            file = save(page, dialog, 'Save HTML', tmp_path)
+            held = held_by(file)
+            assert {held['days'][s['d']] for s in held['sessions']} == days, name
+            assert (alex in file.read_text(encoding='utf-8')) is on, name
         assert not errors, errors
     finally:
         context.close()
@@ -542,17 +559,36 @@ def test_every_wide_view_is_whole_on_its_pages(browser, live_server, h):
         context.close()
 
 
-def test_every_file_says_how_many_are_left_out_and_never_whom_was_searched_for(browser, live_server, h):
+def told(name, text, word, others):
+    """Where a saved page tells what was searched for, or names somebody the search leaves out: its file name, its title, the
+    object it draws or the rest of it (the search field is drawn from these). The word is written as no name in the app is."""
+    title, held = re.search(r'<title>(.*?)</title>', text, re.S)[1], re.search(r'id="page-data">(.*?)</script>', text, re.S)[1]
+    return [(where, w) for where, part in (('name', name), ('title', title), ('data', held), ('page', text)) for w in (word, *others) if w in part]
+
+
+def test_what_a_saved_page_would_tell_of_a_search_is_found():
+    """The control of the check below: the word, or a name left out, in any one part is found there."""
+    parts = {'name': 'Week.html', 'title': 'Week', 'data': '{"people":[{"n":"Staff 03"}]}', 'page': '<input>'}
+    whole = lambda p: (p['name'], f'<title>{p["title"]}</title><script id="page-data">{p["data"]}</script>{p["page"]}')  # noqa: E731
+    assert told(*whole(parts), 'sTAFF 03', ['Staff 01']) == []
+    for where in parts:
+        for word in ('sTAFF 03', 'Staff 01'):
+            assert (where, word) in told(*whole({**parts, where: parts[where] + word}), 'sTAFF 03', ['Staff 01'])
+
+
+def test_every_file_says_how_many_are_left_out_and_never_whom_was_searched_for(browser, live_server, h, tmp_path):
     """A search keeps one of three people. Print, picture, web page and data say so with *Active filters* off, on every page,
     published or draft: that a search did it and how many are left, never the word. A whole one has no such line."""
+    from .test_browser_export_layouts import choose, open_dialog, save
     from .test_browser_export_supervisors import transaction, m
     from .test_browser_new_schedule_layouts import show_new
     from .test_browser_published_changes import published
     from .test_browser_schedule import settled, watch
-    from .test_browser_schedule_export import open_export
+    from .test_browser_schedule_page import held_by
     first, later = published(h)  # two days apart, so the two weeks shown begin with the first one's
     with transaction(h.app.state.engine) as db:
-        third = db.get(m.Person, h.seed['people'][2]).display_name
+        *others, third = [db.get(m.Person, p).display_name for p in h.seed['people']]
+    word = third.swapcase()  # as nothing in a file is written, so that the word itself would be found
     draft = h.workspace('Own draft', later.isoformat(), (later + timedelta(days=7)).isoformat())
     draft = h.shift(draft, start=f'{later.isoformat()}T13:00:00+02:00', end=f'{later.isoformat()}T16:00:00+02:00', people=[h.seed['people'][2]])['workspace']
     draft = h.shift(draft, start=f'{later.isoformat()}T17:00:00+02:00', end=f'{later.isoformat()}T19:00:00+02:00', people=[h.seed['people'][0]])['workspace']
@@ -561,7 +597,7 @@ def test_every_file_says_how_many_are_left_out_and_never_whom_was_searched_for(b
 
     def files(dialog, preview, line):
         """Each format's preview has `line`, or with '' no such line."""
-        for name, pages in (('Print / PDF', '.export-page'), ('Image (PNG)', '.export-page'), ('Web page (HTML)', '.xl-web')):
+        for name, pages in (('Print / PDF', '.export-page'), ('Image (PNG)', '.export-page')):
             dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name=name, exact=True).click()
             expect(dialog.get_by_label('Active filters', exact=True)).not_to_be_checked()
             shown = preview.locator(pages)
@@ -591,18 +627,29 @@ def test_every_file_says_how_many_are_left_out_and_never_whom_was_searched_for(b
             assert '>Date<' in header and (f'>{escape(line)}<' in book.read('xl/worksheets/sheet2.xml').decode() if line else 'xl/worksheets/sheet2.xml' not in book.namelist())
         expect(dialog).to_have_count(0)
 
+    def interactive(line):
+        """The page that leaves the app says it in the window and in itself, and holds neither the word nor whom the search leaves out."""
+        dialog = open_dialog(page)
+        choose(dialog, 'Format', 'Web page (HTML)')
+        card = dialog.locator('.export-page-card')
+        expect(card).to_be_visible()
+        expect(card.get_by_text(re.compile('^Filtered'))).to_have_text(['Filtered ' + line] if line else [])
+        file = save(page, dialog, 'Save HTML', tmp_path)
+        text, held = file.read_text(encoding='utf-8'), held_by(file)
+        assert held.get('left', '') == (line and 'Filtered ' + line), held.get('left')
+        assert told(file.name, text, word, others if line else []) == [] and ([p['n'] for p in held['people']] == [third]) == bool(line)
+
     try:
         for route, line, counted in (('none', 'by search · 1 of 3 people', 'by search · 1 of 2 sessions'), (draft['id'], 'by search · 1 of 2 people', 'by search · 1 of 2 sessions')):
             show_new(page, f'schedule/week/{first.isoformat()}?edit={route}&look=new')
-            for search in ('', third):
+            for search in ('', word):
                 page.evaluate(CHANGE, {'layout': 'grid', 'range': '2weeks', 'search': search})
                 settled(page)
-                dialog, preview = open_export(page)
-                files(dialog, preview, search and line)
-                # The next one opens with the format last chosen.
-                dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Print / PDF', exact=True).click()
-                expect(preview.locator('.export-page').first).to_be_visible()
+                dialog = open_dialog(page)
+                choose(dialog, 'Format', 'Print / PDF')  # the last one was a web page
+                files(dialog, dialog.get_by_role('img', name='Preview of the pages', exact=True), search and line)
                 workbook(dialog, search and counted)
+                interactive(search and line)
         assert not errors, errors
     finally:
         context.close()

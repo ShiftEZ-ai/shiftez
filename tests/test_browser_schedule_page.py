@@ -26,6 +26,11 @@ UNDER = """() => { let n = 0; const wrong = []; for (const b of document.querySe
     if (c < h.left || c > h.right) wrong.push(b.textContent); } return {n, wrong, wide: document.documentElement.scrollWidth - innerWidth}; }"""
 
 
+def held_by(path):
+    """The one object a saved page draws."""
+    return json.loads(re.search(r'id="page-data">(.*?)</script>', path.read_text(encoding='utf-8'), re.S)[1])
+
+
 def test_the_page_is_chosen_saved_and_read_from_disk_with_no_network(browser, live_server, h, tmp_path):
     checked_rota(h)
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 1000})
@@ -52,7 +57,7 @@ def test_the_page_is_chosen_saved_and_read_from_disk_with_no_network(browser, li
         context.close()
     assert '(draft, not published)' in path.name
     # What the card no longer names is not in the file either.
-    held = json.loads(re.search(r'id="page-data">(.*?)</script>', path.read_text(encoding='utf-8'), re.S)[1])
+    held = held_by(path)
     assert held['places'] == [] and held['sessions'] and not [x for x in held['sessions'] if 'l' in x]
     assert not [x['name'] for x in h.get('admin', '/api/catalogues')['locations'] if json.dumps(x['name']) in json.dumps(held)]
     reader = browser.new_context(offline=True, viewport={'width': 1440, 'height': 900}, accept_downloads=True)

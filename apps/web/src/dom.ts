@@ -2097,7 +2097,8 @@ export function enhanceTooltips(){
   document.addEventListener('pointermove',e=>{
     if(e.pointerType!=='mouse'){pointer=null;suppressHoverAt=null;return;}
     pointer={x:e.clientX,y:e.clientY};
-    if(suppressHoverAt&&!samePoint(suppressHoverAt,e.clientX,e.clientY))suppressHoverAt=null;
+    // It moves again, within the thing it rested on too: no pointerover comes for that one, so its card is asked for here.
+    if(suppressHoverAt&&!samePoint(suppressHoverAt,e.clientX,e.clientY)){suppressHoverAt=null;const c=hoverContent(e.target);if(c&&!c.focusOnly)showHover(c);}
   },{passive:true});
   // Focus keeps help only when focus is what shows it: keyboard focus, or an explanation-only button. A control focused by
   // its own click keeps hover help only under the pointer, so help never opens or stays after the pointer has left.
@@ -3775,14 +3776,16 @@ export function returnFocus(o:Opener|null,fallbackEl?:HTMLElement|null){
   const moved=()=>{if(mainRedrawn)region=new WeakRef(document.activeElement as HTMLElement);else stop();};
   document.addEventListener('focusin',moved);window.setTimeout(stop,15000);
 }
-/** Focusable controls remembered across an in-place toolbar or collection redraw (keepFocus). */
-export const FOCUS_CONTROLS='button,a[href],input:not([type=hidden]),select,textarea';
+/** What a redraw gives the focus back to (keepFocus): controls, a handle that sets a width, a grid's own cells. */
+export const FOCUS_CONTROLS='button,a[href],input:not([type=hidden]),select,textarea,[role=separator][tabindex],[role=columnheader][tabindex],[role=rowheader][tabindex],[role=gridcell][tabindex]';
 /** The stable ids a repeated row carries (a duty chip, a session in the grid, a table row, a rule, an issue, a cause). */
 const ROW_KEYS=['data-assignment','data-shift','data-row','data-rule','data-issue','data-cause'];
+/** What a button opens (data-details: a session, a day, a person) names it as surely as a key of its own. */
+const stableKey=(n:HTMLElement)=>n.getAttribute('data-focus-key')??n.getAttribute('data-details');
 export const controlKey=(n:HTMLElement):ControlKey=>({kind:n.getAttribute('role')||n.tagName.toLowerCase()+(n.tagName==='INPUT'?':'+(n as HTMLInputElement).type:''),
   name:(n.getAttribute('aria-label')||(n as HTMLInputElement).labels?.[0]?.textContent||n.textContent||'').trim(),
   row:(r=>r?ROW_KEYS.map(k=>r.getAttribute(k)).find(Boolean)||'':'')(n.closest(ROW_KEYS.map(k=>`[${k}]`).join(','))),
-  ...(n.hasAttribute('data-focus-key')?{key:n.getAttribute('data-focus-key')!}:{})});
+  ...(k=>k===null?{}:{key:k})(stableKey(n))});
 const textInput=(n:HTMLElement|null):n is HTMLInputElement|HTMLTextAreaElement=>!!n&&(n.tagName==='INPUT'||n.tagName==='TEXTAREA');
 /** Swap part of the page that may hold keyboard focus (a toolbar, collection or planner area redrawn in place):
  *  a focused control hands focus to its live replacement by stable key, kind and name (focus_key.ts sameControl)
@@ -4204,7 +4207,7 @@ export const CAPABILITY={
   STAFF:'ui.staff',COORDINATOR:'ui.coordinator',APPROVER:'ui.approver',CREDENTIALER:'ui.credentialer',
   ADMIN:'ui.admin',AUDITOR:'ui.auditor',BILLING:'ui.billing',PROGRAMME_LEAD:'ui.programme_lead',OPERATOR:'ui.operator',
   PUBLICATIONS_READ_TEAM:'publications.read_team',FAIRNESS_READ_TEAM:'fairness.read_team',ACCESS_SYSTEM_ROLES:'access.system_roles',ACCESS_INSTALLATION_ADMIN:'access.installation_admin',
-  SYSTEM_OPERATIONS:'system.operations',SYSTEM_AUTH_SUMMARY:'system.auth_summary',AGENT_CALLS_READ:'agent_calls.read',AUDIT_READ:'audit.read',FEEDBACK_READ_ALL:'feedback.read_all',CATALOGUE_READ:'catalogue.read',
+  SYSTEM_OPERATIONS:'system.operations',SYSTEM_AUTH_SUMMARY:'system.auth_summary',AGENT_CALLS_READ:'agent_calls.read',SUPPORT_DECIDE:'support.decide',AUDIT_READ:'audit.read',FEEDBACK_READ_ALL:'feedback.read_all',CATALOGUE_READ:'catalogue.read',
   RULES_PAGE:'ui.rules',RULES_READ:'rules.read',
 } as const satisfies Record<string,Capability>;
 /** Who reads published rotas and downloads their files (Insights › Exports, Home's calendar file): staff for their own

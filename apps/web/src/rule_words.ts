@@ -223,13 +223,21 @@ export const onThisLine=(words:string)=>words.toLowerCase()+' on this line';
 export const ruleSettingsOf=(e:Pick<RuleCatalogueEntry,'default_settings'>,policy:Row|null|undefined):Settings=>
   (policy?.definition?.rule?.settings??(policy&&e.default_settings?.balance_goal?{}:e.default_settings??{})) as Settings;
 /** The rule's settings by old kind: the version in force, else the entry's defaults. */
-export const settingsOf=(e:Entry):Settings=>e.rule?ruleSettingsOf(e,e.rule):{...ruleSettingsOf(e,null),...newWeekend(e)};
-/** A rule not made yet counts the department's weekend; the contract's default is left out, as before. */
+export const settingsOf=(e:Entry):Settings=>e.rule?ruleSettingsOf(e,e.rule):{...ruleSettingsOf(e,null),...(e.proposed?{}:newWeekend(e))};
+/** A rule not made yet starts from the department's weekend; the contract's default is left out, as before. While its
+ *  first version waits for approval nothing is edited, and the approver compares with what was saved: no weekend yet. */
 const WEEKEND_KINDS:Record<string,number>={max_consecutive_weekends:1,weekend_shape:2};
 const newWeekend=(e:Pick<Entry,'line_settings'|'default_settings'>):Settings=>Object.fromEntries(Object.entries(WEEKEND_KINDS)
-  .filter(([kind])=>e.line_settings?.[kind]?.includes('weekend_start')).map(([kind,minimum])=>[kind,departmentWeekend(minimum)] as const)
-  .filter(([,w])=>w.weekend_start!==WEEKEND_START_DEFAULT||w.weekend_days!==WEEKEND_DAYS_DEFAULT)
-  .map(([kind,w])=>[kind,{...e.default_settings?.[kind],...w}]));
+  .filter(([kind])=>e.line_settings?.[kind]?.includes('weekend_start')).map(([kind,minimum])=>[kind,ownWeekend(minimum)] as const)
+  .filter(([,w])=>w).map(([kind,w])=>[kind,{...e.default_settings?.[kind],...w}]));
+/** The department's weekend where a rule has to name it, else null: the contract's default is what a rule without one means. */
+const ownWeekend=(minimum=1)=>{const w=departmentWeekend(minimum);
+  return w.weekend_start!==WEEKEND_START_DEFAULT||w.weekend_days!==WEEKEND_DAYS_DEFAULT?w:null;};
+const namesWeekend=(...settings:(Settings[string]|undefined)[])=>settings.some(s=>s?.weekend_start!=null||s?.weekend_days!=null);
+/** The weekend a rule or line takes when it starts counting weekends: the department's. One that counts them already, or
+ *  names its weekend (its own or its rule's), keeps what it has. */
+export const startingWeekend=(metric:unknown,...settings:(Settings[string]|undefined)[])=>
+  metric==='weekends'||namesWeekend(...settings)?null:ownWeekend();
 /** A setting's label in plain words, and (SETTING_HELP) one line on what it does where the label alone is not enough. */
 const SETTING_WORDS:Record<string,string>={include_overtime:'Counts overtime',overtime:'Overtime',window:'Counted over',window_days:'Days in the run',window_alignment:'Periods start',
   metric:'Counts',weekend_start:'Weekend starts on',weekend_days:'Days in a weekend',overtime_only:'Only overtime counts',group_by:'The limit applies',type_order:'Duty order',from_type_ids:'After these duty types',

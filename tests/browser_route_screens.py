@@ -50,7 +50,7 @@ def department(h, kind, folder):
     """The harness holding a populated or an empty department, with its clock stopped. Yields the seeded records' IDs."""
     users = folder / "users.yml"
     users.write_text('{"users": {}}', encoding="utf-8")
-    h.server_env, h.live_worker = {"ROTA_IDENTITY_USERS_FILE": str(users)}, True
+    h.server_env, h.live_worker = {"ROTA_IDENTITY_USERS_FILE": str(users), "ROTA_AGENT_ACCESS_ENABLED": "true"}, True
     h.app.state.engine.dispose()
     h.settings = replace(h.settings, identity_users_file=str(users))
     h.app = create_app(h.settings)

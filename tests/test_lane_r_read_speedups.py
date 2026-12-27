@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from fastapi.responses import JSONResponse
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import models as m, snapshots
 from apps.api.db import transaction
@@ -25,6 +25,7 @@ from packages.domain.input_manifest import digest
 from tests.clock_support import freeze_clock
 from tests.governance_support import identity
 from tests.unit_seed import fast_publish, fast_shift, fast_workspace
+from . import once_a_minute
 
 
 def _count_queries(engine, fn):
@@ -33,11 +34,11 @@ def _count_queries(engine, fn):
     def listener(_conn, _cur, stmt, _params, _ctx, _many):
         statements.append(stmt)
 
-    event.listen(engine, "before_cursor_execute", listener)
+    once_a_minute.listen(engine, listener)
     try:
         result = fn()
     finally:
-        event.remove(engine, "before_cursor_execute", listener)
+        once_a_minute.remove(engine, listener)
     return result, statements
 
 

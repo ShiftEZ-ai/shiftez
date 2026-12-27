@@ -13,7 +13,7 @@ from packages.domain.validation import chosen_role, role_on_duty
 from .test_added_person_has_own_role import booked
 from .test_fill_options import options
 from .test_own_role_after_swap_and_move import like
-from .test_reason_stays_with_its_person import FIRST, SECOND, manual_swaps, rota  # noqa: F401
+from .test_reason_stays_with_its_person import FIRST, SECOND, leave, manual_swaps, rota  # noqa: F401
 from .unit_seed import fast_shift, fast_workspace
 
 THIRD = '2026-10-08T08:00:00+02:00', '2026-10-08T12:00:00+02:00'
@@ -91,8 +91,8 @@ class Draft:
     def new(self, duty, name, **chosen):
         return booked(self.ids[name], (duty['start'], duty['end']), **chosen)
 
-    def save(self, duty, people):
-        payload = self.session(duty, people)
+    def save(self, duty, people, **more):
+        payload = self.session(duty, people) | more
         reply = self.h.command('coordinator', 'shift.update', payload, revision=self.w['revision'])
         self.w = self.h.detail(self.w)['workspace']
         return reply
@@ -269,3 +269,26 @@ def test_a_rank_that_ends_after_somebody_took_over_a_place_is_seen(rota, way):  
             row.ends_on = date(2026, 10, 1)
         db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
     assert draft.stored()[0]['U'][0] == 'staff' and broken() == {'SUPERVISION_CONTINUITY'}
+
+
+@pytest.mark.parametrize('way', IN_PLACE)
+def test_a_typed_reason_and_keep_assigned_stay_with_the_person_they_were_given_for(rota, way):  # noqa: F811
+    draft = Draft(rota)
+    h, first = draft.h, draft.duties()[0]
+    draft.save(first, draft.others(first, 'T'))
+    leave(h, draft.ids['T'])
+    draft.save(first, [*draft.others(first, 'T'), draft.new(first, 'T', fixed=True)], override_reason='Agreed with this person')
+
+    def given():
+        with transaction(h.app.state.engine) as db:
+            return {draft.names[p.person_id]: (p.override_reason, p.fixed) for p in db.scalars(
+                select(m.Assignment).join(m.Shift, m.Shift.id == m.Assignment.shift_id).where(m.Shift.id == first['id']))}
+    before = {'T': ('Agreed with this person', True), 'S': (None, False)}
+    after = {'P': (None, False), 'S': (None, False)}
+    assert given() == before
+    getattr(draft, way)(draft.duties()[0], 'T', 'P')
+    assert given() == after
+    draft.command('workspace.undo', {}, draft.w['id'])
+    assert given() == before, 'and Undo gives it back to them alone'
+    draft.command('workspace.redo', {}, draft.w['id'])
+    assert given() == after

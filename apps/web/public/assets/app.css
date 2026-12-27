@@ -5596,7 +5596,8 @@ tr:is(.is-explained,.is-pointed)>td{background:var(--accent-soft)}
 .date-units{display:inline-flex;gap:var(--space-1);flex-wrap:wrap}
 .date-units>span{white-space:nowrap}
 /* Dates with a tip of their own read as the dates beside them; the dots say that there is more. */
-.date-tip{display:inline;min-height:0;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:inherit;cursor:help;text-decoration:underline dotted;text-underline-offset:3px}
+.date-tip{display:inline;min-height:0;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:inherit;cursor:help;text-underline-offset:3px}
+.date-tip,.date-tip .date-units>span{text-decoration:underline dotted}
 /* A change's checks: who and when stay on one line while Issue wraps (a phone's narrow table wraps them instead). */
 @media (min-width:721px){.preview-findings td:nth-child(-n+2){white-space:nowrap}}
 /* What a change not saved yet does (change_effect.ts): who moves where, then its new and solved issues; the rest is folded. */

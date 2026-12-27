@@ -5000,6 +5000,122 @@ class BillingOverview(Schema):
     today: date
     plans: list[BillingPlan]
 
+
+INVOICE_LIMITS = {'address': 500, 'tax_number': 40, 'tax_name': 20, 'number_prefix': 12, 'due_days': 365,
+                  'reference': 120}
+InvoiceStatus = Literal['open', 'overdue', 'paid', 'credit']
+Money = Annotated[int, Field(strict=True, ge=-MAX_DB_INT, le=MAX_DB_INT)]
+
+
+class InvoiceParty(Schema):
+    """Who an invoice is from or to, as printed on it."""
+    name: Name
+    address: str = Field(default='', max_length=INVOICE_LIMITS['address'])
+    tax_number: str = Field(default='', max_length=INVOICE_LIMITS['tax_number'])
+
+
+class BillingDetailsInput(InvoiceParty):
+    reason: Reason
+
+
+class BillingDetails(InvoiceParty):
+    id: ID
+    revision: int
+
+
+class InvoiceSettingsInput(InvoiceParty):
+    """The seller on every invoice, and how invoices are numbered, taxed and due. None is issued before these are saved."""
+    tax_name: str = Field(min_length=1, max_length=INVOICE_LIMITS['tax_name'])
+    # Hundredths of a percent, so 15% is 1500.
+    tax_rate_bp: int = Field(strict=True, ge=0, le=10_000)
+    due_days: int = Field(strict=True, ge=0, le=INVOICE_LIMITS['due_days'])
+    number_prefix: str = Field(default='', max_length=INVOICE_LIMITS['number_prefix'], pattern=r'^[A-Za-z0-9/-]*$')
+    reason: Reason
+
+
+class InvoiceSettings(InvoiceParty):
+    id: ID
+    revision: int
+    tax_name: str
+    tax_rate_bp: int
+    due_days: int
+    number_prefix: str
+
+
+class InvoiceSettingsReply(Schema):
+    settings: InvoiceSettings | None
+
+
+class InvoiceLine(Schema):
+    description: str
+    quantity: int
+    unit_minor: int
+    amount_minor: int
+    tax_rate_bp: int
+
+
+class InvoiceTax(Schema):
+    rate_bp: int
+    amount_minor: int
+
+
+class Invoice(Schema):
+    """What one paid period costs. It is never edited: a credit or a later invoice corrects it."""
+    id: ID
+    number: str
+    issued_on: date
+    due_on: date
+    period_starts_on: date
+    period_ends_on: date
+    currency: str
+    lines: list[InvoiceLine]
+    subtotal_minor: int
+    tax_name: str
+    # One for each rate: unused days are given back at the rate they were charged with.
+    taxes: list[InvoiceTax]
+    tax_minor: int
+    total_minor: int
+    seller: InvoiceParty
+    buyer: InvoiceParty
+    # Payments and credits settle the oldest invoice first.
+    paid_minor: int
+    status: InvoiceStatus
+
+
+class PaymentInput(Schema):
+    """Money that arrived outside the app; a refund or a correction is negative. The reference is the bank's own, so
+    the same payment cannot be recorded twice."""
+    amount_minor: Money
+    received_on: date
+    reference: str = Field(min_length=1, max_length=INVOICE_LIMITS['reference'])
+    reason: Reason
+
+    @field_validator('amount_minor')
+    @classmethod
+    def _some_money(cls, value):
+        if value == 0:
+            raise ValueError('Enter an amount')
+        return value
+
+
+class Payment(Schema):
+    id: ID
+    received_on: date
+    amount_minor: int
+    source: str
+    reference: str
+
+
+class BillingAccount(Schema):
+    organisation_name: str
+    today: date
+    currency: str | None
+    # What is still owed; negative when the organisation is in credit.
+    balance_minor: int
+    details: BillingDetails | None
+    invoices: list[Invoice]
+    payments: list[Payment]
+
 # Numeric safety limits are combined when a frozen and live revision describe
 # the same obligation.  The direction belongs to the primitive kind, not to
 # the field name: ``hours`` is a minimum for rest and a maximum for workload.
@@ -6512,7 +6628,33 @@ class RuleCatalogueInForceEntry(Schema):
         description='Live display levels by source line and number on the read day or the line’s effective start. Null means unresolved.')
 
 
-class RuleCatalogueCheckContext(Schema):
+class RuleReachGroup(Schema):
+    """People, or clinics or places, that the same filters of a line matched. `at`: their positions in `ids`."""
+    matched_paths: list[str]
+    count: Literal['each', 'together'] | None = Field(default=None, description='How clinics and places are counted. None for people.')
+    at: list[Annotated[int, Field(ge=0)]]
+
+
+class RuleReachLine(Schema):
+    line_id: ID
+    people: list[RuleReachGroup]
+    clinics: list[RuleReachGroup]
+    places: list[RuleReachGroup]
+
+
+class RuleCompactReach(Schema):
+    """Whom and where each checked line reaches: each line and each ID once, without the configured limits."""
+    ids: list[ID]
+    lines: list[RuleReachLine]
+
+
+class RuleReply(Schema):
+    """How much of whom a rule reaches a rule check sends back. `compact`: the catalogue check sends reach_details as
+    RuleCompactReach, and the check of one definition leaves them out."""
+    reply: Literal['full', 'compact'] = 'full'
+
+
+class RuleCatalogueCheckContext(RuleReply):
     day: date | None = None
 
 
@@ -7775,6 +7917,7 @@ class RuleProposalInput(Decision):
     settings: dict[str, dict[str, Any]] = Field(default_factory=dict, max_length=8, json_schema_extra={"bulk": True})
     lines: list[RuleLine] = Field(default_factory=list, max_length=2000, json_schema_extra={"bulk": True})
     acknowledged_overlaps: list[ID] = Field(default_factory=list, max_length=2000, description='Ignored legacy input; ordered overrides need no acknowledgement.', json_schema_extra={"writeOnly": True})
+    reply: Literal['full', 'compact'] = Field(default='full', description='`compact` leaves `check` out of the reply and its receipt, and works out the reach only where it can refuse a line. The same checks still decide whether the proposal is saved.', json_schema_extra={"writeOnly": True})
     consolidates: list[RevisionRef] = Field(default_factory=list, max_length=MAX_MERGED_RULES - 1, description='Rota-only or older rules of the same family this version takes over, as read from its conflicts. Approval retires them with the version before; retiring this version brings them all back. Omit lines to use the ones the conflicts read suggests.', json_schema_extra={"writeOnly": True})
 
 
@@ -13595,6 +13738,8 @@ def _bulk_action_fields(key, name, action):
         cls = _BULK_ACTION_SCHEMAS.get(kind, Decision)
     # Selection supplies the selected parent; audit reasons and revision guards are outside the action form.
     exclude = {'reason', 'override_reason', 'expected_revision', 'expected_policy_id', 'fact_id', 'predecessor_revision'}
+    if key in {'policies', 'policy_lines'}:
+        exclude.add('reply')  # how much the answer holds is the caller's, never a value to choose
     if key == 'people':
         exclude.add('person_id')
     if key in {'sessions', 'issues'}:

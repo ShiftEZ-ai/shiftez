@@ -198,26 +198,29 @@ def preview_import(db, actor, command):
     source_hash = hashlib.sha256(value.csv_text.encode("utf-8")).hexdigest()
     require(db.scalar(select(m.ImportBatch).where(m.ImportBatch.workspace_id == workspace.id, m.ImportBatch.source_hash == source_hash)) is None,
             "DUPLICATE_IMPORT", "This source content already has a batch in this workspace", 409)
-    reader = csv.DictReader(io.StringIO(value.csv_text.lstrip("\ufeff"), newline=""))
-    headers = reader.fieldnames or []
-    require(len(headers) == len(set(headers)) and REQUIRED_COLUMNS <= set(headers), "IMPORT_HEADERS", "Use the required CSV column names", 422, {"required": sorted(REQUIRED_COLUMNS)})
-    allowed_metadata = {"publication_id", "publication_sequence", "metric_version", "source_state", "timezone", "shift_id", "team_lead", "source_note"}
-    require(all(h in REQUIRED_COLUMNS or h in allowed_metadata or h.startswith("field_") for h in headers),
-            "UNKNOWN_COLUMN", "Unknown columns are not silently ignored")
-    rows = []
-    for index, data in enumerate(reader, 2):
-        require(index <= s.CSV_IMPORT_LIMITS["rows"] + 1, "IMPORT_TOO_LARGE", f"CSV imports are limited to {s.CSV_IMPORT_LIMITS['rows']:,} rows")
-        require(None not in data and all(v is not None for v in data.values()), "MALFORMED_ROW", f"Row {index} has an incorrect column count")
-        errors = []
-        try:
-            s.InstantInterval.model_validate({"start": data["start"], "end": data["end"]})
-        except ValueError:
-            errors.append("start/end must be ordered ISO timestamps with an explicit UTC offset")
-        if data["overtime"].lower() not in {"true", "false"}:
-            errors.append("overtime must be true or false on each person's row")
-        if 'team_lead' in data and data['team_lead'].lower() not in {'true', 'false'}:
-            errors.append("team_lead must be true or false on each person's row")
-        rows.append({"row_number": index, "data": data, "errors": errors})
+    try:
+        reader = csv.DictReader(io.StringIO(value.csv_text.lstrip("\ufeff"), newline=""), strict=True)
+        headers = reader.fieldnames or []
+        require(len(headers) == len(set(headers)) and REQUIRED_COLUMNS <= set(headers), "IMPORT_HEADERS", "Use the required CSV column names", 422, {"required": sorted(REQUIRED_COLUMNS)})
+        allowed_metadata = {"publication_id", "publication_sequence", "metric_version", "source_state", "timezone", "shift_id", "team_lead", "source_note"}
+        require(all(h in REQUIRED_COLUMNS or h in allowed_metadata or h.startswith("field_") for h in headers),
+                "UNKNOWN_COLUMN", "Unknown columns are not silently ignored")
+        rows = []
+        for index, data in enumerate(reader, 2):
+            require(index <= s.CSV_IMPORT_LIMITS["rows"] + 1, "IMPORT_TOO_LARGE", f"CSV imports are limited to {s.CSV_IMPORT_LIMITS['rows']:,} rows")
+            require(None not in data and all(v is not None for v in data.values()), "MALFORMED_ROW", f"Row {index} has an incorrect column count")
+            errors = []
+            try:
+                s.InstantInterval.model_validate({"start": data["start"], "end": data["end"]})
+            except ValueError:
+                errors.append("start/end must be ordered ISO timestamps with an explicit UTC offset")
+            if data["overtime"].lower() not in {"true", "false"}:
+                errors.append("overtime must be true or false on each person's row")
+            if 'team_lead' in data and data['team_lead'].lower() not in {'true', 'false'}:
+                errors.append("team_lead must be true or false on each person's row")
+            rows.append({"row_number": index, "data": data, "errors": errors})
+    except csv.Error:
+        require(False, "MALFORMED_CSV", "Malformed CSV quoting")
     require(rows, "EMPTY_IMPORT", "The file contains no data rows")
     batch = m.ImportBatch(department_id=actor.department_id, workspace_id=workspace.id,
                           source_name=value.source_name, source_hash=source_hash, rows=rows,

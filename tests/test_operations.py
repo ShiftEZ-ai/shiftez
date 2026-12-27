@@ -144,6 +144,16 @@ def test_import_row_errors_never_become_assignments(h,start,end,ot):
     assert not h.detail(w)['shifts']
 
 
+def test_rota_import_rejects_malformed_quoted_csv(h):
+    w = h.workspace()
+    source = ('assignment_type,location,service,person,start,end,overtime\r\n'
+              '"Synthetic type,Clinic,Service,Person A,2026-10-05T08:00:00+00:00,2026-10-05T12:00:00+00:00,false\r\n')
+    result = h.command('coordinator', 'import.preview', {
+        'workspace_id': w['id'], 'source_name': 'Synthetic malformed quotes.csv', 'csv_text': source,
+    }, revision=w['revision'], status=422)
+    assert result['error']['code'] == 'MALFORMED_CSV'
+
+
 def test_unknown_import_identity_is_not_inferred(h):
     w=h.workspace();b=batch(h,w,csv_source([['a','b','c','Staff 01(test)','2026-10-05T08:00:00+02:00','2026-10-05T12:00:00+02:00','false']]))
     h.command('coordinator','import.apply',{'workspace_id':w['id'],'batch_id':b['id'],'mappings':mappings(h,[str(uuid.uuid4())]),'reason':REASON},revision=w['revision'],status=404)

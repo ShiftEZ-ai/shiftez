@@ -102,6 +102,7 @@ def test_every_sign_out_control_takes_the_one_path_and_it_forgets_first():
     assert neutral < previous < wait
     restore = src[src.index("window.addEventListener('pageshow'"):][:900]
     assert 'if(!me){location.reload();return;}' in restore and 'signedOutSince()' in restore and 'askRestored(who,toSignIn)' in restore
+    assert "window.addEventListener('pagehide',e=>{if(!e.persisted||!me)return;leftAt=document.activeElement as HTMLElement|null;document.documentElement.toggleAttribute('data-returning',true);});" in src
 
 
 @pytest.mark.parametrize(('answers', 'asked', 'ends'), [
@@ -110,24 +111,28 @@ def test_every_sign_out_control_takes_the_one_path_and_it_forgets_first():
     ids=['holds', 'ended', 'another account', 'an answer at last', 'ended at last', 'not while hidden', 'the sign-in asks', 'signed out here'])
 def test_a_page_restored_by_back_is_asked_about_until_there_is_an_answer(client_modules, answers, asked, ends):
     app = (client_modules / 'app.js').read_text(encoding='utf-8')
-    ask = cut(app, r'\n(async function askRestored\(.*?\n\})\n')
+    ask = cut(app, r'\n(const showReturned = .*?\n\};)\n') + '\n' + cut(app, r'\n(async function askRestored\(.*?\n\})\n')
     script = f"const answers={json.dumps(answers)};" + r"""
-      let me={identity_id:'me'},restores=0,cover=false,asked=0,ends=0;const waits=[];
-      globalThis.document={hidden:false};
+      let me={identity_id:'me'},restores=0,leftAt=null,cover=false,asked=0,ends=0;const waits=[];
+      const seen=[],page={hidden:true,removeAttribute(){this.hidden=false;}};  // hidden since it was left
+      globalThis.document={hidden:false,documentElement:page};
       globalThis.window={clearTimeout,setTimeout:(run,ms)=>{if(ms===5_000)waits.push(ms);return setTimeout(()=>{if(ms===5_000)meanwhile();run();},ms/100);}};
       const resuming=()=>cover,signedOutSince=()=>false,clientHeaders=h=>h;
       // What happens between two questions is taken from the list too.
       const meanwhile=()=>{document.hidden=answers[0]==='hidden';if(document.hidden)answers.shift();
         if(answers[0]==='covered')cover=true;if(answers[0]==='left')me=null;};
-      globalThis.fetch=async(path,options)=>{asked++;const answer=answers.shift();
+      globalThis.fetch=async(path,options)=>{asked++;seen.push(!page.hidden);const answer=answers.shift();
         if(answer==='no connection')throw new TypeError('no answer');
         if(answer==='silence')return new Promise((_,no)=>options.signal.addEventListener('abort',()=>no(new DOMException('late','AbortError'))));
         if(answer==='another page')return new Response('<html>');
         return new Response(JSON.stringify({identity_id:answer}),{status:{busy:503,refused:401}[answer]??200});};
-    """ + ask + "\nawait askRestored('me',()=>{ends++;});console.log(JSON.stringify({asked,ends,left:answers.filter(a=>!['covered','left'].includes(a)).length}));"
+    """ + ask + "\nawait askRestored('me',()=>{ends++;seen.push(!page.hidden);});seen.push(!page.hidden);console.log(JSON.stringify({asked,ends,seen,left:answers.filter(a=>!['covered','left'].includes(a)).length}));"
     out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=15)
     assert out.returncode == 0, out.stderr
-    assert json.loads(out.stdout) == {'asked': asked, 'ends': ends, 'left': 0}
+    assert json.loads(out.stdout) == {
+        'asked': asked, 'ends': ends, 'left': 0,
+        # Hidden at the first question and until the sign-in stands; there at every later one, and in the end.
+        'seen': [False] + [True] * (asked - 1) + [asked > 1] * ends + [True]}
 
 
 STALE = "document.cookie='rota_csrf=stale';const csrf=()=>sent.filter(s=>s.p==='/auth/logout').map(s=>s.csrf);"

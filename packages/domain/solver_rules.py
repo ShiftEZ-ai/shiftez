@@ -64,10 +64,11 @@ from .rule_serialization import stored_definition
 # 96: mandatory limits and the pairings of supervision continuity are built on today's lists in an open draft (#4592).
 # 97: in Allocation order an advice never replaces a mandatory place (#4760).
 # 98: on the night the clocks go forward, staffing, rooms and equipment keep their times on the wall (#4663).
-# 99: where a number of a person changes inside a week, a month or a block, a quota counts all work there for the number of the
-#     last work and its own work for one before it. A rule for a clinic, a duty type or some dates replaces a limit only where all
-#     the work is its own (#4930, #5044).
-COMPILER_VERSION = 'cp-sat-99'
+# 99: the same schedules; a mandatory rolling limit over rota work only drops its switches and end-anchored windows (#4812).
+# 100: where a number of a person changes inside a week, a month or a block, a quota counts all work there for the number of the
+#      last work and its own work for one before it. A rule for a clinic, a duty type or some dates replaces a limit only where all
+#      the work is its own (#4930, #5044).
+COMPILER_VERSION = 'cp-sat-100'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

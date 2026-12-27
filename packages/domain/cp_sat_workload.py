@@ -435,6 +435,20 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
             starts = [row[2] for row in selected]
             longest = max((row[3] - row[2] for row in selected), default=timedelta(0))
             focal_ids = {id(row) for row in focal}
+            # A mandatory rolling total needs neither switches nor end-anchored windows while every row it counts is
+            # rota work the rule applies to. Of the chosen work in an exceeded window [a, a + W), take the duty running
+            # at a, or else the first to start after a. That duty's own window [start, start + W) counts at least as
+            # much: every later start for duties; for hours, sliding there adds a covered instant for each one it can
+            # lose, as chosen duties never overlap. The duty is counted, so the rule applies to it and its window is on.
+            # This needs one bound everywhere: an exception, or work already fixed near by (which may raise a bound
+            # here or in keep_no_worse), keeps the full form. So does advice, which is charged for every window, and a limit
+            # that counts more than its own work (`decide`): in a later window another number can be the one that holds.
+            movable = (decide is None and rule['window'] == 'rolling' and policy['definition']['severity'] == 'mandatory'
+                       and allowance is None and rule.get('group_by', 'all') == 'all'
+                       and not (policy['definition'].get('exception_allowed') and any(
+                           e['policy_id'] == policy['id'] and e['person_id'] == pid for e in data['exceptions'])))
+            own_starts = set(starts)
+            settled = [(row[2], row[3]) for row in selected if row[4].domain.min() > 0] if movable else []
             for (a, b), origins in sorted(windows.items()):
                 nearby = [row for row in selected[bisect_left(starts, a - longest):bisect_left(starts, b)] if a < row[3]]
                 own = None if decide is None else deciding_in(rule, decide, a, b)
@@ -455,6 +469,12 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                 focal_here = [row[4] for row in nearby if id(row) in focal_ids]
                 if not focal_here or holding == [] or exception_for(data, policy, pid, a, b):
                     continue
+                # Hours count every duty touching the window; duties are counted where they start.
+                window_rows = nearby if rule['kind'] == 'max_hours' else [row for row in nearby if a <= row[2]]
+                plain = (movable and all(id(row) in focal_ids for row in window_rows)
+                         and not any(c < b + (b - a) and a - longest < d for c, d in settled))
+                if plain and a not in own_starts:
+                    continue  # only a duty's end makes this window: the windows from duty starts imply it
                 gate = []
 
                 def enabled(origins=origins, focal_here=focal_here, decided=holding, last=last):
@@ -489,7 +509,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                 else:
                     maximum, ceiling = rule['maximum'], len(selected)
                     counted_rows = []
-                    for row in (row for row in nearby if a <= row[2]):
+                    for row in window_rows:
                         shift, participant, c, d, x = row
                         left_out = excused(row)
                         if not left_out:
@@ -533,8 +553,8 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                                 focused_groups[key].append(x)
                 # Calendar windows contain every duty that touches them, so when all counted work is in the
                 # rota being scheduled the window is necessarily active: a plain (stronger) linear constraint.
-                implied = (decide is None and rule['window'] != 'rolling' and rule.get('group_by', 'all') != 'supervisor'
-                           and all(id(row) in focal_ids for row in counted_rows))
+                implied = plain or (decide is None and rule['window'] != 'rolling' and rule.get('group_by', 'all') != 'supervisor'
+                                    and all(id(row) in focal_ids for row in counted_rows))
                 for key, terms in sorted(groups.items()):
                     active = [] if implied else enabled()
                     if not implied and rule['kind'] == 'max_duties' and rule.get('group_by') in {'supervisor', 'weekday'}:

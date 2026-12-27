@@ -9,21 +9,25 @@ import type {RuleLine} from './generated.js';
 /** Fewer lines than this read better one under another than found in a table. */
 export const SHEET_FROM=8;
 const day=(d:number)=>WEEKDAYS[d].slice(0,3);
+/** What is worked out for a line, once: several cells and the count of what is usual ask for it. */
+const once=<T>(work:(l:RuleLine)=>T)=>{const known=new Map<RuleLine,T>();return (l:RuleLine):T=>{if(!known.has(l))known.set(l,work(l));return known.get(l)!;};};
 export function staffingTable(r:RuleLines,cells:RuleLine[]):HTMLElement{
   const e=r.entry,name=(f:string,id:string)=>r.names.label(f,id),lines=()=>r.draft.lines;
   const uniq=(xs:string[],f:string)=>[...new Set(xs)].sort((a,b)=>name(f,a).localeCompare(name(f,b),undefined,{numeric:true}));
   const clinics=uniq(cells.map(l=>cellOf(l)!.clinic),'service_ids'),first=new Map<string,number>();cells.forEach((l,i)=>{const d=cellOf(l)!.duty;if(!first.has(d))first.set(d,i);});
   const duties=[...first.keys()];
-  const at=(c:string,d:string)=>cells.filter(l=>{const x=cellOf(l)!;return x.clinic===c&&x.duty===d;});
+  const byPlace=new Map<string,RuleLine[]>(),byDuty=new Map<string,RuleLine[]>(),put=(m:Map<string,RuleLine[]>,k:string,l:RuleLine)=>{const ls=m.get(k);if(ls)ls.push(l);else m.set(k,[l]);};
+  for(const l of cells){const x=cellOf(l)!;put(byPlace,x.clinic+'|'+x.duty,l);put(byDuty,x.duty,l);}
+  const at=(c:string,d:string)=>byPlace.get(c+'|'+d)||[];
   /** The days a duty has any line of its own for; a line on every day stands in one column. */
-  const daysFor=(d:string)=>{const ls=cells.filter(l=>cellOf(l)!.duty===d),set=new Set(ls.filter(l=>daysOf(l).length<7).flatMap(daysOf));return set.size?weekOrder().filter(x=>set.has(x)||ls.some(l=>daysOf(l).length===7)):[-1];};
+  const daysFor=(d:string)=>{const ls=byDuty.get(d)||[],set=new Set(ls.filter(l=>daysOf(l).length<7).flatMap(daysOf));return set.size?weekOrder().filter(x=>set.has(x)||ls.some(l=>daysOf(l).length===7)):[-1];};
   const cols=duties.map(d=>({duty:d,days:daysFor(d)}));
   const holds=(l:RuleLine,d:number)=>d<0||daysOf(l).includes(d);
-  const big=(l:RuleLine)=>bigNumber(e,l,lines,r.names,r.draft.settings,r.inherited(l.id),r.applied(l.id)),text=(l:RuleLine)=>(big(l).number.textContent||'').replace(/ – /g,'–');
+  const big=once(l=>bigNumber(e,l,lines,r.names,r.draft.settings,r.inherited(l.id),r.applied(l.id))),text=once(l=>(big(l).number.textContent||'').replace(/ – /g,'–'));
   /** Asked for now, by everyone: not a proposal, nor a line whose dates are over or still to come. */
   const inForce=(l:RuleLine)=>!r.proposed(l.id)&&effectiveOf(l,r.day)==='active',advisory=(l:RuleLine)=>big(l).levels.some(x=>x.textContent?.startsWith('Advisory'));
   /** What a cell has no room for: hours, strength and the line's own settings. */
-  const more=(l:RuleLine)=>[wholeDay(l)?'':`${l.start_time}–${l.end_time}`,...big(l).levels.map(x=>x.textContent||''),...lineFacts(r.ctx,e,l,r.names,r.draft.settings,false),validText(l)==='Always'?'':validText(l),countsWhole(e,l,r.draft.lines,r.draft.settings),l.note||''].filter(Boolean);
+  const more=once(l=>[wholeDay(l)?'':`${l.start_time}–${l.end_time}`,...big(l).levels.map(x=>x.textContent||''),...lineFacts(r.ctx,e,l,r.names,r.draft.settings,false),validText(l)==='Always'?'':validText(l),countsWhole(e,l,r.draft.lines,r.draft.settings),l.note||''].filter(Boolean));
   // What most clinics have in a column: one that says something else is marked, in words for a screen reader too.
   const usual=new Map<string,string>();
   for(const c of cols)for(const d of c.days){const seen=new Map<string,number>();for(const k of clinics){const t=at(k,c.duty).filter(l=>holds(l,d)&&inForce(l)).map(text).join(' ');if(t)seen.set(t,(seen.get(t)||0)+1);}

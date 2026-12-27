@@ -99,6 +99,8 @@ BACKEND_WEB_ASSET_PATHS = (
     "apps/api/services/branding.py",
     "apps/api/services/pwa.py",
 )
+# The verifier starts a separate worker process, so Python import tracing cannot record its backend use.
+ALWAYS_BROWSER_INVARIANTS = frozenset({"tests/test_browser_verify_journeys.py"})
 # Defaults of CI_MAIN_MAX_WORKERS and CI_MAIN_TARGET_SHARD_SECONDS, which size such a pull request.
 FULL_WORKERS, FULL_TARGET_SECONDS = 120, 90.0
 # The same for any other pull request: CI_PR_MAX_WORKERS and CI_PR_TARGET_SHARD_SECONDS.
@@ -572,7 +574,8 @@ def select_backend_critical_browser_tests(changed, repository, history):
         shown = ", ".join(missing[:3]) + (f" and {len(missing) - 3} more" if len(missing) > 3 else "")
         return None, f"test history has no recorded dependencies for {shown}"
 
-    invariant_browser = {path for path in all_browser if invariant_guards(repository.text[path]) is not None}
+    invariant_browser = ({path for path in all_browser if invariant_guards(repository.text[path]) is not None}
+                         | ALWAYS_BROWSER_INVARIANTS & all_browser)
     changed_set = set(changed)
     changed_browser = changed_set & all_browser
     static_browser = {path for path in all_browser if repository.imports[path] & changed_set}

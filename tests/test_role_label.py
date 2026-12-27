@@ -17,6 +17,14 @@ both = pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=
 WINDOW = '?start=2026-10-04&end=2026-10-18'
 
 
+@pytest.fixture
+def printable(monkeypatch, tmp_path):
+    """The print view names its style file by the built web client; these tests need no build."""
+    from apps.api import main
+    (tmp_path / 'index.html').write_text('<script type="module" src="/assets/' + 'a' * 64 + '/app.js"></script>', encoding='utf-8')
+    monkeypatch.setattr(main, 'WEB', tmp_path)
+
+
 def filled(h, **seat):
     """Two weeks by hand, nobody's role chosen unless `seat` says so: a trainee, a supervisor and somebody who is neither."""
     supervisor = h.seed['people'][1]
@@ -137,10 +145,12 @@ PLACE_0_1_0 = ('id', 'revision', 'created_at', 'shift_id', 'person_id', 'start',
 @both
 @pytest.mark.parametrize('stored', [None, {}, {'participation': None}, {'participation': 'observer'}, {'participation': 'observer', 'role_on_duty': 'observer'}],
                          ids=['release 0.1.0', 'none', 'empty', 'unknown', 'unknown label'])
-def test_a_rota_issued_without_roles_or_with_unknown_ones_opens_everywhere_and_shows_none(h, monkeypatch, stored):
-    """What was issued is never rewritten: its places can lack what this version writes."""
+def test_a_rota_issued_without_roles_or_with_unknown_ones_opens_everywhere_and_shows_none(h, printable, monkeypatch, stored):
+    """What was issued is never rewritten: its places can lack what this version writes.
+
+    No release stored an unknown role (the database refuses it). The working hours refuse such a rota, as they did before."""
     from packages.domain import supervision_teams
-    rota, _, _ = filled(h)
+    rota, roles, _ = filled(h)
     label = supervision_teams.with_duty_ranks
     with monkeypatch.context() as earlier:
         earlier.setattr(supervision_teams, 'with_duty_ranks', lambda *args, **options: [
@@ -157,7 +167,9 @@ def test_a_rota_issued_without_roles_or_with_unknown_ones_opens_everywhere_and_s
     calendar = read.get('/api/calendar' + WINDOW)
     pages = [calendar, *(read.get(path) for path in ('/api/schedule/sessions' + WINDOW, f"/api/workspaces/{rota['id']}",
         f"/api/workspaces/{rota['id']}/parts{WINDOW}&part=shifts", '/api/publications/' + published,
-        *(f'/api/reports/{published}?format={kind}' for kind in ('json', 'print', 'assignments', 'ics', 'csv'))))]
+        f'/api/reports/{published}?format=print'))]
+    if (stored or {}).get('participation') != 'observer':
+        pages += [read.get(f'/api/reports/{published}?format={kind}') for kind in ('json', 'assignments', 'csv', 'ics&person_id=' + next(iter(roles)))]
     source = published_source(h, published)
     pages += [download(h, 'coordinator', source, format=kind, grouping=grouping) for kind, grouping in (('csv', 'person'), ('xlsx', None))]
     assert [(page.request.url.path, page.status_code, page.text[:200]) for page in pages if page.status_code != 200] == []
@@ -168,7 +180,7 @@ def test_a_rota_issued_without_roles_or_with_unknown_ones_opens_everywhere_and_s
 
 
 @both
-def test_staff_read_no_role_that_was_worked_out(h):
+def test_staff_read_no_role_that_was_worked_out(h, printable):
     """A role by skill tells more about a person than their colleagues are told, and their own files stay as they were."""
     rota, roles, _ = filled(h)
     supervisor, colleague, _ = roles

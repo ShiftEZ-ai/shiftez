@@ -18,7 +18,9 @@ import time
 import pytest
 
 
-BASE_SHA = "355d3e1a3a4d55202a6e82731f1b3966570870fa"
+SIDE_A_SHA = "355d3e1a3a4d55202a6e82731f1b3966570870fa"
+# Swap this one constant when selecting a different Side B revision.
+SIDE_B_SHA = "c3cf4201a4b0f49154dcb433055b618f2c35b274"
 MAIN_FLOOR = "26eb1e0e7"
 REPOSITORY = "https://github.com/ShiftEZ-ai/shiftez.git"
 
@@ -53,9 +55,9 @@ def _unpack_sources(directory):
     git_directory.mkdir()
     _run_checked(["git", "init", "--quiet", str(git_directory)])
     _run_checked(["git", "-C", str(git_directory), "fetch", "--no-tags", "--depth=1", REPOSITORY,
-                  BASE_SHA, _pinned_main_sha])
+                  SIDE_A_SHA, SIDE_B_SHA])
     roots = {}
-    for label, revision in (("a", BASE_SHA), ("b", _pinned_main_sha)):
+    for label, revision in (("a", SIDE_A_SHA), ("b", SIDE_B_SHA)):
         root = Path(directory) / f"paired_{label}"
         root.mkdir()
         archive = subprocess.run(["git", "-C", str(git_directory), "archive", revision],
@@ -68,9 +70,6 @@ def _unpack_sources(directory):
         roots[label] = root
     return roots
 
-
-# The current main revision is pinned after the caller has fetched origin/main.
-_pinned_main_sha = ""
 
 
 _DRIVER = r'''"""Temporary driver generated outside the repository by the paired timing test."""
@@ -298,15 +297,14 @@ def _summarize(task, records, started):
 @pytest.mark.postgres
 def test_v016_paired_timings_one_runner(capsys):
     """Run the requested five-pair alternating comparison and keep it observational."""
-    global _pinned_main_sha
     with capsys.disabled():
         fetched = subprocess.run(["git", "fetch", "origin", "main"], cwd=Path.cwd(),
                                  env=_safe_environment(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
         if fetched.returncode:
             raise RuntimeError("git fetch origin main failed")
-        _pinned_main_sha = subprocess.check_output(["git", "rev-parse", "origin/main"], cwd=Path.cwd(),
-                                                   env=_safe_environment(), text=True).strip()
-        if not subprocess.run(["git", "merge-base", "--is-ancestor", MAIN_FLOOR, _pinned_main_sha],
+        main_sha = subprocess.check_output(["git", "rev-parse", "origin/main"], cwd=Path.cwd(),
+                                           env=_safe_environment(), text=True).strip()
+        if not subprocess.run(["git", "merge-base", "--is-ancestor", MAIN_FLOOR, main_sha],
                               cwd=Path.cwd(), env=_safe_environment(), check=False).returncode == 0:
             raise RuntimeError("the required main ancestor is missing")
         with tempfile.TemporaryDirectory(prefix="paired-timings-") as temporary:

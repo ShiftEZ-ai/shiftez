@@ -803,11 +803,14 @@ def _trial_supervision_commitments(base_commitments, shift, pid, on, added_parti
     return updated
 
 
-def placement_effects(data, validation, shift_id, person_ids, options=None, *, base_score=None, baseline=None, proposals=None):
+def placement_effects(data, validation, shift_id, person_ids, options=None, *, base_score=None, baseline=None, proposals=None,
+                      trial_cache=None):
     """The score with each person on one session versus without them. Revalidate each actual trial: coverage,
     rules, shapes and goals depend on the assignment. One baseline plus one shared scoring pass per candidate;
-    the caller bounds the work. No stability baseline is invented for saved rotas."""
+    the caller bounds the work. No stability baseline is invented for saved rotas.
+    `trial_cache`: the caller's own, when it scores several sessions of the same rota (see `evaluate`)."""
     from .validation import evaluate, prepare_assignment_trials, supervision_commitments
+    from .validation_scope import edit_scope
     # Retained assignments keep their times/segments throughout these add/remove trials.
     data = {**prepare_assignment_trials(data), '_participation_cache': {}, '_assignment_presence_cache': {},
             '_categories_cache': {}, '_capabilities_cache': {}, '_scope_matches_cache': {},
@@ -827,7 +830,7 @@ def placement_effects(data, validation, shift_id, person_ids, options=None, *, b
         wishes[wish['person_id']].append(wish)
     has_wishes = bool(wishes)
     out = {}
-    session_cache, trial_cache = {}, {}
+    session_cache, trial_cache = {}, {} if trial_cache is None else trial_cache
     for pid in dict.fromkeys(person_ids):
         on = any(p['person_id'] == pid for p in shift['participants'])
         added = None if on else {
@@ -840,6 +843,8 @@ def placement_effects(data, validation, shift_id, person_ids, options=None, *, b
         trial = {**data, 'shifts': trial_shifts,
                  '_supervision_commitments': _trial_supervision_commitments(base_commitments, shift, pid, on, added),
                  '_reuse_supervision_commitments': True}
+        if (data.get('_partial') or {}).get('assignment_only'):
+            trial['_partial'] = {**data['_partial'], **edit_scope(data, [shift], [trial_shifts[shift_idx]], {pid})}
         moved_out = {}
         after = schedule_score(trial, evaluate(trial, session_cache=session_cache, trial_cache=trial_cache,
                                                explain_findings=False), options, baseline=baseline, limit=0,

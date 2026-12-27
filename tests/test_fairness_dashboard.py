@@ -320,7 +320,7 @@ def test_prepublication_distribution_uses_draft_eligible_audience(h):
     workspace = h.shift(h.workspace(start='2026-10-04', end='2026-10-11'), typ=typ,
                         people=[person])['workspace']
     first, last = date(2026, 10, 1), date(2026, 11, 1)
-    rule = fairness_service.metric_rule('duties', [], [])
+    rule = fairness_service.metric_rule('duties', [], [], weekend_days=None)
     client = h.client('coordinator')
     with transaction(h.app.state.engine) as db:
         actor = authenticate(db, client.cookies['rota_session'])

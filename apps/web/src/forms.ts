@@ -46,7 +46,7 @@ import {issueList,findingIssue} from './issue_marker.js';
 import {leadContext,leadFailureText,leadState,leadNeed,type LeadState} from './planner_teams.js';
 import {menu,opens} from './dom.js';  // the shared menu (UX › controls S2b)
 import {panelSearch} from './dom.js';
-import {programmePeople,REQUEST_FORM_KINDS,staffNeeded,allowsException,safetyRule,quotaNumberLabel,quotaLimits,LEAVE_RECORD_KINDS,sessionsHeld,colourSwatches,peopleChoices,options,activeOn,all,storedOrder,displayOrder,ruleConditionFields,lineHasNumber,lineSetting,MODE_LABELS,settingOptions,spread,settingLabel,lineWho,lineLabel,lineField,part,RULE_TOPICS,RULE_KINDS,type ChoiceRow} from './form_facts.js';
+import {programmePeople,REQUEST_FORM_KINDS,staffNeeded,allowsException,neverExcepted,safetyRule,quotaNumberLabel,quotaLimits,LEAVE_RECORD_KINDS,sessionsHeld,colourSwatches,peopleChoices,options,activeOn,all,storedOrder,displayOrder,ruleConditionFields,lineHasNumber,lineSetting,MODE_LABELS,settingOptions,spread,settingLabel,lineWho,lineLabel,lineField,part,RULE_TOPICS,RULE_KINDS,type ChoiceRow} from './form_facts.js';
 import {lookup} from './leave_forms.js';
 export {leaveTypePicker,availabilityEditForm,availabilityForm,availabilityFields,overlappingPublishedDuties,calendarWindows} from './leave_forms.js';
 export {programmePeople,REQUEST_FORM_KINDS,SETTING_LABELS,placesOf,staffNeeded,allowsException,safetyRule,catalogueEntryOf,quotaNumberLabel,quotaLimits,LEAVE_RECORD_KINDS,unrestrictedEdits,sessionsHeld,colourSwatches,peopleChoices,activeOn,storedOrder,displayOrder,ruleConditionFields,lineHasNumber,lineSetting,MODE_LABELS,settingOptions,settingLabel,isOrder,lineWho,lineLabel,RULE_NUMBER_FIELD,lineField,ruleTopic,RULE_TOPICS,RULE_KINDS} from './form_facts.js';  // the one search box in a panel (UX › controls S10)
@@ -2357,15 +2357,18 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
   },'Propose rule');
 }
 
-export function exceptionForm(ctx:Context,prefill:{person_id?:string;policy_id?:string;day?:string;items?:{policy_id:string;person_id:string;day:string}[]}={},done?:()=>void){
+/** The days to ask for: a quota's exception covers its whole block, any other the days of its issue. */
+function exceptionSpan(rule:Row|undefined,day:string,until?:string){
+  return rule?.kind==='block_quota'?{starts_on:String(rule.starts_on),ends_on:String(rule.ends_on)}:{starts_on:day,ends_on:until||shiftDay(day,1)};}
+export function exceptionForm(ctx:Context,prefill:{person_id?:string;policy_id?:string;day?:string;until?:string;items?:{policy_id:string;person_id:string;day:string;until?:string}[]}={},done?:()=>void){
   if(prefill.items)return exceptionsForm(ctx,prefill.items,done);
   // Nothing to choose: say why instead of showing a form that cannot be completed.
   if(!all(ctx,'policies').some(r=>r.status==='active'&&allowsException(r))){showDialog('Request a rule exception','No active rule allows exceptions yet. When proposing a rule, tick “Permit separately approved, expiring exceptions”; once it is approved, exceptions can be requested here.',()=>undefined);return;}
   formDialog('Request a rule exception','Choose a rule that allows exceptions. Overlap, clinical eligibility and basic staffing requirements still apply.',form=>{
     const policy=select('Exception-permitting rule',options(all(ctx,'policies').filter(r=>r.status==='active'&&allowsException(r))),prefill.policy_id||'');
     const person=select('Person',peopleChoices(ctx),prefill.person_id||'');
-    const next=prefill.day?new Date(new Date(prefill.day+'T00:00:00Z').getTime()+86400000).toISOString().slice(0,10):'';
-    const start=field('Exception starts','date',prefill.day||departmentToday(),{required:true}),end=field('Exception ends (included)','date',next,{required:true});lastDayIncluded(end.input);const reason=area('Exception reason','');reason.input.required=true;reason.input.minLength=3;
+    const days=prefill.day?exceptionSpan(lookup(ctx,'policies',prefill.policy_id||'')?.definition?.rule,prefill.day,prefill.until):null,next=days?.ends_on||'';
+    const start=field('Exception starts','date',days?.starts_on||departmentToday(),{required:true}),end=field('Exception ends (included)','date',next,{required:true});lastDayIncluded(end.input);const reason=area('Exception reason','');reason.input.required=true;reason.input.minLength=3;
     form.append(policy.wrap,person.wrap,dateRange('Dates',start,end),reason.wrap);
     return async()=>{await command('exception.create',{policy_id:policy.input.value,person_id:person.input.value,starts_on:dateValue(start.input),ends_on:dateValue(end.input),reason:reason.input.value});notify('Exception proposed. It has not relaxed the rule yet.');await ctx.refresh();};
   },'Request exception');
@@ -2373,19 +2376,17 @@ export function exceptionForm(ctx:Context,prefill:{person_id?:string;policy_id?:
 
 /** The same request for many issues at once (Schedule › Resolve issues): each rule, person and day as the single form
  *  would fill them in, one reason, one command (all or none). Safety rules never get exceptions. */
-function exceptionsForm(ctx:Context,items:{policy_id:string;person_id:string;day:string}[],done?:()=>void){
-  const next=(day:string,n=1)=>new Date(new Date(day+'T00:00:00Z').getTime()+n*86400000).toISOString().slice(0,10);
+function exceptionsForm(ctx:Context,items:{policy_id:string;person_id:string;day:string;until?:string}[],done?:()=>void){
   const rule=(id:string)=>lookup(ctx,'policies',id);
   // Rules that keep people safe never have exceptions (the server refuses them: issues.safety_rule).
-  const safety=(id:string)=>safetyRule(rule(id)?.definition?.rule);
-  // A quota exception covers its whole block; others the day of the issue.
-  const span=(i:{policy_id:string;day:string})=>{const r=rule(i.policy_id)?.definition?.rule;return r?.kind==='block_quota'?{starts_on:r.starts_on,ends_on:r.ends_on}:{starts_on:i.day,ends_on:next(i.day)};};
+  const safety=(id:string)=>neverExcepted(rule(id)?.definition?.rule);
+  const span=(i:{policy_id:string;day:string;until?:string})=>exceptionSpan(rule(i.policy_id)?.definition?.rule,i.day,i.until);
   const unique=[...new Map(items.filter(i=>!safety(i.policy_id)).map(i=>({policy_id:i.policy_id,person_id:i.person_id,...span(i)})).map(i=>[JSON.stringify(i),i])).values()];
   const skipped=items.length-items.filter(i=>!safety(i.policy_id)).length;
   if(!unique.length){notify('These issues are under rules that keep people safe (rest, restrictions, supervision, cover): they cannot have exceptions.','warning');return;}
   formDialog(`Request ${unique.length===1?'an exception':unique.length+' exceptions'}`,'Each is approved separately and relaxes its rule for that person only on those days.',form=>{
     const reason=area('Exception reason','');reason.input.required=true;reason.input.minLength=3;
-    form.append(table(['Rule','Person','Days'],unique.map(i=>[labelOf(rule(i.policy_id)),fullNameOf(lookup(ctx,'people',i.person_id)),dateUnits([formatDate(i.starts_on,'UTC'),...(i.ends_on===next(i.starts_on)?[]:['– '+formatDate(lastIncludedDate(i.ends_on),'UTC')])])])),
+    form.append(table(['Rule','Person','Days'],unique.map(i=>[labelOf(rule(i.policy_id)),fullNameOf(lookup(ctx,'people',i.person_id)),dateUnits([formatDate(i.starts_on,'UTC'),...(i.ends_on===shiftDay(i.starts_on,1)?[]:['– '+formatDate(lastIncludedDate(i.ends_on),'UTC')])])])),
       skipped?el('p',{class:'muted span-2'},`${skipped} left out: rules that keep people safe (rest, restrictions, supervision, cover) cannot have exceptions.`):'',reason.wrap);
     return async()=>{await command('exception.create_many',{items:unique,reason:reason.input.value});done?.();notify(`${unique.length===1?'Exception':unique.length+' exceptions'} proposed. They do not relax the rules until approved.`);};
   },'Request exceptions');

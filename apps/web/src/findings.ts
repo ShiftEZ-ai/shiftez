@@ -1,4 +1,5 @@
-import {el,overflowMore,plural,badge,spanLabel,formatDay,formatTime,departmentTimeZone,weekdayNames} from './dom.js';
+import {el,overflowMore,plural,badge,spanLabel,formatDay,formatTime,departmentTimeZone,weekdayNames,toLocal} from './dom.js';
+import {shiftDay} from './date_picker.js';
 
 /** Format a remaining mandatory finding count with singular/plural noun and verb agreement. */
 export const mandatoryFindingsRemain=(count:number)=>`${plural(count,'mandatory finding')} ${count===1?'remains':'remain'}`;
@@ -360,6 +361,13 @@ export const issueKey=(f:Row)=>[...['code','rule_id','shift_id','person_id','sta
   ...(f.code==='CATALOGUE_VALIDITY_CHANGED'?['catalogue','record_id'].map(k=>f.detail?.[k]||''):[]),
   ...(f.detail?.transfer_id?[f.detail.transfer_id]:[])].join('|');
 // A shared session can carry independent transfers. Keep other run cards grouped by person and session.
+/** The days a finding is about, in the rota's time zone: its whole week, month or run, or those of its session. `until`:
+ *  the first day after them. An exception or a relaxed limit for fewer days leaves the finding as it is. */
+export function findingDays(f:Partial<Row>,zone:string,session?:Partial<Row>):{day:string;until:string}|null{
+  const w=(f.window||{}) as Row,from=w.start||f.start||session?.start,to=w.end||f.end||(f.start?null:session?.end)||from;if(!from)return null;
+  const day=(at:number)=>toLocal(new Date(at).toISOString(),zone).slice(0,10),a=Date.parse(from);
+  return {day:day(a),until:shiftDay(day(Math.max(a,Date.parse(to)-1)),1)};
+}
 export const runIssueKey=(f:Row)=>f.detail?.transfer_id?issueKey(f):f.shift_id||f.person_id?
   `${f.shift_id}|${f.person_id}`:`${f.code}|${f.start}|${f.message}`;
 /** Whether a proposal's problem is already in the draft: 'draft' (the same issue with the same numbers), 'changed' (the

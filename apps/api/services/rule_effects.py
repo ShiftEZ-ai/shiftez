@@ -945,8 +945,6 @@ def relax_seed(db, actor, policy_id, value):
             'SAFETY_EXCEPTION', 'Safety rules cannot be relaxed for a person', 422)
     workspace = scoped(db, m.Workspace, value.workspace_id, actor)
     require(workspace.status == 'draft' and workspace.archived_at is None, 'WORKFLOW_STATE', 'Only a current draft can be adjusted', 409)
-    require(workspace.starts_on <= value.starts_on < value.ends_on <= workspace.ends_on,
-            'RELAX_PERIOD', 'Choose the blocker period inside this rota', 422)
     data = domain_snapshot(db, workspace)
     validation = evaluate(data, _skip_rounds=True)
     no = policy.definition['rule']['lines'].index(line)
@@ -959,23 +957,25 @@ def relax_seed(db, actor, policy_id, value):
     numbers = numbers or set(line['numbers'])
     number = value.number or (next(iter(numbers)) if len(numbers) == 1 else None)
     require(number in numbers, 'BINDING_LINE_REQUIRED', 'Choose the number of this binding blocker', 409)
-    a, b = when(policy.definition['rule'], line)
-    require((not a or str(a) <= str(value.starts_on)) and (not b or str(value.ends_on) <= str(b)),
-            'RELAX_PERIOD', 'Choose dates within the binding line', 422)
+    # A blocker's week, month or run can begin before the line or the rota does: the days on which this number holds here.
+    limits = when(policy.definition['rule'], line), (policy.starts_on, policy.ends_on), (workspace.starts_on, workspace.ends_on)
+    first = max(str(value.starts_on), *(str(a) for a, _ in limits if a))
+    last = min(str(value.ends_on), *(str(b) for _, b in limits if b))
+    require(first < last, 'RELAX_PERIOD', 'This line does not hold on these days of this rota', 422)
     # What the line counts, as the rule's own page reads it: from the line itself, never from the week below.
     from packages.contracts.rule_catalogue import workload_fields
     rule = policy.definition['rule']
     lines = [{**deepcopy(row), **workload_fields(rule, row)} for row in rule['lines']]
     seed = {**lines[no], 'id': str(uuid4()), 'who': {'match': 'all', 'conditions': [
         {'field': 'person_ids', 'op': 'any', 'values': [value.person_id]}]},
-        'starts_on': str(value.starts_on), 'ends_on': str(value.ends_on), 'source_bindings': {}, 'source_default': None}
+        'starts_on': first, 'ends_on': last, 'source_bindings': {}, 'source_default': None}
     return {'catalogue_id': policy.definition['rule']['id'],
             'catalogue_version': policy.definition['rule'].get('catalogue_version', 1),
             'expected_policy_id': policy.id, 'expected_revision': policy.revision,
             'binding_line_id': line['id'], 'binding_line_no': no + 1, 'line': seed,
             'lines': [*lines, seed], 'scope': 'rota', 'needs_approval': False,
             'adjustment': {'policy_id': policy.id, 'line_id': line['id'], 'person_id': value.person_id,
-                'starts_on': str(value.starts_on), 'ends_on': str(value.ends_on), 'mode': 'set',
+                'starts_on': first, 'ends_on': last, 'mode': 'set',
                 'number': number, 'amount': line['numbers'][number].get('value')},
             'permanent_change': {'needs_approval': True}}
 

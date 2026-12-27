@@ -21,6 +21,8 @@ import {whereWhen} from './rule_view.js';
 import {prorated} from './findings.js';
 import {personTimelineTab} from './person_timeline.js';
 import {sessionPlace} from './session_place.js';
+import {swapInPanel} from './person_card.js';
+import {followPersonLive} from './person_live.js';
 import type {Row,Catalogues} from './types.js';
 
 export type PersonPanel=[string,string,()=>Node];
@@ -84,11 +86,47 @@ export function personProfilePanels(ctx:Context,p:Row,parts:ProfileParts):Person
   const linked=!!ctx.me.person_id&&ctx.me.person_id===p.id,access=permits(ctx,CAPABILITY.ADMIN)||linked;
   const timeline=permits(ctx,CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR)||mine;
   // A staff member's own records come from their own endpoint (they cannot read the department catalogues).
-  let profile:Promise<Catalogues>|null=null;
+  let profile:Promise<Catalogues>|null=null,profileValue:Catalogues|null=null,profileReading=false,profileAgain=false;
+  const recordBoxes=new Set<HTMLElement>();
   const ownRecords=()=>profile??=get<{person_id:string;catalogues:Catalogues}>('/api/me/profile').then(r=>{
-    if(r.person_id!==p.id)throw new Error('The profile returned is not this person’s.');return r.catalogues;},e=>{profile=null;throw e;});
+    if(r.person_id!==p.id)throw new Error('The profile returned is not this person’s.');
+    profileValue=r.catalogues;return r.catalogues;
+  },e=>{profile=null;throw e;});
+  const renderRecords=(box:HTMLElement,source:Catalogues)=>{
+    const next=el('div',{class:'ph'},...parts.records(source,true));
+    const scroller=box.closest<HTMLElement>('.dock-body'),at=scroller?.scrollTop;
+    swapInPanel(box,()=>box.replaceChildren(next));if(scroller&&at!=null)scroller.scrollTop=at;
+  };
+  const readRecords=async(force=false)=>{
+    if(profileReading){profileAgain=true;return;}
+    if(force)profile=null;
+    profileReading=true;profileAgain=false;
+    try{
+      const source=await ownRecords();
+      for(const box of [...recordBoxes])if(box.isConnected)renderRecords(box,source);else recordBoxes.delete(box);
+    }catch(e){
+      for(const box of [...recordBoxes])if(!box.isConnected)recordBoxes.delete(box);
+      if(!profileValue)for(const box of recordBoxes)if(box.isConnected)box.replaceChildren(failedWith('Your records',e,()=>void readRecords(true)));
+    }finally{profileReading=false;if(profileAgain){profileAgain=false;void readRecords(true);}}
+  };
+  const ownRecordsSection=()=>{
+    const box=el('div',{class:'ph-load'});recordBoxes.add(box);
+    if(profileValue)renderRecords(box,profileValue);else{box.replaceChildren(skeleton('lines','Loading your records…'));void readRecords();}
+    return box;
+  };
+  if(own){
+    const owner=`${ctx.me?.identity_id}|${ctx.me?.department?.id}`;let stop=()=>{};
+    stop=followPersonLive({
+      check:()=>{
+        if(recordBoxes.size&&[...recordBoxes].every(box=>!box.isConnected)){stop();return;}
+        if(!ctx.me?.person_id||ctx.me.person_id!==p.id||`${ctx.me?.identity_id}|${ctx.me?.department?.id}`!==owner){stop();return;}
+        void readRecords(true);
+      },
+      clear:()=>{profile=null;profileValue=null;for(const box of recordBoxes)if(box.isConnected)box.replaceChildren();}
+    });
+  }
   const overview=()=>el('div',{class:'ph'},parts.contact(),...(full?parts.records(ctx.catalogues,false):[]),
-    own?loadingSection('Your records',async t=>{t.append(...parts.records(await ownRecords(),true));}):'');
+    own?ownRecordsSection():'');
   return [
     ['overview','Overview',overview],
     ...(full||mine?[['schedule','Schedule',()=>el('div',{},

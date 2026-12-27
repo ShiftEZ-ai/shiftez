@@ -20,6 +20,8 @@ import {hoursNow,unitQuota,PERIOD_WORDS} from './person_hours.js';
 import {awayLines,cardFacts,cardCurrent,cardRead,dutyWords} from './person_summary.js';
 import {CONTACT_KIND_ACTIONS,type PersonCard,type PersonCardDuty,type VisibleContact,type ContactTypeInput} from './generated.js';
 import type {Row} from './types.js';
+import {followPersonLive} from './person_live.js';
+type Mounted={check:()=>void;clear:()=>void};
 
 export type CardHooks={
   /** Opens another tab of the hub (Rules). */tab?:(key:string)=>void;
@@ -36,22 +38,6 @@ const actionOf=(c:VisibleContact)=>{const a=CONTACT_KIND_ACTIONS[c.kind as keyof
   return x&&c.dial_target?.startsWith(x.scheme)?x:null;};
 const num=(n:number)=>String(Math.round(n*10)/10);
 const unitNum=(n:number)=>String(Math.round(n*100)/100);
-
-/** The cards on the page. An open card outlives the redraws around it (side_panel.ts keepDock), so it follows its own
- *  answer: once that is forgotten (a live change, a save) or the department's day turns, it reads again in place; a burst
- *  is one read. When the session changes it is emptied at once, and reads again only for the same account in the same
- *  department (a sign-in over the page); anybody else's page starts afresh without it. */
-type Mounted={check:()=>void;clear:()=>void};
-const mounted=new Set<Mounted>(),TOGETHER=300;
-let due=0,clock=0,day='';
-const checkSoon=()=>{if(!due&&mounted.size)due=window.setTimeout(()=>{due=0;for(const m of [...mounted])m.check();
-  if(!mounted.size){window.clearInterval(clock);clock=0;}},TOGETHER);};
-if(typeof window!=='undefined')for(const change of ['reads-forgotten','rota-saved'])window.addEventListener(change,checkSoon);
-if(typeof window!=='undefined')window.addEventListener('rota-session-changed',()=>{for(const m of mounted)m.clear();checkSoon();});
-function mount(m:Mounted){
-  mounted.add(m);day||=departmentToday();
-  clock||=window.setInterval(()=>{const now=departmentToday();if(now!==day){day=now;checkSoon();}},15_000);
-}
 
 export function personCard(ctx:Context,p:Row,hooks:CardHooks={}):HTMLElement{
   const box=el('div',{class:'pc'}),opened=new Set<string>(),who=()=>`${ctx.me?.identity_id}|${ctx.me?.department?.id}`,owner=who();
@@ -74,14 +60,15 @@ export function personCard(ctx:Context,p:Row,hooks:CardHooks={}):HTMLElement{
       if(!shown||e instanceof ApiError&&(e.status===403||e.status===404)){shown=null;box.replaceChildren(failed);}
       else if(!box.querySelector(':scope>.pc-failed'))box.prepend(el('div',{class:'pc-failed'},failed));
       drawn='';
-    }finally{reading=false;if(again||over()||shown&&!cardCurrent(p.id,shown)&&!box.querySelector(':scope>.pc-failed'))checkSoon();}  // changed while it was read
+    }finally{reading=false;if(again||!over()&&shown&&!cardCurrent(p.id,shown)&&!box.querySelector(':scope>.pc-failed')){again=false;void load();}}  // changed while it was read
   };
-  const m:Mounted={check:()=>{if(!box.isConnected||who()!==owner){mounted.delete(m);return;}
-    if(document.querySelector('dialog.login-resume')){checkSoon();return;}  // whoever signs in over the page is not known yet
+  let stop=()=>{};
+  const m:Mounted={check:()=>{if(!box.isConnected||who()!==owner){stop();return;}
+    if(document.querySelector('dialog.login-resume'))return;  // whoever signs in over the page is not known yet
     if(reading){again=true;return;}
     if(!shown||!cardCurrent(p.id,shown))void load();},
     clear:()=>{shown=null;drawn='';box.replaceChildren();}};
-  mount(m);void load();return box;
+  stop=followPersonLive(m);void load();return box;
 }
 /** Swaps part of an open panel: the control in use keeps the focus; when it is gone with the change, the focus goes to the
  *  panel's open tab (without tabs: its first control), never to the page behind. */

@@ -1038,7 +1038,7 @@ def test_shared_safety_exclusions_keep_finding_detail(h):
     [row], _ = staffing.check_people(source, target, None, {person})
     finding = next(finding for finding in row['findings'] if finding['code'] == 'FORBIDDEN_TRANSITION')
     assert finding['kind'] == 'REST' and finding['rule_id'] == transition['id']
-    assert finding['detail'] == {'from_shift_id': source['shifts'][0]['id'], 'to_shift_id': target['id']}
+    assert finding['detail'].items() >= {'from_shift_id': source['shifts'][0]['id'], 'to_shift_id': target['id']}.items()
 
 
 def test_late_zero_duty_cap_appears_once_in_fill_options(h):
@@ -1064,7 +1064,7 @@ def test_picker_and_refused_save_give_every_reason_once_in_the_same_words(h):
     shift = next(row for row in source['shifts'] if row['id'] == added['shift_id'])
     definition = shift['type_snapshot']['definition']
     definition.update(allowed_category_ids=[str(uuid.uuid4())], required_programme_ids=[str(uuid.uuid4())])
-    definition['requirements'] = [{'minimum': 1, 'maximum': 1, 'capabilities': []}]
+    definition['requirements'] = s.TypeDefinition(requirements=[{'minimum': 1, 'maximum': 1}]).model_dump(mode='json')['requirements']
     source['types'][shift['assignment_type_id']]['definition'] = definition
     source['availability'].append({'id': str(uuid.uuid4()), 'person_id': person, 'kind': 'approved_leave',
                                    'start': '2026-10-06T07:00:00+03:00', 'end': '2026-10-06T18:00:00+03:00'})

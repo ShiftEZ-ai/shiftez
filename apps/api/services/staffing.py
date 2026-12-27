@@ -1821,6 +1821,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         left = handing_over()[2]
         nobody.update({key: left[key] for key in ('supervision', 'pairs') if key in left})
 
+    mandatory_rules = any(p['definition'].get('severity', 'mandatory') == 'mandatory' for p in index['fast']['policies'])
     without_anyone = None  # this session before anybody is added: the same for the whole list, so checked once
 
     def check(pid, mine, week, hours, exclusion=None, *, cover=False):
@@ -1865,9 +1866,9 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
             info['resolves'] = None
         if exclusion is not None and (prohibits_override is None or prohibits_override(pid, {
                 'severity': 'error', 'kind': REASON_KIND.get(exclusion['code'], 'RULE'), **exclusion})):
-            # Can't come into question, so there is no full trial. Where a rule or a full session can add a reason, only this
-            # session and their own duties are checked; elsewhere their records say it all.
-            if index['fast']['policies'] or any(r.get('maximum') is not None and len(kept) >= r['maximum']
+            # Can't come into question, so there is no full trial. Where a mandatory rule or a full session can add a reason,
+            # only this session and their own duties are checked; elsewhere their records say it all.
+            if mandatory_rules or any(r.get('maximum') is not None and len(kept) >= r['maximum']
                                                 for r in definition['requirements']):
                 nonlocal without_anyone
                 if without_anyone is None:

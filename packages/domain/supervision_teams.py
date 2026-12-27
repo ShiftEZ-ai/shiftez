@@ -94,7 +94,8 @@ def with_duty_ranks(data, shifts, *, issued=None):
             result.append(shift)
             continue
         day, since = stretch(aware(shift['start']))
-        frozen = issued.get(shift.get('workspace_id'))
+        # A duty given without its type has a rank and no role.
+        frozen = issued.get(shift.get('workspace_id'), None if shift.get('type_snapshot') else {})
         rule = shift['type_snapshot']['definition'].get('supervision') or {} if frozen is None else {}
         # What the role depends on beside the person and the days.
         duty = (draft_type_safety_key(shift) if data.get('_draft_type_safety') else shift['assignment_type_id'],

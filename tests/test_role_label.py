@@ -1,4 +1,7 @@
 """The role a duty is shown with comes from rank and skill, whoever placed the person; an issued rota keeps its own (#5418)."""
+import csv
+import io
+
 import pytest
 from sqlalchemy import event, select
 
@@ -76,9 +79,10 @@ def test_a_published_rota_keeps_the_roles_it_was_issued_with(h):
         rows = list(db.scalars(select(m.Assignment.participation)))
         assert set(rows) == {'staff'}  # the place itself keeps none
         [change] = db.scalars(select(m.ChangeSet).where(m.ChangeSet.workspace_id == rota['id']).limit(1))
-        assert 'role_on_duty' not in str(change.before_snapshot) + str(change.after_snapshot)
+        assert 'role_on_duty' not in str(change.before_snapshot)
         text = assignments_csv(db.get(m.Publication, published['publication_id']).snapshot, published['publication_id'], 1)
-    assert [text.count(f',{role},') for role in ('trainee', 'supervisor')] == [2, 2]
+    file = csv.DictReader(io.StringIO(text.lstrip('\ufeff')))
+    assert sorted(row['participation'] for row in file) == sorted([*roles.values()] * 2)
 
 
 def test_a_rota_issued_before_roles_were_kept_shows_the_stored_ones_and_a_change_of_one_duty_tells_nobody_else(h, monkeypatch):

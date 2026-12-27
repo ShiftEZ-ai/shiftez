@@ -315,3 +315,77 @@ def test_actionable_only_attention_excludes_pure_safety_and_unreachable_overlaps
     assert got['safeOv'] is False
     assert got['realOv'] is True
     assert got['zeroOv'] is False
+
+
+def test_rule_scope_words_partition_complex_conditions_without_dropping_or_repeating(client_modules):
+    got = _run_node(
+        client_modules,
+        """
+        const name = (kind, id) => ({s1:'Clinic North',s2:'Clinic South',s3:'Day or Night',r1:'R1',r2:'R2',l1:'Building A',l2:'Room East',a1:'Day duty'}[id] || id);
+        const scope = conditions => ({conditions,weekdays:[1],start_time:'08:00',end_time:'12:00'});
+        const cases = {
+          is_not_rank: {match:'all',conditions:[
+            {field:'service_ids',op:'any',values:['s1']},
+            {field:'category_ids',op:'is_not',values:['r1']},
+          ]},
+          clinics_or: {match:'any',conditions:[
+            {field:'service_ids',op:'any',values:['s1']},
+            {field:'service_ids',op:'any',values:['s2']},
+          ]},
+          nested_group: {match:'all',conditions:[
+            {match:'any',conditions:[
+              {field:'service_ids',op:'any',values:['s1']},
+              {field:'service_ids',op:'any',values:['s2']},
+            ]},
+            {field:'location_ids',op:'any',values:['l1']},
+            {field:'category_ids',op:'any',values:['r2']},
+          ]},
+          mixed_or: {match:'any',conditions:[
+            {field:'category_ids',op:'any',values:['r2']},
+            {field:'service_ids',op:'any',values:['s1']},
+          ]},
+          punctuation_in_name: {match:'all',conditions:[
+            {field:'service_ids',op:'is_not',values:['s3']},
+            {field:'location_ids',op:'any',values:['l2']},
+          ]},
+        };
+        const rule = {kind:'restriction',weekdays:[1],start_time:'08:00',end_time:'12:00'};
+        const result = Object.fromEntries(Object.entries(cases).map(([key, conditions]) => {
+          const full = scope(conditions);
+          const sentence = view.ruleSentence(rule,{scope:full},name);
+          const who = view.whoShort(full,name,Infinity);
+          const where = view.whereShort(full,rule,name);
+          return [key, {sentence,who,where}];
+        }));
+        const plain = [
+          [{kind:'min_rest',hours:4},'At least 4 hours rest between duties.'],
+          [{kind:'max_hours',hours:8,window:'week'},'At most 8 hours per week.'],
+          [{kind:'max_duties',maximum:5,window:'week'},'At most 5 duties per week.'],
+          [{kind:'max_consecutive_days',maximum:4},'At most 4 days in a row.'],
+          [{kind:'max_consecutive_duty_days',maximum:3,assignment_type_ids:['a1']},'At most 3 days in a row on Day duty.'],
+          [{kind:'max_consecutive_weekends',maximum:2},'At most 2 weekends in a row.'],
+          [{kind:'supervision_limit',maximum:2},'At most 2 trainees per supervisor.'],
+          [{kind:'travel_buffer',minutes:15,from_location_id:'l1',to_location_id:'l2'},'At least 15 minutes to travel from Building A to Room East.'],
+          [{kind:'run_length',minimum:2,maximum:5},'Prefer at least 2 and at most 5 working days in a row.'],
+          [{kind:'days_off_run',minimum:2},'Prefer days off in blocks of at least 2 days.'],
+        ].map(([rule, expected]) => view.ruleSentence(rule,{scope:{}},name)===expected);
+        console.log(JSON.stringify({result,plain}));
+        """,
+    )
+    for key, value in got['result'].items():
+        assert '08:00–12:00' in value['sentence']
+        assert '08:00–12:00' in value['where']
+        assert '08:00–12:00' not in value['who']
+    assert got['result']['is_not_rank']['who'] == 'except rank R1'
+    assert got['result']['is_not_rank']['where'].count('Clinic North') == 1
+    assert got['result']['clinics_or']['who'] == 'Everyone'
+    assert got['result']['clinics_or']['where'].count('Clinic North') == 1
+    assert got['result']['clinics_or']['where'].count('Clinic South') == 1
+    assert got['result']['nested_group']['who'] == 'Rank is R2'
+    assert got['result']['nested_group']['where'].count('Clinic North') == 1
+    assert got['result']['nested_group']['where'].count('Clinic South') == 1
+    assert got['result']['nested_group']['where'].count('Building A') == 1
+    assert got['result']['mixed_or']['who'] == 'Rank is R2 or Clinic is Clinic North'
+    assert got['result']['mixed_or']['where'] == 'Tue · 08:00–12:00'
+    assert got['result']['punctuation_in_name']['where'].count('Day or Night') == 1
+    assert all(got['plain'])

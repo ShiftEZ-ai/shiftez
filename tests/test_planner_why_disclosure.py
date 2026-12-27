@@ -54,5 +54,10 @@ def test_why_readers_share_fill_options_leave_disclosure_without_mutating_snapsh
                          person_id=person_id)
             row = next(row for row in result['sessions'][0]['rows'] if row['person_id'] == away)
             assert row['group'] == 'unavailable'
-            assert disclosed(row) == shared
+            if role == 'programme_lead':
+                findings = [finding for finding in row['findings'] if finding['code'] == 'UNAVAILABLE']
+                assert findings and all('leave' not in finding for finding in findings)
+                assert 'Annual' not in json.dumps(row) and note not in json.dumps(row)
+            else:
+                assert disclosed(row) == shared
     assert h.snapshot(workspace) == original

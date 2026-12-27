@@ -19,7 +19,7 @@ from packages.domain.recurrence import inactive
 from packages.domain.time import aware, local_midnight
 from packages.domain.validation import _qualification_key, effective_type_definition, evaluate, index_person_rows, qualified
 from . import bulk_selection, former_staff, leave_types, training
-from .leave_disclosure import availability_kind, disclosure_scope, leave_wording
+from .leave_disclosure import availability_kind, leave_wording
 from .schedule_view import staff_rows, staff_safe_findings
 
 
@@ -556,15 +556,6 @@ def list_data(db, actor, start, end, person_ids=None, q=None, group_by="none", s
                        if source == "programme_memberships" else {}),
                     **({"service_id": row.get("service_id")} if source == "grants" else {})})
     lo, hi = local_midnight(start, str(zone)), local_midnight(end, str(zone))
-    request_rows = list(db.scalars(select(m.RequestRecord).where(
-        m.RequestRecord.department_id == dep, training.change_person_scope(ids), m.RequestRecord.status == "submitted",
-        m.RequestRecord.start < hi, m.RequestRecord.end > lo,
-        training.request_scope(db, actor) if led is not None else True))) if "pending" in layers else []
-    requests = [record(row, exclude=("private_reason", "decision_reason")) for row in request_rows]
-    leave_scope = disclosure_scope(db, actor, [
-        (row.get("person_id"), row.get("start"), row.get("end"))
-        for row in [*data["availability"], *requests]
-        if row.get("person_id") and row.get("start")])
     if {"leave", "time_away", "protected_time"} & layers:
         availability = [row for row in data["availability"] if not row.get("pattern_id")]
         typed = leave_types.names(db, dep, availability)
@@ -574,12 +565,10 @@ def list_data(db, actor, start, end, person_ids=None, q=None, group_by="none", s
             kind = "protected_time" if row["kind"] == "protected_time" else "leave" if row["kind"] in leave_types.LEAVE_KINDS else "time_away"
             if kind not in layers:
                 continue
-            wording = leave_wording(department, actor, SimpleNamespace(**row), row["leave_type_name"],
-                                    scope=leave_scope, on=row["start"], until=row["end"])
+            wording = leave_wording(department, actor, SimpleNamespace(**row), row["leave_type_name"])
             wording.pop("note", None)
             label = "Protected time" if kind == "protected_time" else wording.pop("label")
-            append(row, kind, "availability", label, "recorded", {"availability_kind": availability_kind(
-                department, actor, row["person_id"], row["kind"], on=row["start"], until=row["end"], scope=leave_scope),
+            append(row, kind, "availability", label, "recorded", {"availability_kind": availability_kind(department, actor, row["person_id"], row["kind"]),
                 "counts_as_unavailable": row["counts_as_unavailable"], **wording})
         if "time_away" in layers:
             for row in data["availability"]:
@@ -643,6 +632,11 @@ def list_data(db, actor, start, end, person_ids=None, q=None, group_by="none", s
                 row = {**fact, **interval, "person_id": pid}
                 if in_scope(row):
                     append(row, "protected_time", "events", fact["name"], details={"event_occurrence_id": fact["event_occurrence_id"]})
+    request_rows = list(db.scalars(select(m.RequestRecord).where(
+        m.RequestRecord.department_id == dep, training.change_person_scope(ids), m.RequestRecord.status == "submitted",
+        m.RequestRecord.start < hi, m.RequestRecord.end > lo,
+        training.request_scope(db, actor) if led is not None else True))) if "pending" in layers else []
+    requests = [record(row, exclude=("private_reason", "decision_reason")) for row in request_rows]
     from .availability import _decidable
     decidable = _decidable(db, actor, [("request", row) for row in request_rows])
     visible_rotation_ids = {r["id"] for r in rotations}
@@ -660,9 +654,7 @@ def list_data(db, actor, start, end, person_ids=None, q=None, group_by="none", s
         append(row, "pending", "requests", "Leave request" if row["kind"] == "leave" else
             row["kind"].replace("_", " ").capitalize(), "submitted",
             {"request_kind": row["kind"], "rotation_id": row.get("rotation_id"),
-             **({"availability_kind": availability_kind(department, actor, row["person_id"], row["details"]["availability_kind"],
-                                                         on=row.get("start"), until=row.get("end"), scope=leave_scope)}
-                 if (row.get("details") or {}).get("availability_kind") else {})})
+             **({"availability_kind": availability_kind(department, actor, row["person_id"], row["details"]["availability_kind"])} if (row.get("details") or {}).get("availability_kind") else {})})
 
     density = defaultdict(Counter)
     if "duty_density" in layers:

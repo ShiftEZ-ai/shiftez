@@ -15,7 +15,7 @@ from packages.domain.recurrence import expand, stored_series_definition, MAX_PRE
 from packages.domain.time import aware, local_midnight, now
 from packages.domain.whereabouts import DAY, project, short_label
 from . import schedule
-from .leave_disclosure import availability_kind, disclosure_scope, leave_wording
+from .leave_disclosure import availability_kind, leave_wording
 from .workspace_access import shared_clause
 
 
@@ -173,8 +173,6 @@ def spans(db, actor, ids, data, start, end, hidden, hidden_leave):
     result = defaultdict(list)
     department = db.get(m.Department, actor.department_id)
     types = {row.id: row for row in db.scalars(select(m.LeaveType).where(m.LeaveType.department_id == actor.department_id))}
-    leave_scope = disclosure_scope(db, actor, [(row['person_id'], row['start'], row['end']) for row in data['availability']
-                                               if row['person_id'] in ids and row.get('start')])
     if 'leave' not in hidden or 'academic' not in hidden:
         for row in leave_types.names(db, actor.department_id, data['availability']):
             if row['person_id'] not in ids or row.get('pattern_id'):
@@ -184,8 +182,7 @@ def spans(db, actor, ids, data, start, end, hidden, hidden_leave):
                 continue
             if not protected and row['kind'] not in leave_types.LEAVE_KINDS:
                 continue
-            wording = leave_wording(department, actor, SimpleNamespace(**row), row['leave_type_name'],
-                                    scope=leave_scope, on=row['start'], until=row['end'])
+            wording = leave_wording(department, actor, SimpleNamespace(**row), row['leave_type_name'])
             identifier = wording.get('leave_type_id')
             if identifier and identifier in hidden_leave:
                 continue
@@ -197,8 +194,7 @@ def spans(db, actor, ids, data, start, end, hidden, hidden_leave):
                 'kind': 'protected' if protected else 'leave', 'label': label, 'short_label': short,
                 'leave_type_id': identifier, 'leave_type': wording.get('leave_type_name'),
                 'leave_short_name': short if identifier else None, 'leave_colour': leave.colour or None if leave else None,
-                'status': 'approved' if availability_kind(department, actor, row['person_id'], row['kind'],
-                                                          on=row['start'], until=row['end'], scope=leave_scope) == 'approved_leave' else 'recorded'})
+                'status': 'approved' if availability_kind(department, actor, row['person_id'], row['kind']) == 'approved_leave' else 'recorded'})
     if 'rotation' not in hidden:
         for row in data['rotations']:
             if row['person_id'] not in ids:

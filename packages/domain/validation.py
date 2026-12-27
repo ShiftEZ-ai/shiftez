@@ -3842,7 +3842,10 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             if concurrent:  # Which of them reports the shared count depends on the sessions being checked.
                 concurrent = (concurrent, tuple((other in lead_selected, other in lead_focus)
                                                 for other in (sid, *(peer for peer, _ in concurrent))))
-            if same and cached[4][1:] == (dependencies, concurrent):
+            # A typed reason does not count on a duty that overlaps another: that can change while this duty stays the same.
+            overlapping = tuple(p['person_id'] for p in shift['participants']
+                                if (sid, p['person_id']) in overlap_pairs and has_override_reason(p))
+            if same and cached[4][1:] == (dependencies, concurrent, overlapping):
                 findings.extend(cached[1])
                 coverage.extend(cached[2])
                 seen.update(cached[3])
@@ -3851,7 +3854,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 {**p, 'segments': [dict(seg) for seg in p['segments']]} if isinstance(p.get('segments'), list) else dict(p)
                 for p in own[2]
             ]
-            session_signature = ((*own[:2], participants_copy), dependencies, concurrent)
+            session_signature = ((*own[:2], participants_copy), dependencies, concurrent, overlapping)
         found_at, covered_at, keys_at = len(findings), len(coverage), len(added_keys)
         person_ids = [p["person_id"] for p in shift["participants"]]
         if len(person_ids) != len(set(person_ids)):

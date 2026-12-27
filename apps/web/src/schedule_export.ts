@@ -2001,7 +2001,7 @@ export function exportDialog(host:ExportHost){
           const {page}=await pageOf(srcs[0],s);if(stale())return;const h=pageHolds(page);
           stage.replaceChildren(pageCard(page,h));fitted=null;pages=1;notes='';ready=page.sessions.length>0;info[i]={...info[i],images:1,days:daysIn(sources)};paintSets();
           // The card says it already: here for a screen reader alone, to which the preview is one picture.
-          if(!saving)summary.replaceChildren(el('span',{class:'sr-only'},[...h.counts,page.draft?'Draft, not published':''].filter(Boolean).join(' · ')));sync();return;
+          if(!saving)repeat([...h.counts,page.draft?'Draft, not published':''].filter(Boolean).join(' · '));sync();return;
         }
         if(s.format==='html'){
           const page=await inSteps(webSteps(srcs,s),stale);if(!page)return;show(page);pages=1;notes='';ready=true;info[i]={...info[i],images:1,days:daysIn(sources)};paintSets();

@@ -473,7 +473,10 @@ def test_the_sheets_are_offered_from_the_new_schedule_and_keep_its_filters(brows
             choose(dialog, 'Format', 'Web page (HTML)')
             card = dialog.locator('.export-page-card')
             expect(card).to_be_visible()
-            expect(card.get_by_text(re.compile('^Filtered: Open places or Breaks a rule · 1 of 2 '))).to_have_count(0 if on else 1)
+            if on:
+                expect(card).not_to_contain_text('Filtered')
+            else:
+                expect(card).to_contain_text(re.compile('Filtered: .*Open places or Breaks a rule · 1 of 2 sessions'))
             file = save(page, dialog, 'Save HTML', tmp_path)
             held = held_by(file)
             assert {held['days'][s['d']] for s in held['sessions']} == days, name
@@ -576,7 +579,8 @@ def test_what_a_saved_page_would_tell_of_a_search_is_found():
             assert (where, word) in told(*whole({**parts, where: parts[where] + word}), 'sTAFF 03', ['Staff 01'])
 
 
-def test_every_file_says_how_many_are_left_out_and_never_whom_was_searched_for(browser, live_server, h, tmp_path):
+@pytest.mark.parametrize('shown', ['published', 'draft'])
+def test_every_file_says_how_many_are_left_out_and_never_whom_was_searched_for(browser, live_server, h, tmp_path, shown):
     """A search keeps one of three people. Print, picture, web page and data say so with *Active filters* off, on every page,
     published or draft: that a search did it and how many are left, never the word. A whole one has no such line."""
     from .test_browser_export_layouts import choose, open_dialog, save
@@ -640,16 +644,16 @@ def test_every_file_says_how_many_are_left_out_and_never_whom_was_searched_for(b
         assert told(file.name, text, word, others if line else []) == [] and ([p['n'] for p in held['people']] == [third]) == bool(line)
 
     try:
-        for route, line, counted in (('none', 'by search · 1 of 3 people', 'by search · 1 of 2 sessions'), (draft['id'], 'by search · 1 of 2 people', 'by search · 1 of 2 sessions')):
-            show_new(page, f'schedule/week/{first.isoformat()}?edit={route}&look=new')
-            for search in ('', word):
-                page.evaluate(CHANGE, {'layout': 'grid', 'range': '2weeks', 'search': search})
-                settled(page)
-                dialog = open_dialog(page)
-                choose(dialog, 'Format', 'Print / PDF')  # the last one was a web page
-                files(dialog, dialog.get_by_role('img', name='Preview of the pages', exact=True), search and line)
-                workbook(dialog, search and counted)
-                interactive(search and line)
+        route, line = (draft['id'], 'by search · 1 of 2 people') if shown == 'draft' else ('none', 'by search · 1 of 3 people')
+        show_new(page, f'schedule/week/{first.isoformat()}?edit={route}&look=new')
+        for search in ('', word):
+            page.evaluate(CHANGE, {'layout': 'grid', 'range': '2weeks', 'search': search})
+            settled(page)
+            dialog = open_dialog(page)
+            choose(dialog, 'Format', 'Print / PDF')  # the last one was a web page
+            files(dialog, dialog.get_by_role('img', name='Preview of the pages', exact=True), search and line)
+            workbook(dialog, search and 'by search · 1 of 2 sessions')
+            interactive(search and line)
         assert not errors, errors
     finally:
         context.close()

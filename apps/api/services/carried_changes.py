@@ -344,8 +344,8 @@ def continue_waiting(db, actor, workspace, publication, row, reason):
         latest = {sh['id']: sh for change in going for sh in change['after']}
         published_changes.restore_rows(db, actor, successor, list(latest.values()))
         origin = {'workspace_id': successor.id, 'urgency': None, 'submitted_at': None, 'return_note': None}
-        going, over = ([{key: value for key, value in {**c, **origin}.items() if key != 'submitted_session_ids'}
-                        for c in rows] for rows in (going, over))
+        # `submitted_session_ids` stays: it tells `taken_back` that the change was sent, here or in an earlier list.
+        going, over = ([{**c, **origin} for c in rows] for rows in (going, over))
         carried = {c['id']: c for c in [*going, *over]}
         listed = m.PublicationChangeList(id=command_id(db), department_id=actor.department_id, publication_id=publication.id,
                                          workspace_id=successor.id, changes=[carried[c['id']] for c in changes])

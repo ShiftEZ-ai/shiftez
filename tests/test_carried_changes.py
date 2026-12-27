@@ -507,6 +507,31 @@ def test_a_sent_change_goes_back_to_the_list_when_the_rota_changes_first(h, stat
     assert on(h, final) == [{two, three}, {two}]
 
 
+@both_databases
+def test_a_sent_change_that_ends_is_taken_off_the_list_and_its_page_never_shows_the_sent_sessions(h):
+    """That a change was sent before is kept for the server's own checks (`taken_back`)."""
+    two, three = h.seed['people'][1:3]
+    pub, shifts = issued(h)
+    swap = prepared_swap(h, pub, shifts[0])
+    prepare(h, pub, shifts[0], 'replace')
+    prepare(h, pub, shifts[1])
+    send(h, pub)
+    new = h.lifecycle(swap, 'publish')['publication_id']
+    with transaction(h.app.state.engine) as db:
+        stored = db.scalar(select(m.PublicationChangeList).where(m.PublicationChangeList.publication_id == new)).changes
+        assert all(c['submitted_session_ids'] for c in stored)
+    listed = pending(h, new)
+    ended, going = listed['changes']
+    assert (ended['ended']['code'], going['status'], going['send_again']) == ('person_left', 'draft', True)
+    assert 'submitted_session_ids' not in str(listed)
+    seen = h.command('coordinator', 'publication.change.undo', {'change_id': ended['id'], 'reason': 'Seen'}, target=new,
+                     revision=listed['workspace']['revision'])
+    assert seen['changes'][0]['ended']['dismissed'] and seen['changes'][1]['status'] == 'draft'
+    assert 'submitted_session_ids' not in str(seen) and on(h, new) == [{two}, {two}]
+    final = h.lifecycle(approved(h, send(h, new)), 'publish')['publication_id']
+    assert on(h, final) == [{two}, {two, three}]
+
+
 def place(h, draft, shift, person_id, reason):
     """One person on this session of a reopened draft, as its editor saves it."""
     duty = next(row for row in h.detail(draft)['shifts'] if row['start'] == shift['start'])

@@ -1508,6 +1508,10 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         'block_quota', 'max_hours', 'max_duties', 'max_consecutive_days', 'max_consecutive_weekends'}
         and policy['definition'].get('severity', 'mandatory') == 'mandatory'
         for policy in index['fast']['policies'])
+    capacity_limits_present = any(r.get('maximum') is not None for r in definition.get('requirements', ())) or any(
+        policy['definition']['rule'].get('kind') == 'maximum_participants'
+        and policy['definition']['rule'].get('maximum') is not None
+        for policy in index['fast']['policies'])
     weekend_policies = [policy for policy in index['fast']['_counted_policies']
                         if policy['id'] in active_policy_ids and policy['definition']['rule']['kind'] == 'max_consecutive_weekends'
                         and policy['definition'].get('severity', 'mandatory') == 'mandatory'] if best else []
@@ -1807,7 +1811,8 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         can_offer_override = (status == 'blocked' and prohibits_override is not None
                               and not any(prohibits_override(pid, f) for f in new))
         if ((collect_all_reasons and (exclusion_reasons or qualification_reasons))
-                or trainee or can_offer_override or status != 'blocked' and (not best or status == 'ok' or cover)):
+                or capacity_limits_present or trainee or can_offer_override
+                or status != 'blocked' and (not best or status == 'ok' or cover)):
             covered_baseline = with_person_baseline(safety_baseline(), pid, mine)
             full = {'policies': index['fast']['policies'], '_active_policies': index['fast']['policies'],
                     '_counted_policies': index['fast']['_counted_policies'], 'skip_coverage': False,

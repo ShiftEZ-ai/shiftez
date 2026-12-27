@@ -113,7 +113,7 @@ export function pageData(src:PageSource,chosen:Iterable<PagePart>,team:boolean):
   if(has('rotations'))for(const r of src.rotations||[]){const n=people.at.get(r.person_id),days=data.days.flatMap((d,i)=>d>=r.first&&d<=r.last?[i]:[]);if(n!==undefined&&days.length)rot.push([n,days[0],days.at(-1)!,r.name,r.hue]);}
   if(has('targets'))for(const t of src.targets||[]){const n=people.at.get(t.person_id);if(n!==undefined)goal.push([n,t.have,t.amount,t.period]);}
   // The page draws every session kept and who is on it, whatever rows the view on screen has; its days are its headings.
-  const left=filteredWords([{filters:src.filters||[],left:src.left,schedule:data,layout:{kind:'grid',rows:'person',columns:'day',closed:true}}],[...on]);
+  const left=filteredWords([{filters:src.filters||[],left:src.left,schedule:data,layout:{kind:'grid',rows:'person',columns:'day',closed:true,coverage:has('places')}}],[...on]);
   return {v:1,draft:src.draft,...(src.check?{check:src.check}:{}),...(src.draft&&src.plan&&has('status')?{plan:src.plan}:{}),made:src.made,...(src.revision===null?{}:{rev:src.revision}),
     ...(has('title')?{title:src.title,dept:src.department}:{}),...(has('period')?{period:src.period}:{}),...(has('status')?{status:src.status}:{}),...(has('printed_by')?{by:src.by}:{}),...(left?{left:filteredLine(left)}:{}),...(src.note?{note:src.note}:{}),
     zone,days:[...data.days],weekend:[...data.weekend_days],week:data.week_start,kinds:kinds.rows,services:services.rows,places:places.rows,people:people.rows,sessions,

@@ -168,6 +168,10 @@ export function keptSessions<T>(b:Board,list:T[]):T[]{
   return (list as Row[]).filter(s=>(!quick.status.length||(v.statusMatch==='all'?v.status.every(k=>b.dims.keepsStatus(s,k)):v.status.some(k=>b.dims.keepsStatus(s,k))))
     &&(by==='none'||!v.hiddenGroups.length||b.dims.sessionKeys(by,s).some(k=>!v.hiddenGroups.includes(k)))) as T[];
 }
+/** Whom the view hides on a session it keeps: whoever is only in groups it hides, where each group has its own people (People,
+ *  Grid). The other layouts name everybody on a session. */
+export const hidesPeople=({view:v,dims}:Board):((s:Row,p:Row)=>boolean)|null=>v.group!=='none'&&v.hiddenGroups.length&&wbDim(v.group).person&&['people','grid'].includes(v.layout)
+  ?(s,p)=>{const own=dims.keys(v.group as WbDim,s,p);return own.length>0&&own.every(k=>v.hiddenGroups.includes(k));}:null;
 /** The one quick filter no sheet names (it says that somebody on it is on leave), and the groups named by their kind alone. */
 const UNSAID='away',PRIVATE:readonly string[]=['tag','team','person','status'];
 /** What `keptSessions` leaves out, as an export names it. `said`: the quick filters the page's own filter names. A hidden

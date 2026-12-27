@@ -11,7 +11,8 @@ import pytest
 from packages.contracts.schemas import PolicyDefinition
 from packages.domain.cp_sat import generate as cp_sat
 from packages.domain.generation import generate as basic
-from packages.domain.validation import evaluate
+from packages.domain.rota_summary import fix_list_context, rota_summary
+from packages.domain.validation import evaluate, finding_observations
 from tests.rota_strategies import DEPARTMENT, RANK, policy, uid
 from tests.test_changes_inside_a_duty import TIMES, scheduled, world
 from tests.test_lines_inside_a_week import catalogue
@@ -217,3 +218,42 @@ def test_a_replaced_limit_counts_by_todays_places_in_an_open_draft(kind):
     today = {**data['locations'], room['id']: {**room, 'parent_id': building}}
     draft = {**data, 'policies': [{**limit, '_todays_lists': True} for limit in limits], '_current_safety_scope_inputs': {'locations': today}}
     assert named(data) == set() and named(draft) == named({**data, 'locations': today}) != set()
+
+
+@pytest.mark.parametrize('general,group', [('mandatory', 'mandatory'), ('mandatory', 'medium'), ('medium', 'mandatory')])
+def test_accepting_one_broken_number_of_a_week_never_lets_the_other_through(general, group):
+    """40 hours for everyone, 24 for a rank, and the rank changes on Thursday: the week has both. It shows one line, a must before an
+    advice, and the other number beneath it. Every way to accept something judges each number by itself."""
+    rule, field, usual, _, lower = WEEKS_AS_QUOTA
+    limits = catalogue(rule, field, ('all', usual, None, {}), ('rank', lower, all_of(RANKED), {}))
+    limits[0]['definition']['exception_allowed'] = True
+    for line, level in zip(limits[0]['definition']['rule']['lines'], (general, group), strict=True):
+        line['numbers']['max']['level'] = level
+    musts = {number for number, level in ((usual, general), (lower, group)) if level == 'mandatory'}
+
+    def week(days, reasons=0, **more):
+        data = {**world([(day, 'day', 'elsewhere', ('p0',)) for day in range(days)], limits, [('p0', 'rank', 3)]), **more}
+        for shift in data['shifts'][:reasons]:
+            shift['participants'][0]['override_reason'] = 'Synthetic reason'
+        return data
+
+    def broken(data):
+        return {row['detail']['amount'] for row in finding_observations(evaluate(data)) if row['code'] == 'QUOTA_ABOVE_MAXIMUM' and row['severity'] == 'error'}
+
+    def causes(data, accepted=()):
+        return [cause for cause in rota_summary({**evaluate(data), 'fix_list_context': fix_list_context(data)}, accepted_issues=list(accepted))['fix_list']['causes']
+                if cause['level'] == 'must' and any(row['code'] == 'QUOTA_ABOVE_MAXIMUM' for row in cause['evidence'])]
+
+    # Nothing accepted: both are named, and the line on top is a must.
+    [shown] = [row for row in evaluate(week(6))['findings'] if row['code'] == 'QUOTA_ABOVE_MAXIMUM']
+    assert shown['severity'] == 'error' and broken(week(6)) == musts
+    # A stored reason leaves its own duty out, and what is left still counts against each number.
+    assert broken(week(7, reasons=1)) == musts and broken(week(6, reasons=1)) == musts - {usual}
+    # The lower number is accepted in the Fix list; more work then breaks the higher one too: the reason no longer stands.
+    before = causes(week(5))
+    assert bool(before) == (group == 'mandatory')
+    accepted = [{'key': key, 'cause_id': cause['id'], 'evidence_hash': cause['evidence_hash'], 'reason': 'Synthetic reason'}
+                for cause in before for key in cause['finding_keys']]
+    assert all(cause['acknowledgement'] for cause in causes(week(5), accepted))
+    [after] = causes(week(6), accepted)
+    assert not after['acknowledgement'] and {row['detail']['amount'] for row in after['evidence']} == {usual, lower}

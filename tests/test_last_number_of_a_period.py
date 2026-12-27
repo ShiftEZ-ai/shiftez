@@ -10,7 +10,6 @@ import pytest
 
 from packages.domain.validation import evaluate, finding_observations
 
-from .rota_strategies import uid
 from .test_blank_dated import DAYS, MUST, rule, world
 from .test_numbers_by_day import HOW, KINDS, TIMES, WEEKS_AS_QUOTA, named, written
 from .test_numbers_by_day import world as shared

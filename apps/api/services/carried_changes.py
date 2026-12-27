@@ -95,6 +95,18 @@ def edited_since_sent(changes, issued, draft):
     return result
 
 
+def sent_with(db, row, draft_id):
+    """The changes that a draft was sent with, for `edited_since_sent`. One of them that was sent again without the others, or
+    taken back into the list first, names another draft now, but this one still holds it: like one that was undone, it is no
+    edit."""
+    from .published_changes import list_history
+    listed = [c for c in row.changes if not c.get('ended')]
+    held = {c['id'] for c in listed if c['workspace_id'] == draft_id}
+    if any(c['workspace_id'] != draft_id and c.get('submitted_session_ids') for c in listed):
+        held |= {c['id'] for c in list_history(db, row) if c['workspace_id'] == draft_id}
+    return [c if c['workspace_id'] == draft_id else {**c, 'status': 'withdrawn'} for c in listed if c['id'] in held]
+
+
 def _leaves(change):
     """(session, place) of everybody the change takes from where they are."""
     return [(change[shift], change[place]) for shift, place in
@@ -347,8 +359,7 @@ def continue_waiting(db, actor, workspace, publication, row, reason):
         sent = {c['id'] for c in changes if c['workspace_id'] in candidates}
         edited, editors = {}, {}
         for ident in candidates:
-            own = edited_since_sent([c for c in row.changes if c['workspace_id'] == ident and not c.get('ended')],
-                                    schedule.in_force_snapshot(db, previous)['shifts'], workspace_shifts(db, ident))
+            own = edited_since_sent(sent_with(db, row, ident), schedule.in_force_snapshot(db, previous)['shifts'], workspace_shifts(db, ident))
             edited.update(own)
             editors.update(dict.fromkeys(own, db.get(m.Workspace, ident).last_edited_by))
         # The list shows an edited change as its planner left it.

@@ -18,6 +18,7 @@ from packages.contracts.schemas import PublicationChangeInput
 from . import test_added_person_has_own_role as own_role
 from .governance_support import identity
 from .test_governed_leadership import activate, line, proposal
+from .test_published_changes import configure_urgent
 from .test_published_replace_hands_over import FIRST, colleague, duty_type, published, replace, roles
 from .unit_seed import fast_publish, fast_shift, fast_workspace
 
@@ -581,6 +582,49 @@ def test_an_edit_in_a_reopened_change_is_never_lost_without_a_word(h, edit):
     now = [row['person_ids'] for row in change['ended']['sessions']]
     assert (yours, now) == (([([one], [three]), ([two], [three])], [[one], [two]]) if edit == 'other-session'
                             else ([([one], [two])], [[one]]))
+
+
+@both_databases
+@pytest.mark.parametrize('back, edit', [
+    ([('reopen', 'coordinator')], None),
+    ([('reopen', 'approver')], None),
+    ([('archive', 'coordinator')], None),
+    ([('reopen', 'coordinator'), ('archive', 'coordinator'), ('restore', 'coordinator')], None),
+    ([('reopen', 'coordinator')], 'sent-alone-twice'),
+    ([('reopen', 'coordinator')], 'person'),
+    ([('reopen', 'coordinator')], 'other-session'),
+], ids=['reopened', 'returned', 'archived', 'restored', 'sent-alone-twice', 'edited', 'other-session-edited'])
+def test_a_change_goes_on_after_the_other_one_of_its_draft_was_sent_alone(h, back, edit):
+    """Two changes were sent together. The draft that came back still holds both, and that is no edit to the one that waits.
+    An edit by hand in that draft is still seen."""
+    one, two, three = h.seed['people'][:3]
+    pub, shifts = issued(h)
+    configure_urgent(h)
+    prepare(h, pub, shifts[0], 'replace')
+    alone = prepare(h, pub, shifts[1])['change']['id']
+    draft = send(h, pub)
+    for action, who in back:
+        draft = h.lifecycle(h.detail(draft)['workspace'], action, who)['workspace']
+    if edit in {'person', 'other-session'}:
+        place(h, draft, *((shifts[0], two) if edit == 'person' else (shifts[1], one)), 'Agreed with this person')
+
+    def send_alone():
+        return h.command('coordinator', 'publication.changes.submit', {'change_ids': [alone], 'urgency': 'urgent', 'reason': 'Urgent cover'},
+                         target=pub, revision=pending(h, pub)['workspace']['revision'])['workspace']
+    urgent = send_alone()
+    if edit == 'sent-alone-twice':
+        h.lifecycle(urgent, 'reopen')
+        urgent = send_alone()
+    new = h.lifecycle(approved(h, urgent), 'publish')['publication_id']
+    assert on(h, new) == [{one}, {two, three}]
+    waits = only(pending(h, new)['changes'])
+    if edit in {'person', 'other-session'}:
+        assert (waits['status'], waits['ended']['code']) == ('withdrawn', 'edited')
+        return
+    assert (waits['status'], waits['send_again'], waits['ended']['code']) == ('draft', True, None)
+    assert [title for _, title, _ in overtaken_notice(h, new)] == ['Send your changes again']
+    final = h.lifecycle(approved(h, send(h, new)), 'publish')['publication_id']
+    assert on(h, final) == [{three}, {two, three}]
 
 
 def seat(h, pub, start, person_id):

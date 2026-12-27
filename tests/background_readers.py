@@ -34,6 +34,8 @@ READERS = {
     'main.heartbeat': 'main loop',
     'main.database_answers': 'email recovery',
     'main.departments_with_email': 'email recovery',
+'main.issue_invoices': 'main loop',
+
     'main.prune_security_state': 'main loop',
     'main.prune_feedback_screenshots': 'main loop',
     'main.prune_bulk_staged': 'main loop',

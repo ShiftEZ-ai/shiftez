@@ -28,6 +28,11 @@ from tests.unit_seed import (
 from . import once_a_minute
 
 
+def _wrp_base_setup(h):
+    for role in ('coordinator', 'approver'):
+        h.client(role)
+
+
 @pytest.fixture(scope='module')
 def _wrp_sqlite_pool(tmp_path_factory, database_template):
     template_path, seed = database_template
@@ -35,6 +40,7 @@ def _wrp_sqlite_pool(tmp_path_factory, database_template):
         tmp_path_factory.mktemp('workspace-read-perf'),
         template_path,
         seed,
+        base_setup=_wrp_base_setup,
     )
     try:
         yield pool
@@ -45,7 +51,7 @@ def _wrp_sqlite_pool(tmp_path_factory, database_template):
 @pytest.fixture(scope='module')
 def _wrp_pg_pool(postgres_worker_url, postgres_template):
     template_url, seed = postgres_template
-    pool = PgTemplatePool(postgres_worker_url, template_url, seed)
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed, base_setup=_wrp_base_setup)
     try:
         yield pool
     finally:

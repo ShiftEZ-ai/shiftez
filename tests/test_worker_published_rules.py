@@ -265,6 +265,9 @@ def test_background_work_reads_each_organisation_under_its_own_name(ready, runti
     places = [home(h), neighbour(h)]
     rotas = [issued(h, clock, place) for place in places]
     forget_projections(h)
+    with transaction(h.app.state.engine, write=True) as db:  # without them no organisation's invoices are looked at
+        db.add(m.InvoiceSettings(name='Synthetic seller', address='', tax_number='', tax_name='VAT', tax_rate_bp=1500,
+                                 due_days=14, number_prefix=''))
     clock.now = ALERT_DUE
 
     with watched(engine) as seen:

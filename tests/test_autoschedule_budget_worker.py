@@ -89,6 +89,16 @@ def _worker_sqlite_pool(tmp_path_factory, database_template):
 
 
 @pytest.fixture(scope='module')
+def _worker_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed, base_setup=_preauth_roles)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture(scope='module')
 def _budget_sqlite_pool(tmp_path_factory, database_template):
     template_path, seed = database_template
     pool = SqliteScenarioPool(
@@ -100,16 +110,6 @@ def _budget_sqlite_pool(tmp_path_factory, database_template):
     pool.harness._app.state.engine.dispose()
     pool.harness._settings = replace(pool.harness._settings, generation_engine='cp_sat')
     pool.harness._app = create_app(pool.harness._settings)
-    try:
-        yield pool
-    finally:
-        pool.close()
-
-
-@pytest.fixture(scope='module')
-def _worker_pg_pool(postgres_worker_url, postgres_template):
-    template_url, seed = postgres_template
-    pool = PgTemplatePool(postgres_worker_url, template_url, seed, base_setup=_preauth_roles)
     try:
         yield pool
     finally:
@@ -139,11 +139,13 @@ def pg(_worker_pg_pool):
 
 @pytest.fixture
 def budget_h(h, request):
-    if isinstance(h, PooledSqliteHarness):
-        harness = request.getfixturevalue('_budget_sqlite_pool').prepare_test()
+    original_settings = h.settings if isinstance(h, PooledSqliteHarness) else None
+    harness = _ensure_cp_sat(h)
+    if original_settings is not None:
         _reset_housekeeping_throttles(harness._app.state.engine)
-        return harness
-    return _ensure_cp_sat(h)
+        # Keep the shared pool's next test on its original engine after this temporary override.
+        request.addfinalizer(lambda: setattr(harness, '_settings', original_settings))
+    return harness
 
 
 def _build_generation_job(h):

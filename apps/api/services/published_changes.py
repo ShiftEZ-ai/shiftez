@@ -780,10 +780,10 @@ def out_of_date(db, workspace, approved, now):
         return ' · '.join(filter(None, (row['person_name'], names.get(row['code'], row['message']), day and f'{day:%a} {day.day} {day:%b}')))
     new = list(dict.fromkeys(words(f) for f in finding_observations(now) if f['severity'] == 'error' and problem_key(f) not in seen))
     what = (f"New since the approval: {new[0]}{f' and {len(new) - 1} more' if new[1:] else ''}." if new
-            else 'The people, duties or rules that this change was approved with are different now.')
+            else 'People, duties or rules have changed since the approval.')
     row = change_list(db, workspace.base_publication_id)
     listed = row and any(change['workspace_id'] == workspace.id for change in row.changes)
-    return f"{what} {'Withdraw the changes, check them and send them' if listed else 'Reopen the change, check it and send it'} for approval again."
+    return f"{what} {'Withdraw' if listed else 'Reopen'}, check and send again."
 
 
 def stopping(db, workspace, check):

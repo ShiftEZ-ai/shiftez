@@ -954,9 +954,10 @@ def test_options_reuses_one_snapshot_and_bounds_validation_work_with_department_
     assert 1 <= len(trials) <= len(expected['recipients'])
 
 
-@pytest.fixture(scope="module")
-def department_swap_options(scale_harness):
-    """150 real staff lookups; ineligible selected staff must exhaust ten real validator trials."""
+@pytest.fixture(scope="module", params=[False, True], ids=['as published', 'beside an older problem'])
+def department_swap_options(scale_harness, request):
+    """150 real staff lookups; ineligible selected staff must exhaust ten real validator trials. An older problem: somebody else on
+    the offered duty is away, and it is short of people anyway."""
     h = scale_harness()
     with pytest.MonkeyPatch.context() as monkeypatch, ordered_clock(monkeypatch):
         with transaction(h.app.state.engine, write=True) as db:
@@ -1003,6 +1004,14 @@ def department_swap_options(scale_harness):
                     shift['participants'] = [{**shift['participants'][0], 'id': m.uid(), 'shift_id': shift['id'],
                         'person_id': person_id, 'start': shift['start'], 'end': shift['end']}]
                     data['shifts'].append(shift)
+            if request.param:
+                template['participants'].append({**template['participants'][0], 'id': m.uid(), 'person_id': people[1]})
+                data['availability'].append({'id': m.uid(), 'person_id': people[1], 'kind': 'recorded_leave',
+                                             'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-05T00:00:00+02:00'})
+                short = {**copy.deepcopy(data['types'][template['assignment_type_id']]), 'id': m.uid()}
+                data['types'][short['id']], template['assignment_type_id'] = short, short['id']
+                for definition in (short['definition'], template['type_snapshot']['definition']):
+                    definition['requirements'] = [{**definition['requirements'][0], 'minimum': 3, 'maximum': None}]
             data['focus_ids'] = [shift['id'] for shift in data['shifts']]
             assert len(data['people']) == 151 and len(data['shifts']) == 1501
             return data

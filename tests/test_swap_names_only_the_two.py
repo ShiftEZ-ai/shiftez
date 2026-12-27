@@ -7,7 +7,7 @@ from apps.api import models as m
 from .governance_support import identity, swap_automation, transition
 from .test_amendment_supervision import OLD, OTHER, Published
 from .test_older_problems_stop import before_the_duties, store, switch_older_problems  # noqa: F401
-from .test_swap_beside_older_problem import Beside
+from .test_swap_beside_older_problem import Beside, read_both_ways  # noqa: F401
 
 NOT_ELIGIBLE, NOT_FREE = 'The person taking this duty is not eligible for', 'This colleague is not free at that time.'
 

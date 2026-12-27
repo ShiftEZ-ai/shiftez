@@ -676,8 +676,7 @@ def test_an_absence_after_the_approval_is_named_and_the_change_goes_out_once_it_
     refused = store.lifecycle(approved, 'publish', status=409)['error']
     assert refused['code'] == 'STALE_INPUTS' and 'PRIVATE' not in str(refused)
     name = store.get('coordinator', '/api/publications/' + rota.publication)['snapshot']['people'][rota.other]['display_name']
-    way = 'Withdraw the changes, check them and send them' if listed else 'Reopen the change, check it and send it'
-    assert refused['message'] == f'New since the approval: {name} · unavailable · Wed 7 Oct. {way} for approval again.'
+    assert refused['message'] == f'New since the approval: {name} · unavailable · Wed 7 Oct. {"Withdraw" if listed else "Reopen"}, check and send again.'
     if listed:
         back = store.command('coordinator', 'publication.changes.withdraw', {'reason': 'Look at it again'}, target=rota.publication,
                              revision=store.detail(approved)['workspace']['revision'])['workspace']

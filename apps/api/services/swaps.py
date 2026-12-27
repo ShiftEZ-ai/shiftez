@@ -1,6 +1,7 @@
 """Staff consent is separate from rota review and atomic official publication."""
 
 import copy
+import json
 from collections import Counter
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
@@ -695,24 +696,39 @@ class Eligibility:
         self.row_contexts = {}
         # Unchanged peers' session checks, shared by trials with the same people and focus (see `pair`).
         self.peer_checks = {}
+        self.side_checks = {}  # what a session lacked before the change, and what the change leaves as it was (see `marked`)
 
-    def marked(self, errors, trial, shifts, focus, sessions):
-        """These mandatory problems, those the same duties had as published marked as such."""
-        from packages.domain.published_problems import mark_already_published, windows_to_count
+    def marked(self, errors, trial, shifts, focus, sessions, whole):
+        """These mandatory problems, those the same duties had as published marked as such. `whole`: one of them is about
+        somebody's own duties, over days, which are another colleague's in each trial. What a session lacks is the same
+        whoever could take the duty, so without such a problem it is read once: for the sessions the problems name, of the duties
+        at their time."""
+        from packages.domain.published_problems import duties_of, mark_already_published, windows_to_count
+        people = trial['_partial']['people'] if whole else frozenset()
+        if not whole:
+            sessions = set(sessions) & set().union(*map(duties_of, errors))
+            times = {self.spans[sid] for sid in sessions}
+            shifts = [shift for shift in shifts if any(overlaps(*self.spans[shift['id']], *time) for time in times)]
+            focus = sorted({shift['id'] for shift in shifts}.intersection(focus))
         published = [self.shifts[shift['id']] for shift in shifts]
 
         def check(rota, rows=None, **more):
+            # The rows of the two people differ from trial to trial, those of a session's own duties only by who is on them.
+            key = None if whole or rows else (frozenset(sessions), tuple(focus), json.dumps([[shift['id'], shift['participants']] for shift in rota], default=str))
+            if key in self.side_checks:
+                return self.side_checks[key]
             data = {**trial, 'shifts': rota, 'focus_ids': focus, '_participation_cache': {}, '_series_candidate_cache': {},
-                    '_supervision_commitments': self.data['_supervision_commitments'],
-                    '_partial': {'shifts': sessions, 'people': trial['_partial']['people'], 'include_resources': True}, **more}
+                    '_supervision_commitments': self.data['_supervision_commitments'] if rota is published else supervision_commitments({'shifts': rota}),
+                    '_partial': {'shifts': sessions, 'people': people, 'include_resources': True}, **more}
             if rows:
                 data.update(rows)
                 data['_person_rows'] = index_person_rows(data)
                 data['_trial_boundary_inputs'] = coverage_boundary_inputs(data)
-            if rota is not published:
-                data['_supervision_commitments'] = supervision_commitments(data)
             found = evaluate(data, explain_findings=False)
-            return {**found, 'findings': found['session_findings'] + found['person_findings']}
+            found = {**found, 'findings': found['session_findings'] + found['person_findings']}
+            if key is not None:
+                self.side_checks[key] = found
+            return found
         return mark_already_published(errors, check(published, _windows_to_count=windows_to_count(errors)), shifts, published,
                                       trial, lambda rota, rows: check(rota, rows)['findings'])
 
@@ -828,7 +844,7 @@ class Eligibility:
             # the published rota asked, so that a refusal names nothing it had already.
             if all(f["code"] in RECIPIENT_DUTY_CODES and f.get("shift_id") in changed and f.get("person_id") in people for f in errors):
                 return errors, []
-            errors = self.marked(errors, trial, shifts, sorted(focus), sessions)
+            errors = self.marked(errors, trial, shifts, sorted(focus), sessions, any(f["severity"] == "error" for f in result["person_findings"]))
             return ([f for f in errors if not f.get('already_published')],
                     [f for f in errors if f.get('already_published')] if self.older_problems_stop else [])
         errors, waits = mandatory(result, focus, touched)

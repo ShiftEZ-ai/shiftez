@@ -12,6 +12,21 @@ from .test_older_problems_stop import OK, before_the_duties, store, switch_older
 DAY = '2026-10-05T{}:00:00+02:00'.format
 
 
+@pytest.fixture(autouse=True)
+def read_both_ways(monkeypatch):
+    """What a session lacks is read once for all colleagues: each time it is, reading everything for this one says the same."""
+    marked, seen = swaps.Eligibility.marked, []
+
+    def both(self, errors, trial, shifts, focus, sessions, whole):
+        found = marked(self, errors, trial, shifts, focus, sessions, whole)
+        if not whole:
+            seen.append(found)
+            assert found == marked(self, errors, trial, shifts, focus, sessions, True)
+        return found
+    monkeypatch.setattr(swaps.Eligibility, 'marked', both)
+    return seen
+
+
 class Beside:
     """Monday 8 to 12 is offered. A third person works 9 to 13 elsewhere, or `together` on it, and got leave after publication."""
 
@@ -44,10 +59,11 @@ class Beside:
 
 
 @pytest.mark.parametrize('kind', ['give', 'exchange'])
-def test_a_third_persons_leave_never_stands_in_the_way(store, kind):
+def test_a_third_persons_leave_never_stands_in_the_way(store, kind, read_both_ways):
     swap = Beside(store)
     swap.leave(swap.third)
     assert 'not free' not in str(swap.options(kind=kind))
+    assert any(finding.get('already_published') for found in read_both_ways for finding in found)
     row = swap.offer(kind, status=200)['swap']
     row = (transition(store, row, 'accept', 'colleague') if kind == 'give' else
            transition(store, row, 'counteroffer', 'colleague', {'assignment_id': swap.given_back, 'reason': 'This one instead'}))['swap']

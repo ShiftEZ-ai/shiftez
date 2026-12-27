@@ -3196,9 +3196,10 @@ def prepare_deferred_generation(engine, claim, settings, *, cancelled=lambda: Fa
 _invoices_issued = WeakKeyDictionary()
 
 
-def issue_invoices(engine):
+def issue_invoices(engine, settings=None):
     """Issue the invoices of the paid periods that have started, hourly, one organisation in each transaction. A paused
     organisation's wait until it is reactivated."""
+    from apps.api.services.checkouts import sync
     from apps.api.services.invoices import issue_for
     if time.monotonic() - _invoices_issued.get(engine, -3600.0) < 3600:
         return 0
@@ -3215,13 +3216,20 @@ def issue_invoices(engine):
             if organisation_faults.database_fault(exc):
                 raise
             log.warning("invoice_issue_failed", extra={"organisation_id": organisation_id, "error_code": type(exc).__name__})
+        try:  # a notice that never arrived
+            sync(engine, organisation_id, settings or Settings.from_env())
+        except Exception as exc:
+            if organisation_faults.database_fault(exc):
+                raise
+            log.warning("payment_sync_failed", extra={"organisation_id": organisation_id,
+                                                      "error_code": getattr(exc, 'code', type(exc).__name__)})
     _invoices_issued[engine] = time.monotonic()
     return issued
 
 
 def housekeeping(engine, settings):
     try:
-        issue_invoices(engine)
+        issue_invoices(engine, settings)
     except DatabaseWriteDeferred:
         raise
     except Exception as exc:  # housekeeping must never stop the work itself

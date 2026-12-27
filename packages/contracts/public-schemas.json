@@ -126363,6 +126363,47 @@
         ],
         "title": "InvoiceSettings",
         "type": "object"
+      },
+      "PaymentProviderView": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "provider": {
+            "const": "moyasar",
+            "title": "Provider",
+            "type": "string"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "key_hint": {
+            "title": "Key Hint",
+            "type": "string"
+          },
+          "live": {
+            "title": "Live",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "provider",
+          "enabled",
+          "key_hint",
+          "live"
+        ],
+        "title": "PaymentProviderView",
+        "type": "object"
       }
     },
     "additionalProperties": false,
@@ -126376,10 +126417,26 @@
             "type": "null"
           }
         ]
+      },
+      "provider": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/PaymentProviderView"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "key_storage": {
+        "title": "Key Storage",
+        "type": "boolean"
       }
     },
     "required": [
-      "settings"
+      "settings",
+      "provider",
+      "key_storage"
     ],
     "title": "InvoiceSettingsReply",
     "type": "object"
@@ -126934,6 +126991,25 @@
         },
         "title": "Payments",
         "type": "array"
+      },
+      "pay_online": {
+        "anyOf": [
+          {
+            "enum": [
+              "live",
+              "test"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Pay Online"
+      },
+      "checkout_open": {
+        "title": "Checkout Open",
+        "type": "boolean"
       }
     },
     "required": [
@@ -126943,9 +127019,83 @@
       "balance_minor",
       "details",
       "invoices",
-      "payments"
+      "payments",
+      "pay_online",
+      "checkout_open"
     ],
     "title": "BillingAccount",
+    "type": "object"
+  },
+  "PaymentProviderInput": {
+    "additionalProperties": false,
+    "description": "How organisations pay online. The key is write-only: leave it out to keep the saved one.",
+    "properties": {
+      "provider": {
+        "const": "moyasar",
+        "title": "Provider",
+        "type": "string"
+      },
+      "secret_key": {
+        "anyOf": [
+          {
+            "maxLength": 300,
+            "minLength": 8,
+            "pattern": "^sk_(test|live)_[!-~]+$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Secret Key"
+      },
+      "enabled": {
+        "title": "Enabled",
+        "type": "boolean"
+      },
+      "reason": {
+        "maxLength": 500,
+        "minLength": 3,
+        "title": "Reason",
+        "type": "string"
+      }
+    },
+    "required": [
+      "provider",
+      "enabled",
+      "reason"
+    ],
+    "title": "PaymentProviderInput",
+    "type": "object"
+  },
+  "CheckoutReply": {
+    "additionalProperties": false,
+    "description": "The provider's own payment page, where the card is typed.",
+    "properties": {
+      "url": {
+        "title": "Url",
+        "type": "string"
+      }
+    },
+    "required": [
+      "url"
+    ],
+    "title": "CheckoutReply",
+    "type": "object"
+  },
+  "CheckoutRefresh": {
+    "additionalProperties": false,
+    "properties": {
+      "received": {
+        "title": "Received",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "received"
+    ],
+    "title": "CheckoutRefresh",
     "type": "object"
   },
   "PlatformOrganisationCreate": {

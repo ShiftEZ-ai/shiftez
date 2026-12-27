@@ -5042,8 +5042,43 @@ class InvoiceSettings(InvoiceParty):
     number_prefix: str
 
 
+# The companies that can take card payments, by the name stored with each payment (services/payment_providers.py).
+PAYMENT_PROVIDERS = {'moyasar': 'Moyasar'}
+PaymentProviderName = Literal['moyasar']
+
+
+class PaymentProviderInput(Schema):
+    """How organisations pay online. The key is write-only: leave it out to keep the saved one."""
+    provider: PaymentProviderName
+    secret_key: str | None = Field(default=None, min_length=8, max_length=300, pattern=r'^sk_(test|live)_[!-~]+$', repr=False)
+    enabled: bool = Field(strict=True)
+    reason: Reason
+
+
+class PaymentProviderView(Schema):
+    id: ID
+    revision: int
+    provider: PaymentProviderName
+    enabled: bool
+    key_hint: str
+    # A test key takes no real money.
+    live: bool
+
+
 class InvoiceSettingsReply(Schema):
     settings: InvoiceSettings | None
+    provider: PaymentProviderView | None
+    # Whether this server can store a key (its data key is set).
+    key_storage: bool
+
+
+class CheckoutReply(Schema):
+    """The provider's own payment page, where the card is typed."""
+    url: str
+
+
+class CheckoutRefresh(Schema):
+    received: int
 
 
 class InvoiceLine(Schema):
@@ -5115,6 +5150,10 @@ class BillingAccount(Schema):
     details: BillingDetails | None
     invoices: list[Invoice]
     payments: list[Payment]
+    # How the balance can be paid online, null when it cannot.
+    pay_online: Literal['live', 'test'] | None
+    # A payment page was opened and has not reported back yet.
+    checkout_open: bool
 
 # Numeric safety limits are combined when a frozen and live revision describe
 # the same obligation.  The direction belongs to the primitive kind, not to

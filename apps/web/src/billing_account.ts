@@ -1,21 +1,27 @@
 /** The account both billing pages show: what is owed, the invoices and the payments, and the forms behind them. */
-import {area,badge,button,check,el,field,formButton,formDialog,formatDate,notify,ruleFacts,table,type Child} from './dom.js';
+import {area,badge,button,check,el,field,formButton,formDialog,formatDate,notify,ruleFacts,select,table,type Child} from './dom.js';
 import {command,request} from './api.js';
 import {dateValue} from './date_picker.js';
 import {digits,money} from './money.js';
 import {dockPanel} from './side_panel.js';
-import {INVOICE_LIMITS,type BillingAccount,type BillingDetails,type Invoice,type InvoiceSettings,type PaymentInput} from './generated.js';
+import {INVOICE_LIMITS,PAYMENT_PROVIDERS,type BillingAccount,type BillingDetails,type CheckoutRefresh,type CheckoutReply,type InvoiceSettingsReply,type Invoice,type InvoiceSettings,type PaymentInput} from './generated.js';
 
 const STATUS:Record<Invoice['status'],[string,'ok'|'info'|'err'|'neutral']>={open:['To pay','info'],overdue:['Overdue','err'],paid:['Paid','ok'],credit:['Credit','neutral']};
 /** The last day of a period; the server keeps the first day after it. */
 export const lastDay=(after:string)=>{const d=new Date(after+'T00:00:00Z');d.setUTCDate(d.getUTCDate()-1);return d.toISOString().slice(0,10);};
 const percent=(bp:number)=>`${bp/100}%`;
 
-export function accountParts(a:BillingAccount):HTMLElement[]{
+/** To the provider's own page: the card is typed there, never here. */
+async function pay(){location.assign((await request<CheckoutReply>('/api/billing/checkout',{method:'POST'})).url);}
+/** Ask the provider about a page that was opened and has not reported back. True when money arrived. */
+export const checkoutArrived=async()=>(await request<CheckoutRefresh>('/api/billing/checkout/refresh',{method:'POST'})).received>0;
+
+export function accountParts(a:BillingAccount,payer=false):HTMLElement[]{
   if(!a.currency||!a.invoices.length)return [];
   const currency=a.currency,owed=a.balance_minor;
   return [el('h3',{},'Invoices'),
     ruleFacts([[owed<0?'In credit':'To pay',el('strong',{},money(Math.abs(owed),currency))]]),
+    ...payer&&a.pay_online?[el('div',{class:'actions'},button(`Pay ${money(owed,currency)}`,pay,'primary'),a.pay_online==='test'?badge('Test payments','warn'):null)]:[],
     table(['Invoice','Issued','Due','Total','Status',''],a.invoices.map(i=>[el('strong',{},i.number),formatDate(i.issued_on),formatDate(i.due_on),
       money(i.total_minor,i.currency),el('span',{class:'plan-name'},badge(...STATUS[i.status]),i.paid_minor&&i.status!=='paid'?el('span',{class:'muted'},`${money(i.paid_minor,i.currency)} paid`):null),
       el('div',{class:'actions'},formButton('View',()=>openInvoice(i),'small',{'aria-label':`View invoice ${i.number}`}))])),
@@ -76,6 +82,18 @@ export function invoiceSettingsForm(s:InvoiceSettings|null,saved:()=>Promise<voi
     return async()=>{await command('billing.settings.save',{...p.value(),tax_name:taxName.input.value,tax_rate_bp:Math.round(Number(rate.input.value)*100),
       due_days:Number(due.input.value),number_prefix:prefix.input.value},undefined,s?.revision);notify('Invoice settings saved.');await saved();};
   },'Save settings');
+}
+
+export function onlinePaymentForm({provider:p,key_storage}:InvoiceSettingsReply,saved:()=>Promise<void>){
+  formDialog('Online payment',key_storage?'Cards are typed on the provider’s own page.':'This server cannot store a key yet: its FMUC_DATA_KEY is not set.',form=>{
+    const provider=select('Provider',Object.entries(PAYMENT_PROVIDERS).map(([value,label])=>({value,label})),p?.provider||Object.keys(PAYMENT_PROVIDERS)[0]),
+      key=field('Secret key','password','',{required:!p,autocomplete:'off',placeholder:p?`Saved, ends in ${p.key_hint}`:'sk_live_… or sk_test_…',pattern:'sk_(test|live)_\\S+'}),
+      on=check('Organisations can pay online',p?.enabled??true),reason=area('Reason','',2);
+    reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;
+    form.append(provider.wrap,key.wrap,on.wrap,reason.wrap);
+    return async()=>{await command('billing.provider.save',{provider:provider.input.value,...key.input.value?{secret_key:key.input.value.trim()}:{},
+      enabled:(on.input as HTMLInputElement).checked,reason:reason.input.value.trim()},undefined,p?.revision);notify('Online payment saved.');await saved();};
+  },'Save');
 }
 
 /** Money the organisation paid outside the app, recorded by the side that received it (Console › Organisations). */

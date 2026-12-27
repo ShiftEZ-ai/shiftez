@@ -3,7 +3,8 @@ from datetime import date, timedelta
 import json
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.exc import DBAPIError
 
 from apps.api import models as m
 from apps.api.db import bind_organisation, transaction
@@ -50,9 +51,13 @@ def age(h, days):
     """As if everything so far had happened this many days earlier."""
     shift_dates(h, days)
     with transaction(h.app.state.engine, write=True) as db:
+        guard = db.scalar(text("SELECT sql FROM sqlite_master WHERE name = 'billing_invoices_no_update'"))
+        db.execute(text("DROP TRIGGER billing_invoices_no_update"))
         for row in db.scalars(select(m.BillingInvoice).order_by(m.BillingInvoice.period_starts_on)):
             for key in ("period_starts_on", "period_ends_on", "issued_on", "due_on"):
                 setattr(row, key, getattr(row, key) - timedelta(days=days))
+        db.flush()
+        db.execute(text(guard))
 
 
 def test_a_paid_plan_is_invoiced_on_its_first_day_with_tax(h):
@@ -272,6 +277,11 @@ def test_the_worker_invoices_each_organisation_on_its_own_account(tenants):  # n
     assert h.get("operator", platform_path(h, there) + "/billing") == theirs
     assert pay(h, 57500, organisation=there)["balance_minor"] == 0
     assert account(h, "admin") == mine and account(h, OTHER + "admin")["invoices"][0]["status"] == "paid"
+    # Not even the owner of the database edits or deletes what was issued or received.
+    for statement in ("UPDATE billing_invoices SET total_minor = 0", "DELETE FROM billing_invoices",
+                      "UPDATE billing_payments SET amount_minor = 1", "DELETE FROM billing_payments"):
+        with pytest.raises(DBAPIError, match="immutable billing_"), transaction(owner, write=True) as db:
+            db.execute(text(statement))
     if owner.dialect.name != "postgresql":
         return
     for bound, visible in ((None, set()), (here, {here}), (there, {there})):

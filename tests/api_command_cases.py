@@ -460,6 +460,14 @@ def _(h, kind):
     return Change(role, {**value, 'address': 'Synthetic street'}, bare(saved['revision']))
 
 
+@case('billing.provider.save')
+def _(h, kind):
+    object.__setattr__(h.settings, 'fmuc_data_key', '17' * 32)
+    value = {'provider': 'moyasar', 'secret_key': 'sk_test_synthetic', 'enabled': True, 'reason': REASON}
+    saved = h.command('operator', kind, value)['record']
+    return Change('operator', {**value, 'enabled': False}, bare(saved['revision']))
+
+
 @case('notification.policy.update')
 def _(h, kind):
     policy = {'department_id': h.seed['department_id'], 'push_enabled': True, 'reason': REASON}

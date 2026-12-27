@@ -140,7 +140,7 @@ COMMAND_ROLE_EXPECTATIONS: dict[str, frozenset[str]] = {
     **dict.fromkeys(("request.decide", "request.decide_many", "workspace.reopen"), roles("coordinator", "approver", "programme_lead")),
     **dict.fromkeys(("staff_import.apply", "staff_import.preview", "staff_import.undo"), roles("coordinator", "credentialer")),
     **dict.fromkeys(("rotation.request_change", "rotation.swap", "timeline.rotation"), roles("staff", "coordinator", "programme_lead")),
-    **dict.fromkeys(("billing.plan.save", "billing.settings.save"), OPERATOR),
+    **dict.fromkeys(("billing.plan.save", "billing.settings.save", "billing.provider.save"), OPERATOR),
     "billing.details.save": BILLING,
     **dict.fromkeys(("billing.plan.choose", "billing.subscription.end", "billing.subscription.resume"), BILLING),
     **dict.fromkeys(("branding.undo", "branding.update"), INST_ADMIN),
@@ -167,6 +167,8 @@ WRITE_ROUTE_EXPECTATIONS: dict[tuple[str, str], WriteRouteSpec] = {
     ("POST", "/api/account-onboarding/preview"): WriteRouteSpec(ADMIN, csrf=True, mutates=False),
     ("PUT", "/api/admin/auth-config"): WriteRouteSpec(INST_ADMIN, csrf=True, mutates=True),
     ("DELETE", "/api/admin/auth-config"): WriteRouteSpec(INST_ADMIN, csrf=True, mutates=True),
+    ("POST", "/api/billing/checkout"): WriteRouteSpec(BILLING, csrf=True, mutates=True),
+    ("POST", "/api/billing/checkout/refresh"): WriteRouteSpec(BILLING, csrf=True, mutates=True),
     ("POST", "/api/admin/auth-config/test-connection"): WriteRouteSpec(INST_ADMIN, csrf=True, mutates=False),
     ("POST", "/api/admin/auth-config/undo"): WriteRouteSpec(INST_ADMIN, csrf=True, mutates=True),
     ("POST", "/api/admin/branding/images"): WriteRouteSpec(INST_ADMIN, csrf=True, mutates=True),
@@ -265,12 +267,12 @@ def test_malformed_bodies_are_refused_without_a_server_error_or_a_change(tenants
     before = db_digest(owner)
     raw_roles = {role: h.client(role) for role in s.ROLE_NAMES}
     failures = []
-    # The rule checks report what is wrong with a draft line in a 200 answer; sign-out and refresh read no body.
+    # The rule checks report what is wrong with a draft line in a 200 answer; sign-out and the refreshes read no body.
     reports = {"/api/policies/check", "/api/rules/catalogue/{catalogue_id}/check"}
     with shared_test_client(h) as (_tc, wrap):
         clients = {role: wrap(client) for role, client in raw_roles.items()}
         for (method, template), spec in sorted(WRITE_ROUTE_EXPECTATIONS.items()):
-            if template in {"/auth/session", "/auth/logout", "/auth/refresh"}:
+            if template in {"/auth/session", "/auth/logout", "/auth/refresh", "/api/billing/checkout/refresh"}:
                 continue
             client = clients[next(role for role in s.ROLE_NAMES if role in spec.allowed)]
             reply = client.request(method, _resolve_path(template, world, spec), content=b'{"__malformed__": [1, 2, 3]}', headers={

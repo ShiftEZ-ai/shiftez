@@ -29,6 +29,8 @@ EXPECTED = {
                      ('POST', '/api/time/resolve'), ('POST', '/api/score-imports'), ('PUT', '/api/system/monitor-integration')), ELSEWHERE),
     **dict.fromkeys((('PUT', '/api/admin/auth-config'), ('DELETE', '/api/admin/auth-config'), ('POST', '/api/admin/auth-config/undo'),
                      ('POST', '/api/admin/auth-config/test-connection')), SHARED),
+    # The whole organisation's balance, its other departments included (test_billing_online_payment.py).
+    **dict.fromkeys((('POST', '/api/billing/checkout'), ('POST', '/api/billing/checkout/refresh')), INSTALLATION),
     **dict.fromkeys((key for key in ROUTES if key[1].startswith(('/api/platform/', '/api/releases/', '/api/feature-rollouts/'))), INSTALLATION),
     ('POST', '/api/admin/branding/images'): SHARED,
     # Only these roles have a list of people to select from.

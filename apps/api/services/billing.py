@@ -106,8 +106,10 @@ def catalogue(db, actor):
         m.BillingPlan.id))]}
 
 
-def command(db, actor, command):
-    from . import invoices
+def command(db, actor, command, settings):
+    from . import checkouts, invoices
+    if command.kind == 'billing.provider.save':
+        return checkouts.save_provider(db, actor, command, settings)
     if command.kind.startswith(('billing.settings.', 'billing.details.')):
         return invoices.command(db, actor, command)
     if command.kind == 'billing.plan.save':

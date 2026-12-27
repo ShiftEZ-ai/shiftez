@@ -154,6 +154,13 @@ def settled(invoices, payments, day):
     return rows
 
 
+def balance(db, organisation_id):
+    billed, paid = (db.scalar(select(func.coalesce(func.sum(amount), 0)).where(owner == organisation_id)) for amount, owner in (
+        (m.BillingInvoice.total_minor, m.BillingInvoice.organisation_id),
+        (m.BillingPayment.amount_minor, m.BillingPayment.organisation_id)))
+    return int(billed - paid)
+
+
 def account(db, actor):
     require_permission(actor, 'billing.manage')
     return account_of(db, db.get(m.Organisation, actor.organisation_id))
@@ -161,23 +168,28 @@ def account(db, actor):
 
 def account_of(db, organisation):
     """One organisation's account. The caller has checked who asks and bound the transaction to that organisation."""
+    from .checkouts import open_checkouts, provider_view
     organisation_id, day = organisation.id, _day(organisation)
     invoices, details = _invoices(db, organisation_id), _details(db, organisation_id)
     payments = list(db.scalars(select(m.BillingPayment).where(m.BillingPayment.organisation_id == organisation_id).order_by(
         m.BillingPayment.received_on.desc(), m.BillingPayment.created_at.desc(), m.BillingPayment.id)))
-    row = _subscription(db, organisation_id)
+    row, owed, provider = _subscription(db, organisation_id), balance(db, organisation_id), provider_view(db)
     return {'organisation_name': organisation.name, 'today': day,
             'currency': invoices[-1].currency if invoices else row.terms['currency'] if row is not None else None,
-            'balance_minor': sum(row.total_minor for row in invoices) - sum(row.amount_minor for row in payments),
+            'balance_minor': owed, 'pay_online': None if owed <= 0 or provider is None or not provider['enabled']
+                else 'live' if provider['live'] else 'test',
+            'checkout_open': bool(open_checkouts(db, organisation_id)),
             'details': _values(details, s.BillingDetails) if details is not None else None,
             'invoices': settled(invoices, payments, day)[::-1],
             'payments': [_values(row, s.Payment) for row in payments]}
 
 
-def settings_view(db, actor):
+def settings_view(db, actor, settings):
+    from .checkouts import provider_view
     require_permission(actor, 'billing.plans')
     row = _settings(db)
-    return {'settings': _values(row, s.InvoiceSettings) if row is not None else None}
+    return {'settings': _values(row, s.InvoiceSettings) if row is not None else None,
+            'provider': provider_view(db), 'key_storage': bool(settings.fmuc_data_key)}
 
 
 def _save(db, command, row, made, value):

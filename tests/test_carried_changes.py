@@ -591,12 +591,13 @@ def test_an_edit_in_a_reopened_change_is_never_lost_without_a_word(h, edit):
     ([('archive', 'coordinator')], None),
     ([('reopen', 'coordinator'), ('archive', 'coordinator'), ('restore', 'coordinator')], None),
     ([('reopen', 'coordinator')], 'sent-alone-twice'),
+    ([('reopen', 'coordinator')], 'prepared-again'),
     ([('reopen', 'coordinator')], 'person'),
     ([('reopen', 'coordinator')], 'other-session'),
-], ids=['reopened', 'returned', 'archived', 'restored', 'sent-alone-twice', 'edited', 'other-session-edited'])
+], ids=['reopened', 'returned', 'archived', 'restored', 'sent-alone-twice', 'prepared-again', 'edited', 'other-session-edited'])
 def test_a_change_goes_on_after_the_other_one_of_its_draft_was_sent_alone(h, back, edit):
     """Two changes were sent together. The draft that came back still holds both, and that is no edit to the one that waits.
-    An edit by hand in that draft is still seen."""
+    So it is when the other one was taken back and prepared anew for somebody else. An edit by hand in that draft is still seen."""
     one, two, three = h.seed['people'][:3]
     pub, shifts = issued(h)
     configure_urgent(h)
@@ -607,6 +608,11 @@ def test_a_change_goes_on_after_the_other_one_of_its_draft_was_sent_alone(h, bac
         draft = h.lifecycle(h.detail(draft)['workspace'], action, who)['workspace']
     if edit in {'person', 'other-session'}:
         place(h, draft, *((shifts[0], two) if edit == 'person' else (shifts[1], one)), 'Agreed with this person')
+    comes = three
+    if edit == 'prepared-again':
+        h.command('coordinator', 'publication.change.undo', {'change_id': alone, 'reason': 'Somebody else comes'}, target=pub,
+                  revision=pending(h, pub)['workspace']['revision'])
+        comes, alone = one, prepare(h, pub, shifts[1], person_id=one)['change']['id']
 
     def send_alone():
         return h.command('coordinator', 'publication.changes.submit', {'change_ids': [alone], 'urgency': 'urgent', 'reason': 'Urgent cover'},
@@ -616,7 +622,7 @@ def test_a_change_goes_on_after_the_other_one_of_its_draft_was_sent_alone(h, bac
         h.lifecycle(urgent, 'reopen')
         urgent = send_alone()
     new = h.lifecycle(approved(h, urgent), 'publish')['publication_id']
-    assert on(h, new) == [{one}, {two, three}]
+    assert on(h, new) == [{one}, {two, comes}]
     waits = only(pending(h, new)['changes'])
     if edit in {'person', 'other-session'}:
         assert (waits['status'], waits['ended']['code']) == ('withdrawn', 'edited')
@@ -624,7 +630,7 @@ def test_a_change_goes_on_after_the_other_one_of_its_draft_was_sent_alone(h, bac
     assert (waits['status'], waits['send_again'], waits['ended']['code']) == ('draft', True, None)
     assert [title for _, title, _ in overtaken_notice(h, new)] == ['Send your changes again']
     final = h.lifecycle(approved(h, send(h, new)), 'publish')['publication_id']
-    assert on(h, final) == [{three}, {two, three}]
+    assert on(h, final) == [{three}, {two, comes}]
 
 
 def seat(h, pub, start, person_id):

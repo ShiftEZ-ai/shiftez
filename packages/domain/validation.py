@@ -399,6 +399,13 @@ def role_on_duty(data, shift, participant):
         data, participant['person_id'], shift, aware(participant['start']), aware(participant['end']))
 
 
+def carried_role(data, shift, participant):
+    """The role that goes along when a planner moves this person to another session of the draft: one chosen against rank
+    and skill. Where it agrees with them, they decide on the new session too."""
+    role = chosen_role(participant)
+    return role if role and role != role_on_duty(data, shift, {**participant, 'participation': 'staff'}) else None
+
+
 def is_trainee(data, supervision, participant, a, b):
     if chosen_role(participant) == 'trainee':
         return True
@@ -760,17 +767,21 @@ def joining_fields(data, shift, person_id, replaced=None):
             'overtime': joining_overtime(shift, replaced)}
 
 
-def joined_participants(data, shift, replacements):
+def joined_participants(data, shift, replacements, roles=None):
     """Who is on this duty after `replacements` ({assignment id: person id}), by a swap in a draft, in the changes to a
     published rota or between two colleagues.
 
     Whoever comes has the role and overtime of `joining_fields` and no supervisor yet; the times and the team lead stay
     with the place, and the lead is checked for them. A trainee who stays goes with their supervisor's place if the person
-    who comes to it may supervise them, else they are left without one, for the check to say. Changes nothing given."""
+    who comes to it may supervise them, else they are left without one, for the check to say. Changes nothing given.
+    `roles`: {person id: role} by `carried_role`."""
     from .participation import replaced_participants
     there = {p['id']: p for p in shift['participants']}
     comes = {ident for ident, person in replacements.items() if ident in there and there[ident]['person_id'] != person}
-    rows = [{**p, **joining_fields(data, shift, p['person_id'], there[p['id']]), 'supervisor_person_id': None} if p['id'] in comes else p
+    # The place says who chose the role of whoever was there; whoever comes brings their own.
+    roles = {key: {'participation': role, 'source': 'manual'} for key, role in (roles or {}).items() if role}
+    rows = [{**p, **joining_fields(data, shift, p['person_id'], there[p['id']]), 'source': 'swap',
+             **roles.get(p['person_id'], {}), 'supervisor_person_id': None} if p['id'] in comes else p
             for p in replaced_participants(shift['participants'], replacements, redirect_supervision=False)]
     taken_over = {there[p['id']]['person_id']: p for p in rows if p['id'] in comes}
     trial = {**shift, 'participants': rows}

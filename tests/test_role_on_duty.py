@@ -148,6 +148,64 @@ def test_a_role_that_differs_from_the_rank_stays_chosen_through_save_copy_and_un
     assert [chosen_role(p) for _, p in places(h, rota, person)] == ['trainee', 'trainee']
 
 
+@pytest.mark.parametrize('mode', ['fill_gaps', 'rebalance'])
+@pytest.mark.parametrize('way', ['basic', 'full'])
+def test_auto_schedule_again_does_not_hide_a_rank_that_ended(h, way, mode):
+    rule, code = RULES['supervised every week']
+    rota, person, member = staffed(h, way, rule)
+    ends(h, member)
+    now = h.detail(rota)['workspace']
+    job = h.command('coordinator', 'job.create', {'workspace_id': rota['id'], 'kind': 'generation',
+        'generation_options': {'mode': mode}}, revision=now['revision'])['job']
+    options = {'scheduler': partial(generate, time_budget_seconds=5)} if way == 'full' else {}
+    while h.get('coordinator', '/api/jobs/' + job['id'])['job']['status'] in ('queued', 'running'):
+        assert process_one(h.app.state.engine, settings=h.settings, **options)
+    job = h.get('coordinator', '/api/jobs/' + job['id'])['job']
+    assert job['status'] == 'succeeded', job.get('error_code')
+    if job['result'].get('additions') or job['result'].get('removals'):
+        apply(h, rota, job)
+    assert places(h, rota, person) and errors(check(h, rota)) == {code}
+    now = h.detail(rota)['workspace']
+    h.command('coordinator', 'workspace.submit', {'reason': 'Synthetic submit'}, now['id'], now['revision'], status=422)
+
+
+@pytest.mark.parametrize('chosen', [True, False])
+def test_only_a_role_chosen_against_the_rank_goes_along_with_a_move_and_a_swap(h, chosen):
+    rota, person, member = staffed(h, 'hand' if chosen else 'basic')
+    ends(h, member)
+    if chosen:
+        for shift, _ in places(h, rota, person):
+            save(h, rota, shift, person, participation='trainee')
+    expected = 'trainee' if chosen else None
+    other = h.configure('people', {'display_name': 'Synthetic colleague'})['record']['id']
+    h.command('credentialer', 'eligibility.create', {'person_id': other, 'service_id': h.seed['services'][0], 'starts_on': '2020-01-01'})
+    h.command('coordinator', 'membership.create', {'person_id': other, 'category_id': h.seed['category'], 'starts_on': '2020-01-01'})
+    (first, seat), (second, there) = places(h, rota, person)
+    # Another colleague takes the second duty, so that the two can swap.
+    keep = [{key: p[key] for key in ('person_id', 'start', 'end')} for p in second['participants'] if p['person_id'] != person]
+    fields = {key: second[key] for key in ('assignment_type_id', 'location_id', 'service_ids', 'start', 'end', 'attributes')}
+    h.command('coordinator', 'shift.update', {'workspace_id': rota['id'], 'shift_id': second['id'], **fields, 'participants': [
+        *keep, {'person_id': other, 'start': second['start'], 'end': second['end']}]}, revision=h.detail(rota)['workspace']['revision'])
+
+    def role(on):
+        [(shift, place)] = places(h, rota, person)
+        assert shift['id'] == on['id']
+        return chosen_role(place)
+    for target in (second, first):  # there, and back again
+        now = h.detail(rota)
+        seats = {p['person_id']: p['id'] for shift in now['shifts'] for p in shift['participants'] if p['person_id'] in (person, other)}
+        h.command('coordinator', 'draft.swap', {'workspace_id': rota['id'], 'first_assignment_id': seats[person],
+            'second_assignment_id': seats[other], 'reason': 'Synthetic swap'}, revision=now['workspace']['revision'])
+        assert role(target) == expected
+    now = h.detail(rota)['workspace']
+    h.command('coordinator', 'shift.update', {'workspace_id': rota['id'], 'shift_id': second['id'], **fields, 'participants': keep},
+              revision=now['revision'])
+    [(_, seat)] = places(h, rota, person)
+    h.command('coordinator', 'draft.move', {'workspace_id': rota['id'], 'assignment_id': seat['id'], 'target_shift_id': second['id'],
+        'reason': 'Synthetic move'}, revision=h.detail(rota)['workspace']['revision'])
+    assert role(second) == expected
+
+
 def test_a_role_of_an_earlier_version_is_asked_about_once_and_blocks_nothing(h):
     rota, person, member = staffed(h, 'hand', participation='trainee')
     assert not by_hand(check(h, rota))  # it says what the rank says

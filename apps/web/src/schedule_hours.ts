@@ -62,6 +62,7 @@ export function hoursLayout(host:HTMLElement,b:LayoutBoard,o:HoursOptions={}):{c
   const spansOf=(day:string)=>b.sessions.map(s=>({s,from:minutes(s.start,day),to:minutes(s.end,day)})).filter(x=>x.to>0&&x.from<DAY&&(x.from>=0||b.days.length===1));
   const all=b.days.flatMap(spansOf),axis=hourAxis(all.map(x=>[x.from,x.to] as const),o.window,o.still?0.15:undefined);
   // A night that began the day before is that day's.
+  weekView.kept=[...new Set(all.filter(x=>x.to>axis.from&&x.from<axis.to).map(x=>String(x.s.id)))];
   weekView.outside=o.window?[...new Set(all.filter(x=>!x.s.context&&x.from>=0&&!(x.to>axis.from&&x.from<axis.to)).map(x=>String(x.s.id)))]:null;
   const lines=()=>axis.ticks.slice(1).map(t=>{const n=el('i',{class:'wl-tick','aria-hidden':'true'});n.style.setProperty('left',axis.at(t)+'%');return n;});
   const scroll=el('div',{class:'wl-hours-scroll'}),grid=el('div',{class:'wl-hours-body',role:'grid','aria-label':`Sessions by the hour, ${b.days.map(d=>formatDate(d,b.zone)).join(', ')}`});

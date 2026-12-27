@@ -150,7 +150,7 @@ class Watch:
 
     def __init__(self, h, monkeypatch, request):
         self.engine, self.department = h.app.state.engine, h.seed['department_id']
-        self.writer = h.seed['identities']['coordinator']
+        self.writer, self.organisation = h.seed['identities']['coordinator'], h.seed['organisation_id']
         self.pending, self.marks, self.held, self.owners, self.alive = {}, {}, {}, {}, {}
         self.committed, self.attempted, self.signals, self.committed_signals = [], [], [], []
         self.asked_signals = []
@@ -320,8 +320,11 @@ class Watch:
             for note in notes:
                 if note.payload == barrier:
                     return seen
-                if self.related(json.loads(note.payload).get('department_id')):
-                    seen.append(note.payload)
+                payload = json.loads(note.payload)
+                if self.related(payload.get('department_id')):
+                    # PostgreSQL adds these two to what was sent (live.NOTIFY).
+                    assert payload.pop('commit').isdecimal() and payload.pop('organisation_id') == self.organisation
+                    seen.append(json.dumps(payload))
         finally:
             notes.close()
         raise AssertionError('The delivery barrier never arrived')

@@ -49,7 +49,7 @@ def test_schedule_leave_flags_obey_display_setting_for_every_role(h, mode):
             continue
         flags = body['shifts'][0]['double_booking_conflicts']
         assert {row['person_id'] for row in flags} == ({own} if role == 'staff' else {own, other})
-        disclosed = role in PERMISSIONS['schedule.read_team'] and mode != 'none'
+        disclosed = role in PERMISSIONS['schedule.read_team'] and role != 'programme_lead' and mode != 'none'
         for flag in flags:
             assert flag['code'] == 'UNAVAILABLE' and flag['other_shift_id'] is None
             SeriesOverlapConflict.model_validate(flag)
@@ -117,6 +117,8 @@ def test_schedule_foreign_leave_flag_never_borrows_an_overlapping_local_reason(h
         if role == 'staff':
             assert local['label'] == 'Annual leave' and 'leave' not in local
             assert LOCAL_NOTE not in json.dumps(body)
+        elif role == 'programme_lead':
+            assert local['label'] == 'Unavailable' and 'leave' not in local and LOCAL_NOTE not in json.dumps(body)
         else:
             assert local['leave']['note'] == LOCAL_NOTE
 

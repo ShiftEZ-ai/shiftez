@@ -1847,6 +1847,14 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
             existing_codes.difference_update(qualification_codes, {'NOT_ELIGIBLE'})
         new.extend(f for f in qualification_reasons if f.get('code') not in existing_codes)
         status = candidate_status(new)
+        if qualification_reasons:
+            # Covered evaluation can reintroduce a direct qualification observation.
+            # Keep only the canonical combined rows for this candidate.
+            qualification_codes = {f['code'] for f in failures or ()}
+            new = [f for f in new if f.get('code') not in qualification_codes
+                   and f.get('code') != 'NOT_ELIGIBLE']
+            new.extend(qualification_reasons)
+            status = candidate_status(new)
         if status == 'blocked' and not any(f.get('code') in {
                 'SESSION_FULL', 'MAXIMUM_PARTICIPANTS', 'SCOPED_PARTICIPANT_LIMIT'} for f in new):
             if full := session_full_finding():

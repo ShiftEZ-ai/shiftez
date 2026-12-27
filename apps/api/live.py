@@ -41,15 +41,13 @@ _history_topics = Settings.live_history_topics  # for each organisation
 FULL_ORGANISATIONS = 16  # so many with all their topics fit into this process
 _stop = threading.Event()
 _draining: asyncio.Event | None = None
-_listener_thread: threading.Thread | None = None
-_listener_connection = None
-_listener_connection_lock = threading.Lock()
 
 
 def attach(loop):
     global _loop, _stop, _draining
-    _stop_listener()
+    _stop.set()
     _clear_history()
+    # A retired listener must never be revived by a later app clearing its stop event.
     _stop = threading.Event()
     _loop = loop
     _draining = asyncio.Event() if loop is not None else None
@@ -431,27 +429,11 @@ def _hears(connected):
 def detach(loop):
     global _loop, _draining, _history_size, _history_topics
     if _loop is loop:
-        _stop_listener()
+        _stop.set()
         _loop = None
         _clear_history()
         _draining = None
         _history_size, _history_topics = Settings.live_history_size, Settings.live_history_topics
-
-
-def _stop_listener():
-    """Stop the process listener and wake an active PostgreSQL wait immediately."""
-    global _listener_thread, _listener_connection
-    _stop.set()
-    with _listener_connection_lock:
-        connection, _listener_connection = _listener_connection, None
-    if connection is not None:
-        try:
-            connection.close()
-        except Exception:
-            log.debug("live_listener_close_failed", exc_info=True)
-    listener, _listener_thread = _listener_thread, None
-    if listener is not None and listener is not threading.current_thread():
-        listener.join(1)
 
 
 def begin_draining():
@@ -612,36 +594,20 @@ def listen(database_url):
     loop, lifetime = _loop, _stop
 
     def run():
-        global _listener_connection
         delay = 1
         while not lifetime.is_set():
             try:
-                with psycopg.connect(conninfo, autocommit=True, connect_timeout=5) as conn:
-                    if lifetime.is_set():
-                        return
-                    with _listener_connection_lock:
-                        if lifetime.is_set():
-                            return
-                        _listener_connection = conn
+                with psycopg.connect(conninfo, autocommit=True) as conn:
                     conn.execute(f"LISTEN {CHANNEL}")
                     _schedule(loop, lifetime, _hears, True)
                     delay = 1
                     while not lifetime.is_set():
                         for note in conn.notifies(timeout=5):
                             _schedule(loop, lifetime, receive, note.payload)
-                    with _listener_connection_lock:
-                        if _listener_connection is conn:
-                            _listener_connection = None
             except Exception as exc:
-                with _listener_connection_lock:
-                    if _listener_connection is not None and _listener_connection.closed:
-                        _listener_connection = None
                 _schedule(loop, lifetime, _hears, False)
                 log.warning("live_listener_reconnect", extra={"error_code": type(exc).__name__})
                 lifetime.wait(delay)
                 delay = min(delay * 2, 60)
 
-    global _listener_thread
-    listener = threading.Thread(target=run, name="live-listener", daemon=True)
-    _listener_thread = listener
-    listener.start()
+    threading.Thread(target=run, name="live-listener", daemon=True).start()

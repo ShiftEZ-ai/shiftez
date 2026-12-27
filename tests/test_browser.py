@@ -290,9 +290,8 @@ def _clear_app_list_cache(app):
                 waiting.append(value)
 
 
-def _reusable_live_server_impl(tmp_path_factory):
-    """One Uvicorn listener per browser module, with apps installed per test."""
-    import logging
+def _start_reusable_live_server(startup_log):
+    """One Uvicorn listener with apps installed per test."""
     import socket
     import threading
     import uvicorn
@@ -307,7 +306,6 @@ def _reusable_live_server_impl(tmp_path_factory):
     thread = threading.Thread(target=instance.run, kwargs={"sockets": [sock]},
                               name="reusable-live-server", daemon=True)
     thread.start()
-    startup_log = tmp_path_factory.mktemp("reusable-live-server") / "startup.log"
     try:
         _wait_for_live_server(origin, thread.is_alive, startup_log)
         yield proxy, origin, thread, instance
@@ -320,8 +318,14 @@ def _reusable_live_server_impl(tmp_path_factory):
         sock.close()
 
 
+def _reusable_live_server_impl(tmp_path_factory):
+    """One Uvicorn listener per browser module, with apps installed per test."""
+    startup_log = tmp_path_factory.mktemp("reusable-live-server") / "startup.log"
+    yield from _start_reusable_live_server(startup_log)
+
+
 @pytest.fixture
-def live_server(h,monkeypatch,tmp_path,request,_reusable_live_server):
+def live_server(h,monkeypatch,tmp_path,request,_reusable_live_server=None):
     """The real API over HTTP, reusing one Uvicorn listener while isolating each test's app and process state.
     PW_API_DELAY_MS adds independent async API delays without blocking Playwright's dispatcher."""
     import logging
@@ -348,6 +352,10 @@ def live_server(h,monkeypatch,tmp_path,request,_reusable_live_server):
         logging.getLogger("uvicorn").removeHandler(handler)
         handler.close()
     request.addfinalizer(close_log)
+    owned_server = None
+    if _reusable_live_server is None:
+        owned_server = _start_reusable_live_server(log_dir / f"reusable-live-server-{uuid.uuid4().hex[:8]}.log")
+        _reusable_live_server = next(owned_server)
     proxy, origin, thread, _ = _reusable_live_server
     for key,value in _live_server_env(h,origin).items():
         monkeypatch.setenv(key,value)
@@ -402,7 +410,11 @@ def live_server(h,monkeypatch,tmp_path,request,_reusable_live_server):
                 try:
                     _clear_browser_process_state()
                 finally:
-                    _restore_environment(environment_before)
+                    try:
+                        _restore_environment(environment_before)
+                    finally:
+                        if owned_server is not None:
+                            next(owned_server, None)
 
 # A synthetic storage prefix of a previous web bundle (storage_names.ts), never a real one.
 PRIOR_APP="prior_app"

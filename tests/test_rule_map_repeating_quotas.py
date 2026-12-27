@@ -1,0 +1,338 @@
+"""The rule map reads a repeating quota as the check reads it (#4636): each line with the settings and dates of its own
+rule. A line that no check can read is named without its content, and the other rules stay on the panel."""
+from copy import deepcopy
+import json
+from uuid import uuid4
+
+from pydantic import ValidationError
+import pytest
+
+from apps.api import models as m
+from apps.api.db import transaction
+from packages.domain.conditions import active_rules
+from packages.domain.quotas import applicable_policies
+from packages.domain.rule_map import adjusted_rules, rule_map
+from .test_rule_conditions import quota_data
+from .test_rule_damage import change
+from .test_rule_lines import line, person, rule as catalogue_rule
+
+CHANGE = '2026-10-08'  # inside the rota: one version ends and the next begins
+REPEATS = {
+    'calendar week': {'window_alignment': 'calendar_week'},
+    'calendar month': {'window_alignment': 'calendar_month'},
+    'fixed': {'window_alignment': 'fixed', 'window_days': 7},
+    'fixed with an anchor': {'window_alignment': 'fixed', 'window_days': 7, 'window_anchor_on': '2026-10-05'},
+    'rolling': {'window_days': 7},
+}
+INVALID = {
+    'no window': ({'window_alignment': 'rolling'}, 'window_days'),
+    'fixed without a length': ({'window_alignment': 'fixed'}, 'window_days'),
+    'a length out of range': ({'window_alignment': 'fixed', 'window_days': 500}, 'window_days'),
+    'department days': ({'window_alignment': 'calendar_week', 'prorate_department_days': True}, 'prorate_department_days'),
+    'no day': ({'window_alignment': 'calendar_week', 'starts_on': '2026-10-05', 'ends_on': '2026-10-05'}, 'ends_on'),
+}
+VERSIONS = [('duties_per_month', 1), ('workload_limit', 2)]
+
+
+def block(**settings):
+    return {'block_quota': {'metric': 'duties', 'repeat': True, **settings}}
+
+
+def limit(value, **fields):
+    return line(numbers={'max': {'value': value}}, **fields)
+
+
+def counting(entry, version, *lines, settings=None, **row):
+    made = catalogue_rule(entry, *lines, settings=settings, **row)
+    made['definition']['rule']['catalogue_version'] = version
+    return made
+
+
+def rota(*policies):
+    """One week with a duty on the 4th and one on the 9th, both worked by the person returned."""
+    data, pid = quota_data()
+    data['organisation']['week_start'] = 6
+    data['workspace'] = {'id': str(uuid4()), 'department_id': 'd', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}
+    data['shifts'] = [{'id': str(uuid4()), 'assignment_type_id': 'T', 'location_id': 'room', 'service_ids': ['clinic'],
+                       'start': f'2026-10-{day}T08:00:00+02:00', 'end': f'2026-10-{day}T12:00:00+02:00',
+                       'participants': [{'person_id': pid, 'start': f'2026-10-{day}T08:00:00+02:00',
+                                         'end': f'2026-10-{day}T12:00:00+02:00'}]} for day in ('04', '09')]
+    data['focus_ids'] = [shift['id'] for shift in data['shifts']]
+    data['policies'] = list(policies)
+    return data
+
+
+PERSON = quota_data()[1]
+
+
+def shown(result, policy):
+    return next(row for row in result['rules'] if row['id'] == policy['id'])
+
+
+def checked(data):
+    """The rules the check counts by on this rota."""
+    return {policy['id'] for policy in applicable_policies(data)}
+
+
+# --- A line belongs to its own rule ---------------------------------------------------------------------------------
+
+@pytest.mark.parametrize('entry,version', VERSIONS)
+@pytest.mark.parametrize('repeat', REPEATS)
+def test_a_version_that_follows_another_keeps_its_own_dates(entry, version, repeat):
+    """Converted rules are rows of one catalogue entry, each with every setting on its lines and its own dates."""
+    settings = block(starts_on='2026-01-01', ends_on=None, **REPEATS[repeat])
+    earlier = counting(entry, version, limit(5, settings=settings), limit(3, who=person(PERSON), settings=settings),
+                       ends_on=CHANGE)
+    later = counting(entry, version, limit(4, settings=block(starts_on=CHANGE, ends_on=None, **REPEATS[repeat])),
+                     starts_on=CHANGE, revision=2)
+    data = rota(earlier, later)
+    before = deepcopy(data)
+    assert checked(data) == {earlier['id'], later['id']}, 'The check reads both versions'
+
+    result = rule_map(data)
+
+    assert shown(result, earlier)['days'] == [0, 1, 2, 3] and shown(result, later)['days'] == [4, 5, 6]
+    assert [(mark['rule_id'], mark['people']) for mark in result['markers']] == [(earlier['id'], [PERSON])]
+    assert 'unresolved_lines' not in result
+    assert data == before
+
+
+@pytest.mark.parametrize('of_the_rule,number,later', [
+    pytest.param({}, 'max', {}, id='window'),
+    pytest.param({'prorate_department_days': True}, 'target', {'window_alignment': 'calendar_month'}, id='department-days'),
+    pytest.param({'window_alignment': 'calendar_month'}, 'max', {'window_anchor_on': '2026-10-05'}, id='anchor'),
+])
+def test_a_line_is_never_read_with_the_settings_of_another_rule(of_the_rule, number, later):
+    def own(value, **fields):
+        return line(numbers={number: {'value': value, 'level': 'medium' if number == 'target' else 'mandatory'}}, **fields)
+
+    finite = counting('duties_per_month', 1, own(5), own(3, who=person(PERSON)),
+                      settings={'block_quota': of_the_rule}, ends_on=CHANGE)
+    # Its window stands on the rule, what repeats on the line.
+    window = {} if number == 'target' else {'window_alignment': 'fixed', 'window_days': 7}
+    repeats = counting('duties_per_month', 1, own(4, settings=block(**later)), settings={'block_quota': window})
+    data = rota(finite, repeats)
+    before = deepcopy(data)
+    assert checked(data) == {finite['id'], repeats['id']}
+
+    result = rule_map(data)
+
+    assert {row['id'] for row in result['rules']} == {finite['id'], repeats['id']}
+    assert 'unresolved_lines' not in result and data == before
+
+
+def test_a_narrower_line_of_one_rule_replaces_nothing_in_another():
+    """The check applies both rules, so the panel does not say that one line replaces the other."""
+    settings = block(window_alignment='calendar_month')
+    everyone = counting('duties_per_month', 1, limit(5, settings=settings))
+    one = counting('duties_per_month', 1, limit(3, who=person(PERSON), settings=settings))
+    data = rota(everyone, one)
+    amounts = {policy['definition']['rule']['amount'] for policy in applicable_policies(data)}
+    assert amounts == {5, 3} and all(not policy['definition']['scope'].get('conditions') for policy in active_rules(data['policies']))
+
+    assert rule_map(data)['markers'] == []
+
+
+# --- Validity without an end, and validity that ends where a line begins ---------------------------------------------
+
+@pytest.mark.parametrize('entry,version', VERSIONS)
+@pytest.mark.parametrize('repeat', REPEATS)
+def test_a_period_without_an_end_is_allowed(entry, version, repeat):
+    own = counting(entry, version, limit(5, starts_on='2026-10-01', settings=block(**REPEATS[repeat])))
+    data = rota(own)
+    assert checked(data) == {own['id']}
+
+    result = rule_map(data)
+
+    assert shown(result, own)['days'] == list(range(7)) and 'unresolved_lines' not in result
+
+
+@pytest.mark.parametrize('dates', ['line', 'counting period'])
+def test_a_line_that_begins_when_its_rule_ends_imposes_nothing(dates):
+    begins = {'starts_on': CHANGE} if dates == 'line' else {}
+    counts = {'starts_on': CHANGE} if dates == 'counting period' else {}
+    first = limit(5, settings=block(window_alignment='calendar_month'))
+    second = limit(4, **begins, settings=block(window_alignment='calendar_month', **counts))
+    own = counting('duties_per_month', 1, first, second, ends_on=CHANGE)
+    data = rota(own)
+
+    assert {copy['template_line']['id'] for copy in active_rules(data['policies'], context=data)} == {first['id']}
+    result = rule_map(data)
+
+    assert shown(result, own)['days'] == [0, 1, 2, 3] and 'unresolved_lines' not in result
+
+
+def test_a_line_without_a_day_does_not_hide_a_missing_window():
+    own = counting('duties_per_month', 1, limit(4, starts_on=CHANGE, settings=block()), ends_on=CHANGE)
+    with pytest.raises(ValidationError, match='counting window'):
+        active_rules([own])
+
+
+@pytest.mark.parametrize('one_person', [False, True])
+def test_a_number_changed_for_this_rota_until_the_rule_ends_is_mapped(one_person):
+    everyone = limit(5, settings=block(window_alignment='calendar_month'))
+    own = counting('duties_per_month', 1, everyone, ends_on=CHANGE)
+    before = deepcopy(own)
+    entry = {'id': str(uuid4()), 'policy_id': own['id'], 'line_id': everyone['id'], 'number': 'max', 'mode': 'set', 'amount': 2,
+             'person_id': PERSON if one_person else None, 'starts_on': '2026-10-05', 'ends_on': CHANGE, 'reason': 'Synthetic'}
+
+    adjusted = adjusted_rules(own, [entry])
+
+    data = rota(adjusted)
+    assert {policy['definition']['rule']['amount'] for policy in active_rules(data['policies'], context=data)} == {5, 2}
+    assert shown(rule_map(data), own)['days'] == [0, 1, 2, 3]
+    assert own == before
+
+
+# --- A line that no check can read ----------------------------------------------------------------------------------
+
+@pytest.mark.parametrize('entry,version', VERSIONS)
+@pytest.mark.parametrize('damage', INVALID)
+def test_an_invalid_line_is_named_and_everything_else_stays(entry, version, damage):
+    settings, field = INVALID[damage]
+    healthy = counting('days_in_a_row', 1, limit(6))
+    good = limit(5, settings=block(window_alignment='calendar_month'))
+    bad = limit(3, who=person(PERSON), note='A private note', settings=block(**settings))
+    broken = counting(entry, version, good, bad, name='Synthetic limit')
+    data = rota(healthy, broken)
+    before = deepcopy(data)
+
+    result = rule_map(data)
+
+    assert shown(result, healthy)['days'] == list(range(7))
+    row = shown(result, broken)
+    assert [own['id'] for own in row['lines']] == [good['id']] and row['days'] == list(range(7))
+    assert row['severity'] == 'mandatory' and not row['adjustable']
+    assert result['unresolved_lines'] == [{'rule_id': broken['id'], 'rule_name': 'Synthetic limit', 'line_id': bad['id'],
+                                           'line': 1, 'field': field, 'mandatory': True}]
+    [mark] = [mark for mark in result['markers'] if mark['kind'] == 'unresolved_line']
+    assert mark['rule_id'] == broken['id'] and 'Line 2' in mark['text'] and mark['global']
+    said = json.dumps([result['unresolved_lines'], mark])
+    assert PERSON not in said and 'private note' not in said
+    assert data == before
+
+
+def test_a_rule_with_no_readable_line_stays_on_the_panel():
+    healthy = counting('days_in_a_row', 1, limit(6))
+    broken = counting('duties_per_month', 1, limit(3, settings=block()))
+
+    result = rule_map(rota(healthy, broken))
+
+    row = shown(result, broken)
+    assert (row['severity'], row['adjustable'], row['lines'], row['days'], row['sessions']) == ('mandatory', False, [], [], [])
+    assert shown(result, healthy)['sessions'] == [0, 1]
+
+
+@pytest.mark.parametrize('level,mandatory', [('mandatory', True), (None, True), ('a later strength', True), ('high', False)])
+def test_only_advice_is_named_as_advice(level, mandatory):
+    bad = line(numbers={'max': {'value': 3, 'level': level}}, settings=block())
+
+    [ref] = rule_map(rota(counting('duties_per_month', 1, bad)))['unresolved_lines']
+
+    assert ref['mandatory'] is mandatory
+
+
+@pytest.mark.parametrize('version', ['captured', 'effective'])
+def test_an_invalid_line_beside_the_captured_rules_is_named(version):
+    """The numbers of the captured and of the current rules are compared: either can hold the line."""
+    good = counting('duties_per_month', 1, limit(5, settings=block(window_alignment='calendar_month')))
+    bad = deepcopy(good)
+    bad['revision'] = 2
+    del bad['definition']['rule']['lines'][0]['settings']['block_quota']['window_alignment']
+    data = rota(good)
+    data['_rule_map_policies'] = ([bad], [good]) if version == 'captured' else ([good], [bad])
+
+    result = rule_map(data)
+
+    assert [own['id'] for own in shown(result, good)['lines']] == [good['definition']['rule']['lines'][0]['id']]
+    assert [(ref['rule_id'], ref['field']) for ref in result['unresolved_lines']] == [(good['id'], 'window_days')]
+
+
+def test_what_is_checked_refuses_an_invalid_line_and_names_it():
+    """Only the panel leaves the line out. A check, and the reach a check narrows itself by, refuse the rule."""
+    good = limit(5, settings=block(window_alignment='calendar_month'))
+    bad = limit(3, who=person(PERSON), settings=block())
+    broken = counting('duties_per_month', 1, good, bad)
+    data = rota(broken)
+    for read in (lambda: active_rules(data['policies'], context=data), lambda: applicable_policies(data),
+                 lambda: rule_map(data, reach_only=True)):
+        with pytest.raises(ValidationError) as refused:
+            read()
+        [issue] = refused.value.errors()
+        assert issue['loc'] == ('rules', broken['id'], 'definition', 'rule', 'lines', 1, 'window_days')
+        assert 'counting window' in issue['msg']
+
+
+def test_a_switched_off_or_retired_rule_has_no_invalid_line():
+    off = counting('duties_per_month', 1, limit(3, settings=block()))
+    off['definition']['rule']['on'] = False
+    retired = counting('duties_per_month', 1, limit(3, settings=block()), status='retired', active=False)
+    healthy = counting('days_in_a_row', 1, limit(6))
+
+    result = rule_map(rota(off, retired, healthy))
+
+    assert [row['id'] for row in result['rules']] == [healthy['id']] and 'unresolved_lines' not in result
+
+
+# --- Through the application ----------------------------------------------------------------------------------------
+
+def department(h):
+    """A draft beside two limits, and the panel's address."""
+    from .test_rule_catalogue_api import approve, propose
+
+    healthy = approve(h, propose(h, 'days_in_a_row', [limit(6)])['record'])
+    counted = approve(h, propose(h, 'session_units_per_week', [limit(40, starts_on='2026-10-01')])['record'])
+    draft = h.shift(h.workspace())['workspace']
+    return draft, healthy, counted, f"/api/workspaces/{draft['id']}/rule-map"
+
+
+def damage(h, policy):
+    """The next version of the rule as a direct change could leave it: it repeats without a window."""
+    definition = deepcopy(policy['definition'])
+    own = definition['rule']['lines'][0]
+    own['settings'] = block(metric='session_units', window_alignment='rolling')
+    change(h, policy['id'], definition, revision=policy['revision'] + 1)
+    return definition, own['id']
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_the_panel_opens_beside_an_invalid_current_rule_and_the_check_stops(h):
+    draft, healthy, counted, url = department(h)
+    first = h.get('coordinator', url)
+    assert 'unresolved_lines' not in first
+    stored, line_id = damage(h, counted)
+
+    def history():
+        with transaction(h.app.state.engine) as db:
+            return db.get(m.Policy, counted['id']).definition, [
+                row.snapshot for row in db.query(m.DefinitionHistory).filter_by(object_id=counted['id'])
+                .order_by(m.DefinitionHistory.object_revision)]
+    kept = history()
+    assert kept[0] == stored
+
+    result = h.get('coordinator', url)
+
+    assert {healthy['id'], counted['id']} <= {row['id'] for row in result['rules']}
+    assert shown(result, healthy)['sessions'] == shown(first, healthy)['sessions']
+    assert [(ref['rule_id'], ref['line_id'], ref['line'], ref['field'], ref['mandatory'])
+            for ref in result['unresolved_lines']] == [(counted['id'], line_id, 0, 'window_days', True)]
+
+    for action in ('validate', 'submit'):
+        error = h.lifecycle(draft, action, status=422)['error']
+        assert error['code'] == 'SCHEMA_INVALID'
+        assert error['details'][0]['field'] == f"rules.{counted['id']}.definition.rule.lines.0.window_days"
+    assert h.detail(draft)['workspace']['status'] == 'draft'
+    assert history() == kept
+
+
+def test_a_rule_switched_off_for_this_rota_is_not_named(h):
+    """The check does not read it either."""
+    draft, healthy, counted, url = department(h)
+    draft = h.command('coordinator', 'workspace.rule_adjust', {'policy_id': counted['id'], 'mode': 'off',
+        'reason': 'Not used for this rota'}, draft['id'], draft['revision'])['workspace']
+    damage(h, counted)
+
+    result = h.get('coordinator', url)
+
+    assert shown(result, healthy) and 'unresolved_lines' not in result
+    assert h.lifecycle(draft, 'validate')['validation']

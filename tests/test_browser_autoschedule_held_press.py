@@ -172,11 +172,12 @@ def test_cancel_acts_once_while_the_panel_says_no_worker_is_running(browser, cp_
     the press. One has checked in: the warning goes and everything below it moves up. Still none: the warning stays."""
     w, _ = rota(h, [(4, 8, [])])
     h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'}, revision=w['revision'])  # queued
-    context, page = sign_in(browser, cp_server, 'coordinator', viewport=DESK, has_touch=pointer == 'touch', route=f"planner/{w['id']}")
+    context, page = sign_in(browser, cp_server, 'coordinator', viewport=DESK, has_touch=pointer == 'touch')
     try:
         worker = Worker(page, cp_server, w['id'])
         worker.liveness = {'worker_liveness': 'never_seen', 'worker_heartbeat_max_age_seconds': 3600}
         reads = Reads(page)
+        open_rota(page, w['id'])
         reads_settled(page)
         open_scheduling(page)
         panel = page.locator('#auto-panel')
@@ -378,8 +379,9 @@ def news(page, h, w, kind='validation'):
 def finished(browser, cp_server, h, pointer, applied=False):
     """A finished run with one change to apply (or `applied`), read and drawn."""
     w = _seed_sunday_and_monday(h, 'Held panel')
-    context, page = sign_in(browser, cp_server, 'coordinator', viewport=DESK, has_touch=pointer == 'touch', route=f"planner/{w['id']}")
+    context, page = sign_in(browser, cp_server, 'coordinator', viewport=DESK, has_touch=pointer == 'touch')
     try:
+        open_rota(page, w['id'])
         open_scheduling(page)
         panel = page.locator('#auto-panel')
         _run(page, h, panel)
@@ -481,8 +483,9 @@ def test_review_opens_its_run_when_a_finished_check_redraws_the_panel_during_the
 @pytest.mark.parametrize('pointer', INPUTS)
 def test_continue_opens_its_dialog_when_a_finished_check_redraws_the_panel_during_the_press(browser, cp_server, h, pointer):
     w, _ = needs_more_time_run(h, 'Continue held')
-    context, page = sign_in(browser, cp_server, 'coordinator', viewport=DESK, has_touch=pointer == 'touch', route=f"planner/{w['id']}")
+    context, page = sign_in(browser, cp_server, 'coordinator', viewport=DESK, has_touch=pointer == 'touch')
     try:
+        open_rota(page, w['id'])
         open_scheduling(page)
         go = page.locator('#auto-panel [data-run-continue]')
         expect(go).to_be_visible()

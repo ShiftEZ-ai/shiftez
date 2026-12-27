@@ -67,16 +67,31 @@ def percentile_75(values, default=5.0):
 
 
 def durations(history):
-    """The seconds a plan expects a test file to take at a depth. Without a record it is a typical file of its kind, and a
-    record without unit times counts in full, so that a new test never looks free."""
+    """Return whole-file and per-case estimates for each test bucket."""
     records = history["files"]
     defaults = {browser: percentile_75([record["seconds"] for path, record in records.items()
                                         if is_browser(path) == browser]) for browser in (False, True)}
+    per_case = {}
+    for browser in (False, True):
+        rates = []
+        for path, record in records.items():
+            if is_browser(path) != browser:
+                continue
+            cases = record.get("cases", {})
+            count = sum(cases.values()) or len(record.get("items", {}))
+            if count:
+                rates.append(record.get("seconds", defaults[browser]) / count)
+        per_case[browser] = percentile_75(rates, defaults[browser])
 
     def seconds(path, depth="full"):
         record = records.get(path, {})
         full = record.get("seconds", defaults[is_browser(path)])
         return record.get("unit", full) if depth == "unit" else full
+
+    def case_seconds(path):
+        return per_case[is_browser(path)]
+
+    seconds.case_seconds = case_seconds
     return seconds
 
 
@@ -119,7 +134,7 @@ def _parametrize_cases(node, constants):
 
 
 def _estimated_items(source):
-    """Return test node names and static parametrize multipliers, or None."""
+    """Return safe module test or class names with static case counts."""
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError):
@@ -127,36 +142,36 @@ def _estimated_items(source):
     constants = {node.targets[0].id: node.value for node in tree.body
                  if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
                  and isinstance(node.value, (ast.List, ast.Tuple, ast.Set, ast.Dict))}
-    found = []
 
-    def add(function, prefix=""):
-        if not function.name.startswith("test"):
-            return
+    def multiplier(decorators):
         count = 1
-        for decorator in function.decorator_list:
+        for decorator in decorators:
             if (isinstance(decorator, ast.Call) and len(decorator.args) > 1 and
                     isinstance(decorator.func, ast.Attribute) and decorator.func.attr == "parametrize" and
                     isinstance(decorator.func.value, ast.Attribute) and decorator.func.value.attr == "mark"):
                 count *= _parametrize_cases(decorator.args[1], constants)
-        found.append((f"{prefix}::{function.name}" if prefix else function.name, count))
+        return count
 
+    found = []
     for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            add(node)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
+            found.append((node.name, multiplier(node.decorator_list)))
         elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
-            methods = [child for child in node.body if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))]
-            for method in methods:
-                add(method, node.name)
+            methods = [(child, multiplier(child.decorator_list)) for child in node.body
+                       if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) and child.name.startswith("test")]
+            if methods:
+                found.append((node.name, multiplier(node.decorator_list) * sum(count for _, count in methods)))
     return found or None
 
 
-def estimate_unrecorded(source, typical):
+def estimate_unrecorded(source, typical, per_case=None):
     """Estimate a new file from test functions without importing or executing it."""
     items = _estimated_items(source)
     if not items:
         return None
-    return {"_estimated": True, "seconds": sum(typical * cases for _, cases in items),
-            "items": {name: typical * cases for name, cases in items},
+    per_case = typical if per_case is None else per_case
+    return {"seconds": sum(per_case * cases for _, cases in items),
+            "items": {name: per_case * cases for name, cases in items},
             "cases": {name: cases for name, cases in items}}
 
 
@@ -199,7 +214,7 @@ def split_file(path, record, seconds, limit, source):
     whole = [{"args": [path], "seconds": seconds, "longest": longest}]
     if seconds <= limit:
         return whole
-    names = ([name for name in record.get("items", {})] if record.get("_estimated") else item_names(source))
+    names = item_names(source)
     if not names:
         return whole
     known = {name: value for name, value in record.get("items", {}).items() if name in names}
@@ -305,7 +320,7 @@ def plan_shards(selection, history, needs, *, max_workers, target, cores, read=N
             except (OSError, UnicodeError):
                 source = ""
             if not record and source:
-                estimated = estimate_unrecorded(source, seconds)
+                estimated = estimate_unrecorded(source, seconds, expected.case_seconds(path))
                 if estimated:
                     record, seconds = estimated, estimated["seconds"]
             pieces = split_file(path, record, seconds, limit, source)

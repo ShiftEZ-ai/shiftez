@@ -16,7 +16,7 @@ import yaml
 from scripts import ci_shard_tests, ci_test_history
 from scripts.ci_shard_tests import (
     MATRIX_LIMIT, NO_TESTS_COLLECTED, STACK_DUMP_SECONDS, STARTUP_SECONDS, TEST_TIMEOUT_SECONDS, allocate, commands, is_browser,
-    estimate_unrecorded, item_names, matrix, pack, plan_shards, run_order, run_shard, shard_bucket, split_file,
+    estimate_unrecorded, item_names, matrix, pack, plan_shards, pytest_collection_modifyitems, run_order, run_shard, shard_bucket, split_file,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -96,9 +96,44 @@ def test_plain(): pass
     arguments = [argument for shard in result["tests"] for argument in shard["full"]]
     assert len(result["tests"]) > 1
     assert any("test_many@" in argument for argument in arguments)
-    assert any("tests/test_new.py::TestGroup::test_method@" in argument for argument in arguments)
+    assert any("tests/test_new.py::TestGroup@" in argument for argument in arguments)
     assert sum(loads(result["tests"])) == 45
 
+
+def test_collection_slices_module_and_class_cases_exactly_once(monkeypatch):
+    source = """import pytest
+@pytest.mark.parametrize('x', [1, 2, 3])
+def test_module(x): pass
+class TestGroup:
+    @pytest.mark.parametrize('x', [1, 2])
+    def test_method(self, x): pass
+"""
+    path = "tests/test_new.py"
+    shards = plan({path: "full"}, {}, sources={path: source}, target=5, cores=1)
+    arguments = [argument for shard in shards["tests"] for argument in shard["full"]]
+    slices = {}
+    for argument in arguments:
+        name, _, part = argument.partition("@")
+        if part:
+            number, count = map(int, part.split("/"))
+            slices.setdefault(name, [count, []])[1].append(number)
+    collected = [
+        SimpleNamespace(nodeid=f"{path}::test_module[{number}]" ) for number in range(1, 4)
+    ] + [
+        SimpleNamespace(nodeid=f"{path}::TestGroup::test_method[{number}]" ) for number in range(1, 3)
+    ]
+    kept = list(collected)
+    monkeypatch.setenv("CI_TEST_SLICES", json.dumps(slices))
+    config = SimpleNamespace(hook=SimpleNamespace(pytest_deselected=lambda items: None))
+    pytest_collection_modifyitems(config, kept)
+    assert [item.nodeid for item in kept] == [item.nodeid for item in collected]
+
+
+def test_unrecorded_unsafe_file_stays_whole_even_when_estimate_is_large():
+    source = "from tests.test_other import test_shared\n" + "\n".join(f"def test_{n}(): pass" for n in range(100))
+    path = "tests/test_new.py"
+    result = plan({path: "full"}, {}, sources={path: source}, target=10, cores=1)
+    assert [shard["full"] for shard in result["tests"]] == [[path]]
 
 @pytest.mark.parametrize("source", ["@pytest.mark.parametrize('x', CASES)\ndef test_a(): pass\n", "def test_a(:\n"])
 def test_unreadable_parametrize_or_syntax_falls_back_cleanly(source):

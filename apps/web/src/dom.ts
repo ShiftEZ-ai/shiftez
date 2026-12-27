@@ -2095,7 +2095,8 @@ export function enhanceTooltips(){
   document.addEventListener('pointermove',e=>{
     if(e.pointerType!=='mouse'){pointer=null;suppressHoverAt=null;return;}
     pointer={x:e.clientX,y:e.clientY};
-    if(suppressHoverAt&&!samePoint(suppressHoverAt,e.clientX,e.clientY))suppressHoverAt=null;
+    // It moves again, within the thing it rested on too: no pointerover comes for that one, so its card is asked for here.
+    if(suppressHoverAt&&!samePoint(suppressHoverAt,e.clientX,e.clientY)){suppressHoverAt=null;const c=hoverContent(e.target);if(c&&!c.focusOnly)showHover(c);}
   },{passive:true});
   // Focus keeps help only when focus is what shows it: keyboard focus, or an explanation-only button. A control focused by
   // its own click keeps hover help only under the pointer, so help never opens or stays after the pointer has left.

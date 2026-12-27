@@ -70,6 +70,49 @@ def test_a_phone_says_in_rota_tools_why_submit_waits(browser, live_server, h):
         context.close()
 
 
+# The steps in the bar, and (on a phone, whose menu this opens) those in Rota tools' first group with the reason each says there
+# and the one its hidden button holds: read in one go, for a check may end between two looks. A countdown's seconds don't count.
+STEPS = """phone => {
+  const bar = document.querySelector('.planner-bar'), name = n => n.getAttribute('aria-label') || n.textContent.trim();
+  const why = (n, said) => n.getAttribute('aria-disabled') === 'true' ? said.replace(/\\d+:\\d\\d/, '') : '';
+  const all = [...bar.querySelectorAll('.rota-decisions button, .auto-button, .icon-button[aria-label="How to read this schedule"]')];
+  const shown = all.filter(n => n.getClientRects().length).map(name);
+  if (!phone) return {steps: shown.sort()};
+  bar.closest('.topbar').querySelector('[aria-label="Rota tools"]').click();
+  const items = [...document.querySelector('[role=menu][aria-label="Rota tools"] [role=group][aria-label="Rota"]').querySelectorAll('[role=menuitem]')];
+  const moved = items.map(n => n.querySelector('span:not(.hint)').textContent);
+  return {steps: [...shown, ...moved].sort(), says: items.map(n => why(n, n.querySelector('.hint')?.textContent ?? '')),
+          holds: moved.map(m => { const b = all.find(n => name(n) === m); return why(b, b.dataset.tip ?? ''); })};
+}"""
+
+
+@pytest.mark.parametrize('role,state,step', [('coordinator', 'draft', 'Submit for review…'), ('coordinator', 'alone', 'Merge into rota…'),
+                                             ('coordinator', 'private', 'Merge into rota…'), ('approver', 'review', 'Approve rota')])
+def test_a_phone_offers_every_step_a_computer_offers(browser, live_server, h, role, state, step):
+    """A draft, a private draft without and with a rota to merge into, and a rota in review: the same steps on both."""
+    from .test_browser_p2_groups import fork, real_rota, run_jobs
+    if state == 'private':
+        w = fork(h, real_rota(h)[0])
+    else:
+        w = _draft(h)
+        run_jobs(h)
+        w = h.detail(w)['workspace']
+        w = fork(h, w) if state == 'alone' else h.lifecycle(w, 'submit')['workspace'] if state == 'review' else w
+    context, page = sign_in(browser, live_server, role, viewport={'width': 1440, 'height': 900})
+    try:
+        navigate(page, f"schedule/week/{w['starts_on']}?edit={w['id']}")
+        reads_settled(page)
+        computer = page.evaluate(STEPS, False)
+        assert step in computer['steps'], computer
+        page.set_viewport_size(PHONE)
+        reads_settled(page)
+        phone = page.evaluate(STEPS, True)
+        assert phone['steps'] == computer['steps'] and phone['says'] == phone['holds'], (phone, computer)
+        expect(page.get_by_role('menu', name='Rota tools', exact=True)).to_be_visible()
+    finally:
+        context.close()
+
+
 def test_a_phone_search_in_use_stays_in_sight_when_its_tools_fold(browser, live_server, h):
     w = _draft(h)
     context, page = sign_in(browser, live_server, 'coordinator', viewport=PHONE)

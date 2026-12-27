@@ -1377,12 +1377,12 @@ def planner_tool(page, item):
 def bar_step(page, name):
     """Press a step of the rota's top bar (Auto-schedule, How to read this schedule, Submit for review…): a phone's bar
     keeps the name, the state, Undo and Add, and has the rest in Rota tools."""
-    button = page.get_by_role('button', name=name, exact=True)
-    tools = page.get_by_role('button', name='Rota tools', exact=True)
-    expect(button.or_(tools).first).to_be_visible()
-    if button.count():
-        button.click()
-    else:
+    step = page.locator(".planner-bar").get_by_role("button", name=name, exact=True, include_hidden=True)
+    expect(step).to_be_attached()
+    if step.is_visible() or not page.evaluate("matchMedia('(max-width:720px)').matches"):
+        page.get_by_role("button", name=name, exact=True).click()
+    else:  # a held step says why in the menu and waits: open it once the step can go on, as a person would again
+        expect(step).not_to_have_attribute("aria-disabled", "true")
         planner_tool(page, name)
 
 
@@ -1579,7 +1579,8 @@ def decide(page,label):
     confirm). Both have an optional audit reason."""
     if label in {"Submit for review","Publish rota"}:
         submit=label=="Submit for review"
-        page.get_by_role("button",name="Submit for review…" if submit else "Publish…",exact=True).click()
+        if submit:bar_step(page,"Submit for review…")
+        else:page.get_by_role("button",name="Publish…",exact=True).click()
         dialog=page.get_by_role("dialog",name=re.compile("^Submit .* for review$" if submit else "^Publish "))
         # ME-25: the optional note (shown to the approver when submitting).
         dialog.get_by_label("Note for the approver (optional)" if submit else "Note (optional)",exact=True).fill("Independent UI acceptance review")

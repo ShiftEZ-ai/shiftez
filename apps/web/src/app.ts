@@ -38,7 +38,7 @@ import {awayMap,checkWorth,filterNames,publishedExportSource,PUBLICATION_CHECK} 
 import {DIMENSIONS,TIME_AXES,isDim,personDim,dimOf,type Dim,type Column as GridColumn} from './schedule_dimensions.js';
 import {type SchedView,type SchedRange,type LayerMode,type Period,type ScheduleLayer,type Overlaps,type OverlapValue} from './schedule.js';
 import {SCHED_VIEWS,VIEW_RANGE,RANGE_NAMES,LIVE,scheduleDefaultLanding,phoneScheduleScope,footerIsPublished,sessionUnitsBadge,periodFor,weekOf,clipDays,chunkStarts,sessionPieces,joinWindows,linkMoved,stepAnchor,periodLabel,overlapChoice,scheduleLeave} from './schedule_data.js';
-import {orderPublishedVersions,orderInsightsPublications,defaultInsightsPublication,publishedVersionPeriod,type PublishedVersionRow} from './published_versions.js';
+import {orderPublishedVersions,orderInsightsPublications,defaultInsightsPublication,publishedVersionPeriod,publishedVersionState,type PublishedVersionRow} from './published_versions.js';
 import {hasCheck,paperCounts,neverChecked,calendarPeriod,addDays,copyDays,startDays,touchesDay,filterShifts,isClosed,closureText,absentFrom,setCheckEnded,findingsNow,coverageNow,outOfDate,checkWords,grantOverlap,membershipCovers,LAYER_DEFAULTS,savedLayers,type PlanRange} from './planner_logic.js';
 import {normalSearch,recordMatcher,fieldMatcher,searchParam,serverCapability,type SearchOptions} from './search.js';
 /** The Schedule's session search options (search.ts), saved with the planner view (search_options). */
@@ -4850,6 +4850,12 @@ let seeksPeople=false;
 let monthPaper:'names'|'lines'='names',monthOnPaper=false;
 /** The new Schedule's open tab while it is drawn (null: today's page), for an export to draw beside it. */
 let openTabs:import('./wb_page.js').PageView|null=null;
+/** What an open view reads and changes of the page. Here and not in schedulePage: the view keeps it for the whole visit,
+ *  and a function made in a draw would keep that draw's page in memory with it. */
+const tabsPage:{redraw:()=>void;state:import('./wb_page.js').PageState}={redraw:()=>void redraw(),state:{
+  read:()=>plannerDefinition(),
+  show:(d,id,first)=>{applyPlannerView(d.planner||undefined,d.conditions,first?routeQuery:undefined);setTableColumns('planner-list',{hidden:d.hidden||[],order:d.order||[],wrap:d.wrap||[],...(d.widths?{widths:d.widths}:{})});plannerViewId=id;plannerPreset='';},
+  opened:id=>{if(id===plannerViewId)return;plannerViewId=id;plannerPreset='';}}};
 /** `mySerial`: the render drawing it (drawPage's serial). Read when drawPage began, not here: drawPage may wait for the
  *  lists first, and a newer render started meanwhile must find this one superseded at every check below (an overtaken
  *  draw that went on would take the rules panel and the planner's state over for a page that is never shown). */
@@ -4997,9 +5003,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     else if(!memo&&!routeShift&&!routeShifts.length){const open=openingView('planner',initialViews.data);if(open!==undefined&&((open?.id||'')!==plannerViewId||!open&&!!plannerPreset)){applyPlannerView(open?.definition.planner,open?.definition.conditions,routeQuery);setTableColumns('planner-list',open?.definition);plannerViewId=open?.id||'';plannerPreset='';}}
   }
   // The new look's open view, over whatever today's saved views chose above.
-  const tabs=wb&&!weekView.forPrint?await wb.openSchedule({planner,asked:askedView,redraw:()=>void redraw(),
-    state:{read:()=>plannerDefinition(),show:(d,id,first)=>{applyPlannerView(d.planner||undefined,d.conditions,first?routeQuery:undefined);setTableColumns('planner-list',{hidden:d.hidden||[],order:d.order||[],wrap:d.wrap||[],...(d.widths?{widths:d.widths}:{})});plannerViewId=id;plannerPreset='';},opened:id=>{if(id===plannerViewId)return;plannerViewId=id;plannerPreset='';}},
-    address,visited,link:linked}):wb?.openPage()||null;
+  const tabs=wb&&!weekView.forPrint?await wb.openSchedule({planner,asked:askedView,...tabsPage,address,visited,link:linked}):wb?.openPage()||null;
   if(newLook&&mySerial!==renderSerial)return;if(tabs)scheduleLinked='';openTabs=tabs;
   // An explicit publication is an exact version, including one outside the newest publications list.
   // Missing or forbidden versions show the normal read failure; never silently substitute a different rota.
@@ -5314,7 +5318,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   if(readsLive)void loadLiveCoverage(layer!);
   // Changes to a published rota (B1, B2): a coordinator changes a current publication's sessions from their panel; the
   // top bar's chip opens its change list. Only publications still running are read.
-  const changing=permits(CAPABILITY.COORDINATOR)&&!!layer&&(!source||!!source.publication.current);
+  const changing=permits(CAPABILITY.COORDINATOR)&&!!layer&&(!source||(!!source.publication.current&&!source.publication.archived));
   const pubHooks:PublishedHooks|null=changing?{zone:zoneNow,name:id=>fullNameOf(sctx().catalogues.people.find(p=>p.id===id)),place:s=>shiftPlace(sctx(),s),
     sessions:()=>source?layer!.shifts.map(s=>({...s,publication_id:source!.publication.id})):layer!.shifts,sources:()=>layer!.sources,redraw:()=>void redraw(),open:s=>readOnly(s)}:null;
   const changePubs=changing?layer!.sources.filter(x=>x.kind!=='draft'&&String(x.ends_on)>today).map(x=>String(x.id)):[];
@@ -5661,7 +5665,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // An approver's return stays on the draft (who, when, why) until it is submitted again.
   const back=w?.status==='draft'&&!w.archived_at?w.return_note:null;
   if(back)target.append(note(`Returned for changes by ${back.by_name||'an approver'} · ${formatDate(back.at,zone())} ${formatTime(back.at,zone())} · “${back.reason}”`,'warning'));
-  if(source){const said=note(`${source.snapshot.workspace.name} · version ${source.publication.sequence} is ${source.publication.current?'published and read-only.':'superseded and read-only. Staff work from the current version.'}`,source.publication.current?'info':'warning');
+  if(source){const state=publishedVersionState({current:source.publication.current,archived:source.publication.archived}),said=note(`${source.snapshot.workspace.name} · version ${source.publication.sequence} is ${state==='archived'?'archived and read-only. Its later duties are withdrawn.':state==='published'?'published and read-only.':'superseded and read-only. Staff work from the current version.'}`,state==='published'?'info':'warning');
     if(!source.publication.current)said.append(' ',currentVersion(planDay));
     target.append(said);}
 
@@ -5694,10 +5698,10 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     }
     if(source){
       const pub=source.publication,until=String(pub.effective_until||pub.ends_on);
-      return {rota:{source:{kind:'published',id:String(pub.id),sequence:Number(pub.sequence),current:Boolean(pub.current),in_force_until:until},name:String(source.snapshot.workspace.name||pub.name||'Published rota'),starts_on:String(pub.starts_on),ends_on:until,draft:false}};
+      return {rota:{source:{kind:'published',id:String(pub.id),sequence:Number(pub.sequence),current:Boolean(pub.current),in_force_until:until},name:String(source.snapshot.workspace.name||pub.name||'Published rota'),starts_on:String(pub.starts_on),ends_on:until,draft:false,archived:Boolean(pub.archived)}};
     }
     const pub=pickPublishedSource(pubSources);
-    if(pub)return {rota:{source:publishedExportSource(pub,true),name:String(pub.name||'Published rota'),starts_on:pub.starts_on,ends_on:pub.in_force_until,draft:false}};
+    if(pub)return {rota:{source:publishedExportSource(pub,true),name:String(pub.name||'Published rota'),starts_on:pub.starts_on,ends_on:pub.in_force_until,draft:false,archived:Boolean('archived' in pub && pub.archived)}};
     return {rota:null,unavailableReason:'No active draft or published rota is in view.'};
   };
   exportServerState=resolveServerExport(layer?.sources||[]);
@@ -5712,7 +5716,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   scheduleExport=()=>({sessions:drawnSessions,leavePartial,current_input_revision:shown.current_input_revision,current_availability_revision:shown.current_availability_revision,
     // A tab that came with the product is named as it is, unless the export draws another layout.
     title:activeView()?.name||(tabs&&tabs.view.layout===tabs.store.view.layout?tabs.store.meta.name:'')||SCHED_VIEWS.find(v=>v.key===schedView)!.label,period:periodLabel(exportSpan?period.days.length===1?'day':'custom':rangeNow(),period),department:me!.department.name,
-    status:w?`${w.name} · ${stageName(w.status)}`:source?`Published version ${source.publication.sequence}${source.publication.current?'':' · superseded'}`:'Published',draft:!!w,by:me!.display_name,
+    status:w?`${w.name} · ${stageName(w.status)}`:source?`Published version ${source.publication.sequence}${publishedVersionState({current:source.publication.current,archived:source.publication.archived})==='archived'?' · archived':source.publication.current?'':' · superseded'}`:'Published',draft:!!w,by:me!.display_name,
     ...(w?{draft_name:String(w.name),check:draftData&&!scope.hidePlanningBadges?checkWorth(hasCheck(draftData.workspace),paperFresh):''}:paperFresh?{}:{check:PUBLICATION_CHECK}),
     ...leftNow(),view:document.getElementById('schedule-view')!,data:exportPrintData??=(buildExportPrintData?.()),schedule:exportSchedule,
     viewLayout:exportSchedule&&!ownPaper?layoutOfView({...plannerDefinition().planner,range:rangeNow(),properties:weekView.props}):undefined});
@@ -13941,8 +13945,9 @@ async function operationsPage(target:HTMLElement){
   target.append(monitorPanel);
   void loadMonitors();
   if(may('integrations.monitor')){
-    const connection=el('div');target.append(connection);
-    void monitorCode.load().then(m=>connection.replaceWith(m.monitorConnection(alive)),error=>connection.append(unavailableNote('the monitor connection',error)));
+    const coming=skeleton('line','Loading the monitor connection…'),
+      connection=el('section',{class:'panel monitor-connection'},sectionHead('Monitor connection'),coming);target.append(connection);
+    void monitorCode.load().then(m=>connection.replaceWith(m.monitorConnection(alive)),error=>coming.replaceWith(unavailableNote('the monitor connection',error)));
   }
 
   // Host status & alerts (GET /api/system/status-files)

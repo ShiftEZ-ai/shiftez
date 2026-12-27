@@ -28,15 +28,23 @@ type Board={view:ScheduleView;dims:Dims;/** How many people are away on each day
 let page:PageView|null=null,opening:Promise<PageView>|null=null,session=0;
 onSessionReset(()=>{page=opening=null;session++;});
 export const openPage=()=>page;
+/** The page's own view, kept for the visit; `settled`: from here on its changes draw. Made out of reach of the draw that
+ *  opens it: what the listener can see stays in memory as long as the view does. */
+function firstView(store:ReturnType<typeof scheduleStore>,state:PageState,redraw:()=>void){let settling=true;
+  return {mine:new PageView(store,state,()=>{if(!settling)redraw();}),settled:()=>{settling=false;}};}
 /** The open view, read once a visit: the address (`asked`) names it, or what was left open, or a default. */
 export async function openSchedule(o:{planner:boolean;asked:string;state:PageState;redraw:()=>void;/** What the address shows beside the view; `layout`: its own layout and period too. */address:(layout:boolean)=>void;
   /** This draw has the open view, with what its address asks for. */visited:boolean;/** The address names what must be seen (PageView.settle). `session`: one session, shown in the link's own layout. */link:{reveal:boolean;session:boolean}|null}):Promise<PageView>{
   if(page&&o.visited){page.settle();return page;}
   const later=!!opening;
-  opening??=(async()=>{const store=scheduleStore({planner:o.planner,asked:o.asked}),mine=new PageView(store,o.state,o.redraw),its=session;
+  opening??=(async()=>{const store=scheduleStore({planner:o.planner,asked:o.asked}),its=session;
     await store.ready;
+    // Loading saved views may change the open view. Attach the redraw listener only after that initial state is ready,
+    // so the first settlement is folded into this render instead of starting an unguarded second render.
+    const {mine,settled}=firstView(store,o.state,o.redraw);
     // A default opens as it was saved; without one, a link's own period and layout are shown.
     mine.settle(true,()=>o.address(!!o.link?.session||!(o.asked||store.isDefault('personal')||store.isDefault('department'))),o.link);
+    settled();
     if(its===session)page=mine;return mine;})().catch(e=>{opening=null;throw e;});
   const it=await opening;
   // A newer draw waited for the one that opened the view; what its own address asks for comes on top of what that chose.

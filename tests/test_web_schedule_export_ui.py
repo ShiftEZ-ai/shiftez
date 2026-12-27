@@ -35,6 +35,7 @@ def test_published_export_source_preserves_sequence_and_in_force_until(run):
         'id': 'pub-1', 'kind': 'published', 'workspace_id': 'ws-1', 'name': 'October rota',
         'status': 'published', 'starts_on': '2026-10-04', 'ends_on': '2026-10-18',
         'in_force_until': '2026-10-11', 'sequence': 3, 'checked': True,
+        'archived': True,
     }
     current, superseded = run(
         'return [exp.publishedExportSource(input, true), exp.publishedExportSource(input, false)];',

@@ -1,5 +1,5 @@
 """A supervisor gives a duty away: the trainee named to them goes to the colleague who takes it, or nobody is offered it."""
-from datetime import timedelta
+from datetime import date, timedelta
 
 import pytest
 from sqlalchemy import select
@@ -8,7 +8,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import swaps
 from apps.worker.main import deliver_notifications
-from .governance_support import identity, swap_automation, transition
+from .governance_support import add_department_people, identity, swap_automation, transition
 from .test_agreed_swap_continuation import ended_notices, newest, notices
 from .test_open_offer_continuation import change_published_by_a_person
 from .test_open_swaps import audience_ready
@@ -160,6 +160,65 @@ def test_a_colleague_who_loses_the_qualification_before_the_preparation_stops_it
     assert (refused["code"], refused["message"] + ".") == ("SWAP_INVALID", swaps.NO_SUPERVISOR)
     after = h.get("staff", "/api/swaps/" + row["id"])["swap"]
     assert (after["status"], after["workspace_id"]) == ("accepted", None)
+
+
+def two_supervisors(h):
+    """As supervised_rota, where the duty asks for no named pairs and a second supervisor is on it."""
+    giver, taker, trainee = h.seed["people"]
+    identity(h, "staff_two", ["staff"], taker)
+    with transaction(h.app.state.engine, write=True) as db:
+        second = m.Person(organisation_id=h.seed["organisation_id"], display_name="Fictional second supervisor")
+        add_department_people(h, db, [second])
+        base = {"department_id": h.seed["department_id"], "person_id": second.id, "starts_on": date(2020, 1, 1)}
+        db.add_all([m.Membership(category_id=h.seed["category"], **base), m.Eligibility(service_id=h.seed["services"][0], **base),
+                    m.CapabilityGrant(capability_id=h.seed["supervisor_capability"], granted_by=h.seed["identities"]["credentialer"],
+                                      evidence="Synthetic", **base)])
+        other = second.id
+    typ = h.configure("assignment_types", {"name": "Synthetic clinic without pairs", "starts_on": "2020-01-01", "definition": {
+        "supervision": {"trainee_category_ids": [h.seed["trainee_category"]], "capability_id": h.seed["supervisor_capability"],
+                        "trainees_per_supervisor": 2, "require_pairing": False}}})["record"]
+    seat = dict(zip(("start", "end"), DAY))
+    w = fast_shift(h, fast_workspace(h), *DAY, typ=typ["id"], people=[
+        {**seat, "person_id": giver, "participation": "supervisor"}, {**seat, "person_id": other, "participation": "supervisor"},
+        {**seat, "person_id": trainee, "participation": "trainee", "supervisor_person_id": giver}])["workspace"]
+    w = fast_shift(h, w, *LATER, people=[taker])["workspace"]
+    pid = fast_publish(h, w)["publication_id"]
+    shifts = sorted(h.get("coordinator", "/api/publications/" + pid)["snapshot"]["shifts"], key=lambda s: s["start"])
+    return pid, {p["person_id"]: p["id"] for s in shifts for p in s["participants"]}
+
+
+@pytest.mark.parametrize("kind", ["give", "exchange"])
+@pytest.mark.parametrize("before", ["offer", "answer", "confirm", "prepare"])
+def test_nobody_takes_the_duty_who_cannot_take_over_the_trainee_also_without_named_pairs(h, kind, before):  # noqa: F811
+    """The second supervisor is enough for the duty, but nobody decided to give them the trainee."""
+    giver, taker, _ = h.seed["people"]
+    pid, seats = two_supervisors(h)
+
+    def loses(step):
+        if step == before:
+            with transaction(h.app.state.engine, write=True) as db:
+                may_no_longer_supervise(db, h, taker)
+        return 422 if step == before else 200
+    offer = {"kind": kind, "publication_id": pid, "assignment_id": seats[giver], "recipient_person_id": taker,
+             "expires_at": (m.now() + timedelta(days=1)).isoformat(), "reason": ""}
+    row = None
+    for step, send in (("offer", lambda status: h.command("staff", "swap.offer", offer, status=status)),
+                       ("answer", lambda status: transition(h, row, "accept", "staff_two", status=status) if kind == "give" else
+                        transition(h, row, "counteroffer", "staff_two", {"assignment_id": seats[taker], "reason": ""}, status=status)),
+                       ("confirm", lambda status: transition(h, row, "confirm", status=status)),
+                       ("prepare", lambda status: transition(h, row, "prepare", "coordinator", status=status))):
+        status = loses(step)
+        reply = send(status)
+        if status == 422:
+            break
+        row = reply["swap"]
+    if step == "prepare":
+        assert reply["error"]["message"] + "." == swaps.NO_SUPERVISOR
+        return
+    assert "SUPERVISION_PAIRING" in {f["code"] for f in reply["error"]["details"]["findings"]}
+    if step == "offer":
+        options = h.get("staff", f"/api/swaps/options?kind={kind}&assignment_id={seats[giver]}&recipient_id={taker}")
+        assert next(choice for choice in options["recipients"] if choice["id"] == taker)["eligible"] is False
 
 
 def test_when_the_automatic_preparation_is_refused_all_read_the_true_reason(h, monkeypatch):  # noqa: F811

@@ -1180,7 +1180,7 @@ def create_app(settings: Settings | None = None, engine=None):
             unread = db.scalar(select(func.count()).select_from(m.Notification).where(
                 m.Notification.identity_id == actor.identity_id, m.Notification.read_at.is_(None),
                 m.Notification.outbox_id.in_(select(m.Outbox.id).where(m.Outbox.department_id == actor.department_id,
-                                                                       *notification_service.shown())))) or 0
+                                                                       *notification_service.shown(db, actor))))) or 0
             return {"input_revision": org.input_revision, "availability_revision": org.availability_revision, "activity": int(activity),
                     "roles": sorted(actor.roles), "unread": int(unread), "as_of": m.now().isoformat(), "build": build,
                     "push_enabled": pwa.system(db)[0].enabled and pwa.policy(db, actor.department_id)[0]['push_enabled'],

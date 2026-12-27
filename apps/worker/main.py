@@ -569,7 +569,7 @@ def recipients_of(db, event, publication, roles, identities=None):
             or (event.kind == "self_approval" and "auditor" in roles[iid])
             or ("staff" in roles[iid] and identity.person_id in people and (staff_cache is None or
                 staff_identity(db, iid, identity.person_id, event.department_id, staff_cache)))
-            } - {iid for iid in identities if not answer_due(event.payload, iid)}
+            } - {iid for iid in identities if not answer_due(db, event, iid)}
 
 
 def publication_labels(db, publication):

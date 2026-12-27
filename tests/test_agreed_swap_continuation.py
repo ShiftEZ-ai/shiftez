@@ -993,7 +993,7 @@ def test_a_trainees_swap_never_goes_on_without_a_supervisor(h):  # noqa: F811
     audience_ready(h)
     swap = newest(h, row['id'])
     assert swap['status'] == 'withdrawn' and swap['workspace_id'] is None
-    all_hear(h, swaps.NO_SUPERVISOR, about='staff_four', roles=('staff_three', 'staff_four', 'approver'))
+    all_hear(h, swaps.SWAP_WAITS_MESSAGE, roles=('staff_three', 'staff_four', 'approver'))  # about neither of the two
 
 
 BROKEN_BY = {

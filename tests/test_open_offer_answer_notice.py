@@ -1,7 +1,7 @@
 """Whoever made an open swap offer hears that a colleague answered it and that they confirm next, once, while it is so."""
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import date, timedelta
 from types import SimpleNamespace as NS
 from zoneinfo import ZoneInfo
 
@@ -19,6 +19,7 @@ from .clock_support import freeze_clock
 from .governance_support import transition
 from .test_agreed_swap_continuation import newest, unrelated_change
 from .test_former_staff_label import leave
+from .test_open_offer_continuation import change_published_by_a_person
 from .test_open_swaps import (_base_source_pair, _open_swaps_pg_pool, _open_swaps_sqlite_pool, audience_ready, both, h,  # noqa: F401
                               payload, pg, reply)
 from .test_staff_swaps import fixed_clock  # noqa: F401
@@ -144,16 +145,84 @@ def test_it_is_asked_up_to_the_deadline_itself(both, monkeypatch):  # noqa: F811
         assert (len(asked(h)), goes_out(h)) == (int(due), due)
 
 
-@pytest.mark.parametrize("damage", ["missing", "null"])
-def test_a_notice_without_its_deadline_is_not_shown_and_the_inbox_still_opens(both, damage):  # noqa: F811
+def without_the_staff_role(h, who):
+    with transaction(h.app.state.engine, write=True) as db:
+        at = {"department_id": h.seed["department_id"], "identity_id": h.seed["identities"][who]}
+        for binding in db.scalars(select(m.RoleBinding).filter_by(role="staff", **at)):
+            binding.revoked = True
+        db.add(m.RoleBinding(role="auditor", starts_on=date(2020, 1, 1), **at))  # the sign-in itself stays
+
+
+def archived(h, publication):
+    with transaction(h.app.state.engine) as db:
+        rota = db.get(m.Workspace, db.get(m.Publication, publication).workspace_id)
+        ident, revision = rota.id, rota.revision
+    h.command("coordinator", "workspace.archive", {"reason": "Synthetic"}, target=ident, revision=revision)
+
+
+@pytest.mark.parametrize("why", ["whoever offered is no staff any more", "whoever answered is no staff any more", "the rota is archived",
+                                 "whoever answered has left", "the duty went to somebody else"])
+def test_it_goes_away_when_the_swap_can_no_longer_be_confirmed(both, why):  # noqa: F811
+    """However that came about: the list, the number, a push and an email ask the swap itself."""
     h = both  # noqa: F811
-    answered(h)
+    publication, _, row = answered(h)
+    deliver(h)
+    before = unread(h)
+    assert len(asked(h)) == 1 and goes_out(h)
+    if why == "the rota is archived":
+        archived(h, publication)
+    elif why == "whoever answered has left":
+        leave(h, h.seed["people"][1])
+    elif why == "the duty went to somebody else":
+        change_published_by_a_person(h, publication, row["first_assignment_id"], person_id=h.seed["people"][2])
+    else:
+        without_the_staff_role(h, "staff" if why.startswith("whoever offered") else "staff_two")
+    assert not asked(h) and not goes_out(h)
+    assert not why.endswith("is no staff any more") or unread(h) == before - 1
+    deliver(h)
+    assert not asked(h) and not goes_out(h)
+
+
+@pytest.mark.parametrize("delivered", [True, False], ids=["after the worker", "before the worker"])
+def test_it_is_back_when_a_decline_is_undone(both, delivered):  # noqa: F811
+    h = both  # noqa: F811
+    _, _, row = answered(h)
+    if delivered:
+        deliver(h)
+    declined = transition(h, row, "reject", "coordinator")["swap"]
+    assert not asked(h)
+    again = transition(h, declined, "undo", "coordinator")["swap"]
+    deliver(h)
+    assert again["status"] == "counteroffered" and len(asked(h)) == 1 and goes_out(h)
+    transition(h, again, "confirm")
+    assert not asked(h) and not goes_out(h)
+
+
+def test_a_second_answer_is_asked_about_and_the_first_one_not_again(h):  # noqa: F811
+    _, _, row = answered(h)
+    deliver(h)
+    first, = asked(h)
+    again = transition(h, row, "undo", "staff_two")["swap"]
+    audience_ready(h)
+    assert not asked(h)
+    reply(h, again, None, "staff_three")
+    deliver(h)
+    second, = asked(h)
+    assert second["id"] != first["id"]
+
+
+@pytest.mark.parametrize("damage", ["missing", "null"])
+def test_a_stored_notice_without_its_deadline_asks_the_swap_and_the_inbox_opens(both, damage):  # noqa: F811
+    h = both  # noqa: F811
+    _, _, row = answered(h)
     deliver(h)
     others = len(h.get("staff", "/api/notifications")["notifications"]) - 1
     note, = stored(h)
     with transaction(h.app.state.engine, write=True) as db:
         event = db.get(m.Outbox, note.outbox_id)
         event.payload = {**{k: v for k, v in event.payload.items() if k != "answer_by"}, **({"answer_by": None} if damage == "null" else {})}
+    assert len(asked(h)) == 1 and goes_out(h)
+    transition(h, row, "confirm")
     assert not asked(h) and not goes_out(h)
     assert len(h.get("staff", "/api/notifications")["notifications"]) == others
     unread(h)

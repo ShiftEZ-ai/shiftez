@@ -10,6 +10,8 @@ import re
 import sqlite3
 import shutil
 import subprocess
+import sys
+import time
 import uuid
 from pathlib import Path
 from textwrap import indent
@@ -762,6 +764,34 @@ def disposable_postgres_url():
     return url
 
 
+_PG_OUTPUT_LIMIT = 256
+_pg_output_count = 0
+_pg_output_capped = False
+
+
+@contextmanager
+def _pg_lifecycle_timing(event):
+    """Optionally emit one bounded, public-safe duration for a PostgreSQL fixture boundary."""
+    global _pg_output_capped, _pg_output_count
+    enabled = os.getenv('ROTA_PG_LIFECYCLE_TIMING', '').lower() in {'1', 'true', 'yes'}
+    if not enabled:
+        yield
+        return
+    if _pg_output_count >= _PG_OUTPUT_LIMIT:
+        if not _pg_output_capped:
+            print(f'PG_LIFECYCLE event=output_capped limit={_PG_OUTPUT_LIMIT}', file=sys.stderr, flush=True)
+            _pg_output_capped = True
+        yield
+        return
+    started = time.perf_counter()
+    try:
+        yield
+    finally:
+        _pg_output_count += 1
+        print(f'PG_LIFECYCLE event={event} seconds={time.perf_counter() - started:.3f}',
+              file=sys.stderr, flush=True)
+
+
 @contextmanager
 def postgres_database(url, name, template=None):
     """Create and drop only this fixture's random database, including on setup failure."""
@@ -772,24 +802,29 @@ def postgres_database(url, name, template=None):
         raise ValueError('Refusing a database not owned by the disposable fixture')
     if template is not None and not re.fullmatch(r'rota_template_[0-9a-f]{32}',template):
         raise ValueError('Refusing a template not owned by the disposable fixture')
-    admin=create_engine(url,isolation_level='AUTOCOMMIT',hide_parameters=True)
+    with _pg_lifecycle_timing('admin_engine_setup'):
+        admin=create_engine(url,isolation_level='AUTOCOMMIT',hide_parameters=True)
     created=False
     try:
-        with admin.connect() as db:db.execute(text('CREATE DATABASE '+name+(' TEMPLATE '+template if template else '')))
+        with _pg_lifecycle_timing('database_create'), admin.connect() as db:
+            db.execute(text('CREATE DATABASE '+name+(' TEMPLATE '+template if template else '')))
         created=True
         yield make_url(url).set(database=name).render_as_string(hide_password=False)
     finally:
         try:
             if created:
-                with admin.connect() as db:db.execute(text('DROP DATABASE '+name+' WITH (FORCE)'))
+                with _pg_lifecycle_timing('database_drop'), admin.connect() as db:
+                    db.execute(text('DROP DATABASE '+name+' WITH (FORCE)'))
         finally:
-            admin.dispose()
+            with _pg_lifecycle_timing('admin_engine_dispose'):
+                admin.dispose()
 
 
 @pytest.fixture(scope="session")
 def postgres_worker_url():
     """One empty owned database per worker for tests exercising migration predecessors."""
-    with postgres_database(disposable_postgres_url(),'rota_worker_'+uuid.uuid4().hex) as url:
+    with _pg_lifecycle_timing('worker_database_lifetime'), postgres_database(
+            disposable_postgres_url(), 'rota_worker_' + uuid.uuid4().hex) as url:
         yield url
 
 
@@ -799,20 +834,24 @@ def postgres_template(postgres_worker_url):
     _load_integration_dependencies()
     from sqlalchemy import text
     from sqlalchemy.engine import make_url
-    with postgres_database(postgres_worker_url,'rota_template_'+uuid.uuid4().hex) as url:
+    with _pg_lifecycle_timing('template_lifetime'), postgres_database(
+            postgres_worker_url, 'rota_template_' + uuid.uuid4().hex) as url:
         schema='rota_test_'+uuid.uuid4().hex
-        engine=make_engine(url)
-        try:
-            with engine.begin() as db:db.execute(text('CREATE SCHEMA '+schema))
-        finally:
-            engine.dispose()
+        with _pg_lifecycle_timing('template_schema_setup'):
+            engine=make_engine(url)
+            try:
+                with engine.begin() as db:db.execute(text('CREATE SCHEMA '+schema))
+            finally:
+                engine.dispose()
         scoped_url=make_url(url).update_query_dict({'options':'-csearch_path='+schema}).render_as_string(hide_password=False)
-        migrate(scoped_url)
-        engine=make_engine(scoped_url)
-        try:
-            with transaction(engine,write=True) as db:seed=seed_demo(db,{role:TEST_PASSWORD for role in ROLES})
-        finally:
-            engine.dispose()
+        with _pg_lifecycle_timing('template_migrations'):
+            migrate(scoped_url)
+        with _pg_lifecycle_timing('template_seed'):
+            engine=make_engine(scoped_url)
+            try:
+                with transaction(engine,write=True) as db:seed=seed_demo(db,{role:TEST_PASSWORD for role in ROLES})
+            finally:
+                engine.dispose()
         yield scoped_url,seed
 
 
@@ -851,16 +890,20 @@ def postgres_harness(postgres_worker_url, postgres_template):
     from sqlalchemy.engine import make_url
     template_url,seed=postgres_template
     template=make_url(template_url)
-    with postgres_database(postgres_worker_url,'rota_test_'+uuid.uuid4().hex,template.database) as url:
+    with _pg_lifecycle_timing('test_clone_lifetime'), postgres_database(
+            postgres_worker_url, 'rota_test_' + uuid.uuid4().hex, template.database) as url:
         scoped_url=make_url(url).update_query_dict(template.query).render_as_string(hide_password=False)
-        harness=Harness(scoped_url,seed)
+        with _pg_lifecycle_timing('harness_engine_setup'):
+            harness=Harness(scoped_url,seed)
         try:
             yield harness
         finally:
             try:
-                for client in harness.clients.values():client.close()
+                with _pg_lifecycle_timing('harness_clients_close'):
+                    for client in harness.clients.values():client.close()
             finally:
-                harness.app.state.engine.dispose()
+                with _pg_lifecycle_timing('harness_engine_dispose'):
+                    harness.app.state.engine.dispose()
 
 
 @pytest.fixture

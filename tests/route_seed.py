@@ -50,8 +50,9 @@ def stop_clock():
 
 
 def add_accounts(h):
-    """One account per role, a recent worker heartbeat, so no page reports missing background workers, and score
-    checking on: the AI provider section and the score check page say "Not available" without it."""
+    """One account per role, a recent worker heartbeat, so no page reports missing background workers, and what a
+    department can switch on: score checking (the AI provider section and the score check page say "Not available"
+    without it), agent access, and the rule catalogue, without which Rules is the earlier page."""
     from apps.api import models as m
     from apps.api.db import transaction
     from .governance_support import identity
@@ -61,7 +62,40 @@ def add_accounts(h):
             identity(h, role, [role])
     with transaction(h.app.state.engine, write=True) as db:
         db.add(m.WorkerHeartbeat(worker_id="synthetic-worker", started_at=NOW, last_seen_at=NOW, passes=1))
-        db.get(m.Department, h.seed["department_id"]).score_check_enabled = True
+        department = db.get(m.Department, h.seed["department_id"])
+        department.score_check_enabled = department.agent_access_enabled = True
+        department.display_settings = {**(department.display_settings or {}), "rule_catalogue": True}
+
+
+def add_rules(h, first, service):
+    """A limit for everyone, a rank and one person, a plain safety rule, and staffing that differs at one clinic."""
+    from .test_browser_rule_catalogue_v2 import line, v2_rule
+
+    def only(field, value):
+        return {"match": "all", "conditions": [{"field": field, "op": "any", "values": [value]}]}
+
+    def limit(most, **more):
+        return line({"max": {"value": most, "level": "mandatory"}}, **more)
+
+    week = {"measure": "duties", "period": {"kind": "calendar_week"}}
+    v2_rule(h, "workload_limit", [limit(7, **week), limit(6, who=only("category_ids", h.seed["category"]), **week),
+                                  limit(4, who=only("person_ids", first), **week)])
+    v2_rule(h, "days_in_a_row", [limit(6)])
+    v2_rule(h, "people_per_session", [limit(4), limit(3, where=only("service_ids", service))])
+
+
+def add_plan(h):
+    """The organisation on a paid plan. An earlier commit, which this file also fills (scripts/route_screens.py), may not
+    have plans yet."""
+    from packages.contracts import schemas
+
+    if not hasattr(schemas, "PLAN_LIMITS"):
+        return
+    plan = h.command("operator", "billing.plan.save", {
+        "name": "Department", "currency": "SAR", "interval": "month", "price_minor": 50000, "person_price_minor": 1500,
+        "trial_days": 14, "limits": {"people": 50, "departments": 2}, "available": True, "reason": "Synthetic"})["record"]
+    h.command("billing", "billing.plan.choose", {"trial": False, "subscription_revision": None, "reason": "Synthetic"},
+              plan["id"], plan["revision"])
 
 
 def populate(h):
@@ -101,13 +135,19 @@ def populate(h):
     add("date_sets", name="Public holidays", entries=[
         {"name": "Autumn holiday", "repeat": "once", "first_day": "2026-10-08", "last_day": "2026-10-08"}])
     add("resource_pools", name="Shared equipment", capacity=1, location_id=location, starts_on="2020-01-01")
-    add("event_types", name="Teaching session", starts_on="2020-01-01")
+    teaching = add("event_types", name="Teaching session", starts_on="2020-01-01")
+    start, end = hours(14, 13, 14)
+    add("events", "coordinator", event_type_id=teaching["id"], heading="Journal club", start=start, end=end, location_id=location)
+    start, end = hours(10, 0, 23)
+    h.command("coordinator", "closure.create", {"location_id": h.seed["locations"][1], "start": start, "end": end,
+                                                "reason": "Painting"})
     add("department_content", name="Fire drill on Tuesday", starts_on="2026-01-01", notify=False)
     add("recurring_series", name="Weekly morning clinic", assignment_type_id=duty, location_id=location,
         starts_on="2026-10-04", ends_on="2026-12-01", definition={
             "timezone": "Etc/GMT-2", "anchor": "2026-10-04", "service_ids": [service],
             "days": [{"weekday": 1, "start_time": "08:00", "end_time": "12:00"}]})
-    h.policy({"kind": "maximum_participants", "maximum": 3}, scope={"service_ids": [service]})
+    add_rules(h, first, service)
+    add_plan(h)
 
     def leave(day, reason):
         start, end = hours(day, 8, 17)

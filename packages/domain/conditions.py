@@ -1537,12 +1537,13 @@ def _linked(copies):
     """Whose hours are whose is worked out once, by one copy of each number that names no others (`_hours_of`)."""
     if not any('_others' in copy for copy in copies):
         return copies
-    known = {}
+    from .rule_lines import V2_RESOLVED_GUARDS
+    left_out, known = {'_others', '_own_scope', '_hours_by', *V2_RESOLVED_GUARDS}, {}  # where a rule comes from is said by the copy itself
 
     def bare(copy, scope):
         key = id(scope), copy.get('starts_on'), copy.get('ends_on')
         if key not in known:
-            known[key] = {**{key: value for key, value in copy.items() if key not in ('_others', '_own_scope', '_hours_by')},
+            known[key] = {**{key: value for key, value in copy.items() if key not in left_out},
                           '_counted_scope': scope, '_lines_together': True, 'definition': {**copy['definition'], 'scope': scope}}
         return known[key]
     # The others: with the work for which a looser number for a clinic would speak alone. It is theirs too, of their days.

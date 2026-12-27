@@ -952,13 +952,12 @@ def test_absence_report_serializer_uses_planning_roles_and_legacy_other_fallback
 
 
 @pytest.mark.parametrize('mode', ['none', 'type', 'details'])
-def test_programme_lead_pending_changes_hide_absence_reason_for_own_and_colleague(h, mode):
+def test_pending_changes_follow_the_departments_wording(h, mode):
     pub, shifts = issued(h)
     identity(h, 'pending_programme_lead', ['programme_lead'], h.seed['people'][0])
     leave_display(h, mode)
-    own = change(h, pub, shifts[0], absence_reason='Own private absence')
-    change(h, pub, shifts[1], absence_reason='Colleague private absence',
-           revision=own['workspace']['revision'])
+    change(h, pub, shifts[0], absence_reason='Own private absence')
+    change(h, pub, shifts[1], absence_reason='Colleague private absence')
     pending = h.get('pending_programme_lead', f'/api/publications/{pub}/pending-changes')
     assert len(pending['changes']) == 2
     assert all('absence_reason' not in row for row in pending['changes'])

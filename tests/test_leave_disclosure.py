@@ -354,7 +354,7 @@ def test_planning_answers_take_one_wording_for_each_programme_lead_account(h, ac
 
 @BOTH
 @pytest.mark.parametrize('mode', ['type', 'details'])
-def test_linked_programme_lead_sees_own_weekly_unavailability_only(h, mode):
+def test_weekly_unavailability_follows_display_wording(h, mode):
     colleague, own = h.seed['people'][:2]
     lead(h, linked=True, programme=False)
     w = h.workspace('Own weekly availability', start='2026-10-03', end='2026-10-06')

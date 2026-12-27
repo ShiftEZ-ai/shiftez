@@ -464,10 +464,10 @@ def test_the_sheets_are_offered_from_the_new_schedule_and_keep_its_filters(brows
         expect(preview.locator('.wl-hours-body').first).to_be_visible()
         close(page, dialog, page.evaluate(TAB))
 
-        # The interactive page has the sessions the filter keeps, and nobody of those it leaves out.
+        # The interactive page has the sessions the filter keeps, and nobody of those it leaves out (12 October is published beside the draft).
         with transaction(h.app.state.engine) as db:
             alex = db.get(m.Person, h.seed['people'][0]).display_name
-        for name, days, on in (('Week', {'2026-10-14', '2026-10-15'}, True), ('Needs cover', {'2026-10-15'}, False)):
+        for name, days, on in (('Week', {'2026-10-12', '2026-10-14', '2026-10-15'}, True), ('Needs cover', {'2026-10-15'}, False)):
             open_tab(page, name)
             dialog = open_dialog(page)
             choose(dialog, 'Format', 'Web page (HTML)')

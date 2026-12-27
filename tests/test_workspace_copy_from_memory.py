@@ -21,13 +21,16 @@ NEXT = {'starts_on': '2026-10-11', 'ends_on': '2026-10-18'}
 def source_rota(h, *, notes=False, staffed=False):
     """Sessions that fill the fields a copy carries: clinics, people out of id order, notes, a lock, a cancelled one."""
     people = sorted(h.seed['people'], reverse=True)[:2]
+    with transaction(h.app.state.engine, write=True) as db:
+        typ = db.get(m.AssignmentType, h.seed['type'])
+        typ.definition = {**typ.definition, 'allow_shared_services': True, 'shared_duty_reason': 'Synthetic shared duty'}
     w = h.shift(h.workspace(), people=people)['workspace']
     w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00',
                 people=people[:1] if staffed else [])['workspace']
     w = h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=people[:1])['workspace']
     with transaction(h.app.state.engine, write=True) as db:
         first, second, third = db.scalars(select(m.Shift).where(m.Shift.workspace_id == w['id']).order_by(m.Shift.start))
-        for service in sorted(h.seed['services'], reverse=True)[:-1]:
+        for service in sorted(h.seed['services'], reverse=True)[:2]:
             if db.get(m.ShiftService, (first.id, service)) is None:
                 db.add(m.ShiftService(shift_id=first.id, service_id=service))
         if notes:  # Only a copy on the same days carries fields its session type no longer names.
@@ -40,7 +43,9 @@ def source_rota(h, *, notes=False, staffed=False):
         seat.segments = [{'start': '2026-10-04T06:00:00+00:00', 'end': '2026-10-04T07:00:00+00:00'},
                          {'start': '2026-10-04T08:00:00+00:00', 'end': '2026-10-04T10:00:00+00:00'}]
         seat.fixed, seat.overtime, seat.override_reason = True, True, 'Synthetic reason'
-    return h.detail(w)['workspace']
+    detail = h.detail(w)
+    assert len(detail['shifts'][0]['service_ids']) == len(detail['shifts'][0]['participants']) == 2
+    return detail['workspace']
 
 
 def recurring(h):

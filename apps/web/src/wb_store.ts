@@ -21,7 +21,7 @@ const KEY:Record<Page,string>={schedule:'planner',rules:'rule-tree'};
 type Kept={open:string;order:string[];hidden:string[];style:TabStyle;extras:Record<string,WbExtra>;drafts:Record<string,WbView>;/** A built-in opened by default. */first:string;/** What was arranged here and is still to be sent. */unsent:(keyof ViewTabs)[]};
 const NOTHING:Kept={open:'',order:[],hidden:[],style:'both',extras:{},drafts:{},first:'',unsent:[]};
 type Tab<V>={meta:ViewMeta;view:V;extra:WbExtra;row?:Saved};
-export type StoreEvent='before-view'|'view'|'tabs';
+export type StoreEvent='view'|'tabs';
 
 const goneWords=(name:string)=>`“${name}” was deleted by someone else. Save it as a new view to keep it.`;
 const changedWords=(name:string)=>`“${name}” was changed by someone else. Undo your changes to see it as it is now, or save what you see as a new view.`;
@@ -30,7 +30,7 @@ export class ViewStore<V extends WbView=WbView>{
   /** Why the saved views could not be read, for the page's Retry; the built-in ones still work. */
   error:unknown=null;
   #builtIns:BuiltIn<V>[];#rows:Saved[]=[];#defaults:TableViewDefaults={} as TableViewDefaults;#tabs:Tab<V>[]=[];#open='';#kept:Kept;#view:V;/** Saves of its own whose announcement has not been heard yet. */#own:{kind:string}[]=[];#ghost:Tab<V>|null=null;#wait=0;/** The saved views have been read once. */#listed=false;/** Its tabs wait for an earlier save of them. */#queued=false;/** The session in which its tabs were last arranged. */#session=0;/** How many answers to saves it has taken: a list asked for before the newest is older than what is here. */#answers=0;
-  #listeners=new Set<(what:StoreEvent)=>void>();#stop:(()=>void)[]=[];
+  #listeners=new Set<(what:StoreEvent)=>void>();#leaving=new Set<()=>void>();#stop:(()=>void)[]=[];
   constructor(page:Page,builtIns:BuiltIn<V>[],asked=''){
     this.page=page;this.#builtIns=builtIns;
     this.#kept={...structuredClone(NOTHING),...(keptPageState<Partial<Kept>>('wb-'+page)||{})};
@@ -61,8 +61,10 @@ export class ViewStore<V extends WbView=WbView>{
   /** Whether this person may share views with the department and set its default. */
   get canShare():boolean{return bulkContext().permits(CAPABILITY.COORDINATOR,CAPABILITY.ADMIN);}
   on(listener:(what:StoreEvent)=>void):()=>void{this.#listeners.add(listener);return ()=>this.#listeners.delete(listener);}
+  /** Runs quiet work before a different existing view replaces the current one. */
+  leaving(listener:()=>void):()=>void{this.#leaving.add(listener);return ()=>this.#leaving.delete(listener);}
   /** Stops listening: the page is gone. */
-  close(){if(this.#wait){clearTimeout(this.#wait);void this.#sendTabs();}this.#stop.forEach(f=>f());this.#stop=[];this.#listeners.clear();}
+  close(){if(this.#wait){clearTimeout(this.#wait);void this.#sendTabs();}this.#stop.forEach(f=>f());this.#stop=[];this.#listeners.clear();this.#leaving.clear();}
 
   /** Changes the open view on screen; it is saved only by `save`. A locked view stays as it is and says why. */
   change(edit:(view:V)=>void,o:{/** Only shows what the view hides: a locked view allows it too, and stays as saved. */showing?:boolean}={}):boolean{
@@ -78,7 +80,7 @@ export class ViewStore<V extends WbView=WbView>{
     // A built-in view saved as one's own is that one from then on: links to it open what replaced it.
     id=this.#standing(id);
     if(!this.#tab(id)||id===this.#open)return;
-    this.#say('before-view');
+    if(this.#tab(this.#open))for(const f of [...this.#leaving])f();
     // Chosen again: shown as it is now, whoever changed it (keepShown).
     this.#ghost=null;this.#rows=takeView(this.#rows,id);this.#build();this.#open=this.#kept.open=id;this.#view=this.#shown(id);this.#keep();this.#say('tabs');this.#say('view');}
   /** Opens the view a link names. One not known was perhaps shared since the views were read: they are read again. */

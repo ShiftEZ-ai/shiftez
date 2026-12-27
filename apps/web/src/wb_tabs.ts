@@ -128,7 +128,7 @@ export function viewTools(store:ViewStore<any>,host:ToolsHost):HTMLElement{
     save.replaceChildren(...(store.dirty?[...(m.gone?[]:[wbIconButton('Undo changes to this view','rotate-ccw',()=>store.discard())]),
       m.canEdit&&!m.changed&&!m.locked?wbButton(m.scope==='department'&&!m.builtin&&!m.gone?'Save for everyone':'Save',null,()=>store.save(),{kind:'primary'}):wbButton('Save as new',null,()=>saveAs(store),{kind:'primary'})]:[]));
     if(at&&!save.contains(document.activeElement))returnFocus(openerOf(save.querySelector('button')||main.b));};
-  const off=store.on(what=>{if(what==='before-view')send();else sync();}),offPanel=onSettings(store,sync);untilLeft(bar,()=>{off();offPanel();});
+  const off=store.on(sync),offLeaving=store.leaving(send),offPanel=onSettings(store,sync);untilLeft(bar,()=>{off();offLeaving();offPanel();});
   sync();return bar;
 }
 /** What is hidden, in words, and the way to show it: never a list that only looks short. */

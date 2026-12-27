@@ -57,10 +57,11 @@ const delayed=[];window.setTimeout=fn=>{{delayed.push(fn);return delayed.length;
 const page=document.createElement('main');document.body.append(page);
 const views={{week:{{search:'',searchOptions:null,status:[],hiddenGroups:[],weekdays:null,window:null,layers:{{mine:false}},group:'none',sort:[]}},
   people:{{search:'',searchOptions:null,status:[],hiddenGroups:[],weekdays:null,window:null,layers:{{mine:false}},group:'rank',sort:[]}}}};
-let current='week';const listeners=new Set();
+let current='week';const listeners=new Set(),leavers=new Set();
 const store={{page:'schedule',get view(){{return views[current];}},get meta(){{return {{id:current,name:current,locked:false,scope:'department',builtin:true,canEdit:true}};}},dirty:false,
   on(fn){{listeners.add(fn);return ()=>listeners.delete(fn);}},
-  open(id){{for(const fn of [...listeners])fn('before-view');current=id;for(const fn of [...listeners])fn('view');}},
+  leaving(fn){{leavers.add(fn);return ()=>leavers.delete(fn);}},
+  open(id){{for(const fn of [...leavers])fn();current=id;for(const fn of [...listeners])fn('view');}},
   change(edit){{const before=views[current].search;edit(views[current]);if(before==='zq7'&&views[current].search==='')console.error(new Error('search cleared').stack);for(const fn of [...listeners])fn('view');return true;}},
   isDirty(){{return false;}},tabs:[],hiddenTabs:[],tabStyle:'both',canShare:false}};
 const host={{planner:true,search:{{label:'Search people',placeholder:'Search people'}},fields:()=>[],counts:()=>({{shown:0,of:0,noun:['person','people']}})}};
@@ -90,10 +91,11 @@ const delayed=[];window.setTimeout=fn=>{{delayed.push(fn);return delayed.length;
 const page=document.createElement('main');document.body.append(page);
 const views={{week:full({{layout:'grid',search:'',searchOptions:null,status:[],hiddenGroups:[],weekdays:null,window:null,layers:{{mine:false}},group:'none',sort:[]}}),
   people:full({{layout:'grid',search:'',searchOptions:null,status:[],hiddenGroups:[],weekdays:null,window:null,layers:{{mine:false}},group:'rank',sort:[]}})}};
-let current='week';const listeners=new Set();
+let current='week';const listeners=new Set(),leavers=new Set();
 const store={{page:'schedule',get view(){{return views[current];}},get meta(){{return {{id:current,name:current,locked:false,scope:'department',builtin:true,canEdit:true}};}},dirty:false,
   on(fn){{listeners.add(fn);return ()=>listeners.delete(fn);}},
-  open(id){{for(const fn of [...listeners])fn('before-view');current=id;for(const fn of [...listeners])fn('view');}},
+  leaving(fn){{leavers.add(fn);return ()=>leavers.delete(fn);}},
+  open(id){{for(const fn of [...leavers])fn();current=id;for(const fn of [...listeners])fn('view');}},
   change(edit){{const before=views[current].search;edit(views[current]);if(before==='zq7'&&views[current].search==='')console.error(new Error('search cleared').stack);for(const fn of [...listeners])fn('view');return true;}},
   isDirty(){{return false;}},tabs:[],hiddenTabs:[],tabStyle:'both',canShare:false}};
 const host={{planner:true,search:{{label:'Search people',placeholder:'Search people'}},fields:()=>[],counts:()=>({{shown:0,of:0,noun:['person','people']}})}};

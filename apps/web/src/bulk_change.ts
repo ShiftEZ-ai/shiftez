@@ -1,4 +1,4 @@
-import {disabledWhy,holdAfterPress,holdOnRefusal,unavailableNote,el,icon,button,notify,armed,note,select,field,area,multiPick,badge,statusBadge,menu,opens,phoneQuery,plural,routineReason,departmentDateTime,EMPTY_DASH,type Choice,type Child,type Tone} from './dom.js';
+import {disabledWhy,missingProblem,aOrAn,holdAfterPress,holdOnRefusal,unavailableNote,el,icon,button,notify,armed,note,select,field,area,multiPick,badge,statusBadge,menu,opens,phoneQuery,plural,routineReason,departmentDateTime,EMPTY_DASH,type Choice,type Child,type Tone} from './dom.js';
 import {coverLines,type Impacts} from './configuration_impact.js';
 import {working} from './loading.js';
 import {maybeSavedKind,savedAfterAll,SAVED_AFTER_ALL,STILL_UNCONFIRMED,bulkSessionOutcomes,unavailableSessionGroup,UnavailableChange,sessionRefusal,readOutcome,request,command,instant,applyUndone,sessionChanged,sessionKey,ApiError,onSessionReset} from './api.js';
@@ -613,7 +613,7 @@ function changeForm(run:BulkRun,close:()=>void){
       if(type==='a'){const a=spec.actions[key],c=commandConfirmation(a,actionLabel(key,a));how.replaceChildren();
         confirm=()=>c;
         const inputs=Object.entries(a.fields||{}).map(([k,f])=>[k,widget(run.collection,k,f,'set',!f.required,a.kind)] as const);
-        value.replaceChildren(...inputs.map(([,w])=>w.node),...(inputs.length?[]:[el('span',{class:'muted'},c.hint)]));
+        value.replaceChildren(...inputs.map(([,w])=>el('div',{class:'field'},w.node)),...(inputs.length?[]:[el('span',{class:'muted'},c.hint)]));
         read=async()=>{const payload:Record<string,unknown>={};for(const [k,w] of inputs){const v=await w.read();if(v!==undefined)payload[k]=v;}return {item_kind:a.kind,payload};};return;}
       const f=spec.fields[key],ways=(f.how||['set']).filter(h=>h!=='clear'||!f.required);
       const h=select('How',ways.map(x=>({value:x,label:HOW[x]||humane(x)})),start?.field===key&&start.how?start.how:ways[0]);
@@ -682,12 +682,16 @@ function widget(collection:string,key:string,f:FieldSpec,how:string,optional=fal
     const time=node.querySelector<HTMLInputElement>('input[role=spinbutton]')!;  // left blank: the whole day
     return {node,read:async()=>{const v=dateValue(input);return !v&&optional?undefined:instant(v,!!allDay&&!time.value.trim());}};
   }
-  if(f.kind==='date'){const input=el('input',{'aria-label':label,required:!optional,placeholder:optional?label+' (optional)':label}) as HTMLInputElement,node=dateInput(input);if(LAST_DAY.has(key))lastDayIncluded(input);return {node,read:async()=>{const v=dateValue(input);if(!v){if(optional)return undefined;throw new Error(`Choose ${label.toLowerCase()}.`);}return v;}};}
+  if(f.kind==='date'){const input=el('input',{'aria-label':label,required:!optional,placeholder:optional?label+' (optional)':label}) as HTMLInputElement,node=dateInput(input);if(LAST_DAY.has(key))lastDayIncluded(input);return {node,read:async()=>{const v=dateValue(input);if(!v){if(optional)return undefined;throw new Error(missingProblem(input)+'.');}return v;}};}
+  // These inputs show no label of their own: what is still empty says what it is.
+  const left=`${label} (optional)`;
   if(type==='boolean'){const options=[{value:'true',label:'Yes'},{value:'false',label:'No'}];
-    const s=select(label,optional?[{value:'',label:'Not set'},...options]:options,optional?'':String(f.schema?.default??true),!optional);
+    const s=select(label,optional?[{value:'',label:left},...options]:options,optional?'':String(f.schema?.default??true),!optional);
     s.input.setAttribute('aria-label',label);return {node:s.input,read:async()=>optional&&s.input.value===''?undefined:s.input.value==='true'};}
   const options=choicesOf(collection,key,f);
-  if(options.length){const s=select(label,optional?[{value:'',label:'Not set'},...options]:options,optional?'':options[0].value,!optional);s.input.setAttribute('aria-label',label);return {node:s.input,read:async()=>s.input.value||(optional?undefined:s.input.value)};}
+  // An action's own choice (Give rank: which rank) is asked, never made: the first of several would be given unseen.
+  const ask=!optional&&!!action&&options.length>1;
+  if(options.length){const s=select(label,optional?[{value:'',label:left},...options]:ask?[{value:'',label:`Choose ${aOrAn(label.toLowerCase())}…`},...options]:options,optional||ask?'':options[0].value,!optional);s.input.setAttribute('aria-label',label);return {node:s.input,read:async()=>s.input.value||(optional?undefined:s.input.value)};}
   const t=field(label,type==='integer'||type==='number'?'number':'text','',{required:!!f.required,...(f.schema?.maxLength?{maxLength:f.schema.maxLength}:{})});t.input.setAttribute('aria-label',label);
   // A number has no empty value: left blank, it is asked for at the field, never sent as 0.
   t.input.required=!optional&&(!!f.required||type==='integer'||type==='number');return {node:t.input,read:async()=>t.input.value===''&&optional?undefined:type==='integer'||type==='number'?Number(t.input.value):t.input.value};

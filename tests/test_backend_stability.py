@@ -16,7 +16,7 @@ from unittest.mock import patch
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import delete, event, insert, select
+from sqlalchemy import delete, insert, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from apps.api import models as m, snapshots
@@ -35,6 +35,7 @@ from tests.test_fix_list_performance import backend
 from tests.test_rule_templates import propose
 from tests.test_overtime_extra_cover import extra_type
 from tests.test_rule_catalogue_api import propose as catalogue_propose, line, person
+from . import once_a_minute
 
 def _rss_kib(field):
     with open('/proc/self/status') as status:
@@ -394,7 +395,7 @@ def test_idle_passes_write_nothing_or_recompute_until_revision_moves(backend, mo
     def unexpected(*a, **kw):
         pytest.fail('Idle worker recomputed an unchanged projection')
     monkeypatch.setattr(summaries, 'summary_check', unexpected)
-    event.listen(engine, 'before_cursor_execute', capture)
+    once_a_minute.listen(engine, capture)
     try:
         start = time.process_time()
         for _ in range(10):
@@ -403,7 +404,7 @@ def test_idle_passes_write_nothing_or_recompute_until_revision_moves(backend, mo
         print('idle_10_passes_cpu_seconds', round(time.process_time() - start, 4))
         assert writes == []
     finally:
-        event.remove(engine, 'before_cursor_execute', capture)
+        once_a_minute.remove(engine, capture)
     monkeypatch.setattr(summaries, 'summary_check', original)
     with transaction(engine, write=True) as db:
         db.get(m.Organisation, h.seed['organisation_id']).availability_revision += 1

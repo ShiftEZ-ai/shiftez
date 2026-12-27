@@ -1,4 +1,20 @@
-import {el,overflowMore,plural,badge,spanLabel,formatDay,formatTime,departmentTimeZone,weekdayNames} from './dom.js';
+import {el,overflowMore,plural,badge,spanLabel,formatDay,formatTime,departmentTimeZone,weekdayNames,toLocal,startsDay,dayRange} from './dom.js';
+import {lastIncludedDate,shiftDay} from './date_picker.js';
+
+/** The days a limit counts, as its finding says them (never worked out here): an exception holds only when it covers them all.
+ *  `to`: the day after the last. */
+export type CountedDays={from:string;to:string;words:string};
+/** The whole period of one finding, or of several of one rule and person; null when a finding names no time. */
+export function countedDays(found:Row[],zone:string):CountedDays|null{
+  const spans=found.map(f=>{const w=f.window as {start?:string;end?:string}|undefined,a=w?.start||f.start,b=w?.end||f.end;if(!a||!b)return null;
+    const last=toLocal(b,zone).slice(0,10);return {code:String(f.code||''),from:toLocal(a,zone).slice(0,10),to:startsDay(b,zone)?last:shiftDay(last,1)};});
+  if(!spans.length||spans.some(x=>!x||x.to<=x.from))return null;
+  const from=spans.map(x=>x!.from).sort()[0],to=spans.map(x=>x!.to).sort().at(-1)!,last=lastIncludedDate(to),codes=new Set(spans.map(x=>x!.code));
+  const n=Math.round((Date.parse(to)-Date.parse(from))/864e5),only=(code:string)=>codes.size===1&&codes.has(code);
+  const whole=n===1?'the whole day':only('CONSECUTIVE_DAYS')?`all ${n} days in a row`:only('CONSECUTIVE_WEEKENDS')?'all the weekends in a row'
+    :n===7?'the whole week':from.endsWith('-01')&&to.endsWith('-01')&&shiftDay(from,31).slice(0,7)===to.slice(0,7)?'the whole month':`all ${n} days`;
+  return {from,to,words:`${dayRange(from,last)}, ${whole}`};
+}
 
 /** Format a remaining mandatory finding count with singular/plural noun and verb agreement. */
 export const mandatoryFindingsRemain=(count:number)=>`${plural(count,'mandatory finding')} ${count===1?'remains':'remain'}`;

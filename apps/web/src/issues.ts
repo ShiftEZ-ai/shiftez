@@ -13,7 +13,7 @@ import type {FindingCauseGroup} from './generated.js';
 import {FIX_LIST_PAGE_SIZE} from './fix_facts.js';
 import {SEVERITY_WORDS,levelCounts} from './issue_marker.js';
 import {personFixMenu,tableKey} from './rule_catalogue.js';
-import type {Context} from './forms.js';
+import type {Context,ExceptionAsk} from './forms.js';
 
 /** Schedule › Fix list › All checks (#schedule/issues?draft=<id>&view=checks): every issue of a draft's rota check in one table, resolved in
  *  batches. Each batch is ONE server command (issues.resolve / exception.create_many: one change set, one Undo) and its
@@ -32,7 +32,7 @@ export interface IssuesHooks{
    *  it was opened for kept in view there. */
   fill:(workspaceId:string,s:Row,issue?:FillIssue)=>void;
   /** The exception request form, filled in for every chosen issue (forms.ts exceptionForm). */
-  exceptions:(items:{policy_id:string;person_id:string;day:string}[],done:()=>void)=>void;
+  exceptions:(asked:ExceptionAsk[],done:()=>void)=>void;
   /** The check's canonical cause groups (the rota summary's `cause_groups`), shared with the Schedule's issue cards. */
   /** The Schedule's own cause cards (one per server cause group holding any of these issues), with their fixes: what a
    *  cause group of this table opens, as the one issue list. `close` closes what it sits in before a fix moves the view. */
@@ -165,6 +165,8 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
   const picked=()=>open().filter(r=>selected.has(r.key));
   const advisoryOnly=()=>picked().every(r=>r.f.severity!=='error');
   const excepted=(r:Issue)=>{const p=rule(r.f);return !!(p&&p.status==='active'&&allowsException(p)&&r.f.person_id&&(r.shift||r.f.start));};
+  /** What the exception window is told of an issue: the finding with its whole period; its first day where it names none. */
+  const asked=(r:Issue):ExceptionAsk=>({policy_id:r.f.rule_id,person_id:r.f.person_id,found:[r.f],day:toLocal((r.shift?.start||r.f.start) as string,zone).slice(0,10)});
   const keys=()=>picked().map(r=>r.key);
   // Actions follow what is selected: a person on a session can be replaced or unassigned; an open place is filled.
   const actions=():SelectionAction[]=>{const people=picked().some(r=>r.f.person_id&&r.shift),gap=picked().find(r=>r.shift&&!r.f.person_id);return [
@@ -173,7 +175,7 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
       {label:'Unassign',icon:'close' as const,run:()=>resolve('unassign',keys(),'Unassigned')}]:[]),
     // Only what the selection allows is offered, never an action that would then refuse (G-36).
     ...(picked().some(excepted)?[{label:'Exception…',icon:'shield' as const,run:()=>{const chosen=picked().filter(excepted);
-      h.exceptions(chosen.map(r=>({policy_id:r.f.rule_id,person_id:r.f.person_id,day:toLocal((r.shift?.start||r.f.start) as string,zone).slice(0,10)})),clearSelection);}}]:[]),
+      h.exceptions(chosen.map(asked),clearSelection);}}]:[]),
     ...(advisoryOnly()?[{label:'Accept',icon:'check' as const,run:()=>resolve('accept',keys(),'Accepted')}]:[]),
     ...(picked().some(r=>r.f.shift_id)?[{label:'Remove sessions',icon:'trash' as const,danger:true,run:()=>resolve('remove',keys(),'Session removed')}]:[]),
   ];};
@@ -228,12 +230,12 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
       // A double booking: cancel either session from its row (Undo in the message).
       ...(!r.resolved&&r.f.detail?.overlap?cancelButtons(r.f.detail.overlap as Clash,reload):[]),
       // A person's limit dated on this session: the same exception the bar offers, where the rule allows one (never safety).
-      ...(canEdit&&fresh&&!r.resolved&&excepted(r)?[button('Exception…',()=>h.exceptions([{policy_id:r.f.rule_id,person_id:r.f.person_id,day:toLocal(r.shift!.start as string,zone).slice(0,10)}],()=>redraw()),'ghost small')]:[]),
+      ...(canEdit&&fresh&&!r.resolved&&excepted(r)?[button('Exception…',()=>h.exceptions([asked(r)],()=>redraw()),'ghost small')]:[]),
       button('Show on schedule',()=>h.showOnSchedule(w.id,r.shift!),'ghost small')]  // said in words, not an unexplained icon
       // An issue over a period (no session): its rule for that person (Which rule applies, the numbers and lines), an
       // exception where the rule allows one, and Accept for an advisory one — the same actions the bar offers (SR-20).
       :r.resolved?[]:[...(r.f.rule_id&&h.openRule?[fixMenu(r)||button('Open rule',()=>h.openRule!(r.f.rule_id,r.f.person_id),'secondary small')]:[]),
-        ...(canEdit&&fresh&&excepted(r)?[button('Exception…',()=>h.exceptions([{policy_id:r.f.rule_id,person_id:r.f.person_id,day:toLocal(r.f.start as string,zone).slice(0,10)}],()=>redraw()),'ghost small')]:[]),
+        ...(canEdit&&fresh&&excepted(r)?[button('Exception…',()=>h.exceptions([asked(r)],()=>redraw()),'ghost small')]:[]),
         ...(canEdit&&fresh&&r.f.severity!=='error'?[button('Accept',()=>void resolve('accept',[r.key],'Accepted').catch(reportError),'ghost small')]:[])]});
   // B4: a person short under a catalogue line gets ⋯ (Relax for <name>…, Open line N) where its binding line is known.
   function fixMenu(r:Issue):HTMLElement|null{const f=r.f,p=rule(f),d=f.detail||{},lines=(p?.definition?.rule?.lines||[]) as Row[];

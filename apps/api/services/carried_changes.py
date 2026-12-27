@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 from apps.api import models as m
 from apps.api.errors import Problem
+from packages.contracts import schemas as s
 from packages.domain.time import aware
 
 from . import schedule, swaps
@@ -24,9 +25,11 @@ ENDINGS = {
     'moved': 'This session has another time, place, clinic or duty type now',
     'person_left': 'The person it changes is no longer on this session',
     'person_changed': 'The hours or role of the person it changes are different now',
-    'supervisor_left': 'Who was to supervise the person it adds is no longer on this session',
-    'supervisor_unable': 'Who was to supervise the person it adds can no longer do that there',
-    'role_changed': 'The person it adds is no trainee there now, so nobody can be named to supervise them',
+    'supervisor_left': 'Who was to supervise the trainee is no longer on this session',
+    'supervisor_unable': 'Who was to supervise the trainee can no longer do that there',
+    'role_changed': 'The person to be supervised is no trainee there now, so nobody can be named to supervise them',
+    'handover_changed': 'Who leads this session, whom somebody supervises there or who was to take over is different now',
+    'handover_open': 'It does not say who takes over the lead or the trainees. Make the change again to name them',
     'person_joined': 'The person it adds is on this session already',
     'session_changed': 'This session changed since you prepared the closing',
     'edited': 'It was edited after it was reopened. The edited draft is under Archived rotas',
@@ -129,6 +132,16 @@ def _ending(change, matched):
             return 'person_left'
         if _place(was) != _place(now):
             return 'person_changed'
+    if change['kind'] == 'supervise':
+        was, now = (next((p for p in row['participants'] if p['person_id'] == change['person_id']), None)
+                    for row in matched[change['shift_id']])
+        # Not there as it was issued: an earlier change of the list brings them, and goes on or ends with this one.
+        if was and now is None:
+            return 'person_left'
+        if was and _place(was) != _place(now):
+            return 'person_changed'
+        if was and was['supervisor_person_id'] != now['supervisor_person_id']:
+            return 'handover_changed'
     for ident, person in _joins(change, matched):
         old, new = ({p['person_id'] for p in row['participants']} for row in matched[ident])
         if person in new - old:
@@ -161,6 +174,8 @@ def _together(changes, ended):
 def _named_supervisor(change, matched):
     """Whom the planner chose to supervise the person who comes: the one the change holds, unless that one only came along with
     the place. A choice of the very person the place had is known by the name in the change."""
+    if change['kind'] == 'supervise':
+        return change['supervisor_person_id']
     if change['kind'] not in {'replace', 'add'}:
         return None
     old = matched[change['shift_id']][0]
@@ -172,7 +187,8 @@ def _named_supervisor(change, matched):
 
 
 def _names(db, actor, workspace, rows):
-    """Who supervises the trainees that a carried swap or move brings, as a new one names them on the successor's `rows`.
+    """Who supervises the trainees that a carried swap or move brings, or a trainee who stays and gets another supervisor,
+    as a new change names them on the successor's `rows`.
 
     Whom the planner chose stays while they may do it, else the change ends. Where nobody was chosen, the only one who may is
     named; where several may, nobody is, and the planner chooses before it is sent. No question and no refusal here ever
@@ -181,6 +197,8 @@ def _names(db, actor, workspace, rows):
 
     def name(change, before, after, current):
         chosen, came = change.get('supervisors') or {}, comers(before, after)
+        if change['kind'] == 'supervise':
+            chosen, came = {change['person_id']: change['supervisor_person_id']}, [(after[0]['id'], change['person_id'])]
         now = {row['id']: row for row in [*current.values(), *after]}
         try:
             return name_supervisors(db, actor, workspace, {'shifts': [now.get(row['id'], row) for row in rows]}, came, chosen, ask=False)
@@ -207,23 +225,28 @@ def _apply(db, change, matched, current, facts, name):
         if seat is None:
             return 'person_left'
         seats.append(seat['id'])
+    if change['kind'] == 'supervise' and change['person_id'] not in {p['person_id'] for p in before[0]['participants']}:
+        return 'person_left'
     supervisor = _named_supervisor(change, matched)
     made = SimpleNamespace(kind=change['kind'], person_id=change.get('person_id'), reason=change.get('reason'),
-                           supervisor_person_id=supervisor)
+                           supervisor_person_id=supervisor, handover=s.DutyHandover.model_validate(change['handover'])
+                           if change.get('handover') else None)
     # Placed by who made the change, when they made it.
     origin = {'source': 'swap' if change['kind'] == 'swap' else 'manual', 'source_run_id': None,
               'source_actor_id': change['actor_id'], 'source_at': change.get('created_at'), 'override_reason': None}
     try:
         after = changed_sessions(db, made, before, seats,
-                                 facts() if change['kind'] in {'replace', 'add', 'move', 'swap'} else None, origin)
+                                 facts() if change['kind'] in {'replace', 'add', 'move', 'swap'} or made.handover else None, origin)
     except Problem as problem:
         if problem.code == 'DUPLICATE_PARTICIPATION':
             return 'person_joined'
+        if problem.code in {'HANDOVER_REQUIRED', 'HANDOVER_INVALID'}:
+            return 'handover_changed' if made.handover else 'handover_open'
         if problem.code != 'SUPERVISOR_SELECTION_INVALID':
             raise
         there = {p['person_id'] for p in before[0]['participants'] if p['id'] not in seats}
         return 'role_changed' if supervisor in there else 'supervisor_left'
-    unnamed = name(change, before, after, current) if name and change['kind'] in {'move', 'swap'} else []
+    unnamed = name(change, before, after, current) if name and change['kind'] in {'move', 'swap', 'supervise'} else []
     if isinstance(unnamed, str):
         return unnamed
     current.update(zip(idents, after))

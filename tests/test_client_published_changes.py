@@ -45,6 +45,16 @@ def test_a_chosen_supervisor_goes_with_the_trainee_and_the_question_is_gone(clie
     assert run(client_modules, body) == ['warn', 'warn', 1]
 
 
+def test_no_gap_is_claimed_before_the_chosen_supervisor_was_checked(client_modules):
+    """The list judged the place while nobody was named, so its answer says nothing about the choice. Where the server does know
+    that a gap stays, it is still said."""
+    waiting = {'status': 'warn', 'fills': False, 'findings': [{'code': 'SUPERVISOR_CHOICE_REQUIRED'}], 'supervision': {
+        'choice_required': True, 'proposal': None, 'choices': [{'supervisor_person_id': 's', 'display_name': 'Sue', 'proposal': {'supervisor_person_id': 's'}}]}}
+    body = f"""(async()=>{{const t=await import({json.dumps((client_modules/'planner_teams.js').as_uri())}),c={json.dumps(waiting)};
+      const before=t.leavesGap(c);m.withSupervisor(c,'s');return [before,c.status,t.leavesGap(c),t.leavesGap({{fills:false}}),t.leavesGap({{fills:true}})];}})()"""
+    assert run(client_modules, 'await ' + body) == [False, 'ok', False, True, False]
+
+
 def staged(client_modules, row, d):
     return run(client_modules, f'm.stagedRow({json.dumps(row)},{d})')
 
@@ -281,6 +291,207 @@ const taken=words([seat('A'),seat('T','A')],[seat('A'),seat('X','A')]);
 assert.match(taken,/Staff T → Staff X/);
 assert.match(taken,/Staff X: supervised by Staff A/);
 assert.doesNotMatch(words([seat('A')],[seat('B')]),/supervised/);
+""")
+
+
+def test_the_approver_reads_who_supervises_somebody_who_stays(client_modules):
+    """A duty that goes to another supervisor changes two things: who has it, and whom the trainee is named to."""
+    from tests.test_client_read_recovery import run as run_with_dom
+    run_with_dom(client_modules, r"""
+const m=await mod('published_changes.js');
+const at={id:'sh-1',start:'2026-10-04T08:00:00Z',end:'2026-10-04T12:00:00Z',location_id:'lo',type_snapshot:{name:'Clinic'}};
+const seat=(person_id,supervisor_person_id=null)=>({person_id,supervisor_person_id});
+const words=(was,now)=>m.changedSessions({sessions:[{before:{...at,participants:was},after:{...at,participants:now}}]},
+  {zone:'UTC',name:id=>'Staff '+id,place:()=>'Room'}).querySelector('li').textContent;
+const both=words([seat('A'),seat('T','A')],[seat('B'),seat('T','B')]);
+assert.match(both,/Staff A → Staff B/);
+assert.match(both,/Staff T: supervised by Staff B, was Staff A/);
+const link=words([seat('A'),seat('B'),seat('T','A')],[seat('A'),seat('B'),seat('T','B')]);
+assert.match(link,/Supervision changed/);
+assert.match(link,/Staff T: supervised by Staff B, was Staff A/);
+assert.match(words([seat('A'),seat('T','A')],[seat('A'),seat('T')]),/Staff T: no named supervisor, was Staff A/);
+assert.doesNotMatch(words([seat('A'),seat('T','A')],[seat('B'),seat('T','A')]),/supervis/);
+// Who leads is part of it too.
+const lead=(id,team_lead)=>({person_id:id,supervisor_person_id:null,team_lead});
+assert.match(words([lead('A',true),lead('B',false)],[lead('C',false),lead('B',true)]),/Team lead: Staff B, was Staff A/);
+assert.match(words([lead('A',true),lead('B',false)],[lead('A',false),lead('B',true)]),/Team lead changed/);
+assert.match(words([lead('A',true),lead('B',false)],[lead('C',false),lead('B',false)]),/Team lead: nobody, was Staff A/);
+assert.doesNotMatch(words([lead('A',true)],[lead('A',true),lead('B',false)]),/lead/i);
+""")
+
+
+SOMEBODY_STAYS = r"""
+const m=await mod('published_changes.js');
+const seat=(id,more={})=>({id:'as-'+id,person_id:id,participation:'staff',supervisor_person_id:null,team_lead:false,start:'2026-10-12T08:00:00Z',end:'2026-10-12T12:00:00Z',...more});
+const duty={id:'sh-1',publication_id:'pub-1',start:'2026-10-12T08:00:00Z',end:'2026-10-12T12:00:00Z',location_id:'lo',service_ids:[],
+  type_snapshot:{name:'Clinic',definition:{requirements:[]}},participants:[seat('A'),seat('B'),seat('T',{participation:'trainee',supervisor_person_id:'A'})]};
+const hooks={zone:'UTC',name:id=>'Staff '+id,place:()=>'Room',sessions:()=>[duty],sources:()=>[],redraw:()=>{},open:()=>{}};
+"""
+
+
+def test_a_change_says_who_supervises_somebody_who_stays(client_modules):
+    from tests.test_client_read_recovery import run as run_with_dom
+    run_with_dom(client_modules, SOMEBODY_STAYS + r"""
+const flat=nodes=>nodes.map(n=>typeof n==='string'?n:n.textContent).join('');
+const words=c=>{const {shown,said}=m.changeWhat({id:'c1',shift_id:'sh-1',status:'draft',...c},hooks,new Map([['sh-1',duty]]));
+  assert.equal(flat(shown),said);  // drawn as said, and each name in its own <bdi>
+  assert.deepEqual(shown.filter(n=>typeof n!=='string').map(n=>[n.tagName,n.textContent]),said.match(/Staff [A-Z]/g).map(name=>['BDI',name]));
+  return said;};
+const handed=id=>({team_lead_person_id:null,supervisors:[{trainee_person_id:'T',supervisor_person_id:id}]});
+assert.equal(words({kind:'supervise',person_id:'T',supervisor_person_id:'B'}),'Staff T · supervised by Staff B');
+assert.match(words({kind:'absence',assignment_id:'as-A',handover:handed('B')}),/^Staff A · absent.* · Staff T: supervised by Staff B$/);
+assert.match(words({kind:'absence',assignment_id:'as-A',handover:handed(null)}),/Staff T: no named supervisor$/);
+assert.doesNotMatch(words({kind:'absence',assignment_id:'as-B'}),/supervis|lead/i);
+""")
+
+
+def test_the_choice_of_a_supervisor_stands_at_the_trainee_and_beside_the_open_point(client_modules):
+    from tests.test_client_read_recovery import run as run_with_dom
+    run_with_dom(client_modules, SOMEBODY_STAYS + r"""
+let changes=[];const sent=[];
+globalThis.fetch=async(url,init)=>{
+  if(String(url).includes('/api/commands')){const asked=JSON.parse(init.body);sent.push(asked.payload);
+    changes=[...changes,{id:'c2',status:'draft',...asked.payload,supervisor_person_id:'B'}];
+    return new Response(JSON.stringify({change:changes.at(-1),changes,workspace:{id:'hidden',revision:3},validation:{},issues:{}}),{status:200,headers:{'content-type':'application/json'}});}
+  return new Response(JSON.stringify({workspace:{id:'hidden',revision:2},changes,urgent_route:{active:false,approver_count:0}}),{status:200,headers:{'content-type':'application/json'}});};
+const open=async()=>{m.forgetChanges('pub-1');m.loadChanges(['pub-1'],()=>{});await settle();
+  const panel=document.createElement('section'),root=document.createElement('div');panel.append(root);main.replaceChildren(panel);
+  m.publishedSession({panel,body:root,close(){},tryClose(){},setHead(){},clean(){}},duty,'pub-1',hooks,person=>{
+    const list=document.createElement('div');for(const p of duty.participants){const b=person?.(p);if(b)list.append(b);}return list;});
+  await settle();return root;};
+const names=root=>root.querySelectorAll('button').map(b=>b.getAttribute('aria-label')||b.textContent);
+const items=async(root,who)=>{root.querySelectorAll('button').find(b=>b.getAttribute('aria-label')===`Change Staff ${who} on this session`).click();await settle();
+  const found=document.body.querySelectorAll('[role="menuitem"]').map(n=>n.textContent);dom.closeMenu?.();document.body.querySelectorAll('[role="menu"]').forEach(n=>n.remove());return found;};
+let root=await open();
+assert.ok(!names(root).some(n=>/Choose who supervises/.test(n)),'nothing is open: '+names(root));
+assert.ok((await items(root,'T')).some(n=>n.includes('Change supervisor…')));
+assert.ok(!(await items(root,'B')).some(n=>n.includes('Change supervisor…')),'only a trainee has a supervisor');
+changes=[{id:'c1',kind:'absence',status:'draft',shift_id:'sh-1',assignment_id:'as-A',
+  must_fix:[{code:'SUPERVISION_PAIRING',severity:'error',shift_id:'sh-1',person_id:'T',message:'A supervisor is needed'}]}];
+root=await open();
+const choose=root.querySelectorAll('button').find(b=>b.textContent.includes('Choose who supervises Staff T…'));
+assert.ok(choose,names(root).join(' | '));
+choose.click();await until(()=>sent.length);
+assert.deepEqual([sent[0].kind,sent[0].person_id,sent[0].shift_id],['supervise','T','sh-1']);
+""")
+
+
+def test_the_names_stay_on_offer_until_the_absence_is_made(client_modules):
+    """Two trainees, one place each: a choice fills in the other one, and both lists keep every name (#5095)."""
+    from tests.test_client_read_recovery import run as run_with_dom
+    run_with_dom(client_modules, SOMEBODY_STAYS + r"""
+const both=['B','C'].map(id=>({person_id:id,display_name:'Staff '+id})),sent=[];
+const trainee=id=>seat(id,{participation:'trainee',supervisor_person_id:'A'});
+const two={...duty,participants:[seat('A'),seat('B'),seat('C'),trainee('T'),trainee('U')]};
+const handover={supervision:['T','U'].map(id=>({person_id:id,display_name:'Staff '+id,choices:both,supervisor_person_id:null})),pairs:[['B','C'],['C','B']]};
+const reply=body=>new Response(JSON.stringify(body),{status:200,headers:{'content-type':'application/json'}});
+globalThis.fetch=async(url,init)=>{
+  if(String(url).includes('/api/commands')){const asked=JSON.parse(init.body);
+    if(asked.kind==='publication.changes.prepare')return reply({workspace:{id:'hidden',revision:2},changes:[],shifts:[two]});
+    sent.push(asked.payload);return reply({change:{id:'c1',status:'draft',...asked.payload,sessions:[]},changes:[],workspace:{id:'hidden',revision:3},validation:{},issues:{}});}
+  if(String(url).includes('fill-options'))return reply({handover,candidates:[],slot:{}});
+  return reply({workspace:null,changes:[],urgent_route:{active:false,approver_count:0}});};
+const panel=document.createElement('section'),root=document.createElement('div');panel.append(root);main.replaceChildren(panel);
+m.publishedSession({panel,body:root,close(){},tryClose(){},setHead(){},clean(){}},two,'pub-1',hooks,person=>{
+  const list=document.createElement('div');for(const p of two.participants){const b=person?.(p);if(b)list.append(b);}return list;});
+await settle();
+root.querySelectorAll('button').find(b=>b.getAttribute('aria-label')==='Change Staff A on this session').click();await settle();
+document.body.querySelectorAll('[role="menuitem"]').find(n=>n.textContent.includes('Mark absent · Sick')).click();
+await until(()=>root.querySelectorAll('select').length===2);
+const offered=()=>root.querySelectorAll('select').map(s=>s.querySelectorAll('option').map(o=>o.value).filter(Boolean));
+const chosen=()=>root.querySelectorAll('select').map(s=>s.value);
+const choose=(at,id)=>{const s=root.querySelectorAll('select')[at];s.value=id;s.dispatchEvent(new Event('change',{bubbles:true}));};
+assert.deepEqual(offered(),[['B','C'],['B','C']]);
+choose(0,'B');assert.deepEqual([offered(),chosen()],[[['B','C'],['B','C']],['B','C']]);
+choose(1,'B');assert.deepEqual([offered(),chosen()],[[['B','C'],['B','C']],['C','B']]);
+assert.ok(root.querySelectorAll('.wk-pick').length===2&&root.querySelectorAll('.wk-pick').every(n=>n.dataset.lookup===''),'choosing is no edit');
+assert.equal(sent.length,0);
+root.querySelectorAll('button').find(b=>b.textContent==='Mark absent').click();await until(()=>sent.length);
+assert.deepEqual(sent[0].handover,{team_lead_person_id:null,supervisors:[{trainee_person_id:'T',supervisor_person_id:'C'},{trainee_person_id:'U',supervisor_person_id:'B'}]});
+""")
+
+
+def test_the_question_who_supervises_opens_also_when_the_page_is_drawn_again_meanwhile(client_modules):
+    """The page replaces an open session panel at each redraw, but never one with a step in it. The question is no news of the list,
+    so nothing is read again for it; refused for another reason, the panel is back with its button."""
+    from tests.test_client_read_recovery import run as run_with_dom
+    run_with_dom(client_modules, SOMEBODY_STAYS + r"""
+let answer,reads=0,draws=0,root;const sent=[];
+const list={workspace:{id:'hidden',revision:2},changes:[{id:'c1',kind:'absence',status:'draft',shift_id:'sh-1',assignment_id:'as-A',
+  must_fix:[{code:'SUPERVISION_PAIRING',severity:'error',shift_id:'sh-1',person_id:'T',message:'A supervisor is needed'}]}],urgent_route:{active:false,approver_count:0}};
+const reply=(status,body)=>new Response(JSON.stringify(body),{status,headers:{'content-type':'application/json'}});
+globalThis.fetch=async(url,init)=>{if(!String(url).includes('/api/commands')){reads++;return reply(200,list);}
+  sent.push(JSON.parse(init.body).payload);answer=hold();return answer.promise;};
+const draw=()=>{const panel=document.createElement('section');root=document.createElement('div');panel.append(root);main.replaceChildren(panel);
+  m.publishedSession({panel,body:root,close(){},tryClose(){},setHead(){},clean(){}},duty,'pub-1',{...hooks,redraw},person=>{
+    const list=document.createElement('div');for(const p of duty.participants){const b=person?.(p);if(b)list.append(b);}return list;});};
+const redraw=()=>{draws++;if(!root.querySelector('.pc-step'))draw();};
+const open=async()=>{draw();await settle();};
+const word=b=>b.getAttribute('aria-label')||b.textContent,find=words=>root.querySelectorAll('button').find(b=>word(b)===words);
+m.loadChanges(['pub-1'],()=>{});await settle();
+const question=()=>reply(409,{error:{code:'SUPERVISOR_CHOICE_REQUIRED',message:'Several people may supervise here.',
+  details:{choices:[{shift_id:'copy',person_id:'T',supervisor_person_ids:['B','C']}]}}});
+const ways={'Choose who supervises Staff T…':async()=>find('Choose who supervises Staff T…').click(),
+  'Change Staff T on this session':async()=>{find('Change Staff T on this session').click();await settle();
+    document.body.querySelectorAll('[role="menuitem"]').find(n=>n.textContent.includes('Change supervisor…')).click();}};
+for(const [from,press] of Object.entries(ways)){
+  await open();let asked=sent.length;await press();await until(()=>sent.length>asked);
+  redraw();const before=[reads,draws];answer.send(question());
+  await until(()=>root.querySelector('select'));
+  assert.deepEqual(root.querySelectorAll('option').map(o=>o.value).filter(Boolean),['B','C']);
+  assert.deepEqual([reads,draws],before,from+': the list did not move on');
+  // Refused because of a rule: the session is back, and the button to press again has the focus.
+  await open();asked=sent.length;await press();await until(()=>sent.length>asked);
+  answer.send(reply(422,{error:{code:'SUPERVISOR_SELECTION_INVALID',message:'Nobody else on this duty may supervise this person'}}));
+  await until(()=>find(from));
+  assert.equal(word(document.activeElement),from);
+  assert.match(document.body.textContent,/Nobody else on this duty may supervise this person/);
+  // Any other conflict is news: the list is read again.
+  await open();asked=sent.length;const held=reads;await press();await until(()=>sent.length>asked);
+  answer.send(reply(409,{error:{code:'CHANGE_IN_REVIEW',message:'Withdraw the submitted change before editing its sessions'}}));
+  await until(()=>reads>held);await until(()=>find(from));
+}
+// Right after Undo the page is still reading: its answer comes between the press and the question.
+const first=list.changes;list.changes=[...first,{id:'c2',kind:'supervise',status:'draft',shift_id:'sh-1',person_id:'T',supervisor_person_id:'B'}];
+m.forgetChanges('pub-1');m.loadChanges(['pub-1'],()=>{});await settle();await open();
+let asked=sent.length;find('Undo: Staff T · supervised by Staff B').click();await until(()=>sent.length>asked);
+list.changes=first;answer.send(reply(200,{...list,validation:{},issues:{}}));
+await until(()=>find('Choose who supervises Staff T…')&&!find('Undo: Staff T · supervised by Staff B'));
+asked=sent.length;await ways['Choose who supervises Staff T…']();await until(()=>sent.length>asked);
+redraw();answer.send(question());await until(()=>root.querySelector('select'));
+""")
+
+
+def test_an_ended_change_of_the_supervisor_says_what_it_was_for(client_modules):
+    from tests.test_client_read_recovery import run as run_with_dom
+    run_with_dom(client_modules, SOMEBODY_STAYS + r"""
+const box=m.endedChanges([{id:'c1',kind:'supervise',status:'withdrawn',shift_id:'sh-1',person_id:'T',supervisor_person_id:'B',
+  sessions:[{id:'sh-1',start:duty.start,end:duty.end,before_person_ids:['A','B','T'],after_person_ids:['A','B','T']}],
+  ended:{code:'supervisor_left',message:'Who was to supervise the trainee is no longer on this session',sessions:[]}}],hooks,()=>{});
+assert.match(box.textContent,/Yours *Staff T · supervised by Staff B/);
+assert.equal(box.querySelector('button').getAttribute('aria-label'),'Take this ended change off the list: Staff T · supervised by Staff B');
+""")
+
+
+def test_the_list_says_when_only_a_supervisor_is_missing(client_modules):
+    from tests.test_client_read_recovery import run as run_with_dom
+    run_with_dom(client_modules, SOMEBODY_STAYS + r"""
+Object.defineProperty(navigator,'onLine',{value:true,configurable:true});
+let changes=[];const opened=[];
+globalThis.fetch=async()=>new Response(JSON.stringify({workspace:{id:'hidden',revision:2},changes,urgent_route:{active:false,approver_count:0}}),{status:200,headers:{'content-type':'application/json'}});
+const problem=code=>({code,severity:'error',shift_id:'sh-1',person_id:'T',message:'Something is missing'});
+const absence=(...codes)=>({id:'c1',kind:'absence',status:'draft',shift_id:'sh-1',assignment_id:'as-A',must_fix:codes.map(problem)});
+const list=async(...now)=>{changes=now;m.forgetChanges('pub-1');m.openChanges('pub-1',{...hooks,open:s=>opened.push(s.id)});await settle();
+  return document.querySelector('.pc-panel');};
+const button=(root,word)=>root.querySelectorAll('button').find(b=>b.textContent.includes(word));
+let shown=await list(absence('SUPERVISION_PAIRING'));
+assert.match(shown.textContent,/Choose a supervisor to send/);
+assert.ok(!button(shown,'Find someone'));
+button(shown,'Choose supervisor').click();assert.deepEqual(opened,['sh-1']);
+shown=await list(absence('SUPERVISION_PAIRING','COVERAGE_GAP'));
+assert.match(shown.textContent,/Fill the open place to send/);assert.ok(button(shown,'Find someone'));
+shown=await list({id:'c2',kind:'supervise',status:'draft',shift_id:'sh-1',person_id:'T',supervisor_person_id:'B'});
+assert.match(shown.textContent,/Supervisor.*Staff T · supervised by Staff B/);
 """)
 
 

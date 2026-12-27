@@ -2145,6 +2145,11 @@ export type DutyAlternation = {
   "priority_groups"?: Array<Conditions>;
 };
 
+export type DutyHandover = {
+  "team_lead_person_id"?: string | null;
+  "supervisors"?: Array<HandoverSupervisor>;
+};
+
 export type DutyRelativeDateNotice = {
   "rule_id": string;
   "name"?: string | null;
@@ -2783,6 +2788,7 @@ export type FillOptionsResult = {
   "slot": Record<string, unknown>;
   "source_fingerprint": string;
   "assignment_stamp"?: string | null;
+  "handover"?: Record<string, unknown> | null;
   "evaluated_at": string;
   "candidates": Array<Record<string, unknown>>;
   "basis": string;
@@ -3299,6 +3305,11 @@ export type HandoverOverlap = {
   "to_type_id": string;
   "to_start": string;
   "minutes": number;
+};
+
+export type HandoverSupervisor = {
+  "trainee_person_id": string;
+  "supervisor_person_id": string | null;
 };
 
 export type HomeExpiringCredentialGroup = {
@@ -5234,7 +5245,7 @@ export type PublicationAudiencePreview = {
 
 export type PublicationChangeInput = {
   "reason": string;
-  "kind": "replace" | "absence" | "move" | "cancel" | "add" | "swap";
+  "kind": "replace" | "absence" | "move" | "cancel" | "add" | "swap" | "supervise";
   "shift_id": string;
   "assignment_id"?: string | null;
   "person_id"?: string | null;
@@ -5243,6 +5254,7 @@ export type PublicationChangeInput = {
   "supervisor_person_id"?: string | null;
   "supervisors"?: Record<string, string>;
   "absence_reason"?: string;
+  "handover"?: DutyHandover | null;
 };
 
 export type PublicationChangeReach = {

@@ -676,6 +676,8 @@ def _primitive_line(entry_id, line, shape, fallback=None):
 def source_policy(binding, destinations):
     """Compatibility metadata supplies identity/shape; only approved destinations supply clinical values."""
     source = deepcopy(binding['source'])
+    if '_lead_count_sources' in binding:
+        source['_lead_count_sources'] = deepcopy(binding['_lead_count_sources'])
     source['_v2_source'] = True
     d = source['definition']
     by_line, personal = {}, {}
@@ -714,6 +716,12 @@ def source_policy(binding, destinations):
         rule['settings'] = {}
         rule['lines'] = [line for _, line in lines]
         d['rule'] = rule
+        if lead_sources := source.get('_lead_count_sources'):
+            source['_lead_count_sources'] = {
+                next((destination['source_line_id'] for destination, _ in destinations
+                      if destination.get('line_id') == line_id), line_id): bounds
+                for line_id, bounds in lead_sources.items()
+            }
         return source
     base_lines = [line for n, line in lines if n == -1]
     entry = CATALOGUE_BY_ID[binding['source_catalogue_id']]

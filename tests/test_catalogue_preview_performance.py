@@ -6,7 +6,7 @@ import hashlib
 import json
 
 import pytest
-from sqlalchemy import event, func, select, text
+from sqlalchemy import func, select, text
 
 from apps.api import models as m, snapshots
 from apps.api.auth import Actor
@@ -17,6 +17,7 @@ from packages.contracts.schemas import Command
 from packages.domain.finding_identity import finding_index
 from packages.domain import finding_causes, validation
 from packages.domain.validation import check_contracts, evaluate
+from . import once_a_minute
 from .clock_support import freeze_clock
 from .test_backend_reads_scale import read_department
 from .test_backend_scale import measure
@@ -183,7 +184,7 @@ def test_phase_batched_inputs_match_fresh_snapshots_and_reduce_catalogue_queries
     def inputs(db, org):
         if phase_inputs and db.get_bind().dialect.name == 'sqlite':
             connection = db.connection()
-            event.listen(connection, 'before_cursor_execute', sql_read)
+            once_a_minute.listen(connection, sql_read)
             replay_connections.append(connection)
         reading.append('shared')
         try:
@@ -245,13 +246,13 @@ def test_phase_batched_inputs_match_fresh_snapshots_and_reduce_catalogue_queries
     monkeypatch.setattr(preview_service, 'domain_snapshot', snapshot)
     monkeypatch.setattr(preview_service, 'evaluate_preview', compare)
     monkeypatch.setattr(snapshots, '_snapshot_inputs', project)
-    event.listen(h.app.state.engine, 'before_cursor_execute', sql_read)
+    once_a_minute.listen(h.app.state.engine, sql_read)
     try:
         result = preview(h, command)
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', sql_read)
+        once_a_minute.remove(h.app.state.engine, sql_read)
         for connection in replay_connections:
-            event.remove(connection, 'before_cursor_execute', sql_read)
+            once_a_minute.remove(connection, sql_read)
     assert len(phase_inputs) == 2 and phase_inputs[0] is not phase_inputs[1]
     if operation == 'archive':
         assert phase_inputs[0]['people'][row['id']]['active'] is True
@@ -524,11 +525,11 @@ def test_credential_withdrawal_reads_assignments_in_batches_at_department_scale(
         if statement.lstrip().upper().startswith('SELECT') and 'FROM shifts JOIN assignments' in statement:
             reads.append(statement)
 
-    event.listen(engine, 'before_cursor_execute', count_sql)
+    once_a_minute.listen(engine, count_sql)
     try:
         result = preview(h, lifecycle_preview_command('eligibility.withdraw', target), role='credentialer')
     finally:
-        event.remove(engine, 'before_cursor_execute', count_sql)
+        once_a_minute.remove(engine, count_sql)
     assert result['draft_impact']['count'] == len(expected)
     assert {row['shift_id'] for row in result['draft_impact']['sessions']} == expected
     assert 0 < len(reads) <= 5

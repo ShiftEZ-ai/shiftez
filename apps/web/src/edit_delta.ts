@@ -261,19 +261,22 @@ export function editedSessions(held:WorkspaceData|undefined,edit:LiveEdit|null|u
 }
 /** The week held with the answer to `editedSessions` put in: the sessions, cover and findings it speaks for are replaced
  *  whole, the rota's outline is the answer's, and the rest stays. It is then what readWindow would read. Null when the
- *  answer is of another revision or other scheduling inputs than the week: that is read whole. */
+ *  answer is of another revision or other scheduling inputs than the week, or a check has ended since the week was read:
+ *  what stays would be of an older check than the outline says. That is read whole. */
 export function applyEditedPart(held:WorkspaceData,edit:LiveEdit,page:WorkspacePartPage):WorkspaceData|null{
   const d=page.detail as unknown as WorkspaceData|null|undefined;
   if(page.part!=='edit'||!d||!page.shift_ids||!page.findings||page.has_more||page.revision!==edit.revision
     ||Number(d.workspace.revision)!==edit.revision||d.workspace.status!=='draft'
     ||d.current_input_revision!==held.current_input_revision||d.current_availability_revision!==held.current_availability_revision)return null;
-  const named=new Set(page.shift_ids),old=held.workspace.validation;
+  const named=new Set(page.shift_ids),old=held.workspace.validation,now=d.workspace.validation;
+  // An edit keeps the last whole check and its fingerprint (planning.py defer_complete_check).
+  if(now?now.scope!=='command_changes'||(now.fingerprint||'')!==(old?.fingerprint||''):old)return null;
   const byId=new Map(held.shifts.filter(s=>!named.has(String(s.id))).map(s=>[String(s.id),s]));
   for(const s of page.items)byId.set(String(s.id),s as unknown as ScheduleSession);
   const touched=(f:Row)=>observations(f).some(o=>{const related=relatedSessions(o);return !related.length||related.some(id=>named.has(id));});
-  const validation=d.workspace.validation?{...d.workspace.validation,
+  const validation=now?{...now,
     findings:[...((old?.findings||[]) as Row[]).filter(f=>!touched(f)),...page.findings],
-    coverage:[...((old?.coverage||[]) as Row[]).filter(c=>!named.has(String(c.shift_id))),...page.coverage]}:d.workspace.validation;
+    coverage:[...((old?.coverage||[]) as Row[]).filter(c=>!named.has(String(c.shift_id))),...page.coverage]}:now;
   return {...d,shifts:orderedSessions(byId),wishes:page.wishes as WorkspaceData['wishes'],workspace:{...d.workspace,validation},partial:true} as WorkspaceData;
 }
 

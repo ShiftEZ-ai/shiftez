@@ -23,18 +23,19 @@ def finding(key, *shifts, **more):
 
 def week(revision=4, **workspace):
     return {'partial': True, 'current_input_revision': 1, 'current_availability_revision': 1, 'wishes': [],
-            'workspace': {'id': 'w', 'status': 'draft', 'revision': revision, **workspace, 'validation': {
+            'workspace': {'id': 'w', 'status': 'draft', 'revision': revision, **workspace, 'validation': {'fingerprint': 'last check',
                 'findings': [finding('a', 'a'), finding('b', 'b'), finding('b-with-a', 'b', 'a'), finding('of-nobody'), finding('c', 'c')],
                 'coverage': [{'shift_id': ident} for ident in 'abc']}},
             'shifts': [session('a', 4), session('b', 5), session('c', 6, double_booking_conflicts=[{'other_shift_id': 'a'}])]}
 
 
 EDIT = {'base_revision': 4, 'revision': 5, 'shift_ids': ['a']}
+AFTER_THE_EDIT = {'scope': 'command_changes', 'fingerprint': 'last check'}
 
 
 def answer(**changed):
     outline = {'current_input_revision': 1, 'current_availability_revision': 1, 'health': {'checked': True},
-               'workspace': {'id': 'w', 'status': 'draft', 'revision': 5, 'name': 'New name', 'validation': {'valid': True}}}
+               'workspace': {'id': 'w', 'status': 'draft', 'revision': 5, 'name': 'New name', 'validation': {'valid': True, **AFTER_THE_EDIT}}}
     return {'part': 'edit', 'revision': 5, 'has_more': False, 'shift_ids': ['a', 'c'], 'items': [session('a', 7)], 'coverage': [{'shift_id': 'a', 'new': True}],
             'findings': [finding('a', 'a', new=True), finding('of-nobody', new=True)], 'wishes': [], 'detail': outline, **changed}
 
@@ -55,6 +56,21 @@ def test_the_sessions_named_are_replaced_and_the_rest_stays(client_modules):
     {'detail': {**answer()['detail'], 'workspace': {**answer()['detail']['workspace'], 'status': 'submitted'}}}])
 def test_an_answer_to_something_else_is_not_put_in(client_modules, changed):
     assert run(client_modules, 'applyEditedPart', week(), EDIT, answer(**changed)) is None
+
+
+@pytest.mark.parametrize('check', [{'scope': 'command_changes', 'fingerprint': 'a newer check'}, {'fingerprint': 'a newer check'}, {'fingerprint': 'last check'}, None])
+def test_a_check_that_ended_since_the_week_was_read_is_never_mixed_with_the_old_one(client_modules, check):
+    """The findings that would stay are the older check's, and the outline would call them the newer one's."""
+    outline = answer()['detail']
+    outline['workspace']['validation'] = check
+    assert run(client_modules, 'applyEditedPart', week(), EDIT, answer(detail=outline)) is None
+
+
+def test_an_edit_of_a_rota_nobody_checked_is_put_in(client_modules):
+    held, outline = week(), answer()['detail']
+    held['workspace']['validation'] = None
+    outline['workspace']['validation'] = {'scope': 'command_changes', 'fingerprint': ''}
+    assert run(client_modules, 'applyEditedPart', held, EDIT, answer(detail=outline))['workspace']['validation']['fingerprint'] == ''
 
 
 def test_a_session_shown_as_overlapping_a_named_one_is_asked_for_too(client_modules):

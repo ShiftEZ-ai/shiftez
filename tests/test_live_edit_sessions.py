@@ -120,6 +120,27 @@ def test_a_planner_of_another_department_reads_and_hears_nothing_of_an_edit(h):
         assert workspace_access.readable_changes(db, actor, [change], live.ROTA_FIELDS) == [{'scope': 'workspace', 'id': rota['id']}]
 
 
+@EVERY_DATABASE
+def test_a_session_of_another_rota_reads_like_one_that_does_not_exist(h):
+    """Of the same department, one that the reader may open and one that they may not. (Other departments and
+    organisations: test_foreign_ids_read_sweep.py.)"""
+    identity(h, 'second', ['coordinator'])
+    rota, shared, private = (h.shift(h.workspace(name))['workspace'] for name in ('Synthetic plan', 'Another plan', 'Private plan'))
+    theirs = [h.detail(row)['shifts'][0]['id'] for row in (shared, private)]
+    with transaction(h.app.state.engine, write=True) as db:
+        set_access(h, db, private['id'], 'private')
+
+    def asked(workspace, session):
+        reply = h.client('second').get(f"/api/workspaces/{workspace}/parts?part=edit&{WEEK}&shift_id={session}")
+        body = reply.json()
+        return reply.status_code, body['error']['code'] if 'error' in body else json.loads(json.dumps(body).replace(session, 'the id'))
+    status, unknown = asked(rota['id'], str(uuid4()))
+    assert status == 200 and unknown['items'] == [] and unknown['shift_ids'] == ['the id']
+    for session in theirs:
+        assert asked(rota['id'], session) == (200, unknown)
+    assert asked(private['id'], theirs[1]) == asked(str(uuid4()), theirs[1]) == (404, 'NOT_FOUND')
+
+
 def named(count, base=4, revision=5):
     rota, result = _workspace_edit_result(base=base, revision=revision)
     result['delta']['shifts'] = [{'id': str(uuid4()), 'participants': [{'person_id': 'synthetic'}]} for _ in range(count - 1)]
@@ -204,6 +225,9 @@ class Week:
                 if any(conflict['other_shift_id'] in ids for conflict in row.get('double_booking_conflicts', ()))}
         assert self.held['workspace']['revision'] == edit['base_revision']
         page = self.h.get('second', f'{self.path}/parts?part=edit&{WEEK}' + ''.join(f'&shift_id={ident}' for ident in sorted(ids)))
+        before, now = (part['workspace']['validation'] or {} for part in (self.held, page['detail']))
+        # What the page asks before it puts the answer in (edit_delta.ts applyEditedPart): the week rests on the same whole check.
+        assert now.get('scope') == 'command_changes' and (now.get('fingerprint') or '') == (before.get('fingerprint') or '')
         spoken = {*page['shift_ids']}
         assert spoken >= ids and page['revision'] == edit['revision']
         self.held = {

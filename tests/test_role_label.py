@@ -1,0 +1,170 @@
+"""The role a duty is shown with comes from rank and skill, whoever placed the person; an issued rota keeps its own (#5418)."""
+import pytest
+from sqlalchemy import event, select
+
+from apps.api import models as m
+from apps.api.db import transaction
+from packages.domain.reports import assignments_csv
+from .conftest import TEST_ZONE
+from .test_todays_lists_stored import WEEKS
+
+both = pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+WINDOW = '?start=2026-10-04&end=2026-10-18'
+
+
+def filled(h, **seat):
+    """Two weeks by hand, nobody's role chosen unless `seat` says so: a trainee, a supervisor and somebody who is neither."""
+    supervisor = h.seed['people'][1]
+    trainee, other = (h.configure('people', {'display_name': name})['record']['id'] for name in ('Synthetic trainee', 'Synthetic colleague'))
+    for person in (trainee, other):
+        h.command('credentialer', 'eligibility.create', {'person_id': person, 'service_id': h.seed['services'][0], 'starts_on': '2020-01-01'})
+        h.command('coordinator', 'membership.create', {'person_id': person, 'category_id': h.seed['category'], 'starts_on': '2020-01-01'})
+    rank = h.configure('categories', {'name': 'Synthetic trainee rank', 'starts_on': '2020-01-01'})['record']
+    member = h.command('coordinator', 'membership.create', {'person_id': trainee, 'category_id': rank['id'], 'starts_on': '2020-01-01'})['record']
+    duty = h.configure('assignment_types', {'name': 'Synthetic supervised duty', 'starts_on': '2020-01-01', 'definition': {
+        'requirements': [{'minimum': 3, 'maximum': 3}], 'maximum_duration_minutes': 960, 'supervision': {
+            'trainee_category_ids': [rank['id']], 'require_pairing': True, 'capability_id': h.seed['supervisor_capability'],
+            'trainees_per_supervisor': None}}})['record']
+    rota = h.workspace('Synthetic two weeks', '2026-10-04', '2026-10-18')
+    for start, end in WEEKS:
+        rota = h.shift(rota, start, end, typ=duty['id'], people=[{'start': start, 'end': end, **row} for row in (
+            {'person_id': supervisor}, {'person_id': other}, {'person_id': trainee, 'supervisor_person_id': supervisor, **seat})])['workspace']
+    return rota, {supervisor: 'supervisor', other: 'staff', trainee: 'trainee'}, member
+
+
+def ends(h, member):
+    h.command('coordinator', 'membership.end', {'ends_on': '2026-10-04', 'reason': 'Synthetic end of training'}, member['id'], member['revision'])
+
+
+def shown(shifts):
+    """What each screen reads: the label, or the stored role where a rota has none."""
+    return [{p['person_id']: p.get('role_on_duty') or p['participation'] for p in shift['participants']} for shift in shifts]
+
+
+def schedule(h, role='coordinator'):
+    return h.get(role, '/api/schedule/sessions' + WINDOW)['shifts']
+
+
+@both
+def test_a_duty_filled_by_hand_shows_the_role_by_rank_and_skill_and_stores_none(h):
+    rota, roles, member = filled(h)
+    now = h.detail(rota)
+    assert shown(now['shifts']) == [roles, roles]
+    assert {p['participation'] for shift in now['shifts'] for p in shift['participants']} == {'staff'}
+    page = h.get('coordinator', f"/api/workspaces/{rota['id']}/parts{WINDOW}&part=shifts")
+    assert shown(page['items']) == [roles, roles]
+    ends(h, member)
+    trainee = next(person for person, role in roles.items() if role == 'trainee')
+    assert shown(h.detail(rota)['shifts']) == [{**roles, trainee: 'staff'}] * 2
+
+
+def test_a_role_that_was_chosen_is_the_one_shown(h):
+    rota, roles, member = filled(h, participation='trainee')
+    ends(h, member)
+    assert shown(h.detail(rota)['shifts']) == [roles, roles]
+
+
+@both
+def test_a_published_rota_keeps_the_roles_it_was_issued_with(h):
+    rota, roles, member = filled(h)
+    published = h.publish(rota)
+    ends(h, member)
+    issued = h.get('coordinator', '/api/publications/' + published['publication_id'])
+    for shifts in (schedule(h), h.detail(rota)['shifts'], issued['snapshot']['shifts']):
+        assert shown(shifts) == [roles, roles]
+    with transaction(h.app.state.engine) as db:
+        rows = list(db.scalars(select(m.Assignment.participation)))
+        assert set(rows) == {'staff'}  # the place itself keeps none
+        [change] = db.scalars(select(m.ChangeSet).where(m.ChangeSet.workspace_id == rota['id']).limit(1))
+        assert 'role_on_duty' not in str(change.before_snapshot) + str(change.after_snapshot)
+        text = assignments_csv(db.get(m.Publication, published['publication_id']).snapshot, published['publication_id'], 1)
+    assert [text.count(f',{role},') for role in ('trainee', 'supervisor')] == [2, 2]
+
+
+def test_a_rota_issued_before_roles_were_kept_shows_the_stored_ones_and_a_change_of_one_duty_tells_nobody_else(h, monkeypatch):
+    from packages.domain import supervision_teams
+    rota, roles, _ = filled(h, participation='trainee')
+    label = supervision_teams.with_duty_ranks
+    with monkeypatch.context() as earlier:
+        earlier.setattr(supervision_teams, 'with_duty_ranks', lambda *args, **options: [
+            {**shift, 'participants': [{key: value for key, value in p.items() if key != 'role_on_duty'} for p in shift['participants']]}
+            for shift in label(*args, **options)])
+        published = h.publish(rota)
+    supervisor, other, trainee = roles
+    stored = {supervisor: 'staff', other: 'staff', trainee: 'trainee'}
+    assert shown(schedule(h)) == [stored, stored]
+    amendment = h.workspace('Synthetic amendment', '2026-10-04', '2026-10-18', base=published['publication_id'])
+    first = h.detail(amendment)['shifts'][0]
+    keep = ('person_id', 'start', 'end', 'participation', 'overtime', 'supervisor_person_id', 'team_lead', 'segments', 'fixed')
+    amendment = h.command('coordinator', 'shift.update', {'workspace_id': amendment['id'], 'shift_id': first['id'],
+        **{key: first[key] for key in ('assignment_type_id', 'location_id', 'service_ids', 'start', 'end', 'attributes')},
+        'participants': [{**{key: p[key] for key in keep}, **({'overtime': True} if p['person_id'] == other else {})}
+                         for p in first['participants']]}, revision=amendment['revision'])['workspace']
+    done = h.publish(amendment)
+    assert shown(schedule(h)) == [roles, roles]  # no mark is lost, and whoever had none has it from now on
+    with transaction(h.app.state.engine) as db:
+        [told] = db.scalars(select(m.Outbox).where(m.Outbox.event_key == 'publication:' + done['publication_id']))
+        assert set(told.payload['person_changes']) == {other}
+
+
+def test_the_label_cannot_be_sent_back(h):
+    rota, roles, _ = filled(h)
+    now = h.detail(rota)
+    shift = now['shifts'][0]
+    people = [{'person_id': p['person_id'], 'start': p['start'], 'end': p['end'], 'role_on_duty': 'trainee'} for p in shift['participants']]
+    h.command('coordinator', 'shift.update', {'workspace_id': rota['id'], 'shift_id': shift['id'], 'participants': people,
+        **{key: shift[key] for key in ('assignment_type_id', 'location_id', 'service_ids', 'start', 'end', 'attributes')}},
+        revision=now['workspace']['revision'], status=422)
+    assert shown(h.detail(rota)['shifts']) == [roles, roles]
+
+
+def test_the_skills_are_one_more_read_for_the_whole_rota(h):
+    from apps.api.services.people import duty_ranks
+    from apps.api.snapshots import workspace_shifts
+    rota, roles, _ = filled(h)
+    seen = []
+
+    def count(connection, cursor, statement, *_):
+        seen.append(statement)
+    with transaction(h.app.state.engine) as db:
+        rows, department = workspace_shifts(db, rota['id']), h.seed['department_id']
+        plain = [{**row, 'type_snapshot': {**row['type_snapshot'], 'definition': {
+            **row['type_snapshot']['definition'], 'supervision': None}}} for row in rows]
+        event.listen(h.app.state.engine, 'before_cursor_execute', count)
+        try:
+            reads = []
+            for shifts in (plain, rows):
+                seen.clear()
+                labelled = duty_ranks(db, department, shifts, TEST_ZONE)
+                reads.append(len(seen))
+        finally:
+            event.remove(h.app.state.engine, 'before_cursor_execute', count)
+    assert reads[1] == reads[0] + 1 and sum('capability_grants' in statement for statement in seen) == 1
+    assert shown(labelled) == [roles, roles]
+
+
+def test_a_label_worked_out_once_for_several_duties_is_the_one_of_each_duty():
+    """Ranks and skills change on some days, also in the night: every duty gets what it would get alone."""
+    from packages.domain.supervision_teams import with_duty_ranks
+    from packages.domain.validation import role_on_duty
+
+    def dated(ident, first, last, **row):
+        return {'id': ident, 'person_id': 'p', 'department_id': 'd', 'starts_on': first, 'ends_on': last, **row}
+    data = {'organisation': {'timezone': TEST_ZONE}, 'types': {'t': {'department_id': 'd'}},
+            'categories': {key: {'id': key, 'name': key, 'starts_on': '2020-01-01', 'ends_on': None} for key in ('first', 'second', 'other')},
+            'capabilities': {'skill': {'id': 'skill', 'starts_on': '2020-01-01', 'ends_on': '2026-10-19'}},
+            'memberships': [dated('a', '2026-10-06', '2026-10-09', category_id='first'), dated('b', '2026-10-09', '2026-10-12', category_id='second'),
+                            dated('c', '2026-10-12', None, category_id='other')],
+            'grants': [dated('g', '2026-10-15', None, capability_id='skill', service_id='s', revoked=False)]}
+    rules = [None] + [{'trainee_category_ids': ranks, 'capability_id': 'skill'} for ranks in (['first', 'second'], ['second'])]
+    shifts = [{'id': f'{day}-{hour}-{n}-{service}', 'workspace_id': 'w', 'assignment_type_id': 't', 'service_ids': [service], 'start': start, 'end': end,
+               'type_snapshot': {'definition': {'supervision': rule}},
+               'participants': [{'id': 'x', 'person_id': 'p', 'participation': 'staff', 'start': start, 'end': end}]}
+              for day in range(4, 22) for hour, start, end in (('day', f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T16:00:00+02:00'),
+                  ('evening', f'2026-10-{day:02}T16:00:00+02:00', f'2026-10-{day + 1:02}T00:00:00+02:00'),
+                  ('night', f'2026-10-{day:02}T20:00:00+02:00', f'2026-10-{day + 1:02}T08:00:00+02:00'))
+              for n, rule in enumerate(rules) for service in ('s', 'u')]
+    together = [shift['participants'][0] for shift in with_duty_ranks(data, shifts)]
+    assert [p['role_on_duty'] for p in together] == [role_on_duty(data, shift, shift['participants'][0]) for shift in shifts]
+    assert [p['rank'] for p in together] == [with_duty_ranks(data, [shift])[0]['participants'][0]['rank'] for shift in shifts]
+    assert {p['role_on_duty'] for p in together} == {'staff', 'trainee', 'supervisor'}

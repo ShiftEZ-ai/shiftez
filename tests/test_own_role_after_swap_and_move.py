@@ -13,9 +13,8 @@ from apps.api.services import published_changes, supervisor_options, swaps
 from apps.api.services.issues import issue_key
 from packages.domain import validation
 from packages.domain.participation import replaced_participants
-from packages.domain.supervision_teams import shown_role
 from .governance_support import identity, transition
-from .test_added_person_has_own_role import booked, codes
+from .test_added_person_has_own_role import booked, codes, own_places
 from .test_reason_stays_with_its_person import FIRST, SECOND, issued, manual_swaps, rota, send, undo  # noqa: F401
 from .test_resolve_issues import issues, preview, resolve
 from .unit_seed import fast_publish, fast_shift, fast_workspace
@@ -71,9 +70,9 @@ class Department:
             return list(rows.values())
 
     def shown(self, workspace):
-        """The same with the role that the coordinator reads: where nobody chose one, "staff" is stored."""
-        return [{self.names[p['person_id']]: (shown_role(p), self.names[p['supervisor_person_id']], p['overtime'])
-                 for p in duty['participants']} for duty in sorted(self.h.detail(workspace)['shifts'], key=lambda duty: duty['start'])]
+        """The same with the role that people read and the check counts: where nobody chose one, "staff" is stored."""
+        return [{self.names[person]: (p['participation'], self.names[p['supervisor_person_id']], p['overtime'])
+                 for person, p in duty.items()} for duty in own_places(self.h, workspace)]
 
     # The three ways to swap; each returns the workspace that holds it and its check.
     def in_the_list(self, gives='T', takes='P', status=200, revision=None, **more):

@@ -570,7 +570,7 @@ def test_previous_handover_checks_and_proposals_are_stale():
     cp = {'generation_engine': 'cp_sat', 'compiler_version': current['compiler']}
     assert application_recheckable(cp, {'algorithm_version': current['compiler']})
     for compiler in ('cp-sat-56', 'cp-sat-57', 'cp-sat-58', 'cp-sat-59', 'cp-sat-60', 'cp-sat-61', 'cp-sat-62', 'cp-sat-63', 'cp-sat-64',
-                     'cp-sat-69', 'cp-sat-73', 'cp-sat-74', 'cp-sat-90', 'cp-sat-91', 'cp-sat-92', 'cp-sat-93', 'cp-sat-94', 'cp-sat-95', 'cp-sat-96', 'cp-sat-97', 'cp-sat-98'):
+                     'cp-sat-69', 'cp-sat-73', 'cp-sat-74', 'cp-sat-90', 'cp-sat-91', 'cp-sat-92', 'cp-sat-93', 'cp-sat-94', 'cp-sat-95', 'cp-sat-96', 'cp-sat-97', 'cp-sat-98', 'cp-sat-99'):
         assert not application_recheckable({'generation_engine': 'cp_sat', 'compiler_version': compiler},
                                            {'algorithm_version': compiler})
         assert not application_recheckable({**cp, 'compiler_version': compiler}, {'algorithm_version': current['compiler']})
@@ -606,7 +606,7 @@ def test_pre_handover_validation_cannot_certify_an_unchanged_rota(h):
 @pytest.mark.parametrize('previous', ['bounded-greedy-49', 'cp-sat-60', 'bounded-greedy-50', 'cp-sat-61',
                                       'bounded-greedy-51', 'cp-sat-62', 'bounded-greedy-52', 'cp-sat-63', 'cp-sat-64',
                                       'bounded-greedy-53', 'cp-sat-69', 'cp-sat-73', 'cp-sat-74',
-                                      'bounded-greedy-70', 'bounded-greedy-71', 'bounded-greedy-72', 'bounded-greedy-73', 'bounded-greedy-74', 'bounded-greedy-75', 'bounded-greedy-76', 'bounded-greedy-77', 'bounded-greedy-78', 'cp-sat-90', 'cp-sat-91', 'cp-sat-92', 'cp-sat-93', 'cp-sat-94', 'cp-sat-95', 'cp-sat-96', 'cp-sat-97', 'cp-sat-98'])
+                                      'bounded-greedy-70', 'bounded-greedy-71', 'bounded-greedy-72', 'bounded-greedy-73', 'bounded-greedy-74', 'bounded-greedy-75', 'bounded-greedy-76', 'bounded-greedy-77', 'bounded-greedy-78', 'cp-sat-90', 'cp-sat-91', 'cp-sat-92', 'cp-sat-93', 'cp-sat-94', 'cp-sat-95', 'cp-sat-96', 'cp-sat-97', 'cp-sat-98', 'cp-sat-99'])
 def test_pre_handover_job_cannot_be_applied(h, previous):
     assert_stale_job_refused(h, previous)
 

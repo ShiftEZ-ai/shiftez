@@ -5,7 +5,7 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.domain.supervision_teams import shown_role
-from .test_added_person_has_own_role import booked
+from .test_added_person_has_own_role import booked, own_places
 from .test_reason_stays_with_its_person import FIRST, SECOND, issued, manual_swaps, rota, send  # noqa: F401
 from .unit_seed import fast_publish, fast_shift, fast_workspace
 
@@ -57,3 +57,5 @@ def test_one_after_the_other_both_have_their_own_role_after_publication(rota, wa
               for duty in (first, second)]
     assert shown == [{colleague: ('staff', None, False), supervisor: ('supervisor', None, False)},
                      {trainee: ('trainee', supervisor, False), supervisor: ('supervisor', None, False)}]
+    assert shown == [{person: (p['participation'], p['supervisor_person_id'], p['overtime']) for person, p in duty.items()}
+                     for duty in own_places(h, candidate)]

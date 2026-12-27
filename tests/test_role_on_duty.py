@@ -297,7 +297,7 @@ def test_a_rank_that_begins_ends_or_becomes_another_is_read_on_the_day_whoever_p
 @contextmanager
 def before_the_update(patch, check_number=99):
     """The last builds that took the stored role as the answer, with their own numbers."""
-    with numbered(patch, f'manual-core-{check_number}', f'cp-sat-{check_number - 1}', f'bounded-greedy-{check_number - 21}') as earlier:
+    with numbered(patch, f'manual-core-{check_number}', {98: 'cp-sat-97', 99: 'cp-sat-99'}[check_number], f'bounded-greedy-{check_number - 21}') as earlier:
         for module in (validation, supervision_teams):
             earlier.setattr(module, 'chosen_role', lambda p: None if p['participation'] == 'staff' else p['participation'])
         yield

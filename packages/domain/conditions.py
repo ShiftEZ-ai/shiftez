@@ -2161,46 +2161,69 @@ def own_hours(data, policy, person_id, shift, a, b, *, rotation_at=None, exact=N
     """The hours [(from, to)] of a duty at which a limit gives the number, where one rule replaces another: those it names,
     without those of a rule that replaces it. Whose department or rota the duty belongs to makes no difference.
 
-    A date, a weekday, a time of day and what a person is begin and end at their own moment, also inside a night. Only the
-    limit that is replaced and replaces none (not `exact`) reads its own weekdays and times as anywhere else: a duty that
-    touches them. `whole`: some of these hours stand for the duty, on its side of a midnight at which a rule begins or ends."""
-    v, scope, zone = _val(), policy['definition']['scope'], data['organisation']['timezone']
-    cache = data.get('_line_index_cache')
-    known = cache.setdefault('own_hours', {}) if cache is not None else {}
-    entry = known.get(id(scope))
-    if entry is None or entry[0] is not scope:
-        rest = unreplaced(scope)
-        clock = {key: scope[key] for key in _CLOCK_KEYS if scope.get(key) is not None}
-        entry = (scope, rest, {key: value for key, value in rest.items() if key not in _CLOCK_KEYS},
-                 None if v.every_day_all_day(clock) else clock)
-        if len(known) < _SCOPE_CACHE_LIMIT:
-            known[id(scope)] = entry
-    _, rest, any_time, clock = entry
+    A date, a weekday, a time of day and what a person is begin and end at their own moment, also inside a night. Only a
+    limit that is replaced and replaces none (not `exact`) reads a duty as it does alone: whole, once it holds for some of it.
+    `whole`: some of these hours stand for the duty, on its side of a midnight at which a rule begins or ends."""
+    v, scope = _val(), policy['definition']['scope']
+    rest, clock = _any_time(data, scope)
     by = replacing_rules(data, scope)
     if exact is None:
-        exact = '_counted_scope' in policy and policy['_counted_scope'] != without_level(rest, OWN_LINE)
+        exact = '_counted_scope' in policy and policy['_counted_scope'] != without_level(unreplaced(scope), OWN_LINE)
     named = sorted(v.scope_intervals(data, clock, person_id, a, b)) if exact and clock else [(a, b)]
     if not named:
         return []
-    scope = any_time if exact else rest
-
-    def matches(lo, hi):
-        return v.within_dates(policy, lo, hi, zone) and (
-            scope_applies(data, scope, person_id, shift, lo, hi) if rotation_at is None
-            else scope_matches_throughout(data, scope, person_id, shift, lo, hi, rotation_at=rotation_at))
-    points = _own_points(data, policy, rest, person_id, a, b)
-    hours = [(max(lo, x), min(hi, y)) for lo, hi in zip(points, [*points[1:], b]) if matches(lo, hi)
-             for x, y in named if x < hi and lo < y]
+    parts = _in_force(data, policy, rest, person_id, shift, a, b, rotation_at) if exact or rotation_at is None else []
+    if exact:
+        hours = [(max(lo, x), min(hi, y)) for lo, hi in parts for x, y in named if x < hi and lo < y]
+    elif rotation_at is None:
+        hours = named if any(not clock or v.scope_intervals(data, clock, person_id, lo, hi) for lo, hi in parts) else []
+    else:  # a maximum of a period, as `quota_contribution` reads it
+        hours = named if any(scope_matches_throughout(data, unreplaced(scope), person_id, shift, a, b, rotation_at=rotation_at, at_start=reading)
+                             for reading in ((NOTHING,) if policy.get('_throughout') else (PERSON, NOTHING))) else []
     for other in by:
         if not hours:
             break
         for lo, hi in own_hours(data, other, person_id, shift, a, b, rotation_at=rotation_at, exact=True):
             hours = [part for x, y in hours for part in ((x, min(y, lo)), (max(x, hi), y)) if part[0] < part[1]]
     if whole and hours and hours != [(a, b)]:
-        points = sorted({*points, *(point for other in by for point in _own_points(
-            data, other, other['definition']['scope'], person_id, a, b, replaced=True))})
-        return [(lo, hi) for lo, hi in zip(points, [*points[1:], b]) if any(x < hi and lo < y for x, y in hours)]
+        edges, rules = {a, b}, [policy]
+        while rules:
+            rule = rules.pop()
+            scope = rule['definition']['scope']
+            edges.update(edge for part in _in_force(data, rule, _any_time(data, scope)[0], person_id, shift, a, b, rotation_at) for edge in part)
+            rules.extend(replacing_rules(data, scope))
+        points = sorted(edges)
+        return [(lo, hi) for lo, hi in zip(points, points[1:]) if any(x < hi and lo < y for x, y in hours)]
     return hours
+
+
+def _any_time(data, scope):
+    """(the scope without the rules that replace it and without its days and hours, those days and hours or None)."""
+    cache = data.get('_line_index_cache')
+    known = cache.setdefault('own_hours', {}) if cache is not None else {}
+    entry = known.get(id(scope))
+    if entry is None or entry[0] is not scope:
+        clock = {key: scope[key] for key in _CLOCK_KEYS if scope.get(key) is not None}
+        entry = scope, {key: value for key, value in unreplaced(scope).items() if key not in _CLOCK_KEYS}, None if _val().every_day_all_day(clock) else clock
+        if len(known) < _SCOPE_CACHE_LIMIT:
+            known[id(scope)] = entry
+    return entry[1:]
+
+
+def _in_force(data, policy, scope, person_id, shift, a, b, rotation_at):
+    """The parts [from, to) of a duty in which this limit is in force for the person, whatever its days and hours (`_any_time`).
+    A duty is cut only where that begins or ends: a change of the person that the limit does not ask for is no edge."""
+    zone, parts = data['organisation']['timezone'], []
+    points = sorted({*_condition_points(data, scope.get('conditions'), person_id, a, b),
+                     *(day for field in ('starts_on', 'ends_on') if policy.get(field) and a < (day := local_midnight(str(policy[field]), zone)) < b)})
+    for lo, hi in zip(points, [*points[1:], b]):
+        if _val().within_dates(policy, lo, hi, zone) and (
+                scope_applies(data, scope, person_id, shift, lo, hi) if rotation_at is None
+                else scope_matches_throughout(data, scope, person_id, shift, lo, hi, rotation_at=rotation_at)):
+            if parts and parts[-1][1] == lo:
+                lo = parts.pop()[0]
+            parts.append((lo, hi))
+    return parts
 
 
 def unreplaced(scope):
@@ -2218,17 +2241,6 @@ def replacing_rules(data, scope):
     by = {value for line in (scope.get('conditions') or {}).get('conditions', ()) if line.get('field') == OVERRIDDEN
           for value in absolute_values(line) or ()}
     return [copy for _, copy in replacers(data, sorted(by))] if by else []
-
-
-def _own_points(data, policy, scope, person_id, a, b, replaced=False):
-    """The start of a duty and each midnight inside it at which this limit or a fact of the person begins or ends
-    (`replaced`: also one that replaces it)."""
-    zone, tree = data['organisation']['timezone'], unreplaced(scope).get('conditions')
-    points = {*_condition_points(data, tree, person_id, a, b),
-              *(day for field in ('starts_on', 'ends_on') if policy.get(field) and a < (day := local_midnight(str(policy[field]), zone)) < b)}
-    for other in replacing_rules(data, scope) if replaced else ():
-        points.update(_own_points(data, other, other['definition']['scope'], person_id, a, b, replaced=True))
-    return sorted(points)
 
 
 def change_points(data, person_id, a, b):

@@ -12,7 +12,7 @@ from collections import Counter
 
 from ortools import __version__ as solver_version
 
-from .conditions import active_rules, counting_views
+from .conditions import active_rules, counting_views, read_beside
 from .score import rule_copy_key, schedule_score
 from .validation import evaluate
 from .solver_control import SolverControl
@@ -65,7 +65,7 @@ def _retained_rules(data, retirement_cutoff):
             if lines and all(line_validity(projected, line, cutoff)['effective'] == 'ended' for line in lines):
                 continue
         retained.append(policy)
-    return retained
+    return read_beside(retained, data)
 
 
 def _expanded_copies(data, retirement_cutoff=None):

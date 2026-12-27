@@ -1471,8 +1471,28 @@ def _lines_count_together(copies, changes):
                 first = min(a for a, _ in spans) if all(a for a, _ in spans) else None
                 last = max(b for _, b in spans) if all(b for _, b in spans) else None
                 rule = {**rule, 'starts_on': first, 'ends_on': last}
-            together[id(copy)] = {**copy, '_counted_scope': counted, '_lines_together': True, 'definition': {**d, 'rule': rule}}
+            alone = copy.get('_lines_together')
+            if not isinstance(alone, dict):  # else already read beside the others
+                alone = {'counted': '_counted_scope' in copy, 'dates': [d['rule'].get('starts_on'), d['rule'].get('ends_on')]}
+            together[id(copy)] = {**copy, '_counted_scope': counted, '_lines_together': alone, 'definition': {**d, 'rule': rule}}
     return [together.get(id(copy), copy) for copy in copies]
+
+
+def read_alone(copy):
+    """A line as it reads without the other lines of its rule: what `_lines_count_together` made of it depends on them."""
+    if not isinstance(alone := copy.get('_lines_together'), dict):
+        return copy
+    copy = {key: value for key, value in copy.items() if key != '_lines_together' and (alone['counted'] or key != '_counted_scope')}
+    if copy['definition']['rule']['kind'] != 'block_quota':
+        return copy
+    starts_on, ends_on = alone['dates']
+    rule = {**copy['definition']['rule'], 'starts_on': starts_on, 'ends_on': ends_on}
+    return {**copy, 'definition': {**copy['definition'], 'rule': rule}}
+
+
+def read_beside(copies, context):
+    """The copies that are left of some rules, as they read without the lines that are gone."""
+    return _lines_count_together([read_alone(copy) for copy in copies], _changes_on_a_date(context))
 
 
 def _changes_on_a_date(context):

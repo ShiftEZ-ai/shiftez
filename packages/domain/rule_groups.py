@@ -851,6 +851,10 @@ def expanded_copies(copies, id_map=None, week_start=0, select=None):
         hi = max(c['definition']['rule']['ends_on'] for c in quotas)
         workspace = {'department_id': quotas[0].get('department_id'), 'starts_on': lo, 'ends_on': hi}
         quotas = applicable_policies({'workspace': workspace, 'organisation': {'week_start': week_start}, 'policies': quotas})
+        # A line beside others may count periods in which it never holds: those say nothing.
+        quotas = [c for c in quotas if not c.get('_lines_together')
+                  or str(c.get('starts_on') or '') < c['definition']['rule']['ends_on']
+                  and c['definition']['rule']['starts_on'] < str(c.get('ends_on') or '9999-12-31')]
     spans = {}
     for c in [c for c in copies if c['definition']['rule']['kind'] != 'block_quota'] + quotas:
         d = c['definition']

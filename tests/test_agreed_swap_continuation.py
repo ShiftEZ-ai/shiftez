@@ -947,7 +947,8 @@ def trainees_agreed_swap(h, *, rank='trainee_category'):  # noqa: F811
     audience_ready(h)
 
     def another_supervisor():
-        latest = change_published_by_a_person(h, publication, seats[old], assignment_id=seats[old], person_id=new)
+        latest = change_published_by_a_person(h, publication, seats[old], assignment_id=seats[old], person_id=new, handover={
+            'supervisors': [{'trainee_person_id': trainee, 'supervisor_person_id': new}]})
         assert supervisors(h, latest) == {new: None, trainee: new}
     return row, another_supervisor, new, taker
 

@@ -104,7 +104,7 @@ def test_the_broader_line_named_in_the_panel_is_marked_under_also_counts(browser
     context, page, errors = opened(browser, live_server, 'coordinator', f"rules/workload_limit/{lines[1]['id']}")
     try:
         expect(page.locator('.rc-line-panel .rc-relation')).to_contain_text('line 3')
-        expect(page.get_by_role('button', name='Line 3: open', exact=True)).to_have_class(re.compile('is-pointed'))
+        expect(page.get_by_role('button', name=re.compile('^Line 3, .*: open$'))).to_have_class(re.compile('is-pointed'))
         page.get_by_role('button', name='Close panel', exact=True).click()
         expect(page.locator('.is-pointed')).to_have_count(0)
         assert errors == []
@@ -159,7 +159,7 @@ def test_safety_lines_that_all_apply_are_named_and_opened(browser, live_server, 
         expect(bar).to_contain_text('1 cannot be met with the eligible pool')
         bar.get_by_role('button', name='Show these lines', exact=True).click()
         expect(page.locator('.wr-card')).to_have_count(1)
-        card.get_by_role('button', name='Open line 2', exact=True).click()
+        card.get_by_role('button', name=re.compile('^Open line 2: ')).click()
         expect(page.locator('.rc-line-panel')).to_contain_text('Line 2 of 2')
         assert errors == []
     finally:
@@ -193,6 +193,31 @@ def test_a_line_names_the_line_it_overrides_by_the_number_shown_on_it_beside_a_c
         numbered(4).locator('.wr-num').click()
         expect(panel).to_contain_text('Line 4 of 4')
         expect(panel.locator('.rc-relation')).to_contain_text('Overrides line 3')
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_beside_an_open_panel_a_line_with_dates_and_marks_is_two_rows(browser, live_server, h):
+    """At 1440 pixels with "Which rule applies?" open, the marks of a line stand beside its dates and not below them."""
+    flag(h, legacy=False)
+    tagged = at('tags', tag_people(h, 'evening_course', h.seed['people'][1:3]))
+    lines = [cap(6), cap(4, who=tagged, starts_on='2090-03-01', ends_on='2090-03-15')]
+    v2_rule(h, 'workload_limit', lines)
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules/workload_limit')
+    try:
+        expect(page.get_by_label('Person', exact=True)).to_be_visible()
+        row = shown_line(page, lines[1])
+        expect(row.locator('.wr-marks')).to_contain_text('Mandatory')
+        expect(row.locator('.wr-marks')).to_contain_text('Starts later')
+        box = row.evaluate("""card => {const of = s => card.querySelector(s).getBoundingClientRect();
+            const [num, who, dates, marks, no] = ['.wr-num', '.wr-who', '.wr-says>small', '.wr-marks', '.wr-no'].map(of);
+            return {first: Math.max(num.bottom, who.bottom, no.bottom), dates: [dates.top, dates.bottom, dates.right],
+                    marks: [marks.top, marks.bottom, marks.left], top: num.top, whoTop: who.top, whoBottom: who.bottom};}""")
+        assert box['whoTop'] < box['top'] + 24 and box['top'] < box['whoBottom'], box  # who stands beside the number
+        assert box['dates'][0] >= box['first'] - 1 and box['marks'][0] >= box['first'] - 1, box
+        assert box['marks'][0] < box['dates'][1] and box['dates'][0] < box['marks'][1], box  # one row
+        assert box['dates'][2] <= box['marks'][2], box
         assert errors == []
     finally:
         context.close()

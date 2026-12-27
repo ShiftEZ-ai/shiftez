@@ -6,7 +6,7 @@ from datetime import date
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import event, null, select, update
+from sqlalchemy import null, select, update
 
 from apps.api import models as m
 from tests.test_approval_completeness import JOB_BLOB_LOAD, assert_projection_cost
@@ -19,6 +19,7 @@ from packages.domain.generation import ALGORITHM_VERSION
 from packages.domain.rota_summary import requirement_references, repair_counts
 from packages.domain.rule_lines import line_validity
 from packages.domain.solver_rules import COMPILER_VERSION
+from . import once_a_minute
 from .unit_seed import synthetic_additions
 
 
@@ -311,12 +312,12 @@ def test_home_and_job_history_use_metadata_only_and_share_currency(h):
     statements = []
     def capture(_conn, _cursor, sql, *_args):
         statements.append(sql)
-    event.listen(h.app.state.engine, 'before_cursor_execute', capture)
+    once_a_minute.listen(h.app.state.engine, capture)
     try:
         history = h.get('coordinator', '/api/jobs?workspace_id=' + w['id'])['jobs']
         strip = h.get('coordinator', '/api/home/rotas?start=2026-10-01&end=2026-11-01')
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', capture)
+        once_a_minute.remove(h.app.state.engine, capture)
     job_reads = [sql for sql in statements if 'FROM jobs' in sql]
     # History uses the stamp aggregate plus one batched metadata read; proposals and in-flight validation share the rest.
     assert_projection_cost(job_reads)
@@ -453,7 +454,7 @@ def test_home_proposals_are_batched_over_visible_drafts(h):
     def capture(_conn, _cursor, sql, *_args):
         if 'FROM jobs' in sql:
             statements.append(sql)
-    event.listen(h.app.state.engine, 'before_cursor_execute', capture)
+    once_a_minute.listen(h.app.state.engine, capture)
     try:
         with transaction(h.app.state.engine) as db:
             rows = list(db.scalars(select(m.Workspace).where(m.Workspace.id.in_([w['id'] for w in workspaces]))))
@@ -461,7 +462,7 @@ def test_home_proposals_are_batched_over_visible_drafts(h):
             found = proposals(db, actor, rows)
             assert len(found) == 3
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', capture)
+        once_a_minute.remove(h.app.state.engine, capture)
     assert_projection_cost(statements)
     assert len(statements) == 1 and not (JOB_BLOB_LOAD.search(statements[0]) or re.search(r'jobs\.input_snapshot\b', statements[0]))
 

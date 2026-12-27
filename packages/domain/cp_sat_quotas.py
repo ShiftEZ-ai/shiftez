@@ -6,8 +6,8 @@ from fractions import Fraction
 
 from .assignment_override import limit_excuse
 from .quota_capacity import DutyCapacity
-from .conditions import reported_rule_id
-from .quotas import (QUOTA_DEVIATION_CODES, evaluate_quotas, membership_overlaps, period_bounds, quota_contribution,
+from .conditions import both_readings, reported_rule_id
+from .quotas import (QUOTA_DEVIATION_CODES, evaluate_quotas, membership_overlaps, period_bounds, quota_contribution, adds_to_count,
                      quota_loss_terms, quota_window_amount)
 from .fairness import quota_target_key
 from .recurrence import active_absence_closure_policies, counts_in_workload_targets, inactive
@@ -37,7 +37,7 @@ def blocking_unresolved(findings, selected_intervals):
 def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, leads=None, score_items=None, score_strengths=None, target_group=None,
                strict_minima=None, diagnostic_domains=None, staffing_targets=None, staffing_demand=None,
                structural_shortfalls=None, candidates=None):
-    from .cp_sat import kept
+    from .cp_sat import kept, kept_last, last_worked
     # Targets, rotation proration, overrides, subjects and context checks stay in
     # the reporting evaluator, including the canonical planning-population audience.
     # Empty work reveals targets without trial schedules.
@@ -97,11 +97,16 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                     closed_const = model.new_constant(1)
                 closed_by_person[participant['person_id']].append(
                     (shift, participant, aware(participant['start']), aware(participant['end']), closed_const))
+    readings, limits = {}, []
     for row in report['rows']:
+        if row.get('amount') is not None and (policy := row.pop('_evaluation_policy', None)) is not None:
+            # One for everybody a limit takes: what is worked out for it is kept by it.
+            read = readings.get(id(policy)) or readings.setdefault(id(policy), list(both_readings([policy])))
+            limits.extend((row, policy) for policy in read)
+    for row, policy in limits:
         check()
-        if row.get('status') == 'unresolved' or row.get('amount') is None or '_evaluation_policy' not in row:
+        if row.get('status') == 'unresolved':
             continue
-        policy = row.pop('_evaluation_policy')
         rule, scope = policy['definition']['rule'], policy['definition']['scope']
         pid = row['person_id']
         scored = score_items is not None and (row['severity'] == 'advisory' or row['comparison'] == 'target')
@@ -119,6 +124,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             and membership_overlaps(m, row['starts_on'], row['ends_on'])
             and (not category_scope_ids(scope) or m['category_id'] in category_scope_ids(scope))]
         terms, intervals, priority_terms, session_ids = [], [], [], set()
+        turns = '_others' in policy or '_beside' in policy
         context_terms = []
         weekends, kept_weekends = defaultdict(list), []
         context_hours = []
@@ -128,7 +134,9 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                            and row['severity'] == 'mandatory'
                            and row['amount'] > 0
                            and any(overlaps(a, b, lo, hi) for lo, hi in selected_intervals))
-        own, others = [] if '_counted_scope' in policy else None, []  # its own duties, where this maximum and another replace each other
+        # Its own duties and those of the others, where this maximum and another replace or follow each other, and when they
+        # end. `decides`: those of its own by which it holds: not the ones a looser number for a clinic would speak for alone.
+        own, elsewhere, decides = [] if '_counted_scope' in policy else None, [], []
         potential_by_session = {}
         potential_hours = Fraction(0)
         potential_weekends = 0
@@ -162,7 +170,19 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                 continue
             definition, metric = shift['type_snapshot']['definition'], row['metric']
             if own is not None:
-                (own if contribution['decides'] else others).append(x)
+                mine = contribution['decides']()
+                if not turns:
+                    (own if mine else elsewhere).append((x, None))
+                elif adds_to_count(metric, contribution):  # a night can be work of both, each until its own end
+                    for rows, end in zip((own, elsewhere), contribution['last']):
+                        if end:
+                            rows.append((x, end))
+                if mine and (not turns or adds_to_count(metric, contribution)):
+                    decides.append(x)
+                if '_beside' in policy:
+                    if not contribution['alone']:
+                        continue  # it does not count this, though it can be the last work of all
+                    contribution = {**contribution, **contribution['alone']}
             can_add_credit = needs_staff and not isinstance(x, int) and x.domain.max() > x.domain.min()
             if metric != 'weekends' or contribution['weekends']:
                 session_ids.add(shift['id'])
@@ -198,6 +218,8 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                     context_terms.append(weight)
                 if target_group:
                     priority_terms.append((weight, x, [((shift['id'], pid), x)]))
+        if '_beside' in policy and own and len(own) >= len(decides) and not any(end > min(end for _, end in own) for _, end in elsewhere):
+            continue  # its last work is always the last one: the limit for all of the work says it already
         for covered in weekends.values():
             worked = model.new_bool_var('quota_weekend_worked')
             model.add_max_equality(worked, [x for _, x in covered])
@@ -227,18 +249,35 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                     context_hours.append((lo, hi))
                 if target_group:
                     priority_terms.append((weight, present, [(key, x) for x, key in covering]))
-        if own is not None and not own:
+        if own is not None and not decides:
             if scored:
                 score_items.append((score_weight, 0, 1))
                 if score_strengths is not None:
                     score_strengths.append(score_strength)
             continue
-        if own and not others:
+        if decides and not elsewhere and len(decides) == len(own):
             own = None  # nothing here is another maximum's: it holds whatever is worked
         holds = None
+        # Kept work that is over this number as it stands is no reason to refuse the rest.
+        stands = own is not None and kept(decides) and ('_others' not in policy or kept_last(own, elsewhere))
         if own is not None:
             holds = model.new_bool_var('quota_has_own_duty')
-            model.add_max_equality(holds, own)
+            last = last_worked(model, own, elsewhere) if turns else []
+            if '_others' not in policy:
+                model.add_max_equality(holds, decides)
+            elif len(decides) == len(own):
+                model.add_max_equality(holds, last or [0])
+            else:
+                its_last, some = model.new_bool_var('quota_last_duty'), model.new_bool_var('quota_deciding_duty')
+                model.add_max_equality(its_last, last or [0])
+                model.add_max_equality(some, decides)
+                model.add_min_equality(holds, [its_last, some])
+            if '_beside' in policy and row['severity'] != 'mandatory' and last:
+                # An advice over in all of the work is not over a second time in its own.
+                alone, whole = model.new_bool_var('own_work_only'), model.new_bool_var('all_work')
+                model.add_max_equality(whole, last)
+                model.add_min_equality(alone, [holds, whole.Not()])
+                holds = alone
         scale = math.lcm(target.denominator, *(weight.denominator for weight, _ in terms))
         maximum = sum(int(weight * scale) for weight, _ in terms)
         # Explicit numerical bounds, never silently round unsupported precision.
@@ -289,12 +328,12 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             # that fact for reporting, while keeping the maximum binding for
             # any new contribution from the editable sessions, also where only
             # a new duty makes this limit hold.
-            bound = max(upper, context_actual) if row['comparison'] == 'maximum' and (own is None or kept(own)) else upper
+            bound = max(upper, context_actual) if row['comparison'] == 'maximum' and (own is None or stands) else upper
             name = policy_name(policy, data=data, row=row, person_ids=[pid], session_ids=session_ids)
             constraint = model.add(actual >= lower if row['comparison'] == 'minimum' else actual <= bound).with_name(name)
             if holds is not None:
                 constraint.only_enforce_if(holds)
-            if row['comparison'] == 'maximum' and (own is None or kept(own)) and len(kept_weekends) * scale > upper:
+            if row['comparison'] == 'maximum' and (own is None or stands) and len(kept_weekends) * scale > upper:
                 # Kept work alone is over this limit, which stays as it is (cp_sat.keep_no_worse). A second duty on a
                 # weekend worked already adds no weekend, so no bound stops it, but it would join that breach.
                 for x in {id(x): x for covered in kept_weekends for _, x in covered

@@ -1,0 +1,172 @@
+"""Two numbers of one person in one week, month or block: which one counts what (#4930, #5044).
+
+A quota: on each day one number holds, the most specific one. A duty belongs to the day it starts, hours to the day on which they are
+worked. The number of the last work in a period counts all work there, one before it the work done while it held. Hours and duties a week are limits for safety: there each number with dates counts as it
+always did, and only a number that ends or begins with a rank, a skill or a programme is read like that of a quota."""
+import random
+from collections import Counter
+
+import pytest
+
+from packages.domain.validation import evaluate, finding_observations
+
+from .rota_strategies import uid
+from .test_blank_dated import DAYS, MUST, rule, world
+from .test_numbers_by_day import HOW, KINDS, TIMES, WEEKS_AS_QUOTA, named, written
+from .test_numbers_by_day import world as shared
+
+pytestmark = pytest.mark.unit
+
+MON, TUE, WED, THU, FRI, SAT, SUN = range(14, 21)  # Thursday is the first of July
+WEEK, MONTH, SEVEN, BLOCK, LIMIT = ('a quota each calendar week', 'a quota each calendar month', 'a quota of any seven days', 'a quota of the whole block',
+                                    'a limit a week')
+OK = ''
+
+
+def everyone(number):
+    return 1, number, MUST, None, None
+
+
+def rank(number, first=None, end=None):
+    return 2, number, MUST, first, end
+
+
+def own(number, first=None, end=None):
+    return 3, number, MUST, first, end
+
+
+def told(kind, lines, days, hours=False, **how):
+    """Every broken number as "7 of 2", each once."""
+    policy = rule(kind, lines, hours)
+    rows = finding_observations(evaluate({**world(list(days), **how), 'policies': [policy]}))
+    return ', '.join(sorted({f'{row["detail"]["actual"]:g} of {next(row["detail"][key] for key in ("amount", "maximum") if key in row["detail"]):g}'
+                             for row in rows if row['rule_id'] == policy['id'] and row['severity'] == 'error'}))
+
+
+@pytest.mark.parametrize('lines,days,how,quota,limit', [
+    ([everyone(2), own(4, None, THU)], range(MON, SUN + 1), {}, '7 of 2', '4 of 2, 7 of 4'),
+    ([everyone(2), own(1, None, THU)], [WED, THU], {}, OK, '2 of 1'),
+    ([everyone(2), own(1, None, THU)], [WED, THU, FRI], {}, '3 of 2', '3 of 1'),
+    ([everyone(9), rank(1, None, THU), own(1, THU)], [MON, THU, FRI], {}, '3 of 1', '3 of 1'),
+    ([everyone(2), own(4, None, SAT)], [MON, TUE, WED], {}, OK, OK),
+    ([everyone(4), own(1, FRI)], [MON, TUE, WED], {}, OK, OK),
+    ([everyone(4), own(1, THU)], [MON, TUE, THU], {}, '3 of 1', '3 of 1'),
+    ([everyone(2), own(4, THU)], [MON, TUE, THU, FRI], {}, OK, OK),
+    ([everyone(2), own(4, THU)], [MON, TUE, WED, THU], {}, '3 of 2', '3 of 2'),
+    ([everyone(2), own(4, None, THU)], [MON, TUE, WED, THU], {}, '4 of 2', OK),
+    ([everyone(2), own(4, WED, FRI)], range(MON, FRI + 1), {}, '5 of 2', '3 of 2, 5 of 4'),
+    ([everyone(3), own(1, WED, FRI)], [MON, WED, THU, FRI], {}, '2 of 1, 4 of 3', '4 of 1'),
+    ([everyone(2), own(None, None, THU)], range(MON, FRI + 1), {}, OK, OK),
+    ([everyone(2), own(None, None, THU)], range(MON, SAT + 1), {}, '3 of 2', '3 of 2'),
+    ([everyone(2), own(None, THU)], range(MON, SUN + 1), {}, '3 of 2', '3 of 2'),
+    ([own(2, None, THU)], range(MON, FRI + 1), {}, '3 of 2', '5 of 2'),
+    ([own(2, None, THU)], [TUE, WED, THU], {}, OK, '3 of 2'),
+    ([everyone(2), own(1, None, THU)], [WED, THU], {'duty': 'night'}, OK, '2 of 1'),
+    ([everyone(0), own(1, None, THU)], [WED], {'duty': 'night'}, OK, '1 of 0'),
+    ([everyone(3), own(1, THU)], [TUE, WED], {'duty': 'night'}, OK, '2 of 1'),
+    ([everyone(4), rank(1)], [MON, TUE, THU], {'rank_from': THU}, '3 of 1', '3 of 1'),
+    ([everyone(2), rank(4)], [MON, TUE, THU, FRI], {'rank_from': THU}, OK, OK),
+], ids=['4 until Wednesday, seven duties', '1 until Wednesday, a duty after', '1 until Wednesday, two duties after', 'a rank until Wednesday, 1 from Thursday',
+        '4 until Friday, all before', '1 from Friday, all before', '1 from Thursday, two duties before', '4 from Thursday, four duties',
+        '4 from Thursday, three before', '4 until Wednesday, one duty after', '4 on two days', '1 on two days', 'no limit until Wednesday, five duties',
+        'no limit until Wednesday, six duties', 'no limit from Thursday', 'no number after Wednesday, five duties', 'no number after Wednesday, three duties',
+        '1 until Wednesday, two nights', 'the night of the last day', 'the night before the first day', 'a rank with 1 from Thursday', 'a rank with 4 from Thursday'])
+def test_two_numbers_in_one_week(lines, days, how, quota, limit):
+    """One person, musts, a week from Monday to Sunday: as a quota of duties, and as duties a week."""
+    assert (told(WEEK, lines, days, **how), told(LIMIT, lines, days, **how)) == (quota, limit)
+
+
+@pytest.mark.parametrize('kind,lines,days,found', [
+    (MONTH, [everyone(5), own(2, 21)], [17, 18, 22], '3 of 2'),
+    (MONTH, [everyone(3), own(2, None, 21)], [17, 18, 22, 23], '4 of 3'),
+    (SEVEN, [everyone(2), own(1, None, THU)], [WED, THU], OK),
+    (SEVEN, [everyone(2), own(4, None, THU)], [MON, TUE, WED, THU], '3 of 2, 4 of 2'),
+    (SEVEN, [everyone(4), own(1, THU)], [FRI - 7, MON, THU], '2 of 1, 3 of 1'),
+    (BLOCK, [everyone(5), own(3, 14)], [2, 9, 15, 20], '4 of 3'),
+    (BLOCK, [everyone(5), own(3, None, 14)], [2, 9, 15, 20], OK),
+], ids=['a month, 2 from the fifth', 'a month, 2 until the fourth', 'seven days, 1 until Wednesday', 'seven days, 4 until Wednesday', 'seven days, 1 from Thursday',
+        'four weeks, 3 from the third', 'four weeks, 3 for two of them'])
+def test_two_numbers_in_a_longer_period(kind, lines, days, found):
+    assert max(days) < DAYS and told(kind, lines, days) == found
+
+
+NIGHT = 'night'  # 20:00 to 08:00; `rule` takes a number of hours as so many duties of eight
+
+
+@pytest.mark.parametrize('lines,days,found', [
+    ([everyone(5), own(.75, THU)], [WED], '12 of 6'),
+    ([everyone(5), own(1.5, THU)], [WED], OK),
+    ([everyone(5), own(.75, THU)], [MON, WED], '24 of 6'),
+    ([everyone(5), own(0, THU)], [TUE], OK),
+    ([everyone(1), own(5, THU)], [WED], '12 of 8'),
+    ([everyone(.75), own(5, None, THU)], [WED], '12 of 6'),
+    ([own(.75, None, THU)], [WED], OK),
+    ([own(.75, THU)], [WED], '8 of 6'),
+], ids=['6 from Thursday', '12 from Thursday', '6 from Thursday, two nights', 'none from Thursday, a night before', '8 until Thursday', 'everyone 6 again from Thursday',
+        'no number after Wednesday', 'no number before Thursday'])
+def test_the_hours_of_a_night_belong_to_the_days_on_which_they_are_worked(lines, days, found):
+    """A quota of hours a week. The night of Wednesday has four hours there and eight on Thursday, the last day of work."""
+    assert told(WEEK, lines, days, hours=True, duty=NIGHT) == found
+
+
+def test_a_rule_from_a_day_says_nothing_of_a_duty_that_began_before_it():
+    """Everyone two duties a week, a rule of their own for none from Thursday: with one duty on Monday nothing is broken. Before, the
+    rule counted all of the week also where it held on no day of work, and named that Monday."""
+    limits, changes = written('two rules', *FORMS['a quota of duties'], 2, 0, 3)
+    assert named(shared([(0, 'day', 'elsewhere', ('p0',))], limits, changes)) == set()
+    assert named(shared([(day, 'day', 'elsewhere', ('p0',)) for day in (0, 3)], limits, changes)) == {(6, 0)}
+
+
+def as_before(kind, work, number, own_number, rules=False, dates=(-99, 99)):
+    """{(last day of the week, number broken)} without this change, each number by itself: a quota counts what starts on its days;
+    hours and duties a week count each duty that touches one of its days, or, for a person's own number, then all of that week.
+    So does a quota whose own number is a rule beside the first one (`rules`). A quota of hours counts for a line with `dates` the hours on them."""
+    duties, broken = [(day * 24 + TIMES[time][0], day * 24 + TIMES[time][1]) for day, time, *_ in work], set()
+    for monday in range(-7, 14 if 'quota' in kind else 28, 7):  # a quota is read for the periods of the rota
+        amount = {(a, b): max(0, min(b, (monday + 7) * 24) - max(a, monday * 24)) if 'hours' in kind else int(monday <= a // 24 < monday + 7)
+                  for a, b in duties}
+        here = [duty for duty in duties if amount[duty]]
+        near = [(a, b) for a, b in duties if a < (monday + 7) * 24 and monday * 24 < b]  # also a night from the week before
+        for n in {number(day) for day in range(-7, 28)} - {None}:
+            its_own = [(a, b) for a, b in near if n in ({number(a // 24)} if 'quota' in kind else {number(day) for day in range(a // 24, (b - 1) // 24 + 1)})]
+            if sum(amount[duty] for duty in (here if its_own and n == own_number and ('quota' not in kind or rules) else its_own)) > n:
+                broken.add((monday + 6, n))
+        first, end = (24 * day for day in dates)
+        if kind == 'a quota of hours' and not rules and own_number is not None and sum(
+                max(0, min(b, end, (monday + 7) * 24) - max(a, first, monday * 24)) for a, b in duties) > own_number:
+            broken.add((monday + 6, own_number))
+    return broken
+
+
+FORMS = {'hours a week': KINDS['hours a week'][:2], 'duties a week': KINDS['duties a week'][:2], 'a quota of hours': WEEKS_AS_QUOTA[:2],
+         'a quota of duties': ({**WEEKS_AS_QUOTA[0], 'metric': 'duties'}, 'amount')}
+
+
+def drawn(rng, kind):
+    """(how it is written, the first number, the second one, its first day, the work)"""
+    first, second = rng.sample([0, 4, 6, 8, 12, 24, 32, 40] if 'hours' in kind else [0, 1, 2, 3, 4, 5], 2)
+    share = rng.choice([.2, .6])
+    work = [(day, rng.choice(['day', 'evening', 'night', 'night']), 'elsewhere', ('p0',)) for day in range(14) if rng.random() < share]
+    return rng.choice(HOW), first, second, rng.choice([6, 7, 8, *range(1, 14)]), work
+
+
+@pytest.mark.parametrize('kind', FORMS)
+def test_nothing_that_was_broken_before_goes_unsaid(kind):
+    """Hours and duties a week: every broken number is still named, and where only dates change no other one. A quota: a week that
+    broke a number of its own days still has a finding, though the number can be the one that counts all of it."""
+    rng, seen = random.Random(f'before {kind}'), Counter()
+    for _ in range(150):
+        how, first, second, day, work = drawn(rng, kind)
+        limits, changes = written(how, *FORMS[kind], first, second, day)
+        dated = None if how == 'a rank' else first if how == 'lines with an end' else second
+        before = as_before(kind, work, lambda d, first=first, second=second, day=day: first if d < day else second, dated, how == 'two rules',
+                           (-99, day) if how == 'lines with an end' else (day, 99))
+        found = named(shared(work, limits, changes))
+        if 'quota' in kind:
+            assert {last for last, _ in before} <= {last for last, _ in found}, (how, first, second, day, work)
+        elif how == 'a rank':
+            assert before <= found, (how, first, second, day, work)
+        else:
+            assert before == found, (how, first, second, day, work)
+        seen[how == 'a rank', bool(before)] += 1
+    assert seen[False, True] > 40 and seen[True, True] > 8

@@ -138,18 +138,16 @@ SMALLEST = {
     'a narrower line replaces a part by its strength in that part\'s week': (
         5, None, ('00:00', '24:00'), [(1, 27, ADVICE, None, 26), (2, 6, BLANK, None, None), (3, 23, BLANK, None, None)],
         [((25, '09:00'), (27, '08:00'))], {(2, 26, 32, 23)}),
-    # The rank begins on the first day of the second week: the first week has no day of its number (#5044).
-    'a rank that begins with a week is not held against the hours before it': (
+    'who the line is for is asked at the times of the whole duty': (
         6, 6, ('00:00', '24:00'), [(1, 8, ADVICE, None, 6), (2, 8, BLANK, None, None)],
-        [((5, '09:00'), (7, '08:00'))], {(1, 6, 32, 8)}),
+        [((5, '09:00'), (7, '08:00'))], {(1, -1, 15, 8), (1, 6, 32, 8)}),
     'which hours the line counts is asked at the times of the whole duty': (
         6, None, ('20:00', '23:00'), [(1, 15.75, ADVICE, None, 12), (2, 11.5, BLANK, None, None)],
         [((5, '18:30'), (6, '07:15')), ((12, '18:30'), (13, '08:00'))], {(1, 6, 12.75, 11.5)}),
-    # The person's own number ends on day 26, the first of a week: the week before has no day of the rank's, that one none of the person's.
     'the counted work is divided like the duty asked about': (
         5, None, ('00:00', '24:00'), [(2, 11, BLANK, None, None), (2, 28, ADVICE, None, 20), (3, 19.75, BLANK, None, 26)],
         [((17, '20:00'), (19, '09:00')), ((25, '09:00'), (27, '08:00'))],
-        {(0, 12, 28, 11), (0, 26, 32, 11), (2, 19, 24, 19.75)}),
+        {(0, 12, 28, 11), (0, 19, 15, 11), (0, 26, 32, 11), (2, 19, 24, 19.75), (2, 26, 32, 19.75)}),
     'a written strength is divided where a narrower blank can replace it': (
         3, None, ('00:00', '24:00'), [(1, 1, MUST, None, None), (2, 4, ADVICE, 24, None), (3, 3.75, BLANK, None, None)],
         [((23, '20:00'), (24, '06:00'))], {(0, 24, 6, 1), (2, 17, 4, 3.75)}),

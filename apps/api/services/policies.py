@@ -562,6 +562,7 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None):
     data["policies"] = [p for p in policies if not p["definition"].get("workspace_id")]
     data.pop('_catalogue_v2_materialized', None)
     policies = [p for p in with_tags(data, explain=True)["policies"] if p['status'] == 'active']
+    data['_asked_days'] = day, day + timedelta(days=1)
     data["policies"] = active_rules(policies, context=data)
     data['_person_rows'] = index_person_rows(data)
     data['_line_index_cache'], data['_person_dates_cache'] = {}, {}
@@ -632,7 +633,9 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None):
                 line = c.get('template_line')
                 found.append(f"line {line['line'] + 1}" if line and line.get('id') else 'another number of theirs' if line else 'the rule’s own number')
         period = 'week' if rule.get('window') == 'week' or rule.get('window_alignment') == 'calendar_week' else 'period'
-        return f". On other days of this {period} {' and '.join(dict.fromkeys(found))} holds: if they work on both, each number counts all the work" if found else ''
+        counts = ('the one of the last day they work counts all the work, the one before it only its own days' if '_others' in copy
+                  else 'if they work on both, each number counts all the work')
+        return f". On other days of this {period} {' and '.join(dict.fromkeys(found))} holds: {counts}" if found else ''
     result = []
     for policy in sorted(policies, key=lambda p: p["name"].casefold()):
         mine = [c for c in data["policies"] if c["id"] == policy["id"]]
@@ -682,7 +685,8 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None):
 def line_scope(copy):
     """Who, where, days and hours as they were written: a tag by its id (read with `with_tags(explain=True)`), and
     without the conditions precedence adds for the checks."""
-    from packages.domain.conditions import INTERNAL
+    from packages.domain.conditions import INTERNAL, read_for
+    copy = read_for(copy)[0]
     def kept(node):
         if 'conditions' not in node:
             return None if node.get('field') in INTERNAL else node

@@ -16,6 +16,7 @@ from packages.domain.cp_sat import generate as cp_sat
 from packages.domain.generation import generate as greedy
 from packages.domain.rule_map import reach
 from packages.domain.validation import evaluate, finding_observations
+from tests.last_number import counted
 from tests.rota_strategies import CLINIC, DEPARTMENT, RANK, snapshot, uid
 
 pytestmark = pytest.mark.unit
@@ -88,7 +89,9 @@ def every_error(data, policy):
 
 
 def judged(kind, lines, days, rank_from=None, weekdays=range(7), listed=range(DAYS)):
-    """The lines whose must these days break. `listed`: the days of a day set to which all lines are tied."""
+    """The lines whose must these days break. `listed`: the days of a day set to which all lines are tied. In each period the number
+    of the last work counts all of it and one before it its own (last_number.py). Hours and duties a week are limits for safety:
+    whatever their lines count alone still stands, and where only dates change that is all."""
     name, _, windows = KINDS[kind]
 
     def counts(d):
@@ -110,15 +113,18 @@ def judged(kind, lines, days, rank_from=None, weekdays=range(7), listed=range(DA
     broken = set()
     for first, end in windows:
         must = {n for n in range(len(lines)) if any(applies(n, d) and strength(n, d) == MUST for d in range(first, end))}
-        for n in must:
-            def theirs(d, n=n):  # a narrower must that applies that day takes the day over
-                return any(applies(w, d) and lines[w][0] > lines[n][0] and (lines[w][1] is not None or strength(w, d) == MUST) for w in must)
-            mine = [d for d in days if first <= d < end and counts(d) and not theirs(d)]
-            if name == 'max_duties':  # a limit counts its people's work of the whole week in which it applies to some
-                mine = [d for d in mine if names(n, d)] if any(applies(n, d) for d in mine) else []
-            else:
-                mine = [d for d in mine if applies(n, d)]
-            if lines[n][1] is not None and len(mine) > lines[n][1]:
+
+        def taken(n, d):  # by a narrower must that applies that day; an advice gives way to any narrower line
+            return any(applies(w, d) and lines[w][0] > lines[n][0] and (w in must and (lines[w][1] is not None or strength(w, d) == MUST) or n not in must)
+                       for w in range(len(lines)))
+
+        def holds(d):
+            return [n for n in range(len(lines)) if applies(n, d) and lines[n][1] is not None and not taken(n, d)]
+        if name == 'block_quota' or rank_from is not None and any(line[0] == 2 for line in lines):
+            broken |= {n for n, count in counted([(first, end)], days, holds) if n in must and count > lines[n][1]}
+        for n in must if name == 'max_duties' else ():  # alone: its people's work of the whole week in which it applies to some
+            mine = [d for d in days if first <= d < end and counts(d) and not taken(n, d)]
+            if lines[n][1] is not None and any(applies(n, d) for d in mine) and sum(names(n, d) for d in mine) > lines[n][1]:
                 broken.add(n)
     return broken
 

@@ -24,7 +24,7 @@ from packages.contracts.schemas import (
 from .input_manifest import digest
 from .conditions import (COUNTED, EvaluationSnapshot, INHERITED_LEVEL, OUTRANKED, PERSON_FACTS, PERSON_SCOPE_KEYS, SESSION_FIELDS, SESSION_SETUP_FIELDS, active_rules, asked_of_people, bound_fact_cache, change_points, conditions_match, freeze_key,
                          has_dated_person_lines, has_session_lines, is_universal_scope, necessary_person_values, own_hours, replacing_rules, scope_tree, selector_sources,
-                         counting_key, counting_views, cover_trigger_ids, reported_rule_id, safety_scope_inputs, scope_applies,
+                         counting_key, counting_views, numbers_beside, cover_trigger_ids, reported_rule_id, safety_scope_inputs, read_for, scope_applies,
                          scope_matches_throughout, unchanged_stretch, unreplaced, without_level)
 from .patterns import SHAPE_KINDS
 from .weekends import presence_weekends
@@ -1272,7 +1272,8 @@ def _counting_scope_key(data, policy):
     entry = known.get(id(policy))
     if entry is None or entry[0] is not policy:
         entry = known[id(policy)] = policy, (
-            *_policy_scope_key(policy), *([freeze_key(policy['_counted_scope'])] if '_counted_scope' in policy else []))
+            *_policy_scope_key(policy), *([freeze_key(policy['_counted_scope'])] if '_counted_scope' in policy else []),
+            *map(id, policy.get('_others', ())))
     return entry[1]
 
 
@@ -1845,28 +1846,46 @@ def counted_scope(policy):
     return policy.get('_counted_scope', policy['definition']['scope'])
 
 
-def deciding(data, policy, pid, entries, *placed):
+class Deciding(list):
+    """The rows of the hours at which a limit gives the number. `others`: those of the numbers before and after it, where the
+    number of the last work of a period counts all of it (`counted_in`). `alone`: the duties that this one counts by itself.
+    `through`: beside others, all of each duty with such hours. A night holds its line also in the week without any of them."""
+    others, alone, through = None, frozenset(), ()
+
+
+def deciding(data, policy, pid, entries, *placed, beside=False):
     """Where one limit replaces another: the hours of duties at which this one gives the number (`own_hours`), as rows like
     `entries`. Otherwise None. They can lie in another rota or department, and in work outside, of which no clinic, place
     or duty type is known (`placed`: what follows the times in such a row)."""
     if '_counted_scope' not in policy:
         return None
-    rule, own, entries = policy['definition']['rule'], [], week_parts(data, policy, entries)
+    rule, own, entries = policy['definition']['rule'], Deciding(), week_parts(data, policy, entries)
     whole = rule['kind'] == 'max_consecutive_days'  # the last day of a run is decided by its duties, not by its hours
     for shift, participant, a, b, *rest in entries:
         if rule.get('include_overtime', True) or not participant.get('overtime', False):
             own.extend((shift, participant, lo, hi, *rest) for lo, hi in _hours_of(data, policy, pid, shift, a, b, whole))
+    outside = []
     for r in person_rows(data, 'availability', pid) if data.get('availability') else ():
         if r['person_id'] == pid and r['kind'] == 'external_commitment':
             known = {'id': 'external:' + r['id'], 'location_id': None, 'service_ids': [], 'assignment_type_id': None, 'start': r['start'], 'end': r['end']}
-            own.extend((known, {'person_id': pid, 'overtime': False, 'start': r['start']}, lo, hi, *placed)
-                       for lo, hi in own_hours(data, policy, pid, known, aware(r['start']), aware(r['end']), whole=whole))
+            outside.append((known, {'person_id': pid, 'overtime': False, 'start': r['start']}, aware(r['start']), aware(r['end']), *placed))
+            own.extend((*outside[-1][:2], lo, hi, *placed) for lo, hi in own_hours(data, policy, pid, known, *outside[-1][2:4], whole=whole))
+    if not beside and ('_others' in policy or '_beside' in policy):
+        own.others = [row for other in numbers_beside(data, policy, pid) for row in deciding(data, other, pid, entries, *placed, beside=True)]
+        alone = policy['_own_scope'] if policy['definition'].get('severity') != 'mandatory' else without_level(policy['_own_scope'])  # as `workload_matches`
+        work = [(shift['id'], shift, *(shift[COUNTED][1:] if COUNTED in shift else (a, b))) for shift, _, a, b, *_ in entries]
+        work += [(known['id'], None, a, b) for known, _, a, b, *_ in outside]
+        held = {row[0]['id'] for row in own}
+        own.through = [row for row in (*entries, *outside) if row[0]['id'] in held]
+        own.alone = {ident for ident, shift, a, b in work if scope_applies(data, alone, pid, shift, a, b)}
     return own
 
 
 def _hours_of(data, policy, pid, shift, a, b, whole=False, rotation_at=None):
     """`own_hours`, kept where `policy_applies` keeps its answers: one for everybody when neither this limit nor one that
     replaces it looks at the person, otherwise one for all of whom the same is recorded, as far as they look (`PERSON_FACTS`)."""
+    if '_throughout' not in policy:
+        policy = policy.get('_hours_by', policy)
     cache = data.get('_policy_applies_cache')
     if cache is None:
         return own_hours(data, policy, pid, shift, a, b, whole=whole, rotation_at=rotation_at)
@@ -1966,7 +1985,35 @@ def workload_windows(a, b, rule, zone, week_start):
 def gives_number(rule, decide, a, b):
     """Whether a limit holds in this period: where one limit replaces another, only with hours of its own there (`deciding`;
     a number of duties: of one that begins there)."""
-    return decide is None or any(row[2] < b and a < row[3] and (rule['kind'] != 'max_duties' or begins_in(row, a, b)) for row in decide)
+    return decide is None or bool(deciding_in(rule, decide, a, b) or deciding_in(rule, decide.through, a, b))
+
+
+def counted_in(rule, decide, rows, a, b):
+    """Which of these rows of work a limit counts in this period: none without hours of its own there (`gives_number`),
+    otherwise all of them. Of numbers one after the other, all that have a number where the last work is its own, else its own."""
+    if decide is None:
+        return rows
+    if not (own := deciding_in(rule, decide, a, b)):
+        return its_work(decide, rows, (), ()) if deciding_in(rule, decide.through, a, b) else []
+    if decide.others is None:
+        return rows
+    others = deciding_in(rule, decide.others, a, b)
+    last = max(own_end(rule, row, b) for row in own) >= max((own_end(rule, row, b) for row in others), default=a)
+    return its_work(decide, rows, own, others if last else ())
+
+
+def its_work(decide, rows, own, others):
+    counted = decide.alone | {row[0]['id'] for row in (*own, *others)}
+    return [row for row in rows if row[0]['id'] in counted]
+
+
+def deciding_in(rule, rows, a, b):
+    return [row for row in rows if row[2] < b and a < row[3] and (rule['kind'] != 'max_duties' or begins_in(row, a, b))]
+
+
+def own_end(rule, row, b):
+    """When work of a number ends in a period up to `b`. A duty is one: a night over the change is the last work of both."""
+    return aware(row[1].get('end') or row[0]['end']) if rule['kind'] == 'max_duties' else min(row[3], b)
 
 
 def _focal_workload_windows(data, rule, selected, focal, zone, decide=None):
@@ -4439,6 +4486,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         kind = rule["kind"]
         if policy["status"] != "active" or kind in NOT_PERSON_RULES:
             continue  # shape rules: evaluate_shapes below
+        policy, takes = read_for(policy)
         severity = "error" if policy["definition"]["severity"] == "mandatory" else "warning"
         if severity == 'warning' and person_shifts is not None:
             continue
@@ -4453,7 +4501,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             # while each policy still applies its own threshold, exceptions and finding identity.
             counting = json.dumps({key: value for key, value in rule.items() if key != 'hours'}, sort_keys=True,
                                   default=str)
-            hours_by_person = maximum_hours.setdefault((_counting_scope_key(data, policy), counting), {})
+            hours_by_person = maximum_hours.setdefault((
+                ('all work', severity, freeze_key(policy['_counted_scope'])) if '_counted_scope' in policy else _counting_scope_key(data, policy), counting), {})
 
         def check_person(pid, entries, add):
             if kind in DUTY_RUN_CODES:
@@ -4463,14 +4512,22 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             # unscoped total/rest limit counts all their institutional commitments.
             # Moving a duty to another department cannot erase its hours or rest.
             observed = hours_by_person.get(pid) if hours_by_person is not None else None
-            decide = deciding(data, policy, pid, entries)
+            # Whether the number holds in a period, and for which work, is asked only where all of it is too much.
+            late = '_counted_scope' in policy and kind in {'max_hours', 'max_duties'}
+            asked = []
+
+            def whose():
+                if not asked:
+                    asked.append(deciding(data, policy, pid, entries))
+                return asked[0]
+            decide = None if late else whose()
             if kind == 'min_rest':
                 focal = ()  # Its scope is read for each pair below.
             elif observed is not None:
                 focal = observed[0]
-            elif decide is not None:
+            elif late or decide is not None:
                 # The counted work of this rota, as long as this limit gives the number anywhere.
-                focal = [(s, p, a, b) for s, p, a, b in week_parts(data, policy, entries) if s['id'] in focus and decide
+                focal = [(s, p, a, b) for s, p, a, b in week_parts(data, policy, entries) if s['id'] in focus and (late or decide)
                          and workload_matches(data, policy, pid, s, a, b) and (p_include_ot or not p['overtime'])]
             else:
                 focal = [
@@ -4527,11 +4584,14 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 # Their precise service/location/OT classification is not supplied.
                 a, b = aware(r["start"]), aware(r["end"])
                 near = any(a < d + timedelta(days=31) and c - timedelta(days=31) < b for _, _, c, d in focal)
-                if near:
+                if near and (not late or whose()):
                     add("EXTERNAL_CLASSIFICATION_UNKNOWN", "A known external duty lacks classification needed by this scoped/OT-excluding rule; reconcile its details before claiming compliance",
                         focal[0][0]["id"], pid, a, b, severity, policy)
             if defer_limit and kind != 'travel_buffer':
                 return
+
+            def counted_here(rows, a, b):
+                return counted_in(rule, whose(), rows, a, b) if late else rows
 
             def violation(code, message, a, b, chosen=None, detail=None, unsupervised=frozenset()):
                 exc = exception_for(data, policy, pid, a, b)
@@ -4540,7 +4600,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                     from .assignment_override import limit_excuse
                     excused = limit_excuse(data, policy, code, overlap_pairs)
                     if not safety_rule(policy['definition']):
-                        unoverridden = [row for row in selected if not excused(row[0]['id'], row[1])]
+                        unoverridden = [row for row in counted_here(selected, a, b) if not excused(row[0]['id'], row[1])]
                         if len(unoverridden) < len(selected):
                             if kind == 'max_hours':
                                 overridden = workload_actual(rule, unoverridden, a, b, zone)[0][1] <= rule['hours'] + 1e-9
@@ -4607,6 +4667,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             elif kind == "max_hours":
                 limit = rule["hours"]
                 for a, b, actual in hour_windows:
+                    if late and actual > limit + 1e-9:
+                        actual = workload_actual(rule, counted_here(selected, a, b), a, b, zone)[0][1]
                     if actual > limit + 1e-9:
                         violation("MAX_HOURS", policy["name"], a, b,
                                   detail={"actual": round(actual, 4), "maximum": limit})
@@ -4617,6 +4679,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 for a, b in _focal_workload_windows(data, rule, selected, focal, zone, decide):
                     window_selected = (selected[bisect_left(starts, a):bisect_left(starts, b)]
                                        if starts is not None else selected)
+                    if late and len(window_selected) > rule['maximum']:
+                        window_selected = counted_here(window_selected, a, b)
                     if rule.get('group_by') == 'weekday':
                         for weekday, actual in workload_actual(rule, window_selected, a, b, zone):
                             if actual > rule['maximum'] and any(s['id'] in targets and a <= c < b
@@ -4665,7 +4729,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         policy_parts = {}
         old_parts = (retained_people or {}).get(str(policy_index), {})
         for pid in person_order:
-            if only is not None and pid not in only or named is not None and pid not in named:
+            if only is not None and pid not in only or named is not None and pid not in named or not takes(pid):
                 continue
             if retained_people is not None and pid not in partial['people']:
                 retained = old_parts.get(pid, [])

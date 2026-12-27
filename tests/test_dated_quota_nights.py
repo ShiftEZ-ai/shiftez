@@ -1,6 +1,7 @@
 """A night belongs to the day on which it starts, also where one line of a quota follows another at that midnight (#4887).
 
-The judge counts by hand: a narrower line has the nights that start on its days, everyone's line all the others."""
+The judge counts by hand: a narrower line has the nights that start on its days, everyone's line all the others. In a period the line
+of the last night counts all of them (last_number.py, #5044)."""
 import copy
 import random
 from collections import Counter
@@ -11,6 +12,7 @@ from packages.domain.cp_sat import generate as cp_sat
 from packages.domain.generation import generate as basic
 from packages.domain.validation import evaluate, finding_observations
 
+from .last_number import counted
 from .rota_strategies import DEPARTMENT, RANK, uid
 from .test_blank_dated import ADVICE, BLANK, DAYS, KINDS, MUST, OTHER, OTHER_KINDS, WHO, on, rule, world
 from .test_dated_older_quota import judged as judged_older
@@ -28,9 +30,7 @@ def windows(kind):
 def broken(kind, everyone, own, a, b, nights):
     """The numbers these nights break."""
     a, b = 0 if a is None else a, DAYS if b is None else b
-    mine = [d for d in nights if a <= d < b]
-    return {number for number, counted in ((everyone, [d for d in nights if d not in mine]), (own, mine))
-            for first, end in windows(kind) if sum(first <= d < end for d in counted) > number}
+    return {number for number, count in counted(windows(kind), nights, lambda day: [own if a <= day < b else everyone]) if count > number}
 
 
 @pytest.mark.parametrize('tier', [3, 2], ids=['person', 'rank'])
@@ -90,15 +90,21 @@ def test_the_evening_before_an_own_line_begins_counts_for_everyone(everyone, for
 ], ids=['a rank from the day its line ends', 'a rank from that day', 'a rank and its line from that day', 'a rank and its line until that day',
         'a rank until that day', 'a rank until that day, its line with a gap'])
 def test_no_night_is_left_out_where_a_rank_changes_at_midnight(gains, lines):
-    """Nobody may work a night. The rank changes on day 10: each night is counted once, whichever line it falls to."""
+    """Nobody may work a night. The rank changes on day 10: the line of the last night counts all, the one before it its own nights."""
     policy = rule('a quota of the whole block', [(1, 0, MUST, None, None), *((2, 0, MUST, a, b) for a, b in lines)])
     if not gains:
         for row in policy['definition']['rule']['lines'][1:]:
             row['who'] = {'conditions': [{'field': 'category_ids', 'op': 'any', 'values': [OTHER]}]}
+
+    def whose(day):
+        return ['rank' if (day >= 10) == gains and any((a or 0) <= day < (b or DAYS) for a, b in lines) else 'everyone']
     for nights in ([9], [8, 9, 10], [10]):
         data = world(nights, duty='night', rank_from=10)
         found = told(data, policy)
-        assert sum(actual * times for (_, actual), times in found.items()) == len(nights), (nights, found)
+        expected = Counter()
+        for (_, count), times in counted([(0, DAYS)], nights, whose).items():
+            expected[0, count] += times
+        assert found == expected, (nights, found)
         for engine in ENGINES:
             empty = {**world(nights, duty='night', rank_from=10, placed=False), 'policies': [copy.deepcopy(policy)]}
             assert not engine(empty, 5, deterministic=True).get('additions'), engine.__module__

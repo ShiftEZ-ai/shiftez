@@ -963,7 +963,8 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     // Two short facts on one line (label beside value), not four stacked lines before the rule's lines.
     // Person lines go through approval like any line; a safety rule's never weaken it.
     live?el('div',{class:'rc-facts'},ruleFacts([['Person lines',e.safety&&!e.mixed_safety?'Allowed, never weaker, with approval':'Allowed, with approval'],['Checked against','Rotas being planned']])):'',
-    canEdit?'':el('p',{class:'hint'},WHO_EDITS_RULES),
+    // Not for the approver whom this change waits for: they are the one who decides.
+    canEdit||e.proposed&&ctx.permits(CAPABILITY.APPROVER)&&mayDecide(ctx.me,'rule.activate',e.proposed.created_by===ctx.me.identity_id)?'':el('p',{class:'hint'},WHO_EDITS_RULES),
     o.bench?'':movedNote(e,names,()=>void refresh()),waiting||'',  // the new page says it above every view
     ...ruleProblemDetails(dateNotices,{openLine:id=>panel.open(id),has:id=>saved.some(l=>l.id===id),settle:()=>{o.setLeave?.(null);o.navigate(ATTENTION_LINK);}}),issues,leaves,
     editable&&e.legacy_leads?leadsNote(e.legacy_leads):'',
@@ -1796,10 +1797,12 @@ function effectRows(rows:Effect[],none='No rota being planned overlaps its dates
     // A check that has not started (a job in the queue, or one this panel has just asked for: started_at is the asking)
     // says it waits, timed from then; only a running one reads Checking.
     const since=x.started_at||x.created_at;
-    const end=w?badge(w.text,w.tone):elapsed(waitingWord(x.status)||'Checking',since?Date.parse(since):Date.now());
+    // Not checked is said once; what may be decided without it stands in its tip.
+    const plain=x.status==='not_checked'&&!!w&&!x.activation_blocker;
+    const end=w?badge(w.text,w.tone,'',{tip:plain&&x.summary||undefined}):elapsed(waitingWord(x.status)||'Checking',since?Date.parse(since):Date.now());
     if(w?.tone==='ok')end.prepend(icon('check'));
     const more=x.status==='ready'?(x.clears&&(x.new_or_worse_count||x.adds)?`Clears ${plural(x.clears,'problem')}`:'')
-      :x.summary&&x.summary!==w?.text?x.summary:'';
+      :!plain&&x.summary&&x.summary!==w?.text?x.summary:'';
     let problems:Child='';
     if(x.new_or_worse_count&&x.job_id){
       const jobId=x.job_id,content=el('div',{});
@@ -1829,6 +1832,43 @@ function breakdown(tree:Conditions|null|undefined,n:number|null,names:Namer,at:s
     const text='conditions' in c?`(${treeText(c,names,'')})`:andList(words)+entriesWords(c);
     return each||c.count==='each'?`${n} ${at} each of ${text}`:'conditions' in c||words.length>1?`${n} in total across ${text}`:`${n} ${at} ${text}`;});
   return ' — '+andList(parts);
+}
+/** Where two sentences differ in one number and nothing else: the place of that word; -1 otherwise. */
+const onlyNumber=(was:string,now:string)=>{const a=was.split(' '),b=now.split(' '),at=a.findIndex((x,i)=>x!==b[i]);
+  return at>=0&&a.length===b.length&&/\d/.test(a[at])&&/\d/.test(b[at])&&a.every((x,i)=>i===at||x===b[i])?at:-1;};
+/** Below "at most 3 → 4 days in a row": who, where, when and the strength, all else the line says. null: its number is not said
+ *  that way, or the sentence holds more than these (a total for each clinic, a night, two strengths), and is then said whole. */
+export function besideNumber(e:Entry,c:Change,names:Namer,rule:Settings,applied?:Check['applied_strengths']):string|null{
+  const l=c.line,was=c.was;if(c.kind!=='changed'||!was)return null;
+  const now=amountWords(e,l,undefined,rule,applied?.[l.id]);
+  if(onlyNumber(amountWords(e,was,undefined,settingsOf(e),e.applied_strengths?.[was.id]).text,now.text)<0)return null;
+  const none={who:null,where:null},whole=el('p',{},...lineSays(e,l,names,none,undefined,rule,applied?.[l.id])).textContent||'';
+  // The sentence as it reads when it holds the number and these four alone: anything more, and it differs.
+  const at=whole.indexOf(`: ${now.text} `),who=whole.slice(0,at),rest=whole.slice(at+now.text.length+3),level=strength(now.level),where=l.where?.conditions.length?treeText(l.where,names,''):'all clinics';
+  const place=l.where?.conditions.length?placeWord(l.where):'at';
+  if(at<0||rest!==`${place} ${where}${when(l)}${level}.`)return null;
+  return [who,place==='at'?where:`${place} ${where}`,...whenParts(l),level.replace(/^ \((.*)\)$/,'$1').replace(/^./,x=>x.toUpperCase())].filter(Boolean).join(' · ');
+}
+/** A change in words: only the number when nothing else differs ("at most 3 → 4 days in a row"), else both in full. */
+function fromTo(was:string,now:string):Child[]{
+  const a=was.split(' '),b=now.split(' '),at=onlyNumber(was,now),one=at>=0;
+  return [el('span',{class:'sr-only'},`Was ${was}, now ${now}`),el('span',{'aria-hidden':'true'},one&&at?b.slice(0,at).join(' ')+' ':'',
+    el('s',{},one?a[at]:was),' → ',el('b',{},one?b[at]:now),one&&at<b.length-1?' '+b.slice(at+1).join(' '):'')];
+}
+/** What a changed line said before and says now, part by part, the number first: the approver decides on the difference.
+ *  As changeWords does for a list: a changed who or where reads in full, so a fifth person shows, and nothing changed is silent. */
+export function wasNow(e:Entry,c:Change,names:Namer,rule:Settings,applied?:Check['applied_strengths']):HTMLElement[]{
+  const was=c.was,l=c.line;if(c.kind!=='changed'||!was)return [];
+  const before=amountWords(e,was,undefined,settingsOf(e),e.applied_strengths?.[was.id]),after=amountWords(e,l,undefined,rule,applied?.[l.id]);
+  const level=(x:typeof before)=>strength(x.level).replace(/^ \((.*)\)$/,'$1')||'—',limits=was.apply_max_deficit!=null||l.apply_max_deficit!=null;
+  const scope=(k:'who'|'where',none:string):[string,string]=>[treeText(was[k],names,none,Infinity),treeText(l[k],names,none,Infinity)];
+  const rows=([['',before.text,after.text],['Strength',level(before),level(after)],['Who',...scope('who','Everyone')],['Where',...scope('where','All clinics')],
+    ['Days',daysText(was),daysText(l)],['Valid',validText(was),validText(l)],...(limits?[['Apply',applyLimitWords(was),applyLimitWords(l)]]:[])] as [string,string,string][]).filter(([,x,y])=>x!==y);
+  const line=(label:string,...said:Child[])=>el('p',{class:'rc-change'+(label?'':' is-number')},label?el('span',{class:'rc-change-of'},label+': '):'',...said);
+  const unsaid=(['who','where'] as const).filter(k=>JSON.stringify(was[k]??null)!==JSON.stringify(l[k]??null)&&!rows.some(([x])=>x.toLowerCase()===k));
+  const combinations=combinationChangeList(c,names);
+  const said=[...rows.map(([label,x,y])=>line(label,...fromTo(x,y))),...unsaid.map(k=>line(k==='who'?'Who':'Where','changed, in the same words')),...(combinations?[combinations]:[])];
+  return said.length?said:[el('p',{class:'rc-change'},'Only its note or its settings change')];
 }
 /** "This line says", in words, with the reach links: workload "Each of 15 people: at most 6 duties per week at 9 clinics —
  *  6 in total across …"; staffing "At least 1 person per session from R1, R2 at 3 clinics — 1 from each of R1 and R2". */
@@ -1871,9 +1911,10 @@ function lineSays(e:RuleCatalogueEntry,l:RuleLine,names:Namer,links:{who:Node|st
   return [...(l.who?.conditions.length?eachOf(who,named):['Everyone']),': ',el('b',{},a.text),` ${at} `,where,breakdown(l.where,a.main,names,at),when(l),strengths,'.',nightWords(e,l,rule)];
 }
 /** ", Sun–Thu 08:00–16:00, from 1 Oct" — only what narrows the line (every day, always: nothing). */
-function when(l:RuleLine):string{
+const when=(l:RuleLine)=>whenParts(l).map(x=>', '+x).join('');
+function whenParts(l:RuleLine):string[]{
   const days=(l.weekdays?.length||7)<7||l.start_time&&l.start_time!=='00:00'||l.end_time&&l.end_time!=='24:00'?daysText(l):'',valid=validText(l);
-  return [days,valid==='Always'?'':valid.replace(/^./,c=>c.toLowerCase())].filter(Boolean).map(x=>', '+x).join('');
+  return [days,valid==='Always'?'':valid.replace(/^./,c=>c.toLowerCase())].filter(Boolean);
 }
 /** " (mandatory)", " (advisory · high)", " (strength from the broader line)", " (strength varies · mandatory, advisory · high)", " (strength couldn’t be read)"; no number: nothing. */
 function strength(level:string|null|undefined):string{
@@ -2544,8 +2585,11 @@ function proposalNote(ctx:Context,e:Entry,names:Namer,refresh:()=>Promise<void>,
     source?el('span',{class:'rc-prop-reason',title:source},` · “${source}”`):'',
     // As Simplify rules says it: the proposer who may self-approve is told the activation is recorded as self-approved.
     mine?(selfApproves?' · Your self-approval permission lets you activate it with a reason; it is recorded as self-approved.':' · Another person approves it.'):'');
-  return el('section',{class:'notice warning rc-waiting','aria-label':'Proposed change, waiting for approval'},
-    el('div',{class:'rc-waiting-head'},el('strong',{},'Proposed change · waiting for approval'),el('span',{class:'grow'}),...actions),
+  // While the approver's panel is open beside it the card rests (wb_rules.css): its buttons are the panel's, and all of it is
+  // one line when the panel says everything the card does. A warning, a setting or a fourth line is said here alone.
+  const whole=changes.length<=PANEL_LINES&&!settings&&!said.length;
+  return el('section',{class:'notice warning rc-waiting'+(whole?' is-whole':''),'aria-label':'Proposed change, waiting for approval'},
+    el('div',{class:'rc-waiting-head'},el('strong',{},'Proposed change · waiting for approval'),el('span',{class:'rc-waiting-beside muted'},'open beside'),el('span',{class:'grow'}),...actions),
     summary,table,settings||'',proposalReplaces(e,names),checked,who);
 }
 /** Two dates nobody can change here: an open end reads as words, not as an example to type. */
@@ -2564,6 +2608,8 @@ function toWaiting(){
 /** How many drafts' effect checks the decision panel keeps queued at once (maintenance: it used to queue all of them, one
  *  after another, and go on after it closed; the server runs them one by one). */
 const CHECKS_AT_ONCE=2;
+/** How many changed lines the panel puts in words. */
+const PANEL_LINES=3;
 export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promise<void>){
   const p=e.proposed!,now=(p.definition.rule.lines||[]) as RuleLine[],mine=p.created_by===ctx.me.identity_id,zone=departmentTimeZone();
   const applied=(p.check as Check|undefined)?.applied_strengths;
@@ -2595,9 +2641,9 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
       const section=(head:Child,...body:Child[])=>el('section',{class:'rc-lp-section'},el('h3',{class:'rc-lp-title'},head),...body);
       // What each line says now; how it stands against the broader line once the review has answered.
       const says=el('div',{class:'rc-says-list'});
-      const drawSays=(relations:Record<string,Relation>)=>says.replaceChildren(...focus.slice(0,3).map(c=>{const r=relations[c.line.id],other=r&&now.find(l=>l.id===r.line_id);
-        const box=el('div',{class:'rc-says'+(r&&other&&!r.overrides?' is-warn':'')},el('span',{class:'rc-says-label'},'This line says'),
-          el('p',{class:'rc-says-text'},...lineSays(e,c.line,names,{who:null,where:null},undefined,(p.definition.rule.settings||{}) as Settings,applied?.[c.line.id])));
+      const drawSays=(relations:Record<string,Relation>)=>says.replaceChildren(...focus.slice(0,PANEL_LINES).map(c=>{const r=relations[c.line.id],other=r&&now.find(l=>l.id===r.line_id),beside=besideNumber(e,c,names,(p.definition.rule.settings||{}) as Settings,applied);
+        const box=el('div',{class:'rc-says'+(r&&other&&!r.overrides?' is-warn':'')},...wasNow(e,c,names,(p.definition.rule.settings||{}) as Settings,applied),...(beside!=null?[el('p',{class:'rc-says-text'},beside)]:[el('span',{class:'rc-says-label'},'This line says'),
+          el('p',{class:'rc-says-text'},...lineSays(e,c.line,names,{who:null,where:null},undefined,(p.definition.rule.settings||{}) as Settings,applied?.[c.line.id]))]));
         if((p.check as Check|undefined)?.block_years?.includes(c.line.id))box.append(el('p',{class:'rc-says-text'},yearEnd(c.line)+'.'));
         if(c.line.apply_max_deficit!=null||c.was?.apply_max_deficit!=null)box.append(el('p',{class:'rc-says-text'},applyLimitWords(c.line)));
         if(r&&other)box.append(el('p',{class:'rc-relation'},...(relationParts(e,names,r,c.line,other,()=>{d.close();o2(other.id);}) as (Node|string)[])));
@@ -2726,7 +2772,7 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
             drawLeaving(undefined);effect.replaceChildren(unavailableNote('the effect of this change',outcome.error,{retry:ask,what:'effect check'}));
           }else{
             review=outcome.data;rows=review.effect||[];drawSays(review.relations||{});drawLeaving(review.leavers);
-            effect.replaceChildren(list,failure,el('div',{class:'actions'},recheck,stop||''));load();
+            effect.replaceChildren(list,failure);load();
           }
           if(held){effect.tabIndex=-1;effect.focus({preventScroll:true});}
         }).catch(err=>{if(sessionChanged(err)){if(d.body.isConnected)d.close();return;}throw err;});
@@ -2734,7 +2780,7 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
       d.body.classList.add('rc-lp-body');
       d.body.append(says,leavingBox,proposalReplaces(e,names),...(gone.length?[section('Taken away',el('ul',{class:'rc-gone-list'},...capped(gone,['number','numbers'])))]:[]),
         ...(bare?[note(String(bare.message),'warning')]:[]),protection,retryProtection,...(p.source?[section('Reason',el('p',{class:'rc-quote'},String(p.source)))]:[]),
-        section(el('span',{},'Effect',effectHelp(one?.line||now[0]||{} as RuleLine)),effect),canApprove?acknowledgement:'',
+        el('section',{class:'rc-lp-section'},el('div',{class:'rc-lp-headline'},el('h3',{class:'rc-lp-title'},el('span',{},'Effect',effectHelp(one?.line||now[0]||{} as RuleLine))),recheck,stop||''),effect),canApprove?acknowledgement:'',
         // Using a self-approval permission is said before deciding, as it is recorded.
         el('footer',{class:'rc-lp-foot rc-decide-foot'},decline||'',el('span',{class:'grow'}),selfApproval||'',canApprove?approveWhy:'',canApprove?approve:''));
       paint();if(protectionPending)void checkProtection();ask();

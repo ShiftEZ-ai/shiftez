@@ -127,7 +127,7 @@ def overlay(data, result, additions, removals, *, transient=False):
             # Apply stores this too: a replaced booking keeps its reason only for the same person and times.
             p['override_reason'] = retained_override_reason(replaced, p['person_id'], p['start'], p['end'])
         proposed = [{**previous[p['id']], **p, 'revision': previous[p['id']]['revision'] + int(not transient)}
-                    if p['id'] in removed and p['id'] in previous else p for p in changes[row['id']]]
+                    if p['id'] in removed and p['id'] in previous else {**p, 'source': 'auto_schedule'} for p in changes[row['id']]]
         row['participants'] = [p for p in row['participants'] if p['id'] not in removed] + proposed
         if not transient:
             row['revision'] += 1

@@ -34,7 +34,10 @@ def staffed(h, way, rule=None, **seat):
     """A supervisor and a trainee on one duty in each of two weeks; the trainee is placed by `way`."""
     if way == 'full':
         use_cp_sat(h)
-    person, supervisor = h.seed['people'][:2]
+    supervisor = h.seed['people'][1]
+    person = h.configure('people', {'display_name': 'Synthetic trainee'})['record']['id']  # without the skill to supervise
+    h.command('credentialer', 'eligibility.create', {'person_id': person, 'service_id': h.seed['services'][0], 'starts_on': '2020-01-01'})
+    h.command('coordinator', 'membership.create', {'person_id': person, 'category_id': h.seed['category'], 'starts_on': '2020-01-01'})
     rank = h.configure('categories', {'name': 'Synthetic trainee rank', 'starts_on': '2020-01-01'})['record']
     member = h.command('coordinator', 'membership.create', {'person_id': person, 'category_id': rank['id'], 'starts_on': '2020-01-01'})['record']
     duty = h.configure('assignment_types', {'name': 'Synthetic supervised duty', 'starts_on': '2020-01-01', 'definition': {

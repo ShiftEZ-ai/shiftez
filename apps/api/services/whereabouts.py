@@ -89,13 +89,14 @@ def rosters(db, actor, start, end, zone, sources, workspace_id):
     return pubs, drafts, roster, selected, blocked_months
 
 
-def assignments(db, ids, start, end, zone, selected, tag_ids, closed=(), overlap_workspaces=(), *, show_running=False):
+def assignments(db, ids, start, end, zone, selected, tag_ids, closed=(), overlap_workspaces=(), *, show_running=False, running=()):
     """One SQL statement returns daily clinic and area COUNT(DISTINCT assignment), not assignment payloads.
 
     A multi-clinic session contributes once per area, even if two of its clinics share that tag.
     PostgreSQL converts to department local date before grouping; SQLite is the test adapter.
+    `running`: assignments of archived rotas that still run (schedule.Running). They are shown on their day, which stays free.
     """
-    if not ids or not selected:
+    if not ids or not (selected or running):
         return {}
     A, S, C, T = m.Assignment, m.Shift, m.ShiftService, m.TagMember
     boundary = local_midnight(start, zone)
@@ -106,9 +107,9 @@ def assignments(db, ids, start, end, zone, selected, tag_ids, closed=(), overlap
     local = case((S.start < boundary, literal(start)), else_=local_start) if show_running else local_start
     base = select(A.id.label('assignment'), A.person_id.label('person'), local.label('day'),
                   S.start.label('shift_start'), S.end.label('shift_end'),
-                  S.workspace_id.label('workspace'), C.service_id.label('clinic')).join(S, S.id == A.shift_id).join(
+                  case((A.id.in_(running), literal(None)), else_=S.workspace_id).label('workspace'), C.service_id.label('clinic')).join(S, S.id == A.shift_id).join(
                   C, C.shift_id == S.id).where(A.person_id.in_(ids),
-                  S.cancelled.is_(False), ~S.id.in_(closed), S.workspace_id.in_(set(selected.values()) | set(overlap_workspaces)),
+                  S.cancelled.is_(False), ~S.id.in_(closed), or_(S.workspace_id.in_(set(selected.values()) | set(overlap_workspaces)), A.id.in_(running)),
                   S.end > boundary, S.start < local_midnight(end, zone)).cte('work')
     clinic = select(base.c.person, base.c.day, base.c.workspace, literal('clinic').label('kind'),
                     base.c.clinic.label('identifier'), func.count(func.distinct(base.c.assignment)).label('count'),
@@ -128,7 +129,7 @@ def assignments(db, ids, start, end, zone, selected, tag_ids, closed=(), overlap
                                                     'active_until': set()}))
     for row in db.execute(union_all(clinic, area, duties)):
         day = row.day if isinstance(row.day, date) else date.fromisoformat(row.day)
-        visible_workspace = selected.get(day) if row.workspace in overlap_workspaces else row.workspace
+        visible_workspace = selected.get(day) if row.workspace is None or row.workspace in overlap_workspaces else row.workspace
         if selected.get(day) == visible_workspace:
             if row.kind == 'duty':
                 work[row.person][day]['duties'] += row.count
@@ -306,9 +307,11 @@ def read_work(db, actor, ids, start, end, zone, sources, workspace_id=None, *, b
     closed = {row['shift_id'] for rows in coverage for row in rows or [] if row.get('status') == 'closed'}
     # Only publications that ended before the visible window are boundary sources. Current publications remain
     # in their own selected day, so folding every publication into the selected workspace would double-count them.
-    overlap_workspaces = {pub.workspace_id for pub in pubs if schedule.until(pub) <= start}
+    archived = [pub for pub in pubs if isinstance(pub, schedule.Running)]
+    overlap_workspaces = {pub.workspace_id for pub in pubs if pub not in archived and schedule.until(pub) <= start}
+    running = sorted(ident for pub in archived for people in pub.running.values() for ident in people) if 'published' in sources else []
     work = assignments(db, ids, start, end, zone, selected, tag_ids, closed, overlap_workspaces,
-                       show_running=bucket == 'day')
+                       show_running=bucket == 'day', running=running)
     if 'usual' in sources:
         usual(db, actor, ids, start, end, zone, blocked, members, work, roster)
     return work, areas, clinics, roster

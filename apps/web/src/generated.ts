@@ -1253,6 +1253,7 @@ export type CalendarDuty = {
   "team_lead": boolean;
   "overtime": boolean;
   "own_report_status"?: "submitted" | "approved" | null;
+  "rota_archived"?: boolean;
   "turnaround"?: DutyTurnaround | null;
 };
 
@@ -5523,6 +5524,7 @@ export type PublishedScheduleShift = {
   "pairing_credit"?: number;
   "session_units"?: number | null;
   "staffing"?: PublishedScheduleStaffing | null;
+  "rota_archived"?: boolean;
 };
 
 export type PublishedScheduleSource = {

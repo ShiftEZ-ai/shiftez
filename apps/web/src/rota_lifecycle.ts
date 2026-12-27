@@ -67,7 +67,7 @@ export function lifecycleDialog(w:Row,kind:Exclude<Lifecycle,'workspace.restore'
   if(w.status!=='published')return confirmLifecycle(w,kind,done);
   void get<ArchiveEffect>(`/api/workspaces/${encodeURIComponent(w.id)}/archive-effect`).then(x=>confirmLifecycle(w,kind,done,x),reportError);
 }
-type ArchiveEffect={worked:number;coming:number;people:number;/** People with a duty to come whom no message reaches. */no_sign_in:number;/** People on duty in it now. */on_duty:number;rotas:Row[];unread:number};
+type ArchiveEffect={worked:number;coming:number;people:number;/** People with a duty to come whom no message reaches. */no_sign_in:number;/** People on duty in it now: they stay on the schedule until their duty ends. */on_duty:number;rotas:Row[];unread:number};
 function confirmLifecycle(w:Row,kind:Exclude<Lifecycle,'workspace.restore'>,done:()=>unknown,effect?:ArchiveEffect){
   const presented=lifecyclePresentation(w,kind),label=effect?.coming?`Withdraw ${duties(effect.coming)}`:presented.label;
   const said=effect?archiveEffect(w,effect):null;
@@ -88,7 +88,7 @@ function archiveEffect(w:Row,x:ArchiveEffect){
   const name='worked-'+w.id,choice=(value:string,title:string,text:string,on:boolean)=>{
     const input=el('input',{type:'radio',name,value}) as HTMLInputElement;input.checked=on;
     return {input,row:el('label',{class:'sd-option'},input,el('span',{class:'sd-option-body'},el('strong',{},title),el('span',{},text)))};};
-  const yes=choice('yes','These duties were worked',`${duties(x.worked)} until now go on counting for rest, hours and fairness.`,true);
+  const yes=choice('yes','These duties were worked',`${duties(x.worked)} until now go on counting for rest, hours and fairness.${x.on_duty?` ${plural(x.on_duty,'person is','people are')} on duty now and ${x.on_duty===1?'stays':'stay'} on the schedule until their duty ends.`:''}`,true);
   const no=choice('no','This rota was not worked','A test, for example. None of its duties counts for anybody.',false);
   const lost=el('div',{'aria-live':'polite'});
   // The rotas that read it are named where something stops counting.
@@ -99,7 +99,6 @@ function archiveEffect(w:Row,x:ArchiveEffect){
   draw();
   const root=el('div',{class:'span-2'},
     x.coming?el('div',{class:'notice warning',role:'note'},el('strong',{},`${duties(x.coming)} still to come ${x.coming===1?'leaves':'leave'} the schedule. ${x.people?plural(x.people,'person is','people are'):'Nobody else is'} told.${x.no_sign_in?` ${plural(x.no_sign_in,'person has','people have')} no sign-in: tell them yourself.`:''}`)):null,
-    x.on_duty?el('div',{class:'notice warning',role:'note'},el('strong',{},`${plural(x.on_duty,'person is','people are')} on duty now. They disappear from the schedule and from who is on; tell them yourself.`)):null,
     x.worked?el('fieldset',{class:'form-section'},el('legend',{},'Until now'),yes.row,no.row):null,
     lost);
   return {root,worked:()=>!no.input.checked};

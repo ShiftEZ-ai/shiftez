@@ -4,14 +4,15 @@ A current publication is in force on [starts_on, effective_until or ends_on). A 
 the day it starts, so an overnight session that began the night before a replacement date stays with the old rota.
 Every reader of published duties (validation context, calendars, feeds, the published rota, fairness and wish ledgers,
 swaps) goes through `current_publications` and `in_force_shifts`. What counts for a person (checks, hours, fairness) also
-reads archived rotas as far as they were worked: `counted_publications`.
+reads archived rotas as far as they were worked: `counted_publications`. What is shown while it runs also reads a duty
+that had begun when its rota was archived: `running_publications`.
 """
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import date, timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
-from sqlalchemy import and_, func, not_, or_, select
+from sqlalchemy import and_, func, literal, not_, or_, select, true
 from sqlalchemy.orm import aliased, defer
 from apps.api import models as m
 from apps.api.errors import Problem, require
@@ -59,6 +60,8 @@ def publication_zone(db, pub):
 def in_force_shifts(pub, shifts, zone, before=None):
     """The publication's sessions (snapshot dicts or Shift rows) in force: starting before its effective end, or before
     `before` (the first day of a replacement that is being planned or checked)."""
+    if (running := getattr(pub, 'running', None)) is not None:
+        return [still_running(pub, s) for s in shifts if (s['id'] if isinstance(s, dict) else s.id) in running]
     ends = [d for d in (pub.effective_until, before) if d]
     if not ends:
         return list(shifts)
@@ -68,6 +71,8 @@ def in_force_shifts(pub, shifts, zone, before=None):
 
 def in_force_clause(pub, zone, before=None):
     """`in_force_shifts` as a condition on Shift rows (for queries over many publications)."""
+    if (running := getattr(pub, 'running', None)) is not None:
+        return m.Shift.id.in_(sorted(running))
     ends = [d for d in (pub.effective_until, before) if d]
     same = m.Shift.workspace_id == pub.workspace_id
     return and_(same, m.Shift.start < local_midnight(min(ends), zone)) if ends else same
@@ -176,6 +181,23 @@ class Worked:
         return getattr(self._publication, name)
 
 
+class Running(Worked):
+    """An archived publication while duties of it that had begun before still run. It holds no day any more; only those
+    duties are shown, each with the people whose own part has begun and is not over: `running`, {session: assignments}."""
+
+    def __init__(self, publication, running):
+        super().__init__(publication, publication.starts_on)
+        self.running = running
+
+
+def still_running(pub, shift):
+    """A session of a `Running` publication with only the people who are on duty in it."""
+    if not isinstance(pub, Running) or not isinstance(shift, dict):
+        return shift
+    on = pub.running[shift['id']]
+    return {**shift, 'rota_archived': True, 'participants': [p for p in shift['participants'] if p['id'] in on]}
+
+
 def _with_kept(db, department_ids, start, end, light, *, archived=None):
     """(publication, `kept_until` where its rota is archived, else None), oldest first: one query for both kinds."""
     D, O, W = m.Department, m.Organisation, m.Workspace
@@ -263,16 +285,44 @@ def worked_days(db, department_id):
             for pub in worked_publications(db, department_id)}
 
 
+def _running_archived(department_id, moment):
+    """The assignments of archived publications that had begun before the archive and are not over at this moment. None of a
+    rota that was not worked."""
+    P, W, S, A = m.Publication, m.Workspace, m.Shift, m.Assignment
+    return (P.department_id == department_id, P.current.is_(True), W.id == P.workspace_id, S.workspace_id == W.id,
+            A.shift_id == S.id, S.cancelled.is_(False), W.archived_at > moment - MAX_DUTY_DURATION, A.start < W.archived_at,
+            A.end > moment, func.coalesce(W.archive_state['worked'].as_boolean(), true()))
+
+
+def running_archived(db, department_id, start, end=None, *, zone, light=False, person_id=None, begun=False):
+    """The `Running` publications of [start, end), oldest first. `begun`: only duties that began in it."""
+    P, S, A = m.Publication, m.Shift, m.Assignment
+    lo = local_midnight(start, zone)
+    query = select(P, S, A.id, A.person_id).where(*_running_archived(department_id, m.now()), (S.start >= lo) if begun else (A.end > lo))
+    if end:
+        query = query.where(S.start < local_midnight(end, zone))
+    if light:
+        query = query.options(defer(P.snapshot), defer(P.validation))
+    rows = db.execute(query.order_by(P.starts_on, P.sequence, S.start, A.id)).all()
+    own = {shift.id for _, shift, _, person in rows if person_id in (None, person)}
+    found = {}
+    for pub, shift, assignment, _ in rows:
+        if shift.id in own and in_force_shifts(pub, [shift], zone):  # else a newer rota has that duty
+            found.setdefault(pub.id, (pub, {}))[1].setdefault(shift.id, set()).add(assignment)
+    return [Running(pub, running) for pub, running in found.values()]
+
+
 def running_publications(db, department_id, start, end=None, *, zone, light=False, person_id=None):
-    """The publications a duty of which can run in [start, end): the current ones in force then, and one whose last day
-    is over while a duty that began on it still runs. The one answer for every reader of what runs in a window; a duty
-    stays with the rota it began in (in_force_clause), so it is never found twice. `person_id`: only that person's own
-    duties keep an ended rota in view, for a reader who may see no others."""
+    """The publications a duty of which can run in [start, end): the current ones in force then, one whose last day is
+    over while a duty that began on it still runs, and an archived one while a duty that had begun runs (`Running`). The
+    one answer for every reader of what runs in a window; a duty stays with the rota it began in (in_force_clause), so it
+    is never found twice. `person_id`: only that person's own duties keep an ended rota in view, for a reader who may see
+    no others."""
     if start <= date.min + timedelta(days=3):
         return current_publications(db, [department_id], start, end, light=light)
     lo = local_midnight(start, zone)
     reach = (lo - MAX_DUTY_DURATION).astimezone(zone_info(zone)).date()
-    found = current_publications(db, [department_id], reach, end, light=light)
+    found, archived = with_running_archived(db, department_id, reach, end, light=light)
     over = [p for p in found if until(p) <= start]
     running = set()
     if over:
@@ -281,7 +331,17 @@ def running_publications(db, department_id, start, end=None, *, zone, light=Fals
         if person_id is not None:
             query = query.where(m.Shift.id.in_(select(m.Assignment.shift_id).where(m.Assignment.person_id == person_id)))
         running = set(db.scalars(query.distinct()))
-    return [p for p in found if until(p) > start or p.workspace_id in running]
+    kept = [p for p in found if until(p) > start or p.workspace_id in running]
+    return kept + (running_archived(db, department_id, start, end, zone=zone, light=light, person_id=person_id) if archived else [])
+
+
+def with_running_archived(db, department_id, start, end, *, light=False):
+    """(`current_publications`, whether an archived one has a duty running): asked in the statement that is sent anyway,
+    because there is hardly ever one. Where no rota is in force it is not known, so it is looked for."""
+    some = select(literal(1)).select_from(m.Assignment, m.Shift, m.Workspace, m.Publication).where(
+        *_running_archived(department_id, m.now())).correlate(None).exists()
+    rows = db.execute(_publications(db, [department_id], start, end, light).add_columns(some)).all()
+    return [pub for pub, _ in rows], rows[0][1] if rows else True
 
 
 def is_current(db, publication):

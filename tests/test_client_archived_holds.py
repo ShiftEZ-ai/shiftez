@@ -108,11 +108,23 @@ def test_duties_to_come_are_withdrawn_by_name_and_number(client_modules):
     assert got['sent'] == [['workspace.archive', {'reason': 'Tidy up', 'worked': True}]]
 
 
-def test_people_on_duty_now_are_said_with_their_number_because_nobody_tells_them(client_modules):
-    said = 'on duty now. They disappear from the schedule and from who is on; tell them yourself.'
-    assert '2 people are ' + said in dialog(client_modules, rota(), {**TO_COME, 'worked': 2, 'on_duty': 2})['text']
-    assert '1 person is ' + said in dialog(client_modules, rota(), {**TO_COME, 'worked': 1, 'on_duty': 1})['text']
+def test_people_on_duty_now_are_said_with_their_number_and_that_they_stay_until_their_duty_ends(client_modules):
+    for number, said in (2, '2 people are on duty now and stay on'), (1, '1 person is on duty now and stays on'):
+        text = dialog(client_modules, rota(), {**TO_COME, 'worked': number, 'on_duty': number})['text']
+        assert said + ' the schedule until their duty ends.' in text and 'tell them yourself' not in text
     assert 'on duty now' not in dialog(client_modules, rota(), TO_COME)['text']
+
+
+def test_a_duty_that_still_runs_after_the_archive_is_only_shown(client_modules):
+    """No change for a coordinator, and neither Offer swap nor Can't make it for its person; the same duty of a rota in force has both."""
+    got = _run_node(client_modules, f"const from = {client_modules.as_uri() + '/'!r};" + r"""
+const home = await import(from + 'home.js'), sets = await import(from + 'change_sets.js');
+const person = {me: {person_id: 'p', staff_swap_access: true, organisation: {timezone: 'UTC'}}, permits: () => true, navigate() {}};
+const at = hours => new Date(Date.now() + hours * 3600000).toISOString(), duty = {id: 'a', start: at(1), end: at(9)};
+const has = e => [sets.changeable(e), ...home.dutyButtons(person, e, 'Ward').map(Boolean)];
+console.log(JSON.stringify([has(duty), has({...duty, rota_archived: true})])); process.exit(0);
+""")
+    assert got == [[True, True, True], [False, False, False]]
 
 
 def test_without_an_answer_no_dialog_opens_and_nothing_is_archived(client_modules):

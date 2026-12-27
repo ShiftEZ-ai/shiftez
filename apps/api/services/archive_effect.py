@@ -57,8 +57,8 @@ def _hear(db, actor, publication, people):
 
 def extent(db, actor, workspace):
     """How many duties this published rota still holds have begun, how many are to come, and how many people will be told,
-    found as the worker finds them: also somebody who lost a duty in a change that nobody read yet. `on_duty`: how many people are on duty in it now; they leave the schedule without a notice, so
-    the planner is told to tell them.
+    found as the worker finds them: also somebody who lost a duty in a change that nobody read yet. `on_duty`: how many people are on duty in it now; their duty stays on the schedule until it
+    ends (`schedule.Running`), and they hear that once (`last_word`).
 
     A duty belongs to the people until their part of it begins: tonight's is still to come, and whoever has it is told. One
     that is running is worked. Its day stays with the archived rota either way (`schedule.kept_until`)."""

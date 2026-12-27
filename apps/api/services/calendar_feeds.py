@@ -87,10 +87,10 @@ def feed_calendar(db, token):
     require(db.get(m.Organisation, department.organisation_id).paused_at is None,
             ORGANISATION_PAUSED, ORGANISATION_PAUSED_MESSAGE, 403)
     bind_organisation(db, department.organisation_id)
-    from .schedule import current_publications, zone_of
+    from .schedule import running_publications, zone_of
     zone = zone_of(db, feed.department_id)
     since = (utc_now().astimezone(ZoneInfo(zone)) - timedelta(days=60)).date()
-    pubs = current_publications(db, [feed.department_id], since, light=True)
+    pubs = running_publications(db, feed.department_id, since, zone=zone, light=True, person_id=feed.person_id)
     feed.last_used_at = utc_now()
     return calendar_feed(publication_calendars(db, pubs, feed.person_id, zone),
                           feed.person_id, f"{department.name} rota", detail=feed.detail,

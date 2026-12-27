@@ -194,14 +194,18 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
         changes = (event.payload.get('person_changes') or {}).get(identity.person_id)
         if changes:
             zone = publication.snapshot.get('timezone', 'UTC')
+            goes_on = [('', duty_text(duty, zone)) for duty in changes.get('goes_on', ())]
             was, now = duty_changes_text(changes, zone)
             suffix = ' A newer rota has since replaced this version.' if not publication.current else ''
             # SW3-B-08: the rota is named (a person can be on several).
             from apps.api.services.common import neutral_rota_name
             workspace = db.get(m.Workspace, publication.workspace_id)
             name = rota_label or (neutral_rota_name(workspace.name) if workspace else f"Version {publication.sequence}")
-            return f'Your duties in {name} changed', notification_summary('', [('Was: ', was), ('Now: ', now)],
-                suffix + ' Open Schedule for the full change.')
+            if goes_on and not changes['removed'] and not changes['added']:
+                return f'Your duty in {name} goes on', notification_summary('', goes_on,
+                    ' The rota was archived. This duty stays yours, and in Schedule, until it ends.')
+            return f'Your duties in {name} changed', notification_summary('', [('Was: ', was), ('Now: ', now), *(
+                ('Goes on until it ends: ', words) for _, words in goes_on)], suffix + ' Open Schedule for the full change.')
         workspace = db.get(m.Workspace, publication.workspace_id)
         from apps.api.services.common import neutral_rota_name
         name = rota_label or (neutral_rota_name(workspace.name) if workspace else f"Version {publication.sequence}")

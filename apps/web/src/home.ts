@@ -961,7 +961,7 @@ const canOffer=()=>Promise.resolve(true);
  *  publication. */
 function dutyActs(ctx:Context,e:Row,clinic:string){
   const zone=ctx.me.organisation.timezone,span=formatDutySpan(e.start,e.end,zone,{weekday:true,sameDaySep:' · '});
-  const own=!!ctx.me.person_id&&ctx.permits(CAPABILITY.STAFF);
+  const own=!!ctx.me.person_id&&ctx.permits(CAPABILITY.STAFF)&&!e.rota_archived;
   return {offer:own&&ctx.me.staff_swap_access&&Date.parse(e.start)>Date.now()?()=>ctx.navigate('requests?new=1&type=swap&duty='+encodeURIComponent(e.id)):null,
     cant:own&&canCreateRequest(ctx)&&Date.parse(e.end)>Date.now()?()=>cantMakeIt(ctx,e,span,clinic):null};
 }

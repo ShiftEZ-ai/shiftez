@@ -31,6 +31,10 @@ def card_etag(db, actor, person, upcoming=3, *, partial=False):
         func.count(m.Publication.id), func.coalesce(func.sum(m.Publication.revision), 0),
         func.max(m.Publication.revision), func.max(m.Publication.created_at)
     ).where(m.Publication.department_id == actor.department_id, m.Publication.current.is_(True))).one()
+    today = m.now().astimezone(ZoneInfo(organisation.timezone)).date()
+    # A duty of an archived rota leaves the card when it ends, without a change to any record.
+    running = [sorted(p.running) for p in schedule.running_archived(db, actor.department_id, today, zone=organisation.timezone,
+                                                                    light=True, person_id=person.id)]
     team = actor.permits(*s.PERMISSIONS['schedule.read_team'])
     # Raised when what the card says changes without a change to its records: v4, the rules of the day only, with
     # their exceptions.
@@ -39,7 +43,7 @@ def card_etag(db, actor, person, upcoming=3, *, partial=False):
         representation + ("-partial" if partial else ""), person.id, actor.identity_id, actor.person_id, sorted(actor.roles), upcoming,
         person.revision, tuple(contact_stamp), tuple(publication_stamp),
         department.revision, department.catalogue_revision, organisation.revision,
-        m.now().astimezone(ZoneInfo(organisation.timezone)).date(), organisation.input_revision, organisation.availability_revision,
+        today, *running, organisation.input_revision, organisation.availability_revision,
         live.activity(db, actor.department_id))
 
 

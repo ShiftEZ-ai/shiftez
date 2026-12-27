@@ -75,8 +75,8 @@ def _told(db, publication):
                 if sent:
                     # Only whom it named: nobody, where another rota had taken its place before it was sent.
                     gone = datetime.fromisoformat(payload['archived_at'])
-                    for pid in payload['person_changes']:
-                        if word := others.get(pid, everybody):
+                    for pid, change in payload['person_changes'].items():
+                        if change['removed'] and (word := others.get(pid, everybody)):  # else only that their duty goes on
                             others[pid] = word[0], min(word[1] or gone, gone)
                 continue
             if payload.get('from_told') or not payload.get('supersedes_id') or 'person_changes' not in payload:
@@ -178,6 +178,22 @@ def _changes(db, event, publication, holding=None):
     return differences(db, publication, first=datetime.fromisoformat(payload['archived_at']), gone=True, holding=holding)
 
 
+def _goes_on(db, publication, gone):
+    """{person: their duties that had begun when the rota was archived and still run}: whoever is on duty hears once that
+    the duty stays theirs until it ends. Not whoever was never told of the rota, and nobody where it was not worked."""
+    held = db.get(m.Workspace, publication.workspace_id)
+    if (held.archive_state or {}).get('worked') is False:
+        return {}
+    everybody, others, _ = _told(db, publication)
+    heard = {pid for event in _notices(db, publication, [(publication.id, None)]).get(publication.id, ()) if event.state == SENT
+             for pid, change in event.payload.get('person_changes', {}).items() if change.get('goes_on')}
+    moment, end = m.now(), local_midnight(schedule.until(publication), schedule.zone_of(db, publication.department_id))
+    found = {pid: sorted((duty for duty in duties.values() if aware(duty['start']) < min(gone, end) and aware(duty['end']) > moment),
+                         key=lambda duty: aware(duty['start']))
+             for pid, duties in _duties(db, publication.id, moment).items() if pid not in heard and others.get(pid, everybody)}
+    return {pid: duties for pid, duties in found.items() if duties}
+
+
 def waits(db, event):
     """Whether this notice has to wait: it rests on what somebody has in another rota whose own notice is not sent yet.
     If that rota is archived before it is sent, they have to be told here."""
@@ -194,5 +210,9 @@ def settle(db, event):
     payload = event.payload
     if not payload.get('from_told'):
         return
-    changes, known = _changes(db, event, db.get(m.Publication, payload['publication_id']))
+    publication = db.get(m.Publication, payload['publication_id'])
+    changes, known = _changes(db, event, publication)
+    if payload.get('withdrawn') and not in_its_place(db, publication):
+        for pid, duties in _goes_on(db, publication, datetime.fromisoformat(payload['archived_at'])).items():
+            changes.setdefault(pid, {'removed': [], 'added': []})['goes_on'] = duties
     event.payload = {**payload, 'person_changes': changes, **({} if known or payload.get('withdrawn') else {'supersedes_id': None})}

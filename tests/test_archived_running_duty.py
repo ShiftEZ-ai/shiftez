@@ -1,0 +1,213 @@
+"""A duty that had begun when its rota was archived stays visible until it ends, is only shown, and whoever is on it hears
+that once (issue 5049). It is 3 October, 09:00 in the department."""
+import pytest
+
+from packages.domain.time import aware
+from .clock_support import freeze_clock
+from .test_archived_rota_counts import archive, published_in_parts, rota, rotas  # noqa: F401
+from .test_archived_rota_withdrawn import deliver, inbox, publication_of, two_people
+
+TODAY = 'start=2026-10-03&end=2026-10-04'
+RUNNING, TONIGHT = '10-03T06:00', '10-03T16:00'  # in UTC: 08:00 and 18:00 in the department
+COUNTED = ("a planner's month", 'calendar feed', 'density', 'workplaces')
+NAMED = ('own schedule', 'who is on, for a colleague', 'who is on, for a planner', 'own month', 'card', 'calendar')
+
+
+def me(h):
+    return h.get('staff', '/api/me')['person_id']
+
+
+@pytest.fixture
+def pages(rotas):  # noqa: F811
+    """{page: the starts of the staff member's duties of the day it shows, or how many}."""
+    h, person = rotas, me(rotas)
+    feed = h.command('staff', 'calendar_feed.create', {})['path']
+
+    def starts(rows):
+        return sorted({aware(row['start']).isoformat()[5:16] for row in rows})
+
+    def by_day(role, query):
+        return [source for row in h.get(role, '/api/schedule/days?' + query)['days'].values() for source in row]
+
+    def read(query=TODAY):
+        sessions, timeline = '/api/schedule/sessions?' + query, f'/api/timeline?{query}&person_ids={person}'
+        density, = h.get('coordinator', timeline + '&layers=duty_density')['people']
+        places, = h.get('coordinator', timeline + '&bucket=day&layers=none&source=published')['people']
+        return {
+            'own schedule': starts(h.get('staff', sessions)['shifts']),
+            'who is on, for a colleague': starts(h.get('staff', sessions + '&include_colleagues=true')['shifts']),
+            'who is on, for a planner': starts(h.get('coordinator', sessions)['shifts']),
+            'own month': starts(duty for source in by_day('staff', query) for duty in source['duties']),
+            "a planner's month": sum(source['sessions'] for source in by_day('coordinator', query)),
+            'card': starts(h.get('staff', f'/api/people/{person}/card')['today']),
+            'calendar': starts(e for e in h.get('staff', '/api/calendar?' + query)['events'] if e['kind'] == 'duty'),
+            'calendar feed': h.client('staff').get(feed).text.count('BEGIN:VEVENT'),
+            'density': sum(cell['count'] for cell in density['duty_density']),
+            'workplaces': sum(place['count'] for part in places['segments'] if part['kind'] == 'work' for place in part['clinics'])}
+    return read
+
+
+def shown(*starts):
+    return {**dict.fromkeys(NAMED, sorted(starts)), **dict.fromkeys(COUNTED, len(starts))}
+
+
+def later(h, monkeypatch, hour, on=3):
+    """A minute past this hour, in the department; everybody signs in again."""
+    freeze_clock(monkeypatch, aware(f'2026-10-{on:02}T{hour:02}:01:00+02:00'))
+    h.clients.clear()
+
+
+def test_a_running_duty_stays_on_every_page_until_it_ends_and_a_later_one_is_gone_at_once(rotas, pages, monkeypatch):  # noqa: F811
+    h = rotas
+    w = h.publish(rota(h, 'October rota', '10-01', '10-10', (3, '08:00', '10:00'), (3, '18:00', '23:00')))['workspace']
+    assert pages() == shown(RUNNING, TONIGHT)
+    archive(h, w)
+    assert pages() == shown(RUNNING)
+    source, = h.get('coordinator', '/api/schedule/sessions?' + TODAY)['sources']
+    assert source['in_force_until'] == source['starts_on']  # it is shown, and its rota has no day
+    assert h.get('coordinator', '/api/schedule/sessions?start=2026-10-04&end=2026-10-11')['sources'] == []
+    later(h, monkeypatch, 10)
+    assert pages() == shown()
+
+
+def test_a_duty_that_was_over_before_the_archive_is_gone_with_its_rota(rotas, pages):  # noqa: F811
+    h = rotas
+    archive(h, h.publish(rota(h, 'October rota', '10-01', '10-10', (3, '06:00', '08:30')))['workspace'])
+    assert pages() == shown()
+
+
+def test_a_night_stays_until_it_ends_on_the_next_day(rotas, pages, monkeypatch):  # noqa: F811
+    h = rotas
+    w = h.shift(h.workspace('October rota', '2026-10-01', '2026-10-04'), '2026-10-03T20:00:00+02:00', '2026-10-04T08:00:00+02:00')['workspace']
+    w = h.publish(w)['workspace']
+    later(h, monkeypatch, 21)
+    archive(h, w)
+    assert pages() == shown('10-03T18:00')
+    later(h, monkeypatch, 7, on=4)
+    tomorrow = '/api/schedule/sessions?start=2026-10-04&end=2026-10-05'
+    assert len(h.get('staff', tomorrow)['shifts']) == len(h.get('coordinator', tomorrow)['shifts']) == 1
+    later(h, monkeypatch, 8, on=4)
+    assert pages() == shown() and h.get('staff', tomorrow)['shifts'] == []
+
+
+@pytest.mark.parametrize('when', ['with the archive', 'afterwards'])
+def test_a_running_duty_of_a_rota_that_was_not_worked_is_gone_at_once_and_nobody_hears_of_it(rotas, pages, when):  # noqa: F811
+    h = rotas
+    w = h.publish(rota(h, 'October rota', '10-01', '10-10', (3, '08:00', '10:00')))['workspace']
+    deliver(h)
+    known = len(inbox(h))
+    w = h.command('coordinator', 'workspace.archive', {'reason': 'A test', 'worked': when != 'with the archive'}, w['id'], w['revision'])['workspace']
+    if when == 'afterwards':
+        h.command('coordinator', 'workspace.worked', {'worked': False, 'reason': 'It was a test'}, w['id'], w['revision'])
+    deliver(h)
+    assert pages() == shown() and len(inbox(h)) == known
+
+
+@pytest.mark.parametrize('way', ['restored', 'corrected', 'another rota from tomorrow'])
+def test_the_duty_is_shown_once_when_its_rota_comes_back_or_another_takes_its_days(rotas, pages, way):  # noqa: F811
+    h = rotas
+    w = h.publish(rota(h, 'October rota', '10-01', '10-10', (3, '08:00', '10:00')))['workspace']
+    publication = publication_of(h, w)
+    w = archive(h, w)
+    if way == 'restored':
+        h.lifecycle(w, 'restore')
+    elif way == 'corrected':
+        draft = h.command('coordinator', 'workspace.create', {'name': 'Corrected rota', 'starts_on': '2026-10-01', 'ends_on': '2026-10-10',
+                          'replaces_publication_id': publication})['workspace']
+        h.publish(h.detail(draft)['workspace'])
+    else:
+        h.publish(rota(h, 'Next rota', '10-04', '10-10', (5, '08:00', '10:00')))
+    archived = way == 'another rota from tomorrow'
+    row, = h.get('staff', '/api/schedule/sessions?' + TODAY)['shifts']
+    assert row.get('rota_archived', False) == archived
+    assert pages() == {**shown(RUNNING), 'calendar feed': 1 + archived}  # the feed has the 5th too
+
+
+def test_the_running_duty_is_only_shown(rotas):  # noqa: F811
+    """No change, no swap and no absence report: the page is told so, and the server refuses them."""
+    h = rotas
+    w = h.publish(rota(h, 'October rota', '10-01', '10-10', (3, '08:00', '10:00')))['workspace']
+    publication, other = publication_of(h, w), next(p for p in h.seed['people'] if p != me(h))
+    archive(h, w)
+    for role in ('staff', 'coordinator'):
+        duty, = h.get(role, '/api/schedule/sessions?' + TODAY)['shifts']
+        assert duty['rota_archived'] is True
+        h.get(role, f'/api/publications/{publication}/coverage')  # the page's staffing check of every rota it shows
+    event, = (e for e in h.get('staff', '/api/calendar?' + TODAY)['events'] if e['kind'] == 'duty')
+    assert event['rota_archived'] is True
+    seat = duty['participants'][0]['id']
+    h.command('coordinator', 'publication.change', {'kind': 'replace', 'shift_id': duty['id'], 'assignment_id': seat, 'person_id': other,
+              'reason': 'Change of plan'}, target=publication, status=(404, 409))
+    h.command('staff', 'request.create', {'kind': 'absence_report', 'publication_id': publication, 'assignment_id': seat, 'reason': 'sick', 'category': 'sick'}, status=409)
+    h.command('staff', 'swap.offer', {'publication_id': publication, 'assignment_id': seat, 'kind': 'give', 'reason': 'Please take it',
+              'recipient_person_id': other, 'expires_at': '2026-10-03T09:30:00+02:00'}, status=(404, 409))
+
+
+def test_an_absence_reported_before_the_archive_asks_nobody_for_cover_any_more(rotas):  # noqa: F811
+    h = rotas
+    w = h.publish(rota(h, 'October rota', '10-01', '10-10', (3, '08:00', '10:00')))['workspace']
+    duty, = h.detail(w)['shifts']
+    h.command('staff', 'request.create', {'kind': 'absence_report', 'publication_id': publication_of(h, w), 'assignment_id': duty['participants'][0]['id'],
+              'reason': 'sick', 'category': 'sick'})
+
+    def asked():
+        return 'absence_reported' in h.client('coordinator').get('/api/home').text
+    assert asked()
+    archive(h, w)
+    assert not asked()
+
+
+def test_only_whoever_is_on_duty_now_is_shown_in_a_duty_taken_in_turns(rotas):  # noqa: F811
+    h = rotas
+    a = me(h)
+    b = next(p for p in h.seed['people'] if p != a)
+    start, noon, end = (f'2026-10-03T{hour}:00:00+02:00' for hour in ('08', '14', '20'))
+    w = h.command('coordinator', 'workspace.create', {'name': 'October rota', 'starts_on': '2026-10-03', 'ends_on': '2026-10-10'})['workspace']
+    w = published_in_parts(h, h.shift(w, start, end, people=[b, a])['workspace'], noon, b, a)
+    archive(h, w)
+    assert h.get('staff', '/api/schedule/sessions?' + TODAY)['shifts'] == []  # A's part had not begun: it is withdrawn
+    duty, = h.get('coordinator', '/api/schedule/sessions?' + TODAY)['shifts']
+    assert [p['person_id'] for p in duty['participants']] == [b]
+
+
+def test_whoever_is_on_duty_hears_once_that_it_goes_on(rotas):  # noqa: F811
+    h = rotas
+    w = h.publish(rota(h, 'October rota', '10-01', '10-10', (3, '08:00', '10:00')))['workspace']
+    deliver(h)
+    known = len(inbox(h))
+    for _ in range(2):  # archived, back and archived again: the duty went on all the time
+        archived = archive(h, w)
+        deliver(h)
+        deliver(h)
+        w = h.lifecycle(archived, 'restore')['workspace']
+        deliver(h)
+    assert len(inbox(h)) == known + 1
+    title, message = inbox(h)[0]
+    assert title == 'Your duty in October rota goes on'
+    assert '03 Oct 2026 08:00–10:00' in message and message.endswith('The rota was archived. This duty stays yours, and in Schedule, until it ends.')
+
+
+def test_whoever_is_on_duty_and_loses_a_later_one_hears_both_in_one_message(rotas):  # noqa: F811
+    h = rotas
+    _, _, w = two_people(h)
+    deliver(h)
+    known = {role: len(inbox(h, role)) for role in ('staff', 'staff_b')}
+    archive(h, w)
+    deliver(h)
+    assert {role: len(inbox(h, role)) - n for role, n in known.items()} == {'staff': 1, 'staff_b': 1}
+    title, message = inbox(h)[0]
+    assert title == 'Your duties in October rota changed'
+    was, on = message.split('Goes on until it ends: ')
+    assert '05 Oct' in was and 'Now: No duty' in was and '03 Oct' in on
+    assert 'Goes on' not in inbox(h, 'staff_b')[0][1]
+
+
+def test_a_duty_that_ended_before_the_message_went_out_is_no_news(rotas, monkeypatch):  # noqa: F811
+    h = rotas
+    w = h.publish(rota(h, 'October rota', '10-01', '10-10', (3, '08:00', '10:00')))['workspace']
+    deliver(h)
+    known = len(inbox(h))
+    archive(h, w)
+    later(h, monkeypatch, 10)
+    deliver(h)
+    assert len(inbox(h)) == known

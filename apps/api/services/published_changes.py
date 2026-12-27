@@ -1510,7 +1510,9 @@ def current_reported_duties(db, actor, *filters):
     R, S = m.RequestRecord, m.Shift
     zone = schedule.zone_of(db, actor.department_id)
     at = m.now()
-    publications = schedule.running_publications(db, actor.department_id, at.astimezone(ZoneInfo(zone)).date(), zone=zone, light=True)
+    # A running duty of an archived rota is only shown: nobody can be named for it, so there is nothing to do about it.
+    publications = [p for p in schedule.running_publications(db, actor.department_id, at.astimezone(ZoneInfo(zone)).date(), zone=zone, light=True)
+                    if not isinstance(p, schedule.Running)]
     if not publications:
         return None
     duties = reported_duties(db, actor.department_id, R.end > at, *filters)
@@ -1761,7 +1763,7 @@ def create_absence_report(db, actor, command):
     shift = db.get(m.Shift, assignment.shift_id) if assignment else None
     require(assignment is not None and shift is not None and shift.workspace_id == publication.workspace_id
             and assignment.person_id == person_id, 'SWAP_ASSIGNMENT_NOT_FOUND', 'Choose your own published assignment', 404)
-    require(publication.current and not shift.cancelled and aware(assignment.end) > m.now()
+    require(schedule.is_current(db, publication) and not shift.cancelled and aware(assignment.end) > m.now()
             and swaps.in_force(db, publication, shift), 'ABSENCE_DUTY_UNAVAILABLE', 'Choose a current duty that has not ended', 409)
     settings = report_settings(db, actor)
     require(not settings['document_required'] or bool((value.document_reference or '').strip()),

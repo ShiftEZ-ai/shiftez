@@ -71,7 +71,8 @@ def test_each_person_hears_once_which_duties_are_withdrawn(rotas):  # noqa: F811
         assert len(mine) == known + 1
         title, message = mine[0]
         assert title == 'Your duties in October rota changed' and day in message and 'Now: No duty' in message
-    assert not any('03 Oct' in message for _, message in inbox(h)[:1])  # the running duty was worked
+    was, on = inbox(h)[0][1].split('Goes on until it ends: ')
+    assert '03 Oct' in on and '03 Oct' not in was  # the running duty was worked and stays
 
 
 def test_the_number_told_is_the_number_who_get_a_message(rotas):  # noqa: F811
@@ -117,7 +118,8 @@ def test_whoever_has_a_duty_tonight_hears_of_the_archive_and_of_the_way_back(rot
         assert db.scalar(select(m.AuditEvent).where(m.AuditEvent.target_id == w['id'], m.AuditEvent.action == 'workspace.archive')).detail['on_duty'] == 1
     title, message = inbox(h)[0]
     assert len(inbox(h)) == known + 1 and title == 'Your duties in October rota changed'
-    assert '18:00' in message and '08:00' not in message and 'Now: No duty' in message
+    was, on = message.split('Goes on until it ends: ')
+    assert '18:00' in was and '08:00' not in was and 'Now: No duty' in was and '08:00' in on
     # Changed before it comes back: tonight's duty is news again, the running one is not.
     draft = h.command('coordinator', 'workspace.create', {'name': 'October rota', 'starts_on': '2026-10-01', 'ends_on': '2026-10-10',
                       'replaces_publication_id': old})['workspace']
@@ -473,6 +475,8 @@ def test_whatever_the_order_the_last_word_is_true_and_every_message_was_news(rot
             rows = db.execute(select(m.Notification.title, m.Outbox.payload).join(m.Outbox, m.Outbox.id == m.Notification.outbox_id).where(
                 m.Notification.identity_id == h.seed['identities'][roles[pid]], m.Outbox.kind == 'publication').order_by(m.Notification.seq)).all()
         for title, payload in rows:
+            if title.endswith('goes on'):
+                continue  # A duty under way: nothing changes, and it is none to come.
             if title.endswith('changed'):
                 change = payload['person_changes'][pid]
                 gone, new = ({aware(d['start']) for d in change[key]} for key in ('removed', 'added'))

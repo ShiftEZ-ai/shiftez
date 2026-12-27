@@ -976,6 +976,8 @@ def _reset_postgres_planner_stats(engine, *, reset_cumulative=True):
 def _reset_postgres_database(url, seed):
     """Empty a migrated fixture, reset every identity sequence, reseed its synthetic baseline, and reset planner stats."""
     from sqlalchemy import text
+    if make_engine is None or transaction is None:
+        _load_integration_dependencies()
     engine = make_engine(url)
     try:
         with engine.begin() as db:
@@ -1018,6 +1020,8 @@ class _PostgresFastDatabase:
         engine = None
         try:
             try:
+                if make_engine is None:
+                    _load_integration_dependencies()
                 if self._first:
                     self._first = False
                     engine = make_engine(self.url)

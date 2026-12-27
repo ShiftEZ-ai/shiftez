@@ -201,6 +201,19 @@ def test_a_job_whose_result_cannot_be_stored_ends_with_its_reason(h, monkeypatch
         assert db.scalar(select(func.count()).select_from(m.JobFeasibilityResult)) == 0
 
 
+def test_push_failure_in_housekeeping_does_not_record_a_healthy_heartbeat(h, monkeypatch, caplog):
+    from apps.worker import push_delivery
+
+    def fail(*args, **kwargs):
+        raise RuntimeError(PRIVATE)
+
+    monkeypatch.setattr(push_delivery, 'dispatch_pending', fail)
+    assert not worker.process_one(h.app.state.engine)
+    with transaction(h.app.state.engine) as db:
+        assert db.scalar(select(m.WorkerHeartbeat.worker_id)) is None
+    assert 'push_dispatch_failed' in caplog.text and PRIVATE not in caplog.text
+
+
 @both
 @pytest.mark.parametrize('kind', ['validation', 'merge_apply', 'generation'])
 def test_an_unknown_error_that_does_not_come_back_costs_nothing(h, monkeypatch, caplog, stack, kind):

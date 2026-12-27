@@ -466,6 +466,50 @@ def test_an_alert_is_not_put_back_after_a_later_try(ready, clock, monkeypatch): 
         assert db.scalar(select(m.Outbox.state).where(m.Outbox.kind == 'email')) == 'failed'
 
 
+@BOTH
+def test_a_fence_that_was_never_stored_lifts_no_later_one(ready, clock, monkeypatch):  # noqa: F811
+    h, engine, department, sent = ready, ready.app.state.engine, ready.seed['department_id'], []
+    enable_channels(h)
+    dropped(h, clock, monkeypatch)
+    clock.now = before((START,), hours=10)
+    worker.dispatch_pending(engine)
+    monkeypatch.setattr(email_delivery, 'send', lambda *args: sent.append('email'))
+
+    def gone(*args):
+        fault = Exception('server closed the connection')
+        fault.sqlstate = '57P01'
+        raise OperationalError('COMMIT', {}, fault)
+
+    def turn(commit_lost=None):
+        """One try, in which the commit of that transaction is not applied."""
+        begun = []
+
+        @contextlib.contextmanager
+        def failing(*args, **values):
+            begun.append(1)
+            with transaction(*args, **values) as db:
+                yield db
+                if len(begun) == commit_lost:
+                    db.flush()
+                    gone()
+
+        with monkeypatch.context() as trouble, contextlib.suppress(OperationalError):
+            trouble.setattr(email_delivery, 'transaction', failing)
+            email_delivery.dispatch_one(engine, h.settings, department)
+
+    turn(commit_lost=1)  # the fence itself
+    with monkeypatch.context() as still_down:
+        still_down.setattr(unsent, 'retry_write', gone)
+        unsent.put_back(engine, 'email')
+    turn(commit_lost=2)  # fenced again and sent, but the result is lost
+    assert sent == ['email']
+    for _ in range(3):
+        clock.now += timedelta(minutes=5)
+        unsent.put_back(engine, 'email')
+        turn()
+    assert sent == ['email']
+
+
 def test_an_alert_that_always_fails_before_it_is_sent_comes_to_an_end(ready, clock, monkeypatch):  # noqa: F811
     h, engine, tries = ready, ready.app.state.engine, []
     enable_channels(h)

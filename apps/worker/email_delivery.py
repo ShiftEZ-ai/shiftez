@@ -488,7 +488,9 @@ def _dispatch_one(engine, settings, department_id, fence, asked):
             return set()
         delivery.state, delivery.error_code = 'failed', TIMED_DUTY_UNCONFIRMED[child.payload['event_id']]
         delivery.revision += 1
-        fence += organisation_id, *fenced
+    # Only once it is stored: a fence that was not would name the next try's, and lifting that one could send twice. If the
+    # commit was applied but its reply was lost, the alert stays unconfirmed.
+    fence += organisation_id, *fenced
     with transaction(engine) as db:
         child = db.scalar(select(m.Outbox).where(m.Outbox.id == fenced.id).with_for_update())
         delivery = db.scalar(select(m.EmailDelivery).where(m.EmailDelivery.outbox_id == fenced.id))

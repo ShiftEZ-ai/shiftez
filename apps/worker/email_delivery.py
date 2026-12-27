@@ -7,6 +7,7 @@ import hashlib
 import logging
 import os
 import ipaddress
+import secrets
 import smtplib
 import socket
 import ssl
@@ -32,9 +33,9 @@ log = logging.getLogger("rota.worker.email")
 
 
 class DeliveryError(Exception):
-    def __init__(self, code, *, retry=False, retry_after=0, draft=False):
+    def __init__(self, code, *, retry=False, retry_after=0, draft=False, uncertain=False):
         super().__init__(code)
-        self.code, self.retry, self.retry_after, self.draft = code, retry, retry_after, draft
+        self.code, self.retry, self.retry_after, self.draft, self.uncertain = code, retry, retry_after, draft, uncertain
 
 
 def _source(db, parent, *, occurrence_id=None, occurrence_revision=None):
@@ -336,7 +337,8 @@ def send_smtp(db, delivery, message, config, settings):
     except smtplib.SMTPResponseException as exc:
         raise DeliveryError("SMTP_REJECTED", retry=400 <= exc.smtp_code < 500) from None
     except (OSError, smtplib.SMTPException):
-        raise DeliveryError("SMTP_UNAVAILABLE", retry=True) from None
+        # The relay may have accepted DATA before the connection failed.
+        raise DeliveryError("SMTP_UNAVAILABLE", uncertain=True) from None
 
 
 def retry_after(value):
@@ -361,8 +363,11 @@ def send_microsoft(db, delivery, message, config, settings):
             response = client.post(config.m365_graph_url.rstrip("/") + "/me/sendMail",
                 headers={"Authorization": "Bearer " + token, "Content-Type": "text/plain"},
                 content=base64.b64encode(message.as_bytes(policy=policy.SMTP)))
-    except httpx.HTTPError:
+    except (httpx.ConnectError, httpx.ConnectTimeout):
         raise DeliveryError("GRAPH_UNAVAILABLE", retry=True) from None
+    except httpx.HTTPError:
+        # A response read timeout can follow provider acceptance.
+        raise DeliveryError("GRAPH_UNAVAILABLE", uncertain=True) from None
     if response.status_code == 202:
         return
     if response.status_code in {401, 403}:
@@ -370,7 +375,7 @@ def send_microsoft(db, delivery, message, config, settings):
     if response.status_code == 429:
         raise DeliveryError("GRAPH_THROTTLED", retry=True, retry_after=retry_after(response.headers.get("Retry-After")))
     raise DeliveryError("GRAPH_UNAVAILABLE" if response.status_code >= 500 else "GRAPH_REJECTED",
-                        retry=response.status_code >= 500)
+                        uncertain=response.status_code >= 500)
 
 
 def send(db, delivery, message, config, settings):
@@ -454,27 +459,43 @@ def _pending_children(department_id):
     return query.order_by(m.Outbox.created_at, m.Outbox.id)
 
 
+REGULAR_EMAIL_FENCE = "EMAIL_DELIVERY_UNCONFIRMED"
+
+
+def _retry_delay(config, attempts, provider_delay=0):
+    """Bound exponential email backoff and spread a retry wave without shortening provider delays."""
+    base = min(config.retry_max_seconds, config.retry_base_seconds * 2 ** min(max(0, attempts - 1), 30))
+    jitter = secrets.randbelow(max(1, base // 4))
+    return max(provider_delay, min(config.retry_max_seconds, base + jitter))
+
+
 def dispatch_one(engine, settings, department_id):
-    """Commit the timed alert send fence before SMTP or Graph can accept a message."""
+    """Commit a send fence before SMTP or Graph can accept a message."""
     with transaction(engine) as db:
         child = db.scalar(_pending_children(department_id).limit(1).with_for_update(skip_locked=True))
         if child is None:
             return set()
-        if child.payload.get('event_id') not in TIMED_DUTY_UNCONFIRMED:
-            return dispatch(db, settings, children=[child])
         delivery = db.scalar(select(m.EmailDelivery).where(m.EmailDelivery.outbox_id == child.id))
         if delivery is None:
-            return dispatch(db, settings, children=[child])
+            child.state, child.last_error = 'failed', 'EMAIL_DELIVERY_MISSING'
+            child.revision += 1
+            return {child.department_id}
+        event_kind = child.payload.get('event_id')
+        fence_code = TIMED_DUTY_UNCONFIRMED.get(event_kind, REGULAR_EMAIL_FENCE)
+        fence_state = 'failed' if event_kind in TIMED_DUTY_UNCONFIRMED else 'available_in_app'
         event_id = db.scalar(update(m.Outbox).where(m.Outbox.id == child.id, m.Outbox.state.in_(('queued', 'retry')))
-            .values(state='failed', last_error=TIMED_DUTY_UNCONFIRMED[child.payload['event_id']],
+            .values(state=fence_state, last_error=fence_code,
                     revision=m.Outbox.revision + 1).returning(m.Outbox.id))
         if event_id is None:
             return set()
-        delivery.state, delivery.error_code = 'failed', TIMED_DUTY_UNCONFIRMED[child.payload['event_id']]
+        delivery.state, delivery.error_code = 'failed', fence_code
         delivery.revision += 1
     with transaction(engine) as db:
         child = db.scalar(select(m.Outbox).where(m.Outbox.id == event_id).with_for_update())
         delivery = db.scalar(select(m.EmailDelivery).where(m.EmailDelivery.outbox_id == event_id))
+        if (child is None or delivery is None or child.state != fence_state or child.last_error != fence_code
+                or delivery.state != 'failed' or delivery.error_code != fence_code):
+            return set()
         # These updates commit only with the result. A crash or ambiguous database write preserves the fence.
         child.state, child.last_error = 'queued', None
         delivery.state, delivery.error_code = 'queued', None
@@ -554,11 +575,11 @@ def dispatch(db, settings, limit=200, department_id=None, *, children=None):
                     child.next_attempt_at = aware(sent_at) + timedelta(seconds=config.send_interval_seconds)
                     continue
             child.attempts += 1
-            attempted = True
             message = _notification_message(db, child, identity, config, settings) if child.payload.get('notification_id') else email_messages.delivery_message(db, parent, identity.id, settings,
                 draft=False, occurrence_id=receipt.event_occurrence_id if receipt else delivery.event_occurrence_id,
                 sender_mode=delivery.sender_mode, sender_id=delivery.sender_identity_id,
                 person_id=identity.person_id if identity.id is None else None)
+            attempted = True
             send(db, delivery, message, config, settings)
             child.state, child.last_error = "sent", None
             delivery.state, delivery.error_code, delivery.sent_at = "sent", None, m.now()
@@ -568,22 +589,22 @@ def dispatch(db, settings, limit=200, department_id=None, *, children=None):
             elif isinstance(exc, Problem) and exc.code == "EMAIL_ORGANISER_ADDRESS_MISSING":
                 error = DeliveryError(exc.code, draft=True)
             else:
-                error = DeliveryError("EMAIL_DELIVERY_ERROR", retry=True)
-            retry = error.retry and (child.payload.get('event_id') not in TIMED_DUTY_UNCONFIRMED
+                error = DeliveryError("EMAIL_DELIVERY_ERROR", retry=True, uncertain=attempted)
+            uncertain = error.uncertain
+            retry = error.retry and not uncertain and (child.payload.get('event_id') not in TIMED_DUTY_UNCONFIRMED
                                      or not attempted or error.code in {'GRAPH_THROTTLED', 'SMTP_RECIPIENT_REJECTED'})
             if retry and not attempted:
                 child.attempts += 1
             if retry:
-                delay = min(config.retry_max_seconds, config.retry_base_seconds * 2 ** max(0, child.attempts - 1))
-                child.next_attempt_at = m.now() + timedelta(seconds=max(delay, error.retry_after))
+                child.next_attempt_at = m.now() + timedelta(seconds=_retry_delay(config, child.attempts, error.retry_after))
             if retry and child.attempts < config.max_attempts:
                 child.state, delivery.state = "retry", "queued"
             else:
-                child.state = ("available_in_app" if error.code in {"STALE_EMAIL_SOURCE", "EMAIL_ACCESS_ENDED",
+                child.state = ("available_in_app" if uncertain or error.code in {"STALE_EMAIL_SOURCE", "EMAIL_ACCESS_ENDED",
                     "EMAIL_NO_LONGER_PENDING", "EMAIL_DISABLED", "EMAIL_DISABLED_AT_ENQUEUE"} else "failed")
                 delivery.state = "draft" if error.draft else "failed"
             child.last_error = delivery.error_code = (TIMED_DUTY_UNCONFIRMED[child.payload['event_id']]
-                if error.retry and not retry else error.code)
+                if error.retry and not retry and child.payload.get('event_id') in TIMED_DUTY_UNCONFIRMED else error.code)
             log.warning("email_delivery_failed", extra={"outbox_id": child.id, "error_code": error.code,
                         "attempts": child.attempts, "state": child.state})
         child.revision += 1

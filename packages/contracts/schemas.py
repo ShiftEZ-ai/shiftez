@@ -2000,7 +2000,7 @@ class EmailSettings(Schema):
     announcement_default: bool = False
     recipient_header: Literal['Bcc', 'To'] = 'Bcc'
     event_invites: Literal['everyone', 'without_calendar_link'] = 'without_calendar_link'
-    max_attempts: int = Field(default=5, ge=1)
+    max_attempts: int = Field(default=5, ge=1, le=100)
     retry_base_seconds: int = Field(default=30, ge=1)
     retry_max_seconds: int = Field(default=3600, ge=1)
     timeout_seconds: int = Field(default=30, ge=1, le=60)

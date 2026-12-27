@@ -55859,6 +55859,7 @@
           },
           "max_attempts": {
             "default": 5,
+            "maximum": 100,
             "minimum": 1,
             "title": "Max Attempts",
             "type": "integer"

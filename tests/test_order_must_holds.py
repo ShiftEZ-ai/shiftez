@@ -9,10 +9,12 @@ import pytest
 
 from apps.api.services.rule_catalogue import _line_overlaps, _line_replaces
 from packages.contracts.schemas import PolicyDefinition
+from packages.domain.conditions import active_rules
 from packages.domain.cp_sat import generate as cp_sat
 from packages.domain.generation import generate as greedy
-from packages.domain.rule_lines import attention, line_relations, outranking_by_number
-from packages.domain.validation import evaluate
+from packages.domain.rule_lines import attention, line_relations, outranking_by_number, winning_today
+from packages.domain.time import aware
+from packages.domain.validation import evaluate, policy_applies
 from tests.rota_strategies import CLINIC as NORTH, RANK, policy, snapshot, uid
 
 pytestmark = pytest.mark.unit
@@ -105,6 +107,15 @@ def test_count_each_keeps_the_mandatory_place_too(form):
             assert {session for session, _ in chosen(schedule, rule)} == ({2, 3} if holds else {0, 1}), (schedule.__module__, narrow)
 
 
+def test_a_narrower_must_replaces_a_broader_advice():
+    """As it always did: a person has one place in a session. Here the rank's place in North is a must, and last."""
+    rule = order([(None, NORTH, 20, ADVICE), (None, SOUTH, 10, MUST), (OF_RANK, NORTH, 5, MUST)])
+    assert breaches(SOUTH_FIRST, rule) == [] and len(breaches(NORTH_FIRST, rule)) == 2
+    assert outranking_by_number(rule) == {(0, 'session_priority'): [2]}
+    for schedule in (cp_sat, greedy):
+        assert {session for session, _ in chosen(schedule, rule)} == {0, 1}, schedule.__module__
+
+
 def test_a_blank_place_that_takes_an_advice_is_one():
     rule = order([*EVERYONE, (OF_RANK, NORTH, 5, ADVICE), (ONE, NORTH, 4, BLANK)])
     assert len(breaches(SOUTH_FIRST, rule)) == 2 and breaches(NORTH_FIRST, rule) == []
@@ -120,6 +131,21 @@ def test_the_page_never_says_that_the_place_gives_way():
         shadowed = [row for row in attention([rule], would, date(2027, 6, 14)) if row['kind'] == 'shadowed']
         assert [row['line_ids'] for row in shadowed] == ([[everyone]] if gives_way else [])
         assert bool(line_relations(rule)[rank]['overrides']) is gives_way
+
+
+def test_a_blank_place_for_everyone_is_an_advice_and_gives_way_to_one():
+    """Nothing broader lends it a strength, and this rule's own is an advice: the page says what the check does."""
+    everyone, rank = ids = [uid(f'place-{n}') for n in range(2)]
+    would = {line: {uid('p0'), uid('p1')} for line in ids}
+    for level, gives_way in ((ADVICE, True), (BLANK, True), (MUST, False)):
+        rule = order([(None, NORTH, 20, level), (OF_RANK, NORTH, 5, ADVICE)])
+        assert winning_today(rule, would) == ({(0, 'session_priority'): {1: would[rank]}} if gives_way else {})
+        assert bool(_line_overlaps(rule, would)) is bool(line_relations(rule)[rank]['overrides']) is gives_way
+        data = {**world(), 'policies': [rule]}
+        north = data['shifts'][2]
+        held = [row['definition']['rule']['session_priority'] for row in active_rules([rule], context=data)
+                if policy_applies(data, row, uid('p0'), north, aware(north['start']), aware(north['end']))]
+        assert sorted(held) == ([5] if gives_way else [5, 20])
 
 
 def test_drawn_advice_changes_no_mandatory_order():

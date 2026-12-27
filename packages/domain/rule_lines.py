@@ -2016,7 +2016,8 @@ def strength_of(number):
 def _strength_takes_over(policy, entry, by_number=None):
     """takes_over(number, broad line, narrow line): whether their strengths let the narrower line replace the number.
     A must and advice never replace each other. A strength left blank counts as what the line can take from its broader
-    lines (`_levels`), never as equal to any: nothing that can only be advice replaces what can only be a must."""
+    lines (`_levels`), never as equal to any: nothing that can only be advice replaces what can only be a must. In
+    Allocation order a person has one place in a session, so there a must does replace a broader advice."""
     rule = policy['definition']['rule']
     lines, shared, known = rule.get('lines') or [], {}, {}
 
@@ -2036,7 +2037,7 @@ def _strength_takes_over(policy, entry, by_number=None):
 
     def takes_over(k, broad, narrow):
         level, higher = (strength_of(lines[n]['numbers'][k]) for n in (broad, narrow))
-        if level is not None and higher is not None:
+        if level is not None and higher is not None and not (entry['id'] == 'allocation_order' and k == 'session_priority'):
             return (level == 'mandatory') == (higher == 'mandatory')
         return strengths(broad, k) != {'mandatory'} or 'mandatory' in strengths(narrow, k)
     return takes_over
@@ -2081,18 +2082,23 @@ def winning_today(policy, would, by_number=None, *, always=False):
     beaten = outranking_by_number(policy) if by_number is None else by_number
     broader = (_broader_levels(lines, _by_number(rule)) if any(strength_of(number) is None for line in lines
                for number in (line.get('numbers') or {}).values()) else {})
+    sources = _source_lines(policy) if broader else {}
+
+    def dates(n):
+        return sources[source_key(policy, lines[n])]
 
     def fallback(n, k):
-        slot = _slot(entry, k, rule, lines[n], list(lines[n]['numbers']))
-        return not slot['advisory'] and 'mandatory' in entry['levels']
+        return _fallback_level(entry, k, _slot(entry, k, rule, lines[n], list(lines[n]['numbers']))) == 'mandatory'
 
     def must(n, k, person, loser=False):
         level = strength_of(lines[n]['numbers'][k])
         if level is not None:
             return level == 'mandatory'
         if always:
-            found = {strength_of(lines[w]['numbers'][k]) == 'mandatory' for w in broader.get((n, k), ())}
-            return (True in found or fallback(n, k)) if loser else False not in found and fallback(n, k)
+            above = broader.get((n, k), ())
+            found = {strength_of(lines[w]['numbers'][k]) == 'mandatory' for w in above}
+            return (True in found or fallback(n, k)) if loser else False not in found and (
+                fallback(n, k) or _everyone_covers(lines, above, dates(n), [dates(w) for w in above]))
         above = [w for w in broader.get((n, k), ()) if person in would.get(lines[w]['id'], ())]
         if above:
             nearest = max(tier(lines[w]) for w in above)
@@ -2369,6 +2375,20 @@ def _broader_levels(lines, by_number):
     return out
 
 
+def _fallback_level(entry, k, slot):
+    """The strength of a number that is left blank and has no broader line to take one from."""
+    if entry['id'] == 'allocation_order' and k == 'session_priority':
+        return entry['default_line']['numbers'][k]['level']
+    return 'medium' if slot['advisory'] or 'mandatory' not in entry['levels'] else 'mandatory'
+
+
+def _everyone_covers(lines, candidates, mine, dates):
+    """Whether an everyone line holds on all days of this line (`mine`, its dates): then its fallback cannot be reached."""
+    return any(not (lines[w].get('who') or {}).get('conditions')
+               and (not row['starts_on'] or mine['starts_on'] and row['starts_on'] <= mine['starts_on'])
+               and (not row['ends_on'] or mine['ends_on'] and mine['ends_on'] <= row['ends_on']) for w, row in zip(candidates, dates))
+
+
 def _levels(lines, n, k, broader, entry, slot, sources, keys, groups):
     """Fixed-level copies, selected at evaluation time from matching, dated source lines."""
     from .conditions import effective_severity
@@ -2378,9 +2398,7 @@ def _levels(lines, n, k, broader, entry, slot, sources, keys, groups):
     number = lines[n]['numbers'][k]
     if strength_of(number) is not None:
         return [(strength_of(number), None)]
-    fallback = 'medium' if slot['advisory'] or 'mandatory' not in entry['levels'] else 'mandatory'
-    if entry['id'] == 'allocation_order' and k == 'session_priority':
-        fallback = entry['default_line']['numbers'][k]['level']
+    fallback = _fallback_level(entry, k, slot)
     mine = sources[keys[n]]
     group_key = (id(broader.get((n, k))), mine['starts_on'], mine['ends_on'])
     if group_key not in groups:
@@ -2389,11 +2407,7 @@ def _levels(lines, n, k, broader, entry, slot, sources, keys, groups):
         groups[group_key] = (candidates, tuple(keys[w] for w in candidates))
     candidates, references = groups[group_key]
     levels = {strength_of(lines[w]['numbers'][k]) for w in candidates}
-    # An everyone line covering this line's complete dates guarantees that fallback cannot be reached.
-    covers = any(not (lines[w].get('who') or {}).get('conditions')
-                 and (not sources[keys[w]]['starts_on'] or mine['starts_on'] and sources[keys[w]]['starts_on'] <= mine['starts_on'])
-                 and (not sources[keys[w]]['ends_on'] or mine['ends_on'] and mine['ends_on'] <= sources[keys[w]]['ends_on']) for w in candidates)
-    if not covers:
+    if not _everyone_covers(lines, candidates, mine, [sources[keys[w]] for w in candidates]):
         levels.add(fallback)
     if len(levels) == 1:
         return [(next(iter(levels)), None)]

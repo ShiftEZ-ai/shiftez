@@ -691,6 +691,15 @@ def test_a_failed_test_keeps_its_earlier_duration(tmp_path, signature):
     assert merged["web"] is True  # The web build may have been missing.
 
 
+def test_an_immediate_failure_keeps_prior_source_links(tmp_path):
+    row = ["time", "tests/test_a.py", "test_x", 0, "unit", True, True]
+    (tmp_path / "1.jsonl").write_text(json.dumps(row), encoding="utf-8")
+    old = {"files": {"tests/test_a.py": {"seconds": 15, "items": {"test_x": 10}}},
+           "sources": {"packages/domain/cp_sat.py": ["tests/test_a.py"]}}
+    merged = ci_test_history.merge(old, tmp_path, lambda path: "new", lambda path: True)
+    assert merged["sources"] == {"packages/domain/cp_sat.py": ["tests/test_a.py"]}
+
+
 def test_a_failure_without_an_earlier_duration_never_makes_a_file_look_free(tmp_path):
     rows = [["test_x", 600, "unit", True]]
     new = merge_rows(tmp_path, rows)

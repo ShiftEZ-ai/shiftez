@@ -159,6 +159,19 @@ def test_a_rollout_names_real_organisations_and_never_a_safety_rule(h):
     assert not is_on(h.app.state.engine, h.seed["organisation_id"], "min_rest")
 
 
+def test_new_wording_is_audited(h):
+    first = rollout(h, "off")
+    rollout(h, "off", name="Planner trial", description="Synthetic description", expected_revision=first["revision"])
+    stored = note(h, "0.9.0")
+    note(h, "0.9.0", summary="Better notes", expected_revision=stored["revision"])
+    with transaction(h.app.state.engine) as db:
+        rows = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action.in_(("feature_rollout.update", "release_note.update")))
+                          .order_by(m.AuditEvent.created_at)).all()
+        renamed, reworded = ({c["field"]: (c["before"], c["after"]) for c in rows[i].detail["changes"]} for i in (1, 3))
+    assert renamed == {"name": ("Pilot planner", "Planner trial"), "description": (None, "Synthetic description")}
+    assert reworded == {"summary": ("Synthetic notes", "Better notes")}
+
+
 def test_changes_are_audited_with_what_they_replaced(h):
     first = rollout(h, "gradual", percent=10, organisation_ids=[h.seed["organisation_id"]])
     rollout(h, "everyone", percent=10, expected_revision=first["revision"])
@@ -170,7 +183,7 @@ def test_changes_are_audited_with_what_they_replaced(h):
     assert {r[1] for r in rows} == {h.seed["identities"]["operator"]}
     first, second = ({c["field"]: (c["before"], c["after"]) for c in row[2]["changes"]} for row in rows[:2])
     # A count: an auditor of the Developer's department reads this log, not which organisations exist.
-    assert first == {"stage": (None, "gradual"), "percent": (None, 10), "organisations": (None, 1)}
+    assert first == {"name": (None, "Pilot planner"), "stage": (None, "gradual"), "percent": (None, 10), "organisations": (None, 1)}
     assert second == {"stage": ("gradual", "everyone"), "organisations": (1, 0)}
     assert h.seed["organisation_id"] not in str(rows[0][2])
     assert [(r[2]["organisations_added"], r[2]["organisations_removed"]) for r in rows[:2]] == [(1, 0), (0, 1)]

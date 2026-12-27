@@ -383,17 +383,31 @@ def live_server(h,monkeypatch,tmp_path,request):
     proxy, origin, thread, _ = reusable_server
     for key,value in _live_server_env(h,origin).items():
         monkeypatch.setenv(key,value)
-    # Preserve process-isolated SQLite semantics: writes via the test harness engine (h.command/h.shift/process_one)
-    # never pushed in-process live SSE notifications into the forked live_server subprocess, whereas HTTP writes
-    # handled by live_server's own app.state.engine (and PostgreSQL LISTEN/NOTIFY) still do.
+    # Preserve process-isolated SQLite semantics: writes via the test harness engine (h.command/h.shift/process_one,
+    # including arbitrarily nested OptionEngine wrappers) and direct live.changed() calls on the test thread never
+    # pushed in-process live SSE notifications into the forked live_server subprocess, whereas HTTP writes handled by
+    # live_server's own app.state.engine on its server/threadpool threads (and PostgreSQL LISTEN/NOTIFY) still do.
+    from apps.api import live as live_updates
     harness_engine = h.app.state.engine
+    harness_pool = harness_engine.pool
     isolate_harness_live = harness_engine.dialect.name != "postgresql"
+    test_thread_id = threading.get_ident()
+    original_live_changed = live_updates.changed
+
     def _drop_harness_sqlite_live_changes(session):
         bind = session.get_bind()
-        if getattr(bind, "engine", bind) is harness_engine:
+        engine = getattr(bind, "engine", bind)
+        if harness_pool is not None and getattr(engine, "pool", None) is harness_pool:
             session.info.pop("_live_changes", None)
+
+    def _ignore_test_thread_live_changed(*args, **kwargs):
+        if threading.get_ident() == test_thread_id:
+            return
+        original_live_changed(*args, **kwargs)
+
     if isolate_harness_live:
         sa_event.listen(SaSession, "after_commit", _drop_harness_sqlite_live_changes)
+        live_updates.changed = _ignore_test_thread_live_changed
     backend="thread"
     app=None
     context=None
@@ -431,6 +445,8 @@ def live_server(h,monkeypatch,tmp_path,request):
     finally:
         try:
             if isolate_harness_live:
+                if live_updates.changed is _ignore_test_thread_live_changed:
+                    live_updates.changed = original_live_changed
                 sa_event.remove(SaSession, "after_commit", _drop_harness_sqlite_live_changes)
         finally:
             try:

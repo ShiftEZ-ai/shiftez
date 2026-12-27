@@ -52,13 +52,23 @@ def test_live_server_advertises_connection_close(live_server):
 def test_live_server_isolates_harness_sqlite_live_changes_and_supports_direct_call(
     h, live_server, monkeypatch, tmp_path, log_dir,
 ):
+    import threading
     import time
     from apps.api import live
+    from apps.api.db import transaction
 
     dept = h.seed["department_id"]
     before_harness = live.version(dept)
     h.workspace("Harness SQLite write stays isolated from in-thread live_server")
-    time.sleep(0.05)
+    # Nested OptionEngine commits (as worker process_one/score_check use) and direct test-thread live.changed() calls
+    # stay isolated too.
+    scoped_engine = h.app.state.engine.execution_options(rota_defer_busy_writer=False).execution_options(
+        rota_organisation_id=h.seed["organisation_id"]
+    )
+    with transaction(scoped_engine, write=True) as db:
+        live.signal(db, dept, scope="workspace", id="option-engine-isolated")
+    live.changed(dept, scope="workspace", id="direct-test-thread-isolated")
+    assert httpx.get(live_server + "/health/live", timeout=15).status_code == 200
     assert live.version(dept) == before_harness
 
     with httpx.Client(base_url=live_server, headers={"origin": live_server}, timeout=30) as client:
@@ -71,9 +81,10 @@ def test_live_server_isolates_harness_sqlite_live_changes_and_supports_direct_ca
                   "payload": {"name": "HTTP write wakes SSE", "starts_on": "2026-10-04", "ends_on": "2026-10-11"}},
         )
         assert reply.status_code == 200, reply.text
+    pause = threading.Event()
     deadline = time.monotonic() + 5
     while live.version(dept) == before_harness and time.monotonic() < deadline:
-        time.sleep(0.02)
+        pause.wait(0.02)
     assert live.version(dept) > before_harness
 
     # Module-scoped direct callers invoke live_server.__wrapped__ with 4 positional arguments and must not

@@ -110,7 +110,7 @@ def test_the_trainee_of_an_absent_supervisor_gets_the_one_chosen_and_both_read_i
 
 # Answers wait inside the page's own `fetch`: a route of the test tool would be passed by, or held back, by the service worker.
 HOLD = """(() => {
-  const real = window.fetch, held = window.heldAnswers = {};
+  const real = window.fetch, held = window.heldAnswers = {coverage: [], supervise: []};
   window.fetch = async (input, init) => {
     const url = String(input.url ?? input);
     const kind = /\\/publications\\/[^/]+\\/coverage/.test(url) ? 'coverage' : String(init?.body ?? '').includes('"supervise"') ? 'supervise' : '';
@@ -122,25 +122,28 @@ HOLD = """(() => {
 
 
 def test_the_question_who_supervises_opens_while_the_coverage_is_still_read(browser, live_server, h):  # noqa: F811
-    """A change made on the page starts a new coverage read, and the page is drawn again when it is in: here between the press and the
-    server's question."""
+    """A coverage read is under way, and the page is drawn again when it is in: here between the press and the server's question."""
     absent, stays, chosen, trainee, day, publication = supervised_duty(h)
+    [duty] = h.get('coordinator', '/api/publications/' + publication)['snapshot']['shifts']
+    # The live check says more than the published one, before and after Undo: one that only repeats it would draw nothing.
+    h.command('coordinator', 'availability.record', {'person_id': absent, 'kind': 'actual_absence', 'start': duty['start'], 'end': duty['end'],
+                                                     'private_reason': 'Synthetic absence'})
+    h.command('coordinator', 'publication.change', {'kind': 'absence', 'absence_reason': 'sick', 'reason': 'Reported sick', 'shift_id': duty['id'],
+              'assignment_id': next(p['id'] for p in duty['participants'] if p['person_id'] == absent)}, target=publication)
     context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
     page.add_init_script(HOLD)
     panel = page.locator('.dock-panel')
-
-    def hold(*kinds):
-        page.evaluate('kinds => kinds.forEach(kind => { window.heldAnswers[kind] = []; })', kinds)
 
     def let_go(kind):
         page.wait_for_function('kind => window.heldAnswers[kind].length', arg=kind)
         page.evaluate('kind => { const waiting = window.heldAnswers[kind]; window.heldAnswers[kind] = null; waiting.forEach(go => go()); }', kind)
 
     def asked(button):
+        page.evaluate("() => { document.querySelector('#schedule-view').dataset.marked = 'yes'; }")
         button.click()
         page.wait_for_function('() => window.heldAnswers.supervise.length')
         let_go('coverage')
-        page.wait_for_timeout(700)  # drawn again
+        page.wait_for_function("() => { const view = document.querySelector('#schedule-view'); return view && !view.dataset.marked; }")  # drawn again
         let_go('supervise')
         who = panel.get_by_label('Who supervises Fictional Trainee', exact=True)
         expect(who).to_be_visible()
@@ -149,17 +152,12 @@ def test_the_question_who_supervises_opens_while_the_coverage_is_still_read(brow
     try:
         page.reload()
         show(page, f'schedule/week/{day.isoformat()}')
-        page.locator(f'#schedule-view [data-person~="{absent}"]:visible').first.click()
-        panel.get_by_role('button', name='Change Staff 01(test) on this session').click()
-        page.get_by_role('menuitem', name='Mark absent · Sick').click()
-        hold('coverage', 'supervise')
-        panel.get_by_role('button', name='Mark absent', exact=True).click()  # nobody is named
         page.locator('.pc-chip').click()
         page.locator('.dock-panel.pc-panel').get_by_role('button', name='Choose supervisor').click()
         asked(panel.get_by_role('button', name='Choose who supervises Fictional Trainee…'))
         panel.get_by_role('button', name='Cancel', exact=True).click()
 
-        hold('coverage', 'supervise')
+        page.evaluate('() => { window.heldAnswers.coverage = []; window.heldAnswers.supervise = []; }')
         panel.get_by_role('button', name='Undo: Staff 01(test) · absent').click()
         expect(page.locator('.toast').filter(has_text='Change undone.')).to_be_visible()
         panel.get_by_role('button', name='Change Fictional Trainee on this session').click()

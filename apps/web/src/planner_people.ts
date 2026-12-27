@@ -398,7 +398,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
           // where a line of theirs that holds for a part of these days is broken).
           const match=part?undefined:quotaOf(person.id,t.key),q=match?.row,over=!!match?.over||quotaOver(q),name=totalName(t.key,src);
           const n=q?q.actual:t.key==='hours'?hoursIn(person.id):totalCount(t.key,mine,zone,src.times);
-          const label=totalLabel(name,t.key,n,q?.amount,over,match?.period);
+          const label=totalLabel(name,t.key,n,q?.amount,over,match?.period,match?.also);
           const bar=q?el('span',{class:'pg-bar'+(over?' over':''),'aria-hidden':'true'},el('span',{})):null;
           (bar?.firstChild as HTMLElement|undefined)?.style.setProperty('--fill',String(Math.min(1,n/Math.max(1e-9,q!.amount))));
           // data-*: the auto-schedule live view moves the hours as duties move (autoschedule_live.ts).

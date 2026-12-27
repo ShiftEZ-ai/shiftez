@@ -293,3 +293,25 @@ const drawn=findingCard({code:'QUOTA_ABOVE_MAXIMUM',severity:'error',person_id:'
   detail:{actual:40,amount:24,display:'40 of 24'}},undefined,[]);
 assert.deepEqual([drawn.session,drawn.detail],['14–20 Jun 2027','40 of 24']);
 """)
+
+
+def test_a_finding_names_the_other_number_the_same_count_breaks(client_modules):
+    """Two numbers of one rule for one week are one issue: an exception for the first must not make the second a surprise."""
+    run_dom(client_modules, r"""
+const {findingNumbers}=await mod('findings.js'),{fixRow}=await mod('fix_list.js');
+const line=(amount,more={},code='QUOTA_ABOVE_MAXIMUM')=>({code,severity:'error',detail:{actual:54,amount,metric:'scheduled_hours',display:`54 of ${amount}`,...more}});
+const said=(first,...nested)=>findingNumbers({...first,detail:{...first.detail,derived_findings:nested}});
+assert.equal(said(line(24),line(40)),'54 of 24, also over 40');
+assert.equal(said(line(24),line(48),line(40),line(40)),'54 of 24, also over 40 and 48');
+assert.equal(said(line(24,{},'QUOTA_ABOVE_TARGET'),line(40)),'54 of 24, also over 40');
+assert.equal(said(line(60,{},'QUOTA_BELOW_MINIMUM'),line(56,{},'QUOTA_BELOW_MINIMUM')),'54 of 60, also under 56');
+assert.equal(said(line(24,{proration:{status:'x'}}),line(40)).endsWith(', also over 40'),true);
+// Nothing more is broken: the same amount, a number accepted already, one that holds (an exception), another count.
+for(const other of [line(24),line(40,{override_applied:true}),line(40,{},'RULE_EXCEPTION'),line(5,{actual:6,metric:'duties'}),line(56,{},'QUOTA_BELOW_MINIMUM')])
+  assert.equal(said(line(24),other),'54 of 24');
+assert.equal(said(line(24)),'54 of 24');
+// The Fix list has a row for each number, so it says each once.
+const row=fixRow({id:'c1',level:'must',sentence:'One person is over a limit',detail_line:'1 person',safety:false,new:false,action:{kind:'open_line',scope:{}},rule_lines:[],who:[],
+  evidence:[24,40].map(n=>({...line(n),person_name:'Synthetic person',rule_name:'Weekly hours',start:'2027-06-14T00:00:00Z',end:'2027-06-21T00:00:00Z'}))},{});
+assert.deepEqual([...row.querySelectorAll('tbody tr')].map(r=>[...r.querySelectorAll('td')].map(c=>c.textContent)).filter(c=>c.length).map(c=>c[3]),['54 of 24','54 of 40']);
+""")

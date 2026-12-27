@@ -3,6 +3,7 @@ import {dayRange,labelOf,toLocal,type Choice} from './dom.js';
 import {lastIncludedDate} from './date_picker.js';
 import {addDays,isWeekend} from './planner_logic.js';
 import {timeOfDayAt} from './times_of_day.js';
+import {alsoOver} from './findings.js';
 import type {QuotaRow,ScopeTree} from './quotas.js';
 import type {Row} from './types.js';
 
@@ -57,11 +58,12 @@ const ANY='*';
 const takenBy=(t:ScopeTree|null|undefined):string[]=>!t?[]:t.conditions?t.conditions.flatMap(takenBy)
   :t.field==='outranked_by'?(t.values||[]).map(v=>String(v).split('#')[0].split(':').at(-1)!):t.field==='own_line_of'?[ANY]:[];
 /** What a total is set against. No `row`: two lines of one rule share the period (a person's own line begins or ends
- *  inside it), so no one number stands against the whole count; `over`: the check says one of them is broken. */
-export interface QuotaMatch{row?:QuotaRow;period:string;over?:boolean}
+ *  inside it), so no one number stands against the whole count; `over`: the check says one of them is broken. `also`:
+ *  the rule's higher numbers for the same count, which a total can break as well. */
+export interface QuotaMatch{row?:QuotaRow;period:string;over?:boolean;also?:readonly number[]}
 /** Prefer the view's own quota, then the whole rota's if it contains the view. Within either window prefer a
  *  maximum or target to a minimum. Keep the server's count paired with its amount, even for scoped quotas. A broken
- *  number of a shared period comes before any other, so that it is never hidden. */
+ *  number comes before any other, so that it is never hidden; of one rule's maximums, see `stricter`. */
 export function indexQuotas(rows:readonly QuotaRow[],days:readonly string[],rota:Row){
   const byPerson=new Map<string,Map<string,QuotaMatch&{rank:number}>>();
   const lookup=(pid:string,key:string):QuotaMatch|undefined=>byPerson.get(pid)?.get(key);
@@ -70,14 +72,17 @@ export function indexQuotas(rows:readonly QuotaRow[],days:readonly string[],rota
   const inside=rota.starts_on<=first&&until<=rota.ends_on;
   let rotaPeriod='',lines:Map<string,QuotaRow[]>|undefined;const known=new Set<unknown>();
   const inPart=(r:QuotaRow,row:QuotaRow)=>r.starts_on<row.ends_on&&row.starts_on<r.ends_on&&(r.starts_on!==row.starts_on||r.ends_on!==row.ends_on);
+  /** The person's rows of one rule. */
+  const ofRule=(row:QuotaRow):QuotaRow[]=>{
+    if(!lines){lines=new Map();for(const r of rows){known.add(r.line_id);const k=r.person_id+'|'+r.policy_id,l=lines.get(k);if(l)l.push(r);else lines.set(k,[r]);}}
+    return lines.get(row.person_id+'|'+row.policy_id)||[];};
   /** The rows of the lines that hold for this person on a part of this row's period. A line changed for this rota has an
    *  id of its own there, that no row says: the rota says which lines those are. */
   const others=(row:QuotaRow):QuotaRow[]=>{
     const by=row.scope?takenBy(row.scope.conditions):[ANY];if(!by.length)return [];
-    if(!lines){lines=new Map();for(const r of rows){known.add(r.line_id);const k=r.person_id+'|'+r.policy_id,l=lines.get(k);if(l)l.push(r);else lines.set(k,[r]);}}
-    const changed=by.every(id=>id===ANY||known.has(id))?[]:((rota.rule_adjustments||[]) as Row[]).filter(a=>a.policy_id===row.policy_id).map(a=>a.line_id);
+    const mine=ofRule(row),changed=by.every(id=>id===ANY||known.has(id))?[]:((rota.rule_adjustments||[]) as Row[]).filter(a=>a.policy_id===row.policy_id).map(a=>a.line_id);
     const named=(r:QuotaRow)=>by.includes(ANY)||by.includes(String(r.line_id))||changed.includes(r.line_id)&&row.starts_on<=r.starts_on&&r.ends_on<=row.ends_on;
-    return lines.get(row.person_id+'|'+row.policy_id)!.filter(r=>r.line!==row.line&&r.comparison===row.comparison&&r.metric===row.metric&&inPart(r,row)&&named(r));
+    return mine.filter(r=>r.line!==row.line&&r.comparison===row.comparison&&r.metric===row.metric&&inPart(r,row)&&named(r));
   };
   for(const row of rows){
     const exact=row.starts_on===first&&row.ends_on===until;
@@ -85,25 +90,38 @@ export function indexQuotas(rows:readonly QuotaRow[],days:readonly string[],rota
     const key=quotaMeasure(row);if(!key)continue;
     const parts=others(row),over=!!parts.length&&[row,...parts].some(r=>quotaOver(r));
     if(parts.length&&!over)continue;
-    const rank=(exact?0:3)+(over?0:row.comparison==='minimum'?2:1);
+    const rank=(exact?0:3)+(over||quotaOver(row)?0:row.comparison==='minimum'?2:1);
     const pid=row.person_id;
     if(!byPerson.has(pid))byPerson.set(pid,new Map());
     const measures=byPerson.get(pid)!,previous=measures.get(key);
-    if(previous&&previous.rank<=rank)continue;
+    if(previous&&(previous.rank<rank||previous.rank===rank&&(over||!previous.row||!stricter(row,previous.row))))continue;
     const period=exact?'':(rotaPeriod||=dayRange(row.starts_on,lastIncludedDate(row.ends_on)));
     measures.set(key,over?{period,over,rank}:{row,period,rank});
   }
+  for(const measures of byPerson.values())for(const [key,m] of measures){
+    const row=m.row;if(!row||row.comparison==='minimum')continue;
+    m.also=[...new Set(ofRule(row).filter(r=>r.comparison===row.comparison&&quotaMeasure(r)===key&&r.starts_on===row.starts_on&&r.ends_on===row.ends_on
+      &&r.amount>row.amount&&same(r,row)&&!settled(r)).map(r=>r.amount))].sort((a,b)=>a-b);
+  }
   return lookup;
 }
+const settled=(r:QuotaRow)=>r.status==='excepted'||r.status==='unresolved';
+const same=(a:QuotaRow,b:QuotaRow)=>Math.abs(a.actual-b.actual)<1e-6;
+/** Two maximums of one rule for the same days (a limit that changes inside a week): the one that counts work comes first
+ *  (a number without a day of work counts 0), then the one no exception settles, then the lowest. */
+const stricter=(a:QuotaRow,b:QuotaRow)=>a.policy_id===b.policy_id&&a.comparison===b.comparison&&a.comparison!=='minimum'
+  &&(!same(a,b)?a.actual>b.actual:a.actual>0&&(settled(a)!==settled(b)?settled(b):a.amount<b.amount));
 /** Over the quota's maximum or target, as the server's check says. `n`: a count the server has not checked (the live
  *  auto-schedule view's hours as duties move), judged as its check would (quotas.py: above the amount by more than
  *  1e-9, so equal is not over); an excepted or unresolved quota keeps its status. */
-export const quotaOver=(r:QuotaRow|undefined,n?:number)=>!!r&&(n===undefined||r.status==='excepted'||r.status==='unresolved'
+export const quotaOver=(r:QuotaRow|undefined,n?:number)=>!!r&&(n===undefined||settled(r)
   ?r.status==='above_maximum'||r.status==='above_target'
   :(r.comparison==='maximum'||r.comparison==='target')&&n-r.amount>1e-9);
 /** A total's cell words: "12 h", "12 / 40 h", "3", "3 / 4". */
 export const totalText=(key:string,n:number,target?:number)=>
   `${key==='hours'?Math.round(n):Math.round(n*100)/100}${target===undefined?'':' / '+target}${key==='hours'?' h':''}`;
+/** ", also over 40": the rule's higher numbers that the count breaks too. */
+export const alsoPast=(n:number,also:readonly number[]=[])=>alsoOver(also.filter(a=>n-a>1e-9));
 /** A total's accessible name: "Hours: 13 h of 40 · over target" (`target`: the amount of the quota it shows against). */
-export const totalLabel=(name:string,key:string,n:number,target?:number,over=false,period='')=>
-  `${name}: ${totalText(key,n)}${target===undefined?'':' of '+target}${period?' · rota quota ('+period+')':''}${over?' · over target':''}`;
+export const totalLabel=(name:string,key:string,n:number,target?:number,over=false,period='',also:readonly number[]=[])=>
+  `${name}: ${totalText(key,n)}${target===undefined?'':' of '+target+alsoPast(n,also)}${period?' · rota quota ('+period+')':''}${over?' · over target':''}`;

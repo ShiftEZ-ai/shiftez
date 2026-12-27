@@ -10,7 +10,7 @@ import {leaveLayer,rotationLayer,personBreaches,breachTag,peopleView,findsPerson
 import {issueList,findingIssue,carryIssues,type Issue} from './issue_marker.js';
 import {tag,addsToSelection,ruleTargetOpen} from './planner_rules.js';
 import {openDetails} from './details.js';
-import {totalsOf,totalName,totalCount,indexQuotas,quotaOver,totalText,totalLabel} from './planner_totals.js';
+import {totalsOf,totalName,totalCount,indexQuotas,quotaOver,totalText,totalLabel,alsoPast} from './planner_totals.js';
 import {timesOfDay} from './times_of_day.js';
 import {isClosed,staffingTally,staffingWords,placesNumber,findingsNow,outOfDate,checkWords,waitsForCheck,hasCheck,paperCounts} from './planner_logic.js';
 import {dimOf,personDim,isTime,dimensionReader,byValue,type Dim,type Column} from './schedule_dimensions.js';
@@ -118,8 +118,8 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
     cell.replaceChildren(...totals!.flatMap((t,i)=>{
       const match=group&&!personDim(group)?undefined:quotaOf!(pid,t.key),q=match?.row,over=!!match?.over||quotaOver(q,match?.period?undefined:n[t.key]),own=q&&!match!.period?q.amount:undefined;
       if(over)anyOver=true;if(own!==undefined)most=Math.max(most,Math.min(1,n[t.key]/Math.max(1e-9,own)));
-      said.push(totalLabel(totalName(t.key,src),t.key,n[t.key],own,over,q?'':match?.period));
-      if(q&&match?.period)said.push(`Rota quota (${match.period}) ${totalText(t.key,q.actual,q.amount)}`);
+      said.push(totalLabel(totalName(t.key,src),t.key,n[t.key],own,over,q?'':match?.period,match?.also));
+      if(q&&match?.period)said.push(`Rota quota (${match.period}) ${totalText(t.key,q.actual,q.amount)}${alsoPast(q.actual,match.also)}`);
       return [...(i?[' · ']:[]),el('span',{class:'wg-tot'+(over?' over':'')},totalText(t.key,n[t.key],own))];}));
     if(most>=0){const bar=el('span',{class:'pg-bar'+(anyOver?' over':''),'aria-hidden':'true'},el('span',{}));(bar.firstChild as HTMLElement).style.setProperty('--fill',String(most));cell.append(bar);}
     if(anyOver)cell.prepend(icon('alert'));cell.classList.toggle('over',anyOver);

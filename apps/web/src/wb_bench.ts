@@ -1,7 +1,7 @@
 /** The people panel under the new Schedule's grid, on the same days: who can take the chosen place, who a rule stops and
  *  why, and everyone's duties. Its answers are the server's (fill-options); it changes nothing by itself but the place
  *  chosen, and saves through the same checked edit as the session panel. */
-import {indexQuotas,quotaOver,totalText} from './planner_totals.js';
+import {indexQuotas,quotaOver,totalText,alsoPast} from './planner_totals.js';
 import {alive,button,el,formatDay,helpButton,keepFocus,labelOf,notify,panelSearch,plural,reportError,type Legend} from './dom.js';
 import type {Context} from './forms.js';
 import {elapsed,observeSize} from './loading.js';
@@ -112,8 +112,8 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
   const quotaOf=indexQuotas(w.validation?.quota_report?.rows||[],days,w);
   const loadNode=(pid:string,work:Load)=>{
     const all=(['duties','hours'] as const).map(k=>({k,m:quotaOf(pid,k),n:work[k]})).filter(x=>x.m&&!x.m.period),near=all.filter(x=>x.m!.row),own=near[0],over=all.some(x=>x.m!.over||quotaOver(x.m!.row,x.n));
-    const say=(k:'duties'|'hours')=>{const m=near.find(x=>x.k===k);return totalText(k,work[k],m?.m!.row!.amount);};
-    const node=el('span',{class:'wg-load'+(over?' over':''),'data-tip':`${say('duties')} ${work.duties===1&&!near.some(x=>x.k==='duties')?'duty':'duties'} · ${say('hours')} on these days${over?' · over their limit':''}`},
+    const say=(k:'duties'|'hours')=>{const m=near.find(x=>x.k===k);return totalText(k,work[k],m?.m!.row!.amount);},also=(k:'duties'|'hours')=>alsoPast(work[k],near.find(x=>x.k===k)?.m!.also);
+    const node=el('span',{class:'wg-load'+(over?' over':''),'data-tip':`${say('duties')} ${work.duties===1&&!near.some(x=>x.k==='duties')?'duty':'duties'}${also('duties')} · ${say('hours')}${also('hours')} on these days${over?' · over their limit':''}`},
       own?say(own.k):work.duties?`${work.duties} · ${shorten(work.hours)} h`:'0',over?el('span',{class:'sr-only'},' over their limit'):null);
     if(own){const bar=el('span',{class:'pg-bar'+(over?' over':''),'aria-hidden':'true'},el('span',{}));(bar.firstChild as HTMLElement).style.setProperty('--fill',String(Math.min(1,own.n/Math.max(1e-9,own.m!.row!.amount))));node.append(bar);}
     return node;};

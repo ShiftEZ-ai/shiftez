@@ -207,14 +207,23 @@ export function alsoShort(f:Row):string{
   const derived=((((f.detail||{}) as Row).derived_findings||[]) as Row[]).map(x=>DERIVED[x.code]?.(x.detail||{},x)).filter(Boolean);
   return derived.length?'Also '+derived.join(' · '):'';
 }
+/** ", also over 40": what is broken beside the number just said. */
+export const alsoOver=(amounts:readonly unknown[],word='over')=>amounts.length?`, also ${word} ${amounts.map(num).join(' and ')}`:'';
+const PAST:Record<string,string>={QUOTA_ABOVE_MAXIMUM:'over',QUOTA_ABOVE_TARGET:'over',QUOTA_BELOW_MINIMUM:'under',QUOTA_BELOW_TARGET:'under'};
+/** The rule's other numbers broken by the same count (validation.py keeps them inside the one issue): accepting the number
+ *  said first leaves these. Another count, an accepted one or the same amount is not said here. */
+function alsoBroken(f:Row,d:Row):string{
+  const word=PAST[f.code],same=((d.derived_findings||[]) as Row[]).filter(x=>word&&PAST[x.code]===word&&!x.detail?.override_applied&&x.detail?.metric===d.metric&&num(x.detail?.actual)===num(d.actual)&&x.detail?.amount!==d.amount);
+  return alsoOver([...new Set(same.map(x=>Number(x.detail.amount)))].sort((a,b)=>word==='over'?a-b:b-a),word);
+}
 function counted(f:Row):string{
   const d=(f.detail||{}) as Row,also=alsoShort(f);
   if(also)return also;
   if(d.required_hours!=null&&d.actual_hours!=null&&Number(d.actual_hours)<0)return `overlaps another duty (needs ${num(d.required_hours)} h between)`;
   if(d.required_hours!=null&&d.actual_hours!=null)return `${num(d.actual_hours)} h ${f.code==='TRAVEL_BUFFER'?'between duties':'rest'} (needs ${num(d.required_hours)} h)`;
-  if(d.proration&&d.actual!=null&&d.amount!=null)return `${num(d.actual)} of ${num(d.amount)}${prorated(d.proration)}`;
+  if(d.proration&&d.actual!=null&&d.amount!=null)return `${num(d.actual)} of ${num(d.amount)}${prorated(d.proration)}${alsoBroken(f,d)}`;
   // A count over a period that was not prorated: the server's own "3 of 4" (quotas.py display), never worked out here.
-  if(typeof d.display==='string'&&d.display)return d.display;
+  if(typeof d.display==='string'&&d.display)return d.display+alsoBroken(f,d);
   const n=d.actual??d.days??d.weekends;
   return d.maximum!=null&&n!=null?`would be ${num(n)}${COUNTED[f.code]?' '+COUNTED[f.code]:''} (max ${num(d.maximum)})`:'';
 }

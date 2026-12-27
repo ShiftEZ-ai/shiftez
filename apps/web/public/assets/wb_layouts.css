@@ -194,8 +194,9 @@ button.wl-month-week:hover{background:var(--hover);color:var(--ink)}
 .wl-cover thead th{padding:0;vertical-align:top;background:var(--surface)}
 .wl-cover .wl-dh{padding-inline:var(--space-1-5)}
 .wl-cover .wl-dh :is(.wl-dh-top,.wl-dh-row){gap:var(--space-1)}
-/* What is to fix and the clock side by side leave no room for how full the day is: it stands under them, whole. */
-.wl-cover .wl-dh-row:has(.wl-fix):has(.wk-pending){flex-wrap:wrap}
+/* Where what is to fix leaves no room for how full the day is, that stands under it, whole: "0/51" never reads "0/5". */
+.wl-cover .wl-dh-row{flex-wrap:wrap}
+.wl-cover .wl-dh-row>.wl-bar{flex:1 0 var(--space-3);width:auto}
 .wl-cover .wk-pending{width:var(--space-3-5);height:var(--space-3-5)}
 .wl-cover thead .wl-cover-total{padding:var(--space-2);color:var(--muted)}
 /* Two weeks and their total fit a 1440 px window: the names give some width. Where the days still do not fit, they scroll

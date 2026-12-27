@@ -27714,6 +27714,18 @@
         "default": null,
         "title": "Current Availability Revision"
       },
+      "base_evaluated_at": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Base Evaluated At"
+      },
       "validation_job_id": {
         "anyOf": [
           {
@@ -59646,6 +59658,18 @@
             ],
             "default": null,
             "title": "Current Availability Revision"
+          },
+          "base_evaluated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Base Evaluated At"
           },
           "validation_job_id": {
             "anyOf": [

@@ -223,8 +223,9 @@ export const onThisLine=(words:string)=>words.toLowerCase()+' on this line';
 export const ruleSettingsOf=(e:Pick<RuleCatalogueEntry,'default_settings'>,policy:Row|null|undefined):Settings=>
   (policy?.definition?.rule?.settings??(policy&&e.default_settings?.balance_goal?{}:e.default_settings??{})) as Settings;
 /** The rule's settings by old kind: the version in force, else the entry's defaults. */
-export const settingsOf=(e:Entry):Settings=>e.rule?ruleSettingsOf(e,e.rule):{...ruleSettingsOf(e,null),...newWeekend(e)};
-/** A rule not made yet counts the department's weekend; the contract's default is left out, as before. */
+export const settingsOf=(e:Entry):Settings=>e.rule?ruleSettingsOf(e,e.rule):{...ruleSettingsOf(e,null),...(e.proposed?{}:newWeekend(e))};
+/** A rule not made yet starts from the department's weekend; the contract's default is left out, as before. While its
+ *  first version waits for approval nothing is edited, and the approver compares with what was saved: no weekend yet. */
 const WEEKEND_KINDS:Record<string,number>={max_consecutive_weekends:1,weekend_shape:2};
 const newWeekend=(e:Pick<Entry,'line_settings'|'default_settings'>):Settings=>Object.fromEntries(Object.entries(WEEKEND_KINDS)
   .filter(([kind])=>e.line_settings?.[kind]?.includes('weekend_start')).map(([kind,minimum])=>[kind,departmentWeekend(minimum)] as const)

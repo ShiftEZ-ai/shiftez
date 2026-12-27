@@ -141,6 +141,7 @@ def test_a_blank_place_for_everyone_is_an_advice_and_gives_way_to_one():
         rule = order([(None, NORTH, 20, level), (OF_RANK, NORTH, 5, ADVICE)])
         assert winning_today(rule, would) == ({(0, 'session_priority'): {1: would[rank]}} if gives_way else {})
         assert bool(_line_overlaps(rule, would)) is bool(line_relations(rule)[rank]['overrides']) is gives_way
+        assert [row['line_ids'] for row in attention([rule], would, date(2027, 6, 14)) if row['kind'] == 'shadowed'] == ([[everyone]] if gives_way else [])
         data = {**world(), 'policies': [rule]}
         north = data['shifts'][2]
         held = [row['definition']['rule']['session_priority'] for row in active_rules([rule], context=data)

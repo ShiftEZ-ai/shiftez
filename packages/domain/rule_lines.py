@@ -2097,8 +2097,9 @@ def winning_today(policy, would, by_number=None, *, always=False):
         if always:
             above = broader.get((n, k), ())
             found = {strength_of(lines[w]['numbers'][k]) == 'mandatory' for w in above}
-            return (True in found or fallback(n, k)) if loser else False not in found and (
-                fallback(n, k) or _everyone_covers(lines, above, dates(n), [dates(w) for w in above]))
+            # A blank place is an advice by itself, but always a must below a must for everyone.
+            covered = above and entry['id'] == 'allocation_order' and _everyone_covers(lines, above, dates(n), [dates(w) for w in above])
+            return (True in found or fallback(n, k)) if loser else False not in found and bool(fallback(n, k) or covered)
         above = [w for w in broader.get((n, k), ()) if person in would.get(lines[w]['id'], ())]
         if above:
             nearest = max(tier(lines[w]) for w in above)

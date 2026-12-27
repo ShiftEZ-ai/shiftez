@@ -61,7 +61,7 @@ export function coverageLayout(host:HTMLElement,b:LayoutBoard,o:CoverageOptions)
   const facts=factsOf(b),key=b.legend,shown=b.sessions,inColumn=new Map<string,Row[]>();
   for(const s of shown){const k=o.columnOf(s),l=inColumn.get(k);if(l)l.push(s);else inColumn.set(k,[s]);}
   const weak=(c:CoverColumn)=>!!c.day&&b.shadeWeekends&&isWeekend(c.day);
-  const table=el('table',{class:'wl-cover '+b.density}),groups=b.groups(shown);table.style.setProperty('--cols',String(o.columns.length));
+  const table=el('table',{class:'wl-cover '+b.density+(o.totals?' with-total':'')}),groups=b.groups(shown);table.style.setProperty('--cols',String(o.columns.length));
   const words=(c:CoverSum)=>[c.need?`${c.have} of ${c.need} places filled`:plural(c.have,'person','people'),...c.words.map(w=>w===openWord(c.open)?plural(c.open,'open place'):w),c.old&&c.tone!=='unchecked'?waitWords(b,c.old):'',c.beside?`${plural(c.beside,'published session')} not counted`:''].filter(Boolean).join(', ');
   const list=(anchor:HTMLElement,sessions:Row[],title:string)=>popover(anchor,(panel,close)=>{
     panel.append(el('strong',{class:'wl-pop-title'},title),...sessions.map(s=>{

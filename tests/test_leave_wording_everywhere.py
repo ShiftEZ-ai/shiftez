@@ -268,7 +268,7 @@ def test_live_updates_follow_the_setting_for_each_reader(h):
         if role not in h.seed['identities']:
             identity(h, role, [role])
     cause = {'id': 'cause', 'sentence': 'Duties during approved leave', 'action': {'kind': 'choose_cover', 'scope': {'classification': FACT}}}
-    change = {'scope': 'workspace', 'id': 'rota', 'shared': True, 'fix_list_delta': {'new': [], 'cleared': [], 'causes': [cause]},
+    change = {'scope': 'workspace', 'id': h.workspace()['id'], 'shared': True, 'fix_list_delta': {'new': [], 'cleared': [], 'causes': [cause]},
               'delta': {'findings': {'items': [{'code': 'UNAVAILABLE', 'classification': FACT, 'leave_shift_ids': ['duty'],
                                                 'detail': {'classification': FACT, 'leave_shift_ids': ['duty']}}]}}}
     pulse_state = next(cell.cell_contents for route in h.app.routes if route.path == '/api/pulse'
@@ -285,7 +285,7 @@ def test_live_updates_follow_the_setting_for_each_reader(h):
             assert sent.keys() == {'scope', 'id', 'delta', 'fix_list_delta'} and change == before
             assert bool(set(kinds_named(sent))) == (role in DECIDERS or role == 'auditor' and mode != 'none'), (mode, role)
             # A change that is not marked as shared carries its rota's ID only, in every setting.
-            assert plain == {'scope': 'workspace', 'id': 'rota'}, (mode, role)
+            assert plain == {'scope': 'workspace', 'id': change['id']}, (mode, role)
 
 
 def test_wording_reads_the_department_once_and_only_when_it_is_needed(h):

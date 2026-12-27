@@ -794,7 +794,15 @@ def changed_sessions(db, change, kept, seats, data, origin):
     if change.kind == 'cancel':
         source.update(cancelled=True, cancellation_reason=change.reason)
     elif change.kind == 'absence':
-        source['participants'] = without(source['participants'], selected)
+        # Nobody named: the trainees are left to nobody, for the check to say.
+        stay = without(source['participants'], selected)
+        source['participants'] = stay if change.handover is None else handed_over(data, source, selected, stay, change.handover)
+    elif change.kind == 'supervise':
+        # Whether that person may supervise them is for whoever asks for the change (`name_supervisors`).
+        seat = next(p for p in source['participants'] if p['person_id'] == change.person_id)
+        require(change.supervisor_person_id in {p['person_id'] for p in source['participants'] if p is not seat},
+                'SUPERVISOR_SELECTION_INVALID', 'Only somebody on this duty can supervise a trainee there', 422)
+        seat['supervisor_person_id'] = change.supervisor_person_id
     elif change.kind in {'replace', 'add'}:
         require(change.person_id not in {p['person_id'] for p in source['participants']}, 'DUPLICATE_PARTICIPATION', 'Already assigned')
         # Role, overtime and supervisor were decided for the person who was there: this one gets their own by `joining_fields`, and
@@ -863,20 +871,27 @@ def change_assignment_blockers(data, before, after):
 
 
 def replaced_by(data, duty, leaving, person_id, handover):
-    """The people of a duty after somebody takes a seat. The lead and the trainees of whoever leaves go only to the people
-    named for them, on this duty; whether those may take them is for the check, as for any assignment. The lead goes to
-    nobody while another team lead still leads the duty. Where no rule asks for a lead, naming one is up to the coordinator."""
+    """The people of a duty after somebody takes a seat. Where others depend on whoever leaves, who takes over is asked."""
     from packages.domain.validation import joined_participants
-    led, trainees = depends_on(duty['participants'], leaving)
+    trainees = depends_on(duty['participants'], leaving)[1]
     seats = [{**p, 'team_lead': False} if p['id'] == leaving['id'] else p for p in
              joined_participants(data, duty, {leaving['id']: person_id})]
-    led = led and not leadership.still_led(data, {**duty, 'participants': seats})
-    needed = led and leadership.has_rule(data, duty)
-    require(handover is not None or not needed and not trainees, 'HANDOVER_REQUIRED',
-            'Name who leads and who supervises the trainees after this change', 422,
-            {'team_lead': needed, 'trainee_person_ids': trainees})
     if handover is None:
+        needed = (leaving.get('team_lead') and not leadership.still_led(data, {**duty, 'participants': seats})
+                  and leadership.has_rule(data, duty))
+        require(not needed and not trainees, 'HANDOVER_REQUIRED',
+                'Name who leads and who supervises the trainees after this change', 422,
+                {'team_lead': bool(needed), 'trainee_person_ids': trainees})
         return seats
+    return handed_over(data, duty, leaving, seats, handover)
+
+
+def handed_over(data, duty, leaving, seats, handover):
+    """`seats`, the people of a duty without whoever leaves, once their lead and their trainees go to the people named for
+    them, on this duty; whether those may take them is for the check, as for any assignment. The lead goes to nobody while
+    another team lead still leads the duty. Where no rule asks for a lead, naming one is up to the coordinator."""
+    led, trainees = depends_on(duty['participants'], leaving)
+    led = led and not leadership.still_led(data, {**duty, 'participants': seats})
     lead, supervisors = handover.team_lead_person_id, {row.trainee_person_id: row.supervisor_person_id for row in handover.supervisors}
     here = {p['person_id'] for p in seats} | {None}
     require(lead in here and (led or lead is None) and sorted(supervisors) == trainees and len(handover.supervisors) == len(trainees)
@@ -950,17 +965,32 @@ def command(db, actor, command, settings):
     before = workspace_content(db, workspace)
     kept = copy.deepcopy([source, *([target] if target else [])])
     seats, data = [], None
-    require(value.supervisor_person_id is None or value.kind in {'replace', 'add'}, 'SUPERVISOR_SELECTION_INVALID',
-            'Only Replace and Add name a supervisor', 422)
+    require(value.supervisor_person_id is None or value.kind in {'replace', 'add', 'supervise'}, 'SUPERVISOR_SELECTION_INVALID',
+            'Only Replace, Add and a change of the supervisor name one', 422)
     require(not value.supervisors or value.kind in {'swap', 'move'}, 'SUPERVISOR_SELECTION_INVALID',
             'Only Swap and Move name a supervisor for each person who comes', 422)
-    require(value.handover is None or value.kind == 'replace', 'HANDOVER_INVALID', 'Only Replace hands over a role', 422)
+    require(value.handover is None or value.kind in {'replace', 'absence'}, 'HANDOVER_INVALID',
+            'Only somebody who leaves hands over a role', 422)
+    require(value.handover is None or value.kind == 'replace' or value.handover.team_lead_person_id is None, 'HANDOVER_INVALID',
+            'An absence names who supervises the trainees; Replace also names who leads', 422)
     if value.kind in {'replace', 'absence', 'move', 'swap'}:
         assignment = db.get(m.Assignment, value.assignment_id)
         require(assignment is not None and assignment.shift_id == issued['id'], 'NOT_FOUND', 'Choose a person on this session', 404)
         seats.append(participant(source['participants'], assignment)['id'])
     if value.kind == 'cancel':
         require(value.assignment_id is None, 'SESSION_ACTION_REQUIRED', 'Cancel session is a session-level action')
+    elif value.kind == 'supervise':
+        from .supervisor_options import name_supervisors
+        trial = copy.deepcopy(source)
+        seat = next((p for p in trial['participants'] if p['person_id'] == value.person_id), None)
+        require(seat is not None, 'NOT_FOUND', 'Choose a trainee on this session', 404)
+        now = seat['supervisor_person_id']
+        name_supervisors(db, actor, workspace, {**before, 'shifts': [trial if sh['id'] == trial['id'] else sh for sh in before['shifts']]},
+                         [(trial['id'], value.person_id)],
+                         {value.person_id: value.supervisor_person_id} if value.supervisor_person_id else None, besides=now)
+        value.supervisor_person_id = seat['supervisor_person_id']
+        require(value.supervisor_person_id not in {None, now}, 'SUPERVISOR_SELECTION_INVALID',
+                'Nobody else on this duty may supervise this person', 422)
     elif value.kind in {'replace', 'add'}:
         require(value.person_id is not None, 'PERSON_REQUIRED', 'Choose a replacement')
         from apps.api.auth import person_access
@@ -969,7 +999,7 @@ def command(db, actor, command, settings):
         other = db.get(m.Assignment, value.target_assignment_id)
         require(other is not None and other.shift_id == destination['id'], 'NOT_FOUND', 'Choose a target assignment', 404)
         seats.append(participant(target['participants'], other)['id'])
-    if value.kind in {'replace', 'add', 'move', 'swap'}:
+    if value.kind in {'replace', 'add', 'move', 'swap'} or value.handover is not None:
         data = domain_snapshot(db, workspace)
     origin = planning.assignment_source(actor, 'swap' if value.kind == 'swap' else 'manual')
     changed = changed_sessions(db, value, kept, seats, data, {**origin, 'source_at': origin['source_at'].isoformat()})
@@ -984,7 +1014,7 @@ def command(db, actor, command, settings):
         name_supervisors(db, actor, workspace, {**before, 'shifts': [now.get(sh['id'], sh) for sh in before['shifts']]},
                          comers(kept, changed), value.supervisors)
     restore_rows(db, actor, workspace, changed)
-    if value.supervisor_person_id or value.kind in {'move', 'swap'} or value.handover and value.handover.supervisors:
+    if value.supervisor_person_id or value.kind in {'move', 'swap', 'supervise'} or value.handover and value.handover.supervisors:
         planning.require_pairing_authority(db, actor, workspace, [
             row for row in workspace_shifts(db, workspace.id) if row['id'] in ids], planning.saved_sessions(before))
     absences = []

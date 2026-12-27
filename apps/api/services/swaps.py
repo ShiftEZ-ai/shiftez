@@ -429,13 +429,14 @@ def summary(publication, assignment_id, index=None):
         ((shift, p) for shift in publication.snapshot["shifts"] for p in shift["participants"] if p["id"] == assignment_id), None)
     if match is None:
         return None
+    from packages.domain.supervision_teams import shown_role
     shift, participant = match
     return {"assignment_id": assignment_id, "person_id": participant["person_id"],
             "person": former_staff.of_publication(object_session(publication), publication).get(participant["person_id"])
                 or publication.snapshot["people"].get(participant["person_id"], {}).get("display_name", "Someone"),
             "type": shift["type_snapshot"]["name"], "location": publication.snapshot["locations"][shift["location_id"]]["name"],
             "start": participant["start"], "end": participant["end"],
-            "participation": participant["participation"], "overtime": participant["overtime"],
+            "participation": shown_role(participant), "overtime": participant["overtime"],
             "segments": participant.get("segments", []),
             "publication_id": publication.id, "publication_sequence": publication.sequence}
 

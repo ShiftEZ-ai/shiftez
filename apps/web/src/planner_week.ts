@@ -1,7 +1,7 @@
 import {byValue,dutyTime,personTags,priorityTag,type Dim,DIMENSIONS} from './schedule_dimensions.js';
 import type {LiveHost} from './autoschedule_live.js';
 import type {BenchHost} from './wb_bench.js';
-import {onlyRotaCoordinator,TERMS} from './terms.js';
+import {dutyRole,onlyRotaCoordinator,TERMS} from './terms.js';
 import {working,savingMark,failedMark,skeleton,elapsed,observeSize,say as sayPolitely} from './loading.js';
 import {fillOptions,assignFingerprint,askRegistry} from './candidates.js';
 import {handoverFields,handoverOpen} from './handover.js';
@@ -385,7 +385,7 @@ export function sessionSummary(ctx:Context,shift:Row,o:{validation?:Row|null;/**
   hostLegend(box,key);  // and the rule map's exception marks drawn in it
   box.append(el('h3',{class:'wk-h3'},'People'),people.length?teamList(ctx,shift,people,o.name,pid=>errs.filter(f=>f.person_id===pid),key,(p,boxed)=>{
     // In a team box the box says who supervises (badge, indent, rank, and a named supervisor who is not here).
-    const facts=[boxed?'':p.participation==='trainee'?legendMark('tr').label:p.participation==='supervisor'?legendMark('sup').label:'',p.team_lead?legendMark('lead').label:'',p.overtime?legendMark('ot').label:''].filter(Boolean);
+    const facts=[boxed?'':dutyRole(p)==='trainee'?legendMark('tr').label:dutyRole(p)==='supervisor'?legendMark('sup').label:'',p.team_lead?legendMark('lead').label:'',p.overtime?legendMark('ot').label:''].filter(Boolean);
     const span=(a:string,b:string)=>formatTime(a,zone)+'–'+formatTime(b,zone);
     const partial=p.segments?.length?(p.segments as Row[]).map(x=>span(x.start,x.end)).join(', '):p.start&&p.end&&(p.start!==shift.start||p.end!==shift.end)?span(p.start,p.end):'';
     // The one person pill (D78), its name opening their card; the session's code, facts and times beside it.
@@ -1652,7 +1652,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     const problem=!pending&&showPairs()?teamProblem(team,s.participants as Row[],pid=>errorsFor(s.id,pid)):null,boxed=showPairs()&&(team.length>1||!!problem);
     for(const {p,missing} of team){
       const person=people.get(p.person_id),who=viewName(person),errs=pending||hooks.hidePlanningBadges?[]:errorsFor(s.id,p.person_id);
-      const tags=([p.participation==='trainee'?'tr':null,p.participation==='supervisor'?'sup':null,p.team_lead?'lead':null,p.overtime?'ot':null] as (MarkKey|null)[]).filter((k):k is MarkKey=>!!k);
+      const tags=([dutyRole(p)==='trainee'?'tr':null,dutyRole(p)==='supervisor'?'sup':null,p.team_lead?'lead':null,p.overtime?'ot':null] as (MarkKey|null)[]).filter((k):k is MarkKey=>!!k);
       const missingWords=missing?', named supervisor not on this session':'';
       // In a team box, a supervision problem is the box's own line: the chip marks only a rule the box does not say.
       const issue=errs.length>0,away=absent.has(p.person_id),marked=boxed?errs.some(f=>!BOX_CODES.has(String(f.code))):issue;
@@ -2299,7 +2299,7 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
   if(state.kind==='person'){
     const p=shift.participants.find((x:Row)=>x.id===state.assignment);
     if(!p){body.append(note('This person is no longer on this session.'),button('Open the session',()=>info.open({kind:'session',shift:shift.id}),'secondary small'));return aside;}
-    const person=people.get(p.person_id),tags=[p.participation==='trainee'?'Trainee':p.participation==='supervisor'?'Supervisor':'',p.team_lead?'Team lead':'',p.overtime?'Overtime':'',...((person?.tags||[]) as string[])].filter(Boolean);
+    const person=people.get(p.person_id),tags=[dutyRole(p)==='trainee'?'Trainee':dutyRole(p)==='supervisor'?'Supervisor':'',p.team_lead?'Team lead':'',p.overtime?'Overtime':'',...((person?.tags||[]) as string[])].filter(Boolean);
     const editable=hooks.editable&&!shift.locked&&!isClosed(shift)&&!heldFixed(hooks,p);
     const replace=editable?button('Replace',()=>info.open({kind:'fill',shift:shift.id,replace:p.id}),'secondary small'):null;
     body.append(el('h3',{class:'wk-h3'},'Working this session'),el('div',{class:'wk-person'},avatar(fullNameOf(person),'duty'),

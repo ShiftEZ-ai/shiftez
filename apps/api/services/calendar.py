@@ -94,7 +94,7 @@ def calendar(db, actor, start, end, workspace_id=None, programme_id=None, catego
             {shift['location_id'] for shift in shifts})))}
         sources.append((shifts, draft.status, draft.id, services, locations))
     from .people import duty_ranks
-    from packages.domain.supervision_teams import session_supervision_summary, team_facts
+    from packages.domain.supervision_teams import session_supervision_summary, shown_role, team_facts
     ranked = duty_ranks(db, actor.department_id, [s for shifts, *_ in sources for s in shifts], org.timezone)
     ranked_by_id = {s['id']: s for s in ranked}
     for shifts, state, source, services, locations in sources:
@@ -132,6 +132,7 @@ def calendar(db, actor, start, end, workspace_id=None, programme_id=None, catego
                     "location_name": locations.get(shift['location_id'], {}).get('name', 'Location not recorded'),
                     "services": service_labels,
                     "participation": participant.get("participation", "staff"),
+                    "role_on_duty": shown_role(participant),
                     "supervisor_person_id": participant.get("supervisor_person_id"),
                     **teams[participant["id"]],
                     "team_lead": participant.get("team_lead", False),

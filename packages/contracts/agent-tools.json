@@ -233,6 +233,15 @@
               "title": "Rank",
               "type": "string"
             },
+            "role_on_duty": {
+              "enum": [
+                "staff",
+                "trainee",
+                "supervisor"
+              ],
+              "title": "Role On Duty",
+              "type": "string"
+            },
             "trainee_ids": {
               "items": {
                 "type": "string"
@@ -305,6 +314,7 @@
             "participation",
             "supervisor_person_id",
             "rank",
+            "role_on_duty",
             "trainee_ids",
             "supervisor_not_on_session",
             "pair_ranks",
@@ -1804,6 +1814,23 @@
             "rank": {
               "title": "Rank",
               "type": "string"
+            },
+            "role_on_duty": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "staff",
+                    "trainee",
+                    "supervisor"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Role On Duty"
             }
           },
           "required": [
@@ -1949,6 +1976,23 @@
             "rank": {
               "title": "Rank",
               "type": "string"
+            },
+            "role_on_duty": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "staff",
+                    "trainee",
+                    "supervisor"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Role On Duty"
             }
           },
           "required": [

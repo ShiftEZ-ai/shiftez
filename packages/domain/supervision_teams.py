@@ -3,12 +3,13 @@
 Ordering follows Planner's planner_teams.teamOrder; neither rank nor team leadership
 implies a supervision relationship.
 """
+from bisect import bisect_right
 from collections import defaultdict
 from datetime import timedelta
 from zoneinfo import ZoneInfo
 
 from .time import aware, local_midnight
-from .validation import categories_for, index_person_rows
+from .validation import categories_for, draft_type_safety_key, index_person_rows, role_on_duty
 
 
 def team_order(participants, roster=None):
@@ -63,26 +64,61 @@ def team_facts(participants):
     return result
 
 
-def with_duty_ranks(data, shifts):
-    """Resolve only missing labels on the session's local day; preserve frozen issued labels."""
+def shown_role(participant):
+    """The role that screens, exports and messages name: the label, or the stored role in a rota issued before there was one."""
+    return participant.get('role_on_duty') or participant.get('participation') or 'staff'
+
+
+def with_duty_ranks(data, shifts, *, issued=None):
+    """Resolve only missing labels: the rank on the session's local day, and the role on the duty.
+    Labels of an issued rota stay as they were frozen. `issued`: {workspace id: {assignment id: role}} of the duties here that
+    are issued; none of them gets a role from today's ranks."""
     context = {**data, '_person_rows': index_person_rows(data)}
     zone = data.get('timezone') or data['organisation']['timezone']
     context['organisation'] = {**data.get('organisation', {}), 'timezone': zone}
-    labels = {}
+    local, issued = ZoneInfo(zone), issued or {}
+    # Ranks and skills change at local midnight, on few dates: between two of them each person's labels stay the same.
+    dated = [*data.get('memberships', ()), *data.get('grants', ()), *(row for key in (
+        'categories', 'capabilities', '_duty_categories', '_duty_capabilities') for row in data.get(key, {}).values())]
+    changes = sorted({str(day) for row in dated for day in (row.get('starts_on'), row.get('ends_on')) if day})
+    ranks, roles, days = {}, {}, {}
+
+    def stretch(moment):
+        day = moment.astimezone(local).date()
+        if day not in days:
+            days[day] = bisect_right(changes, day.isoformat())
+        return day, days[day]
     result = []
     for shift in shifts:
-        day = aware(shift['start']).astimezone(ZoneInfo(zone)).date()
-        start, end = local_midnight(day, zone), local_midnight(day + timedelta(days=1), zone)
+        if all('rank' in p for p in shift['participants']):
+            result.append(shift)
+            continue
+        day, since = stretch(aware(shift['start']))
+        frozen = issued.get(shift.get('workspace_id'))
+        rule = shift['type_snapshot']['definition'].get('supervision') or {} if frozen is None else {}
+        # What the role depends on beside the person and the days.
+        duty = (draft_type_safety_key(shift) if data.get('_draft_type_safety') else shift['assignment_type_id'],
+                tuple(shift['service_ids']), rule.get('capability_id'), tuple(rule.get('trainee_category_ids', ())))
         participants = []
         for p in shift['participants']:
-            key = p['person_id'], day
             if 'rank' in p:
                 participants.append(p)
                 continue
-            if key not in labels:
-                ranks = [context['categories'][rid] for rid in categories_for(context, p['person_id'], start, end)]
-                labels[key] = ' / '.join(sorted({r.get('short_code') or r['name'] for r in ranks}))
-            participants.append({**p, 'rank': labels[key]})
+            pid = p['person_id']
+            if (pid, since) not in ranks:
+                held = [context['categories'][rid] for rid in categories_for(
+                    context, pid, local_midnight(day, zone), local_midnight(day + timedelta(days=1), zone))]
+                ranks[pid, since] = ' / '.join(sorted({r.get('short_code') or r['name'] for r in held}))
+            if frozen is not None:
+                role = frozen.get(p['id'])
+            elif (p.get('participation') or 'staff') != 'staff':
+                role = role_on_duty(context, shift, p)
+            else:
+                key = pid, duty, stretch(aware(p['start']))[1], stretch(aware(p['end']) - timedelta.resolution)[1]
+                if key not in roles:
+                    roles[key] = role_on_duty(context, shift, p)
+                role = roles[key]
+            participants.append({**p, 'rank': ranks[pid, since], 'role_on_duty': role})
         result.append({**shift, 'participants': participants})
     return result
 
@@ -101,14 +137,14 @@ def session_supervision_summary(participants, *, supervisors=None, trainees=None
     """Pure per-session supervision counts and per-supervisor named pairing breakdown.
 
     When callers supply validated ``supervisors`` and ``trainees`` (e.g. from ``validation.evaluate``),
-    those authoritative sets are used directly. Otherwise, participants are classified from their
-    recorded ``participation`` and explicit ``supervisor_person_id`` links.
+    those authoritative sets are used directly. Otherwise, participants are classified from the role
+    they are shown with (``shown_role``) and explicit ``supervisor_person_id`` links.
     """
     rows = [p for p in (participants or ()) if isinstance(p, dict) and p.get('person_id')]
     if trainees is None:
         trainee_rows = [
             p for p in rows
-            if p.get('participation') == 'trainee'
+            if shown_role(p) == 'trainee'
             or (p.get('supervisor_person_id') and p['supervisor_person_id'] != p['person_id'])
         ]
     else:
@@ -123,7 +159,7 @@ def session_supervision_summary(participants, *, supervisors=None, trainees=None
         supervisor_ids = sorted({
             p['person_id'] for p in rows
             if p['person_id'] not in trainee_set
-            and (p.get('participation') == 'supervisor' or p['person_id'] in paired_targets)
+            and (shown_role(p) == 'supervisor' or p['person_id'] in paired_targets)
         })
     else:
         supervisor_ids = sorted({

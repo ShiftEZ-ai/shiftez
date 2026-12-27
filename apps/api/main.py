@@ -3249,7 +3249,7 @@ def create_app(settings: Settings | None = None, engine=None):
             require_role(actor, 'coordinator', 'approver', 'programme_lead', 'auditor')
             workspace = scoped(db, m.Workspace, workspace_id, actor, options=(
                 defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
-            tag = revision_etag("workspace-part", fast_etag(db, actor, workspace), query.model_dump(mode="json"))
+            tag = revision_etag("workspace-part-2", fast_etag(db, actor, workspace), query.model_dump(mode="json"))
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 return cached
@@ -3469,7 +3469,8 @@ def create_app(settings: Settings | None = None, engine=None):
                               if workspace.status == 'draft' else wishes)
             data["shifts"] = project_draft_type_labels(db, workspace, projected)
             from .services.people import duty_ranks
-            data['shifts'] = duty_ranks(db, actor.department_id, data['shifts'], org.timezone)
+            data['shifts'] = duty_ranks(db, actor.department_id, data['shifts'], org.timezone,
+                                        issued=workspace.status in ('published', 'superseded'))
             data['shifts'] = session_actions(db, actor, data['shifts'])
             data['workspace']['validation'] = finding_actions(db, actor, data['workspace'].get('validation'),
                                                               own={row['id'] for row in own_shifts if row['workspace_id'] == workspace.id})
@@ -3569,7 +3570,7 @@ def create_app(settings: Settings | None = None, engine=None):
             data["locations"] = {key: row for key, row in data["locations"].items() if key in visible_locations}
             data["services"] = {key: row for key, row in data["services"].items() if key in visible_services}
         from .services.people import duty_ranks
-        data['shifts'] = duty_ranks(db, actor.department_id, data['shifts'], data['timezone'])
+        data['shifts'] = duty_ranks(db, actor.department_id, data['shifts'], data['timezone'], issued=True)
         return data
 
     @contextmanager
@@ -3603,8 +3604,11 @@ def create_app(settings: Settings | None = None, engine=None):
                 zone, pub.starts_on, pub.effective_until or pub.ends_on, flagged=True)[pub.id]
             from packages.domain.rota_summary import rota_summary
             from .services.former_staff import checked
+            owner_workspace = db.get(m.Workspace, pub.workspace_id)
             body = {"current_input_revision": organisation.input_revision, "current_availability_revision": organisation.availability_revision,
-                    "operational": operational, "publication": record(pub, exclude=("snapshot", "validation")), "snapshot": data,
+                    "operational": operational, "snapshot": data,
+                    "publication": {**record(pub, exclude=("snapshot", "validation")),
+                                    "archived": bool(owner_workspace and owner_workspace.archived_at is not None)},
                     **({'summary': rota_summary(pub.validation)['issued_counts']}
                        if actor.permits(*s.PERMISSIONS['publications.read_team']) else {}),
                     "original_validation": with_leave_wording(db, actor, checked(db, without_round_evidence(pub.validation), pub.snapshot.get('people'))) if actor.permits(*s.PERMISSIONS['publications.read_team']) else {"valid_at_publication": pub.validation["valid"]}}

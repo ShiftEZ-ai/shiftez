@@ -757,6 +757,13 @@ def participation_for(data, person_id, shift, a, b):
     return result
 
 
+def role_on_duty(data, shift, participant):
+    """What this person is on this duty: the role stored for them, or the one that rank and skill give where it is 'staff'."""
+    stored = participant.get('participation') or 'staff'
+    return stored if stored != 'staff' else participation_for(
+        data, participant['person_id'], shift, aware(participant['start']), aware(participant['end']))
+
+
 def joining_overtime(shift, replaced=None):
     """Whether somebody who comes to a published duty works overtime there: only on extra cover, by the duty as it was
     issued, where it stays with the place, so that the limits on overtime count them. On any other duty they start without

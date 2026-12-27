@@ -2,7 +2,7 @@
 import json
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -15,6 +15,7 @@ from tests.test_leaver_contacts import DATABASES, PEOPLE, REASON, anonymise, cur
 from tests.test_leaver_field_classification import PERSONAL, texts
 from tests.test_organisation_isolation import second_organisation
 from tests.test_staff_import import apply, csv_of, preview, row, setup_catalogue
+from . import once_a_minute
 
 NAME = PERSONAL["display_name"]
 # Every sheet column that holds a personal field, from the one classification of person fields.
@@ -232,12 +233,12 @@ def test_one_bulk_change_counts_an_import_for_each_of_its_people_but_once_agains
     def read(_connection, _cursor, statement, *_):
         if "FROM staff_import_batches" in statement:
             reads.append(statement)
-    event.listen(h.app.state.engine, "before_cursor_execute", read)
+    once_a_minute.listen(h.app.state.engine, read)
     try:
         key = m.uid()
         done = h.command("admin", "bulk.apply", body(*leavers), key=key)
     finally:
-        event.remove(h.app.state.engine, "before_cursor_execute", read)
+        once_a_minute.remove(h.app.state.engine, read)
     assert len(reads) == 1, "one pass over the imports, however many people"
     assert import_counts(done) == import_counts(h.committed("admin", key)) == expected
     assert absent(done) and second not in json.dumps(done)

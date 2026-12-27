@@ -39,7 +39,7 @@ _schedule_etags: OrderedDict = OrderedDict()
 _operational_cache: OrderedDict = OrderedDict()
 _SCHEDULE_CACHE_LOCK = Lock()
 _DAYS_ETAG_VERSION = "days-v6"  # v6: a published day says who is away since
-_SESSIONS_ETAG_VERSION = "v7"  # v7: every finding carries its finding_key
+_SESSIONS_ETAG_VERSION = "v8"  # v8: every place says its role on the duty
 
 
 def _sessions_representation(planner: bool) -> str:
@@ -760,7 +760,8 @@ def staff_shift(shift, person_id):
     return result
 
 
-STAFF_COLLEAGUE_FIELDS = ('id', 'person_id', 'start', 'end', 'segments', 'participation', 'team_lead', 'overtime', 'rank')
+STAFF_COLLEAGUE_FIELDS = ('id', 'person_id', 'start', 'end', 'segments', 'participation', 'team_lead', 'overtime', 'rank',
+                          'role_on_duty')
 
 
 def staff_colleague(participant):
@@ -1186,7 +1187,7 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
                 staff_participant_counts[shift['id']] = len(shift['participants'])
                 shift['participants'] = shift['participants'] + colleagues
     from .people import duty_ranks
-    shifts = duty_ranks(db, actor.department_id, shifts, zone)
+    shifts = duty_ranks(db, actor.department_id, shifts, zone, issued=True)
     if planner:
         ids = {s["id"] for s in shifts}
         for check in former_staff.publication_checks(db, {s["publication_id"] for s in shifts}).values():

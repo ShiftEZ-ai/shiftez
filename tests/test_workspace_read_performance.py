@@ -25,6 +25,12 @@ from tests.unit_seed import (
     fast_workspace,
     restore_scenario,
 )
+from . import once_a_minute
+
+
+def _wrp_base_setup(h):
+    for role in ('coordinator', 'approver'):
+        h.client(role)
 
 
 @pytest.fixture(scope='module')
@@ -34,6 +40,7 @@ def _wrp_sqlite_pool(tmp_path_factory, database_template):
         tmp_path_factory.mktemp('workspace-read-perf'),
         template_path,
         seed,
+        base_setup=_wrp_base_setup,
     )
     try:
         yield pool
@@ -44,7 +51,7 @@ def _wrp_sqlite_pool(tmp_path_factory, database_template):
 @pytest.fixture(scope='module')
 def _wrp_pg_pool(postgres_worker_url, postgres_template):
     template_url, seed = postgres_template
-    pool = PgTemplatePool(postgres_worker_url, template_url, seed)
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed, base_setup=_wrp_base_setup)
     try:
         yield pool
     finally:
@@ -600,7 +607,7 @@ def test_warm_review_collections_batch_baseline_settings(backend, monkeypatch):
                 reads.append(statement)
 
     monkeypatch.setattr(snapshots, '_domain_snapshot', count_build)
-    event.listen(engine, 'before_cursor_execute', count_settings)
+    once_a_minute.listen(engine, count_settings)
     try:
         for path in ('/api/workspaces', '/api/home/rotas?start=2026-10-01&end=2026-11-01', '/api/home'):
             reads.clear()
@@ -616,7 +623,7 @@ def test_warm_review_collections_batch_baseline_settings(backend, monkeypatch):
                 assert {w['id'] for w in body['workspaces']} == ids
                 assert all(w['health']['fresh'] and not w['outdated'] for w in body['workspaces'])
     finally:
-        event.remove(engine, 'before_cursor_execute', count_settings)
+        once_a_minute.remove(engine, count_settings)
 
 
 def _warm_and_check_summary(engine, monkeypatch, wid, expected):
@@ -1627,11 +1634,11 @@ def test_department_amendment_reads_its_shift_links_once(backend):
         if 'FROM shift_services' in sql and 'UNION ALL' in sql:
             links.append(sql)
 
-    event.listen(engine, 'before_cursor_execute', count_links)
+    once_a_minute.listen(engine, count_links)
     try:
         detail = h.detail(amendment)
     finally:
-        event.remove(engine, 'before_cursor_execute', count_links)
+        once_a_minute.remove(engine, count_links)
 
     assert len(detail['shifts']) >= 500
     [change] = detail['change_diff']['sessions']

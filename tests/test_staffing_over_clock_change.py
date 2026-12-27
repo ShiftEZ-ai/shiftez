@@ -1,4 +1,4 @@
-"""#4621, #4981: staffing, rooms and equipment set in minutes keep their times on the wall on the night the clocks go back, so no part of it loses its minimum."""
+"""#4621, #4981, #4663: staffing, rooms and equipment set in minutes keep their times on the wall when the clocks change, so no part of that night loses its minimum."""
 import ast
 import re
 from copy import deepcopy
@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DAY, MINUTE = timedelta(days=1), timedelta(minutes=1)
 SEVEN = '2027-10-31T07:00:00+00:00'
 START, END = '2027-10-30T20:00:00+01:00', '2027-10-31T08:00:00+00:00'
+SPRING = {'Europe/London': date(2027, 3, 27), 'Europe/Berlin': date(2027, 3, 27), 'America/New_York': date(2027, 3, 13)}
 AUTUMN = {'Europe/London': date(2027, 10, 30), 'Europe/Berlin': date(2027, 10, 30), 'America/New_York': date(2027, 11, 6)}
 
 
@@ -81,7 +82,7 @@ def test_generated_patterns_match_the_ordinary_night_and_leave_every_other_duty_
         if rng.random() < .3:
             rows.append(row(rng.choice((0, 60, 300)), rng.choice((480, 600, 720, None)), rng.randint(1, 5)))
         kept = deepcopy(rows)
-        for plain in (AUTUMN[zone] - 7 * DAY, date(2027, 3, 27), date(2027, 3, 13), date(2027, 6, 5)):
+        for plain in (AUTUMN[zone] - 7 * DAY, SPRING[zone] - 7 * DAY, SPRING[zone] + 7 * DAY, date(2027, 6, 5)):
             assert duty_minutes(rows, *night(zone, plain), zone, 720) is rows
             untouched += 1
         ordinary = floors(rows, *night(zone, AUTUMN[zone] - 7 * DAY))
@@ -96,6 +97,60 @@ def test_generated_patterns_match_the_ordinary_night_and_leave_every_other_duty_
         assert rows == kept
         compared, old_rule_wrong = compared + 1, old_rule_wrong + (was != expected)
     assert compared == 400 and untouched == 1600 and old_rule_wrong > 200
+
+
+@pytest.mark.parametrize('zone', SPRING)
+def test_every_part_of_the_shorter_night_keeps_its_time_on_the_wall(zone):
+    start, end = night(zone, SPRING[zone])
+    dated = lambda *rows, maximum=720: [(r['from_minute'], r['to_minute']) for r in duty_minutes(list(rows), start, end, zone, maximum)]
+    assert dated(row(0, 720, 2)) == [(0, None)]
+    assert dated(row(0, 600, 2), row(600, 720, 3)) == [(0, 540), (540, None)]
+    assert dated(row(0, 120, 3), row(120, None, 2)) == [(0, 120), (120, None)]
+    assert dated(row(0, 690, 1), row(690, None, 2)) == [(0, 630), (630, None)]  # after the real end only in stored minutes
+    # Beyond the end on the wall a row is outside the session, as on every other night.
+    outside = dated(row(0, 780, 2), row(730, None, 1), maximum=780)
+    assert outside[0] == (0, 780) and outside[1][0] >= 660
+
+
+def test_a_boundary_in_the_skipped_hour_is_the_moment_of_the_change():
+    zone = 'Europe/Berlin'
+    start, end = night(zone, SPRING[zone])
+    rows = duty_minutes([row(0, 390, 3), row(390, 720, 2)], start, end, zone, 720)  # 02:30 does not exist
+    assert [(r['from_minute'], r['to_minute']) for r in rows] == [(0, 360), (360, None)]
+    assert (start + 360 * MINUTE).astimezone(ZoneInfo(zone)).strftime('%H:%M') == '03:00'
+    # A row within the skipped hour has no time that night. The rows around it meet.
+    rows = duty_minutes([row(0, 360, 1), row(360, 420, 4), row(420, None, 2)], start, end, zone, 720)
+    assert [(r['from_minute'], r['to_minute'], r['minimum']) for r in rows] == [(0, 360, 1), (360, None, 2)]
+
+
+def test_generated_duties_over_the_skipped_hour_have_the_minimum_of_the_time_on_the_wall():
+    """The statement is made without the rule: at each moment, the minimum that the wall shows on an ordinary night. A duty
+    that is longer on the wall than its type allows keeps its stored minutes, which cover its real length."""
+    rng, compared, kept_stored, old_rule_lower = Random(4663), 0, 0, 0
+    for _ in range(2500):
+        zone = rng.choice(list(SPRING))
+        local = ZoneInfo(zone)
+        start = local_stamp(SPRING[zone], '14:00', zone) + rng.randint(0, 140) * 5 * MINUTE
+        maximum = rng.choice((60, 120, 480, 600, 720, 780))
+        end = start + rng.randint(1, maximum // 5) * 5 * MINUTE
+        real = (end - start) // MINUTE
+        clock = start.astimezone(local).replace(tzinfo=None)
+        wall = (end.astimezone(local).replace(tzinfo=None) - clock) // MINUTE
+        if wall == real:
+            continue
+        edges = [0, *sorted(rng.sample(range(5, maximum, 5), rng.randint(0, 3))), rng.choice((None, maximum))]
+        rows = [row(a, b, rng.randint(0, 4)) for a, b in zip(edges, edges[1:])]
+        dated = duty_minutes(rows, start, end, zone, maximum)
+        if wall > maximum:
+            assert dated is rows and all(r['to_minute'] is None or r['to_minute'] <= maximum for r in rows)
+            kept_stored += 1
+            continue
+        shown = [((start + i * MINUTE).astimezone(local).replace(tzinfo=None) - clock) // MINUTE for i in range(0, real, 5)]
+        expected = [max((r['minimum'] for r in rows if r['from_minute'] <= m < (r['to_minute'] or 9999)), default=0) for m in shown]
+        got = floors(dated, start, end)
+        assert got == expected, (start, end, maximum, rows)
+        compared, old_rule_lower = compared + 1, old_rule_lower + any(a < b for a, b in zip(floors(rows, start, end), expected))
+    assert compared > 500 and kept_stored > 50 and old_rule_lower > 100
 
 
 def test_until_the_end_and_up_to_the_maximum_are_equal_so_that_change_is_no_reduction():
@@ -147,6 +202,83 @@ def test_a_missing_person_is_missing_until_the_end_of_the_night(london, rows, si
     short = [c for c in shown['coverage'] if c.get('places_open')]
     assert gaps((aware(c['start']), aware(c['end']), c['required'], c['places_open']) for c in short) == [(at(since), at(END), 2, 1)]
     assert h.lifecycle(w, 'submit', status=422)['error']['code'] == 'VALIDATION_FAILED'
+
+
+FORWARD = ('2027-03-27T20:00:00+00:00', '2027-03-28T08:00:00+01:00')  # 11 real hours
+
+
+def spring_night(h, people, start=FORWARD[0], end=FORWARD[1], **definition):
+    typ, _ = nights(h, **definition)
+    w = h.workspace(start='2027-03-22', end='2027-04-05')
+    return h.shift(w, start, end, people=people, typ=typ['id'], seed_restricted=True)['workspace']
+
+
+def test_a_larger_last_part_of_the_shorter_night_begins_at_its_time_on_the_wall(london):  # noqa: F811
+    """Two people from 06:00. In stored minutes that began at 07:00, and nothing reported the hour before."""
+    h = london
+    w = spring_night(h, h.seed['people'][:1], requirements=[row(0, 600, 1), row(600, None, 2)])
+    validation = h.detail(w)['workspace']['validation']
+    six = at('2027-03-28T06:00:00+01:00')
+    assert cover_gaps(validation['findings']) == [(six, at(FORWARD[1]), 2, 1)]
+    short = [c for c in validation['coverage'] if c.get('places_open')]
+    assert gaps((aware(c['start']), aware(c['end']), c['required'], c['places_open']) for c in short) == [(six, at(FORWARD[1]), 2, 1)]
+    assert h.lifecycle(w, 'submit', status=422)['error']['code'] == 'VALIDATION_FAILED'
+
+
+@pytest.mark.parametrize('ends,maximum,codes', [
+    ('08:00', 720, set()),                          # #4656, 11 real hours: "0 to 720" is the whole night and not outside it
+    ('09:00', 720, set()),                          # 12 real hours, 13 on the wall: allowed by its real length, as before
+    ('07:00', 720, {'REQUIREMENT_OUTSIDE_SHIFT', 'RESOURCE_INTERVAL_OUTSIDE_SHIFT'})])  # an hour short, as on every night
+def test_a_row_up_to_the_maximum_covers_the_shorter_night(london, ends, maximum, codes):  # noqa: F811
+    from .test_resources_calendars import pool
+    h = london
+    need = [{'resource_pool_id': pool(h)['id'], 'units': 1, 'from_minute': 0, 'to_minute': 720}]
+    typ = h.configure('assignment_types', {'name': 'Timed', 'starts_on': '2020-01-01', 'definition': {
+        'maximum_duration_minutes': maximum, 'requirements': [row(0, 720, 1)], 'resources': need}})['record']
+    w = h.workspace(start='2027-03-22', end='2027-04-05')
+    w = h.shift(w, FORWARD[0], f'2027-03-28T{ends}:00+01:00', people=h.seed['people'][:1], typ=typ['id'], seed_restricted=True)['workspace']
+    assert {f['code'] for f in h.detail(w)['workspace']['validation']['findings']} == codes
+    if not codes:
+        assert h.publish(w)['publication_id']
+
+
+@pytest.mark.parametrize('start,end', [FORWARD, ('2027-04-03T20:00:00+01:00', '2027-04-04T08:00:00+01:00'), (START, END)],
+                         ids=['clocks-forward', 'ordinary', 'clocks-back'])
+@pytest.mark.parametrize('rows,booked_people,short', [
+    ([row(0, 600, 2), row(600, 720, 3)], 2, ('06:00', '08:00', 3, 2)),  # from 06:00 a third person is needed
+    ([row(0, 600, 2)], 1, ('20:00', '06:00', 2, 1))], ids=['more-at-the-end', 'fixed-end'])  # and here nobody is
+def test_a_fixed_minute_is_the_same_time_on_every_night(london, start, end, rows, booked_people, short):  # noqa: F811
+    """#4656, #4663: minute 600 of a night from 20:00 is 06:00, also when the clocks change. The type allows the real length."""
+    h = london
+    typ, _ = nights(h, requirements=rows, maximum_duration_minutes=800)
+    first = date.fromisoformat(start[:10]) - 5 * DAY
+    w = h.workspace(start=str(first), end=str(first + 14 * DAY))
+    w = h.shift(w, start, end, people=h.seed['people'][:booked_people], typ=typ['id'], seed_restricted=True)['workspace']
+    clock = lambda moment: moment.astimezone(ZoneInfo('Europe/London')).strftime('%H:%M')
+    found = cover_gaps(h.detail(w)['workspace']['validation']['findings'])
+    assert [(clock(a), clock(b), *people) for a, b, *people in found] == [short]
+    assert h.lifecycle(w, 'submit', status=422)['error']['code'] == 'VALIDATION_FAILED'
+
+
+def test_equipment_for_the_last_part_of_the_shorter_night_is_taken_from_its_time_on_the_wall(london):  # noqa: F811
+    """Reserved from 06:00. Another duty until 07:00 needs the same piece: in stored minutes that was accepted."""
+    h = london
+    night_typ, other = equipment(h, 'Europe/London', None, first=600)
+    w = h.shift(h.workspace(start='2027-03-22', end='2027-04-05'), *FORWARD, people=[], typ=night_typ['id'])['workspace']
+    w = h.shift(w, '2027-03-28T04:00:00+01:00', '2027-03-28T07:00:00+01:00', people=[], typ=other['id'])['workspace']
+    found = {(aware(f['start']), aware(f['end'])) for f in h.detail(w)['workspace']['validation']['findings'] if f['code'] == 'POOLED_RESOURCE_CAPACITY'}
+    assert found == {(at('2027-03-28T06:00:00+01:00'), at('2027-03-28T07:00:00+01:00'))}
+    assert h.lifecycle(w, 'submit', status=422)['error']['code'] == 'VALIDATION_FAILED'
+
+
+@pytest.mark.parametrize('engine', ['cp_sat', 'generation'])
+def test_both_schedulers_staff_the_shorter_night_as_the_check_reads_it(london, engine):  # noqa: F811
+    """The second person is needed for the last half hour only, which lies after the real end in stored minutes."""
+    from importlib import import_module
+    h = london
+    w = spring_night(h, [], requirements=[row(0, 690, 1), row(690, 720, 2)])
+    result = import_module('packages.domain.' + engine).generate(h.snapshot(w), 5)
+    assert result['validation']['valid'] and len(result['additions']) == 2, result['status']
 
 
 def test_the_larger_first_part_lasts_until_its_time_on_the_wall(london):  # noqa: F811

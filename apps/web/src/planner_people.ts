@@ -313,6 +313,8 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
     // Week view's "+ 1 open place"). Only while some day has one.
     const cover=coverOf(data),old=outOfDate(data.workspace),open=new Map<string,number>();
     for(const s of visible)if(!s.context&&!s.cancelled){const n=openPlaces(cover.get(s.id));if(n)open.set(dayOf(s),(open.get(dayOf(s))||0)+n);}
+    // A session with nobody on it has no row: it is shown where its open places are counted, else not at all.
+    weekView.kept=visible.filter(s=>days.includes(dayOf(s))&&(s.participants.length||!s.cancelled&&openPlaces(cover.get(s.id)))).map(s=>String(s.id));
     if(open.size)grid.append(el('div',{class:'pg-row pg-open-row',role:'row'},el('div',{class:'pg-name',role:'rowheader'},el('strong',{class:'truncate'},'Open places')),
       ...days.map(d=>{const n=open.get(d)||0;return el('div',{class:'pg-cell'+ctxCls(d),role:'gridcell','data-day':d,...(n?{'aria-label':`${n} open place${n>1?'s':''}`}:{})},
         n?openKey(el('span',{class:'pg-chip pg-open','data-open':n,'aria-hidden':'true'},el('b',{},'+'+n))):'');}),...totals.map(t=>el('div',{class:totalClass(t.key),role:'gridcell'}))));

@@ -4,13 +4,13 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import event
 
 from apps.api import models as m, workspace_baselines
 from apps.api.services import rule_catalogue
 from apps.api.snapshots import snapshot_hash
 from tests.test_rule_catalogue_api import line
 from apps.api.db import transaction
+from . import once_a_minute
 
 
 def _actor(h):
@@ -75,11 +75,11 @@ def test_source_options_uses_one_ranked_baseline_read_and_caps_verification(h, m
         text = ' '.join(statement.lower().split())
         if text.startswith('select') and 'workspace_baselines' in text:
             statements.append(text)
-    event.listen(h.app.state.engine, 'before_cursor_execute', sql)
+    once_a_minute.listen(h.app.state.engine, sql)
     try:
         options = _source_options(h)
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', sql)
+        once_a_minute.remove(h.app.state.engine, sql)
     assert len(statements) == 1
     assert len(calls) <= 3
     assert len(options) == 9

@@ -8,7 +8,7 @@ import {dateMarks} from './date_sets.js';
 import {draftDifferences,onDuty} from './schedule_facts.js';
 import {dressSessions,issuesMark,sessionEntries,withMenu} from './schedule_dress.js';
 import {sessionPeople} from './schedule_people.js';
-import {factsOf,headed,planned,troublesOn,lockOf,lockWords,waitOf,waitWords,fixCount,dayHead,dayHeadWords,dayKeys,type DayNumbers,type LayoutBoard} from './schedule_layout.js';
+import {factsOf,headed,planned,troublesOn,lockOf,lockWords,waitOf,waitWords,fixCount,dayHead,nameDayHead,dayKeys,type DayNumbers,type LayoutBoard} from './schedule_layout.js';
 import {ITEM_DRAWS,itemNodes,itemParts,propertiesOf,type PropKey} from './schedule_item.js';
 import type {ViewProperty} from './generated.js';
 import type {Row} from './types.js';
@@ -51,9 +51,9 @@ export function hoursLayout(host:HTMLElement,b:LayoutBoard,o:HoursOptions={}):{c
   if(o.week&&b.days.length===1){
     const buttons=new Map<string,HTMLElement>(),strip=el('div',{class:'wl-week',role:'group','aria-label':'Days of the week'});
     for(const day of o.week){const n=o.numbers?.(day)||null,on=day===b.days[0];
-      const btn=el('button',{type:'button',class:'wl-dh'+(on?' on':''),'data-day':day,'aria-label':dayHeadWords(b,day,n),...(on?{'aria-current':'true'}:{})},...dayHead(b,day,n));
+      const btn=el('button',{type:'button',class:'wl-dh'+(on?' on':''),'data-day':day,...(on?{'aria-current':'true'}:{})},...dayHead(b,day,n));nameDayHead(b,btn,day,n);
       if(day===b.today)markToday(key,btn);
-      if(!on)void o.later?.then(()=>{const read=o.numbers?.(day)||null;if(!read)return;btn.replaceChildren(...dayHead(b,day,read));btn.setAttribute('aria-label',dayHeadWords(b,day,read));});
+      if(!on)void o.later?.then(()=>{const read=o.numbers?.(day)||null;if(!read)return;btn.replaceChildren(...dayHead(b,day,read));nameDayHead(b,btn,day,read);});
       btn.addEventListener('click',()=>{if(on)b.open('day',day,o.week);else b.go(day,'day');});buttons.set(day,btn);strip.append(btn);}
     dayKeys(strip,buttons,b.weekStart,b.days[0],day=>b.go(day,'day'));root.append(strip);
   }
@@ -62,6 +62,7 @@ export function hoursLayout(host:HTMLElement,b:LayoutBoard,o:HoursOptions={}):{c
   const spansOf=(day:string)=>b.sessions.map(s=>({s,from:minutes(s.start,day),to:minutes(s.end,day)})).filter(x=>x.to>0&&x.from<DAY&&(x.from>=0||b.days.length===1));
   const all=b.days.flatMap(spansOf),axis=hourAxis(all.map(x=>[x.from,x.to] as const),o.window,o.still?0.15:undefined);
   // A night that began the day before is that day's.
+  weekView.kept=[...new Set(all.filter(x=>x.to>axis.from&&x.from<axis.to).map(x=>String(x.s.id)))];
   weekView.outside=o.window?[...new Set(all.filter(x=>!x.s.context&&x.from>=0&&!(x.to>axis.from&&x.from<axis.to)).map(x=>String(x.s.id)))]:null;
   const lines=()=>axis.ticks.slice(1).map(t=>{const n=el('i',{class:'wl-tick','aria-hidden':'true'});n.style.setProperty('left',axis.at(t)+'%');return n;});
   const scroll=el('div',{class:'wl-hours-scroll'}),grid=el('div',{class:'wl-hours-body',role:'grid','aria-label':`Sessions by the hour, ${b.days.map(d=>formatDate(d,b.zone)).join(', ')}`});

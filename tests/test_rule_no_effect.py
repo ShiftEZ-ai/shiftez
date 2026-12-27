@@ -342,6 +342,36 @@ def after(h):
     return lambda days: today + timedelta(days=days)
 
 
+def test_this_hint_reads_the_people_again_only_for_who_joins_later(h, after, monkeypatch):
+    """The check has read them from the same day on. Only dated records can be new after that, and only a new person needs the whole read."""
+    from apps.api.services import policies
+    a, b = h.seed['people'][:2]
+    own = line('max', 4, settings=WEEK, who=one('person_ids', a), where=one('service_ids', h.seed['services'][0]))
+    lines, read, reached = [line('max', 2, settings=WEEK), own], [], []
+    people, reach_of = policies.people_data, rule_catalogue._reach
+    monkeypatch.setattr(policies, 'people_data', lambda *args, **more: read.append(1) or people(*args, **more))
+    monkeypatch.setattr(rule_catalogue, '_reach', lambda *args, **more: reached.append(1) or reach_of(*args, **more))
+
+    def asked():
+        read.clear(), reached.clear()
+        assert covered_in(checked(h, lines)) == {own['id']}
+        return len(read), len(reached)
+    assert asked() == (1, 1)
+    # A limit for everyone and a person's own number instead of it, as most rules are: no line could be covered, so nothing is asked.
+    hint = rule_catalogue._on_every_day
+    monkeypatch.setattr(rule_catalogue, '_on_every_day', lambda *args: pytest.fail('nothing to ask'))
+    assert covered_in(checked(h, [lines[0], line('max', 1, settings=WEEK, who=one('person_ids', a))])) == set()
+    monkeypatch.setattr(rule_catalogue, '_on_every_day', hint)
+    with transaction(h.app.state.engine) as db:  # somebody else's rank ends: the same people, on more days
+        for row in db.scalars(select(m.Membership).where(m.Membership.person_id == b)):
+            row.ends_on = after(30)
+    assert asked() == (1, 2)
+    with transaction(h.app.state.engine) as db:  # and now they join only then
+        for row in db.scalars(select(m.Membership).where(m.Membership.person_id == b)):
+            row.starts_on, row.ends_on = after(30), None
+    assert asked() == (2, 2)
+
+
 def test_a_line_is_not_covered_when_its_person_leaves_the_rank_later(h, after):
     """The rank's limit comes first today. From the day this person has another rank only their own line limits them."""
     a, clinic = h.seed['people'][0], h.seed['services'][0]

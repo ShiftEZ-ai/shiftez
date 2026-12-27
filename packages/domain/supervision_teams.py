@@ -96,10 +96,11 @@ def with_duty_ranks(data, shifts, *, issued=None):
         day, since = stretch(aware(shift['start']))
         # A duty given without its type has a rank and no role.
         frozen = issued.get(shift.get('workspace_id'), None if shift.get('type_snapshot') else {})
-        rule = shift['type_snapshot']['definition'].get('supervision') or {} if frozen is None else {}
-        # What the role depends on beside the person and the days.
-        duty = (draft_type_safety_key(shift) if data.get('_draft_type_safety') else shift['assignment_type_id'],
-                tuple(shift['service_ids']), rule.get('capability_id'), tuple(rule.get('trainee_category_ids', ())))
+        if frozen is None:
+            rule = shift['type_snapshot']['definition'].get('supervision') or {}
+            # What the role depends on beside the person and the days.
+            duty = (draft_type_safety_key(shift) if data.get('_draft_type_safety') else shift['assignment_type_id'],
+                    tuple(shift['service_ids']), rule.get('capability_id'), tuple(rule.get('trainee_category_ids', ())))
         participants = []
         for p in shift['participants']:
             if 'rank' in p:

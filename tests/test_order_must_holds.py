@@ -9,6 +9,7 @@ import pytest
 
 from apps.api.services.rule_catalogue import _line_overlaps, _line_replaces
 from packages.contracts.schemas import PolicyDefinition
+from packages.domain import generation
 from packages.domain.conditions import active_rules
 from packages.domain.cp_sat import generate as cp_sat
 from packages.domain.generation import generate as greedy
@@ -132,9 +133,8 @@ DEPARTMENTS = {
 }
 
 
-@pytest.mark.parametrize('name', DEPARTMENTS)
-def test_wishes_leave_no_place_open_that_the_musts_alone_fill(name):
-    count, ranked, clinics, places = DEPARTMENTS[name]
+def department(count, ranked, clinics):
+    """`count` people, those in `ranked` of the rank, and one duty for one person in each of `clinics`."""
     data = snapshot({'zone': 'Etc/UTC', 'first': '2027-06-14', 'people': count, 'duties': [[n % 5, kind] for n, kind in enumerate(MONDAY_TO_FRIDAY[:len(clinics)])],
                      'rules': [], 'leave': [], 'cover': {'day': [0, 1], 'late': [0, 1]}, 'placed': []})
     data['categories'][OTHER_RANK] = {**data['categories'][RANK], 'id': OTHER_RANK, 'name': 'Other rank'}
@@ -147,11 +147,38 @@ def test_wishes_leave_no_place_open_that_the_musts_alone_fill(name):
     for shift, clinic in zip(data['shifts'], clinics):
         shift['service_ids'] = [clinic]
         shift['type_snapshot']['definition']['requirements'][0]['target'] = 1
+    return data
+
+
+@pytest.mark.parametrize('name', DEPARTMENTS)
+def test_wishes_leave_no_place_open_that_the_musts_alone_fill(name):
+    count, ranked, clinics, places = DEPARTMENTS[name]
+    data = department(count, ranked, clinics)
     musts = [WEEKLY, order([place for place in places if place[3] == MUST])]
     plain, wished = (greedy({**copy.deepcopy(data), 'policies': copy.deepcopy(rules)}, 5, deterministic=True)['additions'] for rules in (musts, [WEEKLY, order(places)]))
     assert len(wished) == len(plain) == count
     rota = with_places(copy.deepcopy(data), {(row['shift_id'], row['participant']['person_id']) for row in wished})
     assert [row for row in evaluate({**rota, 'policies': musts})['findings'] if row['severity'] == 'error'] == []
+
+
+def test_a_slow_run_gives_up_a_wish_and_fills_the_places(monkeypatch):
+    """The clock moves only with a check of the rota. The rank wishes South first, which nobody may have yet, then North."""
+    clock, trial = [0], generation.Recheck.trial
+
+    def timed(self, *changes):
+        clock[0] += 1
+        return trial(self, *changes)
+    monkeypatch.setattr(generation.Recheck, 'trial', timed)
+    monkeypatch.setattr(generation.time, 'monotonic', lambda: clock[0])
+    ranked = {uid('p3'), uid('p4'), uid('p5')}
+    data = {**department(6, {3, 4, 5}, [NORTH, SOUTH, SOUTH]), 'policies': [WEEKLY, order([*EVERYONE, (OF_RANK, SOUTH, 30, ADVICE), (OF_RANK, NORTH, 25, ADVICE)])]}
+
+    def run(checks):
+        clock[0] = 0
+        result = greedy(copy.deepcopy(data), checks, deterministic=True)
+        assert result['status'] == 'candidate_feasible' and len(result['additions']) == 3
+        return next(row['participant']['person_id'] in ranked for row in result['additions'] if row['shift_id'] == data['shifts'][0]['id'])
+    assert (run(1000), run(6)) == (True, False)  # somebody of the rank in North; then somebody else, and no place open
 
 
 def test_a_narrower_must_replaces_a_broader_advice():

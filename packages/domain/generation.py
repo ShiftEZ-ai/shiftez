@@ -2036,6 +2036,12 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
     # An advice beside a must is a wish: where it ranks a place earlier, the place keeps its turn among the musts too.
     must_order = [p for p in order_rules if p['definition']['severity'] == 'mandatory']
     wishes_beside = 0 < len(must_order) < len(order_rules)
+    # Those wishes get a third of the time: a slow run gives up wishes, not the places the musts fill.
+    wishing, wish_seconds, wish_since = defaultdict(set), 0.0, None
+
+    def wishes_over():
+        return wish_seconds + time.monotonic() - wish_since >= time_budget_seconds / 3
+
     stage_people = defaultdict(list)
     round_people = defaultdict(set)
     if order_rules:
@@ -2052,6 +2058,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                     stage_people[rank, shift['id']].append(pid)
                     if wishes_beside and 0 < (turn := allocation_tier(data, shift, pid, rules=must_order)) < rank:
                         stage_people[turn, shift['id']].append(pid)
+                        wishing[rank, shift['id']].add(pid)
                     for policy in trainee_order_rules:
                         rule = policy['definition']['rule']
                         ordinal = trainee_place_ordinal(rule)
@@ -2388,6 +2395,10 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
         if interrupted():
             timed_out = True
             break
+        if wish_since is not None:
+            wish_seconds += time.monotonic() - wish_since
+        wishers = wishing.get((stage, shift['id']), ()) if (round_place or 1) == 1 else ()
+        wish_since = time.monotonic() if wishers else None
         if shift["locked"]:
             continue
         definition = (effective_type_definition(data, shift) if draft_safety and draft_type_safety_key(shift) in draft_safety
@@ -2399,6 +2410,10 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
         first_place_only = round_place is not None
         candidates = (sorted(round_people[stage, ordinal, shift['id']]) if ordinal > 1 else
                       stage_people[stage, shift['id']] if stage is not None else data['people'])
+        if wishers and wishes_over():
+            candidates = [pid for pid in candidates if pid not in wishers]
+            if not candidates:
+                continue
         pool = [pid for pid in candidates if population_allows(data, shift, pid) and person_active_for_interval(data, pid, a, b) and series_candidate_allowed(data, shift, pid)
                 and qualified(data, pid, shift, definition, a, b)
                 and not rotation_blocks(data, pid, a, b) and not restriction_blocks(data, pid, shift, a, b)
@@ -2579,7 +2594,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
             candidates = ([] if extra_cover
                           else [(pid, False) for pid in ordered]) + [(pid, True) for pid in overtime_order if settings[pid][1]]
             for pid, overtime in candidates:
-                if pid in current_ids:
+                if pid in current_ids or pid in wishers and wishes_over():
                     continue
                 profile = None
                 place_only = False

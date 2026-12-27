@@ -104,7 +104,7 @@ def test_the_broader_line_named_in_the_panel_is_marked_under_also_counts(browser
     context, page, errors = opened(browser, live_server, 'coordinator', f"rules/workload_limit/{lines[1]['id']}")
     try:
         expect(page.locator('.rc-line-panel .rc-relation')).to_contain_text('line 3')
-        expect(page.get_by_role('button', name='Line 3: open', exact=True)).to_have_class(re.compile('is-pointed'))
+        expect(page.get_by_role('button', name=re.compile('^Line 3, .*: open$'))).to_have_class(re.compile('is-pointed'))
         page.get_by_role('button', name='Close panel', exact=True).click()
         expect(page.locator('.is-pointed')).to_have_count(0)
         assert errors == []
@@ -159,7 +159,7 @@ def test_safety_lines_that_all_apply_are_named_and_opened(browser, live_server, 
         expect(bar).to_contain_text('1 cannot be met with the eligible pool')
         bar.get_by_role('button', name='Show these lines', exact=True).click()
         expect(page.locator('.wr-card')).to_have_count(1)
-        card.get_by_role('button', name='Open line 2', exact=True).click()
+        card.get_by_role('button', name=re.compile('^Open line 2: ')).click()
         expect(page.locator('.rc-line-panel')).to_contain_text('Line 2 of 2')
         assert errors == []
     finally:

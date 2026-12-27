@@ -123,7 +123,8 @@ def test_print_switch_waits_for_selected_snapshot_and_ignores_a_late_old_respons
 
 @pytest.mark.parametrize('role', ['coordinator', 'staff'])
 @pytest.mark.parametrize('width', [1440, 390])
-def test_schedule_tools_stays_open_when_published_coverage_arrives(browser, live_server, h, role, width):
+@pytest.mark.parametrize('news', [True, False], ids=['drawn', 'nothing-new'])
+def test_schedule_tools_stays_open_when_published_coverage_arrives(browser, live_server, h, role, width, news):
     publication = h.publish(h.shift(h.workspace('Coverage refresh print menu'), people=[h.seed['people'][0]])['workspace'])['publication_id']
     context, page = sign_in(browser, live_server, role, viewport={'width': width, 'height': 900})
     held = []
@@ -138,12 +139,16 @@ def test_schedule_tools_stays_open_when_published_coverage_arrives(browser, live
         expect(menu.get_by_role('menuitem', name='Print or export…', exact=True)).to_be_visible()
         expect(tools).to_have_attribute('aria-expanded', 'true')
         anchor = tools.element_handle()
+        expect(page.locator('#schedule-view[data-live-checked]')).to_have_count(0)
         route, response = held.pop()
         assert response.ok
         with page.expect_request_finished(lambda request: request == route.request, timeout=10000):
-            route.fulfill(response=response)
-        # Wait for the coverage redraw itself, so the assertions cannot pass on the old open menu before it lands.
-        page.wait_for_function('anchor => !anchor.isConnected', arg=anchor)
+            route.fulfill(response=response, json={**response.json(), **({'rules_note': 'Synthetic note.'} if news else {})})
+        # Wait for the coverage itself, so the assertions cannot pass on the old open menu before it lands: with news the
+        # page is drawn again under the menu; without, it is only marked as checked.
+        if news:
+            page.wait_for_function('anchor => !anchor.isConnected', arg=anchor)
+        expect(page.locator('#schedule-view[data-live-checked]')).to_be_visible()
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule')
         expect(tools).to_have_attribute('aria-expanded', 'true')
         expect(menu).to_be_visible()
@@ -230,9 +235,9 @@ def test_staff_paired_publication_does_not_offer_another_person_export_or_print_
     context.add_init_script('window.print = () => {};')
     try:
         navigate(page, 'insights/exports')
-        expect(page.locator('.export-row').filter(has_text='Personal calendar').get_by_label('Person', exact=True)).to_have_count(0)
+        expect(page.locator('.export-row').filter(has_text='My duties').get_by_label('Person', exact=True)).to_have_count(0)
         with page.expect_download() as pending:
-            page.get_by_role('button', name='Download Personal calendar', exact=True).click()
+            page.get_by_role('button', name='Download My duties', exact=True).click()
         calendar = Path(pending.value.path()).read_text(encoding='utf-8-sig').replace('\n ', '')
         uid = next(line for line in calendar.splitlines() if line.startswith('UID:'))
         assert mine in uid and supervisor not in uid

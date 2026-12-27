@@ -12,7 +12,7 @@ import pytest
 from playwright.sync_api import expect
 from .browser_seed import seeded
 from .governance_support import identity, swap_automation
-from .test_browser import browser, live_server, sign_in, navigate, save_dialog, decide, TEST_PASSWORD
+from .test_browser import bar_step, browser, live_server, sign_in, navigate, save_dialog, decide, TEST_PASSWORD
 from .test_browser import whole_list, route_fetch, wait_held, reconnect
 
 pytestmark = pytest.mark.browser
@@ -62,7 +62,7 @@ def test_inactive_staff_keeps_personal_pages_without_forbidden_swap_background_r
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'home', timeout=20000)
         navigate(page,'home')
         expect(page.get_by_role('heading', name='Coming up', exact=True)).to_be_visible()
-        expect(page.get_by_text('You have no duties coming up.', exact=True)).to_be_visible()
+        expect(page.get_by_text('No published rota includes you yet.' if viewport['width'] > 720 else 'You have no duties coming up.', exact=True)).to_be_visible()
         navigate(page,'insights/workload')
         expect(page.get_by_role('heading', name='Nothing published yet', exact=True)).to_be_visible()
         # Without staff swap access there is no swap to offer: New request leaves Swap out, and nothing reads /api/swaps.
@@ -623,6 +623,7 @@ def test_self_approval_is_marked_in_review_strip(browser, live_server, h, scheme
         context.close()
 
 
+@pytest.mark.both_looks
 def test_submitter_needs_a_grant_and_a_named_reason_in_the_planner(browser, live_server, h):
     submitter = identity(h, 'submitter', ['coordinator', 'approver'])
     w = h.shift(h.workspace())['workspace']
@@ -773,6 +774,7 @@ def _seed_same_summary_rota(h):
 
 @pytest.mark.parametrize('scheme,viewport', [('light', {'width': 1440, 'height': 1000}),
                                            ('dark', {'width': 390, 'height': 844})])
+@pytest.mark.both_looks
 def test_approve_dialog_shows_the_same_summary_as_submit(browser, live_server, h, scheme, viewport):
     """SR-32 / A5–A6: the approver decides on the summary the coordinator submitted with (one component): the same tiles
     and the Fix list's gate, without the coordinator's Open fix list."""
@@ -780,7 +782,7 @@ def test_approve_dialog_shows_the_same_summary_as_submit(browser, live_server, h
     contexts = []
     try:
         cc, coordinator = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-04?edit={w['id']}"); contexts.append(cc)
-        coordinator.get_by_role('button', name='Submit for review…', exact=True).click()
+        bar_step(coordinator, 'Submit for review…')
         submit = coordinator.get_by_role('dialog', name='Submit Same summary rota for review', exact=True)
         tiles = submit.locator('.publish-summary')
         expect(tiles).to_contain_text('Places filled')  # A5: the Fix list's tiles
@@ -814,6 +816,7 @@ def test_no_internal_vocabulary(browser, live_server, h):
         page.get_by_role('menuitem', name='Link rota', exact=True).click()
         related = page.get_by_label('Related rota', exact=True)
         expect(related).to_be_visible()  # the dialog opens after its rota list is read; all_text_contents() does not wait
+        expect(related.locator('option')).not_to_have_count(0)
         labels = related.locator('option').all_text_contents()
         assert labels and not [x for x in labels if re.search(r'\d{4}-\d{2}-\d{2}| · draft$', x)], labels
         assert any(' · Draft' in x and '4 Oct 2026' in x for x in labels), labels

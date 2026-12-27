@@ -3,18 +3,20 @@
 Scrubs what identifies or describes the person: the Directory fields (name, title, work email, phones, staff number, section,
 short code, tags, colour), their stored contact values of every type in every department with any personal visibility
 choice, copied email delivery addresses, private reasons and notes on their leave, requests, patterns
-and wishes, their calendar feeds, and their sign-in (display name, e-mail, username freed, sign-in service entry removed,
-sessions and agent grants ended). Rows of stored imports that were applied to the person are emptied too: the whole row of
-a staff sheet with the earlier values kept for its Undo, and the person and note cells of a session sheet.
-Kept on purpose: the person record itself (rotas, fairness and history still point at it, now as "Former staff member
-<id>"), the emptied contact rows (change history and saved Undo steps name them by id and revision), and immutable
-evidence by design: publications, captured draft baselines, the audit log, command receipts and definition history,
-including earlier contact values, keep what they recorded, except accidentally retained private leave reasons are removed
-from availability history. An import row without a recorded person stays as uploaded. Unapplied staged payloads involving
-the person are cleared. The change is audited; old values are not copied anywhere. Later writes cannot fill the contact
-values again (contacts.refuse_refill).
+and wishes, the notes and document references on their absence reports (unless the organisation setting
+clear_leaver_absence_notes is off), their calendar feeds, and their sign-in (display name, e-mail, username freed, sign-in
+service entry removed, sessions and agent grants ended). Rows of stored imports that were applied to the person are
+emptied too: the whole row of a staff sheet with the earlier values kept for its Undo, and the person and note cells of a
+session sheet.
+Kept on purpose: the dates and kinds of their leave and absences, the person record itself (rotas, fairness and history
+still point at it, now as "Former staff member <id>"), the emptied contact rows (change history and saved Undo steps
+name them by id and revision), and immutable evidence by design: publications, captured draft baselines, the audit log,
+command receipts and definition history, including earlier contact values, keep what they recorded, except accidentally
+retained private leave reasons are removed from availability history. An import row without a recorded person stays as
+uploaded. Unapplied staged payloads involving the person are cleared. The change is audited; old values are not copied
+anywhere. Later writes cannot fill the contact values again (contacts.refuse_refill).
 """
-from sqlalchemy import func, inspect, select
+from sqlalchemy import func, inspect, or_, select
 from sqlalchemy.orm import undefer
 from packages.contracts import schemas as s
 from packages.domain.time import aware
@@ -24,15 +26,20 @@ from apps.api.errors import require
 from apps.api.identity_store import store_for
 from apps.api.serialization import record
 from .accounts import lock_link_account, written
+from .leave_disclosure import canonical_absence_category
 from .audit_log import (AMBIGUOUS_DECISION_REASON, FORMER_STAFF_MEMBER, former_staff_label,
                         project_shared_decision, shared_decision_narratives,
                         shared_overtime_fact, withdrawal_wording)
-from .access import keep_developer, keep_installation_admin
+from .access import keep_admin, keep_developer, keep_installation_admin
 from .agent_grants import lock_agent_identity, revoke_grants
 from .common import bump_inputs, expected, materialise_defaults
+from .independence import today as local_today
+from .organisation_settings import effective
 from . import tags
 
 ANONYMISED_FIELDS = ("given_name", "family_name", "title", "work_email", "work_phone", "work_extension", "staff_number", "pager", "directory_section", "short_code", "rota_name", "colour")
+# The parts of an absence report's details that somebody typed; the organisation decides whether they go.
+ABSENCE_REPORT_TEXTS = ("note", "document_reference")
 AVAILABILITY_HISTORY_KINDS = ("availability", "availability.update", "availability.undo_update", "availability.restore")
 
 
@@ -75,6 +82,17 @@ def _scrub_availability_history(db, person_id, availability_ids):
     return count
 
 
+def _scrub_absence_report(row, clear_texts):
+    """The kind of absence stays, as the type of a leave does; a category that is not on the list is typed text and goes."""
+    details = row.details or {}
+    gone = {key for key in ABSENCE_REPORT_TEXTS if clear_texts and details.get(key)}
+    if details.get("reporter_category") and canonical_absence_category(details["reporter_category"]) is None:
+        gone.add("reporter_category")
+    if gone:
+        row.details = {key: value for key, value in details.items() if key not in gone}
+    return bool(gone)
+
+
 def _scrub_request_withdrawal(row):
     wording = withdrawal_wording(row.kind)
     if row.status != 'withdrawn' or not row.decision_reason or row.decision_reason == wording:
@@ -85,6 +103,22 @@ def _scrub_request_withdrawal(row):
         row.details = {**row.details, 'withdrawn_approval': {**approval, 'decision_reason': row.decision_reason}}
     row.decision_reason = wording
     return True
+
+
+def _require_left_other_departments(db, actor, person_id, identity_ids):
+    """The person record and its sign-ins are shared, so a current or later place in any other department keeps them."""
+    today = local_today(db, actor.department_id)
+
+    def held(model, *owned):
+        return select(model.id).where(*owned, model.department_id != actor.department_id,
+                                      or_(model.ends_on.is_(None), model.ends_on > today)).exists()
+
+    places = [held(model, model.person_id == person_id, model.withdrawn.is_(False))
+              for model in (m.Membership, m.ProgrammeMembership)]
+    places.append(held(m.RoleBinding, m.RoleBinding.identity_id.in_(identity_ids), m.RoleBinding.revoked.is_(False)))
+    require(not db.scalar(select(or_(*places))), "OPERATOR_REQUIRED",
+            "This person still has a rank, a programme or a role in another department. Ask an admin there to end it first. "
+            "Then remove this person's details", 403)
 
 
 def scrub_imports(db, people):
@@ -108,6 +142,8 @@ def anonymise(db, actor, command, settings):
     if identities:
         keep_developer(db, identity_ids)
         keep_installation_admin(db, actor, identity_ids=identity_ids)
+        keep_admin(db, actor.department_id, identity_ids)
+    _require_left_other_departments(db, actor, person.id, identity_ids)
     # Account and identity locks precede person and session writes, as in credential edits and consent.
     for identity in identities:
         lock_link_account(db, identity.id)
@@ -128,6 +164,7 @@ def anonymise(db, actor, command, settings):
     scrubbed = {}
     availability_ids = set()
     shared = shared_decision_narratives(db, erased_subject=person.id)
+    clear_texts = effective(db, actor.organisation_id).clear_leaver_absence_notes
     for model, fields in ((m.Availability, {"private_reason": ""}),
                           (m.RequestRecord, {"private_reason": "", "private_undo_note": None}),
                           (m.AvailabilityPattern, {"note": ""}), (m.StaffWish, {"note": ""})):
@@ -142,6 +179,8 @@ def anonymise(db, actor, command, settings):
         for row in rows:
             own = row.person_id == person.id
             withdrawal = model is m.RequestRecord and own and _scrub_request_withdrawal(row)
+            if model is m.RequestRecord and own and row.kind == "absence_report":
+                withdrawal = _scrub_absence_report(row, clear_texts) or withdrawal
             if model is m.RequestRecord and (own or row.id in shared):
                 proof = shared.get(row.id)
                 fields_before = {key: getattr(row, key) for key in ('decision_reason', 'details', 'overtime')}

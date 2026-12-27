@@ -3,7 +3,7 @@ from collections import defaultdict
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 from packages.contracts.schemas import DutySeriesDefinition, ParticipantInput, SeriesDefinition
-from packages.domain.time import (LocalTimeChoiceMismatch, LocalTimeUnresolved, aware, local_stamp, local_midnight,
+from packages.domain.time import (LocalTimeChoiceMismatch, LocalTimeUnresolved, aware, local_clock, local_stamp, local_midnight,
                                   merge_intervals, overlaps)
 
 SERIES_STATE_FIELDS = ('closed', 'closure_reason', 'usual_assignee_unavailability')
@@ -396,7 +396,7 @@ def _proposal_requirements(data, shift, start, end, rules, overlapping_shifts, c
 def closure_proposal(data, start, end):
     """Offer editable sessions whose usual people are away for the entire duty."""
     from . import leadership
-    from .conditions import COVER_AUTHORITY_KEYS, active_rules
+    from .conditions import DRAFT_PROOF_AUTHORITY_KEYS, active_rules
     from .date_sets import prepare_date_sets
     from .validation import (TrialPresence, coverage_boundaries, coverage_boundary_inputs, effective_type_definition,
                              index_person_rows, supervision_commitments)
@@ -409,7 +409,7 @@ def closure_proposal(data, start, end):
         return []
     # Prepared callers may carry mutable evaluation caches. This read owns its own.
     context = {key: value for key, value in data.items() if not key.startswith('_')
-               or key in (*COVER_AUTHORITY_KEYS, '_draft_type_safety', '_catalogue_v2_materialized')}
+               or key in (*DRAFT_PROOF_AUTHORITY_KEYS, '_catalogue_v2_materialized')}
     finish = max(aware(row['end']) for row in candidates)
     zone = ZoneInfo(context['organisation']['timezone'])
     days = start.astimezone(zone).date(), (finish - timedelta(microseconds=1)).astimezone(zone).date()
@@ -566,16 +566,20 @@ def fixed_series_participants(definition, occurrence, snapshot, existing_person_
     return participants, skipped
 
 
-def template_bookings(snapshot):
+def template_bookings(snapshot, *, until=None):
+    """Who is booked while this draft's sessions run. A last night belongs to the draft and ends after its last day:
+    `until`, its end, adds the bookings that begin between the two."""
     bookings = {}
     zone = snapshot['organisation']['timezone']
     lo, hi = (local_midnight(date.fromisoformat(str(snapshot['workspace'][key])), zone)
               for key in ('starts_on', 'ends_on'))
+    if until is not None:
+        hi = max(hi, until)
     for shift in snapshot['shifts']:
         if not inactive(shift):
             for p in shift['participants']:
                 start, end = aware(p['start']), aware(p['end'])
-                # Every saved occurrence lies within this draft; neighbouring history cannot overlap it.
+                # Neighbouring history that no session of this draft can meet is left out.
                 # Keep overnight bookings crossing either boundary. The full validator still reads all history.
                 if start < hi and lo < end:
                     bookings.setdefault(p['person_id'], []).append((shift['id'], start, end))
@@ -640,7 +644,7 @@ def usable_occurrences(snapshot, location_id, assignment_type_id, definition, oc
 
     def closed(occurrence):
         intervals = [(calendar, occurrence['start'], occurrence['end']) for calendar in calendars]
-        for demand, a, _, b in resource_intervals(occurrence, type_definition):
+        for demand, a, _, b in resource_intervals(occurrence, type_definition, snapshot['organisation']['timezone']):
             pool = snapshot['resource_pools'].get(demand['resource_pool_id'])
             if pool is None:
                 raise SeriesResourceUnknown(demand['resource_pool_id'])
@@ -661,7 +665,8 @@ def usable_occurrences(snapshot, location_id, assignment_type_id, definition, oc
         day = occurrence['occurrence_on']
         corrected = isinstance(definition, DutySeriesDefinition) and day.isoformat() in definition.time_overrides
         clock_change = a.astimezone(series_zone).utcoffset() != b.astimezone(series_zone).utcoffset()
-        fits = configured_duration_matches(type_definition, a, b, zone) and within_duty_duration_limit(a, b, maximum)
+        fits = (configured_duration_matches(type_definition, a, b, zone)
+                and within_duty_duration_limit(a, b, maximum, snapshot['organisation']['timezone']))
         # Only a clock change or a dated correction makes a date invalid here. An ordinary occurrence keeps
         # the duty-type checks it always had when the duty is written (DURATION_LIMIT and validation findings).
         if fits or not (corrected or clock_change):
@@ -680,6 +685,9 @@ def usable_occurrences(snapshot, location_id, assignment_type_id, definition, oc
 MAX_PREVIEW_DAYS = 366
 
 def expand(definition: SeriesDefinition, starts_on: date, ends_on: date | None) -> list[dict]:
+    """Occurrences for readers that cannot ask anybody (events, where everyone is): a time at a clock change is read as
+    local_clock reads it, an end that comes twice as the second. A coordinator settles the times of duties through
+    `expand_dated` and its `time_issues`."""
     return [{'start': row['start'], 'end': row['end']} for row in expand_dated(definition, starts_on, ends_on)]
 
 
@@ -748,7 +756,7 @@ def _occurrence_times(day, timing, zone, override, time_issues):
             if choice is not None:
                 stamps[field] = local_stamp(local_day, clock, zone, choice)
             elif time_issues is None:
-                raise
+                stamps[field] = local_clock(local_day, clock, zone, end=field == 'end')
             else:
                 time_issues.append({'occurrence_on': day.isoformat(), 'field': field, 'time': error.details()})
         else:
@@ -764,7 +772,9 @@ def _occurrence_times(day, timing, zone, override, time_issues):
     if len(stamps) != 2:
         return None
     if stamps['end'] <= stamps['start']:
-        if unresolved and time_issues is not None:
+        if unresolved and time_issues is None:
+            return None  # only skipped hours: nothing takes place on this day
+        if unresolved:
             time_issues.extend({'occurrence_on': day.isoformat(), 'field': field, 'time': error.details()}
                                for field, error in unresolved)
             return None

@@ -106,9 +106,8 @@ def test_phone_planner_bar_is_two_compact_rows(browser, live_server, h):
         navigate(page, "planner")
         bar = page.locator(".topbar .planner-bar")
         expect(bar).to_have_class(re.compile(r"\btightest\b"))
-        validate = page.get_by_role("button", name="Submit for review…", exact=True)  # icon-only on a phone
-        expect(validate).to_be_visible()
-        assert validate.locator(".label").evaluate("e => e.getBoundingClientRect().width") <= 1  # clipped, still read out
+        # The bar has what a phone's work needs; the other steps are in Rota tools (test_browser_phone_schedule_top.py).
+        assert [b.get_attribute("aria-label") for b in bar.locator(".icon-button:visible, .button:visible").all()][-2:] == ["Rota tools", "Add session"]
         rows = page.evaluate("""() => {
           const items = [...document.querySelectorAll('.topbar.has-planner > *, .topbar .planner-bar > *')]
             .filter(e => getComputedStyle(e).display !== 'contents' && getComputedStyle(e).position !== 'absolute' && e.getBoundingClientRect().height > 4);
@@ -144,7 +143,7 @@ def test_rota_title_stays_readable_beside_long_status_badge(browser, live_server
     context, page = sign_in(browser, live_server, 'coordinator', viewport=viewport)
     try:
         page.goto(live_server + f'/#schedule/week/2026-10-05?edit={amend["id"]}')
-        title = page.locator('.topbar .rota-switcher h1')
+        title = page.locator('.topbar .rota-switcher .rota-name')
         badge = page.locator('.topbar .rota-status')
         expect(title).to_be_visible()
         expect(badge).to_contain_text('Amendment · Waiting for approval')
@@ -177,7 +176,7 @@ def test_approver_phone_topbar_keeps_submitted_rota_name_readable(browser, live_
         dialog.get_by_role('button', name='Cancel', exact=True).click()
         expect(dialog).to_have_count(0)
 
-        title = page.locator('.topbar .rota-switcher h1')
+        title = page.locator('.topbar .rota-switcher .rota-name')
         status = page.locator('.topbar .rota-status')
         approve = page.locator('.topbar .planner-bar').get_by_role('button', name='Approve rota', exact=True)
         expect(title).to_be_visible()
@@ -199,7 +198,7 @@ def test_approver_phone_topbar_keeps_submitted_rota_name_readable(browser, live_
             const r = e.getBoundingClientRect();
             return {left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height};
           };
-          const title = document.querySelector('.topbar .rota-switcher h1');
+          const title = document.querySelector('.topbar .rota-switcher .rota-name');
           const tRect = title.getBoundingClientRect();
           const topbar = document.querySelector('.topbar.has-planner');
           const approve = [...document.querySelectorAll('.topbar .planner-bar button')]

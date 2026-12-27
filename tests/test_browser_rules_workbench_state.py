@@ -151,8 +151,9 @@ def test_a_group_s_tick_leaves_out_rules_without_lines(browser, live_server, h):
         page.reload()
         group = page.get_by_label('Select Not in force', exact=True)
         expect(group).to_be_disabled()
+        # Not forced: the check of the open rule draws the list anew, and a forced press gives up on a tick replaced under it.
         for box in page.locator('.wr-nav .wr-tick:has(.wr-group) input:enabled').all():
-            box.check(force=True)
+            box.check()
         bar = page.locator('.selection-bar')
         expect(bar).to_contain_text(re.compile('^.*[1-9] rules · [1-9][0-9]* lines'))
         bar.get_by_role('button', name='Rule on', exact=True).click()
@@ -179,7 +180,8 @@ def test_a_line_just_added_is_ticked_with_its_rule(browser, live_server, h):
     try:
         new_line(page, page.get_by_role('button', name='Add a line', exact=True), 'Continuity clinic')
         expect(page.locator('.topbar').get_by_role('button', name='Propose 1 change', exact=True)).to_be_visible()
-        page.get_by_label('Select Days in a row', exact=True).check(force=True)
+        # The answer of the line's check draws the side list once more; without `force` the box is found again in it.
+        page.get_by_label('Select Days in a row', exact=True).check()
         bar = page.locator('.selection-bar')
         expect(bar).to_contain_text('1 rule · 2 lines')
         expect(bar).not_to_contain_text('hidden')

@@ -1,7 +1,7 @@
 /** The new Schedule beside today's: the page (app.ts schedulePage) keeps its loading, checks, permissions and commands;
  *  this gives it the tabs and settings of its views and the look its grids are drawn in. Loaded only while
  *  `workbenchOn('schedule')`, so today's page stays as fast as it is. */
-import {el} from './dom.js';
+import {nameByShown,el,plural} from './dom.js';
 import {onSessionReset} from './api.js';
 import {collapsed,weekView,type GridLook} from './planner_week.js';
 import {benchView,choosePlace,peopleBench} from './wb_bench.js';
@@ -18,6 +18,7 @@ import {loadStyle} from './wb_switch.js';
 import type {Dims} from './wb_dims.js';
 import {setAxis,setLayout,type ScheduleView,type SortField,type WbDim} from './wb_view.js';
 import type {Arrangement,Column} from './table_view.js';
+import type {FilterName} from './export_filtered.js';
 import type {Row} from './types.js';
 
 /** Between a group's name and the one inside it, as the grids name what is closed (planner_week.ts). */
@@ -27,15 +28,23 @@ type Board={view:ScheduleView;dims:Dims;/** How many people are away on each day
 let page:PageView|null=null,opening:Promise<PageView>|null=null,session=0;
 onSessionReset(()=>{page=opening=null;session++;});
 export const openPage=()=>page;
+/** The page's own view, kept for the visit; `settled`: from here on its changes draw. Made out of reach of the draw that
+ *  opens it: what the listener can see stays in memory as long as the view does. */
+function firstView(store:ReturnType<typeof scheduleStore>,state:PageState,redraw:()=>void){let settling=true;
+  return {mine:new PageView(store,state,()=>{if(!settling)redraw();}),settled:()=>{settling=false;}};}
 /** The open view, read once a visit: the address (`asked`) names it, or what was left open, or a default. */
 export async function openSchedule(o:{planner:boolean;asked:string;state:PageState;redraw:()=>void;/** What the address shows beside the view; `layout`: its own layout and period too. */address:(layout:boolean)=>void;
   /** This draw has the open view, with what its address asks for. */visited:boolean;/** The address names what must be seen (PageView.settle). `session`: one session, shown in the link's own layout. */link:{reveal:boolean;session:boolean}|null}):Promise<PageView>{
   if(page&&o.visited){page.settle();return page;}
   const later=!!opening;
-  opening??=(async()=>{const store=scheduleStore({planner:o.planner,asked:o.asked}),mine=new PageView(store,o.state,o.redraw),its=session;
+  opening??=(async()=>{const store=scheduleStore({planner:o.planner,asked:o.asked}),its=session;
     await store.ready;
+    // Loading saved views may change the open view. Attach the redraw listener only after that initial state is ready,
+    // so the first settlement is folded into this render instead of starting an unguarded second render.
+    const {mine,settled}=firstView(store,o.state,o.redraw);
     // A default opens as it was saved; without one, a link's own period and layout are shown.
     mine.settle(true,()=>o.address(!!o.link?.session||!(o.asked||store.isDefault('personal')||store.isDefault('department'))),o.link);
+    settled();
     if(its===session)page=mine;return mine;})().catch(e=>{opening=null;throw e;});
   const it=await opening;
   // A newer draw waited for the one that opened the view; what its own address asks for comes on top of what that chose.
@@ -55,14 +64,15 @@ const gridLook=(b:Board|null):GridLook=>{
     summary:cell=>b?.view.closed==='off'&&cell.shut?[]:b?.view.closed==='counts'?summaryNodes({...cell,shut:false}):summaryNodes(cell,b?.view.closed==='marks'),
     folded:()=>page?.keep(),
     groups:sessions=>b?b.dims.groups(sessions).map(g=>g.name):null,
+    hides:name=>{const by=b?.view.group;return !!b&&!!by&&by!=='none'&&b.view.hiddenGroups.some(k=>b.dims.name(by,k)===name);},
     teamRows:()=>b?.view.teamRows,
     rows:(x,y)=>{if(!b?.view.sort.length)return 0;
       // A row stands where its first session would by the same sort: its worst, its emptiest, its earliest.
       const first=(l:Row[])=>l.reduce((a,s)=>b.dims.compare(s,a)<0?s:a);return b.dims.compare(first(x),first(y));},
-    person:(chip,p,s)=>{const form=b?.view.rankMark;if(!b||!form||form==='none')return;const key=b.dims.keys('rank',s,p)[0];if(!key)return;
+    person:(chip,p,s)=>{const form=b?.view.rankMark,key=b&&form&&form!=='none'?b.dims.keys('rank',s,p)[0]:'',said=chip.getAttribute('aria-label')||'';if(!b||!key){nameByShown(chip,said);return;}
       const name=b.dims.name('rank',key),icon=form==='icon'?b.dims.icon('rank',key):null;
       chip.prepend(el('span',{class:'wg-rank'+(icon?' duty-'+b.dims.hue('rank',key):''),'aria-hidden':'true'},icon?wbIcon(icon,12):name.slice(0,1)));
-      chip.setAttribute('aria-label',`${chip.getAttribute('aria-label')}, ${name}`);},
+      nameByShown(chip,`${said}, ${name}`);},
     columns:(grid,heads,n)=>{const most=Math.max(...n);if(n.length<2||n.length>7||b?.view.size.column||!n.some(x=>x<most*QUIET_DAY))return;
       heads.forEach((h,i)=>h.classList.toggle('wg-slim',n[i]<most*QUIET_DAY));
       grid.style.setProperty('--wg-days',n.map(x=>x<most*QUIET_DAY?'minmax(96px,.5fr)':'minmax(var(--wk-col),1fr)').join(' '));},
@@ -80,7 +90,7 @@ const gridLook=(b:Board|null):GridLook=>{
         const h=b.view.head,bar=n?.need&&h.count?el('span',{class:'wk-bar'+(n.short?' short':n.over?' over':''),'aria-hidden':'true'},el('span',{})):null;
         if(bar)(bar.firstChild as HTMLElement).style.setProperty('width',n!.pct+'%');
         const top=el('div',{class:'wk-day-top'},el('strong',{},weekdayName(day)),el('span',{},dayNumber(day)),n?.fix&&h.trouble?el('span',{class:'wg-fix',role:'img','aria-label':`${n.fix} to fix`,'data-tip':`${n.fix} to fix`},wbIcon('triangle-alert',12),String(n.fix)):null,
-          n?.need&&h.count?el('span',{class:'wk-cov'},`${n.have}/${n.need}`):null);
+          n?.need&&h.count?el('span',{class:'wk-cov'},`${n.have}/${n.need}`):null,n?.waiting);
         head.classList.toggle('wg-narrow',narrow);head.append(top,...(bar?[bar]:[]));if(!narrow)look.day!(head,day);},
       chip:(chip,s,timed)=>{const at=b.dims.clock(s);
         chip.prepend(wbIcon(b.dims.icon('type',String(s.assignment_type_id))||hourIcon(Number(at.slice(0,2))),12));
@@ -91,6 +101,8 @@ const gridLook=(b:Board|null):GridLook=>{
     under:host=>b?.view.bench.on==='off'?null:peopleBench(host),fill:choosePlace,
   };
   return look;};
+/** The stylesheets every layout of the new Schedule needs. */
+export const scheduleStyles=()=>Promise.all([loadStyle('workbench.css'),loadStyle('wb_schedule.css')]).then(()=>{});
 /** An export's pages order, sort and tint as the view they are drawn from, which may not be the open tab's. `data`: a
  *  table of data, one row for each session and no headings between them. */
 export const dressPaper=(board:Board,data=false)=>{weekView.look=gridLook(board);if(data)weekView.look.list=(columns,sessions)=>{const l=listLook(board,columns,sessions);return {...l,arrange:{...l.arrange,state:{...l.arrange.state,group:'',then:''}}};};};
@@ -102,7 +114,7 @@ export function dressSchedule(panel:HTMLElement,board:Board|null=null):Promise<v
   for(const k of ['place','time'] as const)panel.classList.toggle('wg-no-'+k,v?.rowHead[k]===false);
   for(const k of ['count','trouble'] as const)panel.classList.toggle('wg-no-'+k,v?.head[k]===false);
   if(v?.size.text)panel.style.setProperty('--wg-text',v.size.text+'px');else panel.style.removeProperty('--wg-text');
-  return Promise.all([loadStyle('workbench.css'),loadStyle('wb_schedule.css')]).then(()=>{});
+  return scheduleStyles();
 }
 /** A grid only this look can draw: names in rows or columns the Week grid does not have, or a dimension today's page has
  *  not. Today's grids keep the rest, with everything they can do. */
@@ -153,14 +165,20 @@ function listLook(b:Board,columns:Column<Row>[],sessions:Row[]):{columns:Column<
 /** The page's sessions as the view keeps them: its quick filters, and no group it hides. */
 export function keptSessions<T>(b:Board,list:T[]):T[]{
   const v=b.view,by=v.group,quick={...v,filter:null};
-  return (list as Row[]).filter(s=>(!quick.status.length||(v.statusMatch==='all'?v.status.every(k=>b.dims.isStatus(s,k)):v.status.some(k=>b.dims.isStatus(s,k))))
+  return (list as Row[]).filter(s=>(!quick.status.length||(v.statusMatch==='all'?v.status.every(k=>b.dims.keepsStatus(s,k)):v.status.some(k=>b.dims.keepsStatus(s,k))))
     &&(by==='none'||!v.hiddenGroups.length||b.dims.sessionKeys(by,s).some(k=>!v.hiddenGroups.includes(k)))) as T[];
 }
-/** What `keptSessions` leaves out, in words for a printed page. `said`: the quick filters the page's own filter names. */
-export function keptWords(b:Board,list:readonly unknown[],said:readonly string[]):string[]{
-  const v=b.view,by=v.group,names=v.status.filter(k=>!said.includes(k)).map(k=>STATUS_FILTERS.find(x=>x.key===k)!.name),there=new Set(by==='none'||!v.hiddenGroups.length?[]:(list as Row[]).flatMap(s=>b.dims.sessionKeys(by,s))),
-    hidden=by==='none'?[]:v.hiddenGroups.filter(k=>there.has(k)).map(k=>b.dims.name(by,k));
-  return [...(names.length?[`Quick filter: ${names.join(v.statusMatch==='all'?' and ':' or ')}`]:[]),...(hidden.length?[`${wbDim(by as WbDim).label}: without ${hidden.join(', ')}`]:[])];
+/** The one quick filter no sheet names (it says that somebody on it is on leave), and the groups named by their kind alone. */
+const UNSAID='away',PRIVATE:readonly string[]=['tag','team','person','status'];
+/** What `keptSessions` leaves out, as an export names it. `said`: the quick filters the page's own filter names. A hidden
+ *  rank counts with nobody on duty in it too: its people are missing all the same. */
+export function keptNames(b:Board,list:readonly unknown[],said:readonly string[]):FilterName[]{
+  const v=b.view,by=v.group,keys=v.status.filter(k=>!said.includes(k)),quick=keys.map(k=>STATUS_FILTERS.find(x=>x.key===k)!.name).join(v.statusMatch==='all'?' and ':' or '),out:FilterName[]=[];
+  if(quick)out.push(keys.includes(UNSAID)?{text:'by status',full:'by status'}:{text:quick,full:`Quick filter: ${quick}`});
+  if(by==='none'||!v.hiddenGroups.length)return out;
+  const dim=wbDim(by),there=dim.person?null:new Set((list as Row[]).flatMap(s=>b.dims.sessionKeys(by,s))),hidden=v.hiddenGroups.filter(k=>!there||there.has(k)),text=`${plural(hidden.length,'group')} hidden`;
+  if(hidden.length)out.push({text,full:PRIVATE.includes(by)?`${dim.label}: ${text}`:`${dim.label}: without ${hidden.map(k=>b.dims.name(by,k)).join(', ')}`});
+  return out;
 }
 /** The row above the view, in place of today's toolbar: tabs, the period, the tools; and what is hidden, in words. */
 export function scheduleBar(p:PageView,host:SettingsHost,nav:HTMLElement):{bar:HTMLElement;strip:HTMLElement;panel:HTMLElement}{

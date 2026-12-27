@@ -25,25 +25,26 @@ PAGES = {
     'home': 'Home', 'schedule': 'Schedule',
     'requests': 'Requests', 'people': 'People', 'programmes': 'Programmes', 'insights': 'Insights',
     'rules': 'Rules', 'configuration': 'Configuration', 'access': 'Access & approvals', 'system': 'System',
-    'inbox': 'Inbox', 'feedback': 'My feedback',
+    'console': 'Console', 'inbox': 'Inbox', 'feedback': 'My feedback', 'releases': 'What’s new',
 }
 # Pages each role may open (the route boundary). The sidebar shows the same pages except NAV_HIDDEN.
 ROLE_PAGES = {
-    'admin': set(PAGES),
+    'admin': set(PAGES) - {'console'},
     'coordinator': set('home schedule requests people programmes insights rules configuration access system inbox'.split()),
     'approver': set('home schedule requests people insights rules access system inbox'.split()),
     'credentialer': set('home people system inbox'.split()),
     'staff': set('home schedule requests people insights inbox'.split()),
-    'operator': set('home inbox configuration access system'.split()),
+    'operator': set('home inbox configuration access system console'.split()),
     'installation_admin': set('home inbox configuration access'.split()),
+    'billing': set('home inbox configuration'.split()),
     # Auditors and programme leads read pending person facts in Requests (read-only; maintenance).
     'auditor': set('home schedule requests people insights access system inbox'.split()),
     'programme_lead': set('home schedule requests people programmes insights access system inbox'.split()),  # System › Bulk editor
 }
-ROLE_PAGES = {role: pages | {'feedback'} for role, pages in ROLE_PAGES.items()}
+ROLE_PAGES = {role: pages | {'feedback', 'releases'} for role, pages in ROLE_PAGES.items()}
 # Staff keep four pages in the sidebar (Insights is a link on Home); a coordinator's Configuration holds only the setup
-# guide and leaves the sidebar once setup is complete. My feedback is on the account menu for every role.
-NAV_HIDDEN = {('staff', 'insights'), ('coordinator', 'configuration')} | {(role, 'feedback') for role in ROLE_NAMES}
+# guide and leaves the sidebar once setup is complete. My feedback and What's new are on the account menu for every role.
+NAV_HIDDEN = {('staff', 'insights'), ('coordinator', 'configuration')} | {(role, page) for role in ROLE_NAMES for page in ('feedback', 'releases')}
 # Tabs of merged pages, in order; a page with one tab for a role shows no tab strip (empty list).
 ROLE_TABS = {
     'admin': {'insights': ['Fairness', 'Workload', 'Exports'], 'access': ['People & roles', 'Review routes', 'Role history'], 'system': ['Imports', 'Bulk editor', 'Audit log']},
@@ -51,7 +52,7 @@ ROLE_TABS = {
     'approver': {'insights': ['Fairness', 'Workload', 'Exports'], 'access': []},
     'auditor': {'insights': ['Fairness', 'Workload', 'Exports'], 'access': [], 'system': ['Bulk editor', 'Operations', 'Audit log', 'Feedback']},
     'credentialer': {'system': ['Imports', 'Bulk editor']},
-    'operator': {'access': [], 'system': ['Operations', 'Delivery', 'Audit log', 'Feedback']},
+    'operator': {'access': [], 'console': [], 'system': ['Operations', 'Delivery', 'Audit log', 'Feedback']},
     'programme_lead': {'insights': [], 'access': [], 'system': []},
 }
 
@@ -59,7 +60,7 @@ ROLE_TABS = {
 @pytest.fixture
 def all_roles(h):
     assert set(ROLE_PAGES) == set(ROLE_NAMES)
-    for role in ('programme_lead', 'installation_admin'):
+    for role in ('programme_lead', 'installation_admin', 'billing'):
         identity(h, role, [role])
     return h
 
@@ -119,7 +120,7 @@ def test_all_role_routes_forbidden_controls_and_common_help(browser, live_server
                     expect(page.get_by_role('button', name='Authorise eligibility', exact=True)).to_have_count(0)
                 if key == 'configuration' and role == 'operator':
                     sections = page.locator('.config-nav [data-section]')
-                    permitted = {'integrations', 'branding', 'sign_in'}
+                    permitted = {'integrations', 'branding', 'sign_in', 'billing_plans'}
                     if h.get(role, '/api/me')['department']['score_check_enabled']:
                         permitted.add('ai_provider')
                     expect(sections).to_have_count(len(permitted))

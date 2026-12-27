@@ -118,7 +118,7 @@ def test_report_export_downloads_and_a_real_rate_limit_is_explained(browser, lim
     page.on("pageerror", lambda error: errors.append(str(error)))
     try:
         navigate(page,"insights/exports")  # downloads live in Insights › Exports
-        workload_csv = page.get_by_role("button", name="Download Workload CSV", exact=True)
+        workload_csv = page.get_by_role("button", name="Download Hours per person", exact=True)
         with page.expect_download() as download:
             workload_csv.click()
         assert download.value.suggested_filename == "scheduled-workload.csv"

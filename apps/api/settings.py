@@ -354,7 +354,7 @@ class Settings:
     catalogue_build_wait_seconds: int = 60
     # Memory safety bounds; losing history requests a full refresh instead of dropping changes.
     live_history_size: int = 128
-    live_history_topics: int = 1024
+    live_history_topics: int = 1024  # for each organisation
     workspace_read_max_days: int = 92
     workspace_read_page_size: int = 500
     # Measured 540-session read baseline is <256 MiB; reclaim above twice that.

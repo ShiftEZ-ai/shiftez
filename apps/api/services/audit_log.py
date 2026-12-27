@@ -9,6 +9,7 @@ import json
 from datetime import date, datetime, timedelta, timezone
 from typing import Literal
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import Date, and_, case, cast, func, literal, or_, select, true, tuple_
 from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
@@ -705,7 +706,7 @@ def with_displayed_reason(db, actor, query):
     # Keep PostgreSQL from expanding the receipt subqueries separately in search, sort and output.
     overrides = (query.order_by(None).join(receipt, linked).where(relevant)
         .with_only_columns(event.id, hidden_withdrawal_reason(db, actor, event).label('reason'))
-        .cte('audit_reason_overrides').prefix_with('MATERIALIZED'))
+        .cte().prefix_with('MATERIALIZED'))
     return query.outerjoin(overrides, overrides.c.id == event.id), masked_reason(event, overrides.c.reason)
 
 
@@ -857,6 +858,31 @@ def folded(db, query, zone, limit, cursor=None, *, reason=None, actor=None):
     return {'events': events, 'has_more': len(rows) > limit,
         'next_cursor': _token([events[-1]['last_at'], events[-1]['last_id']]) if len(rows) > limit else None,
         'changes': sum(event['count'] for event in events)}
+
+
+# Events read first when folding; the window grows while it holds too few whole runs for the page.
+FOLD_WINDOW, FOLD_GROWTH = 1_000, 8
+
+
+def folded_recent(db, ids, read, zone, limit, cursor=None, *, actor=None):
+    """`folded`, reading only as much of the history as the page needs.
+
+    `ids` chooses the matching events, newest first; `read(ids)` gives the full query and its shown reason for some of
+    them. A window ends inside its last run, so a page is taken from it only when one more run follows the page's
+    own, or when the window holds everything there is. A cursor names the newest event of the last run shown, so a
+    window from that event on starts where that run does."""
+    e = m.AuditEvent
+    if cursor:
+        stamp, ident = _bounds(cursor, 2)
+        ids = ids.where(or_(_older(ids, stamp, ident), e.id == ident))
+    size = FOLD_WINDOW
+    while True:
+        window = ids.limit(size).subquery()
+        query, reason = read(select(window.c.id))
+        page = folded(db, query, zone, limit, cursor, reason=reason, actor=actor)
+        if page['has_more'] or db.scalar(select(func.count()).select_from(window)) < size:
+            return page
+        size *= FOLD_GROWTH
 
 
 def _subject(kind, value, names):
@@ -1292,6 +1318,22 @@ def event_action(kind, result):
     return f"{kind}_pending" if kind in {"policy.retire", "policy.restore"} and approval and not approval["complete"] else kind
 
 
+def _closure_detail(db, result):
+    """Which location was shut, when and why, before and after: a removed closure is kept nowhere else."""
+    before, after = result.get('previous_value') or {}, result.get('record') or {}
+    places = {row.id: row for row in db.scalars(select(m.Location).where(
+        m.Location.id.in_({value['location_id'] for value in (before, after) if value})))}
+    said = lambda value, field: (places[value['location_id']].name if field == 'location' else value[field]) if value else None  # noqa: E731
+    changes = change_list({field: (said(before, field), said(after, field)) for field in ('location', 'start', 'end', 'reason')})
+    shown = after or before
+    location = places[shown['location_id']]
+    zone = ZoneInfo(db.scalar(select(m.Organisation.timezone).join(
+        m.Department, m.Department.organisation_id == m.Organisation.id).where(m.Department.id == location.department_id)))
+    when = [datetime.fromisoformat(shown[key]).astimezone(zone) for key in ('start', 'end')]
+    return {'target_label': f"{location.name}, {' – '.join(f'{at.day} {at:%b %Y %H:%M}' for at in when)}",
+            'changes': changes}
+
+
 def subject_detail(db, kind, result, *, department_id=None):
     """Persist only the subject and selected evidence needed to describe the change, never account credentials or private request text."""
     for key in ('staffing_proposal', 'staffing_decision', 'staffing_proposals'):
@@ -1300,6 +1342,8 @@ def subject_detail(db, kind, result, *, department_id=None):
             return {key: [{k: v for k, v in entry.items() if k != 'reason'} for entry in entries]}
     if kind == 'department.leave_balance_settings' and result.get('leave_allowance_changes'):
         return {'leave_allowance_changes': result['leave_allowance_changes']}
+    if kind.startswith('closure.'):
+        return _closure_detail(db, result)
     if kind == 'department.create':
         return {'target_label': result['department']['name'],
                 'first_admin_binding_id': result['first_admin_binding']['id'], 'created': result['created']}

@@ -13,6 +13,9 @@ from packages.domain.input_manifest import advice_cache_hint, digest
 
 # Shared planning context is eligible for the same audience as published context.
 CANONICAL_AUDIENCE = digest(None)
+# Part of each stamp and validator that rests on a rota's fingerprint. Raise it when stored fingerprints or checks can be
+# wrong although no input moved. 2: a warmed published rota could lack rules added after its draft was made.
+FINGERPRINT_VERSION = 2
 log = logging.getLogger('rota.read_projections')
 
 
@@ -58,8 +61,8 @@ def fingerprint_stamp(db, workspace, *, context_hint=None):
 
     stamp = input_stamp(db, workspace, context_hint=context_hint)
     department = db.get(m.Department, workspace.department_id)
-    return digest([stamp, _baseline_hint(db, workspace), projection_expiry(db, department.organisation_id),
-                   *advice_cache_hint(workspace.status).values()])
+    return digest([FINGERPRINT_VERSION, stamp, _baseline_hint(db, workspace),
+                   projection_expiry(db, department.organisation_id), *advice_cache_hint(workspace.status).values()])
 
 
 def _store(db, audience, kind, values, stamps, seen):
@@ -155,7 +158,8 @@ def _store_postgres(engine, audience, kind, values, stamps, seen, *, deferred=Fa
 
 
 # Kinds whose value holds no person's name. `stored_check` repeats the saved check, which owns those words.
-NAMELESS = ('fingerprint', 'feasibility_fingerprint', 'review_currency', 'generation_defaults', 'warm', 'stored_check')
+NAMELESS = ('fingerprint', 'feasibility_fingerprint', 'review_currency', 'generation_defaults', 'warm', 'stored_check',
+            'direct_checks')
 
 
 def forget_names(db, organisation_id):

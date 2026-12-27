@@ -21,7 +21,10 @@ const put=(path:string,body:unknown,method='PUT')=>request<AuthConfigStatus>(pat
 
 /** `setLeave` is the page's dirty-close guard, scoped by the caller to this render. */
 export async function signInConfigPage(target:HTMLElement,setLeave:(dirty:(()=>boolean)|null)=>void){
-  let s=await get<AuthConfigStatus>('/api/admin/auth-config');
+  let s:AuthConfigStatus;
+  try{s=await get<AuthConfigStatus>('/api/admin/auth-config');}
+  // Once several organisations share these settings, only the platform operator changes them (the server says so).
+  catch(e){if((e as {status?:number}).status!==403)throw e;target.append(note((e as Error).message,'info'));return;}
   // People with a sign-in here, for linking them to their institutional subject. Unread: links are shown by ID only.
   const identities=await get<{identities?:{id:string;display_name?:string}[]}>('/api/access').then(a=>a.identities||[]).catch(e=>{if(sessionChanged(e))throw e;return [];});
   // The page draws straight into its Configuration pane, like every section: the shared head is the pane's own.

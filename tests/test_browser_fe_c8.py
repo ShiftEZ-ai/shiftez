@@ -527,6 +527,7 @@ def test_the_settings_history_says_who_changed_what_and_restores_it(browser, liv
         context.close()
 
 
+@pytest.mark.both_looks
 def test_publishing_says_published_before_the_page_reads_again(browser, live_server, h):
     """SW3-B-07: "Published" is said as soon as the server confirms, not after the reads that redraw the page (which
     took minutes under load and left "Approved · Publish…" with no message)."""

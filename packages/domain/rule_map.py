@@ -1026,7 +1026,7 @@ def _catalogue_entry(data, p, mine, found, line_people, dated, ws, adjusted, off
             scoped.append({**entry, 'applied': reason is None, 'unapplied_reason': reason})
     shown_rule = original['definition']['rule'] if scoped else rule
     lines = shown_rule.get('lines') or []
-    displayed_lines = [{**line, 'binding_value': _one_changed(
+    displayed_lines = [{**stored_definition(line), 'binding_value': _one_changed(
         bindings.get((catalogue['id'], line.get('_source_identity', line['id']), slot)) for slot in line['numbers'])}
         for line in lines if dated(line)]
     number = rule_number(shown_rule)
@@ -1088,11 +1088,12 @@ def short_days(result, data, findings):
     return {rid: sorted(days.values()) for rid, days in out.items()}
 
 
-def reach(data, policies, a, b, *, details=False, policy_id=None, line_id=None):
+def reach(data, policies, a, b, *, details=False, policy_id=None, line_id=None, refusals=False):
     """How many people each rule reaches on one day [a, b): {rule id: count}. Active rules are read as every check
     reads them (their lines, and the rules that replace them for some people); a proposed rule as if it were active.
     Each distinct scope is asked once per person (a quota's minimum, maximum and target share it), and a scope
-    limited to listed people asks only them."""
+    limited to listed people asks only them. `refusals`: with `details`, only the lines read against every duty that
+    could exist (dates, skills held at one clinic): the ones whose details can be refused with ScopeContextLimit."""
     from .rule_lines import unlimited_copies
     zone = data['organisation']['timezone']
     live = [p for p in policies if p['status'] == 'active' and p.get('active', True)]
@@ -1110,6 +1111,12 @@ def reach(data, policies, a, b, *, details=False, policy_id=None, line_id=None):
     chosen += [c for p in selected if p['definition']['rule']['kind'] == 'catalogue' and p['definition']['rule'].get('on', True)
                for c in unlimited_copies(p, {line for rule, line in written if rule == p['id']})]
     chosen = [c for c in chosen if line_id is None or (c.get('template_line') or {}).get('id') == line_id]
+    if refusals:
+        grants = {department_id: _clinic_grants(data, department_id) for department_id in {c['department_id'] for c in chosen}}
+        chosen = [c for c in chosen if _duty_dated(data, c['definition']['scope'], copies)
+                  or _skill_context(data, c['definition']['scope'], copies, grants[c['department_id']])[0]]
+        if not chosen:
+            return {'reach': {}, 'details': {}}
     if details:
         sources = {(p['id'], line['id']): line for p in selected for line in p['definition']['rule'].get('lines') or []}
         found = reach_details(data, chosen, a, b, sources=sources, line_id=line_id)
@@ -1487,7 +1494,7 @@ def _reach_workload_observations(data, policy, pid, entries, a, b):
     """Projection of the validator's run/gap metrics and the shape evaluator's observed runs."""
     from .patterns import shape_counts, shape_duties, shape_types
     from .time import overlaps
-    from .validation import consecutive_day_count, workload_day_observations, workload_gaps, workload_selected, workload_weekend_runs
+    from .validation import consecutive_day_count, workload_day_observations, pair_scope, workload_gaps, workload_selected, workload_weekend_runs
     rule, zone, rows = policy['definition']['rule'], data['organisation']['timezone'], []
     selected, unknown = workload_selected(data, policy, pid, entries)
     focus = {s['id'] for s, _, lo, hi in entries if s['id'] in data['focus_ids'] and overlaps(a, b, lo, hi)}
@@ -1499,10 +1506,9 @@ def _reach_workload_observations(data, policy, pid, entries, a, b):
                              'comparison': comparison, 'limit': limit, 'metric': 'days'})
         return rows or _reach_unobserved(rule, a, b, status='no_observations')
     if rule['kind'] in {'min_rest', 'travel_buffer'}:
-        targets = ({s['id'] for s, _, lo, hi in entries if s['id'] in focus and policy_applies(data, policy, pid, s, lo, hi)}
-                   if rule['kind'] == 'min_rest' else focus)
+        names = pair_scope(data, policy, pid) if rule['kind'] == 'min_rest' else None
         factor = 60 if rule['kind'] == 'travel_buffer' else 1
-        for observation in workload_gaps(data, rule, selected, targets):
+        for observation in workload_gaps(data, rule, selected, focus, names):
             rows.append({'starts_on': observation['start'].isoformat(), 'ends_on': observation['end'].isoformat(),
                          'actual': None if observation['unknown_location'] else round(observation['actual_hours'] * factor, 4),
                          'limit': observation['required_hours'] * factor, 'comparison': 'minimum',
@@ -1622,13 +1628,16 @@ def _reach_coverage(data, policy, a, b):
 def _reach_leadership(data, policy, a, b):
     """Observe the same flagged, qualified coverage as validation, retaining each source line."""
     from . import leadership
+    from .generation_scope import selected_session_ids
     from .validation import coverage_boundaries, coverage_boundary_inputs
     data = {**data, 'policies': active_rules(data)}
     inputs = coverage_boundary_inputs(data)
     line = policy.get('template_line') or {}
+    focus = set(data['focus_ids'])
+    selected = focus.intersection(selected_session_ids(data))
     rows = []
     for shift in data.get('shifts', []):
-        if shift['id'] not in data['focus_ids'] or inactive(shift):
+        if shift['id'] not in focus or inactive(shift):
             continue
         start, end = max(a, aware(shift['start'])), min(b, aware(shift['end']))
         if start >= end:
@@ -1645,7 +1654,7 @@ def _reach_leadership(data, policy, a, b):
                 if r.get('count_scope', 'duty') == 'concurrent_duties':
                     groups = [g for g in lead.get('_groups', ()) if g['key'] == leadership.requirement_key(r)
                               and g['start'] <= lo and hi <= g['end']]
-                    if not groups or not leadership.is_group_anchor(data, shift, r, lo, hi):
+                    if not groups or shift['id'] != leadership.group_anchor(groups[0], selected, focus):
                         continue
                     actual_available, actual_scheduled = groups[0]['available'], groups[0]['scheduled']
                     affected = [duty['id'] for duty, _ in groups[0]['duties']]

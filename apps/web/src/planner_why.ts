@@ -4,14 +4,15 @@
  * The server decides every group, reason and score effect (POST /api/planner/why: the fill-options checks and
  * packages/domain/score.py); this file only words and lists them. */
 import {working} from './loading.js';
-import {el,button,note,labelOf,formatTime,formatDay,toLocal,select,emptyLine,panelSearch,segmented,plural} from './dom.js';
+import {bidi,el,button,note,labelOf,formatTime,formatDay,toLocal,select,emptyLine,panelSearch,segmented,plural} from './dom.js';
 import {request,onSessionReset} from './api.js';
 import {reasonText,findingNumbers,leavePill,leaveLabel,leaveDates,warningLines} from './findings.js';
-import {peopleChoices,type Context} from './forms.js';
+import {type Context} from './forms.js';
+import {peopleChoices} from './form_facts.js';
 import {COMPONENT_LABELS} from './score.js';
 import {allRows} from './issue_marker.js';
 import type {Row,WorkspaceData} from './types.js';
-import {supervisedBy} from './planner_teams.js';
+import {leavesGap,supervisedBy} from './planner_teams.js';
 
 /** What the Why tab remembers while its panel is open. */
 export type WhyState={mode?:'session'|'person';person?:string;group?:string;q?:string};
@@ -75,7 +76,7 @@ function reason(r:Row,policy:WhyRules['policy']|undefined):string{
   if(r.group==='assigned')return ['On this session',r.team_lead?'team lead':'',r.participation&&r.participation!=='staff'?r.participation:'',...score].filter(Boolean).join(' · ');
   if(r.group==='free'){
     const lead=e&&e.points<0?`Not chosen: score ${signed(e.points)}`:e&&e.points>0?`Could be chosen: score ${signed(e.points)}`:'No rule stops them';
-    return [lead,...score,`${r.week_hours} h this week`,r.fills===false?'does not close the gap alone':''].filter(Boolean).join(' · ');
+    return [lead,...score,`${r.week_hours} h this week`,leavesGap(r)?'does not close the gap alone':''].filter(Boolean).join(' · ');
   }
   const f=(r.findings as Row[]).find(x=>x.severity==='error')||r.findings[0];
   return f?findingWords(f,policy):reasonText({kind:'RULE'});
@@ -126,8 +127,10 @@ export function whyTab(ctx:Context,data:WorkspaceData,shift:Row,range:Row[],stat
   root.append(chips,said,list);
   const shifts=new Map(data.shifts.map(s=>[s.id,s])),runnerUp=new Map<string,Row>(),firstFree=new Map<string,Row>();
   const incomplete=new Set<string>();
-  const sessionLabel=(s:Row)=>{const d=toLocal(s.start,zone).slice(0,10);
-    return `${formatDay(d,'UTC')} · ${s.type_snapshot.name} ${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`;};
+  /** A session's date, name and hours; the name is drawn on its own, so its letters never move the hours beside it. */
+  const sessionParts=(s:Row)=>{const d=toLocal(s.start,zone).slice(0,10);
+    return [`${formatDay(d,'UTC')} · `,String(s.type_snapshot.name),` ${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`] as const;},
+    sessionLabel=(s:Row)=>sessionParts(s).join('');
   cache.get(key)!.then(result=>{
     const rows:{r:Row;s:Row}[]=(result.sessions as Row[]).flatMap(x=>(x.rows as Row[]).map(r=>({r:{...r,source_fingerprint:result.source_fingerprint},s:shifts.get(x.shift_id)!}))).filter(x=>x.s);
     for(const {r,s} of rows)if(r.group==='free'&&!firstFree.has(s.id))firstFree.set(s.id,r);
@@ -185,7 +188,7 @@ export function whyTab(ctx:Context,data:WorkspaceData,shift:Row,range:Row[],stat
     // still loading (SR-21).
     const none=may&&!act&&!many&&r.group==='rule'&&f?el('span',{class:'muted why-none'},'No exception allowed'):null;
     // A person's row names the person; in person mode it names the session (and opens it).
-    const title=mode==='person'?(()=>{const b=el('button',{type:'button',class:'link-button why-session'},sessionLabel(s));b.addEventListener('click',()=>hooks.open(s));return b;})()
+    const title=mode==='person'?(()=>{const [day,name,hours]=sessionParts(s),b=el('button',{type:'button',class:'link-button why-session'},day,bidi(name),hours);b.addEventListener('click',()=>hooks.open(s));return b;})()
       :el('span',{},el('strong',{},r.display_name),el('span',{class:'muted why-code'},hooks.code(people.get(r.person_id))));
     const leave=(r.findings as Row[]|undefined)?.find(x=>x.leave)?.leave;
     const supervisor=supervisedBy(r,id=>people.get(id)?.display_name||'');

@@ -25,15 +25,15 @@ const CHOICES:Record<string,Words>={leave_reason_display:words(LEAVE_DISPLAY_CHO
   group_lookahead:{coupled:'Together',none:'Separately'},...Object.fromEntries(Object.entries(GENERATION_CHOICES).map(([k,list])=>[k,words(list)]))};
 /** What an empty value means, where it means something. */
 const EMPTY:Words={announcement_auto_reminder_days:'No reminders',operating_calendar_id:'Department weekend days',swap_review_route_id:'The rota review route',active_private_drafts_per_owner:'No limit',
-  archive_after_days:'Never',swap_kinds_allowed:'No new swaps',weekend_days:'No weekend',target_gap_percent:'Off',target_score:'Off',
+  archive_after_days:'Never',swap_kinds_allowed:'No new swaps',invitation_email_domains:'Any domain',weekend_days:'No weekend',target_gap_percent:'Off',target_score:'Off',
   ...Object.fromEntries(['idle_minutes','max_hours','agent_idle_days','agent_max_days'].map(k=>[k,'Server default']))};
 /** Names for what the settings pages do not list as a setting of their own. */
 const NAMES:Record<string,Record<string,Partial<SettingDef>&{label:string}>>={
   auto_schedule:{weight_preset:{label:'Priority mix'},supervision_spread_tiebreak:{label:'Spread trainees evenly on ties'},generation_stop_grace_seconds:{label:'Time to finish after Stop',unit:'seconds'}},
-  scheduling_groups:{coordinator_identity_ids:{label:'Rota Coordinators'},active_private_drafts_per_owner:{label:'Private drafts per person'},archive_after_days:{label:'Archive private drafts after',unit:'days'},group_lookahead:{label:'Groups are planned'}},
+  scheduling_groups:{scheduling_groups:{label:'Scheduling settings'},coordinator_identity_ids:{label:'Rota Coordinators'},active_private_drafts_per_owner:{label:'Private drafts per person'},archive_after_days:{label:'Archive private drafts after',unit:'days'},group_lookahead:{label:'Groups are planned'}},
   names:{person_label:{label:'Person label'},properties:{label:'Details beside names'},tags:{label:'Tags'}},
-  department:{organisation:{label:'Organisation settings'}},
-  notifications:{'duty_reminder_range.minimum':SETTINGS.notifications.reminder_minimum,'duty_reminder_range.maximum':SETTINGS.notifications.reminder_maximum},
+  organisation:{organisation:{label:'Organisation settings'}},
+  notifications:{notifications:{label:'Notification settings'},'duty_reminder_range.minimum':SETTINGS.notifications.reminder_minimum,'duty_reminder_range.maximum':SETTINGS.notifications.reminder_maximum},
 };
 /** A change whose values are never kept, said by what happened. */
 const EVENTS:Record<string,[string,string]>={provider:['AI provider','saved'],api_key:['API key','changed'],provider_deleted:['AI provider','deleted'],provider_restored:['AI provider','restored'],
@@ -107,7 +107,7 @@ const goBack=(u:SettingsUndo,reason:string)=>u.kind==='auth.config.undo'
   ?request<Row>('/api/admin/auth-config/undo',{method:'POST',body:JSON.stringify({expected_revision:u.expected_revision,confirmed:true,reason})})
   :command<Row>(u.kind,{...u.payload,reason},u.target_id||undefined,u.expected_revision);
 /** Pages whose settings every department shares: a save from another one names it. */
-const SHARED=['branding','sign_in'];
+const SHARED=['organisation','branding','sign_in'];
 
 export interface HistoryHost{/** After an undo: takes the reply and draws the page again. */done:(result:Row)=>unknown;
   /** The page holds edits an undo would lose. */dirty?:()=>boolean}
@@ -135,12 +135,13 @@ export const placeWords=(e:Pick<SettingsHistoryEntry,'changes'|'department'>,all
   ...(all?[...new Set(e.changes.map(c=>c.section))].map(kindLabel):[])].filter(Boolean).join(' · ');
 
 /** One save: a line that opens into every change and the reason in full. */
-function saveRow(e:SettingsHistoryEntry,all:boolean,undo:Node|null):HTMLElement{
+export function saveRow(e:SettingsHistoryEntry,all:boolean,undo:Node|null):HTMLElement{
   const said=changesInWords(e.changes),zone=departmentTimeZone(),time=formatTime(e.at,zone),first=said[0]?.setting,shown=said.filter(c=>c.setting===first).slice(0,CHIPS),rest=said.length-shown.length;
   const place=placeWords(e,all);
   const more=el('div',{class:'sh-more',hidden:true},
     said.length?el('dl',{class:'sh-list'},...said.flatMap((c,i)=>[el('dt',{},c.setting===said[i-1]?.setting?'':c.setting),el('dd',{},step(c))])):null,
-    el('p',{class:'sh-why'},e.reason));
+    el('p',{class:'sh-why'},e.reason),
+    e.no_restore?el('p',{class:'hint'},'This save can’t be restored: its settings were not found.'):null);
   const head=el('button',{type:'button',class:'sh-row','aria-expanded':'false'},
     el('span',{class:'sh-what'},el('b',{class:'sh-name'},first||'Settings saved'),said.length?el('b',{class:'sh-count'},plural(said.length,'change')):null,' ',...(first?shown.flatMap(c=>[step(c),' ']):[el('span',{class:'sh-said'},'earlier values were not kept')]),
       rest>0?el('span',{class:'sh-rest'},`+${rest}`,el('span',{class:'sr-only'},' more')):null),

@@ -488,7 +488,7 @@ def test_staffing_combination_editor_keyboard_and_phone(browser, live_server, h)
         group = page.get_by_role('dialog', name='Group B')
         # A bottom sheet on a phone: measured once its open animation has finished.
         edges = group.evaluate('''async node => {
-            await Promise.all(node.getAnimations().map(a => a.finished));
+            await Promise.allSettled(node.getAnimations().map(a => a.finished));
             const r = node.getBoundingClientRect();
             return [r.left, document.documentElement.clientWidth - r.right];
         }''')
@@ -549,7 +549,7 @@ def test_staffing_combination_editor_round_trips_through_a_desktop_proposal(brow
         group = page.get_by_role('dialog', name='Group C')
         # A popover beside its button on a desktop, not a phone's edge-to-edge bottom sheet.
         left, right, width = group.evaluate('''async node => {
-            await Promise.all(node.getAnimations().map(a => a.finished));
+            await Promise.allSettled(node.getAnimations().map(a => a.finished));
             const r = node.getBoundingClientRect();
             return [r.left, document.documentElement.clientWidth - r.right, r.width];
         }''')
@@ -700,10 +700,10 @@ def test_v2_list_hides_empty_and_ended_but_collection_filters_reach_both(browser
             expect(main.locator('li.rt-ln')).to_have_count(4)
             expect(main.locator('li.rt-ln').filter(has_text='duties per calendar week')).to_have_count(1)
             expect(main.locator('li.rt-ln').filter(has_text='scheduled hours in any 7 days')).to_have_count(1)
-            expect(main.locator('li.rt-ln').filter(has_text='duties per day')).to_have_count(0)
+            expect(main.locator('li.rt-ln').filter(has_text='duties per calendar day')).to_have_count(0)
             shot(page, 'catalogue', view['width'], 'light')
             collection_filter(page, main, 'Lines: Valid', 'Ended')
-            expect(main.locator('li.rt-ln').filter(has_text='duties per day')).to_have_count(1)
+            expect(main.locator('li.rt-ln').filter(has_text='duties per calendar day')).to_have_count(1)
             main.get_by_role('button', name=re.compile('^Filter')).click()
             page.locator('.dt-pop').get_by_role('button', name='Clear all filters', exact=True).click()
             page.keyboard.press('Escape')
@@ -973,7 +973,7 @@ def test_role_permissions_on_catalogue_and_person_facts(browser, live_server, h,
     page.on('pageerror', lambda error: errors.append(str(error)))
     try:
         page.evaluate("location.hash='rules'")
-        if role in {'staff', 'installation_admin'}:
+        if role in {'staff', 'installation_admin', 'billing'}:
             expect(page.get_by_text('Restricted page', exact=True)).to_be_visible()
         else:
             expect(page.locator('#main li.rt-item')).to_have_count(3)
@@ -991,7 +991,7 @@ def test_role_permissions_on_catalogue_and_person_facts(browser, live_server, h,
                 expect(panel.get_by_role('button', name='Keep change', exact=True)).to_have_count(0)
                 expect(panel.locator('input:not([readonly]):not([disabled]):not([type=hidden]), textarea:not([readonly]):not([disabled]), select:not([disabled])')).to_have_count(0)
             panel.get_by_role('button', name='Close panel', exact=True).click()
-        if role == 'installation_admin':
+        if role in {'installation_admin', 'billing'}:
             main = page.locator('#main')
             main.evaluate("node => {node.removeAttribute('data-loaded-view'); location.hash='people';}")
             expect(main).to_have_attribute('data-loaded-view', 'restricted')

@@ -74,7 +74,7 @@ def test_a_step_without_news_keeps_the_page_and_the_change(browser, live_server,
         page.locator('.wr').evaluate("n => { n.dataset.same = '1'; }")
         with page.expect_response(re.compile('/api/rules/catalogue')) as reply:
             side(page).get_by_role('button', name=re.compile('^Days in a row,')).click()
-        assert reply.value.ok
+        assert reply.value.status in (200, 304), reply.value.status  # 304: nothing changed since the last read
         expect(page.locator('.wr-head h2')).to_have_text('Days in a row')
         expect(page.locator('.wr[data-same]')).to_have_count(1)
         expect(page.get_by_role('button', name=re.compile('^Propose 1 change'))).to_be_enabled()
@@ -105,6 +105,26 @@ def test_an_address_of_no_rule_says_so_and_the_page_goes_on(browser, live_server
         expect(page.get_by_text('This rule is not available. Choose one from Rules.', exact=True)).to_be_visible()
         navigate(page, 'rules')
         expect(side(page)).to_be_visible()
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_older_rules_waiting_to_be_simplified_are_said_above_the_list_until_it_is_proposed(browser, live_server, h):
+    flag(h, legacy=False)
+    h.policy({'kind': 'max_duties', 'maximum': 5, 'window': 'week'})
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules')
+    try:
+        offer = page.locator('#main').get_by_role('button', name='Simplify rules…', exact=True)
+        offer.click()
+        panel = page.locator('.rs-panel')
+        panel.get_by_role('button', name='Propose', exact=True).click()
+        dialog = page.get_by_role('dialog').last
+        dialog.get_by_label(re.compile('^Reason')).fill('One rule per idea')
+        dialog.get_by_role('button', name='Propose', exact=True).click()
+        expect(page.locator('#toast-tray')).to_contain_text('Proposed')
+        expect(page.locator('.wr-item').first).to_be_visible()
+        expect(offer).to_have_count(0)
         assert errors == []
     finally:
         context.close()

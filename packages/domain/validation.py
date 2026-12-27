@@ -3492,9 +3492,10 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                                         'issued_session_count': row['count']})
 
     # A role kept by hand is one a planner chose, or one that an earlier version saved for them. Nothing tells the two
-    # apart, so where rank and skill say another one, the planner is asked: one line for each person.
+    # apart, so where rank and skill say another one, the planner is asked: one line for each person. A scheduling run
+    # asks nobody.
     by_hand = {}
-    for shift in () if quota_only else shifts:
+    for shift in () if quota_only or person_shifts is not None else shifts:
         # A duty that is only tried has no rota yet: it is one of this rota.
         if shift.get('workspace_id', data['workspace']['id']) != data['workspace']['id'] or inactive(shift) or not supervision_configured(data, shift):
             continue
@@ -3506,7 +3507,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             if by_rank != role:
                 by_hand[pid] = {'role': role, 'by_rank': by_rank, 'first_shift_id': shift['id']}
     for pid, detail in sorted(by_hand.items()):
-        add('ROLE_SET_BY_HAND', f"Role set by hand: {detail['role']}. By rank: {detail['by_rank']}. Open the session and "
+        add('ROLE_SET_BY_HAND', f"Role set by hand: {detail['role']}. By rank and skill: {detail['by_rank']}. Open the session and "
             'choose Staff member to go by rank again', person=pid, severity='info', extra=detail)
 
     for finding in read_quality.get('_fair_share_goal_findings', ()):

@@ -4,6 +4,7 @@ from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
+from packages.domain.supervision_teams import shown_role
 from .test_added_person_has_own_role import booked
 from .test_reason_stays_with_its_person import FIRST, SECOND, issued, manual_swaps, rota, send  # noqa: F401
 from .unit_seed import fast_publish, fast_shift, fast_workspace
@@ -52,7 +53,7 @@ def test_one_after_the_other_both_have_their_own_role_after_publication(rota, wa
     assert last['validation']['valid'], last['validation']['findings']
     candidate = h.lifecycle(send(h, publication_id, last)['workspace'], 'approve', 'approver')['workspace']
     _, first, second = issued(h, h.lifecycle(candidate, 'publish')['publication_id'])
-    stored = [{p['person_id']: (p['participation'], p['supervisor_person_id'], p['overtime']) for p in duty['participants']}
+    shown = [{p['person_id']: (shown_role(p), p['supervisor_person_id'], p['overtime']) for p in duty['participants']}
               for duty in (first, second)]
-    assert stored == [{colleague: ('staff', None, False), supervisor: ('supervisor', None, False)},
-                      {trainee: ('trainee', supervisor, False), supervisor: ('supervisor', None, False)}]
+    assert shown == [{colleague: ('staff', None, False), supervisor: ('supervisor', None, False)},
+                     {trainee: ('trainee', supervisor, False), supervisor: ('supervisor', None, False)}]

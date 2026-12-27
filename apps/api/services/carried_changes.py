@@ -193,6 +193,7 @@ def _names(db, actor, workspace, rows):
     Whom the planner chose stays while they may do it, else the change ends. Where nobody was chosen, the only one who may is
     named; where several may, nobody is, and the planner chooses before it is sent. No question and no refusal here ever
     stops the publication that the change is carried by."""
+    from packages.domain.supervision_teams import shown_role
     from .supervisor_options import name_supervisors
 
     def name(change, before, after, current):
@@ -205,11 +206,11 @@ def _names(db, actor, workspace, rows):
         except Problem:
             duties = {row['id']: {p['person_id']: p for p in row['participants']} for row in after}
             for ident, person in came:
-                if person in chosen and duties[ident][person]['role_on_duty'] != 'trainee':
+                if person in chosen and shown_role(duties[ident][person]) != 'trainee':
                     return 'role_changed'
                 if person in chosen and chosen[person] not in duties[ident]:
                     return 'supervisor_left'
-            return 'supervisor_unable' if chosen else [person for ident, person in came if duties[ident][person]['role_on_duty'] == 'trainee'
+            return 'supervisor_unable' if chosen else [person for ident, person in came if shown_role(duties[ident][person]) == 'trainee'
                                                        and not duties[ident][person]['supervisor_person_id']]
     return name
 

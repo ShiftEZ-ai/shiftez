@@ -836,9 +836,9 @@ def test_the_only_one_who_may_supervise_by_now_is_named_when_nobody_was_chosen(h
     assert waits['status'] == 'draft' and came(waits, who['ann']) == ('trainee', who['bea'], False)
 
 
-def led_duty(h):
+def led_duty(h, chosen=True):
     """Old leads a duty and supervises Ann there; Bea is on it, too, and New is not. Returns who is who, the publication, its
-    duty and what publishes the duty with other people."""
+    duty and what publishes the duty with other people. `chosen`: a planner chose the trainees' role, not only their rank."""
     who = {'old': h.seed['people'][0], 'new': colleague(h, 'Synthetic New'), 'bea': colleague(h, 'Synthetic Bea'),
            **{name: colleague(h, 'Synthetic ' + name, supervises=False, trainee=name in {'ann', 'cy'}) for name in ('ann', 'cy', 'dee')}}
     typ = duty_type(h, per_supervisor=2)
@@ -846,7 +846,8 @@ def led_duty(h):
 
     def people(*names, **under):
         return [{'person_id': who[name], 'start': FIRST[0], 'end': FIRST[1], 'team_lead': name == 'old',
-                 **({'participation': 'trainee', 'supervisor_person_id': who[under[name]]} if name in under else {})} for name in (*names, *under)]
+                 **({'participation': 'trainee' if chosen else 'staff', 'supervisor_person_id': who[under[name]]} if name in under else {})}
+                for name in (*names, *under)]
     pub, duty = published(h, typ, *people('old', 'bea', ann='old'))
 
     def publish_with(*names, **under):
@@ -894,8 +895,9 @@ def test_a_carried_replacement_hands_over_as_planned_or_ends(h, names, under, en
     (['old', 'bea'], {'ann': 'bea'}, {'absence': 'handover_changed', 'supervise': 'handover_changed'}),
     (['old', 'bea', 'may no longer'], {'ann': 'old'}, {'absence': None, 'supervise': 'supervisor_unable'}),
 ], ids=['somebody-else-joined', 'the-one-named-left', 'the-trainee-left', 'the-trainee-has-another', 'may-no-longer'])
-def test_a_supervisor_named_for_a_trainee_who_stays_goes_on_as_one_made_fresh_or_ends(h, kind, names, under, ends):
-    who, pub, duty, publish_with = led_duty(h)
+@pytest.mark.parametrize('chosen', [True, False], ids=['trainee-by-choice', 'trainee-by-rank'])
+def test_a_supervisor_named_for_a_trainee_who_stays_goes_on_as_one_made_fresh_or_ends(h, kind, names, under, ends, chosen):
+    who, pub, duty, publish_with = led_duty(h, chosen)
 
     def values(at):
         row = only(sessions(h, at))

@@ -5,6 +5,7 @@ from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
+from packages.domain.supervision_teams import shown_role
 from packages.domain.time import aware
 from .test_added_person_starts_without_overtime import seat
 from .test_reason_stays_with_its_person import FIRST, SECOND, change, errors, issued, rota, send, undo  # noqa: F401
@@ -40,6 +41,13 @@ def supervised(h, *, first=True, new='colleague', per_supervisor=1):
     return issued(h, fast_publish(h, w)['publication_id'])
 
 
+def shown(h, workspace, person):
+    """Their place on the first duty, with the role that the coordinator reads."""
+    [row] = [p for duty in h.detail(workspace)['shifts'] if aware(duty['start']) == aware(FIRST[0])
+             for p in duty['participants'] if p['person_id'] == person]
+    return {**row, 'participation': shown_role(row)}
+
+
 def codes(reply):
     return {f['code'] for f in reply['validation']['findings'] if f['severity'] == 'error'}
 
@@ -50,7 +58,7 @@ def test_an_added_person_has_their_own_role(rota, first, new, role):  # noqa: F8
     h = rota
     publication_id, one, _ = supervised(h, first=first, new=new, per_supervisor=2)
     added = change(h, publication_id, one, 'add', person=2)
-    assert seat(h, added['workspace'], h.seed['people'][2])['participation'] == role
+    assert shown(h, added['workspace'], h.seed['people'][2])['participation'] == role
     assert added['change']['role'] == role, 'the coordinator reads it before sending'
 
 
@@ -117,7 +125,7 @@ def test_whoever_needs_no_supervisor_does_not_take_over_the_trainees(rota, new, 
     h = rota
     trainee, supervisor, person, publication_id, duty = paired(h, new)
     changed = replace(h, publication_id, duty, trainee, person)
-    taken = seat(h, changed['workspace'], person)
+    taken = shown(h, changed['workspace'], person)
     assert (taken['participation'], taken['supervisor_person_id'], changed['change']['role']) == (role, None, role)
     assert not changed['change']['must_fix'] and changed['change']['supervisor_person_id'] is None
     undone = undo(h, publication_id, changed, changed)
@@ -171,7 +179,7 @@ def test_a_trainee_in_the_place_of_a_trainee_keeps_the_supervisor_whom_the_list_
     assert (proposal['participation'], proposal['supervisor_person_id']) == ('trainee', supervisor)
     kept = replace(h, publication_id, duty, trainee, person, {'workspace': h.get(
         'coordinator', f'/api/publications/{publication_id}/pending-changes')['workspace']}, supervisor_person_id=proposal['supervisor_person_id'])
-    taken = seat(h, kept['workspace'], person)
+    taken = shown(h, kept['workspace'], person)
     assert (taken['participation'], taken['supervisor_person_id'], kept['change']['must_fix'], kept['validation']['valid']) == (
         'trainee', supervisor, [], True)
 

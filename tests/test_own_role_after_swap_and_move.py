@@ -13,6 +13,7 @@ from apps.api.services import published_changes, supervisor_options, swaps
 from apps.api.services.issues import issue_key
 from packages.domain import validation
 from packages.domain.participation import replaced_participants
+from packages.domain.supervision_teams import shown_role
 from .governance_support import identity, transition
 from .test_added_person_has_own_role import booked, codes
 from .test_reason_stays_with_its_person import FIRST, SECOND, issued, manual_swaps, rota, send, undo  # noqa: F401
@@ -62,11 +63,13 @@ class Department:
         return next(p['id'] for p in duty['participants'] if p['person_id'] == self.ids[name])
 
     def stored(self, workspace):
+        """Who is on each duty, with the role that the coordinator reads, and the supervisor and overtime as stored."""
+        roles = {p['id']: shown_role(p) for duty in self.h.detail(workspace)['shifts'] for p in duty['participants']}
         with transaction(self.h.app.state.engine) as db:
             rows = {}
             for start, p in db.execute(select(m.Shift.start, m.Assignment).join(m.Assignment, m.Assignment.shift_id == m.Shift.id)
                                        .where(m.Shift.workspace_id == workspace['id']).order_by(m.Shift.start)):
-                rows.setdefault(start, {})[self.names[p.person_id]] = (p.participation, self.names[p.supervisor_person_id], p.overtime)
+                rows.setdefault(start, {})[self.names[p.person_id]] = (roles[p.id], self.names[p.supervisor_person_id], p.overtime)
             return list(rows.values())
 
     # The three ways to swap; each returns the workspace that holds it and its check.
@@ -441,8 +444,8 @@ def older_version(monkeypatch):
     """A change was stored with the role, overtime and supervisor of the place, and nobody asked who may supervise."""
     older = monkeypatch.context()
     patch = older.__enter__()
-    patch.setattr(validation, 'joined_participants', lambda _, shift, replacements: replaced_participants(shift['participants'], replacements))
-    patch.setattr(swaps, 'joined_participants', lambda _, shift, replacements: replaced_participants(shift['participants'], replacements))
+    patch.setattr(validation, 'joined_participants', lambda _, shift, replacements, *_roles: replaced_participants(shift['participants'], replacements))
+    patch.setattr(swaps, 'joined_participants', lambda _, shift, replacements, *_roles: replaced_participants(shift['participants'], replacements))
     patch.setattr(supervisor_options, 'name_supervisors', lambda *_, **__: None)
     patch.setattr(published_changes, 'require_own_roles', lambda *_: None)
     patch.setattr(swaps, 'agreed_content', lambda _db, _publication, _row, shifts: swaps.semantic_content(shifts))

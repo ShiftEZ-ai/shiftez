@@ -35,6 +35,18 @@ def by_hand(check):
     return [f for f in check['findings'] if f['code'] == 'ROLE_SET_BY_HAND']
 
 
+def filled(h, rota, person, additions, **options):
+    """Auto-schedule places this person on so many duties more."""
+    job = h.command('coordinator', 'job.create', {'workspace_id': rota['id'], 'kind': 'generation', 'generation_scope': {
+        'conditions': {'match': 'all', 'conditions': [{'field': 'person_ids', 'op': 'any', 'values': [person]}]},
+        'protection': 'keep_existing'}}, revision=rota['revision'])['job']
+    while h.get('coordinator', '/api/jobs/' + job['id'])['job']['status'] in ('queued', 'running'):
+        assert process_one(h.app.state.engine, settings=h.settings, **options)
+    job = h.get('coordinator', '/api/jobs/' + job['id'])['job']
+    assert job['status'] == 'succeeded' and len(job['result']['additions']) == additions, job.get('error_code')
+    return apply(h, rota, job)['workspace']
+
+
 def staffed(h, way, rule=None, **seat):
     """A supervisor and a trainee on one duty in each of two weeks; the trainee is placed by `way`."""
     if way == 'full':
@@ -58,15 +70,7 @@ def staffed(h, way, rule=None, **seat):
             people.append({'person_id': person, 'start': start, 'end': end, 'supervisor_person_id': supervisor, **seat})
         rota = h.shift(rota, start, end, typ=duty['id'], people=people)['workspace']
     if way != 'hand':
-        job = h.command('coordinator', 'job.create', {'workspace_id': rota['id'], 'kind': 'generation', 'generation_scope': {
-            'conditions': {'match': 'all', 'conditions': [{'field': 'person_ids', 'op': 'any', 'values': [person]}]},
-            'protection': 'keep_existing'}}, revision=rota['revision'])['job']
-        options = {'scheduler': partial(generate, time_budget_seconds=5)} if way == 'full' else {}
-        while h.get('coordinator', '/api/jobs/' + job['id'])['job']['status'] in ('queued', 'running'):
-            assert process_one(h.app.state.engine, settings=h.settings, **options)
-        job = h.get('coordinator', '/api/jobs/' + job['id'])['job']
-        assert job['status'] == 'succeeded' and len(job['result']['additions']) == 2, job.get('error_code')
-        rota = apply(h, rota, job)['workspace']
+        rota = filled(h, rota, person, 2, **({'scheduler': partial(generate, time_budget_seconds=5)} if way == 'full' else {}))
     return h.detail(rota)['workspace'], person, member
 
 
@@ -151,6 +155,19 @@ def test_a_role_that_differs_from_the_rank_stays_chosen_through_save_copy_and_un
     now = h.detail(rota)['workspace']
     h.command('coordinator', 'workspace.undo', {'reason': 'Synthetic undo'}, now['id'], now['revision'])
     assert [chosen_role(p) for _, p in places(h, rota, person)] == ['trainee', 'trainee']
+
+
+@both
+def test_auto_schedule_fills_a_rota_that_holds_a_role_kept_by_hand(h):
+    """The advice belongs to a person and to no session, so a run that checks session by session leaves it out."""
+    rota, person, member = staffed(h, 'hand', participation='trainee')
+    ends(h, member)
+    assert len(by_hand(check(h, rota))) == 1
+    start, end = '2026-10-15T08:00:00+02:00', '2026-10-15T12:00:00+02:00'
+    rota = h.shift(h.detail(rota)['workspace'], start, end)['workspace']
+    rota = filled(h, rota, person, 1)
+    assert [chosen_role(p) for _, p in places(h, rota, person)] == ['trainee', 'trainee', None]
+    assert len(by_hand(check(h, rota))) == 1
 
 
 @pytest.mark.parametrize('mode', ['fill_gaps', 'rebalance'])

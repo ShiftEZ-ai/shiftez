@@ -237,7 +237,7 @@ def checked(db, data, content, bundles, choices, binding, *, for_apply=False):
 
 def reasoned_blockers(findings, rows):
     """What the merged reasons admit into the rota, for its audit event: codes and ids, never the reason itself."""
-    reasoned = {(row['shift_id'], row['person_id']) for row in rows if row['override_reason']}
+    reasoned = [row for row in rows if row['override_reason']]
     # Rule findings can cover several sessions. Match their evidence set so an
     # admitted reason is recorded without importing older exceptions elsewhere.
     def matched(finding):
@@ -246,9 +246,24 @@ def reasoned_blockers(findings, rows):
             return False
         detail = finding.get('detail') or {}
         sessions = set(detail.get('affected_shift_ids') or ())
+        sessions.update(value for key in ('previous_shift_id', 'next_shift_id', 'from_shift_id', 'to_shift_id')
+                        if (value := detail.get(key)))
         if finding.get('shift_id'):
             sessions.add(finding['shift_id'])
-        return any((shift_id, person_id) in reasoned for shift_id in sessions)
+        if any(row['person_id'] == person_id and row['shift_id'] in sessions for row in reasoned):
+            return True
+        # Limit findings describe a person's whole workload window and often
+        # choose an older duty as their representative shift. A reasoned duty
+        # inside that window is the admitted exception being audited.
+        if finding.get('code') not in {'MAX_HOURS', 'MAX_DUTIES', 'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS'}:
+            return False
+        start, end = finding.get('start'), finding.get('end')
+        if not start or not end:
+            return False
+        start, end = aware(start), aware(end)
+        return any(row['person_id'] == person_id and
+                   aware(row['start']) < end and start < aware(row['end'])
+                   for row in reasoned)
 
     found = [{key: f[key] for key in ('code', 'person_id', 'shift_id', 'rule_id') if f.get(key)} for f in findings
              if (f.get('detail') or {}).get('override_applied')

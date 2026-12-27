@@ -454,6 +454,7 @@ def test_a_merge_whose_scope_changed_says_so_and_keeps_the_review(browser, live_
         # Refused when queued, or failed closed by the worker: either way the panel reads the new state by itself.
         expect(panel).to_contain_text('Waiting to start')
         run_jobs(h)
+        expect(panel.locator('.merge-foot')).to_be_hidden()
         worked(panel, h)
         expect(panel.locator('.notice.warning')).to_contain_text('Nothing was merged.')
         expect(merge).to_be_enabled()

@@ -31,13 +31,19 @@ def test_a_copy_without_people_cannot_be_merged_through_a_chain():
 
 
 def test_reasoned_rule_blocker_uses_all_sessions_it_covers():
-    rows = [{'shift_id': 'new', 'person_id': 'p', 'override_reason': 'Agreed'}]
+    rows = [{'shift_id': 'new', 'person_id': 'p', 'override_reason': 'Agreed',
+             'start': '2026-10-05T08:00:00+00:00', 'end': '2026-10-05T12:00:00+00:00'}]
     findings = [
         {'code': 'MAX_DUTIES', 'person_id': 'p', 'shift_id': 'old',
          'detail': {'override_applied': True, 'affected_shift_ids': ['old', 'new']}},
         {'code': 'MAX_HOURS', 'person_id': 'p', 'shift_id': 'old',
-         'detail': {'override_applied': True, 'affected_shift_ids': ['old']}},
+         'start': '2026-10-01T00:00:00+00:00', 'end': '2026-10-08T00:00:00+00:00',
+         'detail': {'override_applied': True}},
+        {'code': 'TRAVEL_BUFFER', 'person_id': 'p', 'shift_id': 'old',
+         'detail': {'override_applied': True, 'previous_shift_id': 'new', 'next_shift_id': 'later'}},
     ]
 
     assert reasoned_blockers(findings, rows) == [
-        {'code': 'MAX_DUTIES', 'person_id': 'p', 'shift_id': 'old'}]
+        {'code': 'MAX_DUTIES', 'person_id': 'p', 'shift_id': 'old'},
+        {'code': 'MAX_HOURS', 'person_id': 'p', 'shift_id': 'old'},
+        {'code': 'TRAVEL_BUFFER', 'person_id': 'p', 'shift_id': 'old'}]

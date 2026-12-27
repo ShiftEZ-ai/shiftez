@@ -10,10 +10,51 @@ from packages.contracts.schemas import Command
 from copy import deepcopy
 from dataclasses import replace
 from apps.api.main import create_app
-from sqlalchemy.engine import make_url
-from tests.conftest import postgres_harness, sqlite_harness
 from tests.governance_support import identity
-from tests.unit_seed import PgTemplatePool, seed_sqlite_scenario
+from tests.unit_seed import PgTemplatePool, SqliteScenarioPool
+
+
+def _preauth_roles(harness):
+    for role in ('admin', 'approver', 'coordinator', 'staff'):
+        harness.client(role)
+
+
+@pytest.fixture(scope='module')
+def _contextual_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(
+        tmp_path_factory.mktemp('contextual-feasibility'),
+        template_path,
+        seed,
+        base_setup=_preauth_roles,
+    )
+    pool._base_settings = deepcopy(pool.harness.settings)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture(scope='module')
+def _contextual_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed, base_setup=_preauth_roles)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(request):
+    if getattr(request, 'param', 'sqlite') == 'postgresql':
+        pool = request.getfixturevalue('_contextual_pg_pool')
+        with pool.test_harness() as harness:
+            yield harness
+        return
+    pool = request.getfixturevalue('_contextual_sqlite_pool')
+    pool.harness._settings = deepcopy(pool._base_settings)
+    yield pool.prepare_test()
 
 
 def activate(h, policy, job_id, acknowledge=False):
@@ -188,32 +229,45 @@ def impossible_cap(h):
 
 
 @pytest.fixture(scope='module')
-def impossible_cap_sqlite(tmp_path_factory, database_template):
-    return seed_sqlite_scenario(tmp_path_factory.mktemp('impossible-cap'), database_template, impossible_cap)
+def _impossible_cap_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(
+        tmp_path_factory.mktemp('impossible-cap'),
+        template_path,
+        seed,
+        base_setup=_preauth_roles,
+    )
+    pool._base_settings = deepcopy(pool.harness.settings)
+    try:
+        yield pool
+    finally:
+        pool.close()
 
 
 @pytest.fixture(scope='module')
-def impossible_cap_postgres(postgres_worker_url, postgres_template):
-    url, seed = postgres_template
-    pool = PgTemplatePool(postgres_worker_url, url, seed)
+def _impossible_cap_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed, base_setup=_preauth_roles)
     try:
-        entry = pool.ensure('impossible_cap', impossible_cap)
-        yield (make_url(url).set(database=entry.db_name).render_as_string(hide_password=False), entry.seed), entry.result
+        yield pool
     finally:
         pool.close()
 
 
 @pytest.fixture
-def repair(request, tmp_path):
-    """`impossible_cap` in a database, app and engine of this case's own: only the set-up commands are shared."""
+def repair(request):
+    """`impossible_cap` is restored into a fresh app and database for every case."""
     if request.param == 'postgresql':
-        template, made = request.getfixturevalue('impossible_cap_postgres')
-        harness = postgres_harness(request.getfixturevalue('postgres_worker_url'), template)
+        pool = request.getfixturevalue('_impossible_cap_pg_pool')
+        with pool.test_harness() as harness:
+            made = harness.restore_scenario('impossible-cap', impossible_cap)
+            yield harness, *deepcopy(made)
     else:
-        template, made = request.getfixturevalue('impossible_cap_sqlite')
-        harness = sqlite_harness(tmp_path, template)
-    for h in harness:
-        yield h, *deepcopy(made)
+        pool = request.getfixturevalue('_impossible_cap_sqlite_pool')
+        pool.harness._settings = deepcopy(pool._base_settings)
+        pool.prepare_test()
+        made = pool.restore('impossible-cap', impossible_cap)
+        yield pool.harness, *deepcopy(made)
 
 
 @pytest.mark.parametrize('repair', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)

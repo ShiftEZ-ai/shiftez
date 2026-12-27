@@ -958,11 +958,11 @@ def test_status_and_evidence_parse_each_stored_document_a_bounded_number_of_time
     h.client('coordinator')
     seen = []
 
-    @event.listens_for(h.app.state.engine, 'before_cursor_execute')
     def capture(connection, cursor, statement, *_):
         if 'json_to_record' in statement:
             seen.append((len(re.findall(r'jobs\.read_metadata #>', statement)), len(re.findall(r'jobs\.result_summary (?:#>|->)', statement))))
 
+    once_a_minute.listen(h.app.state.engine, capture)
     try:
         status = h.get('coordinator', f'/api/jobs/{job_id}/status')['job']['result']
         (paths, summaries), = seen
@@ -974,4 +974,4 @@ def test_status_and_evidence_parse_each_stored_document_a_bounded_number_of_time
         # The run's state, the evidence counts and the identity each come from one record of the summary.
         assert summaries == 0
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', capture)
+        once_a_minute.remove(h.app.state.engine, capture)

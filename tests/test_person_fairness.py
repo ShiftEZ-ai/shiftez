@@ -450,11 +450,11 @@ def test_person_standing_reads_no_stored_check_and_builds_no_manifest(h, monkeyp
         raise AssertionError('A standing exposes no snapshot fingerprint')
 
     monkeypatch.setattr(input_manifest, 'manifest', refused)
-    event.listen(h.app.state.engine, 'before_cursor_execute', record_statement)
+    once_a_minute.listen(h.app.state.engine, record_statement)
     try:
         assert h.get('coordinator', endpoint(person)) == before
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', record_statement)
+        once_a_minute.remove(h.app.state.engine, record_statement)
     assert before['goals']
     assert not any('workspaces.validation' in statement for statement in statements)
 

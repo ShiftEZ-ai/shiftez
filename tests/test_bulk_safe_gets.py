@@ -3,11 +3,12 @@ import uuid
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import event, update
+from sqlalchemy import update
 
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.domain.rota_summary import normalized_check
+from . import once_a_minute
 from .clock_support import freeze_clock
 from .test_bulk import people_change
 
@@ -70,14 +71,14 @@ def test_issue_count_reads_only_the_findings_and_cover_of_each_stored_check(h):
     h.client('coordinator')
     statements = []
 
-    @event.listens_for(h.app.state.engine, 'before_cursor_execute')
     def capture(connection, cursor, statement, *_):
         statements.append(statement)
 
+    once_a_minute.listen(h.app.state.engine, capture)
     try:
         counted = h.get('coordinator', '/api/bulk/collections')['collections']['issues']['count']
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', capture)
+        once_a_minute.remove(h.app.state.engine, capture)
     # The two lines of one rule are one issue.
     assert counted == len(normalized_check({'findings': findings, 'coverage': []})['findings']) == 2
     assert not any('SELECT workspaces.validation' in statement for statement in statements)

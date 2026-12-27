@@ -268,10 +268,10 @@ def test_the_newest_run_is_known_without_reading_any_frozen_input(request, backe
 
     with transaction(engine) as db:
         runs = {job.id: job for job in db.scalars(select(m.Job).where(m.Job.id.in_([*alone, *replaced])))}
-        event.listen(engine, 'before_cursor_execute', seen)
+        once_a_minute.listen(engine, seen)
         try:
             assert superseded_runs(db, [runs[alone[0]]]) == set() == superseded_runs(db, [runs[replaced[1]]])
             assert len(statements) == 2 and not any('input_snapshot' in text for text in statements)
             assert superseded_runs(db, list(runs.values())) == {replaced[0]}
         finally:
-            event.remove(engine, 'before_cursor_execute', seen)
+            once_a_minute.remove(engine, seen)

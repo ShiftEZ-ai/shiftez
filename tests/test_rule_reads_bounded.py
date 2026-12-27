@@ -5,7 +5,6 @@ from copy import deepcopy
 from datetime import date
 
 import pytest
-from sqlalchemy import event
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -16,6 +15,7 @@ from packages.domain.conditions import scope_applies, scope_matches_throughout
 from packages.domain.rule_lines import scope_of
 from packages.domain.time import local_midnight
 from packages.domain.validation import index_person_rows
+from . import once_a_minute
 from .test_rule_check_segmentation import U, catalogue, department, who, window
 from .test_rule_lines_scale import L, made, random_line
 
@@ -195,11 +195,11 @@ def test_rule_reads_leave_the_rotas_saved_checks_unread(h, path):
 
     def seen(_connection, _cursor, statement, *_args):
         statements.append(statement.lower())
-    event.listen(h.app.state.engine, 'before_cursor_execute', seen)
+    once_a_minute.listen(h.app.state.engine, seen)
     try:
         assert client.get(path).status_code == 200
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', seen)
+        once_a_minute.remove(h.app.state.engine, seen)
     assert any('workspaces' in statement for statement in statements)
     assert not any('workspaces.validation' in statement for statement in statements)
 

@@ -4,11 +4,12 @@ import re
 from contextlib import contextmanager
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import publication_facts
+from . import once_a_minute
 
 BOTH = pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 
@@ -19,11 +20,11 @@ def statements(engine):
 
     def note(_connection, _cursor, statement, *_):
         seen.append(' '.join(statement.split()))
-    event.listen(engine, 'before_cursor_execute', note)
+    once_a_minute.listen(engine, note)
     try:
         yield seen
     finally:
-        event.remove(engine, 'before_cursor_execute', note)
+        once_a_minute.remove(engine, note)
 
 
 def published(h):

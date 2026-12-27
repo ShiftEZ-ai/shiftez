@@ -1,5 +1,5 @@
 """Baseline and input reads leave out the large columns they never use."""
-from sqlalchemy import event
+from . import once_a_minute
 
 READS = ('/baseline', '/baseline/dependencies', '/baseline/refresh-preview', '/inputs', '/closure-proposal')
 
@@ -10,7 +10,7 @@ def test_baseline_and_input_reads_leave_out_the_saved_check(h):
 
     def seen(_connection, _cursor, statement, *_):
         statements.append(statement.lower())
-    event.listen(h.app.state.engine, 'before_cursor_execute', seen)
+    once_a_minute.listen(h.app.state.engine, seen)
     try:
         for path in READS:
             statements.clear()
@@ -19,4 +19,4 @@ def test_baseline_and_input_reads_leave_out_the_saved_check(h):
             if path in ('/baseline', '/baseline/dependencies'):
                 assert not any('workspace_baselines.canonical_payload' in statement for statement in statements), path
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', seen)
+        once_a_minute.remove(h.app.state.engine, seen)

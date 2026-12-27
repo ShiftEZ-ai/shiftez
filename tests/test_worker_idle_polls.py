@@ -1,9 +1,8 @@
 """What an idle worker reads: a fixed number of statements, however many departments there are."""
 from contextlib import contextmanager
 
-from sqlalchemy import event
-
 from apps.worker import main as worker
+from . import once_a_minute
 
 
 @contextmanager
@@ -12,11 +11,11 @@ def statements(engine):
 
     def note(_connection, _cursor, statement, *_rest):
         seen.append(statement)
-    event.listen(engine, 'before_cursor_execute', note)
+    once_a_minute.listen(engine, note)
     try:
         yield seen
     finally:
-        event.remove(engine, 'before_cursor_execute', note)
+        once_a_minute.remove(engine, note)
 
 
 def test_an_idle_claim_poll_reads_only_the_job_statuses(h):

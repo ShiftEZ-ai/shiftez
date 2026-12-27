@@ -1851,9 +1851,12 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
             # Covered evaluation can reintroduce a direct qualification observation.
             # Keep only the canonical combined rows for this candidate.
             qualification_codes = {f['code'] for f in failures or ()}
+            qualification_words = ' · '.join(
+                s.FINDING_MESSAGES.get(f.get('code'), 'Not eligible for this duty.')
+                for f in failures or ())
             new = [f for f in new if f.get('code') not in qualification_codes
                    and f.get('code') != 'NOT_ELIGIBLE']
-            new.extend(qualification_reasons)
+            new.extend({**f, 'message': qualification_words} for f in qualification_reasons)
             status = candidate_status(new)
         if status == 'blocked' and not any(f.get('code') in {
                 'SESSION_FULL', 'MAXIMUM_PARTICIPANTS', 'SCOPED_PARTICIPANT_LIMIT'} for f in new):

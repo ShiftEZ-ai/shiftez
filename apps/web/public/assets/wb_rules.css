@@ -151,11 +151,21 @@
 .wr-head :is(.wr-facts,.wr-lock>span){display:none}
 .wr-head .wr-facts+.wr-grow{flex:1 1 0}
 }
+/* Beside an open panel a line is two rows: its number and its people, then its dates and its marks. */
+@container wr-main (max-width:860px){
+.wr-card{position:relative;row-gap:var(--space-0-5)}
+.wr-says{display:contents}
+.wr-who{flex:1 1 120px;min-width:0;padding-inline-end:var(--space-6)}
+.wr-who:not(:has(>.pill-list~*))>.pill-list>.pill-item>:is(.rp,.tag-chip){max-width:100%}
+.wr-card:has(>.wr-says>small)::before{content:'';flex:0 0 100%;order:1}
+.wr-says>small,.wr-marks,.wr-said{order:2}
+.wr-says>small{padding-inline-start:var(--space-0-5)}
+.wr-marks{max-width:100%}
+.wr-no{position:absolute;inset-block-start:var(--space-2);inset-inline-end:var(--space-3)}
+}
 /* A narrow page: the tools go under the name, and a line's marks under what it says. */
 @container wr-main (max-width:560px){
 .wr-head{flex-wrap:wrap}
-.wr-says{flex-basis:140px}
-.wr-marks{max-width:100%;margin-inline-start:auto}
 .wr-step{grid-template-columns:minmax(0,1fr)}
 .wr-step-name{height:28px}
 .wr-step+.wr-step::before{display:none}

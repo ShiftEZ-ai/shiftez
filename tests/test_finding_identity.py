@@ -23,11 +23,11 @@ def finding(**changes):
 
 def preview(monkeypatch, before, after):
     def evaluate(data, **kwargs):
-        return {'findings': data, 'error_count': len(data), 'warning_count': 0}
+        return {'findings': data['found'], 'error_count': len(data['found']), 'warning_count': 0}
     monkeypatch.setattr(catalogue_preview, 'evaluate', evaluate)
     return catalogue_preview.evaluate_preview({'response': {}, 'workspaces': [{
         'workspace_id': 'draft', 'name': 'Synthetic weekly quota', 'status': 'draft',
-        'before': before, 'after': after, 'saved': None}]})['impacts'][0]
+        'before': {'found': before}, 'after': {'found': after}, 'saved': None}]})['impacts'][0]
 
 
 @pytest.mark.parametrize('maximum', [2, 1], ids=['equivalent', 'stricter'])

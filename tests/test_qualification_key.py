@@ -1,9 +1,13 @@
 """A remembered eligibility answer is reused only between duties that ask for the same programmes of the same ranks."""
 from copy import deepcopy
+from datetime import date
 
 import pytest
 
-from packages.domain import validation
+from apps.api import models as m
+from apps.api.db import transaction
+from apps.api.services import planning
+from packages.domain import candidate_evidence as candidates, validation
 from packages.domain.candidate_evidence import candidate_evidence
 from packages.domain.cp_sat import generate
 from packages.domain.time import aware
@@ -59,9 +63,8 @@ def test_remembered_answers_match_fresh_ones(pair, order, caches):
         assert candidate_evidence(view, 'a', session) == candidate_evidence(snapshot, 'a', session)
 
 
-@pytest.mark.parametrize('refused_first', [True, False], ids=['refused first', 'accepted first'])
-def test_solver_and_check_keep_duties_with_different_supervised_ranks_apart(h, refused_first):
-    """Duties at one time and clinic, alike except for the ranks they supervise, whichever is asked about first."""
+def duty_types(h):
+    """A trainee without a programme, and two duty types alike except for the ranks they supervise."""
     trainee = h.seed['people'][0]
     h.command('coordinator', 'membership.create', {
         'person_id': trainee, 'category_id': h.seed['trainee_category'], 'starts_on': '2020-01-01'})
@@ -71,6 +74,13 @@ def test_solver_and_check_keep_duties_with_different_supervised_ranks_apart(h, r
             'trainee_category_ids': [rank], 'capability_id': h.seed['supervisor_capability'],
             'trainees_per_supervisor': None, 'programme_required': True}}})['record']['id']
         for name, rank in (('Refuses the trainee', h.seed['trainee_category']), ('Takes the trainee', other))]
+    return trainee, refuses, takes
+
+
+@pytest.mark.parametrize('refused_first', [True, False], ids=['refused first', 'accepted first'])
+def test_solver_and_check_keep_duties_with_different_supervised_ranks_apart(h, refused_first):
+    """Duties at one time and clinic, alike except for the ranks they supervise, whichever is asked about first."""
+    trainee, refuses, takes = duty_types(h)
     workspace = h.workspace()
     # Two of each: the fair share asks about one duty per person on its own, and the solver about the rest together.
     for typ in (refuses, takes):
@@ -97,3 +107,37 @@ def test_solver_and_check_keep_duties_with_different_supervised_ranks_apart(h, r
     for row in snapshot['shifts']:
         alone |= available({**snapshot, 'shifts': [row], 'focus_ids': [row['id']]})
     assert available(snapshot) == alone
+
+
+def key_before_the_fix(data, person_id, shift, definition, a, b):
+    return (person_id, validation.type_department(data, shift), tuple(shift['service_ids']),
+            tuple(definition.get('allowed_category_ids', [])),
+            bool((definition.get('supervision') or {}).get('programme_required')), a, b)
+
+
+def test_a_check_stored_before_the_fix_is_made_again(h, monkeypatch):
+    """Submit and Approve reuse a stored check of the current version, so the old answers need an older one."""
+    trainee, refuses, takes = duty_types(h)
+    workspace = h.workspace()
+    for place, typ in enumerate((takes, refuses)):
+        workspace = h.shift(workspace, typ=typ, location=place, people=[trainee])['workspace']
+
+    def refusals(check):
+        return [f['shift_id'] for f in check['findings'] if f['code'] == 'NOT_ELIGIBLE']
+
+    with transaction(h.app.state.engine) as db:
+        # The key by exact times serves people with a leaving date.
+        person = db.get(m.Person, trainee)
+        person.active, person.inactive_from = False, date(2027, 12, 1)
+        db.flush()
+        row = db.get(m.Workspace, workspace['id'])
+        with monkeypatch.context() as before:
+            before.setattr(validation, 'ENGINE_VERSION', 'manual-core-99')
+            for module in (validation, candidates):
+                before.setattr(module, '_qualification_key', key_before_the_fix)
+            stored = planning.revalidate(db, row, reuse=False)
+            db.flush()
+        again, _ = planning.review_gate_check(db, row, reuse=True)
+        fresh, _ = planning.review_gate_check(db, row, current_openings=True)
+    assert refusals(again) == refusals(fresh)
+    assert len(refusals(fresh)) == 1 and refusals(stored) != refusals(fresh)

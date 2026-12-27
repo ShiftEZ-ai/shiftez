@@ -1488,7 +1488,7 @@ def _lines_count_together(copies, changes, ranked=False):
             beside = rows[copy['id'], copy.get('_current_safety_scope') == 'mandatory'] if has_session_lines(d['scope'].get('conditions'), {OWN_LINE}) else near
             if id(beside) not in turns:
                 turns[id(beside)] = beside, changes.first(beside)
-            dated = (run or rule['kind'] == 'block_quota') and any(when != dates and changes(copy, line) for line, _, when in turns[id(beside)][1])
+            dated = (run or _last_counts_all(rule)) and any(when != dates and changes(copy, line) for line, _, when in turns[id(beside)][1])
             others = [line for line, _, _ in near if line is not copy and id(line) in holding]
             if not dated and not (ranked and by_rank and (others or rule['kind'] != 'block_quota')):
                 continue
@@ -1504,7 +1504,7 @@ def _lines_count_together(copies, changes, ranked=False):
                 joined['definition'] = {**d, 'rule': {**rule, 'starts_on': first, 'ends_on': last}}
             # By itself a quota's line with dates counts its own days, every other number all work of its scope. Beside a looser
             # number for a clinic also that work belongs to those days (`_beside`).
-            together[id(copy)] = joined if run or not others else _beside_numbers(joined, others, alone=rule['kind'] != 'block_quota' or alone['counted'])
+            together[id(copy)] = joined if run or not others else _beside_numbers(joined, others, alone=alone['counted'] or not _last_counts_all(rule))
     return _linked([together.get(id(copy), copy) for copy in copies])
 
 

@@ -22,6 +22,7 @@ import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {collator} from './dom.js';  // the one collator for every list's sort and value order
 import {groupToggle as sharedGroupToggle} from './dom.js';  // a group's header is its toggle (UX › controls S5)
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
+import {focusQuietly,helpKeptShut} from './dom.js';  // help kept shut stays shut through a redraw
 import {panelSearch} from './dom.js';  // the one search box: Esc clears first (UX › controls S9)
 
 /**
@@ -2013,7 +2014,7 @@ export function dataTable<T>(spec:TableSpec<T>){
     if(account!==tableAccount)return;  // a delayed search from a signed-out table cannot write into another account
     const scroller=body.querySelector<HTMLElement>(':scope>.table-scroll');
     const left=scroller?.isConnected?scroller.scrollLeft:v.scroll?.left||0,top=scroller?.isConnected?scroller.scrollTop:v.scroll?.top||0;
-    const active=document.activeElement as HTMLElement|null,focused=active&&root.contains(active)?active:null;
+    const active=document.activeElement as HTMLElement|null,focused=active&&root.contains(active)?active:null,quiet=helpKeptShut(focused);
     const focusKey=focused?.getAttribute('data-focus-key')||null;
     const row=focused?.closest<HTMLElement>('[data-row]'),cell=focused?.closest<HTMLElement>('[data-col]'),group=focused?.closest<HTMLElement>('[data-group]');
     const col=cell?`[data-col="${CSS.escape(cell.dataset.col!)}"]`:'';
@@ -2161,12 +2162,13 @@ export function dataTable<T>(spec:TableSpec<T>){
     markOpen(body,false,spec.onOpen?m=>{const order=drawnOrder(),i=order.findIndex(x=>rowMark(spec.rowId(x.r))===m);return i<0?undefined:positionOf(order,i);}:undefined);
     const next=body.querySelector<HTMLElement>(':scope>.table-scroll');if(next?.isConnected&&(v.scroll.top!==0||(inPlace?top:left)!==0)){next.scrollLeft=left;next.scrollTop=v.scroll.top;v.scroll.left=next.scrollLeft;v.scroll.top=next.scrollTop;}
     // Redrawn controls keep keyboard ownership; focusing must not undo the scroll position just restored.
-    if(focused?.isConnected&&document.activeElement===document.body)focused.focus({preventScroll:true});  // its row moved
+    const give=(n:HTMLElement)=>{if(quiet)focusQuietly(n);else n.focus({preventScroll:true});};
+    if(focused?.isConnected&&document.activeElement===document.body)give(focused);  // its row moved
     if(focused&&!focused.isConnected&&(focusKey||focusSelector)&&document.activeElement===document.body){
       const byKey=focusKey?root.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(focusKey)}"]`):null;
       const host=focusSelector?root.querySelectorAll<HTMLElement>(focusSelector)[focusAt]:undefined;
       const target=byKey||(focusIndex<0?host:host?.querySelectorAll<HTMLElement>(focusables)[focusIndex]);
-      (target?.matches(':disabled')?pager.querySelector<HTMLElement>('button:not(:disabled)')||next:target||next)?.focus({preventScroll:true});}
+      const to=target?.matches(':disabled')?pager.querySelector<HTMLElement>('button:not(:disabled)')||next:target||next;if(to)give(to);}
   }
   // A pinned preset owns the layout, including when a default supplies the day.
   function apply(d:Definition,id:string,reset=false,preset=''){

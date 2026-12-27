@@ -1960,6 +1960,8 @@ let helpFromFocus=false;
 /** Focus given back by the app (a panel closed) opens no help card on that control until focus or the pointer leaves it
  *  (SI-01: the card stayed over the grid after Esc closed the session panel). */
 export function focusQuietly(n:HTMLElement){dismissedHover=n;n.focus({preventScroll:true});}
+/** Whether this control's help is kept shut: a redraw that replaces the control keeps it shut on the new one. */
+export const helpKeptShut=(n:HTMLElement|null)=>!!n&&n===dismissedHover;
 export function dropHoverCard(){
   window.clearTimeout(hoverTimer);window.clearTimeout(hoverLeaveTimer);hoverWatch?.disconnect();hoverWatch=null;
   if(hoverNode){

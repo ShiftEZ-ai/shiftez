@@ -289,7 +289,9 @@ def test_relax_is_never_offered_for_a_safety_rule():
     the contracts' NEVER_OVERRIDDEN, as schemas.safety_rule does)."""
     source = (Path(__file__).resolve().parents[1] / 'apps/web/src/rule_catalogue.ts').read_text(encoding='utf-8')
     assert "t.relax_allowed!==false&&!safetyLine(t.policy?.definition?.rule,t.binding_line_id)" in source
-    assert "NEVER_OVERRIDDEN.includes(slot.kind)" in source
+    assert "return !line||setsSafety(entry,line)" in source
+    facts = (Path(__file__).resolve().parents[1] / 'apps/web/src/form_facts.ts').read_text(encoding='utf-8')
+    assert "NEVER_OVERRIDDEN.includes(slot.kind)" in facts
 
 
 @pytest.mark.todays_rules

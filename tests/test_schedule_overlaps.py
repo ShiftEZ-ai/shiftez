@@ -402,14 +402,14 @@ def test_replacement_chain_notifies_only_current_predecessor_once(h):
 
 def test_replacement_notifies_from_an_archived_predecessor_workspace(h):
     pid = published_rota(h)
+    q = replacement(h, pid)
+    q = h.lifecycle(q, "submit")["workspace"]
+    q = h.lifecycle(q, "approve", "approver")["workspace"]
     with transaction(h.app.state.engine, write=True) as db:
         publication = db.get(m.Publication, pid)
         workspace = db.get(m.Workspace, publication.workspace_id)
         workspace_id, revision = workspace.id, workspace.revision
     h.command("coordinator", "workspace.archive", {"reason": "Archive predecessor history"}, workspace_id, revision)
-    q = replacement(h, pid)
-    q = h.lifecycle(q, "submit")["workspace"]
-    q = h.lifecycle(q, "approve", "approver")["workspace"]
     refused = h.lifecycle(q, "publish", status=409)
     assert refused["error"]["code"] == "PUBLICATION_HEAD_CHANGED"
 

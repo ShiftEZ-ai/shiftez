@@ -83,7 +83,11 @@ def durations(history):
 def item_names(source):
     """Module-level test names in order, or None when only pytest can tell what the file collects."""
     names = []
-    for node in ast.parse(source).body:
+    try:
+        body = ast.parse(source).body
+    except (SyntaxError, ValueError):
+        return None
+    for node in body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             if node.name.startswith("test"):
                 names.append(node.name)
@@ -102,6 +106,58 @@ def item_names(source):
                 if any(name == "*" or name.startswith(("test", "Test")) for name in bound):
                     return None
     return names if len(names) == len(set(names)) else None
+
+
+def _parametrize_cases(node, constants):
+    """Return a safe case count for a parametrize values expression."""
+    if isinstance(node, ast.Name):
+        node = constants.get(node.id)
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set, ast.Dict)):
+        values = node.elts if not isinstance(node, ast.Dict) else node.keys
+        return len(values) if all(value is not None for value in values) else 1
+    return 1
+
+
+def _estimated_items(source):
+    """Return test node names and static parametrize multipliers, or None."""
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return None
+    constants = {node.targets[0].id: node.value for node in tree.body
+                 if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+                 and isinstance(node.value, (ast.List, ast.Tuple, ast.Set, ast.Dict))}
+    found = []
+
+    def add(function, prefix=""):
+        if not function.name.startswith("test"):
+            return
+        count = 1
+        for decorator in function.decorator_list:
+            if (isinstance(decorator, ast.Call) and len(decorator.args) > 1 and
+                    isinstance(decorator.func, ast.Attribute) and decorator.func.attr == "parametrize" and
+                    isinstance(decorator.func.value, ast.Attribute) and decorator.func.value.attr == "mark"):
+                count *= _parametrize_cases(decorator.args[1], constants)
+        found.append((f"{prefix}::{function.name}" if prefix else function.name, count))
+
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            add(node)
+        elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+            methods = [child for child in node.body if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))]
+            for method in methods:
+                add(method, node.name)
+    return found or None
+
+
+def estimate_unrecorded(source, typical):
+    """Estimate a new file from test functions without importing or executing it."""
+    items = _estimated_items(source)
+    if not items:
+        return None
+    return {"_estimated": True, "seconds": sum(typical * cases for _, cases in items),
+            "items": {name: typical * cases for name, cases in items},
+            "cases": {name: cases for name, cases in items}}
 
 
 def pack(units, count):
@@ -143,7 +199,7 @@ def split_file(path, record, seconds, limit, source):
     whole = [{"args": [path], "seconds": seconds, "longest": longest}]
     if seconds <= limit:
         return whole
-    names = item_names(source)
+    names = ([name for name in record.get("items", {})] if record.get("_estimated") else item_names(source))
     if not names:
         return whole
     known = {name: value for name, value in record.get("items", {}).items() if name in names}
@@ -244,7 +300,14 @@ def plan_shards(selection, history, needs, *, max_workers, target, cores, read=N
         if depth == "unit":
             pieces = [{"args": [path], "seconds": seconds, "longest": seconds}]
         else:
-            source = read(path) if seconds > limit else ""
+            try:
+                source = read(path) if seconds > limit or not record else ""
+            except (OSError, UnicodeError):
+                source = ""
+            if not record and source:
+                estimated = estimate_unrecorded(source, seconds)
+                if estimated:
+                    record, seconds = estimated, estimated["seconds"]
             pieces = split_file(path, record, seconds, limit, source)
         units["browser" if browser else "tests"] += [{**piece, **flags} for piece in pieces]
     totals = [sum(max(unit["seconds"], 0.01) for unit in units[bucket]) for bucket in units]

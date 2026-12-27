@@ -16,7 +16,7 @@ import yaml
 from scripts import ci_shard_tests, ci_test_history
 from scripts.ci_shard_tests import (
     MATRIX_LIMIT, NO_TESTS_COLLECTED, STACK_DUMP_SECONDS, STARTUP_SECONDS, TEST_TIMEOUT_SECONDS, allocate, commands, is_browser,
-    item_names, matrix, pack, plan_shards, run_order, run_shard, shard_bucket, split_file,
+    estimate_unrecorded, item_names, matrix, pack, plan_shards, run_order, run_shard, shard_bucket, split_file,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -72,6 +72,54 @@ def test_a_new_file_gets_a_cautious_weight_and_a_shard():
     result = plan(dict.fromkeys([*files, "tests/test_new.py"], "full"), files, max_workers=2)
     assert sorted(argument for shard in result["tests"] for argument in shard["full"]) == sorted([*files, "tests/test_new.py"])
     assert sum(loads(result["tests"])) == 1 + 2 + 3 + 4 + 3
+
+
+def test_small_unrecorded_file_gets_a_function_estimate_without_splitting():
+    source = "def test_one(): pass\ndef test_two(): pass\n"
+    result = plan({"tests/test_new.py": "full"}, {}, sources={"tests/test_new.py": source}, target=20, cores=1)
+    assert result["tests"][0]["full"] == ["tests/test_new.py"]
+    assert loads(result["tests"]) == [10]
+
+
+def test_large_unrecorded_file_counts_stacked_params_and_module_constants():
+    source = """import pytest
+CASES = [(1, 'a'), (2, 'b'), (3, 'c')]
+@pytest.mark.parametrize('x', CASES)
+@pytest.mark.parametrize('y', ['a', 'b'])
+def test_many(x, y): pass
+class TestGroup:
+    @pytest.mark.parametrize('x', [1, 2])
+    def test_method(self, x): pass
+def test_plain(): pass
+"""
+    result = plan({"tests/test_new.py": "full"}, {}, sources={"tests/test_new.py": source}, target=10, cores=1)
+    arguments = [argument for shard in result["tests"] for argument in shard["full"]]
+    assert len(result["tests"]) > 1
+    assert any("test_many@" in argument for argument in arguments)
+    assert any("tests/test_new.py::TestGroup::test_method@" in argument for argument in arguments)
+    assert sum(loads(result["tests"])) == 45
+
+
+@pytest.mark.parametrize("source", ["@pytest.mark.parametrize('x', CASES)\ndef test_a(): pass\n", "def test_a(:\n"])
+def test_unreadable_parametrize_or_syntax_falls_back_cleanly(source):
+    estimate = estimate_unrecorded(source, 7)
+    assert estimate is None or estimate["seconds"] == 7
+    result = plan({"tests/test_new.py": "full"}, {}, sources={"tests/test_new.py": source}, target=10, cores=1)
+    assert result["tests"] and result["tests"][0]["full"] == ["tests/test_new.py"]
+
+
+def test_unreadable_file_uses_the_existing_default():
+    result = plan_shards({"tests/test_missing.py": "full"}, {"files": {}, "sources": {}}, lambda _: (False, False),
+                         max_workers=1, target=10, cores=1, read=lambda _: (_ for _ in ()).throw(OSError("missing")))
+    assert result["tests"][0]["full"] == ["tests/test_missing.py"]
+    assert loads(result["tests"]) == [5]
+
+
+def test_recorded_file_does_not_use_ast_estimate():
+    source = "def test_one(): pass\ndef test_two(): pass\n"
+    result = plan({"tests/test_known.py": "full"}, {"tests/test_known.py": {"seconds": 7}},
+                  sources={"tests/test_known.py": source}, target=10, cores=1)
+    assert loads(result["tests"]) == [7]
 
 
 def test_longest_first_packing_is_balanced_and_repeatable():

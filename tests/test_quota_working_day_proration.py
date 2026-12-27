@@ -721,10 +721,8 @@ def test_duty_weekdays_and_clocks_do_not_reduce_person_time_in_scope(working_dat
         data['workspace']['starts_on'] = '2026-10-01'
     add_quota(data, pid, scope={'weekdays': [3], 'start_time': '08:00', 'end_time': '12:00'})
     _, row = checked_row(data)
-    if partial:
-        assert_proration(data, row, days=1)
-    else:
-        assert row['amount'] == 6 and not row.get('proration')
+    # The part holds the week's only Thursday, so it owes all of the week's Thursday duties.
+    assert row['amount'] == 6 and not row.get('proration')
 
 
 def test_policy_validity_shortens_scope_without_restarting_the_week(working_data):

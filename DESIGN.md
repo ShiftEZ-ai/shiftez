@@ -188,7 +188,15 @@ The question for every screen: **can a planner tell in ten seconds what to do ne
   Escape; it never shrinks. Use it only for actions that cannot be undone (publish, end,
   delete for good); a reversible action acts at once and offers Undo instead. One exception: **Archive** a rota takes a reason and the armed press, then offers Undo, because it changes what staff or
   reviewers see. Archive, Restore and Delete draft are one action per rota state, named only by the server's
-  `allowed_actions` (`rota_lifecycle.ts`).
+  `allowed_actions` (`rota_lifecycle.ts`). Archiving a published rota, finished ones too, says before the press that
+  its duties leave the checks of other rotas and names those rotas. An archived published rota keeps its days: Archive says
+  that too and names what to do instead, and every place that refuses another rota there names it, with Restore or whom to ask
+  (`archivedHolds`). Restoring a published rota shows first what comes into conflict now: what must be solved, with both
+  duties and where to solve it, and what needs a reason, or a second person where theirs is not enough. Advice is shown
+  and asks nothing. Without either it stays one press. No day
+  belongs to two rotas: worked days stay with the archived rota, its other days are free for a new one. Archiving
+  a published rota says what stops counting: duties to come are withdrawn and their people told, worked ones go on counting
+  unless the coordinator says that the rota was not worked.
 - Geist / Geist Mono type (system fallback), 13–14px dense UI, mono for times.
 - Fine borders, 6–12px radii, shadows only on floating layers (menus, dialogs, cards on hover).
 - Floating layers take their stacking from one scale in `app.css` `:root` (`--z-bottom-bar`, `--z-popover`), never a
@@ -314,6 +322,14 @@ replacing a panel with unsaved changes asks Keep editing / Discard changes first
 (previous/next in its list) and × (Esc). It is always clear what opened a panel: the item it explains is outlined or
 ringed in its list (`panelHighlight`; on the Schedule with an "Open in panel" label, Why › A person rings that person's
 duties) and scrolled into view. A list's item panel — a person, a request, a rule, a tag — is dockPanel (side_panel.ts): the shell's last column beside the page (one at a time; another row, or ↑ ↓, replaces it after the unsaved-changes guard; leaving the page closes it, asking first when it holds unsaved changes), a labelled region (not modal) that takes focus on open and gives it back to its list on close; a phone or narrow screen shows it full width as a sheet. Task panels are the same docked panel: the session editor and session details on the Schedule, Workload targets for this rota, staffing options, the staff import review, bulk clinics/skills and the fairness drill-down (there is no modal side sheet). When a list is drawn again (a save, a live update) its "N of M", ↑ ↓ and outline follow the new list (`markOpen(…, locate)`), and ↑ ↓ reach rows behind other pages or "Show N more" (drawn first). One panel slot per page: a page's own panel (the Schedule's session, Auto-schedule and rules panels) and a docked panel never show side by side. A panel opened from inside another takes its place at its width with "‹ Back to <it>" in the header (Edit session ← session details ← the session panel), and Back returns focus to the control (or list row) that opened it; opened from anywhere else it replaces it; a page panel opened while a docked one is open replaces that. The unsaved-changes guard runs before anything is replaced or gone back from; × and Esc close the whole stack. Modal dialogs stay for small forms opened from a panel and for governed or irreversible confirmations.
+
+**What's new** (`#releases`, `releases.ts`; from the account menu and Ctrl K) holds everything about versions on one page:
+the published notes for everyone, an administrator's **Optional features** with one switch each, and, for the Developer role
+on a desktop, **Write notes** and **Feature rollouts** (nobody, some organisations by share and by name, every organisation).
+Notes written ahead of an update appear to everyone else once that version runs. A new feature reads
+`is_feature_enabled` on the server and `me.features` in the client; safety rules can never be behind one. An open window
+follows a changed rollout at its next account read, so the server always checks for itself. A rollout and an edit of notes
+are undone from their message.
 
 ### Schedule
 
@@ -1498,6 +1514,14 @@ and a desktop window narrowed below it gets the same rule at once.
   the approver's "Closes the session". Someone already away (approved leave or Can't make it) gets Replace first
   in the footer and no Mark absent; a staged change shows in the panel in words with its Undo, and a staged closing
   reads "This session is closed". There is no month-wide amendment form for these.
+- Replacing the team lead, or somebody a trainee is named to, is the same one step on a published rota:
+  the person's card says who leads and who supervises each trainee afterwards. The new person does where they may;
+  otherwise somebody already on the session, and several who may are a choice before Assign appears. Two or more
+  trainees are decided together: only combinations that pass the check are offered, and a choice for one narrows the
+  others' lists. While another team
+  lead stays who may lead, and the rules ask for no more of them, nobody is asked about the lead. Where no rule asks for
+  a lead the duty has none afterwards, and the card offers to name one ("Nobody" stands there first). Nothing is handed
+  over without a word; the review step, the change list and the approver's "What changes" repeat it.
 - Replace opens inside the session panel with "‹ Back to session" and no tabs: Reason (Sick · Leave · Other), search,
   the shared candidate list (the first candidate is the only primary; a clash or leave row never offers "Break rule and
   assign"), then Review: WAS / NOW, one line "Passes every check". Its help covers the changed sessions, duties that

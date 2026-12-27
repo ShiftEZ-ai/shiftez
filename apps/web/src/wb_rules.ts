@@ -1,7 +1,7 @@
 /** The new Rules page: a side list of the rules, the open rule beside it and Which rule applies? on the right; or all of
  *  them as a table or on a week. Rules, drafts, checks, permissions and approvals are today's (rule_catalogue.ts and
  *  rules_tree.ts draw into this page through their `bench`); the open view is a saved view (wb_store.ts). */
-import {whenPageMounts,untilLeft,el,button,note,plural,badge,emptyLine,keepFocus,rovingList,errorWords,type Child} from './dom.js';
+import {whenPageMounts,untilLeft,el,button,note,plural,badge,emptyLine,keepFocus,rovingList,errorWords,type Child,shownName} from './dom.js';
 import {onSessionReset,sessionChanged,sessionKey} from './api.js';
 import {ruleCataloguePage,readRuleCatalogue,rulePage,moreActions,ruleHistory,namer,linesOf,draftOf,keepDraft,discardDraft,changedRules,editsRules,WAITING,type Entry,type Issue,type Options,type RuleBench,type RuleHead} from './rule_catalogue.js';
 import {type RuleBenchList,type RuleGroup,type RuleList,type ShownRule,type State} from './rules_tree.js';
@@ -186,20 +186,22 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     const ticks=list.canEdit&&!settle&&!narrow;nav.classList.toggle('has-ticks',ticks);
     const item=({e}:ShownRule)=>{
       const issues=toSettle(e),clash=!list.safe(e)&&!!ownClashes(list,e).length,settled=[issues?`${issues} to settle`:'',clash?'lines apply together':''].filter(Boolean).join(', '),changes=list.changes(e),fault=list.fault(e)||(list.unexplained(e)?'Cannot be put in words':''),on=list.on(e),count=list.lines(e).length;
-      const said=[e.name,on?'':'off',e.proposed?'waiting for approval':'',changes?`${plural(changes,'change')} not proposed`:'',fault,plural(count,'line'),settled].filter(Boolean).join(', ');
-      const b=el('button',{type:'button',class:'wr-item'+(on?'':' is-off'),'data-key':'rule:'+e.id,'data-focus-key':'wr-rule:'+e.id,'data-rule':e.id,'aria-label':said,...(entry?.id===e.id?{'aria-current':'true'}:{}),...(narrow?{'data-tip':said}:{})},
-        v.nav.icon||narrow?ruleIcon(e.id):'',narrow?'':el('span',{class:'wr-item-name'},e.name),
-        e.proposed?el('span',{class:'wr-mark','data-tip':narrow?undefined:WAITING},wbIcon('hourglass',14)):'',changes&&!narrow?badge(String(changes),'info','',{tip:`${plural(changes,'change')} not yet proposed`}):'',
+      // The name begins with what is shown, in its order (WCAG 2.5.3): the rule, then its number or numbers here.
+      const first=settle&&issues>0,said=[first?settled:'',on?'':'off',plural(count,'line'),e.proposed?'waiting for approval':'',changes?`${plural(changes,'change')} not proposed`:'',fault,first?'':settled].filter(Boolean).join(', ');
+      const name=changes&&!narrow?shownName([e.name,changes,first?issues:on?count:'Off'],said):`${e.name}, ${said}`;
+      const b=el('button',{type:'button',class:'wr-item'+(on?'':' is-off'),'data-key':'rule:'+e.id,'data-focus-key':'wr-rule:'+e.id,'data-rule':e.id,'aria-label':name,...(entry?.id===e.id?{'aria-current':'true'}:{}),...(narrow?{'data-tip':name}:{})},
+        v.nav.icon||narrow?ruleIcon(e.id):'',...(narrow?[]:[el('span',{class:'wr-item-name'},e.name),' ']),
+        e.proposed?el('span',{class:'wr-mark','data-tip':narrow?undefined:WAITING},wbIcon('hourglass',14)):'',changes&&!narrow?badge(String(changes),'info','',{tip:`${plural(changes,'change')} not yet proposed`}):'',changes&&!narrow?' ':'',
         fault?el('span',{class:'wr-warn','data-tip':narrow?undefined:fault},wbIcon('circle-alert',14)):'',
         v.nav.warn&&settled?el('span',{class:'wr-warn wr-item-count','data-tip':narrow?undefined:settled},settle&&!narrow&&issues?String(issues):'',wbIcon('triangle-alert',12)):'',v.nav.count&&!narrow&&!(settle&&issues)?el('span',{class:'wr-item-count'},on?String(count):'Off'):'');
       b.addEventListener('click',()=>pick(e.id));return ticks?el('div',{class:'wr-tick'},list.box(`Select ${e.name}`,[e]),b):b;};
     const section=(id:string,name:string,items:HTMLElement[],rules:Entry[]=[])=>{
-      const fold=store.meta.id+'|'+id,shut=(kept.folds.get(fold)??v.shut.includes(id))&&!v.search,b=name&&!narrow?el('button',{type:'button',class:'wr-group','aria-expanded':String(!shut),'data-key':'group:'+id,'data-focus-key':'wr-group:'+id},wbIcon(shut?'chevron-right':'chevron-down',12),el('span',{},name),shut?el('span',{class:'wr-item-count'},String(items.length)):''):null;
+      const fold=store.meta.id+'|'+id,shut=(kept.folds.get(fold)??v.shut.includes(id))&&!v.search,b=name&&!narrow?el('button',{type:'button',class:'wr-group','aria-expanded':String(!shut),'data-key':'group:'+id,'data-focus-key':'wr-group:'+id},wbIcon(shut?'chevron-right':'chevron-down',12),el('span',{},name),...(shut?[' ',el('span',{class:'wr-item-count'},String(items.length))]:[])):null;
       b?.addEventListener('click',()=>{kept.folds.set(fold,!shut);drawNav();});
       return el('section',{'aria-label':name||undefined},b?ticks&&rules.length?el('div',{class:'wr-tick'},list.box(`Select ${name}`,rules,true),b):b:'',...(shut&&!narrow?[]:items));};
     const older=(p:Row,run:()=>void)=>{const b=el('button',{type:'button',class:'wr-item','data-key':'older:'+p.id,'data-tip':list.effect(p)},v.nav.icon||narrow?wbIcon('list',16):'',narrow?'':el('span',{class:'wr-item-name'},String(p.name||p.definition?.name||'Older rule')));b.addEventListener('click',run);return b;};
     const groups=list.groups(rows),waiting=v.mode==='rules'?list.older():[],old=v.mode==='rules'?list.kept():[];
-    const all=v.mode!=='rules'?(()=>{const n=v.mode==='acknowledged'?list.acknowledged():settling(),b=el('button',{type:'button',class:'wr-item wr-all','data-key':'all',...(!kept.rule?{'aria-current':'true'}:{})},wbIcon('list',16),narrow?'':el('span',{class:'wr-item-name'},v.mode==='acknowledged'?'All acknowledged':'All findings'),el('span',{class:'wr-item-count'},String(n)));b.addEventListener('click',leave);return b;})():'';
+    const all=v.mode!=='rules'?(()=>{const n=v.mode==='acknowledged'?list.acknowledged():settling(),b=el('button',{type:'button',class:'wr-item wr-all','data-key':'all',...(!kept.rule?{'aria-current':'true'}:{})},wbIcon('list',16),narrow?'':el('span',{class:'wr-item-name'},v.mode==='acknowledged'?'All acknowledged':'All findings'),' ',el('span',{class:'wr-item-count'},String(n)));b.addEventListener('click',leave);return b;})():'';
     const top=nav.scrollTop||kept.top.nav||0;
     keepFocus(nav,()=>nav.replaceChildren(all,...groups.map(g=>section(g.id,g.name,g.rows.map(item),g.rows.map(x=>x.e))),...(waiting.length?[section('older-waiting','Older rules waiting',waiting.map(p=>older(p,()=>list.openOlder(p))))]:[]),
       ...(old.length?[section('older','Older rules',old.map(p=>older(p,()=>list.openKept(p))))]:[]),rows.length||waiting.length||old.length||v.mode!=='rules'||!filtered()?'':emptyLine('No rule matches')));
@@ -234,7 +236,7 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
   function drawSide(){
     const v=store.view,on=v.side.on&&!!check&&v.layout!=='week'&&!list.captured;side.hidden=!on;cols.classList.toggle('no-side',!on);
     if(!on)return;
-    const now=kept.side==='history'&&!entry||kept.side==='exceptions'&&!o.exceptions?'check':kept.side,tab=(key:typeof kept.side,icon:WbIcon,label:string)=>{const b=wbButton(icon,label,()=>{kept.side=key;kept.wide=true;drawSide();},{words:now===key,pressed:now===key});b.dataset.focusKey='wr-side:'+key;if(key==='history'&&!entry)b.disabled=true;return b;};
+    const now=kept.side==='history'&&!entry||kept.side==='exceptions'&&!o.exceptions?'check':kept.side,tab=(key:typeof kept.side,icon:WbIcon,label:string)=>{const b=wbButton(icon,label,()=>{kept.side=key;kept.wide=true;drawSide();},{words:now===key,pressed:now===key});b.dataset.focusKey='wr-side:'+key;b.setAttribute('aria-label',label);if(key==='history'&&!entry)b.disabled=true;return b;};
     const tabs=el('div',{class:'wr-side-tabs'},tab('check','user-check','Which rule applies?'),tab('history','history','History'),o.exceptions?tab('exceptions','calendar-check','Exceptions'):'',el('span',{class:'wr-grow'}),wbButton('x','Close',()=>{if(sheetOpen()||narrow.matches){kept.wide=false;drawSide();}else store.change(x=>{x.side.on=false;});
       if(side.hidden)sideBtn?.focus();else if(document.activeElement===document.body)side.querySelector('button')?.focus();}));
     const body=el('div',{class:'wr-side-body'});
@@ -244,7 +246,9 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
   }
   const sheetOpen=()=>!!main.querySelector('.wr-sheet')||!!entry&&isTable(entry.id);
   /** A staffing table, or a rule as a table, needs the width, and a small screen has none to spare: the right side is a strip of icons until one is pressed. */
-  function drawRail(){const rail=(sheetOpen()||narrow.matches)&&!kept.wide;side.classList.toggle('is-rail',rail);cols.classList.toggle('has-rail',!side.hidden&&rail);}
+  function drawRail(){const rail=(sheetOpen()||narrow.matches)&&!kept.wide;side.classList.toggle('is-rail',rail);cols.classList.toggle('has-rail',!side.hidden&&rail);
+    // The strip hides the words of the part that is open: they stay its name, and a tip says them.
+    const open=side.querySelector<HTMLElement>('.wr-side-tabs>[aria-pressed=true]');if(open){if(rail)open.dataset.tip=open.getAttribute('aria-label')!;else delete open.dataset.tip;}}
   /** The edge between two columns: dragged, or moved with the arrow keys. */
   function splitter(which:'nav'|'side'):HTMLElement{
     const [low,high]=which==='nav'?[56,340]:[270,520],value=()=>store.view[which].width,label=which==='nav'?'Width of the side list':'Width of the right side';

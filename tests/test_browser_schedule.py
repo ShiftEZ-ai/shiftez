@@ -388,7 +388,8 @@ def test_moving_back_to_a_week_already_seen_reads_nothing_again(browser, live_se
         page.get_by_role('button', name='Previous week', exact=True).click()
         expect(page.get_by_role('group', name='Schedule').locator('strong').first).to_have_text('Sun 11 Oct – Sat 17 Oct')
         settled(page)
-        expect(page.get_by_role('button', name=re.compile(r'^Staff 02\(test\), .*12 Oct 2026.*published, read-only$'))).to_be_visible()
+        # The new look begins with the short name it shows and ends with the code that a narrow cell shows instead.
+        expect(page.get_by_role('button', name=re.compile(r'^(S\. 02\(test\): )?Staff 02\(test\), .*12 Oct 2026.*published, read-only(, \w+)?$'))).to_be_visible()
         page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')  # the redraw and anything it started have run
         assert reads == [], reads  # the draft and the published window are kept for the visit
         assert not errors, errors

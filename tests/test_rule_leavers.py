@@ -172,29 +172,94 @@ def test_a_blank_strength_is_read_for_each_person():
     assert said(compare(before, after)['leave']) == [('tag', 'wish', ['cem'], [])]
 
 
-def test_unchanged_measured_rule_does_no_leaver_work(monkeypatch):
-    """A note-only edit is an exact no-op and never constructs person/date sides."""
+@pytest.fixture
+def proposal(monkeypatch):
+    """`of_proposal` of synthetic rows without a database, and how often it read the department's people."""
+    from types import SimpleNamespace
+
+    from apps.api import serialization, snapshots
+    from apps.api.services import independence, policies, rule_family, rule_leavers, scoring_defaults
+    read, tags = [], {}
+    monkeypatch.setattr(serialization, 'record', lambda row: copy.deepcopy(row.row))
+    monkeypatch.setattr(snapshots, 'tag_data', lambda db, departments: tags)
+    monkeypatch.setattr(independence, 'today', lambda db, department: date.fromisoformat(TODAY))
+    monkeypatch.setattr(rule_family, 'as_department_rules', lambda db, actor, rows: rows)
+    monkeypatch.setattr(scoring_defaults, 'seeded_rows', lambda db, rows: rows)
+
+    def period(db, actor, first, last):
+        read.append((first, last))
+        return {**named(data(), IDS), 'tags': tags}, local_midnight(first, ZONE), local_midnight(last, ZONE)
+    monkeypatch.setattr(policies, 'people_period', period)
+
+    def ask(before, after, ends_on=None):
+        read.clear()
+        rows = [SimpleNamespace(status='active', row=named(before, IDS))]
+        found = rule_leavers.of_proposal(None, SimpleNamespace(department_id=IDS[DEPARTMENT]), named(after, IDS)['definition'], rows, ends_on)
+        return named(found, {ident: name for name, ident in IDS.items()}), len(read)
+    ask.tags = tags
+    return ask
+
+
+NOBODY = {'complete': True, 'leave': [], 'join': []}
+WISH = line('wish', most(6, 'high'), who=people('cem'))
+NO_READ = [
+    ('a note', [EVERYONE, SENIORS, ANA], [{**EVERYONE, 'note': 'Agreed'}, SENIORS, ANA]),
+    ('another order', [EVERYONE, SENIORS, ANA], [ANA, EVERYONE, SENIORS]),
+    ('advice changes its number', [EVERYONE, WISH], [EVERYONE, {**WISH, 'numbers': most(7, 'low')}]),
+    ('advice ends', [EVERYONE, WISH], [EVERYONE, {**WISH, 'ends_on': '2027-03-01'}]),
+    ('advice goes', [EVERYONE, WISH], [EVERYONE]),
+    ('a rule of advice alone', [WISH], [{**WISH, 'numbers': most(2, 'high')}]),
+]
+
+
+@pytest.mark.parametrize('case, before, after', NO_READ, ids=[c[0] for c in NO_READ])
+def test_nobody_is_read_when_no_mandatory_number_changes(proposal, case, before, after):
+    """Also of a rule that began long before today, as almost every rule in force did."""
+    assert proposal(rule(*before), rule(*after)) == (NOBODY, 0)
+
+
+def test_an_end_of_the_rule_itself_is_never_taken_for_no_change(proposal):
+    """The same lines word for word: the versions are compared, up to the end of the proposal."""
+    assert proposal(rule(EVERYONE, SENIORS), rule(EVERYONE, SENIORS), ends_on='2027-03-01') == (NOBODY, 1)
+
+
+MOVED = [('it ends earlier', {'ends_on': '2027-03-01'}, [('seniors', 'nothing', SOME, [('2027-03-01', None)])]),
+         ('it begins later', {'starts_on': '2027-02-01'}, [('seniors', 'nothing', SOME, [(TODAY, '2027-02-01')])])]
+
+
+@pytest.mark.parametrize('case, dates, leave', MOVED, ids=[c[0] for c in MOVED])
+def test_a_mandatory_line_whose_dates_move_is_always_compared(proposal, case, dates, leave):
+    found, read = proposal(rule(SENIORS), rule({**SENIORS, **dates}))
+    assert read == 1 and found['complete'] and said(found['leave']) == leave
+
+
+def test_a_line_that_takes_people_from_an_unchanged_one_is_compared(proposal):
+    """The line for everyone reads the same on both sides; whom it holds does not."""
+    found, read = proposal(rule(EVERYONE), rule(EVERYONE, line('free', most(None), who=people('cem'))))
+    assert read == 1 and said(found['leave']) == [('all', 'nothing', ['cem'], [])]
+
+
+def test_a_persons_line_takes_them_from_an_unchanged_line_for_a_tag(proposal):
+    """A tag is kept as an id among the people of a line. Its line is one for a group, so a person's own comes before it."""
+    proposal.tags[IDS['tag']] = {'id': IDS['tag'], 'name': 'Group', 'members': {'people': [IDS['ana'], IDS['ben']]}}
+    group = line('both', most(5), who=people('tag'))
+    found, read = proposal(rule(group), rule(group, line('free', most(None), who=people('ana'))))
+    assert read == 1 and said(found['leave']) == [('both', 'nothing', ['ana'], [])]
+
+
+def test_a_rule_of_many_dated_lines_asks_only_the_days_two_lines_share(monkeypatch):
+    """Four lines for each of 20 weeks, and one week changes: the others are neither compared nor asked of anybody."""
+    from datetime import timedelta
+
     from apps.api.services import rule_leavers
-
-    def unexpected(*args, **kwargs):
-        raise AssertionError("unchanged measured rules must not build leaver sides")
-
-    monkeypatch.setattr(rule_leavers, '_Side', unexpected)
-    before = rule(SENIORS)
-    after = rule({**SENIORS, 'id': 'renamed', 'note': 'editor note'})
-    assert compare(before, after) == {'complete': True, 'leave': [], 'join': []}
-
-
-def test_multiline_result_is_stable_for_a_mixed_rule_set():
-    """A multi-line edit keeps exact message, ordering, people, and date fields."""
-    before = rule(EVERYONE, SENIORS, line('wish', most(3, 'high'), who=people('cem')))
-    after = rule(EVERYONE, line('wish', most(3, 'high'), who=people('cem')))
-    expected = {'complete': True,
-                'leave': [{'line_id': 'seniors', 'number': 'max', 'after': 'weaker', 'people': 2,
-                           'now': [{'line_id': 'all', 'number': 'max', 'level': 'mandatory'}],
-                           'days': [], 'person_ids': ['ana', 'ben'], 'left_out_of': []}],
-                'join': []}
-    assert compare(before, after) == expected
+    asked, segments = [], rule_leavers.scope_segments
+    monkeypatch.setattr(rule_leavers, 'scope_segments', lambda *a, **k: asked.append(a[2]) or segments(*a, **k))
+    first = date.fromisoformat(TODAY)
+    weeks = [{'starts_on': str(first + timedelta(days=7 * n)), 'ends_on': str(first + timedelta(days=7 * n + 7))} for n in range(20)]
+    lines = [line(f'{n}-{who}', most(3 + n % 3), who=people(who), **week) for n, week in enumerate(weeks) for who in ALL]
+    found = compare(rule(*lines), rule(*lines[:30], {**lines[30], 'numbers': most(None)}, *lines[31:]))
+    assert said(found['leave']) == [('10-ana', 'nothing', ['ana'], [])]
+    assert len(asked) == 1
 
 
 def test_not_worked_out_is_never_nobody(monkeypatch):
@@ -255,6 +320,82 @@ DATED = [
     ("their own takes over the days on which everyone's is only a wish now", [EVERYONE, OWN_DAYS], [WISHED, {**OWN_DAYS, 'starts_on': None, 'ends_on': None}],
      [('all', 'wish', ['ben', 'cem'], []), ('all', 'weaker', ['ana'], [])]),
 ]
+
+
+def checked(before, after, ends_on=None):
+    """What the check of a change says (`_say_leavers`), for a version in force with its own dates."""
+    from types import SimpleNamespace
+
+    from apps.api.services import rule_catalogue
+    row, proposed = named(before, IDS), named(after, IDS)['definition']
+    current = SimpleNamespace(status='active', row=row, definition=row['definition'], starts_on=row['starts_on'], ends_on=row['ends_on'])
+    found = {'issues': [], 'duplicates': [], 'lines': proposed['rule']['lines']}
+    rule_catalogue._say_leavers(None, SimpleNamespace(department_id=IDS[DEPARTMENT]), found, current, proposed, ends_on)
+    return named(found['leavers'], {ident: name for name, ident in IDS.items()})
+
+
+def everybody(ident, after, now=(), days=(), number='max'):
+    return {'line_id': ident, 'number': number, 'after': after, 'people': 3, 'now': list(now),
+            'days': [{'starts_on': first, 'ends_on': last} for first, last in days], 'person_ids': ALL, 'left_out_of': []}
+
+
+BLOCK = {'metric': 'duties', 'starts_on': '2026-06-01', 'ends_on': '2027-05-31'}
+SHORT, LATE = {**BLOCK, 'ends_on': '2027-02-28'}, {**BLOCK, 'starts_on': '2027-02-28'}
+
+
+def counted(block, *lines, **more):
+    """A rule whose lines count over this block."""
+    row = rule(*lines, **more)
+    row['definition']['rule']['settings'] = {'block_quota': block}
+    return row
+
+
+def own_block(block):
+    return {**EVERYONE, 'settings': {'block_quota': block}}
+
+
+CAP = {'metric': 'duties', 'aim': 'equal_share', 'distribution': 'share', 'share_bound': 'maximum', 'target_share': 0.5, 'period': 'rota',
+       'within': {'match': 'all', 'conditions': [{'field': 'assignment_type_ids', 'op': 'any', 'values': ['a']}]}}
+
+
+def shares(goal):
+    return rule(line('all', {'apply': {'value': None, 'level': 'mandatory'}}), entry='fair_share', balance_goal=goal)
+
+
+EACH_DAY = {'line_id': 'all', 'number': 'max', 'level': 'mandatory'}
+PARTLY = {'complete': True, 'leave': [everybody('all', 'partly', [EACH_DAY])], 'join': []}
+OTHER_SHARE = {'complete': True, 'leave': [everybody('all', 'partly', [{**EACH_DAY, 'number': 'apply'}], number='apply')], 'join': []}
+
+
+def without(*days, number='max'):
+    return {'complete': True, 'leave': [everybody('all', 'nothing', days=days, number=number)], 'join': []}
+
+
+def joining(*days):
+    return {'complete': True, 'leave': [], 'join': [everybody('all', 'nothing', days=days)]}
+
+
+# (what changes, the dates of the version in force, the two rules with the same lines, the end of the proposal, the whole answer)
+BESIDE_THE_LINES = [
+    ('the version in force ends first', {'ends_on': '2027-03-01'}, rule(EVERYONE), rule(EVERYONE), None, joining(('2027-03-01', None))),
+    ('the version in force has yet to begin', {'starts_on': '2027-02-01'}, rule(EVERYONE), rule(EVERYONE), None, joining((TODAY, '2027-02-01'))),
+    ('the version in force ends before the proposal', {'ends_on': '2027-03-01'}, rule(EVERYONE), rule(EVERYONE), '2027-06-01', joining(('2027-03-01', None))),
+    ("the rule's block ends earlier", {}, counted(BLOCK, EVERYONE), counted(SHORT, EVERYONE), None, without(('2027-02-28', '2027-05-31'))),
+    ("the rule's block begins later", {}, counted(BLOCK, EVERYONE), counted(LATE, EVERYONE), None, without((TODAY, '2027-02-28'))),
+    ("a line's block ends earlier", {}, counted(BLOCK, own_block(BLOCK)), counted(BLOCK, own_block(SHORT)), None, without(('2027-02-28', '2027-05-31'))),
+    ("a line's block begins later", {}, counted(BLOCK, own_block(BLOCK)), counted(BLOCK, own_block(LATE)), None, without((TODAY, '2027-02-28'))),
+    ('the rule counts a day', {}, rule(EVERYONE), rule(EVERYONE, max_duties={'window': 'day'}), None, PARTLY),
+    ('a line counts a day', {}, rule(EVERYONE), rule({**EVERYONE, 'settings': {'max_duties': {'window': 'day'}}}), None, PARTLY),
+    ('the rule counts hours', {}, counted(BLOCK, EVERYONE), counted({**BLOCK, 'metric': 'scheduled_hours'}, EVERYONE), None, PARTLY),
+    ('a share cap grows', {}, shares(CAP), shares({**CAP, 'target_share': 0.7}), None, OTHER_SHARE),
+    ('a share cap leaves fixed duties out', {}, shares(CAP), shares({**CAP, 'exclude_fixed_schedule': True}), None, OTHER_SHARE),
+    ('a share cap gets an aim it cannot have', {}, shares(CAP), shares({**CAP, 'aim': 'target'}), None, without(number='apply')),
+]
+
+
+@pytest.mark.parametrize('case, dates, before, after, ends_on, answer', BESIDE_THE_LINES, ids=[c[0] for c in BESIDE_THE_LINES])
+def test_the_same_lines_are_compared_when_anything_beside_them_changes(proposal, case, dates, before, after, ends_on, answer):
+    assert checked({**before, **dates}, after, ends_on) == answer
 
 
 @pytest.mark.parametrize('counted', [None, FOUR_WEEKS], ids=['a week', 'four weeks'])

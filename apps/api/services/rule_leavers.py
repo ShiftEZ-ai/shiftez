@@ -18,6 +18,8 @@ AT_EACH_DUTY = frozenset({'restriction', 'min_rest', 'forbidden_transition', 'su
 # What holds afterwards, worst first: nothing, only a wish, the line on fewer days, hours or places, or a weaker mandatory number.
 AFTER = ('nothing', 'wish', 'partly', 'weaker')
 HORIZON = timedelta(days=366)
+# In a scope: whom it holds for hangs on the other lines of its rule or on each choice, so the same words are not yet the same people.
+NOT_BY_ITSELF = ('"each"', '"outranked_by"', '"inherited_level"', '"overridden_by"', '"own_line_of"', '"count_bucket"')
 log = logging.getLogger(__name__)
 
 
@@ -58,6 +60,47 @@ def _measured(rows):
                     [line['id'], *when(rule, line), row.get('starts_on'), row.get('ends_on'),
                      {k: v for k, v in line.items() if k not in ('note', 'settings')}], sort_keys=True, default=str))
     return {measure: sorted(found) for measure, found in out.items()}
+
+
+def _same_rule(before, after, today):
+    """Whether the proposal says what the one rule in force says from today on, but for its notes and line ids. Any other difference,
+    also of the rule's own dates, settings or a line's date, is compared in full; so is a rule counted over a block, which its own
+    start can change, and a strength for each choice. A rule that cannot be read raises here as it does there."""
+    def said(rule):
+        lines = [json.dumps({k: v for k, v in line.items() if k not in ('id', 'note')}, sort_keys=True, default=str) for line in rule.get('lines') or []]
+        return json.dumps({**rule, 'on': rule.get('on', True), 'lines': sorted(lines)}, sort_keys=True, default=str)
+    if len(before) != 1 or before[0]['definition'].get('workspace_id') != after['definition'].get('workspace_id'):
+        return False
+    [old], rule = before, after['definition']['rule']
+    if (str(old.get('starts_on') or today) > str(today) or str(old.get('ends_on') or '') != str(after.get('ends_on') or '')
+            or (text := said(rule)) != said(old['definition']['rule']) or 'block_quota' in text or 'each' in text):
+        return False
+    return not any(copy['kind'] == 'block_quota' for copy in expand(after))
+
+
+def _all_kept(before, after, measures, today):
+    """Whether every mandatory number of these measures stands on the other side word for word, from today on: then nobody leaves or
+    joins one, and no person has to be read. False where the lines alone cannot tell. The rows are read with their tags (`_tagged`): a
+    person's own line comes before a tag's, though both name people."""
+    for row in (*before, after):
+        rule = row['definition']['rule']
+        if (rule['id'] == 'fair_share' or '"each"' in json.dumps(rule, default=str)
+                or any(line.get('source_bindings') for line in rule.get('lines') or [])):
+            return False
+    def dates(number):
+        return _later(number['starts_on'] and str(number['starts_on']), str(today)), number['ends_on'] and str(number['ends_on'])
+    was, will = [number for row in before for number in _numbers(row)], _numbers(after)
+    return all(any(_twin(number, other) and dates(number) == dates(other) for other in theirs)
+               for mine, theirs in ((was, will), (will, was)) for number in mine if number['must'] and number['measure'] in measures)
+
+
+def _twin(old, new):
+    """Whether `new` is the mandatory number `old` for the same people, as far as that is plain. Their dates are not compared here."""
+    from .rule_catalogue import _reach_scope_needs_duty_witness
+    if not new['must'] or any(old[field] != new[field] for field in ('line', 'key', 'value', 'measure', 'place', 'days', 'hours', 'scope')):
+        return False
+    text = json.dumps(old['scope'], default=str)
+    return not any(word in text for word in NOT_BY_ITSELF) and not _reach_scope_needs_duty_witness(old['scope'])
 
 
 def _within(place, wider):
@@ -104,12 +147,15 @@ class _Side:
         self.a, self.b, self.zone, self.budget = a, b, data['organisation']['timezone'], budget
         found = [number for row in rows for number in _numbers(row)]
         self.all, self.known = found, {}
-        # Numbers with the same scope and date window ask the same condition question.
-        # Share that result across line identities while keeping the public output keyed
-        # by each number exactly as before.
-        self._matched_cache = {}
         for number in found:
             number['who'] = named_people(number['scope'])
+
+    def window(self, number):
+        """(from, to): the dates of a number inside the days compared."""
+        if 'window' not in number:
+            number['window'] = tuple(bound(limit, local_midnight(date.fromisoformat(str(day)), self.zone)) if day else limit
+                                     for bound, limit, day in ((max, self.a, number['starts_on']), (min, self.b, number['ends_on'])))
+        return number['window']
 
     def by_choice(self, measures):
         """Whether a blank strength is taken for each choice of "Count: Each" by itself: one answer for the whole line would be wrong."""
@@ -120,15 +166,13 @@ class _Side:
         """[(from, to)]: when this number holds for this person."""
         if number['who'] is not None and person not in number['who']:
             return ()
-        key = id(number), person
-        if key not in self.known:
-            lo, hi = (bound(limit, local_midnight(date.fromisoformat(str(day)), self.zone)) if day else limit
-                      for bound, limit, day in ((max, self.a, number['starts_on']), (min, self.b, number['ends_on'])))
-            match_key = json.dumps(number['scope'], sort_keys=True, default=str), person, lo, hi
-            if match_key not in self._matched_cache:
-                self._matched_cache[match_key] = _joined(self._matched(number['scope'], person, lo, hi)) if lo < hi else ()
-            self.known[key] = self._matched_cache[match_key]
-        return self.known[key]
+        if 'held' not in number:  # numbers for the same people on the same dates share their answers
+            number['held'] = self.known.setdefault((json.dumps(number['scope'], sort_keys=True, default=str), self.window(number)), {})
+        known = number['held']
+        if person not in known:
+            lo, hi = self.window(number)
+            known[person] = _joined(self._matched(number['scope'], person, lo, hi)) if lo < hi else ()
+        return known[person]
 
     def _matched(self, scope, person, lo, hi):
         from packages.domain.rule_map import scope_and_sources
@@ -176,7 +220,13 @@ def _gone(mine, theirs, measures, people, belongs):
     days, hours or places, another way of counting."""
     out, olds = {}, [number for number in mine.all if number['must'] and number['measure'] in measures]
     for old in olds:
-        news = [new for new in theirs.all if new['key'] == old['key'] and (new['measure'] == old['measure'] or new['line'] == old['line'])]
+        lo, hi = mine.window(old)
+        if lo >= hi:
+            continue
+        news = [new for new in theirs.all if new['key'] == old['key'] and (new['measure'] == old['measure'] or new['line'] == old['line'])
+                and max(lo, theirs.window(new)[0]) < min(hi, theirs.window(new)[1])]  # one on other days holds nobody on these
+        if any(new['line'] == old['line'] and theirs.window(new) == (lo, hi) and _twin(old, new) for new in news):
+            continue
         for person in people if old['who'] is None else [p for p in people if p in old['who']]:
             held = _meet(mine.held(old, person), belongs[person])
             if not held:
@@ -244,24 +294,7 @@ def period(rows, today, ends_on=None):
     return today, max(last, today + timedelta(days=1))
 
 
-def _same_measured_lines(before, after):
-    """Whether both sides have the same measured line content, ignoring identities."""
-    def signature(rows):
-        found = []
-        for row in rows:
-            rule = row['definition']['rule']
-            found.extend((rule.get('on', True), line_dates, row.get('starts_on'), row.get('ends_on'),
-                          json.dumps({k: v for k, v in line.items() if k not in ('id', 'note', 'settings')},
-                                     sort_keys=True, default=str))
-                         for line in rule.get('lines') or []
-                         for line_dates in (when(rule, line),))
-        return sorted(found, key=repr)
-    return signature(before) == signature([after])
-
-
 def changed(before, after):
-    if before and _same_measured_lines(before, after):
-        return set()
     was, will = _measured(before), _measured([after])
     return {measure for measure in {*was, *will} if was.get(measure) != will.get(measure)} if before else set()
 
@@ -299,6 +332,7 @@ def of_proposal(db, actor, definition, replaced, ends_on=None):
     """`leavers` for a rule about to be saved, or one waiting: its definition as it will be stored and the versions it replaces."""
     from packages.domain import rule_catalogue_migration as migration
     from apps.api.serialization import record
+    from apps.api.snapshots import tag_data
     from . import independence
     from .policies import people_period
     from .rule_catalogue import _tagged
@@ -312,7 +346,10 @@ def of_proposal(db, actor, definition, replaced, ends_on=None):
         before = [_as_lines(migration, row) for row in before]
         after = {**before[0], 'id': '00000000-0000-4000-9000-000000000000', 'starts_on': str(today), 'ends_on': ends_on and str(ends_on),
                  'definition': definition}
-        if not changed(before, after):
+        if _same_rule(before, after, today) or not (measures := changed(before, after)):
+            return {'complete': True, 'leave': [], 'join': []}
+        *old, new = _tagged({'tags': tag_data(db, [actor.department_id])}, [*before, after])
+        if _all_kept(old, new, measures, today):
             return {'complete': True, 'leave': [], 'join': []}
     except (migration.Kept, ValueError, KeyError) as error:
         return _unknown(error)

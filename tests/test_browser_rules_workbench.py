@@ -605,7 +605,7 @@ def test_rules_are_ticked_in_the_side_list_and_one_undo_takes_a_change_to_all_of
     try:
         bar, undo = page.locator('.selection-bar'), page.get_by_role('button', name='Undo your last change')
         for name in ('Workload limit', 'Days in a row'):
-            page.get_by_label(f'Select {name}', exact=True).check(force=True)
+            page.get_by_label(f'Select {name}', exact=True).check()
         expect(bar).to_contain_text('2 rules')
         bar.get_by_role('button', name='Rule off', exact=True).click()
         expect(page.locator('.wr-item.is-off')).to_have_count(2)
@@ -630,15 +630,15 @@ def test_select_all_leaves_out_the_rules_of_a_hidden_group(browser, live_server,
     try:
         view(page, 'Table')
         every = page.get_by_label('Select all lines shown', exact=True)
-        every.check(force=True)
+        every.check()
         bar = page.locator('.selection-bar')
         expect(bar).to_contain_text('3 rules · 7 lines')
-        every.uncheck(force=True)
+        every.uncheck()
         page.get_by_role('button', name=re.compile('^Group')).first.click()
         page.locator('.wb-panel').get_by_role('button', name=re.compile('^Hide (?!all)')).first.click()
         page.keyboard.press('Escape')
         expect(page.get_by_text('1 group hidden')).to_be_visible()
-        every.check(force=True)
+        every.check()
         expect(bar).to_be_visible()
         expect(bar).not_to_contain_text('3 rules')
         expect(bar).not_to_contain_text('hidden')
@@ -872,7 +872,7 @@ def test_an_open_popover_is_asked_about_before_a_step_on_the_page(browser, live_
     off = page.locator('.wr-item.is-off')
     try:
         if step == 'undo':
-            page.get_by_label('Select Workload limit', exact=True).check(force=True)
+            page.get_by_label('Select Workload limit', exact=True).check()
             page.locator('.selection-bar').get_by_role('button', name='Rule off', exact=True).click()
             expect(off).to_have_count(1)
         elif step == 'back':

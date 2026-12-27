@@ -1,6 +1,7 @@
 /** Configuration's settings sections: each draws its rows (settings_rows.ts) from the one list of settings
  *  (settings_defs.ts) and saves through one command, from one save bar that names what changed. The app keeps the
  *  session, the leave guard and the redraw (SettingsHost). */
+import {membersCode} from './page_code.js';
 import {CAPABILITY,button,confirmAction,couldntLoad,el,footerStatus,markSettingsSaved,note,notify,onlyHolders,paintSettingsFooter,plural,roleLabel,saveBar,sectionHead,settingsSavedAt,timeZoneChoices,weekdayOptions,type Choice} from './dom.js';
 import {background,command,get,sessionChanged,undoInPlace,type Undone} from './api.js';
 import {BULK_SETTING_FIELDS,EVENT_HORIZON_MAX_DAYS,INSTALLATION_ADMIN_ROLE,MAX_APPROVALS_REQUIRED,OFFLINE_DUTIES_TTL_HOURS_LIMITS,ORGANISATION_SETTING_LIMITS,PRINT_MIN_SCALE_LIMITS,SWAP_KINDS,SWAP_LIMITS,WHEREABOUTS_DEFAULTS,WHEREABOUTS_LIMITS} from './generated.js';
@@ -181,7 +182,7 @@ export async function departmentSection(target:HTMLElement,kind:string,host:Sett
  *  sees the organisation's own values; only who may change them reads the rest. */
 export async function organisationSection(target:HTMLElement,host:SettingsHost,current:()=>boolean){
   const {organisation:org,department:dept,can_edit_organisation_settings:may}=host.me(),base:Base&{org:Revision}={dept:drawnBase(dept),org:drawnBase(org)};
-  const panels=may?await import('./organisation_members.js'):null,reads=panels&&await panels.readOrganisation(),read=reads?.[0];if(!current())return;
+  const panels=may?await membersCode.load():null,reads=panels&&await panels.readOrganisation(),read=reads?.[0];if(!current())return;
   const locked=may?undefined:`Ask an ${roleLabel(INSTALLATION_ADMIN_ROLE)} to change organisation-wide settings.`,disabled=!may,d=(k:string)=>defOf('organisation',k);
   const listed=(v:unknown)=>String(v).split(/[\s,]+/).filter(Boolean),limits=ORGANISATION_SETTING_LIMITS;
   const saved:Values={organisation_name:org.name,timezone:org.timezone,week_start:String(org.week_start),share_people_between_departments:org.share_people_between_departments===true,

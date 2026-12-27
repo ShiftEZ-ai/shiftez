@@ -3,7 +3,7 @@ import csv
 import io
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import event, func, select
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -109,6 +109,22 @@ def test_a_rota_issued_before_roles_were_kept_shows_the_stored_ones_and_a_change
     with transaction(h.app.state.engine) as db:
         [told] = db.scalars(select(m.Outbox).where(m.Outbox.event_key == 'publication:' + done['publication_id']))
         assert set(told.payload['person_changes']) == {other}
+
+
+def test_the_same_publish_sent_twice_has_one_answer_after_a_rank_ended(h):
+    rota, roles, member = filled(h)
+    rota = h.lifecycle(h.lifecycle(rota, 'submit')['workspace'], 'approve', 'approver')['workspace']
+    once, again = {}, {}
+    for answer in (once, again):
+        answer.update(h.command('coordinator', 'workspace.publish', {'reason': 'Synthetic publication'}, rota['id'], rota['revision'],
+                                key='synthetic-publish-0001', hydrate_validation=False))
+        if answer is once:
+            ends(h, member)
+    assert again == once
+    with transaction(h.app.state.engine) as db:
+        assert db.scalar(select(func.count()).select_from(m.Publication)) == 1
+        assert db.scalar(select(func.count()).select_from(m.Outbox).where(m.Outbox.event_key == 'publication:' + once['publication_id'])) == 1
+    assert shown(schedule(h)) == [roles, roles]
 
 
 def test_the_label_cannot_be_sent_back(h):

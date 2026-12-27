@@ -535,7 +535,7 @@ and a desktop window narrowed below it gets the same rule at once.
   then seven areas (`CONFIG_KINDS` groups in `config_kinds.ts`): Duties & hours, Places & services, People, Planning,
   Messages & alerts, Organisation, Access & connections. The area of the section on screen is open; the others fold to
   their name and icon (`settings_nav.ts`), and opening one never leaves the page. A person with few sections sees them
-  all, unfolded. Record lists carry their count. No catch-all section or tab ("Advanced", "Other") and no tab for one
+  all, unfolded. While more of the menu follows below, its lower edge is soft. Record lists carry their count. No catch-all section or tab ("Advanced", "Other") and no tab for one
   control. An address that ever opened a setting still does (`ROUTE_ALIASES`, old tabs included).
   Organisation details holds what applies to every department (`organisation_settings.py`); only an admin who may change
   organisation-wide settings sees its invitation settings, departments and members (`organisation_members.ts`); other admins see the rest locked.
@@ -575,6 +575,10 @@ and a desktop window narrowed below it gets the same rule at once.
   most services keep are said there too ("Usual hours: …"); a row names only hours that differ. A repeated type is a group heading. The
   columns behind the line stay in Properties, Filter, Group and Sort; Switch off is in the row's menu.
 - **Setup guide** leads with the next step, then what is left, then what is optional; done steps are a short list last.
+- Opening hours in force open on at least one day; the list names the open days.
+- The Setup guide orders its steps so that what a form chooses from comes first (hours before services, ranks before duty
+  types). A list it opens filtered is filtered for that visit only (`openOnce`); a filter someone sets stays theirs.
+- An action that needs a choice asks for it ("Choose…"), never takes the first of several.
 - While a section is read its menu and search are already there and work; only the pane waits, as a skeleton from the
   first frame, and what replaces it is never faded in from nothing. A read that fails says so in the pane, with Retry.
   The pressed section is marked at once and its button never turns busy: no spinner beside a name, and nothing moves.
@@ -1554,9 +1558,9 @@ and a desktop window narrowed below it gets the same rule at once.
   picture and part of a draft, and in its file name (never a CSV row, so an import is not broken). Beside it, whatever is off,
   a draft without a check says **Not checked** and one changed since its check **Check out of date**, and neither prints places
   filled. Published paper waits for today's cover; where that read failed it says **Showing the check from publication**, as the screen
-  does, and prints none either. The draft's own name goes with *Status*, so two plans of the same days are told apart. What a switch leaves out
-  (closed sessions) is counted in the dialog, not in the file. With *Status* off nothing says published or closed, so closed
-  sessions, which would read as open ones, are left out. With *Open places* off *Places filled* keeps its figure and counts
+  does, and prints none either. The draft's own name goes with *Status*, so two plans of the same days are told apart. With
+  *Status* off no session says published or closed, so closed sessions, which would read as open ones, are left out; the line
+  below counts them, as with their own switch off. With *Open places* off *Places filled* keeps its figure and counts
   none that is open. A trainee without a supervisor says **Needs supervisor** beside the name, in an open place's dashed box, on
   every sheet and in the CSV (`team_view.ts` `teamProblem`, the screen's marker in words); that place is not counted beside it
   again. A session whose places are filled but that lacks a team lead or a skill says so (`ROLE_GAP_WORDS`) wherever an open place is
@@ -1569,13 +1573,18 @@ and a desktop window narrowed below it gets the same rule at once.
   picture of one page of several says so at its top. A switch that changes nothing for the sheet and
   format chosen is not offered (`flagsOf`, `usefulFields`). A new switch gets a row in `tests/test_browser_export_switches.py`, which fails until it has one.
 - **A filtered sheet says so**, whatever is off: one short line, "Filtered: Clinic A · 12 of 31 people", on every page and picture,
-  and under the web page's title. Machines read a CSV, so its columns never change with a filter: the window says the line and the file's name ends in "filtered". It
+  and under the web page's title. Machines read a CSV, so its columns never change with a filter: the window says the line and
+  the file's name ends in "filtered", in a ZIP too. So do the files the server writes (Excel, data by day, person or service): the client sends
+  the line, which counts sessions alone, and Excel has it on a sheet of its own, beside a table whose header stays first. It
   stands wherever a filter, a quick filter, the search, *Only my duties* or a hidden group leaves somebody or something out, and counts
   from the people missing, those without a duty too where the view gives them a row; from the sessions where nobody is
-  missing (`export_filtered.ts`). *Active filters* only writes the filters out. A published sheet names no tag, leave, broken
-  rule, person or word searched for: there the count alone stands.
+  missing (`export_filtered.ts`). *Active filters* only writes the filters out. Files are passed on, a
+  draft's too, so no sheet names a tag, leave, person or word searched for, only the kind: "Filtered by person · 12 of
+  31 people". Places, duty types and a session's state ("Open places", "Breaks a rule") stand by name.
   Hidden hours and weekdays count only what is then on no part of the file and shown by nothing on it: "2 sessions outside 07:00–19:00", or in a
-  List and the CSV, which have no day headings, "3 sessions on Sat, Sun".
+  List and the CSV, which have no day headings, "3 sessions on Sat, Sun". Closed sessions a chosen layout leaves out are counted
+  the same way: "2 closed sessions left out".
+  Excel and the server's CSV of what is shown name hidden weekdays, "Without Sat, Sun": the page has not read those days, so it cannot count them.
 - **Every page stands alone.** A later page, and each part of a web page, has one slim line at its top: title and period on the
   left as far as they are on, what is left out, the draft mark at the right as large as on the first page; with nothing to say there is none. It
   stands in the top margin, 5 mm from the edge at the least, so a normal or wide margin loses no row.

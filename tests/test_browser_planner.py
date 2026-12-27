@@ -1119,9 +1119,10 @@ def test_opening_a_duty_keeps_saturday_visible_and_suppresses_resting_pointer_ho
         pub = h.shift(pub, start=f'2026-10-{day:02d}T08:00:00+03:00', end=f'2026-10-{day:02d}T12:00:00+03:00',
                       people=[people[day % len(people)]])['workspace']
     h.publish(pub)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    first_route = f"schedule/week/2026-10-04?edit={w['id']}"
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900}, route=first_route)
     try:
-        for route, panel_sel in ((f"schedule/week/2026-10-04?edit={w['id']}", '.wk-panel'),
+        for route, panel_sel in ((first_route, '.wk-panel'),
                                  ('schedule/week/2026-10-11?edit=none', '.dock-panel')):
             navigate(page, route)
             chips = page.locator('.wk-grid button.pchip')

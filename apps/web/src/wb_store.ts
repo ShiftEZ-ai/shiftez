@@ -21,7 +21,7 @@ const KEY:Record<Page,string>={schedule:'planner',rules:'rule-tree'};
 type Kept={open:string;order:string[];hidden:string[];style:TabStyle;extras:Record<string,WbExtra>;drafts:Record<string,WbView>;/** A built-in opened by default. */first:string;/** What was arranged here and is still to be sent. */unsent:(keyof ViewTabs)[]};
 const NOTHING:Kept={open:'',order:[],hidden:[],style:'both',extras:{},drafts:{},first:'',unsent:[]};
 type Tab<V>={meta:ViewMeta;view:V;extra:WbExtra;row?:Saved};
-export type StoreEvent='view'|'tabs';
+export type StoreEvent='before-view'|'view'|'tabs';
 
 const goneWords=(name:string)=>`“${name}” was deleted by someone else. Save it as a new view to keep it.`;
 const changedWords=(name:string)=>`“${name}” was changed by someone else. Undo your changes to see it as it is now, or save what you see as a new view.`;
@@ -78,6 +78,7 @@ export class ViewStore<V extends WbView=WbView>{
     // A built-in view saved as one's own is that one from then on: links to it open what replaced it.
     id=this.#standing(id);
     if(!this.#tab(id)||id===this.#open)return;
+    this.#say('before-view');
     // Chosen again: shown as it is now, whoever changed it (keepShown).
     this.#ghost=null;this.#rows=takeView(this.#rows,id);this.#build();this.#open=this.#kept.open=id;this.#view=this.#shown(id);this.#keep();this.#say('tabs');this.#say('view');}
   /** Opens the view a link names. One not known was perhaps shared since the views were read: they are read again. */

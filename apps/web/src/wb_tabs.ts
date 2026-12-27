@@ -20,14 +20,13 @@ export function viewTabs(store:ViewStore<any>,o:{planner?:boolean}={}):HTMLEleme
   const failed=el('span',{class:'wb-failed',role:'status'});
   bar.append(list,more,add,failed);
   let held='';
-  const open=(id:string)=>{if(id!==store.meta.id)flushViewSearch(store);store.open(id);};
   const tabOf=(m:ViewMeta)=>{const on=m.id===store.meta.id,style:TabStyle=store.tabStyle,dirty=on?store.dirty:store.isDirty(m.id);
     const state=[m.scope==='personal'&&!m.builtin?'only you':'',m.locked?'locked':'',m.changed?'changed by someone else':'',m.gone?'deleted by someone else':'',dirty&&!m.gone?'not saved':''].filter(Boolean).join(', ');
     // The open tab always shows its name; the others can be icons alone, named by their tip.
     const b=el('button',{type:'button',class:'wb-tab',role:'tab','aria-selected':String(on),'data-tab':m.id,'data-focus-key':'wb:tab:'+m.id,draggable:'true',...(style==='icon'&&!on?{'aria-label':m.name}:{}),...(style==='icon'&&!on||state?{'data-tip':[m.name,state].filter(Boolean).join(' · ')}:{}),...(on?popup('dialog'):{}),'aria-keyshortcuts':'Alt+ArrowLeft Alt+ArrowRight'},
       style!=='text'||on?wbIcon(m.icon):null,style==='icon'&&!on?null:el('span',{class:'truncate'},m.name),m.locked?wbIcon('lock',12):null,
       m.changed||m.gone?el('i',{class:'wb-dot warn','aria-hidden':'true'}):dirty?el('i',{class:'wb-dot','aria-hidden':'true'}):null,state?el('span',{class:'sr-only'},', '+state):null,on?wbIcon('chevron-down',12):null);
-    b.addEventListener('click',()=>{if(m.id===store.meta.id)viewMenu(b);else open(m.id);});
+    b.addEventListener('click',()=>{if(m.id===store.meta.id)viewMenu(b);else store.open(m.id);});
     b.addEventListener('keydown',e=>{if(!e.altKey||e.key!=='ArrowLeft'&&e.key!=='ArrowRight')return;e.preventDefault();e.stopPropagation();shift(m.id,e.key==='ArrowLeft'?-1:1);});
     b.addEventListener('dragstart',e=>{held=m.id;e.dataTransfer?.setData('text/plain',m.name);});b.addEventListener('dragend',()=>{held='';list.querySelectorAll('.over').forEach(n=>n.classList.remove('over'));});
     b.addEventListener('dragover',e=>{if(!held||held===m.id)return;e.preventDefault();b.classList.add('over');});b.addEventListener('dragleave',()=>b.classList.remove('over'));
@@ -59,9 +58,9 @@ export function viewTabs(store:ViewStore<any>,o:{planner?:boolean}={}):HTMLEleme
   const entries=(_more:HTMLElement,close:()=>void):MenuEntry[]=>{
     const item=(m:ViewMeta,run:()=>void):MenuEntry=>{const b=el('button',{type:'button',role:'menuitemradio',class:'menu-item','aria-checked':String(m.id===store.meta.id)},wbIcon(m.icon),el('span',{},m.name),el('span',{class:'hint'},[store.isDefault('personal',m.id)?'Opens first for you':store.isDefault('department',m.id)?'Opens first for everyone':'',m.changed?'Changed by someone else':m.locked?'Locked':''].filter(Boolean).join(', ')));b.addEventListener('click',()=>{close();run();});return b;};
     const part=(group:string,list:ViewMeta[],run:(m:ViewMeta)=>void)=>list.length?[{group,items:list.map(m=>item(m,()=>run(m)) as HTMLElement)}]:[];
-    const shown=store.tabs;
-    return [...part('Ready-made',shown.filter(m=>m.builtin),m=>open(m.id)),...part('Department',shown.filter(m=>!m.builtin&&m.scope==='department'),m=>open(m.id)),...part('Only you',shown.filter(m=>!m.builtin&&m.scope==='personal'),m=>open(m.id)),
-      ...part('Without a tab',store.hiddenTabs,m=>{store.hide(m.id,false);open(m.id);})];};
+    const open=(m:ViewMeta)=>store.open(m.id),shown=store.tabs;
+    return [...part('Ready-made',shown.filter(m=>m.builtin),open),...part('Department',shown.filter(m=>!m.builtin&&m.scope==='department'),open),...part('Only you',shown.filter(m=>!m.builtin&&m.scope==='personal'),open),
+      ...part('Without a tab',store.hiddenTabs,m=>{store.hide(m.id,false);store.open(m.id);})];};
   menuSource(bar,entries);
   function allViews(){attempt(()=>store.look());menu(more,'All views',close=>entries(more,close),{keep:'.wb-tabs [data-focus-key="wb:All views"]'});}
   function newView(){popover(add,(panel,close)=>{panel.classList.add('wb-pop');
@@ -93,7 +92,7 @@ export function viewTabs(store:ViewStore<any>,o:{planner?:boolean}={}):HTMLEleme
           toggleRow('Everyone can see it','users',m.scope==='department',on=>attempt(async()=>{await store.share(on);draw();}),{why:m.builtin?'Ready-made views are already there for everyone. Duplicate it to share your own.':!m.canEdit?readOnly:''})]:[]),
         ...(store.ownDefaultSet&&!store.isDefault('personal')?[act('Use the department’s first view','undo-2',()=>store.setDefault('personal',false))]:[]),el('hr',{class:'menu-sep'}),
         el('div',{class:'wb-inline'},el('span',{},'Tabs show'),segmentRow<TabStyle>('Tabs show',[['both','Both'],['icon','Icon'],['text','Name']],store.tabStyle,s=>{store.setTabStyle(s);draw();})),
-        ...(ids.length>1?[el('hr',{class:'menu-sep'}),act('Hide tab','eye-off',()=>{const next=ids[at-1]||ids[at+1];open(next);store.hide(id,true);}),
+        ...(ids.length>1?[el('hr',{class:'menu-sep'}),act('Hide tab','eye-off',()=>{const next=ids[at-1]||ids[at+1];store.open(next);store.hide(id,true);}),
           ...(m.builtin||m.gone?[]:[act('Delete view','trash-2',()=>store.remove(),{danger:true,why:m.canEdit?'':readOnly})])]:[]));
     };
     draw();},{label:'View'});}
@@ -105,15 +104,13 @@ export function viewTabs(store:ViewStore<any>,o:{planner?:boolean}={}):HTMLEleme
 export const unhide=(v:any)=>{v.search='';v.searchOptions=null;v.filter=null;v.hiddenGroups=[];if('status' in v){v.status=[];v.weekdays=v.window=null;v.layers.mine=false;}else v.quick=[];};
 export const showAll=(store:ViewStore<any>)=>store.change(unhide,{showing:true});
 
-type PendingSearch={value:string;committed:boolean;seen:boolean};
-const pendingSearch=new WeakMap<ViewStore<any>,Map<string,PendingSearch>>(),searchFlushers=new WeakMap<ViewStore<any>,()=>void>();
-export const flushViewSearch=(store:ViewStore<any>)=>searchFlushers.get(store)?.();
+const pendingSearch=new WeakMap<ViewStore<any>,string>();
 /** Search, Filter, Group, Sort and View settings, with Save and Undo changes while there are some. */
 export function viewTools(store:ViewStore<any>,host:ToolsHost):HTMLElement{
   const bar=el('div',{class:'wb-tools',role:'group','aria-label':'View'}),save=el('div',{class:'wb-save'});
   const input=panelSearch(host.search.label,host.search.placeholder||'Search');input.maxLength=120;input.dataset.focusKey='wb:search';
-  let wait=0,target='',sending=false;const send=(id=target||store.meta.id)=>{clearTimeout(wait);wait=0;const pending=pendingSearch.get(store),entry=pending?.get(id),value=entry?.value??(id===store.meta.id?input.value.trim():undefined);if(value===undefined||id!==store.meta.id||sending)return;let taken=value===store.view.search;if(!taken){sending=true;try{taken=store.change((v:any)=>{v.search=value;});}finally{sending=false;}}if(taken&&entry)entry.committed=true;};
-  input.addEventListener('input',()=>{target=store.meta.id;const pending=pendingSearch.get(store)??new Map<string,PendingSearch>();pending.set(target,{value:input.value.trim(),committed:false,seen:false});pendingSearch.set(store,pending);clearTimeout(wait);const id=target;wait=window.setTimeout(()=>send(id),250);});input.addEventListener('keydown',e=>{if(e.key==='Enter')send();});input.addEventListener('blur',()=>{if(wait)send();});
+  let wait=0;const send=()=>{clearTimeout(wait);wait=0;const value=pendingSearch.get(store)??input.value.trim();if(value===store.view.search||store.change((v:any)=>{v.search=value;}))pendingSearch.delete(store);};
+  input.addEventListener('input',()=>{pendingSearch.set(store,input.value.trim());clearTimeout(wait);wait=window.setTimeout(send,250);});input.addEventListener('keydown',e=>{if(e.key==='Enter')send();});input.addEventListener('blur',()=>{if(wait)send();});
   const options=host.search.options?searchOptionControls({...host.search.options,value:()=>store.view.searchOptions||undefined,set:next=>void store.change((v:any)=>{v.searchOptions=next||null;})},input,send,'wb-search-options'):null;
   const box=el('div',{class:'wb-search'},...(options?.nodes||[wbIcon('search')]),input);
   const tool=(page:string,label:string,glyph:WbIcon)=>{const words=el('span',{class:'truncate'}),b=el('button',{type:'button',class:'wb-ib wb-tool','data-page':page,'data-focus-key':'wb:tool:'+page},wbIcon(glyph),words);
@@ -122,8 +119,7 @@ export function viewTools(store:ViewStore<any>,host:ToolsHost):HTMLElement{
   const filter=tool('filter','Filter','filter'),group=tool('group','Group','layers'),sort=tool('sort','Sort','arrow-up-down'),main=tool('main','View settings','sliders-horizontal');
   // Staff have nothing to filter by.
   bar.append(save,box,...(store.page==='rules'||host.planner||host.fields().length?[filter.b]:[]),group.b,sort.b,main.b);
-  const sync=()=>{const v=store.view,off=host.search.off?.()||'',m=store.meta,entry=pendingSearch.get(store)?.get(m.id),schedule='status' in v,search=entry?.value??v.search;
-    if(entry?.committed&&!sending){if(entry.value===v.search){if(entry.seen){pendingSearch.get(store)?.delete(m.id);if(pendingSearch.get(store)?.size===0)pendingSearch.delete(store);}else entry.seen=true;}else send(m.id);}
+  const sync=()=>{const v=store.view,off=host.search.off?.()||'',m=store.meta,schedule='status' in v,search=pendingSearch.get(store)??v.search;
     if(document.activeElement!==input)input.value=search;input.disabled=!!off;input.placeholder=off||host.search.placeholder||'Search';box.classList.toggle('on',!!search);options?.sync();
     const said=filterWords(store,host.fields(),host.groupWords);filter.say(said,!!said);
     const g=v.group==='none'?'':schedule?WB_DIMS.find(d=>d.key===v.group)?.label||'':rulesGroupName(v);
@@ -132,7 +128,7 @@ export function viewTools(store:ViewStore<any>,host:ToolsHost):HTMLElement{
     save.replaceChildren(...(store.dirty?[...(m.gone?[]:[wbIconButton('Undo changes to this view','rotate-ccw',()=>store.discard())]),
       m.canEdit&&!m.changed&&!m.locked?wbButton(m.scope==='department'&&!m.builtin&&!m.gone?'Save for everyone':'Save',null,()=>store.save(),{kind:'primary'}):wbButton('Save as new',null,()=>saveAs(store),{kind:'primary'})]:[]));
     if(at&&!save.contains(document.activeElement))returnFocus(openerOf(save.querySelector('button')||main.b));};
-  const flush=()=>send();searchFlushers.set(store,flush);const off=store.on(sync),offPanel=onSettings(store,sync);untilLeft(bar,()=>{off();offPanel();if(searchFlushers.get(store)===flush)searchFlushers.delete(store);});
+  const off=store.on(what=>{if(what==='before-view')send();else sync();}),offPanel=onSettings(store,sync);untilLeft(bar,()=>{off();offPanel();});
   sync();return bar;
 }
 /** What is hidden, in words, and the way to show it: never a list that only looks short. */

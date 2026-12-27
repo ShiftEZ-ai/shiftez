@@ -1218,7 +1218,7 @@ def _bound_policies(policies, context, *, match_goal_sources, strict_goal_ids, f
     materialized = (context or {}).get('_catalogue_v2_materialized')
     if not context or (materialized and not for_solver):
         return list(policies)
-    from .rule_catalogue_migration import source_policy
+    from .rule_catalogue_migration import SOURCE_POLICY_OVERLAY_KEYS, source_policy
     bindings = list(checked_bindings(context.get('source_bindings', [])))
     facts = context.get('scheduling_facts') or []
     _check_row_ids(facts, bindings, fact=True)
@@ -1384,7 +1384,24 @@ def _bound_policies(policies, context, *, match_goal_sources, strict_goal_ids, f
         source = None
         if destinations or not binding['destinations']:
             try:
-                source = source_policy(binding, destinations)
+                destination_ids = {destination['id'] for destination, _ in destinations if destination['kind'] == 'policy'}
+                overlay = {}
+                for policy in policies:
+                    if policy.get('id') not in destination_ids:
+                        continue
+                    for key in SOURCE_POLICY_OVERLAY_KEYS:
+                        if key not in policy:
+                            continue
+                        value = deepcopy(policy[key])
+                        if key == '_lead_count_sources':
+                            overlay[key] = {**overlay.get(key, {}), **value}
+                        elif isinstance(value, bool):
+                            overlay[key] = overlay.get(key, False) or value
+                        elif key == '_live_zero_line_ids':
+                            overlay[key] = sorted(set(overlay.get(key, ())) | set(value or ()))
+                        elif key not in overlay:
+                            overlay[key] = value
+                source = source_policy({**binding, **overlay}, destinations)
             except (KeyError, IndexError, TypeError, AttributeError, ValueError) as error:
                 if isinstance(error, ValidationError) and not for_solver:
                     raise

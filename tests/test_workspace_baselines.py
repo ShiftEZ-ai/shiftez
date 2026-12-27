@@ -153,8 +153,8 @@ def _activate_team_lead_catalogue(h, line, *, policy_id=None, revision=None):
                      proposal["id"], proposal["revision"])["record"]
 
 
-def _converted_team_leads(h, *, minimum=1):
-    original = _activate_team_lead_catalogue(h, _team_lead_catalogue_line(h, minimum=minimum, maximum=2))
+def _converted_team_leads(h, *, minimum=1, maximum=2):
+    original = _activate_team_lead_catalogue(h, _team_lead_catalogue_line(h, minimum=minimum, maximum=maximum))
     plan = h.get("coordinator", "/api/rules/catalogue/migration?version=2&proof=true")
     assert not plan["blocked"] and plan["proof"]["identical"]
     conversion = h.command("coordinator", "rule.migrate_to_catalogue", {
@@ -201,7 +201,45 @@ def test_converted_team_lead_source_bindings_keep_the_captured_bound(h, edit, al
               proposal["id"], proposal["revision"])
     assert h.detail(draft)["workspace"]["id"] == draft["id"]
     draft = h.shift(draft, people=_team_lead_people(h, allowed))["workspace"]
-    h.shift(draft, people=_team_lead_people(h, rejected, day="05"), status=422)
+    assert not any(finding["code"] == "LEAD_GAP"
+                   for finding in draft.get("validation", {}).get("findings", []))
+    if edit == "lower_min":
+        rejected_draft = h.shift(draft, people=_team_lead_people(h, rejected))["workspace"]
+        assert any(finding["code"] == "LEAD_GAP"
+                   for finding in rejected_draft.get("validation", {}).get("findings", []))
+        refusal = h.lifecycle(rejected_draft, "submit", status=422)["error"]
+        assert refusal["code"] == "VALIDATION_FAILED"
+        assert any(finding["code"] == "LEAD_GAP"
+                   for finding in refusal["details"]["findings"])
+    else:
+        h.shift(draft, people=_team_lead_people(h, rejected), status=422)
+
+
+@pytest.mark.parametrize("captured_min,captured_max,live_min,live_max,people", [
+    (2, 3, 1, 1, 1),
+    (1, 1, 2, 3, 1),
+], ids=["captured-2-3-live-1", "captured-1-live-2-3"])
+def test_converted_team_lead_crossing_bounds_keep_count_conflict(h, captured_min, captured_max,
+                                                                  live_min, live_max, people):
+    _, active = _converted_team_leads(h, minimum=captured_min, maximum=captured_max)
+    draft = fast_workspace(h, "Converted team lead crossing bounds")
+    line = deepcopy(active["definition"]["rule"]["lines"][0])
+    line["numbers"]["min"]["value"] = live_min
+    line["numbers"]["max"]["value"] = live_max
+    proposal = h.command("coordinator", "rule.propose", {
+        "catalogue_id": "team_leads", "catalogue_version": 2, "lines": [line],
+        "expected_policy_id": active["id"], "expected_revision": active["revision"],
+        "reason": "Independent catalogue review",
+    })["record"]
+    h.command("approver", "policy.activate", {"reason": "Independent catalogue review"},
+              proposal["id"], proposal["revision"])
+    draft = h.shift(draft, people=_team_lead_people(h, people))["workspace"]
+    findings = draft.get("validation", {}).get("findings", [])
+    assert any(finding["code"] == "LEAD_COUNT_CONFLICT" for finding in findings)
+    refusal = h.lifecycle(draft, "submit", status=422)["error"]
+    assert refusal["code"] == "VALIDATION_FAILED"
+    assert any(finding["code"] == "LEAD_COUNT_CONFLICT"
+               for finding in refusal["details"]["findings"])
 
 
 @pytest.mark.parametrize("initial_max,updated_max", [(2, None), (None, 2)],

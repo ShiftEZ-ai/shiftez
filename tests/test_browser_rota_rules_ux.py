@@ -14,8 +14,8 @@ from .rules_support import rule_action, rule_row
 
 pytestmark = pytest.mark.browser
 WHY = 'Short staffed in October'
-SAFETY_LOCK = ('Safety rule. Rota adjustments may only tighten protection. '
-               'Reducing mandatory department protection needs independent approval.')
+SAFETY_LOCK = ('Safety rule. A rota may only make it stricter; '
+               'weakening it needs an independent approval.')
 
 
 def test_rota_rules_change_needs_a_justification_and_safety_stays_locked(browser, live_server, h):

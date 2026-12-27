@@ -632,7 +632,7 @@ def until(page, check):
     raise AssertionError(page.locator('#main').inner_text())
 
 
-def test_a_phones_duty_keeps_its_actions_beside_the_clinic(browser, live_server, h):
+def test_a_phones_duty_keeps_its_actions_beside_the_time_and_its_clinic_across_the_row(browser, live_server, h):
     """A long clinic wraps beside the ⋯, which stays 44 px and on the row's first line, also beside a tag; no row's ⋯ reaches the next."""
     populated(h)
 
@@ -657,8 +657,9 @@ def test_a_phones_duty_keeps_its_actions_beside_the_clinic(browser, live_server,
             for r in found:
                 assert r['more']['w'] >= 44 and r['more']['h'] >= 44, (width, r)
                 assert abs(middle(r['more']) - middle(r['day'])) <= 3 and r['more']['x'] >= r['time']['right'], (width, r)
-                if width == 390:  # beside the clinic, whose name takes several lines
-                    assert r['time']['right'] < r['clinic']['x'] and r['clinic']['right'] <= r['more']['x'] and r['clinic']['h'] > 2 * r['time']['h'], r
+                # The clinic across the row under the time, on two lines at most.
+                assert r['clinic']['y'] >= r['time']['bottom'] and r['clinic']['x'] <= r['day']['x'] + 1 and r['clinic']['right'] >= r['more']['right'] - 1, (width, r)
+                assert r['clinic']['h'] < 3 * r['time']['h'], (width, r)
             assert all(a['more']['bottom'] <= b['more']['y'] for a, b in zip(found, found[1:])), (width, found)
             assert page.evaluate(CUT) == [], width
         # My requests: its count and All stay on the heading's line.

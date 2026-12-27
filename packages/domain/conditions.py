@@ -2485,14 +2485,11 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None):
             check()
         # A catalogue rule's lines are its copies (packages/domain/rule_lines.py); nothing overrides it.
         if p['definition']['rule']['kind'] == 'catalogue':
-<<<<<<< ours
-            out.extend(expand(p if '_catalogue_source_id' in p else catalogue_source_policy(p, versioned)))
-=======
             try:
-                out.extend(expand(catalogue_source_policy(p, versioned)))
+                source = p if '_catalogue_source_id' in p else catalogue_source_policy(p, versioned)
+                out.extend(expand(source))
             except ValidationError as error:
                 raise named_refusal(p, error) from error
->>>>>>> theirs
             continue
         for copy in source_edits(_copies(p, replaced_by, line_field, line_rule)):
             definition = copy['definition']

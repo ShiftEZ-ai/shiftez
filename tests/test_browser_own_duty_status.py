@@ -17,7 +17,7 @@ def test_staff_see_their_duties_covered_or_open_and_unknown_only_until_it_is_rea
     w = h.shift(h.workspace('Own duties'), *at(4), people=h.seed['people'][:1])['workspace']
     w = h.shift(w, *at(6), people=h.seed['people'][:2], typ=two)['workspace']
     published = h.publish(h.lifecycle(w, 'validate')['workspace'])
-    # A colleague's leave, recorded after it was published, opens their place beside the reader's own duty.
+    # The second duty is published with one place open, and staff read it as published.
     h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][1], 'kind': 'recorded_leave', 'leave_type': 'Annual leave',
               'start': '2026-10-06T00:00:00+02:00', 'end': '2026-10-07T00:00:00+02:00', 'private_reason': 'Synthetic leave'})
     sent = h.get('staff', f"/api/publications/{published['publication_id']}/coverage")['evaluation']

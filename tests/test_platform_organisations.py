@@ -226,6 +226,7 @@ def test_paused_days_are_billed_as_chosen_for_the_pause_or_else_as_the_settings_
         # A billed pause leaves the invoice to the worker, as for any organisation.
         assert [[line["description"] for line in row.lines] for row in issued] == ([] if billed else [["Synthetic plan", "4 paused days"]])
         assert db.get(m.Organisation, organisation).pause_billed is None
+        assert not any("billed" in json.dumps(event.detail) for event in db.scalars(select(m.AuditEvent))), "support reads these"
     assert h.get("operator", f"{PATH}/{organisation}")["pause_billed"] is default
 
 

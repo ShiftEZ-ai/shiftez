@@ -51,7 +51,8 @@ async function signIn(){
     clearOfflineDuties();setBadge(0);
     signInFor({boot:card=>appInTime().then(m=>m.boot(card),appFailed),
       bootFailure:(e,retry)=>void appInTime().then(m=>m.bootFailure(e,retry),noApp),
-      forgetSession:()=>{},resumeAs:async()=>{},stopResuming:()=>{},deployment:()=>null});  // nobody was signed in on this page
+      forgetSession:()=>{},resumeAs:async()=>{},stopResuming:()=>{},
+      signOut:()=>void appInTime().then(m=>m.signOut(),appFailed),deployment:()=>null});  // nobody was signed in on this page
     await showLogin(SIGNED_OUT[e.code]||'');warm([app]);return;}
     await open(e,appInTime);return;}
   await open(undefined,appInTime);

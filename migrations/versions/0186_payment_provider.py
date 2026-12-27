@@ -12,7 +12,7 @@ import sqlalchemy as sa
 
 
 revision = '0186_payment_provider'
-down_revision = '0184_billing_invoices'
+down_revision = '0185_support_grants'
 branch_labels = depends_on = None
 SAFETY_CLASS = 'destructive'
 KEPT = ('billing_invoices', 'billing_payments')

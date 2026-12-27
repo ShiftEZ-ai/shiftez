@@ -15,7 +15,7 @@ from playwright.sync_api import expect
 
 from .browser_seed import seeded
 from .governance_support import identity
-from .test_browser import browser, live_server, sign_in, toolbar, close_popover, wait_held, view_settings, choose_radio, choose_layout, expect_schedule_view, month_day, drawn_people  # noqa: F401
+from .test_browser import unfold, browser, live_server, sign_in, toolbar, close_popover, wait_held, view_settings, choose_radio, choose_layout, expect_schedule_view, month_day, drawn_people  # noqa: F401
 from .test_published_staffing import approval_ends
 
 pytestmark = pytest.mark.browser
@@ -569,6 +569,7 @@ def test_staff_browses_colleague_duties_and_returns_to_own_schedule_on_phone(bro
         close_popover(page)
         expect(first_item).to_be_visible()
         expect(second_item).to_be_visible()
+        unfold(page)
         search = page.get_by_role('searchbox', name='Search sessions')
         search.fill(colleague_name)
         expect(agenda.locator(f'.ag-item[data-session="{own_only["shift_id"]}"]')).to_have_count(0)
@@ -945,15 +946,17 @@ def test_department_scale_month_builds_only_the_chips_it_shows(browser, live_ser
 def test_department_scale_month_opens_without_a_long_task_cpu_budget(department_scale_schedule_views, record_property):
     """Perf SC-03 / PL-06: Week → Month at department scale has no main-thread task over 200 ms (it was 225-387 ms,
     most of it building chips the cells never show)."""
-    from .test_schedule_window import _budget
+    from .test_browser_frontend_budget import within_limit
     page, _, _, _ = department_scale_schedule_views
-    show(page, 'schedule/week/2026-10-14?edit=none')
-    page.evaluate("""() => {window.__long = []; new PerformanceObserver(l => window.__long.push(...l.getEntries().map(e => e.duration)))
-        .observe({type: 'longtask'});}""")
-    show(page, 'schedule/month/2026-10-14?edit=none')
-    longest = max(page.evaluate('window.__long') or [0])
-    record_property('longest_task_ms', round(longest))
-    assert longest < _budget(0.2) * 1000, longest
+
+    def measure():
+        show(page, 'schedule/week/2026-10-14?edit=none')
+        page.evaluate("""() => {window.__long = []; window.__watch?.disconnect();
+            window.__watch = new PerformanceObserver(l => window.__long.push(...l.getEntries().map(e => e.duration)));
+            window.__watch.observe({type: 'longtask'});}""")
+        show(page, 'schedule/month/2026-10-14?edit=none')
+        return {'longest_task_ms': max(page.evaluate('window.__long') or [0])}
+    within_limit(measure, 200, record_property)
 
 
 @pytest.mark.wall_benchmark
@@ -990,6 +993,7 @@ def test_the_toolbar_fits_its_space_with_the_auto_schedule_panel_open(browser, l
             page.wait_for_function('w => innerWidth === w', arg=width)
             assert drawn(page)
             expect(planner_bar.get_by_role('button', name='Add session', exact=True)).to_be_visible()
+            unfold(page)
             for name in ('Filter', 'Sort') if width > 720 else ('Filter',):  # the phone's day agenda has no sort
                 expect(toolbar.get_by_role('button', name=name, exact=True)).to_be_visible()
             for bar in (toolbar, planner_bar):

@@ -1088,11 +1088,12 @@ def short_days(result, data, findings):
     return {rid: sorted(days.values()) for rid, days in out.items()}
 
 
-def reach(data, policies, a, b, *, details=False, policy_id=None, line_id=None):
+def reach(data, policies, a, b, *, details=False, policy_id=None, line_id=None, refusals=False):
     """How many people each rule reaches on one day [a, b): {rule id: count}. Active rules are read as every check
     reads them (their lines, and the rules that replace them for some people); a proposed rule as if it were active.
     Each distinct scope is asked once per person (a quota's minimum, maximum and target share it), and a scope
-    limited to listed people asks only them."""
+    limited to listed people asks only them. `refusals`: with `details`, only the lines read against every duty that
+    could exist (dates, skills held at one clinic): the ones whose details can be refused with ScopeContextLimit."""
     from .rule_lines import unlimited_copies
     zone = data['organisation']['timezone']
     live = [p for p in policies if p['status'] == 'active' and p.get('active', True)]
@@ -1110,6 +1111,12 @@ def reach(data, policies, a, b, *, details=False, policy_id=None, line_id=None):
     chosen += [c for p in selected if p['definition']['rule']['kind'] == 'catalogue' and p['definition']['rule'].get('on', True)
                for c in unlimited_copies(p, {line for rule, line in written if rule == p['id']})]
     chosen = [c for c in chosen if line_id is None or (c.get('template_line') or {}).get('id') == line_id]
+    if refusals:
+        grants = {department_id: _clinic_grants(data, department_id) for department_id in {c['department_id'] for c in chosen}}
+        chosen = [c for c in chosen if _duty_dated(data, c['definition']['scope'], copies)
+                  or _skill_context(data, c['definition']['scope'], copies, grants[c['department_id']])[0]]
+        if not chosen:
+            return {'reach': {}, 'details': {}}
     if details:
         sources = {(p['id'], line['id']): line for p in selected for line in p['definition']['rule'].get('lines') or []}
         found = reach_details(data, chosen, a, b, sources=sources, line_id=line_id)

@@ -167,7 +167,8 @@ def create(engine, authorise, value, settings, correlation_id):
 
 def change_state(db, actor_id, organisation_id, paused, reason, correlation_id, *, billed=None, **detail):
     """Pausing refuses sign-ins, sessions, agents and calendar feeds, and holds background work. It deletes nothing.
-    Reactivating extends a trial by the days of the pause, and takes those days off a paid plan unless they are `billed`."""
+    Reactivating extends a trial by the days of the pause, and takes those days off a paid plan unless they are `billed`.
+    The audit log does not say which: support access reads this event, and no billing."""
     organisation = _found(db, organisation_id, lock=True)
     require((organisation.paused_at is None) == paused, 'ORGANISATION_STATE',
             'This organisation is already ' + ('paused' if paused else 'active'), 409)
@@ -176,8 +177,6 @@ def change_state(db, actor_id, organisation_id, paused, reason, correlation_id, 
         billing.resume(db, SimpleNamespace(identity_id=actor_id, department_id=department.id), organisation, reason)
     organisation.paused_at, organisation.paused_reason, organisation.pause_billed = (
         (m.now(), reason, billed) if paused else (None, None, None))
-    if billed is not None:
-        detail['pause_billed'] = billed
     _audit(db, actor_id, department, PAUSED if paused else REACTIVATED, reason,
            correlation_id, target_label=organisation.name, **detail)
     # Open pages check their session again at once instead of at the next ping.
@@ -186,12 +185,19 @@ def change_state(db, actor_id, organisation_id, paused, reason, correlation_id, 
     return organisation
 
 
-def set_paused(engine, authorise, organisation_id, paused, reason, correlation_id, billed=None):
+def set_paused(engine, authorise, organisation_id, paused, reason, settings, correlation_id, billed=None):
     def operation(db, actor):
+        from .auth_configuration import break_glass_to_protect, has_break_glass
         require(organisation_id != actor.organisation_id, 'OWN_ORGANISATION',
                 'You are signed in to this organisation, so it cannot be paused here', 409)
-        return _changed(db, actor, change_state(db, actor.identity_id, organisation_id, paused, reason,
-                                                correlation_id, billed=billed))
+        protected = paused and break_glass_to_protect(db, settings)
+        organisation = change_state(db, actor.identity_id, organisation_id, paused, reason, correlation_id, billed=billed)
+        if protected:
+            db.flush()
+            require(has_break_glass(db, settings), 'BREAK_GLASS_REQUIRED',
+                    'This organisation holds the only administrator who can sign in with a password. '
+                    'Give an administrator of another organisation a password account first, then pause it', 409)
+        return _changed(db, actor, organisation)
     return _write(engine, authorise, organisation_id, operation, correlation_id)
 
 

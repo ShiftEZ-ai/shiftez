@@ -435,7 +435,7 @@ console.log(JSON.stringify({{renderedOffline, retriesAfterClick, afterClear, rea
 def test_app_wires_purge_on_sign_out_access_loss_and_keeps_service_worker_api_network_only():
     src = APP_TS.read_text(encoding='utf-8')
     # signOut purges offline duties before calling logout()
-    sign_out_body = re.search(r'async function signOut\(tellTabs=true\)\{(.*?)\n\}\n', src, re.S).group(1)
+    sign_out_body = re.search(r"async function signOut\(tellTabs=true,why=''\)\{(.*?)\n\}\n", src, re.S).group(1)
     assert -1 < sign_out_body.index('clearOfflineDuties()') < sign_out_body.index('logout()')
     # boot() purges offline duties on 401/403 before showing login
     boot_body = re.search(r'async function boot\(card\?:HTMLElement\|null,shown\?:HTMLElement\|null\)\{(.*?)\n\}\n', src, re.S).group(1)

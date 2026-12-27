@@ -622,6 +622,73 @@ def require_complete(db, workspace):
     require(progress(db, workspace, stale_inputs=False)["complete"], "REVIEW_INCOMPLETE", "Every configured review step must be completed", 409)
 
 
+
+def next_review_audience(db, workspace):
+    """Return identities that can take the current review seat.
+
+    This delegates eligibility to ``decision_access``, the same route, delegation,
+    independence, and self-approval check used by the approval command.
+    """
+    if workspace.status != "submitted" or workspace.archived_at is not None:
+        return set()
+    progress_value = progress(db, workspace)
+    pending = progress_value.get("pending_step")
+    if pending is None:
+        return set()
+    roles = department_roles(db, workspace.department_id)
+    held_roles = department_roles(db, workspace.department_id, effective=False)
+    candidates = [identity_id for identity_id, held in roles.items()
+                  if held.intersection(REVIEW_ROLES)]
+    if not candidates:
+        return set()
+    department = db.get(m.Department, workspace.department_id)
+    from apps.api.errors import Problem
+    try:
+        if workspace.review_snapshot:
+            assert_route_current(db, workspace)
+        contributor_keys = contributors(db, workspace)
+        used = validate_existing(db, workspace, contributors_keys=contributor_keys) if workspace.review_snapshot else set()
+    except Problem:
+        return set()
+    # A submitter never receives a review-seat notice for this rota.  The worker
+    # drops only the actor that queued a notice, which is insufficient when a
+    # later step is opened by a different approver.  Compare person keys so a
+    # second sign-in cannot receive the submitter's notice either.  This is an
+    # audience rule, so a self-approval grant may still be enforced by the
+    # approval command when someone is acting on a rota they submitted.
+    submitter_keys = {person_key(db, identity_id) for identity_id in db.scalars(
+        _submission_events(workspace).with_only_columns(m.AuditEvent.actor_id).distinct()) if identity_id}
+    shared_permissions = independence.active_permissions(db, workspace.department_id)
+    swap = db.scalar(select(m.SwapRequest).where(m.SwapRequest.workspace_id == workspace.id))
+    swap_keys = ({person_key(db, swap.proposer_id), person_key(db, swap.recipient_id),
+                  'person:' + swap.proposer_person_id, 'person:' + swap.recipient_person_id}
+                 if swap else set())
+    delegations = tuple(db.scalars(select(m.ReviewDelegation).where(
+        m.ReviewDelegation.department_id == workspace.department_id,
+        m.ReviewDelegation.route_id == workspace.review_snapshot['route_id'],
+        m.ReviewDelegation.step_key == pending['key'],
+        m.ReviewDelegation.delegate_id.in_(candidates),
+        m.ReviewDelegation.revoked.is_(False)))) if workspace.review_snapshot else ()
+    identities = {identity.id: identity for identity in db.scalars(
+        select(m.Identity).where(m.Identity.id.in_(candidates), m.Identity.disabled.is_(False)))}
+    audience = set()
+    for identity_id in candidates:
+        if person_key(db, identity_id) in submitter_keys:
+            continue
+        identity = identities.get(identity_id)
+        if identity is None:
+            continue
+        actor = Actor(identity.id, workspace.department_id, department.organisation_id,
+                      identity.display_name, roles.get(identity.id, frozenset()), identity.person_id, "worker")
+        context = {'contributors': contributor_keys, 'used': used, 'route_checked': True,
+                   'held': held_roles.get(identity.id, frozenset()), 'permissions': shared_permissions,
+                   'swap_keys': swap_keys, 'delegations': delegations}
+        if decision_access(db, actor, workspace, progress_value, context=context).get("can_decide"):
+            audience.add(identity_id)
+    return audience
+
+
+
 def decision_access(db, actor, workspace, progress, *, context=None):
     """Read the same current route, seats, independence and delegation facts enforced by approve_step."""
     from apps.api.errors import Problem

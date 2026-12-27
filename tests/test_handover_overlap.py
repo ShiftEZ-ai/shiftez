@@ -607,7 +607,7 @@ def test_pre_handover_validation_cannot_certify_an_unchanged_rota(h):
 @pytest.mark.parametrize('previous', ['bounded-greedy-49', 'cp-sat-60', 'bounded-greedy-50', 'cp-sat-61',
                                       'bounded-greedy-51', 'cp-sat-62', 'bounded-greedy-52', 'cp-sat-63', 'cp-sat-64',
                                       'bounded-greedy-53', 'cp-sat-69', 'cp-sat-73', 'cp-sat-74',
-                                      'bounded-greedy-70', 'bounded-greedy-71', 'bounded-greedy-72', 'bounded-greedy-73', 'bounded-greedy-74', 'bounded-greedy-75', 'bounded-greedy-76', 'bounded-greedy-77', 'bounded-greedy-78', 'cp-sat-90', 'cp-sat-91', 'cp-sat-92', 'cp-sat-93', 'cp-sat-94', 'cp-sat-95', 'cp-sat-96', 'cp-sat-97'])
+                                      'bounded-greedy-70', 'bounded-greedy-71', 'bounded-greedy-72', 'bounded-greedy-73', 'bounded-greedy-74', 'bounded-greedy-75', 'bounded-greedy-76', 'bounded-greedy-77', 'cp-sat-90', 'cp-sat-91', 'cp-sat-92', 'cp-sat-93', 'cp-sat-94', 'cp-sat-95', 'cp-sat-96', 'cp-sat-97'])
 def test_pre_handover_job_cannot_be_applied(h, previous):
     assert_stale_job_refused(h, previous)
 

@@ -1717,9 +1717,9 @@ def _continuity_history(db, workspace, department_ids, lo, zone, current, memo):
         (row.get('series_snapshot') or {}).get('definition', {}).get(key)
         for row in held for key in ('usual_assignees_fixed', 'close_when_all_usual_unavailable'))}
     from types import SimpleNamespace
+    publication_ids = [p.id for p in publications if p.workspace_id in frozen_ids]
     evidence = dict(db.execute(select(m.Publication.workspace_id, m.Publication.snapshot['shifts']).where(
-        m.Publication.workspace_id.in_([p.workspace_id for p in publications if p.workspace_id in frozen_ids]))).all()) \
-        if frozen_ids else {}
+        m.Publication.id.in_(publication_ids))).all()) if publication_ids else {}
     history = sorted((row for wid, held in by_workspace.items()
                       for row in (frozen_series_states(held, SimpleNamespace(snapshot={'shifts': evidence.get(wid) or []}))
                                   if wid in frozen_ids else held)),

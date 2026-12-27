@@ -460,16 +460,14 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
     // checking leaves the current session alone and lets the normal retry path report the connection problem.
     if(path==='/api/pulse'&&response.status===403&&!replayed&&!onSession&&!signingOut){
       try {
-        const checked=await probeSession<Record<string,unknown>>(options.signal);
+        const checked=await probeSession<Record<string,unknown>>(options.signal ?? undefined);
         if(checked.id){sessionBinding={id:checked.id,csrf:csrf()};}
-        signedInAs=accountOf(checked.account as Me);
+        signedInAs=accountOf(checked.account as unknown as Me);
         return {__account_refresh:checked.account,...checked.account} as T;
       } catch (probeError) {
-        if(probeError instanceof ApiError&&(probeError.status===401||probeError.status===403)) {
-          // /api/me has already emitted the session-expired event for a refused account read.
-          throw probeError;
-        }
-        // Do not turn an unavailable account check into a sign-out.  The original pulse refusal is retained below.
+        // A refused account read has already emitted session-expired. Network and server failures must reach the
+        // caller's ordinary offline/retry path, and must never fall through as a pulse-driven sign-out.
+        throw probeError;
       }
     }
     recordError(`${options.method||'GET'} ${path.split('?')[0]} · ${response.status} ${error.code}`,'network');

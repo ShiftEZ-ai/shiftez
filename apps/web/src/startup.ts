@@ -38,7 +38,8 @@ if (!/^\/(?:invite|reset)\//.test(location.pathname)) {
   if (signedIn) {
     try {
       const known = JSON.parse(localStorage.getItem('rota.first-reads') || 'null');
-      knownBillingOnly = Array.isArray(known?.account?.[2]) && known.account[2].length === 1 && known.account[2][0] === 'billing';
+      const accountTuple = typeof known?.account === 'string' ? JSON.parse(known.account) : known?.account;
+      knownBillingOnly = Array.isArray(accountTuple?.[2]) && accountTuple[2].length === 1 && accountTuple[2][0] === 'billing';
     } catch { /* storage is optional */ }
   }
   const baseline = signedIn ? knownBillingOnly ? Promise.resolve(null) : ask('/api/pulse') : ask('/auth/config');

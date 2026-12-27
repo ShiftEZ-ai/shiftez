@@ -9,6 +9,8 @@ type Kid=Node|string|number|null|undefined|false|Kid[];
 type View='grid'|'staff'|'cover';
 interface State{view:View;span:'week'|'month';group:string;people:string;names:'full'|'short'|'last';colour:'service'|'duty';max:number;sort:'name'|'hours';quick:string;q:string;on:Record<string,string[]>}
 
+/** The whole program: its page is asked for only when it runs, so the module loads without one (not indented, one function is the file). */
+function page():void{
 const D=JSON.parse(document.getElementById('page-data')!.textContent!) as PageData;
 const root=document.documentElement,SVG='http://www.w3.org/2000/svg';
 const $=<T extends HTMLElement=HTMLElement>(s:string)=>document.querySelector<T>(s)!;
@@ -297,3 +299,5 @@ addEventListener('beforeprint',()=>{hideTip();if(main.querySelector('.sheet'))re
   main.replaceChildren(el('table',{class:'sheet',role:'presentation'},el('thead',{},el('tr',{},el('td',{},el('div',{class:'top'},el('b',{},whose()),el('span',{},title.textContent),state()),left(),head))),el('tbody',{},el('tr',{},el('td',{},body)),el('tr',{},el('td',{},foot)))));
   addEventListener('afterprint',()=>{main.replaceChildren(...was);main.after(foot);},{once:true});});
 phone.addEventListener('change',draw);draw();
+}
+if(typeof document!=='undefined')page();

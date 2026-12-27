@@ -10,6 +10,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import checkouts, payment_providers
 from apps.worker import main as worker
+from .api_command_cases import DATA_KEY_ATTR
 from .test_billing_invoices import REASON, account, run_worker, set_up
 from .test_billing_plans import SELLER, choose, save_plan
 from .test_organisation_isolation import tenants  # noqa: F401 (two organisations on SQLite and PostgreSQL)
@@ -49,8 +50,8 @@ class FakeMoyasar:
 def provider(h, monkeypatch):
     fake = FakeMoyasar()
     monkeypatch.setattr(payment_providers.httpx, "request", fake.request)
-    object.__setattr__(h.settings, "fmuc_data_key", "17" * 32)
-    monkeypatch.setenv("FMUC_DATA_KEY", "17" * 32)
+    object.__setattr__(h.settings, DATA_KEY_ATTR, "17" * 32)
+    monkeypatch.setenv("ROTA_DATA_KEY", "17" * 32)
     return fake
 
 
@@ -186,7 +187,7 @@ def test_the_key_is_stored_encrypted_and_never_shown(h, provider):
 def test_a_key_needs_the_servers_data_key_and_the_right_shape(h, provider):
     connect(h, status=422, secret_key="pk_test_publishable")
     assert connect(h, status=422, secret_key=None)["error"]["code"] == "PAYMENT_PROVIDER_KEY"
-    object.__setattr__(h.settings, "fmuc_data_key", "")
+    object.__setattr__(h.settings, DATA_KEY_ATTR, "")
     assert connect(h, status=409)["error"]["code"] == "INTEGRATION_KEY_MISSING"
 
 
@@ -248,8 +249,8 @@ def test_a_card_payment_is_in_the_audit_log_without_its_amount(h, provider):
 def test_a_key_that_can_no_longer_be_read_is_said_so(h, provider, monkeypatch):
     owing(h)
     connect(h)
-    monkeypatch.setenv("FMUC_DATA_KEY", "18" * 32)
-    object.__setattr__(h.settings, "fmuc_data_key", "18" * 32)
+    monkeypatch.setenv("ROTA_DATA_KEY", "18" * 32)
+    object.__setattr__(h.settings, DATA_KEY_ATTR, "18" * 32)
     assert open_page(h, 409)["error"]["code"] == "PAYMENT_PROVIDER_KEY"
 
 

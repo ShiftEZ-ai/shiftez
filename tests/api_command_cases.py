@@ -462,7 +462,7 @@ def _(h, kind):
 
 @case('billing.provider.save')
 def _(h, kind):
-    object.__setattr__(h.settings, 'fmuc_data_key', '17' * 32)
+    object.__setattr__(h.settings, DATA_KEY_ATTR, '17' * 32)
     value = {'provider': 'moyasar', 'secret_key': 'sk_test_synthetic', 'enabled': True, 'reason': REASON}
     saved = h.command('operator', kind, value)['record']
     return Change('operator', {**value, 'enabled': False}, bare(saved['revision']))

@@ -95,7 +95,7 @@ def _(h, method, path):
     from .test_billing_invoices import set_up
     from .test_billing_online_payment import connect
     from .test_billing_plans import choose, save_plan
-    object.__setattr__(h.settings, 'fmuc_data_key', '17' * 32)
+    object.__setattr__(h.settings, DATA_KEY_ATTR, '17' * 32)
     set_up(h)
     choose(h, save_plan(h))
     connect(h)

@@ -15,7 +15,7 @@ from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.auth import require_permission
-from apps.api.data_crypto import decrypt_secret, encrypt_secret
+from apps.api.data_crypto import configured_data_key, decrypt_secret, encrypt_secret
 from apps.api.db import bind_organisation, retry_write, transaction
 from apps.api.errors import Problem, require
 from packages.contracts import schemas as s
@@ -84,8 +84,8 @@ def save_provider(db, actor, command, settings):
     require((row.revision if row is not None else None) == command.expected_revision, 'STALE_REVISION',
             'Another session changed these settings; reload and try again', 409)
     if value.secret_key:
-        require(bool(settings.fmuc_data_key), 'INTEGRATION_KEY_MISSING',
-                'The server needs FMUC_DATA_KEY before it can store a key', 409)
+        require(configured_data_key(settings) is not None, 'INTEGRATION_KEY_MISSING',
+                'The server needs ROTA_DATA_KEY before it can store a key', 409)
     require(value.secret_key or row is not None and row.provider == value.provider, 'PAYMENT_PROVIDER_KEY',
             "Enter the provider's secret key", 422)
     live = value.secret_key.startswith('sk_live_') if value.secret_key else row.live

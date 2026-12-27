@@ -17,6 +17,7 @@ from sqlalchemy import func, select
 
 from apps.api import models as m
 from apps.api.auth import require_permission
+from apps.api.data_crypto import configured_data_key
 from apps.api.errors import require
 from packages.contracts import schemas as s
 from .billing import _count, _subscription, period
@@ -246,7 +247,7 @@ def settings_view(db, actor, settings):
     require_permission(actor, 'billing.plans')
     row = _settings(db)
     return {'settings': _values(row, s.InvoiceSettings) if row is not None else None,
-            'provider': provider_view(db), 'key_storage': bool(settings.fmuc_data_key),
+            'provider': provider_view(db), 'key_storage': configured_data_key(settings) is not None,
             'test_keys': is_test_deployment(settings)}
 
 

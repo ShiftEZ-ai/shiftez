@@ -14966,6 +14966,10 @@ async function onPulse(given?:Row){
     // pulse cycle before its non-pulse fields are interpreted.
     const refreshed=(pulse as Row).__account_refresh as Me|undefined;
     if(refreshed){
+      // The probe has already reconciled the account. Do not let a pulse or reconnect queued while it was in flight
+      // immediately start another probe. The normal timer remains the only next check when roles are unchanged.
+      pulseOwed=false;burst=null;reconnectQueued=false;
+      if(burstTimer){window.clearTimeout(burstTimer);burstTimer=0;}
       followAccess(refreshed);
       return;
     }

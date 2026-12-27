@@ -1,5 +1,6 @@
 """Bulk reverses preserve the shared Developer permission and credential-recovery boundary."""
 from dataclasses import replace
+from datetime import date
 
 import pytest
 from sqlalchemy import select
@@ -11,6 +12,7 @@ from .governance_support import identity
 from .test_accounts import (BOTH_DATABASES, PASSWORD, accepted, anonymous, invite, outcome, race_link_acceptance, send,
                             sign_in, token_of, users_file, with_users_file)
 from .test_developer_permissions import DEVELOPER_GRANTED
+from .test_organisation_isolation import create_sibling_department
 
 
 REASON = {"reason": "Synthetic explicit-role restore after the dev merge"}
@@ -36,6 +38,18 @@ def test_bulk_installation_admin_cannot_grant_after_revoking_own_access(h):
     with transaction(h.app.state.engine) as db:
         bindings = list(db.scalars(select(m.RoleBinding).where(m.RoleBinding.role == role)))
         assert [(b.id, b.identity_id, b.revoked) for b in bindings] == [(first['id'], admin, False)]
+
+
+@pytest.mark.parametrize('role', [s.INSTALLATION_ADMIN_ROLE, s.BILLING_ROLE])
+def test_bulk_installation_admin_of_another_department_grants_like_a_single_command(h, role):
+    sibling = create_sibling_department(h)['id']
+    identity(h, 'two_departments', ['staff'])
+    h.client('two_departments')  # signed in here before holding a role in both departments
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.RoleBinding(identity_id=h.seed['identities']['two_departments'], department_id=sibling,
+                             role=s.INSTALLATION_ADMIN_ROLE, starts_on=date(2020, 1, 1)))
+    h.command('two_departments', 'bulk.apply', {'items': [{'item_kind': 'role.grant', 'payload': {
+        'identity_id': h.seed['identities']['staff'], 'role': role, 'starts_on': '2020-01-01', **REASON}}], **REASON})
 
 
 def test_bulk_developer_cannot_grant_installation_admin_after_revoking_own_access(h):

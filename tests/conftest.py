@@ -76,6 +76,20 @@ LISTED_PASSWORD = "synthetic straße password 45!"
 ROLES = ("admin", "coordinator", "approver", "credentialer", "staff", "operator", "auditor")
 
 
+@pytest.fixture(scope="module")
+def _reusable_live_server(tmp_path_factory):
+    """Share the browser listener fixture with modules that import ``live_server``.
+
+    ``live_server`` is defined in ``test_browser.py`` and imported by most browser modules. Pytest registers that
+    imported fixture in each consumer module, while dependencies are resolved from the consumer's fixture namespace.
+    Keeping the reusable listener here makes its dependency available for every consumer without requiring each test
+    module to import a private helper fixture.
+    """
+    from tests.test_browser import _reusable_live_server_impl
+
+    yield from _reusable_live_server_impl(tmp_path_factory)
+
+
 @pytest.fixture
 def overtime_line_limit_writes(monkeypatch):
     """The writer-activation stage: per-line overtime limits and converted pins may be written.
@@ -854,6 +868,7 @@ def postgres_template(postgres_worker_url):
             engine=make_engine(scoped_url)
             try:
                 with transaction(engine,write=True) as db:seed=seed_demo(db,{role:TEST_PASSWORD for role in ROLES})
+                _reset_postgres_planner_stats(engine, reset_cumulative=False)
             finally:
                 engine.dispose()
         yield scoped_url,seed
@@ -942,9 +957,41 @@ def _postgres_table_names(db):
         "ORDER BY tablename")).all())
 
 
-def _reset_postgres_database(url, seed):
-    """Empty a migrated fixture, reset every identity sequence, and reseed its synthetic baseline."""
+def _reset_postgres_planner_stats(engine, *, reset_cumulative=True):
+    """Refresh/clear planner statistics on seeded or previously analyzed tables so reused DBs
+    never inherit stale pg_statistic histograms or accumulated autovacuum counters."""
     from sqlalchemy import text
+    with engine.connect().execution_options(isolation_level='AUTOCOMMIT') as db:
+        # PostgreSQL ANALYZE skips updating pg_statistic on empty tables, leaving stale column
+        # histograms from prior tests behind TRUNCATE; clear empty tables' pg_statistic rows explicitly.
+        if db.scalar(text(
+                "SELECT has_table_privilege(current_user, 'pg_catalog.pg_statistic', 'DELETE')")):
+            db.execute(text(
+                "DELETE FROM pg_catalog.pg_statistic WHERE starelid IN ("
+                "SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+                "WHERE n.nspname=current_schema() AND c.relkind IN ('r','p') "
+                "AND c.relname <> 'alembic_version' AND pg_relation_size(c.oid) = 0)"))
+        dirty = tuple(db.scalars(text(
+            "SELECT quote_ident(n.nspname)||'.'||quote_ident(c.relname) "
+            "FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+            "WHERE n.nspname=current_schema() AND c.relkind IN ('r','p') "
+            "AND c.relname <> 'alembic_version' "
+            "AND (EXISTS (SELECT 1 FROM pg_statistic st WHERE st.starelid=c.oid) "
+            "OR c.relpages > 0 OR c.reltuples > 0 OR pg_relation_size(c.oid) > 0) "
+            "ORDER BY c.relname")).all())
+        if dirty:
+            db.execute(text('ANALYZE ' + ', '.join(dirty)))
+        if reset_cumulative and db.scalar(text(
+                "SELECT has_function_privilege(current_user, 'pg_catalog.pg_stat_reset()', 'EXECUTE')")):
+            db.execute(text('SELECT pg_stat_force_next_flush()'))
+            db.execute(text('SELECT pg_stat_reset()'))
+
+
+def _reset_postgres_database(url, seed):
+    """Empty a migrated fixture, reset every identity sequence, reseed its synthetic baseline, and reset planner stats."""
+    from sqlalchemy import text
+    if make_engine is None or transaction is None:
+        _load_integration_dependencies()
     engine = make_engine(url)
     try:
         with engine.begin() as db:
@@ -952,7 +999,9 @@ def _reset_postgres_database(url, seed):
             if tables:
                 db.execute(text('TRUNCATE TABLE ' + ', '.join(tables) + ' RESTART IDENTITY CASCADE'))
         with transaction(engine, write=True) as db:
-            return seed_demo(db, {role: TEST_PASSWORD for role in ROLES})
+            reseeded = seed_demo(db, {role: TEST_PASSWORD for role in ROLES})
+        _reset_postgres_planner_stats(engine)
+        return reseeded
     finally:
         engine.dispose()
         _clear_postgres_process_caches()
@@ -985,6 +1034,8 @@ class _PostgresFastDatabase:
         engine = None
         try:
             try:
+                if make_engine is None:
+                    _load_integration_dependencies()
                 if self._first:
                     self._first = False
                     engine = make_engine(self.url)

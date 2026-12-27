@@ -127,7 +127,7 @@
 .wr-marks{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:var(--space-2);max-width:46%;margin-inline-start:auto}
 .wr-marks button.rc-overlap{min-height:24px}
 .wr-reach{display:inline-flex;align-items:center;gap:var(--space-1);color:var(--muted);font-size:var(--text-xs);font-variant-numeric:tabular-nums}
-.wr-no{min-width:18px;color:var(--muted);font-size:var(--text-xs);text-align:end;font-variant-numeric:tabular-nums}
+.wr-no{flex:none;min-width:18px;color:var(--muted);font-size:var(--text-xs);text-align:end;font-variant-numeric:tabular-nums}
 .wr-wins{display:inline-flex;align-items:center;gap:var(--space-1);height:22px;padding:0 var(--space-2);border-radius:var(--radius-full);background:var(--accent-soft);color:var(--accent-text);font-size:var(--text-xs);font-weight:600}
 .wr-week-on{display:block;color:var(--muted);font-weight:450}
 .wr-also-head{margin:var(--space-2) 0 calc(-1 * var(--space-2));font-size:inherit;color:var(--ink-2)}
@@ -153,15 +153,17 @@
 }
 /* Beside an open panel a line is two rows: its number and its people, then its dates and its marks. */
 @container wr-main (max-width:860px){
-.wr-card{position:relative;row-gap:var(--space-0-5)}
+.wr-card{row-gap:var(--space-0-5)}
 .wr-says{display:contents}
-.wr-who{flex:1 1 120px;min-width:0;padding-inline-end:var(--space-6)}
+.wr-who{flex:1 1 120px;min-width:0}
 .wr-who:not(:has(>.pill-list~*))>.pill-list>.pill-item>:is(.rp,.tag-chip){max-width:100%}
 .wr-card:has(>.wr-says>small)::before{content:'';flex:0 0 100%;order:1}
-.wr-says>small,.wr-marks,.wr-said{order:2}
+.wr-says>small,.wr-marks{order:2}
+.wr-no{order:3}  /* the last on a line of one row; with dates it closes the first */
+.wr-card:has(>.wr-says>small)>.wr-no{order:0}
+.wr-said{order:4}
 .wr-says>small{padding-inline-start:var(--space-0-5)}
-.wr-marks{max-width:100%}
-.wr-no{position:absolute;inset-block-start:var(--space-2);inset-inline-end:var(--space-3)}
+.wr-marks{max-width:calc(100% - var(--space-10))}  /* the number beside them stays on their row */
 }
 /* A narrow page: the tools go under the name, and a line's marks under what it says. */
 @container wr-main (max-width:560px){

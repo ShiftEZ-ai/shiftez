@@ -34,7 +34,7 @@ const ROTA_COORDINATOR = 'the Rota Coordinator';
 /** The one sentence: "Only the Rota Coordinator can <action>." */
 export const onlyRotaCoordinator = (action: RotaCoordinatorAction) => `Only ${ROTA_COORDINATOR} can ${ROTA_COORDINATOR_ACTIONS[action]}.`;
 
-const safetyProtection = 'Rota adjustments may only tighten protection. Reducing mandatory department protection needs independent approval.';
+const safetyProtection = 'A rota may only make it stricter; weakening it needs an independent approval.';
 
 /** What a maximum of 0 says in place of a number. */
 export const ZERO_MAX_LABEL = 'Not allowed';

@@ -89,8 +89,10 @@ def test_a_page_opened_again_is_drawn_from_what_was_read_while_the_server_is_ask
 
 
 @pytest.mark.wall_benchmark
-def test_a_page_opened_again_is_drawn_within_its_budget(browser, live_server, h, department):
+@pytest.mark.both_looks
+def test_a_page_opened_again_is_drawn_within_its_budget(browser, live_server, h, department, record_property):
     for hash, ms in reopened_while_held(browser, live_server, department):
+        record_property(hash.split('?')[0].strip('#') + '_ms', round(ms))
         assert ms <= RE_OPEN_MS, (hash, round(ms), RE_OPEN_MS)
 
 
@@ -118,12 +120,14 @@ def test_a_change_made_elsewhere_reaches_a_page_opened_again(browser, live_serve
 
 
 @pytest.mark.wall_benchmark
-def test_the_december_sized_planner_is_usable_within_its_budget_on_first_open(browser, live_server, h, department):
+@pytest.mark.both_looks
+def test_the_december_sized_planner_is_usable_within_its_budget_on_first_open(browser, live_server, h, department, record_property):
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'home')
         ms = timed_open(page, f"#schedule/week/2026-10-11?edit={department['id']}", 'schedule', '#schedule-view:not([data-reading]) [data-session]')
         print('PLANNER_FIRST_MS', round(ms))
+        record_property('first_open_ms', round(ms))
         assert ms <= PLANNER_FIRST_MS, (round(ms), PLANNER_FIRST_MS)
     finally:
         context.close()

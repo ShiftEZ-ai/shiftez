@@ -165,8 +165,12 @@ def test_the_row_under_the_pointer_stays_when_the_rule_marks_arrive(browser, liv
         page.reload()  # choosing the view was a first hover too
         page.wait_for_function(f"n => document.querySelectorAll('{GRID}>.person-group').length >= n", arg=MANY, timeout=PAGE_LOAD_MS)
         settled(page)
-        page.locator(f'{GRID}>.person-group').last.scroll_into_view_if_needed()
+        # Far rows take their height as they come into view and push the end down again: scroll until it stands still there.
+        page.wait_for_function('''g => {const last = [...document.querySelectorAll(g + '>.person-group')].at(-1), was = window.lastTop;
+          last.scrollIntoView({block: 'nearest', behavior: 'instant'}); const at = last.getBoundingClientRect(); window.lastTop = at.top;
+          return at.top === was && at.bottom <= innerHeight;}''', arg=GRID)
         row = page.locator(f'{GRID}>.person-group').nth(-4).locator('.pg-name')
+        expect(row).to_be_in_viewport(ratio=1)
         top = 'n => n.getBoundingClientRect().top'
         before, box = row.evaluate(top), row.bounding_box()
         assert not page.locator('.rk-mark').count()

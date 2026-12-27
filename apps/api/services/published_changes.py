@@ -1219,7 +1219,8 @@ def on_reviewed(db, actor, workspace, reason):
                 m.Outbox.state.in_(("queued", "retry", "available_in_app")),
                 m.Outbox.payload["step_key"].as_string() == pending['key'],
                 m.Outbox.payload["content_revision"].as_integer() == workspace.content_revision,
-                m.Outbox.payload["decision_count"].as_integer() == len(decisions)))
+                or_(m.Outbox.payload["decision_count"].as_integer().is_(None),
+                    m.Outbox.payload["decision_count"].as_integer() == len(decisions))))
             if active is not None:
                 return
             # A different step, or a newly restored/resubmitted review, replaces

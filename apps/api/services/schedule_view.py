@@ -39,7 +39,7 @@ _schedule_etags: OrderedDict = OrderedDict()
 _operational_cache: OrderedDict = OrderedDict()
 _SCHEDULE_CACHE_LOCK = Lock()
 _DAYS_ETAG_VERSION = "days-v6"  # v6: a published day says who is away since
-_SESSIONS_ETAG_VERSION = "v7"  # v7: every finding carries its finding_key
+_SESSIONS_ETAG_VERSION = "v8"  # v8: every place says its role on the duty
 
 
 def _sessions_representation(planner: bool) -> str:

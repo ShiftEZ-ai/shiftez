@@ -3249,7 +3249,7 @@ def create_app(settings: Settings | None = None, engine=None):
             require_role(actor, 'coordinator', 'approver', 'programme_lead', 'auditor')
             workspace = scoped(db, m.Workspace, workspace_id, actor, options=(
                 defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
-            tag = revision_etag("workspace-part", fast_etag(db, actor, workspace), query.model_dump(mode="json"))
+            tag = revision_etag("workspace-part-2", fast_etag(db, actor, workspace), query.model_dump(mode="json"))
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 return cached

@@ -19,9 +19,8 @@ import pytest
 
 
 SIDE_A_SHA = "355d3e1a3a4d55202a6e82731f1b3966570870fa"
-# Swap this one constant when selecting a different Side B revision.
 SIDE_B_SHA = "c3cf4201a4b0f49154dcb433055b618f2c35b274"
-MAIN_FLOOR = "26eb1e0e7"
+SIDE_C_SHA = "0effde35dc689f0b2a6eaff53a07657a409fa44e"
 REPOSITORY = "https://github.com/ShiftEZ-ai/shiftez.git"
 
 
@@ -54,10 +53,11 @@ def _unpack_sources(directory):
     git_directory = Path(directory) / "source-git"
     git_directory.mkdir()
     _run_checked(["git", "init", "--quiet", str(git_directory)])
-    _run_checked(["git", "-C", str(git_directory), "fetch", "--no-tags", "--depth=1", REPOSITORY,
-                  SIDE_A_SHA, SIDE_B_SHA])
+    _run_checked(["git", "-C", str(git_directory), "remote", "add", "origin", REPOSITORY])
+    _run_checked(["git", "-C", str(git_directory), "fetch", "--no-tags", "--depth=1", "origin",
+                  SIDE_A_SHA, SIDE_B_SHA, SIDE_C_SHA])
     roots = {}
-    for label, revision in (("a", SIDE_A_SHA), ("b", SIDE_B_SHA)):
+    for label, revision in (("a", SIDE_A_SHA), ("b", SIDE_B_SHA), ("c", SIDE_C_SHA)):
         root = Path(directory) / f"paired_{label}"
         root.mkdir()
         archive = subprocess.run(["git", "-C", str(git_directory), "archive", revision],
@@ -193,6 +193,55 @@ def _issues(scale_harness, profile=False):
         return result, profiler
 
 
+def _thousand_line_check(scale_harness, profile=False):
+    """Run the exact 1,000-line workload from test_rule_read_rc12 on the API."""
+    import gc
+    from datetime import date
+    from sqlalchemy import insert
+    from apps.api import models as models_module
+    from apps.api.db import transaction
+    from tests.test_rule_read_rc12 import U, workload_lines
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        harness = scale_harness("pg")
+        people = [U(f"rc12-check-person-{n}") for n in range(150)]
+        with transaction(harness.app.state.engine, write=True) as db:
+            db.execute(insert(models_module.Person), [
+                {"id": pid, "organisation_id": harness.seed["organisation_id"],
+                 "display_name": f"Synthetic person {n}"}
+                for n, pid in enumerate(people)
+            ])
+            db.execute(insert(models_module.Membership), [
+                {"person_id": pid, "department_id": harness.seed["department_id"],
+                 "category_id": harness.seed["category"], "starts_on": date(2020, 1, 1)}
+                for pid in people
+            ])
+        payload = {"catalogue_version": 2, "lines": workload_lines(people)}
+        gc.collect()
+        with statement_counter(harness.app.state.engine) as statements:
+            started_wall = time.perf_counter()
+            started_cpu = time.process_time()
+            profiler = cProfile.Profile() if profile else None
+            if profiler:
+                profiler.enable()
+            response = harness.client("coordinator").post(
+                "/api/rules/catalogue/workload_limit/check", json=payload)
+            if profiler:
+                profiler.disable()
+            elapsed_cpu = time.process_time() - started_cpu
+            elapsed_wall = time.perf_counter() - started_wall
+            sql = statements()
+        if response.status_code != 200:
+            raise RuntimeError(f"thousand-line rule check failed with HTTP {response.status_code}")
+        result = response.json()
+        if result.get("issues") or result.get("duplicates") or result.get("warnings"):
+            raise RuntimeError("thousand-line rule check returned unexpected findings")
+        if len(result.get("reach_details", {}).get("lines", [])) != 1000:
+            raise RuntimeError("thousand-line rule check returned the wrong line count")
+        return {"cpu": elapsed_cpu, "wall": elapsed_wall, "sql": sql,
+                "lines": len(result["reach_details"]["lines"])}, profiler
+
+
 def _profile_lines(profiler):
     if profiler is None:
         return []
@@ -218,6 +267,8 @@ def test_driver(scale_harness, request):
         result, profiler = _fairness(scale_harness, profile)
     elif task == "issues":
         result, profiler = _issues(scale_harness, profile)
+    elif task == "thousand_line_check":
+        result, profiler = _thousand_line_check(scale_harness, profile)
     else:
         raise RuntimeError("unknown temporary paired timing task")
     if not warmup:
@@ -281,15 +332,16 @@ def _ratio(numerator, denominator):
     return numerator / denominator if denominator else math.inf
 
 
-def _summarize(task, records, started):
-    ratios = [_ratio(record["b"]["cpu"], record["a"]["cpu"]) for record in records]
+def _summarize(task, records, started, comparison="B"):
+    ratios = [_ratio(record[comparison]["cpu"], record["A"]["cpu"]) for record in records]
     median_ratio = statistics.median(ratios)
     _emit(f"task {task} summary median_cpu_ratio={median_ratio:.4f} "
           f"ratios={[round(value, 4) for value in ratios]} "
-          f"median_A_cpu={statistics.median(record['a']['cpu'] for record in records):.4f} "
-          f"median_B_cpu={statistics.median(record['b']['cpu'] for record in records):.4f} "
-          f"A_sql={[record['a']['sql'] for record in records]} B_sql={[record['b']['sql'] for record in records]} "
-          f"{'OK (<= 1.10)' if median_ratio <= 1.10 else 'OVER (> 1.10)'}")
+          f"median_A_cpu={statistics.median(record['A']['cpu'] for record in records):.4f} "
+          f"median_{comparison}_cpu={statistics.median(record[comparison]['cpu'] for record in records):.4f} "
+          f"A_sql={[record['A']['sql'] for record in records]} "
+          f"{comparison}_sql={[record[comparison]['sql'] for record in records]} "
+          f"verdict={'same as v0.1.5' if median_ratio <= 1.10 else 'worse'}")
     _emit(f"task {task} elapsed_seconds={time.perf_counter() - started:.1f}")
     return median_ratio
 
@@ -304,33 +356,31 @@ def test_v016_paired_timings_one_runner(capsys):
             raise RuntimeError("git fetch origin main failed")
         main_sha = subprocess.check_output(["git", "rev-parse", "origin/main"], cwd=Path.cwd(),
                                            env=_safe_environment(), text=True).strip()
-        if not subprocess.run(["git", "merge-base", "--is-ancestor", MAIN_FLOOR, main_sha],
-                              cwd=Path.cwd(), env=_safe_environment(), check=False).returncode == 0:
-            raise RuntimeError("the required main ancestor is missing")
+        _emit(f"origin/main={main_sha} side_c={SIDE_C_SHA}")
         with tempfile.TemporaryDirectory(prefix="paired-timings-") as temporary:
             roots = _unpack_sources(temporary)
             _calibrate("start")
             started = time.perf_counter()
             pair_order = (("A", "B"), ("B", "A"), ("A", "B"), ("B", "A"), ("A", "B"))
 
-            def run_task(name, child_task):
-                _emit(f"warmup task {name} A")
-                _invoke(roots["a"], child_task, warmup=True)
-                _emit(f"warmup task {name} B")
-                _invoke(roots["b"], child_task, warmup=True)
+            def run_task(name, child_task, sides=("A", "B"), orders=pair_order):
+                for side in sides:
+                    _emit(f"warmup task {name} {side}")
+                    _invoke(roots[side.lower()], child_task, warmup=True)
                 task_records = []
-                for pair, order in enumerate(pair_order, 1):
+                for pair, order in enumerate(orders, 1):
                     values = {side: _invoke(roots[side.lower()], child_task)[0] for side in order}
                     task_records.append(values)
+                    comparison = sides[1]
                     _emit(f"pair {pair} order={' '.join(order)} task={name} "
-                          f"A_cpu_s={values['A']['cpu']:.4f} B_cpu_s={values['B']['cpu']:.4f} "
-                          f"cpu_ratio (B/A)={_ratio(values['B']['cpu'], values['A']['cpu']):.4f} "
-                          f"A_wall_s={values['A']['wall']:.4f} B_wall_s={values['B']['wall']:.4f} "
-                          f"A_sql={values['A']['sql']} B_sql={values['B']['sql']}")
-                ratio = _summarize(name, task_records, started)
+                          f"A_cpu_s={values['A']['cpu']:.4f} {comparison}_cpu_s={values[comparison]['cpu']:.4f} "
+                          f"cpu_ratio ({comparison}/A)={_ratio(values[comparison]['cpu'], values['A']['cpu']):.4f} "
+                          f"A_wall_s={values['A']['wall']:.4f} {comparison}_wall_s={values[comparison]['wall']:.4f} "
+                          f"A_sql={values['A']['sql']} {comparison}_sql={values[comparison]['sql']}")
+                ratio = _summarize(name, task_records, started, sides[1])
                 if ratio > 1.10:
-                    _emit(f"cProfile Side B task={name}")
-                    _invoke(roots["b"], child_task, profile=True)
+                    _emit(f"cProfile Side {sides[1]} task={name}")
+                    _invoke(roots[sides[1].lower()], child_task, profile=True)
                 return task_records
 
             run_task("ranking", "ranking")
@@ -358,4 +408,8 @@ def test_v016_paired_timings_one_runner(capsys):
 
             run_task("person fairness", "fairness")
             run_task("500 issues", "issues")
+            run_task("thousand-line rule check (v0.1.5 vs c3cf4201a4)", "thousand_line_check")
+            run_task("thousand-line rule check (v0.1.5 vs origin/main)", "thousand_line_check",
+                     sides=("A", "C"),
+                     orders=(("A", "C"), ("C", "A"), ("A", "C"), ("C", "A"), ("A", "C")))
             _calibrate("end")

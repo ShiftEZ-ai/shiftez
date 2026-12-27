@@ -3,7 +3,7 @@ name: CI
 on:
   # Never add labeled or unlabeled: any label would then cancel the running checks, and a run that skips ci-gate for an
   # unrelated label would satisfy the required check. The full-ci label is read when the next normal run starts.
-  # A draft gets a small plan, so marking it ready starts a new run.
+  # A draft runs static checks only, so marking it ready starts a new run.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   push:
@@ -117,6 +117,7 @@ jobs:
 
   plan:
     name: Plan
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -169,6 +170,7 @@ jobs:
   # The shards wait for this job and not for the longer Static checks, so they start sooner. ci-gate needs both.
   web-build:
     name: Build web client
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -496,6 +498,7 @@ jobs:
       - name: Verify required checks succeeded
         env:
           EVENT_NAME: ${{ github.event_name }}
+          DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
           STATIC_RESULT: ${{ needs.static.result }}
           WEB_BUILD_RESULT: ${{ needs.web-build.result }}
           PLAN_RESULT: ${{ needs.plan.result }}
@@ -504,6 +507,10 @@ jobs:
           BROWSER_SHARDS: ${{ needs.plan.outputs.browser }}
         run: |
           echo "static=$STATIC_RESULT web-build=$WEB_BUILD_RESULT plan=$PLAN_RESULT tests=$TESTS_RESULT browser=$BROWSER_RESULT"
+          if [[ "$EVENT_NAME" == pull_request && "$DRAFT" == true ]]; then
+            [[ "$STATIC_RESULT" == success && "$WEB_BUILD_RESULT" == skipped && "$PLAN_RESULT" == skipped && "$TESTS_RESULT" == skipped && "$BROWSER_RESULT" == skipped ]]
+            exit 0
+          fi
           [[ "$STATIC_RESULT" == success && "$WEB_BUILD_RESULT" == success && "$PLAN_RESULT" == success && "$TESTS_RESULT" == success ]]
           # Only a pull request may plan no browser tests. Every other event runs the full suite, so an empty plan is a fault.
           if [[ "$EVENT_NAME" == pull_request && "$BROWSER_SHARDS" == '[]' ]]; then

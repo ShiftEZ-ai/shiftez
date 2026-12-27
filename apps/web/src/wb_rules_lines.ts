@@ -131,7 +131,8 @@ export function ruleLines(desk:RulesDesk,r:RuleLines,table:()=>LinesView):OpenLi
         ending(l),
         faulty?r.check(faulty):'',
         fares==='wins'&&asked?el('span',{class:'wr-wins','data-tip':`This number holds for ${asked.name}`},wbIcon('check',12),asked.name):'',
-        lineState(l,r.day)||(show.reach?reachMark(reach):''),proposed||g.length>1?'':el('small',{class:'wr-no','data-tip':`Line ${n+1}, as in messages and links`,'aria-hidden':'true'},String(n+1))),
+        lineState(l,r.day)||(show.reach?reachMark(reach):'')),
+      proposed||g.length>1?'':el('small',{class:'wr-no','data-tip':`Line ${n+1}, as in messages and links`,'aria-hidden':'true'},String(n+1)),
       said?el('small',{class:'wr-said muted',...(facts.length>4?{'data-tip':facts.join(' · ')}:{})},said):'');
     press.addEventListener('click',()=>openOne(g,press));
     // The card opens its line; a tag, a list's +N and a link in it keep their own press.

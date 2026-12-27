@@ -261,7 +261,7 @@ export function replacedWords(e:RuleCatalogueEntry,l:RuleLine,lines:readonly Rul
   return numbersText({numbers} as RuleLine,undefined,appliesWord(e),unit);
 }
 /** What a line's dates do not say (`wholeWords`; `hint`: as a sentence): its maximum holds on some days of a week, month or block
- *  and another line for the same work on the others, so it counts all of it (packages/domain/conditions.py
+ *  and another line for the same work on the others, so it can count all of it (packages/domain/conditions.py
  *  `_lines_count_together`). '' where the dates say everything, and where no other line is certain to be for the same people. */
 export function countsWhole(e:RuleCatalogueEntry,l:RuleLine,lines:readonly RuleLine[],rule:Settings={},hint=false):string{
   if(!l.starts_on&&!l.ends_on||l.numbers?.max?.value==null)return '';

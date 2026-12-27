@@ -74,7 +74,7 @@ def test_a_new_number_says_which_work_it_holds_for(client_modules):
     person, in_a_row, lower, higher, run, kind = said(client_modules, 'ownNumberWords', ['Hours', hours, 'person', 12], ['Days', days, 'person', 4], ['Hours', hours, 'service', 12],
                                             ['Hours', hours, 'service', 48], ['Days', days, 'location', 7], ['Hours', {**MONTH, 'amount': 100}, 'type', 120])
     assert person == ('On these dates, this number holds for all of this person’s work, instead of “Hours”. '
-                      'Counts the whole week, not only these days.')
+                      'Can count all week, not only these.')
     assert in_a_row == 'On these dates, this number holds for all of this person’s work, instead of “Days”.'
     assert lower == 'On these dates, this number holds for work at this clinic. “Hours” still holds for all work together.'
     assert higher == 'On these dates, this number holds for a week with work only at this clinic. Otherwise “Hours” holds for all work together.'

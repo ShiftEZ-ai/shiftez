@@ -114,11 +114,11 @@ def test_replacement_words_follow_only_the_servers_listed_numbers(client_modules
 
 
 @pytest.mark.parametrize('period,said', [
-    ({'kind': 'block', 'starts_on': '2027-06-14', 'ends_on': '2027-06-28'}, 'period'), ({'kind': 'calendar_week'}, 'week'),
-    ({'kind': 'calendar_month'}, 'month'), ({'kind': 'fixed', 'days': 14}, 'period'), ({'kind': 'rolling', 'days': 7}, 'period'), ({'kind': 'day'}, ''),
+    ({'kind': 'block', 'starts_on': '2027-06-14', 'ends_on': '2027-06-28'}, 'days'), ({'kind': 'calendar_week'}, 'week'),
+    ({'kind': 'calendar_month'}, 'month'), ({'kind': 'fixed', 'days': 14}, 'days'), ({'kind': 'rolling', 'days': 7}, 'days'), ({'kind': 'day'}, ''),
 ], ids=lambda value: value['kind'] if isinstance(value, dict) else '')
-def test_a_number_with_dates_says_that_it_counts_the_whole_period(client_modules, period, said):
-    """Three duties from Thursday to Saturday in place of everyone's five count all work of the week, month or block. The dates'
+def test_a_number_with_dates_says_that_it_can_count_the_whole_period(client_modules, period, said):
+    """Three duties from Thursday to Saturday in place of everyone's five can count all work of the week, month or block. The dates'
     tip says so, and the hint under the date fields. Not where the dates say everything: nobody else's number holds on the other days."""
     dates = {'starts_on': '2027-06-17', 'ends_on': '2027-06-20'}
     everyone, own = {**_maximum(5), 'period': period}, {**_maximum(3, who=_person()), 'period': period}
@@ -132,7 +132,7 @@ def test_a_number_with_dates_says_that_it_counts_the_whole_period(client_modules
         silent += [[everyone, {**own, **dates, 'period': {**period, **dates}}], [everyone, {**own, 'starts_on': '2027-06-01'}]]
     words = _evaluate(client_modules,
         "p.map(lines=>[false,true].map(hint=>m.countsWhole(g.RULE_CATALOGUE_V2.find(e=>e.id==='workload_limit'),lines[lines.length-1],lines,{},hint)))", [*whole, *silent])
-    shown = [f'Counts the whole {said}', f'Counts the whole {said}, not only these days.'] if said else ['', '']
+    shown = [f'Can count all {said}', f'Can count all {said}, not only these.'] if said else ['', '']
     assert words == [shown] * len(whole) + [['', '']] * len(silent)
 
 

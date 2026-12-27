@@ -67,11 +67,13 @@ export function replacedWords(limit:Row,by:{name:string;definition:Row}[]):strin
 const PLACE:Record<string,string>={service:'at this clinic',session:'at this clinic',location:'at this place',type:'of this duty type',row:'of this duty type',day:'on this day'};
 const period=(rule:Row)=>rule.window==='week'||rule.window_alignment==='calendar_week'?'week':rule.window==='day'?'day':rule.window_alignment==='calendar_month'?'month':'period';
 
-/** What a maximum that holds on some days only counts all of, in words: "Counts the whole week" (month; else period), with
- *  `hint` a sentence. '' where its dates say everything: one day, a run of days (packages/domain/conditions.py). */
+/** What a maximum that holds on some days only can count, in words: "Can count all week" (month; else days), with `hint` a
+ *  sentence. Whether it does hangs on the work: in a quota it does where it holds on the last day worked. '' where its dates say
+ *  everything: one day, a run of days (packages/domain/conditions.py `_last_counts_all`). */
 export function wholeWords(rule:Row,hint=false):string{
   if(!isLimit(rule)||RUNS.includes(rule.kind)||rule.window==='day')return '';
-  return `Counts the whole ${period(rule)}${hint?', not only these days.':''}`;
+  const all=period(rule);
+  return `Can count all ${all==='period'?'days':all}${hint?', not only these.':''}`;
 }
 
 /** Under a new number for one person or one part of the work and the dates chosen beside it, before it is sent. */

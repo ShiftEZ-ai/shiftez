@@ -3194,11 +3194,10 @@ def _beside(made, replaced_by, changes, ranked=False):
     `ranked`: as it is for people whose rank, skill or programme changes, with which a rule for one of these begins and ends.
     A rule for people replaces the limit for all their work. Where it begins or ends inside a week or a month, a limit
     counts the work on its own days and says nothing without any; dates only decide whether a number holds, so one with
-    dates counts the whole period. A night over the change counts whole for the number it begins under and for the one it
-    ends under. Between rules for people only, the number of the last work counts the whole period (`_last_counts_all`). Where neither a date (`changes`) nor a part of the work is between them, each counts its own people's duties.
-    A rule for a part of the work (a clinic, place, duty type,
-    weekdays, a time of day) replaces it only with a looser number of the same measure, and only where all the work is its
-    own. Then a copy of that rule stands in for the limit: its own hours give the number, all work the limit counts is
+    dates counts the whole period. Between rules for people only, the number of the last work in a quota does so too
+    (`_last_counts_all`). Where neither a date (`changes`) nor a part of the work is between them, each counts its own people's
+    duties. A rule for a part of the work (a clinic, place, duty type, weekdays, a time of day) replaces it only with a looser
+    number of the same measure, and only where all the work is its own. Then a copy of that rule stands in for the limit: its own hours give the number, all work the limit counts is
     counted (`_counted_scope`). The limit steps back for a copy that stands in for it, and for no other. A stricter
     number, or one that cannot be compared, stands beside the limit: both hold, each counting what it names. Where people
     have numbers of their own, that is asked line by line: whose number it is decides which work a limit judges, never

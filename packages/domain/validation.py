@@ -72,9 +72,11 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 96: an open draft holds every mandatory limit on today's lists, and continuity counts today's trainees (#4592).
 # 97: duties worked before a rota was archived go on counting beside it (#4840).
 # 98: in Allocation order an advice never replaces a mandatory place (#4760).
-# 99: a limit that changes inside a week, a month or a run counts the work the narrower number holds for, and a rule for a
-#     clinic, a duty type or some dates replaces a limit only where all the work is its own (#4930, #5044).
-ENGINE_VERSION = "manual-core-99"
+# 99: on the night the clocks go forward, staffing, rooms and equipment keep their times on the wall (#4663).
+# 100: where a number of a person changes inside a week, a month or a block, a quota counts all work there for the number of the
+#      last work and its own work for one before it. A rule for a clinic, a duty type or some dates replaces a limit only where all
+#      the work is its own (#4930, #5044).
+ENGINE_VERSION = "manual-core-100"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}

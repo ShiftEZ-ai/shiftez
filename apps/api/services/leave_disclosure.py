@@ -143,6 +143,9 @@ def _add_leave(db, actor, body, *, category_only=False, own_only=False, opaque_f
         mode = 'none' if mode == 'none' else 'type'
     team = not own_only and actor.permits(*PLANNING_ROLES)
     own_person = actor.person_id if own_only else None
+    if (not own_only and not team and not category_only and actor is not None
+            and actor.permits(*TEAM_READER_ROLES) and getattr(actor, 'person_id', None)):
+        own_person = actor.person_id
     sanitize_leave_details(body, mode, bool(team and mode != 'none'), opaque_fields=opaque_fields)
     if not category_only and not team and not own_person:
         return body
@@ -190,7 +193,7 @@ def _add_leave(db, actor, body, *, category_only=False, own_only=False, opaque_f
         source = reports.get(r.get('request_id')) or SimpleNamespace(**r)
         rows.append((r['person_id'], r['start'], r['end'], r['leave_type_name'], r['note'], r['id'], source))
     zone = ZoneInfo(db.get(m.Organisation, actor.organisation_id).timezone)
-    if not own_only:
+    if team:
         patterns = [row for ids in people for row in db.scalars(select(m.AvailabilityPattern).where(
             m.AvailabilityPattern.department_id == actor.department_id,
             m.AvailabilityPattern.status == 'active', m.AvailabilityPattern.person_id.in_(ids)))]
@@ -228,7 +231,9 @@ def _add_leave(db, actor, body, *, category_only=False, own_only=False, opaque_f
                          if wording.get('absence_reason') else None)
                 with_leave(node, shown)
             else:
-                with_leave(node, display(mode, kind, start, end, note, zone))
+                own = person == own_person and not team
+                shown_mode = leave_display_mode(department, actor, person, own=own)
+                with_leave(node, display(shown_mode, kind, start, end, note, zone))
     return body
 
 

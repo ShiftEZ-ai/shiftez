@@ -303,9 +303,15 @@ def test_planning_answers_take_one_wording_for_each_programme_lead_account(h, ac
     linked, programme = ACCOUNTS[account]
     w, away = rota(h, approved=True)
     person = lead(h, linked, programme)
+    own_why_shift_id = None
     if linked:
         h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'recorded_leave', 'leave_type': 'Sick leave',
             'start': '2026-10-06T00:00:00+02:00', 'end': '2026-10-07T00:00:00+02:00', 'private_reason': 'Synthetic own note'})
+        w = h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[person])['workspace']
+        w = h.shift(w, start='2026-10-06T13:00:00+02:00', end='2026-10-06T17:00:00+02:00', people=[])['workspace']
+        own_why_shift_id = next(shift['id'] for shift in h.detail(w)['shifts'] if not shift['participants'])
+        w = h.detail(w)['workspace']
+        w = h.lifecycle(w, 'validate')['workspace']
     setting(h, 'details')
     # The control: a coordinator reads the kind in the same answers.
     shown = planning_answers(h, w, 'coordinator')
@@ -319,6 +325,20 @@ def test_planning_answers_take_one_wording_for_each_programme_lead_account(h, ac
                   h.get(role, f"/api/workspaces/{w['id']}")['workspace']['validation']['findings'] if f['code'] == 'UNAVAILABLE']
                  for role in ('lead', 'coordinator')]
         assert facts[0] == facts[1] != []
+        if linked:
+            lead_findings = h.get('lead', f"/api/workspaces/{w['id']}")['workspace']['validation']['findings']
+            own_findings = [f for f in lead_findings if f['code'] == 'UNAVAILABLE' and f['person_id'] == person]
+            colleague_findings = [f for f in lead_findings if f['code'] == 'UNAVAILABLE' and f['person_id'] == away]
+            assert own_findings and all(f['leave']['type'] == 'Sick' for f in own_findings)
+            assert all('leave' not in f for f in colleague_findings)
+            own_why_rows = why(h, w, [own_why_shift_id], role='lead', person_id=person)['sessions'][0]['rows']
+            colleague_shift_id = next(shift['id'] for shift in h.detail(w)['shifts']
+                                     if any(participant['person_id'] == away for participant in shift['participants']))
+            colleague_why_rows = why(h, w, [colleague_shift_id], role='lead', person_id=away)['sessions'][0]['rows']
+            own_why = [f for row in own_why_rows if row['person_id'] == person for f in row['findings'] if f['code'] == 'UNAVAILABLE']
+            colleague_why = [f for row in colleague_why_rows if row['person_id'] == away for f in row['findings'] if f['code'] == 'UNAVAILABLE']
+            assert own_why and all(f['leave']['type'] == 'Sick' for f in own_why)
+            assert all('leave' not in f for f in colleague_why)
         assert answers['rota']['workspace']['validation']['valid'] is shown['rota']['workspace']['validation']['valid'] is False
         cause, = (row for row in answers['fix list']['causes'] if away in row['person_ids'])
         assert (cause['sentence'], cause['action']['kind'], cause['action']['available']) == (

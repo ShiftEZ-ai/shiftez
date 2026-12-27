@@ -1,5 +1,6 @@
 """What somebody is on a duty is read by rank and skill on its day, whoever placed them, unless a planner chose (#5418)."""
 from contextlib import contextmanager
+from copy import deepcopy
 from functools import partial
 
 import pytest
@@ -10,13 +11,14 @@ from apps.worker import main as worker
 from apps.worker.main import process_one
 from packages.domain import supervision_teams, validation
 from packages.domain.cp_sat import generate
-from packages.domain.input_manifest import shift_input
+from packages.domain.input_manifest import manifest, shift_input
 from packages.domain.validation import chosen_role, participation_for, role_on_duty, stored_role
 from .conftest import TEST_ZONE
 from .test_blank_strength_stored import numbered
 from .test_generation_superseded_apply import apply
 from .test_template_scheduler_audit import use_cp_sat
 from .test_todays_lists_stored import WEEKS
+from .test_validation_score_wave2_equivalence import _public, _rich_department, _stamp_previous
 
 both = pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 QUOTA = {'kind': 'block_quota', 'starts_on': '2026-09-06', 'ends_on': '2026-10-18', 'metric': 'duties'}
@@ -158,7 +160,8 @@ def test_a_role_that_differs_from_the_rank_stays_chosen_through_save_copy_and_un
 
 
 @both
-def test_auto_schedule_fills_a_rota_that_holds_a_role_kept_by_hand(h):
+@pytest.mark.parametrize('way', ['basic', 'full'])
+def test_auto_schedule_fills_a_rota_that_holds_a_role_kept_by_hand(h, way):
     """The advice belongs to a person and to no session, so a run that checks session by session leaves it out."""
     rota, person, member = staffed(h, 'hand', participation='trainee')
     ends(h, member)
@@ -167,9 +170,34 @@ def test_auto_schedule_fills_a_rota_that_holds_a_role_kept_by_hand(h):
     duty, supervisor = places(h, rota, person)[0][0]['assignment_type_id'], h.seed['people'][1]
     rota = h.shift(h.detail(rota)['workspace'], start, end, typ=duty, people=[
         {'person_id': supervisor, 'start': start, 'end': end}])['workspace']
-    rota = filled(h, rota, person, 1)
+    if way == 'full':
+        use_cp_sat(h)
+    rota = filled(h, rota, person, 1, **({'scheduler': partial(generate, time_budget_seconds=5)} if way == 'full' else {}))
     assert [chosen_role(p) for _, p in places(h, rota, person)] == ['trainee', 'trainee', None]
     assert len(by_hand(check(h, rota))) == 1
+
+
+def test_a_save_about_somebody_else_keeps_the_advice():
+    """The check after a save reads again only what the save touched, and says the same as a whole check."""
+    data = _rich_department(n_people=10, n_days=7, shifts_per_day=2)
+    supervision = {'capability_id': 'skill', 'trainee_category_ids': ['another'], 'trainees_per_supervisor': 1, 'require_pairing': False}
+    for holder in (*data['types'].values(), *(shift['type_snapshot'] for shift in data['shifts'])):
+        holder['definition'] = {**holder['definition'], 'supervision': supervision}
+    one, two = data['shifts'][0]['participants'][0], next(
+        p for shift in data['shifts'] for p in shift['participants'] if p['person_id'] != data['shifts'][0]['participants'][0]['person_id'])
+    one['participation'] = two['participation'] = 'supervisor'
+    data['input_manifest'] = manifest(data)
+    data['fingerprint'] = data['input_manifest']['token']
+    previous = _stamp_previous(validation.evaluate(data, session_parts=True), data)
+    assert {f['person_id'] for f in by_hand(previous)} == {one['person_id'], two['person_id']}
+    before = {'workspace': data['workspace'], 'shifts': deepcopy(data['shifts'])}
+    one['overtime'] = not one.get('overtime', False)
+    data['input_manifest'] = manifest(data)
+    data['fingerprint'] = data['input_manifest']['token']
+    scope = validation.incremental_edit_scope(data, before, previous, {})
+    assert scope and two['person_id'] not in scope['people']
+    again, whole = (validation.evaluate({**data, **part}, session_parts=True) for part in ({'_partial': scope}, {}))
+    assert _public(again) == _public(whole) and len(by_hand(again)) == 2
 
 
 @pytest.mark.parametrize('mode', ['fill_gaps', 'rebalance'])

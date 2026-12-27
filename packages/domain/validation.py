@@ -3501,11 +3501,12 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             continue
         for participant in shift['participants']:
             pid, role = participant['person_id'], chosen_role(participant)
-            if role is None or pid in by_hand or partial is not None and pid not in partial['people']:
+            if (role is None or pid in by_hand
+                    or partial is not None and not complete_partial and pid not in partial['people']):
                 continue
             by_rank = participation_for(data, pid, shift, aware(participant['start']), aware(participant['end']))
             if by_rank != role:
-                by_hand[pid] = {'role': role, 'by_rank': by_rank, 'first_shift_id': shift['id']}
+                by_hand[pid] = {'role': role, 'by_rank': by_rank}
     for pid, detail in sorted(by_hand.items()):
         add('ROLE_SET_BY_HAND', f"Role set by hand: {detail['role']}. By rank and skill: {detail['by_rank']}. Open the session and "
             'choose Staff member to go by rank again', person=pid, severity='info', extra=detail)

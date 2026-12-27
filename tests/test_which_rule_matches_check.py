@@ -11,6 +11,10 @@ from __future__ import annotations
 
 import copy
 import json
+import hashlib
+from pathlib import Path
+import re
+import subprocess
 import sys
 import uuid
 from collections import Counter
@@ -20,11 +24,7 @@ from zoneinfo import ZoneInfo
 
 from packages.contracts.schemas import TypeDefinition
 from packages.domain.conditions import active_rules
-from packages.domain.person_day import holds_on_day
-try:
-    from packages.domain.person_day import day_lines as _domain_day_lines
-except ImportError:  # main moved the view materialiser into the API service
-    _domain_day_lines = None
+from packages.domain.person_day import day_lines, holds_on_day
 from packages.domain.time import local_midnight
 from packages.domain.validation import evaluate, finding_observations, index_person_rows
 
@@ -141,28 +141,28 @@ def _base(seed: int):
     if seed % 5 == 0:
         workload.append(_line(seed, None, name="own-none", who=_tree(_condition("person_ids", p)), level="mandatory"))
     else:
-        workload.append(_line(seed, rng.choice((2, 3, 4)), name="own-number",
+        workload.append(_line(seed, rng.choice(tuple(range(2, 7))), name="own-number",
                               who=_tree(_condition("person_ids", p)), level="mandatory"))
     workload.append(_line(seed, 3, name="north", where=_tree(_condition("service_ids", north))))
     if seed % 7 == 0:
-        workload.append(_line(seed, 1, name="duty-type",
+        workload.append(_line(seed, rng.randint(1, 6), name="duty-type",
                               where=_tree(_condition("assignment_type_ids", day_type))))
     workload.append(_line(seed, 2, name="senior-dated", who=_tree(_condition("category_ids", rank_senior)),
                           starts_on=str(day), ends_on=str(rank_end)))
-    workload.append(_line(seed, rng.choice((2, 3)), name="programme", who=_tree(_condition("programme_ids", programme))))
+    workload.append(_line(seed, rng.randint(2, 6), name="programme", who=_tree(_condition("programme_ids", programme))))
     if seed % 3 == 0:
-        workload.append(_line(seed, 8, name="monday-hours", measure="scheduled_hours",
+        workload.append(_line(seed, rng.randint(8, 60), name="monday-hours", measure="scheduled_hours",
                               period={"kind": "calendar_week"}, settings={"max_hours": {}},
                               weekdays=[0], start_time="08:00", end_time="16:00"))
     if seed % 3 == 1:
-        workload.append(_line(seed, 2, name="month", period={"kind": "calendar_month"}))
+        workload.append(_line(seed, rng.randint(1, 6), name="month", period={"kind": "calendar_month"}))
     if seed % 4 == 0:
         workload.append(_line(seed, 1, name="blank-strength", level=None))
     if seed % 6 == 0:
-        workload.append(_line(seed, 1, name="each-clinic", where=_tree(_condition("service_ids", north),
+        workload.append(_line(seed, rng.randint(1, 6), name="each-clinic", where=_tree(_condition("service_ids", north),
                                                                          _condition("service_ids", south)), level="medium"))
     if seed % 2 == 0:
-        workload.append(_line(seed, 1, name="advisory", where=_tree(_condition("service_ids", south)), level="high"))
+        workload.append(_line(seed, rng.randint(1, 6), name="advisory", where=_tree(_condition("service_ids", south)), level="high"))
     policy_id = ident(seed, "workload-policy")
     data["policies"] = [{"id": policy_id, "name": "Workload limit", "kind": "catalogue", "status": "active",
                           "active": True, "department_id": dept, "revision": 1, "starts_on": "2020-01-01",
@@ -240,73 +240,8 @@ def _view_rows(base):
 
     # ``rules_for_person`` passes the source catalogue rows here.  The held
     # argument already contains the effective copies from ``data['policies']``.
-    rows = (_domain_day_lines(data, source_policies, held, person, applies, set())
-            if _domain_day_lines is not None
-            else _compat_day_lines(data, source_policies, held, person, applies, set()))
+    rows = day_lines(data, source_policies, held, person, applies, set())
     return data, rows
-
-
-def _compat_day_lines(data, policies, copies, person_id, applies, unsettled):
-    """The domain-only equivalent of the removed ``person_day.day_lines``.
-
-    Current main keeps this materialisation private to the API service.  The
-    proof stays server-free by retaining the same rule-line primitives and
-    calling them directly.  Older commits export ``day_lines`` and take the
-    branch above.
-    """
-    from packages.domain.conditions import catalogue_source_policy, multiple_versions
-    from packages.domain.rule_lines import bound_policies, expand, outranking_by_number
-    from packages.domain.rule_no_effect import without_effect
-
-    def about_session(copy_):
-        kind = copy_["definition"]["rule"]["kind"]
-        return kind in {"minimum_cover", "maximum_participants", "team_lead_requirement",
-                        "handover_overlap", "spread_evenly", "supervision_continuity",
-                        "absence_closure", "staffing_combinations"}
-
-    def line_numbers(copy_):
-        line = copy_.get("template_line") or {}
-        return {(copy_["id"], line.get("id"), key) for key in str(line.get("slot") or "").split("+")}
-
-    live = bound_policies(policies, data)
-    versioned, holding = multiple_versions(live), set().union(*(line_numbers(c) for c in copies)) if copies else set()
-    rows = [(copy_, "holds", []) for copy_ in copies if not about_session(copy_)]
-    parents = {ident: place.get("parent_id") for ident, place in (data.get("locations") or {}).items()}
-    for policy in live:
-        rule = policy["definition"]["rule"]
-        if rule["kind"] != "catalogue":
-            continue
-        lines = rule.get("lines") or []
-        alone = [copy_ for copy_ in expand(catalogue_source_policy(policy, versioned), outrank=False)
-                 if not about_session(copy_)]
-        if not alone or policy["id"] in unsettled:
-            continue
-        asked = {**data, "policies": alone, "_line_index_cache": {}}
-        answers = [applies(asked, copy_) for copy_ in alone]
-        if None in answers:
-            unsettled.add(policy["id"])
-            continue
-        alone = [copy_ for copy_, answer in zip(alone, answers) if answer]
-        reached = {(copy_.get("template_line") or {}).get("id") for copy_ in alone}
-        winners = outranking_by_number(policy)
-        index = {line.get("_source_identity", line["id"]): n for n, line in enumerate(lines)}
-        for copy_ in alone:
-            lost = [key for _, _, key in line_numbers(copy_) - holding]
-            if lost:
-                behind = [lines[w]["id"] for key in lost
-                          for w in winners.get((index.get(copy_["template_line"]["id"]), key), ())
-                          if lines[w]["id"] in reached]
-                rows.append((copy_, "replaced", behind))
-        idle = {lines[n]["id"]: [lines[k]["id"] for found in values.values() for k in found]
-                for n, values in without_effect(
-                    policy, {line["id"]: {person_id} if line["id"] in reached else set() for line in lines},
-                    parents).items() if lines[n]["id"] in reached}
-        rows = [(copy_, "no_effect", idle[copy_["template_line"]["id"]])
-                if state == "holds" and copy_["id"] == policy["id"]
-                and (copy_.get("template_line") or {}).get("id") in idle
-                else (copy_, state, behind) for copy_, state, behind in rows]
-    return [{"copy": copy_, "state": state, "behind": sorted(set(behind)), "group": json.dumps(
-        copy_["definition"]["rule"], sort_keys=True)} for copy_, state, behind in rows]
 
 
 def _session_for(copy_, base, start, duration=2):
@@ -353,57 +288,6 @@ def _session_for(copy_, base, start, duration=2):
             "participants": [{"id": ident(int(start.timestamp()), f"participant:{copy_.get('id')}"),
                               "person_id": proof["person"], "start": start_iso, "end": end_iso,
                               "participation": "staff", "overtime": False}]}
-
-
-def _isolated_base(base, target_id):
-    """Keep the target line intact and relax every other synthetic line.
-
-    A witness should answer one displayed line.  The fixture still contains
-    rest, row, and workload policies so their rows are exercised, but their
-    limits are widened in this trial so they cannot create an unrelated
-    finding that obscures the target answer.
-    """
-    isolated = copy.deepcopy(base)
-
-    def relax_rule(rule, line_id=None):
-        if line_id == target_id:
-            return
-        kind = rule.get("kind")
-        if kind == "min_rest":
-            rule["hours"] = 0.1
-        elif kind == "max_hours":
-            rule["hours"] = 500
-        elif kind in {"max_duties", "max_consecutive_days", "max_consecutive_weekends", "run_length"}:
-            if "maximum" in rule:
-                rule["maximum"] = 31 if kind in {"max_consecutive_days", "run_length"} else 500
-        elif kind == "block_quota":
-            if rule.get("comparison") == "minimum":
-                rule["amount"] = 0
-            else:
-                rule["amount"] = 500
-
-    for policy in isolated.get("policies", []):
-        rule = (policy.get("definition") or {}).get("rule") or {}
-        lines = rule.get("lines")
-        if lines is not None:
-            for line in lines:
-                line_id = line.get("id")
-                numbers = line.get("numbers") or {}
-                for slot, number in numbers.items():
-                    if line_id == target_id:
-                        continue
-                    if number is None:
-                        continue
-                    if slot in {"max", "maximum"}:
-                        number["value"] = 31 if rule.get("id") == "days_in_a_row" else 500
-                    elif slot in {"min", "minimum"}:
-                        number["value"] = 0.1
-        else:
-            # Standalone canonical rules have their policy ID as the line ID
-            # after materialisation.  They are only relaxed when they are not
-            # the selected witness.
-            relax_rule(rule, policy.get("id"))
-    return isolated
 
 
 def _line_value(rule):
@@ -476,8 +360,7 @@ def _trial_rota(base, row):
     else:
         return None
     end = day + timedelta(days=35)
-    target_id = (row["copy"].get("template_line") or {}).get("id")
-    rota = _isolated_base(base, target_id)
+    rota = copy.deepcopy(base)
     rota["workspace"] = {**base["workspace"], "starts_on": str(day - timedelta(days=14)), "ends_on": str(end)}
     rota["shifts"] = shifts
     rota["focus_ids"] = [shift["id"] for shift in shifts]
@@ -511,7 +394,7 @@ def _stricter_rows(row, rows):
         return []
     found = []
     for other in rows:
-        if other is row or other["state"] not in {"holds", "no_effect"}:
+        if other is row:
             continue
         rule = other["copy"]["definition"]["rule"]
         if rule.get("kind") != target.get("kind"):
@@ -528,9 +411,9 @@ def _stricter_rows(row, rows):
 def judge(seed: int):
     base = _base(seed)
     view_data, rows = _view_rows(base)
+    rows = [{**item, "person": base["_proof"]["person"]} for item in rows]
     results = []
     for row in rows:
-        row = {**row, "person": base["_proof"]["person"]}
         claim_state = "A" if row["state"] in {"no_effect", "replaced"} else "B"
         trial = _trial_rota(base, row)
         common = {"seed": seed, "line": (row["copy"].get("template_line") or {}).get("id"),
@@ -554,8 +437,14 @@ def judge(seed: int):
                  "line": (f.get("detail") or {}).get("line"), "slot": (f.get("detail") or {}).get("slot")}
                 for f in findings]
         target_findings = [finding for finding in findings if _finding_for(row, finding)]
-        if claim_state == "A":
+        if row["state"] == "replaced":
             wrong = bool(target_findings)
+        elif row["state"] == "no_effect":
+            behind_rows = [other for other in rows
+                           if (other["copy"].get("template_line") or {}).get("id") in set(row.get("behind") or ())]
+            behind_finding = any(any(_finding_for(other, finding) for finding in findings)
+                                 for other in behind_rows)
+            wrong = bool(target_findings) and not behind_finding
         else:
             wrong = not target_findings and not any(any(_finding_for(other, finding) for finding in findings)
                                                     for other in _stricter_rows(row, rows))
@@ -585,22 +474,73 @@ def judge(seed: int):
     return results
 
 
+def _control(seed, own_none):
+    """Run the two fixed precedence controls independently of the draw."""
+    base = _base(seed)
+    workload = base["policies"][0]
+    keep = {"everyone-week", "north"} | ({"own-none"} if own_none else set())
+    workload["definition"]["rule"]["lines"] = [
+        line for line in workload["definition"]["rule"]["lines"] if line.get("_proof_name") in keep
+    ]
+    base["policies"] = [workload]
+    _, rows = _view_rows(base)
+    rows = [{**item, "person": base["_proof"]["person"]} for item in rows]
+    north = next(row for row in rows if (row["copy"].get("template_line") or {}).get("id") ==
+                 next(line["id"] for line in workload["definition"]["rule"]["lines"] if line.get("_proof_name") == "north"))
+    north = {**north, "person": base["_proof"]["person"]}
+    trial = _trial_rota(base, north)
+    checked = evaluate(trial, explain_findings=False, include_fairness_goals=False)
+    findings = [f for f in finding_observations(checked) if f.get("person_id") == base["_proof"]["person"]]
+    target = [f for f in findings if _finding_for(north, f)]
+    behind = [other for other in rows if (other["copy"].get("template_line") or {}).get("id") in set(north.get("behind") or ())]
+    behind_hit = any(any(_finding_for(other, f) for f in findings) for other in behind)
+    return {"state": north["state"], "behind": north.get("behind", []),
+            "target_reported": bool(target), "behind_reported": behind_hit,
+            "wrong": bool(target) if own_none else bool(target) and not behind_hit}
+
+
+def _rule_set_key(base):
+    def clean(value):
+        if isinstance(value, dict):
+            return {k: clean(v) for k, v in sorted(value.items()) if k not in {"id", "_proof_name"}}
+        if isinstance(value, list):
+            return [clean(v) for v in value]
+        if isinstance(value, str) and re.fullmatch(r"[0-9a-f-]{36}", value):
+            return "<id>"
+        return value
+    return hashlib.sha256(json.dumps(clean(base["policies"]), sort_keys=True, default=str).encode()).hexdigest()
+
+
 def run(first: int, last: int):
-    counts = Counter(seeds=0, lines=0, a_wrong=0, b_wrong=0, c_wrong=0, undecided=0)
+    counts = Counter(seeds=0, lines=0, a_wrong=0, b_wrong=0, c_wrong=0, undecided=0,
+                     holds=0, no_effect=0, replaced=0)
     wrong_rows = []
-    for seed in range(first, last):
+    rule_sets = set()
+    output_dir = Path.home() / ".cache" / "which-rule-proof"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    output_path = output_dir / f"{subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()}-{first}-{last}.jsonl"
+    with output_path.open("w") as output:
+      for seed in range(first, last):
         counts["seeds"] += 1
+        rule_sets.add(_rule_set_key(_base(seed)))
         rows = judge(seed)
         counts["lines"] += len(rows)
         for row in rows:
+            counts[row["state"]] += 1
             print(json.dumps(row, sort_keys=True))
+            output.write(json.dumps(row, sort_keys=True) + "\n")
             if row["claim"] == "undecided":
                 counts["undecided"] += 1
             elif row.get("wrong"):
                 counts[{"A": "a_wrong", "B": "b_wrong", "C": "c_wrong"}[row["claim"]]] += 1
                 wrong_rows.append(row)
-    print(json.dumps({"summary": dict(counts), "undecided_share": counts["undecided"] / max(1, counts["lines"]),
-                      "five_smallest_wrong": wrong_rows[:5]}, sort_keys=True))
+      controls = {"everyone_2_north_3": _control(first, False),
+                  "everyone_2_own_none_north_3": _control(first, True)}
+      summary = {"summary": dict(counts), "undecided_share": counts["undecided"] / max(1, counts["lines"]),
+                 "distinct_rule_sets": len(rule_sets), "controls": controls,
+                 "five_smallest_wrong": wrong_rows[:5]}
+      print(json.dumps(summary, sort_keys=True))
+      output.write(json.dumps(summary, sort_keys=True) + "\n")
     return counts, wrong_rows
 
 

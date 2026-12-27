@@ -260,15 +260,15 @@ export function replacedWords(e:RuleCatalogueEntry,l:RuleLine,lines:readonly Rul
   const numbers=Object.fromEntries(r[0].numbers.filter(k=>b.numbers?.[k]).map(k=>[k,{value:b.numbers[k].value}]));
   return numbersText({numbers} as RuleLine,undefined,appliesWord(e),unit);
 }
-/** What a line's dates do not say (`wholeWords`; `hint`: as a sentence): its maximum holds on some days of a week, month or block
- *  and another line for the same work on the others, so it can count all of it (packages/domain/conditions.py
+/** What a line's dates do not say (`wholeWords`): its maximum holds on some days of a week, month or block
+ *  and another line for the same work on the others, so it is not about its own days alone (packages/domain/conditions.py
  *  `_lines_count_together`). '' where the dates say everything, and where no other line is certain to be for the same people. */
-export function countsWhole(e:RuleCatalogueEntry,l:RuleLine,lines:readonly RuleLine[],rule:Settings={},hint=false):string{
+export function countsWhole(e:RuleCatalogueEntry,l:RuleLine,lines:readonly RuleLine[],rule:Settings={}):string{
   if(!l.starts_on&&!l.ends_on||l.numbers?.max?.value==null)return '';
   const counted=(x:RuleLine):Record<string,unknown>=>{const p=x.period,slots=e.numbers.max||[],slot=slots.find(s=>s.kind in (x.settings||{}))||slots[0];
     return p?{kind:'block_quota',comparison:'maximum',window:p.kind,window_alignment:p.kind,window_days:p.days,starts_on:p.starts_on,ends_on:p.ends_on}
       :slot?{...e.default_settings?.[slot.kind],...rule[slot.kind],...x.settings?.[slot.kind],...slot.fixed,kind:slot.kind,comparison:'maximum'}:{};};
-  const own=counted(l),whole=wholeWords(own,hint),repeats=(r:Record<string,unknown>)=>[r.window??r.window_alignment,r.window_days||null,r.repeat||null];if(!whole)return '';
+  const own=counted(l),whole=wholeWords(own),repeats=(r:Record<string,unknown>)=>[r.window??r.window_alignment,r.window_days||null,r.repeat||null];if(!whole)return '';
   // One block of dates counts all of it only where the line's own dates are inside it.
   if(own.kind==='block_quota'&&!own.window_days&&!/week|month/.test(String(own.window_alignment))
     &&!(own.starts_on&&own.ends_on&&(l.starts_on&&l.starts_on>String(own.starts_on)||l.ends_on&&l.ends_on<String(own.ends_on))))return '';
@@ -1644,7 +1644,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
           drawNumbers();settingsSection.replaceWith(settingsSection=lineSettings());follow();});
         const initialNote=displayLineNote(w.note,e.name);
         const days=daysEditor(w),valid=validEditor(w),noteField=area('Note',initialNote,2);noteField.input.maxLength=500;
-        const wholeHint=el('small',{class:'hint'}),sayWhole=()=>{wholeHint.textContent=countsWhole(e,{...w,...valid.read()},draft.lines,draft.settings,true);wholeHint.hidden=!wholeHint.textContent;};
+        const wholeHint=el('small',{class:'hint'}),sayWhole=()=>{wholeHint.textContent=countsWhole(e,{...w,...valid.read()},draft.lines,draft.settings);wholeHint.hidden=!wholeHint.textContent;};
         valid.node.append(wholeHint);valid.node.addEventListener('change',sayWhole);sayWhole();
         for(const b of [...days.node.querySelectorAll<HTMLButtonElement>('button')])b.disabled=!s.editable;noteField.input.readOnly=!s.editable;
         const dates=[...valid.node.querySelectorAll<HTMLInputElement>('input')];for(const input of dates)input.readOnly=!s.editable;

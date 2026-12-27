@@ -34,9 +34,12 @@ def own(number, first=None, end=None):
     return 3, number, MUST, first, end
 
 
-def told(kind, lines, days, hours=False, **how):
+def told(kind, lines, days, hours=False, bounds=None, **how):
     """Every broken number as "7 of 2", each once."""
     policy = rule(kind, lines, hours)
+    if bounds:
+        for line in policy['definition']['rule']['lines']:
+            line['settings']['block_quota'].update(proration_bounds=bounds, proration_basis='department_days', rounding='nearest')
     rows = finding_observations(evaluate({**world(list(days), **how), 'policies': [policy]}))
     return ', '.join(sorted({f'{row["detail"]["actual"]:g} of {next(row["detail"][key] for key in ("amount", "maximum") if key in row["detail"]):g}'
                              for row in rows if row['rule_id'] == policy['id'] and row['severity'] == 'error'}))
@@ -73,6 +76,15 @@ def told(kind, lines, days, hours=False, **how):
 def test_two_numbers_in_one_week(lines, days, how, quota, limit):
     """One person, musts, a week from Monday to Sunday: as a quota of duties, and as duties a week."""
     assert (told(WEEK, lines, days, **how), told(LIMIT, lines, days, **how)) == (quota, limit)
+
+
+@pytest.mark.parametrize('bounds,lower,higher,later', [
+    ('none', '3 of 2', '5 of 2', '3 of 1'), ('minimum', '3 of 2', '5 of 2', '3 of 1'), ('both', '2 of 1', '3 of 1', '1 of 0'), ('maximum', '2 of 1', '3 of 1', '1 of 0')])
+def test_a_limit_kept_whole_counts_like_any_other_and_a_share_its_own_days(bounds, lower, higher, later):
+    """What is chosen for part periods: a maximum that stays whole is a number of the whole period, a share one of its own days."""
+    assert [told(WEEK, lines, days, bounds=bounds) for lines, days in (
+        ([everyone(2), own(1, None, THU)], [WED, THU, FRI]), ([everyone(2), own(4, WED, FRI)], [MON, TUE, WED, THU, FRI]),
+        ([everyone(4), own(1, THU)], [MON, TUE, THU]))] == [lower, higher, later]
 
 
 @pytest.mark.parametrize('kind,lines,days,found', [

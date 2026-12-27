@@ -1453,7 +1453,7 @@ def _last_counts_all(rule, ranked=False):
     (`ranked`) the last number counts all of it there too, beside what it counts alone: that can only add to it. A share of a
     period is a number for its own days."""
     if rule['kind'] == 'block_quota':
-        return rule.get('proration_bounds') in (None, 'minimum')
+        return rule.get('proration_bounds') not in ('both', 'maximum')
     return ranked and rule['kind'] not in RUNS
 
 

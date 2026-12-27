@@ -1318,8 +1318,10 @@ def quota_contribution(data, policy, pid, shift, participant, members, a, b):
                                 for source in data.get('quota_context', {}).get('publications', []))):
                 return None
             first, last = rule['starts_on'], rule['ends_on']
-        a = max(a, local_midnight(date.fromisoformat(max(first, policy.get('starts_on') or first)), zone))
-        b = min(b, local_midnight(date.fromisoformat(min(last, policy.get('ends_on') or last)), zone))
+        # Of numbers one after the other the last counts all of the period, whenever its line begins or ends.
+        held = {} if '_others' in policy or '_beside' in policy else policy
+        a = max(a, local_midnight(date.fromisoformat(max(first, held.get('starts_on') or first)), zone))
+        b = min(b, local_midnight(date.fromisoformat(min(last, held.get('ends_on') or last)), zone))
         if a >= b:
             return None
     p = participant

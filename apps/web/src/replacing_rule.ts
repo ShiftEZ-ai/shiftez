@@ -67,18 +67,18 @@ export function replacedWords(limit:Row,by:{name:string;definition:Row}[]):strin
 const PLACE:Record<string,string>={service:'at this clinic',session:'at this clinic',location:'at this place',type:'of this duty type',row:'of this duty type',day:'on this day'};
 const period=(rule:Row)=>rule.window==='week'||rule.window_alignment==='calendar_week'?'week':rule.window==='day'?'day':rule.window_alignment==='calendar_month'?'month':'period';
 
-/** What a maximum that holds on some days only can count, in words: "Can count all week" (month; else days), with `hint` a
- *  sentence. Whether it does hangs on the work: in a quota it does where it holds on the last day worked. '' where its dates say
- *  everything: one day, a run of days (packages/domain/conditions.py `_last_counts_all`). */
-export function wholeWords(rule:Row,hint=false):string{
-  if(!isLimit(rule)||RUNS.includes(rule.kind)||rule.window==='day')return '';
-  const all=period(rule);
-  return `Can count all ${all==='period'?'days':all}${hint?', not only these.':''}`;
+/** What a maximum that holds on some days only counts, in words. Hours and duties a week: all of the week. A quota: the number of
+ *  the last day worked does (packages/domain/conditions.py `_last_counts_all`: should they ever count alike, these take the second
+ *  words). '' where its dates say everything: one day, a run of days, a share of the period. */
+export function wholeWords(rule:Row):string{
+  if(!isLimit(rule)||RUNS.includes(rule.kind)||rule.window==='day'||['both','maximum'].includes(rule.proration_bounds))return '';
+  const days=Number(rule.window_days)||0,named=period(rule),all=named==='period'&&days?`all ${days} days`:`the whole ${named}`;
+  return rule.kind==='block_quota'?`The last number counts ${all}`:`Counts ${all}`;
 }
 
 /** Under a new number for one person or one part of the work and the dates chosen beside it, before it is sent. */
 export function ownNumberWords(name:string,rule:Row,target:string,number:number):string{
-  if(target==='person'||target==='assignment')return [`On these dates, this number holds for all of this person’s work, instead of “${name}”.`,wholeWords(rule,true)].filter(Boolean).join(' ');
+  if(target==='person'||target==='assignment')return [`On these dates, this number holds for all of this person’s work, instead of “${name}”.`,wholeWords(rule)&&wholeWords(rule)+'.'].filter(Boolean).join(' ');
   const here=PLACE[target]||PLACE.service;
   if(!isLimit(rule))return `A narrower rule that replaces “${name}” on these dates for work ${here}.`;
   if(!(number>Number(numberOf(rule))))return `On these dates, this number holds for work ${here}. “${name}” still holds for all work together.`;

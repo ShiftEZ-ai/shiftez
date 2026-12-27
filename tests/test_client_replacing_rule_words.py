@@ -74,12 +74,19 @@ def test_a_new_number_says_which_work_it_holds_for(client_modules):
     person, in_a_row, lower, higher, run, kind = said(client_modules, 'ownNumberWords', ['Hours', hours, 'person', 12], ['Days', days, 'person', 4], ['Hours', hours, 'service', 12],
                                             ['Hours', hours, 'service', 48], ['Days', days, 'location', 7], ['Hours', {**MONTH, 'amount': 100}, 'type', 120])
     assert person == ('On these dates, this number holds for all of this person’s work, instead of “Hours”. '
-                      'Can count all week, not only these.')
+                      'Counts the whole week.')
     assert in_a_row == 'On these dates, this number holds for all of this person’s work, instead of “Days”.'
     assert lower == 'On these dates, this number holds for work at this clinic. “Hours” still holds for all work together.'
     assert higher == 'On these dates, this number holds for a week with work only at this clinic. Otherwise “Hours” holds for all work together.'
     assert run == 'On these dates, this number holds when the last of them has work at this place. Otherwise “Days” holds.'
     assert kind == 'On these dates, this number holds for a month with work only of this duty type. Otherwise “Hours” holds for all work together.'
+
+
+def test_hours_and_duties_a_week_count_all_of_it_and_a_quota_by_its_last_number(client_modules):
+    quota = {'kind': 'block_quota', 'comparison': 'maximum', 'window_alignment': 'calendar_week'}
+    assert said(client_modules, 'wholeWords', [WEEK], [{**WEEK, 'window': 'rolling', 'window_days': 7}], [quota], [{**quota, 'proration_bounds': 'none'}],
+                [{**quota, 'proration_bounds': 'both'}]) == [
+        'Counts the whole week', 'Counts all 7 days', 'The last number counts the whole week', 'The last number counts the whole week', '']
 
 
 def test_whole_days_and_every_weekday_name_no_part_of_the_work(client_modules):

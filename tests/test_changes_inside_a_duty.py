@@ -102,6 +102,20 @@ def scheduled(engine, work, limits, changes):
     return [sum(row['participant']['person_id'] == uid(who) for row in result['additions']) for who in ('p0', 'p1')]
 
 
+@pytest.mark.parametrize('most', [2, 5])
+@pytest.mark.parametrize('clock', [{}, {'weekdays': [0, 1, 2, 3, 4]}], ids=['every day', 'Monday to Friday'])
+def test_a_rank_that_ends_at_midnight_ends_its_run_of_days_there_replaced_or_alone(clock, most):
+    """Monday to the night of Friday, and the rank ends at the midnight inside it: Saturday is no day of this limit. Six days until
+    Saturday are nobody's breach; the five until Friday are, where two are allowed, and with five allowed nothing is left."""
+    general, clinic = replaced('days in a row', clock, 'rank')
+    general['definition']['rule']['maximum'] = most
+    work = [(day, 'day', 'elsewhere', ('p0',)) for day in range(4)] + [(4, 'night', 'elsewhere', ('p0',))]
+    changes = [('p0', 'rank', 5)]
+    alone = said(world(work, [general], changes))
+    assert [row[4] for row in alone] == list(range(most + 1, 6))
+    assert said(world(work, [general, clinic], changes)) == alone
+
+
 @pytest.mark.parametrize('clock', [{}, {'start_time': '00:00', 'end_time': '06:00'}], ids=['all day', 'until six'])
 @pytest.mark.parametrize('kind', ['hours a week', 'hours a calendar week', 'duties a week'])
 def test_a_number_of_their_own_from_a_midnight_leaves_the_limit_as_alone(kind, clock):

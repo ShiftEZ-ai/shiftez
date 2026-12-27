@@ -1,8 +1,8 @@
 """A number that changes for somebody, by a judge that knows only the duties and which number each day has (#4930, #5044):
 
 - a number holds in a week, or for a run, only with a day of its own on which they work: midnight divides;
-- a number of their own with a date then counts all work of that week or run;
-- the number for everybody counts the work on its own days, and so does the number of a rank, which begins between two duties here;
+- a number of their own, with a date or by their rank, then counts all work of that week; one with a date also that of a run;
+- the number for everybody counts the work on its own days, and so does that of a rank in a run, or without one for everybody;
 - a duty over that midnight is work on both sides of it: it counts whole for each number that has some of it."""
 import random
 from datetime import date, timedelta
@@ -37,16 +37,16 @@ WEEKS_AS_QUOTA = ({'kind': 'block_quota', **SPAN, 'metric': 'scheduled_hours', '
 
 def judge(kind, work, number, own=(), ranks=()):
     """{(last day of the week or run, number broken)}. `number(day)`: the number of that day, None without one. `own`: the numbers
-    that count all the work once they hold. `ranks`: those of a rank; it ends a run with it, at that midnight."""
+    that count all the work once they hold. `ranks`: those of a rank; it ends a run with it, at that midnight, and counts its own."""
     duties = [(day * 24 + TIMES[time][0], day * 24 + TIMES[time][1]) for day, time, *_ in work]
     touched = {duty: range(duty[0] // 24, (duty[1] - 1) // 24 + 1) for duty in duties}
     broken = set()
     for n in {number(day) for days in touched.values() for day in days} - {None}:
-        def counted(first, last):  # noqa: B023 - used at once
-            return duties if n in own else [duty for duty in duties if any(number(day) == n for day in touched[duty] if first <= day < last)]
+        def counted(first, last, whole):
+            return duties if n in whole else [duty for duty in duties if any(number(day) == n for day in touched[duty] if first <= day < last)]
         if 'week' in kind and 'weekend' not in kind:
             for monday in range(-7, 28, 7):
-                inside, days = counted(monday, monday + 7), range(monday, monday + 7)
+                inside, days = counted(monday, monday + 7, own), range(monday, monday + 7)
                 if kind.startswith('hours'):
                     total = sum(max(0, min(b, (monday + 7) * 24) - max(a, monday * 24)) for a, b in inside)
                     holds = any(number(day) == n for duty in duties for day in touched[duty] if day in days)
@@ -55,7 +55,7 @@ def judge(kind, work, number, own=(), ranks=()):
                     holds = any(number(day) == n for duty in duties if duty[0] // 24 in days for day in touched[duty] if day in days)
                 broken |= {(monday + 6, n)} if holds and total > n else set()
             continue
-        worked = {day for duty in counted(-99, 99) for day in touched[duty]}
+        worked = {day for duty in counted(-99, 99, set(own) - set(ranks)) for day in touched[duty]}
         step, units = (1, worked) if 'days' in kind else (7, {day - (day - 4) % 7 for day in worked if day % 7 in (4, 5)})  # Friday and Saturday
         for last in units:
             run = [last]
@@ -103,27 +103,26 @@ def readings(how, first, second):
     if None in (first, second):
         return {'ranks': {first, second}}
     if how == 'a rank':
-        return {'ranks': {first}}
+        return {'own': {first}, 'ranks': {first}}
     return {'own': {first if how == 'lines with an end' else second}}
 
 
-DATED = ['lines with a date', 'lines with an end', 'an older rule', 'two rules']
-HOW = [*DATED, 'a rank']
+HOW = ['lines with a date', 'lines with an end', 'a rank', 'an older rule', 'two rules']
 FULL = [(day, 'day', 'elsewhere', ('p0',)) for day in range(5)] + [(6, 'night', 'elsewhere', ('p0',))] + [(day, 'day', 'elsewhere', ('p0',)) for day in range(8, 13)]
 
 
-@pytest.mark.parametrize('how', DATED)
-@pytest.mark.parametrize('move', ['raised', 'lowered'])
+@pytest.mark.parametrize('how', HOW)
+@pytest.mark.parametrize('move', ['raised', 'lowered', 'ended', 'begun'])
 @pytest.mark.parametrize('kind', KINDS)
 def test_a_midnight_inside_a_night_divides_between_the_old_number_and_the_new(kind, move, how):
-    """Work on every day, and a night over the midnight at which the number is raised or lowered."""
+    """Work on every day, and a night over the midnight at which the number is raised, lowered, ends or begins."""
     rule, field, usual, higher, lower = KINDS[kind]
-    first, second = {'raised': (usual, higher), 'lowered': (higher, lower)}[move]
+    first, second = {'raised': (usual, higher), 'lowered': (higher, lower), 'ended': (lower, None), 'begun': (None, lower)}[move]
     day = 12 if kind == 'weekends in a row' else 7  # the midnight inside the second weekend, or between two weeks
     work = [(d, 'night' if d == day - 1 else 'day', *rest) for d, _, *rest in [(d, None, 'elsewhere', ('p0',)) for d in range(14) if d != day]]
     limits, changes = written(how, rule, field, first, second, day)
     want = judge(kind, work, lambda d: first if d < day else second, **readings(how, first, second))
-    assert want or move == 'raised' or kind == 'weekends in a row'
+    assert want or move == 'raised' or kind == 'weekends in a row' and move in ('lowered', 'begun')
     assert named(world(work, limits, changes)) == want
 
 
@@ -151,8 +150,7 @@ def test_drawn_numbers_agree_with_the_judge(how):
         first, second = rng.choice([(usual, higher), (higher, lower), (usual, lower), (lower, usual), (lower, None), (None, usual)])
         day = rng.randrange(1, 14)
         work = [(d, rng.choice(['day', 'day', 'evening', 'night']), 'elsewhere', ('p0',)) for d in range(14) if rng.random() < .8]
-        ranked = how == 'a rank' or None in (first, second)
-        if first == second or not work or ranked and any(d == day - 1 and TIMES[time][1] > 24 for d, time, *_ in work):
+        if first == second or not work:
             continue
         limits, changes = written(how, rule, field, first, second, day)
         want, found = judge(kind, work, lambda d: first if d < day else second, **readings(how, first, second)), named(world(work, limits, changes))
@@ -297,8 +295,8 @@ def test_a_number_changed_for_two_days_has_its_own_row(changed):
 @pytest.mark.parametrize('how', ['two rules', 'an older rule', 'lines with a date'])
 @pytest.mark.parametrize('kind', ['hours a week', 'hours a week, as a quota'])
 def test_only_a_date_near_the_work_parts_two_numbers(kind, how):
-    """A number of their own from a day of the rota on is read beside everybody's; one that began a year before, or for a
-    rank without a date, is read as if there were nothing beside it, also where the rank changes."""
+    """A number of their own from a day of the rota on is read beside everybody's; one that began a year before
+    is read as if there were nothing beside it."""
     rule, field, usual, higher, _ = KINDS.get(kind, WEEKS_AS_QUOTA)
     marks = {}
     for when, day in {'in the rota': 7, 'long before': -365}.items():
@@ -306,8 +304,3 @@ def test_only_a_date_near_the_work_parts_two_numbers(kind, how):
         data = world(FULL, limits, [])
         marks[when] = [{key for key in ('_counted_scope', '_lines_together') if key in copy} for copy in active_rules(data)]
     assert any(marks['in the rota']) and not any(marks['long before'])
-    limits, changes = written('a rank' if how == 'lines with a date' else 'two rules', rule, field, usual, higher, -365)
-    for row in limits:
-        if row['definition'].get('overrides'):
-            row['definition']['scope'] = {**row['definition']['scope'], **all_of(RANKED)}
-    assert not any('_counted_scope' in copy for copy in active_rules(world(FULL, limits, changes or [('p0', 'rank', 7)])))

@@ -1710,7 +1710,6 @@ def _continuity_history(db, workspace, department_ids, lo, zone, current, memo):
     ordered = sorted(ids)
     rows = [row for k in range(0, len(ordered), 1000)
             for row in shift_records(db, db.scalars(select(S).where(S.id.in_(ordered[k:k + 1000]))))]
-    published = {p.workspace_id: p for p in publications}
     by_workspace = defaultdict(list)
     for row in rows:
         by_workspace[row['workspace_id']].append(row)

@@ -191,6 +191,41 @@ def test_the_solver_keeps_the_supervisor_of_the_earlier_months(h):
     assert next(p for p in march['participants'] if p['person_id'] == trainee)['supervisor_person_id'] == supervisor
 
 
+def test_the_solver_and_the_check_read_the_same_earlier_work_for_an_editable_pairing(h):
+    """Built by hand: a stored snapshot's earlier sessions end before its rota starts. Both readers must still agree."""
+    busy, free = _uid('sup', 1), _uid('sup', 2)
+    data, _, _, trainee, _ = _continuity_data(
+        h, rotations=[{'rotation_type_id': _uid('rot-type', 'conflict'), 'starts_on': '2027-01-01', 'ends_on': '2027-04-01'}],
+        shift_days=['2027-01-10', '2027-02-10', '2027-03-10'], workspace_start='2027-03-01', focus_from='2027-03-01',
+        pre_pairs={'2027-01-10': busy, '2027-02-10': busy}, same_supervisor=False)
+    [january] = [s for s in data['shifts'] if s['start'].startswith('2027-01')]
+    [march] = [s for s in data['shifts'] if s['start'].startswith('2027-03')]
+    seat = next(p for p in march['participants'] if p['person_id'] == busy)
+    conflict = {**copy.deepcopy(march), 'id': _uid('shift', 'conflict'),
+                'participants': [{**seat, 'id': _uid('assign', 'conflict')}]}
+    data['shifts'] = [s for s in data['shifts'] if s is not january]
+    data['continuity_history'] = [january, conflict]
+    # Pull the open place towards the busy supervisor, so only the earlier work can turn the solver away.
+    data['policies'].append({
+        'id': _uid('prefer-busy'), 'name': 'Prefer the busy supervisor', 'revision': 1,
+        'department_id': data['workspace']['department_id'], 'status': 'active', 'active': True,
+        'starts_on': '2020-01-01', 'ends_on': None,
+        'definition': {'severity': 'advisory', 'strength': 'low',
+                       'scope': {'conditions': {'conditions': [{'field': 'category_ids', 'values': [h.seed['trainee_category']]}]}},
+                       'rule': {'kind': 'allocation_preference', 'priority': 10, 'supervisor_ids': [busy]}}})
+
+    result = cp_sat_generate(data, 15, workers=1, deterministic=True)
+
+    assert result['status'] == 'candidate_feasible', result
+    draft = apply(data, result)
+    assert shortfalls(draft) == []
+    [planned] = [s for s in draft['shifts'] if s['id'] == march['id']]
+    row = next(p for p in planned['participants'] if p['person_id'] == trainee)
+    assert row['supervisor_person_id'] == free
+    row['supervisor_person_id'] = busy
+    assert shortfalls(draft), 'the check refuses the pairing that the solver avoided'
+
+
 @pytest.mark.parametrize('period_days', [1, 28, 366])
 def test_the_lookback_is_limited_and_every_judged_window_is_inside_it(period_days):
     from packages.domain.supervision_continuity import HISTORY_DAYS, checked_continuity_spans, history_needs

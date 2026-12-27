@@ -501,6 +501,23 @@ def recipients_of(db, event, publication, roles, identities=None):
         author = event.payload["recipient_id"]
         planners = {iid for iid, held in roles.items() if "coordinator" in held and (identities is None or iid in identities)}
         return {author} & planners or planners
+
+    if event.kind == "review":
+        if "step_key" not in event.payload:
+            active = set(db.scalars(select(m.Identity.id).where(
+                m.Identity.id.in_(roles), m.Identity.disabled.is_(False))))
+            targets = {iid for iid, held in roles.items()
+                       if iid in active and held & {"coordinator", "approver", "programme_lead"}}
+            return targets if identities is None else targets.intersection(identities)
+        workspace = _get(db, m.Workspace, event.payload.get("workspace_id"))
+        if workspace is None:
+            return {iid for iid, held in roles.items()
+                    if held & {"coordinator", "approver", "programme_lead"}
+                    and (identities is None or iid in identities)}
+        from apps.api.services.reviews import next_review_audience
+        targets = next_review_audience(db, workspace)
+        return targets if identities is None else targets.intersection(identities)
+
     if event.kind == "announcement":
         from apps.api.services import audiences
         from apps.api.services.independence import today
@@ -555,7 +572,9 @@ def recipients_of(db, event, publication, roles, identities=None):
                        "today": _local_today(db, department.id),
                        m.Person: {p.id: p for p in db.scalars(select(m.Person).where(m.Person.id.in_(people)))}}
     return {iid for iid, identity in identities.items() if roles[iid] & {"coordinator", "approver"}
+
             or ((event.kind == "review" or event.payload.get("review_route")) and "programme_lead" in roles[iid])
+
             or (event.kind == "self_approval" and "auditor" in roles[iid])
             or ("staff" in roles[iid] and identity.person_id in people and (staff_cache is None or
                 staff_identity(db, iid, identity.person_id, event.department_id, staff_cache)))}

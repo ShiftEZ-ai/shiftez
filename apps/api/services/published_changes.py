@@ -25,7 +25,7 @@ from packages.domain.participation import depends_on, hand_over, without
 from packages.domain.assignment_override import assignment_override_allowed
 from packages.domain.candidate_evidence import candidate_evidence
 from packages.domain.validation import STAFFING_RULE_KINDS
-from .common import bump_inputs, expected, history, outbox, scoped
+from .common import bump_inputs, expected, history, outbox, scoped, supersede_outbox
 from .workspace_access import access_record
 from . import former_staff, notification_audience, planning, pwa, reviews, schedule, swaps, wishes
 from .planning_preparation import command_id
@@ -1203,6 +1203,33 @@ def on_reviewed(db, actor, workspace, reason):
                     outbox(db, actor, key, 'absence_approved',
                            {'person_id': person, 'workspace_id': workspace.id,
                             'start': spans[0]['start'], 'end': spans[-1]['end'], 'spans': spans})
+
+    if workspace.status in {'draft', 'approved'}:
+        # A return, final approval, withdrawal, or archive settles every pending seat notice.
+        supersede_outbox(db, actor, [], prefixes=(f'review:{workspace.id}:',),
+                         states=("queued", "retry", "available_in_app"))
+    if workspace.status == 'submitted':
+        pending = reviews.progress(db, workspace, stale_inputs=False).get('pending_step')
+        if pending is not None:
+            decisions = reviews.decisions(db, workspace)
+            action = 'submitted' if not decisions else 'step'
+            active = db.scalar(select(m.Outbox).where(
+                m.Outbox.department_id == workspace.department_id,
+                m.Outbox.event_key.startswith(f'review:{workspace.id}:'),
+                m.Outbox.state.in_(("queued", "retry", "available_in_app")),
+                m.Outbox.payload["step_key"].as_string() == pending['key'],
+                m.Outbox.payload["content_revision"].as_integer() == workspace.content_revision))
+            if active is not None:
+                return
+            # A different step, or a newly restored/resubmitted review, replaces
+            # the old queued notice before opening the current seat.
+            supersede_outbox(db, actor, [], prefixes=(f'review:{workspace.id}:',),
+                             states=("queued", "retry", "available_in_app"))
+            key = f'review:{workspace.id}:{workspace.revision}:{pending["key"]}'
+            outbox(db, actor, key, 'review',
+                   {'workspace_id': workspace.id, 'action': action, 'step_key': pending['key'],
+                    'content_revision': workspace.content_revision})
+
 
 
 def absences_by_person(row, workspace, status=None):

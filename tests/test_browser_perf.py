@@ -1,9 +1,12 @@
 """Client-side budgets: Schedule grid redraws at department scale (maintenance) and start-up reads in one request (maintenance)."""
+import json
 import os
+import re
 import pytest
 from playwright.sync_api import expect  # noqa: F401
 
-from .test_browser import browser, live_server, sign_in, navigate, expect_loaded, COUNT_WORK  # noqa: F401
+from .test_browser import TEST_PASSWORD, browser, bundle_file, live_server, new_context, sign_in, navigate, expect_loaded, wait_until, COUNT_WORK  # noqa: F401
+from .test_browser_schedule import october, show, settled
 
 pytestmark = pytest.mark.browser
 
@@ -137,6 +140,81 @@ def test_boot_requests_parallel(browser, live_server, h, address):
         assert seen and ('boot=true' in seen[0]) == (address == 'home'), seen
         if address == 'people':
             assert len(seen) == 1, seen
+    finally:
+        context.close()
+
+
+def _paths(seen):
+    return [url.split('/', 3)[3].split('?')[0] for url in seen]
+
+
+@pytest.mark.parametrize('opened_before', [False, True])
+def test_boot_asks_for_the_page_beside_the_lists(browser, live_server, h, opened_before):
+    """The account and the live baseline are asked for before the app's own code is here, and Home's reads and the
+    contacts beside the shared lists, not after them. At an address this account has opened on this device before, all
+    of them are asked for before the app's code. Each is still asked for once."""
+    context, page = sign_in(browser, live_server, 'coordinator')
+    held, scripts, seen = [], [], []
+    try:
+        expect_loaded(page, 'home')
+        page.route('**/api/catalogues?boot=true*', lambda route: held.append(route))
+        page.route(bundle_file('app.js'), lambda route: scripts.append(route))
+        page.on('request', lambda r: seen.append(r.url) if '/api/' in r.url else None)
+        page.on('framenavigated', lambda f: seen.clear() if f == page.main_frame else None)
+        page.wait_for_function("() => !!localStorage.getItem('rota.first-reads')")
+        if not opened_before:
+            page.evaluate("() => localStorage.removeItem('rota.first-reads')")
+        page.reload(wait_until='commit')
+        wait_until(page, lambda: scripts and {'api/me', 'api/pulse'} <= set(_paths(seen)), lambda: f'asked before the app: {seen}')
+        first = {'api/directory', 'api/home', 'api/home/rotas', 'api/schedule/sessions', 'api/calendar', 'api/content'}
+        if not opened_before:
+            scripts.pop().continue_()
+        wait_until(page, lambda: held and first <= set(_paths(seen)), lambda: f'asked beside the lists: {seen}')
+        expect(page.locator('#main[data-loaded-view]')).to_have_count(0)
+        if opened_before:
+            scripts.pop().continue_()
+        held.pop().continue_()
+        expect_loaded(page, 'home')
+        expect(page.locator('#main .loading')).to_have_count(0)
+        asked = _paths(seen)
+        assert {path: asked.count(path) for path in {'api/me', 'api/pulse', *first}} == dict.fromkeys({'api/me', 'api/pulse', *first}, 1)
+    finally:
+        context.close()
+
+
+def test_an_account_asked_for_before_another_sign_in_is_not_shown(browser, live_server, h):
+    """The account asked for while the app loads is used only with the cookies it was asked with: after another sign-in
+    in the meantime the app asks again and never shows the first person."""
+    context, page = sign_in(browser, live_server, 'coordinator')
+    scripts, seen = [], []
+    try:
+        expect_loaded(page, 'home')
+        page.route(bundle_file('app.js'), lambda route: scripts.append(route))
+        page.on('response', lambda r: seen.append(r.json()['roles']) if r.url.endswith('/api/me') else None)
+        page.reload(wait_until='commit')
+        wait_until(page, lambda: scripts and seen, 'the account was not asked for before the app')
+        reply = context.request.post(live_server + '/auth/login', data={'username': 'staff', 'password': TEST_PASSWORD}, headers={'origin': live_server})
+        assert reply.ok
+        scripts.pop().continue_()
+        expect_loaded(page, 'home')
+        assert seen == [['coordinator'], ['staff']]
+        expect(page.get_by_role('button', name=re.compile(r'^Account menu, .*Coordinator'))).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_signed_out_the_sign_in_settings_come_with_the_account(browser, live_server, h):
+    context = new_context(browser)
+    page = context.new_page()
+    scripts, seen = [], []
+    try:
+        page.route(bundle_file('app.js'), lambda route: scripts.append(route))
+        page.on('request', lambda r: seen.append(r.url) if '/api/me' in r.url or '/api/pulse' in r.url or '/auth/' in r.url else None)
+        page.goto(live_server, wait_until='commit')
+        wait_until(page, lambda: scripts and sorted(_paths(seen)) == ['api/me', 'auth/config'], lambda: f'asked before the app: {seen}')
+        scripts.pop().continue_()
+        expect(page.get_by_label('Username or email', exact=True)).to_be_visible()
+        assert sorted(_paths(seen)) == ['api/me', 'auth/config']
     finally:
         context.close()
 
@@ -436,6 +514,42 @@ def test_rule_marks_sweep_reads_indexes_not_every_mark_per_node(browser, live_se
         context.close()
 
 
+RULE_FINDINGS = """async () => {
+  const m = await window.importBundle('planner_rules.js'), days = ['2026-10-04'];
+  const rules = Array.from({length: 300}, (_, n) => ({id: 'r' + n, name: 'Rule ' + n, kind: 'max_duties', severity: 'mandatory', safety: false, off: false, adjusted: null,
+    number: null, workspace_only: false, overrides: [], overridden_by: [], named: {people: [], services: [], locations: [], types: [], weekdays: null, dated: false},
+    sessions: [], people: {p1: [[0, 1]]}, replaced: {}, days: [0], lines: [], status: {state: 'met', errors: 0, warnings: 0}}));
+  const map = {days, shifts: [], checked: true, fresh: true, rules, markers: []}, real = window.fetch;
+  window.fetch = (url, o) => String(url).includes('/rule-map') ? Promise.resolve(new Response(JSON.stringify(map), {status: 200, headers: {'Content-Type': 'application/json'}})) : real(url, o);
+  let reads = 0;
+  const findings = Array.from({length: 2000}, (_, n) => ({get rule_id() {reads++; return 'r' + (n % 299);}, person_id: n % 2 ? 'p1' : 'p2', severity: n % 3 ? 'warning' : 'error', message: 'Finding ' + n, code: 'X'}));
+  const data = {workspace: {id: 'perf-findings', revision: 1, status: 'draft', name: 'Perf', starts_on: days[0], ends_on: '2026-10-05', validation: {findings}}, shifts: [], current_fingerprint: 'f', current_availability_revision: 1};
+  const body = document.createElement('div'), main = document.createElement('div');
+  body.append(main); document.body.append(body);
+  try {
+    await m.loadRuleMap(data);
+    m.mountRules({me: {identity_id: 'me', organisation: {timezone: 'Etc/GMT-2'}}, catalogues: {people: []}}, data, body, main, {editable: true, canPropose: false, canRequestException: false,
+      policy: () => undefined, sentence: () => '', changeForEveryone: () => {}, rotaChanges: () => {}, refresh: async () => {}});
+    const card = () => {const box = document.createElement('div'); box.append(...m.ruleSummary({kind: 'person', label: 'P', person: 'p1', days})); return box.textContent;};
+    reads = 0;
+    const text = [card(), card(), card()];
+    return {text: text[0], same: new Set(text).size === 1, reads};
+  } finally {window.fetch = real; body.remove();}
+}"""
+
+
+def test_a_hover_card_reads_the_findings_once_per_check_not_per_rule(browser, live_server, h):
+    """300 rules and 2,000 findings: each hover card read every finding for every rule (600,000 reads)."""
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'people')
+        out = page.evaluate(RULE_FINDINGS)
+        assert '300 rules apply' in out['text'] and out['same'], out
+        assert out['reads'] <= 2 * 2000, out
+    finally:
+        context.close()
+
+
 COLOUR_BY_RANK = """async (memberships) => {
   const m = await window.importBundle('planner_week.js'), dom = await window.importBundle('dom.js');
   const days = Array.from({length: 7}, (_, i) => `2026-10-${String(4 + i).padStart(2, '0')}`);
@@ -475,5 +589,44 @@ def test_colour_by_rank_reads_each_persons_rank_once_per_draw(browser, live_serv
         assert few_count <= few['membershipReads'] <= 2 * few_count, few
         assert many_count <= many['membershipReads'] <= 2 * many_count, many
         assert few['hues'] == many['hues'], (few, many)  # the same current rank either way
+    finally:
+        context.close()
+
+
+# One element added at `selector` (a toast, a footer's word, a mark in a cell), styled at once, between two stamps in the
+# trace (the page's virtual clock replaces performance.mark).
+ADD_ONE = """([selector, name]) => {const at = document.querySelector(selector), s = document.createElement('span');
+  getComputedStyle(at).color; console.timeStamp(name + ':before'); at.append(s); getComputedStyle(at).color;
+  console.timeStamp(name + ':after'); s.remove();}"""
+# As many plain elements as a large rota has, without its server work.
+MANY = """n => {const box = document.createElement('div');
+  for (let i = 0; i < n; i += 2) {const d = document.createElement('div'); d.append(document.createElement('span')); box.append(d);}
+  document.querySelector('#schedule-view').append(box);}"""
+
+
+@pytest.mark.parametrize('width', [1440, 1000])
+def test_one_added_element_never_restyles_the_whole_page(browser, live_server, h, tmp_path, width):
+    """A `:has()` rule whose subject names nothing made every toast, footer word and mark restyle the whole Schedule
+    (tests/test_web_has_selectors.py names the rule): counted in elements, never in time."""
+    _, d = october(h)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 1000})
+    try:
+        show(page, f"schedule/week/2026-10-14?edit={d['id']}")
+        expect(page.locator('#schedule-view .pchip').first).to_be_visible()
+        settled(page)
+        many = 1000
+        page.evaluate(MANY, many)
+        places = {'cell': '#schedule-view .wk-cell', 'toast': '#toast-tray', 'footer': '.app-footer'}
+        trace = tmp_path / 'styles.json'
+        browser.start_tracing(page=page, path=str(trace), categories=['devtools.timeline'])
+        for name, selector in places.items():
+            page.evaluate(ADD_ONE, [selector, name])
+        browser.stop_tracing()
+        events = json.loads(trace.read_text(encoding='utf-8'))['traceEvents']
+        at = {e['args']['data']['message']: e['ts'] for e in events if e['name'] == 'TimeStamp'}
+        styled = {name: sum(e['args'].get('elementCount', 0) for e in events if e['name'] == 'UpdateLayoutTree'
+                            and at[name + ':before'] <= e['ts'] <= at[name + ':after']) for name in places}
+        print('RESTYLED', styled, 'on a page with', many, 'more elements')
+        assert all(0 < n < many / 4 for n in styled.values()), styled
     finally:
         context.close()

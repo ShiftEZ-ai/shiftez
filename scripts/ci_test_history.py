@@ -228,7 +228,8 @@ def pytest_runtest_logreport(report):
 
 def web_source(name):
     """The repository file behind a built web asset, so a web change selects the browser tests that load it."""
-    asset = re.sub(r"^assets/[0-9a-f]{64}/", "", name.removeprefix(WEB_BUILD)).removesuffix(".gz")
+    asset = re.sub(r"^assets/[0-9a-f]{64}/", "", name.removeprefix(WEB_BUILD)).removesuffix(".gz").removesuffix(".br")
+    asset = re.sub(r"-[0-9A-Z]{8}\.js$", ".js", asset)  # The bundler's name for the file behind an import().
     for candidate in (f"apps/web/src/{asset.removesuffix('.js')}.ts", f"apps/web/public/assets/{asset}",
                       f"apps/web/public/{asset}"):
         if (ROOT / candidate).is_file():
@@ -308,7 +309,9 @@ def merge(history, directory, signature, exists=lambda path: (ROOT / path).is_fi
                 del files[path]["unit"]  # Planning then counts the whole file.
     sources = defaultdict(set)
     for source, tests in history["sources"].items():
-        sources[source].update(test for test in tests if test not in times and exists(test))
+        # An immediate failure can emit only its timing row, with no source rows. Keep its prior links so the
+        # next selector run still has the evidence needed to exercise the affected test.
+        sources[source].update(test for test in tests if (test not in times or test in failed) and exists(test))
     for path in times:
         for name in uses[path]:
             source = web_source(name) if name.startswith(WEB_BUILD) else name

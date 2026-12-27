@@ -1,6 +1,6 @@
 /** The open view of the new Schedule's tabs and the page's own state, kept as one. The page's renderers, menus and saves
  *  read and change its state as they always did; before each draw whichever side changed is carried to the other. */
-import {canonical,extraOf,fromSaved,toSaved,type ScheduleView} from './wb_view.js';
+import {canonical,extraOf,fromSaved,ownLayout,toSaved,type ScheduleView} from './wb_view.js';
 import {collapsed} from './planner_week.js';
 import type {ViewStore} from './wb_store.js';
 import {unhide} from './wb_tabs.js';
@@ -10,7 +10,9 @@ type Definition=Partial<TableViewDefinition>;
 export interface PageState{
   /** The page's state as a saved view's. */read:()=>Definition;
   /** Shows a view. `id`: the saved view it is ('' for one that came with the product). `first`: the page's address wins. */
-  show:(definition:Definition,id:string,first:boolean)=>void}
+  show:(definition:Definition,id:string,first:boolean)=>void;
+  /** The saved view that is open, when what is shown stays as it is: its address and print settings are that view's. */
+  opened:(id:string)=>void}
 
 type Values=Record<string,unknown>;
 /** `view` with each option that differs between two readings of the page; what the page cannot say stays as it is. */
@@ -63,7 +65,8 @@ export class PageView{
     if(first){this.#show(true);address?.();}
     this.keep(!!link);
     if(link?.reveal)this.quietly(v=>{const {filter}=v;unhide(v);v.filter=filter;},true);
-    if(canonical(this.view)!==this.#shown)this.#show(first||!!link);
+    // Two views may look the same: which of them is open is said also when nothing has to be drawn.
+    if(canonical(this.view)!==this.#shown)this.#show(first||!!link);else this.#page.opened(this.#id());
   }
   /** Opens the view an address names, with what else the address asks for; what the page held for the address before is
    *  no change to either view. */
@@ -79,11 +82,13 @@ export class PageView{
     if(this.#paper)return;
     const now=canonical(this.#page.read());if(!this.#read||now===this.#read)return;
     const before=fromSaved('schedule',JSON.parse(this.#read) as Definition),after=fromSaved('schedule',JSON.parse(now) as Definition),next=carry(this.view,before,after);
-    // An address or a link that asks for another layout opens the tab that has it, and leaves the one open as it is.
-    const tab=next.layout!==this.view.layout?this.#store.find(v=>v.layout===next.layout):'';
+    // An address or a link that asks for another layout opens the tab that was saved with it, or one that shows it now,
+    // and leaves the one open as it is. A tab turned to another layout since goes back to its own.
+    const has=(v:ScheduleView)=>v.layout===next.layout,tab=has(this.view)?'':this.#store.find(has,true)||this.#store.find(has);
     if(tab){this.#busy=true;
       // What the link shows beside the layout (a comparison with another draft, only one's own duties) comes along.
-      try{this.#store.open(tab);const view=carry(this.view,{...before,layout:after.layout},after);this.#store.change(v=>{v.layers=view.layers;if(link)v.filter=after.filter;},{showing:true});}finally{this.#busy=false;}
+      try{this.#store.open(tab);const view=carry(this.view,{...before,layout:after.layout},after);
+        this.#store.change(v=>{if(!has(v))ownLayout(v,this.#store.saved);v.layers=view.layers;if(link)v.filter=after.filter;},{showing:true});}finally{this.#busy=false;}
       this.#show(false);return;}
     // A group opened or closed by hand changes nothing the view decides: a locked one allows it.
     const showing=link||canonical({...next,flipped:this.view.flipped})===canonical(this.view);
@@ -97,6 +102,8 @@ export class PageView{
     this.#busy=true;try{this.#store.change(edit,{showing:true});}finally{this.#busy=false;}if(shown&&!redrawn)this.#shown=canonical(this.view);}
   /** The groups drawn closed, by the view's rule; opened or closed from here on, each is a change by hand. */
   fold(shut:readonly string[]){collapsed.clear();for(const g of shut)collapsed.add(g);this.#read=canonical(this.#page.read());}
-  #show(first:boolean){const m=this.#store.meta;this.#page.show(toSaved('schedule',this.view).definition,m.builtin?'':m.id,first);
+  /** A view deleted elsewhere stays on screen, but has no address and keeps nothing any more. */
+  #id(){const m=this.#store.meta;return m.builtin||m.gone?'':m.id;}
+  #show(first:boolean){this.#page.show(toSaved('schedule',this.view).definition,this.#id(),first);
     this.#read=canonical(this.#page.read());this.#shown=canonical(this.view);}
 }

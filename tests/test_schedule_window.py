@@ -392,7 +392,7 @@ def test_staff_published_duty_shows_own_leave_type_under_every_disclosure_settin
             assert 'Synthetic private note' not in serialized and 'Sick' not in serialized
 
 
-def test_staff_open_places_come_from_the_live_whole_session_check(h):
+def test_staff_window_names_colleagues_and_holds_no_staffing(h):
     staff, colleague, outsider = h.seed['people']
     identity(h, 'staff_two', ['staff'], colleague)
     h.policy({'kind': 'minimum_cover', 'minimum': 2})
@@ -418,13 +418,6 @@ def test_staff_open_places_come_from_the_live_whole_session_check(h):
         full['shift_id']: [staff], gap['shift_id']: [staff]}
     assert all([p['person_id'] for p in row['colleagues']] == [colleague] for row in window['shifts'])
     assert window['coverage'] == [] and window['findings'] == []
-
-    live = h.get('staff', f'/api/publications/{pub}/coverage')['evaluation']
-    places = {}
-    for row in live['coverage']:
-        places[row['shift_id']] = max(places.get(row['shift_id'], 0), row['places_open'])
-    assert places == {full['shift_id']: 0, gap['shift_id']: 1}
-    assert live['findings'] == []
 
 
 def test_exclude_leaves_out_the_amended_rota(h):

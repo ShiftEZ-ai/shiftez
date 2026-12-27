@@ -296,3 +296,77 @@ def test_feed_event_window_uses_local_days_half_open_overlap_and_configured_hori
         dept["id"], saved["organisation"]["revision"])
     extended = client.get(path).text
     assert "SUMMARY:Starts at upper bound" in extended and "SUMMARY:Ends at lower bound" not in extended
+
+
+def test_feed_cancelled_going_only_hidden_and_former_audience_cannot_leak(h):
+    staff_person = h.get("staff", "/api/me")["person_id"]
+    other_person = next(pid for pid in h.seed["people"] if pid != staff_person)
+    identity(h, "current_attendee", ["staff"], other_person)
+    tag = h.configure("tags", {"name": "Feed audience tag", "labels": ["people"]})["record"]
+    tag = h.command("coordinator", "tag.members", {
+        "add": [{"kind": "people", "id": staff_person}, {"kind": "people", "id": other_person}],
+        "reason": "Seed both attendees into event audience",
+    }, tag["id"], tag["revision"])["record"]
+    tag_audience = {"where": {"match": "all", "conditions": [
+        {"field": "person_ids", "op": "any", "values": [tag["id"]]},
+    ]}}
+
+    going_cancelled = event_row(h, heading="Going only cancelled", description="Secret going-only cancelled",
+        audience=tag_audience, settings={"calendar": "going_only", "rsvp": True, "attendance": "optional"})
+    declined_cancelled = event_row(h, heading="Declined going-only cancelled", description="Secret declined cancelled",
+        audience=tag_audience, settings={"calendar": "going_only", "rsvp": True, "attendance": "optional"})
+    unanswered_cancelled = event_row(h, heading="Unanswered going-only cancelled",
+        audience=tag_audience, settings={"calendar": "going_only", "rsvp": True, "attendance": "optional"})
+    hidden_cancelled = event_row(h, heading="Hidden type cancelled", description="Secret hidden cancelled",
+        audience=tag_audience, settings={"calendar": "everyone", "rsvp": True})
+    none_cancelled = event_row(h, heading="Never calendar cancelled",
+        audience=tag_audience, settings={"calendar": "none", "rsvp": True})
+    all_active = event_row(h, heading="All mode active", description="Secret active details",
+        audience=tag_audience, settings={"calendar": "everyone", "rsvp": True})
+    all_cancelled = event_row(h, heading="All mode cancelled", description="Secret all-mode cancelled",
+        audience=tag_audience, settings={"calendar": "everyone", "rsvp": True})
+
+    for occ in (going_cancelled, hidden_cancelled, none_cancelled, all_active, all_cancelled):
+        respond(h, occ, "going", role="staff")
+        respond(h, occ, "going", role="current_attendee")
+    respond(h, declined_cancelled, "not_going", role="staff")
+
+    with transaction(h.app.state.engine, write=True) as db:
+        for occ in (going_cancelled, declined_cancelled, unanswered_cancelled, hidden_cancelled, none_cancelled, all_cancelled):
+            row = db.get(m.EventOccurrence, occ["id"])
+            row.cancelled, row.revision = True, row.revision + 1
+
+    staff_link = h.command("staff", "calendar_feed.create")
+    other_link = h.command("current_attendee", "calendar_feed.create")
+    h.command("staff", "calendar_feed.settings",
+        {"hidden_event_type_ids": [hidden_cancelled["event_type_id"]]}, revision=staff_link["revision"])
+
+    # Current audience member sees only going_only(going)+cancelled, all+active, and all+cancelled; never hidden/none/declined/unanswered.
+    current_feed = h.client("staff").get(staff_link["path"]).text
+    assert f"UID:event-{going_cancelled['id']}@rota.invalid" in current_feed
+    assert f"UID:event-{all_active['id']}@rota.invalid" in current_feed
+    assert f"UID:event-{all_cancelled['id']}@rota.invalid" in current_feed
+    for excluded in (declined_cancelled, unanswered_cancelled, hidden_cancelled, none_cancelled):
+        assert f"UID:event-{excluded['id']}@rota.invalid" not in current_feed
+    assert "Secret hidden cancelled" not in current_feed
+    assert "Secret declined cancelled" not in current_feed
+
+    # Remove staff from the audience while retaining all prior AnnouncementReceipt rows (including response="going").
+    h.command("coordinator", "tag.members", {
+        "remove": [{"kind": "people", "id": staff_person}],
+        "reason": "Move staff to former audience",
+    }, tag["id"], tag["revision"])
+
+    former_feed = h.client("staff").get(staff_link["path"]).text
+    assert "BEGIN:VEVENT" not in former_feed
+    for occ in (going_cancelled, declined_cancelled, unanswered_cancelled, hidden_cancelled, none_cancelled, all_active, all_cancelled):
+        assert f"UID:event-{occ['id']}@rota.invalid" not in former_feed
+    for secret in ("Secret going-only cancelled", "Secret active details", "Secret all-mode cancelled", "Secret hidden cancelled"):
+        assert secret not in former_feed
+
+    # Current audience member still receives their permitted events unaffected.
+    still_current_feed = h.client("current_attendee").get(other_link["path"]).text
+    assert f"UID:event-{going_cancelled['id']}@rota.invalid" in still_current_feed
+    assert f"UID:event-{all_active['id']}@rota.invalid" in still_current_feed
+    assert f"UID:event-{all_cancelled['id']}@rota.invalid" in still_current_feed
+    assert "STATUS:CANCELLED" in still_current_feed

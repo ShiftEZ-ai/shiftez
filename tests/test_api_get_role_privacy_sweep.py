@@ -17,7 +17,7 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
-from .api_reviewed_roles import (ADMIN, ALL, APPROVER, AUDIT_READ, AUDITOR, CAT_READ, COORD, INST_ADMIN, OPERATOR, PLAN_READ,
+from .api_reviewed_roles import (ADMIN, ALL, APPROVER, AUDIT_READ, AUDITOR, BILLING, CAT_READ, COORD, INST_ADMIN, OPERATOR, PLAN_READ,
                                  PUB_TEAM, RULE_READ, SCHEDULE, TEAM, roles)
 from .api_security_support import (
     COMPETING_WISH_REASON,
@@ -75,7 +75,7 @@ class GetSpec:
     object_scoped: bool = False
     # True for installation-wide routes not scoped to one department object.
     installation_scoped: bool = False
-    # The platform pages alone name organisations by id. Every other marker of another organisation still fails the sweep.
+    # The platform pages and the rollouts alone name organisations by id. Every other marker of another organisation still fails the sweep.
     cross_organisation_ids: bool = False
     # The refusal a neighbour gets for this department's record.
     foreign: tuple[int, str] = (404, "NOT_FOUND")
@@ -140,6 +140,10 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/benchmark": GetSpec(TEAM, object_scoped=True),
     "/api/benchmarks": GetSpec(TEAM),
     "/api/benchmarks/{result_id}": GetSpec(TEAM, object_scoped=True),
+    "/api/billing": GetSpec(BILLING),
+    "/api/billing/account": GetSpec(BILLING),
+    "/api/billing/plans": GetSpec(OPERATOR, installation_scoped=True),
+    "/api/billing/settings": GetSpec(OPERATOR, installation_scoped=True),
     "/api/bulk/collections": GetSpec(ALL),
     "/api/bulk/rows": GetSpec(roles("admin", "coordinator", "approver", "credentialer", "auditor", "programme_lead")),
     "/api/bulk/settings": GetSpec(ALL),
@@ -163,6 +167,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/directory": GetSpec(ALL),
     "/api/email/microsoft": GetSpec(COORD),
     "/api/email/microsoft/callback": GetSpec(COORD, params={"state": "invalid-state"}, allowed_status=422, denied_status=403),
+    "/api/email/options": GetSpec(COORD),
     "/api/email/settings": GetSpec(ADMIN),
     "/api/event-types": GetSpec(ALL),
     "/api/events": GetSpec(ALL, params={"once": "true"}),
@@ -206,13 +211,16 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/operations": GetSpec(OPERATOR | AUDITOR),
     "/api/operator/pwa": GetSpec(OPERATOR, installation_scoped=True),
     "/api/operator/pwa/history": GetSpec(OPERATOR, installation_scoped=True),
+    "/api/feature-rollouts": GetSpec(OPERATOR, installation_scoped=True, cross_organisation_ids=True),
+    "/api/releases": GetSpec(ALL, installation_scoped=True),
     # Needs both the Admin and the Installation admin role; tests/test_organisation_settings.py opens it with both.
     "/api/organisation": GetSpec(frozenset(), denied_codes=dict.fromkeys(ALL, "ORGANISATION_ADMIN_REQUIRED")),
     "/api/organisation/members": GetSpec(frozenset(), denied_codes=dict.fromkeys(ALL, "ORGANISATION_ADMIN_REQUIRED")),
     "/api/organisation/feature-flags": GetSpec(ADMIN | {"installation_admin"}),
     "/api/people-picker": GetSpec(ADMIN),
     "/api/platform/organisations": GetSpec(OPERATOR, installation_scoped=True, cross_organisation_ids=True),
-    "/api/platform/organisations/{organisation_id}": GetSpec(OPERATOR, installation_scoped=True, cross_organisation_ids=True),
+    **dict.fromkeys(("/api/platform/organisations/{organisation_id}", "/api/platform/organisations/{organisation_id}/billing"),
+                    GetSpec(OPERATOR, installation_scoped=True, cross_organisation_ids=True)),
     "/api/people/summary": GetSpec(roles("admin", "coordinator", "approver", "credentialer", "auditor", "programme_lead")),
     "/api/people/{person_id}/accounts": GetSpec(roles("admin", "staff", "programme_lead"), object_scoped=True),
     "/api/people/{person_id}/agent-grants": GetSpec(roles("admin", "staff", "programme_lead"), object_scoped=True),
@@ -308,6 +316,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/wishes": GetSpec(TEAM | {"staff"}),
     "/api/workspaces": GetSpec(TEAM),
     "/api/workspaces/{workspace_id}": GetSpec(PLAN_READ, object_scoped=True),
+    "/api/workspaces/{workspace_id}/archive-effect": GetSpec(roles("admin", "coordinator"), object_scoped=True),
     "/api/workspaces/{workspace_id}/baseline": GetSpec(TEAM, object_scoped=True),
     "/api/workspaces/{workspace_id}/baseline/dependencies": GetSpec(TEAM, params={"limit": "500"}, object_scoped=True),
     "/api/workspaces/{workspace_id}/baseline/refresh-preview": GetSpec(COORD, path_id_map={"workspace_id": "other_workspace_id"}, object_scoped=True),
@@ -319,6 +328,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/workspaces/{workspace_id}/parts": GetSpec(TEAM, params={**PERIOD, "part": "shifts"}, object_scoped=True),
     "/api/workspaces/{workspace_id}/publication-audience": GetSpec(COORD_APPROVER, path_id_map={"workspace_id": "approved_workspace_id"}, object_scoped=True),
     "/api/workspaces/{workspace_id}/quotas": GetSpec(PLAN_READ, object_scoped=True),
+    "/api/workspaces/{workspace_id}/restore-effect": GetSpec(roles("admin", "coordinator"), object_scoped=True),
     "/api/workspaces/{workspace_id}/review": GetSpec(PLAN_READ, object_scoped=True),
     "/api/workspaces/{workspace_id}/rule-map": GetSpec(TEAM, object_scoped=True),
     "/api/workspaces/{workspace_id}/rules-explained": GetSpec(TEAM, object_scoped=True),
@@ -532,7 +542,6 @@ ALLOWED_PLACES = {
     "/api/fairness/goals": {".goals[].pairs[].partner_id": _PARTNERS, ".goals[].pairs[].partner_name": _PARTNERS},
     "/api/people/{person_id}/fairness": {".goals[].pairs[].partner_id": _PARTNERS, ".goals[].pairs[].partner_name": _PARTNERS,
                                          ".goals[].trend[].partner_id": _PARTNERS},
-    "/api/publications/{publication_id}/coverage": {".evaluation.goals[].pairs[].partner_id": _PARTNERS},
     "/api/swaps": {".swaps[].recipient_name": _SWAPS, ".swaps[].recipient_person_id": _SWAPS},
     "/api/swaps/{swap_id}": {".swap.recipient_name": _SWAPS, ".swap.recipient_person_id": _SWAPS},
     "/api/home": {".my_requests[].recipient_name": _SWAPS},

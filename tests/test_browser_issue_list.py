@@ -60,7 +60,7 @@ def test_an_issue_item_moves_the_schedule_across_a_week_boundary(browser, live_s
         open_view(page, w, 'Week')
         page.get_by_role('button', name='Next week').first.click()
         expect(spot(page, gaps[0])).to_have_count(0)
-        page.evaluate("""async f=>{const m=await import(document.querySelector('script[type=module]').src.replace(/app\\.js.*$/,'issue_marker.js'));
+        page.evaluate("""async f=>{const m=await import(document.querySelector('script[type=module]').src.replace(/[^/]*$/,'issue_marker.js'));
           const host=document.createElement('div');host.id='issue-host';host.append(m.issueList([m.findingIssue(f,'Thu 8 Oct')]));document.body.append(host);}""", finding)
         page.locator('#issue-host button.iss-go').click()
         expect(spot(page, gaps[0]).and_(page.locator('.issue-spot')).first).to_be_visible()
@@ -135,6 +135,7 @@ def test_the_same_words_are_one_item_with_their_sessions_as_chips(browser, live_
         head = page.locator('#schedule-view .wk-rowhead').filter(has_text='Fictional two-place clinic · same words').locator('.iss-mark')
         head.click()
         pop = page.get_by_role('dialog', name=re.compile('^Issues: '))
+        expect(pop.locator('.iss-row').first).to_be_visible()
         texts = [t.strip() for t in pop.locator('.iss-row .iss-text').all_text_contents()]
         words = [re.sub(r' · .*$', '', t) for t in texts]
         assert len(words) == len(set(words)), texts  # no sentence twice

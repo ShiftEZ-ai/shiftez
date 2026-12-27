@@ -88,8 +88,8 @@ def test_people_are_one_line_each_and_a_long_name_keeps_its_code(browser, live_s
         name, code, column = box(head(long).locator('strong')), box(head(long).locator('small')), box(head(long))
         assert code[1] >= name[3] - 2 and code[2] <= column[2] and name[2] <= column[2]
         # The cut name can be read whole: its card says it at once, and still does when the card's facts cannot be read.
-        page.route('**/api/people/*/card', lambda route: route.abort('failed'))
-        with page.expect_event('requestfailed', lambda r: r.url.endswith('/card')):
+        page.route('**/api/people/*/card?**', lambda route: route.abort('failed'))
+        with page.expect_event('requestfailed', lambda r: '/card?' in r.url):
             head(long).locator('strong').hover()
             expect(page.locator('.hovercard.who-card .who-name')).to_have_text(LONG_PERSON)
         reads_whole(page, head(long).locator('strong'), LONG_PERSON)

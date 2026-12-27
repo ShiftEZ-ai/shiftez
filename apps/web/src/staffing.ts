@@ -1,10 +1,11 @@
+import {shiftForm} from './openers.js';
 import {avatar,el,field,select,check,button,note,table,toLocal,formatTime,labelOf,plural,announce} from './dom.js';
 import {dateValue} from './date_picker.js';
 import {fullNameOf} from './person_label.js';
 import {collectionToolbar} from './table_view.js';
 import {dockPanel} from './side_panel.js';
 import {request,instant} from './api.js';
-import {shiftForm,type Context} from './forms.js';
+import {type Context} from './forms.js';
 import type {Row,WorkspaceData} from './types.js';
 import type {StaffingSuggestionsInput} from './generated.js';
 import {mandatoryFindingsRemain} from './findings.js';

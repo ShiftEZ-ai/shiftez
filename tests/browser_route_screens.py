@@ -27,6 +27,13 @@ def database_template(tmp_path_factory):
         yield conftest.database_template.__wrapped__(tmp_path_factory)
 
 
+@pytest.fixture
+def schedule_look():
+    """The Schedule as a person gets it who chose no look. The browser fixture asks for this one. Said here, not as a word to
+    new_context: these files also capture an earlier commit, whose own browser wrapper refuses a word it does not know."""
+    return "default"
+
+
 def wanted(found, only):
     parts = [part for part in only.split(",") if part]
     return [screen for screen in found if not parts or any(part in screen.name for part in parts)]
@@ -43,7 +50,7 @@ def department(h, kind, folder):
     """The harness holding a populated or an empty department, with its clock stopped. Yields the seeded records' IDs."""
     users = folder / "users.yml"
     users.write_text('{"users": {}}', encoding="utf-8")
-    h.server_env, h.live_worker = {"ROTA_IDENTITY_USERS_FILE": str(users)}, True
+    h.server_env, h.live_worker = {"ROTA_IDENTITY_USERS_FILE": str(users), "ROTA_AGENT_ACCESS_ENABLED": "true"}, True
     h.app.state.engine.dispose()
     h.settings = replace(h.settings, identity_users_file=str(users))
     h.app = create_app(h.settings)

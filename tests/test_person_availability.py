@@ -4,12 +4,12 @@ from datetime import date, timedelta
 from time import process_time
 
 import pytest
-from sqlalchemy import event
 
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts.schemas import ROLE_NAMES
 from packages.domain.time import aware
+from . import once_a_minute
 from .governance_support import identity
 
 
@@ -108,12 +108,12 @@ def person_availability_scale(scale_harness):
     queries = []
     def query(*args):
         queries.append(args[2])
-    event.listen(h.app.state.engine, "before_cursor_execute", query)
+    once_a_minute.listen(h.app.state.engine, query)
     began = process_time()
     try:
         data = h.get("coordinator", path(main))
     finally:
-        event.remove(h.app.state.engine, "before_cursor_execute", query)
+        once_a_minute.remove(h.app.state.engine, query)
     elapsed = process_time() - began
     return data, queries, elapsed
 

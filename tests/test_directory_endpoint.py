@@ -123,3 +123,16 @@ def test_linked_person_sees_all_contact_types_and_others_use_saved_policy(h, rol
 
     assert {c['legacy_field']: c['value'] for c in directory[own['id']]['contacts']} == expected(own['id'])
     assert {c['legacy_field']: c['value'] for c in directory[other['id']]['contacts']} == expected(other['id'])
+
+
+def test_a_list_reads_each_extension_and_number_with_the_servers_own_target(h):
+    values = {'work_phone': '+44 (0)20 7946 0018', 'work_extension': '4321 / 8765'}
+    person = h.configure('people', {'display_name': 'Fictional Directory Contact', **values})['record']['id']
+    h.command('coordinator', 'membership.create', {'person_id': person, 'category_id': h.seed['category'], 'starts_on': '2020-01-01'})
+    for path in ('/api/directory', '/api/catalogues?include=people'):
+        row = next(p for p in h.get('coordinator', path)['people'] if p['id'] == person)
+        contacts = {c['legacy_field']: c for c in row['contacts']}
+        assert contacts['work_phone']['dial_target'] == 'tel:+442079460018' and 'dial_parts' not in contacts['work_phone']
+        assert contacts['work_extension']['dial_target'] is None
+        assert contacts['work_extension']['dial_parts'] == [
+            {'value': '4321', 'dial_target': 'tel:4321'}, {'value': '8765', 'dial_target': 'tel:8765'}]

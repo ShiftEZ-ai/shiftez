@@ -3,7 +3,7 @@ import json
 import uuid
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -12,6 +12,7 @@ from tests.test_leave_disclosure import setting
 from tests.test_series_overlap_api import (
     MONDAYS, PRIVATE, REASON, absence, candidate, future_series, preview, reviewed, save, state, value_of,
 )
+from . import once_a_minute
 
 
 @pytest.fixture(params=['h', pytest.param('pg', marks=pytest.mark.postgres)], ids=['sqlite', 'postgresql'])
@@ -458,12 +459,12 @@ def test_combined_live_preview_batches_catalogue_reference_queries(series_harnes
             if statement.lstrip().upper().startswith('SELECT'):
                 queries.append(statement)
 
-        event.listen(h.app.state.engine, 'before_cursor_execute', capture)
+        once_a_minute.listen(h.app.state.engine, capture)
         try:
             response = client.post('/api/series/preview', json=body(count))
             assert response.status_code == 200, response.text
         finally:
-            event.remove(h.app.state.engine, 'before_cursor_execute', capture)
+            once_a_minute.remove(h.app.state.engine, capture)
         checked = response.json()
         assert len(checked['items']) == count and all(not item['conflicts'] for item in checked['items'])
         return len(queries)

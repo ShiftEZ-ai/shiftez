@@ -111,6 +111,7 @@ def test_person_display_recovers_the_complete_roster_in_every_view(browser, live
 
 
 @pytest.mark.parametrize('mode', ['person', 'team'])
+@pytest.mark.both_looks
 def test_visible_person_remove_edit_add_and_undo_preserve_hidden_assignment_bytes(browser, live_server, h, mode):
     w, session, people, _ = _fixture(h, lead=True)
     before = encoded(canonical(h, w, session))

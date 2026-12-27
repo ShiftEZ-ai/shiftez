@@ -9,7 +9,7 @@ from playwright.sync_api import expect
 from sqlalchemy import select
 
 from .browser_seed import seeded
-from .test_browser import browser, live_server, sign_in, route_fetch, wait_held, save_dialog, planner_tool, planner_filter, filter_pick, navigate, view_settings, pick_calendar_layout, choose_radio, close_popover, retained_grid_scroll_listeners  # noqa: F401
+from .test_browser import browser, live_server, sign_in, route_fetch, wait_held, save_dialog, planner_tool, planner_filter, filter_pick, navigate, view_settings, pick_calendar_layout, choose_radio, close_popover, retained_grid_scroll_listeners, cover_cells  # noqa: F401
 from datetime import date, datetime, timedelta, timezone
 
 from apps.api import models as m
@@ -476,6 +476,7 @@ def test_print_sheet_has_a_footer_and_recurring_updates_keep_help_out_of_the_way
         show(page, f"schedule/week/2026-10-14?edit={d['id']}")
         planner_tool(page, 'Update recurring sessions')
         form = page.get_by_role('dialog', name='Update recurring sessions')
+        expect(form).to_be_visible()
         expect(form.locator('.notice.warning')).to_have_count(0)
         expect(form.get_by_role('button', name='How dates carry over', exact=True)).to_be_visible()
     finally:
@@ -559,10 +560,11 @@ def test_a_person_filter_hiding_every_session_says_hidden_by_filters(browser, li
         context.close()
 
 
+@pytest.mark.both_looks
 def test_a_never_checked_draft_says_not_checked_and_an_absence_is_not_a_double_booking(browser, live_server, h):
     """Review maintenance: "Checking…" only while a check runs. An approver reading a draft with no check (its read carries no
-    validation; nobody re-checks it for them) sees "Not checked yet", not a spinner that never stops. Coverage marks a
-    double booking with the one evaluator (clashesOf): an absence overlapping a session is not one."""
+    validation; nobody re-checks it for them) sees "Not checked yet", not a spinner that never stops. Coverage
+    marks an absence as "1 away", never as a double booking (the one evaluator, clashesOf)."""
     a = h.seed['people'][0]
     d = h.shift(h.workspace('Unchecked draft', '2026-10-18', '2026-10-25'), *at(20), people=[a])['workspace']
     h.command('coordinator', 'availability.record', {'person_id': a, 'start': '2026-10-20T09:00:00+02:00',
@@ -586,9 +588,10 @@ def test_a_never_checked_draft_says_not_checked_and_an_absence_is_not_a_double_b
         expect(status).to_contain_text('Not checked yet')
         expect(status.locator('.spinner')).to_have_count(0)
         show(page, f"schedule/coverage/2026-10-18?edit={d['id']}")
-        cov = view(page, 'Coverage')
-        expect(cov.locator('button.cov-cell').first).to_be_visible()
-        expect(cov.locator('button.cov-cell.issue')).to_have_count(0)
+        cell = cover_cells(page, 'issue')  # who is away is known without a check, and named as that
+        expect(cell).to_have_count(1)
+        expect(cell).to_have_accessible_name(re.compile('1 away'))
+        expect(cell).not_to_have_accessible_name(re.compile('double.booked', re.IGNORECASE))
     finally:
         context.close()
 

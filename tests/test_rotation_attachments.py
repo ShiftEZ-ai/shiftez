@@ -12,9 +12,27 @@ from apps.api.services import planning
 from tests.test_alpha_calendar import programme
 from tests.test_attachments import END, START, people, setup
 from tests.test_residency import lead_of, other_programme
+from .unit_seed import SqliteScenarioPool
 
 
 REASON = 'Synthetic attachment lifecycle check'
+
+
+@pytest.fixture(scope="module")
+def _rotation_attachments_sqlite_pool(tmp_path_factory, database_template):
+    """Reuse one immutable migrated and seeded SQLite template for this slow cluster."""
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(tmp_path_factory.mktemp("rotation-attachments"), template_path, seed)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(_rotation_attachments_sqlite_pool):
+    """Reset the pooled harness to its read-only seed before each test."""
+    return _rotation_attachments_sqlite_pool.prepare_test()
 
 
 def rotation_value(h, service=True):

@@ -140,12 +140,12 @@ def test_each_answer_words_leave_as_the_setting_allows_for_each_role(h, world):
                     continue
                 answer = read(h, role, path, params)
                 shown[mode, role, name] = {place for place in kinds_named(answer) if not place.endswith(('.note', '.label'))}
-                if mode == 'none' and role in READERS:
+                if role == 'programme_lead' or mode == 'none' and role in READERS:
                     assert not set(kinds_named(answer)), (role, name)
                     if name == 'one line':
                         assert 'approved' not in {segment.get('status') for person in answer['people'] for segment in person['segments']}
                 if name in ('fix list', 'short fix list'):
-                    general = mode == 'none' and role in READERS
+                    general = role == 'programme_lead' or mode == 'none' and role in READERS
                     away = {person: [(cause['sentence'], cause['action']['kind'], [fix['kind'] for fix in cause['fixes']])
                                      for cause in answer['causes'] if person in cause['person_ids']] for person in world.people}
                     approved, *others = away.values()
@@ -179,6 +179,8 @@ def test_every_answer_uses_the_general_words_when_the_department_chooses_them(h,
             '/api/bulk/rows': {'query': json.dumps({'selection': {'collection': 'people'}, 'limit': 1})}}
     try:
         for role in READERS:
+            # A programme lead reads the general words in every setting, so theirs is read at the most open one.
+            setting(h, 'details' if role == 'programme_lead' else 'none')
             client = h.client(role)
             for route, spec in GET_EXPECTATIONS.items():
                 if spec.expected_status(role) != 200 or route in NOT_READ:
@@ -257,8 +259,8 @@ def test_a_programme_lead_still_reads_the_requests_they_decide(h, world):
         assert [(row['person_id'], row['kind'], row['private_reason']) for row in h.get('programme_lead', '/api/requests')['requests']] == [
             (world.people[0], 'leave', NOTE)]
         assert h.get('programme_lead', '/api/requests/all', status=200)['total'] == 1
-        # The rota itself follows the setting for them, as for every reader.
-        assert (FACT in json.dumps(h.get('programme_lead', f'/api/workspaces/{world.draft}/fix-list'))) == (mode != 'none')
+        # The rota itself says only that somebody is away, in every setting.
+        assert FACT not in json.dumps(h.get('programme_lead', f'/api/workspaces/{world.draft}/fix-list'))
 
 
 def test_live_updates_follow_the_setting_for_each_reader(h):
@@ -281,7 +283,7 @@ def test_live_updates_follow_the_setting_for_each_reader(h):
                      'headers': [(key.lower(), value) for key, value in request.headers.raw]}
             [sent], [plain] = (pulse_state(Request(scope), changes=[row])['changes'] for row in (change, bare))
             assert sent.keys() == {'scope', 'id', 'delta', 'fix_list_delta'} and change == before
-            assert bool(set(kinds_named(sent))) == (mode != 'none' or role in DECIDERS), (mode, role)
+            assert bool(set(kinds_named(sent))) == (role in DECIDERS or role == 'auditor' and mode != 'none'), (mode, role)
             # A change that is not marked as shared carries its rota's ID only, in every setting.
             assert plain == {'scope': 'workspace', 'id': 'rota'}, (mode, role)
 
@@ -315,7 +317,8 @@ def test_wording_reads_the_department_once_and_only_when_it_is_needed(h):
 @pytest.mark.parametrize('roles,mode,general', [
     (('programme_lead',), 'none', True), (('auditor',), 'none', True), (('auditor', 'programme_lead'), 'none', True),
     (('auditor', 'coordinator'), 'none', False), (('approver',), 'none', False),
-    (('auditor',), 'type', False), (('programme_lead',), 'details', False),
+    (('auditor',), 'type', False), (('programme_lead',), 'type', True), (('programme_lead',), 'details', True),
+    (('auditor', 'programme_lead'), 'details', False),
 ])
 def test_one_rule_chooses_the_words_and_leaves_stored_checks_as_they_are(monkeypatch, roles, mode, general):
     from apps.api.services import leave_disclosure

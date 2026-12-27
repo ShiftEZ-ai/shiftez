@@ -5,7 +5,7 @@ import subprocess
 import sys
 
 import pytest
-from sqlalchemy import delete, event, null, select
+from sqlalchemy import delete, null, select
 from sqlalchemy.orm import defer
 
 from apps.api import models as m, snapshots
@@ -15,6 +15,7 @@ from apps.api.services.read_projections import CANONICAL_AUDIENCE
 from apps.api.services.read_projection_warming import warm_all, warm_one
 from tests.clock_support import freeze_clock
 from tests.test_fix_list_performance import backend
+from . import once_a_minute
 
 
 def open_session(h):
@@ -183,11 +184,11 @@ def test_status_reads_are_metadata_only_and_full_result_stays_available(backend,
     statements = []
     def sql(_c, _cu, statement, _p, _ctx, _m):
         statements.append(statement)
-    event.listen(h.app.state.engine, 'before_cursor_execute', sql)
+    once_a_minute.listen(h.app.state.engine, sql)
     try:
         status = h.get('coordinator', f'/api/jobs/{jid}/status')['job']
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', sql)
+        once_a_minute.remove(h.app.state.engine, sql)
     assert status['status'] == 'succeeded' and status['result'] == {
         'status': 'candidate_feasible', 'change_count': changes,
         'generation_outcome': generation_outcome(result),
@@ -202,11 +203,11 @@ def test_status_reads_are_metadata_only_and_full_result_stays_available(backend,
     with transaction(h.app.state.engine, write=True) as db:
         db.execute(m.Job.__table__.update().where(m.Job.id == jid).values(read_metadata=null()))
     statements.clear()
-    event.listen(h.app.state.engine, 'before_cursor_execute', sql)
+    once_a_minute.listen(h.app.state.engine, sql)
     try:
         legacy = h.get('coordinator', f'/api/jobs/{jid}/status')['job']
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', sql)
+        once_a_minute.remove(h.app.state.engine, sql)
     assert legacy['result'] is None and legacy['outcome'] is None
     assert not any(whole_json.search(s) for s in statements if 'FROM jobs' in s)
     assert h.get('coordinator', f'/api/jobs/{jid}')['job']['result']['additions'] == result['additions']
@@ -236,13 +237,13 @@ def test_deployment_warmer_starts_before_partial_worker_cursor_and_bounds_discov
     statements = []
     def sql(_c, _cu, statement, _p, _ctx, _m):
         statements.append(statement)
-    event.listen(h.app.state.engine, 'before_cursor_execute', sql)
+    once_a_minute.listen(h.app.state.engine, sql)
     try:
         assert not warm_one(h.app.state.engine)
         assert not warm_one(h.app.state.engine)
         assert not warm_one(h.app.state.engine)
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', sql)
+        once_a_minute.remove(h.app.state.engine, sql)
     discovery = [s for s in statements if 'FROM workspaces' in s]
     assert len(discovery) == 3 and all('LIMIT' in s for s in discovery)
     assert not any(s.lstrip().split()[0].upper() in {'INSERT', 'UPDATE', 'DELETE'} for s in statements)
@@ -298,11 +299,11 @@ def test_home_reads_do_not_hydrate_one_revision_per_rota(backend, path):
     statements = []
     def sql(_c, _cu, statement, _p, _ctx, _m):
         statements.append(statement)
-    event.listen(h.app.state.engine, 'before_cursor_execute', sql)
+    once_a_minute.listen(h.app.state.engine, sql)
     try:
         h.get('coordinator', path)
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', sql)
+        once_a_minute.remove(h.app.state.engine, sql)
     assert not [s for s in statements if s.startswith('SELECT workspaces.revision ')], statements
 
 

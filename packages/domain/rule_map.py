@@ -938,9 +938,9 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
         adjusted = shown_adjustment(p['id'])
         if p['definition']['rule']['kind'] == 'catalogue':
             entry = entries[p['id']] = _catalogue_entry(data, p, [c for c in copies if c['id'] == p['id']], found, line_people, dated, ws, adjusted, p['id'] not in live, originals.get(p['id'], p), bindings)
-            if refused := [ref for ref in unresolved if ref['rule_id'] == p['id']]:
+            if unreadable := [ref for ref in unresolved if ref['rule_id'] == p['id']]:
                 entry['adjustable'] = False
-                if any(ref['mandatory'] for ref in refused):
+                if any(ref['mandatory'] for ref in unreadable):
                     entry['severity'] = 'mandatory'
             rules.append(entry)
             continue

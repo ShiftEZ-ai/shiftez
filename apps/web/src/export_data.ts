@@ -1,4 +1,5 @@
 // What pages other than the export dialog read of an export: CSV text, who is away, the published source and what a check is worth.
+import type {FilterName} from './export_filtered.js';
 import type {PublishedScheduleSource,ScheduleExportPublished} from './generated.js';
 
 /** Convert a generated PublishedScheduleSource (carrying `sequence` and `in_force_until`) into the export source contract. */
@@ -30,3 +31,11 @@ export function awayMap(entries:{person_id:string;first:string;last:string}[],da
 export const checkWorth=(checked:boolean,current:boolean):string=>!checked?'Not checked':current?'':'Check out of date';
 /** Said of published days whose live cover could not be read, on screen and on paper: their open places are the stored check's. */
 export const PUBLICATION_CHECK='Showing the check from publication';
+const KIND:Record<string,string>={person_ids:'by person',tags:'by tag'},only=(kind:string):FilterName=>({text:kind,full:kind});
+/** The page's own filters (`key`: a name's field; `mentions`: whether the nameless one, of several conditions, asks for a field) and its search. */
+export function filterNames(active:readonly {name:string;value:string}[],key:(name:string)=>string|undefined,mentions:(key:string)=>boolean,search:string):FilterName[]{
+  const named=active.flatMap(({name,value}):FilterName[]=>{
+    const kinds=name?[KIND[key(name)||'']].filter(Boolean):Object.keys(KIND).filter(mentions).map(k=>KIND[k]);
+    return kinds.length?kinds.map(only):[{text:value,full:name?`${name}: ${value}`:value}];});
+  return search?[...named,only('by search')]:named;
+}

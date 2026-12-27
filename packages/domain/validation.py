@@ -70,7 +70,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 96: a duty keeps its times on the wall when the clocks change, for its length, staffing and equipment (#4621, #4981).
 # 96: a night over the week's end counts its hours in each week under that week's strength (#4751).
 # 96: an open draft holds every mandatory limit on today's lists, and continuity counts today's trainees (#4592).
-ENGINE_VERSION = "manual-core-96"
+# 97: duties worked before a rota was archived go on counting beside it (#4840).
+ENGINE_VERSION = "manual-core-97"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -734,6 +735,34 @@ def joining_fields(data, shift, person_id, replaced=None):
     there, never that of the person who leaves, and overtime by `joining_overtime`."""
     return {'participation': participation_for(data, person_id, shift, aware(shift['start']), aware(shift['end'])),
             'overtime': joining_overtime(shift, replaced)}
+
+
+def joined_participants(data, shift, replacements):
+    """Who is on this duty after `replacements` ({assignment id: person id}), by a swap in a draft, in the changes to a
+    published rota or between two colleagues.
+
+    Whoever comes has the role and overtime of `joining_fields` and no supervisor yet; the times and the team lead stay
+    with the place, and the lead is checked for them. A trainee who stays goes with their supervisor's place if the person
+    who comes to it may supervise them, else they are left without one, for the check to say. Changes nothing given."""
+    from .participation import replaced_participants
+    there = {p['id']: p for p in shift['participants']}
+    comes = {ident for ident, person in replacements.items() if ident in there and there[ident]['person_id'] != person}
+    rows = [{**p, **joining_fields(data, shift, p['person_id'], there[p['id']]), 'supervisor_person_id': None} if p['id'] in comes else p
+            for p in replaced_participants(shift['participants'], replacements, redirect_supervision=False)]
+    taken_over = {there[p['id']]['person_id']: p for p in rows if p['id'] in comes}
+    trial = {**shift, 'participants': rows}
+    # A duty at the same time is the overlap check's to refuse, and the one they give away here does not count.
+    free = {**data, '_supervision_commitments': {}}
+
+    def supervised(p):
+        incoming = taken_over.get(p.get('supervisor_person_id'))
+        if incoming is None or p['id'] in comes:
+            return p
+        able = not _effective_type_definition_view(data, trial).get('supervision') or all(
+            qualified_supervisor(free, trial, incoming, a, b)
+            for start, end in presence_intervals(p) for a, b in authority_intervals(data, start, end))
+        return {**p, 'supervisor_person_id': incoming['person_id'] if able else None}
+    return [supervised(p) for p in rows]
 
 
 def lead_qualified(data, person_id, shift, lead, a, b):

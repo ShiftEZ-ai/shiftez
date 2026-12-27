@@ -141,6 +141,7 @@ def test_participant_and_role_pickers_work_by_keyboard(browser, live_server, h):
         role.focus()
         page.keyboard.press('Enter')
         expect(picker.get_by_role('listbox', name='Participation role')).to_be_visible()
+        page.keyboard.press('ArrowDown')  # from "By their rank and skills", which somebody new starts with, past Staff member
         page.keyboard.press('ArrowDown')
         page.keyboard.press('Enter')
         expect(picker).to_have_count(0)

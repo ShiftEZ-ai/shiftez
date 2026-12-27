@@ -2080,6 +2080,37 @@ def require_session_setup(typ, definition, start, end, zone, service_ids, attrib
     require(definition.purpose != "staffed" or bool(service_ids), "SERVICE_REQUIRED", "A staffed duty needs at least one service")
 
 
+def with_own_fields(db, workspace, value, previous, known, edit_sources=None, afresh=()):
+    """The people of a session as saved: whoever comes to it has their own role and overtime there (`joining_fields`) unless
+    the save names them, so a planner's choice stays and nothing is taken over from the person before. `previous`: who was
+    on it, by person id; `afresh`: whom a recurring session enters again as its usual people, also if they were on it.
+    `known` keeps the read of ranks and skills for the sessions saved together."""
+    from packages.domain.validation import joining_overtime, participation_for
+    comers = [p for p in value.participants if (p.person_id not in previous or p.person_id in afresh)
+              and not {'participation', 'overtime'} <= p.model_fields_set]
+    if not comers:
+        return value
+    issued = known['snapshot', value.assignment_type_id]
+    duty = {'id': None, 'assignment_type_id': value.assignment_type_id, 'type_snapshot': issued, 'location_id': value.location_id,
+            'service_ids': value.service_ids, 'attributes': value.attributes, 'start': value.start.isoformat(), 'end': value.end.isoformat(),
+            'participants': [record(p) for p in previous.values()]}
+    supervised = bool(issued['definition'].get('supervision'))
+    if supervised and 'credentials' not in known and any('participation' not in p.model_fields_set for p in comers):
+        if edit_sources is not None:  # what was prepared is the rota as saved, never this read
+            edit_sources = {key: source for key, source in edit_sources.items() if key != 'prepared'}
+        known['credentials'] = domain_snapshot(db, workspace, own_shifts=[], include_fairness=False, include_objectives=False,
+                                               include_manifest=False, include_external=False, edit_sources=edit_sources)
+
+    def own(p):
+        fields = {}
+        if 'participation' not in p.model_fields_set:
+            fields['participation'] = participation_for(known['credentials'], p.person_id, duty, value.start, value.end) if supervised else 'staff'
+        if 'overtime' not in p.model_fields_set:
+            fields['overtime'] = joining_overtime(duty)
+        return p.model_copy(update=fields)
+    return value.model_copy(update={'participants': [own(p) if p in comers else p for p in value.participants]})
+
+
 def write_shift(db, actor, workspace, value, existing=None, series_id=None, batch=None, *,
                 source: s.AssignmentSourceKind = 'manual', preserve_source=False, inputs=None, override_refusal=None,
                 override_blockers=MANUAL_PLACEMENT_BLOCKERS, source_people=(), existing_service_ids=None,
@@ -2134,6 +2165,7 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
         known['definition', typ.id] = s.TypeDefinition.model_validate(typ.definition)
         known['snapshot', typ.id] = record(typ)
     definition = known['definition', typ.id]
+    value = with_own_fields(db, workspace, value, previous, known, (inputs or {}).get('edit_sources'), source_people)
     require(all(p.start == value.start and p.end == value.end for p in value.participants),
             'FULL_ASSIGNMENT_REQUIRED', 'Every person must book the complete assignment; configure a separate shorter duty when needed')
     if not setup_checked:

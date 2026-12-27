@@ -5,7 +5,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in, navigate, pick_view, toolbar, close_popover  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, pick_view, toolbar, close_popover, cover_cells  # noqa: F401
 from .test_browser import fix_pill
 from .test_browser_home_phone_waiting import json_route
 
@@ -124,6 +124,7 @@ def test_rota_health_names_sessions_and_a_failed_check_is_rerun_from_the_footer(
         context.close()
 
 
+@pytest.mark.both_looks
 def test_over_staffed_session_is_not_an_open_place(browser, live_server, h):
     typ = h.configure('assignment_types', {'name': 'Single night cover', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']['id']
@@ -137,7 +138,8 @@ def test_over_staffed_session_is_not_an_open_place(browser, live_server, h):
         expect(footer.get_by_role('button', name=re.compile(r'must fix · open the fix list$'))).to_be_visible()
         pick_view(page, 'Coverage')
         # Two people on a one-place session: Overfilled (#2979), never Short.
-        expect(page.locator('.cov-cell.over')).to_have_count(1)
+        expect(cover_cells(page)).to_have_count(1)
+        expect(cover_cells(page).and_(page.locator('.over')).or_(cover_cells(page, 'issue').filter(has_text='2/1'))).to_have_count(1)
     finally:
         context.close()
 

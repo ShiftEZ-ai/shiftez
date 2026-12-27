@@ -129,6 +129,11 @@ def numbers_of(entry, rule, d, field):
     return numbers, {k: v for k, v in rule.items() if k not in used}
 
 
+def row_number_key(entry, kind, numbers, field):
+    """The one of these numbers that a row of an old rule sets itself; without it, the rule's own number holds."""
+    return next((key for key in numbers if any(slot['kind'] == kind and slot['field'] == field for slot in entry['numbers'][key])), None)
+
+
 def _later(a, b):
     return b if a is None or b is not None and str(b) > str(a) else a
 
@@ -671,6 +676,8 @@ def _primitive_line(entry_id, line, shape, fallback=None):
 def source_policy(binding, destinations):
     """Compatibility metadata supplies identity/shape; only approved destinations supply clinical values."""
     source = deepcopy(binding['source'])
+    if '_lead_count_sources' in binding:
+        source['_lead_count_sources'] = deepcopy(binding['_lead_count_sources'])
     source['_v2_source'] = True
     d = source['definition']
     by_line, personal = {}, {}
@@ -709,6 +716,12 @@ def source_policy(binding, destinations):
         rule['settings'] = {}
         rule['lines'] = [line for _, line in lines]
         d['rule'] = rule
+        if lead_sources := source.get('_lead_count_sources'):
+            source['_lead_count_sources'] = {
+                next((destination['source_line_id'] for destination, _ in destinations
+                      if destination.get('line_id') == line_id), line_id): bounds
+                for line_id, bounds in lead_sources.items()
+            }
         return source
     base_lines = [line for n, line in lines if n == -1]
     entry = CATALOGUE_BY_ID[binding['source_catalogue_id']]
@@ -936,8 +949,7 @@ def plan_v2(policies, held=None, week_start=0, department_id=None, *, tag_ids=()
                 field = line_field(d)
                 for n, row in enumerate(d.get('per_person') or []):
                     line = _source_line({'id': entry_id}, legacy_lines[n + offset])
-                    amount_key = next((key for key in line['numbers'] if any(
-                        slot['kind'] == original['kind'] and slot['field'] == field for slot in entry['numbers'][key])), None)
+                    amount_key = row_number_key(entry, original['kind'], line['numbers'], field)
                     if row.get('amount') is None and amount_key:
                         if len(line['numbers']) > 1:
                             line['numbers'].pop(amount_key, None)

@@ -109,7 +109,7 @@ def test_a_batch_set_to_advisory_names_the_safety_limit_that_stays_mandatory(bro
         expect(dialog).to_contain_text('Days in a row')
         expect(dialog).not_to_contain_text('Rest between duties')
         dialog.get_by_role('button', name='Propose', exact=True).click()
-        expect(page.get_by_role('button', name='Days in a row, waiting for approval, 1 line', exact=True)).to_be_visible()
+        expect(page.get_by_role('button', name='Days in a row, 1 line, waiting for approval', exact=True)).to_be_visible()
         assert entry(h, 'duty_spacing')['proposed'] is None
         [changed] = entry(h, 'days_in_a_row')['proposed']['definition']['rule']['lines']
         assert changed['numbers']['max']['value'] == 6 and changed['numbers']['max']['level'] != 'mandatory'

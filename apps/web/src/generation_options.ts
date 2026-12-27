@@ -1,7 +1,8 @@
-import {probeValidity,el,field,select,check,button,sparkline,duration,durationField,helpButton,attachHelp,badge,statusTone,type DurationField,type Tone} from './dom.js';
+import {probeValidity,el,field,select,check,button,sparkline,duration,durationField,helpButton,attachHelp,badge,statusTone,unavailableNote,type DurationField,type Tone} from './dom.js';
 import {serverNow} from './api.js';
-import {RETRY_AFTER} from './loading.js';
-import {runSilent,runSilentWords,runWaits,runWaitsWords} from './run_watch.js';
+import {lazy} from './lazy.js';
+import {RETRY_AFTER,settle,skeleton} from './loading.js';
+import {runHandedOver,runHandedOverWords,runSilent,runSilentWords,runWaits,runWaitsWords} from './run_watch.js';
 import {GENERATION_TIME_FIELDS,AUTOSCHEDULE_ANIMATION_DEFAULTS,AUTOSCHEDULE_ANIMATION_LIMITS,AUTOSCHEDULE_ANIMATION_CHOICES,type AutoscheduleAnimationSettings,type AutoscheduleBigMoveSettings,type AutoscheduleLiveEvent,type AutoscheduleLivePair,type AutoscheduleProgress,GENERATION_PROGRESS_STAGES,GENERATION_SEARCH_FINISHED_STAGES,GENERATION_WEIGHT_PRESETS,SCORE_WEIGHT_LABELS,GENERATION_STOP_FIELDS,GENERATION_CONFLICT_CHOICES,type GenerationOptions,type RotaSummary} from './generated.js';
 import type {Row} from './types.js';
 
@@ -155,6 +156,7 @@ export function generationLiveness(job:Row,worker?:GenerationWorker|null,now=ser
     restarted=requeued||(status!=='queued'&&attempts>1&&(leaseRecovery||!job.continuation));
   }
   const attempt=requeued?attempts+1:attempts;
+  const words=runHandedOver(job)?runHandedOverWords(job):'';
   if(status==='running'){
     if(runWaits(job)){
       return {state:'stalled',nonresponding:true,restarted,attempt,queueAgeMs,maxAgeMs,workerLiveness,
@@ -163,6 +165,10 @@ export function generationLiveness(job:Row,worker?:GenerationWorker|null,now=ser
     if(runSilent(job)){
       return {state:'stalled',nonresponding:true,restarted,attempt,queueAgeMs,maxAgeMs,workerLiveness,
         label:'No sign of life',said:runSilentWords(job),tone:statusTone('attention')};
+    }
+    if(words){
+      return {state:'active',nonresponding:false,restarted:true,attempt,queueAgeMs,maxAgeMs,workerLiveness,
+        label:job.handed_over===job.attempts?'Restarting':'Restarted',said:words,detail:words,tone:statusTone('running')};
     }
     return {state:'active',nonresponding:false,restarted,attempt,queueAgeMs,maxAgeMs,workerLiveness,
       label:restarted?`Restarted · attempt ${attempt}`:'',tone:statusTone(restarted?'attention':'running')};
@@ -183,6 +189,10 @@ export function generationLiveness(job:Row,worker?:GenerationWorker|null,now=ser
     if(queueStale){
       return {state:'stalled',nonresponding:true,restarted,attempt,queueAgeMs,maxAgeMs,workerLiveness,
         label:'Worker not responding',tone:statusTone('attention')};
+    }
+    if(requeued&&words){
+      return {state:'requeued',nonresponding:false,restarted:true,attempt,queueAgeMs,maxAgeMs,workerLiveness,
+        label:'Restarted',said:words,detail:words,tone:statusTone('queued')};
     }
     if(requeued){
       return {state:'requeued',nonresponding:false,restarted:true,attempt,queueAgeMs,maxAgeMs,workerLiveness,
@@ -232,6 +242,7 @@ export function liveProgress(job:Row,worker?:GenerationWorker|null,now=serverNow
   return {...searchClock(job),step,searching:step===3,improvements:p.improvements_found==null?null:Number(p.improvements_found),events,liveness:generationLiveness(job,worker,now)};
 }
 
+const liveView=lazy(()=>import('./autoschedule_live.js'));
 /** Configuration › Auto-schedule › Animation: how a run shows its changes, with a preview that plays the values typed
  *  (before Save). Labels only (owner rule); limits from the contract; the preview loads the live view module. */
 export function animationFields(initial:AnimationSettings,onChange:(value:AnimationSettings)=>void){
@@ -253,8 +264,12 @@ export function animationFields(initial:AnimationSettings,onChange:(value:Animat
   const numbers=[rows,flights,rate,speed];
   // The preview plays what is typed while it is valid; the saved settings otherwise.
   const shown=()=>numbers.every(f=>probeValidity(f.input))?value():initial;
-  const stage=el('div',{class:'asl-preview-stage'});let replay:(()=>void)|null=null,wait=0;
-  const play=()=>{if(replay)replay();else void import('./autoschedule_live.js').then(m=>{replay=m.preview(stage,shown);});};
+  const stage=el('div',{class:'asl-preview-stage'});let replay:(()=>void)|null=null,asked=false,wait=0;
+  // The stage keeps the preview's room from the start (app.css); its code is asked for once the stage is seen, or Play preview.
+  const play=()=>{if(replay){replay();return;}if(asked)return;asked=true;
+    const coming=skeleton('line','Loading the preview…');stage.replaceChildren(coming);
+    void liveView.load().then(async m=>{await settle(coming);replay=m.preview(stage,shown);},
+      error=>{asked=false;stage.replaceChildren(unavailableNote('the preview',error,{retry:play,what:'the preview',compact:true}));});};
   const sync=()=>{hybrid.disabled=mode.input.value!=='hybrid';};
   const changed=()=>{sync();onChange(value());window.clearTimeout(wait);wait=window.setTimeout(play,300);};
   for(const f of [mode,big,small,step])f.input.addEventListener('change',changed);
@@ -336,13 +351,13 @@ function livenessBanner(liveness:GenerationLiveness,queued:boolean):HTMLElement|
   if(!liveness.nonresponding&&!liveness.restarted)return '';
   const badges:HTMLElement[]=[];
   if(liveness.nonresponding)badges.push(badge(liveness.label,liveness.tone,'auto-liveness-badge',{icon:'alert'}));
-  if(liveness.restarted)badges.push(badge(`Restarted · attempt ${liveness.attempt}`,statusTone('attention'),'auto-attempt-badge'));
+  if(liveness.restarted)badges.push(!liveness.nonresponding&&liveness.detail?badge(liveness.label,liveness.tone,'auto-attempt-badge'):badge(`Restarted · attempt ${liveness.attempt}`,statusTone('attention'),'auto-attempt-badge'));
   const detail=liveness.nonresponding
     ?(!queued?liveness.detail??'For over a minute'
       :liveness.workerLiveness==='never_seen'?'No worker has checked in yet'
       :liveness.workerLiveness==='not_responding'?'Scheduler worker is offline'
       :liveness.queueAgeMs!=null?`Waiting ${duration(Math.round(liveness.queueAgeMs/1000))} without starting`:'Waiting without starting')
-    :(queued?`Queued for attempt ${liveness.attempt}`:`Recovered after previous worker stopped responding`);
+    :liveness.detail??(queued?`Queued for attempt ${liveness.attempt}`:`Recovered after previous worker stopped responding`);
   return el('div',{class:'auto-liveness'},...badges,...(detail?[el('span',{class:'auto-liveness-detail'},detail)]:[]));
 }
 function progressStageLine(job:Row,liveness:GenerationLiveness,diagnostic:boolean){

@@ -30,6 +30,7 @@ def test_the_rota_coordinators_are_unknown_not_none_after_a_failed_read(client_m
     run_dom(client_modules, r"""
 const drafts=await mod('drafts.js'),{NO_ROTA_COORDINATORS}=await mod('scheduling_groups.js');let calls=0;
 globalThis.fetch=async()=>{calls++;return calls===1?fail():json({definition:{coordinator_identity_ids:[]}});};
+const onSessionReset=()=>{};
 """ + blocked + r"""
 await assert.rejects(drafts.rotaCoordinators());
 assert.doesNotMatch(mergeBlocked(),/No Rota Coordinators yet/);assert.equal(noCoordinators(),false);

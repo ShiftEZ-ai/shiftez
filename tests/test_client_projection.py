@@ -101,6 +101,14 @@ def test_actual_filter_function_consumes_each_supported_saved_setting(client_mod
     assert len(js(client_modules,'m.filterShifts(input.shifts,input.catalogues,input.filters)',value))==count
 
 
+def test_a_search_reads_each_name_list_once_not_per_session_and_person(client_modules):
+    """200 sessions of 3 people over 300 people: a walk of the list per place read about 90,000 rows per keystroke."""
+    out=js(client_modules,'''(()=>{let reads=0;const people=Array.from({length:300},(_,i)=>({get id(){reads++;return 'p'+i;},display_name:'Staff '+i}));
+      const shifts=Array.from({length:200},(_,i)=>({id:'s'+i,type_snapshot:{name:'Clinic'},service_ids:[],participants:[0,1,2].map(k=>({person_id:'p'+(i+k*50)%300}))}));
+      const found=m.filterShifts(shifts,{people},{search:'staff 299'}).map(s=>s.id);return {found,reads};})()''',{})
+    assert out['found']==['s199'] and out['reads']<=3*300,out
+
+
 @pytest.mark.parametrize('path,method,code',[
     ('/api/me','GET','READ_UNAVAILABLE'),('/api/planner/preview','POST','PREVIEW_NOT_RECEIVED'),('/api/catalogue/preview','POST','PREVIEW_NOT_RECEIVED'),
     ('/api/planner/staffing-suggestions','POST','PREVIEW_NOT_RECEIVED'),

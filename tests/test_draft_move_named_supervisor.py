@@ -55,11 +55,11 @@ def rank(h, person_id):
                                                    'starts_on': '2020-01-01'})
 
 
-def moving(h, *, supervised=True, others_with='first', attached=False, source_lead=False):
+def moving(h, *, supervised=True, others_with='first', attached=False, source_lead=False, pairing=True):
     """A trainee on an earlier session, named to the first of two supervisors, and a target session with an open
     place where both supervisors are and another trainee is named to `others_with` (one trainee each).
 
-    `supervised=False`: the target duty has no supervision. `attached`: a required attachment to the second
+    `supervised=False`: the target duty has no supervision. `pairing=False`: no trainee has to have a named supervisor. `attached`: a required attachment to the second
     supervisor. `source_lead`: the trainee is the only lead of a lead duty at the source."""
     trainee, first, second = h.seed['people']
     other = colleague(h, 'Synthetic second trainee', h.seed['trainee_category'])
@@ -71,7 +71,7 @@ def moving(h, *, supervised=True, others_with='first', attached=False, source_le
     typ = h.configure('assignment_types', {'name': 'Synthetic supervised move', 'starts_on': '2020-01-01',
         'definition': {'requirements': requirements, 'supervision': {
             'trainee_category_ids': [h.seed['trainee_category']], 'capability_id': h.seed['supervisor_capability'],
-            'trainees_per_supervisor': 1, 'require_pairing': True}}})['record']['id']
+            'trainees_per_supervisor': 1, 'require_pairing': pairing}}})['record']['id']
     plain = None if supervised else h.configure('assignment_types', {'name': 'Synthetic unsupervised move',
         'starts_on': '2020-01-01', 'definition': {'requirements': requirements}})['record']['id']
     led = historical_type(h, {'name': 'Synthetic led session', 'starts_on': '2020-01-01', 'definition': {
@@ -383,21 +383,14 @@ def test_an_ordinary_move_clears_the_link_and_keeps_automatic_naming(h, monkeypa
 
 
 @BOTH
-def test_an_exchange_keeps_each_seat_and_its_link_and_takes_no_supervisor(h, monkeypatch):
+def test_an_exchange_takes_no_single_named_supervisor(h):
     f = moving(h)
-    options = Options(monkeypatch, usable={f.second}, decide=yes(f.second))
-    theirs = next(p for p in f.target['participants'] if p['person_id'] == f.other)
-    value = {'kind': 'draft.swap', 'expected_revision': f.w['revision'], 'payload': {
-        'workspace_id': f.w['id'], 'first_assignment_id': f.seat['id'], 'second_assignment_id': theirs['id'],
-        'reason': 'Exchange the two trainees'}}
     before = state(h, f.w)
-    post(h, {**value, 'payload': {**value['payload'], 'supervisor_person_id': f.second}}, status=422)
-    assert state(h, f.w) == before, 'Only Move takes a named supervisor'
-    post(h, value)
-    seats = {row[0]: row[1:] for row in state(h, f.w)[0]}
-    assert seats[f.seat['id']] == (f.source['id'], f.other, f.first, 'trainee')
-    assert seats[theirs['id']] == (f.target['id'], f.trainee, f.first, 'trainee')
-    assert options.calls == []
+    post(h, {'kind': 'draft.swap', 'expected_revision': f.w['revision'], 'payload': {
+        'workspace_id': f.w['id'], 'first_assignment_id': f.seat['id'], 'supervisor_person_id': f.second,
+        'second_assignment_id': next(p['id'] for p in f.target['participants'] if p['person_id'] == f.other),
+        'reason': 'Exchange the two trainees'}}, status=422)
+    assert state(h, f.w) == before, 'Only Move takes one; an exchange names one for each person who comes'
 
 
 # Against the real supervisor options.
@@ -447,8 +440,8 @@ def test_a_staff_seat_moves_into_a_training_place_with_exactly_the_named_supervi
     rows = {row['id']: row for row in h.detail(w)['shifts']}
     assert not rows[source['id']]['participants']
     moved, = [p for p in rows[target['id']]['participants'] if p['person_id'] == trainee]
-    assert (moved['id'], moved.get('participation', 'staff'), moved['supervisor_person_id']) == (
-        seat['id'], 'staff', supervisor)
+    # On the target they are what their rank says there, a trainee, with exactly the supervisor who was named.
+    assert (moved['id'], moved['participation'], moved['supervisor_person_id']) == (seat['id'], 'trainee', supervisor)
     assert access_before_each_decision(calls, 'require_destination_access', 'supervisor_choices'), calls
     after, count = state(h, w), len(calls)
     assert after[1] == tuple(n + 1 for n in stored[1])
@@ -561,30 +554,93 @@ def target_seat(h, f, person):
                                                        m.Assignment.person_id == person))
 
 
-@BOTH
-@pytest.mark.parametrize('case', ['future-only on the source day', 'expired by the target day', 'allowed control'])
-def test_an_exchange_needs_authority_for_the_link_each_side_redirects(h, case):
-    """Each seat keeps its link while its person changes, so both sides make a new pairing with the first
-    supervisor: on the source day and on the target day."""
-    f = moving(h)
-    if case == 'future-only on the source day':
-        local_membership(h, f.first, starts_on=date(2026, 10, 5))
-    elif case == 'expired by the target day':
-        local_membership(h, f.first, ends_on=date(2026, 10, 5))
-    theirs = target_seat(h, f, f.other)
-    value = {'kind': 'draft.swap', 'expected_revision': f.w['revision'], 'payload': {
+def exchange(f, theirs, **supervisors):
+    return {'kind': 'draft.swap', 'expected_revision': f.w['revision'], 'payload': {
         'workspace_id': f.w['id'], 'first_assignment_id': f.seat['id'], 'second_assignment_id': theirs,
-        'reason': 'Exchange the two trainees'}}
+        'reason': 'Exchange the two trainees', **supervisors}}
+
+
+@BOTH
+@pytest.mark.parametrize('case', ['two may', 'expired by the target day', 'expired, two others may'])
+def test_an_exchange_names_only_a_supervisor_who_may_be_named_that_day(h, case):
+    """No link stays on a seat for the next person. The one supervisor there whom the planner may name on that local day is
+    named, without a question; of several one is chosen first. Somebody the planner may not name is neither named nor listed,
+    and choosing them is refused as for an unknown person."""
+    f = moving(h)
+    theirs, able = target_seat(h, f, f.other), {f.first, f.second}
+    if case != 'two may':
+        local_membership(h, f.first, ends_on=date(2026, 10, 5))
+        able = {f.second}
+    if case == 'expired, two others may':
+        third = colleague(h, 'Synthetic third supervisor')
+        with transaction(h.app.state.engine, write=True) as db:
+            for skill in ('capability', 'supervisor_capability'):
+                db.add(m.CapabilityGrant(person_id=third, capability_id=h.seed[skill], department_id=h.seed['department_id'],
+                                         granted_by=h.seed['identities']['credentialer'], evidence='Synthetic qualification',
+                                         starts_on=date(2020, 1, 1)))
+        add_seat(h, f.target['id'], third, participation='supervisor')
+        able.add(third)
+    before, taken = state(h, f.w), f.second
+    if case != 'two may':
+        wrong = [post(h, exchange(f, theirs, supervisors={f.trainee: named}), status=422) for named in (f.first, str(uuid.uuid4()))]
+        assert wrong[0]['error'] == wrong[1]['error'] and wrong[0]['error']['code'] == 'SUPERVISOR_SELECTION_INVALID'
+        assert state(h, f.w) == before
+    if len(able) > 1:
+        asked = post(h, exchange(f, theirs), status=409)['error']
+        [question] = asked['details']['choices']
+        assert (asked['code'], question['person_id'], set(question['supervisor_person_ids'])) == ('SUPERVISOR_CHOICE_REQUIRED', f.trainee, able)
+        assert state(h, f.w) == before, 'Nothing exchanged, revision and history unchanged'
+        if case == 'two may':
+            taken = f.first
+        post(h, exchange(f, theirs, supervisors={f.trainee: taken}))
+    else:
+        post(h, exchange(f, theirs))
+    seats = {row[0]: row[1:4] for row in state(h, f.w)[0]}
+    assert seats[f.seat['id']] == (f.source['id'], f.other, f.first), 'the only supervisor of the source day, local then'
+    assert seats[theirs] == (f.target['id'], f.trainee, taken)
+
+
+@BOTH
+def test_an_exchange_is_refused_where_nobody_may_be_named(h):
+    """The only supervisor of the source day is local from the next day on: chosen or not, they are never named there. A draft
+    takes no exchange that leaves a trainee unpaired, as it takes no such replacement or move."""
+    f = moving(h)
+    local_membership(h, f.first, starts_on=date(2026, 10, 5))
+    theirs, before = target_seat(h, f, f.other), state(h, f.w)
+    chosen = post(h, exchange(f, theirs, supervisors={f.trainee: f.second, f.other: f.first}), status=422)
+    assert chosen['error']['code'] == 'SUPERVISOR_SELECTION_INVALID'
+    refused = post(h, exchange(f, theirs, supervisors={f.trainee: f.second}), status=422)
+    assert refused['error']['code'] == 'SWAP_INVALID'
+    assert [(row['code'], row['person_id']) for row in refused['error']['details']['findings']] == [('SUPERVISION_PAIRING', f.other)]
+    assert f.first not in json.dumps(refused), 'The refusal names no supervisor'
+    assert state(h, f.w) == before, 'Neither side was saved'
+
+
+@BOTH
+def test_an_exchange_leaves_a_trainee_without_a_supervisor_where_none_is_demanded(h):
+    """The same people on a duty whose rules ask for no named supervisor: saved, and still nobody is named who may not be."""
+    f = moving(h, pairing=False)
+    local_membership(h, f.first, starts_on=date(2026, 10, 5))
+    theirs = target_seat(h, f, f.other)
+    post(h, exchange(f, theirs, supervisors={f.trainee: f.second}))
+    seats = {row[0]: row[1:4] for row in state(h, f.w)[0]}
+    assert seats[f.seat['id']] == (f.source['id'], f.other, None) and seats[theirs] == (f.target['id'], f.trainee, f.second)
+
+
+@BOTH
+def test_an_exchange_hands_no_staying_trainee_to_somebody_who_may_not_be_named(h):
+    """A supervisor's place is exchanged: the trainee who stays would follow it to a colleague who is no longer local."""
+    f = moving(h, others_with='second')
+    theirs = target_seat(h, f, f.second)
+    mine = next(p['id'] for p in f.source['participants'] if p['person_id'] == f.first)
+    with transaction(h.app.state.engine, write=True) as db:  # the first supervisor is on the source day only
+        db.delete(db.get(m.Assignment, target_seat(h, f, f.first)))
+    local_membership(h, f.first, ends_on=date(2026, 10, 5))
     before = state(h, f.w)
-    if case == 'allowed control':
-        post(h, value)
-        seats = {row[0]: row[1:4] for row in state(h, f.w)[0]}
-        assert seats[f.seat['id']] == (f.source['id'], f.other, f.first)
-        assert seats[theirs] == (f.target['id'], f.trainee, f.first)
-        return
+    value = {**exchange(f, theirs), 'payload': {**exchange(f, theirs)['payload'], 'first_assignment_id': mine}}
     refused = post(h, value, status=404)
     assert (refused['error']['code'], refused['error']['message']) == ('NOT_FOUND', 'Person not found'), refused
-    assert state(h, f.w) == before, 'Nothing exchanged, revision and history unchanged'
+    assert state(h, f.w) == before
 
 
 @BOTH

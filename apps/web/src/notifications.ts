@@ -4,7 +4,7 @@
  *  off (D28); email shows only where the department has email set up (D35); the lock-screen detail is the department's
  *  maximum and a person may choose less (D27). Shapes: build/contracts/PWA-BE.md and generated.ts. */
 import {formButton,alive,el,select,phoneQuery,button,iconButton,icon,badge,note,notify,armed,sectionHead,saveBar,confirmAction,table,formatDate,withIcon,brandEmblem,footerStatus,type Child,CAPABILITY,roleForCapability} from './dom.js';
-import {LOCK_SCREEN_CHOICES,SETTINGS} from './settings_defs.js';
+import {SETTINGS} from './settings_defs.js';
 import {historyButton} from './settings_history.js';
 import {sayChanges,settingDiff} from './settings_changes.js';
 import {TERMS} from './terms.js';
@@ -17,9 +17,10 @@ import {pushStatus,pushInstallationPage,forgetPushStatus,deviceState,deviceNotes
   tabAlertsWanted,toggleTabAlerts,ios,android,standalone,type PushStatus,type Installation,type DeviceState,type Detail,type Switch,
   type Channels,type Prefs,type PrefEvent} from './pwa.js';
 import {DUTY_REMINDER_EVENT_ID,DUTY_REMINDER_LIMITS,type DutyReminderRange} from './generated.js';
-import {field,inlineCheck,segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
+import {field,inlineCheck,segmented} from './dom.js';
+import {DETAILS} from './inbox_alerts.js';
+export {DETAILS,sendReceipts,freshReceiptSends,failInboxRise,takeInboxArrivals,beginInboxRise,setInboxBaseline,freshInboxAlerts,unreadCount} from './inbox_alerts.js';  // the one segmented choice (UX › controls S6)
 
-export const DETAILS:{value:Detail;label:string}[]=LOCK_SCREEN_CHOICES;
 /** How a person hears of one event: alert and/or email. Email choices exist only where the department has email
  *  set up (D35, `email_configured`); without it an event is Alert or Inbox only. */
 const CHOICES:{value:string;label:string;push:Switch;email:Switch}[]=[
@@ -33,98 +34,18 @@ const on=(v:Switch|undefined)=>v!=='off';
 const level=(v:Detail|undefined|null)=>Math.max(0,DETAILS.findIndex(d=>d.value===v));
 const choiceOf=(c:Channels,email:boolean)=>CHOICES.find(x=>x.push===(on(c.push)?'on':'off')&&(!email||x.email===(c.email==='on'?'on':'off'))&&(email||x.email==='off'))!;
 
-/** The inbox's unread count in words, the one source for the bell (its number, name and tooltip) and the inbox's own
- *  counts: the server's unread total (the pulse's `unread`, the list's `unread_total`), never the rows one page holds
- *  (maintenance: the bell said 525 while the first page of 100 said 100). */
-export const unreadCount=(n:number)=>({text:n>99?'99+':String(n),label:n?`${n.toLocaleString('en-GB')} unread`:'All caught up'});
 
 export type InboxAlertItem={id?:unknown;title?:unknown;message?:unknown;read_at?:unknown;acknowledged_at?:unknown;[k:string]:unknown};
 export type InboxAlertState={seen:number|null;toasted:number|null;readSeq:number;settledSeq:number;announced:Set<string>};
-const MAX_ANNOUNCED_IDS=500;
 
-export function freshInboxAlerts():InboxAlertState{
-  return {seen:null,toasted:null,readSeq:0,settledSeq:0,announced:new Set()};
-}
 
-/** Record an authoritative unread baseline (boot's pulse, the bell menu, or a mark-read reply), superseding earlier reads. */
-export function setInboxBaseline(state:InboxAlertState,unread:number|null){
-  state.seen=unread;
-  state.toasted=unread;
-  state.settledSeq=++state.readSeq;
-}
 
-/** Update the seen unread count for a live pulse; return rise metadata only when unread rose above the prior baseline. */
-export function beginInboxRise(state:InboxAlertState,unread:number):{before:number;seq:number}|null{
-  const before=state.seen;
-  // A first pulse or a drop in unread supersedes any pre-drop in-flight read so a late reply cannot raise `toasted` above `seen`.
-  if(before===null||unread<before){setInboxBaseline(state,unread);return null;}
-  state.seen=unread;
-  if(unread===before){if(state.toasted===null||unread<state.toasted)state.toasted=unread;return null;}
-  if(state.toasted===null)state.toasted=before;
-  return {before,seq:++state.readSeq};
-}
 
-/** Roll back `seen` when a rise's notification read fails so a later pulse retries it, unless a newer pulse or read moved on. */
-export function failInboxRise(state:InboxAlertState,seq:number,unread:number,before:number){
-  if(seq<=state.settledSeq)return;
-  if(state.seen===unread)state.seen=state.toasted??before;
-}
 
-/** Select newly arrived unread notifications (oldest first) from a rise's server reply without mutating the caller's list,
- *  re-toasting pre-baseline unread rows, or duplicating items already announced by an overlapping read. */
-export function takeInboxArrivals<T extends InboxAlertItem>(
-  state:InboxAlertState,seq:number,pulseUnread:number,reply:{notifications:readonly T[];unread_total?:number},
-):T[]{
-  if(seq<=state.settledSeq)return [];
-  const replyUnread=typeof reply.unread_total==='number'?reply.unread_total:pulseUnread;
-  const baseline=state.toasted??pulseUnread;
-  const count=Math.max(0,replyUnread-baseline);
-  state.settledSeq=seq;
-  state.toasted=Math.max(baseline,replyUnread);
-  if(state.seen!==null&&state.toasted>state.seen)state.seen=state.toasted;
-  if(!count)return [];
-  const fresh:T[]=[];
-  for(const item of reply.notifications){
-    if(item.read_at||item.acknowledged_at)continue;
-    const id=item.id!=null?String(item.id):'';
-    if(id&&state.announced.has(id))continue;
-    fresh.push(item);
-    if(fresh.length>=count)break;
-  }
-  for(const item of fresh){
-    if(item.id==null)continue;
-    state.announced.add(String(item.id));
-    if(state.announced.size>MAX_ANNOUNCED_IDS){
-      const oldest=state.announced.values().next().value;
-      if(oldest!==undefined)state.announced.delete(oldest);
-    }
-  }
-  return fresh.reverse();
-}
 
 /** Read receipts sent and not yet settled, by item id (a notification or a Home notice): the latest send's number. */
 export type ReceiptSends={latest:Map<string,number>;seq:number};
-export const freshReceiptSends=():ReceiptSends=>({latest:new Map(),seq:0});
 export type ReceiptOutcome<T>={confirmed:string[];failed:string[];reply?:T;error?:unknown};
-/** The one acknowledgement step for opening a notification and for Home marking its notices read: the items stay unread
- *  and pending until the server's reply names each one as recorded (`recorded`, by id). A refusal, no answer, or a reply
- *  that leaves an item out returns it in `failed`, still unread, for the caller to say so and offer Retry; it never
- *  throws. Only an item's latest send decides it: an earlier send's late reply neither confirms nor fails an item sent
- *  again since, so it is in neither list. */
-export async function sendReceipts<T>(state:ReceiptSends,ids:readonly string[],send:()=>Promise<T>,
-  recorded:(reply:T)=>Iterable<string>):Promise<ReceiptOutcome<T>>{
-  const seq=++state.seq;
-  for(const id of ids)state.latest.set(id,seq);
-  const out:ReceiptOutcome<T>={confirmed:[],failed:[]};
-  try{out.reply=await send();}catch(e){out.error=e;}
-  const done=new Set(out.reply===undefined?[]:recorded(out.reply));
-  for(const id of ids){
-    if(state.latest.get(id)!==seq)continue;
-    state.latest.delete(id);
-    (done.has(id)?out.confirmed:out.failed).push(id);
-  }
-  return out;
-}
 
 // ---------------------------------------------------------------- P4 · My notifications
 /** The server lists only the events this person's roles receive (build/contracts/PWA-BE.md). */

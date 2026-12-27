@@ -172,6 +172,31 @@ def test_a_blank_strength_is_read_for_each_person():
     assert said(compare(before, after)['leave']) == [('tag', 'wish', ['cem'], [])]
 
 
+def test_unchanged_measured_rule_does_no_leaver_work(monkeypatch):
+    """A note-only edit is an exact no-op and never constructs person/date sides."""
+    from apps.api.services import rule_leavers
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("unchanged measured rules must not build leaver sides")
+
+    monkeypatch.setattr(rule_leavers, '_Side', unexpected)
+    before = rule(SENIORS)
+    after = rule({**SENIORS, 'id': 'renamed', 'note': 'editor note'})
+    assert compare(before, after) == {'complete': True, 'leave': [], 'join': []}
+
+
+def test_multiline_result_is_stable_for_a_mixed_rule_set():
+    """A multi-line edit keeps exact message, ordering, people, and date fields."""
+    before = rule(EVERYONE, SENIORS, line('wish', most(3, 'high'), who=people('cem')))
+    after = rule(EVERYONE, line('wish', most(3, 'high'), who=people('cem')))
+    expected = {'complete': True,
+                'leave': [{'line_id': 'seniors', 'number': 'max', 'after': 'weaker', 'people': 2,
+                           'now': [{'line_id': 'all', 'number': 'max', 'level': 'mandatory'}],
+                           'days': [], 'person_ids': ['ana', 'ben'], 'left_out_of': []}],
+                'join': []}
+    assert compare(before, after) == expected
+
+
 def test_not_worked_out_is_never_nobody(monkeypatch):
     from apps.api.services import rule_leavers
     from packages.domain.conditions import ScopeContextLimit

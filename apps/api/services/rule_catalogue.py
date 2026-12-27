@@ -1933,13 +1933,31 @@ def _dated_lines(current, catalogue_id, settings, given, version, today, start):
     return out, ended
 
 
+def _leaver_lines_changed(before, after):
+    """Whether the checked lines changed in a way that can change who holds a number.
+
+    Line ids, notes, and editor-only settings are deliberately excluded. They are
+    not part of the measured number and cannot make somebody leave a mandatory
+    line. Keeping this guard here avoids constructing the large person/date side
+    structures for the common unchanged preview.
+    """
+    def signature(rule):
+        lines = [{key: value for key, value in line.items() if key not in ("id", "note", "settings")}
+                 for line in rule.get("lines") or []]
+        return rule.get("on", True), sorted(json.dumps(line, sort_keys=True, default=str) for line in lines)
+    return signature(before.get("rule", {})) != signature(after.get("rule", {}))
+
+
 def _say_leavers(db, actor, found, current, definition, ends_on):
     """Who leaves or joins a mandatory line against the version in force: the same words in every answer to a person.
     The lines are the checked ones; an answer that names an issue may have none, so that is asked first."""
     from .rule_leavers import of_proposal
     if not found['issues'] and not found['duplicates']:
         checked = {**definition, 'rule': {**definition['rule'], 'lines': found['lines']}}
-        found['leavers'] = of_proposal(db, actor, checked, [current] if current else [], ends_on)
+        if current and not _leaver_lines_changed(current.definition, checked):
+            found['leavers'] = {'complete': True, 'leave': [], 'join': []}
+        else:
+            found['leavers'] = of_proposal(db, actor, checked, [current] if current else [], ends_on)
 
 
 def check(db, actor, catalogue_id, body, *, display_strengths=False, reach_preview=True):

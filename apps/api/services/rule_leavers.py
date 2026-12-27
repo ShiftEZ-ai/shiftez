@@ -104,6 +104,10 @@ class _Side:
         self.a, self.b, self.zone, self.budget = a, b, data['organisation']['timezone'], budget
         found = [number for row in rows for number in _numbers(row)]
         self.all, self.known = found, {}
+        # Numbers with the same scope and date window ask the same condition question.
+        # Share that result across line identities while keeping the public output keyed
+        # by each number exactly as before.
+        self._matched_cache = {}
         for number in found:
             number['who'] = named_people(number['scope'])
 
@@ -120,7 +124,10 @@ class _Side:
         if key not in self.known:
             lo, hi = (bound(limit, local_midnight(date.fromisoformat(str(day)), self.zone)) if day else limit
                       for bound, limit, day in ((max, self.a, number['starts_on']), (min, self.b, number['ends_on'])))
-            self.known[key] = _joined(self._matched(number['scope'], person, lo, hi)) if lo < hi else ()
+            match_key = json.dumps(number['scope'], sort_keys=True, default=str), person, lo, hi
+            if match_key not in self._matched_cache:
+                self._matched_cache[match_key] = _joined(self._matched(number['scope'], person, lo, hi)) if lo < hi else ()
+            self.known[key] = self._matched_cache[match_key]
         return self.known[key]
 
     def _matched(self, scope, person, lo, hi):
@@ -237,7 +244,24 @@ def period(rows, today, ends_on=None):
     return today, max(last, today + timedelta(days=1))
 
 
+def _same_measured_lines(before, after):
+    """Whether both sides have the same measured line content, ignoring identities."""
+    def signature(rows):
+        found = []
+        for row in rows:
+            rule = row['definition']['rule']
+            found.extend((rule.get('on', True), line_dates, row.get('starts_on'), row.get('ends_on'),
+                          json.dumps({k: v for k, v in line.items() if k not in ('id', 'note', 'settings')},
+                                     sort_keys=True, default=str))
+                         for line in rule.get('lines') or []
+                         for line_dates in (when(rule, line),))
+        return sorted(found, key=repr)
+    return signature(before) == signature([after])
+
+
 def changed(before, after):
+    if before and _same_measured_lines(before, after):
+        return set()
     was, will = _measured(before), _measured([after])
     return {measure for measure in {*was, *will} if was.get(measure) != will.get(measure)} if before else set()
 

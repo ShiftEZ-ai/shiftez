@@ -3357,6 +3357,7 @@ th:hover>.dt-resize::after{background:var(--control-line)}
   .dt-toolbar.folds>.dt-fold[aria-expanded=true]{background:var(--accent-soft);color:var(--accent-text)}
   .dt-toolbar.folds>.dt-fold>.dt-tool-count{position:absolute;top:var(--space-0-5);right:var(--space-0-5)}
   .dt-toolbar.folds>.dt-fold>.dt-tool-count:empty{display:none}
+  .dt-toolbar.folds>.dt-fold.is-unavailable>.dt-tool-count{background:var(--warn-soft);color:var(--warn-text)}
   .dt-toolbar.folds:not(.find-open)>.dt-search-wrap,.dt-toolbar.folds:not(.tools-open)>.dt-tool{display:none}
   .dt-toolbar.folds.tools-open>.dt-saved{flex:1 1 40%}
   /* Every collection toolbar keeps exact DESIGN.md and DOM/Tab order (WCAG 2.2 SC 2.4.3 — zero CSS `order:` overrides):

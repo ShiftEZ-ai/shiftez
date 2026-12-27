@@ -130,3 +130,23 @@ def test_a_phone_search_in_use_stays_in_sight_when_its_tools_fold(browser, live_
         expect(page.locator('.planner-toolbar > .dt-saved')).to_be_hidden()
     finally:
         context.close()
+
+
+def test_a_phone_says_on_the_folded_button_that_saved_views_failed(browser, live_server, h):
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=PHONE)
+    try:
+        page.route('**/api/table-views*', lambda route: route.fulfill(
+            status=500, json={'error': {'code': 'INTERNAL_ERROR', 'message': 'Temporary read error.'}}))
+        _open(page, _draft(h))
+        fold = page.locator('.planner-toolbar > .dt-fold')
+        expect(fold).to_have_accessible_name(re.compile('Saved views unavailable$'))
+        expect(fold).to_have_text('!')
+        fold.click()
+        page.locator('.planner-toolbar .dt-saved').click()
+        page.unroute('**/api/table-views*')
+        page.get_by_role('button', name='Retry loading saved views', exact=True).click()
+        expect(fold).to_have_accessible_name('Search, view and filters')
+        expect(fold).to_have_text('')
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()

@@ -1188,8 +1188,10 @@ export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;strip:HTML
       root.classList.toggle('find-open',open||searching());root.classList.toggle('tools-open',open);
       tools.setAttribute('aria-expanded',String(open));
       const n=spec.filter?.count()||0,changed=[groupBtn,sortBtn,viewBtn,savedBtn].some(b=>b?.classList.contains('on'));
-      tools.classList.toggle('on',n>0||changed);tools.querySelector('.dt-tool-count')!.textContent=n?String(n):'';
-      tools.setAttribute('aria-label',name+(n?` (${n} active)`:changed?' (changed)':''));};
+      // What failed behind the button shows on it; it comes before the count.
+      const failed=!!savedBtn?.classList.contains('is-unavailable');
+      tools.classList.toggle('on',n>0||changed);tools.classList.toggle('is-unavailable',failed);tools.querySelector('.dt-tool-count')!.textContent=failed?'!':n?String(n):'';
+      tools.setAttribute('aria-label',name+(n?` (${n} active)`:changed?' (changed)':'')+(failed?', Saved views unavailable':''));};
     parts=[...slots.period,...slots.context,tools,...slots.search,...slots.saved,...slots.filter,...slots.group,...slots.sort,...slots.view,...slots.actions];
   }
   const root=el('div',{class:'dt-toolbar'+(folded?' folds':''),role:'group','aria-label':spec.label},...parts,strip);

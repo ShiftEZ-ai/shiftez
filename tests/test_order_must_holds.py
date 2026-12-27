@@ -183,6 +183,7 @@ def checks(monkeypatch):
     def run(data, limit):
         seen.clock, seen.early = 0, []
         return greedy(copy.deepcopy(data), limit, deterministic=True), seen.early
+    run.seen = seen
     return run
 
 
@@ -219,6 +220,49 @@ def test_all_passes_of_a_run_share_one_third_of_its_time_for_wishes(checks, late
     result, early = checks(data, limit)
     assert len(early) == 2 and 0 < sum(early) <= limit / 3 + 1  # a third, and the check that was running
     assert len(result['additions']) == placed and not [key for key in result if key.startswith('_')]
+
+
+@pytest.mark.parametrize('limit,clinics', [(6, [NORTH, SOUTH]), (12, [NORTH, SOUTH, WEST])], ids=['one pass', 'two passes'])
+def test_a_wish_without_time_is_not_tried_with_every_supervisor(checks, limit, clinics):
+    """Six supervisors stand in South. The trainee wishes South first, but everyone must fill North first."""
+    data, skill = department(7, {6}, clinics), uid('supervises')
+    data['capabilities'][skill] = {'id': skill, 'name': 'Supervises', 'starts_on': '2020-01-01', 'ends_on': None, 'active': True}
+    data['grants'] = [{'id': uid(f'grant {n}'), 'person_id': uid(f'p{n}'), 'department_id': data['department']['id'], 'service_id': None,
+                       'capability_id': skill, 'starts_on': '2020-01-01', 'ends_on': None} for n in range(6)]
+    for shift, required, wanted in zip(data['shifts'], (1, 6, 1), (1, 7, 1)):
+        shift['type_snapshot']['definition']['requirements'][0].update(minimum=required, target=wanted, maximum=wanted)
+    north, south = data['shifts'][:2]
+    south['type_snapshot']['definition']['supervision'] = {'capability_id': skill, 'trainee_category_ids': [RANK], 'trainees_per_supervisor': 1, 'require_pairing': True}
+    data['eligibilities'] = [row for row in data['eligibilities'] if row['service_id'] != WEST]  # a second pass: nobody may fill West
+    data = with_places(data, {(south['id'], uid(f'p{n}')) for n in range(6)})
+    data['policies'] = [policy('two duties', {'kind': 'max_duties', 'maximum': 2, 'window': 'week'}), order([*EVERYONE, (OF_RANK, SOUTH, 30, ADVICE)])]
+    _, early = checks(data, 1000)
+    assert early == [6] * (len(clinics) - 1)  # with ample time every supervisor is tried
+    result, early = checks(data, limit)
+    assert 0 < sum(early) <= limit / 3 + 1
+    assert north['id'] in {row['shift_id'] for row in result['additions']}
+
+
+def test_a_wish_without_time_does_not_shut_out_a_colleague_of_the_same_kind(checks, monkeypatch):
+    """South is to have one of the rank. The check of the first one's own duties uses up the time for wishes before South
+    is tried with them. That says nothing about the other, whose own place in South comes at the same turn and is a must."""
+    own_check, (first, other) = generation.own_duty_blocked, sorted([uid('p1'), uid('p2')])  # tried in this order
+
+    def slow(data, shift, participant, *rest):
+        checks.seen.clock += 4 if participant['person_id'] == first else 0
+        return own_check(data, shift, participant, *rest)
+    monkeypatch.setattr(generation, 'own_duty_blocked', slow)
+    data = department(3, {1, 2}, [NORTH, SOUTH])
+    north, south = data['shifts']
+    south['type_snapshot']['definition']['requirements'][0]['target'] = 0
+    mix = policy('mix', {'kind': 'max_duties', 'maximum': 1})
+    mix = {**mix, 'kind': 'staffing_combinations', 'definition': PolicyDefinition.model_validate(
+        {'rule': {'kind': 'staffing_combinations', 'groups': [OF_RANK], 'combinations': [[1]]}, 'scope': {'service_id': SOUTH}, 'severity': 'advisory'},
+        context={'resolved_catalogue_line': True}).model_dump(mode='json')}
+    wish, must = ({'conditions': [{'field': 'person_ids', 'values': [pid]}]} for pid in (first, other))
+    data['policies'] = [WEEKLY, mix, order([*EVERYONE, (wish, SOUTH, 30, ADVICE), (must, SOUTH, 30, MUST)])]
+    result, _ = checks(data, 12)
+    assert {row['shift_id']: row['participant']['person_id'] for row in result['additions']} == {south['id']: other, north['id']: first}
 
 
 def test_a_narrower_must_replaces_a_broader_advice():

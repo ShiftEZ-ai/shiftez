@@ -2715,6 +2715,9 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                     if interrupted():
                         timed_out = True
                         break
+                    if pid in wishers and wishes_over():
+                        full = False  # not every supervisor was tried, so this says nothing about a colleague
+                        break
                     if supervisor_id:
                         participant['supervisor_person_id'] = supervisor_id
                     else:

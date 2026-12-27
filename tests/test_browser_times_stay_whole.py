@@ -1,5 +1,5 @@
 """What a person must be able to read is never cut: the times of their own duties in Month, the sentence on safety rules,
-and Coverage's Total. Measured as boxes: the drawn text lies inside every box that would cut it. Synthetic people only."""
+Coverage's Total and how full its days are, and a name that is being saved stays inside its cell. Measured as boxes: the drawn text lies inside every box that would cut it. Synthetic people only."""
 import json
 import re
 
@@ -60,7 +60,7 @@ def test_month_shows_the_whole_times_of_ones_own_duties(browser, live_server, h)
         show_new(page, 'schedule/month/2026-10-04?look=new')
         mine = page.locator('.wl-month .wl-line.wl-you')
         expect(mine.first).to_be_visible()
-        for width in WIDTHS:
+        for width in (*WIDTHS, 1024):
             page.set_viewport_size({'width': width, 'height': 900})
             found = drawn(page, '.wl-month .wl-line.wl-you', TIME)
             assert sorted(t for t, _ in found) == ['08:00–12:00', '08:00–12:00', '13:00–17:00'], (width, found)
@@ -100,4 +100,45 @@ def test_coverage_shows_its_whole_total_beside_two_weeks(browser, live_server, h
         # No day lies half under the total: all of the two weeks fits.
         assert page.locator('.wl-cover-scroll').evaluate('n => n.scrollWidth - n.clientWidth') <= 1
     finally:
+        context.close()
+
+
+def test_coverage_shows_how_full_a_day_is_in_two_digits(browser, live_server, h):
+    """"0/12" beside a day's problems never reads "0/1"."""
+    w = h.workspace('October rota', '2026-10-04', '2026-10-18')
+    for hour in range(6, 18):
+        w = h.shift(w, *at(6, f'{hour:02}', f'{hour + 1:02}'), people=[])['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        show_new(page, f"schedule/coverage/2026-10-04?edit={w['id']}&look=new")
+        head = page.locator('.wl-cover thead .wl-dh').filter(has_text='0/12')
+        expect(head).to_have_count(1)
+        expect(head.locator('.wl-fix')).to_contain_text('12')
+        for width in (*WIDTHS, 1024):
+            page.set_viewport_size({'width': width, 'height': 900})
+            assert drawn(page, '.wl-cover thead th:has(.wl-dh-fill)', r'\d+/\d+') == [['0/12', False]], width
+    finally:
+        context.close()
+
+
+def test_a_name_that_is_being_saved_stays_inside_its_cell(browser, live_server, h):
+    from .test_browser_schedule import october
+    _, d = october(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1280, 'height': 900})
+    held = []
+    try:
+        show_new(page, f"schedule/week/2026-10-14?edit={d['id']}&look=new")
+        page.locator('#schedule-view .wk-grid .pchip.gap[data-shift]').first.click()
+        put = page.locator('.wg-bench').get_by_role('button', name=re.compile(r'^Put .* here')).first
+        expect(put).to_be_visible(timeout=30000)
+        page.route('**/api/commands', lambda route: held.append(route))
+        put.click()
+        name = page.locator('#schedule-view .is-pending .saving-text')
+        expect(name).to_be_visible()
+        name.evaluate("(n, long) => { n.textContent = long; }", LONG_PERSON)
+        ends = name.evaluate("n => [n, n.closest('.is-pending'), n.closest('.wk-cell')].map(e => e.getBoundingClientRect().right)")
+        assert ends[0] <= ends[1] + 1 and ends[1] <= ends[2] + 1, ends
+    finally:
+        for route in held:
+            route.abort()
         context.close()

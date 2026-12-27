@@ -110,7 +110,10 @@ def replaced_bookings(shift, removed):
 
 
 def overlay(data, result, additions, removals, *, transient=False):
-    value = copy.deepcopy(data)
+    # Only sessions and the rota row change: the tables stay shared, and working caches never pass between the two rotas.
+    value = {key: copy.deepcopy(part) if key.startswith('_') else part for key, part in data.items()}
+    value['workspace'] = {**data['workspace']}
+    value['shifts'] = [{**row, 'participants': [{**p} for p in row['participants']]} for row in data['shifts']]
     removed = {result['removals'][i]['assignment_id'] for i in removals}
     changes = defaultdict(list)
     for i in additions:

@@ -63,7 +63,10 @@ from .rule_serialization import stored_definition
 # 96: a night over the week's end counts its hours in each week under that week's strength (#4751).
 # 96: mandatory limits and the pairings of supervision continuity are built on today's lists in an open draft (#4592).
 # 97: in Allocation order an advice never replaces a mandatory place (#4760).
-COMPILER_VERSION = 'cp-sat-97'
+# 98: on the night the clocks go forward, staffing, rooms and equipment keep their times on the wall (#4663).
+# 99: the same schedules; a mandatory rolling limit over rota work only drops its switches and end-anchored windows (#4812).
+# 100: a remembered eligibility answer is shared only by duties that need the same programmes of the same ranks (#4718).
+COMPILER_VERSION = 'cp-sat-100'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

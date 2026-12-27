@@ -521,9 +521,10 @@ def _role_input_organisations(session, organisation_ids):
 
 
 def require_compatible_formats(value):
-    from .errors import require_compatible_overtime_lines, require_compatible_supervision
-    require_compatible_supervision(value)
-    require_compatible_overtime_lines(value)
+    from .errors import may_hold_new_format, require_compatible_overtime_lines, require_compatible_supervision
+    if may_hold_new_format(value):  # one pass for both checks
+        require_compatible_supervision(value)
+        require_compatible_overtime_lines(value)
 
 
 @event.listens_for(Session, 'before_flush')

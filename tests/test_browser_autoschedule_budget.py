@@ -1,13 +1,12 @@
 """Minutes and resumable controls through Chromium and the real audited API."""
 from datetime import timedelta
 import re
-import threading
 
 import pytest
 from playwright.sync_api import expect
 from sqlalchemy import select
 
-from apps.api import live, models as m
+from apps.api import models as m
 from apps.api.db import transaction, retry_write
 from apps.worker.main import claim_job, finish_job, heartbeat_job, needs_more_time, prepare_deferred_generation, process_one
 from packages.contracts.schemas import AUTO_SCHEDULE_LIMITS
@@ -306,25 +305,6 @@ def needs_more_time_run(h, name):
     return workspace, needs_more_time_job(h, workspace)
 
 
-def _finish_check_with_full_redraw(h):
-    """Run the queued check without its scoped check-only SSE pulse, then wake the department with an
-    unscoped pulse so the Schedule runs a full redraw (fetching /api/schedule/sessions) rather than
-    patching the held draft in place."""
-    caller_tid = threading.get_ident()
-    original_changed = live.changed
-
-    def suppress_caller(*args, **kwargs):
-        if threading.get_ident() != caller_tid:
-            original_changed(*args, **kwargs)
-
-    live.changed = suppress_caller
-    try:
-        assert process_one(h.app.state.engine)
-    finally:
-        live.changed = original_changed
-    live.changed(h.seed['department_id'])
-
-
 def test_continue_shows_its_run_when_a_redraw_read_the_jobs_before_it(browser, cp_server, h):
     """A redraw reads the job list, Continue starts a run, then the redraw reads the earlier run: superseded by now. The
     panel shows the new run's progress and Cancel, never the setup form in their place."""
@@ -342,7 +322,7 @@ def test_continue_shows_its_run_when_a_redraw_read_the_jobs_before_it(browser, c
             panel.get_by_role('button', name='Check the whole rota', exact=True).click()
             footer_working(page, 'Waiting to check')
             held.hold(sessions)
-            _finish_check_with_full_redraw(h)
+            assert process_one(h.app.state.engine)
             wait_held(page, held[sessions])
             # The redraw has its job list. Its new panel now asks for the earlier run, and waits for it.
             held.hold(earlier)
@@ -373,6 +353,7 @@ def test_a_finished_check_keeps_the_readers_place_in_the_panel(browser, cp_serve
     """A finished rota check draws the page again with a new panel. The person reading it keeps their scroll, their
     focus and the minutes they typed; opened over that redraw, the Continue dialog keeps its own panel."""
     workspace, _ = needs_more_time_run(h, 'Reading the panel')
+    engine = h.app.state.engine
     # A short window, so the panel scrolls.
     context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 520})
     try:
@@ -387,7 +368,7 @@ def test_a_finished_check_keeps_the_readers_place_in_the_panel(browser, cp_serve
                 panel.get_by_role('button', name='Check the whole rota', exact=True).click()
                 footer_working(page, 'Waiting to check')
                 held.hold(sessions)
-                _finish_check_with_full_redraw(h)
+                assert process_one(engine)
                 wait_held(page, held[sessions])  # the page's redraw has begun and waits for its sessions
                 review = panel.locator('.run-list').get_by_role('button').last
                 review.focus()

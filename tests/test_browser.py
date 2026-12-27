@@ -135,7 +135,12 @@ class _ReusableLiveServerApp:
             status = 200 if scope["type"] == "http" and scope["path"] in {"/health/live", "/health/ready"} else 503
             await JSONResponse({"status": "unavailable"}, status_code=status)(scope, receive, send)
             return
-        await app(scope, receive, send)
+        try:
+            await app(scope, receive, send)
+        except self._asyncio.CancelledError:
+            if self._app is not app:
+                return
+            raise
 
     def run(self, coroutine):
         if not self._loop_ready.wait(15):
@@ -155,16 +160,21 @@ class _ReusableLiveServerApp:
 
     def deactivate(self, app, context):
         async def leave():
+            from apps.api import live
+
             if self._app is app:
                 self._app = None
-            await context.__aexit__(None, None, None)
+            live.begin_draining()
             current = self._asyncio.current_task()
             pending = [task for task in self._asyncio.all_tasks()
                        if task not in self._tasks_before_app and task is not current and not task.done()]
-            for task in pending:
-                task.cancel()
             if pending:
-                await self._asyncio.gather(*pending, return_exceptions=True)
+                _, pending = await self._asyncio.wait(pending, timeout=0.5)
+                for task in pending:
+                    task.cancel()
+                if pending:
+                    await self._asyncio.gather(*pending, return_exceptions=True)
+            await context.__aexit__(None, None, None)
             self._tasks_before_app.clear()
 
         with self._lock:
@@ -325,11 +335,13 @@ def _reusable_live_server_impl(tmp_path_factory):
 
 
 @pytest.fixture
-def live_server(h,monkeypatch,tmp_path,request,_reusable_live_server=None):
+def live_server(h,monkeypatch,tmp_path,request):
     """The real API over HTTP, reusing one Uvicorn listener while isolating each test's app and process state.
     PW_API_DELAY_MS adds independent async API delays without blocking Playwright's dispatcher."""
     import logging
     import threading
+    from sqlalchemy import event as sa_event
+    from sqlalchemy.orm import Session as SaSession
     from starlette.responses import JSONResponse
     from apps.api.main import create_app
     from apps.api.logging_setup import JsonFormatter
@@ -352,13 +364,36 @@ def live_server(h,monkeypatch,tmp_path,request,_reusable_live_server=None):
         logging.getLogger("uvicorn").removeHandler(handler)
         handler.close()
     request.addfinalizer(close_log)
+    # Reuse the module-scoped Uvicorn listener for function-scoped tests (resolving dynamically preserves the
+    # 4-argument signature for module-scoped direct live_server.__wrapped__ callers and avoids pytest skipping
+    # default-valued fixture parameters).
+    reusable_server = None
     owned_server = None
-    if _reusable_live_server is None:
-        owned_server = _start_reusable_live_server(log_dir / f"reusable-live-server-{uuid.uuid4().hex[:8]}.log")
-        _reusable_live_server = next(owned_server)
-    proxy, origin, thread, _ = _reusable_live_server
+    if getattr(request, "scope", None) == "function" and hasattr(request, "getfixturevalue"):
+        try:
+            reusable_server = request.getfixturevalue("_reusable_live_server")
+        except pytest.FixtureLookupError:
+            reusable_server = None
+    if reusable_server is None:
+        # Keep the startup log outside PW_API_LOG_DIR so tests inspecting API logs see only the per-test log file.
+        startup_dir = Path(tmp_path) / "reusable-live-server"
+        startup_dir.mkdir(parents=True, exist_ok=True)
+        owned_server = _start_reusable_live_server(startup_dir / f"startup-{uuid.uuid4().hex[:8]}.log")
+        reusable_server = next(owned_server)
+    proxy, origin, thread, _ = reusable_server
     for key,value in _live_server_env(h,origin).items():
         monkeypatch.setenv(key,value)
+    # Preserve process-isolated SQLite semantics: writes via the test harness engine (h.command/h.shift/process_one)
+    # never pushed in-process live SSE notifications into the forked live_server subprocess, whereas HTTP writes
+    # handled by live_server's own app.state.engine (and PostgreSQL LISTEN/NOTIFY) still do.
+    harness_engine = h.app.state.engine
+    isolate_harness_live = harness_engine.dialect.name != "postgresql"
+    def _drop_harness_sqlite_live_changes(session):
+        bind = session.get_bind()
+        if getattr(bind, "engine", bind) is harness_engine:
+            session.info.pop("_live_changes", None)
+    if isolate_harness_live:
+        sa_event.listen(SaSession, "after_commit", _drop_harness_sqlite_live_changes)
     backend="thread"
     app=None
     context=None
@@ -395,26 +430,30 @@ def live_server(h,monkeypatch,tmp_path,request,_reusable_live_server=None):
         yield origin
     finally:
         try:
-            if app is not None and context is not None:
-                proxy.deactivate(app, context)
-            elif activation_started:
-                from apps.api import live
-                if proxy._loop is not None:
-                    live.detach(proxy._loop)
+            if isolate_harness_live:
+                sa_event.remove(SaSession, "after_commit", _drop_harness_sqlite_live_changes)
         finally:
             try:
-                if app is not None:
-                    _clear_app_list_cache(app)
-                    app.state.engine.dispose()
+                if app is not None and context is not None:
+                    proxy.deactivate(app, context)
+                elif activation_started:
+                    from apps.api import live
+                    if proxy._loop is not None:
+                        live.detach(proxy._loop)
             finally:
                 try:
-                    _clear_browser_process_state()
+                    if app is not None:
+                        _clear_app_list_cache(app)
+                        app.state.engine.dispose()
                 finally:
                     try:
-                        _restore_environment(environment_before)
+                        _clear_browser_process_state()
                     finally:
-                        if owned_server is not None:
-                            next(owned_server, None)
+                        try:
+                            _restore_environment(environment_before)
+                        finally:
+                            if owned_server is not None:
+                                next(owned_server, None)
 
 # A synthetic storage prefix of a previous web bundle (storage_names.ts), never a real one.
 PRIOR_APP="prior_app"

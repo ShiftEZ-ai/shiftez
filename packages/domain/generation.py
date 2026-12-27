@@ -55,7 +55,9 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 76: a duty keeps its times on the wall when the clocks change, for its length, staffing and equipment (#4621, #4981).
 # 76: a night over the week's end counts its hours in each week under that week's strength (#4751).
 # 76: candidates are ranked and tried against mandatory limits on today's lists in an open draft (#4592).
-ALGORITHM_VERSION = "bounded-greedy-76"
+# 78: a limit that changes inside a week, a month or a run counts the work the narrower number holds for, and a rule for a
+#     clinic, a duty type or some dates replaces a limit only where all the work is its own (#4930, #5044).
+ALGORITHM_VERSION = "bounded-greedy-78"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', *DUTY_RUN_CODES.values()}

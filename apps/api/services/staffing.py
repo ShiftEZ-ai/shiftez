@@ -1111,14 +1111,16 @@ def people_index(source):
 
 
 def move_seat(index, shift, seat, person_id, supervisor_person_id=None, team_lead=False):
-    """Put `person_id` in `seat` of `shift` (a fresh place: no fixing; only an explicitly checked supervisor or lead) and keep `index` current."""
+    """Put `person_id` in `seat` of `shift` (a fresh place: their own role, no fixing; only an explicitly checked supervisor or
+    lead) and keep `index` current."""
     from packages.domain.time import aware
     old = seat['person_id']
     entry = next((d for d in index['duties'].get(old, ()) if d[1] is seat), None)
     assert entry is not None and entry[0] is shift and entry[2:] == (aware(seat['start']), aware(seat['end'])), \
         'Replace preview requires an indexed seat whose interval has not changed'
     index['duties'][old].remove(entry)
-    seat.update(person_id=person_id, supervisor_person_id=supervisor_person_id, team_lead=team_lead, fixed=False)
+    from packages.domain.validation import joining_fields
+    seat.update(**joining_fields(index['fast'], shift, person_id, seat), person_id=person_id, supervisor_person_id=supervisor_person_id, team_lead=team_lead, fixed=False)
     mine = index['duties'].setdefault(person_id, [])
     mine.append(entry)
     mine.sort(key=lambda d: (d[0]['start'], index['order'][d[0]['id']]))
@@ -1306,7 +1308,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
     `index`: `people_index(source)` when the caller checks many places on the same rota (kept current by `move_seat`).
     `retain_assignment`: Why compares the same seat, including its named supervisor and lead flag.
     `holds` (issues.seat_duties): each candidate is tried leading and supervising as the person replaced did.
-    `own_role`: a published duty, where each candidate is checked as `joining_fields` says and the change then makes them.
+    `own_role`: each candidate is checked as `joining_fields` says and the change then makes them (a published duty, and Replace).
     `finding`: a server-validated current session issue; resolves is unknown unless the existing covered trial
     checks all its constraints. Only session-local minimum cover is supported for additions, not replacements."""
     from datetime import timedelta

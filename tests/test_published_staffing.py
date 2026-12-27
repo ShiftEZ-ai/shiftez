@@ -1,4 +1,6 @@
 """Staff read the staffing of their published duties as it was published; coordinators read it as it stands now."""
+from datetime import datetime
+
 import pytest
 from sqlalchemy import select
 
@@ -21,6 +23,15 @@ def approval_ends(h, person, day):
 def made_inactive(h, person, _):
     row = next(p for p in h.get('admin', '/api/catalogues?include=people')['people'] if p['id'] == person)
     h.configure('people', {'display_name': row['display_name'], 'active': False}, person, row['revision'])
+
+
+def absent(h, person, start, end):
+    h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'recorded_leave', 'leave_type': 'Annual leave',
+              'start': start, 'end': end, 'private_reason': 'Synthetic'})
+
+
+def away(h, person, day):
+    absent(h, person, day + 'T00:00:00+02:00', at(7, 0))
 
 
 def duty_asks_for_three(h, *_):
@@ -65,6 +76,7 @@ def test_extra_cover_with_a_place_open_is_no_gap(stored):
 @pytest.mark.parametrize('change, live', [
     (approval_ends, [('05', 2, 1, 'covered'), ('06', 3, 2, 'covered')]),
     (made_inactive, [('05', 2, 1, 'covered'), ('06', 3, 2, 'covered')]),
+    (away, [('05', 2, 1, 'covered'), ('06', 3, 2, 'covered')]),
     (duty_asks_for_three, [('05', 3, 1, 'covered'), ('06', 3, 1, 'covered')]),
 ])
 def test_staff_read_the_published_figure_and_coordinators_the_live_one(h, change, live):
@@ -84,3 +96,35 @@ def test_staff_read_the_published_figure_and_coordinators_the_live_one(h, change
     assert read('coordinator') == live
     assert h.get('staff', path)['evaluation'] == before
     assert h.get('staff', path)['issued']['valid'] is True  # as the check at publication said
+
+
+def publish_open(h, rota):
+    """Published with every open point accepted by its coordinator and approver."""
+    rota = h.detail(rota)['workspace']
+    causes = h.get('coordinator', f"/api/workspaces/{rota['id']}/fix-list")['causes']
+    sent = h.command('coordinator', 'workspace.submit', {'reason': 'Synthetic', 'acknowledgements': [
+        {'cause_id': c['id'], 'reason': 'Synthetic'} for c in causes if c.get('acknowledgeable')]}, rota['id'], rota['revision'])
+    approved = h.command('approver', 'workspace.approve', {'reason': 'Synthetic', 'decisions': [
+        {'item_id': r['id'], 'kind': 'gap', 'accept': True} for r in sent.get('review_items') or []]}, rota['id'], sent['workspace']['revision'])
+    return h.lifecycle(approved['workspace'], 'publish')['publication_id']
+
+
+@pytest.mark.parametrize('hours', [(9, 10), (8, 12)], ids=['some hours', 'all hours'])
+def test_staff_read_the_planned_places_of_a_published_duty(h, hours):
+    """Two weeks with the same plan read the same, whatever the coordinator accepted in the second one."""
+    own, peer = h.seed['people'][:2]
+    two = h.configure('assignment_types', {'name': 'Two-person duty', 'starts_on': '2020-01-01',
+                      'definition': {'requirements': [{'minimum': 2}]}})['record']['id']
+    said = []
+    for start, end, day in (('2026-10-04', '2026-10-11', 5), ('2026-10-11', '2026-10-18', 12)):
+        if said:
+            absent(h, peer, at(day, hours[0]), at(day, hours[1]))
+        rota = h.shift(h.workspace(f'Published duties {day}', start, end), at(day, 8), at(day, 12), people=[own, peer], typ=two,
+                       seed_restricted=True)['workspace']
+        evaluation = h.get('staff', f'/api/publications/{publish_open(h, rota)}/coverage')['evaluation']
+        [row] = evaluation.pop('coverage')
+        assert [datetime.fromisoformat(row.pop(key)) for key in ('start', 'end')] == [datetime.fromisoformat(at(day, hour)) for hour in (8, 12)]
+        assert row.pop('shift_id')
+        said.append((evaluation, row))
+    assert said[0] == said[1]
+    assert (said[0][1]['places_needed'], said[0][1]['scheduled'], said[0][1]['status']) == (2, 2, 'covered')

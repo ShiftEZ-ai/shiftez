@@ -1,11 +1,12 @@
 """Two lines of one rule for the same person that meet inside a week, a month or a run of days (#5044).
 
-A person's or a group's line takes the place of the line for everyone on its own days. Both count all the work of a period,
-and each holds when some of those hours are its own: the same answer as from two rules of which one replaces the other."""
+A line with dates takes the place of the line for everyone from its first day to its last. It counts all the work of each
+week or month in which it holds on a day of work; the line for everyone counts its own days only. Runs of days are judged as
+two rules of which one replaces the other judge them, and so is everything else."""
 import pytest
 
 from packages.contracts.schemas import PolicyDefinition
-from packages.domain.conditions import OWN_LINE, active_rules, scope_tree
+from packages.domain.conditions import active_rules
 from packages.domain.validation import evaluate
 from tests.rota_strategies import DEPARTMENT, uid
 from packages.domain.cp_sat import generate as cp_sat
@@ -43,26 +44,34 @@ def days(count, clinic='elsewhere'):
 
 @pytest.mark.parametrize('who', PEOPLE)
 @pytest.mark.parametrize('kind', SHORT)
-def test_more_from_thursday_does_not_take_the_limit_of_that_week_away(kind, who):
-    """Everyone 40 hours a week (five duties, five days in a row), one person or group 48 from Thursday: seven days are too many."""
+def test_more_from_thursday_holds_for_all_of_that_week(kind, who):
+    """Everyone 40 hours a week (five duties, five days in a row), one person or group 48 from Thursday: six days are fine, seven
+    are too many for the 48 and leave the 40, which three of them belong to, alone."""
     rule, field, general, looser, _ = KINDS[kind]
-    own = ('own', looser, all_of(PEOPLE[who]), {'starts_on': THURSDAY})
-    limit = catalogue(rule, field, ('general', general, None, {}), own)
-    run = kind == 'days in a row'  # the last day of a run has its number: 6 on Sunday
-    assert (looser if run else general) in numbers(rota(days(7), limit))
-    assert placed(rota(days(7), limit, placed=False)) == (6 if run else 5)
+    limit = catalogue(rule, field, ('general', general, None, {}), ('own', looser, all_of(PEOPLE[who]), {'starts_on': THURSDAY}))
+    assert numbers(rota(days(6), limit)) == set() and numbers(rota(days(7), limit)) == {looser}
+    assert placed(rota(days(7), limit, placed=False)) == 6
+
+
+@pytest.mark.parametrize('who', PEOPLE)
+@pytest.mark.parametrize('kind', [kind for kind in SHORT if kind != 'days in a row'])
+def test_less_from_thursday_holds_for_all_of_that_week(kind, who):
+    """40 hours, 24 from Thursday: four days are 32 of 24. Without work from Thursday on the 24 say nothing."""
+    rule, field, general, _, less = KINDS[kind]
+    limit = catalogue(rule, field, ('general', general, None, {}), ('own', less, all_of(PEOPLE[who]), {'starts_on': THURSDAY}))
+    assert numbers(rota(days(3), limit)) == set() and numbers(rota(days(4), limit)) == {less}
+    assert placed(rota(days(5), limit, placed=False)) == 3
 
 
 @pytest.mark.parametrize('kind', [kind for kind in SHORT if kind != 'days in a row'])
-def test_the_number_of_the_first_days_holds_for_the_whole_week(kind):
-    """40 hours, 48 from Thursday, 48 worked: under 48, over the 40 that three of those days belong to."""
-    rule, field, general, looser, _ = KINDS[kind]
-    limit = catalogue(rule, field, ('general', general, None, {}), ('own', looser, all_of(PEOPLE['a person']), {'starts_on': THURSDAY}))
-    assert numbers(rota(days(6), limit)) == {general}
-    assert numbers(rota(days(5), limit)) == set()
-    if 'week' in kind:  # the next week is the person's own from its first day
-        later = [(day + 7, *rest) for day, *rest in days(6)]
-        assert numbers(rota(later, limit)) == set() and placed(rota(later, limit, placed=False)) == 6
+def test_everyones_number_still_stops_what_its_own_days_hold(kind):
+    """Two duties for everyone and six for one person from Thursday: Monday to Wednesday are three of two, and four until then
+    are no breach of the six."""
+    rule, field, *_ = KINDS[kind]
+    one = 8 if 'hours' in kind else 1
+    limit = catalogue(rule, field, ('general', 2 * one, None, {}), ('own', 6 * one, all_of(PEOPLE['a person']), {'starts_on': THURSDAY}))
+    assert numbers(rota(days(4), limit)) == {2 * one}
+    assert numbers(rota(days(6)[1:], limit)) == set()
 
 
 def held(data, what, late, day=THURSDAY):
@@ -91,11 +100,12 @@ HELD = {'rank': PEOPLE['a rank'], 'skill': one_of('capability_ids', uid('skill')
 @pytest.mark.parametrize('what', HELD)
 @pytest.mark.parametrize('kind', ['hours a week', 'hours a month'])
 def test_a_line_without_dates_for_people_who_change_inside_the_week(kind, what, late):
-    rule, field, general, looser, _ = KINDS[kind]
-    limit = catalogue(rule, field, ('general', general, None, {}), ('own', looser, all_of(HELD[what]), {}))
-    assert numbers(held(rota(days(6), limit), what, late)) == {general}
-    assert numbers(held(rota(days(5), limit), what, late)) == set()
-    assert placed(held(rota(days(6), limit, placed=False), what, late)) == 5
+    """24 hours with the rank, skill or programme and 40 without: each counts the work done under it."""
+    rule, field, general, _, less = KINDS[kind]
+    limit = catalogue(rule, field, ('general', general, None, {}), ('own', less, all_of(HELD[what]), {}))
+    work = days(7) if late else days(4)
+    assert numbers(held(rota(work, limit), what, late)) == ({less} if late else set())
+    assert numbers(held(rota(work[:6], limit), what, late)) == set()
 
 
 @pytest.mark.parametrize('older', [False, True], ids=['lines', 'older rows'])
@@ -103,20 +113,23 @@ def test_a_line_without_dates_for_people_who_change_inside_the_week(kind, what, 
 @pytest.mark.parametrize('kind', KINDS)
 def test_a_line_for_each_rank_and_none_for_everyone(kind, late, older):
     """One of the two ranks always: the same as a number for everyone and a rule of its own for the second rank."""
-    rule, field, general, looser, _ = KINDS[kind]
-    ranks = [one_of('category_ids', OTHER_RANK), PEOPLE['a rank']]
-    if older:
-        limit = written(rule, field, general, looser)[:1]
-        limit[0]['definition'].update(listed_only=True, per_person=[
-            {'category_ids': who['values'], 'amount': number} for who, number in zip(ranks, (general, looser), strict=True)])
-    else:
-        limit = catalogue(rule, field, *((f'rank {n}', number, all_of(who), {}) for n, (who, number) in enumerate(zip(ranks, (general, looser), strict=True))))
-    rules = written(rule, field, general, looser, all_of(PEOPLE['a rank']))
+    rule, field, first, then, _ = KINDS[kind]
     weekends = kind == 'weekends in a row'
     day, work = ('2027-06-24', [(n, 'day', 'elsewhere') for n in (5, 12, 19, 26, 33)]) if weekends else (THURSDAY, days(7))
+    if not weekends:  # three days before the change and four after it
+        first, then = (16, 24) if 'hours' in kind else (2, 3)
+    ranks = [one_of('category_ids', OTHER_RANK), PEOPLE['a rank']]
+    if older:
+        limit = written(rule, field, first, then)[:1]
+        limit[0]['definition'].update(listed_only=True, per_person=[
+            {'category_ids': who['values'], 'amount': number} for who, number in zip(ranks, (first, then), strict=True)])
+    else:
+        limit = catalogue(rule, field, *((f'rank {n}', number, all_of(who), {}) for n, (who, number) in enumerate(zip(ranks, (first, then), strict=True))))
+    rules = written(rule, field, first, then, all_of(PEOPLE['a rank']))
     broken = set()
     for count in range(2, len(work) + 1):
         found = [numbers(held(rota(work[:count], form), 'rank', late, day)) for form in (limit, rules)]
+        # Of two broken numbers for one month a rule names the stricter one only.
         assert found[0] == found[1] or rule['kind'] == 'block_quota' and found[0] == {min(found[1])}, count
         broken |= found[0]
     assert broken
@@ -141,7 +154,7 @@ def test_a_rank_without_a_number_keeps_its_work_out():
 
 @pytest.mark.parametrize('second', [False, True], ids=['only the rank', 'and the person'])
 def test_a_person_before_a_rank_before_everyone(second):
-    """Everyone 40, the rank 48, the person 24 from Thursday: in that week 24 and 48 hold, and 40 for nobody of the rank."""
+    """Everyone 40, the rank 48, the person 24 from Thursday: in that week 24 counts all days, 48 three of them, 40 none."""
     rule, field = WEEK_QUOTA, 'amount'
     lines = [('general', 40, None, {}), ('rank', 48, all_of(PEOPLE['a rank']), {}), *([('own', 24, all_of(PEOPLE['a person']), {'starts_on': THURSDAY})] if second else [])]
     limit = catalogue(rule, field, *lines)
@@ -159,8 +172,7 @@ def test_two_lines_answer_like_two_rules(kind, dates, looser):
     rules = written(rule, field, general, own, who, **dates)
     for count in range(3, 8):
         found = [numbers(rota(days(count), limit)) for limit in (lines, rules)]
-        # Of two numbers for one period a line pair names the stricter one only.
-        assert found[0] == found[1] or rule['kind'] == 'block_quota' and found[0] == {min(found[1])}, count
+        assert found[0] == found[1], count
         by_engine = [[len(engine(rota(days(count), limit, placed=False), 6, deterministic=True)['additions']) for engine in (basic, cp_sat)]
                      for limit in (lines, rules)]
         assert by_engine[0] == by_engine[1], count
@@ -187,8 +199,8 @@ def rows(*own):
 @pytest.mark.parametrize('dates', [{'starts_on': THURSDAY}, {'ends_on': THURSDAY}], ids=['from Thursday', 'until Wednesday'])
 def test_a_persons_own_row_of_an_older_rule(dates):
     limit = rows({'amount': 48, **dates})
-    assert numbers(rota(days(6), limit)) == {40} and numbers(rota(days(5), limit)) == set()
-    assert placed(rota(days(6), limit, placed=False)) == 5
+    assert numbers(rota(days(6), limit)) == set() and numbers(rota(days(7), limit)) == {48}
+    assert placed(rota(days(7), limit, placed=False)) == 6
 
 
 def test_two_rows_that_meet_inside_a_week():
@@ -198,10 +210,11 @@ def test_two_rows_that_meet_inside_a_week():
 
 
 def test_a_row_for_one_clinic_keeps_counting_that_clinic():
+    """Everyone's 40 give way to it from Thursday on, whatever clinic the work is at, and its 16 count that clinic from then on."""
     limit = rows({'amount': 16, 'starts_on': THURSDAY, 'service_ids': DUTIES['a clinic']['conditions']['conditions'][0]['values']})
-    general, own = active_rules(limit)
-    assert '_counted_scope' not in own and OWN_LINE not in str(scope_tree(general.get('_counted_scope', {})))
-    assert numbers(rota(days(6), limit)) == {40}
+    assert '_counted_scope' not in active_rules(limit)[1]
+    assert numbers(rota(days(7), limit)) == set()
+    assert numbers(rota(days(6, 'own'), limit)) == {16} and numbers(rota(days(5, 'own'), limit)) == set()
 
 
 @pytest.mark.parametrize('kind', SHORT)

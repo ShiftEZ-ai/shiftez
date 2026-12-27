@@ -58,7 +58,7 @@ const ANY='*';
 const takenBy=(t:ScopeTree|null|undefined):string[]=>!t?[]:t.conditions?t.conditions.flatMap(takenBy)
   :t.field==='outranked_by'?(t.values||[]).map(v=>String(v).split('#')[0].split(':').at(-1)!):t.field==='own_line_of'?[ANY]:[];
 /** What a total is set against. No `row`: two lines of one rule share the period (a person's own line begins or ends
- *  inside it), so no one number stands against the whole count; `over`: the check says one of them is broken. `also`:
+ *  inside it) and the broken one counts a part of it, so no number stands against the whole count; `over`: broken. `also`:
  *  the rule's higher numbers for the same count, which a total can break as well. */
 export interface QuotaMatch{row?:QuotaRow;period:string;over?:boolean;also?:readonly number[]}
 /** Prefer the view's own quota, then the whole rota's if it contains the view. Within either window prefer a
@@ -100,15 +100,17 @@ export function indexQuotas(rows:readonly QuotaRow[],days:readonly string[],rota
   }
   for(const measures of byPerson.values())for(const [key,m] of measures){
     const row=m.row;if(!row||row.comparison==='minimum')continue;
-    m.also=[...new Set(ofRule(row).filter(r=>r.comparison===row.comparison&&quotaMeasure(r)===key&&r.starts_on===row.starts_on&&r.ends_on===row.ends_on
-      &&r.amount>row.amount&&same(r,row)&&!settled(r)).map(r=>r.amount))].sort((a,b)=>a-b);
+    const beside=ofRule(row).filter(r=>r.comparison===row.comparison&&quotaMeasure(r)===key&&r.starts_on===row.starts_on&&r.ends_on===row.ends_on);
+    // Everybody's number counts only its own days where a person's own begins or ends inside the period.
+    if(quotaOver(row)&&beside.some(r=>r.actual>row.actual&&!same(r,row))){delete m.row;m.over=true;continue;}
+    m.also=[...new Set(beside.filter(r=>r.amount>row.amount&&same(r,row)&&!settled(r)).map(r=>r.amount))].sort((a,b)=>a-b);
   }
   return lookup;
 }
 const settled=(r:QuotaRow)=>r.status==='excepted'||r.status==='unresolved';
 const same=(a:QuotaRow,b:QuotaRow)=>Math.abs(a.actual-b.actual)<1e-6;
-/** Two maximums of one rule for the same days (a limit that changes inside a week): the one that counts work comes first
- *  (a number without a day of work counts 0), then the one no exception settles, then the lowest. */
+/** Two maximums of one rule for the same days (a limit that changes inside a week): the one that counts more work comes
+ *  first (a person's own number counts all of it), then the one no exception settles, then the lowest. */
 const stricter=(a:QuotaRow,b:QuotaRow)=>a.policy_id===b.policy_id&&a.comparison===b.comparison&&a.comparison!=='minimum'
   &&(!same(a,b)?a.actual>b.actual:a.actual>0&&(settled(a)!==settled(b)?settled(b):a.amount<b.amount));
 /** Over the quota's maximum or target, as the server's check says. `n`: a count the server has not checked (the live

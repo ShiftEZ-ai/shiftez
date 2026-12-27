@@ -286,7 +286,7 @@ def test_a_night_over_the_border_of_a_raised_week(rule, field, dates, duties, fo
 
 @pytest.mark.parametrize('rule,field', WEEKLY['duties'], ids=['a week', 'a calendar week'])
 @pytest.mark.parametrize('ends_on,days,found,count', [
-    ('2027-06-17', [0, 1, 2], {('general', FIRST_WEEK)}, 2),  # until Wednesday: its last night is Thursday's too, in the same week
+    ('2027-06-17', [0, 1, 2], set(), 3),  # until Wednesday: its last night is Thursday's too, the only one of the two for everyone
     (SECOND_WEEK, [4, 5, 6], set(), 3),  # until Sunday: its hours in the old week are all replaced
 ], ids=['inside a week', 'at the end of a week'])
 def test_the_last_night_of_a_looser_number_of_duties(rule, field, ends_on, days, found, count):
@@ -294,6 +294,16 @@ def test_the_last_night_of_a_looser_number_of_duties(rule, field, ends_on, days,
     limit = written(rule, field, 2, 4, all_of(PEOPLE['a rank']), ends_on=ends_on)
     assert broken(rota(duties, limit)) == found
     assert placed(rota(duties, limit, placed=False)) == count
+
+
+@pytest.mark.parametrize('scope', [None, PEOPLE['a rank']], ids=['dates', 'a rank'])
+@pytest.mark.parametrize('rule,field', WEEKLY['duties'], ids=['a week', 'a calendar week'])
+def test_the_night_into_a_looser_number_of_duties_counts_for_the_number_it_begins_under(rule, field, scope):
+    """Two duties for everyone, four from Thursday: Monday, Tuesday and the night from Wednesday are three of two."""
+    duties = [(0, 'day', 'elsewhere'), (1, 'day', 'elsewhere'), (2, 'night', 'elsewhere')]
+    limit = written(rule, field, 2, 4, scope and all_of(scope), starts_on='2027-06-17')
+    assert broken(rota(duties, limit)) == {('general', FIRST_WEEK)}
+    assert placed(rota(duties, limit, placed=False)) == 2
 
 
 @pytest.mark.parametrize('second', ['day', 'night'])
@@ -310,10 +320,11 @@ def test_wednesday_and_thursday_night_before_a_looser_number_from_friday(rule, f
 
 @pytest.mark.parametrize('rule,field', WEEKLY['hours'], ids=['a week', 'a calendar week'])
 def test_the_last_night_of_a_dated_rule_that_has_its_own_number_for_nights(rule, field):
-    """Until Tuesday a rule has a number for days and another one for nights. After the last midnight neither is in force."""
+    """Until Tuesday a rule has a number for days and another one for nights. After the last midnight neither is in force, and
+    everyone's number holds: for the twelve hours of that night, not for the day before it."""
     nights = {**policy('nights', {**rule, field: 60}, DUTIES['a duty type'], overrides=[uid('own')]), 'starts_on': '2027-06-16', 'ends_on': '2027-06-23'}
     duties = [(7, 'day', 'elsewhere'), (8, 'night', 'elsewhere')]
-    found = [cited(rota(duties, [*written(rule, field, amount, 60, starts_on='2027-06-16', ends_on='2027-06-23'), nights])) for amount in (19, 20)]
+    found = [cited(rota(duties, [*written(rule, field, amount, 60, starts_on='2027-06-16', ends_on='2027-06-23'), nights])) for amount in (11, 12)]
     assert found == [{'general'}, set()]
 
 

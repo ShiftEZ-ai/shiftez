@@ -1354,7 +1354,9 @@ def quota_contribution(data, policy, pid, shift, participant, members, a, b):
 
     def holds(scope):
         return any(scope_matches_throughout(data, scope, pid, shift, start, end, rotation_at=start, at_start=reading) for reading in readings)
-    if not holds(scope):
+    # A night over a change counts whole for the number it begins under and for the one it ends under, as in `max_hours`.
+    if not holds(scope) and not ('_counted_scope' in policy and any(
+            overlaps(a, b, lo, hi) for lo, hi in _val()._hours_of(data, policy, pid, shift, start, end, rotation_at=start))):
         return None
     try:
         presence = presence_intervals(p)

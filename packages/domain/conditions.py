@@ -1434,13 +1434,13 @@ def replaced_people(data, scope):
 
 def _lines_count_together(copies):
     """Maximums of one rule over the same work whose people or dates differ: where two of them can hold for one person inside
-    a period, each counts all that person's work any of them is for, and gives the number where some of it is its own
-    (`own_hours`). A line for a clinic, a duty type or some days counts that work beside the others. A limit for a rank or a
-    programme that nobody else's number meets counts its own work as before, and ends with it at midnight."""
+    a period, each says something only where some of the work is its own (`own_hours`). A line with dates counts all that
+    person's work of the period, the line it takes the place of the work on its own days: the same as two rules of which one
+    replaces the other (`_beside`). A line for a clinic, a duty type or some days counts that work beside the others."""
     groups, rows = {}, {}
     for copy in copies:
         d = copy['definition']
-        if not _counts_all(d['rule']) or copy.get('_live_zero') or (
+        if not _counts_all(d['rule']) or _whole_runs(copy) or copy.get('_live_zero') or (
                 '_counted_scope' in copy and copy['_counted_scope'] != work_of(d['scope'])):
             continue  # no maximum, or it stands in for a limit of another rule and counts the work of that one
         people, work = [], []
@@ -1463,16 +1463,10 @@ def _lines_count_together(copies):
                 if _changes(people):
                     together[id(copy)] = {'_counted_scope': work_of(copy['definition']['scope']), **copy, '_lines_together': True}
                 continue
-            who = [whose for n, (_, whose, _) in enumerate(near) if whose not in [seen for _, seen, _ in near[:n]]]
-            named = [] if not all(who) else who[0] if len(who) == 1 else [
-                {'match': 'any', 'conditions': [{'match': 'all', 'conditions': whose} for whose in who]}]
             d = copy['definition']
-            if d['severity'] != 'mandatory':
-                named = [*named, *(line for line in _requirements(d['scope']) if line.get('field') == INHERITED_LEVEL)]
-            scope = {key: value for key, value in d['scope'].items() if key in _CLOCK_KEYS}
-            counted = {**scope, 'conditions': {'match': 'all', 'conditions': [*work, *named]} if work or named else None}
-            rule = d['rule']
-            if rule['kind'] == 'block_quota':  # whole periods: a line with dates had only a part of them
+            counted, rule = copy.get('_counted_scope', d['scope']), d['rule']
+            # Whole periods: a line with dates had only a part of them. Everyone's line keeps its part beside a person's own.
+            if rule['kind'] == 'block_quota' and (people or not any(whose for _, whose, _ in near)):
                 spans = [(line['definition']['rule'].get('starts_on'), line['definition']['rule'].get('ends_on')) for line, _, _ in near]
                 first, last = copy.get('_quota_full_window') or (
                     min(a for a, _ in spans) if all(a for a, _ in spans) else None, max(b for _, b in spans) if all(b for _, b in spans) else None)
@@ -2811,7 +2805,16 @@ def _on_both_lists(policies, versioned):
                '_current_safety_scope': 'mandatory', '_catalogue_source_id': f'{source}:today'}
 
 
+RUNS = frozenset({'max_consecutive_days', 'max_consecutive_weekends'})
 REPLACED_COUNTS = frozenset({'max_hours', 'max_duties', 'max_consecutive_days', 'max_consecutive_weekends'})
+
+
+def _whole_runs(copy):
+    """A number of days or weekends in a row is asked of every run that has a day of its own, also after its last date. Only
+    a rank or a programme ends the run with it, at that midnight."""
+    d = copy['definition']
+    return d['rule']['kind'] in RUNS and (bool(copy.get('ends_on')) or not _changes(
+        [line for line in _requirements(d['scope']) if line.get('field') not in _LINE_INTERNAL and _of_people(line)]))
 
 
 def _counts_all(rule):
@@ -2845,7 +2848,11 @@ def _measure(definition):
 def _beside(live, made, replaced_by):
     """What becomes of the copies of maximums that replace one another (#4930), as a reader of one copy.
 
-    A rule for people replaces the limit for all their work. A rule for a part of the work (a clinic, place, duty type,
+    A rule for people replaces the limit for all their work. Where it begins or ends inside a week or a month, a limit
+    counts the work on its own days and says nothing without any; dates only decide whether a number holds, so one with
+    dates counts the whole period. A night over the change counts whole for the number it begins under and for the one it
+    ends under. Only a run of days is divided there, at midnight, by a rank or a programme (`_whole_runs`).
+    A rule for a part of the work (a clinic, place, duty type,
     weekdays, a time of day) replaces it only with a looser number of the same measure, and only where all the work is its
     own. Then a copy of that rule stands in for the limit: its own hours give the number, all work the limit counts is
     counted (`_counted_scope`). The limit steps back for a copy that stands in for it, and for no other. A stricter
@@ -2916,12 +2923,17 @@ def _beside(live, made, replaced_by):
             return [copy]
         own = work_of(copy['definition']['scope'])
         if values := replacing(source, lambda c: replaces(c, source)):
-            copy = {**_replaced_by_only(copy, values), '_counted_scope': own}
+            people = replacing(source, lambda c: not session_side(c['definition']))
+            copy = _replaced_by_only(copy, values)
+            if people == values and _whole_runs(source):
+                return [copy]
+            copy = {**copy, '_counted_scope': _replaced_by_only(copy, people)['definition']['scope'] if people else
+                    without_level(copy['definition']['scope'], OVERRIDDEN)}
         elif source['id'] in replaced_by:
             copy = {**copy, 'definition': {**copy['definition'], 'scope': without_level(copy['definition']['scope'], OVERRIDDEN)}}
         if not session_side(source['definition']):
-            scopes = [scope for t in above[ident] if counts_for(ident, t) for scope in work(t).values()]
-            return [{**copy, '_counted_scope': scope} for n, scope in enumerate(scopes) if scope not in scopes[:n]] or [copy]
+            return [copy if _whole_runs(source) or not any(counts_for(ident, t) for t in above[ident]) else
+                    {'_counted_scope': copy['definition']['scope'], **copy, '_lines_together': True}]
         standing, whole, others = [], False, []
         for t in above[ident]:
             limits = [(limit, people_with_as_much(source, limit)) for limit in maximums[t] if stands_in(source, limit)]

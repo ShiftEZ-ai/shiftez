@@ -5,7 +5,6 @@ from pathlib import Path
 from time import perf_counter
 
 import pytest
-from sqlalchemy import event
 
 from apps.api import models as m
 from apps.api import workspace_baselines
@@ -13,6 +12,7 @@ from apps.api.db import transaction
 from apps.api.snapshots import currency_hint
 from tests.test_bulk_single_commands import SOURCE, recorded_leave
 from tests.test_bulk_draft_session_creation import creation
+from . import once_a_minute
 
 
 @pytest.mark.postgres
@@ -33,7 +33,7 @@ def test_snapshot_stamp_writer_cost(pg, writer):
     statements = []
     def counted(_connection, _cursor, statement, _parameters, _context, _many):
         statements.append(statement.split()[0])
-    event.listen(h.app.state.engine, 'before_cursor_execute', counted)
+    once_a_minute.listen(h.app.state.engine, counted)
     try:
         start = perf_counter()
         if writer == 'availability_import_500':
@@ -50,7 +50,7 @@ def test_snapshot_stamp_writer_cost(pg, writer):
             assert result['shift_id']
         elapsed = (perf_counter() - start) * 1000
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', counted)
+        once_a_minute.remove(h.app.state.engine, counted)
     metrics = {'writer': writer, 'statements': len(statements), 'ms': round(elapsed, 3)}
     print(metrics)
     if output := os.getenv('G4_STAMP_MEASUREMENTS'):
@@ -76,7 +76,7 @@ def test_currency_hint_baseline_read_cost_is_session_memoized(pg, monkeypatch):
     def counted_sql(_connection, _cursor, statement, _parameters, _context, _many):
         statements.append(statement.split()[0].upper())
     start = perf_counter()
-    event.listen(h.app.state.engine, 'before_cursor_execute', counted_sql)
+    once_a_minute.listen(h.app.state.engine, counted_sql)
     try:
         with transaction(h.app.state.engine, write=True) as db:
             row = db.get(m.Workspace, workspace['id'])
@@ -87,7 +87,7 @@ def test_currency_hint_baseline_read_cost_is_session_memoized(pg, monkeypatch):
             db.flush()
             currency_hint(db, row)
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', counted_sql)
+        once_a_minute.remove(h.app.state.engine, counted_sql)
     metrics = {'currency_hint_calls': 101, 'latest_calls': calls,
                'sql': len(statements), 'ms': round((perf_counter() - start) * 1000, 3)}
     print(metrics)

@@ -20,6 +20,7 @@ from apps.worker import main as worker
 from packages.contracts.schemas import ROLE_NAMES
 from packages.domain import feasibility
 from tests.governance_support import identity
+from . import once_a_minute
 
 
 @pytest.fixture(params=['h', pytest.param('pg', marks=pytest.mark.postgres)])
@@ -71,12 +72,12 @@ def test_job_projections_preserve_inputs_results_and_full_detail(both):
     statements = []
     def capture(_connection, _cursor, statement, _parameters, _context, _many):
         statements.append(statement)
-    event.listen(h.app.state.engine, 'before_cursor_execute', capture)
+    once_a_minute.listen(h.app.state.engine, capture)
     try:
         history = h.get('coordinator', '/api/jobs?workspace_id=' + workspace['id'])['jobs']
         detail = h.get('approver', '/api/jobs/' + job_id)['job']
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', capture)
+        once_a_minute.remove(h.app.state.engine, capture)
     assert history[0]['id'] == job_id
     assert detail['result'] == job_detail_result('feasibility', raw)
     # A deterministic I/O budget applies equally to covered/slower CI hosts: zero raw JSON projections.
@@ -178,7 +179,7 @@ def test_generation_visibility_uses_bounded_projections_and_hides_legacy_checkpo
         if 'FROM jobs' in sql:
             statements.append(sql)
     h.client('coordinator')
-    event.listen(h.app.state.engine, 'before_cursor_execute', capture)
+    once_a_minute.listen(h.app.state.engine, capture)
     try:
         path = f'/api/jobs/{job_id}'
         history = h.get('coordinator', f"/api/jobs?workspace_id={workspace['id']}")['jobs'][0]
@@ -186,7 +187,7 @@ def test_generation_visibility_uses_bounded_projections_and_hides_legacy_checkpo
         status = h.get('coordinator', path + '/status')['job']
         home = h.get('coordinator', '/api/home/rotas?start=2026-10-01&end=2026-11-01')['workspaces']
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', capture)
+        once_a_minute.remove(h.app.state.engine, capture)
     full = h.get('coordinator', path + '?full=true')['job']
     rota = next(row for row in home if row['id'] == workspace['id'])
     assert statements and not any((JOB_BLOB_LOAD.search(sql) or re.search(r'jobs\.input_snapshot\b', sql))
@@ -540,11 +541,11 @@ def test_evidence_sql_page_matches_python_filters_counts_and_reason_deduplicatio
     statements = []
     def capture(_connection, _cursor, statement, _parameters, _context, _many):
         statements.append(statement)
-    event.listen(h.app.state.engine, 'before_cursor_execute', capture)
+    once_a_minute.listen(h.app.state.engine, capture)
     try:
         page = h.get('approver', '/api/jobs/paged-evidence/evidence?phase=proposed&shift_id=clinic&offset=100&limit=10')
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', capture)
+        once_a_minute.remove(h.app.state.engine, capture)
     # SQLite and PG may scan stored arrays, but the API never decodes full inputs/results before slicing.
     assert not any(re.search(r'(?:SELECT|,)\s*jobs\.(?:input_snapshot|result)\s*(?:,|\nFROM)', sql) for sql in statements)
     assert page['candidates'] == selected[100:110] and len(page['candidates']) == 10
@@ -814,7 +815,7 @@ def test_history_and_home_source_work_is_page_scoped(both):
             assert sum(sql.count('sha256_hex(') for sql in statements) == (3 if path == history else 0)
         return reply
 
-    event.listen(engine, 'before_cursor_execute', capture)
+    once_a_minute.listen(engine, capture)
     try:
         first = read(history)
         job, = first.json()['jobs']
@@ -843,7 +844,7 @@ def test_history_and_home_source_work_is_page_scoped(both):
         proposal = next(row for row in home.json()['workspaces'] if row['id'] == workspace['id'])['proposal']
         assert proposal['job_id'] == job['id'] and proposal['reconciliation'] is None
     finally:
-        event.remove(engine, 'before_cursor_execute', capture)
+        once_a_minute.remove(engine, capture)
 
 
 def test_repair_peers_are_checked_in_one_batch(both):
@@ -883,13 +884,13 @@ def test_repair_peers_are_checked_in_one_batch(both):
                            .values(payload={**result, 'full_feasibility_established': True}))
             jobs = db.scalars(select(m.Job).where(m.Job.id.in_(ids)).options(*CHECK_RECEIPT)).all()
             statements.clear()
-            event.listen(engine, 'before_cursor_execute', capture)
+            once_a_minute.listen(engine, capture)
             try:
                 start = perf_counter()
                 disputed = disputed_receipts(db, jobs, {workspace: {} for workspace in workspaces})
                 print('Peer comparison', len(rows), perf_counter() - start, len(statements))
             finally:
-                event.remove(engine, 'before_cursor_execute', capture)
+                once_a_minute.remove(engine, capture)
             assert disputed == ({ids[-1]} if damaged else set())
             assert len(statements) == 1 and 'SELECT DISTINCT' in statements[0]
             assert 'NULLS LAST' in statements[0] and ' LIMIT ' not in statements[0]

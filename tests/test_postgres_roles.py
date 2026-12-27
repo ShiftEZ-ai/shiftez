@@ -435,3 +435,66 @@ def test_runtime_retention_cannot_be_redirected_by_a_temporary_table(runtime):
         assert db.scalar(text(f'SELECT {prune}(30, 500)')) == 1
         assert db.scalar(text('SELECT count(*) FROM pg_temp.auth_login_events')) == 1
         assert db.scalar(text(f'SELECT count(*) FROM {table} WHERE id=:id'), {'id': event_id}) == 0
+
+
+def test_changes_of_a_department_keep_one_history_whether_a_notification_names_its_organisation_or_not(pg, runtime):
+    """Named by one writer and not by the other, in any order, a department's changes stay together, and another
+    organisation's drop none of them."""
+    import asyncio
+    import json
+    from dataclasses import replace
+    import psycopg
+    from apps.api import live
+    from apps.api.db import transaction
+    from apps.api.settings import Settings
+
+    here, organisation = pg.seed['department_id'], pg.seed['organisation_id']
+    with pg.app.state.engine.begin() as db:
+        db.execute(text('ALTER TABLE departments ENABLE ROW LEVEL SECURITY'))
+        db.execute(text(f'CREATE POLICY synthetic_policy ON departments FOR SELECT TO {runtime.api_role} USING (true)'))
+    writers = {'api': runtime.app.state.engine, 'worker': runtime.worker_engine}
+    order = ['worker', 'api', 'worker', 'worker', 'api', 'api', 'worker']
+    url = make_url(pg.settings.database_url).set(drivername='postgresql').render_as_string(hide_password=False)
+    with psycopg.connect(url, autocommit=True) as conn:
+        conn.execute(f'LISTEN {live.CHANNEL}')
+        for number, who in enumerate(order):
+            with transaction(writers[who], write=True) as db:
+                live.signal(db, here, scope='availability', id=str(number))
+                live.signal(db, live.job_topic(here, number), scope='jobs', id=str(number))
+        heard = [note.payload for note in conn.notifies(timeout=10, stop_after=2 * len(order))]
+    assert [json.loads(payload).get('organisation_id') for payload in heard] == [
+        organisation if who == 'api' else None for who in order for _ in range(2)]
+    others = [json.dumps({'department_id': f'job:elsewhere:{n}', 'organisation_id': 'another', 'scope': 'jobs', 'id': 'x'}) for n in range(40)]
+    ids = [str(number) for number in range(len(order))]
+
+    async def process(payloads):
+        live.attach(asyncio.get_running_loop())
+        for payload in payloads:
+            live.receive(payload)
+        for _ in range(4):
+            await asyncio.to_thread(lambda: None)
+
+    async def scenario():
+        live.configure(replace(Settings(), live_history_topics=2 * len(order)))
+        named = lambda place: (changes := live.continued((here,), place)) and [change['id'] for change in changes]
+        try:
+            for start in (0, 2):  # the first one heard names no organisation, and does
+                kept, places = ids[start // 2:], []
+                for upto in range(1, len(kept) + 1):
+                    await process(heard[start:start + 2 * upto])
+                    places.append(live.position(here))
+                await process([*heard[start:], *others])
+                assert set(live._held) == {organisation, 'another'} and len(live._held[organisation]) == 1 + len(kept)
+                assert [change['id'] for change in live.changes_since(here, 0)] == kept
+                # Another process: from the commit itself on, never from the oldest it holds.
+                assert [named(place) for place in places] == [None, *(kept[index:] for index in range(1, len(kept)))]
+                place = live.position(here)
+                for payload in (others[0], heard[0], heard[2]):
+                    live.receive(payload)
+                for _ in range(4):
+                    await asyncio.to_thread(lambda: None)
+                assert named(place) == ['0', '1'] and len(live._held) == 2
+        finally:
+            live.detach(asyncio.get_running_loop())
+
+    asyncio.run(scenario())

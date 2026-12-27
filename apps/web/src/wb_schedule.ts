@@ -28,15 +28,23 @@ type Board={view:ScheduleView;dims:Dims;/** How many people are away on each day
 let page:PageView|null=null,opening:Promise<PageView>|null=null,session=0;
 onSessionReset(()=>{page=opening=null;session++;});
 export const openPage=()=>page;
+/** The page's own view, kept for the visit; `settled`: from here on its changes draw. Made out of reach of the draw that
+ *  opens it: what the listener can see stays in memory as long as the view does. */
+function firstView(store:ReturnType<typeof scheduleStore>,state:PageState,redraw:()=>void){let settling=true;
+  return {mine:new PageView(store,state,()=>{if(!settling)redraw();}),settled:()=>{settling=false;}};}
 /** The open view, read once a visit: the address (`asked`) names it, or what was left open, or a default. */
 export async function openSchedule(o:{planner:boolean;asked:string;state:PageState;redraw:()=>void;/** What the address shows beside the view; `layout`: its own layout and period too. */address:(layout:boolean)=>void;
   /** This draw has the open view, with what its address asks for. */visited:boolean;/** The address names what must be seen (PageView.settle). `session`: one session, shown in the link's own layout. */link:{reveal:boolean;session:boolean}|null}):Promise<PageView>{
   if(page&&o.visited){page.settle();return page;}
   const later=!!opening;
-  opening??=(async()=>{const store=scheduleStore({planner:o.planner,asked:o.asked}),mine=new PageView(store,o.state,o.redraw),its=session;
+  opening??=(async()=>{const store=scheduleStore({planner:o.planner,asked:o.asked}),its=session;
     await store.ready;
+    // Loading saved views may change the open view. Attach the redraw listener only after that initial state is ready,
+    // so the first settlement is folded into this render instead of starting an unguarded second render.
+    const {mine,settled}=firstView(store,o.state,o.redraw);
     // A default opens as it was saved; without one, a link's own period and layout are shown.
     mine.settle(true,()=>o.address(!!o.link?.session||!(o.asked||store.isDefault('personal')||store.isDefault('department'))),o.link);
+    settled();
     if(its===session)page=mine;return mine;})().catch(e=>{opening=null;throw e;});
   const it=await opening;
   // A newer draw waited for the one that opened the view; what its own address asks for comes on top of what that chose.
@@ -160,16 +168,16 @@ export function keptSessions<T>(b:Board,list:T[]):T[]{
   return (list as Row[]).filter(s=>(!quick.status.length||(v.statusMatch==='all'?v.status.every(k=>b.dims.keepsStatus(s,k)):v.status.some(k=>b.dims.keepsStatus(s,k))))
     &&(by==='none'||!v.hiddenGroups.length||b.dims.sessionKeys(by,s).some(k=>!v.hiddenGroups.includes(k)))) as T[];
 }
-/** The quick filters and groups a published sheet may name: nothing in them says something of a person. */
-const OPENLY:readonly string[]=['open','staffed','locked'],PRIVATE:readonly string[]=['tag','team','person','status'];
+/** The one quick filter no sheet names (it says that somebody on it is on leave), and the groups named by their kind alone. */
+const UNSAID='away',PRIVATE:readonly string[]=['tag','team','person','status'];
 /** What `keptSessions` leaves out, as an export names it. `said`: the quick filters the page's own filter names. A hidden
  *  rank counts with nobody on duty in it too: its people are missing all the same. */
-export function keptNames(b:Board,list:readonly unknown[],said:readonly string[],published:boolean):FilterName[]{
+export function keptNames(b:Board,list:readonly unknown[],said:readonly string[]):FilterName[]{
   const v=b.view,by=v.group,keys=v.status.filter(k=>!said.includes(k)),quick=keys.map(k=>STATUS_FILTERS.find(x=>x.key===k)!.name).join(v.statusMatch==='all'?' and ':' or '),out:FilterName[]=[];
-  if(quick&&(!published||keys.every(k=>OPENLY.includes(k))))out.push({text:quick,full:`Quick filter: ${quick}`});
+  if(quick)out.push(keys.includes(UNSAID)?{text:'by status',full:'by status'}:{text:quick,full:`Quick filter: ${quick}`});
   if(by==='none'||!v.hiddenGroups.length)return out;
   const dim=wbDim(by),there=dim.person?null:new Set((list as Row[]).flatMap(s=>b.dims.sessionKeys(by,s))),hidden=v.hiddenGroups.filter(k=>!there||there.has(k)),text=`${plural(hidden.length,'group')} hidden`;
-  if(hidden.length)out.push({text,full:published&&PRIVATE.includes(by)?text:`${dim.label}: without ${hidden.map(k=>b.dims.name(by,k)).join(', ')}`});
+  if(hidden.length)out.push({text,full:PRIVATE.includes(by)?`${dim.label}: ${text}`:`${dim.label}: without ${hidden.map(k=>b.dims.name(by,k)).join(', ')}`});
   return out;
 }
 /** The row above the view, in place of today's toolbar: tabs, the period, the tools; and what is hidden, in words. */

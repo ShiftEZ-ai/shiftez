@@ -681,3 +681,63 @@ def test_a_list_view_of_todays_page_keeps_its_other_layouts_order(browser, live_
         assert page.errors == []
     finally:
         context.close()
+
+
+def test_a_name_typed_for_a_new_view_is_asked_about_before_it_goes(browser, live_server):
+    context, page = mounted(browser, live_server)
+    try:
+        new = page.get_by_role('dialog', name='New view')
+        page.get_by_role('button', name='New view').click()
+        page.keyboard.press('Escape')
+        expect(new).to_have_count(0)  # nothing typed
+        page.get_by_role('button', name='New view').click()
+        new.get_by_label('View name').fill('My board')
+        page.keyboard.press('Escape')
+        expect(new.locator('.unsaved-bar')).to_be_visible()
+        new.get_by_role('button', name='Keep editing').click()
+        expect(new.get_by_label('View name')).to_have_value('My board')
+        new.get_by_role('button', name='Board', exact=True).click()  # its own way out asks nothing
+        expect(tab(page, 'My board')).to_have_attribute('aria-selected', 'true')
+        assert page.errors == []
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('leaves', ['escape', 'beside'])
+@pytest.mark.parametrize('where', ['menu', 'settings'])
+def test_a_view_name_is_saved_however_its_window_is_left(browser, live_server, where, leaves):
+    context, page = mounted(browser, live_server)
+    try:
+        page.evaluate("views.store.add('My board', 'layout-grid', {layout: 'grid'})")
+        expect(tab(page, 'My board')).to_have_attribute('aria-selected', 'true')
+        if where == 'menu':
+            tab(page, 'My board').click()
+            window = page.get_by_role('dialog', name='View', exact=True)
+        else:
+            page.get_by_role('button', name='View settings', exact=True).click()
+            window = page.get_by_role('dialog', name='View settings')
+        window.get_by_label('View name').fill('Our board')
+        if leaves == 'escape':
+            page.keyboard.press('Escape')
+            expect(window).to_be_hidden()
+        else:
+            page.locator('.wb-tools .wb-search input').click()
+        expect(tab(page, 'Our board')).to_have_count(1)
+        expect(tab(page, 'My board')).to_have_count(0)
+        assert page.errors == []
+    finally:
+        context.close()
+
+
+def test_the_hours_of_a_day_are_kept_when_escape_leaves_their_page(browser, live_server):
+    context, page = mounted(browser, live_server)
+    try:
+        page.evaluate("views.open('days')")
+        days = page.get_by_role('dialog', name='Days', exact=True)
+        days.get_by_label('From', exact=True).fill('0830')
+        page.keyboard.press('Escape')
+        expect(days).to_have_count(0)
+        assert page.evaluate('views.store.view.window') == {'start': '08:30', 'end': '24:00'}
+        assert page.errors == []
+    finally:
+        context.close()

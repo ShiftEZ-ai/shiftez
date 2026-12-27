@@ -271,7 +271,7 @@ def test_rota_search_opens_unloaded_draft_and_exact_publication_sources(browser,
                 const today=format(day);day.setDate(day.getDate()+28);return {today,away:format(day)};
             }""")
             navigate(page, 'schedule/week/' + dates['away'] + '?edit=none&source=' + publication_id)
-            today_button = bar.get_by_role('button', name='Go to today', exact=True)
+            today_button = bar.get_by_role('button', name='Go to today', exact=True, include_hidden=True)  # a phone hides it on today
             expect(today_button).to_be_enabled()
             today_button.click()
             expect(page).to_have_url(re.compile('/' + dates['today'] + r'\?edit=none&source=' + publication_id + '$'))

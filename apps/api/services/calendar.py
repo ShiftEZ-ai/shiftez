@@ -21,6 +21,15 @@ from .catalogue import membership_covers
 from .training import catalogue_scope, led_programmes, span_scope
 
 
+SQLITE_IN_CHUNK_SIZE = 400
+
+
+def _id_chunks(values, size=SQLITE_IN_CHUNK_SIZE):
+    """Keep SQLite ``IN`` predicates below its legacy bind-variable budget."""
+    ordered = sorted(set(values))
+    return [ordered[start:start + size] for start in range(0, len(ordered), size)]
+
+
 def calendar(db, actor, start, end, workspace_id=None, programme_id=None, category_id=None, person_id=None,
              service_id=None, location_id=None, mode=None):
     require_role(actor, "staff", "admin", "coordinator", "approver", "auditor", "programme_lead")
@@ -58,7 +67,11 @@ def calendar(db, actor, start, end, workspace_id=None, programme_id=None, catego
                                                         department_person(actor.organisation_id, actor.department_id)))):
             ids.add(person_id)
     require(len(ids) <= 2000, "CALENDAR_LIMIT", "Filter the calendar to at most 2,000 people", 409)
-    people = [{"id": p.id, "display_name": p.display_name} for p in db.scalars(select(m.Person).where(m.Person.id.in_(ids)).order_by(m.Person.display_name, m.Person.id))]
+    people_rows = []
+    for chunk in _id_chunks(ids):
+        people_rows.extend(db.scalars(select(m.Person).where(m.Person.id.in_(chunk))))
+    people_rows.sort(key=lambda row: (row.display_name, row.id))
+    people = [{"id": p.id, "display_name": p.display_name} for p in people_rows]
     events, sessions = [], []
 
     def append(event):
@@ -162,9 +175,11 @@ def calendar(db, actor, start, end, workspace_id=None, programme_id=None, catego
         for duty in own_duties:
             if duty['id'] in statuses:
                 duty['own_report_status'] = statuses[duty['id']]
-    rotations = list(db.scalars(select(m.Rotation).where(m.Rotation.department_id == actor.department_id,
-        m.Rotation.person_id.in_(ids), m.Rotation.starts_on < end, m.Rotation.ends_on > start,
-        catalogue_scope(db, actor, "rotations", m.Rotation))))
+    rotations = []
+    for chunk in _id_chunks(ids):
+        rotations.extend(db.scalars(select(m.Rotation).where(m.Rotation.department_id == actor.department_id,
+            m.Rotation.person_id.in_(chunk), m.Rotation.starts_on < end, m.Rotation.ends_on > start,
+            catalogue_scope(db, actor, "rotations", m.Rotation))))
     services = dict(db.execute(select(m.Service.id, m.Service.name).where(m.Service.id.in_(
         {r.service_id for r in rotations if r.service_id}))).all()) if rotations else {}
     rotation_types = dict(db.execute(select(m.RotationType.id, m.RotationType.name).where(m.RotationType.id.in_(
@@ -174,9 +189,11 @@ def calendar(db, actor, start, end, workspace_id=None, programme_id=None, catego
         append({"id": r.id, "person_id": r.person_id, "kind": "rotation", "label": rotation_types.get(r.rotation_type_id) or services.get(r.service_id) or "Rotation",
             "start": rotation_start.isoformat(), "end": rotation_end.isoformat(),
             "state": "Assignable" if r.department_available else "Away · unavailable"})
-    unavailable = list(db.scalars(select(m.Availability).where(m.Availability.department_id == actor.department_id,
-        m.Availability.person_id.in_(ids), m.Availability.start < hi, m.Availability.end > lo, m.Availability.retracted.is_(False),
-        span_scope(db, actor, m.Availability) if restricted else True)))
+    unavailable = []
+    for chunk in _id_chunks(ids):
+        unavailable.extend(db.scalars(select(m.Availability).where(m.Availability.department_id == actor.department_id,
+            m.Availability.person_id.in_(chunk), m.Availability.start < hi, m.Availability.end > lo,
+            m.Availability.retracted.is_(False), span_scope(db, actor, m.Availability) if restricted else True)))
     report_ids = {row.request_id for row in unavailable if row.request_id}
     reports = {row.id: row for row in db.scalars(select(m.RequestRecord).where(
         m.RequestRecord.department_id == actor.department_id, m.RequestRecord.id.in_(report_ids),
@@ -220,13 +237,16 @@ def calendar(db, actor, start, end, workspace_id=None, programme_id=None, catego
     full_members = defaultdict(lambda: defaultdict(list))
     if team and entries:
         # A narrow calendar window must still assess membership over each whole academic entry.
-        for member in db.scalars(select(m.ProgrammeMembership).where(
-                m.ProgrammeMembership.department_id == actor.department_id,
-                m.ProgrammeMembership.programme_id.in_(programmes), m.ProgrammeMembership.person_id.in_(ids),
-                m.ProgrammeMembership.starts_on < max(e.ends_on for e in entries),
-                m.ProgrammeMembership.ends_on > min(e.starts_on for e in entries),
-                catalogue_scope(db, actor, "programme_memberships", m.ProgrammeMembership))):
-            full_members[member.programme_id][member.person_id].append((member.starts_on, member.ends_on))
+        for programme_chunk in _id_chunks(programmes):
+            for person_chunk in _id_chunks(ids):
+                for member in db.scalars(select(m.ProgrammeMembership).where(
+                        m.ProgrammeMembership.department_id == actor.department_id,
+                        m.ProgrammeMembership.programme_id.in_(programme_chunk),
+                        m.ProgrammeMembership.person_id.in_(person_chunk),
+                        m.ProgrammeMembership.starts_on < max(e.ends_on for e in entries),
+                        m.ProgrammeMembership.ends_on > min(e.starts_on for e in entries),
+                        catalogue_scope(db, actor, "programme_memberships", m.ProgrammeMembership))):
+                    full_members[member.programme_id][member.person_id].append((member.starts_on, member.ends_on))
     for entry in entries:
         if programme_id and entry.programme_id != programme_id:
             continue

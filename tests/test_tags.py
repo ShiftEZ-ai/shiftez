@@ -8,6 +8,7 @@ from sqlalchemy import select, text
 
 from apps.api import models as m
 from apps.api.db import make_engine, transaction
+from apps.api.services import tags as tag_service
 from packages.domain.conditions import absolute_values, tag_scope, with_tags
 from packages.domain.validation import scope_matches
 from .test_rule_conditions import OCT, SHIFT, data, line, tree
@@ -64,6 +65,13 @@ def test_people_hold_their_tags_names_alongside_the_older_free_text():
     d = tagged()
     assert d['people']['q']['tags'] == ['Charge'] and d['people']['p']['tags'] == ['Night']
     assert scope_matches(d, {'conditions': tree(line('tags', 'charge'))}, 'q', SHIFT, *OCT)  # a rule naming it as text
+
+
+def test_tag_people_reads_keep_sqlite_in_clauses_bounded():
+    ids = [f"person-{index:04d}" for index in range(1001)]
+    chunks = tag_service._people_chunks(ids)
+    assert [len(chunk) for chunk in chunks] == [400, 400, 201]
+    assert [person_id for chunk in chunks for person_id in chunk] == ids
 
 
 # ---- the server: snapshots, people's tags kept in step, checks --------------------------------------------------

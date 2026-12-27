@@ -20,6 +20,7 @@ from apps.api.errors import Problem, require
 from apps.api.serialization import record
 from apps.api.settings import valid_feedback_github_repo
 from .common import expected, outbox, scoped
+from .search import search_lower
 
 
 TRIAGE_FIELDS = ("status", "duplicate_of", "resolved_in", "triage_note")
@@ -226,7 +227,7 @@ def list_reports(db, actor, *, mine=False, status=None, kind=None, duplicate_of=
         from .search import predicate
         filters.append(predicate(db, actor, 'feedback', q, search_options))
     elif q.strip():
-        filters.append(or_(*(func.lower(column).contains(q.strip().lower(), autoescape=True)
+        filters.append(or_(*(search_lower(column).contains(q.strip().lower(), autoescape=True)
                             for column in (F.message, F.expected, F.triage_note, F.route))))
     total = db.scalar(select(func.count()).select_from(F).where(*filters))
     rows = db.execute(select(F, F.screenshot.is_not(None), m.Identity.display_name, m.Person.id, m.Person.display_name)

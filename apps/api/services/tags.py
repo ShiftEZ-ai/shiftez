@@ -159,7 +159,15 @@ def remove_member(db, actor, row, reason):
 
 def _people(db, tag_id):
     ids = {row.member_id for row in members(db, tag_id=tag_id, kind="people")}
-    return _pending_rows(db, m.Person, select(m.Person).where(m.Person.id.in_(ids)), lambda person: person.id in ids)
+    return [person for chunk in _people_chunks(ids)
+            for person in _pending_rows(db, m.Person, select(m.Person).where(m.Person.id.in_(chunk)),
+                                        lambda person, chunk=chunk: person.id in chunk)]
+
+
+def _people_chunks(ids, size=400):
+    """Partition tag member IDs below SQLite's legacy host-parameter limit."""
+    values = sorted(ids)
+    return [values[start:start + size] for start in range(0, len(values), size)]
 
 
 def _set_names(db, actor, person, names, reason):

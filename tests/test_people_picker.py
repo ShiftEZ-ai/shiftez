@@ -124,6 +124,21 @@ def test_people_picker_uses_acting_department_dates_and_explicit_org_sharing(h):
     assert not ids(h.get('admin', invite + '?q=Discovery'))
 
 
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_people_picker_orders_unicode_names_identically_across_databases(h):
+    with transaction(h.app.state.engine, write=True) as db:
+        people = [m.Person(organisation_id=h.seed['organisation_id'], display_name=name)
+                  for name in ('İris Synthetic', 'Jules Synthetic')]
+        db.add_all(people)
+        db.flush()
+        db.add_all([m.Membership(department_id=h.seed['department_id'], category_id=h.seed['category'], person_id=person.id,
+                                 starts_on=date(2020, 1, 1)) for person in people])
+        ids = {person.display_name: person.id for person in people}
+    rows = h.get('coordinator', '/api/people-picker?limit=100')['people']
+    positions = {row['id']: index for index, row in enumerate(rows)}
+    assert positions[ids['İris Synthetic']] < positions[ids['Jules Synthetic']]
+
+
 def test_session_picker_names_only_the_people_already_saved_on_that_session(h):
     rota = h.shift(h.workspace(), people=[h.seed['people'][0]])['workspace']
     shift = h.detail(rota)['shifts'][0]

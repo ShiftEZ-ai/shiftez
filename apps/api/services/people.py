@@ -9,6 +9,7 @@ from apps.api.errors import Problem
 from apps.api.serialization import record
 from packages.domain.people import current_people as project_people
 from packages.domain.validation import person_active_on
+from .common import id_chunks
 
 
 def active_people_on(day):
@@ -66,7 +67,7 @@ def shared_people_matches(actor, day, *name_filters):
 
 
 def picker_people(db, actor, organisation, day, *, search, offset, limit):
-    from .search import contains_literal, picker_search_ready, picker_search_terms, search_name_key
+    from .search import contains_literal, picker_search_ready, picker_search_terms, search_lower, search_name_key
 
     P = m.Person
     terms = picker_search_terms(search)
@@ -80,7 +81,7 @@ def picker_people(db, actor, organisation, day, *, search, offset, limit):
     else:
         choices = select(P.id, P.display_name.label('name')).where(*department_people_on(actor, day))
     columns = choices.selected_columns
-    people = db.execute(choices.order_by(func.lower(columns.name), columns.id)
+    people = db.execute(choices.order_by(search_lower(columns.name), columns.id)
                         .offset(offset).limit(limit + 1)).mappings().all()
     return {'people': [dict(row) for row in people[:limit]], 'sharing': sharing, 'has_more': len(people) > limit}
 
@@ -95,7 +96,8 @@ def saved_session_people(db, actor, shift_id):
 def organisation_people_by_id(db, actor, person_ids):
     """Limit an ID lookup to the acting organisation."""
     P = m.Person
-    rows = db.scalars(select(P).where(P.id.in_(person_ids), P.organisation_id == actor.organisation_id))
+    rows = (row for chunk in id_chunks(person_ids)
+            for row in db.scalars(select(P).where(P.id.in_(chunk), P.organisation_id == actor.organisation_id)))
     return {row.id: row for row in rows if row not in db.deleted}
 
 

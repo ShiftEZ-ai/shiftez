@@ -12,8 +12,16 @@ from apps.api.errors import require
 from apps.api.serialization import record
 from packages.domain.time import local_midnight
 
-# A statement takes 65,535 values. One rota holds at most 1,500 sessions, but any number of rotas can lie around it.
-NAMED_PER_READ = 10_000
+# Keep dynamically expanded ``IN`` predicates below SQLite's legacy 999
+# host-parameter limit. This conservative size is safe on both supported dialects.
+SQLITE_IN_CHUNK_SIZE = 400
+NAMED_PER_READ = SQLITE_IN_CHUNK_SIZE
+
+
+def id_chunks(values, size=SQLITE_IN_CHUNK_SIZE):
+    """Return deterministic, duplicate-free batches for dynamic ``IN`` predicates."""
+    ordered = sorted(set(values))
+    return [ordered[start:start + size] for start in range(0, len(ordered), size)]
 
 CATALOGUES = {
     "contact_types": m.ContactType,

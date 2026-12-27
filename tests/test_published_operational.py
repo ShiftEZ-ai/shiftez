@@ -12,6 +12,7 @@ from apps.api.db import transaction
 from packages.contracts.schemas import CalendarResponse, ParticipantInput, ROLE_NAMES, ScheduleWindow
 from packages.domain.time import pin_clock, now, aware
 from packages.domain.validation import finding_observations
+from . import once_a_minute
 from .governance_support import identity
 from .test_general_requests import approve_meeting, meeting_request
 from .test_rotation_leave_policy import record_away, resident
@@ -1018,11 +1019,11 @@ def _grant_duty_reads(h):
             reads.append(statement)
 
     engine = h.app.state.engine
-    event.listen(engine, 'before_cursor_execute', sql)
+    once_a_minute.listen(engine, sql)
     try:
         yield reads
     finally:
-        event.remove(engine, 'before_cursor_execute', sql)
+        once_a_minute.remove(engine, sql)
 
 
 @pytest.mark.parametrize('action', ['create', 'restore', 'bulk_create'])
@@ -2041,7 +2042,7 @@ def test_amendment_matching_batches_sql_and_visits_each_relevant_demand_once(h, 
         def statement(conn, cursor, text, parameters, *args):
             sql.append((text, parameters))
         monkeypatch.setattr(snapshots, 'session_key', demand)
-        event.listen(engine, 'before_cursor_execute', statement)
+        once_a_minute.listen(engine, statement)
         measurements = []
         try:
             for size in (1, len(rows)):
@@ -2054,7 +2055,7 @@ def test_amendment_matching_batches_sql_and_visits_each_relevant_demand_once(h, 
                 assert not any('assignments' in text or 'publications' in text or 'snapshot' in text.replace('type_snapshot', '') for text, _ in sql)
                 assert all(text.lstrip().upper().startswith('SELECT') for text, _ in sql)
         finally:
-            event.remove(engine, 'before_cursor_execute', statement)
+            once_a_minute.remove(engine, statement)
         assert measurements[0]['sql_statements'] == measurements[1]['sql_statements'] == 2
         print('Amendment deterministic work: ' + json.dumps(measurements))
         if engine.dialect.name == 'sqlite':

@@ -4,7 +4,6 @@ from datetime import datetime, timedelta
 
 import copy
 import pytest
-from sqlalchemy import event
 
 from apps.api import snapshots
 from apps.api.services import planning
@@ -12,6 +11,7 @@ from packages.contracts.schemas import ParticipantInput
 from tests.test_backend_scale import post, scale_department
 from tests.test_generation_apply_scale import completed_proposal
 from tests.test_writer_preparation import writer_evaluations as writer_evaluations
+from . import once_a_minute
 
 
 @pytest.fixture(params=['h', pytest.param('pg', marks=pytest.mark.postgres)])
@@ -60,7 +60,7 @@ def test_scale_preparation_acquires_inputs_outside_writer_once(harness, monkeypa
 
     monkeypatch.setattr(snapshots, '_domain_snapshot', snapshot)
     monkeypatch.setattr(planning, 'evaluate', evaluate)
-    event.listen(h.app.state.engine, 'before_cursor_execute', statement)
+    once_a_minute.listen(h.app.state.engine, statement)
     try:
         if action == 'edit':
             result = post(h, 'shift.update', edit_payload(workspace, shift), shift['id'], workspace['revision'])
@@ -70,7 +70,7 @@ def test_scale_preparation_acquires_inputs_outside_writer_once(harness, monkeypa
             result = post(h, 'generation.apply', {'workspace_id': workspace['id'], 'job_id': job['id'],
                           'reason': 'Apply the reviewed proposal'}, revision=workspace['revision'])
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', statement)
+        once_a_minute.remove(h.app.state.engine, statement)
     request.node.user_properties.append(('work', str({'snapshots': acquired, 'sql': dict(sql),
         'writer_dml': dict(writer_dml), 'writer_evaluations': writer_evaluations})))
     assert result['validation']['valid']

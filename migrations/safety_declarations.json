@@ -833,5 +833,10 @@
     "class": "additive",
     "sha256": "bb209df9380e402b2c972d845361325f6b24fa6f53810a244eca137f5b48f4bd",
     "review": "Creates the empty platform-owned release_notes and feature_rollouts relations. No existing table, column or row changes."
+  },
+  "0184_billing_invoices": {
+    "class": "destructive",
+    "sha256": "9047cab6238562813599863886e31ab5728d96d011fc71b2cb1aa59fea011e9d",
+    "review": "Creates the empty invoice_settings, billing_details, billing_invoices and billing_payments relations, with forced row-level security on the three an organisation owns, and adds a defaulted counter column and an empty date column to organisation_subscriptions. No existing row changes; the class reflects the row-security statements, which the source classifier does not prove additive. Confirm this revision after a verified backup."
   }
 }

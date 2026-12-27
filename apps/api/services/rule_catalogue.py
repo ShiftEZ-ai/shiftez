@@ -612,6 +612,311 @@ def _both(row, would, *, same=None, include_safety=False):
     return [x for x in found if x[2]]
 
 
+def _joined_spans(spans):
+    out = []
+    for x, y in sorted(spans):
+        if out and x <= out[-1][1]:
+            if y > out[-1][1]:
+                out[-1] = (out[-1][0], y)
+        elif x < y:
+            out.append((x, y))
+    return tuple(out)
+
+
+def _meet_spans(xs, ys):
+    out, i, j = [], 0, 0
+    while i < len(xs) and j < len(ys):
+        lo = xs[i][0] if xs[i][0] >= ys[j][0] else ys[j][0]
+        hi = xs[i][1] if xs[i][1] <= ys[j][1] else ys[j][1]
+        if lo < hi:
+            out.append((lo, hi))
+        if xs[i][1] <= ys[j][1]:
+            i += 1
+        else:
+            j += 1
+    return tuple(out)
+
+
+def _first_meet(xs, ys):
+    """Earliest instant where two sorted disjoint span tuples overlap, or None."""
+    i = j = 0
+    while i < len(xs) and j < len(ys):
+        lo = xs[i][0] if xs[i][0] >= ys[j][0] else ys[j][0]
+        hi = xs[i][1] if xs[i][1] <= ys[j][1] else ys[j][1]
+        if lo < hi:
+            return lo
+        if xs[i][1] <= ys[j][1]:
+            i += 1
+        else:
+            j += 1
+    return None
+
+
+def _both_in_time(db, actor, row, today, near, *, same=None):
+    """[(k, n, people, first_day)]: equal-tier pairs that hold for the same person at the same moment.
+
+    Evaluates each candidate pair over its overlapping dates (or from today across all planned changes when
+    open-ended), intersecting each person's matched spans so someone who switches groups is never counted, and
+    returns the earliest day on which any person is under both lines.
+    """
+    from packages.domain.conditions import ScopeContextLimit, change_points, scope_has_duty_witness, scope_segments
+    from packages.domain.quotas import MAX_SUBJECT_CONTEXTS
+    from packages.domain.rule_lines import _earlier, _later, both_apply, bound_policies, expand, when
+    from packages.domain.rule_map import scope_and_sources
+    from packages.domain.time import local_midnight
+    from packages.domain.validation import index_person_rows, named_people, person_active_end, person_rows
+
+    pairs = both_apply(row, same=same)
+    if not pairs:
+        return []
+    rule = row['definition']['rule']
+    lines = rule.get('lines') or []
+    line_spans = [when(rule, line) for line in lines]
+    policy_end = row.get('ends_on')
+
+    def as_date(value):
+        return None if value is None else value if isinstance(value, date) else date.fromisoformat(str(value))
+
+    pair_windows = {}
+    for k, n in pairs:
+        s1, e1 = line_spans[k]
+        s2, e2 = line_spans[n]
+        raw_start = as_date(_later(s1, s2))
+        raw_end = as_date(_earlier(_earlier(e1, e2), policy_end))
+        if raw_end is not None and raw_end <= today:
+            win_start = raw_start if raw_start is not None else raw_end - timedelta(days=1)
+            win_end = raw_end
+        else:
+            win_start = max(today, raw_start) if raw_start is not None else today
+            win_end = raw_end
+        if win_end is None or win_start < win_end:
+            pair_windows[(k, n)] = (win_start, win_end)
+    if not pair_windows:
+        return []
+
+    need_first = min(ws for ws, _ in pair_windows.values())
+    has_open = any(we is None for _, we in pair_windows.values())
+    need_last = None if has_open else max(we for _, we in pair_windows.values())
+    zone = near['data']['organisation']['timezone']
+    near_last = near['b'].astimezone(ZoneInfo(zone)).date()
+    if not has_open and near['first'] <= need_first and need_last <= near_last:
+        data = near['data']
+    elif has_open:
+        data, _, _, _ = _people_from_now_on(db, actor, min(near['first'], need_first), near)
+    else:
+        from .policies import people_period
+        data, _, _ = people_period(db, actor, need_first, need_last)
+    data = {k: v for k, v in data.items() if k not in ('scheduling_facts', 'source_bindings', '_catalogue_v2_materialized')}
+
+    rows = bound_policies([row], {**data, '_catalogue_v2_materialized': True})
+    [bound_row] = rows
+    budget = [MAX_SUBJECT_CONTEXTS]
+    view = {**data, 'policies': rows, '_person_rows': index_person_rows(data), '_person_dates_cache': {},
+            '_line_index_cache': {}, '_quota_subject_context_budget': budget}
+    zone = view['organisation']['timezone']
+    tz = ZoneInfo(zone)
+    department_id = bound_row['department_id']
+    all_people = set(view['people'])
+
+    open_hi = None
+    if has_open:
+        a_min = local_midnight(need_first, zone)
+        far = local_midnight(date(9999, 1, 1), zone)
+        latest = max(local_midnight(ws, zone) for ws, we in pair_windows.values() if we is None)
+        for pid in all_people:
+            pts = change_points(view, pid, a_min, far)
+            if pts[-1] > latest:
+                latest = pts[-1]
+            person = view['people'][pid]
+            if not person.get('active', True) and person.get('inactive_from'):
+                cut = local_midnight(person['inactive_from'], zone)
+                if a_min < cut < far and cut > latest:
+                    latest = cut
+        open_hi = local_midnight(latest.astimezone(tz).date() + timedelta(days=1), zone)
+
+    involved = {idx for pair in pair_windows for idx in pair}
+    copies_by_line = {}
+    for c in expand(bound_row, outrank=False):
+        idx = c['template_line']['line']
+        if idx not in involved or not c.get('active', True):
+            continue
+        scope = c['definition']['scope']
+        key = json.dumps(scope, sort_keys=True, default=str, separators=(',', ':'))
+        copies_by_line.setdefault(idx, {})[key] = scope
+
+    field_indexes = {}
+
+    def people_with(field, values):
+        if field not in field_indexes:
+            index = {}
+            if field == 'category_ids':
+                for r in view.get('memberships') or ():
+                    if r.get('category_id'):
+                        index.setdefault(r['category_id'], set()).add(r['person_id'])
+            elif field == 'programme_ids':
+                for r in view.get('programme_memberships') or ():
+                    if r.get('programme_id'):
+                        index.setdefault(r['programme_id'], set()).add(r['person_id'])
+            elif field == 'rotation_type_ids':
+                for r in view.get('rotations') or ():
+                    if r.get('rotation_type_id'):
+                        index.setdefault(r['rotation_type_id'], set()).add(r['person_id'])
+            elif field == 'cohort_ids':
+                for r in view.get('rotations') or ():
+                    if r.get('cohort_id'):
+                        index.setdefault(r['cohort_id'], set()).add(r['person_id'])
+            elif field == 'eligible_service_ids':
+                for r in view.get('eligibilities') or ():
+                    if r.get('service_id'):
+                        index.setdefault(r['service_id'], set()).add(r['person_id'])
+            elif field == 'tags':
+                for pid, person in view['people'].items():
+                    for tag in person.get('tags') or ():
+                        index.setdefault(str(tag).lower(), set()).add(pid)
+            field_indexes[field] = index
+        index = field_indexes[field]
+        matched = set()
+        for value in values:
+            key = str(value).lower() if field == 'tags' else value
+            matched |= index.get(key, set())
+        return matched
+
+    indexable_fields = frozenset({'category_ids', 'programme_ids', 'rotation_type_ids', 'cohort_ids', 'eligible_service_ids', 'tags'})
+    scope_meta = {}
+
+    def meta_of(key, scope):
+        if key not in scope_meta:
+            named = named_people(scope)
+            cand = all_people if named is None else named & all_people
+            witness = any(_reach_scope_needs_duty_witness(item) for item in scope_and_sources(view, scope, rows))
+            universal = not witness and is_universal_scope(scope)
+            if not witness and not universal:
+                for flat_field, target_field in (('category_ids', 'category_ids'), ('category_id', 'category_ids'),
+                                                 ('programme_id', 'programme_ids'), ('rotation_type_id', 'rotation_type_ids')):
+                    val = scope.get(flat_field)
+                    if val:
+                        vals = val if isinstance(val, (list, tuple, set)) else (val,)
+                        cand = cand & people_with(target_field, vals)
+                tree = scope.get('conditions')
+                if tree and (tree.get('match') or 'all') == 'all':
+                    for cond in tree.get('conditions') or ():
+                        if 'conditions' in cond:
+                            continue
+                        field = cond.get('field')
+                        op = cond.get('op') or 'any'
+                        if field not in indexable_fields or op not in ('any', 'is'):
+                            continue
+                        if cond.get('values'):
+                            vals = cond['values']
+                        elif cond.get('value') is not None and not isinstance(cond['value'], dict):
+                            vals = (cond['value'],)
+                        else:
+                            continue
+                        if any(isinstance(v, dict) or str(v).startswith(('tag:', '#', '@')) for v in vals):
+                            continue
+                        cand = cand & people_with(field, vals)
+            scope_meta[key] = (cand, witness, universal)
+        return scope_meta[key]
+
+    belongs_cache = {}
+
+    def belongs(pid, lo, hi):
+        cache_key = (pid, lo, hi)
+        if cache_key not in belongs_cache:
+            end = person_active_end(view['people'][pid], hi, zone)
+            if end is None or end <= lo:
+                belongs_cache[cache_key] = ()
+            else:
+                out = []
+                for r in person_rows(view, 'memberships', pid):
+                    if r.get('active', True) and r['department_id'] == department_id:
+                        s_pt = max(lo, local_midnight(str(r['starts_on']), zone))
+                        e_pt = min(end, local_midnight(str(r['ends_on']), zone)) if r.get('ends_on') else end
+                        if s_pt < e_pt:
+                            out.append((s_pt, e_pt))
+                belongs_cache[cache_key] = _joined_spans(out)
+        return belongs_cache[cache_key]
+
+    interval_cache = {}
+
+    def scope_matched(key, scope, pid, lo, hi):
+        cache_key = (key, pid, lo, hi)
+        if cache_key not in interval_cache:
+            cand, witness, universal = meta_of(key, scope)
+            if pid not in cand:
+                interval_cache[cache_key] = ()
+            elif universal:
+                interval_cache[cache_key] = ((lo, hi),)
+            else:
+                spans = list(scope_segments(view, scope, pid, None, lo, hi))
+                if witness:
+                    pts = sorted({lo, hi, *(pt for span in spans for pt in span[:2]), *change_points(view, pid, lo, hi)})
+                    interval_cache[cache_key] = _joined_spans(
+                        [(x, y) for x, y in zip(pts, pts[1:])
+                         if scope_has_duty_witness(view, scope, pid, x, y, department_id, budget=budget)]
+                    )
+                else:
+                    interval_cache[cache_key] = _joined_spans([(x, y) for x, y, matched in spans if matched])
+        return interval_cache[cache_key]
+
+    def line_matched(idx, pid, lo, hi):
+        scopes = copies_by_line.get(idx)
+        if not scopes:
+            return ()
+        if len(scopes) == 1:
+            [(key, scope)] = scopes.items()
+            return scope_matched(key, scope, pid, lo, hi)
+        found = []
+        for key, scope in scopes.items():
+            found.extend(scope_matched(key, scope, pid, lo, hi))
+        return _joined_spans(found)
+
+    line_cands = {
+        idx: set().union(*(meta_of(key, scope)[0] for key, scope in scopes.items())) if scopes else set()
+        for idx, scopes in copies_by_line.items()
+    }
+
+    result = []
+    for k, n in pairs:
+        window = pair_windows.get((k, n))
+        if window is None:
+            continue
+        win_start, win_end = window
+        lo = local_midnight(win_start, zone)
+        hi = open_hi if win_end is None else local_midnight(win_end, zone)
+        if lo >= hi:
+            continue
+        candidates = line_cands.get(k, set()) & line_cands.get(n, set())
+        if not candidates:
+            continue
+        clashing = 0
+        earliest = None
+        try:
+            for pid in candidates:
+                active = belongs(pid, lo, hi)
+                if not active:
+                    continue
+                first_spans = _meet_spans(line_matched(k, pid, lo, hi), active)
+                if not first_spans:
+                    continue
+                second_spans = line_matched(n, pid, lo, hi)
+                if not second_spans:
+                    continue
+                hit = _first_meet(first_spans, second_spans)
+                if hit is not None:
+                    clashing += 1
+                    if earliest is None or hit < earliest:
+                        earliest = hit
+        except ScopeContextLimit:
+            shared = near['would'].get(lines[k]['id'], set()) & near['would'].get(lines[n]['id'], set())
+            if shared:
+                result.append((k, n, len(shared), win_start))
+            continue
+        if clashing:
+            result.append((k, n, clashing, earliest.astimezone(tz).date()))
+    return result
+
+
 def explained_conflicts(data, *, starts_on=None, ends_on=None, rule_ids=None):
     """Project the existing catalogue overlap/reach proof into Why conflicts.
 
@@ -2411,16 +2716,18 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_re
         copies, compared = set(original), [n for n in range(len(lines)) if n not in original]
         once = row if not copies else {**row, 'definition': {**row['definition'], 'rule': {**rule, 'lines': [tagged[n] for n in compared]}}}
         # Read without the copies: one may be a must where its original is advice, and would lend that to a narrower line.
+        near = {'data': people_inputs, 'first': date.fromisoformat(str(first)), 'a': a, 'b': b, 'would': would}
         by_number = outranking_by_number(once)
         taken = winning_today(once, would, by_number)
-        winning, both = _winning(once, would, today=taken), _both(once, would, same=[] if rule == definition['rule'] else None)
-        line_overlaps = _line_overlaps(once, would, outranked=winning, both=both)
+        winning = _winning(once, would, today=taken)
+        both = _both_in_time(db, actor, once, today, near, same=[] if rule == definition['rule'] else None)
+        line_overlaps = _line_overlaps(once, would, outranked=winning, both=[(k, n, count) for k, n, count, _ in both])
         line_replaces = _line_replaces(once, would, today=taken)
         replaced = {}
         for at, k in by_number:
             replaced.setdefault(compared[at], set()).add(k)
         outranked = {compared[at]: {compared[w]: people for w, people in wins.items()} for at, wins in winning.items()}
-        both = [(compared[k], compared[n], count) for k, n, count in both]
+        both = [(compared[k], compared[n], count, first_day) for k, n, count, first_day in both]
         inherited_now = inherited(once, would)
         if copies:  # a copy takes from the lines that stay, as its original does
             stays = {lines[n]['id']: lines[compared_as(n)]['id'] for n in copies}
@@ -2461,17 +2768,18 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_re
                                 and (number['value'] is not None or key == 'apply') for key, number in line['numbers'].items()))
         warnings.extend(rule_numbers.check_warnings(db, actor, definition['rule'], today, [current.id] if current else [], stored=stored,
                                                      ends_on=policy_ends_on if stored else current.ends_on if current else None))
-        for k, n, count in both:
+        for k, n, count, first_day in both:
+            when_text = 'today' if first_day == today else f'from {day_words(first_day)}'
             warnings.append({"kind": "both", "line": n, "line_id": lines[n]["id"], "other": k, "other_id": lines[k]["id"], "people": count,
-                             "message": f"Lines {k + 1} and {n + 1} both apply to {count} {'person' if count == 1 else 'people'} today: "
+                             **({"from": first_day.isoformat()} if first_day != today else {}),
+                             "message": f"Lines {k + 1} and {n + 1} both apply to {count} {'person' if count == 1 else 'people'} {when_text}: "
                                         "neither is more specific, so each of their numbers holds"})
         for n, k, weaker in weaker_lines(row, would):
             warnings.append({"kind": "weaker", "line": n, "line_id": lines[n]["id"], "broader": k, "other": k, "other_id": lines[k]["id"],
                              "message": f"Line {n + 1} is narrower but weaker than line {k + 1} ({', '.join(weaker)}): "
                                         f"safety lines all apply, so line {k + 1} still binds"})
         # A line that a must of the same rule always comes before, such as an exception that never helps.
-        said = {(w['line'], w['other']) for w in warnings if w['kind'] == 'weaker'} | {pair for k, n, _ in both for pair in ((k, n), (n, k))}
-        near = {'data': people_inputs, 'first': date.fromisoformat(str(first)), 'a': a, 'b': b, 'would': would}
+        said = {(w['line'], w['other']) for w in warnings if w['kind'] == 'weaker'} | {pair for k, n, _, _ in both for pair in ((k, n), (n, k))}
         maybe = _maybe_covered(once, near, by_number, today)
         for at, found in (without_effect(once, lambda: _on_every_day(db, actor, once, today, near if once is row else None),
                                          {ident: place.get('parent_id') for ident, place in (data.get('locations') or {}).items()},

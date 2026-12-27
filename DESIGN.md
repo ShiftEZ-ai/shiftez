@@ -392,6 +392,11 @@ and a desktop window narrowed below it gets the same rule at once.
   Rules (`rules`, `exceptions`), the operator People table (`no_eligibility`, `no_rank`), Configuration (`no_hours`),
   Programmes (`rotations_soon`) and System (`failed_notifications`, `failed_runs`, `feedback`). The Rota card and New
   rota are desktop only. Staff get "Can't make it" (a quiet button on their next duty) on the phone too.
+- **The top of a phone's Schedule** is two rows and the dates, so the first day starts in the upper third. The rota's name;
+  under it its state, Undo, **Rota tools** and Add. Submit for review, Auto-schedule and the help are in Rota tools, Submit
+  with why it waits in words; it comes back beside Add while it works, and when its reason offers a way on (a save to
+  retry). The toolbar folds behind one button beside the dates, **Search, view and filters** (`folds`, `table_view.ts`),
+  which shows how many filters are on; a search in use keeps its box in sight.
 - **Schedule tools on a phone:** Print or export…, Published versions… and, for an account linked to a person,
   Subscribe in my calendar…, for every role that may use each; Change a published rota… and Archive… stay on the desktop.
   One place decides: each tool's `phone` flag beside its definition (`publishedTools` in `app.ts`), never the role mix.
@@ -1561,7 +1566,8 @@ and a desktop window narrowed below it gets the same rule at once.
 - One *Print or export* dialog, a studio the size of the window: the sheets to choose from on the left, the page itself in the
   middle (white paper on `--sub`, one whole page in sight), the settings in labelled groups (Content, Page, Appearance,
   Include) under the Preset button on the right, and along the foot what to save it as, the summary ("2 pages · A4
-  landscape · 49 sessions") and the action. On a phone the page stays pinned above its controls and the foot below them.
+  landscape · 49 sessions") and the action. The summary shows only what the window above does not say (Excel and a web page:
+  nothing, unless something is left out); a screen reader is told all of it. On a phone the page stays pinned above its controls and the foot below them.
   Settings last for the session; closing never asks. A sheet for the wall is two clicks: a sheet, then Print or Save.
 - Formats: Print / PDF, Image (PNG), Web page (HTML), Data (CSV) and Excel. The preview is what is saved.
 - **What is off is nowhere in the file**: no text, tip, name for a screen reader, tab title, file name, ZIP or contents row, and

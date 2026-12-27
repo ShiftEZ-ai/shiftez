@@ -11,7 +11,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.errors import Problem
 from apps.api.services import jobs, planning, reviews, supervisor_options, swaps
-from apps.worker.main import CHECK_KINDS, process_one
+from apps.worker.main import CHECK_KINDS, deliver_notifications, process_one
 from packages.contracts.schemas import AssignmentSource
 from packages.domain.time import aware
 from .governance_support import identity, route, transition
@@ -155,6 +155,9 @@ def test_default_automation_submits_as_system_and_publishes_after_review(request
             m.Outbox.kind == "review", m.Outbox.payload["workspace_id"].as_string() == workspace["id"])))
         assert len(review_rows) == 1
         assert review_rows[0].payload["step_key"] == "independent_review"
+        deliver_notifications(db, review_rows[0])
+        notes = list(db.scalars(select(m.Notification).where(m.Notification.outbox_id == review_rows[0].id)))
+        assert [note.identity_id for note in notes].count(h.seed["identities"]["approver"]) == 1
     # The approver reads it as what happened, in plain words.
     assert h.get("approver", "/api/workspaces/" + workspace["id"])["review_progress"]["submission"]["note"] == submitted.reason
     approved = h.lifecycle(workspace, "approve", "approver")

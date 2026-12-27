@@ -375,6 +375,9 @@ def test_review_notice_is_settled_on_final_approval_and_resubmission_is_one_new_
     w = h.lifecycle(w, "approve", "approver")["workspace"]
     with transaction(h.app.state.engine, write=True) as db:
         assert db.get(m.Outbox, first.id).state == "superseded"
+        review_rows = list(db.scalars(select(m.Outbox).where(
+            m.Outbox.event_key.like(f"review:{w['id']}:%"))))
+        assert len(review_rows) == 1
         assert db.scalar(select(m.Outbox.id).where(m.Outbox.event_key.like(f"review:{w['id']}:%"),
                                                  m.Outbox.state.in_(("queued", "retry")))) is None
     w = h.lifecycle(w, "reopen")["workspace"]

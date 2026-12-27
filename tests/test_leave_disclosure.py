@@ -353,6 +353,34 @@ def test_planning_answers_take_one_wording_for_each_programme_lead_account(h, ac
 
 
 @BOTH
+@pytest.mark.parametrize('mode', ['type', 'details'])
+def test_linked_programme_lead_sees_own_weekly_unavailability_only(h, mode):
+    colleague, own = h.seed['people'][:2]
+    lead(h, linked=True, programme=False)
+    w = h.workspace('Own weekly availability', start='2026-10-03', end='2026-10-06')
+    w = h.shift(w, start='2026-10-04T08:00:00+02:00', end='2026-10-04T12:00:00+02:00', people=[own])['workspace']
+    w = h.shift(w, start='2026-10-04T08:00:00+02:00', end='2026-10-04T12:00:00+02:00', people=[colleague])['workspace']
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add_all(m.AvailabilityPattern(
+            department_id=h.seed['department_id'], person_id=person, weekdays=[6], start_time='07:00', end_time='13:00',
+            starts_on=date(2026, 1, 1), ends_on=date(2026, 12, 31), note='Synthetic weekly note', status='active',
+            created_by=h.seed['identities']['coordinator'], decided_by=h.seed['identities']['coordinator'], decided_at=clock_now())
+            for person in (own, colleague))
+        organisation = db.get(m.Organisation, h.seed['organisation_id'])
+        organisation.input_revision += 1
+        organisation.availability_revision += 1
+    setting(h, mode)
+    w = h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']
+    findings = [finding for finding in h.get('lead', f"/api/workspaces/{w['id']}")['workspace']['validation']['findings']
+                if finding['code'] == 'UNAVAILABLE']
+    own_findings = [finding for finding in findings if finding['person_id'] == own]
+    colleague_findings = [finding for finding in findings if finding['person_id'] == colleague]
+    assert own_findings and all(finding['leave'] == {
+        'type': 'Weekly unavailability', 'starts_on': '2026-10-04', 'ends_on': '2026-10-04'} for finding in own_findings)
+    assert colleague_findings and all('leave' not in finding for finding in colleague_findings)
+
+
+@BOTH
 def test_a_programme_lead_decides_leave_requests_with_the_kind_and_the_note(h):
     from .test_leave_balances import configure
     from .test_leave_types import request_leave

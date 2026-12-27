@@ -266,7 +266,11 @@ def test_every_role_reads_only_its_permitted_sources(browser, live_server, h, ro
             panel.get_by_role('tab', name='Schedule', exact=True).click()
             work_dates(panel, day(), day(6))
             expect(section(panel, 'Academic calendar')).to_contain_text('Profile academic block')
-            if role != 'credentialer':
+            if role == 'programme_lead':
+                # The absence reads as the role's planning answers word it.
+                expect(panel.locator('[data-table="person-work"]')).to_contain_text('On leave or away')
+                expect(panel.locator('[data-table="person-work"]')).not_to_contain_text('Annual')
+            elif role != 'credentialer':
                 # The absence reads as the department setting allows (default: its type, never the private note).
                 expect(panel.locator('[data-table="person-work"]')).to_contain_text('Annual')
             else:  # rotations of the chosen dates, not only what the catalogue holds

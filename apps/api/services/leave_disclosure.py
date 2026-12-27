@@ -193,7 +193,7 @@ def _add_leave(db, actor, body, *, category_only=False, own_only=False, opaque_f
         source = reports.get(r.get('request_id')) or SimpleNamespace(**r)
         rows.append((r['person_id'], r['start'], r['end'], r['leave_type_name'], r['note'], r['id'], source))
     zone = ZoneInfo(db.get(m.Organisation, actor.organisation_id).timezone)
-    if team:
+    if not own_only:
         patterns = [row for ids in people for row in db.scalars(select(m.AvailabilityPattern).where(
             m.AvailabilityPattern.department_id == actor.department_id,
             m.AvailabilityPattern.status == 'active', m.AvailabilityPattern.person_id.in_(ids)))]

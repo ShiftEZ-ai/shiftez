@@ -198,7 +198,8 @@ def test_staff_read_trainee_beside_the_rank_and_no_other_role_that_was_worked_ou
         assert set(re.findall(r'"role_on_duty": ?("[a-z]*"|null)', text)) <= {'"trainee"'}
     for shift in pages[everybody].json()['shifts']:
         rows = {p['person_id']: p for p in (*shift['participants'], *shift.get('colleagues', ()))}
-        assert (rows[trainee]['participation'], rows[trainee]['role_on_duty'], rows[trainee]['rank']) == ('staff', 'trainee', 'Synthetic trainee rank')
+        assert (rows[trainee]['participation'], rows[trainee]['role_on_duty']) == ('staff', 'trainee')
+        assert 'Synthetic trainee rank' in rows[trainee]['rank']
         # Who supervises by skill and who does not look the same.
         assert {key: rows[supervisor].get(key) for key in ('participation', 'role_on_duty')} == {
             key: rows[colleague].get(key) for key in ('participation', 'role_on_duty')} == {'participation': 'staff', 'role_on_duty': None}

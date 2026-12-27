@@ -666,12 +666,13 @@ def next_review_audience(db, workspace):
     # second sign-in cannot receive the submitter's notice either.  This is an
     # audience rule, so a self-approval grant may still be enforced by the
     # approval command when someone is acting on a rota they submitted.
-    submitter_keys = {person_key(db, identity_id) for identity_id in db.scalars(
+    submission_ids = {identity_id for identity_id in db.scalars(
         _submission_events(workspace).with_only_columns(m.AuditEvent.actor_id).distinct()) if identity_id}
+    submitter_keys = independence.person_keys(db, submission_ids)
     shared_permissions = independence.active_permissions(db, workspace.department_id)
     swap = db.scalar(select(m.SwapRequest).where(m.SwapRequest.workspace_id == workspace.id))
-    swap_keys = ({person_key(db, swap.proposer_id), person_key(db, swap.recipient_id),
-                  'person:' + swap.proposer_person_id, 'person:' + swap.recipient_person_id}
+    swap_keys = (set(independence.person_keys(db, {swap.proposer_id, swap.recipient_id}).values())
+                 | {'person:' + swap.proposer_person_id, 'person:' + swap.recipient_person_id}
                  if swap else set())
     delegations = tuple(db.scalars(select(m.ReviewDelegation).where(
         m.ReviewDelegation.department_id == workspace.department_id,
@@ -684,8 +685,7 @@ def next_review_audience(db, workspace):
     candidate_keys = {identity_id: ('person:' + identity.person_id if identity.person_id else 'identity:' + identity_id)
                       for identity_id, identity in identities.items()}
     delegation_ids = {row.delegator_id for row in delegations}
-    identity_keys = {**candidate_keys, **{
-        identity_id: person_key(db, identity_id) for identity_id in delegation_ids}}
+    identity_keys = {**candidate_keys, **independence.person_keys(db, delegation_ids)}
     audience = set()
     for identity_id in candidates:
         identity = identities.get(identity_id)

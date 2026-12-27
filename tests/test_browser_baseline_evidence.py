@@ -131,12 +131,14 @@ def test_undo_of_use_all_defaults_reads_the_restored_baseline(browser, live_serv
         ask.get_by_label("Reason").fill("Follow the department again (test)")
         ask.get_by_role("button", name="Use all defaults", exact=True).click()
         expect(page.locator("#toast-tray .toast").filter(has_text="This rota uses the department’s values.")).to_be_visible()
+        # The message comes before the page has read the new baseline: opened sooner, the panel would read twice.
+        expect(configuration.locator(".cfg-empty")).to_contain_text("Everything matches the department.")
         planner_tool(page, TITLE)
         panel = page.get_by_role("region", name=TITLE, exact=True)
         panel.get_by_label("Source", exact=True).select_option("duties")
         expect(panel.locator(f'tr[data-dependency-row="{category["id"]}"]')).to_be_visible()
         before = len(reads)
-        with page.expect_response(READS):
+        with page.expect_request(READS):
             page.get_by_role("button", name=re.compile("^Undo last edit")).click()
         expect(panel.locator(f'tr[data-dependency-row="{category["id"]}"]')).to_be_visible()
         assert reads[before:] == [("duties", "", "0")], reads

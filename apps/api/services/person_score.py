@@ -60,11 +60,11 @@ def contributions(db, actor, person_id, workspace_id=None, open_limit=20, open_o
         draft = scoped(db, m.Workspace, workspace_id, actor)
         require(draft.status == 'draft' and draft.archived_at is None,
                 'WORKFLOW_STATE', 'Choose a current draft', 409)
-    elif sees_everyone(actor):
+    from .schedule import current_publications, own_rota
+    if draft is None and sees_everyone(actor):
         draft = db.scalar(select(m.Workspace).where(m.Workspace.department_id == actor.department_id,
-            m.Workspace.status == 'draft', m.Workspace.archived_at.is_(None))
+            m.Workspace.status == 'draft', m.Workspace.archived_at.is_(None), own_rota())
             .order_by(m.Workspace.starts_on.desc(), m.Workspace.created_at.desc(), m.Workspace.seq.desc()).limit(1))
-    from .schedule import current_publications
     publication = db.scalar(current_publications(db, [actor.department_id], as_query=True).order_by(None)
         .order_by(m.Publication.starts_on.desc(), m.Publication.sequence.desc(), m.Publication.id).limit(1))
     published = db.get(m.Workspace, publication.workspace_id) if publication else None

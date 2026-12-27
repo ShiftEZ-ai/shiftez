@@ -1,6 +1,6 @@
 /** The row above the new Schedule and Rules: the views as tabs, then search, filter, group, sort and settings, and under
  *  it what the filter hides. */
-import {el,menu,menuSource,openerOf,panelSearch,popover,popup,refreshMenu,returnFocus,tabStrip,type MenuEntry} from './dom.js';
+import {el,menu,menuSource,openerOf,panelSearch,popover,popup,refreshMenu,returnFocus,tabStrip,untilLeft,type MenuEntry} from './dom.js';
 import {searchOptionControls} from './table_view.js';
 import {observeSize} from './loading.js';
 import type {Conditions} from './generated.js';
@@ -13,7 +13,7 @@ import type {TabStyle,ViewStore} from './wb_store.js';
 
 /** What the tab bar's parts measure, and the width it last had. */
 let parts:{key:string;tabs:number[];gap:number;more:number;beside:number;sure:boolean}|null=null,lastRoom=0;
-/** The tabs. Taken away with the node: it stops listening once it leaves the page. */
+/** The tabs. */
 export function viewTabs(store:ViewStore<any>,o:{planner?:boolean}={}):HTMLElement{
   const bar=el('div',{class:'wb-tabs'}),list=tabStrip('Views','wb-tab-list','manual');
   const more=wbIconButton('All views','ellipsis',()=>allViews(),{attrs:popup('menu')}),add=wbIconButton('New view','plus',()=>newView(),{attrs:popup('dialog')});
@@ -96,20 +96,21 @@ export function viewTabs(store:ViewStore<any>,o:{planner?:boolean}={}):HTMLEleme
           ...(m.builtin||m.gone?[]:[act('Delete view','trash-2',()=>store.remove(),{danger:true,why:m.canEdit?'':readOnly})])]:[]));
     };
     draw();},{label:'View'});}
-  const off=store.on(what=>{if(!bar.isConnected&&seen){off();stop();return;}if(what==='tabs')draw();else if(store.dirty!==was)draw();was=store.dirty;});
-  let was=store.dirty,seen=false;const stop=observeSize(bar,(_bar,size)=>{seen=true;fit(size.width);});
+  let was=store.dirty;const off=store.on(what=>{if(what==='tabs'||store.dirty!==was)draw();was=store.dirty;}),stop=observeSize(bar,(_bar,size)=>fit(size.width));
+  untilLeft(bar,()=>{off();stop();});
   draw();return bar;
 }
 /** Everything that hides something, off. */
 export const unhide=(v:any)=>{v.search='';v.searchOptions=null;v.filter=null;v.hiddenGroups=[];if('status' in v){v.status=[];v.weekdays=v.window=null;v.layers.mine=false;}else v.quick=[];};
 export const showAll=(store:ViewStore<any>)=>store.change(unhide,{showing:true});
 
+const pendingSearch=new WeakMap<ViewStore<any>,string>();
 /** Search, Filter, Group, Sort and View settings, with Save and Undo changes while there are some. */
 export function viewTools(store:ViewStore<any>,host:ToolsHost):HTMLElement{
   const bar=el('div',{class:'wb-tools',role:'group','aria-label':'View'}),save=el('div',{class:'wb-save'});
   const input=panelSearch(host.search.label,host.search.placeholder||'Search');input.maxLength=120;input.dataset.focusKey='wb:search';
-  let wait=0;const send=()=>{clearTimeout(wait);wait=0;if(input.value.trim()!==store.view.search)store.change((v:any)=>{v.search=input.value.trim();});};
-  input.addEventListener('input',()=>{clearTimeout(wait);wait=window.setTimeout(send,250);});input.addEventListener('keydown',e=>{if(e.key==='Enter')send();});input.addEventListener('blur',()=>{if(wait)send();});
+  let wait=0;const send=()=>{clearTimeout(wait);wait=0;const value=pendingSearch.get(store)??input.value.trim();pendingSearch.delete(store);if(value!==store.view.search)store.change((v:any)=>{v.search=value;});};
+  input.addEventListener('input',()=>{pendingSearch.set(store,input.value.trim());clearTimeout(wait);wait=window.setTimeout(send,250);});input.addEventListener('keydown',e=>{if(e.key==='Enter')send();});input.addEventListener('blur',()=>{if(wait)send();});
   const options=host.search.options?searchOptionControls({...host.search.options,value:()=>store.view.searchOptions||undefined,set:next=>void store.change((v:any)=>{v.searchOptions=next||null;})},input,send,'wb-search-options'):null;
   const box=el('div',{class:'wb-search'},...(options?.nodes||[wbIcon('search')]),input);
   const tool=(page:string,label:string,glyph:WbIcon)=>{const words=el('span',{class:'truncate'}),b=el('button',{type:'button',class:'wb-ib wb-tool','data-page':page,'data-focus-key':'wb:tool:'+page},wbIcon(glyph),words);
@@ -118,8 +119,8 @@ export function viewTools(store:ViewStore<any>,host:ToolsHost):HTMLElement{
   const filter=tool('filter','Filter','filter'),group=tool('group','Group','layers'),sort=tool('sort','Sort','arrow-up-down'),main=tool('main','View settings','sliders-horizontal');
   // Staff have nothing to filter by.
   bar.append(save,box,...(store.page==='rules'||host.planner||host.fields().length?[filter.b]:[]),group.b,sort.b,main.b);
-  const sync=()=>{const v=store.view,off=host.search.off?.()||'',m=store.meta,schedule='status' in v;
-    if(document.activeElement!==input)input.value=v.search;input.disabled=!!off;input.placeholder=off||host.search.placeholder||'Search';box.classList.toggle('on',!!v.search);options?.sync();
+  const sync=()=>{const v=store.view,off=host.search.off?.()||'',m=store.meta,schedule='status' in v,search=pendingSearch.get(store)??v.search;
+    if(document.activeElement!==input)input.value=search;input.disabled=!!off;input.placeholder=off||host.search.placeholder||'Search';box.classList.toggle('on',!!search);options?.sync();
     const said=filterWords(store,host.fields(),host.groupWords);filter.say(said,!!said);
     const g=v.group==='none'?'':schedule?WB_DIMS.find(d=>d.key===v.group)?.label||'':rulesGroupName(v);
     group.say(g,false);sort.say(v.sort.length?sortName(v.sort[0].key):'',v.sort.length>0);main.say('',false);sort.b.hidden=!schedule&&v.mode!=='rules';  // what to settle has one order
@@ -127,7 +128,7 @@ export function viewTools(store:ViewStore<any>,host:ToolsHost):HTMLElement{
     save.replaceChildren(...(store.dirty?[...(m.gone?[]:[wbIconButton('Undo changes to this view','rotate-ccw',()=>store.discard())]),
       m.canEdit&&!m.changed&&!m.locked?wbButton(m.scope==='department'&&!m.builtin&&!m.gone?'Save for everyone':'Save',null,()=>store.save(),{kind:'primary'}):wbButton('Save as new',null,()=>saveAs(store),{kind:'primary'})]:[]));
     if(at&&!save.contains(document.activeElement))returnFocus(openerOf(save.querySelector('button')||main.b));};
-  const off=store.on(()=>{if(!bar.isConnected&&seen){off();offPanel();return;}seen||=bar.isConnected;sync();}),offPanel=onSettings(store,sync);let seen=false;
+  const off=store.on(sync),offPanel=onSettings(store,sync);untilLeft(bar,()=>{off();offPanel();});
   sync();return bar;
 }
 /** What is hidden, in words, and the way to show it: never a list that only looks short. */

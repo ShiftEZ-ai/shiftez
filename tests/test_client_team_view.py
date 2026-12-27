@@ -76,4 +76,5 @@ def test_team_rows_is_a_view_setting_with_the_contract_default():
             s.PlannerViewSettings(team_rows=bad)
     from pathlib import Path
     week = Path('apps/web/src/planner_week.ts').read_text()
-    assert 'limit:weekView.forPrint?undefined:weekView.look?.teamRows?.()??weekView.teamRows' in week and 'teamRows:PLANNER_TEAM_ROWS_DEFAULT' in week
+    assert 'limit:weekView.forPrint?undefined:weekView.look?.teamRows?.()??weekView.teamRows' in week
+    assert 'teamRows:PLANNER_TEAM_ROWS_DEFAULT' in Path('apps/web/src/week_state.ts').read_text()

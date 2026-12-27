@@ -33,9 +33,14 @@ def test_a_message_after_a_dialog_sits_just_above_the_page_footer_and_ctrl_z_und
         expect(toast).to_be_visible()
         # X-16: handed back from the closed dialog, the tray is restacked for the page: just above the status footer,
         # not floating where the dialog's footer was.
-        footer = page.locator('.app-footer').bounding_box()
-        box = toast.bounding_box()
-        assert 0 <= footer['y'] - (box['y'] + box['height']) <= 80, (box, footer)
+        # The page places it in its next frame, so it can be seen a moment before that.
+        def places():
+            return toast.bounding_box(), page.locator('.app-footer').bounding_box()
+
+        def above_the_footer():
+            box, footer = places()
+            return 0 <= footer['y'] - (box['y'] + box['height']) <= 80
+        wait_until(page, above_the_footer, places, 5)
         expect(page.get_by_role('region', name='Messages')).to_contain_text(MESSAGE)
         assert h.get('admin', '/api/access')['sessions']['idle_minutes'] == 35
         # X-17 / OD-8: Ctrl Z outside a field runs the newest Undo.
@@ -216,7 +221,7 @@ FRAMES = '() => new Promise(done => requestAnimationFrame(() => requestAnimation
 
 def middle(node):
     """The centre of a message's button, once its message has stopped moving."""
-    node.evaluate("n => Promise.all(n.closest('.toast').getAnimations().map(a => a.finished))")
+    node.evaluate("n => Promise.allSettled(n.closest('.toast').getAnimations().map(a => a.finished))")
     box = node.bounding_box()
     return box['x'] + box['width'] / 2, box['y'] + box['height'] / 2
 

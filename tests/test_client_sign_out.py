@@ -7,6 +7,10 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
+
+from tests.test_client_app_fragments import cut
+
 APP = Path(__file__).resolve().parents[1] / 'apps/web/src/app.ts'
 
 # A fake clock (the timeout fires on demand), a cached read to forget and a logout the test answers when it chooses.
@@ -97,7 +101,33 @@ def test_every_sign_out_control_takes_the_one_path_and_it_forgets_first():
     previous = body.index('if(LEGACY_SIGNED_OUT_AT)try{localStorage.setItem(LEGACY_SIGNED_OUT_AT,ownSignOutAt);}catch{')
     assert neutral < previous < wait
     restore = src[src.index("window.addEventListener('pageshow'"):][:900]
-    assert 'if(!me){location.reload();return;}' in restore and 'signedOutSince()' in restore and "fetch('/api/me'" in restore
+    assert 'if(!me){location.reload();return;}' in restore and 'signedOutSince()' in restore and 'askRestored(who,toSignIn)' in restore
+
+
+@pytest.mark.parametrize(('answers', 'asked', 'ends'), [
+    (['me'], 1, 0), (['refused'], 1, 1), (['another'], 1, 1), (['busy', 'no connection', 'silence', 'another page', 'me'], 5, 0),
+    (['busy', 'refused'], 2, 1), (['busy', 'hidden', 'refused'], 2, 1), (['busy', 'covered'], 1, 0), (['busy', 'left'], 1, 0)],
+    ids=['holds', 'ended', 'another account', 'an answer at last', 'ended at last', 'not while hidden', 'the sign-in asks', 'signed out here'])
+def test_a_page_restored_by_back_is_asked_about_until_there_is_an_answer(client_modules, answers, asked, ends):
+    app = (client_modules / 'app.js').read_text(encoding='utf-8')
+    ask = cut(app, r'\n(async function askRestored\(.*?\n\})\n')
+    script = f"const answers={json.dumps(answers)};" + r"""
+      let me={identity_id:'me'},restores=0,cover=false,asked=0,ends=0;const waits=[];
+      globalThis.document={hidden:false};
+      globalThis.window={clearTimeout,setTimeout:(run,ms)=>{if(ms===5_000)waits.push(ms);return setTimeout(()=>{if(ms===5_000)meanwhile();run();},ms/100);}};
+      const resuming=()=>cover,signedOutSince=()=>false,clientHeaders=h=>h;
+      // What happens between two questions is taken from the list too.
+      const meanwhile=()=>{document.hidden=answers[0]==='hidden';if(document.hidden)answers.shift();
+        if(answers[0]==='covered')cover=true;if(answers[0]==='left')me=null;};
+      globalThis.fetch=async(path,options)=>{asked++;const answer=answers.shift();
+        if(answer==='no connection')throw new TypeError('no answer');
+        if(answer==='silence')return new Promise((_,no)=>options.signal.addEventListener('abort',()=>no(new DOMException('late','AbortError'))));
+        if(answer==='another page')return new Response('<html>');
+        return new Response(JSON.stringify({identity_id:answer}),{status:{busy:503,refused:401}[answer]??200});};
+    """ + ask + "\nawait askRestored('me',()=>{ends++;});console.log(JSON.stringify({asked,ends,left:answers.filter(a=>!['covered','left'].includes(a)).length}));"
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=15)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == {'asked': asked, 'ends': ends, 'left': 0}
 
 
 STALE = "document.cookie='rota_csrf=stale';const csrf=()=>sent.filter(s=>s.p==='/auth/logout').map(s=>s.csrf);"

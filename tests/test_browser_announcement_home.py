@@ -196,7 +196,7 @@ def shot(page, name):
 @pytest.mark.parametrize("size", [(1440, 900), (390, 844)], ids=["desktop", "phone"])
 def test_a_long_announcement_wraps_and_keeps_its_lines_its_list_and_its_link(browser, live_server, h, size):
     """#4567: a title that is one 65-letter word, and a long message with a list and a link. The page keeps its width, the
-    first lines, "Read" and "I acknowledge" are in sight, and the opened text is as it was written."""
+    first lines, "More" and "I acknowledge" are in sight, and the opened text is as it was written."""
     notice(h, {"roles": ["staff"]}, importance="must_acknowledge", name="Winter arrangements for all clinics", description=LONG_TEXT)
     notice(h, {"roles": ["staff"]}, importance="important", name=LONG_WORD, description="Short.")
     context, page = sign_in(browser, live_server, "staff", viewport={"width": size[0], "height": size[1]}, phone_notice=size[0] == 390)
@@ -204,14 +204,14 @@ def test_a_long_announcement_wraps_and_keeps_its_lines_its_list_and_its_link(bro
     try:
         items = page.locator(".home-notice-list li")
         first, second = items.filter(has_text="Winter arrangements"), items.filter(has_text=LONG_WORD)
-        text, read = first.locator(".home-notice-text"), first.get_by_role("button", name="Read: Winter arrangements for all clinics", exact=True)
+        text, read = first.locator(".home-notice-text"), first.get_by_role("button", name="More: Winter arrangements for all clinics", exact=True)
         expect(read).to_be_visible()
         assert page.evaluate(wide) == [0, 0, 0]
         box, title = second.bounding_box(), second.locator("strong").bounding_box()
         assert title["x"] + title["width"] <= box["x"] + box["width"] + 1  # inside its card, nothing cut away
         assert second.locator("strong").evaluate("n => n.scrollWidth - n.clientWidth") == 0
         assert size[0] > 390 or title["height"] > 30  # the wide card has room for 65 letters on one line, the phone has not
-        expect(second.get_by_role("button", name=re.compile("^Read"))).to_have_count(0)  # nothing more to read
+        expect(second.get_by_role("button", name=re.compile("^More"))).to_have_count(0)  # nothing more to read
         assert text.bounding_box()["height"] < 100
         first.scroll_into_view_if_needed()
         shot(page, f"after-{size[0]}-folded")

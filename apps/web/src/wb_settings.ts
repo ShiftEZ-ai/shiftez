@@ -1,6 +1,6 @@
 /** The settings of a view, beside the page they change: every option of the Schedule and of Rules, a page for each topic.
  *  The page behind follows each choice at once; nothing is saved until Save. */
-import {check,CAPABILITY,colourOf,el,field,formDialog,keepFocus,notify,openerOf,returnFocus,weekOrder,WEEKDAYS,type Child,type Choice,type Opener} from './dom.js';
+import {check,CAPABILITY,colourOf,el,field,formDialog,keepFocus,notify,openerOf,returnFocus,untilLeft,weekOrder,WEEKDAYS,type Child,type Choice,type Opener} from './dom.js';
 import {conditionBuilder,conditionsText,type BuilderOptions,type ConditionField} from './conditions.js';
 import {splitFilter,type SearchOptionsSpec} from './table_view.js';
 import {timeInput} from './date_picker.js';
@@ -123,7 +123,7 @@ export function settingsPanel(store:ViewStore<any>,host:SettingsHost):HTMLElemen
   const wide=()=>S().layout==='month'||S().layout==='year';
   const ranges=():Child=>chipChoice<string>('Period',RANGE_NAMES.map(([k,l])=>[k,l] as [string,string]),S().layout==='year'?'':S().range,k=>setS(v=>setRange(v,k as SchedRange)));
   const customDays=():Child=>S().range==='custom'&&!wide()?sliderRow('Days',{min:1,max:62,value:S().days},n=>quietly(v=>{v.days=n;})):null;
-  const labelled=(text:string,...nodes:Child[])=>el('div',{class:'wb-pair'},el('span',{},text),...nodes);
+  const labelled=(text:string,...nodes:Child[])=>el('div',{class:'wb-pair'},el('span',{class:'wb-pair-name'},text),...nodes);
   const props=()=>propsOf(S().props,surfaceOf(S())),offered=(k:PropKey)=>k!=='label'&&ITEM_DRAWS[surfaceOf(S())].has(k)&&(host.supports?.(k)??true);
   /** How a team is drawn: under its supervisor, as one joined name, or the supervisor and how many. */
   const teamForms=()=>segmentRow<'tree'|'box'|'count'>('Supervision teams as',[['tree','List'],['box','Joined'],['count','Number']],S().teamRows===0?'count':props().find(p=>p.key==='supervisor')!.form as 'tree'|'box',f=>{
@@ -301,6 +301,6 @@ export function settingsPanel(store:ViewStore<any>,host:SettingsHost):HTMLElemen
   root.append(head,body,foot);
   root.addEventListener('keydown',e=>{if(e.key!=='Escape'||e.defaultPrevented)return;e.stopPropagation();if(panel.inside)go(UP[panel.page]||'main');else close();});
   panel.draw=draw;
-  let seen=false;const off=store.on(()=>{if(seen&&!root.isConnected){off();return;}seen||=root.isConnected;if(!quiet&&panel.page)draw();});
+  untilLeft(root,store.on(()=>{if(!quiet&&panel.page)draw();}));
   draw();return root;
 }

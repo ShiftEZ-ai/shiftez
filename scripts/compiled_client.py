@@ -9,7 +9,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from packages.web_assets import bundle_directory
+from packages.web_assets import COMPILED
 
 STAMP = 'client-source.sha256'
 CLIENT_MODULES_ENV = 'ROTA_CLIENT_MODULES'
@@ -18,11 +18,17 @@ CLIENT_MODULES_ENV = 'ROTA_CLIENT_MODULES'
 def source_key(root=ROOT):
     names = subprocess.check_output(['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--',
         'apps/web', 'package.json', 'package-lock.json', 'requirements/ci-runtimes.json',
-        'scripts/build_web.py', 'scripts/preload_web.py', 'scripts/compiled_client.py', 'packages/web_assets.py'], cwd=root).decode().split('\0')
+        'scripts/build_web.py', 'scripts/bundle_web.mjs', 'scripts/preload_web.py', 'scripts/compiled_client.py', 'packages/web_assets.py'], cwd=root).decode().split('\0')
     digest = hashlib.sha256()
     for name in sorted(set(names) - {''}):
         digest.update(name.encode() + b'\0' + (root / name).read_bytes() + b'\0')
     return digest.hexdigest()
+
+
+def stamped(key, root=ROOT):
+    """True when apps/web/dist, and the compiled modules beside it, were built from exactly these sources."""
+    stamp = root / 'apps/web/dist' / STAMP
+    return stamp.is_file() and stamp.read_text() == key
 
 
 def prepare(cache, root=ROOT):
@@ -33,9 +39,8 @@ def prepare(cache, root=ROOT):
         cache.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=cache) as temporary:
             modules = Path(temporary) / 'modules'
-            bundle = root / 'apps/web/dist'
-            if (bundle / STAMP).is_file() and (bundle / STAMP).read_text() == key:
-                shutil.copytree(bundle_directory(bundle), modules, ignore=shutil.ignore_patterns('*.gz'))
+            if stamped(key, root):
+                shutil.copytree(root / COMPILED, modules)
             else:
                 node = shutil.which('node')
                 compiler = root / 'node_modules/typescript/bin/tsc'
@@ -63,6 +68,9 @@ if __name__ == '__main__':
     if sys.argv[1:] == ['stamp']:
         (ROOT / 'apps/web/dist' / STAMP).write_text(source_key(), encoding='utf-8')
     elif not sys.argv[1:]:
+        # A CI job tests the client it built or downloaded, so a wrong one is never quietly compiled again here.
+        if not stamped(source_key()):
+            raise SystemExit('apps/web/dist has no stamp of the current sources: it is missing or stale')
         folder = prepare(Path(os.environ['RUNNER_TEMP']) / 'rota-compiled-client')
         with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as output:
             output.write(f'{CLIENT_MODULES_ENV}={folder}\n')

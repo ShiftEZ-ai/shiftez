@@ -461,8 +461,8 @@ def test_wish_calendar_shows_one_points_meter_and_shades_the_department_weekend(
 
 
 @pytest.mark.parametrize('pattern', [False, True], ids=['standing', 'pattern'])
-def test_standing_preference_is_withdrawn_not_changed_with_the_one_off_editor(browser, live_server, h, pattern):
-    """The one-off editor has no weekly repeat: saving a standing preference with it would turn it into one day (maintenance)."""
+def test_changing_a_repeating_or_pattern_wish_keeps_what_makes_it_one(browser, live_server, h, pattern):
+    """Its editor opens with the weekdays or the limit, and saving another field keeps them; it never becomes one day."""
     person, first = h.seed['people'][0], next_month()
     starts = (first + timedelta(days=(3 - first.weekday()) % 7)).isoformat()  # Thursday anchor, Monday repeats
     fields = {'kind': 'max_days_in_row', 'limit': 2, 'first_day': first.isoformat(), 'last_day': ((first + timedelta(days=32)).replace(day=1) - timedelta(days=1)).isoformat()} if pattern else {
@@ -478,14 +478,14 @@ def test_standing_preference_is_withdrawn_not_changed_with_the_one_off_editor(br
         expect(rows.filter(has_text='Every Monday')).to_have_count(1)
         if not pattern:
             expect(rows.filter(has_text='Every Monday').locator('[data-col="when"]')).to_contain_text('Every Monday')
-        expect(rows.filter(has_text='Every Monday').get_by_role('button', name='Change')).to_have_count(0)
+        expect(rows.filter(has_text='Every Monday').get_by_role('button', name='Change')).to_have_count(1)
         page.get_by_role('button', name='Wish calendar', exact=True).click()
         panel = page.get_by_role('region', name='Wishes')
         panel.get_by_role('button', name='Next month').click()
         expect(page.locator('.wish-month')).to_have_text(first.strftime('%B %Y'))
         listed = panel.locator('tbody tr')
         expect(listed.filter(has_text='One day').get_by_role('button', name='Change')).to_have_count(1)
-        expect(listed.filter(has_text='Every Monday').get_by_role('button', name='Change')).to_have_count(0)
+        expect(listed.filter(has_text='Every Monday').get_by_role('button', name='Change')).to_have_count(1)
         if pattern:
             expect(listed.filter(has_text='Every Monday')).to_contain_text('Most days in a row (2)')
             panel.get_by_role('button', name=re.compile('Day on duty')).click()
@@ -503,7 +503,16 @@ def test_standing_preference_is_withdrawn_not_changed_with_the_one_off_editor(br
             # Definitions are not dated wishes: neither the Thursday anchor nor Mondays get invented chips.
             expect(panel.locator('.wish-day.has-wish')).to_have_count(1)
             expect(panel.locator('.wish-chip')).to_have_text('On 1')
-        # Withdraw stays: that is how a standing preference ends until its own editor ships.
+        listed.filter(has_text='Every Monday').get_by_role('button', name='Change').click()
+        dialog = page.get_by_role('dialog', name='Change wish')
+        if pattern:
+            expect(dialog.get_by_label('At most (days)', exact=True)).to_have_value('2')
+        else:
+            expect(dialog.get_by_label('Monday', exact=True)).to_be_checked()
+            expect(dialog.get_by_label('Thursday', exact=True)).not_to_be_checked()
+        dialog.get_by_label('Points', exact=True).select_option('2')
+        dialog.get_by_role('button', name='Save wish', exact=True).click()
+        expect(dialog).to_have_count(0)
         listed.filter(has_text='Every Monday').get_by_role('button', name=re.compile('More actions|Actions')).click()
         expect(page.get_by_role('menuitem', name='Withdraw wish')).to_be_visible()
         page.keyboard.press('Escape')
@@ -513,7 +522,46 @@ def test_standing_preference_is_withdrawn_not_changed_with_the_one_off_editor(br
         context.close()
     saved = h.get('staff', f"/api/wishes?start={first.isoformat()}&end={(first + timedelta(days=40)).isoformat()}&person_id={person}")
     kept = next(w for w in saved['wishes'] if w['id'] == standing['id'])
-    assert {key: kept[key] for key in standing} == standing
+    changed = {'points', 'revision', 'updated_at'}
+    assert kept['points'] == 2
+    assert {key: kept[key] for key in standing.keys() - changed} == {key: standing[key] for key in standing.keys() - changed}
+
+
+def test_staff_ask_every_week_and_a_coordinator_changes_it_for_one_rota(browser, live_server, h):
+    first = next_month()
+    rota = h.workspace('Synthetic next rota', first.isoformat(), (first + timedelta(days=28)).isoformat())
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        navigate(page, 'requests')
+        page.get_by_role('button', name='Wish calendar', exact=True).click()
+        page.get_by_role('region', name='Wishes').get_by_role('button', name='Add a wish', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Add a wish')
+        dialog.get_by_label('How often', exact=True).select_option(label='Every week')
+        for day in ('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'):
+            dialog.get_by_label(day, exact=True).set_checked(day in ('Monday', 'Thursday'))
+        dialog.get_by_label(re.compile('^At most, each')).fill('3')
+        dialog.get_by_label('Note (optional, seen by planners)', exact=True).fill('Evening course')
+        dialog.get_by_role('button', name='Add wish', exact=True).click()
+        expect(dialog).to_have_count(0)
+    finally:
+        context.close()
+    [wish] = h.get('staff', '/api/wishes')['wishes']
+    assert wish['repeat']['weekdays'] == [0, 3] and wish['repeat']['number'] == 3 and wish['repeat']['ends_on'] is None
+
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'requests')
+        whole_list(page)
+        page.locator('tbody tr').filter(has_text='Evening course').get_by_role('button', name=re.compile('More actions|Actions')).click()
+        page.get_by_role('menuitem', name='Change for one rota').click()
+        dialog = page.get_by_role('dialog', name='Change for one rota')
+        dialog.get_by_label('In this rota', exact=True).select_option(label='Leave it out')
+        dialog.get_by_role('button', name='Save for this rota').click()
+        expect(dialog).to_have_count(0)
+        [changed] = h.get('coordinator', '/api/wishes')['overrides']
+        assert changed['workspace_id'] == rota['id'] and changed['skip']
+    finally:
+        context.close()
 
 
 def test_scoring_defaults_save_with_a_points_budget_above_one_hundred(browser, live_server, h):

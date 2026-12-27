@@ -19,7 +19,7 @@ from .serialization import bulk_result_rows, compact_reply, json_value, without_
 from .snapshots import snapshot_hash, fingerprint
 from .services import table_views, availability_patterns, request_batches
 from .services import duty_staffing, former_staff, staff_import
-from .services import planner_tools, catalogue, planning, policies, availability, access, imports, jobs, reviews, swaps, rule_catalogue
+from .services import billing, planner_tools, catalogue, planning, policies, availability, access, imports, jobs, reviews, swaps, rule_catalogue
 from .services.common import scoped, expected, PROGRAMME_CATALOGUES, is_department_content_write
 
 
@@ -31,8 +31,10 @@ COMMAND_PERMISSIONS = {
     "department.create": "department.create",
     "branding.update": "branding.configure",
     "branding.undo": "branding.configure",
+    "billing.plan.save": "billing.plans",
+    **dict.fromkeys(("billing.plan.choose", "billing.subscription.end", "billing.subscription.resume"), "billing.manage"),
     **{kind: kind for kind in s.BULK_ITEM_KINDS},
-    **dict.fromkeys(('workspace.archive', 'workspace.restore', 'workspace.delete_draft'), 'workspace.archive'),
+    **dict.fromkeys(('workspace.archive', 'workspace.restore', 'workspace.delete_draft', 'workspace.worked'), 'workspace.archive'),
     **dict.fromkeys(('score.settings', 'score.settings.rollback'), 'planning.configure'),
     **dict.fromkeys(('planning_group.create', 'planning_group.update', 'planning_group.rollback',
                      'planning.settings', 'planning.settings.rollback'), 'planning.configure'),
@@ -141,7 +143,7 @@ def command_roles(command):
         return sorted(planner_tools.PLANNER_ROLES)
     if kind.startswith("staff_import."):
         return ["admin", "coordinator", "credentialer"]  # apply/undo then split the work by these roles
-    if kind == "closure.create":
+    if kind.startswith("closure."):
         return ["admin", "coordinator"]
     if kind.startswith(("identity.", "self_approval.")):
         return ["admin"]
@@ -181,7 +183,7 @@ def require_workspace_command(db, actor, command):
     if (command.kind.startswith("publication.change") or command.kind == "absence_report.settings"
             or is_department_content_write(command.kind, command.payload)):
         return
-    if command.kind in {'workspace.archive', 'workspace.restore', 'workspace.delete_draft'}:
+    if command.kind in {'workspace.archive', 'workspace.restore', 'workspace.delete_draft', 'workspace.worked'}:
         # Lifecycle commands are the one supported path for change-list
         # workspaces; editing still remains behind this guard.
         return
@@ -358,6 +360,8 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
     if kind in {'branding.update', 'branding.undo'}:
         from .services import branding
         return branding.change(db, actor, command)
+    if kind.startswith('billing.'):
+        return billing.command(db, actor, command)
     if kind in {'department.display', 'department.display.restore'}:
         return access.display_settings(db, actor, command)
     if kind == 'department.sessions':
@@ -443,8 +447,10 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
         return catalogue.withdraw_relationship(db, actor, command)
     if kind == "eligibility.extend":
         return catalogue.extend_eligibility(db, actor, command)
-    if kind == "closure.create":
+    if kind in {"closure.create", "closure.update"}:
         return catalogue.closure(db, actor, command)
+    if kind == "closure.remove":
+        return catalogue.remove_closure(db, actor, command)
     if kind == "workspace.create":
         return planning.create_workspace(db, actor, command, settings)
     if kind == "workspace.context":
@@ -478,7 +484,7 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
         return planning.swap(db, actor, command)
     if kind == 'draft.move':
         return planning.move(db, actor, command)
-    if kind in {"workspace.archive", "workspace.restore", "workspace.delete_draft"}:
+    if kind in {"workspace.archive", "workspace.restore", "workspace.delete_draft", "workspace.worked"}:
         return planning.archive(db, actor, command)
     if kind == "workspace.undo":
         return planning.undo(db, actor, command)
@@ -495,7 +501,9 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
         return cancel_occurrence(db, actor, command)
     if kind == "series.expand":
         return planning.expand_series(db, actor, command)
-    if kind in {"workspace.validate", "workspace.submit", "workspace.approve", "workspace.publish", "workspace.reopen"}:
+    if kind == "workspace.reopen":
+        return planning.reopen(db, actor, command)
+    if kind in {"workspace.validate", "workspace.submit", "workspace.approve", "workspace.publish"}:
         return planning.lifecycle(db, actor, command)
     if kind == "policy.create":
         return policies.create_policy(db, actor, command)
@@ -922,7 +930,7 @@ def receipt_result(kind, result, *, db=None, actor=None, settings=None, receipt=
         if kind == 'workspace.approve':
             from .services.workspace_detail import approval_reply
             result = approval_reply(db, actor, result)
-        result = former_staff.of_job_reply(db, actor, result)
+        result = former_staff.of_reply(db, actor, former_staff.of_job_reply(db, actor, result))
     if db is not None and kind.startswith('swap.'):
         result = swaps.read_command_result(actor, result)
     if db is not None and kind == 'timeline.rotation':
@@ -1013,6 +1021,9 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                     state = {'workspace.submit': 'draft', 'workspace.approve': 'submitted', 'workspace.publish': 'approved'}[command.kind]
                     require(workspace.status == state, 'WORKFLOW_STATE', 'The rota is not ready for this action', 409)
                     planning.require_official_context(db, workspace)
+                    # Before the check is computed; an approval may reject items instead, which its writer tells apart.
+                    if command.kind != 'workspace.approve':
+                        planning.schedule.require_free_days(db, actor, workspace)
                 # Pending drafts go directly to lifecycle so authority and state checks keep their usual order.
                 # Publish keeps the cheap preconditions; only its final writer acquires inputs.
                 if command.kind != 'workspace.publish' and (command.kind == 'workspace.validate'
@@ -1407,11 +1418,14 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             made = {'id': (result.get('group') or {}).get('group_id')}
         if command.kind == 'department.create':
             made = result['department']
+        if command.kind.startswith('billing.'):
+            made = result.get('record') or result['subscription']
         if command.kind.startswith('planning.settings') or command.kind == 'department.leave_balance_settings':
             made = {'id': actor.department_id}
         listed = command.payload.get("catalogue")
         from .services.audit_log import command_event
         db.flush()
+        billing.require_room(db, actor)
         automatic_check = command.payload.get('automatic') is True and (command.kind == 'workspace.validate'
             or command.kind == 'job.create' and command.payload.get('kind') == 'validation')
         # The grant service already writes a single audit event for its actual revocation.
@@ -1468,6 +1482,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                                                            if (enterers := db.info.pop("entered_on_behalf_by", None)) else {}),
                                                        **({'assignment_override_blockers': override_blockers}
                                                           if override_blockers else {}),
+                                                       **({'worked': result['worked']} if result.get('worked') is not None else {}),
+                                                       **({'on_duty': result['on_duty']} if result.get('on_duty') else {}),
                                                        **({'rule_changes': result['rule_changes']}
                                                           if result.get('rule_changes') else {}),
                                                        **({'closure_provenance': result['closure_provenance']}

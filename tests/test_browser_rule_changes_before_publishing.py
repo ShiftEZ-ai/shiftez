@@ -9,6 +9,7 @@ from .test_rule_changes_before_publishing import LIMIT, approved, weekly_limit
 pytestmark = pytest.mark.browser
 
 
+@pytest.mark.both_looks
 def test_the_publisher_reads_two_short_lines_and_can_publish(browser, live_server, h):
     rota = approved(h)
     context, page = sign_in(browser, live_server, 'coordinator')

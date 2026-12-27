@@ -212,7 +212,7 @@ def test_phone_planner_topbar_keeps_rota_title_readable_on_row_one():
         block,
     ), block
     assert re.search(
-        r'\.topbar \.planner-bar>\.rota-switcher h1\{[^}]*white-space:normal;[^}]*-webkit-line-clamp:2;[^}]*overflow-wrap:break-word',
+        r'\.topbar \.planner-bar>\.rota-switcher \.rota-name\{[^}]*white-space:normal;[^}]*-webkit-line-clamp:2;[^}]*overflow-wrap:break-word',
         block,
     ), block
     # Line break at order 4 stays active whenever a rota switcher or status pill is present.

@@ -242,6 +242,46 @@ process.exit(0);
         assert chip['icon'] != 'clock', chip
 
 
+def test_the_published_changes_chip_is_informational_only_while_it_just_waits(client_modules):
+    """Waiting alone: info and the clock. Not sent (also when it has to be sent again) or returned: a draft, no clock. A
+    change that ended needs somebody: a warning, whatever else is in the list, and never the clock."""
+    out = _run_node(HOME_DOM + r"""
+const states = {
+  waiting: {id: 'w', status: 'submitted'}, approved: {id: 'a', status: 'approved'}, unsent: {id: 'u', status: 'draft'},
+  again: {id: 'g', status: 'draft', send_again: true, session_changed: true},
+  returned: {id: 'r', status: 'submitted', returned: {at: '2026-10-05T08:00:00Z', reason: 'Name the cover'}},
+  ended: {id: 'e', status: 'withdrawn', ended: {code: 'removed', message: 'Gone', sessions: []}},
+};
+const lists = ['waiting', 'approved', 'unsent', 'again', 'returned', 'waiting+unsent', 'waiting+returned',
+  'ended', 'waiting+ended', 'unsent+ended', 'returned+ended'];
+globalThis.fetch = async path => new Response(JSON.stringify({workspace: null, urgent_route: {active: false, approver_count: 0},
+  changes: lists[Number(String(path).match(/pub-(\d+)/)[1])].split('+').map(name => ({kind: 'add', shift_id: 's', ...states[name]}))}),
+  {status: 200, headers: {'Content-Type': 'application/json'}});
+const pc = await import(__PC_URL__);
+const hooks = {zone: 'UTC', name: id => id, redraw() {}, sessions: () => [], sources: () => [], place: () => '', open() {}};
+await Promise.all(lists.map((_, i) => new Promise(done => pc.loadChanges(['pub-' + i], done))));
+console.log(JSON.stringify(Object.fromEntries(lists.map((name, i) => {
+  const chip = pc.changesChip(['pub-' + i], hooks);
+  return [name, [['info', 'draft', 'warn'].filter(tone => chip.classList.contains(tone)).join(' '),
+    chip.querySelector('.icon')?.getAttribute('data-icon') || null, !!chip.querySelector('.dot'), chip.textContent.trim()]];
+}))));
+process.exit(0);
+""".replace('__PC_URL__', json.dumps((client_modules / 'published_changes.js').as_uri())))
+    assert out == {
+        'waiting': ['info', 'clock', False, '1 change waiting'],
+        'approved': ['info', 'clock', False, '1 change waiting'],
+        'unsent': ['draft', None, True, '1 change · not sent'],
+        'again': ['draft', None, True, '1 change · not sent'],
+        'returned': ['draft', None, True, '1 change returned'],
+        'waiting+unsent': ['draft', None, True, '1 change · not sent'],
+        'waiting+returned': ['draft', None, True, '1 change returned'],
+        'ended': ['warn', None, True, '1 ended'],
+        'waiting+ended': ['warn', None, True, '1 change waiting · 1 ended'],
+        'unsent+ended': ['warn', None, True, '1 change · not sent · 1 ended'],
+        'returned+ended': ['warn', None, True, '1 change returned · 1 ended'],
+    }
+
+
 def test_callers_and_css_keep_waiting_states_informational_with_clock():
     catalogue = (WEB_SRC / 'rule_catalogue.ts').read_text(encoding='utf-8')
     bulk = (WEB_SRC / 'bulk_change.ts').read_text(encoding='utf-8')
@@ -267,7 +307,6 @@ def test_callers_and_css_keep_waiting_states_informational_with_clock():
     assert "statusBadge('waiting','Change waiting')" in rotation
     assert "statusBadge('waiting','Change requested')" in rotation
     assert "statusBadge('waiting','Waiting')" in rotation
-    assert "${unsent||back?'draft':'info'} pc-chip" in published
     assert "icon('clock'),words" in published
     assert "statusBadge('proposed','Awaiting decision')" in profile
     assert "statusBadge('proposed','Proposed')" in score_rev

@@ -32,7 +32,7 @@ export function peopleToSchedule(o:{key:string;fields:ConditionField[];value:Con
     panel.append(el('div',{class:'popover-section'},el('span',{class:'popover-label'},'People to schedule'),b.root),
       el('div',{class:'popover-section fx-pop-actions'},button('Everyone',()=>{close();set(null,false);},'ghost small'),
         button('Apply',()=>{close();const v=b.read();set(v,!v);},'primary small')));},
-    {label:'People to schedule',placement:'below',key:o.key,keep:current});
+    {label:'People to schedule',placement:'below',edits:true,key:o.key,keep:current});
   trigger.addEventListener('click',open);paint();
   const wrap=el('div',{class:'field'},el('label',{'aria-hidden':'true'},'People to schedule'),el('div',{class:'pick'},trigger));
   return {wrap,open,reset};

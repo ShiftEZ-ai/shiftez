@@ -158,7 +158,8 @@ def _store_postgres(engine, audience, kind, values, stamps, seen, *, deferred=Fa
 
 
 # Kinds whose value holds no person's name. `stored_check` repeats the saved check, which owns those words.
-NAMELESS = ('fingerprint', 'feasibility_fingerprint', 'review_currency', 'generation_defaults', 'warm', 'stored_check')
+NAMELESS = ('fingerprint', 'feasibility_fingerprint', 'review_currency', 'generation_defaults', 'warm', 'stored_check',
+            'direct_checks')
 
 
 def forget_names(db, organisation_id):

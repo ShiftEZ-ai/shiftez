@@ -304,8 +304,8 @@ def test_an_open_draft_checked_before_the_update_needs_a_new_check_which_says_th
 @pytest.mark.parametrize('check_number', [98, 99])
 @pytest.mark.parametrize('state', ['finished', 'running'])
 def test_a_proposal_and_a_run_of_before_the_update_are_refused_where_only_a_limit_reads_differently(h, monkeypatch, state, check_number):
-    rota, person, member = staffed(h, 'hand', RULES['two duties as trainee'][0])
     use_cp_sat(h)
+    rota, person, member = staffed(h, 'hand', RULES['two duties as trainee'][0])
     open_day = [stamp.replace('2026-10-05', '2026-10-07') for stamp in WEEKS[0]]
     rota = h.shift(rota, *open_day, typ=h.detail(rota)['shifts'][0]['assignment_type_id'], people=[])['workspace']
     ends(h, member)
@@ -322,12 +322,12 @@ def test_a_proposal_and_a_run_of_before_the_update_are_refused_where_only_a_limi
             db.get(m.Job, job['id']).heartbeat_at = m.now().replace(year=2020)
         process_one(h.app.state.engine, settings=h.settings)
     job = h.get('coordinator', '/api/jobs/' + job['id'])['job']
-    assert job['result_stale'] is True
     if state == 'running':
         assert (job['status'], job['error_code'], job.get('result')) == ('failed', 'STALE_SCHEDULER', None)
     else:
         assert job['status'] == 'succeeded', job.get('error_code')
         assert apply(h, rota, job, status=409)['error']['code'] == 'STALE_SCHEDULER'
+    assert job['result_stale'] is True
     assert [p['id'] for shift in h.detail(rota)['shifts'] for p in shift['participants']] == before
 
 

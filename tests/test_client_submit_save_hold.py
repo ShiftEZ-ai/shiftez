@@ -827,7 +827,7 @@ console.log(JSON.stringify(got));
 # The compiled restart (app.ts startAgain) and what it says of the saves, over the real api.js.
 RESTART = r"""
 const {SAVE_OUTCOME,SESSION_CHANGED_MESSAGE,ownSavingNow,stepSaveBlock,unsentSaves,onSessionReset,clearSessionState}=api;
-let me={identity_id:'me'};const tray=[],nothing=()=>{},applyWrote=()=>true,ownSave=e=>!api.automatic(e.detail?.kind,e.detail?.payload);
+let me={identity_id:'me'},typedBefore=null;const tray=[],nothing=()=>{},recoveryAccountKey=who=>who.identity_id,applyWrote=()=>true,ownSave=e=>!api.automatic(e.detail?.kind,e.detail?.payload);
 const notify=words=>{const t={words,isConnected:true};tray.push(t);return ()=>{t.isConnected=false;tray.splice(tray.indexOf(t),1);};};
 const typedWords=()=>[],dropHoverCard=nothing,closePopover=nothing,closeDialogs=nothing,closeDock=nothing,clearOfflineDuties=nothing,manualAccessRead=nothing,showTyped=nothing,el=nothing,note=nothing;
 const NO_ROTA_ACCESS='no access',allowed=()=>false,root={replaceChildren(){tray.length=0;}},forgetSession=()=>{me=null;},boot=async()=>{me={identity_id:'me'};};

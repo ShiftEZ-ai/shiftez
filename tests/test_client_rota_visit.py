@@ -132,13 +132,42 @@ const none=()=>{},log=[],document={querySelector:()=>null,querySelectorAll:()=>[
 const dockDirty=()=>false,dockKey=()=>'',ownSavingNow=()=>false,typedWords=()=>[['Reason','words']],toastsNow=()=>[];
 const dropSteps=none,dropHoverCard=none,closePopover=none,closeDialog=none,closeDock=none,wordsOnly=none,tellSaves=none,clearOfflineDuties=none;
 const applyDriftInputs=none,forgetReads=none,forgetSchedule=none,forgetDraftFixes=none,setEarlier=none;
-let me={account:'one',roles:['coordinator']},renderSerial=0,drops=0;const recoveryAccountKey=who=>who.account;
+let me={account:'one',roles:['coordinator']},renderSerial=0,drops=0,typedBefore=null;const recoveryAccountKey=who=>who.account;
 const showTyped=()=>log.push('words back'),startAsAnother=()=>log.push('afresh');
 const startForRoles=async()=>{await 0;log.push('drawn');me=account?{account}:null;};
 """ + f"const account={json.dumps(account)};\n" + r"""
 drawForRoles(['auditor']);const before=log.length;await new Promise(done=>setImmediate(done));
 console.log(JSON.stringify([before,log]));process.exit(0);""")
     assert got == [0, said]
+
+
+# The app's own start and restarts, over a page where every other name stands for anything.
+STARTS = r"""
+const any=new Proxy(function(){},{apply:()=>any,construct:()=>any,set:()=>true,get:(_,k)=>k===Symbol.toPrimitive?()=>'':k===Symbol.iterator?function*(){}:k==='then'?undefined:any});
+class ApiError extends Error{constructor(code,status){super(code);Object.assign(this,{code,status});}}
+const given=[],account=id=>({identity_id:id,display_name:id,department:{id:'d'},roles:['approver']}),answers=[];
+const app={me:{...account('one'),roles:['coordinator','approver']},typedBefore:null,bootAttempt:0,bootRead:null,renderSerial:0,drops:0,ApiError,ACCESS_CHANGED:'Changed.',NO_ROTA_ACCESS:'No rota.',
+  recoveryAccountKey:who=>who.identity_id+who.department.id,typedWords:()=>['Typed words'],showTyped:(why,words)=>given.push([why,...words]),parseConsentHash:()=>null,sessionChanged:()=>false,
+  answers:[],SAVE_OUTCOME:{},FROM_BEST:[],outlived:null,unsentSaves:()=>0,stepSaveBlock:()=>null,startAsAnother:()=>given.push('afresh'),background:async()=>({}),loadCatalogues:async()=>{},
+  forgetSession:()=>{app.me=null;app.typedBefore=null;},showLogin:async()=>app.forgetSession(),request:async()=>{const next=answers.shift();if(next instanceof Error)throw next;return next;}};
+const page=new Proxy(app,{has:()=>true,get:(t,k)=>k===Symbol.unscopables?undefined:k in t?t[k]:k in globalThis?globalThis[k]:any});
+const settle=()=>new Promise(done=>setTimeout(done,5));
+"""
+
+
+@pytest.mark.parametrize('start', ["startAgain('Changed.')", "drawForRoles(['approver'])"])
+@pytest.mark.parametrize('who, words', [('one', [['Changed.', 'Typed words']]), ('two', [])], ids=['the same account', 'another account'])
+def test_typed_words_wait_for_their_account_at_the_sign_in(client_modules, start, who, words):
+    """The session has ended by the time the page starts again: the words are there after the sign-in, once."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    parts = [cut(source, pattern) for pattern in (r'\n(async function boot\(card, shown\) \{.*?\n\})\n', r'\n(async function startForRoles\(\) \{.*?\n\})\n',
+                                                  r'\n(function startAgain\(said\) \{.*?\n\})\n', r'\n(function drawForRoles\(roles, keeps\) \{.*?\n\})\n')]
+    got = node(client_modules, STARTS + f"const code={json.dumps(chr(10).join(parts))},start={json.dumps(start)},who={json.dumps(who)};" + r"""
+const {boot,run}=new Function('page','with(page){'+code+';return {boot,run:()=>'+start+'};}')(page);
+answers.push(new ApiError('SESSION_EXPIRED',401));run();await settle();const at_sign_in=[app.me,given.length];
+answers.push(account(who),account(who));await boot(any);const after=[...given];await boot(any);
+console.log(JSON.stringify([at_sign_in,after,given.length]));process.exit(0);""")
+    assert got == [[None, 0], words, len(words)]
 
 
 SAVED, REFUSED, UNKNOWN = ('The change you were saving was saved.', 'The change you were saving was not saved.',

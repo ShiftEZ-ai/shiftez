@@ -556,8 +556,8 @@ def test_the_page_is_covered_again_when_the_session_stays_in_doubt(browser, live
         context.close()
 
 
-@pytest.mark.parametrize(('who', 'covered'), [('staff', True), ('staff', False), ('changing-reader', True)],
-                         ids=['another account, covered', 'another account, not yet covered', 'the same account'])
+@pytest.mark.parametrize(('who', 'covered'), [('staff', True), ('staff', False), ('changing-reader', True), ('changing-reader', False)],
+                         ids=['another account, covered', 'another account, not yet covered', 'the same account', 'the same account, not yet covered'])
 def test_a_form_waits_for_its_account(browser, live_server, h, who, covered):
     """The live stream had a fault and waits to try again. Meanwhile the session ended, and a role with it."""
     reader = Reader(browser, live_server, h, 'coordinator', 'approver')
@@ -588,7 +588,15 @@ def test_a_form_waits_for_its_account(browser, live_server, h, who, covered):
             expect(shade).to_be_visible(timeout=15_000)
         page.evaluate('() => window.__retry()')
         if same:
-            page.evaluate("() => { window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus')); }")
+            if covered:
+                page.evaluate("() => { window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus')); }")
+            else:  # the sign-in page
+                expect(page.locator('#main.login-layout')).to_be_visible(timeout=20_000)
+                other = page.get_by_role('button', name='Use another account', exact=True)
+                expect(page.get_by_label('Username or email', exact=True).or_(other).first).to_be_visible()
+                if other.is_visible():
+                    other.click()
+                fill_sign_in(page, who)
             given = page.get_by_role('dialog', name='What you typed')
             expect(given).to_be_visible(timeout=20_000)
             assert [box.input_value() for box in given.get_by_role('textbox').all()] == [TYPED] and not shade.count()

@@ -1131,7 +1131,7 @@ const status=(state:string)=>statusBadge(state);
 /** Everything this page holds for the signed-in account, forgotten (a sign-out, or a session ended for another account):
  *  the page's state, every cache (api.ts clearSessionState), the live stream and the periodic check (both need `me`),
  *  and what was drawn beside the app (dialogs, messages, a result card): nothing of the account stays on the page. */
-function forgetSession(){againAnew();pulseDown=false;endRotaVisit();  // while the page can still close what belongs to it
+function forgetSession(){againAnew();typedBefore=null;pulseDown=false;endRotaVisit();  // while the page can still close what belongs to it
   endPresses();stopSigninRecovery();setTableAccount();watchPanelJob('');stopPanelPoll?.();stopPanelPoll=null;
   if(panelVisibility){document.removeEventListener('visibilitychange',panelVisibility);panelVisibility=null;}
   window.clearTimeout(burstTimer);burstTimer=0;window.clearTimeout(streamTimer);streamTimer=0;
@@ -1162,6 +1162,9 @@ function forgetSession(){againAnew();pulseDown=false;endRotaVisit();  // while t
   document.querySelectorAll('dialog,body>.asl-result').forEach(d=>d.remove());
   document.querySelectorAll('body>[aria-live]').forEach(n=>n.replaceChildren());}
 let recoveryRead:{controller:AbortController;passive:boolean}|null=null;
+/** What was typed on a page whose new start ended at the sign-in: the next start here gives it back to the same account
+ *  (boot), and to no other. */
+let typedBefore:{who:string;why:string;words:string[]}|null=null;
 const stopResuming=()=>{recoveryRead?.controller.abort();recoveryRead=null;};
 const stopSigninRecovery=()=>{endRecovery();stopResuming();};
 /** The cover never lifts by itself under somebody who types in it: the next key would reach the page. They lift it, and the
@@ -2606,6 +2609,7 @@ async function boot(card?:HTMLElement|null,shown?:HTMLElement|null){
     // SW3-C-P01: after /api/me confirms the viewer may read leave types, start that read beside the catalogues. An
     // inactive staff account gets no forbidden background request; the account response is the permission boundary.
     const account=await request<Me>('/api/me',{signal:own.signal});if(stale())return;me=account;manualAccessRead();
+    if(typedBefore?.who!==recoveryAccountKey(me))typedBefore=null;
     const consent=parseConsentHash(location.hash);
     if(consent){
       rememberAccount(me.identity_id,me.display_name,me.account?.username);applyDisplay();booting=false;
@@ -2657,6 +2661,7 @@ async function boot(card?:HTMLElement|null,shown?:HTMLElement|null){
       notify('You signed in to a different account or department, so the unsaved entries were cleared.','info');
     }
     if(justUpdated())notify('Updated to the latest version.','success');  // the silent reload of maintenance landed
+    if(typedBefore&&!stale()){const {why,words}=typedBefore;typedBefore=null;showTyped(why,words);}
     void reconcile();warmPages();}
   catch(e){if(stale())return;booting=false;if(sessionChanged(e))return;if(e instanceof ApiError&&[401,403].includes(e.status)){clearOfflineDuties();root.replaceChildren(bootScreen());await showLogin(SIGNED_OUT[e.code]||'');}else startFailed(e,framed);}
   finally{if(!stale()){letEarlierGo();endEarlyReads();}}  // a newer start has its own
@@ -14639,7 +14644,7 @@ function drawForRoles(roles:string[],keeps?:(panel:string)=>boolean){
   applyDriftInputs();forgetReads(null);forgetSchedule();forgetDraftFixes(workspaceId);  // read for the old roles, or before a change still waiting to be drawn
   setEarlier([...main?.children||[],...document.querySelectorAll('.topbar :is(.planner-bar,.page-actions)')] as HTMLElement[]);
   const who=recoveryAccountKey(me!);
-  void startForRoles().then(()=>{if(!me)return;
+  void startForRoles().then(()=>{if(!me){if(typed.length)typedBefore={who,why:ACCESS_CHANGED,words:typed};return;}
     if(recoveryAccountKey(me)!==who)startAsAnother();  // another account starts afresh
     else if(typed.length)showTyped(ACCESS_CHANGED,typed);});
 }
@@ -14699,14 +14704,15 @@ onSessionReset(()=>{answers=[];outlived=null;});
 /** The page is no longer the person's to see: everything it read, drew or had under way ends as it does at a sign-out, and
  *  the app starts again at the same address with the access they have now. */
 function startAgain(said:string){
-  const typed=typedWords([document]),who=me!.identity_id;
+  const typed=typedWords([document]),who=me!.identity_id,key=recoveryAccountKey(me!);
   // A merge goes on in its job, which nothing here follows after this.
   const last=outlived,ended=[...answers.filter(stillSaid).map(a=>a.ended),...(stepSaveBlock()?.way?[SAVE_OUTCOME.unknown]:[]),...Array<string>(unsentSaves()).fill(SAVE_OUTCOME.unsent),
     ...(last&&(totalOf(last.ends)>last.told||Date.now()-last.at<2000)?last.ends.flatMap((n,i)=>Array<string>(n).fill(FROM_BEST[i])):[])];  // a start just before this one
   dropHoverCard();closePopover();closeDialogs();closeDock();clearOfflineDuties();
   forgetSession();clearSessionState();manualAccessRead();
   root.replaceChildren(el('main',{id:'main',class:'page',tabindex:-1},note(said,'warning')));
-  const started=boot().then(()=>{if(me?.identity_id!==who)return;  // for the same account
+  const started=boot().then(()=>{if(!me&&typed.length)typedBefore={who:key,why:said,words:typed};
+    if(me?.identity_id!==who)return;  // for the same account
     if(said===NO_ROTA_ACCESS&&me.person_id&&allowed('schedule'))said+=' Your own schedule is still here.';
     notify(said,'info');if(typed.length)showTyped(said,typed);});
   outlived={who,started,ends:FROM_BEST.map(()=>0),told:0,at:0};ended.forEach(sayEnded);

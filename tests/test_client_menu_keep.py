@@ -289,3 +289,22 @@ console.log(JSON.stringify(out));process.exit(0);
     assert got['barCleared'] == {'armed': False}
     assert got['barReplaced'] == {'armed': True, 'label': 'Confirm? Delete'}
     assert got['barReplacedRan'] == ['v2']
+
+
+def test_a_panel_whose_own_button_lies_inside_it_or_its_submenu_never_holds_the_page(client_modules):
+    """The walk from a pressed control out to the button on the page runs on every press: with a circle in its way it ends."""
+    script = FAKE_DOM + SELECTORS + f"""
+const dom=await import({json.dumps((client_modules / 'dom.js').as_uri())});
+const button=id=>{{const b=document.createElement('button');b.id=id;return b;}},own=button('own'),inner=button('inner'),field=button('field');
+body.append(own);
+dom.popover(own,panel=>panel.append(inner,field),{{label:'Settings'}});
+const from=()=>dom.openerOf(field).el.deref().id,out={{plain:from()}};
+const panel=field.parentElement;
+panel.append(own);out.inPanel=!!from();
+body.append(own);dom.menu(inner,'More',[{{label:'Rename',run:()=>{{}}}}]);
+const sub=body.querySelectorAll('[role=menu]').at(-1);out.apart=!panel.contains(sub);
+sub.append(own);out.inSubmenu=!!from();
+console.log(JSON.stringify(out));process.exit(0);"""
+    run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=20)
+    assert run.returncode == 0, run.stderr
+    assert json.loads(run.stdout) == {'plain': 'own', 'inPanel': True, 'apart': True, 'inSubmenu': True}

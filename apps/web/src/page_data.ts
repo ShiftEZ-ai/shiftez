@@ -15,6 +15,7 @@ export const PAGE_PARTS=['title','period','status','printed_by','filters',...Obj
 export type PagePart=(typeof PAGE_PARTS)[number];
 /** Parts of people's records that only a reader of the whole team is offered. */
 export const TEAM:ReadonlySet<PagePart>=new Set(['rank','programme','tags','away','rotations','targets','places','open']);
+export const ofTeam=(k:PagePart):boolean=>TEAM.has(k);
 /** Parts that say something of a person: without the people there is no one to say it of. */
 const OF_PEOPLE:ReadonlySet<PagePart>=new Set(['rank','programme','tags','lead','overtime','supervisor','away','rotations','targets']);
 

@@ -112,7 +112,7 @@ COMMAND_SCOPES = {
     'score': ('settings', 'workspace'),  # score.settings(.rollback): scoring weights → configuration and every rota score
     'table_view': ('settings',), 'planner_view': ('settings',), 'department': ('settings', 'access'),
     'organisation': ('settings', 'access'),
-    'branding': ('settings',), 'email': ('settings', 'inbox'), 'integration': ('settings',),
+    'branding': ('settings',), 'billing': ('settings',), 'email': ('settings', 'inbox'), 'integration': ('settings',),
     'calendar_feed': ('settings',),
     'agent_grant': (),  # Grant revocation does not announce account activity to department subscribers.
     'identity': ('access',), 'role': ('access',), 'account': ('access',), 'session': ('access',),

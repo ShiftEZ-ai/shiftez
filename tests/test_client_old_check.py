@@ -10,6 +10,7 @@ import subprocess
 import pytest
 
 from packages.domain import schedule_export as files
+from packages.domain.validation import ENGINE_VERSION, check_contracts
 from .test_print_paper_layout_defects import PRINT_DOM
 
 SRC = Path(__file__).resolve().parents[1] / 'apps' / 'web' / 'src'
@@ -229,7 +230,8 @@ def test_places_of_a_changed_session_are_only_what_is_known_after_the_change(cov
         state = covered(cover, name)[layout]
         assert 'error' not in state, state
         assert name == 'checked' or state['clocks'] or layout == 'panel' or re.search('checking|not checked', state['said'], re.I), state['said'][:600]
-        return re.findall(OLD_PLACES, state['said'])
+        # "Staff A Example, +2: …" counts the other people on the session, who are known without a check: no places.
+        return re.findall(OLD_PLACES, re.sub(r'(?<=Staff A Example, )\+2(?=: )', '', state['said']))
     for cover in ('open', 'filled', 'over'):
         assert places(cover, 'checking') == [], cover
     for cover in ('filled', 'over'):
@@ -276,20 +278,25 @@ def test_one_edit_of_a_rota_never_checked_does_not_make_the_rest_look_checked(ed
     assert state['bars'] == 0 and state['fine'] == 0, state
 
 
+def of_day(name, day):
+    """Whether a day's button is of this day: "3 Oct 2026, …", "Sat 3 Oct 2026, …" or, with numbers on it, "Sun 4, 1/1: 4 Oct 2026, …"."""
+    return re.match(rf'(?:[A-Z][a-z]{{2}} )?(?:{day}, [^:]*: )?{day} Oct 2026', name)
+
+
 def test_a_day_around_a_draft_is_published_only_where_a_publication_covers_it(client_modules):
     """Every layout with days asks the one rule (planner_logic publishedOn): the day before the publication belongs to no
     rota, and the published day never reads as empty."""
     got = drawn(client_modules, ['grid', 'matrix', 'month', 'coverage', 'coveragePaper'], around=True)
     for layout, state in got.items():
         assert 'error' not in state, state
-        nobody, issued = ([n for n in state['names'] if n.startswith(f'{day} Oct 2026')] for day in (3, 4))
+        nobody, issued = ([n for n in state['names'] if of_day(n, day)] for day in (3, 4))
         if layout != 'matrix':  # its heads name the day alone; the card and the key say the rest
             assert nobody and all('outside this rota' in n for n in nobody[:1]) and not any('published' in n for n in nobody), (layout, nobody)
             assert any('published, read-only' in n for n in issued), (layout, issued)
             assert not any('outside this rota' in n for n in issued), (layout, issued)
         assert state['grey'], layout
     for layout in ('month', 'coverage', 'coveragePaper'):
-        head = next(n for n in got[layout]['names'] if n.startswith('4 Oct 2026'))
+        head = next(n for n in got[layout]['names'] if of_day(n, 4))
         assert '1 session' in head and '0 sessions' not in head, head
 
 
@@ -550,11 +557,11 @@ SAID = {
     'absent': ({'absent': True, 'cover': 'filled'}, 'Absent · needs cover', 'Absent · needs cover'),
     'closed': ({'closed': True}, 'Closed', ''),
     'open places': ({'cover': 'open', 'gap': True}, 'Mandatory headcount gap', 'Mandatory headcount gap'),
-    'waiting': ({'changed': True}, 'Checking', 'Unknown'),
+    'waiting': ({'changed': True}, 'Checking', 'Checking'),
     'double-booked and absent': ({'booked': True, 'absent': True}, 'Double-booked · 1 more', 'Double-booked'),
     'one double-booked, another absent': ({'booked': True, 'absent': 'b', 'cover': 'filled'}, 'Double-booked · 1 more', 'Double-booked'),
     'absent and open places': ({'absent': True, 'cover': 'open', 'gap': True}, 'Absent · needs cover · 1 more', 'Absent · needs cover'),
-    'absent and waiting': ({'absent': True, 'cover': 'filled', 'changed': True}, 'Absent · needs cover · Checking', 'Absent · needs cover'),
+    'absent and waiting': ({'absent': True, 'cover': 'filled', 'changed': True}, 'Absent · needs cover · Checking', 'Absent · needs cover · Checking'),
     'double-booked and open places': ({'booked': True, 'cover': 'open', 'gap': True}, 'Double-booked · 1 more', 'Double-booked'),
 }
 
@@ -565,11 +572,10 @@ def test_the_list_and_the_file_lead_with_the_same_word(client_modules, case):
     got = drawn(client_modules, ['list'], data=True, **state)
     shift, validation = got['data']['shift'], got['data']['validation']
     assert got['list']['badges'][0] == status, got['list']['badges']
-    # A draft changed since its check has no proof of cover for a file (_current_draft_validation).
     rows = [{**r, 'start': shift['start'], 'end': shift['end']} for r in validation['coverage'] if r['shift_id'] == 'broke']
-    checked = None if state.get('changed') else files.CoverageIndex(
-        {'broke': tuple(rows)}, {'broke': tuple(f for f in validation['findings'] if f['shift_id'] == 'broke')})
-    assert files._coverage_value(shift, checked) == coverage
+    whole = {**validation, 'coverage': rows, 'engine_version': ENGINE_VERSION, 'contracts': check_contracts(), 'scope': None}
+    checked = files.earlier_coverage_index(whole, running=True) if state.get('changed') else files.live_coverage_index(whole)
+    assert checked is not None and files._coverage_value(shift, checked) == coverage
 
 
 def test_a_session_with_two_things_wrong_says_both_or_counts_the_rest(client_modules):

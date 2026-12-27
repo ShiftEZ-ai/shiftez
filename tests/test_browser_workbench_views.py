@@ -12,7 +12,7 @@ from .test_browser import browser, live_server, reads_settled, route_fetch, sign
 pytestmark = pytest.mark.browser
 
 MOUNT = """async ([kind, planner]) => {
-  const base = document.querySelector('script[src*="app.js"]').src, load = f => import(new URL(f, base).href);
+  const base = document.querySelector('script[src*="start.js"]').src, load = f => import(new URL(f, base).href);
   const [stores, tabs, settings, look, dims] = await Promise.all(['wb_store.js', 'wb_tabs.js', 'wb_settings.js', 'wb_switch.js', 'wb_dims.js'].map(load));
   await look.loadStyle('workbench.css');
   const rows = (...names) => names.map((name, i) => ({id: name.toLowerCase().replace(/ /g, '-'), name, active: true, sort_order: i}));
@@ -85,7 +85,7 @@ def test_a_view_is_changed_saved_shared_locked_and_deleted(browser, live_server)
         page.evaluate('views.store.discard()')
 
         # Another browser of the same person reads it from the server: name, lock, layout, grouping, sort and who sees it.
-        page.evaluate("localStorage.clear(); (async () => {const m = await import(new URL('table_view.js', document.querySelector('script[src*=\"app.js\"]').src).href); m.keepPageState('wb-schedule', {});})()")
+        page.evaluate("localStorage.clear(); (async () => {const m = await import(new URL('table_view.js', document.querySelector('script[src*=\"start.js\"]').src).href); m.keepPageState('wb-schedule', {});})()")
         page.evaluate(MOUNT, ['schedule', True])
         page.get_by_role('button', name='All views').click()  # there is no room for its tab until it is open
         page.get_by_role('menuitemradio', name='My board').click()
@@ -148,7 +148,7 @@ def test_a_built_in_view_saved_over_is_undone_and_the_tabs_follow_the_person(bro
         with page.expect_response(lambda r: '"table_view.set_tabs"' in (r.request.post_data or '')):
             page.evaluate("(async () => {views.store.hide('list', true); await views.store.save();})()")
         assert page.evaluate('views.store.meta.builtin') is False
-        page.evaluate("import(new URL('table_view.js', document.querySelector('script[src*=\"app.js\"]').src).href).then(m => m.keepPageState('wb-schedule', {}))")
+        page.evaluate("import(new URL('table_view.js', document.querySelector('script[src*=\"start.js\"]').src).href).then(m => m.keepPageState('wb-schedule', {}))")
         page.evaluate(MOUNT, ['schedule', True])
         assert page.evaluate('views.store.view.head.wish') is False and page.evaluate('views.store.view.colourRules.length') == 1
         expect(tab(page, 'Week')).to_have_count(1)
@@ -315,7 +315,7 @@ def test_nothing_of_the_tabs_is_sent_after_signing_out(browser, live_server):
     context, page = mounted(browser, live_server)
     try:
         moved_twice(page)
-        page.evaluate("import(new URL('api.js', document.querySelector('script[src*=\"app.js\"]').src).href).then(m => m.clearSessionState())")
+        page.evaluate("import(new URL('api.js', document.querySelector('script[src*=\"start.js\"]').src).href).then(m => m.clearSessionState())")
         page.evaluate('heldTabs.answer()')
         page.clock.run_for(1000)
         reads_settled(page)
@@ -327,7 +327,7 @@ def test_nothing_of_the_tabs_is_sent_after_signing_out(browser, live_server):
 def test_tabs_are_saved_on_a_page_resumed_by_the_same_person(browser, live_server):
     context, page = mounted(browser, live_server)
     try:
-        page.evaluate("import(new URL('api.js', document.querySelector('script[src*=\"app.js\"]').src).href).then(m => m.probeSession()).then(p => p.adopt())")
+        page.evaluate("import(new URL('api.js', document.querySelector('script[src*=\"start.js\"]').src).href).then(m => m.probeSession()).then(p => p.adopt())")
         with page.expect_response(lambda r: '"table_view.set_tabs"' in (r.request.post_data or '')) as saved:
             page.evaluate('views.store.move(views.store.tabs[2].id, views.store.tabs[0].id)')
         assert saved.value.ok and page.errors == []
@@ -672,12 +672,72 @@ def test_a_list_view_of_todays_page_keeps_its_other_layouts_order(browser, live_
     context, page = mounted(browser, live_server)
     try:
         saved = page.evaluate("""async () => {
-          const load = f => import(new URL(f, document.querySelector('script[src*="app.js"]').src).href), {command} = await load('api.js');
+          const load = f => import(new URL(f, document.querySelector('script[src*="start.js"]').src).href), {command} = await load('api.js');
           const {view} = await command('table_view.create', {table_key: 'planner', name: 'Old list', definition: {planner: {mode: 'list', group_by: 'type', sort_by: 'type', group_sort: [['type', 'desc']]}}});
           await views.store.refresh(true); views.store.open(view.id); views.store.change(v => {v.size.density = 'compact';}); await views.store.save();
           const {views: list} = await (await fetch('/api/table-views?table=planner')).json(), p = list.find(v => v.id === view.id).definition.planner;
           return [views.store.dirty, p.density, p.group_by, p.sort_by, p.group_sort];}""")
         assert saved == [False, 'compact', 'type', 'type', [['type', 'desc']]]
+        assert page.errors == []
+    finally:
+        context.close()
+
+
+def test_a_name_typed_for_a_new_view_is_asked_about_before_it_goes(browser, live_server):
+    context, page = mounted(browser, live_server)
+    try:
+        new = page.get_by_role('dialog', name='New view')
+        page.get_by_role('button', name='New view').click()
+        page.keyboard.press('Escape')
+        expect(new).to_have_count(0)  # nothing typed
+        page.get_by_role('button', name='New view').click()
+        new.get_by_label('View name').fill('My board')
+        page.keyboard.press('Escape')
+        expect(new.locator('.unsaved-bar')).to_be_visible()
+        new.get_by_role('button', name='Keep editing').click()
+        expect(new.get_by_label('View name')).to_have_value('My board')
+        new.get_by_role('button', name='Board', exact=True).click()  # its own way out asks nothing
+        expect(tab(page, 'My board')).to_have_attribute('aria-selected', 'true')
+        assert page.errors == []
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('leaves', ['escape', 'beside'])
+@pytest.mark.parametrize('where', ['menu', 'settings'])
+def test_a_view_name_is_saved_however_its_window_is_left(browser, live_server, where, leaves):
+    context, page = mounted(browser, live_server)
+    try:
+        page.evaluate("views.store.add('My board', 'layout-grid', {layout: 'grid'})")
+        expect(tab(page, 'My board')).to_have_attribute('aria-selected', 'true')
+        if where == 'menu':
+            tab(page, 'My board').click()
+            window = page.get_by_role('dialog', name='View', exact=True)
+        else:
+            page.get_by_role('button', name='View settings', exact=True).click()
+            window = page.get_by_role('dialog', name='View settings')
+        window.get_by_label('View name').fill('Our board')
+        if leaves == 'escape':
+            page.keyboard.press('Escape')
+            expect(window).to_be_hidden()
+        else:
+            page.locator('.wb-tools .wb-search input').click()
+        expect(tab(page, 'Our board')).to_have_count(1)
+        expect(tab(page, 'My board')).to_have_count(0)
+        assert page.errors == []
+    finally:
+        context.close()
+
+
+def test_the_hours_of_a_day_are_kept_when_escape_leaves_their_page(browser, live_server):
+    context, page = mounted(browser, live_server)
+    try:
+        page.evaluate("views.open('days')")
+        days = page.get_by_role('dialog', name='Days', exact=True)
+        days.get_by_label('From', exact=True).fill('0830')
+        page.keyboard.press('Escape')
+        expect(days).to_have_count(0)
+        assert page.evaluate('views.store.view.window') == {'start': '08:30', 'end': '24:00'}
         assert page.errors == []
     finally:
         context.close()

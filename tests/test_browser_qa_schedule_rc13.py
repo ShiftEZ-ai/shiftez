@@ -6,7 +6,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in, navigate, open_rota  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, open_rota, drawn_people  # noqa: F401
 from .test_browser_cp_sat import cp_server, open_scheduling  # noqa: F401
 from .test_browser_rule_catalogue import shot
 from .test_autoschedule_backend_audit import run_job
@@ -109,6 +109,7 @@ def test_read_only_viewers_are_not_told_to_add_a_session(browser, live_server, h
             context.close()
 
 
+@pytest.mark.both_looks
 def test_a_link_to_a_published_only_week_shows_the_published_rota_not_a_draft_elsewhere(browser, live_server, h):
     h.publish(h.shift(h.workspace('Published week'))['workspace'])  # 4–10 Oct, one session
     h.shift(h.workspace('Later draft', '2026-10-18', '2026-10-25'), start='2026-10-18T08:00:00+02:00',
@@ -118,7 +119,7 @@ def test_a_link_to_a_published_only_week_shows_the_published_rota_not_a_draft_el
         navigate(page, 'schedule/week/2026-10-04')
         expect(page.locator('header').first).not_to_contain_text('Later draft')
         names = {p['id']: p['display_name'] for p in h.get('coordinator', '/api/catalogues')['people']}
-        expect(page.locator('#schedule-view')).to_contain_text(names[h.seed['people'][0]])
+        expect(drawn_people(page.locator('#schedule-view'), names[h.seed['people'][0]]).first).to_be_visible()
         expect(page.get_by_role('contentinfo')).to_contain_text('1 session in view')  # the published session counts
         assert 'edit=none' in page.url
     finally:

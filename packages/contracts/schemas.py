@@ -30,14 +30,17 @@ Tag = Annotated[str, Field(min_length=1, max_length=TAG_LIMITS["length"])]
 Clock = Annotated[str, StringConstraints(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$")]
 # The one list of roles: the server, the database check and the generated frontend types all read it.
 RoleName = Literal["staff", "coordinator", "approver", "credentialer", "admin", "auditor", "programme_lead", "operator",
-                   "installation_admin"]
+                   "installation_admin", "billing"]
 ROLE_NAMES: tuple[RoleName, ...] = get_args(RoleName)
 TEAM_READER_ROLES: tuple[RoleName, ...] = ("admin", "coordinator", "approver", "programme_lead", "auditor")
 SYSTEM_ROLES: tuple[RoleName, ...] = ("operator",)
 INSTALLATION_ADMIN_ROLE: RoleName = "installation_admin"
-EXPLICIT_ROLES: frozenset[RoleName] = frozenset((*SYSTEM_ROLES, "auditor", INSTALLATION_ADMIN_ROLE))
+# Plan and payment information is this role's alone: an administrator does not inherit it.
+BILLING_ROLE: RoleName = "billing"
+EXPLICIT_ROLES: frozenset[RoleName] = frozenset((*SYSTEM_ROLES, "auditor", INSTALLATION_ADMIN_ROLE, BILLING_ROLE))
 ROLE_LABELS: dict[RoleName, str] = {role: role.replace("_", " ").capitalize() for role in ROLE_NAMES}
 ROLE_LABELS["operator"] = "Developer"
+ROLE_LABELS["billing"] = "Billing manager"
 ROLE_WITH_ARTICLE: dict[RoleName, str] = {
     role: ("an " if label[0] in "AEIOU" else "a ") + label for role, label in ROLE_LABELS.items()}
 COMMAND_WRITE_TIMEOUT = 'COMMAND_WRITE_TIMEOUT'
@@ -137,9 +140,13 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     "access.installation_admin": (INSTALLATION_ADMIN_ROLE, *SYSTEM_ROLES),
     # Session roles carry an installation grant from any organisation; the service also admits one from this organisation.
     "feature_flags.read": ("admin",),
+    # Release notes and feature rollouts belong to the installation, not to one organisation.
+    "releases.manage": SYSTEM_ROLES,
     "department.create": SYSTEM_ROLES,
     "platform.organisations": SYSTEM_ROLES,
     "branding.configure": (INSTALLATION_ADMIN_ROLE, *SYSTEM_ROLES),
+    "billing.manage": (BILLING_ROLE,),
+    "billing.plans": SYSTEM_ROLES,
     "feedback.read_all": ("operator", "auditor"),
     "feedback.triage": ("operator",),
     "feedback.export_github": ("operator",),
@@ -151,7 +158,7 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     "system.auth_summary": ("operator",),
     "agent_calls.read": ("admin", "auditor", "operator"),
     "job.cancel": ("coordinator", "operator"),
-    **dict.fromkeys(('workspace.archive', 'workspace.restore', 'workspace.delete_draft'), ('admin', 'coordinator')),
+    **dict.fromkeys(('workspace.archive', 'workspace.restore', 'workspace.delete_draft', 'workspace.worked'), ('admin', 'coordinator')),
     # Bulk item authority shares this map with the command bus, receipts and generated registry.
     **dict.fromkeys((
         'person.anonymise', 'catalogue.create', 'catalogue.undo_create', 'catalogue.update',
@@ -230,7 +237,7 @@ for _family in ('membership', 'eligibility', 'programme_membership'):
 # registry unchanged: `/api/me.permissions` is an action list, while this UI map also carries role-shaped gates.
 PERMISSION_NAMES: tuple[str, ...] = tuple(PERMISSIONS)
 ROLE_GRANT_PERMISSIONS: dict[RoleName, str] = {
-    role: ("access.installation_admin" if role == INSTALLATION_ADMIN_ROLE else
+    role: ("access.installation_admin" if role in (INSTALLATION_ADMIN_ROLE, BILLING_ROLE) else
            "access.system_roles" if role in EXPLICIT_ROLES else "role.grant")
     for role in ROLE_NAMES
 }
@@ -245,7 +252,7 @@ CAPABILITIES: dict[str, tuple[RoleName, ...]] = {
 APP_ROUTE_PARTS: tuple[str, ...] = (
     "access", "audit", "availability", "benchmark", "bulk", "calendar", "configuration", "console", "data", "delivery", "directory", "exports",
     "fairness", "feedback", "governance", "history", "home", "imports", "inbox", "insights", "issues",
-    "operations", "organisations", "overview", "people", "planner", "programmes", "published", "related", "reports", "requests",
+    "operations", "organisations", "overview", "people", "planner", "programmes", "published", "related", "releases", "reports", "requests",
     "routes", "rules", "schedule", "setup", "swaps", "system", "timeline", "today", "workload",
 )
 Strength = Literal['low', 'medium', 'high', 'critical']
@@ -611,6 +618,8 @@ class Me(Schema):
     department: dict[str, Any]
     organisation: dict[str, Any]
     can_edit_organisation_settings: bool
+    # Optional features that are on for this organisation (services/feature_flags.py).
+    features: list[str]
     clear_leaver_absence_notes: bool | None = Field(default=None,
         description="The organisation's setting, for whoever may remove a leaver's personal details; null for everyone else.")
     catalogue_version: Literal[1, 2]
@@ -1869,11 +1878,18 @@ LIMIT_RUN_OUT_FIX = 'Under Needs attention, renew it for a year or let it end.'
 # A stored rule that does not match the contract (packages/domain/rule_damage.py): one sentence, true of every damage.
 RULE_DAMAGED = 'This rule is damaged and may not apply as written.'
 RULE_DAMAGED_FIX = 'Retire it, then add it again.'
-# One of which this version does not know the kind, the entry of the catalogue or a field: a newer one may have written it, so nobody may be told to retire it. The second
+# One of which this version does not know the kind, the entry of the catalogue, or a field or its value: a newer one may have written it, so nobody may be told to retire it. The second
 # sentence is what the rota check does beside it.
 RULE_UNREADABLE = 'This version cannot read this rule.'
 RULE_UNREADABLE_CHECK = {'kind': 'It is not applied.', 'catalogue': 'A rota beside it cannot be checked.', 'field': 'It may not apply as written.'}
 RULE_UNREADABLE_FIX = 'Do not retire it. Reload in a moment; if it stays, contact an administrator.'
+# Beside one that protects someone, or may, no rota is submitted, approved or published. No name: a refusal can reach people who may not read rules.
+RULE_DAMAGED_STOPS = ('A safety rule in force on these days is damaged, or this version cannot read it. Until that is solved, this rota '
+                      'cannot be submitted, approved or published.')
+RULES_DAMAGED_FIX = 'More than one thing is wrong, so do not retire a rule yet. Contact an administrator.'
+# Such a rule that only the rota still has, as it was when the rota was made.
+RULE_DAMAGED_COPY_FIX = ('The rota still uses an earlier copy of it. Return the rota to draft if needed, then open This rota’s configuration '
+                         'and choose Use all defaults.')
 # Mandatory "No limit" beside numbers that are all advice: said, never refused, as somebody chose the advice.
 ADVICE_ONLY = 'This rule has no mandatory number, so it only recommends.'
 ADVICE_ONLY_FIX = 'Make a number mandatory if it must hold.'
@@ -2016,6 +2032,62 @@ class EmailSettings(Schema):
         if self.retry_max_seconds < self.retry_base_seconds:
             raise ValueError('Maximum retry delay must cover the initial delay')
         return self
+
+
+class EmailOptions(Schema):
+    senders: list[Literal['smtp', 'microsoft']]
+    default_sender: Literal['smtp', 'microsoft']
+    announcement_default: bool
+
+
+class EmailSettingsStatus(Schema):
+    value: EmailSettings
+    revision: int
+    smtp_password_configured: bool
+    m365_client_secret_configured: bool
+    data_key_configured: bool
+
+
+class EmailContact(Schema):
+    identity_id: str | None
+    person_id: str | None
+    display_name: str
+    address: str | None = None
+
+
+class EmailDeliveryRow(Schema):
+    id: str
+    revision: int
+    created_at: datetime
+    department_id: str
+    outbox_id: str
+    source_outbox_id: str
+    receipt_id: str | None
+    identity_id: str | None
+    person_id: str | None
+    event_occurrence_id: str | None
+    sender_identity_id: str | None
+    sender_mode: Literal['smtp', 'microsoft']
+    address: str
+    state: Literal['queued', 'sent', 'failed', 'draft']
+    error_code: str | None
+    sent_at: datetime | None
+    channel: Literal['email']
+
+
+class EmailPreview(Schema):
+    addresses: list[str]
+    recipients: list[EmailContact]
+    missing_addresses: list[EmailContact]
+    recipient_header: Literal['Bcc', 'To']
+    sender_mode: Literal['smtp', 'microsoft']
+    sender_identity_id: str | None
+    draft_url: str
+    message: str
+    email_deliveries: list[EmailDeliveryRow]
+    delivery_page: int
+    delivery_page_size: int
+    delivery_total: int
 
 
 class EmailSettingsInput(Schema):
@@ -4616,15 +4688,16 @@ class CatalogueRule(Schema):
 
     @model_validator(mode='wrap')
     @classmethod
-    def far_numbers(cls, data, handler):
+    def far_numbers(cls, data, handler, info: ValidationInfo):
         """A number so large that no line may hold it (LineNumber) is told like any other, with its own line and limit. Read
-        again with the largest a line may hold, the rule names its true limit and every other refused number with it."""
+        again with the largest a line may hold, the rule names its true limit and every other refused number with it. Of a stored
+        rule the first answer stands: rule_damage reads what is stored in each refused field, and a second answer does not carry it."""
         try:
             return handler(data)
         except ValidationError as error:
             far = {e['loc'][:4]: e for e in error.errors(include_input=False) if e['type'] in ('less_than_equal', 'greater_than_equal')
                    and len(e['loc']) == 5 and e['loc'][0] == 'lines' and e['loc'][2] == 'numbers' and e['loc'][4] == 'value'}
-            if not far or not isinstance(data, dict) or data.get('catalogue_version') != 2:
+            if not far or not isinstance(data, dict) or data.get('catalogue_version') != 2 or (info.context or {}).get('historical'):
                 raise
             nearer = {**data, 'lines': deepcopy(data['lines'])}
             for (_, n, _, key), e in far.items():
@@ -4743,8 +4816,187 @@ class FeatureFlagEntry(Schema):
     updated_at: AwareDatetime
 
 
+class OfferedFeature(Schema):
+    """A feature whose rollout has reached this organisation, and whether the organisation uses it."""
+    flag_key: str
+    name: str
+    description: str
+    enabled: bool
+
+
 class FeatureFlagList(Schema):
     flags: list[FeatureFlagEntry]
+    offered: list[OfferedFeature]
+
+
+# Release notes and rollouts are platform data, written by the Developer role and read across organisations.
+RELEASE_LIMITS = {'title': 120, 'summary': 1000, 'items': 50, 'item': 500, 'feature_name': 80, 'feature_description': 300,
+                  'organisations': 1000}
+RELEASE_VERSION_PATTERN = r'^(0|[1-9][0-9]{0,5})[.](0|[1-9][0-9]{0,5})[.](0|[1-9][0-9]{0,5})$'
+ReleaseVersion = Annotated[str, StringConstraints(max_length=20, pattern=RELEASE_VERSION_PATTERN)]
+ReleaseItemKind = Literal['new', 'improved', 'fixed', 'security']
+RELEASE_ITEM_KINDS: tuple[ReleaseItemKind, ...] = get_args(ReleaseItemKind)
+RolloutStage = Literal['off', 'gradual', 'everyone']
+ROLLOUT_STAGES: tuple[RolloutStage, ...] = get_args(RolloutStage)
+
+
+class ReleaseItem(Schema):
+    kind: ReleaseItemKind
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=RELEASE_LIMITS['item'])]
+
+
+class ReleaseNoteInput(Schema):
+    # None: these are the first notes for this version.
+    expected_revision: int | None = Field(default=None, ge=1)
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=RELEASE_LIMITS['title'])]
+    summary: Annotated[str, StringConstraints(strip_whitespace=True, max_length=RELEASE_LIMITS['summary'])] = ''
+    items: list[ReleaseItem] = Field(default_factory=list, max_length=RELEASE_LIMITS['items'])
+    published: bool = Field(strict=True)
+
+    @model_validator(mode='after')
+    def published_notes_say_something(self):
+        if self.published and not (self.items or self.summary):
+            raise ValueError('Add a summary or one change before publishing')
+        return self
+
+
+class ReleaseNoteEntry(Schema):
+    id: ID
+    revision: int
+    version: str
+    title: str
+    summary: str
+    items: list[ReleaseItem]
+    published_at: AwareDatetime | None
+    updated_at: AwareDatetime
+    # The running server is older than this version: only whoever manages releases sees its notes yet.
+    upcoming: bool
+
+
+class ReleaseList(Schema):
+    version: str
+    can_manage: bool
+    releases: list[ReleaseNoteEntry]
+
+
+class FeatureRolloutInput(Schema):
+    expected_revision: int | None = Field(default=None, ge=1)
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=RELEASE_LIMITS['feature_name'])]
+    description: Annotated[str, StringConstraints(strip_whitespace=True,
+                                                  max_length=RELEASE_LIMITS['feature_description'])] = ''
+    stage: RolloutStage
+    # Both apply to the gradual stage only and are kept when the stage changes.
+    percent: int = Field(default=0, ge=0, le=100, strict=True)
+    organisation_ids: list[ID] = Field(default_factory=list, max_length=RELEASE_LIMITS['organisations'])
+
+
+class FeatureRolloutEntry(Schema):
+    id: ID
+    revision: int
+    flag_key: str
+    name: str
+    description: str
+    stage: RolloutStage
+    percent: int
+    organisation_ids: list[ID]
+    # Organisations the rollout reaches now; one of them may still have switched the feature off for itself.
+    reached: int
+    updated_at: AwareDatetime
+
+
+class RolloutOrganisation(Schema):
+    id: ID
+    name: str
+
+
+class FeatureRolloutList(Schema):
+    rollouts: list[FeatureRolloutEntry]
+    organisations: list[RolloutOrganisation]
+
+
+# What a plan can limit, in words. A limit stops growth only: nothing already saved is hidden, changed or removed.
+PLAN_LIMITS = {'people': 'Active people', 'departments': 'Departments'}
+PLAN_FIELD_LIMITS = {'trial_days': 365, 'description': 300, 'price_minor': MAX_DB_INT}
+PlanInterval = Literal['month', 'year']
+SubscriptionStatus = Literal['none', 'trial', 'trial_ended', 'active', 'ended']
+PlanCount = Annotated[int, Field(strict=True, ge=1, le=MAX_DB_INT)]
+PlanMoney = Annotated[int, Field(strict=True, ge=0, le=PLAN_FIELD_LIMITS['price_minor'])]
+
+
+class PlanLimitValues(Schema):
+    """The most of each that a plan allows; null is no limit."""
+    people: PlanCount | None = None
+    departments: PlanCount | None = None
+
+
+class PlanTerms(Schema):
+    """What an organisation agrees to. A subscription keeps its own copy, so a later edit of the plan never changes it.
+    Money is in the currency's smallest unit."""
+    name: Name
+    description: str = Field(default='', max_length=PLAN_FIELD_LIMITS['description'])
+    currency: str = Field(pattern=r'^[A-Z]{3}$')
+    interval: PlanInterval
+    price_minor: PlanMoney
+    person_price_minor: PlanMoney = 0
+    trial_days: int = Field(default=0, strict=True, ge=0, le=PLAN_FIELD_LIMITS['trial_days'])
+    limits: PlanLimitValues = Field(default_factory=PlanLimitValues)
+
+
+class BillingPlanInput(PlanTerms):
+    # Whether organisations can choose it. Those already on it keep it either way.
+    available: bool = Field(strict=True)
+    reason: Reason
+
+
+class BillingPlan(PlanTerms):
+    id: ID
+    revision: int
+    available: bool
+
+
+class BillingPlanList(Schema):
+    plans: list[BillingPlan]
+
+
+class PlanChoiceInput(Schema):
+    """Choose the target plan at the revision that was shown, so nobody agrees to a price they did not see."""
+    trial: bool = Field(strict=True)
+    subscription_revision: int | None = Field(default=None, ge=1)
+    reason: Reason
+
+
+class PlanUsage(Schema):
+    used: int
+    limit: int | None
+
+
+class PlanUsages(Schema):
+    people: PlanUsage
+    departments: PlanUsage
+
+
+class Subscription(Schema):
+    id: ID
+    revision: int
+    plan_id: ID
+    terms: PlanTerms
+    started_on: date
+    trial_ends_on: date | None
+    # The current paid period; both null outside one.
+    period_starts_on: date | None
+    period_ends_on: date | None
+    # The first day without the plan, once its end is set.
+    ends_on: date | None
+
+
+class BillingOverview(Schema):
+    status: SubscriptionStatus
+    subscription: Subscription | None
+    usage: PlanUsages
+    auto_schedule_runs: int
+    trial_available: bool
+    today: date
+    plans: list[BillingPlan]
 
 # Numeric safety limits are combined when a frozen and live revision describe
 # the same obligation.  The direction belongs to the primitive kind, not to
@@ -5826,7 +6078,8 @@ class RotaReviewItem(Schema):
 
 class DutyRelativeDateNotice(Schema):
     """What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory
-    limit without a number, one that the app ends, one with nothing but advice, or a damaged one. It never blocks a rota by itself."""
+    limit without a number, one that the app ends, one with nothing but advice, or a damaged one. Only a damaged one that is `mandatory`
+    stops a rota: it is not submitted, approved or published beside it."""
     rule_id: str
     name: str | None = None
     status: str | None = None
@@ -6803,6 +7056,8 @@ class FillOptionsResult(Schema):
     slot: dict[str, Any]
     source_fingerprint: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
     assignment_stamp: AssignmentStamp | None = None
+    # Replacing somebody on a published duty: who may supervise their trainees if nobody comes (as each candidate's `handover`).
+    handover: dict[str, Any] | None = Field(default=None, exclude_if=lambda value: value is None)
     evaluated_at: datetime
     candidates: list[dict[str, Any]]
     basis: str
@@ -7035,11 +7290,17 @@ class ShiftCopy(Schema):
     reason: Reason
 
 
+# {trainee: supervisor} for whoever comes to a duty by a swap or a move, needed only where several may supervise them. Left
+# out of dumps when empty, so existing command fingerprints and replays are unchanged.
+SwapSupervisors = Annotated[dict[ID, ID], Field(max_length=2, exclude_if=lambda value: not value)]
+
+
 class DraftSwap(Schema):
     workspace_id: ID
     first_assignment_id: ID
     second_assignment_id: ID
     reason: Reason
+    supervisors: SwapSupervisors = Field(default_factory=dict)
 
 
 class DraftMove(Schema):
@@ -7173,8 +7434,20 @@ class ApprovalNote(ApprovalText):
         return self
 
 
+class HandoverSupervisor(Schema):
+    trainee_person_id: ID
+    supervisor_person_id: ID | None
+
+
+class DutyHandover(Schema):
+    """Who leads, and who supervises each trainee of the person who leaves, among those on the duty afterwards."""
+    team_lead_person_id: ID | None = None
+    supervisors: list[HandoverSupervisor] = Field(default_factory=list, max_length=100)
+
+
 class PublicationChangeInput(Decision):
-    kind: Literal['replace', 'absence', 'move', 'cancel', 'add', 'swap']
+    # `supervise`: somebody already on the duty (`supervisor_person_id`) supervises a trainee who stays on it (`person_id`).
+    kind: Literal['replace', 'absence', 'move', 'cancel', 'add', 'swap', 'supervise']
     shift_id: ID
     assignment_id: ID | None = None
     person_id: ID | None = None
@@ -7182,7 +7455,11 @@ class PublicationChangeInput(Decision):
     target_assignment_id: ID | None = None
     # Replace and Add: who supervises the new person, only when they are a trainee on this duty.
     supervisor_person_id: ID | None = None
+    # Swap and Move: who supervises each trainee who comes.
+    supervisors: SwapSupervisors = Field(default_factory=dict)
     absence_reason: str = Field(default='', max_length=500)
+    # Replace: asked for when others depend on the person who leaves. Absence: who supervises, named or left open. Never decided silently.
+    handover: DutyHandover | None = None
 
 
 class PublicationChangeUndo(Decision):
@@ -7239,6 +7516,16 @@ class AbsenceReportSettingsInput(Decision):
 class GapAcknowledgement(Schema):
     cause_id: str
     reason: Reason
+
+
+class WorkspaceArchiveInput(Decision):
+    # Of a published rota: False says it was not worked (a test, for one), so none of its duties counts for anybody.
+    worked: bool = True
+
+
+class WorkspaceWorkedInput(Decision):
+    """Whether an archived published rota was worked."""
+    worked: bool
 
 
 class WorkspaceSubmitInput(Decision):
@@ -8153,6 +8440,8 @@ class EventInput(Schema):
 class EventOccurrenceEdit(Schema):
     value: EventInput
     reason: Reason
+    # False: the date follows its event again (an Undo of its first own change).
+    overridden: bool = True
 
 
 class EventRSVP(Schema):
@@ -8193,6 +8482,8 @@ class EventOccurrenceRow(Schema):
     data: dict[str, Any]
     overridden: bool
     cancelled: bool
+    # The place in words: staff hold no list of locations.
+    location_name: str | None = None
     event_type: dict[str, Any] | None = None
     audience_summary: str = ''
     counts: EventCounts | None = None
@@ -8320,6 +8611,8 @@ class SeriesOverlapPreview(Schema):
     # Clock-change fields appear only when set, so older clients keep the original preview contract.
     unresolved_times: list[SeriesTimeIssue] = Field(default_factory=list, exclude_if=lambda value: not value)
     invalid_duration_dates: list[date] = Field(default_factory=list, exclude_if=lambda value: not value)
+    # Why each of those dates does not fit: the length it has, the limit and the duty type that sets it.
+    invalid_duration_reasons: dict[str, str] = Field(default_factory=dict, exclude_if=lambda value: not value)
     conflict_check_incomplete: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
@@ -8343,6 +8636,8 @@ class SeriesOverlapPreviewItem(Schema):
     # Clock-change fields appear only when set, so older clients keep the original preview contract.
     unresolved_times: list[SeriesTimeIssue] = Field(default_factory=list, exclude_if=lambda value: not value)
     invalid_duration_dates: list[date] = Field(default_factory=list, exclude_if=lambda value: not value)
+    # Why each of those dates does not fit: the length it has, the limit and the duty type that sets it.
+    invalid_duration_reasons: dict[str, str] = Field(default_factory=dict, exclude_if=lambda value: not value)
     conflict_check_incomplete: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
@@ -10916,6 +11211,8 @@ class SettingsHistoryEntry(Schema):
     # A shared setting saved from another department of the organisation: its name.
     department: str | None = None
     undo: SettingsUndo | None = None
+    # Its page has a restore, but the version this save made was not found: nothing is offered instead of a neighbour.
+    no_restore: bool = False
 
 
 # Where the next page goes on: the next save of each table it reads, '.' between them.
@@ -11745,6 +12042,11 @@ class PersonContactInput(Schema):
     reason: Reason
 
 
+class ContactDialPart(Schema):
+    value: str
+    dial_target: str | None = None
+
+
 class VisibleContact(Schema):
     id: ID | None = None
     revision: int | None = None
@@ -11755,6 +12057,8 @@ class VisibleContact(Schema):
     sort_order: int
     value: str
     dial_target: str | None = None
+    dial_parts: list[ContactDialPart] | None = Field(default=None, exclude_if=lambda value: value is None,
+        description='Several extensions in one value, each with its own target; absent otherwise.')
     can_edit: bool
     legacy_field: str | None = None
 
@@ -13951,10 +14255,11 @@ TEAM_PROBLEM_WORDS = {
     'unpaired': 'Unpaired',
     'over': '{n} · limit {limit}',
 }
-# What a session says instead of its coverage while someone on it is double-booked or absent: the List and every file.
 # Someone who cannot come, beside their name: every screen and file.
 ABSENT_WORD = 'absent'
-SESSION_STATE_LABELS = {'double_booked': 'Double-booked', 'absent': 'Absent · needs cover'}
+# What a session says instead of its coverage: someone on it is double-booked or absent, or a rule other than cover is broken.
+# `needs_cover`: a colleague is absent, in a file about one person.
+SESSION_STATE_LABELS = {'double_booked': 'Double-booked', 'absent': 'Absent · needs cover', 'needs_cover': 'Needs cover', 'must': 'Must fix'}
 
 
 FINDING_MESSAGES = {
@@ -14350,6 +14655,7 @@ class ScheduleWindow(ReadProjection):
 SCHEDULE_EXPORT_PATH = "/api/schedule/export"
 SCHEDULE_EXPORT_MAX_SHIFTS = 2000
 SCHEDULE_EXPORT_MAX_ROWS = 25_000
+SCHEDULE_EXPORT_FILTERED_MAX = 300
 FAIRNESS_SESSIONS_LIMIT = 500  # Sessions listed behind one fairness number.
 ScheduleExportGrouping = Literal["day", "person", "service"]
 
@@ -14381,6 +14687,8 @@ class ScheduleExportInput(Schema):
     shift_ids: list[ID] = Field(default_factory=list, max_length=SCHEDULE_EXPORT_MAX_SHIFTS)
     person_id: ID | None = None
     include_findings: bool = False
+    # What the client's view leaves out, already in words ("Clinic A · 12 of 40 sessions"): the file's name says that something is, and Excel has the words.
+    filtered: str = Field(default="", max_length=SCHEDULE_EXPORT_FILTERED_MAX)
 
     @model_validator(mode="after")
     def download_scope(self):
@@ -14606,6 +14914,14 @@ class SwapRequestDuty(ReadProjection):
     publication_sequence: int | None = None
 
 
+class SwapSupervision(ReadProjection):
+    """Who comes to a duty as a trainee by a prepared swap, and who supervises them there."""
+    person_id: str
+    person: str
+    supervisor_person_id: str
+    supervisor: str
+
+
 class SwapRequestItem(RequestListItem):
     source: Literal['swap']
     type: Literal['swap']
@@ -14639,6 +14955,7 @@ class SwapRequestItem(RequestListItem):
     no_eligible_recipients_reason: str | None = None
     delivery_status: str | None = None
     viewer_turnaround: DutyTurnaround | None = None
+    supervision: list[SwapSupervision] = Field(default_factory=list)
 
 
 class SchedulingFactRequestItem(SchedulingFactApproval):

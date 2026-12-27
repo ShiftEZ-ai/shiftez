@@ -422,7 +422,7 @@ export function dateList(label:string,initial:string[]=[],options:{hint?:string;
     // The placeholder shows the formats; the result line says what will be used, and that it replaces the list (X-12).
     panel.append(el('div',{class:'dt-pop-label'},label),area,result,
       el('div',{class:'actions'},button('Cancel',()=>{close();paste.focus();},'ghost small'),use));
-    setTimeout(()=>{area.focus();area.select();},0);},{label:'Paste dates'}),'ghost small',{'aria-haspopup':'dialog'});
+    setTimeout(()=>{area.focus();area.select();},0);},{label:'Paste dates',edits:true}),'ghost small',{'aria-haspopup':'dialog'});
   paste.prepend(icon('clipboard'));
   list.addEventListener('paste',e=>{const r=parseDates(e.clipboardData?.getData('text')||'');if(!r.days.length)return;e.preventDefault();
     set([...days,...r.days]);notify(`${r.days.length} date${r.days.length===1?'':'s'} added${r.bad.length?`; ${r.bad.length} could not be read`:''}.`,r.bad.length?'warning':'success');});

@@ -1,7 +1,7 @@
 /** The new Schedule beside today's: the page (app.ts schedulePage) keeps its loading, checks, permissions and commands;
  *  this gives it the tabs and settings of its views and the look its grids are drawn in. Loaded only while
  *  `workbenchOn('schedule')`, so today's page stays as fast as it is. */
-import {el,plural} from './dom.js';
+import {nameByShown,el,plural} from './dom.js';
 import {onSessionReset} from './api.js';
 import {collapsed,weekView,type GridLook} from './planner_week.js';
 import {benchView,choosePlace,peopleBench} from './wb_bench.js';
@@ -28,15 +28,23 @@ type Board={view:ScheduleView;dims:Dims;/** How many people are away on each day
 let page:PageView|null=null,opening:Promise<PageView>|null=null,session=0;
 onSessionReset(()=>{page=opening=null;session++;});
 export const openPage=()=>page;
+/** The page's own view, kept for the visit; `settled`: from here on its changes draw. Made out of reach of the draw that
+ *  opens it: what the listener can see stays in memory as long as the view does. */
+function firstView(store:ReturnType<typeof scheduleStore>,state:PageState,redraw:()=>void){let settling=true;
+  return {mine:new PageView(store,state,()=>{if(!settling)redraw();}),settled:()=>{settling=false;}};}
 /** The open view, read once a visit: the address (`asked`) names it, or what was left open, or a default. */
 export async function openSchedule(o:{planner:boolean;asked:string;state:PageState;redraw:()=>void;/** What the address shows beside the view; `layout`: its own layout and period too. */address:(layout:boolean)=>void;
   /** This draw has the open view, with what its address asks for. */visited:boolean;/** The address names what must be seen (PageView.settle). `session`: one session, shown in the link's own layout. */link:{reveal:boolean;session:boolean}|null}):Promise<PageView>{
   if(page&&o.visited){page.settle();return page;}
   const later=!!opening;
-  opening??=(async()=>{const store=scheduleStore({planner:o.planner,asked:o.asked}),mine=new PageView(store,o.state,o.redraw),its=session;
+  opening??=(async()=>{const store=scheduleStore({planner:o.planner,asked:o.asked}),its=session;
     await store.ready;
+    // Loading saved views may change the open view. Attach the redraw listener only after that initial state is ready,
+    // so the first settlement is folded into this render instead of starting an unguarded second render.
+    const {mine,settled}=firstView(store,o.state,o.redraw);
     // A default opens as it was saved; without one, a link's own period and layout are shown.
     mine.settle(true,()=>o.address(!!o.link?.session||!(o.asked||store.isDefault('personal')||store.isDefault('department'))),o.link);
+    settled();
     if(its===session)page=mine;return mine;})().catch(e=>{opening=null;throw e;});
   const it=await opening;
   // A newer draw waited for the one that opened the view; what its own address asks for comes on top of what that chose.
@@ -61,10 +69,10 @@ const gridLook=(b:Board|null):GridLook=>{
     rows:(x,y)=>{if(!b?.view.sort.length)return 0;
       // A row stands where its first session would by the same sort: its worst, its emptiest, its earliest.
       const first=(l:Row[])=>l.reduce((a,s)=>b.dims.compare(s,a)<0?s:a);return b.dims.compare(first(x),first(y));},
-    person:(chip,p,s)=>{const form=b?.view.rankMark;if(!b||!form||form==='none')return;const key=b.dims.keys('rank',s,p)[0];if(!key)return;
+    person:(chip,p,s)=>{const form=b?.view.rankMark,key=b&&form&&form!=='none'?b.dims.keys('rank',s,p)[0]:'',said=chip.getAttribute('aria-label')||'';if(!b||!key){nameByShown(chip,said);return;}
       const name=b.dims.name('rank',key),icon=form==='icon'?b.dims.icon('rank',key):null;
       chip.prepend(el('span',{class:'wg-rank'+(icon?' duty-'+b.dims.hue('rank',key):''),'aria-hidden':'true'},icon?wbIcon(icon,12):name.slice(0,1)));
-      chip.setAttribute('aria-label',`${chip.getAttribute('aria-label')}, ${name}`);},
+      nameByShown(chip,`${said}, ${name}`);},
     columns:(grid,heads,n)=>{const most=Math.max(...n);if(n.length<2||n.length>7||b?.view.size.column||!n.some(x=>x<most*QUIET_DAY))return;
       heads.forEach((h,i)=>h.classList.toggle('wg-slim',n[i]<most*QUIET_DAY));
       grid.style.setProperty('--wg-days',n.map(x=>x<most*QUIET_DAY?'minmax(96px,.5fr)':'minmax(var(--wk-col),1fr)').join(' '));},
@@ -160,13 +168,13 @@ export function keptSessions<T>(b:Board,list:T[]):T[]{
   return (list as Row[]).filter(s=>(!quick.status.length||(v.statusMatch==='all'?v.status.every(k=>b.dims.keepsStatus(s,k)):v.status.some(k=>b.dims.keepsStatus(s,k))))
     &&(by==='none'||!v.hiddenGroups.length||b.dims.sessionKeys(by,s).some(k=>!v.hiddenGroups.includes(k)))) as T[];
 }
-/** The quick filters and groups a published sheet may name: nothing in them says something of a person. */
-const OPENLY:readonly string[]=['open','staffed','locked'],PRIVATE:readonly string[]=['tag','team','person','status'];
+/** The one quick filter no sheet names (it says that somebody on it is on leave), and the groups named by their kind alone. */
+const UNSAID='away',PRIVATE:readonly string[]=['tag','team','person','status'];
 /** What `keptSessions` leaves out, as an export names it. `said`: the quick filters the page's own filter names. A hidden
  *  rank counts with nobody on duty in it too: its people are missing all the same. */
 export function keptNames(b:Board,list:readonly unknown[],said:readonly string[]):FilterName[]{
   const v=b.view,by=v.group,keys=v.status.filter(k=>!said.includes(k)),quick=keys.map(k=>STATUS_FILTERS.find(x=>x.key===k)!.name).join(v.statusMatch==='all'?' and ':' or '),out:FilterName[]=[];
-  if(quick)out.push(keys.every(k=>OPENLY.includes(k))?{text:quick,full:`Quick filter: ${quick}`}:{text:'by status',full:'by status'});
+  if(quick)out.push(keys.includes(UNSAID)?{text:'by status',full:'by status'}:{text:quick,full:`Quick filter: ${quick}`});
   if(by==='none'||!v.hiddenGroups.length)return out;
   const dim=wbDim(by),there=dim.person?null:new Set((list as Row[]).flatMap(s=>b.dims.sessionKeys(by,s))),hidden=v.hiddenGroups.filter(k=>!there||there.has(k)),text=`${plural(hidden.length,'group')} hidden`;
   if(hidden.length)out.push({text,full:PRIVATE.includes(by)?`${dim.label}: ${text}`:`${dim.label}: without ${hidden.map(k=>b.dims.name(by,k)).join(', ')}`});

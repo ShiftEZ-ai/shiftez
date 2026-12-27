@@ -4,7 +4,7 @@ from datetime import date, timedelta
 from random import Random
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import models as m, snapshots
 from apps.api.db import transaction
@@ -16,6 +16,7 @@ from packages.domain.time import aware
 from tests.test_schedule_window import _big_month
 from tests.test_series_overlap_api import absence, candidate, reviewed
 from tests.test_series_reconciliation import materialise
+from . import once_a_minute
 
 
 @pytest.fixture
@@ -49,7 +50,7 @@ def ordinary_calendar_month(h, monkeypatch):
         if statement.lstrip().upper().startswith('SELECT'):
             statements.append(statement)
 
-    event.listen(h.app.state.engine, 'before_cursor_execute', queried)
+    once_a_minute.listen(h.app.state.engine, queried)
     try:
         for _ in range(3):
             before = len(statements)
@@ -59,7 +60,7 @@ def ordinary_calendar_month(h, monkeypatch):
             queries.append(len(statements) - before)
             assert response.status_code == 200, response.text
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', queried)
+        once_a_minute.remove(h.app.state.engine, queried)
     body = response.json()
     assert len(body['people']) == 150 and len(body['sessions']) == 496
     assert any(row.get('double_booking_conflicts') for row in body['sessions'])

@@ -25,6 +25,7 @@ from tests.unit_seed import (
     fast_workspace,
     restore_scenario,
 )
+from . import once_a_minute
 
 
 @pytest.fixture(scope='module')
@@ -329,10 +330,10 @@ def _projected_event(h):
 
 
 @pytest.mark.parametrize('instant,start,end', [
-    ('2027-03-14T05:30:00+00:00', '02:30', '03:30'),  # Missing start
-    ('2026-11-01T04:30:00+00:00', '00:15', '01:30'),  # Ambiguous end
+    ('2027-03-14T05:30:00+00:00', '02:30', '03:30'),
+    ('2026-11-01T04:30:00+00:00', '00:15', '01:30'),
 ])
-def test_clock_change_only_blocks_the_affected_snapshot(backend, monkeypatch, instant, start, end):
+def test_a_snapshot_that_fails_blocks_only_its_own_draft(backend, monkeypatch, instant, start, end):
     from apps.api.services.read_projection_warming import warm_one
     from tests.test_event_horizon import horizon
     from tests.test_events import event as create_event, event_type, repeat
@@ -360,7 +361,16 @@ def test_clock_change_only_blocks_the_affected_snapshot(backend, monkeypatch, in
     h.clients.pop('coordinator').close()
     freeze_clock(monkeypatch, transition)
     client = h.client('coordinator')
-    with pytest.raises(ValueError, match='Ambiguous or nonexistent local wall time'):
+    # The clock change itself no longer stops a draft; make this one fail for the readers around it.
+    from apps.api.services import events
+    assert any(fact.get('event_occurrence_id') for fact in h.snapshot(affected)['scheduling_facts'])
+    project = events.window_times
+    def failing(value, timezone, horizon, *args, starts_on=None):
+        if starts_on is not None and starts_on <= transition.date() < horizon:
+            raise ValueError('Synthetic projection failure')
+        return project(value, timezone, horizon, *args, starts_on=starts_on)
+    monkeypatch.setattr(events, 'window_times', failing)
+    with pytest.raises(ValueError, match='Synthetic projection failure'):
         h.snapshot(affected)
     valid = h.snapshot(other)
     assert any(fact.get('event_occurrence_id') for fact in valid['scheduling_facts'])
@@ -591,7 +601,7 @@ def test_warm_review_collections_batch_baseline_settings(backend, monkeypatch):
                 reads.append(statement)
 
     monkeypatch.setattr(snapshots, '_domain_snapshot', count_build)
-    event.listen(engine, 'before_cursor_execute', count_settings)
+    once_a_minute.listen(engine, count_settings)
     try:
         for path in ('/api/workspaces', '/api/home/rotas?start=2026-10-01&end=2026-11-01', '/api/home'):
             reads.clear()
@@ -607,7 +617,7 @@ def test_warm_review_collections_batch_baseline_settings(backend, monkeypatch):
                 assert {w['id'] for w in body['workspaces']} == ids
                 assert all(w['health']['fresh'] and not w['outdated'] for w in body['workspaces'])
     finally:
-        event.remove(engine, 'before_cursor_execute', count_settings)
+        once_a_minute.remove(engine, count_settings)
 
 
 def _warm_and_check_summary(engine, monkeypatch, wid, expected):
@@ -1500,7 +1510,8 @@ def test_home_reads_use_worker_fingerprints_without_building_snapshots(backend, 
             guard.setattr(planning, 'evaluate', forbidden)
             guard.setattr(service, 'domain_snapshot', forbidden)
             guard.setattr(service, 'evaluate', forbidden)
-            guard.setattr(main, 'evaluate', forbidden)
+            from apps.api.services import published_coverage
+            guard.setattr(published_coverage, 'evaluate', forbidden)
             return [item['rota_id'] for item in h.get('approver', '/api/home')['attention'] if item['key'] == 'reviews']
 
     # A cold Home read reaches the same verdict as the workspace list and detail.
@@ -1617,11 +1628,11 @@ def test_department_amendment_reads_its_shift_links_once(backend):
         if 'FROM shift_services' in sql and 'UNION ALL' in sql:
             links.append(sql)
 
-    event.listen(engine, 'before_cursor_execute', count_links)
+    once_a_minute.listen(engine, count_links)
     try:
         detail = h.detail(amendment)
     finally:
-        event.remove(engine, 'before_cursor_execute', count_links)
+        once_a_minute.remove(engine, count_links)
 
     assert len(detail['shifts']) >= 500
     [change] = detail['change_diff']['sessions']

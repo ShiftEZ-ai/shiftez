@@ -208,7 +208,8 @@ DUTY = '.wk-grid button.pchip'
 
 @contextmanager
 def late_cover(browser, live_server, h, pointer):
-    """The published week with its cover still being read: `draw()` lets the answer in, which draws the week again."""
+    """The published week with its cover still being read: `draw()` lets the answer in, which draws the week again. The
+    answer has news: one that only repeats the check stored at publication leaves the week as it is."""
     people = h.seed['people'][:2]
     w = h.workspace('Published week', '2026-10-11', '2026-10-18')
     for day in range(11, 15):
@@ -229,6 +230,10 @@ def late_cover(browser, live_server, h, pointer):
 
             def draw():
                 with page.expect_response(COVERAGE) as reply:
+                    while held[COVERAGE]:
+                        route = held[COVERAGE].pop()
+                        response = route_fetch(route)
+                        route.fulfill(response=response, json={**response.json(), 'rules_note': 'Synthetic note.'})
                     held.release(COVERAGE)
                 reply.value.finished()
                 reads_settled(page)

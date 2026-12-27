@@ -8,26 +8,27 @@
  *  the view's table (a view without one is drawn as the List). Always in the light theme. */
 import {el,badge,button,withIcon,select,check,field,notify,showDialog,popover,menu as openMenu,menuSource,opens,refreshMenu,download,fileName,icon,iconButton,multiPick,phoneQuery,plural,dayRange,formatDay,readFailed,WEEKDAYS,legend,emptyLine,departmentDateTime} from './dom.js';
 import {rotaVisit} from './rota_visit.js';
-import {csvText} from './csv_text.js';
-export {csvCell,csvText} from './csv_text.js';
 import type {QuotaRow} from './quotas.js';
 import type {Row} from './types.js';
 import {pageAssets,pageFile} from './page_file.js';
 import {pageData,pageHolds,pageNames,type PageData,type PagePart,type PageSource} from './page_data.js';
 import {ApiError,downloadBlob,onSessionReset,sessionChanged,type BinaryDownloadOptions,type BinaryDownloadResult} from './api.js';
 import {dateRange,dateValue,lastIncludedDate} from './date_picker.js';
-import {orderRows,segment} from './view_settings.js';
+import {orderRows} from './view_settings.js';
+import {segment} from './segment.js';
 import {render} from './feedback_capture.js';
 import {zipStore} from './zip.js';
 import {savedViewItems,builtinViewItems,fetchViewList,type SavedView} from './table_view.js';
-import {PRINT_PAGE_PARTS,PLANNER_TIME_AXES,PRINT_COLOUR_LABELS,PRINT_COVERAGE_KEYS,PRINT_TEAM_KEYS,PRINT_DIMENSIONS,PRINT_IMAGE_DPI,PRINT_MIN_SCALE_DEFAULT,PRINT_MIN_SCALE_LIMITS,PRINT_SETS_LIMIT,PRINT_SORT_LABELS,SCHEDULE_EXPORT_MAX_ROWS,SCHEDULE_EXPORT_MAX_SHIFTS,SCHEDULE_EXPORT_PATH,type PrintSettings,type PublishedScheduleSource,type ScheduleExportDraft,type ScheduleExportInput,type ScheduleExportPublished,type ScheduleExportRange,type TableViewDefinition,type TableViewDefaults} from './generated.js';
+import {PRINT_PAGE_PARTS,PLANNER_TIME_AXES,PRINT_COLOUR_LABELS,PRINT_COVERAGE_KEYS,PRINT_TEAM_KEYS,PRINT_DIMENSIONS,PRINT_IMAGE_DPI,PRINT_MIN_SCALE_DEFAULT,PRINT_MIN_SCALE_LIMITS,PRINT_SETS_LIMIT,PRINT_SORT_LABELS,SCHEDULE_EXPORT_FILTERED_MAX,SCHEDULE_EXPORT_MAX_ROWS,SCHEDULE_EXPORT_MAX_SHIFTS,SCHEDULE_EXPORT_PATH,type PrintSettings,type ScheduleExportDraft,type ScheduleExportInput,type ScheduleExportPublished,type ScheduleExportRange,type TableViewDefinition,type TableViewDefaults} from './generated.js';
 import {pagePartsOf,type PageChoice,BUILT_INS,INCLUDES,normalise,samePrint,samePreset,applyPreset,startingPreset,session,openingPrint,dpiOf,PRINT_KEY,type Print,type Include} from './print_presets.js';
 import {TERMS} from './terms.js';
 import {renderSchedulePrint,type PrintData} from './schedule_print.js';
 import {elapsed,observeSize} from './loading.js';
 import {HOUR_BAR_DAYS,LAYOUTS,axesFit,axisName,buildLayout,changeLayout,chosenFields,csvForm,fieldName,fieldsOf,flagsOf,isPersonDim,isTimeAxis,layoutRows,layoutTitle,leftOut,sameLayout,sheetFacts,usefulFields,type FieldKey,type Layout,type LayoutModel} from './export_layout.js';
 import {DRAFT,drain,drawLayout,evenColumns,headingWidth,htmlFile,lettersFit,longCodes,markWords,masthead,onlyShown,runningHead,settleBars,standing,usedCss,webPage} from './export_render.js';
-import {filteredLine,filteredWords,type LeftOut} from './export_filtered.js';
+import {filteredLine,filteredSessions,filteredWords,type LeftOut} from './export_filtered.js';
+import {csvText} from './export_data.js';
+export {publishedExportSource,awayMap,csvText,csvCell} from './export_data.js';
 
 export interface ExportSource{
   /** The view's name ("Week", or a saved view's name), the period on screen and the department. */
@@ -137,6 +138,8 @@ export interface ServerExportRota{
   /** Exclusive end day of the rota (YYYY-MM-DD): ends_on for drafts, in_force_until for publications. */
   ends_on:string;
   draft:boolean;
+  /** Page state used only for the export dialog status line, never sent in the API source object. */
+  archived?:boolean;
 }
 export interface ServerExportContext{
   rota:ServerExportRota|null;
@@ -145,9 +148,15 @@ export interface ServerExportContext{
   myPersonId:string|null;
   filteredPersonId?:string|null;
   filteredPersonName?:string;
-  shownShifts:readonly ServerExportShiftRef[];
-  myShownShifts:readonly ServerExportShiftRef[];
+  /** What the page shows; none where nobody can tell (yet), and "Shown here" is not offered then. */
+  shownShifts?:readonly ServerExportShiftRef[];
+  myShownShifts?:readonly ServerExportShiftRef[];
+  /** The filters of the view by name, as every file has them (LeftOut), and all sessions of its days before them. */
+  filters?:readonly string[];
+  allShifts?:readonly ServerExportShiftRef[];
+  /** The days of the screen the view hides (its weekdays). */hiddenDays?:readonly string[];
   screenDays:[string,string];
+  /** For a page still being drawn: the same, with what it shows, once it is. */drawn?:()=>Promise<ServerExportContext|null>;
   download?:(path:string,options?:BinaryDownloadOptions)=>Promise<BinaryDownloadResult>;
 }
 export interface ServerExportRequestOptions{
@@ -164,6 +173,9 @@ export interface ServerExportRequestOptions{
   shownShifts?:readonly (string|ServerExportShiftRef)[];
   myShownShifts?:readonly (string|ServerExportShiftRef)[];
   includeFindings?:boolean;
+  filters?:readonly string[];
+  allShifts?:readonly ServerExportShiftRef[];
+  hiddenDays?:readonly string[];
 }
 export const CSV_ROWS:[CsvRows,string][]=[['list','As in the list'],['day','By day'],['person','By person'],['service','By service']];
 export const WORKBOOK_SHEETS:[string,string][]=[
@@ -171,10 +183,6 @@ export const WORKBOOK_SHEETS:[string,string][]=[
 ];
 const GROUPING_LABELS:Record<ScheduleExportGrouping,string>={day:'By day',person:'By person',service:'By service'};
 const shiftIsoDay=(day:string,delta:number)=>new Date(Date.parse(day+'T12:00:00Z')+delta*864e5).toISOString().slice(0,10);
-/** Convert a generated PublishedScheduleSource (carrying `sequence` and `in_force_until`) into the export source contract. */
-export function publishedExportSource(src:Pick<PublishedScheduleSource,'id'|'sequence'|'in_force_until'>,current=true):ScheduleExportPublished{
-  return {kind:'published',id:src.id,sequence:src.sequence,current,in_force_until:src.in_force_until};
-}
 /** True when the chosen format + CSV row grouping uses POST /api/schedule/export rather than client-side list export. */
 export const isServerScheduleExport=(format:ExportFormat,csvRows:CsvRows):boolean=>format==='xlsx'||(format==='csv'&&csvRows!=='list');
 /** Build the exact POST /api/schedule/export JSON body: omits `grouping` for .xlsx, preserves `sequence` on published
@@ -187,7 +195,7 @@ export function buildScheduleExportRequest(opts:ServerExportRequestOptions):Sche
   let range:ScheduleExportRange|undefined;
   if(opts.rangeMode==='dates'&&opts.customDates){
     range={start:opts.customDates[0],end:shiftIsoDay(opts.customDates[1],1)};
-  }else if(opts.rangeMode==='view'&&opts.screenDays){
+  }else if((opts.rangeMode==='view'||opts.what==='shown')&&opts.screenDays){
     const rawStart=opts.screenDays[0],rawEnd=shiftIsoDay(opts.screenDays[1],1);
     if(rawStart<opts.rota.ends_on&&rawEnd>opts.rota.starts_on){
       const start=rawStart<opts.rota.starts_on?opts.rota.starts_on:rawStart;
@@ -196,6 +204,11 @@ export function buildScheduleExportRequest(opts:ServerExportRequestOptions):Sche
     }else{
       range={start:rawStart,end:rawEnd};
     }
+  }
+  // What is shown is of the days shown: longer dates would name days the file has nothing of.
+  if(opts.what==='shown'&&opts.rangeMode==='dates'&&range&&opts.screenDays){
+    const start=range.start>opts.screenDays[0]?range.start:opts.screenDays[0],last=shiftIsoDay(opts.screenDays[1],1),end=range.end<last?range.end:last;
+    if(start<end)range={start,end};
   }
   if(range)body.range=range;
   if(!opts.teamRead){
@@ -206,19 +219,18 @@ export function buildScheduleExportRequest(opts:ServerExportRequestOptions):Sche
     body.person_id=opts.filteredPersonId;
   }
   if(opts.what==='shown'){
-    const raw=opts.teamRead?(opts.shownShifts||[]):(opts.myShownShifts||[]);
-    const ids:string[]=[],seen=new Set<string>();
-    for(const item of raw){
-      const ref:ServerExportShiftRef=typeof item==='string'?{id:item}:item;
-      if(!ref.id||seen.has(ref.id))continue;
-      if(range&&ref.day){
-        const endDay=ref.endDay||ref.day;
-        if(endDay<range.start||ref.day>=range.end)continue;
+    const inRange=(raw:readonly (string|ServerExportShiftRef)[]):string[]=>{
+      const seen=new Set<string>();
+      for(const item of raw){
+        const ref:ServerExportShiftRef=typeof item==='string'?{id:item}:item;
+        if(ref.id&&!(range&&ref.day&&((ref.endDay||ref.day)<range.start||ref.day>=range.end)))seen.add(ref.id);
       }
-      seen.add(ref.id);ids.push(ref.id);
-    }
-    body.shift_ids=ids;
-  }
+      return [...seen];};
+    const ids=body.shift_ids=inRange(opts.teamRead?(opts.shownShifts||[]):(opts.myShownShifts||[]));
+    const filtered=filteredSessions(opts.filters||[],ids.length,new Set([...ids,...inRange(opts.allShifts||[])]).size,opts.teamRead&&!!opts.filteredPersonId,
+      (opts.hiddenDays||[]).filter(d=>d>=(range?.start||opts.rota.starts_on)&&d<(range?.end||opts.rota.ends_on)));
+    if(filtered)body.filtered=filtered.slice(0,SCHEDULE_EXPORT_FILTERED_MAX);
+  }else if(opts.teamRead&&body.person_id)body.filtered='Only my duties';
   return body;
 }
 function retryAfterSeconds(details:unknown,nowMs:number):number|null{
@@ -685,19 +697,19 @@ export function dayRanges(days:readonly string[],capacity:number,weekStart=0):st
   return out;
 }
 /** The zoom a page's content is drawn at, enforcing the readability floor in Fit on one page mode. */
-function zoomOf(copy:HTMLElement,s:Print,box:ReturnType<typeof pageBox>,host:HTMLElement,room:number,floor:number):{zoom:number;hitFloor:boolean}{
+function zoomOf(copy:HTMLElement,s:Print,box:ReturnType<typeof pageBox>,host:HTMLElement,room:number,floor:number,
+  drawn:(zoom:number)=>HTMLElement):{zoom:number;hitFloor:boolean}{
   if(s.scale==='custom')return {zoom:s.scale_percent!/100,hitFloor:false};
   const t=TEXT[s.text_size];
   if(s.scale==='actual')return {zoom:t,hitFloor:false};
   // Each layout is of a fresh copy: measuring fixes a copy's columns at that width.
   // Zoomed text and borders round differently from zoom=1, so Fit width settles at the actual drawn zoom.
-  const at=(width:number,zoom=1)=>measure(copy.cloneNode(true) as HTMLElement,width,host,zoom).copy;
-  const fitW=(from:number)=>fitZoom(from,box.width,k=>at(box.width/k,k).scrollWidth*k,6);
+  const fitW=(from:number)=>fitZoom(from,box.width,k=>drawn(k).scrollWidth*k,6);
   const start=s.scale==='fit_page'?Math.max(t,floor):t;
   const z=fitW(start);
   if(s.scale!=='fit_page')return {zoom:z,hitFloor:false};
   if(room<=0)return {zoom:floor,hitFloor:true};
-  const h=fitZoom(z,room,k=>at(box.width/k,k).getBoundingClientRect().height);
+  const h=fitZoom(z,room,k=>drawn(k).getBoundingClientRect().height);
   const raw=h<z?fitW(h):h;
   if(raw<floor-1e-6)return {zoom:floor,hitFloor:true};
   return {zoom:Math.max(floor,raw),hitFloor:false};
@@ -722,6 +734,9 @@ export interface PagesOptions{
   minScale?:number|null;
   weekStart?:number;
   stop?:()=>boolean;
+  /** Told once page 1 is laid out: the document, which the others join when all are laid out. Only then do pages say
+   *  their number and how many they are. */
+  first?:(doc:HTMLElement)=>void;
 }
 export interface PagesResult{
   doc:HTMLElement;
@@ -911,7 +926,7 @@ function offscreen(cls:string,own:boolean):{host:HTMLElement;done:()=>void}{
 function numberPages(sheets:{page:HTMLElement;right:HTMLElement}[],s:Print){const n=sheets.length;
   sheets.forEach(({page,right},i)=>{if(s.include.includes('page_numbers'))right.append(el('span',{class:'export-page-num'},`Page ${i+1} of ${n}`));
     if(s.format==='png'&&n>1)page.append(el('p',{class:'export-alone'},`Page ${i+1} of ${n}${i<n-1?' · more on the next page':''}`));});}
-function* layoutSlice(slice:PreparedSlice,sliceCount:number,s:Print,box:ReturnType<typeof pageBox>,host:HTMLElement,printed:string,floor:number,doc:HTMLElement,
+function* layoutSlice(slice:PreparedSlice,sliceCount:number,s:Print,box:ReturnType<typeof pageBox>,host:HTMLElement,printed:string,floor:number,put:(page:HTMLElement)=>void,
   sheets:{page:HTMLElement;foot:HTMLElement;right:HTMLElement}[],owners:number[]):Generator<void,{clipped:boolean;tall:number;over:number;floorLimited:boolean}>{
   const {src,copy,legends,dropDutyTypes,period,subtitle}=slice;
   const inc=(k:Print['include'][number])=>s.include.includes(k);
@@ -951,7 +966,10 @@ function* layoutSlice(slice:PreparedSlice,sliceCount:number,s:Print,box:ReturnTy
   if(z)for(const even of slice.heading?[true,false]:[false]){
     const own=copy.cloneNode(true) as HTMLElement;if(even)evenColumns(own.querySelector('table')!,box.width/z,slice.heading!);yield;
     m=yield* measureTable(own,box.width/z,host,z,later,s.repeat_headers,rows-headH,slice.widths);yield;if(!wide(m,z))break;}
-  if(!m||wide(m,z)){({zoom:z,hitFloor}=zoomOf(copy,s,box,host,rows-headH,floor));yield;m=measure(src.layout?copy.cloneNode(true) as HTMLElement:copy,box.width/z,host,z,later,s.repeat_headers,rows-headH);}
+  if(!m||wide(m,z)){
+    // The zoom it settles on was tried on a copy of its own as a rule: that is the one measured, not laid out again.
+    let tried=0,last:Measured|null=null;const at=(k:number)=>measure(copy.cloneNode(true) as HTMLElement,box.width/k,host,k,later,s.repeat_headers,rows-headH);
+    ({zoom:z,hitFloor}=zoomOf(copy,s,box,host,rows-headH,floor,k=>{last=at(tried=k);return last.copy;}));yield;m=last&&tried===z?last:at(z);}
   const clipped=wide(m,z);yield;
   let foot=footH;  // the footer the last plan left room for
   const plansOf=(m:Measured):Plan[]=>{
@@ -993,13 +1011,13 @@ function* layoutSlice(slice:PreparedSlice,sliceCount:number,s:Print,box:ReturnTy
   }
   const tall=continuedRows(plans);
   for(const [i,p] of plans.entries()){
-    if(i%4===0)yield;
+    yield;
     const last=i===plans.length-1,body=el('div',{class:'export-body'},m.container?pageCopy(m,p,last,s.repeat_headers):m.copy.cloneNode(true));
     body.style.setProperty('width',box.width/z+'px');body.style.setProperty('zoom',String(z));
     const keyEl=inc('key')&&shown.length?pageKey(shown,body,dropDutyTypes):null;
     const {foot:footer,right}=makeFooter(keyEl,sampleMeta);
     const page=el('section',{class:'export-page export-sheet'+(src.draft?' draft':'')},(i?run:head)?.cloneNode(true)||'',body,last&&sign?sign.cloneNode(true):'',footer);
-    sheets.push({page,foot:footer,right});owners.push(slice.owner);doc.append(page);
+    sheets.push({page,foot:footer,right});owners.push(slice.owner);put(page);
   }
   const floorLimited=s.scale==='fit_page'&&(sliceCount>1||(plans.length>1&&(hitFloor||s.page_break==='none')));
   return {clipped,tall,over:m.over,floorLimited};
@@ -1032,7 +1050,7 @@ export function pagesOf(sources:ExportSource[],s:Print,opts?:PagesOptions):Pages
     sources.forEach((src,owner)=>{
       const slices=drain(prepareSlices(src,owner,s,box,host,floor,ws));
       for(const slice of slices){
-        const r=drain(layoutSlice(slice,slices.length,s,box,host,printed,floor,doc,sheets,owners));
+        const r=drain(layoutSlice(slice,slices.length,s,box,host,printed,floor,page=>doc.append(page),sheets,owners));
         if(r.clipped)clipped=true;
         tall+=r.tall;over+=r.over;
         if(r.floorLimited)floorLimited=true;
@@ -1056,13 +1074,15 @@ export async function pagesOfAsync(sources:ExportSource[],s:Print,opts?:PagesOpt
   setPageVars(doc,box);
   const sheets:{page:HTMLElement;foot:HTMLElement;right:HTMLElement}[]=[],owners:number[]=[];
   let clipped=false,tall=0,over=0,floorLimited=false;
+  // Page 1 may be on screen already; the others join it together, so that the window is not drawn again for each.
+  const rest=document.createDocumentFragment(),put=(page:HTMLElement)=>{if(doc.firstChild)rest.append(page);else{doc.append(page);opts?.first?.(doc);}};
   try{
     for(let owner=0;owner<sources.length;owner++){
       if(!await step())return null;
       const slices=await steps(prepareSlices(sources[owner],owner,s,box,host,floor,ws));if(!slices)return null;
       for(const slice of slices){
         if(!await step())return null;
-        const r=await steps(layoutSlice(slice,slices.length,s,box,host,printed,floor,doc,sheets,owners));if(!r)return null;
+        const r=await steps(layoutSlice(slice,slices.length,s,box,host,printed,floor,put,sheets,owners));if(!r)return null;
         if(r.clipped)clipped=true;
         tall+=r.tall;over+=r.over;
         if(r.floorLimited)floorLimited=true;
@@ -1070,7 +1090,7 @@ export async function pagesOfAsync(sources:ExportSource[],s:Print,opts?:PagesOpt
     }
   }finally{done();}
   if(stop())return null;
-  numberPages(sheets,s);
+  numberPages(sheets,s);doc.append(rest);
   return {doc,count:sheets.length,clipped,tall,over,floorLimited,owners};
 }
 
@@ -1192,14 +1212,6 @@ export function bundleName(department:string,items:BundleItem[],include:readonly
 export interface ExportGroups{everyone:Set<string>;of(view_id:string):{members:Set<string>;keeps(session_id:string,person_id:string):boolean}}
 /** Everyone else's place among a set's groups (never a view id). */
 const EVERYONE='everyone-else';
-/** Blocking leave on the days asked: person → the days away (a group image says Away alone, never the type). */
-export function awayMap(entries:{person_id:string;first:string;last:string}[],days:string[]):Map<string,Set<string>>{
-  const out=new Map<string,Set<string>>(),on=[...days].sort();if(!on.length)return out;
-  for(const a of entries){if(a.last<on[0]||a.first>on.at(-1)!)continue;
-    let m=out.get(a.person_id);if(!m)out.set(a.person_id,m=new Set());
-    for(const d of on)if(d>=a.first&&d<=a.last)m.add(d);}
-  return out;
-}
 /** The saved toast: the images, and the groups skipped because no one is in them (two named, then "+N"). */
 export function groupsSaved(images:number,skipped:string[]):{text:string;tone:'success'|'warning'}{
   const n=plural(images,'image');if(!skipped.length)return {text:`${n} saved in one file.`,tone:'success'};
@@ -1378,7 +1390,7 @@ export function exportDialog(host:ExportHost){
   const opening=paged?kept.last:openingPrint(host.kept,session.last),fresh=!opening;
   let presets:View[]=[],defaults:TableViewDefaults|undefined,presetId=opening?.id||builtIns[0].id;
   let s:Print={...(opening?.print||builtIns[0].print)},sources:ExportSource[]=[],drawn='',serial=0,closed=false;
-  const serverCtx=!paged?host.serverExport:undefined;
+  let serverCtx=!paged?host.serverExport:undefined;
   let exportFormat:ExportFormat=s.format,csvRows:CsvRows='list';
   const L=paged?undefined:host.layouts;if(!L)s.layout=null;
   const serverMode=()=>!!serverCtx&&isServerScheduleExport(exportFormat,s.layout?'list':csvRows);
@@ -1595,15 +1607,16 @@ export function exportDialog(host:ExportHost){
       }):[];
       if(rowsChoice.length)rowsChoice[1].classList.add('export-seg-2col');
       if(serverTabular){
+        const shownHere:[ServerExportWhat,string][]=serverCtx!.shownShifts?[['shown','Shown here']]:[];
         const whatOpts:[ServerExportWhat,string][]=serverCtx!.teamRead
-          ?[['rota','Whole rota'],['shown','Shown here'],...(serverCtx!.myPersonId?[['mine','My duties'] as [ServerExportWhat,string]]:[])]
-          :[['mine','My duties'],['shown','Shown here']];
+          ?[['rota','Whole rota'],...shownHere,...(serverCtx!.myPersonId?[['mine','My duties'] as [ServerExportWhat,string]]:[])]
+          :[['mine','My duties'],...shownHere];
         if(!whatOpts.some(([k])=>k===serverWhat))serverWhat=whatOpts[0][0];
         const whatSeg=segment('What',whatOpts,serverWhat,k=>{
           if(closed||saving)return;
-          serverError='';serverWhat=k as ServerExportWhat;renderServerPreview();sync();
+          serverError='';serverWhat=k as ServerExportWhat;rebuild();renderServerPreview();sync();
         });
-        const rangeSel=select('Range',[{value:'rota',label:'This rota'},{value:'view',label:'As on screen'},{value:'dates',label:'Choose dates'}],serverRange);
+        const rangeSel=select('Range',[...(serverWhat==='shown'?[]:[{value:'rota',label:'This rota'}]),{value:'view',label:'As on screen'},{value:'dates',label:'Choose dates'}],serverWhat==='shown'&&serverRange==='rota'?'view':serverRange);
         rangeSel.input.addEventListener('change',()=>{
           if(closed||saving)return;
           serverError='';serverRange=rangeSel.input.value as ServerExportRangeMode;
@@ -1755,7 +1768,7 @@ export function exportDialog(host:ExportHost){
         grouping:exportFormat==='csv'&&csvRows!=='list'?csvRows:undefined,
         what:serverWhat,rangeMode:serverRange,screenDays:serverCtx.screenDays,customDates:serverDates,
         teamRead:serverCtx.teamRead,myPersonId:serverCtx.myPersonId,filteredPersonId:serverCtx.filteredPersonId,
-        shownShifts:serverCtx.shownShifts,myShownShifts:serverCtx.myShownShifts,
+        shownShifts:serverCtx.shownShifts,myShownShifts:serverCtx.myShownShifts,filters:serverCtx.filters,allShifts:serverCtx.allShifts,hiddenDays:serverCtx.hiddenDays,
         includeFindings:serverIncludeFindings,
       });
     };
@@ -1788,11 +1801,9 @@ export function exportDialog(host:ExportHost){
         return;
       }
       const rota=serverCtx.rota,payload=serverPayloadNow(),isXlsx=exportFormat==='xlsx';
-      const statusText=rota.draft?'Draft, not published':`Published · version ${rota.source.kind==='published'?rota.source.sequence:1}${rota.source.kind==='published'&&!rota.source.current?' · superseded':''}`;
+      const statusText=rota.draft?'Draft, not published':`Published · version ${rota.source.kind==='published'?rota.source.sequence:1}${rota.archived?' · archived':rota.source.kind==='published'&&!rota.source.current?' · superseded':''}`;
       const heading=isXlsx?'Excel workbook (.xlsx)':`CSV · ${GROUPING_LABELS[csvRows as ScheduleExportGrouping]}`;
-      const xlsxSheets=serverIncludeFindings
-        ?[...WORKBOOK_SHEETS,['Findings','Validation findings for the exported scope'] as const]
-        :WORKBOOK_SHEETS;
+      const xlsxSheets:[string,string][]=[...WORKBOOK_SHEETS,...(payload?.filtered?[['Filtered','What this file leaves out'] as [string,string]]:[]),...(serverIncludeFindings?[['Findings','Validation findings for the exported scope'] as [string,string]]:[])];
       const details=isXlsx
         ?el('div',{class:'export-tabular-sheets'},
             el('ul',{class:'export-tabular-list'},...xlsxSheets.map(([label,desc])=>el('li',{},el('strong',{},label),el('span',{},` — ${desc}`)))))
@@ -1801,6 +1812,7 @@ export function exportDialog(host:ExportHost){
         el('div',{},el('dt',{},'Rota'),el('dd',{},`${rota.name} (${statusText})`)),
         el('div',{},el('dt',{},'What'),el('dd',{},serverScopeWords(payload))),
         el('div',{},el('dt',{},'Dates'),el('dd',{},serverRangeWords(rota,payload))),
+        ...(payload?.filtered?[el('div',{},el('dt',{},'Filtered'),el('dd',{},payload.filtered))]:[]),
         ...(!serverCtx.teamRead?[el('div',{},el('dt',{},'Access'),el('dd',{},'Includes only your own published duties.'))]:[]));
       stage.replaceChildren(el('div',{class:'export-tabular-card'},
         el('div',{class:'export-tabular-head'},el('h4',{class:'export-tabular-title'},heading),
@@ -1951,7 +1963,7 @@ export function exportDialog(host:ExportHost){
       const want=wantOf(x,s),stale=()=>closed||bundling||mine!==serial,since=Date.now();drawFailed='';
       if(x.group===''){stage.removeAttribute('aria-busy');groupDocs=new Map();groupPages=null;nobody=false;pickGroupPage();showGroupPage();ready=false;paintGroups();sync();return;}
       // A large sheet takes a moment to lay out: until it is ready the last one is dimmed, never shown as what will be saved.
-      const waiting=setTimeout(()=>{if(stale()||saving)return;stage.setAttribute('aria-busy','true');ready=false;able();summary.textContent='Laying out the pages…';},200);
+      const working=()=>{if(stale()||saving)return;stage.setAttribute('aria-busy','true');ready=false;able();summary.textContent='Laying out the pages…';},waiting=setTimeout(working,200);
       // Cancel leaves the settings and the last drawing as they are; nothing can be saved until it is drawn again.
       const cancel=()=>{serial++;stage.removeAttribute('aria-busy');stage.replaceChildren();drawn='';ready=false;pages=0;notes='';drawFailed='cancelled';pickPage();sync();
         const again=button('Draw again',()=>void draw(),'secondary');waitSays(again);again.focus();};
@@ -1999,10 +2011,11 @@ export function exportDialog(host:ExportHost){
           if(!saving)summary.textContent=csv?`${lines.length-1} ${lines.length===2?'row':'rows'} · ${s.layout?'the rows, columns and fields chosen'+layoutNotes(srcs):`columns as in the ${sources[0].view.querySelector('table')?'List':'view'}`}${(left=>left&&' · '+filteredLine(left))(leftOfData(srcs,s))}`:'';
           info[i]={...info[i],images:csv?1:0,days:daysIn(sources)};paintSets();sync();return;
         }
-        const laid=await pagesOfAsync(srcs,s,layoutOpts(stale));
+        // Page 1 is there to read while the others are laid out; it is said to be at work, and saves nothing, until they are.
+        const laid=await pagesOfAsync(srcs,s,{...layoutOpts(stale),first:doc=>{if(saving)return;working();show(doc);}});
         if(!laid||stale())return;
         const {doc,count:n,clipped,tall,over,floorLimited}=laid;
-        show(doc);info[i]={...info[i],images:n,days:daysIn(sources)};paintSets();
+        if(fitted===doc&&doc.isConnected)fitStage();else show(doc);info[i]={...info[i],images:n,days:daysIn(sources)};paintSets();
         notes=layoutNotes(srcs)+(!s.layout&&sources.some(x=>x.leavePartial)?' · '+TERMS.leaveIncomplete:'')+exportNotes(s,clipped,tall,floorLimited?n:0,over);
         if(n!==pages){pages=n;pickPage();}
         if(!saving)summary.textContent=`${n} page${n===1?'':'s'} · ${s.paper.toUpperCase()} ${s.orientation}`+notes;sync();
@@ -2185,6 +2198,8 @@ export function exportDialog(host:ExportHost){
       host.publishedSheet?button('Published sheet…',()=>{close();host.publishedSheet!();},'ghost'):'',summary,onePage,el('span',{class:'grow'}),button('Cancel',close,'secondary'),go));
     build();
     requestAnimationFrame(()=>void draw());
+    // Opened early: "Shown here" joins what is offered once the page is drawn; everything chosen meanwhile stays.
+    void serverCtx?.drawn?.().then(now=>{if(now?.shownShifts&&!closed&&!saving){serverCtx=now;rebuild();}});
     // Saved presets and defaults: a default applies only when this session has not chosen settings yet.
     if(!paged)void reload(true).catch(()=>{/* built-ins still work */});
   });

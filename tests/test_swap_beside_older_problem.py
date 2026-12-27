@@ -6,6 +6,7 @@ import pytest
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import swaps
+from packages.domain.validation import finding_observations
 from .governance_support import identity, swap_automation, transition
 from .test_older_problems_stop import OK, before_the_duties, store, switch_older_problems  # noqa: F401
 
@@ -28,17 +29,24 @@ def read_both_ways(monkeypatch):
 
 
 class Beside:
-    """Monday 8 to 12 is offered. A third person works 9 to 13 elsewhere, or `together` on it, and got leave after publication."""
+    """Monday 8 to 12 is offered. A third person works 9 to 13 elsewhere, or `together` on it, and got leave after publication. The
+    colleague's own duty is on Thursday, or at `skilled` and asks for a skill that only they have; then the offered one needs two."""
 
-    def __init__(self, h, together=False):
+    def __init__(self, h, together=False, skilled=None):
         self.h = h
         self.mine, self.colleague, self.third = h.seed['people']
         duty = h.configure('assignment_types', {'name': 'Clinic', 'starts_on': '2020-01-01', 'definition': {
-            'purpose': 'staffed', 'requirements': [{'minimum': 0}]}})['record']['id']
+            'purpose': 'staffed', 'requirements': [{'minimum': 2 if skilled else 0}]}})['record']['id']
+        given = duty
+        if skilled:
+            skill = h.configure('capabilities', {'name': 'Synthetic skill', 'starts_on': '2020-01-01'})['record']['id']
+            h.command('credentialer', 'grant.create', {'person_id': self.colleague, 'capability_id': skill, 'starts_on': '2020-01-01', 'evidence': 'Synthetic certificate'})
+            given = h.configure('assignment_types', {'name': 'Skilled clinic', 'starts_on': '2020-01-01', 'definition': {'purpose': 'staffed', 'requirements': [
+                {'minimum': 1, 'capabilities': [{'capability_id': skill, 'minimum': 1}]}]}})['record']['id']
         rota = h.shift(h.workspace('Synthetic rota'), DAY('08'), DAY('12'), people=[self.mine, *([self.third] if together else [])], typ=duty)['workspace']
         if not together:
             rota = h.shift(rota, DAY('09'), DAY('13'), people=[self.third], typ=duty, location=1)['workspace']
-        rota = h.shift(rota, '2026-10-08T08:00:00+02:00', '2026-10-08T12:00:00+02:00', people=[self.colleague], typ=duty)['workspace']
+        rota = h.shift(rota, *(skilled or ('2026-10-08T08:00:00+02:00', '2026-10-08T12:00:00+02:00')), people=[self.colleague], typ=given)['workspace']
         swap_automation(h, prepare=False, publish=False)
         identity(h, 'colleague', ['staff'], self.colleague)
         self.publication = h.publish(rota)['publication_id']
@@ -105,3 +113,19 @@ def test_with_the_setting_on_the_agreed_swap_waits_and_only_the_coordinator_read
     with transaction(store.app.state.engine) as db:
         found = swaps.Eligibility(db, db.get(m.Publication, swap.publication)).pair(swap.offered, None, recipient_id=swap.colleague)['findings']
     assert {f['code'] for f in found} == {'SWAP_WAITS'} and all('Clinic Mon 05 Oct 09:00' in f['message'] for f in found)
+
+
+@pytest.mark.parametrize('day', ['2026-10-05', '2026-10-06'], ids=['the same day', 'the day after'])
+def test_a_new_problem_of_a_duty_that_the_older_one_does_not_name_is_still_found(store, day, read_both_ways):
+    """The offered duty lacks a person because somebody else on it is away. The duty given back would lack its skill: that is new."""
+    swap = Beside(store, together=True, skilled=(f'{day}T13:00:00+02:00', f'{day}T17:00:00+02:00'))
+    swap.leave(swap.third)
+    sentence = 'This swap would leave a duty without the required skills.'
+    colleague = next(row for row in swap.options(kind='exchange')['recipients'] if row['id'] == swap.colleague)
+    assert colleague['eligible'] is False and [f['message'] for f in colleague['findings']] == [sentence]
+    assert [f['message'] for f in swap.offer('exchange', status=422)['error']['details']['findings']] == [sentence]
+    # The gap of the offered duty, shown with the absence, is older; that of the other one is not.
+    marks = {(row['code'], bool(f.get('already_published'))) for found in read_both_ways for f in found for row in finding_observations({'findings': [f]})}
+    assert {('UNAVAILABLE', True), ('COVERAGE_GAP', True), ('CAPABILITY_GAP', False)} <= marks and ('CAPABILITY_GAP', True) not in marks
+    # Given away, the duty with the skill stays with the colleague, and nothing new is left.
+    assert next(row for row in swap.options(kind='give')['recipients'] if row['id'] == swap.colleague)['eligible'] is True

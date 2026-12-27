@@ -1,14 +1,15 @@
 """Choose the tests a CI run needs and plan its shards. Standard library only, so planning needs no installation.
 
 Push, nightly and manual runs always get every test file. A pull request gets the invariant tests, the test files it
-changes, the client tests that name a changed client module, and then the browser and Python tests closest to its
-changed code until its workers are full. A change to a web file that much of the client depends on gets every browser
-test. The full-ci label, or a change to one of FULL_CI_PATHS, gives a pull request every test file, except that a
-backend-only critical change (outside FULL_CI_EXTRA_PATHS, with populated test history and no frontend, contract,
-workflow, script, infra or test-infra changes) keeps every Python test while narrowing browser tests to browser
-invariants, directly changed browser tests, and statically or history-proven affected browser tests (falling back to
-every browser test when history cannot prove them). A draft gets neither, and at most DRAFT_WORKERS shards, until it is
-marked ready. main runs everything after merge.
+changes, every test file that directly or transitively imports a changed tests/*.py module, the client tests that name
+a changed client module, and then the browser and Python tests closest to its changed code until its workers are full.
+A change to a web file that much of the client depends on gets every browser test. The full-ci label, or a change to
+one of FULL_CI_PATHS, gives a pull request every test file, except that a backend-only critical change (outside
+FULL_CI_EXTRA_PATHS, with populated test history and no frontend, contract, workflow, script, infra or test-infra
+changes) keeps every Python test while narrowing browser tests to browser invariants, directly changed browser tests,
+and statically or history-proven affected browser tests (falling back to every browser test when history cannot prove
+them). A draft gets neither, and at most DRAFT_WORKERS shards, until it is marked ready. main runs everything after
+merge.
 """
 import argparse
 import ast
@@ -72,6 +73,9 @@ FULL_RUNS = ("push", "schedule", "workflow_dispatch")
 FULL_CI_EXTRA_PATHS = (
     "apps/worker/",
     "tests/conftest.py",
+    "tests/unit_seed.py",
+    "tests/test_browser.py",
+    "tests/browser_seed.py",
     "apps/api/models.py",
     "apps/api/publication_rules.py",
     "apps/api/schema.py",
@@ -289,6 +293,19 @@ class Repository:
             frontier = step
         return found
 
+    def test_importers(self, changed):
+        """Every test file in tests/ that imports a changed tests/*.py module, directly or transitively."""
+        seeds = [path for path in changed if path.startswith("tests/") and path.endswith(".py") and path != CONFTEST]
+        if not seeds:
+            return set()
+        seen, pending = set(seeds), list(seeds)
+        while pending:
+            for importer in self.importers[pending.pop()]:
+                if importer.startswith("tests/") and importer != CONFTEST and importer not in seen:
+                    seen.add(importer)
+                    pending.append(importer)
+        return (seen - set(seeds)) & set(self.tests)
+
     @cache
     def helpers(self, path):
         """The test modules a test file is built from, itself included."""
@@ -389,6 +406,7 @@ def select(changed, repository, history, budget, edited="", python_budget=None, 
         elif not is_browser(path):  # A browser file has no unit layer, and an empty shard would start a browser.
             chosen[path] = "unit"
     chosen.update((path, "full") for path in changed if path in repository.tests)
+    chosen.update((path, "full") for path in repository.test_importers(changed))
 
     cost = durations(history)  # What plan_shards() packs, or a plan would take longer than its budget says.
     spent = sum(cost(path, depth) for path, depth in chosen.items())

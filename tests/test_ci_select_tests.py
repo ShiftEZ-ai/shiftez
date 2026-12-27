@@ -144,7 +144,8 @@ def test_heavy_guards_escalate_for_the_code_they_protect(repository, seed, chang
 @pytest.mark.parametrize("changed,escalated", [
     ("tests/test_about.py", TEST_TREE),
     ("tests/test_browser_segmented.py", TEST_TREE | WEB_TREE),
-    ("tests/clock_support.py", TEST_TREE),
+    ("tests/clock_support.py", TEST_TREE | {SMOKE}),
+    ("tests/undo_cases.py", TEST_TREE),
     ("apps/web/src/app.ts", WEB_TREE | {SMOKE, "tests/test_clock_guard.py"}),
     ("apps/web/public/assets/app.css", WEB_TREE | {SMOKE, "tests/test_clock_guard.py"}),
     ("packages/domain/quotas.py", {"tests/test_clock_guard.py"}),
@@ -289,6 +290,72 @@ def test_changed_tests_always_run_and_deleted_tests_never(small):
     chosen = select(["tests/test_unrelated.py", "tests/test_browser_page.py", "tests/test_deleted.py"], small, history(), budget=0)
     assert chosen["tests/test_unrelated.py"] == chosen["tests/test_browser_page.py"] == "full"
     assert "tests/test_deleted.py" not in chosen
+
+
+def test_changed_test_module_selects_direct_and_transitive_reverse_importers(tmp_path):
+    files = {
+        "tests/conftest.py": "from tests.shared_helper import BASE\n",
+        "tests/test_guard.py": "import pytest\npytestmark = pytest.mark.invariant\n",
+        "tests/shared_helper.py": "BASE = 1\n",
+        "tests/mid_helper.py": "from tests.shared_helper import BASE\n",
+        "tests/test_leaf_from_helper.py": "from .mid_helper import BASE\n",
+        "tests/test_browser_provider.py": "class Reader:\n    pass\n",
+        "tests/test_browser_direct.py": "from tests.test_browser_provider import Reader\n",
+        "tests/test_browser_transitive.py": "from .test_browser_direct import Reader\n",
+        "tests/test_python_caller.py": "import tests.test_browser_provider\n",
+        "tests/test_cycle_a.py": "from tests.test_cycle_b import B\nA = 1\n",
+        "tests/test_cycle_b.py": "from tests.test_cycle_a import A\nB = 2\n",
+        "tests/test_unrelated.py": "import json\n",
+    }
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    repo = Repository(tmp_path)
+
+    # Editing a test file exporting a helper selects direct + transitive browser and Python callers, even at budget=0.
+    chosen = select(["tests/test_browser_provider.py"], repo, history(files=repo.tests), budget=0)
+    assert chosen == {
+        "tests/test_guard.py": "full",
+        "tests/test_browser_provider.py": "full",
+        "tests/test_browser_direct.py": "full",
+        "tests/test_browser_transitive.py": "full",
+        "tests/test_python_caller.py": "full",
+    }
+
+    # Editing a non-test helper traverses intermediate helpers, ignores conftest.py, and returns only test files.
+    chosen_helper = select(["tests/shared_helper.py"], repo, history(files=repo.tests), budget=0)
+    assert chosen_helper == {
+        "tests/test_guard.py": "full",
+        "tests/test_leaf_from_helper.py": "full",
+    }
+    assert "tests/mid_helper.py" not in chosen_helper
+
+    # Mutual test-to-test imports terminate cleanly and include the peer.
+    chosen_cycle = select(["tests/test_cycle_a.py"], repo, history(files=repo.tests), budget=0)
+    assert chosen_cycle == {
+        "tests/test_guard.py": "full",
+        "tests/test_cycle_a.py": "full",
+        "tests/test_cycle_b.py": "full",
+    }
+
+    # Deleting a test helper still selects every test that imports it, without selecting the deleted file itself.
+    (tmp_path / "tests/shared_helper.py").unlink()
+    removed = Repository(tmp_path, removed=["tests/shared_helper.py"])
+    chosen_removed = select(["tests/shared_helper.py"], removed, history(files=removed.tests), budget=0)
+    assert chosen_removed == {
+        "tests/test_guard.py": "full",
+        "tests/test_leaf_from_helper.py": "full",
+    }
+
+
+def test_real_test_helper_edit_force_includes_direct_and_transitive_callers(repository, seed):
+    target = "tests/test_browser_access_pages.py"
+    direct = {path for path in repository.importers[target] if path in repository.tests}
+    transitive = repository.test_importers([target])
+    assert len(transitive) > len(direct) >= 1
+    chosen = select([target], repository, seed, budget=0)
+    assert chosen[target] == "full"
+    assert all(chosen.get(path) == "full" for path in transitive)
 
 
 @pytest.fixture
@@ -1033,6 +1100,20 @@ def test_an_ordinary_path_does_not_escalate(path):
     assert ci_select_tests.full_ci_escalation([path]) == []
 
 
+@pytest.mark.parametrize("path", [
+    "tests/conftest.py", "tests/unit_seed.py", "tests/test_browser.py", "tests/browser_seed.py"])
+def test_shared_test_harnesses_escalate_to_full_ci(planned, recorded, tmp_path, path):
+    assert path in ci_select_tests.FULL_CI_EXTRA_PATHS
+    assert ci_select_tests.full_ci_escalation([path]) == [path]
+    assert not ci_select_tests.is_backend_only_critical_escalation([path])
+    output = tmp_path / "output"
+    _, seen, plan = planned(tmp_path, [path], recorded, given=False, **UNLABELLED, GITHUB_OUTPUT=str(output))
+    assert not seen and outputs(output)["full_ci"] == "true"
+    assert files_of(plan["tests"]) | files_of(plan["browser"]) == {(p, "full") for p in recorded.tests}
+    assert plan["full_ci_escalation"]["scope"] == "full"
+    assert plan["full_ci_escalation"]["files"] == [path]
+
+
 def test_the_paths_that_escalate_are_sorted_and_named_once():
     assert ci_select_tests.full_ci_escalation(["migrations/env.py", "README.md", "apps/worker/main.py", "migrations/env.py"]) == [
         "apps/worker/main.py", "migrations/env.py"]
@@ -1533,6 +1614,25 @@ def test_postgres_service_options_never_contain_server_c_flags():
         options = ((job.get("services") or {}).get("postgres") or {}).get("options", "")
         assert not re.search(r"(?:^|\s)-c(?:[\w=]|\s|$)", options), (
             "Do not put PostgreSQL -c flags in services.postgres.options")
+
+
+def test_postgres_service_images_use_ecr_public_mirror():
+    """Avoid Docker Hub anonymous pull rate limits on shared GitHub Actions runners."""
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    expected = "public.ecr.aws/docker/library/postgres:17"
+    postgres_jobs = {
+        name: job["services"]["postgres"]["image"]
+        for name, job in workflow["jobs"].items()
+        if "postgres" in (job.get("services") or {})
+    }
+    assert postgres_jobs == {
+        "tests": f"${{{{ matrix.postgres && '{expected}' || '' }}}}",
+        "browser": f"${{{{ matrix.postgres && '{expected}' || '' }}}}",
+        "red-main-guard": expected,
+        "quality": expected,
+        "quality-load": expected,
+        "quality-engines": expected,
+    }
 
 
 REPAIR = "sudo sh -c apt-get update && apt-get install -f -y"

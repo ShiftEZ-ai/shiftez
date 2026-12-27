@@ -1703,6 +1703,11 @@ button.iss-go:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .view-legend .ra-mark{display:inline-block;flex:none;width:14px;height:10px;border-radius:var(--radius-2xs)}
 @media(min-width:721px){.page-planner .view-legend{position:sticky;bottom:0;z-index:3;background:var(--bg)}}
 .wk-empty{grid-column:1/-1;padding:var(--space-6)}
+/* What an empty grid says is as wide as the part in view and stays there: its button never lies past the edge of a wider grid. */
+@media screen{
+  :is(.wk-scroller,.week-scroller):has(.wk-empty){container-type:inline-size}
+  :is(.wk-scroller,.week-scroller) .wk-empty>*{position:sticky;inset-inline-start:var(--space-6);width:calc(100cqi - 2*var(--space-6))}
+}
 /* side panel */
 .wk-panel{width:var(--panel-w,384px);flex:none;position:sticky;top:calc(var(--top-h) + 12px);max-height:calc(100vh - var(--top-h) - 24px);display:flex;flex-direction:column;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);box-shadow:var(--sh-md);overflow:hidden}
 .wk-panel-head{display:flex;align-items:flex-start;gap:var(--space-2-5);padding:var(--space-3-5) var(--space-4);border-bottom:1px solid var(--line)}

@@ -107,6 +107,17 @@ def test_count_each_keeps_the_mandatory_place_too(form):
             assert {session for session, _ in chosen(schedule, rule)} == ({2, 3} if holds else {0, 1}), (schedule.__module__, narrow)
 
 
+@pytest.mark.parametrize('schedule', [cp_sat, greedy], ids=['cp_sat', 'greedy'])
+def test_a_wish_that_cannot_come_first_leaves_the_place_at_its_own_turn(schedule):
+    """The rank wishes South first, everyone must fill North first. One duty each: one takes North, then the other South."""
+    data = world()
+    data['shifts'] = [data['shifts'][0], data['shifts'][2]]
+    data['focus_ids'] = [shift['id'] for shift in data['shifts']]
+    result = schedule({**data, 'policies': [WEEKLY, order([*EVERYONE, (OF_RANK, SOUTH, 30, ADVICE)])]}, 5, deterministic=True)
+    assert sorted(row['shift_id'] for row in result['additions']) == sorted(data['focus_ids'])
+    assert result['status'] == 'candidate_feasible' and result['validation']['valid']
+
+
 def test_a_narrower_must_replaces_a_broader_advice():
     """As it always did: a person has one place in a session. Here the rank's place in North is a must, and last."""
     rule = order([(None, NORTH, 20, ADVICE), (None, SOUTH, 10, MUST), (OF_RANK, NORTH, 5, MUST)])

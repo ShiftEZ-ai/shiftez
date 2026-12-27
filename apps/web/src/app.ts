@@ -14602,6 +14602,7 @@ function followAccess(now:Row|Me):boolean{
     return true;
   }
   if(had.every(r=>has.includes(r)))return false;  // a new role waits for whoever is typing or has a window open (onPulse)
+  if(has.length===1&&has[0]==='billing'){stream?.close();stream=null;streamJobs=new Set();}
   // Home's groups are its cards (one set per role): losing one of two roles that read the same closes no window.
   drawForRoles(has,lost([['planning.draft'],...Object.values(paths).flatMap(p=>p===paths.home?[]:[...p.holds()])])?key=>!!PANEL_HOLDS[key]&&hasAccess(has,PANEL_HOLDS[key]):undefined);
   return true;
@@ -14619,6 +14620,7 @@ function drawForRoles(roles:string[],keeps?:(panel:string)=>boolean){
   if(keeps)wordsOnly(toastsNow());
   tellSaves(!!keeps);clearOfflineDuties();
   me={...me!,roles};renderSerial++;drops++;  // a draw or a live check begun for the old roles is no answer now
+  try{globalThis.localStorage?.removeItem('rota.first-reads');}catch{/* storage is optional */}
   applyDriftInputs();forgetReads(null);forgetSchedule();forgetDraftFixes(workspaceId);  // read for the old roles, or before a change still waiting to be drawn
   setEarlier([...main?.children||[],...document.querySelectorAll('.topbar :is(.planner-bar,.page-actions)')] as HTMLElement[]);
   const who=recoveryAccountKey(me!);

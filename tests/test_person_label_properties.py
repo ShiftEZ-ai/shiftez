@@ -127,6 +127,10 @@ def test_optional_exact_names_survive_legacy_edits_and_are_bulk_fields(pg):
 def test_property_permissions_follow_contact_and_fairness_sources(pg, role):
     pid = pg.seed['people'][1]
     identity(pg, 'property_reader', [role])
+    if role == 'billing':
+        response = pg.client('property_reader').post('/api/people/properties', json={'person_ids': [pid], 'keys': ['person.away']})
+        assert response.status_code == 403 and response.json()['error']['code'] == 'FORBIDDEN'
+        return
     typ = pg.configure('contact_types', {'name': 'Synthetic private phone', 'kind': 'phone',
         'starts_on': '2020-01-01', 'visibility': {'mode': 'roles', 'roles': ['coordinator']}})['record']
     pg.command('admin', 'person.contact.set', {'person_id': pid, 'contact_type_id': typ['id'],

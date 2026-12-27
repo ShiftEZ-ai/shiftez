@@ -87,6 +87,10 @@ def test_anonymised_leaver_is_absent_from_other_directory_and_people_reads(reque
     h = request.getfixturevalue(backend)
     if role not in h.seed["identities"]:
         identity(h, role, [role])
+    if role == 'billing':
+        response = h.client(role).get('/api/directory')
+        assert response.status_code == 403 and response.json()['error']['code'] == 'FORBIDDEN'
+        return
     original = {
         "display_name": "Fictional leaver with private details",
         "given_name": "Fictional", "family_name": "Leaver", "title": "Private title",

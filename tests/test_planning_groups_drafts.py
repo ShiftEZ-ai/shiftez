@@ -71,6 +71,10 @@ def integrated(h, *, people=None, typ=None, **group_changes):
 @pytest.mark.parametrize('role', s.ROLE_NAMES)
 def test_private_names_content_jobs_history_and_copy_are_creator_only_for_every_role(h, role):
     roles(h)
+    if role == 'billing':
+        response = h.client(role).get('/api/workspaces')
+        assert response.status_code == 403 and response.json()['error']['code'] == 'FORBIDDEN'
+        return
     workspace = h.shift(private(h))['workspace']
     shift = h.detail(workspace)['shifts'][0]
     job = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'validation'},

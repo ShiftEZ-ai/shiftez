@@ -56,6 +56,10 @@ def linked(h):
 def test_person_account_reads_are_admin_or_self_for_every_role(linked, role, area):
     own = linked.seed["people"][0]
     peer = linked.seed["people"][1]
+    if role == s.BILLING_ROLE:
+        response = linked.client(role).get(f"/api/people/{own}/{area}")
+        assert response.status_code == 403 and response.json()["error"]["code"] == "FORBIDDEN"
+        return
     result = linked.get(role, f"/api/people/{own}/{area}")
     assert result["person_id"] == own and result[area]
     linked.get(role, f"/api/people/{peer}/{area}", status=200 if role == "admin" else 403)
@@ -194,6 +198,10 @@ def test_admin_and_self_can_revoke_one_session_with_audit_and_revision(linked):
 @pytest.mark.parametrize("role", s.ROLE_NAMES)
 def test_session_revoke_enforces_self_for_every_non_admin_role(linked, role):
     peer = linked.seed["people"][1]
+    if role == s.BILLING_ROLE:
+        response = linked.client(role).get(f"/api/people/{peer}/sessions")
+        assert response.status_code == 403 and response.json()["error"]["code"] == "FORBIDDEN"
+        return
     target = linked.get("admin", f"/api/people/{peer}/sessions")["sessions"][0]
     result = linked.command(role, "session.revoke", {"reason": "Peer session"}, target["id"], target["revision"],
                             status=200 if role == "admin" else 403)
@@ -603,6 +611,10 @@ def test_end_other_sessions_uses_existing_account_rate_limit_and_csrf(linked, mo
 @pytest.mark.parametrize("role", s.ROLE_NAMES)
 def test_auth_history_is_self_or_admin_for_every_role(linked, role):
     own, peer = linked.seed["people"][:2]
+    if role == s.BILLING_ROLE:
+        response = linked.client(role).get(f"/api/people/{own}/auth-activity")
+        assert response.status_code == 403 and response.json()["error"]["code"] == "FORBIDDEN"
+        return
     data = linked.get(role, f"/api/people/{own}/auth-activity")
     s.PersonAuthActivity.model_validate(data)
     assert data["events"] and "people" not in data and data["person_id"] == own

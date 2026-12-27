@@ -460,9 +460,9 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
     // checking leaves the current session alone and lets the normal retry path report the connection problem.
     if(path==='/api/pulse'&&response.status===403&&!replayed&&!onSession&&!signingOut){
       try {
-        const checked=await probeSession<Record<string,unknown>>(options.signal ?? undefined);
+        const checked=await probeSession<Me>(options.signal ?? undefined);
         if(checked.id){sessionBinding={id:checked.id,csrf:csrf()};}
-        signedInAs=accountOf(checked.account as unknown as Me);
+        signedInAs=accountOf(checked.account);
         return {__account_refresh:checked.account,...checked.account} as T;
       } catch (probeError) {
         // A refused account read has already emitted session-expired. Network and server failures must reach the

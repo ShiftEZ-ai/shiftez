@@ -59,6 +59,10 @@ def attention(h, role="approver"):
 def test_pending_fact_role_visibility_detail_and_activation(h, role):
     if role not in h.seed["identities"]:
         identity(h, role, [role], person=h.seed["people"][1] if role == "programme_lead" else None)
+    if role == s.BILLING_ROLE:
+        response = h.client(role).get('/api/home')
+        assert response.status_code == 403 and response.json()['error']['code'] == 'FORBIDDEN'
+        return
     if role == "programme_lead":
         programme = h.configure("programmes", {"name": "Shared synthetic programme", "starts_on": "2026-01-01"})["record"]
         with transaction(h.app.state.engine, write=True) as db:

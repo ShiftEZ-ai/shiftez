@@ -51,6 +51,10 @@ def repeat(**changes):
 def test_type_picker_and_type_and_event_write_permissions(h, role):
     if role not in h.seed['identities']:
         identity(h, role, [role])
+    if role == 'billing':
+        response = h.client(role).get('/api/event-types')
+        assert response.status_code == 403 and response.json()['error']['code'] == 'FORBIDDEN'
+        return
     typ = event_type(h)
     choices = h.get(role, '/api/event-types')['event_types']
     chosen = next(row for row in choices if row['id'] == typ['id'])
@@ -321,6 +325,10 @@ def test_shared_condition_tree_filters_staff_and_keeps_editor_counts_private(h):
 def test_non_editor_occurrences_allowlist_data_and_hide_type_audience_defaults(h, role):
     if role not in h.seed['identities']:
         identity(h, role, [role])
+    if role == 'billing':
+        response = h.client(role).get('/api/event-types')
+        assert response.status_code == 403 and response.json()['error']['code'] == 'FORBIDDEN'
+        return
     typ = event_type(h, default_audience={'person_ids': [h.seed['people'][1]]})
     row = event(h, typ, audience={'everyone': True})
     with transaction(h.app.state.engine, write=True) as db:

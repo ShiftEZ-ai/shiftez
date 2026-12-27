@@ -91,6 +91,10 @@ def test_set_entry_crud_revisions_audit_and_undo(h):
 def test_date_set_role_permissions(h, role):
     if role == 'programme_lead':
         identity(h, role, [role])
+    if role == 'billing':
+        response = h.client(role).get('/api/date-sets')
+        assert response.status_code == 403 and response.json()['error']['code'] == 'FORBIDDEN'
+        return
     row = date_set(h)
     assert h.get(role, '/api/date-sets')['date_sets'][0]['id'] == row['id']
     assert h.get(role, '/api/date-sets/resolved?start=2026-10-04&end=2026-10-05')[0]['name'] == 'Public holiday'

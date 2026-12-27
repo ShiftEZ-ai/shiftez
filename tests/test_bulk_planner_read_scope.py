@@ -53,10 +53,15 @@ def test_only_planning_readers_get_draft_sessions_and_issues_from_any_endpoint(p
                 private = (name, finding, workspace["id"], created["shift_id"])
                 assert not [text for text in private if text in reply.text], (role, path)
         collections = client.get("/api/bulk/collections")
-        assert collections.status_code == status, role
-        if status == 200:
+        # The collection catalogue itself is readable by ordinary department members. It must omit private
+        # planning collections for them, while a billing-only account is refused at the route boundary.
+        collections_status = 403 if role == s.BILLING_ROLE else 200
+        assert collections.status_code == collections_status, role
+        if collections.status_code == 200:
             visible = set(collections.json()["collections"])
-            assert visible & {"sessions", "issues"} == {"sessions", "issues"}, role
+            assert (visible & {"sessions", "issues"} == {"sessions", "issues"}) == (role in readers), role
+        else:
+            assert collections.json()["error"]["code"] == "FORBIDDEN", role
 
 
 def test_issue_pages_reflect_new_and_disappearing_findings_without_workspace_revision(planner_harness):

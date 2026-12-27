@@ -1,5 +1,5 @@
 """Disposable templates preserve real migrations, independent databases and fail-closed cleanup."""
-from contextlib import closing
+from contextlib import closing, contextmanager
 import re
 import uuid
 from unittest.mock import MagicMock
@@ -70,6 +70,72 @@ def test_postgres_template_create_failure_never_drops_an_existing_database(monke
             pytest.fail('A failed CREATE must not yield')
     assert [str(call.args[0]) for call in execute.call_args_list] == ['CREATE DATABASE ' + name + ' TEMPLATE ' + template]
     admin.dispose.assert_called_once()
+
+
+def test_fast_postgres_reset_truncates_every_table_and_reseeds(monkeypatch):
+    engine = MagicMock()
+    db = engine.begin.return_value.__enter__.return_value
+    db.scalars.return_value.all.return_value = ['"rota_test"."people"', '"rota_test"."workspaces"']
+    seeded = {'organisation_id': 'synthetic-reset'}
+    @contextmanager
+    def fake_transaction(_engine, **_kwargs):
+        yield db
+    monkeypatch.setattr(conftest, 'make_engine', lambda *args, **kwargs: engine)
+    monkeypatch.setattr(conftest, 'transaction', fake_transaction, raising=False)
+    monkeypatch.setattr(conftest, 'seed_demo', lambda db, passwords: seeded)
+    monkeypatch.setattr(conftest, '_clear_postgres_process_caches', lambda: None)
+    assert conftest._reset_postgres_database('postgresql+psycopg://synthetic/reset', {'old': True}) == seeded
+    statements = [str(call.args[0]) for call in db.execute.call_args_list]
+    assert any('TRUNCATE TABLE "rota_test"."people", "rota_test"."workspaces" '
+               'RESTART IDENTITY CASCADE' in statement for statement in statements)
+    engine.dispose.assert_called_once()
+
+
+def test_fast_postgres_database_uses_fresh_clone_after_reset_error(monkeypatch):
+    @contextmanager
+    def clone(*_args):
+        yield 'fresh-clone'
+
+    db = conftest._PostgresFastDatabase('worker', ('template', {'seed': True}), 'reused')
+    db._first = False
+    db._schema = ('stable',)
+    monkeypatch.setattr(conftest, 'make_engine', lambda *args, **kwargs: MagicMock())
+    monkeypatch.setattr(conftest, '_postgres_active_connections', lambda engine: 0)
+    monkeypatch.setattr(conftest, '_reset_postgres_database', lambda *args: (_ for _ in ()).throw(RuntimeError('synthetic reset error')))
+    monkeypatch.setattr(conftest, 'postgres_harness', clone)
+    monkeypatch.setattr(conftest, '_clear_postgres_process_caches', lambda: None)
+    with db.harness() as harness:
+        assert harness == 'fresh-clone'
+    assert db._unsafe is True
+
+
+def test_fast_postgres_database_marks_ddl_and_isolates_the_next_test(monkeypatch):
+    @contextmanager
+    def clone(*_args):
+        yield 'fresh-clone'
+
+    class FakeApp:
+        class State:
+            engine = MagicMock()
+        state = State()
+
+    db = conftest._PostgresFastDatabase('worker', ('template', {'seed': True}), 'reused')
+    fake_engine = MagicMock()
+    monkeypatch.setattr(conftest, 'make_engine', lambda *args, **kwargs: fake_engine)
+    monkeypatch.setattr(conftest, '_postgres_schema_fingerprint', lambda engine: ('stable',))
+    monkeypatch.setattr(conftest, '_postgres_active_connections', lambda engine: 0)
+    monkeypatch.setattr(conftest, 'Harness', lambda *args: type('HarnessStub', (), {
+        'app': FakeApp(), 'clients': {}, 'seed': {'seed': True}})())
+    monkeypatch.setattr(conftest, 'postgres_harness', clone)
+    monkeypatch.setattr(conftest, '_clear_postgres_process_caches', lambda: None)
+    monkeypatch.setattr(conftest, 'event', MagicMock(listen=lambda _engine, _name, callback:
+                                                    callback(None, None, 'CREATE TABLE synthetic_extra (id integer)', None, False)),
+                         raising=False)
+    with db.harness() as harness:
+        assert harness.seed == {'seed': True}
+    assert db._unsafe is True
+    with db.harness() as harness:
+        assert harness == 'fresh-clone'
 
 
 @pytest.mark.postgres
@@ -173,6 +239,22 @@ def test_xdist_controller_prepares_one_seed_and_owns_its_lifetime(monkeypatch):
     assert all(node.workerinput == nodes[0].workerinput for node in nodes)
     cleanups[0]()
     assert events == ['created', 'dropped']
+
+
+def test_shared_worker_template_reuses_controller_seed_without_clone(monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setenv('ROTA_ENV', 'test')
+    monkeypatch.setenv('ROTA_ALLOW_DISPOSABLE_TEST_DB', 'yes')
+    monkeypatch.setenv('TEST_POSTGRES_URL', 'postgresql+psycopg://example.invalid/disposable')
+    monkeypatch.setattr(conftest, 'postgres_database',
+                        lambda *args, **kwargs: pytest.fail('A shared controller template must not be cloned per worker'))
+    seed = {'people': ['synthetic']}
+    request = SimpleNamespace(config=SimpleNamespace(workerinput={'rota_postgres_template': (
+        'postgresql+psycopg://example.invalid/rota_template_' + 'a' * 32 + '?options=-csearch_path=rota_test', seed)}))
+    template = next(conftest.worker_postgres_template.__wrapped__(
+        'postgresql+psycopg://example.invalid/rota_worker_' + 'b' * 32, request))
+    assert template[0].endswith('?options=-csearch_path=rota_test')
+    assert template[1] == seed and template[1] is not seed
 
 
 @pytest.mark.parametrize('environment,allowed', [('production', 'yes'), ('test', 'no')])

@@ -65,3 +65,39 @@ def test_peopleless_copy_uses_rota_content_as_three_way_assignment_base():
                    organisation={'timezone': 'UTC'})
 
     assert [bundle['kind'] for bundle in bundles] == ['both_changed']
+
+
+def test_peopleless_copy_keeps_omitted_rota_person_contested_when_draft_changes_role():
+    person = '00000000-0000-0000-0000-000000000001'
+    staff = '00000000-0000-0000-0000-000000000002'
+    def row(pid, **extra):
+        return {'person_id': pid, 'start': '2026-10-04T08:00:00+00:00',
+                'end': '2026-10-04T12:00:00+00:00', 'segments': [], **extra}
+    base = {'id': 's', 'start': '2026-10-04T08:00:00+00:00', 'end': '2026-10-04T12:00:00+00:00',
+            'participants': [row(person, supervisor_person_id=staff), row(staff)]}
+    draft = {**base, 'participants': [row(person, team_lead=True), row(staff)]}
+    empty = {'workspace': {}}
+    bundles = plan('source', {**empty, 'shifts': [base]}, {**empty, 'shifts': [{**base, 'participants': []}]},
+                   {**empty, 'shifts': [draft]}, {**empty, 'shifts': [base]}, {'s': 's'},
+                   assignment_allowed=lambda *_: True, adjustment_allowed=lambda *_: True,
+                   organisation={'timezone': 'UTC'})
+
+    assert [bundle['kind'] for bundle in bundles] == ['both_changed']
+
+
+def test_peopleless_copy_does_not_bundle_untouched_rota_people():
+    person = '00000000-0000-0000-0000-000000000001'
+    added = '00000000-0000-0000-0000-000000000002'
+    def row(pid):
+        return {'person_id': pid, 'start': '2026-10-04T08:00:00+00:00',
+                'end': '2026-10-04T12:00:00+00:00', 'segments': []}
+    base = {'id': 's', 'start': '2026-10-04T08:00:00+00:00', 'end': '2026-10-04T12:00:00+00:00',
+            'participants': [row(person)]}
+    empty = {'workspace': {}}
+    bundles = plan('source', {**empty, 'shifts': [base]}, {**empty, 'shifts': [{**base, 'participants': []}]},
+                   {**empty, 'shifts': [{**base, 'participants': [row(person), row(added)]}]},
+                   {**empty, 'shifts': [base]}, {'s': 's'},
+                   assignment_allowed=lambda *_: True, adjustment_allowed=lambda *_: True,
+                   organisation={'timezone': 'UTC'})
+
+    assert len(bundles) == 1 and bundles[0]['person_id'] == added

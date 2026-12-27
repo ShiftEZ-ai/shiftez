@@ -72,6 +72,9 @@ def test_homes_day_and_weeks_are_named_by_what_they_show(browser, live_server, h
     with home(browser, live_server, 'staff', {'width': 1440, 'height': 1000}) as page:
         expect(page.locator('#main .hw-item').first).to_be_visible()
         named(page, '#main .home-weeks', 'hw-item')
+        # Said as it stands: the time first, a space between the parts, and the day after them.
+        for duty in page.locator('#main .hw-item.duty').all():
+            assert duty.get_attribute('aria-label').startswith(duty.locator('.hw-time').inner_text()), duty.get_attribute('aria-label')
 
 
 LAYOUTS = {'day': ['wl-dh'], 'coverage': ['wl-dh', 'wl-cell'], 'month': ['wl-month-week', 'wl-day-head', 'wl-line', 'wl-out'],

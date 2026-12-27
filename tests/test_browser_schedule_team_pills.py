@@ -7,7 +7,6 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .browser_seed import seeded
 from .test_browser import browser, expect_loaded, live_server, navigate, pick_calendar_layout, pick_view, sign_in, show_names  # noqa: F401
 from .test_browser_autoschedule_live import Stream
 from .test_browser_rule_catalogue import flag
@@ -20,7 +19,6 @@ NAMES = ['Fictional Consultant Alexandrina Northumberland',
          'Fictional Trainee Constantinopoulos Winterbourne', 'Fictional Independent Quinn']
 
 
-@seeded
 def fixture(h, *, crowd=0, lead=False, absent=False):
     # This is explicitly an unconverted department; its historical supervision setting is intentional.
     flag(h)

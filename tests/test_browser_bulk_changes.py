@@ -872,7 +872,7 @@ def test_bulk_record_leave_keeps_whole_days_on_tab(browser, live_server, h):
             field.press('Tab')
             expect(field).to_have_value('Wed 10 Mar 2027')
         expect(row.get_by_label('From time', exact=True)).to_have_attribute('placeholder', 'All day')
-        row.get_by_label('Leave type', exact=True).select_option(h.get('admin', '/api/catalogues')['leave_types'][0]['id'])
+        row.get_by_label('Type', exact=True).select_option('recorded_leave')
         row.get_by_label('Private note', exact=True).fill('Recorded for the whole day')
         apply = panel(page).get_by_role('button', name='Apply 1 change', exact=True)
         expect(apply).to_be_enabled()
@@ -907,12 +907,15 @@ def test_leave_dates_and_record_leave_take_a_date_and_a_time(browser, live_serve
         row.get_by_label('Private note', exact=True).fill('Recorded in bulk')
         apply = panel(page).get_by_role('button', name='Apply 1 change', exact=True)
         expect(apply).to_be_enabled()
-        apply.click()  # the first of several leave types is never recorded unseen: it is asked for, at the field
-        leave_type = row.get_by_label('Leave type', exact=True)
-        expect(row).to_contain_text('Choose a leave type')
-        expect(leave_type).to_be_focused()
+        apply.click()  # the first of several types is never recorded unseen: it is asked for, under its own field
+        what = row.get_by_label('Type', exact=True)
+        reason = row.get_by_text('Choose a type', exact=True)
+        expect(reason).to_be_visible()
+        expect(what).to_be_focused()
+        field, said = what.bounding_box(), reason.bounding_box()
+        assert abs(field['x'] - said['x']) < 4 and 0 <= said['y'] - field['y'] - field['height'] < 12, (field, said)
         assert not [r for r in leave_rows(h) if str(r.get('start', '')).startswith('2027-03-10')]
-        leave_type.select_option(kind['id'])
+        what.select_option('recorded_leave')
         apply.click()  # clean and small: applied at once (the light path)
         expect(page.locator('.toast').filter(has_text='1 person changed')).to_be_visible()
         made = [r for r in leave_rows(h) if str(r.get('start', '')).startswith('2027-03-10')]

@@ -6980,7 +6980,7 @@ tr.dt-changed>td,article.dt-changed{background:var(--ok-soft)}
 .bulk-form{display:flex;flex-direction:column;gap:var(--space-2-5)}
 .bulk-changes .cond-line{grid-template-columns:minmax(160px,1.2fr) minmax(110px,.8fr) minmax(160px,1.4fr) auto}
 .bulk-how:empty{display:none}
-.bulk-value{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1-5);min-width:0}
+.bulk-value{display:flex;flex-wrap:wrap;align-items:flex-start;gap:var(--space-1-5);min-width:0}
 .bulk-value>*{flex:1 1 140px;min-width:0}
 /* A date input fills its box, so the calendar button sits inside the input's right edge. */
 .bulk-value .date-box>input{flex:1;width:100%;min-width:0}

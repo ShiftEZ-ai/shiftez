@@ -149,7 +149,7 @@ def test_give_rank_asks_which_rank_and_from_when(client_modules):
 bulk.setBulkContext({...bulk.bulkContext(),choices:(field,key)=>key==='category_id'?[{value:'r1',label:'Consultant'},{value:'r2',label:'Resident'}]:undefined});
 await open('people',[{id:'person-1'}]);await choose('Give rank');
 const rank=form.querySelectorAll('select').find(n=>n.getAttribute('aria-label')==='Rank');
-assert.deepEqual([rank.value,rank.required,rank.querySelectorAll('option').map(o=>o.textContent)],['',true,['Choose…','Consultant','Resident']]);
+assert.deepEqual([rank.value,rank.required,rank.querySelectorAll('option').map(o=>o.textContent)],['',true,['Choose a rank…','Consultant','Resident']]);
 const from=form.querySelectorAll('input').find(n=>n.getAttribute('aria-label')==='From');
 assert.equal(dom.missingProblem(from),'Choose a start date');
 """)

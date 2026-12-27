@@ -301,7 +301,7 @@ def duty_ranks(db, department_id, shifts, zone, *, issued=False):
     kept = {s['workspace_id']: s.get('publication_id') for s in pending if issued or s.get('publication_id')}
     if None in kept.values():  # the rota's own page names no publication on its duties
         P = m.Publication
-        kept.update(db.execute(select(P.workspace_id, P.id).where(P.workspace_id.in_(kept))).tuples().all())
+        kept.update(db.execute(select(P.workspace_id, P.id).where(P.workspace_id.in_(kept))).all())
     roles = issued_roles(db, set(kept.values()) - {None}) if kept else {}
     skills = {rule['capability_id'] for s in pending if s['workspace_id'] not in kept
               and (rule := s['type_snapshot']['definition'].get('supervision'))}

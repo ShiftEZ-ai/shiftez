@@ -61,12 +61,34 @@ def test_progressive_disclosure_between_pdf_png_csv_and_xlsx(browser, live_serve
         expect(dialog.get_by_role('radiogroup', name='Rows', exact=True)).to_have_count(0)
         expect(dialog.get_by_role('button', name='Save PNG', exact=True)).to_be_visible()
 
-        # 3. Data (CSV): hides preset and paper/appearance/include sections; reveals 4-way Rows control.
+        # 3. Data (CSV): hides preset, paper and appearance; Include holds only what changes the file; reveals 4-way Rows control.
         formats.get_by_role('radio', name='Data (CSV)', exact=True).click()
         expect(dialog.get_by_role('button', name=re.compile('^Preset: '))).to_have_count(0)
         expect(dialog.get_by_role('region', name='Page', exact=True)).to_have_count(0)
         expect(dialog.get_by_role('region', name='Appearance', exact=True)).to_have_count(0)
-        expect(dialog.get_by_role('region', name='Include', exact=True)).to_have_count(0)
+        include = dialog.get_by_role('region', name='Include', exact=True)
+        expect(include.get_by_role('checkbox')).to_have_count(2)
+        # Each names the saved file; the rows are the table's own.
+        names, held = [], set()
+        for title, period in ((True, True), (False, True), (False, False), (True, False), (True, True)):
+            include.get_by_role('checkbox', name='Title', exact=True).set_checked(title)
+            include.get_by_role('checkbox', name='Period', exact=True).set_checked(period)
+            expect(dialog.get_by_role('button', name='Save CSV', exact=True)).to_be_enabled()
+            with page.expect_download() as saved:
+                dialog.get_by_role('button', name='Save CSV', exact=True).click()
+            names.append(saved.value.suggested_filename); held.add(saved.value.path().read_bytes())
+            expect(dialog).to_have_count(0)
+            planner_tool(page, 'Export…')  # it opens on the format last used, whose preview has no pages
+            expect(dialog).to_be_visible()
+            include = dialog.get_by_role('region', name='Include', exact=True)
+            expect(formats.get_by_role('radio', name='Data (CSV)', exact=True)).to_be_checked()
+        assert len(set(names)) == 4 and names[0] == names[4] and len(held) == 1 and names[2] == 'Schedule (draft, not published).csv', names
+        # Status changes the rows of a chosen layout (test_client_export_layout.py), and is offered there alone.
+        layouts = dialog.get_by_role('radiogroup', name='Layout', exact=True)
+        layouts.get_by_role('radio', name='List', exact=True).click()
+        expect(include.get_by_role('checkbox', name='Status', exact=True)).to_be_visible()
+        layouts.get_by_role('radio', name='As on screen', exact=True).click()
+        expect(include.get_by_role('checkbox', name='Status', exact=True)).to_have_count(0)
         expect(dialog.get_by_label('Page break', exact=True)).to_have_count(0)
         rows = dialog.get_by_role('radiogroup', name='Rows', exact=True)
         expect(rows).to_be_visible()

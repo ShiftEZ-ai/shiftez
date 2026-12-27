@@ -11,9 +11,42 @@ from apps.api.settings import Settings
 
 from .test_browser import config_section, add_filter, browser, live_server, sign_in, navigate, expect_loaded, toolbar, condition, close_popover, sort_direction, holding, wait_held, wait_until, pause_clock  # noqa: F401
 from .test_browser import reads_settled, whole_list
+from .unit_seed import SqliteScenarioPool
 
 pytestmark = pytest.mark.browser
 DESKTOP, PHONE = {'width': 1440, 'height': 1000}, {'width': 390, 'height': 844}
+
+
+def _preauth_roles(harness):
+    """Create reusable synthetic browser sessions in the immutable scenario template."""
+    for role in ('admin', 'approver', 'auditor', 'coordinator', 'credentialer', 'staff'):
+        harness.client(role)
+
+
+@pytest.fixture(scope='module')
+def _bulk_changes_sqlite_pool(tmp_path_factory, database_template):
+    """Build the migrated synthetic seed once for this slow browser cluster."""
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(tmp_path_factory.mktemp('bulk-changes'), template_path, seed, base_setup=_preauth_roles)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(_bulk_changes_sqlite_pool):
+    """Restore a pristine seeded harness for each browser case."""
+    harness = _bulk_changes_sqlite_pool.prepare_test()
+
+    def cached_scenario(build, *args, **kw):
+        if not harness._pristine:
+            return build(harness, *args, **kw)
+        key = (build, args, tuple(sorted(kw.items())))
+        return _bulk_changes_sqlite_pool.restore(key, lambda template: build(template, *args, **kw))
+
+    harness.cached_scenario = cached_scenario
+    return harness
 
 
 def watch_people_renders(page):
@@ -872,6 +905,7 @@ def test_bulk_record_leave_keeps_whole_days_on_tab(browser, live_server, h):
             field.press('Tab')
             expect(field).to_have_value('Wed 10 Mar 2027')
         expect(row.get_by_label('From time', exact=True)).to_have_attribute('placeholder', 'All day')
+        row.get_by_label('Type', exact=True).select_option('recorded_leave')
         row.get_by_label('Private note', exact=True).fill('Recorded for the whole day')
         apply = panel(page).get_by_role('button', name='Apply 1 change', exact=True)
         expect(apply).to_be_enabled()
@@ -906,6 +940,15 @@ def test_leave_dates_and_record_leave_take_a_date_and_a_time(browser, live_serve
         row.get_by_label('Private note', exact=True).fill('Recorded in bulk')
         apply = panel(page).get_by_role('button', name='Apply 1 change', exact=True)
         expect(apply).to_be_enabled()
+        apply.click()  # the first of several types is never recorded unseen: it is asked for, under its own field
+        what = row.get_by_label('Type', exact=True)
+        reason = row.get_by_text('Choose a type', exact=True)
+        expect(reason).to_be_visible()
+        expect(what).to_be_focused()
+        field, said = what.bounding_box(), reason.bounding_box()
+        assert abs(field['x'] - said['x']) < 4 and 0 <= said['y'] - field['y'] - field['height'] < 12, (field, said)
+        assert not [r for r in leave_rows(h) if str(r.get('start', '')).startswith('2027-03-10')]
+        what.select_option('recorded_leave')
         apply.click()  # clean and small: applied at once (the light path)
         expect(page.locator('.toast').filter(has_text='1 person changed')).to_be_visible()
         made = [r for r in leave_rows(h) if str(r.get('start', '')).startswith('2027-03-10')]
@@ -1516,6 +1559,7 @@ def switch_account(page, username):
     from .conftest import TEST_PASSWORD
     page.get_by_role('button', name=re.compile(r'^Account menu, ')).click()
     page.get_by_role('menuitem', name='Sign out', exact=True).click()
+    expect(page.get_by_role('button', name='Continue', exact=True)).to_be_visible()  # shown with or without a remembered account
     another = page.get_by_role('button', name='Use another account')
     if another.count():
         another.click()

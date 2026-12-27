@@ -19,7 +19,7 @@ from .duty_runs import CODES as DUTY_RUN_CODES
 from .generation_outcome import safety_count_conflict
 from .generation_scope import population_allows, protects_existing, scope_receipt, selected_session_ids
 from .validation import attached_to, evaluate, finding_observations, index_person_rows, person_rows, capabilities_for, categories_for, policy_applies, scope_intervals, valid_dates, qualified, qualified_supervisor, rotation_blocks, restriction_blocks, lead_qualified, person_active_for_interval
-from .validation import OVER_MAXIMUM, coverage_boundaries, coverage_boundary_inputs, draft_type_safety_key, effective_type_definition, participation_for, prepare_assignment_trials, staffing_applies, supervision_commitments, trainee_intervals, named_people, session_matches, session_scope, person_free, TrialPresence, within_dates
+from .validation import OVER_MAXIMUM, coverage_boundaries, coverage_boundary_inputs, draft_type_safety_key, effective_type_definition, on_its_date, participation_for, prepare_assignment_trials, staffing_applies, supervision_commitments, trainee_intervals, named_people, session_matches, session_scope, person_free, TrialPresence, within_dates
 from .time import aware, duration_hours, local_midnight, union_hours, overlaps
 from .conditions import active_rules, bucket_keys, counting_key, counting_views, cover_trigger_ids, rule_holds, scope_tree, scope_applies, scope_matches_throughout
 from .conditions import safety_scope_inputs, scope_segments
@@ -27,7 +27,7 @@ from .conditions import eligible_supervisors, supervisor_condition, trainee_plac
 from .supervision_levelling import levelled_order, session_spread_policies
 from .participation import presence_intervals
 from .patterns import day_of, wish_outcomes, wish_shape
-from .recurrence import inactive, with_series_state, usual_assignee_fixed, series_candidate_allowed
+from .recurrence import active_absence_closure_policies, counts_in_workload_targets, inactive, with_series_state, usual_assignee_fixed, series_candidate_allowed
 from .fill_priority import (STAGE_ORDER, allocation_order_rules, allocation_tier, mandatory_order_groups,
                             allocation_week, counts_distinct_trainees, recorded_trainee_pairs, stage_progress,
                             trainee_place_ordinal, trainee_place_pairs, trainee_place_policies, trainee_place_rows,
@@ -45,7 +45,19 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 70: read rule hours and quota periods at a clock change (#4561); main counts from 70, the release branch from 55.
 # 71: a strength taken from above is kept for the hours it was asked for (#4802); the release branch has its own number.
 # 72: only an unsupervised duty's own reason waives its missing supervisor (#4719).
-ALGORITHM_VERSION = "bounded-greedy-72"
+# 73: only sessions that take place count for a shared team lead, over midnight too (#4837).
+# 73: a rest or next-day limit holds between two rotas (#4798); the release branch has its own number.
+# 73: a person's own quota line with dates takes the broader line away on those dates only (#4887).
+# 74: a blank strength is taken for each choice of "Count: Each", from the days that choice counts (#4933).
+# 74: a minimum for some weekdays or dates shrinks by the share of its own days that another line took over (#4754).
+# 74: with "Count: Each", what holds when a night starts is kept apart from what holds for all of it (#5085).
+# 75: work a rest limit does not concern no longer hides the duty it names (#4906).
+# 76: a duty keeps its times on the wall when the clocks change, for its length, staffing and equipment (#4621, #4981).
+# 76: a night over the week's end counts its hours in each week under that week's strength (#4751).
+# 76: candidates are ranked and tried against mandatory limits on today's lists in an open draft (#4592).
+# 77: in Allocation order an advice never replaces a mandatory place (#4760).
+# 78: on the night the clocks go forward, staffing, rooms and equipment keep their times on the wall (#4663).
+ALGORITHM_VERSION = "bounded-greedy-78"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', *DUTY_RUN_CODES.values()}
@@ -429,7 +441,7 @@ def overtime_duties(data, policy, pid, start, end, choices, *, allowed=None, liv
 
     `live`: a captured draft offer also needs a current approved, unpaused, non-volunteer version.
     Only explicitly historical reads pass False."""
-    from .validation import location_type_allowed, location_validity_findings
+    from .validation import duty_room_kind, location_type_allowed, location_validity_findings
 
     services, types, places = choices
     if not services or not types or not places:
@@ -446,7 +458,7 @@ def overtime_duties(data, policy, pid, start, end, choices, *, allowed=None, liv
             locations.append(place)
             continue
         row = data['locations'][place]
-        kind = data.get('location_types', {}).get(row.get('location_type_id'))
+        kind = duty_room_kind(data, place)
         if (kind and available(kind) and available(row)
                 and not any(location_validity_findings(data, place, start, end))):
             locations.append(place)
@@ -471,7 +483,7 @@ def overtime_duties(data, policy, pid, start, end, choices, *, allowed=None, liv
             if 'categories' in data and not qualified(data, pid, shift, definition, start, end):
                 continue
             for place in locations:
-                if place is not None and not location_type_allowed(definition, data['locations'][place]):
+                if place is not None and not location_type_allowed(data, definition, place):
                     continue
                 duty = {**shift, 'location_id': place, 'id': (*shift['id'], place)}
                 if (allocation_policy_matches(data, policy, duty, pid)
@@ -1566,11 +1578,12 @@ def _repair_trainee_places(snapshot, placements, first, deadline, cancelled, det
 
 def _generate_with_redistribution(snapshot: dict, time_budget_seconds: float, *, cancelled=None) -> dict:
     deadline = time.monotonic() + time_budget_seconds
-    first = _generate(snapshot, time_budget_seconds, cancelled=cancelled)
+    wish_time = [time_budget_seconds / 3]  # one share for all passes: a later one only gets what is left of it
+    first = _generate(snapshot, time_budget_seconds, cancelled=cancelled, wish_time=wish_time)
     protection = first.pop('_try_transition_protection', False)
     remaining = deadline - time.monotonic()
     if protection and remaining > 0 and not (cancelled and cancelled()):
-        preferred = _generate(snapshot, remaining, cancelled=cancelled, protect_transitions=True)
+        preferred = _generate(snapshot, remaining, cancelled=cancelled, protect_transitions=True, wish_time=wish_time)
         pairs = preferred.pop('_protected_transition_pairs', {})
         # The preference may change a greedy choice only when the whole result is feasible
         # and it meets at least as much demand as the existing order.
@@ -1593,7 +1606,7 @@ def _generate_with_redistribution(snapshot: dict, time_budget_seconds: float, *,
         return first
     # shortcut: one alternative order, not an optimizer; extend only if measured gaps justify it.
     # Rebuild from the immutable input so only this run's suggestions can be redistributed.
-    second = _generate(snapshot, remaining, gaps, cancelled=cancelled)
+    second = _generate(snapshot, remaining, gaps, cancelled=cancelled, wish_time=wish_time)
     second.pop('_try_transition_protection', None)
     better = (second.get('validation') and
               deficit_score(second['validation']) < deficit_score(first['validation']))
@@ -1793,7 +1806,8 @@ def pair_attached(data, shifts, added, removals, period):
                 added.append({'shift_id': shift['id'], 'participant': paired, **duty_labels(data, shift)})
 
 
-def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *, cancelled=None, protect_transitions=False) -> dict:
+def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *, cancelled=None, protect_transitions=False,
+              wish_time=None) -> dict:
     deadline = time.monotonic() + time_budget_seconds
     def interrupted():
         return time.monotonic() >= deadline or bool(cancelled and cancelled())
@@ -2022,6 +2036,16 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
         return rule['session_priority'] if trainee_place_ordinal(rule) == 1 else trainee_place_source(policy)
 
     session_priorities = {}
+    # An advice beside a must is a wish: where it ranks a place earlier, the place keeps its turn among the musts too.
+    must_order = [p for p in order_rules if p['definition']['severity'] == 'mandatory']
+    wishes_beside = 0 < len(must_order) < len(order_rules)
+    # Those wishes get a third of the time: a slow run gives up wishes, not the places the musts fill.
+    wishing, wish_since = defaultdict(set), None
+    wish_time = [time_budget_seconds / 3] if wish_time is None else wish_time  # seconds left, shared with the caller
+
+    def wishes_over():
+        return time.monotonic() - wish_since >= wish_time[0]
+
     stage_people = defaultdict(list)
     round_people = defaultdict(set)
     if order_rules:
@@ -2036,6 +2060,9 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                     rank = allocation_tier(data, shift, pid, rules=order_rules)
                     scores.append(rank)
                     stage_people[rank, shift['id']].append(pid)
+                    if wishes_beside and 0 < (turn := allocation_tier(data, shift, pid, rules=must_order)) < rank:
+                        stage_people[turn, shift['id']].append(pid)
+                        wishing[rank, shift['id']].add(pid)
                     for policy in trainee_order_rules:
                         rule = policy['definition']['rule']
                         ordinal = trainee_place_ordinal(rule)
@@ -2071,8 +2098,26 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
     lead_goals = [p for p in data['_distribution_goals'] if p['definition']['rule']['metric'] == 'lead_turns']
     lead_preferences = lead_preference_rules(data)
     historical_lead_goals = least_used_lead_goals(data)
-    lead_turns = leadership.lead_turn_pairs(data)
-    lead_turn_counts = Counter(pid for _, pid in lead_turns)
+    lead_turn_counts = Counter()
+    # Closed duties an absence policy keeps in the workload targets still count as turns, as in the fairness report.
+    # The least-used-lead history below reads only the duties that take place, as the score does.
+    closure_policies = active_absence_closure_policies(data)
+    counted_closures = {s['id'] for s in data['shifts'] if inactive(s) and any(p.get('team_lead') for p in s['participants'])
+                        and counts_in_workload_targets(data, s, policies=closure_policies)}
+
+    # The same live duties, with a planned copy of each counted closure (nobody's place on one changes in a run).
+    counted_data = {**data, 'shifts': [{**s, 'cancelled': False, 'closed': False} if s['id'] in counted_closures else s
+                                       for s in data['shifts']]} if counted_closures else data
+
+    def count_lead_turns():
+        nonlocal lead_turns, counted_turns
+        counted_turns = leadership.lead_turn_pairs(counted_data)
+        lead_turns = leadership.lead_turn_pairs(data) if counted_closures and historical_lead_goals else counted_turns
+        lead_turn_counts.clear()
+        lead_turn_counts.update(pid for _, pid in counted_turns)
+
+    lead_turns = counted_turns = None
+    count_lead_turns()
 
     focus_ids = set(data['focus_ids'])
     lead_times = defaultdict(list)
@@ -2181,28 +2226,33 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                     index_turn(shift, participant)
 
     def recount_lead_turns():
-        nonlocal lead_turns
-        lead_turns = leadership.lead_turn_pairs(data)
-        lead_turn_counts.clear()
-        lead_turn_counts.update(pid for _, pid in lead_turns)
+        count_lead_turns()
         rebuild_lead_times()
 
     rebuild_lead_times()
 
     def record_new_lead(shift, participant):
         pid = participant['person_id']
-        # Adding a flag can displace credit only inside the shared groups it joins.
-        duplicates = {duty['id']: (duty, row) for group in leadership.concurrent_groups(data, shift)
-                      for duty, row in leadership.duplicate_lead_turns(group) if row['person_id'] == pid}
-        for sid, (duty, row) in duplicates.items():
-            if (sid, pid) in lead_turns:
-                lead_turns.remove((sid, pid))
-                lead_turn_counts[pid] -= 1
-                index_turn(duty, row, remove=True)
-        if shift['id'] not in duplicates:
-            lead_turns.add((shift['id'], pid))
-            lead_turn_counts[pid] += 1
+
+        def credit(view, turns):
+            # Adding a flag can displace credit only inside the shared groups it joins.
+            duplicates = {duty['id']: (duty, row) for group in leadership.concurrent_groups(view, shift)
+                          for duty, row in leadership.duplicate_lead_turns(group) if row['person_id'] == pid}
+            lost = [displaced for sid, displaced in duplicates.items() if (sid, pid) in turns]
+            turns.difference_update((duty['id'], pid) for duty, _ in lost)
+            gained = shift['id'] not in duplicates
+            if gained:
+                turns.add((shift['id'], pid))
+            return lost, gained
+
+        lost, gained = credit(data, lead_turns)
+        for duty, row in lost:
+            index_turn(duty, row, remove=True)
+        if gained:
             index_turn(shift, participant)
+        if counted_closures:  # One of them can hold this person's turn in the shared group.
+            lost, gained = credit(counted_data, counted_turns)
+        lead_turn_counts[pid] += gained - len(lost)
 
     def lead_order(shift, candidates):
         start = aware(shift['start'])
@@ -2349,10 +2399,14 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
         if interrupted():
             timed_out = True
             break
+        if wish_since is not None:
+            wish_time[0] -= time.monotonic() - wish_since
+        wishers = wishing.get((stage, shift['id']), ()) if (round_place or 1) == 1 else ()
+        wish_since = time.monotonic() if wishers else None
         if shift["locked"]:
             continue
         definition = (effective_type_definition(data, shift) if draft_safety and draft_type_safety_key(shift) in draft_safety
-                      else shift['type_snapshot']['definition'])
+                      else on_its_date(data, shift, shift['type_snapshot']['definition']))
         # Who could take this session at all (active, qualified, not away, on leave or restricted) never changes during
         # the run: decide it once per session, not for every person at every seat.
         a, b = aware(shift['start']), aware(shift['end'])
@@ -2360,6 +2414,10 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
         first_place_only = round_place is not None
         candidates = (sorted(round_people[stage, ordinal, shift['id']]) if ordinal > 1 else
                       stage_people[stage, shift['id']] if stage is not None else data['people'])
+        if wishers and wishes_over():
+            candidates = [pid for pid in candidates if pid not in wishers]
+            if not candidates:
+                continue
         pool = [pid for pid in candidates if population_allows(data, shift, pid) and person_active_for_interval(data, pid, a, b) and series_candidate_allowed(data, shift, pid)
                 and qualified(data, pid, shift, definition, a, b)
                 and not rotation_blocks(data, pid, a, b) and not restriction_blocks(data, pid, shift, a, b)
@@ -2401,16 +2459,18 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
             quota_need = {}
             a, b = aware(shift['start']), aware(shift['end'])
             zone = data['organisation']['timezone']
+            today = safety_scope_inputs(data, {'_current_safety_scope': True})  # the lists a mandatory number is checked on
             for row in (baseline.get('quota_report') or {}).get('rows', []):
+                lists = today if row['severity'] == 'mandatory' else data
                 # A clinic/week-specific shortfall must not trigger trials in an
                 # unrelated duty. The final validator still calculates credit.
                 if (row['status'] in {'below_minimum', 'below_target'}
                         and (not row['assignment_type_ids'] or shift['assignment_type_id'] in row['assignment_type_ids'])
                         and overlaps(a, b, local_midnight(date.fromisoformat(row['starts_on']), zone),
                                      local_midnight(date.fromisoformat(row['ends_on']), zone))
-                        and scope_applies(data, row['scope'], row['person_id'], shift, a, b)
+                        and scope_applies(lists, row['scope'], row['person_id'], shift, a, b)
                         and ('count_bucket' not in row or counting_key(row) in bucket_keys(
-                            scope_tree(row['scope']), rule_holds(data, row['person_id'], shift, a, b)))):
+                            scope_tree(row['scope']), rule_holds(lists, row['person_id'], shift, a, b)))):
                     quota_need[row['person_id']] = quota_need.get(row['person_id'], 0) + max(0, -row['difference'])
             coverage_needed = [f for f in finding_observations(baseline) if f['code'] in PLACEMENT_GAPS
                 and (f['shift_id'] == shift['id'] or shift['id'] in (f.get('detail') or {}).get('affected_shift_ids', []))]
@@ -2538,7 +2598,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
             candidates = ([] if extra_cover
                           else [(pid, False) for pid in ordered]) + [(pid, True) for pid in overtime_order if settings[pid][1]]
             for pid, overtime in candidates:
-                if pid in current_ids:
+                if pid in current_ids or pid in wishers and wishes_over():
                     continue
                 profile = None
                 place_only = False
@@ -2656,6 +2716,9 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                     if interrupted():
                         timed_out = True
                         break
+                    if pid in wishers and wishes_over():
+                        full = False  # not every supervisor was tried, so this says nothing about a colleague
+                        break
                     if supervisor_id:
                         participant['supervisor_person_id'] = supervisor_id
                     else:
@@ -2748,6 +2811,9 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
             hours[pid] += duration_hours(aware(participant["start"]), aware(participant["end"]))
         if timed_out:
             break
+    if wish_since is not None:
+        wish_time[0] -= time.monotonic() - wish_since
+        wish_since = None
     if not timed_out:
         name_leads()
         pair_attached(data, shifts, added, removals, period)

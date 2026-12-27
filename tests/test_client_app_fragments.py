@@ -19,7 +19,7 @@ def cut(source, pattern):
 def live_state(source):
     """What onPulse and refreshOnce remember between runs, as compiled: a harness that cuts either starts from it."""
     names = ('const ownActivities', 'const inputSaves', 'const NO_INPUTS', 'const heardRotas', 'let refreshHeard',
-             'let heldUntold', 'let streamBack')
+             'let heldUntold', 'let streamBack', 'let seenAt')
     return AGAIN + '\n'.join([*(cut(source, rf'\n({name} = [^\n]*;)\n') for name in names), read_again(source)]) + '\n'
 
 
@@ -40,10 +40,11 @@ def node(script):
     return json.loads(out.stdout)
 
 
-# No button is held down: refreshOnce as compiled finds no press to wait for and nothing marked as out of date (dom.ts).
+# No button is held down and no person's panel is open: refreshOnce as compiled finds no press to wait for, nothing marked
+# as out of date (dom.ts) and no panel to bring up to date.
 NO_PRESS = r"""
 const frameKey=()=>JSON.stringify([me.identity_id,me.roles]),pressing=()=>false,behind=new Map(),setBehind=()=>{},endPresses=()=>{},
-  pressEnds=async()=>{throw new Error('waited for a press that is not there');},payWhenFree=()=>{};
+  pressEnds=async()=>{throw new Error('waited for a press that is not there');},payWhenFree=()=>{},personPanel=null;
 """
 
 
@@ -124,7 +125,7 @@ def tab_alert_script(client_modules):
     show_unread = cut(app, r'\n(function showUnread\(unread\) \{.*?\n\})\n')
     inbox_pulse = cut(app, r'\n(async function inboxPulse\(unread, pushEnabled\) \{.*?\n\})\n')
     tab_alerts = cut(pwa, r'\nexport (const tabAlertsOn = .*?;)\n')
-    set_badge = cut(pwa, r'\nexport (function setBadge\(unread\) \{.*?\n\})\n')
+    set_badge = cut('\n' + (client_modules / 'badge.js').read_text(encoding='utf-8'), r'\nexport (function setBadge\(unread\) \{.*?\n\})\n')
     apply_pulse = cut(app, r'\n\s*(if \(typeof pulse.unread === .number.\)\s+void inboxPulse\(pulse.unread, pulse.push_enabled === true\)'
                            r'\.catch\(.*?\}\);)')
     return (
@@ -739,13 +740,36 @@ def test_a_draw_overtaken_while_it_waits_for_the_lists_builds_no_page(client_mod
 let renderSerial=0,quietRenderSerial=0,deferredPlannerBar=null,answer;
 const lists=new Promise(done=>{answer=done;}),built=[],stopped=[],window={removeEventListener:(_,f)=>stopped.push(f.draw)};
 const needsDeferredCatalogues=()=>true,keepHeldCatalogues=()=>false,keepScheduleCatalogues=false,ensureCatalogues=()=>lists,
-  frameShown=false,keep=false,quiet=false;
+  frameShown=false,keep=false,quiet=false,code=null;
 const draw=async()=>{const serial=++renderSerial,el=()=>serial,buildingPage=page=>built.push(page),updating=Object.assign(()=>{},{draw:serial});
 """ + build + r"""
 };
 const draws=[draw(),draw()];
 answer();await Promise.all(draws);
 console.log(JSON.stringify({built,stopped}));""") == {'built': [2], 'stopped': [1]}
+
+
+def test_the_wait_for_the_page_that_shows_a_save_always_ends(client_modules):
+    """#5136: a save's message waits for the Schedule drawn after it; a page left or a read that fails ends the wait."""
+    asks = cut((client_modules / 'app.js').read_text(encoding='utf-8'), r'\n(onSaveDrawn\(.*?\n\}\);)')
+    assert node(r"""
+let ask,view,ownSaveCount,shownSaves,refreshFailed,redrawOwed,latestRender,reading;
+const onSaveDrawn=f=>{ask=f;},schedSubPage=()=>false,refreshes={running:()=>reading};
+""" + asks + r"""
+async function said(end){
+  view='schedule';ownSaveCount=1;shownSaves=0;refreshFailed=redrawOwed=false;latestRender=Promise.resolve();
+  let settle,answer='waits';reading=new Promise((ok,no)=>{settle=error=>{reading=null;error?no(error):ok();};});
+  void ask().then(fresh=>{answer=fresh;});
+  await new Promise(done=>setTimeout(done,5));const before=answer;end(settle);
+  await new Promise(done=>setTimeout(done,5));return [before,answer];
+}
+const out={shown:await said(settle=>{shownSaves=1;settle();}),
+  left:await said(settle=>{view='home';settle(new Error('PAGE_LEFT'));}),  // leaving a page aborts its reads
+  failed:await said(settle=>{refreshFailed=true;settle(new Error('offline'));}),
+  heldBack:await said(settle=>{redrawOwed=true;settle();})};
+shownSaves=1;out.there=ask();shownSaves=0;view='home';out.elsewhere=ask();
+console.log(JSON.stringify(out));""") == {'shown': ['waits', True], 'left': ['waits', True], 'failed': ['waits', False],
+                                          'heldBack': ['waits', False], 'there': None, 'elsewhere': None}
 
 
 def test_in_place_schedule_redraw_under_held_pulse_keeps_hydrated_catalogues_until_popover_closes_or_navigation(client_modules):
@@ -1363,6 +1387,28 @@ console.log(JSON.stringify({ allowAfterRetry, dismissResult, hiddenProposalResul
     }, got
 
 
+def test_a_lower_counter_is_taken_from_a_newer_message_and_never_from_an_older_one(client_modules):
+    """#5124: somebody deletes a draft and the counter goes down. The page takes the lower number from the live stream, so
+    that a later change is seen even when its own message was lost and it leads back to the number held before. A
+    message from before the person's own save arrives late: its lower number is old and is not taken."""
+    got = reconnect_pulse(client_modules, r"""
+dropping=false;
+const message=(activity,second,changes=null)=>onPulse({activity,as_of:`2026-10-05T08:00:${second}+00:00`,input_revision:1,availability_revision:1,roles:['coordinator'],changes});
+const seen=async()=>{await settle();return [seenActivity,refreshes.length];};
+await message(15,'01');const start=await seen();
+await message(9,'02');const deleted=await seen();      // a draft of revision 5 is gone
+await message(15,'03');const back=await seen();        // changes whose messages were lost
+await message(15,'04');const quiet=await seen();       // nothing since: nothing is read
+seenActivity=20;seenAt='';                             // the person's own save: its reply names 20
+await message(15,'05');const late=(await seen())[0];   // worked out before that save
+await message(20,'06');await message(15,'05');const older=(await seen())[0];
+console.log(JSON.stringify({start,deleted,back,quiet,late,older}));""")
+    read = got['start'][1]
+    assert got['start'][0] == 15 and got['deleted'] == [9, read + 1], got
+    assert got['back'] == got['quiet'] == [15, read + 2], got
+    assert got['late'] == got['older'] == 20, got
+
+
 def test_worker_completion_pulse_does_not_advance_seen_activity_before_check_settles(client_modules):
     """Issue 3092: when onPulse skips a worker completion pulse because autoChecking is still waiting on that job, it
     must not prematurely advance seenActivity before settle() succeeds; otherwise a dropped status read or redraw leaves
@@ -1874,11 +1920,11 @@ def test_the_start_up_pulse_read_is_the_live_check_while_the_stream_is_up(client
     reload the account and every list); a minute after the start-up read it checks once, and once the stream has gone
     quiet it checks every 10 s again. boot's pulse handler and the tick are the compiled app's own."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    started = cut(source, r"background\('/api/pulse'\)\.then\((p => \{ if \(stale\(\)\).*?\} \}), \(\) => \{ \}\)\]\);")
+    started = cut(source, r"background\('/api/pulse'\)\.then\((p => \{ if \(stale\(\)\).*?\} \}), \(\) => \{ \}\);")
     tick = pulse_timer(source)
     got = node(r"""
 let now=1_000_000;const Date={now:()=>now};
-let me={identity_id:'i'},seenActivity=null,deferredPulse=null,stream={},streamResume=0,streamSeen=0,lastPoll=0,connectionInterrupted=false;
+let me={identity_id:'i'},seenActivity=null,seenAt='',deferredPulse=null,stream={},streamResume=0,streamSeen=0,lastPoll=0,connectionInterrupted=false;
 const view='schedule',routeParts=[],opsBusy=false,document={visibilityState:'visible'};
 const nothing=()=>{},stale=()=>false,resuming=()=>false,noticeNewVersion=nothing,setUnreadBaseline=nothing,showUnread=nothing,listen=nothing;
 const reads=[],onPulse=()=>{reads.push(now);};
@@ -2153,7 +2199,8 @@ def test_refused_and_outdated_background_redraws_keep_an_unsaved_page(client_mod
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     drawn = cut(source, r'\n(function drawnGuard\(serial, shown\) \{.*?\})\n')
     draw_page = cut(source, r'\n(async function drawPage\(live = false, readsBefore, denied\) \{.*?\n\})\n')
-    catch_block = cut(draw_page, r'\n(\s*catch \(e\) \{[\s\S]*\})\s*\}$')
+    # What the draw ends with, letting the page it replaced go (#4993), belongs to none of the failures below.
+    catch_block = cut(draw_page, r'\n(\s*catch \(e\) \{[\s\S]*\})\s*finally \{\s*shownBefore = previous = \[\];\s*frameShown = null;\s*\}\s*\}$')
     action = cut(source, r'\n(function drawFailureAction\([^\n]*\) \{.*?\n\})\n')
     restore_frame = cut(draw_page, r'\n(\s*const restoreFrame = \(\) => \{.*?\n\s*\};)\n')
     restore_shown = cut(draw_page, r'\n(\s*const restoreShown = \(\) => \{.*?\n\s*\};)\n')
@@ -2468,7 +2515,7 @@ def test_a_page_read_again_at_its_own_address_stays_until_it_is_drawn(client_mod
     """What drawPage leaves on screen (not to be used) while the new page is read. After a save made on any page, that page
     stays. Another address, rota or role starts empty, and so does a page that never loaded."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    rule = cut(source, r'\n(    const draftIn = .*?\n    const previous = [^\n]*\n)')
+    rule = cut(source, r'\n(    const draftIn = .*?\n    let previous = [^\n]*\n)')
     got = node(r"""
 const kept=({view='people',shown=view,tab='',shownTab=tab,hash='#'+view,drawn=hash,waited=true,changedPage=shown!==view,earlier=false,keep=false,homeNow=null,sub=false,nodes=['list']}={})=>{
   const routeParts=tab?[tab]:[],renderedHash=drawn,location={hash},schedSubPage=()=>sub;

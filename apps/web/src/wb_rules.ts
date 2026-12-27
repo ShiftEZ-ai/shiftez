@@ -1,11 +1,11 @@
 /** The new Rules page: a side list of the rules, the open rule beside it and Which rule applies? on the right; or all of
  *  them as a table or on a week. Rules, drafts, checks, permissions and approvals are today's (rule_catalogue.ts and
  *  rules_tree.ts draw into this page through their `bench`); the open view is a saved view (wb_store.ts). */
-import {whenPageMounts,el,button,note,plural,badge,emptyLine,keepFocus,rovingList,errorWords,type Child} from './dom.js';
+import {whenPageMounts,untilLeft,el,button,note,plural,badge,emptyLine,keepFocus,rovingList,errorWords,type Child,shownName} from './dom.js';
 import {onSessionReset,sessionChanged,sessionKey} from './api.js';
 import {ruleCataloguePage,readRuleCatalogue,rulePage,moreActions,ruleHistory,namer,linesOf,draftOf,keepDraft,discardDraft,changedRules,editsRules,WAITING,type Entry,type Issue,type Options,type RuleBench,type RuleHead} from './rule_catalogue.js';
 import {restoreRulesScroll,type RuleBenchList,type RuleGroup,type RuleList,type ShownRule,type State} from './rules_tree.js';
-import {closeDock,dockLeave} from './side_panel.js';
+import {askFirst,closeDock} from './side_panel.js';
 import {writeAddress} from './routes.js';
 import {loadStyle} from './wb_switch.js';
 import {rulesStore} from './wb_store.js';
@@ -47,6 +47,7 @@ const placed=(v:RulesView,id:string):State=>{const {top:_,...left}=kept.places[i
 /** What decides which rows are listed, and in what order: another answer starts at its first row. */
 const asks=(v:RulesView)=>canonical([v.search,v.searchOptions,v.filter,v.quick,v.sort,v.group]);
 const savePlaces=()=>{if(kept.store)keepPageState(PLACES,kept.places);};
+addEventListener('pagehide',savePlaces);
 
 export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
   const query=new URLSearchParams(location.hash.split('?')[1]||'');
@@ -58,7 +59,7 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
   // Links from Home, notices and old bookmarks name a ready view.
   const asked=query.get('status');if(asked==='waiting')store.open('waiting');else if(asked==='attention')store.open('attention');
   off();
-  let list:RuleList,state=placed(store.view,store.meta.id),shown:ShownRule[]=[],entry:Entry|null=null,lines:OpenLines|null=null,stamp='',strip:{refresh:()=>void}|null=null,sideBtn:HTMLButtonElement|null=null,groupsNow:RuleGroup[]=[],listener=()=>{};
+  let list:RuleList,state=placed(store.view,store.meta.id),shown:ShownRule[]=[],entry:Entry|null=null,lines:OpenLines|null=null,stamp='',strip:{refresh:()=>void}|null=null,sideBtn:HTMLButtonElement|null=null,groupsNow:RuleGroup[]=[],listener=()=>{},leftPage=()=>{};
   /** The rule named by the address or chosen here; empty: the first of the list (or, in a table or the findings, none). */
   if(o.parts[0])kept.rule=o.parts[0];else if(store.view.layout!=='ladder'||store.view.mode!=='rules')kept.rule='';
   const nav=el('nav',{class:'wr-nav','aria-label':'Rules'}),main=el('section',{class:'wr-main','aria-label':'Rule'}),side=el('aside',{class:'wr-side','aria-label':'Beside the rule'}),cols=el('div',{class:'wr-cols'}),root=el('div',{class:'wr'});
@@ -85,7 +86,7 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     place:l=>{list=l;if(o.parts[0])kept.rule=o.parts[0];  // an old address has been turned into its rule by now
       if(!sideBtn&&check)sideBtn=wbButton('user-check','Which rule applies?',()=>store.change(v=>{v.side.on=!v.side.on;}),{pressed:false});
       const hidden=filteredStrip(store,host);strip=hidden as HTMLElement&{refresh:()=>void};
-      root.replaceChildren(el('div',{class:'wr-bar'},viewTabs(store,{planner:list.canEdit}),viewTools(store,host),el('span',{class:'wr-source'},list.source()),sideBtn),hidden,cols);cols.replaceChildren(nav,splitter('nav'),main,splitter('side'),side,settingsPanel(store,host));root.append(list.bar);check?.start();return root;},
+      root.replaceChildren(el('div',{class:'wr-bar'},viewTabs(store,{planner:list.canEdit}),viewTools(store,host),el('span',{class:'wr-source'},list.source()),sideBtn),hidden,cols);cols.replaceChildren(nav,splitter('nav'),main,splitter('side'),side,settingsPanel(store,host));root.append(list.bar);check?.start();untilLeft(root,leftPage);return root;},
     go:view=>{const [page,rule,line]=view.split('?')[0].split('/');if(page!=='rules')return false;if(!rule){leave();return true;}pick(decodeURIComponent(rule),line&&decodeURIComponent(line));return true;},
     open:(mode,filters)=>{if(filters.state?.includes(WAITING)){store.open('waiting');return;}if(filters.rule?.length){const e=list.all.find(x=>x.name===filters.rule[0]);if(e){pick(e.id);return;}}store.open(mode==='rules'?'rules':mode);},
     drawn:draw,listed:()=>!!list&&listed(),arrange,
@@ -103,7 +104,7 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     groups:()=>groupsNow.map(g=>({key:g.id,name:g.name,icon:null,count:g.rows.length})),
     get sorts(){return store.view.mode==='rules'?['name','lines','reach','attention',...list.lineSorts]:[];}};
   // ---- Undo: one step back through your changes, on every rule, until they are proposed ----
-  const undoBtn=wbButton('undo-2','Undo your last change',()=>{if(dockLeave(undo))undo();});undoBtn.disabled=!kept.past.length;
+  const undoBtn=wbButton('undo-2','Undo your last change',()=>askFirst(undo));undoBtn.disabled=!kept.past.length;
   const steps=():Steps=>new Map(changedRules(list.all).map(e=>[e.id,JSON.stringify(draftOf(e))]));
   /** Changes made in one go (a switch for every rule ticked) are one step. */
   let going=false;
@@ -135,9 +136,9 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     const go=()=>{if(entry?.id!==rule||line)closeDock();if(store.view.layout==='week')store.open('rules');kept.rule=rule;o.parts.splice(0,o.parts.length,rule,...(line?[line]:[]));
       writeAddress(`#rules/${encodeURIComponent(rule)}${line?'/'+encodeURIComponent(line):''}`);stamp='';kept.top['rule:'+rule]=0;draw();main.scrollTop=0;refocus();lookAgain();};
     if(entry?.id===rule&&line&&lines){lines.rule.open(line);return;}
-    if(dockLeave(go))go();
+    askFirst(go);
   }
-  function leave(){const go=()=>{kept.rule='';kept.every=true;o.parts.length=0;writeAddress('#rules');list.redraw();restoreRulesScroll(root);refocus();toPlace();lookAgain();};if(dockLeave(go))go();}  // redraw draws this page too (bench.drawn)
+  function leave(){const go=()=>{kept.rule='';kept.every=true;o.parts.length=0;writeAddress('#rules');list.redraw();restoreRulesScroll(root);refocus();toPlace();lookAgain();};askFirst(go);}  // redraw draws this page too (bench.drawn)
   /** Unsent changes hold back live updates, so each step between rules and views asks whether a rule has changed since,
    *  as going to a page does: then it is all read again, and a change to that rule is set aside to compare. */
   let looking=false;
@@ -161,6 +162,8 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
   function rowsNow():ShownRule[]{
     if(store.view.mode==='rules')return list.shown();
     return list.found().map(e=>({e,lines:linesOf(e).map((line,n)=>({line,n})),hit:false}));}
+  /** What was last drawn: the search, the rest of the view, and the lines of the open rule that matched. */
+  let searched='',drawnFor='',matching='';
   function draw(){
     if(!list)return;const v=store.view,navTop=nav.scrollTop;shown=rowsNow();  // read before the rules are drawn: after, it would lay all of them out
     // To settle opens on the first rule that has something; All findings lists them all.
@@ -169,7 +172,10 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     root.style.setProperty('--wr-nav',`${v.nav.width}px`);root.style.setProperty('--wr-side',`${v.side.width}px`);
     if(v.size.text)root.style.setProperty('--wr-text',`${v.size.text}px`);else root.style.removeProperty('--wr-text');
     nav.classList.toggle('is-narrow',v.nav.width<110);
-    const was=entry;drawMain();drawNav(navTop);drawSide();counts();record();
+    // A letter typed in the search changes which rules and lines match and nothing beside them: the right side, with a choice of
+    // everybody in it, is drawn again only for another rule, and the open rule only when other lines of it match.
+    const was=entry,rest=canonical({...v,search:''}),typed=v.search!==searched&&rest===drawnFor;searched=v.search;drawnFor=rest;
+    drawMain(typed);drawNav(navTop);if(!typed||was!==entry)drawSide();counts();record();
     if(was&&!entry)list.paint();  // what held the closed rule's changes back no longer shows
     if(sideBtn){sideBtn.setAttribute('aria-pressed',String(v.side.on));sideBtn.hidden=v.layout==='week'||list.captured;}
   }
@@ -185,33 +191,36 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     const ticks=list.canEdit&&!settle&&!narrow;nav.classList.toggle('has-ticks',ticks);
     const item=({e}:ShownRule)=>{
       const issues=toSettle(e),clash=!list.safe(e)&&!!ownClashes(list,e).length,settled=[issues?`${issues} to settle`:'',clash?'lines apply together':''].filter(Boolean).join(', '),changes=list.changes(e),fault=list.fault(e)||(list.unexplained(e)?'Cannot be put in words':''),on=list.on(e),count=list.lines(e).length;
-      const said=[e.name,on?'':'off',e.proposed?'waiting for approval':'',changes?`${plural(changes,'change')} not proposed`:'',fault,plural(count,'line'),settled].filter(Boolean).join(', ');
-      const b=el('button',{type:'button',class:'wr-item'+(on?'':' is-off'),'data-key':'rule:'+e.id,'data-focus-key':'wr-rule:'+e.id,'data-rule':e.id,'aria-label':said,...(entry?.id===e.id?{'aria-current':'true'}:{}),...(narrow?{'data-tip':said}:{})},
-        v.nav.icon||narrow?ruleIcon(e.id):'',narrow?'':el('span',{class:'wr-item-name'},e.name),
-        e.proposed?el('span',{class:'wr-mark','data-tip':narrow?undefined:WAITING},wbIcon('hourglass',14)):'',changes&&!narrow?badge(String(changes),'info','',{tip:`${plural(changes,'change')} not yet proposed`}):'',
+      // The name begins with what is shown, in its order (WCAG 2.5.3): the rule, then its number or numbers here.
+      const first=settle&&issues>0,said=[first?settled:'',on?'':'off',plural(count,'line'),e.proposed?'waiting for approval':'',changes?`${plural(changes,'change')} not proposed`:'',fault,first?'':settled].filter(Boolean).join(', ');
+      const name=changes&&!narrow?shownName([e.name,changes,first?issues:on?count:'Off'],said):`${e.name}, ${said}`;
+      const b=el('button',{type:'button',class:'wr-item'+(on?'':' is-off'),'data-key':'rule:'+e.id,'data-focus-key':'wr-rule:'+e.id,'data-rule':e.id,'aria-label':name,...(entry?.id===e.id?{'aria-current':'true'}:{}),...(narrow?{'data-tip':name}:{})},
+        v.nav.icon||narrow?ruleIcon(e.id):'',...(narrow?[]:[el('span',{class:'wr-item-name'},e.name),' ']),
+        e.proposed?el('span',{class:'wr-mark','data-tip':narrow?undefined:WAITING},wbIcon('hourglass',14)):'',changes&&!narrow?badge(String(changes),'info','',{tip:`${plural(changes,'change')} not yet proposed`}):'',changes&&!narrow?' ':'',
         fault?el('span',{class:'wr-warn','data-tip':narrow?undefined:fault},wbIcon('circle-alert',14)):'',
         v.nav.warn&&settled?el('span',{class:'wr-warn wr-item-count','data-tip':narrow?undefined:settled},settle&&!narrow&&issues?String(issues):'',wbIcon('triangle-alert',12)):'',v.nav.count&&!narrow&&!(settle&&issues)?el('span',{class:'wr-item-count'},on?String(count):'Off'):'');
       b.addEventListener('click',()=>pick(e.id));return ticks?el('div',{class:'wr-tick'},list.box(`Select ${e.name}`,[e]),b):b;};
     const section=(id:string,name:string,items:HTMLElement[],rules:Entry[]=[])=>{
-      const fold=store.meta.id+'|'+id,shut=(kept.folds.get(fold)??v.shut.includes(id))&&!v.search,b=name&&!narrow?el('button',{type:'button',class:'wr-group','aria-expanded':String(!shut),'data-key':'group:'+id,'data-focus-key':'wr-group:'+id},wbIcon(shut?'chevron-right':'chevron-down',12),el('span',{},name),shut?el('span',{class:'wr-item-count'},String(items.length)):''):null;
+      const fold=store.meta.id+'|'+id,shut=(kept.folds.get(fold)??v.shut.includes(id))&&!v.search,b=name&&!narrow?el('button',{type:'button',class:'wr-group','aria-expanded':String(!shut),'data-key':'group:'+id,'data-focus-key':'wr-group:'+id},wbIcon(shut?'chevron-right':'chevron-down',12),el('span',{},name),...(shut?[' ',el('span',{class:'wr-item-count'},String(items.length))]:[])):null;
       b?.addEventListener('click',()=>{kept.folds.set(fold,!shut);drawNav();});
       return el('section',{'aria-label':name||undefined},b?ticks&&rules.length?el('div',{class:'wr-tick'},list.box(`Select ${name}`,rules,true),b):b:'',...(shut&&!narrow?[]:items));};
     const older=(p:Row,run:()=>void)=>{const b=el('button',{type:'button',class:'wr-item','data-key':'older:'+p.id,'data-tip':list.effect(p)},v.nav.icon||narrow?wbIcon('list',16):'',narrow?'':el('span',{class:'wr-item-name'},String(p.name||p.definition?.name||'Older rule')));b.addEventListener('click',run);return b;};
     const groups=list.groups(rows),waiting=v.mode==='rules'?list.older():[],old=v.mode==='rules'?list.kept():[];
-    const all=v.mode!=='rules'?(()=>{const n=v.mode==='acknowledged'?list.acknowledged():settling(),b=el('button',{type:'button',class:'wr-item wr-all','data-key':'all',...(!kept.rule?{'aria-current':'true'}:{})},wbIcon('list',16),narrow?'':el('span',{class:'wr-item-name'},v.mode==='acknowledged'?'All acknowledged':'All findings'),el('span',{class:'wr-item-count'},String(n)));b.addEventListener('click',leave);return b;})():'';
+    const all=v.mode!=='rules'?(()=>{const n=v.mode==='acknowledged'?list.acknowledged():settling(),b=el('button',{type:'button',class:'wr-item wr-all','data-key':'all',...(!kept.rule?{'aria-current':'true'}:{})},wbIcon('list',16),narrow?'':el('span',{class:'wr-item-name'},v.mode==='acknowledged'?'All acknowledged':'All findings'),' ',el('span',{class:'wr-item-count'},String(n)));b.addEventListener('click',leave);return b;})():'';
     const top=was||kept.top.nav||0;
     keepFocus(nav,()=>nav.replaceChildren(all,...groups.map(g=>section(g.id,g.name,g.rows.map(item),g.rows.map(x=>x.e))),...(waiting.length?[section('older-waiting','Older rules waiting',waiting.map(p=>older(p,()=>list.openOlder(p))))]:[]),
       ...(old.length?[section('older','Older rules',old.map(p=>older(p,()=>list.openKept(p))))]:[]),rows.length||waiting.length||old.length||v.mode!=='rules'||!filtered()?'':emptyLine('No rule matches')));
     if(top)nav.scrollTop=top;rovingList([...nav.querySelectorAll<HTMLElement>('button')]);
     const now=nav.querySelector<HTMLElement>('[aria-current]');if(now){for(const b of nav.querySelectorAll<HTMLElement>('button'))b.tabIndex=b===now?0:-1;}
   }
-  function drawMain(){
+  function drawMain(typed=false){
     const v=store.view;
     if(listed()){entry=null;lines=null;head=null;if(list.body.parentElement!==main){main.className='wr-main is-list';main.replaceChildren(list.captured?note('These are the rules as a rota captured them. They cannot be changed here.','info'):'',list.body,list.key);}return;}
     if(v.layout==='week'&&!kept.rule){entry=null;lines=null;head=null;main.className='wr-main is-week';main.replaceChildren(weekMap(ctx,desk,shown));return;}
     const wanted=list.all.find(e=>e.id===kept.rule)||shown[0]?.e;
     if(!wanted){entry=null;lines=null;main.className='wr-main';main.replaceChildren(el('div',{class:'wr-empty'},wbIcon(filtered()?'search':'list',20),el('p',{},filtered()?'No rule matches':total()?'Choose a rule from the list.':list.canEdit?'No rules in use. Add rule starts one, from its first line.':'No rules in use'),filtered()?button('Clear search and filter',()=>showAll(store),'secondary small'):''));return;}
-    if(entry?.id===wanted.id&&stamp===stampOf(wanted)){lines?.refresh();return;}
+    const match=canonical([...desk.matched(wanted)||['every line']]),same=typed&&match===matching;matching=match;
+    if(entry?.id===wanted.id&&stamp===stampOf(wanted)){if(!same)lines?.refresh();return;}
     const top=kept.top['rule:'+wanted.id]||0;entry=wanted;stamp=stampOf(wanted);head=null;
     const host=el('div',{class:'wr-rule'});main.className='wr-main';main.replaceChildren(v.layout!=='ladder'?el('div',{class:'wr-back'},wbButton('chevron-left','All rules',leave,{words:true})):'',host);
     // The page's own guard and address hold for the open rule; the rest is today's rule page.
@@ -233,7 +242,7 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
   function drawSide(){
     const v=store.view,on=v.side.on&&!!check&&v.layout!=='week'&&!list.captured;side.hidden=!on;cols.classList.toggle('no-side',!on);
     if(!on)return;
-    const now=kept.side==='history'&&!entry||kept.side==='exceptions'&&!o.exceptions?'check':kept.side,tab=(key:typeof kept.side,icon:WbIcon,label:string)=>{const b=wbButton(icon,label,()=>{kept.side=key;kept.wide=true;drawSide();},{words:now===key,pressed:now===key});b.dataset.focusKey='wr-side:'+key;if(key==='history'&&!entry)b.disabled=true;return b;};
+    const now=kept.side==='history'&&!entry||kept.side==='exceptions'&&!o.exceptions?'check':kept.side,tab=(key:typeof kept.side,icon:WbIcon,label:string)=>{const b=wbButton(icon,label,()=>{kept.side=key;kept.wide=true;drawSide();},{words:now===key,pressed:now===key});b.dataset.focusKey='wr-side:'+key;b.setAttribute('aria-label',label);if(key==='history'&&!entry)b.disabled=true;return b;};
     const tabs=el('div',{class:'wr-side-tabs'},tab('check','user-check','Which rule applies?'),tab('history','history','History'),o.exceptions?tab('exceptions','calendar-check','Exceptions'):'',el('span',{class:'wr-grow'}),wbButton('x','Close',()=>{if(sheetOpen()||narrow.matches){kept.wide=false;drawSide();}else store.change(x=>{x.side.on=false;});
       if(side.hidden)sideBtn?.focus();else if(document.activeElement===document.body)side.querySelector('button')?.focus();}));
     const body=el('div',{class:'wr-side-body'});
@@ -243,7 +252,9 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
   }
   const sheetOpen=()=>!!main.querySelector('.wr-sheet')||!!entry&&isTable(entry.id);
   /** A staffing table, or a rule as a table, needs the width, and a small screen has none to spare: the right side is a strip of icons until one is pressed. */
-  function drawRail(){const rail=(sheetOpen()||narrow.matches)&&!kept.wide;side.classList.toggle('is-rail',rail);cols.classList.toggle('has-rail',!side.hidden&&rail);}
+  function drawRail(){const rail=(sheetOpen()||narrow.matches)&&!kept.wide;side.classList.toggle('is-rail',rail);cols.classList.toggle('has-rail',!side.hidden&&rail);
+    // The strip hides the words of the part that is open: they stay its name, and a tip says them.
+    const open=side.querySelector<HTMLElement>('.wr-side-tabs>[aria-pressed=true]');if(open){if(rail)open.dataset.tip=open.getAttribute('aria-label')!;else delete open.dataset.tip;}}
   /** The edge between two columns: dragged, or moved with the arrow keys. */
   function splitter(which:'nav'|'side'):HTMLElement{
     const [low,high]=which==='nav'?[56,340]:[270,520],value=()=>store.view[which].width,label=which==='nav'?'Width of the side list':'Width of the right side';
@@ -257,12 +268,13 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     s.setAttribute('aria-valuenow',String(value()));return s;
   }
   // Another view closes the open line. One with changes of its own asks first, as leaving it any other way does: until it
-  // is answered the page stays at the view it was at.
+  // is answered the page stays at the view it was at. An open small panel is asked before the line (askFirst).
   let at={id:store.meta.id,layout:store.view.layout},turning=false;
   function heldBack():boolean{
     const to={id:store.meta.id,layout:store.view.layout};if(turning||to.id===at.id&&to.layout===at.layout){at=turning?at:to;return turning;}
     const turn=(x:typeof to)=>{if(store.meta.id!==x.id)store.open(x.id);if(store.view.layout!==x.layout)store.change(v=>{v.layout=x.layout;});};
-    if(dockLeave(()=>turn(to))){at=to;return false;}
+    let now=true,free=false;askFirst(()=>{if(now)free=true;else turn(to);});now=false;
+    if(free){at=to;return false;}
     turning=true;turn(at);turning=false;return true;
   }
   let ticked=store.meta.id,viewed=store.view;
@@ -278,8 +290,7 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
   off=listener;
   main.addEventListener('scroll',()=>{if(!main.isConnected||printing)return;if(entry)kept.top['rule:'+entry.id]=main.scrollTop;else if(listed())kept.places[ticked]={...kept.places[ticked],top:main.scrollTop};},{passive:true});
   nav.addEventListener('scroll',()=>{if(nav.isConnected)kept.top.nav=nav.scrollTop;},{passive:true});
-  watch?.abort();watch=new AbortController();const {signal}=watch;
-  addEventListener('pagehide',savePlaces,{signal});
+  watch?.abort();const mine=watch=new AbortController(),{signal}=mine;leftPage=()=>{listener();mine.abort();if(off===listener)off=()=>{};};
   narrow.addEventListener('change',()=>{if(root.isConnected)drawSide();},{signal});
   // Ctrl+P prints every rule as today's list, opened (rules_tree.ts printOpen, which hears this next), then the page returns.
   addEventListener('beforeprint',()=>{if(!root.isConnected||listed())return;printing=true;drawMain();},{signal});

@@ -69,3 +69,21 @@ def test_contact_label_helpers_align_list_and_card_labels(client_modules):
                'fallback': default_phone})
     assert got == {'fromDisclosed': 'On-call mobile', 'fromType': 'Configured phone',
                    'fromFallback': default_phone, 'card': 'On-call mobile'}
+
+
+def test_the_people_list_links_only_what_the_server_says_can_be_dialled(client_modules):
+    """One rule reads a number, the server's (dial_target): a list never makes a telephone link of its own."""
+    shown = {'work_phone': '+44 (0)20 7946 0018', 'odd': '+1 202 555 0100 #12', 'work_extension': '4321 / 8765', 'changed': '4322', 'none': ''}
+    rows = [{'legacy_field': 'work_phone', 'value': shown['work_phone'], 'dial_target': 'tel:+442079460018'},
+            {'legacy_field': 'odd', 'value': shown['odd'], 'dial_target': None},
+            {'legacy_field': 'work_extension', 'value': shown['work_extension'], 'dial_target': None,
+             'dial_parts': [{'value': '4321', 'dial_target': 'tel:4321'}, {'value': '8765', 'dial_target': 'tel:8765'}]},
+            {'legacy_field': 'changed', 'value': '4321', 'dial_target': 'tel:4321'}]
+    got = run(client_modules, 'Object.fromEntries(Object.entries(input.shown).map(([k,v])=>[k,m.contactLinks(input.rows,k,v)]))',
+              {'rows': rows, 'shown': shown})
+    assert got == {'work_phone': [{'value': shown['work_phone'], 'target': 'tel:+442079460018'}],
+                   'odd': [{'value': shown['odd'], 'target': None}],
+                   'work_extension': [{'value': '4321', 'target': 'tel:4321'}, {'value': '8765', 'target': 'tel:8765'}],
+                   'changed': [{'value': '4322', 'target': None}], 'none': []}
+    app = (client_modules / 'app.js').read_text(encoding='utf-8')
+    assert "'tel:'" not in app and '"tel:"' not in app

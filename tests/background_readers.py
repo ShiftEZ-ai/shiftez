@@ -6,6 +6,7 @@ when one of them reads such a table too early (`watched`). A new function that o
 tests/test_worker_background_readers.py says so, and its case then has to run it."""
 import ast
 from contextlib import contextmanager
+import importlib
 from pathlib import Path
 import re
 import sys
@@ -18,17 +19,20 @@ from apps.api import models as m
 ROOT = Path(__file__).resolve().parents[1]
 WORKER = ROOT / 'apps/worker'
 SERVICES = [ROOT / 'apps/api/services' / name for name in ('generation_sequence.py', 'read_projection_warming.py')]
-PATHS = [*WORKER.glob('*.py'), *SERVICES, ROOT / 'apps/api/services/swaps.py']
+PATHS = [*WORKER.glob('*.py'), *SERVICES, *(ROOT / 'apps/api/services' / name for name in ('swaps.py', 'published_changes.py'))]
 
 READERS = {
     'main.process_one': 'main loop',
     'main.dispatch_pending': 'main loop',
     'main.dispatch_due': 'main loop',
     'main.catch_up_dropped_alerts': 'main loop',
+    'main.due_cover_checks': 'main loop',
+    'main.switched_off_jobs': 'main loop',
     'main.oldest_queued_job': 'main loop',
     'main.check_admitted': 'main loop',
     'main.claim_pending': 'main loop',
     'main.heartbeat': 'main loop',
+    'main.issue_invoices': 'main loop',
     'main.prune_security_state': 'main loop',
     'main.prune_feedback_screenshots': 'main loop',
     'main.prune_bulk_staged': 'main loop',
@@ -37,9 +41,12 @@ READERS = {
     'main._supersessions_done': 'main loop',
     'main._mark_supersessions_done': 'main loop',
     'push_delivery.dispatch_pending': 'main loop',
+    'push_delivery.claim_pending': 'main loop',
     'push_delivery._send': 'main loop',
     'email_delivery.dispatch_one': 'main loop',
     'read_projection_warming.warm_one': 'main loop',
+    'read_projection_warming._organisations': 'main loop',
+    'read_projection_warming._warm_organisation': 'main loop',
     'read_projection_warming.warm_process': 'start',
     'main.prepare_deferred_generation': 'generation',
     'main.persist_generation_candidate': 'generation',
@@ -53,6 +60,10 @@ READERS = {
     'main.recover_lost_jobs': 'lost run',
     'main.note_recovery_wait': 'lost run',
     'main.end_lease': 'lost run',
+    'main.hand_over_job': 'orderly stop',
+    'main.resume_refused_offers': 'refused offers',
+    'main.watch_agreed_swaps': 'agreed swaps',
+    'main.tell_swaps_ended_earlier': 'swaps ended earlier',
     'score_check.score_check_pending': 'file reading',
     'score_check.process_one': 'file reading',
     'score_check._run': 'file reading',
@@ -66,7 +77,9 @@ WITHIN = {
     'main.dispatch_batch': 'main loop',
     'cover_alerts.due_checks': 'main loop',
     'cover_alerts.prepare': 'main loop',
-    'cover_alerts.has_dropped': 'main loop',
+    'cover_alerts.organisations_with_dropped': 'main loop',
+    'main.organisations_to_notify': 'main loop',
+    'push_delivery.next_batch': 'main loop',
     'cover_alerts.catch_up': 'dropped alerts',
     'push_delivery.claim_batch': 'main loop',
     'email_delivery.dispatch': 'main loop',
@@ -76,10 +89,29 @@ WITHIN = {
     'swaps.compute_audience': 'swap_audience',
     'swaps.Eligibility': 'swap_audience',
     'swaps.store_audience': 'swap_audience',
+    'swaps.organisations_with_refused_automation': 'refused offers',
+    'swaps.refused_automation': 'refused offers',
+    'swaps.resume_audience': 'refused offers',
+    'swaps.check_agreed': 'agreed swaps',
+    'swaps.settle_agreed': 'agreed swaps',
+    'swaps.organisations_with_agreed': 'agreed swaps',
+    'swaps.agreed_to_watch': 'agreed swaps',
+    'swaps.watch_agreed': 'agreed swaps',
+    'published_changes.organisations_with_ended_earlier': 'swaps ended earlier',
+    'published_changes.ended_earlier': 'swaps ended earlier',
+    'published_changes.tell_ended_earlier': 'swaps ended earlier',
     'catalogue_proof.run': 'catalogue_proof',
     'workspace_merge.execute': 'merge_apply',
     'score_check.claim_job': 'file reading',
 }
+
+
+def guard_published_rotas(owner):
+    """Switch on row security for published rotas as a later migration will. Their tables are then guarded ones too."""
+    with owner.begin() as db:
+        for table in importlib.import_module('migrations.versions.0170_published_rota_ownership').TABLES:
+            db.exec_driver_sql(f'ALTER TABLE {table} ENABLE ROW LEVEL SECURITY')
+            db.exec_driver_sql(f'ALTER TABLE {table} FORCE ROW LEVEL SECURITY')
 
 
 def defined(paths):

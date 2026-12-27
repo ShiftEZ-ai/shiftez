@@ -40,6 +40,7 @@ def test_the_page_is_chosen_saved_and_read_from_disk_with_no_network(browser, li
             expect(dialog.get_by_role('checkbox', name=name, exact=True)).not_to_be_checked()
         expect(dialog.get_by_role('status')).to_contain_text(re.compile(r'\d+ (person|people) · \d+ sessions? · \d+ days?'))
         expect(dialog.get_by_role('status')).to_contain_text('Draft, not published')
+        expect(dialog.locator('#export-summary > *')).to_have_class('sr-only')  # the card shows it, so the foot repeats nothing
         holds = card.locator('.export-page-holds')
         expect(holds.get_by_text('locations', exact=True)).to_be_visible()
         dialog.get_by_role('region', name='In the page', exact=True).get_by_role('checkbox', name='Location', exact=True).uncheck()

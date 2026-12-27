@@ -1638,7 +1638,8 @@ button.iss-go:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .view-legend li{display:flex;align-items:center;gap:calc(var(--space-1-5) - var(--space-px));min-width:0;max-width:100%}
 /* One line reviewed: entries keep their width and their words never wrap (a shrinking first entry broke
    "Anesthesiology" mid-word, D-156); what does not fit goes behind "+N" (dom.ts legend), which lists every entry in
-   full. Only a first entry wider than the key on its own is cut, with room kept for "+N". Print shows every entry. */
+   full. Only a first entry wider than the key on its own takes a second line, with room kept for "+N": a sentence on
+   safety is never cut. Print shows every entry. */
 .view-legend li{flex:none}.view-legend li:first-child{max-width:calc(100% - 56px)}.view-legend li[hidden]{display:none}
 .view-legend .lg-more>.pill-more{display:grid;place-items:center;height:var(--target-min);margin-block:calc(var(--space-px) - var(--space-1));padding:0;border:0;background:none;font-size:var(--text-2xs)}  /* a 24 px target around the 18 px mark; the line keeps its height */
 .view-legend .lg-more-mark{display:grid;place-items:center;height:18px;font-size:var(--text-2xs)}
@@ -1646,6 +1647,7 @@ button.iss-go:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .lg-pop{display:flex;align-items:center;gap:calc(var(--space-1-5) - var(--space-px))}
 @media print{.view-legend{flex-wrap:wrap}.view-legend li[hidden]{display:flex}.view-legend .lg-more{display:none}}
 .view-legend .lg-words{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.view-legend li:first-child .lg-words{white-space:normal}
 @media print{.view-legend .lg-words{white-space:normal}}
 /* A swatch (an entry's first child, also inside a usable entry and in the +N list) takes its content's width and never
    shrinks, so it never overlaps its words: a team box is a size container (its width ignores its content), which let the
@@ -4669,11 +4671,11 @@ button.rp.open{font:inherit;font-size:var(--text-xs);min-height:24px;cursor:poin
 .turnaround-meta svg{width:14px;height:14px;flex:none;align-self:center}
 .turnaround-meta.tight{color:var(--warn-text);font-weight:500}
 .home-duty-list .home-duty-more{margin-block:calc(-1 * var(--space-2));margin-left:auto}  /* the press area reaches into the row's own space */
-/* A phone's own duties: day, time, clinic and ⋯ on one line, a long clinic wrapping beside the ⋯; tags and short rest under it. */
+/* A phone's own duties: day, time, tags and ⋯ on one line; the clinic across the row under the ⋯'s press area, on two lines at most; short rest last. */
 @media(max-width:720px){.home-duties .home-duty-list li:has(.home-duty-more){align-items:baseline}
-  .home-duties li:has(.home-duty-more)>:is(.home-day,.home-clinic){padding-block:calc(var(--space-1) + var(--space-px))}.home-duties li:has(.home-duty-more)>.home-clinic{flex:1 1 84px}
-  .home-duties .home-duty-more{align-self:flex-start}.home-duties li:has(.home-duty-more)>.wk-tag{order:1}.home-duties li:has(.home-duty-more)>.home-duty-turnaround{order:2}}
-@media(max-width:389px){.home-duties li:has(.home-duty-more)>.home-clinic{order:1;flex-basis:100%;padding-top:0}}
+  .home-duties li:has(.home-duty-more)>.home-day{padding-block:calc(var(--space-1) + var(--space-px))}
+  .home-duties li:has(.home-duty-more)>.home-clinic{order:1;flex:1 1 100%;display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+  .home-duties .home-duty-more{align-self:flex-start;margin-bottom:calc(-1 * var(--space-0-5))}.home-duties li:has(.home-duty-more)>.home-duty-turnaround{order:2}}
 .home-duty-list .home-duty-turnaround{flex:1 0 100%;margin-top:var(--space-0-5)}
 .home-duty-list .rested{margin-top:var(--space-2-5)}  /* a free day or more before this duty: the gap says so */
 .home-hero .home-hero-turnaround{display:flex;margin:0 0 var(--space-3)}
@@ -7104,6 +7106,7 @@ tr.dt-changed>td,article.dt-changed{background:var(--ok-soft)}
 .asl-preview{display:grid;gap:var(--space-2);max-width:520px}
 .asl-preview-head{display:flex;align-items:center;justify-content:space-between;gap:var(--space-2)}
 .asl-preview-head strong{font-size:var(--text-sm)}
+.asl-preview-stage{min-height:240px}  /* the preview's room before its code has come (generation_options.ts) */
 .asl-preview-stage .people-grid{--days:5;grid-template-columns:110px repeat(var(--days),minmax(40px,1fr)) 0;min-width:0}
 @media (max-width:720px){.asl-bar{width:48px}.asl-stepbox{min-width:0}.asl-result{left:16px;right:16px;width:auto}}
 

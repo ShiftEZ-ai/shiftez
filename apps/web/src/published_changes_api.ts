@@ -1,7 +1,7 @@
 /** The one client mapping of the published-rota change contract (maintenance, build/contracts/maintenance: replace / swap / mark
  *  absent / move / add / cancel on a published rota, its one hidden change list (D12), urgent routing (D5) and staff
  *  "Can't make it" (D13)). Every screen imports from here, so when the contract changes only this file moves. */
-import {command,get,pageReadSignal,request} from './api.js';
+import {ApiError,command,get,pageReadSignal,request} from './api.js';
 import {notify,toLocal} from './dom.js';
 import type {Context} from './forms.js';
 import {fillOptions} from './candidates.js';
@@ -23,6 +23,10 @@ export interface PublishedChange{id:string;kind:ChangeKind;shift_id:string;assig
   supervisor_person_id?:string|null;
   /** The person who left worked overtime there, and the new one does not. */
   overtime_left?:boolean;
+  /** Swap and Move: who comes to each session, with their own role there and who supervises them. */
+  joined?:{person_id:string;role:'staff'|'trainee'|'supervisor';supervisor_person_id?:string|null;
+    /** Several may since the rota changed: the planner has not chosen one yet. */
+    supervisor_open?:boolean}[];
   /** The change's own Must fix: mandatory findings of the scoped check on its sessions or people (the finding shape). */
   must_fix?:Row[];
   /** How a submitted change was sent and when (maintenance); null once withdrawn, absent on older rows. */
@@ -40,10 +44,15 @@ export interface UrgentRoute{active:boolean;approver_count:number}
 /** The publication's hidden change list: its draft workspace (null before the first change) and its changes. */
 export interface ChangeSet{workspace:Row|null;changes:PublishedChange[];urgent_route:UrgentRoute}
 export interface ChangeCommand{kind:ChangeKind;shift_id:string;assignment_id?:string;person_id?:string;target_shift_id?:string;
-  target_assignment_id?:string;supervisor_person_id?:string|null;absence_reason?:string;reason:string}
+  target_assignment_id?:string;supervisor_person_id?:string|null;supervisors?:Record<string,string>;absence_reason?:string;reason:string}
 /** A change's reply: the hidden workspace (its revision binds the next change), the scoped check (summary) and the
  *  findings it added. */
 export interface ChangeReply{workspace:Row;change:PublishedChange;changes:PublishedChange[];validation?:Row;issues?:{added:Row[]};urgent_route:UrgentRoute}
+
+/** What a refused swap or move asks (SUPERVISOR_CHOICE_REQUIRED): each trainee who comes, and who may supervise them. */
+export type SupervisorQuestion={shift_id:string;person_id:string;supervisor_person_ids:string[]};
+export const supervisorQuestions=(error:unknown):SupervisorQuestion[]=>error instanceof ApiError&&error.code==='SUPERVISOR_CHOICE_REQUIRED'
+  ?(error.details as {choices?:SupervisorQuestion[]}|undefined)?.choices||[]:[];
 
 const at=(publication:string)=>`/api/publications/${encodeURIComponent(publication)}`;
 /** Kept out of shared helpers: the hidden workspace's revision is the change list's (expected_revision). */

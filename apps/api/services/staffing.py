@@ -1821,6 +1821,8 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         left = handing_over()[2]
         nobody.update({key: left[key] for key in ('supervision', 'pairs') if key in left})
 
+    without_anyone = None  # this session before anybody is added: the same for the whole list, so checked once
+
     def check(pid, mine, week, hours, exclusion=None, *, cover=False):
         def explained(row, report=None):
             if 'findings' in row:
@@ -1867,17 +1869,21 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
             # session and their own duties are checked; elsewhere their records say it all.
             if index['fast']['policies'] or any(r.get('maximum') is not None and len(kept) >= r['maximum']
                                                 for r in definition['requirements']):
-                before, after = (pairing_check(index, index['fast'], shift, seats, {pid}) for seats in (kept, candidate_participants))
-                found = _new_candidate_findings(before, after)
+                nonlocal without_anyone
+                if without_anyone is None:
+                    without_anyone = pairing_check(index, index['fast'], shift, kept, named)
+                own = near | {shift['id'], *(row['id'] for row, _, _, _ in mine)}
+                found = _new_candidate_findings(without_anyone, pairing_check(
+                    index, {**index['fast'], 'shifts': [row for row in live if row['id'] in own]}, shift, candidate_participants, {pid}))
             else:
                 codes = [f['code'] for f in qualification_failures(index['fast'], pid, shift, definition, start, end)]
                 codes += [code for code, *_ in attendance_blockers(index['fast'], shift, definition, pid, start, end) if code != 'NOT_ELIGIBLE']
                 codes += ['TIME_OVERLAP'] if any(a < end and start < b for _, _, a, b in mine) else []
                 found = [{'code': code, 'severity': 'error', 'rule_id': None, 'message': exclusion_text(code), 'person_id': pid,
                           'start': shift['start'], 'end': shift['end']} for code in dict.fromkeys(codes)]
-            own = REASON_KIND.get(exclusion['code'], 'RULE')  # their own reason leads
+            first = REASON_KIND.get(exclusion['code'], 'RULE')  # their own reason leads
             return explained({**info, 'status': 'blocked', 'fills': False,
-                              'findings': sorted(map(reason, found), key=lambda f: f['kind'] != own)})
+                              'findings': sorted(map(reason, found), key=lambda f: f['kind'] != first)})
         seats = kept
         if led or trainees:
             seats, candidate, handed = handing_over(candidate)

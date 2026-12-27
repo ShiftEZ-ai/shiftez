@@ -178,7 +178,7 @@ def test_singleton_any_tagged_people_keep_group_precedence(nested):
                       "people": {person: {}},
                       "policies": [catalogue("duties_per_week", line(who=who, numbers={"max": {"value": 2}}))]})
     tagged = data["policies"][0]["definition"]["rule"]["lines"][0]
-    assert tagged.get("who_group") is True
+    assert tagged.get("_who_group") is True
     assert named_people({"conditions": tagged["who"]}) == {team, person}
     assert rule_lines.tier(tagged) == 2
     assert not rule_lines.unconditional_people(tagged)
@@ -206,8 +206,8 @@ def test_person_quota_flat_and_nested_block_precedence_is_equivalent(nested, com
     for day in (5, 15):
         a = datetime.fromisoformat(f"2026-10-{day:02}T08:00:00+00:00")
         b = datetime.fromisoformat(f"2026-10-{day:02}T12:00:00+00:00")
-        assert conditions_match(data, scope_tree(broad["definition"]["scope"]), person, None, a, b) is (
-            compound and day == 5)
+        # The person's line begins on the tenth: until then the line for everyone holds, however the person is named (#4887).
+        assert conditions_match(data, scope_tree(broad["definition"]["scope"]), person, None, a, b) is (day == 5)
     if compound:
         data["people"][person]["tags"] = []
         assert conditions_match(data, scope_tree(broad["definition"]["scope"]), person, None, a, b)
@@ -228,7 +228,7 @@ def test_people_selected_through_tags_keep_group_precedence(nested, mixed):
     data = with_tags({"tags": {team: {"name": "audit_group", "members": {"people": [person]}}},
                       "people": {person: {}}, "policies": [policy]})
     tagged = data["policies"][0]
-    assert tagged["definition"]["rule"]["lines"][1].get("who_group") is True
+    assert tagged["definition"]["rule"]["lines"][1].get("_who_group") is True
     assert [rule_lines.tier(row) for row in tagged["definition"]["rule"]["lines"]] == [1, 2, 3]
     assert rule_lines.outranking(tagged) == {0: [1, 2], 1: [2]}
 

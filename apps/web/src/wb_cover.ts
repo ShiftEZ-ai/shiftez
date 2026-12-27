@@ -3,6 +3,7 @@
 import {ApiError,command,request,rotaWhole} from './api.js';
 import {plural} from './dom.js';
 import {issueKey} from './findings.js';
+import {findingsNow} from './planner_logic.js';
 import {ABSENCE_CODES} from './terms.js';
 import type {Row as Saved,WorkspaceData} from './types.js';
 
@@ -12,7 +13,7 @@ export type CoverRow={keys:string[];shift_id:string;person_id:string;assignment_
 export type CoverPlan={workspace:string;revision:number;person:string;keys:string[];hash:string;rows:CoverRow[];found:number};
 
 /** The checks that say this person is away from a duty they still hold. */
-export const awayKeys=(data:WorkspaceData,person:string)=>[...new Set(((data.workspace.validation?.findings||[]) as unknown as Row[])
+export const awayKeys=(data:WorkspaceData,person:string)=>[...new Set(findingsNow(data.workspace)
   .filter(f=>f.shift_id&&f.person_id===person&&ABSENCE_CODES.includes(String(f.code))).map(issueKey))];
 let asked:{key:string;plan:Promise<CoverPlan>}|null=null;
 /** The plan for this revision of the rota, worked out once however often the panel is drawn; a refusal is asked again. */

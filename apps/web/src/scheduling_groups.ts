@@ -4,6 +4,7 @@
  *  with its reason; History restores any earlier version (a new version too) and every save has Undo. The Rota
  *  Coordinators (who change session definitions and schedule people in no group) and the private-draft limits are the
  *  department's planning settings, versioned the same way. Admins change them (`planning.configure`); planners read. */
+import {NO_ROTA_COORDINATORS} from './terms.js';
 import {formButton,helpHeading,el,field,area,button,note,empty,sectionHead,ruleFacts,formDialog,historyDialog,notify,withIcon,formatDate,plural,multiPick,grants,footerStatus,liftFooterStatus,type Choice,CAPABILITY,roleForCapability,roleLabel,roleAction,roleMenuAction,holders,onlyHolders} from './dom.js';
 import {dateRange,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {get,command} from './api.js';
@@ -56,11 +57,17 @@ export function schedulingEditorChoices(access:SchedulingAccess,today:string,vie
   return [...eligible,...unavailable];
 }
 
-/** The one words for a department without Rota Coordinators (the group form here, a private draft's Merge in app.ts). */
-export const NO_ROTA_COORDINATORS='No Rota Coordinators yet';
+export {NO_ROTA_COORDINATORS};
+/** Every group's latest version: the server gives them a page at a time. */
+async function allGroups():Promise<GroupVersion[]>{
+  const groups:GroupVersion[]=[];
+  for(let more=true;more;){const page=await get<{groups:GroupVersion[];has_more:boolean}>('/api/planning-groups?limit=100'+(groups.length?`&offset=${groups.length}`:''));
+    groups.push(...page.groups);more=page.has_more&&page.groups.length>0;}
+  return groups;
+}
 export async function schedulingGroupsPage(target:HTMLElement,deps:GroupDeps){
   const admin=grants(deps.me.roles,'planning.configure');
-  const [{groups},settings,access]=await Promise.all([get<{groups:GroupVersion[]}>('/api/planning-groups?limit=100'),
+  const [groups,settings,access]=await Promise.all([allGroups(),
     get<PlanningSettingsRead>('/api/planning-settings'),
     // Names and who may own a group (scheduling access). Read-only planners may not read Access: names fall back.
     admin?get<SchedulingAccess>('/api/access'):Promise.resolve<SchedulingAccess>({bindings:[],identities:[]})]);

@@ -46,14 +46,15 @@ def test_the_session_card_keys_its_duty_hue_teams_and_their_markers(browser, liv
         context.close()
 
 
-def test_the_person_card_keys_its_team_box(browser, live_server, h):
+def test_the_person_card_explains_its_team_box_on_demand(browser, live_server, h):
     card_fixture(h)
     context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
     try:
         panel = open_card(page, TRAINEE)
         expect(panel.locator('.pc-duty .team-box')).to_have_count(1)
-        expect(panel.locator('.pc .view-legend')).to_be_visible()
-        assert_legend_matches(page, root='.pc', expect_marks=['team'])
+        expect(panel.locator('.pc .view-legend')).to_have_count(0)  # facts only: the key is behind the duty's "?"
+        panel.get_by_role('button', name='About the team', exact=True).click()
+        expect(page.get_by_role('tooltip')).to_have_text('The supervisor first, then their trainees.')
     finally:
         context.close()
 

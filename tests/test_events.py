@@ -1,13 +1,15 @@
 """Events retain occurrence history and use shared audiences, Tags and M1 receipt evidence."""
 from .clock_support import freeze_clock
 from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import func, insert, select
+from sqlalchemy import event as sqlalchemy_event, func, insert, select
 
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.api.services import audiences, events as event_service
 from tests.outbox_support import process_one_after_undo as process_one
 from packages.contracts import schemas as s
 from packages.domain.time import aware, local_midnight
@@ -881,3 +883,72 @@ def test_weekday_series_for_150_people_creates_no_receipts_on_create_or_edit(pg)
     h.configure('events', input_of(definition(h, row), heading='Edited department weekday series'),
         row['id'], row['revision'], role='coordinator')
     assert receipt_count() == 0
+
+
+def test_mine_lists_only_the_readers_own_events_without_editor_counts(h):
+    typ = event_type(h)
+    own = event(h, typ, heading='For coordinators', audience={'roles': ['coordinator']})
+    event(h, typ, heading='For staff')
+    path = '/api/events/occurrences?starts_on=2026-10-01&ends_on=2026-11-01&mine=true'
+    [row] = h.get('coordinator', path)['occurrences']
+    assert row['event_id'] == own['id'] and row.get('counts') is None
+    assert {o['data']['heading'] for o in occurrences(h)} == {'For coordinators', 'For staff'}
+
+
+def _statement_count_for_occurrences(h, start, end):
+    statements = []
+
+    def count(*_args, **_kwargs):
+        statements.append(1)
+
+    sqlalchemy_event.listen(h.app.state.engine, "before_cursor_execute", count)
+    try:
+        occurrences(h, 'coordinator', start=start, end=end)
+    finally:
+        sqlalchemy_event.remove(h.app.state.engine, "before_cursor_execute", count)
+    return len(statements)
+
+
+def test_planner_occurrence_audience_reads_are_constant_across_days(h):
+    event(h, repeat=repeat(days=[{'weekday': weekday, 'start_time': '09:00', 'end_time': '10:00'}
+                                for weekday in range(7)]), repeat_until='2027-01-12')
+
+    ten_days = _statement_count_for_occurrences(h, '2026-10-04', '2026-10-14')
+    hundred_days = _statement_count_for_occurrences(h, '2026-10-04', '2027-01-12')
+
+    assert ten_days == hundred_days
+    assert ten_days < 50
+
+
+def test_cached_occurrence_audience_facts_match_uncached_dated_boundaries(h):
+    person_id = h.seed['people'][0]
+    identity_id = h.seed['identities']['staff']
+    tag = h.configure('tags', {'name': 'Boundary audience tag', 'labels': ['people']})['record']
+    h.command('coordinator', 'tag.members', {'add': [{'kind': 'people', 'id': person_id}],
+        'reason': 'Synthetic boundary audience'}, tag['id'], tag['revision'])
+    h.command('admin', 'role.grant', {'identity_id': identity_id, 'role': 'credentialer',
+        'starts_on': '2026-10-11', 'ends_on': '2026-10-19', 'reason': 'Synthetic dated boundary audience'})
+    audience = {'where': {'match': 'all', 'conditions': [
+        {'field': 'roles', 'values': ['credentialer']},
+        {'field': 'tags', 'values': ['Boundary audience tag']},
+    ]}}
+    row = event(h, audience=audience, repeat=repeat(), repeat_until='2026-10-19')
+
+    with transaction(h.app.state.engine) as db:
+        rows = list(db.scalars(select(m.EventOccurrence).where(m.EventOccurrence.event_id == row['id'])
+                               .order_by(m.EventOccurrence.start)))
+        actor_id = h.seed['identities']['coordinator']
+        actor_model = db.get(m.Identity, actor_id)
+        department = db.get(m.Department, h.seed['department_id'])
+        organisation = db.get(m.Organisation, department.organisation_id)
+        from apps.api.auth import Actor
+        service_actor = Actor(actor_model.id, department.id, department.organisation_id, actor_model.display_name,
+                              frozenset({'coordinator'}), actor_model.person_id, '')
+        cached = event_service.occurrence_targets(db, service_actor, rows)
+        assert event_service.occurrence_targets(db, service_actor, []) == {}
+        for occurrence in rows:
+            day = occurrence.start.astimezone(ZoneInfo(organisation.timezone)).date()
+            baseline = audiences.recipients(db, department.id, audience, day,
+                context=audiences.recipient_context(db, department.id, day))
+            assert cached[occurrence.id] == baseline
+            assert (identity_id in cached[occurrence.id]) == (day in {date(2026, 10, 11), date(2026, 10, 18)})

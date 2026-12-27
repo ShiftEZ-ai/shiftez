@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import live, models as m
 from apps.api.auth import effective_roles
@@ -15,6 +15,7 @@ from apps.api.db import transaction
 from apps.api.services import audit_log
 from apps.api.services.common import CATALOGUES
 from packages.contracts import schemas as s
+from . import once_a_minute
 from .governance_support import identity
 from .test_rule_catalogue_api import approve, line, person, propose
 
@@ -104,7 +105,7 @@ def test_active_person_line_is_private_on_every_surface(h, active_line, role):
     statements = []
     def capture(_conn, _cursor, statement, _params, _context, _many):
         statements.append(statement.lower())
-    event.listen(h.app.state.engine, 'before_cursor_execute', capture)
+    once_a_minute.listen(h.app.state.engine, capture)
     try:
         for path in paths:
             response = client.get(path)
@@ -157,7 +158,7 @@ def test_active_person_line_is_private_on_every_surface(h, active_line, role):
             assert response.status_code == 200, response.text
             assert NOTE in response.text and subject in response.text
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', capture)
+        once_a_minute.remove(h.app.state.engine, capture)
     for kind in ('policy.activate', 'rule.propose', 'exception.create'):
         changes = live.command_changes(kind, {'person_id': subject, 'note': NOTE, 'rule_id': policy_id},
                                        {'record': active_line, 'rule': active_line}, target_id=policy_id)

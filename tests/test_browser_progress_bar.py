@@ -100,7 +100,8 @@ def idle_planner_bar_ms(page, h, w, seconds):
 
 
 @pytest.mark.wall_benchmark
-def test_measure_idle_planner_bar_seconds_per_minute(browser, live_server, h):
+@pytest.mark.both_looks
+def test_measure_idle_planner_bar_seconds_per_minute(browser, live_server, h, record_property):
     """The owner's measure (not a gate): seconds per minute the bar is on while the December Planner is idle.
     PW_API_DELAY_MS reproduces a loaded server (dev: reads of 0.3–2.4 s)."""
     w = december_at_scale(h)
@@ -112,6 +113,7 @@ def test_measure_idle_planner_bar_seconds_per_minute(browser, live_server, h):
         on, lit = idle_planner_bar_ms(page, h, w, 60)
         result = {'bar_on_seconds_per_minute': round(on / 1000, 1), 'times_lit': lit, 'api_delay_ms': os.getenv('PW_API_DELAY_MS', '0')}
         print('IDLE-BAR', json.dumps(result))
+        record_property('bar_on_seconds', result['bar_on_seconds_per_minute'])
         if os.getenv('BAR_MEASUREMENT'):
             open(os.environ['BAR_MEASUREMENT'], 'w').write(json.dumps(result))
     finally:

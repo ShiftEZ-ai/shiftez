@@ -301,7 +301,12 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
     if event.kind == "review" and event.payload.get("action") == "changes_overtaken":
         return overtaken_changes(db, event)
     if event.kind == "review":
-        workspace = _get(db, m.Workspace, event.payload.get("workspace_id"))
+        workspace_id = event.payload.get("workspace_id")
+        workspaces = db.info.setdefault('notice_workspaces', {})
+        workspace = workspaces.get(workspace_id)
+        if workspace is None and workspace_id is not None:
+            workspace = db.get(m.Workspace, workspace_id)
+            workspaces[workspace_id] = workspace
         if event.payload.get("action") == "submitted":
             return f"{workspace.name if workspace else 'A rota'}: ready for review", "Open Schedule to review the pending step."
         return f"{workspace.name if workspace else 'A rota'}: review step done", "Open Schedule to see the next step."
@@ -511,8 +516,10 @@ def recipients_of(db, event, publication, roles, identities=None):
             return targets if identities is None else targets.intersection(identities)
         workspace = _get(db, m.Workspace, event.payload.get("workspace_id"))
         if workspace is None:
+            active = set(db.scalars(select(m.Identity.id).where(
+                m.Identity.id.in_(roles), m.Identity.disabled.is_(False))))
             return {iid for iid, held in roles.items()
-                    if held & {"coordinator", "approver", "programme_lead"}
+                    if iid in active and held & {"coordinator", "approver", "programme_lead"}
                     and (identities is None or iid in identities)}
         from apps.api.services.reviews import next_review_audience
         targets = next_review_audience(db, workspace)
@@ -581,7 +588,7 @@ def recipients_of(db, event, publication, roles, identities=None):
                        m.Person: {p.id: p for p in db.scalars(select(m.Person).where(m.Person.id.in_(people)))}}
     return {iid for iid, identity in identities.items() if roles[iid] & {"coordinator", "approver"}
 
-            or ((event.kind == "review" or event.payload.get("review_route")) and "programme_lead" in roles[iid])
+            or (event.payload.get("review_route") and "programme_lead" in roles[iid])
 
             or (event.kind == "self_approval" and "auditor" in roles[iid])
             or ("staff" in roles[iid] and identity.person_id in people and (staff_cache is None or
@@ -631,7 +638,7 @@ def deliver_notifications(db, event, *, roles=None, identities=None, cover_duty=
     wishes = publication_wishes(db, publication) if publication and publication.current and remaining else {}
     labels = publication_labels(db, publication) if publication and remaining else None
     for identity_id in remaining:
-        identity = db.get(m.Identity, identity_id)
+        identity = identities.get(identity_id) if identities is not None else db.get(m.Identity, identity_id)
         label = None
         if labels:
             swap_people, named, neutral = labels

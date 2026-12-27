@@ -500,9 +500,9 @@ def validate_delegation(db, workspace, step, delegation_id, approved_by, *, now=
     return row
 
 
-def validate_existing(db, workspace, *, now=None):
+def validate_existing(db, workspace, *, now=None, contributors_keys=None):
     """Check every prior decision, including identity/person separation and revocation."""
-    contributors_keys = contributors(db, workspace)
+    contributors_keys = contributors(db, workspace) if contributors_keys is None else contributors_keys
     used = set()
     steps = {step["key"]: step for step in workspace.review_snapshot["steps"]}
     route_hash = snapshot_hash(workspace.review_snapshot)
@@ -531,14 +531,28 @@ def validate_existing(db, workspace, *, now=None):
 
 def can_review(db, actor, workspace, *, authority_id=None, context=None):
     authority_id = authority_id or actor.identity_id
-    keys = {person_key(db, actor.identity_id), person_key(db, authority_id)}
-    involved = contributors(db, workspace)
-    swap = db.scalar(select(m.SwapRequest).where(m.SwapRequest.workspace_id == workspace.id))
-    if swap and keys & {person_key(db, swap.proposer_id), person_key(db, swap.recipient_id),
-                       'person:' + swap.proposer_person_id, 'person:' + swap.recipient_person_id}:
+    identity_keys = (context or {}).get('identity_keys', {})
+    actor_key = identity_keys.get(actor.identity_id)
+    if actor_key is None:
+        actor_key = person_key(db, actor.identity_id)
+    authority_key = identity_keys.get(authority_id)
+    if authority_key is None:
+        authority_key = person_key(db, authority_id)
+    keys = {actor_key, authority_key}
+    if context is not None and 'contributors' in context:
+        involved = context['contributors']
+    else:
+        involved = contributors(db, workspace)
+    swap_keys = (context or {}).get('swap_keys')
+    if swap_keys is None:
+        swap = db.scalar(select(m.SwapRequest).where(m.SwapRequest.workspace_id == workspace.id))
+        swap_keys = ({person_key(db, swap.proposer_id), person_key(db, swap.recipient_id),
+                      'person:' + swap.proposer_person_id, 'person:' + swap.recipient_person_id}
+                     if swap else set())
+    if keys & swap_keys:
         return False
     independent = not keys & involved
-    if authority_id != actor.identity_id and person_key(db, authority_id) in involved:
+    if authority_id != actor.identity_id and authority_key in involved:
         return False
     return independence.can_decide(db, actor, 'rota.approve', independent, context=context)
 
@@ -579,13 +593,6 @@ def approve_step(db, actor, workspace, value, *, record_decision=True):
     pending = review_state["pending_step"]
     require(pending is not None, "REVIEW_COMPLETE", "All review steps are already complete", 409)
     authority_id, role, delegation_id = actor.identity_id, pending["role"], value.delegation_id
-    access = decision_access(db, actor, workspace, review_state)
-    if delegation_id:
-        require(delegation_id in access["delegation_ids"], "DELEGATION_INVALID",
-                "This delegation cannot decide the current review step", 403)
-    else:
-        require(access["can_decide_as_self"], access["decision_reason"] or "REVIEW_STEP_ROLE",
-                "Your current role or independence does not permit this review step", 403)
     if delegation_id:
         delegation = validate_delegation(db, workspace, pending, delegation_id, actor.identity_id)
         authority_id = delegation.delegator_id
@@ -617,9 +624,6 @@ def approve_step(db, actor, workspace, value, *, record_decision=True):
         db.add(m.Approval(workspace_id=workspace.id, content_revision=workspace.content_revision,
                           fingerprint=fp, approved_by=actor.identity_id, reason=value.recorded_reason))
         workspace.status = "approved"
-    if workspace.review_snapshot["route_id"]:
-        outbox(db, actor, f"review:{workspace.id}:{workspace.content_revision}:{actor.identity_id}", "review",
-               {"workspace_id": workspace.id})
     return decision
 
 
@@ -654,7 +658,7 @@ def next_review_audience(db, workspace):
         if workspace.review_snapshot:
             assert_route_current(db, workspace)
         contributor_keys = contributors(db, workspace)
-        used = validate_existing(db, workspace) if workspace.review_snapshot else set()
+        used = validate_existing(db, workspace, contributors_keys=contributor_keys) if workspace.review_snapshot else set()
     except Problem:
         return set()
     # A submitter never receives a review-seat notice for this rota.  The worker
@@ -680,6 +684,9 @@ def next_review_audience(db, workspace):
         select(m.Identity).where(m.Identity.id.in_(candidates), m.Identity.disabled.is_(False)))}
     candidate_keys = {identity_id: ('person:' + identity.person_id if identity.person_id else 'identity:' + identity_id)
                       for identity_id, identity in identities.items()}
+    delegation_ids = {row.delegator_id for row in delegations}
+    identity_keys = {**candidate_keys, **{
+        identity_id: person_key(db, identity_id) for identity_id in delegation_ids}}
     audience = set()
     for identity_id in candidates:
         identity = identities.get(identity_id)
@@ -691,7 +698,7 @@ def next_review_audience(db, workspace):
                       identity.display_name, roles.get(identity.id, frozenset()), identity.person_id, "worker")
         context = {'contributors': contributor_keys, 'used': used, 'route_checked': True,
                    'held': held_roles.get(identity.id, frozenset()), 'permissions': shared_permissions,
-                   'swap_keys': swap_keys, 'delegations': delegations}
+                   'swap_keys': swap_keys, 'delegations': delegations, 'identity_keys': identity_keys}
         if decision_access(db, actor, workspace, progress_value, context=context).get("can_decide"):
             audience.add(identity_id)
     return audience
@@ -710,8 +717,12 @@ def decision_access(db, actor, workspace, progress, *, context=None):
     now = (context or {}).get('now')
     try:
         if workspace.review_snapshot:
-            assert_route_current(db, workspace)
-            used = validate_existing(db, workspace, now=now)
+            if not (context or {}).get('route_checked'):
+                assert_route_current(db, workspace)
+            used = (context or {}).get('used')
+            if used is None:
+                used = validate_existing(db, workspace, now=now,
+                                         contributors_keys=(context or {}).get('contributors'))
             pending = progress['pending_step']
         else:
             used = set()
@@ -721,16 +732,30 @@ def decision_access(db, actor, workspace, progress, *, context=None):
         result['decision_role'] = pending['role']
         own = pending['role'] in actor.roles or pending.get('escalated') and pending.get('escalation_role') in actor.roles
         can_review_own = can_review(db, actor, workspace, context=context)
-        own = own and can_review_own and person_key(db, actor.identity_id) not in used
+        identity_keys = (context or {}).get('identity_keys', {})
+        actor_key = identity_keys.get(actor.identity_id)
+        if actor_key is None:
+            actor_key = person_key(db, actor.identity_id)
+        own = own and can_review_own and actor_key not in used
         delegations = []
         if workspace.review_snapshot and actor.roles & REVIEW_ROLES:
-            for row in db.scalars(select(m.ReviewDelegation).where(m.ReviewDelegation.department_id == actor.department_id,
+            rows = (row for row in (context or {}).get('delegations', ()) if row.delegate_id == actor.identity_id) \
+                if context is not None and 'delegations' in context else db.scalars(select(m.ReviewDelegation).where(
+                    m.ReviewDelegation.department_id == actor.department_id,
                     m.ReviewDelegation.delegate_id == actor.identity_id, m.ReviewDelegation.revoked.is_(False),
                     m.ReviewDelegation.route_id == workspace.review_snapshot['route_id'],
-                    m.ReviewDelegation.step_key == pending['key'])):
+                    m.ReviewDelegation.step_key == pending['key']))
+            for row in rows:
                 try:
                     validate_delegation(db, workspace, pending, row.id, actor.identity_id, now=now)
-                    keys = {person_key(db, actor.identity_id), person_key(db, row.delegator_id)}
+                    identity_keys = (context or {}).get('identity_keys', {})
+                    actor_key = identity_keys.get(actor.identity_id)
+                    if actor_key is None:
+                        actor_key = person_key(db, actor.identity_id)
+                    delegator_key = identity_keys.get(row.delegator_id)
+                    if delegator_key is None:
+                        delegator_key = person_key(db, row.delegator_id)
+                    keys = {actor_key, delegator_key}
                     if not keys & used and can_review(db, actor, workspace, authority_id=row.delegator_id, context=context):
                         delegations.append({'id': row.id, 'expires_at': aware(row.expires_at).isoformat()})
                 except Problem:

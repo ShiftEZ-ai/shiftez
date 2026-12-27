@@ -1218,17 +1218,18 @@ def on_reviewed(db, actor, workspace, reason):
                 m.Outbox.event_key.startswith(f'review:{workspace.id}:'),
                 m.Outbox.state.in_(("queued", "retry", "available_in_app")),
                 m.Outbox.payload["step_key"].as_string() == pending['key'],
-                m.Outbox.payload["content_revision"].as_integer() == workspace.content_revision))
+                m.Outbox.payload["content_revision"].as_integer() == workspace.content_revision,
+                m.Outbox.payload["decision_count"].as_integer() == len(decisions)))
             if active is not None:
                 return
             # A different step, or a newly restored/resubmitted review, replaces
             # the old queued notice before opening the current seat.
             supersede_outbox(db, actor, [], prefixes=(f'review:{workspace.id}:',),
                              states=("queued", "retry", "available_in_app"))
-            key = f'review:{workspace.id}:{workspace.revision}:{pending["key"]}'
+            key = f'review:{workspace.id}:{workspace.revision}:{pending["key"]}:{len(decisions)}'
             outbox(db, actor, key, 'review',
                    {'workspace_id': workspace.id, 'action': action, 'step_key': pending['key'],
-                    'content_revision': workspace.content_revision})
+                    'content_revision': workspace.content_revision, 'decision_count': len(decisions)})
 
 
 

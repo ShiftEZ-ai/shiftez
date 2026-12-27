@@ -62,6 +62,33 @@ def test_quorum_requires_distinct_reviewers_and_preserves_idempotent_receipts(h)
     assert h.lifecycle(w, "publish")["publication_id"]
 
 
+
+def test_three_person_quorum_opens_one_notice_per_seat(h):
+    identity(h, "reviewer_two", ["approver"])
+    identity(h, "reviewer_three", ["approver"])
+    route(h, [{"key": "clinical", "label": "Three reviewers", "approvals_required": 3}])
+    w = submitted(h)
+    def active_review_rows():
+        with transaction(h.app.state.engine) as db:
+            return list(db.scalars(select(m.Outbox).where(
+                m.Outbox.kind == "review",
+                m.Outbox.payload["workspace_id"].as_string() == w["id"],
+                m.Outbox.state.in_(("queued", "retry", "available_in_app")))))
+    assert len(active_review_rows()) == 1
+    for reviewer in ("approver", "reviewer_two"):
+        w = h.lifecycle(w, "approve", reviewer)["workspace"]
+        assert w["status"] == "submitted"
+        assert len(active_review_rows()) == 1
+    w = h.lifecycle(w, "approve", "reviewer_three")["workspace"]
+    assert w["status"] == "approved"
+    with transaction(h.app.state.engine) as db:
+        rows = list(db.scalars(select(m.Outbox).where(
+            m.Outbox.kind == "review",
+            m.Outbox.payload["workspace_id"].as_string() == w["id"])))
+        assert len(rows) == 3
+        assert all(row.payload["step_key"] == "clinical" for row in rows)
+
+
 def test_one_person_cannot_fill_two_seats_using_other_accounts(h):
     person = h.seed["people"][2]
     identity(h, "review_a", ["approver"], person)

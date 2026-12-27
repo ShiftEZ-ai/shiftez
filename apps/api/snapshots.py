@@ -392,6 +392,18 @@ def shift_records(db, rows, *, include_participants=True) -> list[dict]:
     return result
 
 
+def saved_shift_records(shifts, links) -> list[dict]:
+    """The records `shift_records` would read back for sessions `planning.flush_shift_batch` just saved."""
+    services, people = defaultdict(list), defaultdict(list)
+    for link in links:
+        if isinstance(link, m.ShiftService):
+            services[link.shift_id].append(link.service_id)
+        else:
+            people[link.shift_id].append(record(link))
+    return [{**record(row), 'service_ids': sorted(services[row.id]),
+             'participants': sorted(people[row.id], key=itemgetter('person_id'))} for row in shifts]
+
+
 def project_draft_type_labels(db, workspace, rows, *, live_types=None):
     """Show the current label on an unissued session without changing its captured type."""
     from .services.schedule import LIVE

@@ -1,7 +1,7 @@
 """One visibility boundary for the entire workspace graph, including aggregate reads."""
 from contextlib import contextmanager
 
-from sqlalchemy import event, exists, or_, select
+from sqlalchemy import and_, event, exists, or_, select
 from sqlalchemy.orm import Session, with_loader_criteria
 
 from apps.api import models as m
@@ -61,11 +61,22 @@ def _workspace_graph_criteria(identity_id, planner, shift_workspace_id=None):
     criteria.append(with_loader_criteria(m.WorkspaceMergeProposal,
         m.WorkspaceMergeProposal.source_workspace_id.in_(ids), include_aliases=True))
     shift = m.Shift.__table__
-    shifts = select(shift.c.id).where(shift.c.workspace_id.in_(ids))
-    if shift_workspace_id is not None:
-        shifts = shifts.where(shift.c.workspace_id == shift_workspace_id)
+    if shift_workspace_id is None:
+        shifts = select(shift.c.id).where(shift.c.workspace_id.in_(ids))
+        def in_visible_rota(cls):
+            return cls.shift_id.in_(shifts)
+    else:
+        # One rota: ask once whether it is visible, then find each session by its key. PostgreSQL then needs no
+        # statistics about a rota saved a moment ago; a nested IN made it guess one row and loop over all of them.
+        workspace = m.Workspace.__table__
+        visible = exists(select(1).select_from(workspace).where(
+            workspace.c.id == shift_workspace_id,
+            _visibility_clause(workspace.c, identity_id if planner else None, correlate_workspace=True)).correlate(None))
+        def in_visible_rota(cls):
+            return and_(visible, exists(select(1).select_from(shift).where(
+                shift.c.id == cls.shift_id, shift.c.workspace_id == shift_workspace_id).correlate_except(shift)))
     for cls in (m.Assignment, m.ShiftService):
-        criteria.append(with_loader_criteria(cls, cls.shift_id.in_(shifts), include_aliases=True))
+        criteria.append(with_loader_criteria(cls, in_visible_rota(cls), include_aliases=True))
     criteria.append(with_loader_criteria(m.CommandReceipt,
         or_(m.CommandReceipt.private_owner_id.is_(None), m.CommandReceipt.private_owner_id == identity_id), include_aliases=True))
     # Use lambda criteria closing only over scalar identity_id (never a prebuilt Select)

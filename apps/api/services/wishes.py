@@ -98,17 +98,18 @@ def require_wish_person(actor, person_id):
 
 def unnamed_weekend(db, actor, value, row):
     """The weekend fields a preference leaves out: a saved weekend preference keeps its own, any other takes the
-    department's. An update that sends null (Undo of an older row) stores null."""
+    department's. An update that sends null (Undo of an older row) stores null. A whole weekend has two days or more, so
+    where the weekend is one day the preference has to say which."""
     keys = ('weekend_start', 'weekend_days')
     left_out = [key for key in keys if (getattr(value, key) is None if row is None else key not in value.model_fields_set)]
     if not left_out:
         return {}
-    minimum = 2 if value.kind == 'whole_weekends' else 1
     if row is not None and row.kind in s.WEEKEND_WISH_KINDS:
-        own = {'weekend_start': row.weekend_start,
-               'weekend_days': None if row.weekend_days is None else max(row.weekend_days, minimum)}
+        own = {'weekend_start': row.weekend_start, 'weekend_days': row.weekend_days}
     else:
-        own = weekend_shape(db.get(m.Department, actor.department_id).weekend_days, minimum)
+        own = weekend_shape(db.get(m.Department, actor.department_id).weekend_days)
+    require(value.kind != 'whole_weekends' or own['weekend_days'] != 1, 'WEEKEND_NEEDED',
+            'Choose the two days of the weekend: the weekend here is one day')
     return {key: own[key] for key in left_out}
 
 

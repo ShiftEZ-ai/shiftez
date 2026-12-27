@@ -4,7 +4,7 @@
  *  here, so a contract change moves only this file. */
 import {get,request,command,serverChecking,rotaMeta,rotaWhole} from './api.js';
 import {couldntLoad} from './dom.js';
-import type {RuleLine,RuleLineEffectInput,PromoteAdjustmentInput,PromoteAdjustmentSeed,RotaSummary} from './generated.js';
+import type {RuleLeavers,RuleLine,RuleLineEffectInput,PromoteAdjustmentInput,PromoteAdjustmentSeed,RotaSummary} from './generated.js';
 import type {Row} from './types.js';
 
 /** How a line stands against the broader line with the same where: it takes over (`overrides`), or both apply and why. */
@@ -147,6 +147,12 @@ export const summaryCheckWords=(s?:{checking?:boolean;check_status?:string|null;
 /** Whether a FixSummary describes a check actively in flight (not idle, stale, stopped, or terminal). */
 export const activeSummaryCheck=(s?:{checking?:boolean;check_stop?:unknown;stale?:boolean;check_status?:string|null}|null)=>
   !!s?.checking&&!s.check_stop&&!s.stale&&(!s.check_status||s.check_status==='queued'||s.check_status==='running');
+/** Its check runs, stopped or is out of date: nothing it counted says that all is well. */
+export const summaryWaits=(s:{checking?:boolean;check_stop?:unknown;stale?:boolean})=>!!(s.checking||s.check_stop||s.stale);
+/** Whether a rota's last check answers for it as it is now: the ONE question the footer, the Fix list and Year ask of the
+ *  rota as read (whole, a window or compact). An amendment's check is current when its own changes were checked. */
+export const checkHolds=(d?:{workspace?:Row|null;health?:{fresh?:unknown}|null}|null)=>
+  !!d?.workspace&&(d.workspace.validation_current===true||!!d.workspace.base_publication_id&&d.health?.fresh===true);
 /** A check that never started, said once: checkingWords past the bound, and a take-over that failed too. */
 export const CHECK_NOT_STARTED="Check hasn't started";
 /** What the Fix list gate says of a rota's check: the ONE model shared by `fixGate`, the Fix list page and the
@@ -160,6 +166,8 @@ export type FixGateCheckKind='idle'|'waiting'|'running'|'unstarted'|'stopped'|'s
 export interface FixGateCheck{kind:FixGateCheckKind;words:string;refused?:boolean;describedBy?:string;running?:boolean;owner?:string;checkAgain?:(button?:HTMLButtonElement)=>unknown;retryResults?:()=>unknown}
 /** A gate kind shown with a spinner (the list under it is busy). */
 export const gateBusy=(kind?:FixGateCheckKind|null)=>kind==='waiting'||kind==='running'||kind==='results';
+/** A gate kind that says the last check's answer is not the rota's (stopped, never started, out of date, not read). */
+export const gateWarns=(kind?:FixGateCheckKind|null)=>!!kind&&kind!=='idle'&&!gateBusy(kind);
 /** The footer and gate controls that say a save's check results are being read; Retry hands the focus to the next one. */
 export const CHECK_RESULTS_FOCUS='check-results';
 export interface FixGateCheckLive{manual?:boolean;autoChecking?:boolean;stalled?:boolean;unstarted?:boolean;stopped?:boolean;refused?:boolean;
@@ -331,6 +339,7 @@ export const forgetActiveChoices=()=>{active=null;};
 export const USE_CHECKS='Use completed checks for approval';
 /** A proposal's relation and effect, only for drafts whose dates overlap its changed lines (rule_effects.review). */
 export type Review={policy_id:string;relations:Record<string,Relation>;effect:Effect[];ready:boolean;weakens_safety?:boolean;pending_retirement_ids?:string[];
+  /** Whom the proposal takes out of, or brings under, a mandatory line. */leavers?:RuleLeavers;
   /** Conditions for an approval bound to the checks shown. */can_decide?:boolean;requires_acknowledgement?:boolean;
   /** Why no check was needed (maintenance: lines only of people who left before them), said instead of an empty effect. */summary?:string|null};
 const proposalReviewPath=(policyId:string)=>`/api/policies/${encodeURIComponent(policyId)}/review`;
@@ -348,6 +357,10 @@ export const checkEffect=(policyId:string,revision:number,x:Effect)=>command('jo
  *  independent approval sends no reason unless one is given (maintenance optional note); self-approval passes its reason. */
 export const approveAndActivate=(policyId:string,revision:number,reason:string|null,rows:Effect[],acknowledge=false)=>command('policy.activate',
   {...(reason?{reason}:{}),...(rows.length?{check_job_ids:rows.map(x=>x.job_id).filter(Boolean)}:{}),...(acknowledge?{acknowledge_unresolved:true}:{})},policyId,revision);
+/** Whether the check behind a rota's latest edit is over without an answer, as far as this page can know. `stopped`: the
+ *  page saw it end. Only a page that may edit the draft follows its check; on any other it is over unless `live`, a queued
+ *  or running check the page was told of: what had to be fixed shows again, with "Not checked since the last change". */
+export const checkIsOver=(s:{draft:boolean;live:boolean;stopped:boolean})=>s.stopped||!s.draft&&!s.live;
 /** What the Schedule footer says of a rota's check: the ONE decision (app.ts draws each kind). Only a check that is not
  *  current may say "Needs a check" (`stale` keeps the last counts beside Check now, `check-now` is that button alone,
  *  `needs-check` the read-only pill). A current check says its counts, or "Checked" while no Fix list summary is held

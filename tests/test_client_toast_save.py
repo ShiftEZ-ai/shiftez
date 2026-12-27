@@ -122,3 +122,53 @@ console.log(JSON.stringify({{saved,toasts:body.querySelectorAll('.toast').map(n=
     # The one place a closed panel's result went to a toast now says it politely (planner_week.ts drawPanels).
     source = (Path(__file__).resolve().parents[1] / 'apps/web/src/planner_week.ts').read_text(encoding='utf-8')
     assert 'if(panel.flash)sayPolitely(panel.flash)' in source and 'notify(panel.flash)' not in source
+
+
+def waiting_messages(client_modules, script):
+    """Runs `script` with a page that is still drawn after a save: `wait()` gives the promise its message waits for."""
+    out = subprocess.run(['node', '--input-type=module', '-e', FAKE_DOM + RUNNING_CLOCK + f"""
+globalThis.window=globalThis;const t=new EventTarget();
+window.addEventListener=t.addEventListener.bind(t);window.removeEventListener=t.removeEventListener.bind(t);window.dispatchEvent=t.dispatchEvent.bind(t);
+const api=await import({json.dumps((client_modules / 'api.js').as_uri())});
+const dom=await import({json.dumps((client_modules / 'dom.js').as_uri())});
+let shown,failed,waits=true;dom.onSaveDrawn(()=>waits?new Promise((ok,no)=>{{shown=ok;failed=no;}}):null);
+const save=name=>dom.notify(name,'success',{{label:'Undo',run:()=>{{}}}},undefined,undefined,{{supersedesUndo:true}});
+const words=n=>n.querySelector(':scope>span').textContent,all=()=>body.querySelectorAll('.toast'),seen=()=>all().filter(n=>!n.hidden).map(words);
+const later=ms=>new Promise(done=>setTimeout(done,ms));
+{script}"""], capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+def test_a_message_waiting_for_its_page_takes_no_place_and_is_the_newest_once_shown(client_modules):
+    """#5136: unseen it is hidden (no room, no Tab stop, nothing for a screen reader), pushes no message out and is not timed;
+    shown, it is the newest, said by one change of the tray's live region, with its whole time left."""
+    got = waiting_messages(client_modules, """
+save('Session saved');const item=all()[0];let changes=0,hidden=item.hidden;
+Object.defineProperty(item,'hidden',{get:()=>hidden,set:v=>{if(v!==hidden)changes++;hidden=v;}});
+for(const n of ['One','Two','Three'])dom.notify(n,'info');
+await later(6000);const during=seen();
+shown(true);await later(50);const after=seen(),text=item.textContent;
+await later(9000);const kept=seen();await later(2000);
+console.log(JSON.stringify({during,after,same:item.textContent===text,changes,kept,end:seen()}));
+""")
+    assert got == {'during': ['Three', 'Two', 'One'], 'after': ['Session saved', 'Three', 'Two'], 'same': True, 'changes': 1,
+                   'kept': ['Session saved'], 'end': []}
+
+
+@pytest.mark.parametrize('end', ['another page', 'failed read', 'refused', 'signed out', 'another session'])
+def test_a_message_whose_page_never_comes_is_shown_or_gone(client_modules, end):
+    """#5136: never left behind unseen with an Undo that still works."""
+    got = waiting_messages(client_modules, """
+save('Session saved');const end=""" + json.dumps(end) + """;
+if(end==='another page')shown(true);  // app.ts: a page left is no longer waited for
+if(end==='failed read')shown(false);
+if(end==='refused')failed(new Error('no page'));
+if(end==='signed out'){body.querySelector('#toast-tray').replaceChildren();shown(true);}  // app.ts signedOut
+if(end==='another session'){api.clearSessionState();shown(true);}
+await later(50);
+console.log(JSON.stringify({seen:seen(),left:all().filter(n=>n.hidden).length,undo:body.querySelectorAll('.toast-action').length}));
+""")
+    words = {'another page': ['Session saved'], 'signed out': [], 'another session': []}.get(
+        end, ['Session saved This page isn’t up to date yet.'])
+    assert got == {'seen': words, 'left': 0, 'undo': len(words)}

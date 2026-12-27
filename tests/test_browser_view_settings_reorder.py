@@ -2,7 +2,9 @@
 row-order control (Properties, Totals, Person label, Colour by tag), verified on phone (390x844, light and dark)
 and desktop (1440x900) for order persistence, focus retention, polite announcements, Undo, 44px phone targets,
 square icon alignment, zero horizontal overflow, zero label clipping, and zero inline styles."""
+import asyncio
 import re
+
 import pytest
 from playwright.sync_api import expect
 
@@ -39,6 +41,37 @@ def check_layout_clean(page, phone: bool):
         assert not small_targets, f'Phone targets below 44px: {small_targets}'
 
 
+def silence_watch(context, page):
+    """This page went silent once in CI until the test's time ran out (#5074), cause unknown. The returned call, made when
+    the test fails, prints what a page that does not answer is running. The debugger is on from the start: a busy page
+    takes no new session's commands."""
+    cdp, paused, stopped = context.new_cdp_session(page), [], asyncio.Event()
+    cdp.on('Debugger.paused', lambda event: (paused.append(event), stopped.set()))
+    cdp.send('Debugger.enable')
+
+    async def ask(method, **params):
+        task = asyncio.ensure_future(cdp._impl_obj.send(method, params))
+        done, _ = await asyncio.wait({task}, timeout=5)
+        if not done:
+            task.add_done_callback(lambda t: t.cancelled() or t.exception())
+        return task.result() if done and not task.exception() else None
+
+    async def where():
+        if await ask('Runtime.evaluate', expression='1'):
+            return
+        await ask('Debugger.pause')
+        await asyncio.wait({asyncio.ensure_future(stopped.wait())}, timeout=5)
+        print('PAGE SILENT, running:' if paused else 'PAGE SILENT, and no script of it is running')
+        for frame in paused[0]['callFrames'][:12] if paused else ():
+            at = frame['location']
+            source = ((await ask('Debugger.getScriptSource', scriptId=at['scriptId'])) or {}).get('scriptSource', '')
+            line = (source.split('\n')[at['lineNumber']:] or [''])[0]
+            print(f"  {frame['functionName'] or '(anonymous)'} {frame['url'].rsplit('/', 1)[-1]}:{at['lineNumber'] + 1}:{at['columnNumber']}"
+                  f"  {line[max(0, at['columnNumber'] - 80):at['columnNumber'] + 80]}")
+
+    return lambda: page._sync(where())
+
+
 @pytest.mark.parametrize('scheme', ['light', 'dark'])
 def test_phone_view_settings_tap_reorder_persists_retains_focus_and_undoes(browser, live_server, h, scheme):
     """At 390x844 in both themes, tapping Move up / Move down in View settings › Properties reorders rows, keeps focus
@@ -47,6 +80,7 @@ def test_phone_view_settings_tap_reorder_persists_retains_focus_and_undoes(brows
     w, _ = checked_rota(h)
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 390, 'height': 844})
     page.emulate_media(color_scheme=scheme)
+    say_if_silent = silence_watch(context, page)
     try:
         navigate(page, f"schedule/week/2026-10-04?edit={w['id']}"); settled(page)
         bar = page.locator('.planner-toolbar')
@@ -125,6 +159,9 @@ def test_phone_view_settings_tap_reorder_persists_retains_focus_and_undoes(brows
         panel = view_settings(bar, 'Properties')
         assert panel.locator('.vs-prop[data-part]').evaluate_all('ns => ns.map(n => n.dataset.part)') == expected_after_up
         close_popover(page)
+    except BaseException:  # pytest's own time limit is no Exception
+        say_if_silent()
+        raise
     finally:
         context.close()
 

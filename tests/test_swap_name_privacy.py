@@ -1,8 +1,12 @@
 """SW3-C-07: who swapped with whom is read only by the two swappers and the swap reviewers, never by colleagues."""
+from types import SimpleNamespace
+
+import pytest
 from sqlalchemy import select, update
 
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.api.services.common import neutral_notification_title, rota_names
 from apps.worker.main import process_one
 from .governance_support import transition
 from .test_staff_swaps import fixed_clock, offered, source_pair  # noqa: F401 (autouse clock)
@@ -82,8 +86,60 @@ def test_wishes_and_fairness_use_each_readers_rota_name(h):
         settled = h.get(role, '/api/wishes?start={}&end={}'.format(*window))['settled']
         drill = h.get(role, '/api/fairness/sessions?person_id={}&starts_on={}&ends_on={}'.format(
             h.seed['people'][person], *window))['publications']
-        listed = f'Rota{SUFFIX}{first} ↔ {second}' if full else 'Rota'
+        listed = f'Rota{SUFFIX}{first} with {second}' if full else 'Rota'
         assert listed in [row['name'] for row in settled], role
         assert [row['name'] for row in drill if row['publication_id'] == publication_id] == [listed], role
         if not full:
             assert not [row['name'] for row in (*settled, *drill) if SUFFIX in row['name']], role
+
+
+@pytest.mark.parametrize('first, second', [('Staff 01(test)', 'Staff 02(test)'), ('أمينة الاختبار', 'سالم التجربة')])
+@pytest.mark.parametrize('between', ['→', '↔', 'to', 'with'])
+def test_a_stored_title_loses_both_names_however_they_were_joined(first, second, between):
+    """Titles stored earlier hold an arrow, newer ones a word; a long one was cut anywhere at 160 characters."""
+    for rota in ('October', 'مناوبات المثال', 'R' * 120, 'R' * 145):
+        label = f'{rota}{SUFFIX}{first} {between} {second}'[:160]
+        for before, after in (('', ' published'), ('', ' was replaced'), ('Your duties in ', ' changed')):
+            shown = neutral_notification_title(before + label + after)
+            assert shown == before + rota + after
+            assert first not in shown and second not in shown and SUFFIX not in shown
+
+
+@pytest.mark.parametrize('kind, between', [('give', 'to'), ('exchange', 'with')])
+@pytest.mark.parametrize('first, second', [
+    ('Benedikta Beispiel-Musterfrau (test)', 'Dr سالم عبد الرحمن التجربة الطويلة (test)'), ('Ann', 'Ben'), ('A' * 160, 'B' * 160)])
+@pytest.mark.parametrize('rota', ['October', 'R' * 150, 'مناوبات ' * 18])
+def test_a_long_rota_name_gives_way_to_who_gives_and_who_takes(kind, between, first, second, rota):
+    row = SimpleNamespace(workspace_id='w', proposer_person_id='a', recipient_person_id='b', kind=kind)
+    db = SimpleNamespace(scalars=lambda _: [row], execute=lambda _: SimpleNamespace(all=lambda: [('a', first), ('b', second)]))
+    label = rota_names(db, ['approver'], None, {'w': rota})['w']
+    own, suffix, people = label.partition(SUFFIX)
+    assert len(label) <= 160 and suffix and own and rota.startswith(own.removesuffix('…'))
+    if len(first) < 160:  # names of any likely length stay whole
+        assert people == f'{first} {between} {second}'
+    for title, neutral in ((f'{label} published', f'{own} published'), (f'Your duties in {label} changed', f'Your duties in {own} changed')):
+        assert len(title) <= 200 and neutral_notification_title(title) == neutral
+
+
+@pytest.mark.parametrize('kind, between', [('give', 'to'), ('exchange', 'with')])
+def test_a_shortened_name_says_so_and_a_label_that_fits_is_left_alone(kind, between):
+    row = SimpleNamespace(workspace_id='w', proposer_person_id='a', recipient_person_id='b', kind=kind)
+    word = lambda letter, length: (letter * length)[:length - 1] + letter.lower()
+    lengths = sorted({*range(1, 161, 9), 2, 62, 63, 64, 65, 66, 120, 125, 126, 127, 128, 129, 160})
+    for rota in (word('R', n) for n in (1, 7, 19, 20, 21, 60, 145, 160)):
+        for first in (word('G', n) for n in lengths):
+            for second in (word('T', n) for n in lengths):
+                db = SimpleNamespace(scalars=lambda _: [row], execute=lambda _: SimpleNamespace(all=lambda: [('a', first), ('b', second)]))
+                label = rota_names(db, ['approver'], None, {'w': rota})['w']
+                own, suffix, people = label.partition(SUFFIX)
+                giver, taker = people.split(f' {between} ')
+                assert len(label) <= 160 and suffix, label
+                for shown, whole in ((own, rota), (giver, first), (taker, second)):
+                    assert shown == whole or shown.endswith('…') and len(shown) > 1 and whole.startswith(shown[:-1]), label
+                room = 160 - len(f'{SUFFIX} {between} ') - min(len(rota), 20)
+                if len(first) + len(second) <= room:  # both fit: whole, and only the rota's name makes room
+                    left = 160 - len(SUFFIX + people)
+                    assert (giver, taker, own) == (first, second, rota if len(rota) <= left else rota[:left - 1] + '…'), label
+                else:
+                    shorter, longer = sorted(((first, giver), (second, taker)), key=lambda pair: len(pair[0]))
+                    assert longer[1] != longer[0] and (shorter[1] == shorter[0] or len(shorter[0]) > room // 2), label

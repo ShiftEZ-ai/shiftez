@@ -15,6 +15,7 @@ from .test_rule_templates import activate, propose
 pytestmark = pytest.mark.browser
 
 
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('role,width,scheme', [
     ('admin', 1440, 'light'),
     ('coordinator', 390, 'dark'),
@@ -214,7 +215,8 @@ def test_catalogue_exception_count_independent_approval_reload_and_person_source
         db.get(m.Identity, h.seed['identities']['admin']).person_id = person_id
     flag(h)
     person_name = next(p for p in h.get('admin', '/api/catalogues')['people'] if p['id'] == person_id)['display_name']
-    policy = h.policy({'kind': 'max_duties', 'maximum': 2, 'window': 'week'}, exception=True)
+    ranks = [h.configure('categories', {'name': f'Synthetic rank {n}', 'starts_on': '2020-01-01'})['record'] for n in 'ABC']
+    policy = h.policy({'kind': 'max_duties', 'maximum': 2, 'window': 'week'}, {'category_ids': [r['id'] for r in ranks]}, exception=True)
     payload = {'policy_id': policy['id'], 'person_id': person_id, 'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}
     earlier = h.command('coordinator', 'exception.create', {**payload, 'reason': 'Previously reviewed bounded exception'})['record']
     h.command('approver', 'exception.approve', {'reason': 'Independent earlier review'}, earlier['id'], earlier['revision'])
@@ -238,8 +240,6 @@ def test_catalogue_exception_count_independent_approval_reload_and_person_source
             expect(panel).to_be_visible()
             if page == author:
                 expect(panel.get_by_role('button', name='Request exception', exact=True)).to_be_visible()
-            else:
-                expect(panel.get_by_role('button', name='Request exception', exact=True)).to_have_count(0)
             panel.get_by_role('searchbox', name='Search exceptions', exact=True).fill(proposed['reason'])
             record = panel.locator(f'[data-row="{proposed["id"]}"]')
             expect(record).to_be_visible()
@@ -257,12 +257,15 @@ def test_catalogue_exception_count_independent_approval_reload_and_person_source
                 page.keyboard.press('Escape')
             else:
                 expect(approve).to_be_visible()
+                # Not even hidden: for a coordinator it stands hidden until the rules are read.
+                expect(panel.locator('button', has_text='Request exception')).to_have_count(0)
                 with page.expect_response(lambda response: response.url.endswith('/api/commands')
                                           and response.request.post_data_json.get('kind') == 'exception.approve') as decision:
                     approve.click()
                     dialog = page.get_by_role('dialog', name='Approve bounded exception', exact=True)
                     # RU-15: the approver decides on the facts: the person, the dates and the reason given.
                     expect(dialog).to_contain_text(person_name)
+                    expect(dialog).to_contain_text('Applies to Synthetic rank A, Synthetic rank B, Synthetic rank C')  # every rank, never "+1"
                     expect(dialog).to_contain_text('4 Oct 2026 – 10 Oct 2026')
                     expect(dialog).to_contain_text(proposed['reason'])
                     dialog.get_by_label('Reason', exact=True).fill('Independent review of the bounded person exception')

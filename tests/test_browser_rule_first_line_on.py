@@ -12,7 +12,7 @@ from .test_browser import browser, live_server, navigate, sign_in  # noqa: F401
 from .test_browser_rule_catalogue import flag
 from .test_rule_catalogue_api import approve, propose as propose_rule
 
-pytestmark = pytest.mark.browser
+pytestmark = [pytest.mark.browser, pytest.mark.todays_rules]
 SWITCH = 'Duties per week on or off'
 
 

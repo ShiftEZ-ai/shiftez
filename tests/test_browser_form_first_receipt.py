@@ -91,7 +91,7 @@ def test_a_second_press_after_a_save_without_an_answer_creates_no_second_record(
         expect(dialog).to_contain_text(STORED)
         (expect(dialog).to_contain_text if changed else expect(dialog).not_to_contain_text)(EDITS)
         expect(save).to_be_disabled()
-        assert (sent, asked) == ([], [first['key']])
+        assert sent == [] and set(asked) <= {first['key']}  # the page may have asked by itself before the press
         # The page behind shows what was saved.
         dialog.get_by_role('button', name='Cancel', exact=True).click()
         if changed:
@@ -155,9 +155,10 @@ def test_a_pressed_reload_waits_for_the_answer_about_the_first_save(browser, liv
         name = panel.get_by_label('Name', exact=True)
         name.fill('Synthetic_first')
         save = panel.get_by_role('button', name='Save tag', exact=True)
+        # Held from the start: the page may ask by itself before the form does, and both wait for that one answer.
+        page.route('**/api/commands/*', lambda route: held.append(route))
         save_without_an_answer(page, panel, save, 'catalogue.create')
         assert tags(h) == ['Synthetic_first']
-        page.route('**/api/commands/*', lambda route: held.append(route))
         name.fill('Synthetic_second')
         deploy(page)
         save.click()

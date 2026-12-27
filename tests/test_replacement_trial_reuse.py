@@ -37,7 +37,11 @@ def test_500_replacements_equal_the_old_uncached_complete_checks(scale_harness):
                 if row['replacement_id'] is not None:
                     shift = shifts[row['shift_id']]
                     seat = next(p for p in shift['participants'] if p['id'] == row['assignment_id'])
-                    issues.move_seat(index, shift, seat, row['replacement_id'], row.get('supervisor_person_id'))
+                    for other in shift['participants']:
+                        if other['id'] in row.get('trainee_ids', ()):
+                            other['supervisor_person_id'] = row['replacement_id']
+                    issues.move_seat(index, shift, seat, row['replacement_id'], row.get('supervisor_person_id'),
+                                     team_lead=bool(row.get('team_lead')))
         expected = [row for batch in batches for row in batch.result()]
     assert expected == actual
     assert data == original

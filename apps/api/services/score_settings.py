@@ -17,6 +17,14 @@ def definition_from_options(options):
     ).model_dump(mode='json')
 
 
+def scoring_part(definition):
+    """The weights and strengths a stored version holds, or a department's saved options. Migration 0140 kept those
+    options whole as a department's first version; every later version holds only the two parts."""
+    part = (definition or {}).get('scoring', definition) or {}
+    return s.ScoreSettingsDefinition.model_validate(
+        {key: part[key] for key in s.ScoreSettingsDefinition.model_fields if key in part}).model_dump(mode='json')
+
+
 def latest(db, department_id):
     return db.scalar(select(m.ScoreSettingsVersion).where(
         m.ScoreSettingsVersion.department_id == department_id)
@@ -86,7 +94,7 @@ def configure(db, actor, command):
     if command.kind.endswith('.rollback'):
         value = s.ScoreSettingsRollback.model_validate(command.payload)
         source = scoped(db, m.ScoreSettingsVersion, value.version_id, actor)
-        definition = source.definition
+        definition = scoring_part(source.definition)
         reason = value.reason
     else:
         value = s.ScoreSettingsInput.model_validate(command.payload)
@@ -97,11 +105,11 @@ def configure(db, actor, command):
     row, changed = _append(db, actor, department, definition, reason)
     if not changed:
         return {'settings': record(row), 'department': record(department), 'undo': None}
-    options = s.GenerationOptions.model_validate(department.generation_defaults or {}).model_dump(mode='json')
-    scoring = dict(options.get('scoring') or {})
-    scoring.update(definition)
-    options['scoring'] = s.ScoringSettings.model_validate(scoring).model_dump(mode='json')
-    department.generation_defaults = s.GenerationOptions.model_validate(options).model_dump(mode='json')
+    # Only the two parts change. An option the department left open stays open and follows the default.
+    stored = department.generation_defaults or {}
+    options = {**stored, 'scoring': {**(stored.get('scoring') or {}), **definition}}
+    s.GenerationOptions.model_validate(options)
+    department.generation_defaults = options
     department.revision += 1
     bump_inputs(db, actor)
     history(db, actor, 'department_settings', department, reason)

@@ -5,7 +5,7 @@ import time
 from datetime import date, timedelta
 
 import pytest
-from sqlalchemy import event, insert, select
+from sqlalchemy import insert, select
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -13,6 +13,7 @@ from apps.api.services import staffing, swaps
 from apps.api.snapshots import domain_snapshot, snapshot_hash
 from packages.domain import validation as validator
 from packages.domain.validation import evaluate
+from . import once_a_minute
 from .governance_support import identity, transition
 from .test_performance_budget import python_budget
 from .test_staff_swaps import fixed_clock, ordered_clock  # noqa: F401
@@ -108,7 +109,7 @@ def department_swap_audiences(scale_harness, request):
                     reads.append(True)
 
             gc.collect()
-            event.listen(h.app.state.engine, 'before_cursor_execute', count_read)
+            once_a_minute.listen(h.app.state.engine, count_read)
             began, cpu = time.perf_counter(), time.process_time()
             try:
                 with transaction(h.app.state.engine) as db:
@@ -117,7 +118,7 @@ def department_swap_audiences(scale_harness, request):
                                  'cpu_seconds': time.process_time() - cpu, 'selects': len(reads),
                                  'preparations': len(preparations), 'policy_groups': len(policy_groups)}
             finally:
-                event.remove(h.app.state.engine, 'before_cursor_execute', count_read)
+                once_a_minute.remove(h.app.state.engine, count_read)
             results[kind] = result
             transition(h, row, 'withdraw')
         return backend, people, results, timings, validation, dimensions

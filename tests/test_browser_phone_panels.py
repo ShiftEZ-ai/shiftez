@@ -126,6 +126,30 @@ def test_planner_panels_are_phone_sheets(browser, live_server, h, width, theme):
         context.close()
 
 
+def test_the_sheet_and_the_key_stay_where_they_are_while_the_view_waits(browser, live_server, h):
+    """#4700: what waits turns grey. A filter would move the fixed parts inside it, so on a phone none sits above them."""
+    w, _ = rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', phone(390))
+    try:
+        open_planner(page, w)
+        page.get_by_role('button', name='How to read this schedule', exact=True).click()
+        assert_sheet(page, page.locator('.wk-panel'))
+        seen = """wait => {
+            const view = document.querySelector('#schedule-view'), shown = n => n.getClientRects().length > 0;
+            view.setAttribute('aria-busy', String(wait));
+            const fixed = [...view.querySelectorAll('*')].filter(n => shown(n) && getComputedStyle(n).position === 'fixed');
+            const grey = n => { for (; n && n !== document.body; n = n.parentElement) if (getComputedStyle(n).transitionProperty === 'filter') return true; return false; };
+            const words = [...view.querySelectorAll('*')].filter(n => shown(n) && [...n.childNodes].some(c => c.nodeType === 3 && c.data.trim()));
+            return {places: fixed.map(n => [n.className, ...['x', 'y', 'width', 'height'].map(k => Math.round(n.getBoundingClientRect()[k]))]),
+                words: words.length, grey: words.filter(grey).length}; }"""
+        still, waiting = page.evaluate(seen, False), page.evaluate(seen, True)
+        assert len(still['places']) >= 2, still
+        assert waiting['places'] == still['places']
+        assert waiting['words'] and waiting['grey'] == waiting['words'], waiting
+    finally:
+        context.close()
+
+
 @pytest.mark.parametrize('width,theme', [(320, 'dark'), (390, 'light')])
 def test_approver_rules_sheet_on_a_phone(browser, live_server, h, width, theme):
     w, _ = rota(h)

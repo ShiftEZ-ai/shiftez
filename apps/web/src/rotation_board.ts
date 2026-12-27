@@ -1,19 +1,23 @@
+import {catalogueForm} from './openers.js';
 import {formButton,shownName,el,legend,icon,button,iconButton,empty,badge,statusBadge,formatDate,formDialog,field,area,select,check,multi,notify,labelOf,plural,phoneQuery,departmentToday,reportError,menuItem,tabs,popover,awaitAdoption,closeOrphanPopover,keepFocus,confirmAction,ruleFacts,footerStatus,type Child,emptyLine,CAPABILITY} from './dom.js';
 import {coverConfirmation} from './configuration_impact.js';
 import {textFile} from './text_file.js';
 import {readFailed} from './dom.js';  // a failed read (DL-045)
 import {personName,fullNameOf} from './person_label.js';
-import {get,command,instant,request,sessionChanged} from './api.js';
+import {get,command,instant,onSessionReset,request,sessionChanged} from './api.js';
 import type {Change,DragSpec,Drop} from './timeline_drag.js';
 import {collectionToolbar,conditionFilter,holds,joinFilter,savedViewItems,readViews,openingView,type FilterState,type SavedView,type SortValue} from './table_view.js';
 import {dockPanel} from './side_panel.js';
 import {recordMatcher,type SearchOptions} from './search.js';
-import {catalogueForm,peopleChoices,programmePeople,rotationBlocks,type Context,type RotationBlock} from './forms.js';
+import {rotationBlocks,type Context,type RotationBlock} from './forms.js';
+import {peopleChoices,programmePeople} from './form_facts.js';
 import {dateRange,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {skeleton,settle} from './loading.js';
-import {HUES,timelineView,timelineAgenda,timelineSettings,timelineWindow,timelineMini,lengthWords,dayNumber,dayOf,plusMonths,type Bar,type BarLabel,type Layer,type TimelineGroup,type TimelineRow,type Zone,type Zoom} from './timeline.js';
+import {HUES,timelineView,timelineAgenda,timelineSettings,timelineMini,type Bar,type BarLabel,type Layer,type TimelineGroup,type TimelineRow,type Zone,type Zoom} from './timeline.js';
+import {timelineWindow,lengthWords,dayNumber,dayOf,plusMonths} from './timeline_dates.js';
 import type {Row} from './types.js';
-import {TABLE_CONDITION_DEFINITIONS,REFERENCE_ROTATION_FILE_LIMIT,type ReferenceRotationImport,type ReferenceRotationReview,type RotationBoardChoices,type TableViewDefinition,type TimelineViewSettings,type TimelinePreview,type TimelineRotationInput,type TimelineRotationResult} from './generated.js';
+import {REFERENCE_ROTATION_FILE_LIMIT,type ReferenceRotationImport,type ReferenceRotationReview,type RotationBoardChoices,type TableViewDefinition,type TimelineViewSettings,type TimelinePreview,type TimelineRotationInput,type TimelineRotationResult} from './generated.js';
+import {TABLE_CONDITION_DEFINITIONS} from './generated_tables.js';
 import {menu,opens,opensForm} from './dom.js';  // the shared menu (UX › controls S2b)
 import {panelSearch} from './dom.js';  // the one search box in a panel (UX › controls S10)
 
@@ -27,7 +31,7 @@ import {panelSearch} from './dom.js';  // the one search box in a panel (UX › 
  * phone, as an agenda) and asks for a change. The server (GET /api/rotation-board) decides who is shown and what leave says.
  */
 type Board={start:string;end:string;people:Row[];memberships:Row[];rotations:Row[];leave:Row[];changes:Row[];
-  names:Record<'programmes'|'cohorts'|'rotation_types'|'services',Record<string,string>>;choices:RotationBoardChoices;can_plan:boolean;can_note:boolean;reference_leave_conflicts?:string[]};
+  names:Record<'programmes'|'cohorts'|'rotation_types'|'services',Record<string,string>>;choices:RotationBoardChoices;can_plan:boolean;can_enrol:boolean;can_note:boolean;reference_leave_conflicts?:string[]};
 type Group=''|'programme'|'cohort'|'now';
 type Density='comfortable'|'compact';
 /** `filters` + `conditions`: the shared Filter (table_view.ts conditionFilter) over the board's properties; the rest is
@@ -68,6 +72,8 @@ const view:View=(()=>{const d:View={from:'',...DEFAULTS};
     return {...d,...kept,zoom,filters,from:from?String(from).length===7?from+'-01':String(from):''};}catch{return d;/* private mode: defaults */}})();
 const keep=()=>{try{localStorage.setItem(KEY,JSON.stringify(view));}catch{/* not kept */}};
 let search='',searchOptions:SearchOptions|undefined,full=false;
+// The next person on this device starts from the defaults, not from this person's filters and search.
+onSessionReset(()=>{Object.assign(view,{from:''},structuredClone(DEFAULTS));search='';searchOptions=undefined;full=false;});
 
 type Saved=SavedView<TableViewDefinition>;
 const definition=():TableViewDefinition=>({layout:'timeline',filters:view.filters,...(view.conditions?{conditions:view.conditions}:{}),group:view.group,sort:view.sort,
@@ -245,8 +251,8 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
     box.append(toolbar.root);sync=toolbar.sync;toolbar.shown(shown.length,board.people.length,['trainee','trainees']);
     // No dead ends (P-17): once a programme exists, prompt for programme members before planning rotations.
     if(!board.people.length){box.append(empty(deps.mine?'No rotations in these months':`No trainees in ${win.label}`,
-      deps.mine?'Your programme lead plans your rotations; they show here once saved.':'Add people to a programme, then plan their rotations.',
-      !deps.mine&&board.can_plan?formButton('Add programme members',()=>catalogueForm(ctx,'programme_memberships'),'primary'):null,'calendar'));return;}
+      deps.mine?'Your programme lead plans your rotations; they show here once saved.':!board.can_enrol?'A coordinator adds people to a programme; then you can plan their rotations.':'Add people to a programme, then plan their rotations.',
+      !deps.mine&&board.can_enrol?formButton('Add programme members',()=>catalogueForm(ctx,'programme_memberships'),'primary'):null,'calendar'));return;}
     // Show all is the toolbar's filtered strip, just above.
     if(!shown.length){box.append(empty('No one matches',`None of ${plural(board.people.length,'trainee')} match${search?` “${search}” and`:''} these filters.`,null,'filter'));return;}
     // The key, always below the view (DL-063, D-147: no Legend toggle): only what this view draws, on a phone too.
@@ -294,11 +300,11 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
     const more=opens(iconButton('More rotation actions','dots',event=>menu(event.currentTarget as HTMLElement,'Rotation actions',[
       {label:'Copy rotations forward',icon:'copy',run:copyDialog,hint:'Recreate a year for the same trainees'},
       {label:'Import reference rotations',icon:'upload',run:referenceImportDialog},
-      {label:'Add programme members',icon:'people',run:()=>catalogueForm(ctx,'programme_memberships'),hint:'Local trainees or external rotators'},
+      ...(board.can_enrol?[{label:'Add programme members',icon:'people' as const,run:()=>catalogueForm(ctx,'programme_memberships'),hint:'Local trainees or external rotators'}]:[]),
       {label:'Rotation templates',icon:'layers',run:()=>ctx.navigate('programmes/rotation_templates'),hint:'Prebuilt plans to reuse'}],{placement:'below-end'})),'menu');
     // Plan rotations needs trainees: until then it says why (and the empty board holds the one primary). A missing
     // cohort is said in the dialog itself, which every Plan action opens, with the step that creates one.
-    const why=!board.people.length?'Add programme members first':'';
+    const why=!board.people.length?board.can_enrol?'Add programme members first':'Ask a coordinator to add programme members first':'';
     // aria-disabled (not disabled): it keeps focus and its tooltip, and pressing it says why.
     const plan=button('Plan rotations',()=>why?notify(why+'.','info'):planDialog(),why?'secondary':'primary',why?{'aria-disabled':'true','data-tip':why}:{});
     return [why?plan:opensForm(plan),more];

@@ -97,7 +97,7 @@ def start(db, actor, settings):
     _actor(db, actor, settings)
     config, redirect, signature = _configuration(db, actor.department_id, settings)
     _client_secret()
-    prune(db, settings)
+    prune(db, settings, [actor.department_id])
     state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(64)
     context = _context("oauth-verifier", actor.identity_id, actor.department_id)
     try:
@@ -189,7 +189,7 @@ def disconnect(db, actor):
 
 def access_token(db, identity_id, department_id, settings):
     if not _eligible(db, identity_id, department_id):
-        prune(db, settings)
+        prune(db, settings, [department_id])
         raise _unavailable()
     config, _, signature = _configuration(db, department_id, settings)
     connection = _connection(db, identity_id, department_id)
@@ -212,14 +212,23 @@ def access_token(db, identity_id, department_id, settings):
     return tokens["access_token"]
 
 
-def prune(db, settings):
-    """Remove lost consent and flows whose authorizing sessions have ended."""
+def prune_organisation(db, actor, settings):
+    """After a change of access, which can end a sign-in's use of a mailbox in any department of its organisation."""
+    return prune(db, settings, select(m.Department.id).where(m.Department.organisation_id == actor.organisation_id))
+
+
+def prune(db, settings, department_ids=None):
+    """Remove lost consent and flows whose authorizing sessions have ended: in these departments, or everywhere (upkeep)."""
+    connections, flows = select(m.MailboxConnection), select(m.MailboxOAuthFlow)
+    if department_ids is not None:
+        connections = connections.where(m.MailboxConnection.department_id.in_(department_ids))
+        flows = flows.where(m.MailboxOAuthFlow.department_id.in_(department_ids))
     removed = 0
-    for connection in db.scalars(select(m.MailboxConnection)):
+    for connection in db.scalars(connections):
         if not _eligible(db, connection.identity_id, connection.department_id):
             db.delete(connection)
             removed += 1
-    for flow in db.scalars(select(m.MailboxOAuthFlow)):
+    for flow in db.scalars(flows):
         if flow.used or aware(flow.expires_at) <= m.now() or not _eligible(db, flow.identity_id, flow.department_id):
             db.delete(flow)
             continue

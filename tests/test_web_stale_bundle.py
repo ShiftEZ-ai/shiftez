@@ -175,4 +175,9 @@ def test_the_failed_page_is_where_the_rule_runs():
     assert "const reloadLoses=()=>unsavedNow()||guardedDirty()||" in app
     # No new polling: the server's build comes from the pulse the app already reads.
     assert "if(!build)return;noticeServerBuild(build);" in app
-    assert "seenActivity=p.activity;noticeNewVersion(p.build);" in app  # the start-up pulse it already reads
+    # The start-up pulse is one of them: whatever else it does, it takes the counter and hears the build.
+    starts = app.split("background<Row>('/api/pulse').then(p=>{")[1:]
+    assert len(starts) == 1
+    start = starts[0].split('},()=>{})')[0]
+    assert '\n' not in start  # the end was found: the step is one line
+    assert 'seenActivity=p.activity;' in start and 'noticeNewVersion(p.build);' in start

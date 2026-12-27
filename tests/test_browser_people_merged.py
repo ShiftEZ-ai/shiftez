@@ -48,7 +48,7 @@ def expect_tabs(tabs, names):
 # Side panel tabs per role.
 TABS = {
     'staff': [],
-    'admin': ['Overview', 'Schedule', 'Team', 'Workload & fairness', 'Leave & requests', 'Rules', 'Quotas & offers', 'Access'],
+    'admin': ['Overview', 'Schedule', 'Team', 'Workload & fairness', 'Leave & requests', 'Rules', 'Quotas & offers', 'History', 'Access'],
     'coordinator': ['Overview', 'Schedule', 'Team', 'Workload & fairness', 'Leave & requests', 'Rules', 'Quotas & offers'],
     'credentialer': ['Overview', 'Schedule'],
     'approver': ['Overview', 'Schedule', 'Team', 'Workload & fairness', 'Leave & requests', 'Rules', 'Quotas & offers'],
@@ -183,8 +183,8 @@ def expect_contact_values(container, person, shown, *, links=False):
 def open_contact_details(panel):
     """The card's contacts are always shown reviewed: wait for the card itself."""
     expect(panel.locator('.pc')).to_be_visible()
-    expect(panel.locator('.pc .view-legend')).to_be_attached()
     expect(panel.locator('.pc .loading')).to_have_count(0)
+    expect(panel.locator('.pc > *').first).to_be_attached()
 
 
 @pytest.mark.parametrize('role', list(COLUMNS))

@@ -15,7 +15,7 @@ EXPECTED_READ_MESSAGE = 'Connection lost. The server could not be reached.'
 
 def _cut(source, pattern):
     found = re.findall(pattern, source, re.S)
-    assert len(found) == 1, f'{pattern!r} matched {len(found)} times in compiled app.js'
+    assert len(found) == 1, f'{pattern!r} matched {len(found)} times in the compiled client'
     return found[0]
 
 
@@ -139,6 +139,7 @@ class MockNode {
       this.childNodes.push(node);
     }
   }
+  prepend(node) { this.insertBefore(node, this.childNodes[0]); }
   insertBefore(node, ref) {
     node.parentNode = this;
     const idx = ref ? this.childNodes.indexOf(ref) : -1;
@@ -266,8 +267,8 @@ globalThis.removeEventListener = (...a) => globalThis.window.removeEventListener
 
 
 def test_signin_form_offline_continue_and_submit_preserve_inputs_and_allow_retry(client_modules):
-    app_source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    show_login_js = _cut(app_source, r'\n(async function showLogin\(.*?\n\})\n')
+    app_source = (client_modules / 'sign_in.js').read_text(encoding='utf-8')
+    show_login_js = _cut(app_source, r'\n(?:export )?(async function showLogin\(.*?\n\})\n')
     choose_dept_js = _cut(app_source, r'\n(async function chooseDepartment\(.*?\n\})\n')
     wrong_origin_js = _cut(app_source, r'\n(function wrongOrigin\(.*?\n\})\n')
 
@@ -283,7 +284,7 @@ const dom = await import({json.dumps(dom_url)});
 const loading = await import({json.dumps(loading_url)});
 const {{ApiError, get, identify, login, oidcDepartments, oidcChoose, oidcCancel, sessionKey}} = api;
 const {{el, field, check, select, button, iconButton, note, avatar, announce, readFailed, signedOutCard}} = dom;
-const {{busy}} = loading;
+const {{busy, working}} = loading;
 
 let offline = false;
 let remembered = null;
@@ -306,6 +307,7 @@ const showResumeDialog = () => {{ throw new Error('unexpected showResumeDialog')
 const providerRecoveryLink = () => '/';
 const providerRecoveryChannel = () => ({{close() {{}}}});
 const resumeAs = async () => {{}};
+const host = {{stopResuming() {{}}, deployment: () => null}};
 
 globalThis.fetch = async (path, options = {{}}) => {{
   const endpoint = String(path).split('?')[0];

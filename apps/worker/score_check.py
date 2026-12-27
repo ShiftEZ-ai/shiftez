@@ -11,10 +11,11 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from apps.api import live, models as m
 from apps.api.auth import Actor, current_roles
-from apps.api.db import DatabaseWriteDeferred, retry_write, transaction
+from apps.api.db import DatabaseWriteDeferred, organisation_engine, retry_write, transaction
 from apps.api.errors import require
 from apps.api.settings import Settings
 from apps.api.services import score_check_provider as provider
+from apps.api.services.organisation_pause import not_paused
 from packages.contracts import schemas as s
 from packages.domain.time import aware
 from packages.domain.worker_contract import JOB_LEASE_SECONDS
@@ -98,8 +99,10 @@ def _store(db, job, extraction, error):
     live.signal(db, live.job_topic(job.department_id, job.id), scope="jobs", id=job.id)
 
 
-def claim_job(db):
-    enabled = select(m.Department.id).where(m.Department.score_check_enabled.is_(True))
+def claim_job(db, organisation_id):
+    """End or requeue one organisation's lost readings and claim its oldest waiting one. The transaction names it."""
+    enabled = select(m.Department.id).where(m.Department.score_check_enabled.is_(True), not_paused(m.Department.id),
+                                            m.Department.organisation_id == organisation_id)
     expired = db.scalars(select(m.ScoreCheckExtractionJob).where(m.ScoreCheckExtractionJob.department_id.in_(enabled),
         m.ScoreCheckExtractionJob.state == 'running',
         m.ScoreCheckExtractionJob.lease_expires_at <= m.now()).order_by(m.ScoreCheckExtractionJob.created_at)
@@ -129,7 +132,8 @@ def claim_job(db):
     job.state, job.claim_token = 'running', m.uid()
     job.started_at, job.lease_expires_at = m.now(), m.now() + timedelta(seconds=JOB_LEASE_SECONDS)
     job.revision += 1
-    return {'id': job.id, 'token': job.claim_token, 'department_id': job.department_id}
+    return {'id': job.id, 'token': job.claim_token, 'department_id': job.department_id,
+            'organisation_id': organisation_id}
 
 
 def safe_error(error):
@@ -226,29 +230,31 @@ def run_loop(engine, settings, stopped):
 
 
 def score_check_pending(engine):
-    """Read-only queue probe; idle score-check workers never take the write lock."""
+    """The organisation whose reading waited longest, or None. Idle score-check workers never take the write lock."""
     reader = (engine.execution_options(isolation_level='REPEATABLE READ', postgresql_readonly=True)
               if engine.dialect.name == 'postgresql' else engine)
     with transaction(reader) as db:
-        enabled = select(m.Department.id).where(m.Department.score_check_enabled.is_(True))
         now = m.now()
-        return bool(db.scalar(select(m.ScoreCheckExtractionJob.id).where(
-            m.ScoreCheckExtractionJob.department_id.in_(enabled),
+        return db.scalar(select(m.Department.organisation_id).join(
+            m.ScoreCheckExtractionJob, m.ScoreCheckExtractionJob.department_id == m.Department.id).where(
+            m.Department.score_check_enabled.is_(True), not_paused(m.Department.id),
             (m.ScoreCheckExtractionJob.state == 'queued') |
             ((m.ScoreCheckExtractionJob.state == 'running') &
-             (m.ScoreCheckExtractionJob.lease_expires_at <= now))).limit(1)))
+             (m.ScoreCheckExtractionJob.lease_expires_at <= now)))
+            .order_by(m.ScoreCheckExtractionJob.created_at, m.ScoreCheckExtractionJob.id).limit(1))
 
 
 def process_one(engine, settings):
-    if not score_check_pending(engine):
+    organisation_id = score_check_pending(engine)
+    if organisation_id is None:
         return False
-    claim = retry_write(engine, claim_job)
+    claim = retry_write(organisation_engine(engine, organisation_id), lambda db: claim_job(db, organisation_id))
     if claim is None:
         return False
     if claim.get('finished'):
         log.warning('score_check_failed', extra=claim['failure_log'])
         return True
-    engine = engine.execution_options(rota_defer_busy_writer=False)
+    engine = organisation_engine(engine.execution_options(rota_defer_busy_writer=False), claim['organisation_id'])
     finished, stopped = threading.Event(), threading.Event()
     def renew():
         while not finished.wait(max(1, JOB_LEASE_SECONDS // 3)):

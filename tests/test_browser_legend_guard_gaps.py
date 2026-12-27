@@ -6,7 +6,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .legend_guard import assert_legend_matches
-from .test_browser import browser, live_server, sign_in, navigate  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, drawn_people  # noqa: F401
 from .test_browser_legend_guard_more import serve_chips, three_types
 from .test_browser_rules_in_planner import open_planner, rota
 from .rules_support import rule_row
@@ -15,6 +15,7 @@ pytestmark = pytest.mark.browser
 DESKTOP = {'width': 1440, 'height': 900}
 
 
+# In the earlier look only until the new one's people panel is in the key too (#5158).
 def test_exception_forks_are_entries_of_the_views_key(browser, live_server, h):
     """Staff 02's own number in the weekly duty limit draws an exception fork on their Week chip: it is stamped as the
     Week key's "exception" entry (the same entry as the rules panel's), never left bare or put in a second key."""
@@ -23,7 +24,7 @@ def test_exception_forks_are_entries_of_the_views_key(browser, live_server, h):
     try:
         open_planner(page, w)
         page.locator('.wk-day').nth(1).hover()  # the rule map is read on the first hover or focus
-        fork = page.locator('#schedule-view .pchip').filter(has_text='Staff 02').locator('.rk-mark')
+        fork = drawn_people(page.locator('#schedule-view'), 'Staff 02').locator('.rk-mark')
         expect(fork).to_be_attached()
         assert fork.first.get_attribute('data-lg', timeout=5000).split(':')[-1] == 'exception'
         page.mouse.move(1, 1)
@@ -32,6 +33,7 @@ def test_exception_forks_are_entries_of_the_views_key(browser, live_server, h):
         context.close()
 
 
+@pytest.mark.both_looks
 def test_the_session_panels_rule_rows_are_keyed(browser, live_server, h):
     """A person's Why list (assignmentRules) and the session's Rules tab (sessionRules) draw state dots and issue marks:
     each list has its key (the rules panel's entries), and the panel draws no hue its keys do not explain."""
@@ -39,7 +41,7 @@ def test_the_session_panels_rule_rows_are_keyed(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
     try:
         open_planner(page, w)
-        page.locator('#schedule-view .pchip').filter(has_text='Staff 02').click()
+        drawn_people(page.locator('#schedule-view'), 'Staff 02').click()
         panel = page.locator('.wk-panel')
         expect(rule_row(panel, 'Weekly duty limit')).to_be_visible()  # the row says a sentence; its rule is data-rk-name
         names = assert_legend_matches(page, root='.wk-panel')

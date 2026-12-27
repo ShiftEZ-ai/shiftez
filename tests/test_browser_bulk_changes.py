@@ -11,9 +11,42 @@ from apps.api.settings import Settings
 
 from .test_browser import config_section, add_filter, browser, live_server, sign_in, navigate, expect_loaded, toolbar, condition, close_popover, sort_direction, holding, wait_held, wait_until, pause_clock  # noqa: F401
 from .test_browser import reads_settled, whole_list
+from .unit_seed import SqliteScenarioPool
 
 pytestmark = pytest.mark.browser
 DESKTOP, PHONE = {'width': 1440, 'height': 1000}, {'width': 390, 'height': 844}
+
+
+def _preauth_roles(harness):
+    """Create reusable synthetic browser sessions in the immutable scenario template."""
+    for role in ('admin', 'approver', 'auditor', 'coordinator', 'credentialer', 'staff'):
+        harness.client(role)
+
+
+@pytest.fixture(scope='module')
+def _bulk_changes_sqlite_pool(tmp_path_factory, database_template):
+    """Build the migrated synthetic seed once for this slow browser cluster."""
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(tmp_path_factory.mktemp('bulk-changes'), template_path, seed, base_setup=_preauth_roles)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(_bulk_changes_sqlite_pool):
+    """Restore a pristine seeded harness for each browser case."""
+    harness = _bulk_changes_sqlite_pool.prepare_test()
+
+    def cached_scenario(build, *args, **kw):
+        if not harness._pristine:
+            return build(harness, *args, **kw)
+        key = (build, args, tuple(sorted(kw.items())))
+        return _bulk_changes_sqlite_pool.restore(key, lambda template: build(template, *args, **kw))
+
+    harness.cached_scenario = cached_scenario
+    return harness
 
 
 def watch_people_renders(page):
@@ -804,6 +837,7 @@ def test_people_and_its_sheet_make_no_burst_of_requests(browser, live_server, h)
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_saved_rule_lines_change_proposes_a_version_for_independent_approval(browser, live_server, h):
     """Review #5: Propose a change… on saved rule lines offers the lines' fields; Preview → Propose leaves one new
     version waiting for another person's approval, and the rule in force is unchanged until then."""
@@ -871,6 +905,7 @@ def test_bulk_record_leave_keeps_whole_days_on_tab(browser, live_server, h):
             field.press('Tab')
             expect(field).to_have_value('Wed 10 Mar 2027')
         expect(row.get_by_label('From time', exact=True)).to_have_attribute('placeholder', 'All day')
+        row.get_by_label('Type', exact=True).select_option('recorded_leave')
         row.get_by_label('Private note', exact=True).fill('Recorded for the whole day')
         apply = panel(page).get_by_role('button', name='Apply 1 change', exact=True)
         expect(apply).to_be_enabled()
@@ -905,6 +940,15 @@ def test_leave_dates_and_record_leave_take_a_date_and_a_time(browser, live_serve
         row.get_by_label('Private note', exact=True).fill('Recorded in bulk')
         apply = panel(page).get_by_role('button', name='Apply 1 change', exact=True)
         expect(apply).to_be_enabled()
+        apply.click()  # the first of several types is never recorded unseen: it is asked for, under its own field
+        what = row.get_by_label('Type', exact=True)
+        reason = row.get_by_text('Choose a type', exact=True)
+        expect(reason).to_be_visible()
+        expect(what).to_be_focused()
+        field, said = what.bounding_box(), reason.bounding_box()
+        assert abs(field['x'] - said['x']) < 4 and 0 <= said['y'] - field['y'] - field['height'] < 12, (field, said)
+        assert not [r for r in leave_rows(h) if str(r.get('start', '')).startswith('2027-03-10')]
+        what.select_option('recorded_leave')
         apply.click()  # clean and small: applied at once (the light path)
         expect(page.locator('.toast').filter(has_text='1 person changed')).to_be_visible()
         made = [r for r in leave_rows(h) if str(r.get('start', '')).startswith('2027-03-10')]
@@ -1515,6 +1559,7 @@ def switch_account(page, username):
     from .conftest import TEST_PASSWORD
     page.get_by_role('button', name=re.compile(r'^Account menu, ')).click()
     page.get_by_role('menuitem', name='Sign out', exact=True).click()
+    expect(page.get_by_role('button', name='Continue', exact=True)).to_be_visible()  # shown with or without a remembered account
     another = page.get_by_role('button', name='Use another account')
     if another.count():
         another.click()
@@ -1877,6 +1922,7 @@ def test_a_saved_child_view_day_gives_way_to_the_parent_lists_day(browser, live_
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_change_proposes_is_not_offered_over_unsaved_rule_edits(browser, live_server, h):
     """Review (7f05) #1: a saved line's Maximum edited 5 → 6 (not saved yet): Propose a change…, which proposes from the
     saved rule, is not offered for the line; Numbers… leads, and the unsaved Maximum 6 stays in the draft."""
@@ -2008,6 +2054,7 @@ def test_change_on_several_people_starts_with_no_field_and_offers_no_identity_fi
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_set_a_rule_number_waits_for_unsaved_edits_of_that_rule(browser, live_server, h):
     """Self-review (c): People › Set a rule number… adds lines to the rule as saved; while that rule has unsaved edits on
     the Rules page it says so instead of proposing (the edits would be dropped by the new proposal)."""
@@ -2066,6 +2113,7 @@ def test_show_their_rule_lines_open_on_the_collections_own_statuses(browser, liv
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_change_proposes_selects_the_lines_of_the_rule_in_force_only(browser, live_server, h):
     """Pre-review #2: a rule replaced by a version that keeps its line ids leaves the old version retired with the same
     ids; Propose a change… on the active line sends these lines of this rule version, so one version is proposed (the
@@ -2480,6 +2528,7 @@ def test_a_late_count_never_revives_a_selection_cleared_after_a_rebuild(browser,
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_change_proposes_rechecks_rule_edits_made_after_it_opened(browser, live_server, h):
     """Review (b0bf) #3: Propose a change… is opened on a saved line, then the rule's Maximum is edited on the page
     (unsaved): Preview does not propose from the saved rule (it says so), and the unsaved Maximum stays."""
@@ -2506,6 +2555,7 @@ def test_change_proposes_rechecks_rule_edits_made_after_it_opened(browser, live_
 
 
 
+@pytest.mark.todays_rules
 def test_rule_editors_wait_while_a_proposal_is_being_sent(browser, live_server, h):
     """Review (6cd6) #1: while Propose is on its way (held), the Rules page is busy and its editors cannot take an edit
     (it would be dropped by the new proposal); once the reply is drawn they work again."""
@@ -2545,6 +2595,7 @@ def test_rule_editors_wait_while_a_proposal_is_being_sent(browser, live_server, 
 
 
 
+@pytest.mark.todays_rules
 def test_a_rule_stays_read_only_on_any_page_while_its_proposal_is_out(browser, live_server, h):
     """Review (407f) #1: Propose is held, the panel closed and the rule opened again from Rules: the page drawn afresh
     says the change is being proposed and offers no editing (an edit then would be lost to the proposal); once the
@@ -2729,6 +2780,7 @@ def test_a_first_rule_version_proposed_from_people_holds_that_rule_read_only(bro
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_a_failed_proposal_gives_the_rule_page_drawn_meanwhile_back_its_editing(browser, live_server, h):
     """Review (e51a) #6: Propose is held, the rule opened afresh (read only, "being proposed"), and the request fails:
     the page is drawn again, editable, without the notice."""
@@ -2767,6 +2819,7 @@ def test_a_failed_proposal_gives_the_rule_page_drawn_meanwhile_back_its_editing(
 
 
 
+@pytest.mark.todays_rules
 def test_a_proposal_failing_while_the_rule_page_loads_leaves_it_editable(browser, live_server, h):
     """Pre-review (467b) #6: Propose is held; the rule is opened again with its catalogue read held (the page waits behind
     its loading skeleton); the catalogue arrives (the page is built read only) and the proposal fails before the page is
@@ -2831,6 +2884,7 @@ def close_held_panel(page):
     expect(dock).to_have_count(0)
 
 
+@pytest.mark.todays_rules
 def test_a_rule_stays_read_only_until_every_proposal_of_it_has_settled(browser, live_server, h):
     """Review (67a5) #3: two proposals of one rule out together (Change… on its page, then a Note edit in the Bulk
     editor's Rule lines sheet); the first fails while the second is held: the rule stays read only until the second is
@@ -3088,6 +3142,7 @@ def test_a_late_apply_never_closes_the_next_review_opened_in_the_same_dock(brows
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_an_old_accounts_late_proposal_never_releases_the_next_accounts_rule(browser, live_server, h):
     """Review (4d5b) #2: A's proposal of a rule is held; A signs out and B signs in in the same tab and proposes the same
     rule (held too); A's reply then arrives: B's rule stays read only until B's own proposal is in."""

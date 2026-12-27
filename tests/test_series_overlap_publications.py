@@ -5,7 +5,7 @@ from datetime import date, timedelta
 from random import Random
 
 import pytest
-from sqlalchemy import event, func, select
+from sqlalchemy import func, select
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -18,6 +18,7 @@ from tests.test_schedule_window import _big_month
 from tests.test_series_overlap_leave_flags import absence, leave_values, NOTE
 from tests.test_series_overlap_schedule import DAY
 from tests.clock_support import freeze_clock
+from . import once_a_minute
 
 
 WINDOW = '/api/schedule/sessions?start=2026-10-05&end=2026-10-06'
@@ -151,11 +152,16 @@ def test_maximum_duration_peer_survives_a_publication_replaced_two_dates_before_
     following = h.shift(h.workspace(start='2026-10-05', end='2026-10-07'),
         '2026-10-06T02:00:00+02:00', '2026-10-06T05:00:00+02:00')
     second = imported_publication(h, following['workspace'])
-    expected = flags(h.get(role, '/api/schedule/sessions?start=2026-10-06&end=2026-10-07')['shifts'])
-    assert set(expected) == {following['shift_id']}
-    assert {row['other_shift_id'] for row in expected[following['shift_id']]} == {created['shift_id']}
+    shown = h.get(role, '/api/schedule/sessions?start=2026-10-06&end=2026-10-07')['shifts']
+    # The duty from 4 Oct 22:00 runs 36 hours, until 10:00 on 6 Oct, so this window shows it too (#4681). Before, the
+    # clash named a duty that was running and that nobody could see.
+    assert [row['id'] for row in shown] == [created['shift_id'], following['shift_id']]
+    expected = flags(shown)
+    assert {sid: {row['other_shift_id'] for row in rows} for sid, rows in expected.items()} == {
+        created['shift_id']: {following['shift_id']}, following['shift_id']: {created['shift_id']}}
+    # The new rota's publication holds its own session only, with the same clash as the window.
     actual = flags(h.get(role, '/api/publications/' + second)['snapshot']['shifts'])
-    assert actual == expected
+    assert actual == {following['shift_id']: expected[following['shift_id']]}
 
 
 def test_superseded_publication_does_not_clash_with_its_replacement(h):
@@ -184,11 +190,11 @@ def test_publication_overlap_flags_are_batched_at_department_scale(h):
         if statement.lstrip().upper().startswith('SELECT'):
             statements.append(statement)
 
-    event.listen(h.app.state.engine, 'before_cursor_execute', queried)
+    once_a_minute.listen(h.app.state.engine, queried)
     try:
         response = client.get('/api/publications/' + publication)
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', queried)
+        once_a_minute.remove(h.app.state.engine, queried)
     assert response.status_code == 200, response.text
     rows = response.json()['snapshot']['shifts']
     assert len(rows) == 496 and any(row.get('double_booking_conflicts') for row in rows)

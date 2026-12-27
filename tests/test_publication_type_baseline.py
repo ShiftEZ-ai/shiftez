@@ -619,13 +619,15 @@ def test_effective_definition_cache_preserves_postgres_outputs_and_run_inputs(pg
     original_data = deepcopy(data)
     memoised = validation.effective_type_definition
     memoised_view = validation._effective_type_definition_view
+    stored_view = validation._stored_type_definition_view  # the same settings with their minutes as stored, in the same memo
     assert finding_causes is not None
 
     def replace_with_oracle(patch, targets):
-        _replace_definition_readers(patch, targets, _uncached_effective_type_definition)
+        _replace_definition_readers(patch, (*targets, stored_view), _uncached_effective_type_definition)
         for module, attr in (
             (validation, 'effective_type_definition'),
             (validation, '_effective_type_definition_view'),
+            (validation, '_stored_type_definition_view'),
             (candidate_evidence, 'effective_type_definition'),
             (candidate_evidence, '_effective_type_definition_view'),
             (cp_sat, 'effective_type_definition'),

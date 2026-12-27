@@ -5,7 +5,7 @@
  *  This file is the frame and the way in; what each kind shows is registered by details_records.ts, and a kind with a
  *  panel of its own (a person, a session, a rule) by app.ts. A screen needs only openDetails, detailsChip and
  *  setDetailsSource, so it never imports what the panel draws. */
-import {alive,keepFocus,bidi,button,el,icon,iconButton,notify,plural,tabs,type Child,type IconName} from './dom.js';
+import {alive,keepFocus,keepSections,bidi,button,el,icon,iconButton,notify,plural,tabs,type Child,type IconName} from './dom.js';
 import {dockPanel,dockItem,dockKey,type PanelPosition} from './side_panel.js';
 import {describePerson,personName} from './person_label.js';
 import {skeleton} from './loading.js';
@@ -27,6 +27,10 @@ export type DetailsRef={kind:DetailsKind;id:string;tab?:string};
 export type DetailsOptions={
   /** The ids of the list it was opened from, in the order the screen shows them: ↑ ↓ follow it. */siblings?:readonly string[];
   /** Drawn again with fresh data, not opened. */refresh?:boolean};
+
+/** A person's name in a panel: from this reader's lists, else the name that came with the sessions it is about (staff hold
+ *  no lists); nobody the page itself does not name. */
+export const nameIn=(ctx:Context,id:string)=>personName(id,((ctx.catalogues.people||[]) as Row[]).find(p=>p.id===id)?.display_name);
 
 /** The sessions a screen shows, registered once per draw: the panel's counts and lists are about these days. `ctx` also
  *  names people and places a reader without lists only knows from the schedule itself. */
@@ -113,7 +117,7 @@ export function openDetails(ref:DetailsRef,o:DetailsOptions={}):boolean{
         if(!(content instanceof Promise)){draw(content);return;}
         // A live update keeps what was there until the new read is in, and the focus on the same control.
         if(o.refresh&&last?.key===keyOf(ref))draw(last.content);else body.replaceChildren(skeleton('lines',`Loading ${view.title}…`));
-        content.then(c=>{if(alive(body))keepFocus(body,()=>draw(c));},e=>{if(alive(body))body.replaceChildren(failed(e,run));});
+        content.then(c=>{if(alive(body))keepFocus(body,()=>{const sections=keepSections(body);draw(c);sections(body);});},e=>{if(alive(body))body.replaceChildren(failed(e,run));});
       };
       run();
     }});
@@ -134,13 +138,13 @@ export function refreshDetails(){
 }
 
 /** A name that opens its details: a chip with its hue and mark, or plain text where there is nothing to open. */
-export function detailsChip(ref:DetailsRef,label:string,o:{hue?:string;icon?:IconName|null;siblings?:readonly string[];class?:string}={}):HTMLElement{
+export function detailsChip(ref:DetailsRef,label:string,o:{hue?:string;icon?:IconName|null;siblings?:readonly string[];class?:string;/** A person's name, where the label says more. */name?:string}={}):HTMLElement{
   const cls=['det-chip',o.hue?'duty-'+o.hue:'',o.class||''].filter(Boolean).join(' '),[word]=DETAILS_KINDS[ref.kind];
   const inside=[o.icon===null?null:icon(o.icon||DETAILS_KINDS[ref.kind][2]),bidi(label,{class:'det-name'})];
   if(!canOpenDetails(ref))return el('span',{class:cls,'data-lg-self':''},...inside);
   const b=el('button',{type:'button',class:cls,'data-lg-self':'','data-details':keyOf(ref),'aria-label':`${label}, ${word.toLowerCase()}`},...inside);
   b.addEventListener('click',e=>{e.stopPropagation();openDetails(ref,{siblings:o.siblings});});
-  return ref.kind==='person'?describePerson(b,ref.id,personName(ref.id)):b;  // their main facts on hover and focus
+  return ref.kind==='person'?describePerson(b,ref.id,personName(ref.id,o.name||label)):b;  // their main facts on hover and focus
 }
 /** Several chips on wrapped lines: all of them up to `limit`, then one button for the rest. */
 export function detailsChips(items:HTMLElement[],noun:[string,string],limit=12):HTMLElement{

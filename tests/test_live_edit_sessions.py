@@ -12,7 +12,9 @@ from apps.api.auth import authenticate
 from apps.api.db import transaction
 from apps.api.services import workspace_access
 from packages.contracts import schemas as s
+from . import governance_support
 from .test_browser import live_server  # noqa: F401
+from .test_event_stream_continues import on_streams, told
 from .test_home import identity
 from .test_live_change_audience import EVERY_DATABASE, Reader, set_access
 from .test_live_scopes import _workspace_edit_result, history  # noqa: F401
@@ -81,6 +83,40 @@ def test_a_message_older_than_a_change_of_access_says_no_more(h):
         set_access(h, db, rota['id'], 'private')
     assert heard() == [{'scope': 'workspace', 'id': rota['id']}, other]
     assert h.client('second').get(small).status_code == h.client('second').get(f"/api/workspaces/{rota['id']}?view=compact").status_code == 404
+
+
+@EVERY_DATABASE
+def test_a_stream_that_goes_on_from_before_a_change_of_access_names_no_sessions(h, monkeypatch):
+    """The page's position is from before, and the edit it is told of too: what it may read counts now."""
+    identity(h, 'second', ['coordinator'])
+    rota = h.workspace('Synthetic plan')
+    edit = {'base_revision': 1, 'revision': 2, 'shift_ids': [str(uuid4())]}
+    bare = {'scope': 'workspace', 'id': rota['id']}
+
+    async def scenario(streams):
+        since = (await streams.first(who='second'))[0]['cursor']
+        live.changed(h.seed['department_id'], **bare, shared=True, edit=edit)
+        await told()
+        assert (await streams.first(since, who='second'))[0]['changes'] == [{**bare, 'edit': edit}]
+        assert (await streams.first(since, who='staff'))[0]['changes'] is None  # somebody else's position
+        with transaction(h.app.state.engine, write=True) as db:
+            set_access(h, db, rota['id'], 'private')
+        assert (await streams.first(since, who='second'))[0]['changes'] == [bare]
+    on_streams(h, monkeypatch, scenario)
+
+
+@EVERY_DATABASE
+def test_a_planner_of_another_department_reads_and_hears_nothing_of_an_edit(h):
+    governance_support.identity(h, 'elsewhere', ['coordinator'], department=governance_support.second_department(h))
+    rota = h.shift(h.workspace('Synthetic plan'))['workspace']
+    session = h.detail(rota)['shifts'][0]['id']
+    path = f"/api/workspaces/{rota['id']}"
+    for asked in (f'{path}/parts?part=edit&{WEEK}&shift_id={session}', f'{path}?view=compact'):
+        assert h.client('elsewhere').get(asked).status_code == 404, asked
+    change = {'scope': 'workspace', 'id': rota['id'], 'edit': {'base_revision': 1, 'revision': 2, 'shift_ids': [session]}}
+    with transaction(h.app.state.engine) as db:
+        actor = authenticate(db, h.client('elsewhere').cookies.get('rota_session'), settings=h.settings)
+        assert workspace_access.readable_changes(db, actor, [change], live.ROTA_FIELDS) == [{'scope': 'workspace', 'id': rota['id']}]
 
 
 def named(count, base=4, revision=5):

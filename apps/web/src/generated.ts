@@ -1222,7 +1222,7 @@ export type CalendarDuty = {
   "participation": string;
   "supervisor_person_id": string | null;
   "rank": string;
-  "role_on_duty": "staff" | "trainee" | "supervisor";
+  "role_on_duty"?: "staff" | "trainee" | "supervisor" | null;
   "trainee_ids": Array<string>;
   "supervisor_not_on_session": boolean;
   "pair_ranks": Record<string, string>;

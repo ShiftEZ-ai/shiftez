@@ -3612,7 +3612,8 @@ def create_app(settings: Settings | None = None, engine=None):
             data["locations"] = {key: row for key, row in data["locations"].items() if key in visible_locations}
             data["services"] = {key: row for key, row in data["services"].items() if key in visible_services}
         from .services.people import duty_ranks
-        data['shifts'] = duty_ranks(db, actor.department_id, data['shifts'], data['timezone'], issued=True)
+        data['shifts'] = duty_ranks(db, actor.department_id, data['shifts'], data['timezone'], issued=True,
+                                    roles=actor.permits(*s.PERMISSIONS['publications.read_team']))
         return data
 
     @contextmanager

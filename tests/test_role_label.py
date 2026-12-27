@@ -9,6 +9,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from packages.domain.reports import assignments_csv
 from .conftest import TEST_ZONE
+from .governance_support import identity
 from .test_schedule_export import download, published_source
 from .test_todays_lists_stored import WEEKS
 
@@ -161,9 +162,31 @@ def test_a_rota_issued_without_roles_or_with_unknown_ones_opens_everywhere_and_s
     pages += [download(h, 'coordinator', source, format=kind, grouping=grouping) for kind, grouping in (('csv', 'person'), ('xlsx', None))]
     assert [(page.request.url.path, page.status_code, page.text[:200]) for page in pages if page.status_code != 200] == []
     duties = [event for event in calendar.json()['events'] if event['kind'] == 'duty']
-    assert duties and {event['role_on_duty'] for event in duties} == {'staff'}
+    assert duties and not [event for event in duties if event.get('role_on_duty')]
     for shifts in (pages[1].json()['shifts'], pages[4].json()['snapshot']['shifts']):
-        assert {p.get('role_on_duty') for shift in shifts for p in shift['participants']} <= {None, 'staff'}
+        assert {p.get('role_on_duty') for shift in shifts for p in shift['participants']} == {None}
+
+
+@both
+def test_staff_read_no_role_that_was_worked_out(h):
+    """A role by skill tells more about a person than their colleagues are told, and their own files stay as they were."""
+    rota, roles, _ = filled(h)
+    supervisor, colleague, _ = roles
+    published = h.publish(rota)['publication_id']
+    identity(h, 'staff_who_supervises', ['staff'], supervisor)
+    read = h.client('staff_who_supervises')
+    pages = {path: read.get(path) for path in ('/api/schedule/sessions' + WINDOW, '/api/schedule/sessions' + WINDOW + '&include_colleagues=true',
+             '/api/calendar' + WINDOW, '/api/publications/' + published, f'/api/people/{colleague}/card',
+             *(f'/api/reports/{published}?format={kind}' for kind in ('json', 'print', 'assignments', 'ics', 'csv')))}
+    assert {path: page.status_code for path, page in pages.items() if page.status_code != 200} == {}
+    file = download(h, 'staff_who_supervises', published_source(h, published), grouping='person', person_id=supervisor)
+    assert not [path for path, page in pages.items() if 'role_on_duty' in page.text] and 'role_on_duty' not in file.text
+    [duty, _] = pages['/api/schedule/sessions' + WINDOW].json()['shifts']
+    assert (duty['supervisor_count'], duty['trainee_count']) == (1, 0)  # by the recorded pair, as before
+    rows = csv.DictReader(io.StringIO(pages[f'/api/reports/{published}?format=assignments'].text.lstrip('\ufeff')))
+    assert {row['participation'] for row in rows} == {'staff'}
+    planner = h.get('coordinator', '/api/schedule/sessions' + WINDOW)['shifts']
+    assert shown(planner) == [roles, roles]
 
 
 def test_the_label_cannot_be_sent_back(h):
@@ -204,7 +227,7 @@ def test_the_skills_are_one_more_read_for_the_whole_rota(h):
 
 def test_a_label_worked_out_once_for_several_duties_is_the_one_of_each_duty():
     """Ranks and skills change on some days, also in the night: every duty gets what it would get alone."""
-    from packages.domain.supervision_teams import with_duty_ranks
+    from packages.domain.supervision_teams import shown_role, with_duty_ranks
     from packages.domain.validation import role_on_duty
 
     def dated(ident, first, last, **row):
@@ -224,6 +247,6 @@ def test_a_label_worked_out_once_for_several_duties_is_the_one_of_each_duty():
                   ('night', f'2026-10-{day:02}T20:00:00+02:00', f'2026-10-{day + 1:02}T08:00:00+02:00'))
               for n, rule in enumerate(rules) for service in ('s', 'u')]
     together = [shift['participants'][0] for shift in with_duty_ranks(data, shifts)]
-    assert [p['role_on_duty'] for p in together] == [role_on_duty(data, shift, shift['participants'][0]) for shift in shifts]
+    assert [shown_role(p) for p in together] == [role_on_duty(data, shift, shift['participants'][0]) for shift in shifts]
     assert [p['rank'] for p in together] == [with_duty_ranks(data, [shift])[0]['participants'][0]['rank'] for shift in shifts]
-    assert {p['role_on_duty'] for p in together} == {'staff', 'trainee', 'supervisor'}
+    assert {p.get('role_on_duty') for p in together} == {None, 'trainee', 'supervisor'}  # sent only where it adds something

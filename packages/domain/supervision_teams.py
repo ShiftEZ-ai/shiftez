@@ -70,13 +70,20 @@ def team_facts(participants):
 
 
 def shown_role(participant):
-    """The role that screens, exports and messages name: the label, or the stored role in a rota issued before there was one.
+    """The role that screens, exports and messages name: the label, or the stored role where there is none.
     An issued rota is never rewritten: a place without a role, or with one this version does not know, is staff."""
     return next((role for role in (participant.get('role_on_duty'), participant.get('participation')) if role in ROLES), 'staff')
 
 
-def with_duty_ranks(data, shifts, *, issued=None):
-    """Resolve only missing labels: the rank on the session's local day, and the role on the duty.
+def without_roles(shifts):
+    """The duties as those read them who do not plan the rota: a role by skill is more than they are told of a colleague."""
+    return [{**shift, 'participants': [{key: value for key, value in p.items() if key != 'role_on_duty'} for p in shift['participants']]}
+            if any('role_on_duty' in p for p in shift['participants']) else shift for shift in shifts]
+
+
+def with_duty_ranks(data, shifts, *, issued=None, roles=True):
+    """Resolve only missing labels: the rank on the session's local day, and the role on the duty where it is not the stored
+    one, for the readers who may have it (`roles`).
     Labels of an issued rota stay as they were frozen. `issued`: {publication id, or workspace id of a duty that
     names no publication: {assignment id: role}} of the duties here that are issued; none of them gets a role from today's ranks."""
     context = {**data, '_person_rows': index_person_rows(data)}
@@ -87,7 +94,7 @@ def with_duty_ranks(data, shifts, *, issued=None):
     dated = [*data.get('memberships', ()), *data.get('grants', ()), *(row for key in (
         'categories', 'capabilities', '_duty_categories', '_duty_capabilities') for row in data.get(key, {}).values())]
     changes = sorted({str(day) for row in dated for day in (row.get('starts_on'), row.get('ends_on')) if day})
-    ranks, roles, days = {}, {}, {}
+    ranks, worked_out, days = {}, {}, {}
 
     def stretch(moment):
         day = moment.astimezone(local).date()
@@ -102,7 +109,7 @@ def with_duty_ranks(data, shifts, *, issued=None):
         day, since = stretch(aware(shift['start']))
         # A duty given without its type's definition has a rank and no role.
         frozen = issued.get(shift.get('publication_id') or shift.get('workspace_id'),
-                            {} if (shift.get('type_snapshot') or {}).get('definition') is None else None)
+                            {} if (shift.get('type_snapshot') or {}).get('definition') is None else None) if roles else {}
         if frozen is None:
             rule = shift['type_snapshot']['definition'].get('supervision') or {}
             # What the role depends on beside the person and the days.
@@ -124,10 +131,11 @@ def with_duty_ranks(data, shifts, *, issued=None):
                 role = role_on_duty(context, shift, p)
             else:
                 key = pid, duty, stretch(aware(p['start']))[1], stretch(aware(p['end']) - timedelta.resolution)[1]
-                if key not in roles:
-                    roles[key] = role_on_duty(context, shift, p)
-                role = roles[key]
-            participants.append({**p, 'rank': ranks[pid, since], 'role_on_duty': role})
+                if key not in worked_out:
+                    worked_out[key] = role_on_duty(context, shift, p)
+                role = worked_out[key]
+            participants.append({**p, 'rank': ranks[pid, since], **(
+                {'role_on_duty': role} if role and role != (p.get('participation') or 'staff') else {})})
         result.append({**shift, 'participants': participants})
     return result
 

@@ -457,7 +457,8 @@ def safety_scope_inputs(data, selector):
             return held[1]
     view = {**data, **current, '_current_safety_scope_inputs': None, '_date_set_cache': None,
             **{key: {} for key in ('_categories_cache', '_capabilities_cache', '_scope_interval_cache',
-                                   '_person_dates_cache', '_scope_matches_cache', '_bucket_keys_cache', '_cover_trigger_cache')}}
+                                   '_person_dates_cache', '_scope_matches_cache', '_bucket_keys_cache', '_cover_trigger_cache',
+                                   '_participation_cache')}}
     if days := current.get('_working_days'):
         # A quota in a part of its period is sized by today's working days.
         services = data.get('services') or {}

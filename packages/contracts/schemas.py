@@ -14279,6 +14279,7 @@ FINDING_MESSAGES = {
     'DURATION_LIMIT': 'The session is longer than this duty type allows',
     'MAXIMUM_PARTICIPANTS': 'More people are scheduled than allowed',
     'SURPLUS_COVER': 'More people are scheduled than the configured cover places need',
+    'ROLE_SET_BY_HAND': 'The role set by hand is not the one this person has by rank — open the session and choose Staff member to go by rank again',
     'SUPERVISION_GAP': 'Not enough supervisors for the trainees on this session',
     'SUPERVISION_LEVEL': 'Selected members are not spread evenly across the session supervisors',
     'SUPERVISION_CONTINUITY': 'Trainee did not meet recurring supervision continuity across the continuing rotation',

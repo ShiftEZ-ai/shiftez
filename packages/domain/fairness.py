@@ -788,7 +788,7 @@ def supervisable_partners(data, policy, shift, supervisor, participants, *, trai
     The report and compiler share the same dated clinical qualification and presence predicates;
     the compiler supplies candidate attendance, the report supplies assigned attendance.
     """
-    from .validation import effective_type_definition, trainee_intervals, presence_intervals, qualified_supervisor
+    from .validation import chosen_role, effective_type_definition, trainee_intervals, presence_intervals, qualified_supervisor
     pid = supervisor['person_id']
     if trainee_attendance is None:
         trainee_attendance = {}
@@ -797,7 +797,7 @@ def supervisable_partners(data, policy, shift, supervisor, participants, *, trai
             continue
         if index not in trainee_attendance:
             intervals = trainee_intervals(data, shift, trainee)
-            if not intervals and not effective_type_definition(data, shift).get('supervision') and trainee['participation'] == 'trainee':
+            if not intervals and not effective_type_definition(data, shift).get('supervision') and chosen_role(trainee) == 'trainee':
                 intervals = presence_intervals(trainee)
             trainee_attendance[index] = intervals
         intervals = trainee_attendance[index]

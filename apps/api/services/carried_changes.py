@@ -14,7 +14,7 @@ from packages.domain.time import aware
 from . import schedule, swaps
 from .common import history, outbox
 from .planning_preparation import command_id
-from .published_changes import _duty_changed, changed_sessions, comers, slot
+from .published_changes import _duty_changed, came_as, changed_sessions, comers, slot
 
 WAITING = frozenset({'draft', 'submitted', 'approved'})
 # Why a change ended, as the list and the notice say it.
@@ -190,11 +190,11 @@ def _names(db, actor, workspace, rows):
         except Problem:
             duties = {row['id']: {p['person_id']: p for p in row['participants']} for row in after}
             for ident, person in came:
-                if person in chosen and duties[ident][person]['participation'] != 'trainee':
+                if person in chosen and duties[ident][person]['role_on_duty'] != 'trainee':
                     return 'role_changed'
                 if person in chosen and chosen[person] not in duties[ident]:
                     return 'supervisor_left'
-            return 'supervisor_unable' if chosen else [person for ident, person in came if duties[ident][person]['participation'] == 'trainee'
+            return 'supervisor_unable' if chosen else [person for ident, person in came if duties[ident][person]['role_on_duty'] == 'trainee'
                                                        and not duties[ident][person]['supervisor_person_id']]
     return name
 
@@ -279,6 +279,7 @@ def carry(db, changes, previous, published, rows, facts, name=None, *, sent=froz
             rebound[key] = next(p['id'] for p in new['participants'] if p['person_id'] == person)
         before, after, unnamed = applied[change['id']]
         going.append({**change, **rebound, 'status': 'draft', 'before': before, 'after': after, 'supervisors_open': unnamed,
+                      'roles': came_as(after),
                       'session_changed': bool(change.get('session_changed')) or any(_duty_changed(*pair) for pair in pairs_of),
                       'send_again': bool(change.get('send_again')) or change['id'] in sent})
     return going, over

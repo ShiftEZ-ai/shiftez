@@ -147,6 +147,7 @@ AUDIENCE_WORDS = {
     "SHARED_DUTY_UNAPPROVED": "This duty is not configured for shared cover.",
     "SUPERVISION_GAP": "Taking this duty would leave too little qualified supervision.",
     "SUPERVISION_LEVEL": "Taking this duty would leave supervision unevenly distributed.",
+    "ROLE_SET_BY_HAND": "A role on this duty was set by hand and needs review.",
     "SUPERVISION_PAIRING": "Taking this duty would leave required supervision pairings unmet.",
     "SUPERVISION_RANK": "Taking this duty would leave supervision rank requirements unmet.",
     "SUPERVISION_UNCONFIGURED": "Trainee supervision requirements need to be configured for this duty.",

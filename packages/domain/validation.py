@@ -376,8 +376,31 @@ def authority_intervals(data, a, b):
     return list(_authority_intervals(a, b, data['organisation']['timezone']))
 
 
+# Whoever fills a place by these takes the role that rank and skill gave at that moment; nobody chose it.
+DERIVED_ROLE_SOURCES = frozenset({'auto_schedule', 'swap'})
+
+
+def chosen_role(participant):
+    """The role a planner gave this place, or None where rank and skill decide: 'staff' means that nobody chose."""
+    role = participant.get('participation') or 'staff'
+    return None if role == 'staff' or participant.get('source') in DERIVED_ROLE_SOURCES else role
+
+
+def stored_role(participation, source, prior=None):
+    """The role to write with a new `source`. One that came from rank and skill, and that nobody changed, stays unchosen:
+    `prior` is the place it is taken over from."""
+    derived = prior is not None and chosen_role(prior) is None and participation == prior.get('participation')
+    return 'staff' if derived and source not in DERIVED_ROLE_SOURCES else participation
+
+
+def role_on_duty(data, shift, participant):
+    """What this person is on this duty, whoever placed them: the chosen role, or the one by rank and skill on its day."""
+    return chosen_role(participant) or participation_for(
+        data, participant['person_id'], shift, aware(participant['start']), aware(participant['end']))
+
+
 def is_trainee(data, supervision, participant, a, b):
-    if participant['participation'] == 'trainee':
+    if chosen_role(participant) == 'trainee':
         return True
     pid = participant['person_id']
     ranks = set(supervision['trainee_category_ids'])
@@ -635,7 +658,7 @@ def qualified_supervisor(data, shift, participant, a, b, *, definition=None):
     definition = _effective_type_definition_view(data, shift) if definition is None else definition
     rule = definition.get('supervision')
     if not rule:
-        return participant['participation'] == 'supervisor'
+        return chosen_role(participant) == 'supervisor'
     if is_trainee(data, rule, participant, a, b):
         return False
     return all(rule['capability_id'] in capabilities_for(data, participant['person_id'], shift, lo, hi)
@@ -3448,6 +3471,23 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 severity='info', extra={'type_id': type_id, 'type_name': row['name'],
                                         'issued_session_count': row['count']})
 
+    # A role kept by hand is one a planner chose, or one that an earlier version saved for them. Nothing tells the two
+    # apart, so where rank and skill say another one, the planner is asked: one line for each person.
+    by_hand = {}
+    for shift in () if quota_only else shifts:
+        if shift['workspace_id'] != data['workspace']['id'] or inactive(shift) or not supervision_configured(data, shift):
+            continue
+        for participant in shift['participants']:
+            pid, role = participant['person_id'], chosen_role(participant)
+            if role is None or pid in by_hand or partial is not None and pid not in partial['people']:
+                continue
+            by_rank = participation_for(data, pid, shift, aware(participant['start']), aware(participant['end']))
+            if by_rank != role:
+                by_hand[pid] = {'role': role, 'by_rank': by_rank, 'first_shift_id': shift['id']}
+    for pid, detail in sorted(by_hand.items()):
+        add('ROLE_SET_BY_HAND', f"Role set by hand: {detail['role']}. By rank: {detail['by_rank']}. Open the session and "
+            'choose Staff member to go by rank again', person=pid, severity='info', extra=detail)
+
     for finding in read_quality.get('_fair_share_goal_findings', ()):
         add(finding['code'], finding['message'], severity='warning', rule=finding.get('rule_id'),
             extra=finding.get('detail'))
@@ -4175,7 +4215,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 if len(trainees) > len(supervisors) * cap:
                     add("SUPERVISION_GAP", "Qualified available supervision capacity is insufficient", sid, a=a, b=b,
                         extra={"trainees": len(trainees), "qualified_supervisors": len(supervisors), **supervision_cover})
-            elif any(p["participation"] == "trainee" or p.get('supervisor_person_id') for p in scheduled):
+            elif any(chosen_role(p) == 'trainee' or p.get('supervisor_person_id') for p in scheduled):
                 add("SUPERVISION_UNCONFIGURED", "Trainees require an explicitly configured supervision rule", sid, a=a, b=b)
             lead = leadership.counts(data, shift, a, b, available=available, scheduled=scheduled) if has_lead_shift else None
             if lead:

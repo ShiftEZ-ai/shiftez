@@ -198,6 +198,40 @@ def test_a_line_names_the_line_it_overrides_by_the_number_shown_on_it_beside_a_c
         context.close()
 
 
+# The parts of each line that touch another one, with the rule's column `width` wide and `digits` in both numbers.
+TOUCHING = """([width, digits]) => { document.querySelector('.wr-main').style.width = width + 'px'; const found = [];
+    for (const card of document.querySelectorAll('.wr-lines .wr-card')) {
+        for (const reach of card.querySelectorAll('.wr-reach')) if (/^\\d+$/.test(reach.textContent)) reach.lastChild.textContent = '8'.repeat(digits);
+        card.querySelector('.wr-no').textContent = '8'.repeat(digits);
+        const parts = [...card.querySelectorAll('.wr-num, .wr-who .rp, .wr-says > small, .wr-marks > *, .wr-no, .wr-said')].filter(n => n.getBoundingClientRect().width);
+        const box = n => n.getBoundingClientRect(), name = n => n.className + ' "' + n.textContent + '"', all = box(card);
+        parts.forEach((a, i) => { const p = box(a); if (p.left < all.left || p.right > all.right || p.bottom > all.bottom) found.push(name(a) + ' leaves its card');
+            for (const b of parts.slice(i + 1)) { const q = box(b);
+                if (Math.min(p.right, q.right) - Math.max(p.left, q.left) > .5 && Math.min(p.bottom, q.bottom) - Math.max(p.top, q.top) > .5) found.push(name(a) + ' over ' + name(b)); } });
+    }
+    return found; }"""
+
+
+def test_the_number_of_a_line_has_a_place_of_its_own(browser, live_server, h):
+    """It never stands on the count of people nor on anything else of its line: with dates and without, one row or two, up
+    to three digits in both, at every width of the rule's column."""
+    flag(h, legacy=False)
+    tagged = at('tags', tag_people(h, 'evening_course', h.seed['people'][1:3]))
+    v2_rule(h, 'workload_limit', [cap(6), cap(5, who=tagged), cap(4, who=person(h.seed['people'][0]), starts_on='2020-01-01', ends_on='2090-03-15'),
+                                  cap(3, who=person(h.seed['people'][1]), starts_on='2090-03-01', ends_on='2090-03-15')])
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules/workload_limit')
+    try:
+        cards = page.locator('.wr-lines .wr-card')
+        expect(cards).to_have_count(4)
+        expect(page.locator('.wr-lines .wr-reach').filter(has_text=re.compile(r'^\d+$'))).to_have_count(3)  # who is reached today
+        for width in (1100, 861, 860, 720, 560, 480):
+            for digits in (1, 2, 3):
+                assert page.evaluate(TOUCHING, [width, digits]) == [], (width, digits)
+        assert errors == []
+    finally:
+        context.close()
+
+
 def test_beside_an_open_panel_a_line_with_dates_and_marks_is_two_rows(browser, live_server, h):
     """At 1440 pixels with "Which rule applies?" open, the marks of a line stand beside its dates and not below them."""
     flag(h, legacy=False)

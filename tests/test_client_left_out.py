@@ -90,3 +90,39 @@ toast.querySelectorAll('button').find(b=>b.textContent==='See why').click();awai
 const panel=document.querySelector('.dock-panel').textContent;
 assert.match(panel,/1 session can’t be copied/);assert.ok(!panel.includes(WHO));
 """)
+
+
+TWICE = r"""
+const at={workspace_id:'w1',starts_on:'2027-11-06',date:'2027-11-07',time:'01:30'};
+const twice=[{...at,shift_id:'s1',name:'Night'},{...at,shift_id:'s2',name:'Late'}];
+const SAID='01:30 comes twice on Sun 7 Nov. The first is used for 2 sessions';
+"""
+
+
+def test_a_time_that_comes_twice_is_said_with_its_count_and_leads_to_the_session(client_modules):
+    run(client_modules, ROWS + TWICE + r"""
+const {notifyAdded}=await mod('setup_guide.js'),{draftImpact}=await mod('draft_impact.js'),{repeatedWords,repeatedNote}=await mod('repeated_times.js');
+notifyAdded(as(false),'3 sessions copied.',[],twice);
+const toast=document.querySelector('.toast');
+assert.ok(toast.textContent.includes('3 sessions copied. '+SAID+'; open one to choose the second.'),toast.textContent);
+toast.querySelectorAll('button').find(b=>b.textContent==='Show').click();await settle();
+assert.deepEqual(document.querySelector('.dock-panel').querySelectorAll('.left-out a').map(a=>[a.textContent,a.getAttribute('href')]),[
+  ['Night · Sun 7 Nov 01:30','#schedule/week/2027-11-06?edit=w1&shift=s1&panel=session'],
+  ['Late · Sun 7 Nov 01:30','#schedule/week/2027-11-06?edit=w1&shift=s2&panel=session']]);
+// One sentence for each time; a leave record's form has no second to choose.
+assert.equal(repeatedWords([twice[0],{...twice[1],time:'01:45'}]),
+  '01:30 comes twice on Sun 7 Nov. The first is used for 1 session; open it to choose the second. 01:45 comes twice on Sun 7 Nov. The first is used for 1 session; open it to choose the second.');
+assert.equal(repeatedWords([{availability_id:'a1',name:'Person One',date:at.date,time:at.time}]),'01:30 comes twice on Sun 7 Nov. The first is used for 1 leave record.');
+assert.deepEqual(repeatedNote([]),[]);
+// Before the save there is nothing to open yet; without such a time nothing is said.
+for(const rows of [twice,undefined]){
+  globalThis.fetch=async()=>json({source_fingerprint:'f1',left_out:[],repeated_times:rows,impact:{counts:{added:2,removed:0,changed:0},changes:[]},
+    validation:{valid:true,error_count:0,findings:[]}});
+  const form=document.createElement('form');main.append(form);form.checkValidity=form.reportValidity=()=>true;let done=false;
+  form.addEventListener('impact-calculated',()=>{done=true;});
+  draftImpact(form,as(true),()=>({kind:'shift.copy',expected_revision:4,payload:{workspace_id:'w1',shift_ids:['s1','s2'],offset_days:7}}));
+  form.querySelector('button').click();await until(()=>done);await settle();
+  assert.equal(form.textContent.includes(SAID+'.'),!!rows);assert.equal(form.textContent.includes('comes twice'),!!rows);
+  form.remove();
+}
+""")

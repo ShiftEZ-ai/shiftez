@@ -94,6 +94,11 @@ def test_leave_of_several_people_keeps_its_times_and_undo_restores_it(h, zone, d
     assert spans(h, ids) == before
     applied = apply(h, move('availability', ids, days), checked['fingerprint'])
     assert spans(h, ids) == wanted
+    # The leave that starts and the leave that ends on the 01:30 that comes twice.
+    twice = [ident for ident, (*_, start, end, _) in zip(ids, cases) if '2027-11-07T01:30' in (start[:16], end[:16])]
+    for reply in (checked, applied):
+        assert [(row['availability_id'], row['date'], row['time']) for row in reply.get('repeated_times', [])] == [
+            (ident, '2027-11-07', '01:30') for ident in twice]
     assert [(end - start) / timedelta(hours=1) for start, end in wanted] == [hours for *_, hours in cases]
     h.command('coordinator', **applied['undo'])
     assert spans(h, ids) == before
@@ -142,6 +147,9 @@ def test_a_session_moves_with_all_its_people_and_undo_restores_it(h, zone, first
     assert instants([(night['start'], night['end'])]) == wanted
     assert instants((person['start'], person['end']) for person in night['participants']) == wanted * 2
     assert (wanted[0][1] - wanted[0][0]) / timedelta(hours=1) == hours
+    told = [{'shift_id': night['id'], 'workspace_id': draft['id'], 'name': night['type_snapshot']['name'], 'starts_on': '2027-11-06',
+             'date': '2027-11-07', 'time': '01:00'}] if moved[1] == '2027-11-07T01:00-04:00' else None
+    assert (checked.get('repeated_times'), applied.get('repeated_times')) == (told, told)
     h.command('coordinator', **applied['undo'])
     assert rows(h, draft) == before
 

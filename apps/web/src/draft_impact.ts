@@ -10,6 +10,7 @@ import type {Row} from './types.js';
 import {findingNumbers} from './findings.js';
 import {changeEffect,changeLines,effectLines,effectWords,sinceSeen,type Effect} from './change_effect.js';
 import {leftOutList,missingSetup,type LeftOut} from './setup_guide.js';
+import {repeatedNote,type RepeatedTime} from './repeated_times.js';
 
 // ponytail: the engine's overlap finding ends with the rota's next step (validation.py TIME_OVERLAP), matched as text;
 // once a finding carries its next step apart, drop this.
@@ -448,7 +449,8 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
     }finally{if(activePreviewSignal===stopSignal)activePreviewSignal=null;}
   }
   // Sessions that can't be added or copied: beside what a preview adds, or as the refusal when nothing else is left.
-  const leftOut=(from:unknown):HTMLElement[]=>{const rows=(from as {left_out?:LeftOut[]}|undefined)?.left_out;return rows?.length?[leftOutList(ctx,rows)]:[];};
+  const leftOut=(from:unknown):HTMLElement[]=>{const said=from as {left_out?:LeftOut[];repeated_times?:RepeatedTime[]}|undefined,rows=said?.left_out;
+    return [...(rows?.length?[leftOutList(ctx,rows)]:[]),...repeatedNote(said?.repeated_times,false)];};
   const leftOutOf=(error:unknown)=>error instanceof ApiError?leftOut(error.details):[];
   const refusalNote=(error:unknown)=>{const rows=error instanceof ApiError?(error.details as {left_out?:LeftOut[]}|undefined)?.left_out:undefined;
     return note(rows?.length?`No sessions can be ${rows.some(r=>r.series_id)?'added':'copied'}.`:(error as Error).message,'error',error);};

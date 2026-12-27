@@ -14,7 +14,7 @@ from packages.domain.recurrence import (SeriesResourceUnknown, expand_dated, fix
                                         usable_occurrences, with_series_state)
 from packages.domain.generation import MANIFEST as GENERATION_LIMITS, assignment_fixed
 from packages.domain.time import (LocalTimeChoiceMismatch, aware, configured_duration_matches, day_words, duration_refusal, local_midnight,
-                                  within_duty_duration_limit)
+                                  repeated_ends, within_duty_duration_limit)
 from packages.domain.participation import on_another_day, shifted_segments
 from packages.domain.validation import (INTERNAL_CHECK_KEYS, evaluate, attached_to, qualified_supervisor, trainee_intervals,
                                         maximum_duration_minutes, rule_coverage_people, supervision_commitments, policy_applies)
@@ -2391,6 +2391,13 @@ def copied_session(old, days, definition, zone):
     return row
 
 
+def session_repeats(ident, workspace_id, row, zone, fields=('start', 'end')):
+    """The start or end of a copied or moved session on a time that comes twice, with what a link to the session needs."""
+    day = aware(row['start']).astimezone(ZoneInfo(zone)).date().isoformat()
+    return [{'shift_id': ident, 'workspace_id': workspace_id, 'name': row['type_snapshot']['name'], 'starts_on': day, **at}
+            for at in repeated_ends(zone, *(row[field] for field in fields))]
+
+
 def require_added(count, left_out):
     """With nothing added at all, what was left out is the refusal."""
     if left_out and not count:
@@ -2537,7 +2544,7 @@ def create_workspace(db, actor, command, settings, *, trial=False):
         # Only the days it is still in force: a later rota may have replaced it from a date.
         copy_snapshot_into(db, actor, workspace, schedule.in_force_snapshot(db, base))
     setup, batch, fork_session_map = {'created': 0, 'skipped': 0}, {'inputs': {'organisation': organisation}}, {}
-    left_out = []
+    left_out, repeated = [], []
     if value.source_workspace_id:
         source = fork_source
         require(source.ends_on - source.starts_on == value.ends_on - value.starts_on,
@@ -2581,13 +2588,14 @@ def create_workspace(db, actor, command, settings, *, trial=False):
                     supervisor_person_id=p.get('supervisor_person_id'), team_lead=p.get('team_lead', False),
                     segments=p.get('segments', []))
                     for p in row['participants']]
-                write_shift(db, actor, workspace, s.ShiftInput(assignment_type_id=old['assignment_type_id'],
+                made = write_shift(db, actor, workspace, s.ShiftInput(assignment_type_id=old['assignment_type_id'],
                     location_id=old['location_id'], service_ids=old['service_ids'], attributes=old['attributes'],
                     start=row['start'], end=row['end'], participants=participants), batch=batch)
             except (Problem, ValueError) as refusal:
                 left_out.append(copy_left_out(old, refusal, zone))
                 continue
             setup['created'] += 1
+            repeated += session_repeats(made.id, workspace.id, row, zone)
     flush_shift_batch(db, batch)
     copied_rows = None
     if value.source_workspace_id and value.copy_people:
@@ -2661,7 +2669,7 @@ def create_workspace(db, actor, command, settings, *, trial=False):
     workspace_value = attach_baseline(db, workspace, record(workspace, exclude=("validation",)), baseline=baseline)
     return {"workspace": workspace_value, "baseline": baseline_projection(baseline),
             "snapshot_hash": baseline.payload_hash, "validation": result, 'setup': setup, 'template_skipped': skipped_people,
-            'left_out': left_out,
+            'left_out': left_out, **({'repeated_times': repeated} if repeated else {}),
             'overlaps': schedule.overlaps(db, workspace.department_id, workspace)}
 
 
@@ -3666,6 +3674,9 @@ def copy_shifts(db, actor, command):
         for row in rows if row['id'] in kept])
     result = changed(db, actor, workspace, before, value.reason)
     result['left_out'] = left_out
+    by_source = {row['id']: row for row in rows}
+    if repeated := [at for new, old in copied.items() for at in session_repeats(new, workspace.id, by_source[old], zone)]:
+        result['repeated_times'] = repeated
     return result
 
 

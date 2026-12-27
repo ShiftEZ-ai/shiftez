@@ -8,7 +8,7 @@ import pytest
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.domain.participation import on_another_day
-from packages.domain.time import aware, duration_hours, merge_intervals, same_clock, zone_info
+from packages.domain.time import aware, duration_hours, merge_intervals, repeated_ends, same_clock, zone_info
 from .test_series_reconciliation import REASON, materialise, template
 
 NEW_YORK, CAIRO, HAVANA, NO_CHANGES = 'America/New_York', 'Africa/Cairo', 'America/Havana', 'Etc/GMT-2'
@@ -38,6 +38,17 @@ def test_a_skipped_midnight_is_midnight_again_a_week_later(start, end, copied):
     row = on_another_day({'start': start, 'end': end, 'participants': [{'start': start, 'end': end, 'segments': []}]}, 7, CAIRO)
     [person] = row['participants']
     assert (row['start'], row['end']) == (person['start'], person['end']) == tuple(aware(stamp) for stamp in copied)
+
+
+@pytest.mark.parametrize('zone,stamp,told', [
+    (NEW_YORK, '2027-11-07T01:30:00-04:00', [{'date': '2027-11-07', 'time': '01:30'}]),
+    (NEW_YORK, '2027-11-07T01:30:00-05:00', []),  # the second: somebody chose it
+    (NEW_YORK, '2027-11-07T02:00:00-05:00', []), (NEW_YORK, '2027-11-14T01:30:00-05:00', []),
+    (NEW_YORK, '2027-03-14T03:00:00-04:00', []),  # the first time after the hour that is skipped
+    (HAVANA, '2025-11-02T00:00:00-04:00', [{'date': '2025-11-02', 'time': '00:00'}]),
+    (NO_CHANGES, '2027-11-07T01:30:00+02:00', [])])
+def test_only_the_first_of_a_time_that_comes_twice_is_told(zone, stamp, told):
+    assert repeated_ends(zone, stamp) == told
 
 
 def in_zone(h, zone):
@@ -101,13 +112,15 @@ def test_a_week_is_copied_with_its_times_on_the_wall_and_its_real_hours(h, way, 
                            first, offset, typ)
     before = h.detail(w)['shifts']
     if way == 'sessions':
-        assert copy_sessions(h, w, 7)['left_out'] == []
+        made = copy_sessions(h, w, 7)
+        assert made['left_out'] == []
         copied = [row for row in h.detail(w)['shifts'] if row not in before]
     else:
         made = copy_rota(h, w, next_week, day(14))
         assert (made['setup'], made['left_out']) == ({'created': 2, 'skipped': 0}, [])
         copied = h.detail(made['workspace'])['shifts']
         assert h.detail(w)['shifts'] == before
+    assert 'repeated_times' not in made  # no start or end is on a time that comes twice
     short = lambda n: day(n)[5:]
     assert sorted(wall(row, zone) for row in copied) == [f'{short(7)} 08:00 to {short(7)} 12:00', f'{short(12)} 20:00 to {short(13)} 06:00']
     night = max(copied, key=lambda row: row['start'])
@@ -142,6 +155,9 @@ def test_sessions_without_a_gap_have_neither_an_overlap_nor_a_gap_after_the_copy
     spans = [tuple(aware(person[key]) for key in ('start', 'end')) for row in rows for person in row['participants']]
     assert spans == [tuple(map(aware, span)) for span in copies]
     assert merge_intervals(spans) == [(aware(copies[0][0]), aware(copies[-1][1]))]
+    # Where two of them meet in the repeated hour, both are told: the end of one and the start of the next.
+    ends = [clock for pair in clocks for clock in pair if clock.startswith('01:')]
+    assert sorted(row['time'] for row in saved['repeated_times']) == sorted(ends)
     assert 'TIME_OVERLAP' not in {f['code'] for f in detail['workspace']['validation']['findings']}
 
 
@@ -152,6 +168,28 @@ def test_a_night_that_ends_in_the_repeated_hour_ends_at_the_first(h):
     night = h.detail(w)['shifts'][1]
     assert (aware(night['start']), aware(night['end'])) == (aware('2027-11-06T22:00:00-04:00'), aware('2027-11-07T01:30:00-04:00'))
     assert duration_hours(night['start'], night['end']) == 3.5
+
+
+@pytest.mark.parametrize('way', ['sessions', 'rota'])
+def test_the_planner_is_told_where_the_first_of_two_times_was_taken(h, way):
+    """Two nights end at 01:30 on the Sunday on which 01:30 comes twice; a day session beside them is not named."""
+    in_zone(h, NEW_YORK)
+    typ = duty(h, 'Night')
+    w = h.workspace(start='2027-10-25', end='2027-11-01' if way == 'rota' else '2027-11-15')
+    for start in ('22:00', '21:00'):
+        w = session(h, w, f'2027-10-30T{start}:00-04:00', '2027-10-31T01:30:00-04:00', typ=typ)
+    w = session(h, w, '2027-10-29T08:00:00-04:00', '2027-10-29T12:00:00-04:00', typ=typ)
+    before = h.detail(w)['shifts']
+    if way == 'sessions':
+        shown = h.client('coordinator').post('/api/planner/preview', json=copy_command(h, w, 7)).json()
+        assert [(row['name'], row['date'], row['time']) for row in shown['repeated_times']] == [('Night', '2027-11-07', '01:30')] * 2
+    saved = copy_sessions(h, w, 7) if way == 'sessions' else copy_rota(h, w, '2027-11-01', '2027-11-08')
+    nights = [row for row in h.detail(saved['workspace'])['shifts'] if row not in before and wall(row, NEW_YORK).endswith('11-07 01:30')]
+    assert sorted(duration_hours(row['start'], row['end']) for row in nights) == [3.5, 4.5]
+    assert all(aware(row['end']) == aware('2027-11-07T01:30:00-04:00') for row in nights)
+    told = sorted(saved['repeated_times'], key=lambda row: row['shift_id'])
+    assert told == [{'shift_id': ident, 'workspace_id': saved['workspace']['id'], 'name': 'Night', 'starts_on': '2027-11-06',
+                     'date': '2027-11-07', 'time': '01:30'} for ident in sorted(row['id'] for row in nights)]
 
 
 def test_rest_after_a_copied_evening_is_counted_in_real_time(h):

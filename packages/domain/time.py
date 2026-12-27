@@ -211,6 +211,14 @@ def same_clock(stamp: datetime | str, days: int, zone: str) -> datetime:
     return local_clock(day, local.time().isoformat().removesuffix(':00'), zone)
 
 
+def repeated_ends(zone: str, *stamps: datetime | str) -> list[dict]:
+    """Which of these moments are the first of a time that comes twice. `same_clock` takes the first without asking, so
+    whoever copied or moved is told."""
+    local = (aware(stamp).astimezone(zone_info(zone)) for stamp in stamps)
+    return [{'date': at.date().isoformat(), 'time': f'{at:%H:%M}'} for at in local
+            if not at.fold and at.utcoffset() != at.replace(fold=1).utcoffset()]
+
+
 def effective(record, start: datetime, end: datetime, zone: str) -> bool:
     return (getattr(record, "active", True)
             and local_midnight(record.starts_on, zone) <= aware(start)

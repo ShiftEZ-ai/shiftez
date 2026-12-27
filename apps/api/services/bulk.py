@@ -19,7 +19,7 @@ from apps.api.auth import department_person, require_role
 from apps.api.errors import VALUE_INVALID_MESSAGE, Problem, integrity_problem, require, safe_message, validation_issues
 from apps.api.serialization import json_value, record
 from apps.api.snapshots import shift_record, snapshot_hash
-from packages.domain.time import LocalTimeUnresolved, aware, local_stamp, same_clock, zone_info
+from packages.domain.time import LocalTimeUnresolved, aware, local_stamp, repeated_ends, same_clock, zone_info
 from packages.domain.participation import on_another_day
 from . import common
 from .common import CATALOGUES, PROGRAMME_CATALOGUES, is_department_content_write, scoped
@@ -884,6 +884,27 @@ def _require_hours_on(start, days, zone):
         local_stamp(local.date() + timedelta(days=days), local.time().isoformat(), zone)
     except LocalTimeUnresolved as error:
         raise Problem(422, "BULK_DATE_OFFSET", error.words(), error.details()) from error
+
+
+def _repeated_times(db, actor, value, items, rows):
+    """What "Move by days" put on a time that comes twice, where `same_clock` took the first without asking."""
+    from .planning import session_repeats
+    found, zone = [], db.get(m.Organisation, actor.organisation_id).timezone
+    for row in rows:
+        if row["result"] not in {"ready", "changed"}:
+            continue
+        kind, _, changes = _commands(items[row["index"]], value)
+        moved = {change.get("field") for change in changes if change.get("how") == "move_by"}
+        fields = [field for field in ("start", "end") if field in moved]
+        if not fields:
+            continue
+        ident, after = row["target_id"], row["record"]
+        if source := _workspace_source(items[row["index"]]):
+            found += session_repeats(ident, source["workspace_id"], after, zone, fields)
+        elif kind == "availability.update":
+            name = db.get(m.Person, after["person_id"]).display_name
+            found += [{"availability_id": ident, "name": name, **at} for at in repeated_ends(zone, *(after[f] for f in fields))]
+    return {"repeated_times": found} if found else {}
 
 
 def _apply_value(current, change, moved_instant=None):
@@ -2912,7 +2933,8 @@ def preview(db, actor, command, settings):
         result = project_result(db, actor, value, {"preview": True, "kind": "bulk.apply", "source_fingerprint": fingerprint,
                 "fingerprint": fingerprint, "expected_fingerprint": fingerprint,
                 "items": rows, "rows": rows, "counts": counts, "groups": groups, "count": len(rows),
-                "warnings": warnings, "impacts": impacts, "undo": None, **undo, **(cover or {})})
+                "warnings": warnings, "impacts": impacts, "undo": None, **undo, **(cover or {}),
+                **_repeated_times(db, actor, value, items, rows)})
         return read_reply(db, actor, result)
     finally:
         savepoint.rollback()
@@ -3120,7 +3142,7 @@ def _apply_prepared(db, actor, value, items, settings, *, only, undo_source, sta
         preserved["resolutions"] = {**{key: choice for key, choice in resolutions.items() if not key.isdigit()},
             **{str(new): resolutions[str(old)] for new, (old, _) in enumerate(kept) if str(old) in resolutions}}
         staged = keep(db, actor, preserved, settings, review_role=stage_review_role, owner_id=stage_owner)
-    applied_count = len(rows)
+    applied_count, repeated = len(rows), _repeated_times(db, actor, value, value["items"], rows)
     indexed = {r["index"] for r in rows}
     rows.extend({"index": index, "target_id": item.get("target_id"), "result": "staged",
                  "before": suggestions.get(index, {}).get("before", {}),
@@ -3191,7 +3213,7 @@ def _apply_prepared(db, actor, value, items, settings, *, only, undo_source, sta
     delta, workspace_reply = _bulk_workspace_patch(rows)
     return project_result(db, actor, value, {"batch_id": batch_id, "count": applied_count, "item_kinds": sorted(item_kinds),
             "items": rows, "rows": [] if creation_only else rows, "counts": counts, "groups": groups, **undo_summary,
-            "warnings": warnings, "impacts": impacts,
+            "warnings": warnings, "impacts": impacts, **repeated,
             "undo": _bulk_undo(undo_payload, batch["max_items"], redo=_redo_items(
                 db, actor, undo, undo_payload["reason"])) if undo else None,
             "staged": staged, "reviews": reviews, "staged_count": len(kept),

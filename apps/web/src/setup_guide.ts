@@ -5,6 +5,7 @@ import {TERMS} from './terms.js';
 import {CONFIG_KINDS,purposeOf} from './config_kinds.js';
 import type {OperatingCalendarDefinition} from './generated.js';
 import type {Context} from './forms.js';
+import {repeatedNote,repeatedWords,sayRepeated,type RepeatedTime} from './repeated_times.js';
 import {seriesGroups} from './series_groups.js';
 import {background,outcomeData,type ReadOutcome} from './api.js';
 
@@ -146,11 +147,11 @@ export function leftOutList(ctx:Context,rows:readonly LeftOut[]):HTMLElement{
   return node;
 }
 /** Says what a save added. Anything left out keeps the message on screen, with the reasons one press away; its Undo stays. */
-export function notifyAdded(ctx:Context,message:string,left:readonly LeftOut[]=[]):void{
-  if(!left.length){notify(message);return;}
+export function notifyAdded(ctx:Context,message:string,left:readonly LeftOut[]=[],repeated:readonly RepeatedTime[]=[]):void{
+  if(!left.length){sayRepeated(message,repeated);return;}
   const copied=!left.some(r=>r.series_id);
-  notify(`${message} Not ${copied?'copied':'added'}: ${namesWords(left.map(r=>r.name))}.`,'warning',undefined,undefined,
-    {label:'See why',run:()=>dockPanel({key:'left-out',title:copied?'Not copied':'Not added to the rota',build:({body})=>{body.append(leftOutList(ctx,left));}})},{undoOnWarning:true,stay:true});
+  notify(`${message} Not ${copied?'copied':'added'}: ${namesWords(left.map(r=>r.name))}.${repeated.length?' '+repeatedWords(repeated):''}`,'warning',undefined,undefined,
+    {label:'See why',run:()=>dockPanel({key:'left-out',title:copied?'Not copied':'Not added to the rota',build:({body})=>{body.append(leftOutList(ctx,left),...repeatedNote(repeated));}})},{undoOnWarning:true,stay:true});
 }
 
 /** Next step shown inside an open picker when empty (replacing "Nothing to choose yet"), permission-gated and closing

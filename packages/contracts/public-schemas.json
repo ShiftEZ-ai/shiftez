@@ -60252,6 +60252,15 @@
         "title": "Impacts",
         "type": "array"
       },
+      "repeated_times": {
+        "description": "Each start or end that \"Move by days\" put on a time that comes twice, where the first was taken; absent when none.",
+        "items": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Repeated Times",
+        "type": "array"
+      },
       "undo": {
         "anyOf": [
           {
@@ -62642,6 +62651,15 @@
         "default": null,
         "title": "Undo",
         "type": "null"
+      },
+      "repeated_times": {
+        "description": "Each start or end that \"Move by days\" put on a time that comes twice, where the first was taken; absent when none.",
+        "items": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Repeated Times",
+        "type": "array"
       },
       "source_fingerprint": {
         "title": "Source Fingerprint",

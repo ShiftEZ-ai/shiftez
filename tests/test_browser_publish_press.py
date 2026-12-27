@@ -5,6 +5,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
+from .browser_seed import seeded
 from .test_browser import browser, holding, live_server, navigate, route_fetch, sign_in, wait_held, wait_until  # noqa: F401
 from .test_browser_score_check import compared, score_check_on  # noqa: F401
 
@@ -16,6 +17,7 @@ OVERLAPS = re.compile(r'/api/schedule/overlaps\?')  # read once by each opening 
 WEEK = 'schedule/week/2026-10-04?edit={}'
 
 
+@seeded
 def approved(h, name='Press rota'):
     w = h.lifecycle(h.shift(h.workspace(name))['workspace'], 'submit')['workspace']
     return h.lifecycle(w, 'approve', 'approver')['workspace']
@@ -37,13 +39,12 @@ def test_a_live_update_of_the_rota_never_costs_a_press_its_dialog(browser, live_
     if step == 'Publish':
         w = approved(h)
     else:
-        w = h.lifecycle(h.shift(h.workspace('Press rota'))['workspace'], 'validate')['workspace']
-    context, page = sign_in(browser, live_server, 'coordinator')
+        w = validated(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route=route.format(w['id']))
     try:
         with holding(page) as held:
             held.hold(EVENTS)
             page.reload()
-            navigate(page, route.format(w['id']))
             press = page.get_by_role('button', name=f'{step}…' if step == 'Publish' else 'Submit for review…', exact=True)
             expect(press).to_be_enabled()
             wait_held(page, held[EVENTS])
@@ -64,12 +65,11 @@ def test_a_live_update_of_the_rota_never_costs_a_press_its_dialog(browser, live_
 def test_a_redraw_between_press_and_release_never_loses_the_press(browser, live_server, h):
     """The top bar is drawn again (a live update) while the mouse is down on Publish: letting go still opens the dialog."""
     w = approved(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=WEEK.format(w['id']))
     try:
         with holding(page) as held:
             held.hold(EVENTS)
             page.reload()
-            navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
             press = page.get_by_role('button', name='Publish…', exact=True)
             expect(press).to_be_enabled()
             wait_held(page, held[EVENTS])
@@ -130,7 +130,6 @@ def busy_after_a_redraw(page, h, held, w, words):
     """`words` pressed, its Fix list read held, and the bar drawn again by a live update meanwhile: the new button."""
     held.hold(EVENTS)
     page.reload()
-    navigate(page, WEEK.format(w['id']))
     press = page.get_by_role('button', name=words, exact=True)
     expect(press).to_be_enabled()
     wait_held(page, held[EVENTS])
@@ -149,9 +148,9 @@ def busy_after_a_redraw(page, h, held, w, words):
 def test_a_second_press_on_the_redrawn_button_joins_the_first(browser, live_server, h, step, by):
     """The button drawn again while its dialog is being read is still busy: pressing it starts no second set of reads and
     opens no second dialog, and it comes back once the dialog is there."""
-    w = approved(h) if step == 'Publish' else h.lifecycle(h.shift(h.workspace('Press rota'))['workspace'], 'validate')['workspace']
+    w = approved(h) if step == 'Publish' else validated(h)
     words = 'Publish…' if step == 'Publish' else 'Submit for review…'
-    context, page = sign_in(browser, live_server, 'coordinator', **({'has_touch': True} if by == 'touch' else {}))
+    context, page = sign_in(browser, live_server, 'coordinator', route=WEEK.format(w['id']), **({'has_touch': True} if by == 'touch' else {}))
     try:
         overlaps = []
         with holding(page) as held:
@@ -186,7 +185,7 @@ def test_a_second_press_on_the_redrawn_button_joins_the_first(browser, live_serv
 
 def test_a_failed_read_gives_the_redrawn_button_back(browser, live_server, h):
     w = approved(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=WEEK.format(w['id']))
     try:
         with holding(page) as held:
             press = busy_after_a_redraw(page, h, held, w, 'Publish…')
@@ -267,6 +266,12 @@ def test_an_approved_rota_that_goes_out_of_date_while_it_is_read_opens_no_dialog
         context.close()
 
 
+@seeded
+def validated(h, name='Press rota'):
+    return h.lifecycle(h.shift(h.workspace(name))['workspace'], 'validate')['workspace']
+
+
+@seeded
 def ready(h, step):
     """Submit: a checked draft with one session staffed and one empty (its must-fix cause is on the Fix list)."""
     if step == 'Publish':
@@ -283,12 +288,14 @@ def button_and_dialog(page, w, step='Submit'):
 def go(page, w, place):
     """`w` open at one of the places its Submit or Publish can be pressed from, no session of this page's before it."""
     link = f"schedule/issues?draft={w['id']}"
-    if place in ('reload', 'fix list link'):
+    if place == 'fix list':
+        page.reload()
+        navigate(page, link)
+    elif place in ('reload', 'fix list link'):
         navigate(page, link if place == 'fix list link' else WEEK.format(w['id']))
         page.reload()
     else:
         page.reload()
-        navigate(page, WEEK.format(w['id']))
     if place == 'session panel':
         page.locator('#schedule-view button.pchip[data-assignment]').first.click()
         expect(page.locator('.wk-panel')).to_be_visible()
@@ -324,7 +331,7 @@ def test_one_press_opens_the_dialog_from_every_place_whatever_the_page_held(brow
     """The Fix list answered from before the rota's last change, or the rota changed elsewhere and no live update said so:
     what is behind is read again for the same press, which ends in its dialog on the rota as it is now."""
     w = ready(h, step)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900}, route=WEEK.format(w['id']))
     try:
         with holding(page) as held:
             held.hold(EVENTS)
@@ -359,7 +366,7 @@ def test_a_refused_press_keeps_its_reason_on_the_page_until_the_next_press(brows
     """A Fix list still behind when read again: no dialog, and why stays where other messages fade (15 s later here). The
     next press takes it away and opens; leaving the rota takes it away too."""
     w = ready(h, step)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900}, route=WEEK.format(w['id']))
     try:
         page.clock.install()
         go(page, w, place)

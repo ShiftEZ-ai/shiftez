@@ -300,13 +300,16 @@ def archive(db, actor, command):
         workspace.review_snapshot = state.get('review_snapshot')
         workspace.validation = state.get('validation')
         workspace.return_note = state.get('return_note')
+        if workspace.status in {'submitted', 'approved'}:
+            from .published_changes import on_reviewed
+            if workspace.base_publication_id:
+                from .published_changes import require_none_taken_back
+                require_none_taken_back(db, workspace)
+            on_reviewed(db, actor, workspace, command.payload['reason'])
         workspace.archived_at = workspace.archived_by = workspace.archive_reason = workspace.archive_state = None
         workspace.revision += 1
         schedule.forget_archived(db)
         db.flush()
-        if workspace.status in {'submitted', 'approved'}:
-            from .published_changes import on_reviewed
-            on_reviewed(db, actor, workspace, command.payload['reason'])
         if restored is not None:
             # Later publications rebuilt while this rota was archived left it out of their goal receipts.
             from .fairness import restore_later_goals
@@ -4594,6 +4597,8 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         require_role(actor, "coordinator")
     if action in {'submit', 'approve', 'publish'}:
         require_official_context(db, workspace)
+        from .published_changes import require_none_taken_back
+        require_none_taken_back(db, workspace)
         # A reviewer who rejects an item returns the rota to its coordinator: that never needs free days.
         if action != 'approve' or all(item.accept for item in value.decisions):
             schedule.require_free_days(db, actor, workspace)
@@ -4820,7 +4825,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
                {"publication_id": publication.id, "sequence": sequence, "workspace_name": neutral_rota_name(workspace.name),
                 "supersedes_id": workspace.base_publication_id or publication.supersedes_id,
                 "replaces_publication_id": workspace.replaces_publication_id,
-                "person_changes": person_changes,
+                'person_changes': person_changes,
                 **({'from_told': True} if publication.supersedes_id and not workspace.base_publication_id else {})})
         # Other rotas planned for these days are now out of date: they overlap a published rota without a decision.
         outdated = schedule.overlaps(db, workspace.department_id, workspace)["drafts"]

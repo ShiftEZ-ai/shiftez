@@ -37,6 +37,8 @@ GUARD_SETTLED = (
     "  const reported = () => new Promise(r => { const own = new ResizeObserver(() => { own.disconnect(); r(); });\n"
     "    own.observe(document.documentElement); });\n"
     "  for (let n = 0; n < 2; n++) { await reported(); await frame(); }\n"
+    # The schedule's side panel slides in, and again when a width changes its place: measured where it comes to stand.
+    "  await Promise.allSettled([...document.querySelectorAll('.rk-panel')].flatMap(p => p.getAnimations()).map(a => a.finished));\n"
     "  const fitted = " + KEY_FITTED + ";\n"
     "  const refitDue = () => [...document.querySelectorAll('.view-legend')].some(k => k.clientWidth && !fitted(k)) ||\n"
     "    [...document.querySelectorAll('.planner-bar,.page-actions')].some(b => b.clientWidth && !b.dataset.fitted);\n"

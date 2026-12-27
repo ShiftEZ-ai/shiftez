@@ -32,6 +32,7 @@ READERS = {
     'main.check_admitted': 'main loop',
     'main.claim_pending': 'main loop',
     'main.heartbeat': 'main loop',
+    'main.issue_invoices': 'main loop',
     'main.prune_security_state': 'main loop',
     'main.prune_feedback_screenshots': 'main loop',
     'main.prune_bulk_staged': 'main loop',

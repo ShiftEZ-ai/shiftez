@@ -174,8 +174,9 @@ function change(ctx:Context,p:Row,f:Row|null,after:(message:string)=>void,kind='
       form.append(cap.wrap,el('div',{class:'field span-2'},el('label',{},'Required overtime limits'),caps.wrap),volunteer.wrap);
       reads.push(()=>{base.settings={...base.settings,allocation_overtime:{...base.settings?.allocation_overtime,required_policy_ids:caps.values(),volunteer_required:volunteer.input.checked}};});
     }else if(!linked){
-      const edit=button('Settings…',()=>settingsPopover(ctx,e as Entry,edit,base.settings||{},true,value=>{base.settings=value;},
-        0,undefined,kind==='workload'?validateQuota:undefined),'secondary small');
+      const edit=button('Settings…',()=>{for(const r of reads)r();  // the measure decides which settings apply
+        return settingsPopover(ctx,e as Entry,edit,base.settings||{},true,value=>{base.settings=value;},
+          0,undefined,kind==='workload'?validateQuota:undefined,false,{},base.measure);},'secondary small');
       form.append(el('div',{class:'span-2'},edit));}
     if(linked)form.append(el('p',{class:'span-2 muted'},'Scope, period and strength come from the approved Fair-share goal.'));
     const enabled=check('Enabled',f?.on!==false);enabled.input.disabled=!!base.source_default;enabled.wrap.classList.add('span-2');form.append(enabled.wrap);

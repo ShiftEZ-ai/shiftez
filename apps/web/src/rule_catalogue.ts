@@ -43,7 +43,7 @@ import {STAFFING_COMBINATION_KIND} from './generated.js';
 import {staffingCombinationEditor} from './staffing_combinations.js';
 import {leaversNode,type LineWords} from './rule_leavers.js';
 import type {RuleLeavers} from './generated.js';
-import {returnedWords,versionDay,versionApprover,applies,shown,whoWins,fallbackLevel,mandatoryNumber,settingsOf,ruleSettingsOf,linesOf,catalogueVersion,amountWords,ONE,periodText,windowText,words,measureWords,numberLabel,NUMBER_LABELS,LONG_LABELS,allowedRanksApply,combinationSlot,goalOf,numbersText,numberParts,appliedLevel,displayedStrength,onThisLine,noLimitWords,noNumberText,strengthOf,newLine,countingEndText,measureText,validText,validParts,dateKey,appDates,convertedLimitNotice,hasConvertedLimits,treeText,valueText,settingWords,safetyRetirement,changeList,delta,combinationChangeList,lineScopeWords,changeWords,applyLimitWords,lineWords,unitText,modeText,appliesWord,daysText,daysOf,capped,lineChanges,countWords,KIND_NOUN,valuesOf,namer,WHO_EDITS_RULES,maySeeImpact,readsRules,type Num,type LineNumbers} from './rule_words.js';
+import {returnedWords,versionDay,versionApprover,applies,shown,whoWins,fallbackLevel,mandatoryNumber,settingsOf,ruleSettingsOf,startingWeekend,linesOf,catalogueVersion,amountWords,ONE,periodText,windowText,words,measureWords,numberLabel,NUMBER_LABELS,LONG_LABELS,allowedRanksApply,combinationSlot,goalOf,numbersText,numberParts,appliedLevel,displayedStrength,onThisLine,noLimitWords,noNumberText,strengthOf,newLine,countingEndText,measureText,validText,validParts,dateKey,appDates,convertedLimitNotice,hasConvertedLimits,treeText,valueText,settingWords,safetyRetirement,changeList,delta,combinationChangeList,lineScopeWords,changeWords,applyLimitWords,lineWords,unitText,modeText,appliesWord,daysText,daysOf,capped,lineChanges,countWords,KIND_NOUN,valuesOf,namer,WHO_EDITS_RULES,maySeeImpact,readsRules,type Num,type LineNumbers} from './rule_words.js';
 import {retireConfirmation,balanceWords,settingsChange,settingValue,choiceWords,ALL_WHEN_EMPTY,shareWords,idWords,listFor,singleWeekdayName,isSingleWeekdaySetting} from './rule_versions.js';
 import {countingWindowEditor,SETTING_HELP,validEditor} from './counting_window.js';
 export {countingWindowEditor,validEditor} from './counting_window.js';
@@ -1621,7 +1621,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         const split=fresh||s.relax?undefined:()=>{for(const r of read)r();const two=splitMaximum(w);if(!two)return;
           const at=draft.lines.findIndex(l=>l.id===w.id);if(at<0)return;
           draft.lines.splice(at,1,two.rest,two.own);d.close();s.changed();open(two.own.id);};
-        const counts=countFields(e,w,s.editable,read,counting,s.counting(next),split),countSection=counts?section('Counts',counts):null;
+        const counts=countFields(e,w,s.editable,read,counting,s.counting(next),split,draft.settings),countSection=counts?section('Counts',counts):null;
         mode?.input.addEventListener('change',()=>{for(const r of numberRead)r();
           if(mode.input.value==='no_duties')w.numbers={apply:{value:null,level:'mandatory'}};
           else if(mode.input.value==='count')w.numbers={};
@@ -1724,6 +1724,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         syncCombinations();
         paintKeep();
         for(const [node,type] of [[numbers,'input'],[numbers,'change'],[days.node,'click'],[valid.node,'change'],[valid.node,'input'],...(counts?[[counts,'change'],[counts,'input']] as const:[])] as const)node.addEventListener(type,follow);
+        counts?.addEventListener('change',()=>settingsSection.replaceWith(settingsSection=lineSettings()));  // the weekend a measure brings
         paint();paintOverlap();relate();
       }});
   }
@@ -2287,8 +2288,13 @@ export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,cur
   const defs=await definitionSchema(),mapping=defs.properties.rule.discriminator.mapping as Record<string,string>;
   const read:(()=>[string,string,unknown])[]=[],slots=new Map<string,HTMLElement>(),readers=new Map<string,()=>[string,string,unknown]>();
   const kinds=Object.keys(e.line_settings).filter(k=>settingFields(k,e,forLine).length);
+  // A setting as stored for the line, else its rule, else the entry's default, else the contract's.
+  const storedOf=(kind:string,f:string,own:unknown=current[kind]?.[f])=>kind==='block_quota'&&f==='metric'&&measure?measure
+    :String(own??inherited[kind]?.[f]??e.default_settings?.[kind]?.[f]??defs.$defs[mapping[kind]?.split('/').pop()||'']?.properties?.[f]?.default);
   const section=(kind:string)=>{
-    const props=(defs.$defs[mapping[kind]?.split('/').pop()||'']?.properties||{}) as Settings,now=current[kind]||{},need=e.needs?.[kind]||[];
+    const props=(defs.$defs[mapping[kind]?.split('/').pop()||'']?.properties||{}) as Settings,need=e.needs?.[kind]||[];
+    // Until this counts weekends its weekend is hidden, and not kept: it is the department's once Weekends is chosen.
+    const now:Settings[string]={...(editable&&props.metric&&props.weekend_start?startingWeekend(storedOf(kind,'metric'),current[kind],inherited[kind]):null),...current[kind]};
     const rows=settingFields(kind,e,forLine).flatMap(f=>{const reads=read.length,out=(():(HTMLElement|string)[]=>{
       if(f==='strict_weekly_group'&&!ctx.me.supervision_writes){
         if(now[f]!==undefined)read.push(()=>[kind,f,now[f]]);
@@ -2417,9 +2423,8 @@ export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,cur
       :el('p',{class:'rc-balance'},'Balance between people: ',el('b',{},balance?'On':'Off'),el('small',{class:'hint'},balance?'Everyone under this rule is compared together for fairness.':'Each line is balanced on its own.')));
     panel.append(...kinds.flatMap(section),el('div',{class:'actions rc-settings-actions'},button(editable?'Cancel':'Close',close,'ghost small'),
       ...(editable?[keepBtn]:[])));
-    // A setting as chosen here, else the line's rule, else the entry's default, else the contract's.
-    const valueOf=(kind:string,f:string)=>{if(kind==='block_quota'&&f==='metric'&&measure)return measure;const r=readers.get(`${kind}.${f}`);
-      return String((r?r()[2]:current[kind]?.[f])??inherited[kind]?.[f]??e.default_settings?.[kind]?.[f]??defs.$defs[mapping[kind]?.split('/').pop()||'']?.properties?.[f]?.default);};
+    // A setting as chosen here, else as stored.
+    const valueOf=(kind:string,f:string)=>{const r=readers.get(`${kind}.${f}`);return r?storedOf(kind,f,r()[2]):storedOf(kind,f);};
     const applies={...APPLIES_UNMARKED,...Object.assign({},...kinds.map(k=>appliesMarked(k,defs.$defs[mapping[k]?.split('/').pop()||'']?.properties||{})))} as Record<string,Applies>;
     const fit=()=>{
       const strict=valueOf('balance_goal','aim')===RANKED_TURNS,measured=slots.get('balance_goal.metric');
@@ -2955,9 +2960,18 @@ export type CountingEnd={counting_end:string;validity_end:string|null};
  *  was given, in the quota's own keys. shortcut: in `keep` mode an end cannot be cleared (empty keeps it); add a
  *  "No end" choice if lines need one in bulk. */
 export type CountingWindow={starts_on?:string|null;ends_on?:string|null;anchor_on?:string|null;repeat?:boolean};
-export function countFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,read:(()=>void)[],counting?:()=>Promise<CountingEnd|null>,known?:CountingEnd|null,split?:()=>void):HTMLElement|null{
+export function countFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,read:(()=>void)[],counting?:()=>Promise<CountingEnd|null>,known?:CountingEnd|null,split?:()=>void,rule:Settings={}):HTMLElement|null{
   if(!e.measures?.length||!e.periods?.length)return null;
-  const was=w.period||{} as Partial<WorkloadPeriod>;
+  const was=w.period||{} as Partial<WorkloadPeriod>,saved=w.measure;
+  // A line that starts counting weekends takes the department's; it goes again with another measure.
+  let counted=w.measure,taken=false;
+  const takeWeekend=(now:RuleLine['measure'])=>{
+    if(now===counted)return;counted=now;
+    const quota=w.settings?.block_quota,weekend=now==='weekends'?startingWeekend(saved,quota,rule.block_quota):null;
+    if(weekend){w.settings={...w.settings,block_quota:{...quota,...weekend}};taken=true;}
+    else if(taken&&now!=='weekends'){taken=false;
+      const {weekend_start:_start,weekend_days:_days,...left}=quota||{},{block_quota:_quota,...others}=w.settings||{};
+      w.settings=Object.keys(left).length?{...others,block_quota:left}:others;}};
   const measure=select('Measure',e.measures.map(v=>({value:v,label:words(v)})),w.measure||'',true);
   // "Any 24 hours" is a rolling period of one day, offered only while the line has nothing but a maximum: beside a minimum
   // or a target the same period counts from midnight to midnight.
@@ -3011,7 +3025,7 @@ export function countFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,rea
     // In the server's key order (packages/contracts/rule_catalogue.py workload_fields), so an untouched period compares
     // equal. A value is sent when set and allowed for the kind; an empty one only when the period had it (cleared).
     const has=(k:keyof WorkloadPeriod,on:boolean,v:unknown)=>on&&v||k in was&&(on||!v)?{[k]:v}:{};
-    w.measure=measure.input.value as RuleLine['measure'];
+    w.measure=measure.input.value as RuleLine['measure'];takeWeekend(w.measure);
     w.period={kind,...has('repeat',REPEATS.includes(kind),repeat.input.checked),...(PERIOD_DAYS.includes(kind)&&n>0?{days:n}:{}),
       ...has('anchor_on',fixed,dateValue(anchor.input)||null),
       // Part blocks are prorated by working days automatically (quotas.py); a stored legacy switch is kept as it was

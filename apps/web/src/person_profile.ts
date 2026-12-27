@@ -117,9 +117,10 @@ export function personProfilePanels(ctx:Context,p:Row,parts:ProfileParts):Person
   if(own){
     const owner=`${ctx.me?.identity_id}|${ctx.me?.department?.id}`;let stop=()=>{};
     stop=followPersonLive({
-      check:()=>{
+      check:(scopes)=>{
         if(recordBoxes.size&&[...recordBoxes].every(box=>!box.isConnected)){stop();return;}
         if(!ctx.me?.person_id||ctx.me.person_id!==p.id||`${ctx.me?.identity_id}|${ctx.me?.department?.id}`!==owner){stop();return;}
+        if(scopes&&!scopes.has('catalogue')&&!scopes.has('people'))return;
         void readRecords(true);
       },
       clear:()=>{profile=null;profileValue=null;for(const box of recordBoxes)if(box.isConnected)box.replaceChildren();}

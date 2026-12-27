@@ -59,7 +59,8 @@ def test_the_page_is_chosen_saved_and_read_from_disk_with_no_network(browser, li
     try:
         view = reader.new_page()
         view.on('pageerror', lambda e: faults.append(str(e))); view.on('console', lambda m: faults.append(m.text) if m.type in ('error', 'warning') else None)
-        view.on('request', lambda r: asked.append(r.url) if not r.url.startswith(('file:', 'data:', 'blob:')) else None)
+        # Nothing but the file itself: no address, and no other file beside it on the disk.
+        view.on('request', lambda r: asked.append(r.url) if r.url != path.as_uri() and not r.url.startswith(('data:', 'blob:')) else None)
         view.goto(path.as_uri())
         expect(view.locator('.bar .draft')).to_have_text('QA planner · Draft, not published')  # the draft's own name goes with Status
         expect(view.locator('.g.grid .s').first).to_be_visible()

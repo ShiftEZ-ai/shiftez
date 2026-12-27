@@ -495,8 +495,6 @@ def test_restore_of_standalone_submitted_rota_opens_one_notice(h):
 
 
 
-@pytest.mark.parametrize("action", ["returned", "reopened", "archived", "approved"])
-
 def test_legacy_review_notice_without_decision_count_is_reused(h):
     w = submitted(h)
     with transaction(h.app.state.engine, write=True) as db:
@@ -510,6 +508,7 @@ def test_legacy_review_notice_without_decision_count_is_reused(h):
         assert len(rows) == 1
 
 
+@pytest.mark.parametrize("action", ["returned", "reopened", "archived", "approved"])
 def test_review_notice_is_settled_by_every_review_end(h, action):
     w = submitted(h)
     with transaction(h.app.state.engine, write=True) as db:

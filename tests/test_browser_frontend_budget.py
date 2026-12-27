@@ -4,12 +4,10 @@
   its reads to the server is still held unanswered, within RE_OPEN_MS.
 - The Planner's first open draws a usable December-sized week within PLANNER_FIRST_MS (a fresh tab, nothing kept).
 
-Budgets are the owner's targets, doubled on CI runners (shared CPU) and scaled by PW_CPU_THROTTLE. On the VPS's
-department-scale data re-opens measured 4-66 ms; these
-tests were not yet run locally reviewed, so the first CI run calibrates
-them: tighten to its measured times plus margin, never loosen past the targets. No fixed waits.
+Budgets are the owner's targets, without an allowance for a slow machine: the nightly report gives the machine's own
+speed beside a failure. A time near its limit is taken five times and the middle one counts. No fixed waits.
 """
-import os
+from statistics import median
 
 import pytest
 from playwright.sync_api import expect
@@ -20,10 +18,24 @@ from .test_browser import whole_list
 
 pytestmark = pytest.mark.browser
 
-SLOWER = (2 if os.getenv('CI') else 1) * float(os.getenv('PW_CPU_THROTTLE') or 1)
 # Owner targets (FE-PERF): re-open under 300 ms to useful content; the December Planner under 2 s to a usable grid.
-RE_OPEN_MS = 300 * SLOWER
-PLANNER_FIRST_MS = 2000 * SLOWER
+RE_OPEN_MS = 300
+PLANNER_FIRST_MS = 2000
+
+
+def within_limit(measure, limit, record_property):
+    """`measure` gives {name: ms}. Once is enough when every time is at most 80 % of the limit; otherwise it is measured
+    four more times, and the middle one of the five counts."""
+    taken = [measure()]
+    if max(taken[0].values()) > 0.8 * limit:
+        taken += [measure() for _ in range(4)]
+    each = {name: [run[name] for run in taken] for name in taken[0]}
+    for name, times in each.items():
+        record_property(name, round(median(times)))
+        if len(times) > 1:
+            record_property(f'{name}_each', ' '.join(f'{ms:.0f}' for ms in times))
+    late = {name: [round(ms) for ms in times] for name, times in each.items() if median(times) > limit}
+    assert not late, f'the middle one is over {limit} ms: {late}'
 
 # Opens an address in-app (as the sidebar does) and answers when its page is loaded and painted (two frames).
 # page.evaluate has no timeout of its own: a page that is never drawn must fail here, within `limit` ms, not hang the shard.
@@ -91,9 +103,9 @@ def test_a_page_opened_again_is_drawn_from_what_was_read_while_the_server_is_ask
 @pytest.mark.wall_benchmark
 @pytest.mark.both_looks
 def test_a_page_opened_again_is_drawn_within_its_budget(browser, live_server, h, department, record_property):
-    for hash, ms in reopened_while_held(browser, live_server, department):
-        record_property(hash.split('?')[0].strip('#') + '_ms', round(ms))
-        assert ms <= RE_OPEN_MS, (hash, round(ms), RE_OPEN_MS)
+    def measure():
+        return {hash.split('?')[0].strip('#') + '_ms': ms for hash, ms in reopened_while_held(browser, live_server, department)}
+    within_limit(measure, RE_OPEN_MS, record_property)
 
 
 def test_a_change_made_elsewhere_reaches_a_page_opened_again(browser, live_server, h, department):
@@ -122,12 +134,12 @@ def test_a_change_made_elsewhere_reaches_a_page_opened_again(browser, live_serve
 @pytest.mark.wall_benchmark
 @pytest.mark.both_looks
 def test_the_december_sized_planner_is_usable_within_its_budget_on_first_open(browser, live_server, h, department, record_property):
-    context, page = sign_in(browser, live_server, 'coordinator')
-    try:
-        navigate(page, 'home')
-        ms = timed_open(page, f"#schedule/week/2026-10-11?edit={department['id']}", 'schedule', '#schedule-view:not([data-reading]) [data-session]')
-        print('PLANNER_FIRST_MS', round(ms))
-        record_property('first_open_ms', round(ms))
-        assert ms <= PLANNER_FIRST_MS, (round(ms), PLANNER_FIRST_MS)
-    finally:
-        context.close()
+    def measure():
+        context, page = sign_in(browser, live_server, 'coordinator')  # a fresh tab each time, nothing kept
+        try:
+            navigate(page, 'home')
+            return {'first_open_ms': timed_open(page, f"#schedule/week/2026-10-11?edit={department['id']}", 'schedule',
+                                                '#schedule-view:not([data-reading]) [data-session]')}
+        finally:
+            context.close()
+    within_limit(measure, PLANNER_FIRST_MS, record_property)

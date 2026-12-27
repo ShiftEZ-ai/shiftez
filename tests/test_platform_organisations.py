@@ -1,11 +1,12 @@
 """The platform operator sets up, pauses and reactivates organisations. Two synthetic ones, the second not clinical."""
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
 import json
 import sys
 from threading import Barrier
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import func, select, update
@@ -18,6 +19,7 @@ from apps.api.main import create_app
 from apps.api.services import auth_configuration, platform_organisations
 from apps.worker.main import oldest_queued_job
 from packages.contracts import schemas as s
+from packages.domain.time import aware
 from scripts import manage
 from .test_accounts import PASSWORD, anonymous, sign_in, token_of
 from .test_agent_oauth import enable, swap_token, tokens_for
@@ -61,6 +63,14 @@ def refusal(h, *args, **options):
 def accept(h, link):
     reply = anonymous(h).post("/api/account-links/" + token_of({"one_time_link": link}), json={"password": PASSWORD})
     assert reply.status_code == 200, reply.text
+
+
+@pytest.fixture
+def owner_engine(platform, request):
+    """Reads and prepares any organisation's rows; on PostgreSQL the application's own role sees one at a time."""
+    if platform.app.state.engine.dialect.name == "postgresql":
+        return request.getfixturevalue("pg").app.state.engine
+    return platform.app.state.engine
 
 
 @pytest.fixture
@@ -164,6 +174,29 @@ def test_pausing_stops_one_organisation_and_reactivating_restores_it(harbour):
     assert client.get("/api/me").status_code == 200  # the same session, still signed in
     assert sign_in(h, "avery.quill", PASSWORD)[1] == 200
     assert refusal(h, f"/{organisation}/reactivate", status=409) == "ORGANISATION_STATE"
+
+
+@pytest.mark.parametrize("trial_days, activated, extended", [(10, False, True), (-1, False, False), (10, True, False)])
+def test_reactivating_gives_back_the_days_a_running_trial_was_paused(harbour, owner_engine, trial_days, activated, extended):
+    """A trial that had ended before the pause stays ended, and a paid plan keeps its dates."""
+    h, organisation, _ = harbour
+    post(h, f"/{organisation}/pause")
+    with transaction(owner_engine, write=True) as db:
+        row = db.get(m.Organisation, organisation)
+        row.paused_at -= timedelta(days=5)
+        paused_on = aware(row.paused_at).astimezone(ZoneInfo(row.timezone)).date()
+        ends = paused_on + timedelta(days=trial_days)
+        plan = m.BillingPlan(name="Synthetic plan", currency="SAR", interval="month", price_minor=50000,
+                             limits={"people": None, "departments": None}, available=True)
+        db.add(plan)
+        db.flush()
+        db.add(m.OrganisationSubscription(organisation_id=organisation, plan_id=plan.id, terms={}, trial_ends_on=ends,
+                                          started_on=paused_on - timedelta(days=4), activated_on=paused_on if activated else None))
+    post(h, f"/{organisation}/reactivate")
+    with transaction(owner_engine) as db:
+        row = db.scalar(select(m.OrganisationSubscription).where(m.OrganisationSubscription.organisation_id == organisation))
+        assert (row.trial_ends_on, row.revision) == ((ends + timedelta(days=5), 2) if extended else (ends, 1))
+        assert row.activated_on == (paused_on if activated else None)
 
 
 def test_signing_out_during_a_pause_ends_the_session_for_good(harbour):

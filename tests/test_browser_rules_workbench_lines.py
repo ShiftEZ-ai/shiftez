@@ -178,7 +178,7 @@ def test_a_line_names_the_line_it_overrides_by_the_number_shown_on_it_beside_a_c
     def numbered(n):
         return page.locator('#main .wr-card').filter(has=page.locator('.wr-no').filter(has_text=re.compile(f'^{n}$')))
     try:
-        page.get_by_label('Select Workload limit', exact=True).check(force=True)
+        page.get_by_label('Select Workload limit', exact=True).check()
         duplicate(page)
         page.get_by_role('button', name='Clear selection', exact=True).click()
         panel = page.locator('.rc-line-panel')

@@ -2440,14 +2440,14 @@ def test_an_older_preview_reply_never_replaces_a_newer_one(browser, live_server,
         page.route('**/api/commands/preview', lambda route: held.append(route) if 'resolutions' in (route.request.post_data_json or {}).get('payload', {}) else route.continue_())
         group.get_by_role('button', name='Skip all').click()   # A: skip
         group.locator('.bulk-split .button').first.click()      # B: the best fix
-        assert len(held) == 2, len(held)
+        wait_until(page, lambda: len(held) == 2, lambda: f'{len(held)} re-checks were sent, not 2')
         assert [held_choice(r) for r in held] == [('skip', False), ('fix', False)], [r.request.post_data_json for r in held]
         with page.expect_response(lambda r: '/api/commands/preview' in r.url):
             held[1].continue_()                                 # B's reply
         expect(panel(page).locator('.badge', has_text='Fixed').first).to_be_visible()
         expect(apply).to_be_enabled()
         panel(page).get_by_role('button', name='Undo fix').first.click()   # C
-        assert len(held) == 3, len(held)
+        wait_until(page, lambda: len(held) == 3, lambda: f'{len(held)} re-checks were sent, not 3')
         assert held_choice(held[2]) == (None, False), held[2].request.post_data_json
         expect(apply).to_be_disabled()
         with page.expect_response(lambda r: '/api/commands/preview' in r.url):

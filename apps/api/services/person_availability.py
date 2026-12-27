@@ -6,7 +6,7 @@ from sqlalchemy import or_, select
 from apps.api import models as m
 from apps.api.auth import require_role
 from apps.api.serialization import record
-from .leave_disclosure import leave_wording
+from .leave_disclosure import leave_setting, leave_wording
 from . import leave_types
 from .person_record import require_person
 
@@ -38,7 +38,7 @@ def list_availability(db, actor, person_id, start, end):
     names = {row['id']: row['leave_type_name'] for row in leave_types.names(db, actor.department_id,
              [record(row) for row in rows[:2000] + requests[:2000]])}
     return {"person_id": person_id, "start": start.isoformat(), "end": end.isoformat(),
-            "leave_reason_display": department.leave_reason_display,
+            "leave_reason_display": leave_setting(department, actor),
             "availability": [{**record(row, exclude=("private_reason", "leave_type")),
                               **leave_wording(department, actor, reports.get(row.request_id) or row, names[row.id])}
                              for row in rows[:2000]],

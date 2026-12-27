@@ -876,6 +876,15 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     {key:'overlaps',label:'Overlaps',hidden:true,cell:()=>'',facet:r=>(found?issuesOf(r.line.id).some(x=>x.kind==='both'):(e.line_overlaps?.[r.line.id]||[]).some(o=>o.winner==null&&o.people>0&&!isPureSafetyBoth(r.line.id,o.line_id)))?'Overlaps':'No overlap'},
     ...(editable?[{key:'check',label:'Check',class:'rc-col-narrow',cell:(r:LineRow)=>marks.stamp(checkCell(r.line))}]:[]),
   ];
+  // Beside an open line the table is narrow. A number no line has, and a place, day or date that is the same for all of
+  // them, then leave their room to the names (app.css .rc-col-gives); the open line's panel says both.
+  let toldAt=-1,toldFound:unknown,told=new Map<string,boolean>();
+  const tellsNothing=(c:Column<LineRow>)=>{if(toldAt!==draftEdits||toldFound!==found){told=new Map();toldAt=draftEdits;toldFound=found;}
+    let nothing=told.get(c.key);
+    if(nothing===undefined){const first=c.text!(rows[0]);nothing=(c.key.startsWith('n_')?first==='—':rows.length>1)&&rows.every(r=>c.text!(r)===first);told.set(c.key,nothing);}
+    return nothing;};
+  for(const c of columns)if(c.text&&(c.key.startsWith('n_')||['where','mode','measure','days','valid'].includes(c.key))){
+    const own=c.class||'';Object.defineProperty(c,'class',{enumerable:true,get:()=>rows.length&&tellsNothing(c)?`${own} rc-col-gives`.trim():own});}
   /** R6c: a line that gives way, or wins, shows ⚠; its popover says who is covered twice, which line wins and the fixes. */
   function checkCell(line:RuleLine):Child{
     const own=issuesOf(line.id);

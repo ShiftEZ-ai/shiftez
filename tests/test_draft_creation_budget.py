@@ -1,9 +1,9 @@
 import uuid
 
 import pytest
-from sqlalchemy import event
 
 from apps.api import workspace_baselines
+from . import once_a_minute
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
@@ -22,14 +22,14 @@ def test_empty_draft_reads_and_verifies_each_captured_baseline_once(h, monkeypat
 
     monkeypatch.setattr(workspace_baselines, 'verify', count_verify)
     engine = h.app.state.engine
-    event.listen(engine, 'before_cursor_execute', count_reads)
+    once_a_minute.listen(engine, count_reads)
     try:
         response = client.post('/api/commands', headers={'idempotency-key': str(uuid.uuid4())}, json={
             'kind': 'workspace.create',
             'payload': {'name': 'Empty draft', 'starts_on': '2026-10-04', 'ends_on': '2026-11-01'},
         })
     finally:
-        event.remove(engine, 'before_cursor_execute', count_reads)
+        once_a_minute.remove(engine, count_reads)
 
     assert response.status_code == 200
     result = response.json()

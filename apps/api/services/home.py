@@ -55,7 +55,7 @@ def _recent_change_groups(db, scope, limit):
 _HOME_CACHE: OrderedDict[tuple, dict] = OrderedDict()
 _HOME_CACHE_LOCK = Lock()
 _HOME_CACHE_LIMIT = 128
-_HOME_PROJECTION_VERSION = 25
+_HOME_PROJECTION_VERSION = 26
 
 
 def _pending_acknowledgements(actor, today):
@@ -258,7 +258,8 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
             inactive_ids = inactive_series_shift_ids(db, select(S.id).where(S.workspace_id.in_([w.id for w in drafts]), S.end > now))
             if inactive_ids:
                 conflicts = conflicts.where(S.id.not_in(inactive_ids))
-            n = db.scalar(conflicts.with_only_columns(func.count(A.id.distinct()))) or 0
+            n, archived = db.execute(conflicts.with_only_columns(func.count(A.id.distinct()), schedule.any_archived(dept))).one()
+            schedule.know_archived(db, dept, archived)
             add(15, "leave_conflicts", n, classification=DUTIES_DURING_APPROVED_LEAVE, sample=[{
                 "person": person, "person_id": person_id, "assignment_id": assignment_id,
                 "start": aware(start).isoformat(), "end": aware(end).isoformat(),
@@ -270,8 +271,11 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
             stale = [w for w in live if w.id in outdated]
             add(30, "resubmit", len(stale), **first(stale))
             flags = schedule.flags(db, dept, live)
-            overlapping = [w for w in live if (flags.get(w.id) or {}).get("drafts") or (flags.get(w.id) or {}).get("publications")]
+            overlapping = [w for w in live if any((flags.get(w.id) or {}).get(kind) for kind in ("drafts", "publications", "archived"))]
             add(35, "overlap", len(overlapping), **first(overlapping))
+            from .archive_effect import unanswered
+            archived = unanswered(db, actor)
+            add(67, "archived_worked", len(archived), sample=archived)
             ready = [w for w in drafts if checked[w.id][0] and not checked[w.id][1] and not checked[w.id][2] and checked[w.id][3]]
             add(70, "ready_to_submit", len(ready), **first(ready))
             unchecked = [w for w in drafts if not checked[w.id][0]]
@@ -394,16 +398,19 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
         AP = m.AvailabilityPattern
         add(45, "patterns", count(AP, AP.status == "proposed", availability.decision_scope(db, actor, AP)))
         S = m.SwapRequest
-        agreed = (S.status.in_(("accepted", "reviewing")), S.expires_at > now)
+        from . import swaps
+        agreed = (S.status.in_(swaps.AGREED_STATES), swaps.live_until_clause() > now,
+                  S.publication_id.in_(schedule.current_ids(db, dept)))
         if review_workspace_id:
             # The review row opens its first amendment. Other swaps still need their own entry.
             agreed += (or_(S.workspace_id.is_(None), S.workspace_id != review_workspace_id),)
         add(50, "swaps_to_apply", count(S, *agreed), sample=swap_sample(db, dept, agreed))
     if actor.person_id:
-        # shortcut: open, unexpired swaps by stored status; a swap made stale by a newer publication still counts until opened.
+        # shortcut: open, unexpired swaps by stored status; one whose colleague lost access still counts until opened.
         S = m.SwapRequest
-        for_me = (S.expires_at > now, or_(and_(S.status == "offered", S.recipient_person_id == actor.person_id),
-                                          and_(S.status == "counteroffered", S.proposer_person_id == actor.person_id)))
+        for_me = (S.expires_at > now, S.publication_id.in_(schedule.current_ids(db, dept)),
+                  or_(and_(S.status == "offered", S.recipient_person_id == actor.person_id),
+                      and_(S.status == "counteroffered", S.proposer_person_id == actor.person_id)))
         add(15, "my_swaps", count(S, *for_me), sample=swap_sample(db, dept, for_me))
 
     if has_pending_acknowledgements:

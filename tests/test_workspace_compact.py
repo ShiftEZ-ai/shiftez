@@ -13,6 +13,7 @@ from packages.contracts import schemas as s
 from packages.domain.time import aware
 from tests.test_backend_scale import scale_department
 from tests.test_fix_list_performance import backend
+from . import once_a_minute
 
 
 def test_compact_matches_review_and_stored_summary_and_revalidates_without_validation(backend):
@@ -38,11 +39,11 @@ def test_compact_matches_review_and_stored_summary_and_revalidates_without_valid
     statements = []
     def capture(_conn, _cursor, sql, _parameters, _context, _many):
         statements.append(sql)
-    event.listen(h.app.state.engine, 'before_cursor_execute', capture)
+    once_a_minute.listen(h.app.state.engine, capture)
     try:
         repeat = client.get(path, params={'view': 'compact'}, headers={'if-none-match': first.headers['etag']})
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', capture)
+        once_a_minute.remove(h.app.state.engine, capture)
     assert repeat.status_code == 304 and repeat.content == b''
     expensive = [sql for sql in statements if 'workspaces.validation' in sql or sql.startswith('SELECT shifts.')]
     assert not expensive, expensive

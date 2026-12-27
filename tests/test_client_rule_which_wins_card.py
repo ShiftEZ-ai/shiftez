@@ -1,6 +1,7 @@
 """The card "Which wins?" as it is drawn (wb_rules_lines.ruleLines): when "This number wins" is offered at all, and when
 the card says that a mandatory number counts."""
 import json
+import re
 import subprocess
 
 import pytest
@@ -36,14 +37,14 @@ function card(c) {
   view.refresh();
   const shown = view.root.querySelectorAll('.wr-settle')[0];
   if (c.meanwhile) {  // drawn, then the lines or their check move on before the press
-    const button = shown.querySelectorAll('button').find(b => b.getAttribute('aria-label') === 'This number wins: line 2');
+    const button = shown.querySelectorAll('button').find(b => (b.getAttribute('aria-label') || '').startsWith('This number wins: line 2: '));
     if (!button) throw new Error('the card does not offer the button');
     if (c.meanwhile === 'an edit is being checked') unsettled = 'Being checked';
     if (c.meanwhile === 'the winner is now a wish') lines[1].numbers[key].level = 'low';
     button.click();
     return {out: draft.lines.map(l => l.who.conditions.filter(x => x.op === 'none').length)};
   }
-  return {wins: shown.querySelectorAll('button').map(b => b.getAttribute('aria-label') || '').filter(x => x.startsWith('This number wins')).map(x => Number(/\d+/.exec(x)[0])),
+  return {numbers: view.root.querySelectorAll('.wr-num').map(b => [b.textContent, b.getAttribute('aria-label')]), wins: shown.querySelectorAll('button').map(b => b.getAttribute('aria-label') || '').filter(x => x.startsWith('This number wins')).map(x => Number(/\d+/.exec(x)[0])),
     says: shown.textContent.includes('The mandatory number always counts.'), strengths: shown.querySelectorAll('.wr-pickside').map(p => p.querySelectorAll('.rc-level').map(b => b.dataset.level).join()), waits: ['Being checked', 'Not checked'].find(x => shown.textContent.includes(x)) || ''};
 }
 console.log(JSON.stringify(CASES.map(card)));process.exit(0);
@@ -101,3 +102,13 @@ def test_a_press_looks_again_at_the_lines_as_they_now_stand(client_modules, mean
 def test_every_number_on_the_card_says_how_strong_it_is(client_modules, first, second, strengths):
     """Line 1, line 2, and "Keep both, stricter counts": a 4 that is only wished for never reads like the mandatory number."""
     assert cards(client_modules, [{'entry': 'plain', 'lines': [first, second]}])[0]['strengths'] == strengths
+
+
+@pytest.mark.parametrize('entry', ['plain', 'order', 'safety', 'mixed'])
+def test_the_name_of_a_number_holds_the_words_shown_on_it(client_modules, entry):
+    """What a person reads on the button is what they say to press it (WCAG 2.5.3): the same words, side by side."""
+    numbers = cards(client_modules, [{'entry': entry, 'lines': [of(4), of(5, who=[TAG])]}])[0]['numbers']
+    assert len(numbers) >= 4, numbers  # each line on its own, and on the card "Which wins?"
+    for shown, name in numbers:
+        words, said = (re.findall(r'\w+', x) for x in (shown, name))
+        assert words and any(said[i:i + len(words)] == words for i in range(len(said))), (shown, name)

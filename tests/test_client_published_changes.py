@@ -45,16 +45,6 @@ def test_a_chosen_supervisor_goes_with_the_trainee_and_the_question_is_gone(clie
     assert run(client_modules, body) == ['warn', 'warn', 1]
 
 
-def test_no_gap_is_claimed_before_the_chosen_supervisor_was_checked(client_modules):
-    """The list judged the place while nobody was named, so its answer says nothing about the choice. Where the server does know
-    that a gap stays, it is still said."""
-    waiting = {'status': 'warn', 'fills': False, 'findings': [{'code': 'SUPERVISOR_CHOICE_REQUIRED'}], 'supervision': {
-        'choice_required': True, 'proposal': None, 'choices': [{'supervisor_person_id': 's', 'display_name': 'Sue', 'proposal': {'supervisor_person_id': 's'}}]}}
-    body = f"""(async()=>{{const t=await import({json.dumps((client_modules/'planner_teams.js').as_uri())}),c={json.dumps(waiting)};
-      const before=t.leavesGap(c);m.withSupervisor(c,'s');return [before,c.status,t.leavesGap(c),t.leavesGap({{fills:false}}),t.leavesGap({{fills:true}})];}})()"""
-    assert run(client_modules, 'await ' + body) == [False, 'ok', False, True, False]
-
-
 def staged(client_modules, row, d):
     return run(client_modules, f'm.stagedRow({json.dumps(row)},{d})')
 

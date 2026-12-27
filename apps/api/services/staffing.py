@@ -712,7 +712,6 @@ def _trial_supervision_commitments(data, shift, participants):
 
 
 def suggestions(db, actor, value: s.StaffingSuggestionsInput) -> dict:
-    from packages.domain.validation import joining_fields, joining_overtime
     require_role(actor, 'coordinator')
     workspace = scoped(db, m.Workspace, value.workspace_id, actor)
     expected(workspace, value.expected_revision)
@@ -735,10 +734,8 @@ def suggestions(db, actor, value: s.StaffingSuggestionsInput) -> dict:
     if value.replace_assignment_id:
         replaced = next((row for row in shift['participants'] if row['id'] == value.replace_assignment_id), None)
         require(replaced is not None, 'NOT_FOUND', 'Participant not found in this session', 404)
-        # The place as it is, but the role and overtime of the person before are not part of it.
-        slot = s.ParticipationInterval.model_validate({**{key: replaced[key] for key in
-            s.ParticipationInterval.model_fields if key in replaced},
-            'participation': 'staff', 'overtime': joining_overtime(shift, replaced)})
+        slot = s.ParticipationInterval.model_validate({key: replaced[key] for key in
+            s.ParticipationInterval.model_fields if key in replaced})
     else:
         require(len(shift['participants']) < 100, 'PARTICIPANT_LIMIT', 'This duty already has the supported maximum participants', 409)
         slot = value.slot or s.ParticipationInterval(start=shift['start'], end=shift['end'])
@@ -781,10 +778,7 @@ def suggestions(db, actor, value: s.StaffingSuggestionsInput) -> dict:
     lead_boundaries = leadership.lead_order_boundaries(lead_data, lead_duty)
     for candidate in matches[value.offset:value.offset + value.limit]:
         person_id = candidate['id']
-        own = {} if value.slot else joining_fields(index['fast'], shift, person_id, replaced)
-        if own and own['participation'] != 'trainee':
-            own['supervisor_person_id'] = None
-        participant = s.ParticipantInput(person_id=person_id, **{**slot.model_dump(), **own})
+        participant = s.ParticipantInput(person_id=person_id, **slot.model_dump())
         planned = supervision_plan(index, shift, base, {**participant.model_dump(mode='json'),
             'id': 'candidate-' + person_id, 'shift_id': shift['id']}, {}, retain=bool(participant.supervisor_person_id))
         plan = planned['supervision'] if planned else None
@@ -938,8 +932,8 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
     base = {'workspace_id': workspace.id, 'workspace_revision': workspace.revision, 'shift_id': shift['id'],
             **({'assignment_stamp': stamp} if stamp else {}),
             'replace_assignment_id': value.replace_assignment_id, 'replace_refusal': fixed_refusal,
-            # Each person's own role is decided when they are saved (planning.with_own_fields).
-            'slot': {**fill_slot(shift, replaced), 'participation': 'staff', 'overtime': joining_overtime(shift, replaced)},
+            'slot': {**fill_slot(shift, replaced), **(
+                {'participation': 'staff', 'overtime': joining_overtime(shift, replaced)} if change_list else {})},
             'source_fingerprint': source['fingerprint'],
             'evaluated_at': m.now().isoformat(),
             'basis': 'Checked against every active rule for this session and each person’s neighbouring duties. '
@@ -992,7 +986,7 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
     rows, _ = check_people(source, shift, replaced, candidates, index=index, finding=finding,
                           supervisor_person_id=value.supervisor_person_id, include_reason_short=True,
                           prohibits_override=prohibits_override, progress=page if progress else None, cancelled=cancelled,
-                          hands_over=change_list, nobody=(left := {}))
+                          own_role=change_list, nobody=(left := {}))
     return {**base, **({'handover': left} if left else {}), 'evaluated_at': m.now().isoformat(), 'candidates': ready_rows(rows)}
 
 
@@ -1413,7 +1407,7 @@ def supervision_plan(index, shift, kept, candidate, info, *, selected=None, reta
 
 def check_people(source, shift, replaced, candidates, best=False, index=None, *, retain_assignment=False, finding=None,
                  supervisor_person_id=None, include_reason_short=False, session_safety=True, prohibits_override=None,
-                 progress=None, cancelled=None, holds=None, hands_over=False, nobody=None):
+                 progress=None, cancelled=None, holds=None, own_role=False, nobody=None):
     """Each of `candidates` (not already on the session) checked for one place on it: eligibility, then only the
     findings adding them creates (see fill_options). Returns (rows in name order, the slot they would take).
 
@@ -1427,8 +1421,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
     `index`: `people_index(source)` when the caller checks many places on the same rota (kept current by `move_seat`).
     `retain_assignment`: Why compares the same seat, including its named supervisor and lead flag.
     `holds` (issues.seat_duties): each candidate is tried leading and supervising as the person replaced did.
-    Each candidate is checked as `joining_fields` says, which is what a save makes them (`retain_assignment`: as the place is).
-    `hands_over`: a change to a published duty, which says who takes over the lead and the trainees of the person replaced.
+    `own_role`: each candidate is checked as `joining_fields` says and the change then makes them (a published duty, and Replace).
     `nobody`: a dict that receives who may supervise the trainees of the person replaced if nobody comes (published duties only).
     `finding`: a server-validated current session issue; resolves is unknown unless the existing covered trial
     checks all its constraints. Only session-local minimum cover is supported for additions, not replacements."""
@@ -1450,10 +1443,11 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
     slot = fill_slot(shift, replaced)
 
     def seat_of(pid):
-        return {**slot, **({} if retain_assignment else joining_fields(index['fast'], shift, pid, replaced)),
+        return {**slot, **(joining_fields(index['fast'], shift, pid, replaced) if own_role else {}),
                 'person_id': pid, 'fixed': False, 'id': 'candidate-' + pid, 'shift_id': shift['id']}
-    # A draft keeps its own way: the lead and the pairs are edited there.
-    asks = hands_over and replaced
+    # Only a published duty asks who takes over a role. A draft keeps its own way, the lead and the pairs are edited there;
+    # Why compares the seat as it is, and Resolve issues hands over no role.
+    asks = own_role and replaced and not best and not retain_assignment
     led, trainees = depends_on(shift['participants'], replaced) if asks else (False, [])
     start, end = aware(shift['start']), aware(shift['end'])
     lead_data = dict(index['fast'])

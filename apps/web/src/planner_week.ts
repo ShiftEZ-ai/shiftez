@@ -15,7 +15,7 @@ import {ABSENCE_CODES,isWeekend,addDays,isClosed,closureText,closureProvenance,u
 import type {PlannerSession,Row,WorkspaceData} from './types.js';
 import {setSessionOpener,tag,pinEarly,ruleSummary,pin,assignmentRules,sessionRules,endStalePreview,addsToSelection,selectSession,sessionSelected,type Target as RuleTarget} from './planner_rules.js';
 import {dayTitle} from './rota_rule_words.js';
-import {leavesGap,supervisedBy,teamOrder,teamGroups,teamText,shownPeople,leadContext,leadFailureText,leadState,leadNeed,type TeamEntry,type LeadState} from './planner_teams.js';
+import {supervisedBy,teamOrder,teamGroups,teamText,shownPeople,leadContext,leadFailureText,leadState,leadNeed,type TeamEntry,type LeadState} from './planner_teams.js';
 import {teamView,teamProblem,teamLabel,rankOn,BOX_CODES,statesShortfall,TEAM_LAYOUT_DEFAULT,type TeamProblem,type TeamLayout} from './team_view.js';
 import {personPill} from './person_pill.js';
 import {timesOfDay,timeOfDayAt} from './times_of_day.js';
@@ -2044,8 +2044,6 @@ async function fetchFreshValidationFindings(workspaceId:string,workspace:Row,shi
   if(latestW.revision!==undefined&&latestW.revision!==workspace.revision)return null;
   return Array.isArray(latestW.validation?.findings)?(latestW.validation.findings as Row[]):null;
 }
-/** A place without a role: the server gives whoever comes the one they have there by their rank and skills. */
-const ownRole=({participation:_role,...place}:Row):any=>place;
 /** Saves one checked fill-options candidate into a draft session (an ordinary undoable, fingerprint-bound edit) and
  *  returns what the save says (Saved). On 409 STALE_REVISION / STALE_PREVIEW / STALE_INPUTS, reconciles once against
  *  the latest draft revision and fresh fill-options, retrying automatically only if the session, assignment details,
@@ -2060,7 +2058,7 @@ export async function assignCandidate(w:Row,shift:Row,candidate:Row,result:Row,o
   const fingerprint=assignFingerprint(candidate,result);
   if(plan&&!fingerprint)throw new Error('Open the session again to check the named supervisor before assigning.');
   const leaving=(shift.participants as Row[]).find(p=>p.id===result.replace_assignment_id);
-  const added=plan?.proposal?{...plan.proposal}:{...ownRole(result.slot),person_id:candidate.person_id,fixed:false,supervisor_person_id:null,team_lead:joinsAsLead(w,shift.id,candidate)};
+  const added=plan?.proposal?{...plan.proposal}:{...result.slot,person_id:candidate.person_id,fixed:false,supervisor_person_id:null,team_lead:joinsAsLead(w,shift.id,candidate)};
   const initialParticipants=result.replace_assignment_id
     ?(shift.participants as Row[]).map(x=>x.id===result.replace_assignment_id?added:keep(x))
     :[...(shift.participants as Row[]).map(keep),added];
@@ -2116,10 +2114,10 @@ export async function assignCandidate(w:Row,shift:Row,candidate:Row,result:Row,o
             throw new ReconcileRefusal('The rota changed again while retrying. Review the updated session and try again.');
           freshW={...freshW,validation:{...(freshW.validation||{}),findings:freshFindings}};
         }
-        const next=freshPlan?.proposal?{...freshPlan.proposal}:{...ownRole(freshResult.slot),person_id:freshCandidate!.person_id,fixed:false,supervisor_person_id:null,team_lead:joinsAsLead(freshW,freshShift.id,freshCandidate!)};
+        const next=freshPlan?.proposal?{...freshPlan.proposal}:{...freshResult.slot,person_id:freshCandidate!.person_id,fixed:false,supervisor_person_id:null,team_lead:joinsAsLead(freshW,freshShift.id,freshCandidate!)};
         if(Boolean(added.team_lead)!==Boolean(next.team_lead))
           throw new ReconcileRefusal(`The team lead role for ${nameOf(candidate)} on this session changed while you were working. Review the updated session before assigning.`);
-        if(canonicalJson(added)!==canonicalJson(next)||result.slot?.participation!==freshResult.slot?.participation)
+        if(canonicalJson(added)!==canonicalJson(next))
           throw new ReconcileRefusal(`The assignment details for ${nameOf(candidate)} on this session changed while you were working. Review the updated session before assigning.`);
         const nextParticipants=freshResult.replace_assignment_id
           ?freshParticipants.map(x=>x.id===freshResult.replace_assignment_id?next:keep(x))
@@ -2275,7 +2273,7 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
   const rulesPane=el('div',{class:'wk-tab'}),rulesKey=legend('Key'),drawRules=()=>{rulesKey.clear();rulesPane.replaceChildren(sessionRules(target,drawRules,rulesKey),rulesKey.root);endStalePreview();};
   const whyHooks={editable:(s:Row)=>hooks.editable&&!s.locked&&!isClosed(s),code:hooks.code,rules:hooks.why,redraw:()=>redrawCurrent?.(undefined,true),
     open:(s:Row)=>info.open({kind:'fill',shift:s.id,tab:'why'}),
-    assign:async(s:Row,r:Row)=>panelSaved(hooks,state,await assignCandidate(w,s,r,{slot:{start:s.start,end:s.end,segments:[]},replace_assignment_id:null} as unknown as Row)),
+    assign:async(s:Row,r:Row)=>panelSaved(hooks,state,await assignCandidate(w,s,r,{slot:{start:s.start,end:s.end,participation:'staff',overtime:false,segments:[]},replace_assignment_id:null} as unknown as Row)),
     chooseSupervisor:(s:Row)=>info.open({kind:'fill',shift:s.id}),
     remove:(s:Row,r:Row)=>removeFromPanel(hooks,w,s,r.assignment_id)};
   panelBody.append(tabs('Session panel',[['session','Session',()=>body],['why','Why',()=>whyTab(ctx,data,shift,info.range,state.why||(state.why={}),whyHooks)],
@@ -2532,7 +2530,7 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
         {'aria-label':tone==='ok'?`Assign ${nameOf(c)}`:`Assign ${nameOf(c)} with a warning`,...(o.brief?{'data-busy':'Saving…'}:{})});
       const reason=o.brief&&c.reason_short?String(c.reason_short):'';
       return el('div',{class:'wk-cand '+tone},el('div',{class:'wk-cand-top'},avatar(nameOf(c),'duty'),el('strong',{},nameOf(c)),assign),
-        reason?el('div',{class:'wk-reason-row'},el('p',{class:'wk-reason'+(tone==='warn'?' warn':''),'data-ctip':reason},reason),others(c)?moreReasons(c,1,nameOf(c),['warning','warnings']):null):tone==='ok'?el('ul',{class:'wk-facts'},...(paired?[el('li',{},'With '+paired)]:[]),...facts(c).map((t,i)=>el('li',{class:i===0&&shortRest(c)?'warn':'','data-tip':i===0&&shortRest(c)?SHORT_REST:undefined},t)),resolves(c),leavesGap(c)?el('li',{class:'warn'},NOT_ALONE):null):
+        reason?el('div',{class:'wk-reason-row'},el('p',{class:'wk-reason'+(tone==='warn'?' warn':''),'data-ctip':reason},reason),others(c)?moreReasons(c,1,nameOf(c),['warning','warnings']):null):tone==='ok'?el('ul',{class:'wk-facts'},...(paired?[el('li',{},'With '+paired)]:[]),...facts(c).map((t,i)=>el('li',{class:i===0&&shortRest(c)?'warn':'','data-tip':i===0&&shortRest(c)?SHORT_REST:undefined},t)),resolves(c),c.fills?null:el('li',{class:'warn'},NOT_ALONE)):
         el('p',{class:'wk-why'},paired?el('span',{},'With '+paired):'',resolvesText(c)?el('span',{},resolvesText(c)):'',...warningLines(c,nameOf(c),({finding:f,text})=>el('span',{},el('strong',{},'! '+(f.kind==='RULE'?text:f.kind.toLowerCase())),f.kind==='RULE'?'':' — '+text))),
         open?supervisorPick(c,plan!):'',roles||'');
     };

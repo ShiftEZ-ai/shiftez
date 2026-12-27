@@ -858,7 +858,7 @@ const link=named(form,'Named supervisor');
 if(mode==='choice'){
   change(link,'s1');await settle();assert.equal(link.value,'s1');assert.deepEqual(options,[]);
 }else{
-  assert.deepEqual(options.map(q=>[q.shift.participants[0].participation,q.expected_revision]),[[undefined,4],['trainee',4]]);
+  assert.deepEqual(options.map(q=>[q.shift.participants[0].participation,q.expected_revision]),[['staff',4],['trainee',4]]);
   assert.ok(link.parentElement.hidden);
 }
 const asked=options.length;

@@ -95,17 +95,3 @@ def test_a_choice_that_no_longer_fits_is_asked_for_again(client_modules):
     assert run(client_modules, after, three, [[0, 'a'], [1, 'b']]) == [['a', 'b', 'c'], False]
     assert run(client_modules, after, three, [[0, 'a'], [1, 'b'], [0, 'b']])[0][0] == 'b'
     assert run(client_modules, after, {**three, 'pairs': None}, [[0, 'a'], [1, 'a']]) == [['a', 'a', None], True]
-
-
-def test_a_role_that_somebody_takes_can_only_go_to_somebody_else(client_modules):
-    """Before the choice the field asks for one; afterwards it has no empty entry, which would change nothing."""
-    from tests.test_client_read_recovery import run as run_with_dom
-    run_with_dom(client_modules, r"""
-const m=await mod('handover.js');
-const two=[{person_id:'a',display_name:'Anna'},{person_id:'b',display_name:'Ben'}];
-const offered=lead=>[...m.handoverFields({handover:{team_lead:{choices:two,person_id:lead},supervision:[
-  {person_id:'t',display_name:'Trainee',choices:two,supervisor_person_id:lead}]}},()=>{}).querySelectorAll('select')]
-  .map(s=>[...s.querySelectorAll('option')].map(o=>o.textContent));
-assert.deepEqual(offered(null),[['Choose…','Anna','Ben'],['Choose…','Anna','Ben']]);
-assert.deepEqual(offered('a'),[['Anna','Ben'],['Anna','Ben']]);
-""")

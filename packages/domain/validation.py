@@ -722,7 +722,7 @@ def participation_for(data, person_id, shift, a, b):
 
 
 def joining_overtime(shift, replaced=None):
-    """Whether somebody who comes to a duty works overtime there: only on extra cover, by the duty as it was
+    """Whether somebody who comes to a published duty works overtime there: only on extra cover, by the duty as it was
     issued, where it stays with the place, so that the limits on overtime count them. On any other duty they start without
     it, whoever they replace: the limits that leave out overtime then count their hours."""
     extra = ((shift.get('type_snapshot') or {}).get('definition') or {}).get('extra_cover', False)
@@ -731,7 +731,7 @@ def joining_overtime(shift, replaced=None):
 
 
 def joining_fields(data, shift, person_id, replaced=None):
-    """What somebody is on a duty they come to, for the list of people and for the change itself: their own role
+    """What somebody is on a published duty they come to, for the list of people and for the change itself: their own role
     there, never that of the person who leaves, and overtime by `joining_overtime`."""
     return {'participation': participation_for(data, person_id, shift, aware(shift['start']), aware(shift['end'])),
             'overtime': joining_overtime(shift, replaced)}

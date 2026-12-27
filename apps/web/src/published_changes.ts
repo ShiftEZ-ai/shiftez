@@ -169,7 +169,6 @@ export const roleWords=(c:Pick<PublishedChange,'role'|'supervisor_person_id'|'ov
 export function withSupervisor(c:Row,supervisor:string){const plan=c.supervision as StaffingSupervisionPlan,chosen=plan.choices.find(x=>x.supervisor_person_id===supervisor);
   if(!chosen)return;
   c.supervision={...plan,proposal:chosen.proposal};
-  c.fills=null;  // the server judged the place without this choice; the check of the change says whether a gap stays
   chooseSupervisorOf(c,((c.handover as Handover|undefined)?.supervision||[]).length,supervisor);
   c.findings=((c.findings||[]) as Row[]).filter(f=>f.code!=='SUPERVISOR_CHOICE_REQUIRED');
   if(c.status==='warn'&&!c.findings.length)c.status='ok';}

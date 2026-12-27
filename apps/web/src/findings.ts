@@ -21,16 +21,15 @@ export const plainCode=(code:unknown)=>PLAIN[String(code)]||'';
 /** A finding code in short words, for the list of people and a refusal's one line. */
 export const FINDING_WORDS:Readonly<Record<string,string>>={SUPERVISOR_REQUIRED:'Needs a named supervisor on this duty before their supervision limit can be checked.',SUPERVISION_PAIRING:'This session has no named, qualified supervisor.',ATTACHMENT_PAIRING:'A trainee in this session isn’t paired with the supervisor they’re attached to.',TIME_OVERLAP:PLAIN.TIME_OVERLAP,UNAVAILABLE:'Recorded leave or unavailability at this time.'};
 /** What is wrong, in the same words wherever a finding is read. Where the contract has no words, the check's own stay: they
- *  say which supervisor or limit is missing.
+ *  say who is away, or which supervisor or limit is missing.
  *  Two carry the server's own words: a closed day its calendar's reason and place, a session that is too long its length,
  *  the limit and the duty type that sets it. Someone who is not eligible reads each cause. */
 export function findingMessage(f:Finding):string{
-  if(f.leave)return leaveText(f.leave);
   const own=f.code==='CALENDAR_CLOSED'&&f.display?.closed_days?.length||f.code==='DURATION_LIMIT',causes=f.code==='NOT_ELIGIBLE'&&f.detail?.qualification_failures;
-  return own&&String(f.message||'')||(causes||[f.code]).map(c=>c==='UNAVAILABLE'?FINDING_WORDS.UNAVAILABLE:plainCode(c)).filter(Boolean).join(' · ')||String(f.message||f.code||'');
+  return own&&String(f.message||'')||(causes||[f.code]).map(plainCode).filter(Boolean).join(' · ')||String(f.message||f.code||'');
 }
 /** One finding of someone who could take a place, in words. */
-export const sayFinding=(f:Row)=>!f.leave&&FINDING_WORDS[f.code]||findingMessage(f as Finding);
+export const sayFinding=(f:Row)=>f.leave?leaveText(f.leave as Leave):FINDING_WORDS[f.code]||findingMessage(f as Finding);
 export type ReasonLine={finding:Row;text:string};
 /** Every reason once, in the server's order; the same words of several rules or periods say how often. */
 const linesOf=new WeakMap<object,ReasonLine[]>();  // a list draws them again on every key: worked out once for each answer
@@ -175,7 +174,7 @@ export function plainFindings<T>(value:T):T{
     if(Array.isArray(node)){for(const item of node)walk(item,rota);return;}
     const f=node as Finding,r=node as Rota;
     rota=typeof r.workspace?.starts_on==='string'?r.workspace as Span:typeof r.starts_on==='string'&&'validation' in r?r as Span:rota;
-    if(typeof f.code==='string'&&typeof f.message==='string'&&('severity' in f||'shift_id' in f)&&(PLAIN[f.code]||f.code==='UNAVAILABLE')&&f.technical===undefined){f.technical=f.message;f.message=overlap(f)?clashText(overlap(f)!,true):findingMessage(f);}
+    if(typeof f.code==='string'&&typeof f.message==='string'&&('severity' in f||'shift_id' in f)&&(PLAIN[f.code]||f.code==='UNAVAILABLE')&&f.technical===undefined){f.technical=f.message;f.message=f.code==='UNAVAILABLE'?sayFinding(f as Row):overlap(f)?clashText(overlap(f)!,true):findingMessage(f);}
     // Rota and window ends are exclusive days.
     if(f.outside_rota&&f.window&&rota?.starts_on&&!f.reach){const a=localDay(f.window.start);
       f.reach=a<rota.starts_on?'before':typeof rota.ends_on==='string'&&a>=rota.ends_on?'after':undefined;}

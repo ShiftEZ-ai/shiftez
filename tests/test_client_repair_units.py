@@ -47,9 +47,10 @@ def test_the_panel_and_the_picker_say_the_same_reasons(client_modules):
     panel = [{'code': 'NOT_ELIGIBLE', 'message': 'technical', 'detail': {'qualification_failures': ['RANK_NOT_ALLOWED', 'PROGRAMME_MISSING']}},
              {'code': 'UNAVAILABLE', 'message': 'technical'}, {'code': 'TIME_OVERLAP', 'message': 'technical'},
              {'code': 'MIN_REST', 'message': 'Rest 11 h'}]
+    panel = [{**finding, 'severity': 'error'} for finding in panel]
     picker = [{'code': code, 'message': 'Rest 11 h' if code == 'MIN_REST' else 'technical'}
               for code in ('RANK_NOT_ALLOWED', 'PROGRAMME_MISSING', 'UNAVAILABLE', 'TIME_OVERLAP', 'MIN_REST')]
-    said, offered = run(client_modules, "console.log(JSON.stringify([i[0].map(m.findingMessage),i[1].map(m.sayFinding)]));", [panel, picker])
+    said, offered = run(client_modules, "console.log(JSON.stringify([m.plainFindings({findings:i[0]}).findings.map(m.findingMessage),i[1].map(m.sayFinding)]));", [panel, picker])
     assert ' · '.join(said).split(' · ') == offered == [
         "This person's rank is not allowed for this duty", 'Not in a programme this duty is for',
         'Recorded leave or unavailability at this time.', 'Already working another duty at this time', 'Rest 11 h']
@@ -60,6 +61,8 @@ def test_a_check_keeps_the_fact_its_own_words_name(client_modules):
     limit = {'code': 'SUPERVISION_PAIRING', 'message': 'Name a supervisor to verify supervisor-specific limits'}
     assert run(client_modules, "console.log(JSON.stringify([m.findingMessage(i),m.sayFinding(i)]));", limit) == [
         limit['message'], 'This session has no named, qualified supervisor.']
+    away = {'code': 'UNAVAILABLE', 'message': 'Staff One away'}  # leave recorded after the last check, in the app's own words
+    assert run(client_modules, "console.log(JSON.stringify(m.findingMessage(i)));", away) == 'Staff One away'
 
 
 def test_overlapping_causes_keep_all_references_and_count_unique_findings(client_modules):

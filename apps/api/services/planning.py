@@ -3651,7 +3651,7 @@ def refusal_details(findings):
     return {'findings': [{key: row[key] for key in (
         'code', 'message', 'severity', 'person_id', 'shift_id', 'start', 'end',
         'record_id', 'availability_id', 'rotation_id', 'rule_id') if key in row}
-        for row in reason_rows(row for row in findings if row.get('severity') == 'error')]}
+        for row in reason_rows((row for row in findings if row.get('severity') == 'error'), cause_codes=False)]}
 
 
 def swap(db, actor, command, *, pick=False, named=None):

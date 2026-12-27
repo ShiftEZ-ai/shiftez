@@ -1070,7 +1070,7 @@ def test_picker_and_refused_save_give_every_reason_once_in_the_same_words(h):
                                    'start': '2026-10-06T07:00:00+03:00', 'end': '2026-10-06T18:00:00+03:00'})
 
     def reasons(findings):
-        return sorted((f['code'], f['message']) for f in findings if f['severity'] == 'error')
+        return sorted((f['message'], f['code']) for f in findings if f['severity'] == 'error')
 
     def refused(before, after):
         return reasons(refusal_details(staffing._new_candidate_findings(evaluate(before), evaluate(after)))['findings'])
@@ -1080,8 +1080,10 @@ def test_picker_and_refused_save_give_every_reason_once_in_the_same_words(h):
     next(s for s in trial['shifts'] if s['id'] == shift['id'])['participants'].append(
         {**slot, 'id': 'trial', 'shift_id': shift['id'], 'person_id': person})
     assert row['status'] == 'blocked' and not row['fills']
-    assert reasons(row['findings']) == refused(source, trial)
-    assert {code: message for code, message in reasons(row['findings'])} == {
+    refusal = refused(source, trial)
+    assert [message for message, _ in refusal] == [message for message, _ in reasons(row['findings'])]
+    assert [code for _, code in refusal].count('NOT_ELIGIBLE') == 2  # a refusal keeps the check's code and says each cause
+    assert {code: message for message, code in reasons(row['findings'])} == {
         'RANK_NOT_ALLOWED': s.FINDING_MESSAGES['RANK_NOT_ALLOWED'], 'PROGRAMME_MISSING': s.FINDING_MESSAGES['PROGRAMME_MISSING'],
         'UNAVAILABLE': 'Recorded leave or unavailability at this time.', 'MIN_REST': rest['name'], 'MAX_HOURS': hours['name'],
         'MAXIMUM_PARTICIPANTS': s.FINDING_MESSAGES['MAXIMUM_PARTICIPANTS']}

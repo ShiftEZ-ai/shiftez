@@ -845,11 +845,11 @@ def exclusion_text(code):
     return QUALIFICATION_TEXT.get(code) or blocker_text(code)
 
 
-def reason_rows(findings):
+def reason_rows(findings, *, cause_codes=True):
     """Why people can't take a duty, for the picker and a refused save: every reason once, with its own code and words.
 
-    The validator's one eligibility finding becomes its causes, each once for a person on a session. A double booking keeps
-    the validator's own words: they name the two duties."""
+    The validator's one eligibility finding becomes its causes, each once for a person on a session; without `cause_codes`
+    they keep that finding's code. A double booking keeps the validator's own words: they name the two duties."""
     from packages.domain.validation import remediation_type_for
     rows, said = [], set()
     for row in findings:
@@ -858,7 +858,7 @@ def reason_rows(findings):
             key = code, row.get('person_id'), row.get('shift_id')
             if key not in said:
                 said.add(key)
-                rows.append({**row, 'code': code, 'message': exclusion_text(code), 'detail': None,
+                rows.append({**row, 'code': code if cause_codes else row['code'], 'message': exclusion_text(code), 'detail': None,
                              'remediation_type': remediation_type_for(code)})
         if not causes:
             code = row['code']

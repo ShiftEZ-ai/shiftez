@@ -2,7 +2,7 @@ import {covered,uncover,onceUncovered} from './signin_cover.js';
 import {SIGNED_OUT,endRecovery,resuming,sayExpired,showLogin as showSignIn,signInFor,signingIn} from './sign_in.js';
 import {segment} from './segment.js';
 import {feedbackAhead,feedbackForm,feedbackPage,installFeedback,openFeedback,SHORTCUT as FEEDBACK_KEY} from './feedback_open.js';
-import {publishedPaper,notChecked,proofSaid,scheduleLook,rulesLook,workloadAnswer,answerLine,layoutOfView,samePrint,highlightFocus,placeLimit,scheduleEmpty,findsPerson,organisationSection,teamLayout,openSession,coverOf,sessionSummary,assignCandidate,inlineFill,removeAssignment,toggleHelp,helpOpen,closeWeekPanel,leaveWeekPanel,stopAsking,queueFill,plannerPanels,resolveQueue,startResolve,plannerSessions,scheduleNav,layered,calendarDays,dayTimeline,scheduleGrid,refreshPeople,bulkImpactDialog,canDropMoveTarget,dropWords,comparePanel,moveAssignmentDialog,scheduleView,mountRules,selectTicked,openRotaRules,openRotaRulesFor,hasPendingRulePanel,unpin,pin as pinRules,highlightRule,publishedSession,changesChip,markChanges,loadChanges,sessionChangesSignature,replaceNext,stagedCoverage,changedSessions,markDiff,openAmendment,viewSettings,fixListPage,fixPanelNodes,fixPills,fixGate,fixRow,fixLevel,reviewItemsOf,reviewedWithRota,outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,readyWords,scoreTile,tile as statTile,scoreChange as statChange,runFindings,runDid,relaxedApart,draftFindingsThen,borrowedNote,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,driftChangesAction,nothingApplied,applyNeedsReview,nothingAppliedWords,allocationQualityHeld,allocationQualityMessage,allocationQualityError,allocationReview,adjustForRotaDialog,solverReceipt,solverRationale,outsideGroupLine,placeShortages,otherDiagnostics,keptExisting,nothingWhy,fairShareStopWords,candidateReview,scoreReview,rankedTurnDetails,openReconciliationPanel,closureProposalPanel,checkIssues,checkSection,checkAge,draftConfigPanel,newPrivateDraft,shareDraft,designateDraft,rotaCoordinators,mergePanel,lifecycleItem,lifecycleItems,lifecycleOf,archivedLine,archivedRotas,restoreRota,exportDialog,buildPrintData,scoreCheckPage,issuesPage,reviewPanel,approvalDialog,staffingDialog,draftImpact,scorePill,scoreWhy,shownScore,scoreDelta,timesOfDay,ruleCataloguePage,readRuleCatalogue,relaxForPerson,promoteAdjustment,simplifyPanel,conversions,conversion,dutyStaffingReviews,allLimits,levelBadge,limitPill,numbersEl,numbersBlock,perWords,whoShort,whereShort,whoWhen,plainLines,exceptionList,exceptionsEditor,ruleDetails,quotaAmount,quotaPeriod,lineSessions,orderedLines,catalogueDiffNodes,retireConfirmation,restoreConfirmation,perPersonEditor,spreadFields,departmentSection,displaySection,sessionsSection,historyButton,brandingSection,autoscheduleSection,schedulingGroupsPage,aiProviderPage,integrationsPage,signInConfigPage,notificationPolicyPage,systemDeliveryPage,connectedAgentsPage,probeAdminAgentGrants,recentAgentCallsSection,tagsPage,rotationBoard,recurringSessions,timesOfDayPage,leaveAllowanceSettings,dateSetColumns,dateSetDates,entrySummary,importDateSet,copyDateSet,loadUpcoming,labelBody,routingPage,linkDialog,inviteDialog,onboardingPanel,accessPeopleEmptyState,orderSignInIdentities,signInStatusRank,signInCell,signInDetailsText,signInPersonText,staffImportSection,bulkEditorPage,protectedTimeRule,personProfilePanels,personSections,personTabs,profileSection,profileRow,peopleTimeline,configurationImpact,coverConfirmation,notifyPublishedImpact,openRulesWords,copyNumbers,availabilityFields,setRuleNumber,fairnessPage,insightsStack,nothingPublished,insightsPeriod,setInsightsMonth,workloadEmptyLine,exportDownloadRow,personalCalendarExportRow,wishesPanel,planningOf,requestsPage,timelineAvailable,healthStrip,changePasswordDialog,notificationsPanel,sheetStagedCount,forgetLastBatch,endStalePreview,resetFairness,restoreFairnessViews,restoreRulesViews,restoreRulesScroll,requestsWaiting,refreshRequests,readRulesAhead,accountPages,configCode,consentPages,insightsCode,peopleCode,plannerCode,requestsCode,rulesCode,eventsCode,closuresCode,emailCode,monitorCode} from './page_code.js';
+import {publishedPaper,notChecked,proofSaid,scheduleLook,rulesLook,workloadAnswer,answerLine,layoutOfView,samePrint,highlightFocus,placeLimit,scheduleEmpty,findsPerson,organisationSection,teamLayout,openSession,coverOf,sessionSummary,assignCandidate,inlineFill,removeAssignment,toggleHelp,helpOpen,closeWeekPanel,leaveWeekPanel,stopAsking,queueFill,plannerPanels,resolveQueue,startResolve,plannerSessions,scheduleNav,layered,calendarDays,dayTimeline,scheduleGrid,refreshPeople,bulkImpactDialog,canDropMoveTarget,dropWords,comparePanel,moveAssignmentDialog,scheduleView,mountRules,selectTicked,openRotaRules,openRotaRulesFor,hasPendingRulePanel,unpin,pin as pinRules,highlightRule,publishedSession,supervisorFields,changesChip,markChanges,loadChanges,sessionChangesSignature,replaceNext,stagedCoverage,changedSessions,markDiff,openAmendment,viewSettings,fixListPage,fixPanelNodes,fixPills,fixGate,fixRow,fixLevel,reviewItemsOf,reviewedWithRota,outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,readyWords,scoreTile,tile as statTile,scoreChange as statChange,runFindings,runDid,relaxedApart,draftFindingsThen,borrowedNote,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,driftChangesAction,nothingApplied,applyNeedsReview,nothingAppliedWords,allocationQualityHeld,allocationQualityMessage,allocationQualityError,allocationReview,adjustForRotaDialog,solverReceipt,solverRationale,outsideGroupLine,placeShortages,otherDiagnostics,keptExisting,nothingWhy,fairShareStopWords,candidateReview,scoreReview,rankedTurnDetails,openReconciliationPanel,closureProposalPanel,checkIssues,checkSection,checkAge,draftConfigPanel,newPrivateDraft,shareDraft,designateDraft,rotaCoordinators,mergePanel,lifecycleItem,lifecycleItems,lifecycleOf,archivedLine,archivedRotas,restoreRota,exportDialog,buildPrintData,scoreCheckPage,issuesPage,reviewPanel,approvalDialog,staffingDialog,draftImpact,scorePill,scoreWhy,shownScore,scoreDelta,timesOfDay,ruleCataloguePage,readRuleCatalogue,relaxForPerson,promoteAdjustment,simplifyPanel,conversions,conversion,dutyStaffingReviews,allLimits,levelBadge,limitPill,numbersEl,numbersBlock,perWords,whoShort,whereShort,whoWhen,plainLines,exceptionList,exceptionsEditor,ruleDetails,quotaAmount,quotaPeriod,lineSessions,orderedLines,catalogueDiffNodes,retireConfirmation,restoreConfirmation,perPersonEditor,spreadFields,departmentSection,displaySection,sessionsSection,historyButton,brandingSection,autoscheduleSection,schedulingGroupsPage,aiProviderPage,integrationsPage,signInConfigPage,notificationPolicyPage,systemDeliveryPage,connectedAgentsPage,probeAdminAgentGrants,recentAgentCallsSection,tagsPage,rotationBoard,recurringSessions,timesOfDayPage,leaveAllowanceSettings,dateSetColumns,dateSetDates,entrySummary,importDateSet,copyDateSet,loadUpcoming,labelBody,routingPage,linkDialog,inviteDialog,onboardingPanel,accessPeopleEmptyState,orderSignInIdentities,signInStatusRank,signInCell,signInDetailsText,signInPersonText,staffImportSection,bulkEditorPage,protectedTimeRule,personProfilePanels,personSections,personTabs,profileSection,profileRow,peopleTimeline,configurationImpact,coverConfirmation,notifyPublishedImpact,openRulesWords,copyNumbers,availabilityFields,setRuleNumber,fairnessPage,insightsStack,nothingPublished,insightsPeriod,setInsightsMonth,workloadEmptyLine,exportDownloadRow,personalCalendarExportRow,wishesPanel,planningOf,requestsPage,timelineAvailable,healthStrip,changePasswordDialog,notificationsPanel,sheetStagedCount,forgetLastBatch,endStalePreview,resetFairness,restoreFairnessViews,restoreRulesViews,restoreRulesScroll,requestsWaiting,refreshRequests,readRulesAhead,accountPages,configCode,consentPages,insightsCode,peopleCode,plannerCode,requestsCode,rulesCode,eventsCode,closuresCode,emailCode,monitorCode,archivedHolds,archivedTaken,restoreRefused,saidWithRestore} from './page_code.js';
 import {calendarProtectionPanel,catalogueForm,workspaceForm,draftContextForm,shiftForm,relationshipForm,programmeEligibilityForm,policyForm,exceptionForm,availabilityForm,runBulk,openChange,openStaged,ruleReview,forms,bulkChanges,provideSheet,announcementReceipts,emailPanel} from './openers.js';
 import {preload,warm} from './lazy.js';
 import {RANKED_OFF,RANKED_TURNS} from './balance_goal.js';
@@ -15,7 +15,7 @@ import {forgetActiveChoices} from './rule_check_api.js';
 import {recordError} from './feedback_context.js';
 import {homePage,homeReads,patchHome,homeStays,holdPlace,restoreHomeSubscription,seeNotices,dutyButtons,reviewAttention,type HomeData,type HomeSubscription} from './home.js';
 import type {DutyCalendar} from './agenda.js';
-import {openAbsenceReplacement,slot as sessionSlot} from './published_changes_api.js';
+import {openAbsenceReplacement,supervisorQuestions,slot as sessionSlot} from './published_changes_api.js';
 import {endRotaVisit} from './rota_visit.js';
 import {quotaPanel,quotaUnits,type QuotaRow} from './quotas.js';
 import {sendOnceMore} from './duty_now.js';
@@ -992,6 +992,8 @@ const paths:Record<string,{title:string;/** Help that changes what someone does 
   inbox:{title:TERMS.inbox,holds:()=>[],roles:[],phone:()=>true,live:['inbox']},
   // Everyone's own reports (feedback.ts); Developers triage all of them in System › Feedback.
   feedback:{title:'My feedback',holds:()=>[],roles:[],phone:()=>true,live:['feedback']},
+  // Release notes for everyone; an administrator's optional features and the Developer's rollouts (releases.ts).
+  releases:{title:'What’s new',holds:()=>[],roles:[],phone:()=>true,live:[]},
 });
 const permits=(...keys:string[])=>Boolean(me&&keys.some(key=>hasAccess(me!.roles,key)));
 const canBrowsePublishedDuties=()=>!!me?.person_id&&permits(CAPABILITY.STAFF)&&!may('schedule.read_team')&&!sourcePublication;
@@ -1325,6 +1327,7 @@ function accountMenu(anchor:HTMLElement){
         // Feedback: captured before the menu's own page state changes (the menu closes first).
         menuItem('Send feedback','message',()=>{close();openFeedback();},{},phoneQuery.matches?'':FEEDBACK_KEY),
         menuItem('My feedback','inbox',()=>{close();navigate('feedback');}),
+        menuItem('What’s new','sparkle',()=>{close();navigate('releases');}),
         menuItem(`About ${brand().app_name}`,'help',()=>{close();aboutDialog();}),
         me!.account?menuItem('Change password','lock',()=>{close();changePasswordDialog(me!.account!.username);}):null,
         el('hr',{class:'menu-sep'}),
@@ -1521,6 +1524,7 @@ function commandItems(rotas:Row[]=[],people:Row[]=holdsLists(catalogues)?rows('p
   // Ctrl K closes before this runs, so the picture shows the page, not the menu.
   items.push({group:'Actions',label:'Send feedback',hint:phoneQuery.matches?'':FEEDBACK_KEY,icon:'message',keywords:'report problem bug suggestion idea question confusing help',run:()=>openFeedback()});
   items.push({group:'Pages',label:'My feedback',hint:'Account',icon:'inbox',keywords:'feedback reports sent',run:()=>navigate('feedback')});
+  items.push({group:'Pages',label:'What’s new',hint:'Account',icon:'sparkle',keywords:'releases release notes changelog version features rollout',run:()=>navigate('releases')});
   items.push({group:'Actions',label:'Sign out',icon:'logout',run:()=>void signOut()});
   // Names are not identifiers: duplicates and shortened labels still open the exact permitted record.
   for(const p of inPalette('people')?people:[])items.push({group:'People',label:fullNameOf(p),hint:[holdsLists(catalogues)?shortCode(p):'',p.display_title||p.title||'',sectionLabel(p)].filter(Boolean).join(' · '),icon:'people',keywords:[holdsLists(catalogues)?shortCode(p):'',p.display_name||'',...(p.aliases||[]),p.title||'',p.directory_section||'',...((p.tags||[]) as string[])].join(' '),run:()=>navigate(routeHash('people',[],new URLSearchParams({open:p.id})))});
@@ -1936,7 +1940,7 @@ window.addEventListener('rota-conflict',e=>{const d=(e as CustomEvent).detail;if
 // api.ts ownErrors) or a refused rota decision says what happened (current, settledWords). Its advice fits the code.
 window.addEventListener('rota-conflict',e=>{const d=(e as CustomEvent).detail||{};
   if(d.kind==='calendar_feed.settings'||d.current||d.owned||d.code==='STALE_INPUTS'&&(autoChecking||!ROTA_DECISIONS.has(d.kind)))return;
-  if(d.code==='STALE_INPUTS'){notify('Rules, people or availability changed since this rota was checked, so it cannot go ahead as it is. It needs to be checked again (a coordinator reopens and resubmits it).','error');return;}
+  if(d.code==='STALE_INPUTS'){notify(d.said||'Rules, people or availability changed since this rota was checked, so it cannot go ahead as it is. It needs to be checked again (a coordinator reopens and resubmits it).','error');return;}
   // An Assign is bound to the fingerprint its candidates were checked under (PERF async fill-options): its stale is theirs.
   if(d.code==='STALE_PREVIEW'&&d.kind==='shift.update'){notify('Who can work this session changed since it was checked, so nothing was assigned. Check who can work it again.','error');return;}
   if(d.code==='STALE_PREVIEW'){notify('The impact preview is out of date, so nothing was saved. Refresh the preview, then apply it again.','error');return;}
@@ -2474,7 +2478,7 @@ async function loadCatalogues(full=false,leave=leaveTypesRead()){
  *  never empty. */
 const hydrated=()=>'policies' in ((catalogues._versions||{}) as object);
 const cataloguesCurrent=()=>hydrated()&&catalogueClean>=catalogueDirty;
-const needsDeferredCatalogues=()=>!['home','inbox','feedback'].includes(view)||routeParts.includes('related');
+const needsDeferredCatalogues=()=>!['home','inbox','feedback','releases'].includes(view)||routeParts.includes('related');
 /** While a popover, dialog or active edit holds live updates, an in-place Schedule redraw of the loaded rota keeps its
  *  already-hydrated catalogues until the held update applies or the user navigates elsewhere. */
 const keepHeldCatalogues=(inPlaceSchedule:boolean)=>inPlaceSchedule&&hydrated()&&readerBusy();
@@ -3065,6 +3069,7 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
     console:t=>pageTabs(t,{organisations:async t=>(await import('./platform_organisations.js')).platformOrganisationsPage(t,{zone:zone(),refresh:()=>refresh()})}),
     inbox:inboxPage,
     feedback:t=>feedbackPage(t,{mine:true,query:routeQuery,triage:false,github:false}),
+    releases:async t=>(await import('./releases.js')).releasesPage(t,{me:me!,zone:zone(),editing:!phoneQuery.matches,readsFeatures:may('feature_flags.read'),refresh}),
   };
   // "Show their…" child lists: #<list>/related/<child> (bulk_children.ts).
   const related=routeParts.indexOf('related');
@@ -5338,7 +5343,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     const act=(label:string,glyph:IconName,run:()=>void)=>menuItem(label,glyph,()=>{close();run();},{role:'button'});
     const foot=el('div',{class:'popover-foot','data-drafts':''},
       // maintenance: a private copy of the rota shown, opened at once (no dialog).
-      w&&w.id===workspaceId&&!w.archived_at&&permits(CAPABILITY.COORDINATOR)?menuItem('New private draft','fork',()=>{close();void newPrivateDraft(w,drafts.filter(x=>x.purpose==='sandbox'&&x.owner_identity_id===me!.identity_id)).then(x=>chooseDraft(String(x.id),x),reportError);},{role:'button'},'Copy of '+w.name):null,
+      w&&w.id===workspaceId&&!w.archived_at&&permits(CAPABILITY.COORDINATOR)?menuItem('New private draft','fork',()=>{close();void newPrivateDraft(w,drafts.filter(x=>x.purpose==='sandbox'&&x.owner_identity_id===me!.identity_id)).then(x=>chooseDraft(String(x.id),x),e=>{if(!saidWithRestore(e))reportError(e);});},{role:'button'},'Copy of '+w.name):null,
       permits(CAPABILITY.COORDINATOR)?act('New rota','plus',()=>workspaceForm(ctx(),undefined,w?undefined:inView())):null,
       permits(CAPABILITY.COORDINATOR)?act('Archived rotas','history',()=>void archivedRotas(me!.identity_id,restoredRota).catch(reportError)):null,
       permits(CAPABILITY.COORDINATOR)&&scoreCheckOn()?act(scoreCheckTitle(),'upload',openScoreCheck):null,
@@ -5517,11 +5522,12 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     const waiting=['checking','provisional','waiting'].includes(kind)||kind!=='stalled'&&!cancelled&&!unfinished&&owned;
     const checkHold=reading||!draft||fresh&&!pending?'':waiting?checkWait(since):results?CHECK_RESULTS_WAIT:CHECK_INCOMPLETE;
     if(checkHold){for(const b of workflow.querySelectorAll<HTMLElement>('[data-step]')){b.dataset.stepTip=b.dataset.tip||'';addStepHold(b,'checking',{why:checkHold,shown:true,checkSince:waiting?since:0});}}
-    // Overlaps: an undecided published rota on its days, or competing drafts. Both open the same overlap panel.
+    // Overlaps: an archived published rota that keeps its days (nothing goes on until it is restored), an undecided
+    // published rota on them, or competing drafts. All open the same overlap panel.
     const overlap=w.overlap||named?.overlap||work.find(r=>r.id===w.id)?.overlap;
-    const conflicts=overlap?.publications?.length||0,competing=overlap?.drafts?.length||0;
-    if((conflicts||competing)&&rotaHealth){const b=el('button',{type:'button',class:'health-pill warn','aria-haspopup':'dialog','aria-label':conflicts?`${plural(conflicts,'overlap')} with a published rota`:`${plural(competing,'other draft')} for these days`,'data-ctip':conflicts?'Overlaps a published rota · choose how it fits':'Other drafts cover these days · compare'},
-      el('span',{class:'sd-dot warn both','aria-hidden':'true'}),el('span',{class:'num'},String(conflicts||competing)),el('span',{class:'label'},conflicts?' overlap':' other draft'+(competing>1?'s':'')));
+    const conflicts=overlap?.publications?.length||0,competing=overlap?.drafts?.length||0,archivedHere=overlap?.archived?.length||0;
+    if((archivedHere||conflicts||competing)&&rotaHealth){const b=el('button',{type:'button',class:'health-pill warn','aria-haspopup':'dialog','aria-label':archivedHere?`${plural(archivedHere,'archived rota')} on these days`:conflicts?`${plural(conflicts,'overlap')} with a published rota`:`${plural(competing,'other draft')} for these days`,'data-ctip':archivedHere?'An archived rota keeps these days · restore it first':conflicts?'Overlaps a published rota · choose how it fits':'Other drafts cover these days · compare'},
+      el('span',{class:'sd-dot warn both','aria-hidden':'true'}),el('span',{class:'num'},String(archivedHere||conflicts||competing)),el('span',{class:'label'},archivedHere?' archived rota'+(archivedHere>1?'s':''):conflicts?' overlap':' other draft'+(competing>1?'s':'')));
       footerAct(hold(b),'overlap',withDraft(overlapDialog));
       // Siblings in the non-interactive health group, never inside the Check button (AO-002: no nested control, no bubbled check).
       if(!rotaHealth.classList.contains('health-pills'))rotaHealth=el('div',{class:'health-pills',role:'group','aria-label':'Rota health'},rotaHealth);
@@ -6892,8 +6898,9 @@ function printSheet(){
   void publishedInView().then(current=>showDialog('Print sheet','',(body,close)=>{
     body.classList.add('form-grid');
     if(!current.length){body.append(el('div',{class:'span-2'},empty('Nothing published yet','Once a rota is approved and published, its print sheet is made here.',null,'printer')));return;}
-    const around=current.find(p=>p.starts_on<=planDay&&planDay<(p.effective_until||p.ends_on))||current[0];
-    const pub=select('Published rota',current.map(p=>({value:p.id,label:`${p.name} · ${formatDate(p.starts_on,zone())} – ${formatDate(lastIncludedDate(p.ends_on),zone())}`})),around.id);
+    const covers=(p:Row)=>p.starts_on<=planDay&&planDay<(p.effective_until||p.ends_on);
+    const around=current.find(p=>covers(p)&&!p.archived)||current.find(covers)||current.find(p=>!p.archived)||current[0];
+    const pub=select('Published rota',current.map(p=>({value:p.id,label:`${p.name}${p.archived?' · Archived':''} · ${formatDate(p.starts_on,zone())} – ${formatDate(lastIncludedDate(p.ends_on),zone())}`})),around.id);
     pub.wrap.classList.add('span-2');
     const layout=select('Print period',[{value:'day',label:'Day'},{value:'week',label:'Week'},{value:'month',label:'Month'}],'week');
     const on=field('Print date','date',planDay,{required:true});
@@ -6947,8 +6954,8 @@ async function publishedVersions(){
       const meta=item.contextLabel?`${periodText} · ${item.contextLabel}`:periodText;
       const b=el('button',{type:'button',class:'menu-item pub-version-item','data-publication-id':p.id,'data-rota-group':item.groupId,'data-period-match':item.match},
         el('span',{class:'issue-text'},el('strong',{},`${item.rotaName} · version ${p.sequence}`),el('small',{},meta)),
-        badge(publishedVersionState(p)==='archived'?'Archived':item.badgeLabel,item.badgeTone,'pub-version-badge'));
-      b.addEventListener('click',()=>{close();planDay=String(p.starts_on);switchView('month');sourcePublication=p.current&&!p.archived?'':p.id;workspaceId='';draftNone=true;void renderPage();});
+        badge(item.badgeLabel,item.badgeTone,'pub-version-badge'));
+      b.addEventListener('click',()=>{close();planDay=String(p.starts_on);switchView('month');sourcePublication=item.currentForRota?'':p.id;workspaceId='';draftNone=true;void renderPage();});
       // A version that replaced another says what it changed, day by day (SR-35), without the audit log.
       const what=p.supersedes_id?el('button',{type:'button',class:'menu-item menu-sub'},icon('history'),el('span',{},`What changed in version ${p.sequence}`)):null;
       what?.addEventListener('click',()=>{void publicationChanges(p).catch(reportError);});  // opens within: Back to the list
@@ -6967,7 +6974,8 @@ async function overlapDialog(data:WorkspaceData){
   const w=data.workspace,o=await rotaOverlaps(w.id);
   const editable=w.status==='draft'&&!w.archived_at&&permits(CAPABILITY.COORDINATOR);
   const range=(from:string,to:string)=>[formatDate(from,zone()),'– '+formatDate(lastIncludedDate(to),zone())];
-  const shown=formDialog(o.conflict?'These days already have a published rota':'Other drafts cover these days',`${w.name} · ${range(w.starts_on,w.ends_on).join(' ')}`,form=>{
+  const shown=formDialog(o.archived?.length?'An archived rota keeps these days':o.conflict?'These days already have a published rota':'Other drafts cover these days',`${w.name} · ${range(w.starts_on,w.ends_on).join(' ')}`,form=>{
+    if(o.archived?.length)form.append(archivedHolds(o.archived,()=>{const at=form.closest('dialog');if(at)closeDialog(at);return refresh();}));
     const choice=o.conflict&&editable?overlapChoice(o,zone(),()=>{relabel(submit,choice!.verb('Use these dates'));}):null;
     if(choice)form.append(choice.root);else if(o.conflict)form.append(note('A coordinator chooses how this draft fits before it is published.','info'));
     for(const d of o.drafts){const b=button('Compare',()=>{const at=form.closest('dialog');if(at)closeDialog(at);compareId=d.id;layerMode='side';void redraw();},'secondary small');
@@ -7051,6 +7059,11 @@ function rotaReviewSummary(form:HTMLElement,data:WorkspaceData,{o,fix,now}:Await
     item('Places filled',s.places_total?`${s.places_filled} of ${s.places_total}`:'None to fill',s.places_filled<s.places_total?'warn':''),
     // SW-21 (A5): the Fix list's could-improve count and, once nothing must be fixed (A7), the score, from the same summary.
     s.could?item('Could improve',String(s.could)):'',s.score!=null&&!s.must?item('Score',String(s.score)):''));  // SW3-A-25: the server's one-decimal score, as the footer
+  // An archived published rota keeps some of these days: the step waits for its Restore, which is offered here.
+  const kept=o.archived?.length?archivedHolds(o.archived,()=>{close();return refresh();}):null;
+  if(kept){kept.id=`archived-days-${w.id}`;form.append(kept);}
+  // Said before the press: what an archived rota loses for good when this one is published.
+  if(o.takes?.length)form.append(...archivedTaken(o.takes));
   // Then what was submitted and which rules changed since (submittedFacts).
   form.append(...notices(false),
     ...submittedFacts(now?.rule_changes!==undefined?{...data,rule_changes:now.rule_changes}:data,mode!=='submit',fix),...closedSessionReview(data,o.starts_on,o.ends_on));
@@ -7066,7 +7079,7 @@ function rotaReviewSummary(form:HTMLElement,data:WorkspaceData,{o,fix,now}:Await
   }
   if(prerequisite)form.append(el('div',{class:'span-2 issues-cta'},note(prerequisite.message,'warning'),formButton('Add session',()=>{close();shiftForm(ctx(),data);},'secondary small')));
   if(replaced)form.append(note(`Replaces ${replaced.name} from ${formatDate(w.starts_on,zone())}. ${replaced.name} stays in force until then.`,'info'));
-  const state={ack:false,close,blocked:()=>!!prerequisite||mode!=='publish'&&mode!=='approve'&&must.length>0&&!state.ack,
+  const state={ack:false,close,blocked:()=>!!prerequisite||!!kept||mode!=='publish'&&mode!=='approve'&&must.length>0&&!state.ack,
     payload:():Record<string,unknown>=>({}),gaps:0,label:()=>''};
   // Approving: every rota adjustment and every gap the coordinator acknowledged, each with its justification; the
   // approver approves them with the rota, or rejects single items, which returns the rota to its coordinator (maintenance).
@@ -7078,7 +7091,9 @@ function rotaReviewSummary(form:HTMLElement,data:WorkspaceData,{o,fix,now}:Await
       const undecided=!!review.total&&!review.decisions();
       // L11: a disabled primary says why (its description): every item needs a decision, a reject its reason.
       count.replaceChildren(review.total?factLine([!undecided?'':review.decided()<review.total?'Decide each item to approve':'A reject needs its reason',`${review.decided()} of ${review.total} decided`,rejected?`${rejected} rejected`:'']):'');
-      if(b){b.textContent=state.label();b.disabled=undecided;if(undecided)b.setAttribute('aria-describedby',count.id);else b.removeAttribute('aria-describedby');}
+      // Rejecting an item returns the rota, which needs no free days.
+      const waits=undecided?count.id:kept&&!rejected?kept.id:'';
+      if(b){b.textContent=state.label();b.disabled=!!waits;if(waits)b.setAttribute('aria-describedby',waits);else b.removeAttribute('aria-describedby');}
       if(!count.isConnected)dialog()?.querySelector('.form-footer')?.prepend(count);};
     const review=reviewedWithRota(items,fix.causes,reviewHooks,{decide:true,changed:sync,groups});
     // maintenance: the rules that bind groups together hold (or not), said once before the sections.
@@ -7230,7 +7245,7 @@ async function publishDialog(data:WorkspaceData,opt:{gaps?:boolean}={},resumed?:
     const label=()=>review.ack?`Submit with ${plural(review.gaps,'gap')}`:approved?'Publish':'Submit for review';
     const review=rotaReviewSummary(form,data,read,approved?'publish':'submit',{...opt,changed:()=>{const s=submit();s.disabled=review.blocked();relabel(s,label());if(review.ack&&!s.dataset.armedGaps){s.dataset.armedGaps='1';armed(s,'Confirm submit with gaps?');}}});
     // Things changed since you started: a published rota now overlaps (e.g. it was amended), or other drafts cover these days.
-    const choice=o.conflict?overlapChoice(o,zone(),()=>relabel(submit(),choice!.verb(approved?'Publish':'Submit'))):null;
+    const choice=o.conflict&&!o.archived?.length?overlapChoice(o,zone(),()=>relabel(submit(),choice!.verb(approved?'Publish':'Submit'))):null;
     const competing=o.drafts.map(d=>({d,discard:approved&&permits(CAPABILITY.COORDINATOR)&&d.status==='draft'?check(`Discard ${d.name} after publishing`,false):null}));
     if(choice||competing.length){const box=el('fieldset',{class:'form-section span-2'},el('legend',{},'Changed since you started'));
       if(choice){box.append(choice.root);for(const n of choice.root.querySelectorAll<HTMLInputElement>('input'))n.dataset.answer='fit:'+(n.type==='radio'?n.value:'date');}
@@ -7242,7 +7257,7 @@ async function publishDialog(data:WorkspaceData,opt:{gaps?:boolean}={},resumed?:
     form.append(reason.wrap);
     const submit=()=>form.closest('dialog')?.querySelector<HTMLButtonElement>('button[type=submit]')||el('button');
     // SW-12: the long save says what it does and, past 3 s, for how long (loading.ts busy).
-    queueMicrotask(()=>{const s=submit();if(choice)relabel(s,choice.verb(approved?'Publish':'Submit'));s.dataset.busy=approved?'Publishing…':'Submitting…';s.disabled=review.blocked();if(approved)armed(s,'Confirm publish?');});
+    queueMicrotask(()=>{const s=submit();if(choice)relabel(s,choice.verb(approved?'Publish':'Submit'));s.dataset.busy=approved?'Publishing…':'Submitting…';s.disabled=review.blocked();if(o.archived?.length)s.setAttribute('aria-describedby',`archived-days-${w.id}`);if(approved)armed(s,'Confirm publish?');});
     return async()=>{
       const blocked=stepSaveBlock(String(w.id));
       if(blocked)throw new ApiError(blocked.kind==='unconfirmed'?'SAVE_UNCONFIRMED':'SAVE_IN_PROGRESS',blocked.words,0);
@@ -7265,6 +7280,7 @@ async function publishDialog(data:WorkspaceData,opt:{gaps?:boolean}={},resumed?:
     if(!approved&&error instanceof ApiError&&error.code==='VALIDATION_FAILED'
       &&(error.details as {refresh_baseline?:boolean}|undefined)?.refresh_baseline)
       return button('Refresh',()=>{close();return refreshDraftBaseline(w,refresh).catch(reportError);},'secondary small');
+    return restoreRefused(error,()=>{close();return refresh();});
   });
 }
 
@@ -8653,10 +8669,15 @@ function swapDialog(data:WorkspaceData,firstId='',secondId=''){
     .sort((a,b)=>String(a.start).localeCompare(String(b.start))).flatMap(s=>s.participants.map(p=>({value:p.id,label:`${name('people',p.person_id)} · ${formatDay(s.start,zone())} · ${s.type_snapshot.name} ${formatTime(s.start,zone())}`,group:formatDay(s.start,zone())})));
   // OD-17: an optional note. The impact is worked out as soon as both sides are chosen (SI-23): one Save, no second step.
   formDialog('Exchange two assignments','',form=>{
-    const a=select('First assignment',options(false),firstId),b=select('Second assignment',options(true),secondId),reason=routineNote();form.append(a.wrap,b.wrap);
+    const a=select('First assignment',options(false),firstId),b=select('Second assignment',options(true),secondId),reason=routineNote(),supervised=el('div',{class:'span-2'});form.append(a.wrap,b.wrap,supervised);
+    // Where several people may supervise a trainee who comes, the check asks who does; another exchange asks anew.
+    let supervisors:ReturnType<typeof supervisorFields>|undefined;
+    for(const side of [a,b])side.input.addEventListener('change',()=>{supervisors=undefined;supervised.replaceChildren();});
+    form.addEventListener('impact-refused',e=>{const asked=supervisorQuestions((e as CustomEvent).detail);
+      if(asked.length){supervisors=supervisorFields(asked,id=>name('people',id));supervised.replaceChildren(...supervisors.nodes);}});
     // The picked name's date and time are in its label (H-03): one person can be on several sessions that week.
     const shiftOf=(id:string)=>data.shifts.find(s=>s.participants.some(p=>p.id===id))?.id;
-    const save=draftImpact(form,ctx(),()=>({kind:'draft.swap',expected_revision:data.workspace.revision,payload:{workspace_id:data.workspace.id,first_assignment_id:a.input.value,second_assignment_id:b.input.value,reason:routineReason(reason.input.value)}}),'quiet',
+    const save=draftImpact(form,ctx(),()=>({kind:'draft.swap',expected_revision:data.workspace.revision,payload:{workspace_id:data.workspace.id,first_assignment_id:a.input.value,second_assignment_id:b.input.value,reason:routineReason(reason.input.value),...(supervisors?{supervisors:supervisors.values()}:{})}}),'quiet',
       ()=>[shiftOf(a.input.value),shiftOf(b.input.value)].filter(Boolean) as string[]);
     form.append(reason.wrap);
     return async()=>{await save();notify('Both sides of the exchange were saved together.');};
@@ -11038,7 +11059,7 @@ async function publicationSource(target:HTMLElement|null,title:string,descriptio
   if(!publicationPinned||!ordered.some(p=>p.id===publicationId)){publicationId=ordered[0].id;publicationPinned=false;}
   // "<rota name> · 1–31 Oct 2026", with Superseded only when it is (I-15): one term, Version, in the tooltip.
   const month=(d:string)=>formatDate(d.slice(0,8)+'15').replace(/^\d+ /,'');
-  const source=select('Version',ordered.map(p=>({value:p.id,group:month(p.starts_on),label:`${p.name||'Version '+p.sequence} · ${spanLabel(p.starts_on+'T00:00:00Z',p.ends_on+'T00:00:00Z','UTC')}${p.current?'':' · Superseded'}`})),publicationId);
+  const source=select('Version',ordered.map(p=>({value:p.id,group:month(p.starts_on),label:`${p.name||'Version '+p.sequence} · ${spanLabel(p.starts_on+'T00:00:00Z',p.ends_on+'T00:00:00Z','UTC')}${p.archived?' · Archived':p.current?'':' · Superseded'}`})),publicationId);
   source.input.title='Published version';
   source.wrap.dataset.insightsScope='version';
   insightsScopeSelect=source.input;

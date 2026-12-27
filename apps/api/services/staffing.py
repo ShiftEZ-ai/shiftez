@@ -848,7 +848,8 @@ def exclusion_text(code):
 def reason_rows(findings):
     """Why people can't take a duty, for the picker and a refused save: every reason once, with its own code and words.
 
-    The validator's one eligibility finding becomes its causes, each once for a person on a session."""
+    The validator's one eligibility finding becomes its causes, each once for a person on a session. A double booking keeps
+    the validator's own words: they name the two duties."""
     from packages.domain.validation import remediation_type_for
     rows, said = [], set()
     for row in findings:
@@ -862,7 +863,7 @@ def reason_rows(findings):
         if not causes:
             code = row['code']
             rows.append({**row, 'message': s.FINDING_MESSAGES.get(code) or blocker_text(code)} if code in {
-                'UNAVAILABLE', 'EXTERNAL_ROTATION', 'TIME_OVERLAP', 'MAXIMUM_PARTICIPANTS'} else row)
+                'UNAVAILABLE', 'EXTERNAL_ROTATION', 'MAXIMUM_PARTICIPANTS'} else row)
     return rows
 
 
@@ -1842,8 +1843,8 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                    'rule_version': finding.get('rule_version'),
                    'remediation_type': finding.get('remediation_type') or remediation_type_for(
                        finding['code'], detail=finding.get('detail')),
-                   'message': finding['message'], 'detail': finding.get('detail'),
-                   'start': finding['start'], 'end': finding['end']}
+                   'message': blocker_text('TIME_OVERLAP') if finding['code'] == 'TIME_OVERLAP' else finding['message'],
+                   'detail': finding.get('detail'), 'start': finding['start'], 'end': finding['end']}
             # Keep session-only identity and bind displaced-person workload findings to their owner.
             subject = finding.get('person_id')
             if subject != pid or _quota_finding(finding) or _standalone_balance_finding(finding):

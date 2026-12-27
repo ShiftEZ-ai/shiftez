@@ -55,6 +55,13 @@ def test_the_panel_and_the_picker_say_the_same_reasons(client_modules):
         'Recorded leave or unavailability at this time.', 'Already working another duty at this time', 'Rest 11 h']
 
 
+def test_a_check_keeps_the_fact_its_own_words_name(client_modules):
+    """The list of people says it shortly; the panel and a refused change say which supervisor or limit is missing."""
+    limit = {'code': 'SUPERVISION_PAIRING', 'message': 'Name a supervisor to verify supervisor-specific limits'}
+    assert run(client_modules, "console.log(JSON.stringify([m.findingMessage(i),m.sayFinding(i)]));", limit) == [
+        limit['message'], 'This session has no named, qualified supervisor.']
+
+
 def test_overlapping_causes_keep_all_references_and_count_unique_findings(client_modules):
     groups = [{**GROUP, 'key': 'first', 'count': 2, 'finding_keys': ['a', 'b'], 'rule_ids': ['r1']},
               {**GROUP, 'key': 'second', 'count': 2, 'finding_keys': ['a', 'c'], 'rule_ids': ['r2']},

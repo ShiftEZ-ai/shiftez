@@ -18,18 +18,19 @@ import {jobStop,jobStopWords,offersReport,type StopKind} from './job_stops.js';
 const PLAIN:Readonly<Record<string,string>>=FINDING_MESSAGES;
 /** A finding code in the contract's plain words ('' when the contract has none). */
 export const plainCode=(code:unknown)=>PLAIN[String(code)]||'';
-/** A finding code in a person's words where the contract has none or its code alone says too little. */
+/** A finding code in short words, for the list of people and a refusal's one line. */
 export const FINDING_WORDS:Readonly<Record<string,string>>={SUPERVISOR_REQUIRED:'Needs a named supervisor on this duty before their supervision limit can be checked.',SUPERVISION_PAIRING:'This session has no named, qualified supervisor.',ATTACHMENT_PAIRING:'A trainee in this session isn’t paired with the supervisor they’re attached to.',TIME_OVERLAP:PLAIN.TIME_OVERLAP,UNAVAILABLE:'Recorded leave or unavailability at this time.'};
-/** What is wrong, in the same words wherever a finding is read: the list of people, a refused edit, the session panel.
+/** What is wrong, in the same words wherever a finding is read. Where the contract has no words, the check's own stay: they
+ *  say which supervisor or limit is missing.
  *  Two carry the server's own words: a closed day its calendar's reason and place, a session that is too long its length,
  *  the limit and the duty type that sets it. Someone who is not eligible reads each cause. */
 export function findingMessage(f:Finding):string{
   if(f.leave)return leaveText(f.leave);
   const own=f.code==='CALENDAR_CLOSED'&&f.display?.closed_days?.length||f.code==='DURATION_LIMIT',causes=f.code==='NOT_ELIGIBLE'&&f.detail?.qualification_failures;
-  return own&&String(f.message||'')||(causes||[f.code]).map(c=>FINDING_WORDS[String(c)]||plainCode(c)).filter(Boolean).join(' · ')||String(f.message||f.code||'');
+  return own&&String(f.message||'')||(causes||[f.code]).map(c=>c==='UNAVAILABLE'?FINDING_WORDS.UNAVAILABLE:plainCode(c)).filter(Boolean).join(' · ')||String(f.message||f.code||'');
 }
 /** One finding of someone who could take a place, in words. */
-export const sayFinding=(f:Row)=>findingMessage(f as Finding);
+export const sayFinding=(f:Row)=>!f.leave&&FINDING_WORDS[f.code]||findingMessage(f as Finding);
 export type ReasonLine={finding:Row;text:string};
 /** Every reason once, in the server's order; the same words of several rules or periods say how often. */
 const linesOf=new WeakMap<object,ReasonLine[]>();  // a list draws them again on every key: worked out once for each answer

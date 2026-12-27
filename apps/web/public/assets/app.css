@@ -7126,6 +7126,7 @@ tr.dt-changed>td,article.dt-changed{background:var(--ok-soft)}
 .asl-preview{display:grid;gap:var(--space-2);max-width:520px}
 .asl-preview-head{display:flex;align-items:center;justify-content:space-between;gap:var(--space-2)}
 .asl-preview-head strong{font-size:var(--text-sm)}
+.asl-preview-stage{min-height:240px}  /* the preview's room before its code has come (generation_options.ts) */
 .asl-preview-stage .people-grid{--days:5;grid-template-columns:110px repeat(var(--days),minmax(40px,1fr)) 0;min-width:0}
 @media (max-width:720px){.asl-bar{width:48px}.asl-stepbox{min-width:0}.asl-result{left:16px;right:16px;width:auto}}
 

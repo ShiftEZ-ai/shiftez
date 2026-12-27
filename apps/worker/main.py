@@ -4201,9 +4201,10 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         from apps.api.services.read_projection_warming import warm_one
         warm_one(engine, settings=settings)
     heartbeat(engine)
-    from . import email_delivery
+    from . import email_delivery, unsent
     from packages.contracts.schemas import EmailSettings
     started, dispatched, email_departments = time.monotonic(), 0, set()
+    unsent.put_back(engine, 'email')
     with transaction(engine) as db:
         pending = list(db.execute(select(m.Department.id, m.Department.email_settings).where(not_paused(m.Department.id),
             select(m.Outbox.id).where(m.Outbox.department_id == m.Department.id, m.Outbox.kind == 'email',

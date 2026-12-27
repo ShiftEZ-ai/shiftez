@@ -268,6 +268,24 @@ def test_an_overlapping_booking_counts_exactly_where_the_check_counts_it(schedul
     assert not any('COVERAGE_GAP' in codes(after, sid) for sid in (D0, D1))
 
 
+@pytest.mark.parametrize('overlap_first', [False, True], ids=['appears', 'goes'])
+def test_a_check_that_reuses_unchanged_duties_sees_an_overlap_come_and_go(overlap_first):
+    """P0 is kept during leave with a reason on D0. Only D1 is edited, yet D0 loses or regains its cover."""
+    alone = rota([(D0, P0, REASON)], cover=(1, 2), duties=2)
+    both = rota([(D0, P0, REASON), (D1, P0, REASON)], cover=(1, 2), duties=2)
+    for data in (alone, both):
+        times = {key: data['shifts'][0][key] for key in ('start', 'end')}
+        for row in [data['shifts'][1], *data['shifts'][1]['participants']]:
+            row.update(times)
+    before, after = (both, alone) if overlap_first else (alone, both)
+    assert ('COVERAGE_GAP' in codes(both), 'COVERAGE_GAP' in codes(alone)) == (True, False)
+    cache = {}
+    evaluate(before, session_cache=cache)
+    reused = evaluate({**before, 'shifts': [before['shifts'][0], after['shifts'][1]]}, session_cache=cache)
+    fresh = evaluate(copy.deepcopy(after))
+    assert [reused[key] for key in ('findings', 'coverage')] == [fresh[key] for key in ('findings', 'coverage')]
+
+
 # A proven shortage never stands where the kept rota is already a plan
 
 MORNING, AFTERNOON = ('08:00', '12:00'), ('12:00', '16:00')

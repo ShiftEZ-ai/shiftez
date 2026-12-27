@@ -166,7 +166,7 @@ def remembered(page):
     return kept and (json.loads(kept['account'])[2], {urlsplit(read).path for reads in kept['reads'].values() for read in reads})
 
 
-@pytest.mark.parametrize('address', ['home', 'configuration/billing', 'schedule'])
+@pytest.mark.parametrize('address', ['home', 'configuration/plan-and-billing', 'schedule'])
 def test_plan_and_billing_opens_alone_once_it_is_the_only_page_left(browser, live_server, h, address):
     """A window, a panel and what the browser remembers belong to the access before: none of them outlives it."""
     reader = Reader(browser, live_server, h, 'staff', 'billing')
@@ -188,7 +188,7 @@ def test_plan_and_billing_opens_alone_once_it_is_the_only_page_left(browser, liv
             expect(page.locator('.dock-panel.np-panel')).to_be_visible()
         reader.lose('staff')
         expect(page.locator('.topbar .bell')).to_have_count(0, timeout=RELOADED)
-        expect_loaded(page, 'configuration/billing')
+        expect_loaded(page, 'configuration/plan-and-billing')
         assert urlsplit(page.url).fragment == 'configuration/billing'
         expect(page.locator('.config-pane')).to_have_attribute('data-kind', 'billing')
         expect(page.locator('dialog[open], .dock-panel')).to_have_count(0)
@@ -198,7 +198,7 @@ def test_plan_and_billing_opens_alone_once_it_is_the_only_page_left(browser, liv
         assert roles == ['billing'] and paths <= ALLOWED, (roles, paths - ALLOWED)
         seen = asked(page)
         page.reload()
-        expect_loaded(page, 'configuration/billing')
+        expect_loaded(page, 'configuration/plan-and-billing')
         reads_settled(page)
         assert '/api/pulse' not in {path for _, path in seen}
     finally:

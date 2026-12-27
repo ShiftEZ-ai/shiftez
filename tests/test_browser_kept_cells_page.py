@@ -53,7 +53,9 @@ def assert_as_fresh(page, h, what):
             while process_one(h.app.state.engine):
                 pass
             seen.update(mine=page.evaluate(GRID), theirs=fresh.evaluate(GRID))
-            return bool(seen['mine']) and seen['mine'] == seen['theirs']
+            # Not while either still waits for the check: the two hear its answer a moment apart, and alike before it proves nothing.
+            waits = any(mark in line for grid in (seen['mine'], seen['theirs']) for line in grid or () for mark in ('being checked', 'wk-pending"'))
+            return bool(seen['mine']) and not waits and seen['mine'] == seen['theirs']
 
         def differ():
             lines = difflib.unified_diff(seen['theirs'] or [], seen['mine'] or [], 'loaded afresh', 'left open', lineterm='', n=0)

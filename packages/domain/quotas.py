@@ -129,6 +129,7 @@ def dated(policy, **window):
             'scope': bind_level_window(policy['definition']['scope'], rule['starts_on'], rule['ends_on'])},
             **({'_count_scope': bind_level_window(policy['_count_scope'], rule['starts_on'], rule['ends_on'])}
                if '_count_scope' in policy else {}),
+            **({'_window': (rule['starts_on'], rule['ends_on'])} if '_others' in policy or '_beside' in policy else {}),
             **{field: bind_level_window(policy[field], rule['starts_on'], rule['ends_on']) for field in ('_counted_scope', '_own_scope') if field in policy},
             **({'_read_as': (dated(policy['_read_as'][0], **window), policy['_read_as'][1])} if '_read_as' in policy else {})}
 

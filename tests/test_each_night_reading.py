@@ -63,9 +63,10 @@ def test_everyones_maximum_counts_the_same_nights_in_every_form(case, form):
 
 @pytest.mark.parametrize('form', FORMS)
 def test_an_own_line_without_a_strength_under_an_advice_leaves_the_night_to_everyone(form):
-    """A drawn set: the Tuesday nights of days 1 and 8 are in the own line, the second only until midnight. Everyone has it with those of days 13, 14 and 15."""
+    """A drawn set: the Tuesday nights of days 1 and 8 are in the own line, the second only until midnight. Everyone has it with those of
+    days 13, 14 and 15, the last of which makes everyone's number count all five."""
     policy = rule('a quota of the whole block', [(1, 1, MUST, None, None), (2, 2, ADVICE, 9, None), (3, 4, BLANK, None, 9)], weekdays=[0, 2, 3, 6])
     for line in policy['definition']['rule']['lines']:
         line['where'] = {'match': 'all', 'conditions': copy.deepcopy(FORMS[form])}
     found, *given = answers(policy, [1, 8, 13, 14, 15, 18])
-    assert found[(1, 4)] == 1 and given == [3, 3]  # the night of day 1, that of day 18 which no line counts, and one more
+    assert found == {(1, 5): 1} and given == [2, 2]  # that of day 18 which no line counts, and one more

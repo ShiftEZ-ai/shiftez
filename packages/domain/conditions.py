@@ -960,7 +960,14 @@ def _bucket_tree(text):
 
 def counting_views(data, policies):
     """Bind each counting bucket to the same condition evaluator; old rules retain their exact object and definition."""
-    out = []
+    out, beside = [], {}
+
+    def chosen(other, key, where):
+        if (id(other), key) not in beside:
+            definition, scope = other['definition'], other['definition']['scope']
+            beside[id(other), key] = ({**other, 'definition': {**definition, 'scope': {**scope, 'conditions': _with_choice(scope['conditions'], where)}}}
+                                      if _asks_a_strength(scope.get('conditions')) else other)
+        return beside[id(other), key]
     for policy in policies:
         data.get('_check_budget', lambda: None)()
         scope = policy['definition']['scope']
@@ -978,6 +985,8 @@ def counting_views(data, policies):
             counted = {field: without_level(bound, OVERRIDDEN) for field in ('_counted_scope', '_own_scope') if field in policy}
             if '_others' in policy:  # all work of the numbers beside it, of this clinic, place or duty type
                 counted['_counted_scope'] = bind(policy['_counted_scope'], _work_tree(tree))
+                if where:  # each with the strength it has in this choice
+                    counted['_others'] = [chosen(other, key, where[key]) for other in policy['_others']]
             out.append({**{field: value for field, value in policy.items() if field not in ('_read_as', '_hours_by')}, 'count_bucket': key, '_count_scope': scope,
                         **counted,
                         'definition': {**policy['definition'], 'scope': bound}})
@@ -1566,7 +1575,22 @@ def numbers_beside(data, policy, person):
                 rest.append(other)
         known[id(others)] = others, named, rest
     _, named, rest = known[id(others)]
-    return [*rest, *named.get(person, ())]
+    beside = [*rest, *named.get(person, ())]
+    if '_window' not in policy:
+        return beside
+    # A quota asks for a strength once in its window, that of the numbers beside it as well.
+    bound = cache.setdefault('numbers_in_window', {}) if cache is not None else {}
+    for other in beside:
+        if (id(other), policy['_window']) not in bound:
+            definition = other['definition']
+            bound[id(other), policy['_window']] = other, ({**other, 'definition': {**definition, 'scope': bind_level_window(definition['scope'], *policy['_window'])}}
+                                                          if _asks_a_strength(definition['scope'].get('conditions')) else other)
+    return [bound[id(other), policy['_window']][1] for other in beside]
+
+
+def _asks_a_strength(tree):
+    return any(_asks_a_strength(line) if 'conditions' in line else line['field'] in (INHERITED_LEVEL, OUTRANKED) and any('#' in v for v in absolute_values(line) or ())
+               for line in (tree or {}).get('conditions', ()))
 
 
 def both_readings(policies):

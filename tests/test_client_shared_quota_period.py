@@ -1,6 +1,6 @@
-"""A person's own line that begins or ends inside a counted period: two numbers of one rule hold in it. The person's own counts
-all the work of the period when they work on one of its days, everybody's only the other days. Every screen sets the count
-against a number that counts all of it, the broken one first, and never hides that everybody's number is broken.
+"""A person's own line that begins or ends inside a counted period: two numbers of one rule hold in it. The one that holds on the
+last day of work counts all the work of the period, one before it its own days. Every screen sets the count against a number
+that counts all of it, the broken one first, and never hides that the other number is broken.
 
 The rows are the check's own (packages/domain/quotas.py); the screens are the real compiled client in Node."""
 import json
@@ -55,14 +55,12 @@ def own_rule(metric, window, everyone, number, days, who=None):
 
 
 def expected(metric, everyone, number, days, shown):
-    """[the number the whole count stands against, over, another period], worked out from the days alone: the person's own number
-    counts all the work of a period in which they work on one of its days, everybody's only the days left. A broken number stands
-    before the others; one that counts a part of the work is no number for the whole count, only its warning is shown."""
-    spans = [(shown[0] if a is None else a, shown[-1] + 1 if b is None else b) for a, b in days]
-    own = {d for a, b in spans for d in range(a, b)}
-    rows = [(len(WORKED), number)] if own & set(WORKED) else []
-    if rest := set(WORKED) - own:
-        rows.append((len(rest), everyone))
+    """[the number the whole count stands against, over, another period], worked out from the days alone: the number of the last day
+    of work counts all of it, one before it its own days. A broken number stands before the others; one that counts a part of the
+    work is no number for the whole count, only its warning is shown."""
+    spans = [set(range(shown[0] if a is None else a, shown[-1] + 1 if b is None else b)) for a, b in days]
+    lines = [(span, number) for span in spans] + [(set(shown).difference(*spans), everyone)]
+    rows = [(len(WORKED if WORKED[-1] in held else held & set(WORKED)), amount) for held, amount in lines if held & set(WORKED)]
     broken = [row for row in rows if row[0] > row[1]]
     count, amount = max(broken or rows, key=lambda row: (row[0], -row[1]))
     return [amount * MEASURES[metric][1], bool(broken), False] if count == len(WORKED) else [None, True, False]
@@ -202,12 +200,23 @@ def test_the_schedule_people_and_bench_show_the_persons_own_number(client_module
         (['4 · 32 / 24 h', True], [['4', False], ['32 / 24 h', True]], ['32 / 24 h over their limit', True])]
 
 
+def beside(metric, everyone, own):
+    """An advice for one person never replaces everyone's must: two numbers for the same days."""
+    return [line('all', {'max': everyone}, **block(metric, 'week')), line('own', {'max': {'value': own, 'level': 'medium'}}, (None, None), named(P), **block(metric, 'week'))]
+
+
+def test_a_total_names_no_number_that_held_only_before(client_modules):
+    """Three duties a week until Thursday, of which two are worked, and two from then on, which count all four."""
+    lines = [line(name, {'max': number}, span, named(P), **block('duties', 'week')) for name, number, span in (('first', 3, (None, 3)), ('then', 2, (3, None)))]
+    [got] = screens(client_modules, [rule(*lines)])
+    assert (got['schedule'], got['tips'][1], got['bench'][2]) == (['4 / 2 · 32 h', True], 'Duties: 4 of 2 · over target', '4 / 2 duties · 32 h on these days · over their limit')
+
+
 def test_a_total_names_the_other_number_that_the_same_work_breaks(client_modules):
-    """Three duties a week until Thursday and two from then on: both count all four."""
+    """At most three duties a week for everyone, and the advice of two for one person beside it: both count all four."""
     got = []
     for metric, unit in (('duties', 1), ('scheduled_hours', 8)):
-        lines = [line(name, {'max': number * unit}, span, named(P), **block(metric, 'week')) for name, number, span in (('first', 3, (None, 3)), ('then', 2, (3, None)))]
-        got += screens(client_modules, [rule(*lines)])
+        got += screens(client_modules, [rule(*beside(metric, 3 * unit, 2 * unit))])
     assert [(x['schedule'], x['tips'], x['bench'][2]) for x in got] == [
         (['4 / 2 · 32 h', True], ['Duties: 4 of 2, also over 3 · over target · Hours: 32 h', 'Duties: 4 of 2, also over 3 · over target', ''],
          '4 / 2 duties, also over 3 · 32 h on these days · over their limit'),
@@ -256,9 +265,8 @@ def test_the_live_hours_of_a_run_keep_the_mark_and_name_no_number(client_modules
 
 @pytest.mark.parametrize('number,also', [(5, ''), (4, ', also over 32')])
 def test_the_live_hours_of_a_run_name_the_next_number_once_it_is_broken(client_modules, number, also):
-    """32 hours against the person's 16 until Wednesday and another number from then on; one more duty makes 40."""
-    lines = [line(name, {'max': 8 * n}, span, named(P), **block('scheduled_hours', 'week')) for name, n, span in (('first', 2, (None, 2)), ('then', number, (2, None)))]
-    given = case(rows_of([rule(*lines)]), 'scheduled_hours')
+    """32 hours against the advice of 16 for the person and everyone's number beside it; one more duty makes 40."""
+    given = case(rows_of([rule(*beside('scheduled_hours', 8 * number, 16))]), 'scheduled_hours')
     totals = json.dumps((client_modules / 'planner_totals.js').as_uri())
     got = node(client_modules, 'autoschedule_live.js', FAKE_DOM + TOTALS_DOM + f"""
       const v={json.dumps(given)},match=(await import({totals})).indexQuotas(v.rows,v.days,v.rota)(v.person,'hours');

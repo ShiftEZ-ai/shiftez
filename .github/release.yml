@@ -8,26 +8,45 @@ changelog:
       - dependabot[bot]
       - renovate[bot]
   categories:
-    - title: Security
+    - title: Security & Safety
       labels:
         - security
         - vulnerability
+        - kind:security
+        - kind:safety
+        - kind:privacy
     - title: Breaking & Upgrade Notes
       labels:
         - breaking
         - breaking-change
         - migration
         - upgrade
-    - title: Added
+    - title: Added & Improved
       labels:
         - feat
         - feature
         - enhancement
+        - kind:feature
+        - kind:enhancement
+        - kind:improvement
+        - kind:design
     - title: Fixed
       labels:
         - bug
         - fix
         - bugfix
+        - kind:bug
+        - kind:gap
+    - title: Performance
+      labels:
+        - kind:perf
+        - kind:performance
+        - kind:data
+    - title: Maintenance & CI
+      labels:
+        - kind:ci
+        - kind:test
+        - kind:docs
     - title: Other Changes
       labels:
         - "*"

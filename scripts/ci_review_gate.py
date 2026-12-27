@@ -63,6 +63,9 @@ CRITICAL_PATHS = (
 REVIEWERS = {"OWNER", "MEMBER", "COLLABORATOR"}
 WRITERS = {"admin", "maintain", "write"}
 LOGIN = re.compile(r"[a-z0-9][a-z0-9_-]*")
+ISSUE_REFERENCE = re.compile(r"(?i)\b(?:closes|fixes|resolves|refs)\s+#\d+\b")
+NO_ISSUE = re.compile(r"(?i)\bno issue:\s*\S+")
+BOT_AUTHORS = {"dependabot[bot]", "renovate[bot]", "github-actions[bot]"}
 # The verdict must be a line of its own, so prose that quotes one never counts.
 VERDICT = re.compile(r"(?m)^[^\S\n]*[*`]*VERDICT:[^\S\n]*GO[^\S\n]*\(?([0-9a-fA-F]{7,40})\)?[*`]*[^\S\n]*$")
 FILES_LIMIT = 3000  # GitHub lists no more files than this, so a longer change cannot be checked by path.
@@ -202,25 +205,46 @@ def check(environment):
 
     files = pages(f"{root}/pulls/{number}/files?per_page=100", token)
     issue, _ = request(f"{root}/issues/{number}", token)
+    if not isinstance(issue, dict) or not isinstance(issue.get("labels"), list):
+        raise GateError("GitHub returned malformed pull request metadata")
+    author = (issue.get("user") or {}).get("login")
+    metadata_missing = []
+    if author not in BOT_AUTHORS:
+        body = issue.get("body") or ""
+        if not (ISSUE_REFERENCE.search(body) or NO_ISSUE.search(body)):
+            metadata_missing.append("PR body must include `Closes #N`, `Fixes #N`, `Resolves #N`, `Refs #N`, or `No issue: <reason>`")
+        if not any(isinstance(label, dict) and isinstance(label.get("name"), str)
+                   and label["name"].startswith("kind:") and label["name"][len("kind:"):]
+                   for label in (issue.get("labels") or [])):
+            metadata_missing.append("PR labels must include a non-empty `kind:*` label")
+
     reasons = [f"`{name}`" for name in critical_files(files)]
-    if any(label["name"] == LABEL for label in issue["labels"]):
+    if any(label["name"] == LABEL for label in (issue.get("labels") or []) if isinstance(label, dict)):
         reasons.append(f"label `{LABEL}`")
     if len(files) >= FILES_LIMIT:
         reasons.append(f"{FILES_LIMIT} or more changed files, more than GitHub lists")
-    if not reasons:
+    if not reasons and not metadata_missing:
         return True, ["Routine PR — no critical review required"]
 
-    entries = (pages(f"{root}/issues/{number}/comments?per_page=100", token)
-               + pages(f"{root}/pulls/{number}/reviews?per_page=100", token))
-    refusal = reviewer_check(root, token, environment.get("CI_REVIEW_APPROVERS") or "")
-    verdict, ignored = find_verdict(entries, head_sha, refusal)
-    if verdict:
-        return True, [f"Critical review passed: {verdict[0]} approved {verdict[1]}"]
-    lines = [f"Waiting for independent cross-provider review: post VERDICT: GO ({head_sha[:7]}) on a line of its own",
-             "", "Review is required for:", *(f"- {reason}" for reason in reasons)]
-    if ignored:
-        lines += ["", "Verdicts that do not count:", *(f"- {reason}" for reason in ignored)]
-    return False, lines
+    lines = []
+    critical_passed = True
+    if metadata_missing:
+        lines += ["PR metadata is incomplete:", *(f"- {reason}" for reason in metadata_missing),
+                  "Fix the PR body and labels, then re-run `review-gate` (there is no need to re-run `ci.yml`)."]
+    if reasons:
+        entries = (pages(f"{root}/issues/{number}/comments?per_page=100", token)
+                   + pages(f"{root}/pulls/{number}/reviews?per_page=100", token))
+        refusal = reviewer_check(root, token, environment.get("CI_REVIEW_APPROVERS") or "")
+        verdict, ignored = find_verdict(entries, head_sha, refusal)
+        if verdict:
+            lines += [f"Critical review passed: {verdict[0]} approved {verdict[1]}"]
+        else:
+            critical_passed = False
+            lines += [f"Waiting for independent cross-provider review: post VERDICT: GO ({head_sha[:7]}) on a line of its own",
+                      "", "Review is required for:", *(f"- {reason}" for reason in reasons)]
+            if ignored:
+                lines += ["", "Verdicts that do not count:", *(f"- {reason}" for reason in ignored)]
+    return (not metadata_missing and critical_passed), lines
 
 
 def rerun_from_comment(environment):

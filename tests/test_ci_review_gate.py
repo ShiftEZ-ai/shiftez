@@ -39,7 +39,7 @@ def gate(monkeypatch, tmp_path, capsys):
     """Run the check on a synthetic pull request; returns its exit code, output, step summary and requests."""
     summary = tmp_path / "summary.md"
 
-    def run(files=(ROUTINE,), labels=(), comments=(), reviews=(), size=100, answer=None, permission=403, **environment):
+    def run(files=(ROUTINE,), labels=("kind:ci",), comments=(), reviews=(), size=100, answer=None, permission=403, **environment):
         rows = {"/pulls/42/files": [file if isinstance(file, dict) else {"filename": file} for file in files],
                 "/issues/42/comments": list(comments), "/pulls/42/reviews": list(reviews)}
         requests = []
@@ -52,7 +52,8 @@ def gate(monkeypatch, tmp_path, capsys):
             if answer and (replaced := answer(path)):
                 return replaced
             if path == "/issues/42":
-                return Answer({"labels": [{"name": name} for name in labels]})
+                return Answer({"user": {"login": "synthetic-author"}, "body": "Closes #1",
+                               "labels": [{"name": name} for name in labels]})
             if path.startswith("/collaborators/"):
                 if isinstance(permission, int):
                     raise HTTPError(API, permission, "Refused", Message(), None)
@@ -116,9 +117,56 @@ def test_a_change_longer_than_github_lists_is_critical(gate):
 def test_a_label_makes_a_routine_pull_request_wait_for_the_same_verdict(gate):
     code, output, *_ = gate(labels=["kind:ci", "needs-review"])
     assert code == 1 and "label `needs-review`" in output
-    assert gate(labels=["needs-review"], comments=[said(f"VERDICT: GO ({OLD[:7]})")])[0] == 1
-    assert gate(labels=["needs-review"], comments=[said(GO)])[0] == 0
+    assert gate(labels=["kind:ci", "needs-review"], comments=[said(f"VERDICT: GO ({OLD[:7]})")])[0] == 1
+    assert gate(labels=["kind:ci", "needs-review"], comments=[said(GO)])[0] == 0
     assert gate(labels=["kind:ci"])[0] == 0
+
+
+@pytest.mark.parametrize("body", ["Closes #123", "Fixes #1", "Resolves #2", "Refs #3", "No issue: trivial doc tweak"])
+def test_routine_pull_request_accepts_issue_reference_or_opt_out(gate, body):
+    def answer(path):
+        if path == "/issues/42":
+            return Answer({"user": {"login": "synthetic-author"}, "body": body, "labels": [{"name": "kind:docs"}]})
+    assert gate(answer=answer)[0] == 0
+
+
+@pytest.mark.parametrize("body", ["", "No issue:", "No issue:   "])
+def test_routine_pull_request_requires_issue_reference_or_reason(gate, body):
+    def answer(path):
+        if path == "/issues/42":
+            return Answer({"user": {"login": "synthetic-author"}, "body": body, "labels": [{"name": "kind:docs"}]})
+    code, output, *_ = gate(answer=answer)
+    assert code == 1 and "PR body must include" in output
+
+
+@pytest.mark.parametrize("labels", [[], ["kind:"]])
+def test_routine_pull_request_requires_non_empty_kind_label(gate, labels):
+    code, output, *_ = gate(labels=labels)
+    assert code == 1 and "PR labels must include" in output
+
+
+def test_missing_metadata_requirements_are_reported_together(gate):
+    code, output, *_ = gate(labels=[], answer=lambda path: Answer({"user": {"login": "synthetic-author"}, "body": "No issue:", "labels": []}) if path == "/issues/42" else None)
+    assert code == 1 and "PR body must include" in output and "PR labels must include" in output
+
+
+@pytest.mark.parametrize("login", ["dependabot[bot]", "renovate[bot]", "github-actions[bot]"])
+def test_automated_bot_authors_are_exempt_from_metadata(gate, login):
+    def answer(path):
+        if path == "/issues/42":
+            return Answer({"user": {"login": login}, "body": "", "labels": []})
+    assert gate(answer=answer)[0] == 0
+    assert gate(files=[CRITICAL], answer=answer, comments=[said(GO)])[0] == 0
+
+
+def test_critical_pull_request_with_verdict_still_requires_metadata(gate):
+    code, output, *_ = gate(files=[CRITICAL], labels=[], answer=lambda path: Answer({"user": {"login": "synthetic-author"}, "body": "", "labels": []}) if path == "/issues/42" else None, comments=[said(GO)])
+    assert code == 1 and "PR metadata is incomplete" in output and "Critical review passed" in output
+
+
+def test_critical_pull_request_reports_missing_verdict_and_metadata(gate):
+    code, output, *_ = gate(files=[CRITICAL], labels=[], answer=lambda path: Answer({"user": {"login": "synthetic-author"}, "body": "", "labels": []}) if path == "/issues/42" else None)
+    assert code == 1 and "PR metadata is incomplete" in output and "Waiting for independent" in output
 
 
 @pytest.mark.parametrize("where", ["comments", "reviews"])

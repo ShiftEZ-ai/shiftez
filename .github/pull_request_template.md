@@ -1,13 +1,19 @@
-## Summary
+Closes #N / Refs #N / No issue: <reason>
 
-<!-- Briefly describe what this pull request changes and why. -->
+## What
 
-## Changes
+<!-- Briefly describe what this pull request changes. -->
 
-- 
+## Why
 
-## Testing
+<!-- Explain why this change is needed. -->
+
+## Test
 
 <!-- List the commands and checks run to verify this change. -->
 - [ ] `npm run check`
 - [ ] Relevant `pytest` suite
+
+## Changelog
+
+<!-- Add a user-facing release note, or write `none`. -->

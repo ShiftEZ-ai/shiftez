@@ -42,7 +42,8 @@ export function paperView(start:ScheduleView,before:ScheduleView,after:ScheduleV
   return out;
 }
 export class PageView{
-  #page:PageState;readonly redraw:()=>void;#store:ViewStore<ScheduleView>;#read='';#shown='';#busy=false;#paper:{start:ScheduleView;read:ScheduleView;view:ScheduleView}|null=null;
+  // Busy until its first draw settles it: that draw waits for the view to open, and shows it.
+  #page:PageState;readonly redraw:()=>void;#store:ViewStore<ScheduleView>;#read='';#shown='';#busy=true;#paper:{start:ScheduleView;read:ScheduleView;view:ScheduleView}|null=null;
   constructor(store:ViewStore<ScheduleView>,page:PageState,redraw:()=>void){this.#store=store;this.#page=page;this.redraw=redraw;
     store.on(what=>{if(what==='view'&&!this.#busy)redraw();});}
   get store(){return this.#store;}
@@ -62,7 +63,7 @@ export class PageView{
    *  names a person, a clinic, a place, a duty type or a session; `reveal`: nothing else the view hides may hide it. */
   settle(first=false,address?:()=>void,link:{reveal:boolean}|null=null){
     const p=this.#paper;if(p){p.view=paperView(p.start,p.read,this.#now());return;}
-    if(first){this.#show(true);address?.();}
+    if(first){this.#busy=false;this.#show(true);address?.();}
     this.keep(!!link);
     if(link?.reveal)this.quietly(v=>{const {filter}=v;unhide(v);v.filter=filter;},true);
     // Two views may look the same: which of them is open is said also when nothing has to be drawn.

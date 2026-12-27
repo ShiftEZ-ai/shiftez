@@ -563,7 +563,7 @@ def test_previous_handover_checks_and_proposals_are_stale():
     assert application_recheckable({'input_manifest': {'components': {'toolchain': digest(current)}},
                                     'quota_policy_limit': 7}, {})
     for validator in ('manual-core-65', 'manual-core-66', 'manual-core-67', 'manual-core-68', 'manual-core-69', 'manual-core-70',
-                      'manual-core-71', 'manual-core-72', 'manual-core-73', 'manual-core-74', 'manual-core-90', 'manual-core-91', 'manual-core-92', 'manual-core-93', 'manual-core-94', 'manual-core-95', 'manual-core-96', 'manual-core-97', 'manual-core-98', 'manual-core-99'):
+                      'manual-core-71', 'manual-core-72', 'manual-core-73', 'manual-core-74', 'manual-core-90', 'manual-core-91', 'manual-core-92', 'manual-core-93', 'manual-core-94', 'manual-core-95', 'manual-core-96', 'manual-core-97', 'manual-core-98', 'manual-core-99', 'manual-core-100'):
         old = digest({**current, 'validator': validator})
         snapshot = {'input_manifest': {'components': {'toolchain': old}}, 'quota_policy_limit': 7}
         assert not application_recheckable(snapshot, {})
@@ -598,7 +598,7 @@ def test_pre_handover_validation_cannot_certify_an_unchanged_rota(h):
         token = workspace.validation['fingerprint']
         assert current_check(db, workspace, token)
         db.expunge(workspace)
-        for previous in ('manual-core-69', 'manual-core-70', 'manual-core-71', 'manual-core-72', 'manual-core-73', 'manual-core-74', 'manual-core-90', 'manual-core-91', 'manual-core-92', 'manual-core-93', 'manual-core-94', 'manual-core-95', 'manual-core-96', 'manual-core-97', 'manual-core-98', 'manual-core-99'):
+        for previous in ('manual-core-69', 'manual-core-70', 'manual-core-71', 'manual-core-72', 'manual-core-73', 'manual-core-74', 'manual-core-90', 'manual-core-91', 'manual-core-92', 'manual-core-93', 'manual-core-94', 'manual-core-95', 'manual-core-96', 'manual-core-97', 'manual-core-98', 'manual-core-99', 'manual-core-100'):
             workspace.validation = {**workspace.validation, 'engine_version': previous}
             assert not current_check(db, workspace, token)
 

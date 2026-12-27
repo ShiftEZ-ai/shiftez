@@ -651,13 +651,14 @@ def due_cover_checks(engine, now, limit):
             if organisation_faults.database_fault(exc):
                 raise
             return found
+        organisation_faults.passed(engine, 'cover alerts')
         if checks:
             found[organisation_id] = checks
             left -= len(checks)
             if left <= 0:
                 break
     _cover_look_ended.pop(engine, None)
-    organisation_faults.passed(engine, 'cover alerts')
+    organisation_faults.finished(engine, 'cover alerts')
     if not found:
         _cover_checked[engine] = minute
     return found
@@ -750,13 +751,16 @@ def dispatch_due(engine):
             departments |= (retry_write(bound, lambda db: dispatch_batch(db, limit, cover_checks=cover, reminders=remind))
                             if cover or remind else retry_write(bound, dispatch_batch))
         except Exception as exc:
-            if organisation_faults.failed(engine, 'notices', organisation_id, exc, 'notice_dispatch_failed'):
+            if organisation_faults.failed(engine, 'notices', organisation_id, exc, 'notice_dispatch_failed',
+                                          one_may_fill_the_disk=True):
                 if organisation_faults.database_fault(exc):
                     raise
                 return departments
+        else:
+            organisation_faults.passed(engine, 'notices')
         if time.monotonic() - started >= DISPATCH_SECONDS:
             break
-    organisation_faults.passed(engine, 'notices')
+    organisation_faults.finished(engine, 'notices')
     return departments
 
 
@@ -851,6 +855,8 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
             event.state, event.last_error = "available_in_app", None
             event.attempts += 1
         except Exception as exc:
+            if organisation_faults.everyones(exc):
+                raise  # it says nothing about this notice: no try is counted, and the whole batch is delivered again
             # No private payloads or raw exception messages enter operator-visible logs.
             event.attempts += 1
             event.state = "failed" if event.attempts >= 5 else "retry"
@@ -2639,11 +2645,13 @@ def ping_app_heartbeat(engine):
 
 
 def heartbeat(engine, *, deadline=None, record_worker=True, ping=True):
-    """Refresh the container keep-alive, and optionally record a job-worker heartbeat and tell the configured monitor."""
+    """Refresh the container keep-alive, and optionally record a job-worker heartbeat and tell the configured monitor.
+
+    None of them while the database refuses the worker's work for long: the app then shows the worker as not responding."""
     if not record_worker:
         _touch_alive_file()
         return
-    if time.monotonic() - _beat.get(engine, -60.0) < 10:
+    if time.monotonic() - _beat.get(engine, -60.0) < 10 or organisation_faults.lasting():
         return
     def write(db):
         H = m.WorkerHeartbeat
@@ -2659,7 +2667,7 @@ def heartbeat(engine, *, deadline=None, record_worker=True, ping=True):
         retry_write(engine, write, deadline=deadline, serialize=False)
         _beat[engine] = time.monotonic()
         _touch_alive_file()
-        if ping and not organisation_faults.lasting():
+        if ping:
             ping_app_heartbeat(engine)
     except Exception as exc:  # a missing heartbeat must never stop the work itself
         log.warning("worker_heartbeat_failed", extra={"error_code": type(exc).__name__})
@@ -3193,7 +3201,39 @@ def prepare_deferred_generation(engine, claim, settings, *, cancelled=lambda: Fa
         return True
 
 
+_invoices_issued = WeakKeyDictionary()
+
+
+def issue_invoices(engine):
+    """Issue the invoices of the paid periods that have started, hourly, one organisation in each transaction. A paused
+    organisation's wait until it is reactivated."""
+    from apps.api.services.invoices import issue_for
+    if time.monotonic() - _invoices_issued.get(engine, -3600.0) < 3600:
+        return 0
+    with transaction(engine) as db:
+        if db.scalar(select(m.InvoiceSettings.id)) is None:
+            return 0
+        organisations = list(db.scalars(select(m.Organisation.id).where(m.Organisation.paused_at.is_(None))
+                                        .order_by(m.Organisation.id)))
+    issued = 0
+    for organisation_id in organisations:
+        try:
+            issued += retry_write(organisation_engine(engine, organisation_id), lambda db, own=organisation_id: issue_for(db, own))
+        except Exception as exc:  # one organisation's fault never stops the others' invoices
+            if organisation_faults.database_fault(exc):
+                raise
+            log.warning("invoice_issue_failed", extra={"organisation_id": organisation_id, "error_code": type(exc).__name__})
+    _invoices_issued[engine] = time.monotonic()
+    return issued
+
+
 def housekeeping(engine, settings):
+    try:
+        issue_invoices(engine)
+    except DatabaseWriteDeferred:
+        raise
+    except Exception as exc:  # housekeeping must never stop the work itself
+        log.warning("invoice_pass_failed", extra={"error_code": type(exc).__name__})
     try:
         prune_security_state(engine, settings=settings)
     except DatabaseWriteDeferred:

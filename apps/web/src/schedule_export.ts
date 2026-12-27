@@ -1426,6 +1426,8 @@ export function exportDialog(host:ExportHost){
     const serverAlert=el('div',{class:'export-server-error',role:'alert',hidden:true});
     const form=el('div',{class:'export-form','data-lookup':''});  // settings are kept for the session: closing loses nothing
     const summary=el('span',{class:'export-summary',role:'status',id:'export-summary'});
+    /** What the card or the page above says already: here for a screen reader alone, to which the preview is one picture. `more`: said nowhere else (" · 3 sessions left out"). */
+    const repeat=(words:string,more='')=>summary.replaceChildren(el('span',{class:'sr-only'},words+(more&&' · ')),...(more?[el('span',{},more.replace(/^ · /,''))]:[]));
     const go=withIcon(button('Print…',()=>void run(),'primary'),'printer');
     // A sheet that runs to a few pages, on one for the wall: A3, as large as fits, or said plainly when that is unreadable.
     const onePage=button('Fit on one A3 page',()=>{if(closed||bundling||saving)return;change({paper:'a3',margins:'narrow',scale:'fit_page',scale_percent:null});build();},'ghost small export-one');onePage.hidden=true;
@@ -1804,7 +1806,7 @@ export function exportDialog(host:ExportHost){
         const lead=exportFormat==='xlsx'
           ?(serverIncludeFindings?'2 sheets (Schedule, Findings)':'1 sheet')
           :`CSV · ${GROUPING_LABELS[csvRows as ScheduleExportGrouping]}${serverIncludeFindings?' · with findings':''}`;
-        summary.textContent=[lead,serverScopeWords(payload),serverRangeWords(serverCtx.rota,payload)].join(' · ');
+        repeat([lead,serverScopeWords(payload),serverRangeWords(serverCtx.rota,payload)].join(' · '));
         return;
       }
       const many=sets.length>1,short=phoneQuery.matches,each=grouped();
@@ -1964,7 +1966,7 @@ export function exportDialog(host:ExportHost){
         const srcs=withLayout(sources,s.layout,views.length>1);
         if(s.format==='html'){
           const page=await inSteps(webSteps(srcs,s),stale);if(!page)return;show(page);pages=1;notes='';ready=true;info[i]={...info[i],images:1,days:daysIn(sources)};paintSets();
-          if(!saving)summary.textContent='One web page, opens offline in any browser'+layoutNotes(srcs);sync();return;
+          if(!saving)repeat('One web page, opens offline in any browser',layoutNotes(srcs));sync();return;
         }
         if(s.format==='csv'){
           const csv=csvNow(srcs);ready=!!csv;able();

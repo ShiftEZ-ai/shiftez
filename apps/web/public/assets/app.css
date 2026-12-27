@@ -6565,7 +6565,10 @@ button.tl-ag-item{cursor:pointer}
 .dialog:has(.export-studio) #toast-tray{bottom:96px}
 .export-studio .export-actions>*{flex:none}.export-studio .export-actions>.export-summary{flex:0 1 auto;min-width:0}
 .export-studio .export-actions>.grow{flex:1 1 0}
+.export-studio .export-summary:has(>.sr-only:only-child){position:absolute}  /* nothing to see: it takes no room */
 .export-studio .export-actions{flex-wrap:nowrap;margin:0;padding:var(--space-3) var(--space-4);border-top:1px solid var(--line)}
+/* No room for words between the formats and Save: they stand on a line of their own, when there are any. */
+@media(min-width:721px) and (max-width:1280px){.export-studio .export-actions{flex-wrap:wrap}.export-studio .export-actions>.export-summary:not(:empty){order:-1;flex:1 0 100%}}
 .export-gallery{flex:none;width:236px;overflow:auto;padding:var(--space-3);border-right:1px solid var(--line)}
 .export-gallery>.dt-pop-label{display:none}
 .export-save-as{display:flex;align-items:center;gap:var(--space-2)}.export-save-as:empty{display:none}

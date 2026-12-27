@@ -10,7 +10,8 @@ from apps.api.services import published_changes as changes
 
 @pytest.mark.parametrize('owner', ['hidden', 'submitted', 'swap', 'ordinary', 'preview'])
 def test_only_owned_change_lists_scope_validation_while_all_amendments_keep_issued_types(monkeypatch, owner):
-    workspace = SimpleNamespace(id='candidate', base_publication_id='publication', department_id='d')
+    # Not a live draft, which would own them by itself while the list of changes is empty.
+    workspace = SimpleNamespace(id='candidate', base_publication_id='publication', department_id='d', status='superseded')
     publication = SimpleNamespace(id='publication', department_id='d')
     shift = {'id': 'issued', 'assignment_type_id': 't', 'location_id': 'l', 'service_ids': [],
              'start': '2026-10-04T08:00:00Z', 'end': '2026-10-04T12:00:00Z',
@@ -51,7 +52,7 @@ def test_swap_ownership_precedes_activity_of_other_change_entries(monkeypatch):
 
 
 def test_foreign_department_publication_cannot_scope_or_mutate_validation(monkeypatch):
-    workspace = SimpleNamespace(id='w', base_publication_id='pub', department_id='d')
+    workspace = SimpleNamespace(id='w', base_publication_id='pub', department_id='d', status='draft')
     db = SimpleNamespace(get=Mock(return_value=SimpleNamespace(department_id='other')))
     data = {'focus_ids': ['unchanged']}
     assert not changes.validation_scope(db, workspace, data)
@@ -59,7 +60,7 @@ def test_foreign_department_publication_cannot_scope_or_mutate_validation(monkey
 
 
 def test_owned_changes_keep_people_simultaneous_peers_and_quota_days(monkeypatch):
-    workspace = SimpleNamespace(id='candidate', base_publication_id='pub', department_id='d')
+    workspace = SimpleNamespace(id='candidate', base_publication_id='pub', department_id='d', status='draft')
     publication = SimpleNamespace(id='pub', department_id='d')
     person = lambda pid: {'person_id': pid, 'start': '2026-10-04T08:00:00Z',
         'end': '2026-10-04T12:00:00Z', 'participation': 'staff', 'overtime': False}
@@ -98,7 +99,7 @@ def test_current_protection_rechecks_the_published_duty_and_its_peers(monkeypatc
 
 
 def _check_unavailable_scope(monkeypatch, cause):
-    workspace = SimpleNamespace(id='candidate', base_publication_id='pub', department_id='d')
+    workspace = SimpleNamespace(id='candidate', base_publication_id='pub', department_id='d', status='draft')
     person = {'person_id': 'first', 'start': '2026-10-04T08:00:00Z', 'end': '2026-10-04T12:00:00Z',
               'participation': 'staff', 'overtime': False}
     duty = {'id': 'issued', 'assignment_type_id': 't', 'location_id': 'l', 'service_ids': [],
@@ -175,7 +176,7 @@ def _check_unavailable_scope(monkeypatch, cause):
 
 @pytest.fixture
 def issued_cover_scope(monkeypatch):
-    workspace = SimpleNamespace(id='candidate', base_publication_id='pub', department_id='d')
+    workspace = SimpleNamespace(id='candidate', base_publication_id='pub', department_id='d', status='draft')
     publication = SimpleNamespace(id='pub', department_id='d', validation={})
     db = SimpleNamespace(get=Mock(return_value=publication), scalar=Mock(return_value=None))
     monkeypatch.setattr(changes, 'change_list', lambda *args: SimpleNamespace(workspace_id=workspace.id, changes=[]))

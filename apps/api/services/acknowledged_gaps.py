@@ -8,8 +8,9 @@ from .rota_adjustments import adjustment_review_items, remove_rejected_adjustmen
 
 
 def projection(workspace, validation=None, *, summary=None):
+    from .published_changes import with_older_problems_setting
     value = (summary if summary is not None else rota_summary(
-        validation if validation is not None else workspace.validation,
+        with_older_problems_setting(workspace, validation if validation is not None else workspace.validation),
         accepted_issues=workspace.accepted_issues or []))['fix_list']
     value = {**value, 'summary': {**value['summary'], 'check_status': None, 'check_queued_at': None}}
     return {**value, 'workspace_id': workspace.id, 'revision': workspace.revision,
@@ -28,6 +29,18 @@ def require_accepted(workspace, result, *, reviewed=False, changed_rules=()):
         for row in cause['evidence'])
     message = ('A department rule changed since this draft was created. Refresh the draft baseline to review the change.'
                if refresh else 'Fix safety findings and acknowledge each remaining mandatory cause with a reason')
+    open_causes = [cause for cause in must if not cause['acknowledgement']]
+    if open_causes and not refresh and not any(cause['acknowledgeable'] for cause in open_causes):
+        # Nothing here can be accepted with a reason, so never offer it: say what is open, also where it was not changed.
+        message = ' '.join(['Fix this first.', *dict.fromkeys(cause['sentence'] for cause in open_causes[:3]),
+                            *([f'And {len(open_causes) - 3} more in the Fix list.'] if len(open_causes) > 3 else [])])
+    if not refresh and (older := [cause for cause in open_causes if cause.get('already_published')]):
+        # Only where the department wants older problems to stop a change (#4952).
+        message = ' '.join([
+            f"{'This problem is' if len(older) == 1 else 'These problems are'} older than your change:" if len(older) == len(open_causes)
+            else 'Your change and older problems stop it:', *dict.fromkeys(cause['sentence'] for cause in open_causes[:3]),
+            *([f'And {len(open_causes) - 3} more in the Fix list.'] if len(open_causes) > 3 else []),
+            f'Repair {"it" if len(older) == 1 else "them"} in this change, or ask an admin to let changes pass beside older problems.'])
     if (result.get('fix_list_state') or {}).get('assignment_limits'):
         message = 'Fix the mandatory conflicts found after saving the draft assignment, or undo the edit.'
     require(not blocked, 'VALIDATION_FAILED', message, 422,
@@ -95,7 +108,8 @@ def review_items(workspace, *, current=None):
     if not acknowledged:
         # The Fix list only filters acknowledgements; with none, rebuilding it cannot change the items.
         return adjustment_review_items(workspace)
-    current = current if current is not None else rota_summary(workspace.validation,
+    from .published_changes import with_older_problems_setting
+    current = current if current is not None else rota_summary(with_older_problems_setting(workspace, workspace.validation),
         accepted_issues=workspace.accepted_issues or [])['fix_list']
     active = {c['id'] for c in current['causes'] if c['acknowledgement']}
     return adjustment_review_items(workspace) + [

@@ -1,7 +1,7 @@
 /** Every setting's words, once: the name shown on its row, the one line where the effect is not obvious, its unit, its
  *  group on the page and the default it can go back to. The settings pages draw from these and the settings search reads
  *  them, so a setting cannot be on a page without being found, or found under other words. No DOM here (Node tests). */
-import {SWAP_KINDS,WISH_KINDS,BULK_SETTING_FIELDS,COVER_ALERT_LEAD_TIMES,DEPARTMENT_SETTING_DEFAULTS as START,EMAIL_SETTINGS_DEFAULTS as EMAIL,GENERATION_FILL_FIELDS as FILL,GENERATION_STOP_FIELDS as STOP,GENERATION_TIME_FIELDS as TIME,OFFLINE_DUTIES_TTL_HOURS_DEFAULT,ORGANISATION_SETTING_DEFAULTS as ORG,PRINT_MIN_SCALE_DEFAULT,WHEREABOUTS_DEFAULTS,WISH_PRIORITY_FIELDS as WISH} from './generated.js';
+import {SWAP_KINDS,WISH_KINDS,BULK_SETTING_FIELDS,COVER_ALERT_LEAD_TIMES,DEPARTMENT_SETTING_DEFAULTS as START,EMAIL_SETTINGS_DEFAULTS as EMAIL,GENERATION_FILL_FIELDS as FILL,GENERATION_STOP_FIELDS as STOP,GENERATION_TIME_FIELDS as TIME,OFFLINE_DUTIES_TTL_HOURS_DEFAULT,PUBLISHED_CHANGE_DEFAULTS,ORGANISATION_SETTING_DEFAULTS as ORG,PRINT_MIN_SCALE_DEFAULT,WHEREABOUTS_DEFAULTS,WISH_PRIORITY_FIELDS as WISH} from './generated.js';
 import {SAFETY_RETIREMENT_NOTICE,TERMS} from './terms.js';
 import type {Row} from './types.js';
 
@@ -70,6 +70,8 @@ export const SETTINGS={
   },
   changes:{
     policy_retire_approvals_required:{label:'Approvals to retire or restore a rule',unit:'approvals',group:'Rules',words:'governance safety delete remove rule sign off second person',fallback:START.policy_retire_approvals_required,line:'Safety rules always need two people.',more:SAFETY_RETIREMENT_NOTICE},
+    older_problems_stop:{label:'Older problems stop a change',group:'Published rotas',words:'amendment publish safety mandatory strict existing before',fallback:PUBLISHED_CHANGE_DEFAULTS.older_problems_stop,
+      line:'When off, only new or worse problems do.',more:'Older problems of the people and sessions a change affects are named either way. They never stop an absence on its own. A change keeps the setting it was sent with.'},
     bulk_max_items:bulk('bulk_max_items','items','limit many records at once'),
     bulk_direct_max:bulk('bulk_direct_max','items','review panel without asking'),
     bulk_staged_days:bulk('bulk_staged_days','days','expire saved for later'),
@@ -246,6 +248,7 @@ export function savedSettings(dept:Row,org:Row,limits:Record<string,number>|null
     swap_offer_window_days:dept.swap_offer_window_days??START.swap_offer_window_days,swap_open_offer_cap:dept.swap_open_offer_cap??START.swap_open_offer_cap,
     swap_review_route_id:dept.swap_review_route_id?String(dept.swap_review_route_id):'',swap_auto_prepare:dept.swap_auto_prepare??START.swap_auto_prepare,swap_auto_publish:dept.swap_auto_publish??START.swap_auto_publish,
     policy_retire_approvals_required:dept.policy_retire_approvals_required??START.policy_retire_approvals_required,
+    older_problems_stop:dept.older_problems_stop??PUBLISHED_CHANGE_DEFAULTS.older_problems_stop,
     announcement_send_time:dept.announcement_send_time||START.announcement_send_time,announcement_auto_reminder_days:dept.announcement_auto_reminder_days??'',
     announcement_reminder_interval_hours:dept.announcement_reminder_interval_hours??START.announcement_reminder_interval_hours,
     event_horizon_days:dept.event_horizon_days,event_receipt_window_days:dept.event_receipt_window_days,
@@ -272,6 +275,7 @@ export function settingsPayload(was:Values,now:Values,revision:number,reason:str
     score_check_enabled:now.score_check_enabled,agent_access_enabled:now.agent_access_enabled,event_horizon_days:n('event_horizon_days'),event_receipt_window_days:n('event_receipt_window_days'),
     cover_alert_lead_hours:numbers(now.cover_alert_lead_hours),
     policy_retire_approvals_required:n('policy_retire_approvals_required'),
+    ...(changed('older_problems_stop')?{older_problems_stop:now.older_problems_stop}:{}),
     ...(changed('print_min_scale')?{print_min_scale:n('print_min_scale')/100}:{}),
     ...(changed('offline_duties_ttl_hours')?{offline_duties_ttl_hours:n('offline_duties_ttl_hours')}:{}),
     ...(bulkKeys.some(changed)?{bulk_settings:Object.fromEntries(bulkKeys.map(k=>[k,n(k)]))}:{}),

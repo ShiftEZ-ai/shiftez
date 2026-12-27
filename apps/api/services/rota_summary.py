@@ -427,11 +427,12 @@ def workspace_validation(db, workspace, current_fingerprint=None):
     from apps.api.settings import quota_policy_limit
     from packages.domain.input_manifest import digest, toolchain
     from packages.domain.rota_summary import normalized_check
+    from .published_changes import with_older_problems_setting
     from .read_projections import cached, CANONICAL_AUDIENCE
     if live_amendment(workspace):
         _, validation, _, _ = summary_check(db, workspace, include_shifts=False, current_fingerprint=current_fingerprint)
-        return normalized_check(validation)
-    check = workspace.validation or {}
+        return with_older_problems_setting(workspace, normalized_check(validation))
+    check = with_older_problems_setting(workspace, workspace.validation) or {}
     validation = normalized_check(check) or {}
     if validation.get('display_pending'):
         from packages.domain.coverage import PENDING_ASSIGNMENT_COVERAGE, counted_sessions, replace_session_coverage
@@ -464,7 +465,8 @@ def workspace_summary(db, actor, workspace, *, group_version_id=None):
     from .operations import worker_heartbeat_max_age_seconds, worker_state
     current_fingerprint, validation, shifts, checked_at = summary_check(db, workspace)
     people = current_people_counts(db, actor)
-    summary = rota_summary(validation, shifts, workspace.accepted_issues or [])
+    from .published_changes import with_older_problems_setting
+    summary = rota_summary(with_older_problems_setting(workspace, validation), shifts, workspace.accepted_issues or [])
     summary['fix_list'].update(workspace_id=workspace.id, revision=workspace.revision, fingerprint=current_fingerprint)
     summary['fix_list']['summary'].update({key: validation[key] for key in NO_CHECK_JOB})
     from .acknowledged_gaps import review_items
@@ -577,6 +579,7 @@ def lean_fix_list(value):
             'adjustable': rule.get('adjustable'), 'exception_allowed': rule.get('exception_allowed'),
             'attribution': attribution(cause),
             'acknowledgement': cause.get('acknowledgement'),
+            **{key: True for key in ('already_published', 'from_absence') if cause.get(key)},
         }
 
     return {**{key: value.get(key) for key in ('workspace_id', 'revision', 'fingerprint')},

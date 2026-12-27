@@ -144,6 +144,9 @@ def _comparison_parts(row, *, aggregate_coverage=False, citation_sensitive=False
             if required in values and available in values:
                 add_measure(values, required, available, direction)
                 break
+    if code == 'SUPERVISION_GAP' and {'trainees', 'qualified_supervisors'} <= detail.keys():
+        # Beside the supervisors asked for: fewer trainees, or one supervisor more, is the same gap and no deeper.
+        add_measure(detail, 'trainees', 'qualified_supervisors', 1)
     if code == 'BALANCE_PAIR' and 'partners' in detail:
         partners = detail.pop('partners')
         deficits = {}

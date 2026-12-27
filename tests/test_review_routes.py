@@ -252,6 +252,8 @@ def test_urgent_amendment_selects_approved_route_not_a_validation_bypass(h):
     pub = h.publish(h.shift(h.workspace())["workspace"])
     route(h, [{"key": "programme", "label": "Routine programme", "role": "programme_lead"}],
           urgent=[{"key": "urgent_clinical", "label": "Urgent independent clinical", "role": "approver"}])
+    from .test_older_problems_stop import switch_older_problems
+    switch_older_problems(h, True)  # the change below leaves the older problem as it is (#4952)
     w = h.command("coordinator", "workspace.create", {"name": "Urgent amendment", "starts_on": "2026-10-04", "ends_on": "2026-10-11",
         "base_publication_id": pub["publication_id"], "urgency": "urgent", "urgency_reason": "Unexpected staffing change"})["workspace"]
     # D11 retains issued checks for untouched sessions; this test needs an actual changed session.

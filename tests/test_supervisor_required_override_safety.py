@@ -221,6 +221,8 @@ def test_published_rota_keeps_its_evidence_while_a_change_to_the_trainees_week_n
     h.detail(workspace)
     assert stored() == before
 
+    from .test_older_problems_stop import switch_older_problems
+    switch_older_problems(h, True)  # the change below leaves the older problem as it is (#4952)
     draft = h.workspace('Follow-up', base=publication)
 
     def edit(draft, day, change, **extra):

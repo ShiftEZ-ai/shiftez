@@ -55,6 +55,14 @@ def test_a_generic_sentence_names_what_was_not_done_and_what_is_wrong(client_mod
     assert said(client_modules, 'Alex Morgan is on another duty then', found('TIME_OVERLAP')) == 'Alex Morgan is on another duty then'
 
 
+def test_a_limit_met_by_half_an_exchange_says_how_to_make_the_whole_one(client_modules):
+    limit = {'findings': [{'code': 'MAX_DUTIES', 'severity': 'error', 'message': 'Two duties a week'}]}
+    refused = said(client_modules, REFUSAL, limit)
+    assert 'exchange' not in refused
+    assert said(client_modules, REFUSAL, {**limit, 'exchange_in_one_step': True}) == (
+        f"{refused.rstrip('.')}. To exchange two duties, drag one person onto the other.")
+
+
 def test_a_new_lead_or_supervision_gap_says_the_way_through(client_modules):
     move = 'The move introduces a mandatory problem; no assignment was moved'
     supervision = {'findings': [{'code': 'SUPERVISION_GAP', 'severity': 'error',

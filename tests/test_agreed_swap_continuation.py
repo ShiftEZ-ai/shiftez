@@ -18,6 +18,7 @@ from packages.contracts.schemas import EmailSettings
 from packages.domain.time import aware
 from .clock_support import freeze_clock
 from .governance_support import add_department_people, identity, route, swap_automation, transition
+from .test_older_problems_stop import switch_older_problems
 from .test_open_offer_continuation import change_published_by_a_person, continued, give, published_shifts, swap_published_automatically
 from .test_open_swaps import (_base_source_pair, _open_swaps_pg_pool, _open_swaps_sqlite_pool, audience_ready, both, h, payload,  # noqa: F401
                               pg)
@@ -317,7 +318,9 @@ def test_a_person_who_loses_access_without_a_publication_ends_the_swap_with_that
 
 @pytest.mark.parametrize('covered', [True, False], ids=['covered', 'not covered'])
 def test_a_colleagues_leave_sets_the_swap_aside_until_their_duty_is_covered(both, monkeypatch, covered):  # noqa: F811
+    """Where older problems stop a change: the leave has nothing to do with the swap."""
     h = both  # noqa: F811
+    switch_older_problems(h, True)
     publication, first, second, _ = _base_source_pair(h)
     row = agree(h, publication, first, second)
     audience_ready(h)
@@ -331,7 +334,7 @@ def test_a_colleagues_leave_sets_the_swap_aside_until_their_duty_is_covered(both
     # Whoever plans hears it once, sees it among what waits for them, and reads why.
     assert titles(h, 'coordinator').count('Swap needs coordinator attention') == 1
     assert 'swaps_to_apply' in str(h.get('coordinator', '/api/home'))
-    assert swap['prepare_refusal']['message'] and 'private cause' not in str(swap)
+    assert swap['prepare_refusal'] == {'code': swaps.SWAP_WAITS, 'message': swaps.SWAP_WAITS_MESSAGE} and 'private cause' not in str(swap)
     assert watched(h) == 0 and [ended_notices(h, role) for role in READERS] == [[], [], []]
     if covered:
         unrelated_change(h, publication)
@@ -1026,6 +1029,30 @@ def test_a_swap_that_would_now_break_a_mandatory_limit_is_refused_and_ends_with_
     assert published_shifts(h, latest) == issued
     versions = h.get('coordinator', '/api/publications')['publications']
     assert max(versions, key=lambda item: item['sequence'])['id'] == latest
+
+
+@pytest.mark.parametrize('older_stops', [False, True], ids=['passes', 'stops'])
+@pytest.mark.parametrize('kind', ['exchange', 'give'])
+def test_a_problem_the_rota_had_already_ends_an_agreed_swap_only_where_those_stop_a_change(both, kind, older_stops):  # noqa: F811
+    """The first person has too few duties before the swap; the second one's duty in return, or the third one's, leaves it so."""
+    h = both  # noqa: F811
+    publication, first, second, _ = _base_source_pair(h)
+    row = agree(h, publication, first, second, kind)
+    person = h.seed['people'][0 if kind == 'exchange' else 1]
+    h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'minimum', 'amount': 4,
+              'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}, {'person_id': person})
+    unrelated_change(h, publication)
+    if older_stops:
+        switch_older_problems(h, True)
+    audience_ready(h)
+    swap = newest(h, row['id'])
+    if older_stops:
+        assert swap['status'] == 'withdrawn' and swap['workspace_id'] is None
+        all_hear(h, swaps.SWAP_WAITS_MESSAGE)  # about the rota, so nobody is named and all three read the same
+        return
+    assert swap['status'] == 'reviewing' and ended_notices(h, 'staff') == []
+    approve(h, swap)
+    assert h.get('staff', '/api/swaps/' + swap['id'])['swap']['status'] == 'published'
 
 
 def test_a_limit_added_after_the_recheck_still_stops_the_publication(h):  # noqa: F811

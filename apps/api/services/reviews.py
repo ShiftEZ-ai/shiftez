@@ -321,7 +321,9 @@ def require_swap_independence(db, workspace, keys):
 
 def assert_route_current(db, workspace):
     snap = workspace.review_snapshot
-    require(snap is not None and {key: value for key, value in snap.items() if key != 'input_fingerprint'}
+    # Kept beside the route when the rota was sent: its inputs, and the department's settings for a published change.
+    beside = {'input_fingerprint', *s.PUBLISHED_CHANGE_DEFAULTS}
+    require(snap is not None and {key: value for key, value in snap.items() if key not in beside}
             == resolve_route(db, workspace),
             "STALE_REVIEW_ROUTE", "The applicable review route changed; reopen and obtain renewed review", 409)
 

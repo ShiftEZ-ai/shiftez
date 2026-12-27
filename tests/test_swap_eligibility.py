@@ -17,6 +17,7 @@ from packages.domain import quotas, resources, validation
 from .governance_support import identity, transition
 from .test_resources_calendars import attach, calendar
 from .test_staff_swaps import _seed_ticks, accepted, fixed_clock, manual_swap_workflow, offered, ordered_clock, source_pair
+from .test_older_problems_stop import switch_older_problems
 from .test_performance_budget import python_budget
 from .unit_seed import (
     PgTemplatePool,
@@ -178,8 +179,12 @@ def test_exchange_audience_matches_full_validation(h, monkeypatch, rule_kind, co
         source = snapshots[0]
         assert all(shift['workspace_id'] == source['workspace']['id'] for shift in source['shifts']
                    if shift['id'] in source['focus_ids'])
-        checked = evaluate(source)
-        assert checked['valid'] == (not dirty), checked['findings']
+        def mandatory(result):
+            return {(f['code'], f.get('person_id'), f.get('shift_id')) for f in result['findings'] if f['severity'] == 'error'}
+
+        # What the rota had already, with neither of the two people in it, stops nobody (#4952).
+        there = mandatory(evaluate(source))
+        assert bool(there) == dirty, there
         expected, rejected_codes = set(), set()
         for person_id in (blocked, eligible):
             for shift in source['shifts']:
@@ -195,13 +200,17 @@ def test_exchange_audience_matches_full_validation(h, monkeypatch, rule_kind, co
                                 p['person_id'] = person_id
                             elif p['id'] == participant['id']:
                                 p['person_id'] = proposer
-                    result = evaluate(trial)
-                    if result['valid']:
+                    found = mandatory(evaluate(trial))
+                    caused = found - there
+                    if not caused:
                         expected.add(person_id)
                     elif person_id == blocked:
-                        rejected_codes.update(f['code'] for f in result['findings'] if f['severity'] == 'error')
-        assert expected == (set() if dirty else {eligible}) and code in rejected_codes
+                        rejected_codes.update(kind for kind, _, _ in found)
+        assert expected == {eligible} and code in rejected_codes
         assert swaps.eligible_staff(db, publication, first, expires, 'exchange') == expected
+    switch_older_problems(h, True)
+    with transaction(h.app.state.engine) as db:
+        assert swaps.eligible_staff(db, db.get(m.Publication, publication_id), first, expires, 'exchange') == (set() if dirty else {eligible})
     with transaction(h.app.state.engine) as db:
         assert db.get(m.Publication, publication_id).snapshot == published_source
 
@@ -401,10 +410,13 @@ def test_every_not_free_code_reads_the_same_to_staff(h, monkeypatch, code):
     proposer, colleague, _ = h.seed['people']
     evaluate = swaps.evaluate
 
-    def away(*args, **kwargs):
-        result = evaluate(*args, **kwargs)
+    def away(data, *args, **kwargs):
+        """Whoever takes the offered duty is away then; the published rota, checked beside it, has nobody away."""
+        result = evaluate(data, *args, **kwargs)
         return {**result, 'session_findings': result['session_findings'] + [
-            {'code': code, 'severity': 'error', 'message': 'Private validator detail', 'person_id': colleague}]}
+            {'code': code, 'severity': 'error', 'message': 'Private validator detail', 'shift_id': shift['id'], 'person_id': p['person_id'],
+             'start': p['start'], 'end': p['end'], 'rule_id': None, 'detail': None}
+            for shift in data['shifts'] for p in shift['participants'] if p['id'] == first and p['person_id'] != proposer]}
     monkeypatch.setattr(swaps, 'evaluate', away)
 
     path = f'/api/swaps/options?assignment_id={first}&kind=give'

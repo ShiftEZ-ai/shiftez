@@ -266,6 +266,7 @@ def test_swap_automatic_gates_check_edited_duties_and_replay_once(request, datab
             refusal = final["swap"]["publish_refusal"]
             if absence == "publish":
                 assert "UNAVAILABLE" in codes and refusal["code"] == "VALIDATION_FAILED" and refusal["stale_approval"]
+                assert refusal["message"] == "This rota does not pass its checks with the swap. Your coordinator can see why and decide."
             else:
                 assert "UNAVAILABLE" not in codes and refusal["code"] == "STALE_INPUTS"
         else:

@@ -234,6 +234,25 @@ def test_show_more_and_show_all_move_keyboard_focus_without_mouse_scroll_jump(cl
                            'scrollTop': 420, 'scrollY': 180, 'focusScrolls': 0, 'count': 500}
 
 
+def test_older_problems_stand_under_their_own_heading_after_what_the_change_does(client_modules):
+    """An older safety problem never stands above, or lends its heading to, a problem of the change itself (#4952)."""
+    older = {**causes(1)[0], 'id': 'older', 'safety': True, 'already_published': True}
+    left = {**causes(1)[0], 'id': 'left', 'from_absence': True}
+    ordinary, planned = causes(2)
+    planned = {**planned, 'group': {'key': 'plan_duties', 'label': 'Plan'}}
+    got = fix_page(client_modules, """
+      const heads=n=>n.querySelectorAll('.fix-group').filter(x=>!x.hidden).map(x=>x.textContent);
+      const mixed=f.fixLevel('must',i.mixed,{}),alone=f.fixLevel('could',i.alone,{}),left=f.fixLevel('could',i.left,{}),none=f.fixLevel('must',i.none,{}),named=f.fixLevel('could',i.passing,{},{heading:'Does not stop this change'});
+      console.log(JSON.stringify({said:[named.querySelector('.fix-mark').getAttribute('aria-label'),named.querySelector('.fix-level .badge').textContent],mixed:[ids(mixed),heads(mixed)],alone:[ids(alone),heads(alone)],left:[ids(left),heads(left)],none:[ids(none),heads(none)]}));""",
+                   {'mixed': [older, ordinary, planned], 'alone': [older], 'left': [older, left], 'none': [ordinary], 'passing': [{**older, 'level': 'could'}]})
+    heading = 'Already in the published rota'
+    assert got['left'] == [['older', 'left'], [heading, 'From the absence, in the same person’s other duties']]
+    assert got['mixed'] == [[ordinary['id'], 'older', planned['id']], [heading, 'Plan']]
+    # Its mark does not call a broken mandatory rule something that could improve, and the count stands alone.
+    assert got['said'] == ['Must fix, but does not stop this change', '1']
+    assert got['alone'] == [['older'], [heading]] and got['none'] == [[ordinary['id']], []]
+
+
 def test_safety_causes_stay_first_and_hidden_safety_count_is_shown_flat_and_grouped(client_modules):
     # Case A: 50 new non-safety causes + 1 old safety cause under Sort: Newest.
     mixed = [

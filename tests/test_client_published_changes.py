@@ -278,6 +278,72 @@ process.exit(0);
     assert diff['anyAriaDescription'] == 0
 
 
+def test_a_problem_that_does_not_stop_the_change_is_shown_and_leaves_send_open(client_modules):
+    """The server says how many problems stop it; without that number every mandatory problem does."""
+    from tests.test_client_read_recovery import run as run_with_dom
+    run_with_dom(client_modules, r"""
+Object.defineProperty(navigator,'onLine',{value:true,configurable:true});
+const m=await mod('published_changes.js');
+const seat=id=>({id:'as-'+id,person_id:id,participation:'staff',supervisor_person_id:null,team_lead:false,start:'2026-10-12T08:00:00Z',end:'2026-10-12T12:00:00Z'});
+const duty={id:'sh-1',publication_id:'pub-1',start:'2026-10-12T08:00:00Z',end:'2026-10-12T12:00:00Z',location_id:'lo',service_ids:[],
+  type_snapshot:{name:'Clinic',definition:{requirements:[]}},participants:[seat('A'),seat('B')]};
+const hooks={zone:'UTC',name:id=>'Staff '+id,place:()=>'Room',sessions:()=>[duty],sources:()=>[],redraw:()=>{},open:()=>{}};
+const problem={code:'MIN_REST',severity:'error',person_id:'A',message:'Rest is too short'};
+const said=body=>new Response(JSON.stringify(body),{status:200,headers:{'content-type':'application/json'}});
+let validation,made;
+globalThis.fetch=async(url,init)=>{const to=String(url),route={active:false,approver_count:0};
+  if(to.includes('fill-options'))return said({candidates:[{person_id:'C',display_name:'Staff C',status:'ok',findings:[],week_hours:0,rota_hours:0,fills:true,override_allowed:true}]});
+  if(to.includes('/api/commands')){const {kind}=JSON.parse(init.body);
+    return said(kind==='publication.changes.prepare'?{workspace:{id:'hidden',revision:2},changes:[],shifts:[duty],urgent_route:route}
+      :{workspace:{id:'hidden',revision:3},change:made,changes:[made],validation,urgent_route:route});}
+  return said({workspace:{id:'hidden',revision:3,validation},changes:[made],urgent_route:route});};
+const sends=root=>root.querySelectorAll('button').find(b=>/^Send/.test(b.textContent));
+for(const [count,must,stops] of [[0,[],false],[1,[problem],true],[undefined,[problem],true]]){
+  validation={error_count:1,warning_count:0,...(count===undefined?{}:{stopping_count:count})};
+  made={id:'c1',kind:'replace',status:'draft',shift_id:'sh-1',assignment_id:'as-A',person_id:'C',must_fix:must,findings:[{...problem,level:stops?'must':'could'}]};
+  m.forgetChanges('pub-1');m.openChanges('pub-1',hooks);await settle();
+  assert.equal(sends(document.querySelector('.pc-panel')).disabled,stops,`the list with ${count}`);
+  m.forgetChanges('pub-1');
+  const panel=document.createElement('section'),root=document.createElement('div');panel.append(root);main.replaceChildren(panel);
+  made={...made,status:'withdrawn'};m.loadChanges(['pub-1'],()=>{});await settle();made={...made,status:'draft'};
+  m.publishedSession({panel,body:root,close(){},tryClose(){},setHead(){},clean(){}},duty,'pub-1',hooks,person=>{
+    const list=document.createElement('div');for(const p of duty.participants){const b=person?.(p);if(b)list.append(b);}return list;});await settle();
+  root.querySelectorAll('button').find(b=>b.getAttribute('aria-label')==='Change Staff A on this session').click();await settle();
+  document.body.querySelectorAll('[role="menuitem"]').find(n=>n.textContent==='Replace…').click();
+  await until(()=>root.querySelectorAll('button').find(b=>b.getAttribute('aria-label')==='Assign Staff C'));
+  root.querySelectorAll('button').find(b=>b.getAttribute('aria-label')==='Assign Staff C').click();await until(()=>sends(root));
+  assert.match(root.textContent,/Rest is too short/);
+  assert.equal(sends(root).disabled,stops,`the dialog with ${count}`);
+  assert.equal(/fix these findings before sending/.test(root.textContent),stops);
+}
+""")
+
+
+def test_what_stops_the_list_is_named_and_linked_also_when_it_is_nobody_of_the_change(client_modules):
+    """Somebody else's leave stops the list: the page says who, when and by which rule, and opens their session (#4570)."""
+    from tests.test_client_read_recovery import run as run_with_dom
+    run_with_dom(client_modules, r"""
+Object.defineProperty(navigator,'onLine',{value:true,configurable:true});
+const m=await mod('published_changes.js'),marks=await mod('issue_marker.js');
+const duty=(id,person)=>({id,publication_id:'pub-1',start:'2026-10-12T08:00:00Z',end:'2026-10-12T12:00:00Z',location_id:'lo',service_ids:[],
+  type_snapshot:{name:'Clinic',definition:{requirements:[]}},participants:[{id:'as-'+person,person_id:person,participation:'staff',start:'2026-10-12T08:00:00Z',end:'2026-10-12T12:00:00Z'}]});
+const opened=[],hooks={zone:'UTC',name:id=>'Staff '+id,place:()=>'Room',sessions:()=>[duty('sh-1','A'),duty('sh-2','B')],sources:()=>[],redraw:()=>{},open:()=>{}};
+marks.setIssueNav({go:i=>opened.push(i.shift),fixList:()=>{},canFix:()=>false});
+const away={code:'UNAVAILABLE',severity:'error',level:'must',person_id:'B',person_name:'Staff B',message:'Away on this day',rule_id:'r1',rule_name:'Recorded leave',shift_id:'sh-2',starts_on:'2026-10-12'};
+const staged={id:'c1',kind:'replace',status:'draft',shift_id:'sh-1',assignment_id:'as-A',person_id:'C',must_fix:[],findings:[]};
+let stopping=[away];
+globalThis.fetch=async()=>new Response(JSON.stringify({workspace:{id:'hidden',revision:3,validation:{error_count:1,stopping_count:stopping.length}},changes:[staged],
+  stopping,urgent_route:{active:false,approver_count:0}}),{status:200,headers:{'content-type':'application/json'}});
+m.openChanges('pub-1',hooks);await settle();
+const panel=document.querySelector('.pc-panel'),box=panel.querySelector('[aria-label="What must be fixed before sending"]');
+for(const words of [/On leave or away at this time/,/Staff B/,/Recorded leave/,/12 Oct/])assert.match(box.textContent,words);
+assert.equal(panel.querySelectorAll('button').find(b=>/^Send/.test(b.textContent)).disabled,true);
+box.querySelector('button.iss-go').click();assert.deepEqual(opened,['sh-2']);
+stopping=[];m.forgetChanges('pub-1');m.openChanges('pub-1',hooks);await settle();
+assert.equal(document.querySelector('[aria-label="What must be fixed before sending"]'),null);
+""")
+
+
 def test_the_approver_reads_who_supervises_somebody_who_joins(client_modules):
     """Somebody takes a trainee's duty: whom they are named to there is part of what the approver decides."""
     from tests.test_client_read_recovery import run as run_with_dom

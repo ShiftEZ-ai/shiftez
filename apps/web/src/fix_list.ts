@@ -269,8 +269,9 @@ const opened=new Set<string>();
 export function fixRow(c:FixCause,h:FixHooks,o:{primary?:boolean;extra?:Child;detail?:boolean;aside?:Child}={}):HTMLLIElement{
   const id=`fix-cause-${++rowSerial}`;
   // The level is the issue marker's meaning (must fix, could improve): one entry each in the surface's key (every mark has one).
-  const mark=el('span',{class:'fix-mark '+c.level,role:'img','aria-label':LEVEL_WORDS[c.level]},c.level==='must'?icon('alert'):el('i',{}));
-  h.key?.mark(mark,c.level==='must'?'issue:error':'issue:warning',issueGlyph(c.level==='must'?'error':'warning'),LEVEL_WORDS[c.level]);
+  const older=c.level==='could'&&!!headingOf(c),said=older?'Must fix, but does not stop this change':LEVEL_WORDS[c.level];
+  const mark=el('span',{class:'fix-mark '+c.level,role:'img','aria-label':said},c.level==='must'?icon('alert'):el('i',{}));
+  h.key?.mark(mark,c.level==='must'?'issue:error':older?'issue:older':'issue:warning',issueGlyph(c.level==='must'?'error':'warning'),said);
   const place=h.act?h.place?.(c)||null:null,meta=place?.line||fixLine(c);
   // Every safety cause says so (it changes what may be done: no waiver), at both levels and on every surface.
   const text=needText([c.sentence,c.new?badge('New','info','fix-tag'):'',c.safety?safetyTag():''],meta,{id,cls:'fix-meta',tip:meta});  // SW-22: one line; cut, the shared hover card says it all, and focus in the row unclamps it
@@ -285,15 +286,15 @@ export function fixRow(c:FixCause,h:FixHooks,o:{primary?:boolean;extra?:Child;de
   const detail=o.detail===false?null:deferredEvidence.has(c)?el('div',{class:'fix-detail'}):evidence(c,h,aside);
   // A worded toggle (no arrow glyph): "Show evidence" / "Hide evidence", its state in aria-expanded, its cause by aria-describedby.
   const more=detail?el('button',{type:'button',class:'link-button small fix-more','aria-expanded':'false','aria-controls':id+'-d','aria-describedby':id},'Show evidence'):null;
-  const said=(open:boolean)=>{more!.setAttribute('aria-expanded',String(open));more!.textContent=open?'Hide evidence':'Show evidence';};
-  if(detail&&more){detail.id=id+'-d';const was=opened.has(c.id);detail.hidden=!was;said(was);
+  const shown=(open:boolean)=>{more!.setAttribute('aria-expanded',String(open));more!.textContent=open?'Hide evidence':'Show evidence';};
+  if(detail&&more){detail.id=id+'-d';const was=opened.has(c.id);detail.hidden=!was;shown(was);
     const load=async()=>{const read=loadDetail(c);if(!read)return;
       detail.replaceChildren(skeleton('lines','Loading details…'));detail.setAttribute('aria-busy','true');
       try{await read;detail.replaceChildren(...(evidence(c,h,aside)?.childNodes||[]));}
       catch(error){detail.replaceChildren(readFailed('the details',error,()=>void load()));}
       finally{detail.removeAttribute('aria-busy');}};
     if(was)void load();
-    more.addEventListener('click',()=>{const open=more.getAttribute('aria-expanded')!=='true';said(open);detail.hidden=!open;
+    more.addEventListener('click',()=>{const open=more.getAttribute('aria-expanded')!=='true';shown(open);detail.hidden=!open;
       if(open){opened.add(c.id);void load();}else opened.delete(c.id);});}
   return el('li',{'data-cause':c.id,'data-level':c.level,...(focus?{class:'fix-focus'}:{})},needRow(mark,text,[o.aside||'',act,more]),
     h.chips?.(c)||'',focus||'',detail||'',o.extra||'');
@@ -308,6 +309,11 @@ export function batchCause(causes:FixCause[]):FixCause{
       starts_on:days('starts_on')[0]||null,ends_on:days('ends_on').pop()||null,keep_existing:true}}};
 }
 const TAIL=5;
+/** What a changed published rota had before the change (#4952). */
+const ALREADY_THERE='Already in the published rota';
+/** What a reported absence leaves in the absent person's own other duties: it does not stop the change. */
+const FROM_ABSENCE='From the absence, in the same person’s other duties';
+const headingOf=(c:FixCause)=>c.already_published?ALREADY_THERE:c.from_absence?FROM_ABSENCE:'';
 /** A level (R1): its heading and cause count; Must fix opens on a page of causes, Could improve on its top five, each
  *  then "N more" with the ways to show them (causeRows). With two or more causes one scoped run can take, the head
  *  holds the surface's one primary, "Auto-schedule N of
@@ -318,14 +324,17 @@ export function fixLevel(level:FixLevel,causes:FixCause[],h:FixHooks,o:{primary?
   const help=el('button',{type:'button',class:'icon-button bare page-info','aria-label':'About '+LEVEL_WORDS[level],'data-help':'','data-tip':LEVEL_HELP[level]},icon('help'));
   const batch=o.primary&&h.act?batchable(causes):[],many=batch.length>1;
   const run=many?withIconPrimary(`Auto-schedule ${batch.length} of these`,()=>h.act!(batchCause(batch))):'';
-  const grouped=causes.some(c=>c.group?.label);
+  const grouped=causes.some(c=>c.group?.label||headingOf(c));
   const first=level==='must'||o.all||grouped||causes.length<=TAIL+1?FIX_LIST_PAGE_SIZE:TAIL;
   const row=(c:FixCause,i:number)=>fixRow(c,h,{primary:!many&&o.primary&&i===0,...o.row?.(c)});
   // A collapsed level draws its rows on its first Show: the key enters only marks on screen (its chips' duty hues).
   // Safety causes (and any sub-group containing them) come first so they can never fall behind non-safety rows.
   const ordered=[...causes].sort((a,b)=>(a.safety?0:1)-(b.safety?0:1));
   const fill=()=>{if(body.childElementCount)return;
-    const by=new Map<string,FixCause[]>();for(const c of ordered){const k=grouped&&c.group?.label||'';by.set(k,[...(by.get(k)||[]),c]);}
+    // What the change itself does comes first; rows without a heading never stand under another group's.
+    const by=new Map<string,FixCause[]>(ordered.some(headingOf)?[['',[]]]:[]);
+    for(const c of ordered){const k=headingOf(c)||(grouped&&c.group?.label)||'';by.set(k,[...(by.get(k)||[]),c]);}
+    if(!by.get('')?.length)by.delete('');
     body.append(...causeRows(`${level}|${o.heading||''}`,[...by].map(([label,list])=>({causes:list,
       ...(label?{head:el(o.tag==='h2'||!o.tag?'h3':'h4',{class:'fix-group'},label)}:{})})),h,row,{first}));};
   const body=el('div',{class:'fix-level-body',id:id+'-b'});
@@ -339,7 +348,7 @@ export function fixLevel(level:FixLevel,causes:FixCause[],h:FixHooks,o:{primary?
 /** A level's count badge; a rule group (`mixed`) holds both levels, so its red badge counts only must-fix causes and
  *  the could-improve ones get their own neutral badge, each said in words (one unit per number, R). */
 const counts=(level:FixLevel,causes:FixCause[],mixed:boolean)=>{
-  if(!mixed)return [badge(String(causes.length),level==='must'?'err':'neutral')];
+  if(!mixed||causes.every(headingOf))return [badge(String(causes.length),level==='must'?'err':'neutral')];
   const must=causes.filter(c=>c.level==='must').length,could=causes.length-must;
   return [must?badge(mustWords(must),'err'):'',could?badge(couldWords(could),'neutral'):''];};
 const withIconPrimary=(label:string,run:()=>unknown)=>{const b=button(label,run,'primary small');b.prepend(icon('sparkle'));return b;};

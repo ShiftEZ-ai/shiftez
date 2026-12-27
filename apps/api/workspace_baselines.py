@@ -2716,7 +2716,8 @@ _SETTING_FIELDS = {key: model.model_fields for key, model in _SETTING_MODELS.ite
 _SETTING_FIELDS["display_settings"] = {**_SETTING_FIELDS["display_settings"],
     "autoschedule_animation": s.DepartmentSettingsInput.model_fields["autoschedule_animation"],
     "print_min_scale": s.DepartmentSettingsInput.model_fields["print_min_scale"],
-    "offline_duties_ttl_hours": s.DepartmentSettingsInput.model_fields["offline_duties_ttl_hours"]}
+    "offline_duties_ttl_hours": s.DepartmentSettingsInput.model_fields["offline_duties_ttl_hours"],
+    "older_problems_stop": s.DepartmentSettingsInput.model_fields["older_problems_stop"]}
 _MISSING = object()
 
 
@@ -2828,6 +2829,8 @@ def _review_fields(before, after, draft, fields, *, path=(), known=True, referen
             label = "Minimum print scale"
         elif path == ("display_settings", "offline_duties_ttl_hours"):
             label = "Offline duties copy (hours)"
+        elif path == ("display_settings", "older_problems_stop"):
+            label = "Older problems stop a change"
         if references:
             raw_values = values
             names_by_side = references(path, raw_values)

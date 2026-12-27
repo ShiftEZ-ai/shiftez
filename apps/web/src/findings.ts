@@ -108,6 +108,10 @@ const GENERIC:[RegExp,string][]=[[/This edit introduces a conflict that a manual
  *  With none, a generic sentence still names what is wrong: what was not done, then the first mandatory finding's words
  *  (the checks under it say who and when). Otherwise the server's message is unchanged. */
 export function refusalText(message:string,details:unknown):string{
+  const said=refusedWords(message,details),step=(details as {exchange_in_one_step?:unknown}|null|undefined)?.exchange_in_one_step===true;
+  return step?`${said.replace(/[.!?]?$/,'.')} To exchange two duties, drag one person onto the other.`:said;
+}
+function refusedWords(message:string,details:unknown):string{
   const found=(details as {findings?:{code?:unknown;message?:unknown;severity?:unknown}[]}|null|undefined)?.findings,list=Array.isArray(found)?found:[];
   // What is wrong: the client's words, else the finding's own message (a lead gap is also "more leads than allowed").
   const wrong=(c:string)=>FINDING_WORDS[c]||String(list.find(f=>String(f?.code)===c)?.message||'');

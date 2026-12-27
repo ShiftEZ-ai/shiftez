@@ -2681,6 +2681,9 @@ PRINT_MIN_SCALE_DEFAULT = 0.8
 PRINT_MIN_SCALE_LIMITS = {"minimum": 0.6, "maximum": 1.0}
 OFFLINE_DUTIES_TTL_HOURS_DEFAULT = 24
 OFFLINE_DUTIES_TTL_HOURS_LIMITS = {"minimum": 0, "maximum": 168}
+# What stops a change to a published rota (#4952), kept in the department's display settings. `older_problems_stop`: a
+# mandatory problem the published rota had already stops it too, not only what the change causes or makes worse.
+PUBLISHED_CHANGE_DEFAULTS = {"older_problems_stop": False}
 
 
 class DepartmentSettingsInput(Schema):
@@ -2701,6 +2704,7 @@ class DepartmentSettingsInput(Schema):
         le=OFFLINE_DUTIES_TTL_HOURS_LIMITS["maximum"],
         strict=True,
     )
+    older_problems_stop: bool | None = Field(default=None, strict=True)
     bulk_settings: BulkSettings | None = None
     generation_defaults: GenerationOptions | None = Field(default=None,
         description='Recursively merges explicitly supplied fields into versioned department defaults; omitted groups and fields are preserved.')
@@ -5963,6 +5967,10 @@ class FixListCause(Schema):
     finding_keys: list[str]
     evidence_hash: str
     acknowledgeable: bool
+    # A mandatory problem that the published rota had before this change, no smaller (#4952).
+    already_published: bool = Field(default=False, exclude_if=lambda value: not value)
+    # What a change that only reports an absence leaves in the absent person's own other duties: shown, it never stops.
+    from_absence: bool = Field(default=False, exclude_if=lambda value: not value)
     acknowledgement: dict[str, Any] | None = None
     attribution: dict[str, Any] | None = None
     workflow_effect: dict[str, Any] | None = None
@@ -6013,6 +6021,8 @@ class FixListLeanCause(Schema):
     fixes: list[FixListLeanAction] = Field(default_factory=list, max_length=4)
     safety: bool
     acknowledgeable: bool
+    already_published: bool = Field(default=False, exclude_if=lambda value: not value)
+    from_absence: bool = Field(default=False, exclude_if=lambda value: not value)
     new: bool
     detail_line: str = ''
     supervisor_shortfalls: list[SupervisorShortfallItem] = Field(default_factory=list)
@@ -14266,6 +14276,8 @@ FINDING_MESSAGES = {
     'RANK_NOT_ALLOWED': "This person's rank is not allowed for this duty",
     'TYPE_INACTIVE': 'This duty type is not active on this date — check its dates in Configuration › Duty types',
     'TYPE_VERSION_CHANGED': 'The duty type was edited after this session was added — refresh the session to use the new settings',
+    'TODAYS_SUPERVISION': 'The duty type changed after this rota was published — this session is now checked by the supervision it asks for today',
+    'TODAYS_SUPERVISION_MILDER': 'The duty type asks for less supervision than when this rota was published, or for none — this session is now checked by the supervision it asks for today',
     'SERVICE_INACTIVE': 'This clinic is not active on this date — check its dates in Configuration › Services',
     'SERVICE_REQUIRED': 'Choose a clinic for this staffed duty',
     'LOCATION_INACTIVE': 'This place, or the building it belongs to, is not active on this date',

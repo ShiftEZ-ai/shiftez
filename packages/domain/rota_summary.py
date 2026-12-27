@@ -220,6 +220,10 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
         reasons = [(row.get('cause') or {}).get('code', 'unfilled') for row in rows if row['code'] in COVERAGE_CODES]
         return min(reasons, key=lambda code: (reason_order.get(code, 4), code)) if reasons else 'unfilled'
     observations, safety, coverage, seen = [], [], set(), {}
+    # A problem the published rota had already stops a change only where the department wants that (#4952).
+    from .published_problems import stops_change
+    marks = [next((key for key in ('already_published', 'from_absence') if f.get(key)), '') for f in findings]
+    passes = [bool(mark) and not stops_change(check, f) for mark, f in zip(marks, findings)]
     for i, finding in enumerate(findings):
         rows = list(finding_observations({'findings': [finding]}))
         observations.append(rows)
@@ -231,7 +235,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
             for sid in (row.get('detail') or {}).get('affected_shift_ids') or [row.get('shift_id')]:
                 if sid:
                     key = (sid, diagnosis(rows), row['code'] == 'OPEN_EXTRA_COVER', catalogue_for(row) == 'companion_cover',
-                           coverage_signature(rows, source_for, COVERAGE_CODES))
+                           coverage_signature(rows, source_for, COVERAGE_CODES), marks[i])
                     if key in seen:
                         parents[root(i)] = root(seen[key])
                     seen[key] = i
@@ -240,7 +244,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
         components.setdefault(root(i), []).append(i)
     identities = {}
     for indices in components.values():
-        level = 'must' if any(findings[i]['severity'] == 'error' or safety[i] for i in indices) else 'could'
+        level = 'must' if any((findings[i]['severity'] == 'error' or safety[i]) and not passes[i] for i in indices) else 'could'
         rows = [row for i in indices for row in observations[i]]
         reason = diagnosis(rows)
         catalogues = {catalogue_for(row) for row in rows if row['code'] in COVERAGE_CODES}
@@ -249,26 +253,26 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
         # generic cause instead of a misleading catalogue-specific sentence.
         catalogue_id = next(iter(catalogues)) if len(catalogues) == 1 else None
         identity = ('coverage', level, reason, any(safety[i] for i in indices), catalogue_id,
-                    coverage_signature(rows, source_for, COVERAGE_CODES))
+                    coverage_signature(rows, source_for, COVERAGE_CODES), marks[indices[0]])
         identities.update({i: identity for i in indices})
     groups = {}
     for i, finding in enumerate(findings):
-        level = 'must' if finding['severity'] == 'error' or safety[i] else 'could'
+        level = 'must' if (finding['severity'] == 'error' or safety[i]) and not passes[i] else 'could'
         if finding['code'] in {'BALANCE_GOAL', 'BALANCE_PAIR'} and level != 'must':
             identity = ('fairness', 'could')
         elif finding['severity'] == 'warning' and finding['code'] in NOT_BREACHES:
             continue
         elif leave_classification(finding) == DUTIES_DURING_APPROVED_LEAVE and finding.get('person_id'):
-            identity = ('leave_conflict', level, finding['person_id'], safety[i])
+            identity = ('leave_conflict', level, finding['person_id'], safety[i], marks[i])
         elif i in identities:
             identity = identities[i]
         elif finding['code'] == 'QUOTA_STRUCTURAL_SHORTFALL':
-            identity = ('structural_shortfall', level, finding.get('person_id'), finding.get('rule_id'), safety[i])
+            identity = ('structural_shortfall', level, finding.get('person_id'), finding.get('rule_id'), safety[i], marks[i])
         elif finding['code'].startswith('QUOTA_') and finding.get('person_id'):
-            identity = ('quota', level, finding['person_id'], safety[i])
+            identity = ('quota', level, finding['person_id'], safety[i], marks[i])
         else:
             identity = ('issue', level, finding.get('person_id'), finding.get('rule_id'), finding['code'], safety[i],
-                        (finding.get('detail') or {}).get('transfer_id'))
+                        (finding.get('detail') or {}).get('transfer_id'), marks[i])
         groups.setdefault(identity, []).append(i)
     # One decision can repair colleagues sharing a connected rule set; unrelated rules stay separate.
     candidates = list(groups.items())
@@ -327,7 +331,8 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
         signature = (family if family in {'coverage', 'fairness', 'leave_conflict'} else 'rules', level,
                      identity[2] if family in {'coverage', 'leave_conflict'} else None, action, safe,
                      identity[4] if family == 'coverage' else None,
-                     identity[5] if family == 'coverage' else identity[6] if family == 'issue' else None)
+                     identity[5] if family == 'coverage' else identity[6] if family == 'issue' else None,
+                     min(marks[i] for i in indices))
         rules = {row['rule_id'] for i in indices for row in observations[i] if row.get('rule_id')}
         tokens = rules or {findings[i]['code'] for i in indices}
         if family == 'leave_conflict':
@@ -355,7 +360,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                signatures[n][5],
                # A rule-less decision is keyed by its codes (its linking tokens), so two never overwrite each other.
                tuple(sorted({row['rule_id'] for i in indices for row in observations[i] if row.get('rule_id')}
-                            or {findings[i]['code'] for i in indices})), signatures[n][6]): (indices, decision_adjust_reasons.get(n))
+                            or {findings[i]['code'] for i in indices})), signatures[n][6], signatures[n][7]): (indices, decision_adjust_reasons.get(n))
               for n, indices in decisions.items()}
     accepted = {a['key']: a for a in accepted_issues if isinstance(a, dict)}
     assignment_limits = (check.get('fix_list_state') or {}).get('assignment_limits', {})
@@ -585,7 +590,8 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                     diagnostic, f'{sessions_subject} ' + ('needs' if len(sids) == 1 else 'need') + ' cover.')
         if not pids and family != 'coverage':
             need, have = 'need', 'have'
-        cid = hashlib.sha256(json.dumps([context.get('workspace', {}).get('id'), identity], sort_keys=True).encode()).hexdigest()[:24]
+        # Saved acknowledgements name a cause by this ID: only an older problem of a published rota adds its mark to it.
+        cid = hashlib.sha256(json.dumps([context.get('workspace', {}).get('id'), identity if identity[-1] else identity[:-1]], sort_keys=True).encode()).hexdigest()[:24]
         # Saved acknowledgements hold this hash, made when each row named its issue key `finding_key`.
         hashed = [{**{k: v for k, v in row.items() if k != 'issue_key'}, 'finding_key': row['issue_key']} for row in evidence]
         evidence_hash = hashlib.sha256(json.dumps(sorted(hashed, key=lambda row: json.dumps(row, sort_keys=True)), sort_keys=True).encode()).hexdigest()
@@ -607,6 +613,18 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
             scope['classification'] = DUTIES_DURING_APPROVED_LEAVE
         scope['who'] = list(who.values())
         facts, fact_sentence = presentation(context, check, evidence, sids, pids, template, level=level, family=family)
+        named_sessions = sorted({context.get('sessions', {}).get(sid, {}).get('assignment_type_name') or '' for sid in sids})
+        if (codes == {'SUPERVISION_GAP'} and all((row.get('detail') or {}).get('todays_requirement') for row in evidence)
+                and all(named_sessions)):
+            # A session of a published rota, perhaps one this amendment does not change: say which, and what to do there.
+            fact_sentence = (f"{', '.join(named_sessions)}, {dates}: a trainee needs a supervisor under today's settings of the "
+                             'duty type. Add a supervisor there or take the trainee off.')
+        closed = (codes == {'CALENDAR_CLOSED'} and level == 'must' and check.get('scope') == 'published_changes' and all(named_sessions))
+        if closed:
+            zone = ZoneInfo(context.get('timezone', DEFAULT_TIME_ZONE))
+            days = sorted({aware(row['start']).astimezone(zone).date() for row in evidence if row.get('start')})
+            closed_on = ', '.join(human_date_range(day, day + timedelta(days=1)) for day in days) or dates
+            fact_sentence = f"{', '.join(named_sessions)}, {closed_on}: closed at that time. Change the opening calendar or the duty first."
         # An impossible rule needs configuration repair; it is not simply an unfilled place.
         if impossible or extra_cover or (companion and not named_shortfalls):
             fact_sentence = None
@@ -631,8 +649,8 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
             fact_sentence = f'The draft assignment edit conflicts with {quoted_rules}. Fix the conflict or undo the edit.'
         # A calendar cause can group several closures and ordinary gaps. Keep the
         # recorded names intact and retain the usual sentence for any ordinary gap.
-        if closure_messages and len(closure_messages) < len(evidence):
-            closure_messages.append(fact_sentence if late_rules else cause_sentence + '.')
+        if closure_messages and (closed or len(closure_messages) < len(evidence)):
+            closure_messages.append(fact_sentence if late_rules or closed else cause_sentence + '.')
         display_sentence = ' '.join(dict.fromkeys(closure_messages)) or session_words(fact_sentence or cause_sentence)
         session_findings = {}
         for row in evidence:
@@ -654,6 +672,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
         cause_rule_version = versions[0] if versions else None
         causes.append({'id': cid, 'level': level, 'checks': checks,
             'who': list(who.values()), 'person_ids': sorted(pids), 'shift_ids': sorted(sids),
+            **({mark: True} if (mark := min(marks[i] for i in indices)) else {}),
             'safety': identity[4], 'new': cid not in check['fix_list_state']['previous_ids'] if check.get('fix_list_state') else False,
             'sentence': display_sentence,
             'meta': session_words(' · '.join(part for part in meta.split(' · ') if part)),
@@ -927,8 +946,9 @@ def grouped_findings(findings, coverage):
             kept.append(finding)
             continue
         row = segments.get((finding.get('shift_id'), finding.get('start'), finding.get('end')), {})
+        # A gap the change opens never goes under a blocker the published rota had already (#4952).
         causes = [f for f in blockers.get(finding.get('shift_id'), [])
-                  if f.get('start') and f.get('end') and finding.get('start') and finding.get('end')
+                  if bool(f.get('already_published')) == bool(finding.get('already_published')) and f.get('start') and f.get('end') and finding.get('start') and finding.get('end')
                   and aware(f['start']) <= aware(finding['start']) and aware(finding['end']) <= aware(f['end'])]
         excluded = row.get('scheduled', 0) - row.get('available_eligible', 0)
         if (row.get('scheduled', 0) >= (finding.get('detail') or {}).get('required', 1)

@@ -83,10 +83,11 @@ def approval_reply(db, actor, result, *, current_fingerprint=None):
 
 def compact(db, actor, workspace, *, current=None, review_progress=None):
     from apps.api.workspace_baselines import attach as attach_baseline
+    from .published_changes import older_problems_stop
     from .rota_summary import current_check, live_amendment, summary_check
     if live_amendment(workspace):
         current, validation, _, _ = summary_check(db, workspace, include_shifts=False, current_fingerprint=current)
-        check = check_projection(workspace, validation)
+        check = check_projection(workspace, validation, stops=older_problems_stop(workspace))
     else:
         check = stored_checks(db, [workspace])[workspace.id]
     if review_progress is None:

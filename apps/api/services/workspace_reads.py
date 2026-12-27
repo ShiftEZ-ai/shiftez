@@ -284,13 +284,18 @@ def publication_coverage_etag(db, actor, publication, workspace, organisation, d
                          organisation.input_revision, organisation.availability_revision)
 
 
-def check_projection(workspace, check, *, retained=None, summary_cache=None):
+def check_projection(workspace, check, *, stops=None, retained=None, summary_cache=None):
+    """What lists read of a stored check. `stops`: the department's setting for this change (`older_problems_stop`), kept with the
+    projection so that a list read after it changed knows to build it again (`stored_checks`)."""
     from .acknowledged_gaps import review_items
+    from .published_changes import with_older_problems_setting
     from apps.api.serialization import CHECK_SUMMARY
     from packages.domain.coverage import COUNTED_SESSIONS
     from .rota_summary import amendment_evidence, whole_amendment_evidence
+    amended = (check or {}).get('scope') == 'published_changes'
+    check = with_older_problems_setting(None, check, stops) if amended else check
     manifest = (check or {}).get('input_manifest') or {}
-    context = SimpleNamespace(id=workspace.id, validation=check, accepted_issues=workspace.accepted_issues,
+    context = SimpleNamespace(id=workspace.id, older_problems_stop=stops, validation=check, accepted_issues=workspace.accepted_issues,
                               rule_adjustments=workspace.rule_adjustments, target_overrides=workspace.target_overrides)
     if retained is None:
         current = None if any(row.get('cause_id') for row in workspace.accepted_issues or []) else {'causes': []}
@@ -307,13 +312,19 @@ def check_projection(workspace, check, *, retained=None, summary_cache=None):
         **({COUNTED_SESSIONS: check[COUNTED_SESSIONS]} if COUNTED_SESSIONS in (check or {}) else {}),
         'review_items': items,
         **{key: (check or {}).get(key) for key in ('fingerprint', 'evaluated_at')},
-        **({'amendment': amendment_evidence(check)} if (check or {}).get('scope') == 'published_changes' else {}),
+        **({'amendment': amendment_evidence(check), 'older_problems_stop': stops} if amended else {}),
         **({'whole_amendment': whole_amendment_evidence(check)}
            if check and not check.get('scope') and workspace.base_publication_id else {}),
         **({'published_check_version': check['published_check_version']}
            if check and 'published_check_version' in check else {}),
         'input_manifest': {key: manifest[key] for key in ('token', 'dirty_hint', 'components', 'review_token') if key in manifest},
         'health': check_health}
+
+
+def _setting(db, workspace, check):
+    """The department's setting for this change, where the check is one of a published change."""
+    from .published_changes import older_problems_stop
+    return older_problems_stop(workspace, db) if (check or {}).get('scope') == 'published_changes' else None
 
 
 def _validation_stamp_summary(val):
@@ -401,10 +412,22 @@ def stored_checks(db, workspaces):
             projection.workspace_id.in_(workspaces), projection.audience == CANONICAL_AUDIENCE,
             projection.kind == 'stored_check'))}
     # Stream old amendment projections once to recover the scope proof from the saved check.
-    legacy = {}
+    legacy, settings = {}, {}
+    from .published_changes import department_older_problems_stop
+
+    def setting_moved(workspace, value):
+        """The setting is no part of the check, so its change leaves the stored projection behind; a sent change keeps its own."""
+        if 'older_problems_stop' not in value:
+            return True
+        if workspace.status != 'draft':
+            return False
+        dept = workspace.department_id
+        if dept not in settings:
+            settings[dept] = department_older_problems_stop(db, dept)
+        return value['older_problems_stop'] != settings[dept]
     for wid, (stamp, value) in stored.items():
         scope = (value.get('validation') or {}).get('scope')
-        if ((scope == 'published_changes' and 'amendment' not in value)
+        if ((scope == 'published_changes' and ('amendment' not in value or setting_moved(workspaces[wid], value)))
                 or (not scope and value.get('checked') and 'whole_amendment' not in value
                     and workspaces[wid].base_publication_id)):
             legacy[wid] = stamp
@@ -414,7 +437,7 @@ def stored_checks(db, workspaces):
         if 'validation' in workspace.__dict__:
             stamp = check_stamp(db, workspace)
             if wid not in checks or stored[wid][0] != stamp:
-                checks[wid] = check_projection(workspace, workspace.validation)
+                checks[wid] = check_projection(workspace, workspace.validation, stops=_setting(db, workspace, workspace.validation))
                 if wid not in stored or wid in legacy:
                     backfill[wid] = stamp
     if missing := workspaces.keys() - checks.keys():
@@ -422,9 +445,9 @@ def stored_checks(db, workspaces):
         # so rebuilding a compact row never triggers a lazy read per workspace.
         W = m.Workspace
         rows = db.execute(select(W.id, W.validation, W.base_publication_id, W.rule_adjustments, W.target_overrides, W.accepted_issues,
-                                 W.revision, W.content_revision).where(W.id.in_(missing)).execution_options(yield_per=1))
+                                 W.revision, W.content_revision, W.status, W.department_id, W.review_snapshot).where(W.id.in_(missing)).execution_options(yield_per=1))
         for row in rows:
-            checks[row.id] = check_projection(row, row.validation)
+            checks[row.id] = check_projection(row, row.validation, stops=_setting(db, row, row.validation))
             backfill[row.id] = check_stamp(db, row)
     # ORM writers own existing rows. A writer that fills a missing row while a reader streams its legacy
     # validation keeps its projection.
@@ -464,7 +487,7 @@ def store_check(_mapper, connection, workspace):
     value = dict(workspace_id=workspace.id, audience=CANONICAL_AUDIENCE, kind='stored_check',
                  stamp=check_stamp(db, workspace, validation=check),
                  # The command that stored this check has usually summarised it already.
-                 value=check_projection(workspace, check, retained=retained, summary_cache=(
+                 value=check_projection(workspace, check, stops=_setting(db, workspace, check), retained=retained, summary_cache=(
                      preparation or db.info.get('_generation_plan') or {}).get('summary_cache') if db is not None else None))
     connection.execute(insert(C).values(**value).on_conflict_do_update(
         index_elements=['workspace_id', 'audience', 'kind'], set_={key: value[key] for key in ('stamp', 'value')}))

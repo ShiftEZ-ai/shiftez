@@ -15,6 +15,7 @@ from packages.domain import validation
 from packages.domain.participation import replaced_participants
 from .governance_support import identity, transition
 from .test_added_person_has_own_role import booked, codes
+from .test_older_problems_stop import switch_older_problems
 from .test_reason_stays_with_its_person import FIRST, SECOND, issued, manual_swaps, rota, send, undo  # noqa: F401
 from .test_resolve_issues import issues, preview, resolve
 from .unit_seed import fast_publish, fast_shift, fast_workspace
@@ -364,6 +365,7 @@ def test_a_supervisor_who_may_no_longer_is_replaced_without_asking_the_two_again
 def test_a_publication_refused_for_another_reason_leaves_the_approval_alone(rota, monkeypatch, reason, code):  # noqa: F811
     """A trainee comes by the swap and somebody else could supervise them, too: still the approver is asked again only when the
     supervisor is what stops it. Where something else stops it as well it cannot be sent again, however often it is tried."""
+    switch_older_problems(rota, True)  # the new limits are broken by the published rota already
     department = Department(rota, further=LATER).publish()
     swap = department.between_colleagues()
     candidate = rota.lifecycle(swap['workspace'], 'submit')['workspace']

@@ -12,6 +12,7 @@ from sqlalchemy.inspection import inspect
 from packages.contracts.schemas import (AutoscheduleAnimationSettings, GENERATION_STOP_REASONS, GenerationOptions,
                                         GenerationScope, JobInput,
                                         OFFLINE_DUTIES_TTL_HOURS_DEFAULT, OFFLINE_DUTIES_TTL_HOURS_LIMITS,
+                                        PUBLISHED_CHANGE_DEFAULTS,
                                         PRINT_MIN_SCALE_DEFAULT, PRINT_MIN_SCALE_LIMITS,
                                         ProposalReconciliation, SCHEDULE_DETAIL_FIELDS, WishSettings)
 from packages.domain.time import aware
@@ -23,7 +24,7 @@ from packages.domain.input_manifest import digest
 
 
 CHECK_SUMMARY = ('valid', 'error_count', 'warning_count', 'evaluated_at', 'fingerprint', 'engine_version', 'scope',
-                 'stale_since', 'stale_shift_ids', 'counted_shift_ids')
+                 'stale_since', 'stale_shift_ids', 'counted_shift_ids', 'stopping_count')
 # What the page draws of a score (score.ts: the pill and "Why this score"). The rest, every lost point and rule weight,
 # grows with the rota; it stays on the rota's own check.
 SCORE_SUMMARY = ('score', 'uncapped_score', 'blocking_count', 'publishable', 'gate', 'components', 'why')
@@ -240,6 +241,11 @@ def offline_duties_ttl_hours(display):
     return ttl if type(ttl) is int and limits['minimum'] <= ttl <= limits['maximum'] else 0
 
 
+def published_change_settings(display):
+    """What stops a change to a published rota here; a value nobody saved is the default."""
+    return {key: value if type(value := (display or {}).get(key)) is bool else default for key, default in PUBLISHED_CHANGE_DEFAULTS.items()}
+
+
 def _finish_record(table, value, row=None):
     if table == 'requests' and 'withdrawn_approval' in (value.get('details') or {}):
         value['details'] = {key: part for key, part in value['details'].items() if key != 'withdrawn_approval'}
@@ -297,6 +303,7 @@ def _finish_record(table, value, row=None):
             else PRINT_MIN_SCALE_DEFAULT
         )
         value['offline_duties_ttl_hours'] = offline_duties_ttl_hours(ds)
+        value.update(published_change_settings(ds))
     return value
 
 

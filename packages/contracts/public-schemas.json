@@ -10552,6 +10552,16 @@
             "title": "Acknowledgeable",
             "type": "boolean"
           },
+          "already_published": {
+            "default": false,
+            "title": "Already Published",
+            "type": "boolean"
+          },
+          "from_absence": {
+            "default": false,
+            "title": "From Absence",
+            "type": "boolean"
+          },
           "acknowledgement": {
             "anyOf": [
               {
@@ -15941,6 +15951,18 @@
         ],
         "default": null,
         "title": "Offline Duties Ttl Hours"
+      },
+      "older_problems_stop": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Older Problems Stop"
       },
       "bulk_settings": {
         "anyOf": [
@@ -30879,6 +30901,16 @@
           },
           "acknowledgeable": {
             "title": "Acknowledgeable",
+            "type": "boolean"
+          },
+          "already_published": {
+            "default": false,
+            "title": "Already Published",
+            "type": "boolean"
+          },
+          "from_absence": {
+            "default": false,
+            "title": "From Absence",
             "type": "boolean"
           },
           "acknowledgement": {
@@ -82567,6 +82599,16 @@
             "title": "Acknowledgeable",
             "type": "boolean"
           },
+          "already_published": {
+            "default": false,
+            "title": "Already Published",
+            "type": "boolean"
+          },
+          "from_absence": {
+            "default": false,
+            "title": "From Absence",
+            "type": "boolean"
+          },
           "acknowledgement": {
             "anyOf": [
               {
@@ -96347,6 +96389,16 @@
             "title": "Acknowledgeable",
             "type": "boolean"
           },
+          "already_published": {
+            "default": false,
+            "title": "Already Published",
+            "type": "boolean"
+          },
+          "from_absence": {
+            "default": false,
+            "title": "From Absence",
+            "type": "boolean"
+          },
           "acknowledgement": {
             "anyOf": [
               {
@@ -97460,6 +97512,16 @@
             "title": "Acknowledgeable",
             "type": "boolean"
           },
+          "already_published": {
+            "default": false,
+            "title": "Already Published",
+            "type": "boolean"
+          },
+          "from_absence": {
+            "default": false,
+            "title": "From Absence",
+            "type": "boolean"
+          },
           "new": {
             "title": "New",
             "type": "boolean"
@@ -98427,6 +98489,16 @@
           },
           "acknowledgeable": {
             "title": "Acknowledgeable",
+            "type": "boolean"
+          },
+          "already_published": {
+            "default": false,
+            "title": "Already Published",
+            "type": "boolean"
+          },
+          "from_absence": {
+            "default": false,
+            "title": "From Absence",
             "type": "boolean"
           },
           "acknowledgement": {

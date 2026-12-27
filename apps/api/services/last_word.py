@@ -97,13 +97,15 @@ def _told(db, publication):
     return everybody, others, last
 
 
-def _duties(db, publication_id):
-    """{person: {what makes it another duty: the duty as a notice names it}} of a version, as it was published."""
-    from .published_changes import duty_entries
+def _duties(db, publication_id, now):
+    """{person: {what makes it another duty: the duty as a notice names it}} of a version, as it was published. Who leads it
+    and who supervises whom belong to it, as long as it is not over."""
+    from .published_changes import DUTY_ROLES, duty_entries
     snapshot, result = db.get(m.Publication, publication_id).snapshot, {}
-    for pid, shift, entry in duty_entries(snapshot['shifts'], snapshot):
+    for pid, shift, entry in duty_entries(snapshot['shifts'], snapshot, now):
         times = [{key: aware(part[key]).isoformat() for key in ('start', 'end')} for part in (entry, *entry['segments'])]
-        same = [shift['assignment_type_id'], times, *(entry[key] for key in ('location_id', 'service_ids', 'participation', 'overtime'))]
+        same = [shift['assignment_type_id'], times, *(entry[key] for key in ('location_id', 'service_ids', 'participation', 'overtime')),
+                *(entry.get(key) for key in DUTY_ROLES)]
         result.setdefault(pid, {})[json.dumps(same)] = entry
     return result
 
@@ -122,7 +124,8 @@ def differences(db, publication, *, first=None, gone=False, holding=None):
     Another rota can be in force on those days. The very same duty there is still true, so it is not gone; on a day of which
     a duty is gone, what the person has there now is `added`. Those rotas are put into the set `holding`."""
     everybody, others, last = _told(db, publication)
-    duties, zone = cache(lambda ident: _duties(db, ident)), schedule.zone_of(db, publication.department_id)
+    moment = m.now()
+    duties, zone = cache(lambda ident: _duties(db, ident, moment)), schedule.zone_of(db, publication.department_id)
     end, still = local_midnight(last, zone), local_midnight(schedule.until(publication), zone)
 
     def day(duty):

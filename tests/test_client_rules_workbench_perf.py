@@ -162,7 +162,7 @@ def test_switching_rules_cancels_pending_and_aborts_inflight_check(client_module
           const p=String(path);
           if(p.endsWith('/check')&&opts?.method==='POST'){
             return new Promise((resolve,reject)=>{
-              const rec={path:p,aborted:false,resolve:()=>resolve(new Response(JSON.stringify({
+              const rec={path:p,body:JSON.parse(String(opts.body||'{}')),aborted:false,resolve:()=>resolve(new Response(JSON.stringify({
                 duplicates:[],overlaps:[],warnings:[],issues:[],lines:[],line_replaces:{},line_specificity:{},inherited:{},
               }),{status:200,headers:{'Content-Type':'application/json'}}))};
               heldChecks.push(rec);
@@ -213,6 +213,7 @@ def test_switching_rules_cancels_pending_and_aborts_inflight_check(client_module
         target.querySelector('.wr-item[data-rule="workload_limit"]').dispatchEvent(new Event('click'));
         await wait(380);
         const inflightBeforeSwitch=heldChecks.length;
+        const editCheckReachPreview=heldChecks.at(-1)?.body?.reach_preview;
         const abortedBeforeSwitch=heldChecks.at(-1)?.aborted??null;
         target.querySelector('.wr-item[data-rule="people_per_session"]').dispatchEvent(new Event('click'));
         await wait(30);
@@ -233,13 +234,14 @@ def test_switching_rules_cancels_pending_and_aborts_inflight_check(client_module
         const abortedAfterBoth=heldChecks.at(-1)?.aborted??null;
 
         console.log(JSON.stringify({
-          sentAfterEarlySwitch,inflightBeforeSwitch,abortedBeforeSwitch,abortedAfterSwitch,
+          sentAfterEarlySwitch,inflightBeforeSwitch,editCheckReachPreview,abortedBeforeSwitch,abortedAfterSwitch,
           sharedCount,abortedAfterOne,abortedAfterBoth,codes,
         }));
         """,
     )
     assert got['sentAfterEarlySwitch'] == 0, got
     assert got['inflightBeforeSwitch'] == 1, got
+    assert got['editCheckReachPreview'] is False, got
     assert got['abortedBeforeSwitch'] is False, got
     assert got['abortedAfterSwitch'] is True, got
     assert got['sharedCount'] == 2, got

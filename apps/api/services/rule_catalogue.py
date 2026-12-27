@@ -2028,7 +2028,11 @@ def check(db, actor, catalogue_id, body, *, display_strengths=False, reach_previ
         found = _check(db, actor, entry, {**body, 'lines': preview['lines']}, reach_preview=True,
                        strength_context=strength_context)
         return {**found, **preview}
-    result = _check(db, actor, entry, body, reach_preview=reach_preview, strength_context=strength_context)
+    want_reach = reach_preview and bool(body.get('reach_preview', True))
+    reach_line_id = (body.get('reach_line_id')
+                     if want_reach and isinstance(body.get('reach_line_id'), str) and body.get('reach_line_id') else None)
+    result = _check(db, actor, entry, body, reach_preview=want_reach, strength_context=strength_context,
+                    reach_line_id=reach_line_id)
     if reach_preview:  # asked while somebody edits, not again at the save
         current = catalogue_version(db, actor, catalogue_id, 'active')
         _say_leavers(db, actor, result, current, {**(current.definition if current else {}), 'rule': {
@@ -2214,7 +2218,7 @@ def _pool_shortfall_warnings(entry, rule, lines, would, *, active_only=None):
 
 
 def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_ends_on=None, stored=False,
-           strength_context=None):
+           strength_context=None, reach_line_id=None):
     from pydantic import ValidationError
     from packages.domain.rule_conflicts import cannot_be_met
     from packages.domain.rule_lines import contradictions, counting_attention, inherited, ending_facts, ends_after_block_year, outranking_by_number, tier, weaker_lines, when, winning_today
@@ -2328,7 +2332,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
             [row] = _tagged(data, [row])
         if reach_preview:
             from packages.domain.rule_map import reach
-            details = reach(data, [row], a, b, details=True)['details'].get(row['id'], {'lines': []})
+            details = reach(data, [row], a, b, details=True, line_id=reach_line_id)['details'].get(row['id'], {'lines': []})
         rule, tagged = row["definition"]["rule"], row["definition"]["rule"]["lines"]
         if defaults_changed:
             would, _ = _reach(data, [row], a, b, include_held=False)
@@ -2441,6 +2445,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
             'relations': {line: {**said, 'line_no': compared[said['line_no'] - 1] + 1} for line, said in line_relations(once, would).items()
                           if line not in twice} if not issues else {},
             'lines': lines,
+            "reach": {line['id']: len(would.get(line['id'], ())) for line in lines} if not issues else {},
             "inherited": inherited_now, **({'reach_details': details} if reach_preview else {}),
             **({'applied_strengths': strengths} if strength_day is not None else {}),
             "line_specificity": {line['id']: tier(line) for line in tagged} if not issues else {}}

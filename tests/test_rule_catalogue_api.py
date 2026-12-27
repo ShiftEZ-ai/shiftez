@@ -548,3 +548,37 @@ def test_a_repeating_quota_line_without_dates_has_no_hidden_end(h):
     assert found['issues'] == [] and len(found['dated']) == 1
     [(start, end)] = found['dated'].values()
     assert start and end is None
+
+
+def test_check_respects_reach_preview_and_reach_line_id_and_catalogue_reports_pool_shortfall(h):
+    """#5474: POST /check omits heavy reach_details when reach_preview=False while preserving reach counts,
+    leavers, and warnings; reach_line_id scopes reach_details to one line; default stays backward-compatible."""
+    a = h.seed['people'][0]
+    everyone = line(numbers={'min': {'value': 1, 'level': 'mandatory'}})
+    short = line(who=person(a), numbers={'min': {'value': 2, 'level': 'mandatory'}})
+    # 1. Default (reach_preview omitted) remains backward-compatible with full reach_details.
+    full = h.client('coordinator').post('/api/rules/catalogue/team_leads/check',
+                                        json={'catalogue_version': 2, 'lines': [everyone, short]}).json()
+    assert 'reach_details' in full
+    assert {r['line_id'] for r in full['reach_details']['lines']} == {everyone['id'], short['id']}
+    assert full['reach'][short['id']] == 1
+    assert any(w['kind'] == 'pool_shortfall' and w['line_id'] == short['id'] for w in full['warnings'])
+
+    # 2. reach_preview=False skips reach_details while keeping reach counts, leavers, and warnings.
+    compact = h.client('coordinator').post('/api/rules/catalogue/team_leads/check',
+                                           json={'catalogue_version': 2, 'lines': [everyone, short], 'reach_preview': False}).json()
+    assert 'reach_details' not in compact
+    assert compact['reach'] == full['reach']
+    assert compact['warnings'] == full['warnings']
+    assert 'leavers' in compact
+
+    # 3. reach_line_id computes reach_details only for the requested line.
+    scoped = h.client('coordinator').post('/api/rules/catalogue/team_leads/check',
+                                          json={'catalogue_version': 2, 'lines': [everyone, short], 'reach_line_id': short['id']}).json()
+    assert {r['line_id'] for r in scoped['reach_details']['lines']} == {short['id']}
+
+    # 4. Active rule's pool_shortfall is included on GET /api/rules/catalogue?version=2 so read-only open needs 0 /check calls.
+    approve(h, propose(h, 'team_leads', [everyone, short], catalogue_version=2)['record'])
+    shown = next(e for e in h.get('coordinator', '/api/rules/catalogue?version=2&include_hidden=true')['entries']
+                 if e['id'] == 'team_leads')
+    assert any(w['kind'] == 'pool_shortfall' and w['line_id'] == short['id'] for w in shown['warnings'])

@@ -723,7 +723,7 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     // GET /api/rules/catalogue?version=2, so opening or switching rules with no edits needs 0 POST /check calls.
     if(o.bench&&!changes())return;
     timer=window.setTimeout(()=>{timer=0;if(version!==checkVersion||!alive(target))return;const controller=new AbortController();inFlight=controller;
-      void readOutcome(()=>checkLines(e,{...clone(draft),day:data.day},controller.signal),isCheckEmpty).then(outcome=>{
+      void readOutcome(()=>checkLines(e,{...clone(draft),day:data.day,reach_preview:false},controller.signal),isCheckEmpty).then(outcome=>{
         if(version!==checkVersion||controller.signal.aborted||!alive(target))return;
         checkOutcome=outcome;
         if(outcome.status==='unavailable'){found=null;table.refresh();summary();panel.sync();return;}
@@ -817,6 +817,7 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
    *  changed line), else the rule in force's. */
   let panelReach:(id:string)=>number|null=()=>null;const shownReach=new Map<string,number|null>();
   const reachOf=(l:RuleLine):number|null=>{const open=panelReach(l.id);if(open!=null)return open;
+    if(found?.reach&&l.id in found.reach)return found.reach[l.id];
     const checked=found&&checkedReach(found).get(l.id);
     if(checked)return checked.size;
     const was=savedJSON.get(l.id);return was!==undefined&&was===JSON.stringify(l)?e.reach[l.id]??null:null;};
@@ -934,7 +935,7 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
   const showOn=()=>{onText.textContent=draft.on?'On':'Off';if(onBox)onBox.checked=draft.on;};
   const settingsBtn:HTMLButtonElement=button('Settings',()=>settingsPopover(ctx,e,settingsBtn,draft.settings,editable,(value,balance)=>{draft.settings=value;if(balance!==undefined)draft.balance=balance;changed();},
     draft.lines.filter(l=>ownSettings(l,e)).length,balances(e)?draft.balance:undefined,
-    value=>checkLines(e,{on:draft.on,lines:draft.lines,settings:value,day:data.day},undefined,true).then(r=>settingIssues(r,'rule.catalogue.settings.'))),'secondary');
+    value=>checkLines(e,{on:draft.on,lines:draft.lines,settings:value,day:data.day,reach_preview:false},undefined,true).then(r=>settingIssues(r,'rule.catalogue.settings.'))),'secondary');
   const fromSaved=e.rule?savedReach(ctx,e.rule.id,data.day,primed):()=>Promise.resolve(null);
   // The latest check of the draft as it stands (the detail read's until something changes).
   const countingOf=(id:string)=>{const c=found??primedCheck;return c?(c.counting_attention||[]).find(x=>x.line_id===id)||null:undefined;};
@@ -1431,7 +1432,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         const section=(head:Child,...body:Child[])=>el('section',{class:'rc-lp-section'},el('h3',{class:'rc-lp-title'},head),...body);
         const live=e.rule?.status==='active'&&ctx.permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR);
         const reach=reached=lineReach(ctx,{day:s.day,line:()=>w,lines:()=>fresh?[...draft.lines,w]:draft.lines.map(l=>l.id===w.id?w:l),saved:s.saved.find(l=>l.id===next),plain:e.reach[next],fromSaved:s.fromSaved,
-          check:s.editable&&canCheck?lines=>checkLines(e,{on:true,lines,settings:draft.settings,day:s.day}):undefined,label:names.label,
+          check:s.editable&&canCheck?lines=>checkLines(e,{on:true,lines,settings:draft.settings,day:s.day,reach_line_id:w.id}):undefined,label:names.label,
           whichRule:o.whichRule?pid=>o.whichRule!(pid):undefined,onSchedule:live?()=>{closeDock();highlightRule(e.rule!.id);o.navigate('schedule');}:undefined});
         const heads={who:el('span',{class:'rc-lp-count'}),where:el('span',{class:'rc-lp-count'})};
         const says=el('p',{class:'rc-says-text'});
@@ -1551,7 +1552,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
             // A line not edited here is the draft the page has checked (a link's detail read): no second check.
             const held=!again&&!fresh&&JSON.stringify(w)===JSON.stringify(line)?s.current?.()??null:null;
             const controller=new AbortController();relInFlight=controller;
-            void readOutcome(()=>held?Promise.resolve(held):checkLines(e,{on:true,lines:withW(),settings:draft.settings,day:s.day},controller.signal,again),c=>!c.issues.length).then(async checkRes=>{
+            void readOutcome(()=>held?Promise.resolve(held):checkLines(e,{on:true,lines:withW(),settings:draft.settings,day:s.day,...(reach.needsCheck()?{reach_line_id:w.id}:{reach_preview:false})},controller.signal,again),c=>!c.issues.length).then(async checkRes=>{
               if(n!==relAsked||controller.signal.aborted||!d.body.isConnected||key!==JSON.stringify(w))return;
               if(checkRes.status==='unavailable'){
                 effectBox.replaceChildren(unavailableNote('the line check',checkRes.error,{retry:()=>relate(false),what:'line check',after:'The server validates this line when you save or propose.',compact:true,stale:true}));
@@ -1616,7 +1617,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
           if(built){givesWay.replaceWith(built);givesWay=built;}
           else{givesWay.hidden=true;givesWay.replaceChildren();}
         }
-        const counting=canCheck?()=>checkLines(e,{on:true,lines:fresh?[...draft.lines,w]:draft.lines.map(l=>l.id===w.id?w:l),settings:draft.settings,day:s.day})
+        const counting=canCheck?()=>checkLines(e,{on:true,lines:fresh?[...draft.lines,w]:draft.lines.map(l=>l.id===w.id?w:l),settings:draft.settings,day:s.day,reach_preview:false})
           .then(r=>(r.counting_attention||[]).find(x=>x.line_id===w.id)||null):undefined;
         /** Two lines in place of one: the maximum moves to the new line, which opens. Nothing is stored until the change is proposed. */
         const split=fresh||s.relax?undefined:()=>{for(const r of read)r();const two=splitMaximum(w);if(!two)return;
@@ -1646,7 +1647,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
             rule[r.kind]?.[r.f]==null?'':el('span',{class:'muted'},`rule: ${shownValue(r.f,rule[r.kind][r.f])}`))));
           const withLine=async(value:Settings)=>{
             const lines=withW(),index=lines.findIndex(l=>l.id===w.id);
-            const check=(settings:Settings)=>checkLines(e,{on:true,lines:lines.map((l,i)=>i===index?{...l,settings}:l),settings:draft.settings,day:s.day},undefined,true);
+            const check=(settings:Settings)=>checkLines(e,{on:true,lines:lines.map((l,i)=>i===index?{...l,settings}:l),settings:draft.settings,day:s.day,reach_preview:false},undefined,true);
             const result=await check(value),path=`definition.rule.lines.${index}`;
             const fields=settingIssues(result,`rule.catalogue.lines.${index}.settings.`);
             if(e.id!=='workload_limit'||index<0)return fields;
@@ -1970,6 +1971,7 @@ export function numberFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,re
 export type Check=Checked&{duplicates:Row[];overlaps:Row[];warnings:Row[];issues:Row[];line_replaces?:Record<string,RuleLineReplacement[]>;applied_strengths?:Applied;
   /** Lines whose counting period ends before they stop applying (rule_lines.counting_attention). */counting_attention?:(CountingEnd&{line_id:string})[];inherited?:Record<string,Inherited>;line_specificity?:Record<string,number>;
   /** The dates the app gives lines without: the ones it saves. */dated?:Record<string,[string|null,string|null]>;/** Lines that end when the app ends one nobody gave an end. */block_years?:string[];
+  /** Line id → active people count for the checked draft (cheap alternative to full reach_details). */reach?:Record<string,number>;
   /** Who and where each line reaches today (rule_map.reach_details; rule_line_reach.ts reads it). */reach_details?:{lines:Row[]};
   /** Whom these lines take out of, or bring under, a mandatory line (rule_leavers.ts). */leavers?:RuleLeavers};
 export const ackKey=(x:Row)=>`${x.line_id}>${(x.winner_ids as string[]).join(',')}`;
@@ -2103,7 +2105,7 @@ export function refusedWhy(byLine:string[][]):string{
 /** The line an issue names ("definition.rule.lines.3…", "Line 4: …"), or -1 for the rule as a whole. */
 const lineOfIssue=(x:Row)=>{const m=/lines\.(\d+)/.exec(String(x.field||''))||/^Line (\d+):/.exec(String(x.message||''));return m?Number(m[1])-(m[0].startsWith('Line')?1:0):-1;};
 /** What the server says about these lines before anything is saved (duplicates, overlaps, warnings, issues). */
-type Body=RuleCatalogueCheckContext&{on:boolean;lines:RuleLine[];settings?:Settings;balance?:boolean;seen?:string[]};
+type Body=RuleCatalogueCheckContext&{on:boolean;lines:RuleLine[];settings?:Settings;balance?:boolean;seen?:string[];reach_preview?:boolean;reach_line_id?:string};
 /** A check's issues on settings under `prefix` (rule-level or one line's), as "kind.field" for the Settings popover. */
 const settingIssues=(r:Check,prefix:string):SettingIssue[]=>r.issues.filter(x=>String(x.field||'').startsWith(prefix))
   .map(x=>({field:String(x.field).slice(prefix.length),message:String(x.message)}));
@@ -2152,7 +2154,7 @@ export const checkLines=(e:Entry,body:Body,signal?:AbortSignal,fresh=false)=>{
     );
   });
 };
-const checkBody=(e:Entry,body:Body)=>JSON.stringify({catalogue_version:e.catalogue_version,day:body.day,on:body.on,lines:wire(body.lines,linesOf(e)),settings:body.settings??settingsOf(e),balance_between_people:body.balance??balanceOf(e)});
+const checkBody=(e:Entry,body:Body)=>JSON.stringify({catalogue_version:e.catalogue_version,day:body.day,on:body.on,lines:wire(body.lines,linesOf(e)),settings:body.settings??settingsOf(e),balance_between_people:body.balance??balanceOf(e),...(body.reach_preview===false?{reach_preview:false}:{}),...(body.reach_line_id?{reach_line_id:body.reach_line_id}:{})});
 /** Withdraw or decline one proposal, with Undo (it comes back waiting for approval). A catalogue rule's Undo is the
  *  shared one (api.ts); a legacy rule's is offered here, so the legacy page's own declines (inside its corrections and
  *  their Undo) still end its undo batch instead of offering a second Undo. */
@@ -2165,7 +2167,7 @@ async function declineProposal(p:Row,reason:string,said:string,after:()=>Promise
 /** The server's check of every rule about to be proposed. A check that cannot run (offline, refused, rate-limited,
  *  server error) says so with Retry and returns null: nothing was proposed. */
 export async function checkBeforeProposing(items:{e:Entry;body:Body}[],retry:()=>unknown):Promise<Check[]|null>{
-  try{return await Promise.all(items.map(x=>checkLines(x.e,x.body,undefined,true)));}
+  try{return await Promise.all(items.map(x=>checkLines(x.e,{...x.body,reach_preview:false},undefined,true)));}
   catch(err){if(sessionChanged(err))throw err;
     notify(`Nothing was proposed: the changes could not be checked. ${(err as Error).message}`,'error',{label:'Retry',run:retry},err);return null;}
 }
@@ -3084,7 +3086,7 @@ const chosenWords=(groups:Chosen)=>{const n=groups.reduce((a,g)=>a+g.ids.size,0)
  *  nothing changes unless every rule passes. `change` returns the new lines of one rule. */
 async function checkedChange(groups:Chosen,change:(g:Chosen[number])=>RuleLine[]):Promise<string>{
   const next=groups.map(g=>({g,lines:change(g)}));
-  const found=await Promise.all(next.map(x=>checkLines(x.g.e,{on:x.g.draft.on,lines:x.lines,settings:x.g.draft.settings})));
+  const found=await Promise.all(next.map(x=>checkLines(x.g.e,{on:x.g.draft.on,lines:x.lines,settings:x.g.draft.settings,reach_preview:false})));
   const words=found.flatMap((r,i)=>[...r.duplicates.map(()=>`${next[i].g.e.name}: two lines would be the same line`),...r.issues.map(x=>`${next[i].g.e.name}: ${x.message}`)]);
   if(words.length)return words.join(' · ');
   for(const x of next){x.g.draft.lines=x.lines;keepDraft(x.g.e,x.g.draft);}

@@ -168,5 +168,5 @@ export function lineReach(ctx:Context,o:{day:string;line:()=>RuleLine;
       b.addEventListener('click',()=>list(b,side));return b;}
     return side==='who'&&asSaved()&&o.plain!=null?plural(o.plain,'person','people'):null;
   };
-  return {now:()=>now,link,noun,onChange:(f:()=>void)=>listeners.push(f),changed:()=>{window.clearTimeout(timer);timer=window.setTimeout(()=>void load(),300);}};
+  return {now:()=>now,link,noun,needsCheck:()=>!asSaved(),onChange:(f:()=>void)=>listeners.push(f),changed:()=>{window.clearTimeout(timer);timer=window.setTimeout(()=>void load(),300);}};
 }

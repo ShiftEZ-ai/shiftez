@@ -97,9 +97,24 @@ def test_search_typed_while_a_tab_read_is_held_stays_and_filters(browser, live_s
         rows = page.locator('#schedule-view .people-grid [data-row-person]')
         expect(rows).to_have_count(1)
         expect(rows.first).to_have_attribute('data-row-person', off)
+        # Another week keeps it; another tab has a search of its own.
+        page.get_by_role('button', name=re.compile('^Next ')).first.click()
+        expect(page).not_to_have_url(re.compile('2026-10-14'))
+        expect(box).to_have_value('zq7')
+        expect(rows).to_have_count(1)
         tab(page, 'Week')
         expect(page.get_by_role('searchbox', name='Search sessions')).to_be_visible()
         expect(page.get_by_role('searchbox', name='Search sessions')).to_have_value('')
+        # An address clears it, also the same one opened again: never everybody under a word still in the box.
+        for _ in range(2):
+            page.evaluate("location.hash = '#home'")
+            expect(page.locator('#main[data-loaded-view=home]')).to_have_count(1)
+            show_new(page, f"schedule/people/2026-10-14?edit={draft['id']}")
+            expect(page.locator('.wb-search input')).to_have_value('')
+            expect(rows).not_to_have_count(1)
+            page.locator('.wb-search input').fill('zq7')
+            expect(page.locator('.wb-strip')).to_contain_text('Search: zq7')
+            expect(rows).to_have_count(1)
     finally:
         context.close()
 

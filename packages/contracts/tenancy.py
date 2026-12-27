@@ -404,6 +404,7 @@ CACHES = {
     "worker/organisation_faults:_RESTING": platform("Worker retry times by organisation"),
     "worker/organisation_faults:_FULL": platform("Worker retry times by organisation"),
     **_names("worker/organisation_faults", "_DATABASE_FAULTS _LOGGED", platform("Operational fault state")),
+    "worker/unsent:_WAITING": scoped("outbox"),
     "worker/main:_cover_look_ended": platform("Worker turn among organisations"),
     "api/services/read_projection_warming:_last_warmed": platform("Worker turn among organisations"),
     **_names("api/db", "_live_relationship_options live_mentorship_clause", platform("Query structure")),

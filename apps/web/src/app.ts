@@ -123,7 +123,7 @@ import {dayTitle,ROTA_TARGETS} from './rota_rule_words.js';
 import {recordUse} from './record_use.js';
 import {SHORT_LISTS,factChips,factsOf,gapsOf,missingOf,needsMark,numberCell,peopleMark,saidOnce,usualHours} from './record_list.js';
 import {CONFLICT_COST,fairnessPlateauField,timeField,stopFields,stopsDefault,stopWords,generationProgress,generationLiveness,generationAnnouncement,runStage,runTimes,runStops,PRESETS,DEFAULT_PRESET,GENERATION_CHOICES,knownPreset,presetOptions,weightSummary,animationFields,animationSettings,whileFresh,ownedListener,liveFinisher,LIVE_STEPS} from './generation_options.js';
-import {publishedAbsenceLabel,plainCode,openPlaceIssue,placeReason,type PlaceFix,leaveLabel,leaveDates,setLeaveDisplay,setLeaveTypesUnread,setLeaveTypes,issueKind,findingNumbers,alsoShort,setFindingNamer,causeIssue,causeText,causeWhat,draftComparison,sinceOfMany,mergeCauseGroups,runIssueKey,runError,jobErrorWords,issueKey} from './findings.js';
+import {publishedAbsenceLabel,plainCode,openPlaceIssue,placeReason,type PlaceFix,leaveLabel,leaveDates,setLeaveDisplay,setLeaveTypesUnread,setLeaveTypes,issueKind,findingNumbers,alsoShort,setFindingNamer,causeIssue,causeText,causeWhat,draftComparison,sinceOfMany,mergeCauseGroups,runIssueKey,runError,jobErrorWords,issueKey,countedDays} from './findings.js';
 import {type IssuesHooks} from './issues.js';
 import {setIssueNav,issueList,sessionChips,dayLabels,findingIssue as findingItem,type Issue,type SessionChip} from './issue_marker.js';
 import {ATTENTION_LINK,damagedRule,damagedSafety,ruleProblemMark,ruleProblemPill,ruleProblemDetails,runsOut,type RuleNotice} from './rule_notices.js';
@@ -5858,7 +5858,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       more:[{label:s.cancelled?'Reopen session':'Close session',icon:'close' as IconName,run:()=>sessionsHeld(draftData)?notify(onlyRotaCoordinator('close'),'info'):bulkImpactDialog(ctx(),draftData,[s.id],s.cancelled?'reopen':'cancel',()=>{})},
         ...(s.cancelled?[]:[{label:'Prepare automatic cover',icon:'people' as IconName,run:()=>bulkImpactDialog(ctx(),draftData,[s.id],'release_unavailable',()=>{})},
           {label:'Find staffing or replacement options',icon:'search' as IconName,run:()=>staffingDialog(ctx(),draftData,s)}])]}:undefined,
-    why:{policy:id=>referencePolicy(id),open:(id,person)=>{void openRuleSource(id,person).catch(e=>reportError(e));},allowOnce:(rule,person,iso)=>exceptionButton(rule,person,iso,'Allow once…')}}
+    why:{policy:id=>referencePolicy(id),open:(id,person)=>{void openRuleSource(id,person).catch(e=>reportError(e));},allowOnce:(rule,person,iso,found)=>exceptionButton(rule,person,iso,'Allow once…',found)}}
     :{name:displayName,code:shortCode,details:readOnly,open:readOnly,view:readOnly,dnd:node=>node,proposal:null,editable:false,fresh:!weekView.forPrint||paperFresh,checks:publishedChecks,selected:new Set(),onSelect:()=>{},refresh,onTable:p=>{listParts=p;},tallies:planner,hidePlanningBadges:scope.hidePlanningBadges,
       create:planner&&permits(CAPABILITY.COORDINATOR)?'New rota':undefined,onCreate:planner&&permits(CAPABILITY.COORDINATOR)?()=>workspaceForm(ctx(),undefined,inView()):undefined,onShowAll:()=>showAllSessions(),unlinked:unlinkedCollectionBlocked(me!),...mine};
   let listParts:Parameters<NonNullable<WeekHooks['onTable']>>[0]={};
@@ -7581,7 +7581,7 @@ function findingActions(data:WorkspaceData,f:Row,s:Row|undefined,done:()=>void):
     a?button('Pick someone else…',()=>{done();leaveWeekPanel(()=>{queueFill(data.workspace.id,s!.id,a.id);toCalendar(s!);void renderPage();});},'secondary small',{'aria-label':`Pick someone else instead of ${who}`}):null,
     a?button('Remove from session',async()=>{done();await removeAssignment(data.workspace,s!,a.id);await refresh();},'ghost small',{'aria-label':`Remove ${who} from this session`}):null,
     s?button('Details',()=>{done();if(!openSession(s))readOnlySession(s);},'ghost small'):null,
-    draft&&blocking&&f.rule_id&&f.person_id&&(s||f.start)?exceptionButton(f.rule_id,f.person_id,s?.start||f.start):null,
+    draft&&blocking&&f.rule_id&&f.person_id&&(s||f.start)?exceptionButton(f.rule_id,f.person_id,s?.start||f.start,undefined,[f]):null,
     // A double booking: cancel either session, here (Undo in the message).
     ...(f.detail?.overlap?cancelButtons(f.detail.overlap as Clash,async()=>{done();await refresh();}):[])];
 }
@@ -8254,7 +8254,7 @@ const issueHooks=(serial:number):IssuesHooks=>({name,find,rows,zone,source:refer
   // All checks' Check rota: one of the draft's check requests (directCheck); the table is read again once it is answered.
   check:(w,done)=>directCheck(w,'Refresh issues',done),
   back:id=>{workspaceId=id;draftNone=false;navigate(routeHash('schedule',[schedView,planDay],{edit:id}).slice(1));},fixList:openIssues,
-  exceptions:(items,done)=>exceptionForm(referenceContext(),{items},done),causes:data=>loadCauses(data),context:referenceContext,
+  exceptions:(asked,done)=>exceptionForm(referenceContext(),asked,done),causes:data=>loadCauses(data),context:referenceContext,
   // All checks' cause groups: the same cause cards, fixes and People for this duty (causeGroupIssue), only for this check
   // (heldCauses is keyed by revision and fingerprint). A fix acts on this draft, as the Schedule's cards do.
   causeCards:(data,keys,close)=>{const want=new Set(keys),byKey=new Map(findingsNow(data.workspace).map(f=>[issueKey(f),f]));
@@ -8312,10 +8312,11 @@ function runIssues(data:WorkspaceData,found:Row[],label:string,done:()=>void=()=
     // The footer's blocking list holds the draft's own check (the same problems once the draft is checked).
     total>FIRST&&data.workspace.validation?.error_count?button('Open all in the footer list',()=>{done();document.querySelector<HTMLButtonElement>('.app-footer .health-pill.err')?.click();},'link-button'):'');
 }
-/** "Allow an exception…": the ordinary exception request (approved separately), filled in with the rule, person and day. */
-function exceptionButton(ruleId:string,personId:string,iso:string,label='Allow an exception…'){
+/** "Allow an exception…": the ordinary exception request (approved separately), filled in with the rule, the person and the
+ *  whole period of what the check `found`; without it, the day. */
+function exceptionButton(ruleId:string,personId:string,iso:string,label='Allow an exception…',found?:Row[]){
   if(!permits(CAPABILITY.COORDINATOR))return null;
-  const rule=referencePolicy(ruleId),make=()=>formButton(label,()=>exceptionForm(referenceContext(),{policy_id:ruleId,person_id:personId,day:toLocal(iso,zone()).slice(0,10)}),'ghost small');
+  const rule=referencePolicy(ruleId),make=()=>formButton(label,()=>exceptionForm(referenceContext(),{policy_id:ruleId,person_id:personId,day:toLocal(iso,zone()).slice(0,10),found}),'ghost small');
   if(rule?.definition)return rule.status==='active'&&allowsException(rule)?make():null;
   const slot=make();slot.disabled=true;
   void loadRetired().then(()=>{const effective=referencePolicy(ruleId);if(effective?.status==='active'&&allowsException(effective))slot.disabled=false;else slot.remove();}).catch(()=>slot.remove());
@@ -9764,6 +9765,13 @@ async function programmesPage(target:HTMLElement,mySerial:number){
   await renderCatalogue(target,PROGRAMME_KINDS,mySerial);}
 
 /** A chip for a list: the first two names and a count, with the full list on hover. */
+/** The one rule that stops this person on this day and allows an exception, with what the check found; {} for none or several:
+ *  the window then asks which. */
+function exceptionFor(data:WorkspaceData,person:string,day?:string):{policy_id?:string;found?:Row[]}{
+  const found=((data.workspace.validation?.findings||[]) as Row[]).filter(f=>f.severity==='error'&&f.rule_id&&f.person_id===person&&allowsException(referencePolicy(f.rule_id))),one=new Set(found.map(f=>f.rule_id));
+  const days=found.length?countedDays(found,zone()):null;
+  return day&&one.size===1&&days&&days.from<=day&&day<days.to?{policy_id:found[0].rule_id,found}:{};
+}
 /** Planner shortcuts: each opens the one canonical form (session, duty type, place, clinic, person, leave, rule, exception), prefilled from what was clicked. */
 function plannerShortcuts(data:WorkspaceData,t:MenuTarget,draft:boolean):MenuEntry[]{
   const c=ctx(),s=t.shift,person=t.person_id?rows('people').find(p=>p.id===t.person_id):undefined,out:MenuEntry[]=[];
@@ -9784,7 +9792,7 @@ function plannerShortcuts(data:WorkspaceData,t:MenuTarget,draft:boolean):MenuEnt
     out.push({label:'View person',icon:'people',run:()=>personDetails(person)});
     if(permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR))out.push({label:'Edit '+person.display_name,icon:'people',run:()=>catalogueForm(c,'people',person)});
     if(permits(CAPABILITY.COORDINATOR))out.push({label:'Record leave',icon:'leave',hint:t.day?formatDate(t.day):'',run:()=>availabilityForm(c,false,{person_id:person.id,day:t.day})});
-    if(permits(CAPABILITY.COORDINATOR)&&rows('policies').some(r=>r.status==='active'&&allowsException(r)))out.push({label:'Request a rule exception',icon:'shield',run:()=>exceptionForm(c,{person_id:person.id,day:t.day})});
+    if(permits(CAPABILITY.COORDINATOR)&&rows('policies').some(r=>r.status==='active'&&allowsException(r)))out.push({label:'Request a rule exception',icon:'shield',run:()=>exceptionForm(c,{person_id:person.id,day:t.day,...exceptionFor(data,person.id,t.day)})});
     if(may('rule.propose'))out.push({label:'Add a rule for '+person.display_name,icon:'rules',run:()=>policyForm(c,'',{person_id:person.id,title:person.display_name+' · '})});
     return out;
   }

@@ -10,7 +10,7 @@ import {STRENGTHS} from './balance_goal.js';
 import {entryChoices} from './date_sets.js';
 import type {IconName} from './dom.js';
 import type {Row,PersonRow,WorkspaceData} from './types.js';
-import type {WorkspaceCompactDetail,PersonAmount} from './generated.js';
+import type {WorkspaceCompactDetail,PersonAmount,RuleCatalogueEntry} from './generated.js';
 import type {ConditionField} from './conditions.js';
 import type {Context} from './forms.js';
 
@@ -98,7 +98,20 @@ export function ruleTopic(rule:{kind:string;comparison?:string;id?:string;catalo
 /** A catalogue rule's entry in the representation it was stored in (v1 ids stay readable in history). */
 export const catalogueEntryOf=(rule:{kind:string;id?:string;catalogue_version?:number}|undefined)=>rule?.kind==='catalogue'?(rule.catalogue_version===2?RULE_CATALOGUE_V2:RULE_CATALOGUE).find(e=>e.id===rule.id):undefined;
 export const safetyRule=(rule:{kind:string;id?:string;catalogue_version?:number}|undefined)=>!!rule&&(NEVER_OVERRIDDEN.includes(rule.kind)||!!catalogueEntryOf(rule)?.safety);
-export const allowsException=(policy:Row|undefined)=>!!policy?.definition?.exception_allowed&&!safetyRule(policy?.definition?.rule);
+/** The old kind a line's number writes, as the server picks it (rule_catalogue.py slot_for_number). */
+function slotKind(entry:RuleCatalogueEntry,key:string,rule:Row,line:Row):string{
+  const slots=entry.numbers[key]||[],bound=(line.source_bindings as Record<string,Row>|undefined)?.[key]?.primitive_kind;if(bound)return bound;
+  const forced=Object.keys(line.numbers||{}).map(k=>entry.numbers[k]||[]).filter(x=>x.length===1).map(x=>x[0].kind);
+  const rank=(kind:string)=>(kind in (line.settings||{})?4:0)+(forced.includes(kind)?2:0)+(kind in (rule.settings||{})?1:0);
+  return slots.reduce((best,s)=>rank(s.kind)>rank(best.kind)?s:best,slots[0])?.kind||'';
+}
+/** Whether the server never takes an exception to this rule (schemas.safety_rule): a kind that keeps people safe, and of a
+ *  rule that mixes such lines with others ("Workload limit") the one with such a line. */
+export function neverExcepted(rule:Row|undefined):boolean{
+  const entry=catalogueEntryOf(rule as {kind:string}|undefined);if(!rule||!entry?.mixed_safety)return safetyRule(rule as {kind:string}|undefined);
+  return ((rule.lines||[]) as Row[]).some(l=>Object.keys(l.numbers||{}).some(k=>NEVER_OVERRIDDEN.includes(slotKind(entry,k,rule,l))));
+}
+export const allowsException=(policy:Row|undefined)=>!!policy?.definition?.exception_allowed&&!neverExcepted(policy?.definition?.rule);
 /** What a line's own settings are called (which a kind's lines may set: LINE_SETTINGS, generated). Empty: the rule's. */
 export const SETTING_LABELS:Record<string,string>={required_policy_ids:'Required limits',when_person_ids:'When on duty',supervisor_ids:'Led by',mode:'Supervises',
   supervisor_conditions:'Preferred supervisors',

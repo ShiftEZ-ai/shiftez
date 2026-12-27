@@ -130,7 +130,7 @@ def test_staff_swap_preview_and_prepared_content_share_pairing(h):
         eligibility = swaps.Eligibility(db, publication)
         assert eligibility.pair(one['id'], two['id'])['eligible']
         expected = swaps.expected_content(db, publication, SimpleNamespace(
-            first_assignment_id=one['id'], second_assignment_id=two['id'],
+            workspace_id=None, first_assignment_id=one['id'], second_assignment_id=two['id'],
             recipient_person_id=two['person_id'], proposer_person_id=one['person_id'], kind='exchange'), eligibility.data)
     w = h.workspace(base=pub)
     rows = h.detail(w)['shifts']

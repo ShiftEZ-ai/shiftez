@@ -13,7 +13,7 @@ import pytest
 from packages.domain.published_problems import compare_with_published, stops_change
 from packages.domain.time import aware
 from packages.domain.validation import evaluate, finding_observations
-from tests.rota_strategies import CLINIC, ROOM, policy, snapshot, uid, with_places
+from tests.rota_strategies import CLINIC, ROOM, own_shifts, policy, snapshot, uid, with_places
 
 OLDER, NEW, GONE = 'older', 'new', 'gone'
 DAY, LATE, NIGHT = 'day', 'late', 'night'
@@ -44,14 +44,15 @@ def moved(duty=0, **values):
 class Kind:
     """A published rota with one problem `code`, and what each change makes of it."""
 
-    def __init__(self, code, seats, ways, rule=None, duties=(), scope=None, away=(), data=None, issued=(), definition=None):
+    def __init__(self, code, seats, ways, rule=None, duties=(), scope=None, away=(), data=None, issued=(), definition=None, beside=()):
         self.code, self.seats, self.ways, self.rule, self.scope, self.away = code, {key: dict(role) for key, role in seats.items()}, ways, rule, scope, away
         self.duties, self.data, self.issued, self.definition = duties, data, issued, definition or {}
+        self.beside = beside  # duties of a neighbouring published rota: [day, kind, person]
 
     def build(self, away=(), on_leave=True):
         duties = [[0, DAY], *self.duties]
         duties += [[3, DAY]] * (ELSEWHERE + 1 - len(duties))
-        data = snapshot({'zone': 'Etc/UTC', 'first': '2027-06-14', 'people': 10, 'rules': [], 'placed': [], 'duties': duties,
+        data = snapshot({'zone': 'Etc/UTC', 'first': '2027-06-14', 'people': 10, 'rules': [], 'placed': [], 'duties': duties, 'neighbours': [list(row) for row in self.beside],
                          'cover': {kind: [0, None] for kind in (DAY, LATE, NIGHT)}, 'leave': [[person, 0] for person in (*self.away, *away) if on_leave]})
         data['workspace'].update(ends_on='2027-07-12', base_publication_id=uid('publication'))
         data['person_rule_subjects'] = set(data['people'])
@@ -82,7 +83,7 @@ class Kind:
         for step in change:
             step(seats, duties)
         after = self.rota(data, seats, duties)
-        after.update(_published_sessions=published['shifts'], _published_session_checks=set(data['focus_ids']), _staged_absences=())
+        after.update(_published_sessions=own_shifts(published), _published_session_checks=set(data['focus_ids']), _staged_absences=())
         check = compare_with_published(after, evaluate(after, explain_findings=False, _skip_rounds=True))
         return check, [f for f in finding_observations(check) if f['code'] == self.code and f['severity'] == 'error']
 
@@ -204,6 +205,13 @@ BY_NUMBER = {**OWN, 'one duty for another as long': ([off(0, 2), on(0, 3)], OLDE
 A_RUN = {**OWN, 'one day less': ([off(0, 2)], OLDER), 'one day more': ([on(0, 3)], NEW), 'the run moves on a day': ([off(0), on(0, 3)], NEW),
          'the same for another person': ([off(0), on(5), off(0, 1), on(5, 1), off(0, 2), on(5, 2)], NEW)}
 LEADS = {'kind': 'team_lead_requirement', 'minimum': 0, 'maximum': 1}
+# 0 and 5 each have a duty the next morning in a rota of its own, published too. Duty 1, days later, is another one of 0's.
+NEXT_DAY = [[1, DAY, 0], [1, DAY, 5]]
+BESIDE_ANOTHER_ROTA = {
+    'change elsewhere': ([on(8, ELSEWHERE)], OLDER), 'another duty of theirs is taken off': ([off(0, 1)], OLDER), 'another duty of theirs to somebody else': ([off(0, 1), on(5, 1)], OLDER),
+    'they get a duty on another day': ([on(0, ELSEWHERE)], OLDER), 'they get a duty next to their other one': ([on(0, 2)], NEW), 'they become the lead': ([role(0, **LEAD)], OLDER), 'cut shorter': ([moved(end=-1)], OLDER),
+    'ends an hour later': ([moved(end=1)], NEW), 'earlier, longer, still too short': ([moved(start=-1, end=-1)], OLDER), 'another type': ([moved(**OTHER_TYPE)], NEW),
+    'another place': ([moved(**OTHER_PLACE)], NEW), 'to somebody with such a duty too': ([off(0), on(5)], NEW), 'to somebody without': ([off(0), on(8)], GONE)}
 
 KINDS = {
     'people': Kind('COVERAGE_GAP', {(0, 0): {}, (0, 1): {}}, {**too_few(), 'one of no use comes': ([on(6)], OLDER), 'one of no use for a good one': ([off(1), on(6)], NEW),
@@ -289,6 +297,10 @@ KINDS = {
         'the first cut shorter': ([moved(end=-1)], OLDER), 'the same for another person': (TAKEN_OVER, NEW), 'the second is given to them': ([off(0, 1), on(5, 1), on(5)], NEW),
         'the same duties, another day between': ([on(0, 3)], OLDER)},
         {'kind': 'min_rest', 'hours': 20}, duties=[[1, DAY], [2, DAY], [5, DAY]]),
+    'rest to a duty in another rota': Kind('MIN_REST', {(0, 0): {}, (1, 0): {}}, BESIDE_ANOTHER_ROTA, {'kind': 'min_rest', 'hours': 20}, duties=[[5, DAY], [6, DAY]], beside=NEXT_DAY),
+    'a duty in another rota that may not follow': Kind('FORBIDDEN_TRANSITION', {(0, 0): {}, (1, 0): {}}, {
+        **BESIDE_ANOTHER_ROTA, 'another type': ([moved(**OTHER_TYPE)], GONE), 'earlier, longer, still too short': ([moved(start=-1, end=-1)], NEW)},
+        {'kind': 'forbidden_transition', 'from_type_ids': [uid(DAY)], 'to_type_ids': [uid(DAY)]}, duties=[[5, DAY], [6, DAY]], beside=NEXT_DAY),
     'the way between two places': Kind('TRAVEL_BUFFER', {(0, 0): {}, (1, 0): {}}, {
         **OWN, 'later, longer, still too short': ([moved(1, start=1, end=1)], OLDER), 'an hour less': ([moved(1, start=-1)], NEW), 'another type': ([moved(1, **OTHER_TYPE)], NEW),
         'the first of another type': ([moved(**OTHER_TYPE)], NEW), 'another room there': ([moved(1, location_id=ROOM_3)], NEW), 'the same for another person': (TAKEN_OVER, NEW)},

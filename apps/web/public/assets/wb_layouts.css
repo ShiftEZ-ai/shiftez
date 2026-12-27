@@ -77,6 +77,8 @@ button.wl-month-week:hover{background:var(--hover);color:var(--ink)}
 /* The reader's own duty: its times stand whole, each on one line; the place gives way. */
 .wl-line .wl-at{display:flex;flex:0 1 auto;flex-wrap:wrap;column-gap:var(--space-1-5);min-width:min-content;font-weight:500;font-variant-numeric:tabular-nums}
 .wl-line .wl-at>span{white-space:nowrap}
+/* At 1024 px it needs the code's spare room to end inside its ring; what then has no room beside it ("+1") goes under it. */
+.wl-line .wl-ico:has(+.wl-at){min-width:0}.wl-line:has(>.wl-at){flex-wrap:wrap}
 .wl-line:has(>.wl-notice){flex-wrap:wrap}
 .wl-line .wl-notice{order:1;flex:1 0 100%;min-width:0;font-weight:500}
 .wl-line.bad{background:var(--err-soft);color:var(--err-text)}

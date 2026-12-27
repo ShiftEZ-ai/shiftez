@@ -128,7 +128,11 @@ def test_planner_rota_health_and_score_live_only_in_the_footer(browser, live_ser
         context.close()
 
 
-@pytest.mark.parametrize('viewport', VIEWPORTS, ids=['desktop', 'phone'])
+@pytest.mark.parametrize('schedule_look,viewport', [
+    pytest.param('default', VIEWPORTS[0], id='default_look-desktop'),
+    pytest.param('earlier', VIEWPORTS[0], id='earlier_look-desktop'),
+    pytest.param('earlier', VIEWPORTS[1], id='phone'),  # a phone has the earlier page only
+])
 def test_footer_does_not_present_stale_or_published_health_as_current(browser, live_server, h, viewport):
     # Master decision (10 Nov 2026, maintenance semantics): the approve/publish gate covers the safety rules plus every MANDATORY
     # rule the rota was approved against; ADVISORY rules stay out. An advisory rule activated after submission leaves

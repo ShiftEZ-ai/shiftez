@@ -77,9 +77,8 @@ def posted(page):
 @pytest.mark.parametrize('name,kind', [('Run auto-schedule', 'generation'), ('Check the whole rota', 'validation')])
 def test_an_auto_schedule_button_sends_its_command_once_when_the_panel_reads_again_during_the_press(browser, cp_server, h, name, kind, pointer):
     w = _seed_sunday_and_monday(h, 'Held panel')
-    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 1000}, has_touch=pointer == 'touch')
+    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 1000}, has_touch=pointer == 'touch', route=f"planner/{w['id']}")
     try:
-        open_rota(page, w['id'])
         open_scheduling(page)
         panel = page.locator('#auto-panel')
         button = panel.get_by_role('button', name=name, exact=True)
@@ -102,9 +101,8 @@ def test_an_auto_schedule_button_sends_its_command_once_when_the_panel_reads_aga
 @pytest.mark.parametrize('pointer', ['mouse', 'touch', 'keyboard'])
 def test_continue_never_continues_another_run_that_took_its_place_during_the_press(browser, cp_server, h, pointer):
     workspace, first = needs_more_time_run(h, 'Continue replaced')
-    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900}, has_touch=pointer == 'touch')
+    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900}, has_touch=pointer == 'touch', route=f"planner/{workspace['id']}")
     try:
-        open_rota(page, workspace['id'])
         open_scheduling(page)
         go = page.locator('#auto-panel [data-run-continue]')
         expect(go).to_be_visible()
@@ -176,7 +174,7 @@ def test_a_second_finger_leaves_the_first_ones_press_alone(browser, live_server,
         page.evaluate("""async () => {const {notify} = await importBundle('dom.js'); window.ran = 0;
             notify('Newest saved.', 'info', {label: 'Undo', run: () => {window.ran++;}});}""")
         undo = page.locator('#toast-tray .toast').get_by_role('button', name='Undo', exact=True)
-        undo.evaluate("n => Promise.all(n.closest('.toast').getAnimations().map(a => a.finished))")
+        undo.evaluate("n => Promise.allSettled(n.closest('.toast').getAnimations().map(a => a.finished))")
         box = undo.bounding_box()
         fire = """(n, [type, id, x, y]) => {n.dispatchEvent(new PointerEvent(type, {pointerId: id, pointerType: 'touch', bubbles: true,
             clientX: x, clientY: y, button: 0, isPrimary: id === 11}));}"""
@@ -208,7 +206,8 @@ DUTY = '.wk-grid button.pchip'
 
 @contextmanager
 def late_cover(browser, live_server, h, pointer):
-    """The published week with its cover still being read: `draw()` lets the answer in, which draws the week again."""
+    """The published week with its cover still being read: `draw()` lets the answer in, which draws the week again. The
+    answer has news: one that only repeats the check stored at publication leaves the week as it is."""
     people = h.seed['people'][:2]
     w = h.workspace('Published week', '2026-10-11', '2026-10-18')
     for day in range(11, 15):
@@ -229,6 +228,10 @@ def late_cover(browser, live_server, h, pointer):
 
             def draw():
                 with page.expect_response(COVERAGE) as reply:
+                    while held[COVERAGE]:
+                        route = held[COVERAGE].pop()
+                        response = route_fetch(route)
+                        route.fulfill(response=response, json={**response.json(), 'rules_note': 'Synthetic note.'})
                     held.release(COVERAGE)
                 reply.value.finished()
                 reads_settled(page)
@@ -920,7 +923,7 @@ def test_a_newer_inbox_message_takes_the_place_of_a_pressed_one_only_after_the_p
         page.evaluate(inbox, 'First')
         page.evaluate(FRAMES)
         first = page.locator('#toast-tray .toast').filter(has_text='First').get_by_role('button', name='Open inbox', exact=True)
-        first.evaluate("n => Promise.all(n.closest('.toast').getAnimations().map(a => a.finished))")  # it slides into its place
+        first.evaluate("n => Promise.allSettled(n.closest('.toast').getAnimations().map(a => a.finished))")  # it slides into its place
         before, press = box(first), Press(page, pointer, first)
         page.evaluate(inbox, 'Second')
         page.evaluate(FRAMES)
@@ -963,7 +966,7 @@ def test_a_message_that_lands_on_a_held_button_leaves_it_its_press(browser, live
         context.close()
 
 
-CALENDAR, HOME = '**/api/calendar?*', '**/api/home'
+CALENDAR, HOME, SESSIONS = '**/api/calendar?*', '**/api/home', '**/api/schedule/sessions?*'
 
 
 @contextmanager
@@ -1025,6 +1028,39 @@ def test_a_home_card_that_arrives_late_never_moves_a_held_button(browser, live_s
         assert page.evaluate('window.clicks') == 1
 
 
+@pytest.mark.parametrize('answered', ['read', 'failed'])
+def test_who_you_are_with_never_moves_a_held_button(browser, live_server, h, answered):
+    """The next duty's own line is read after its card is drawn, and takes more or less room than its waiting state."""
+    context, page = on_phone(browser, live_server, h, 390, 568)
+    try:
+        home_drawn(page)
+        with holding(page) as held:
+            held.hold(SESSIONS)
+            page.reload()
+            wait_held(page, held[SESSIONS])
+            waiting = page.locator('#main .home-hero-with .loading')
+            expect(waiting).to_have_count(1)
+            button = page.get_by_role('button', name='I acknowledge: A required notice', exact=True)
+            expect(button).to_be_visible()
+            reads_settled(page, held[SESSIONS])
+            page.clock.run_for(600)
+            page.evaluate(FRAMES)
+            button.evaluate("n => {window.clicks = 0; n.addEventListener('click', e => {window.clicks++; e.stopImmediatePropagation();}, true);}")
+            press, before = Press(page, 'mouse', button), box(button)
+            pause_clock(page)
+            answer(held, SESSIONS, **(refusal(503, 'DATABASE_UNAVAILABLE') if answered == 'failed' else {}))
+            reads_settled_in_press(page)
+            page.clock.run_for(100)
+            assert box(button) == before
+            press.release()
+            page.clock.resume()
+            page.wait_for_function('() => window.clicks')
+            expect(waiting).to_have_count(0)
+            expect(page.locator('#main .home-hero-with .read-failed')).to_have_count(1 if answered == 'failed' else 0)
+    finally:
+        context.close()
+
+
 HOME_ENDS = {**{end: PAGE_ENDS[end] for end in ('the finger slid off', 'the window was left')},
              'the press opened another page': ('mouse', lambda page, press: press.release())}
 
@@ -1084,18 +1120,23 @@ def test_an_answer_that_waits_for_a_held_button_never_comes_back_over_a_refusal(
     the button; the next one is refused and drawn at once. Letting go brings nothing of the older one back."""
     context, page = on_phone(browser, live_server, h, 390, 568, has_touch=pointer == 'touch')
     try:
-        needs, reads = page.locator('#main .home-needs'), []
+        needs, reads, second = page.locator('#main .home-needs'), [], []
 
         def home(route):
             reads.append(route)
-            if len(reads) == 3:
+            if len(reads) == 2:
+                second.append(route)  # answered once the button is held, however long the page took to draw
+            elif len(reads) == 3:
                 route.fulfill(**refusal(403, 'FORBIDDEN'))
             else:
-                reply = route_fetch(route)
-                route.fulfill(response=reply, json={**reply.json(), 'review_refresh_in_ms': 1000})
+                good(route)
+
+        def good(route):
+            reply = route_fetch(route)
+            route.fulfill(response=reply, json={**reply.json(), 'review_refresh_in_ms': 1000})
         page.route(HOME, home)
         page.reload()
-        home_drawn(page)
+        home_drawn(page, second)
         expect(needs).to_contain_text('A required notice')
         button = page.get_by_role('button', name='I acknowledge: A required notice', exact=True)
         button.evaluate("n => {window.clicks = 0; n.addEventListener('click', e => {window.clicks++; e.stopImmediatePropagation();}, true);}")
@@ -1103,6 +1144,8 @@ def test_an_answer_that_waits_for_a_held_button_never_comes_back_over_a_refusal(
         pause_clock(page)
         for count in (2, 3):  # the good one, then the refused one, while the button is held
             wait_until(page, lambda: len(reads) >= count or page.clock.run_for(100), 'the card never read itself again')
+            if count == 2:
+                good(second.pop())
             reads_settled_in_press(page)
         refused = needs.get_by_text('Not available for your role.')
         wait_until(page, lambda: refused.count() or step_clock(page), 'the refusal waits for the press')
@@ -1279,9 +1322,8 @@ def test_a_top_bar_button_held_down_does_nothing_once_the_access_is_withdrawn(br
 
 def test_the_news_that_a_run_did_not_start_waits_for_no_press_and_stays(browser, cp_server, h):
     w = _seed_sunday_and_monday(h, 'Refused start')
-    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900}, route=f"planner/{w['id']}")
     try:
-        open_rota(page, w['id'])
         open_scheduling(page)
         panel = page.locator('#auto-panel')
         with holding(page) as held:

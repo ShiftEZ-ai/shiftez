@@ -798,7 +798,7 @@ def workload_settings(measure, period, settings, keys, bindings=None):
             if period.get('days') is not None:
                 translated['window_days'] = period['days']
             if (period.get('starts_on') or period.get('ends_on')) and 'block_quota' not in kinds:
-                raise ValueError('Limit effective dates belong to the line, not a quota period')
+                raise ValueError('This limit takes no counting dates: give the line its first and last day under Valid')
         elif kind == 'block_quota':
             alignment = period['kind']
             translated = {'metric': measure, 'window_alignment': 'rolling' if alignment in ('day', 'block') else alignment}

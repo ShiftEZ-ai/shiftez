@@ -10,6 +10,7 @@ import pytest
 from playwright.sync_api import expect
 from apps.worker.main import process_one
 from .test_browser import wait_run_created, browser, live_server, sign_in, navigate, save_dialog, condition, open_scheduling, decide, open_config, planner_tool, open_rota, press_escape  # noqa: F401
+from .test_browser_fairness_dashboard import against_guide
 from .test_browser_cp_sat import _joins, _check_after_apply, cp_server  # noqa: F401
 from .rules_support import rule_action, rule_row
 
@@ -263,8 +264,8 @@ def test_v08_journey_across_roles(browser, cp_server, h):
         expect(page.locator('[data-section=score]')).to_contain_text(f"{score['score']:g}")
         goals = page.locator('[data-section=goals] .fx-goal')
         expect(goals).to_have_count(2)  # authored duties goal plus seeded workload goal
-        expect(goals.filter(has_text='Journey fair duties')).to_contain_text('Journey fair duties')
-        page.locator('[data-section=distribution]').get_by_role('button', name=re.compile('^Staff 01\\(test\\): ')).click()
+        expect(page.locator('[data-section=goals]')).to_contain_text('Journey fair duties')
+        against_guide(page).get_by_role('button', name=re.compile('^Staff 01\\(test\\), ')).click()
         drill = page.get_by_role('region', name='Duties · Staff 01(test)')
         expect(drill.locator('tbody tr')).to_have_count(len(worked))
         drill.get_by_role('button', name='Close panel').click()

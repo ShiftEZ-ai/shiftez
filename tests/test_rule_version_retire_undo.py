@@ -12,6 +12,7 @@ from sqlalchemy import func, select
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.errors import require
+from . import once_a_minute
 from .test_rule_catalogue_api import approve, propose
 
 ENTRY = 'days_in_a_row'
@@ -389,7 +390,6 @@ def test_two_member_group_restore_and_retire_undo_are_admitted_under_the_bulk_li
 
 def statements(h, read, *rows):
     """How many SQL statements `read` runs (on fresh loads of `rows`), and the policies it loaded."""
-    from sqlalchemy import event
     engine, seen = h.app.state.engine, []
 
     def count(*_):
@@ -397,11 +397,11 @@ def statements(h, read, *rows):
     with transaction(engine) as db:
         actor = type('Actor', (), {'department_id': h.seed['department_id']})()
         loaded = [db.get(m.Policy, row['id']) for row in rows]
-        event.listen(engine, 'before_cursor_execute', count)
+        once_a_minute.listen(engine, count)
         try:
             read(db, actor, *loaded)
         finally:
-            event.remove(engine, 'before_cursor_execute', count)
+            once_a_minute.remove(engine, count)
         return len(seen), {key[1][0] for key in db.identity_map.keys() if key[0] is m.Policy}
 
 
@@ -510,17 +510,16 @@ def test_approval_order_puts_unstored_approvals_after_stored_ones_in_the_order_w
 
 def reads(h, change):
     """The SELECTs `change` (one command) runs: all of them, and those of definition history."""
-    from sqlalchemy import event
     engine, seen = h.app.state.engine, []
 
     def capture(_connection, _cursor, statement, *_):
         if statement.lstrip().upper().startswith('SELECT'):
             seen.append(statement)
-    event.listen(engine, 'before_cursor_execute', capture)
+    once_a_minute.listen(engine, capture)
     try:
         change()
     finally:
-        event.remove(engine, 'before_cursor_execute', capture)
+        once_a_minute.remove(engine, capture)
     return len(seen), sum('definition_history' in statement.lower() for statement in seen)
 
 
@@ -810,7 +809,6 @@ def test_date_sets_named_by_many_versions_are_read_once_and_held_through_the_che
     # G23 review finding 2 (fourth round): the one read keeps its rows until the checks finish, so the checks read no
     # date set again (the session's identity map holds loaded rows only while something refers to them).
     import gc
-    from sqlalchemy import event
     from apps.api.auth import authenticate
     from apps.api.services.date_sets import check_policy_references_many
     old, _ = dated_group(h, 4)
@@ -823,11 +821,11 @@ def test_date_sets_named_by_many_versions_are_read_once_and_held_through_the_che
         actor = authenticate(db, h.client('approver').cookies['rota_session'])
         definitions = [db.get(m.Policy, row['id']).definition for row in old]
         gc.collect()
-        event.listen(h.app.state.engine, 'before_cursor_execute', capture)
+        once_a_minute.listen(h.app.state.engine, capture)
         try:
             held = check_policy_references_many(db, actor, definitions)
         finally:
-            event.remove(h.app.state.engine, 'before_cursor_execute', capture)
+            once_a_minute.remove(h.app.state.engine, capture)
     assert len(seen) == 1 and len(held) == 4, seen
 
 

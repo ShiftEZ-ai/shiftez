@@ -437,8 +437,8 @@ def test_clinical_continue_refreshes_before_actual_cp_sat_solve(budget_h, monkey
                           'checkpointed': True}
     prepared = []
 
-    def observe(engine, claim, settings):
-        rebuilt = prepare_deferred_generation(engine, claim, settings)
+    def observe(engine, claim, settings, **kwargs):
+        rebuilt = prepare_deferred_generation(engine, claim, settings, **kwargs)
         with transaction(engine) as db:
             after = db.get(m.Job, resumed['id'])
             cleared = (after.resume_state is after.resume_checkpoint is after.result is None

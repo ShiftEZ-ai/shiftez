@@ -35,11 +35,12 @@ def _first_issued(pub):
     ).correlate(S).scalar_subquery()
 
 
-def due_checks(db, now, limit):
+def due_checks(db, organisation_id, now, limit):
+    """One organisation's due checks. Its rotas are read, so the transaction names it."""
     checks = []
     D, O, S = m.Department, m.Organisation, m.Shift
     departments = db.execute(select(D.id, D.cover_alert_lead_hours, O.timezone)
-        .join(O, O.id == D.organisation_id).where(O.paused_at.is_(None)).order_by(D.id)).all()
+        .join(O, O.id == D.organisation_id).where(O.id == organisation_id, O.paused_at.is_(None)).order_by(D.id)).all()
     for department_id, lead_hours, zone in departments:
         tz = ZoneInfo(zone)
         first = now.astimezone(tz).date()
@@ -122,8 +123,9 @@ def _dropped(now):
             O.kind == cover.KIND, O.payload[EVERY_RULE].as_string().is_(None))
 
 
-def has_dropped(db, now):
-    return db.scalar(select(m.Outbox.id).where(*_dropped(now)).limit(1)) is not None
+def organisations_with_dropped(db, now):
+    return list(db.scalars(select(m.Department.organisation_id).join(m.Outbox, m.Outbox.department_id == m.Department.id)
+                           .where(*_dropped(now)).distinct().order_by(m.Department.organisation_id)))
 
 
 def _readable(payload):
@@ -131,14 +133,16 @@ def _readable(payload):
             and all(isinstance(payload.get(key), str) for key in ('publication_id', 'shift_id')))
 
 
-def catch_up(db, now):
-    """Look once more at the checks an earlier version dropped, as one event for each department.
+def catch_up(db, organisation_id, now):
+    """Look once more at the checks of one organisation that an earlier version dropped, as one event for each department.
+    The transaction names the organisation: otherwise no duty would be found, and every check still marked.
     Returns whether there is one, and the ids of the checks that cannot be read.
 
     Every check is marked in the transaction that adds its event, so neither another worker, a later pass nor a later
     update finds it again. A check that reached an Inbox was never dropped. One that cannot be read is marked alone."""
     O, by_department, found, unreadable = m.Outbox, defaultdict(list), False, []
-    for event in db.scalars(select(O).where(*_dropped(now)).order_by(O.department_id, O.id)
+    for event in db.scalars(select(O).where(*_dropped(now), O.department_id.in_(
+            select(m.Department.id).where(m.Department.organisation_id == organisation_id))).order_by(O.department_id, O.id)
                             .with_for_update(skip_locked=True)):
         if _readable(event.payload):
             by_department[event.department_id].append(event)

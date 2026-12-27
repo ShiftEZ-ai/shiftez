@@ -18,10 +18,9 @@ def pressed(opener):
 
 # The Rules pages' own files are rebuilt in #4030.
 REBUILT = {'rule_catalogue.ts', 'rule_review.ts', 'rule_simplify.ts', 'rules_tree.ts'}
-# Lines that open work changes, Rules (#4030), the person card (#4611) and the Sheet: to be said there, then taken out here.
+# Lines that open work changes, Rules (#4030) and the Sheet: to be said there, then taken out here.
 OPEN_WORK = {'app.ts': {"'Group similar rules'"},
-             'sheet.ts': {"'Paste from Excel'"},  # QA's own pull request
-             'person_card.ts': {"'Edit '+label,'edit'", "'Add contact'"}}
+             'sheet.ts': {"'Paste from Excel'"}}  # QA's own pull request
 
 
 def declared(source):

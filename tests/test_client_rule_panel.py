@@ -43,7 +43,8 @@ def test_a_rule_with_overlapping_lines_is_its_own_row_said_once_with_each_number
     # two different rules that can't both hold stay conflicts of their own.
     pair = lambda n, a, b, rules=('rest', 'rest'): {'conflict_id': f'c{n}', 'sentence': 'Rest between duties has overlapping lines that apply together.',
                                                     'line_ids': [a, b], 'rule_ids': list(rules), 'line_refs': [int(a[1:]), int(b[1:])], 'reach': {'sessions_count': 1}}
-    conflicts = [pair(1, 'l1', 'l2'), pair(2, 'l1', 'l3'), pair(3, 'l2', 'l3'), pair(4, 'l7', 'l9', ('duties', 'clinic'))]
+    conflicts = [pair(1, 'l1', 'l2'), pair(2, 'l1', 'l3'), pair(3, 'l2', 'l3'), pair(4, 'l7', 'l9', ('duties', 'clinic')),
+                 {**pair(5, 'l5', 'l6', ('staffing', 'staffing')), 'kind': 'cannot_be_met'}]  # nor of these does "the strictest binds" hold
     sentence = lambda text, line: {'text': text, 'source_line_ids': [line]}
     told = {'rule_id': 'rest', 'sentences': [sentence('Everyone: at least 11 hours of rest between duties', 'l1'),
                                              sentence('Practitioners: at least 8 hours of rest between duties.', 'l2'),

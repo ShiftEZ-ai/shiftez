@@ -7,6 +7,9 @@ import json
 import pytest
 
 from packages.domain.quotas import METRIC_VERSION, project_report, quota_csv
+from packages.domain.validation import evaluate
+from tests.rota_strategies import uid
+from tests.test_freed_days import SATURDAY, away, minimum, world
 
 BASE = ('publication_id publication_sequence metric_version timezone basis complete policy_id policy_revision '
         'policy_name person_id display_name starts_on ends_on metric comparison amount actual difference status '
@@ -14,7 +17,7 @@ BASE = ('publication_id publication_sequence metric_version timezone basis compl
 CALCULATION = 'default_amount reference_days department_days calculated_amount rounding override_amount override_reason'.split()
 EXPLICIT = ['proration_' + name for name in (
     'status workload_mode bounds basis weekdays calendar_id configured_amount working_days full_working_days '
-    'numerator denominator unrounded_amount rounding amount effective_minimum effective_maximum commitments '
+    'kept_days counted_days numerator denominator unrounded_amount rounding amount effective_minimum effective_maximum commitments '
     'remaining eligible_dates excluded_dates starts_on ends_on').split()]
 
 
@@ -59,6 +62,22 @@ def test_mixed_export_preserves_each_available_nominal_boundary_and_effective_da
         if row['policy_id'] != 'explicit':
             assert all(row[key] == '' for key in EXPLICIT)
     assert data == frozen
+
+
+def test_only_a_line_whose_days_another_took_over_names_the_days_it_kept():
+    def alone(name, **settings):
+        policy = minimum(3, (SATURDAY, None), only=(7, 14), **settings)
+        policy['id'], policy['definition']['rule']['lines'] = uid(name), policy['definition']['rule']['lines'][:1]
+        return policy
+
+    shared = minimum(10, (SATURDAY, None), only=(7, 14), proration_bounds='minimum')
+    leave, plain = alone('leave-only', proration_bounds='minimum'), alone('no-calculation')
+    # Away on Monday: a working day, but none of the three days these lines count.
+    checked = evaluate({**away(world([SATURDAY]), [7]), 'policies': [shared, leave, plain]})
+    header, rows = export(checked['quota_report'])
+    assert header[-len(EXPLICIT):] == EXPLICIT
+    kept = {(row['policy_id'], row['proration_status'], row['proration_kept_days'], row['proration_counted_days']) for row in rows}
+    assert kept == {(shared['id'], 'prorated', '2', '3'), (leave['id'], 'prorated', '', ''), (plain['id'], '', '', '')}
 
 
 def test_project_before_selecting_columns_or_exporting_any_personal_dates():

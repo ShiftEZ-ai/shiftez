@@ -169,7 +169,7 @@ def test_unrelated_amendments_keep_cover_checks_channels_and_links(ready, monkey
     now = aware(start) - timedelta(hours=24)
     if pending != 'due':
         with transaction(engine, write=True) as db:
-            [check] = cover_alerts.due_checks(db, now, 100)
+            [check] = cover_alerts.due_checks(db, h.seed['organisation_id'], now, 100)
             cover_alerts.enqueue(db, [check])
             parent = db.scalar(select(m.Outbox).where(m.Outbox.event_key == check['event_key']))
             parent.state = pending
@@ -265,7 +265,7 @@ def test_pending_inbox_check_drops_when_issued_duty_changes(ready, monkeypatch, 
     now = aware(start) - timedelta(hours=2)
     reopen(h, 'coordinator', 'approver')
     with transaction(engine, write=True) as db:
-        [check] = cover_alerts.due_checks(db, now, 100)
+        [check] = cover_alerts.due_checks(db, h.seed['organisation_id'], now, 100)
         cover_alerts.enqueue(db, [check])
     now += timedelta(seconds=1)
     amendment = h.workspace(base=pub)

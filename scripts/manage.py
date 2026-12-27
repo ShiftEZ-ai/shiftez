@@ -22,6 +22,7 @@ from pydantic import ValidationError
 from sqlalchemy import create_engine, func, inspect, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
+from sqlalchemy.orm import Session
 from apps.api.settings import (Settings, new_department_session_limits,
                                new_department_timezone, refuse_test_flags, secret_from_env)
 from apps.api.db import make_engine, transaction
@@ -161,6 +162,7 @@ def check_migrations(url, confirmed=()):
     Refuses: a database whose recorded head this image does not contain (it is newer: an image downgrade), several
     recorded heads, any pending destructive revision without DESTRUCTIVE_REVIEWED, and, in production, a reviewed
     destructive revision the operator has not confirmed by id, unless the schema is fresh and empty.
+    A newer database that names this exact release as compatible is accepted, with nothing pending.
     Returns the pending revision ids, oldest first.
     """
     script = ScriptDirectory.from_config(alembic_config(url))
@@ -244,6 +246,12 @@ def _check_pending_migrations(db, script, confirmed):
     try:
         pending = list(reversed(list(script.iterate_revisions("heads", base or "base"))))
     except ResolutionError:
+        from apps.api.schema import accepts_schema
+        with Session(db) as session:
+            compatible = accepts_schema(session)
+        if compatible:
+            print(f"Database head: {base}, newer than this release and recorded as compatible with it; nothing to migrate")
+            return []
         raise SystemExit(f"Refusing: the database is at migration {base}, which this image does not contain. The database "
                          "is newer than this release; deploying it would be a downgrade. Deploy the matching or a newer release.") from None
     with scan_cache():
@@ -251,6 +259,9 @@ def _check_pending_migrations(db, script, confirmed):
         if invalid:
             raise SystemExit(f"Refusing migration SAFETY_CLASS declarations: {invalid}. "
                              "Correct the declaration or review the changed source; see docs/release/data-safety.md")
+        false = {r.revision: errors for r in pending if (errors := safety.compatibility_errors(script, r.revision))}
+        if false:
+            raise SystemExit(f"Refusing migration compatibility statements: {false}")
         unsafe = {r.revision: issues for r in pending if (issues := safety.unreviewed(r.path))}
         if unsafe:
             raise SystemExit(f"Refusing destructive migration(s) without DESTRUCTIVE_REVIEWED: {unsafe}. See docs/release/data-safety.md")
@@ -716,10 +727,11 @@ def main():
         init_institution(settings, args, invite, confirmed)
         print(args.output)
         return
-    check_migrations(args.database_url, confirmed)
+    pending = check_migrations(args.database_url, confirmed)
     if args.action == "check-migrations":
         return
-    migrate(args.database_url)
+    if pending:  # none on a newer compatible database either, whose revision this release cannot resolve
+        migrate(args.database_url)
     if args.action == "migrate":
         print("Migrations are at head. No data was seeded.")
         return

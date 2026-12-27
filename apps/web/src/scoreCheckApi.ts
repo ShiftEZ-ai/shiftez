@@ -126,3 +126,5 @@ export async function testProfile(p:AiProviderProfileRecord,still:()=>boolean=()
 }
 /** The providers a coordinator may read an import with (none: CSV, TSV and Excel without AI): id, revision, name, kind, host, model, default only. */
 export const providersForImport=()=>get<ScoreProviderChoices>('/api/score-imports/providers').then(s=>s.profiles);  // already filtered by the server
+
+export const scoreCheckTitle=()=>`Compare your rota with ${brand().short_name}`;

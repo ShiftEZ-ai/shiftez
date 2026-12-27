@@ -333,7 +333,7 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
     // An error counts for every session it names, also for those it only shares (a handover, a quota): none of them is "Covered".
     const failed=(s:Row)=>(findingsOf.get(s.id)||[]).some(f=>f.severity==='error');
     const facts=scheduleFacts(data,zone);
-    const current=!!v&&week.fresh!==false,coverRows=(s:Row)=>coverageRowsOf(data.workspace,s.id);
+    const current=!!v&&week.fresh!==false&&!(old.size&&weekView.forPrint),coverRows=(s:Row)=>coverageRowsOf(data.workspace,s.id);
     const coverage=(s:Row)=>coverageProjection(coverRows(s),findingsOf.get(s.id)||[],current&&!old.has(String(s.id)));
     const found=(s:Row)=>s.cancelled?'Closed':sessionNow(s,absentOf(s))||(week.checks===false?ownDutyCoverage(coverRows(s),current):!v?'Unknown':(c=>old.has(String(s.id))&&!failed(s)?c.headcount?coverageText(c):'':failed(s)&&!c.headcount&&!c.qualification?LEVEL_WORDS.must:coverageText(c))(coverage(s)));
     // Changed since the check: said beside whatever is known without it, so the row never looks fine.

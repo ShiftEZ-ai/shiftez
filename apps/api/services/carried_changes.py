@@ -36,6 +36,9 @@ ENDINGS = {
     'together': 'Another change to the same session ended',
 }
 
+# Why a sent draft was archived when none of its changes goes on, as the archived rota says it.
+NOTHING_KEPT = 'Every change in this draft was taken back before'
+
 
 def waiting(row, published_workspace_id):
     """Changes that another publication of their rota overtakes: not sent, returned, in review or approved."""
@@ -311,6 +314,24 @@ def set_aside(db, actor, workspace, reason):
     workspace.archived_at, workspace.archived_by = m.now(), actor.identity_id
     workspace.archive_reason = reason
     workspace.revision += 1
+
+
+def leave_taken_back(db, actor, row, published):
+    """What Undo took back is off the list before the others are carried, also where an older version sent it again with its
+    reopened draft. A sent draft with nothing else in it is archived and says so: nobody has to approve it any more."""
+    from . import published_changes
+    changes, undone = waiting(row, published.id), published_changes.taken_back(db, row)
+    sent = sorted({c['workspace_id'] for c in changes} - {row.workspace_id})
+    for ident in sent:
+        undone = undone | published_changes.taken_back(db, row, db.get(m.Workspace, ident))
+    gone = {c['id'] for c in changes if c['id'] in undone
+            and (undone[c['id']] == row.id or not published_changes.rested_on(changes, c['id'], undone))}
+    if gone:
+        row.changes = [{**c, 'status': 'withdrawn', 'return_note': None} if c['id'] in gone else c for c in row.changes]
+        going = {c['workspace_id'] for c in changes if c['id'] not in gone}
+        for ident in sent:
+            if ident not in going:
+                set_aside(db, actor, db.get(m.Workspace, ident), NOTHING_KEPT)
 
 
 def continue_waiting(db, actor, workspace, publication, row, reason):

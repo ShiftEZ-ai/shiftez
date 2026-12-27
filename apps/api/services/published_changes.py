@@ -1363,13 +1363,11 @@ def on_published(db, actor, workspace, publication, row, reason):
     # In place of an archived rota its people are found when the notice is sent (last_word).
     person_changes = personal_changes(db, db.get(m.Publication, amended), publication) if amended else {}
     if row:
-        undone = taken_back(db, row)
-        unsent = [c for c in row.changes if c['status'] == 'draft']
-        leave_out(row, {ident for ident, where in undone.items() if where == row.id or not rested_on(unsent, ident, undone)})
+        from .carried_changes import continue_waiting, leave_taken_back
+        leave_taken_back(db, actor, row, workspace)
         row.changes = [{**c, 'status': 'published'} if c['workspace_id'] == workspace.id else c for c in row.changes]
         row.revision += 1
         history(db, actor, 'publication_change_lists', row, reason)
-        from .carried_changes import continue_waiting
         continue_waiting(db, actor, workspace, publication, row, reason)
     if amended:
         continue_swaps(db, actor, db.get(m.Publication, amended), publication)

@@ -1,4 +1,5 @@
 """A change to a published rota that was taken back is never sent, approved or published with the draft that held it."""
+from collections import Counter
 from datetime import timedelta
 
 import pytest
@@ -7,6 +8,7 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import published_changes
+from apps.worker.main import deliver_notifications
 from .clock_support import freeze_clock
 from .test_published_changes import configure_urgent
 from .unit_seed import fast_publish, fast_shift, fast_workspace
@@ -290,6 +292,72 @@ def test_a_change_the_older_version_made_unsent_again_is_not_sent_from_the_list(
     new = finish(h, send(h, publication_id))
     assert schedule(h, new) == KEPT
     assert statuses(h, publication_id) == ['withdrawn', 'published']
+
+
+def to_review(h):
+    return next((entry['count'] for entry in h.get('approver', '/api/home')['attention'] if entry['key'] == 'reviews'), 0)
+
+
+def notices(h):
+    """Every notice about a review so far, delivered as the worker does: how often each reader got each one."""
+    with transaction(h.app.state.engine, write=True) as db:
+        for event in list(db.scalars(select(m.Outbox).where(m.Outbox.kind == 'review', m.Outbox.id.not_in(
+                select(m.Notification.outbox_id).where(m.Notification.outbox_id.is_not(None)))))):
+            deliver_notifications(db, event)
+        db.flush()
+        return Counter((note.identity_id, note.title, note.message) for note in db.scalars(select(m.Notification)))
+
+
+@both_databases
+@pytest.mark.parametrize('kept', [True, False], ids=['with a kept change', 'alone'])
+def test_a_change_the_older_version_sent_again_does_not_go_on_when_another_change_is_published(rota, monkeypatch, kept):
+    """As every sent change that is overtaken, the kept one goes back to the list, to be sent again; its author is told once."""
+    h, publication_id = rota
+    draft = sent_and_undone(h, publication_id, 'add', kept=kept)
+    with monkeypatch.context() as older:
+        older.setattr(published_changes, 'taken_back', lambda *_: {})
+        old_page = step(h, draft, 'submit')['workspace']
+    other = step(h, step(h, h.workspace('Another change', base=publication_id), 'submit')['workspace'], 'approve', 'approver')['workspace']
+    assert to_review(h) == 1
+    told_before = notices(h)
+    new = step(h, other, 'publish')['publication_id']
+    assert statuses(h, publication_id) == ['withdrawn', 'moved'][:1 + kept] and statuses(h, new) == ['draft'][:kept]
+    assert told(h) == (set(), set()) and schedule(h, new) == PUBLISHED
+
+    archived = h.detail(draft)['workspace']
+    assert archived['archived_at'] and to_review(h) == 0
+    assert archived['archive_reason'] == ('Independent test review decision' if kept else 'Every change in this draft was taken back before')
+    for page in (old_page, archived):
+        refusal = h.lifecycle(page, 'approve', 'approver', status=409)['error']
+        assert refusal['code'] in {'WORKFLOW_STATE', 'STALE_REVISION'}, refusal
+    assert refusal['message'] == 'This draft was discarded; restore it first'
+
+    news = notices(h) - told_before
+    assert [title for _, title, _ in news.elements()].count('Send your changes again') == kept
+    assert max(news.values(), default=1) == 1 and all(title == 'Send your changes again' for _, title, _ in news), news
+    if kept:
+        assert schedule(h, finish(h, send(h, new))) == KEPT
+
+
+@both_databases
+@pytest.mark.parametrize('actions', [['submit'], ['submit', 'approve'], ['submit', 'reopen']], ids=lambda actions: actions[-1])
+def test_an_archived_draft_whose_every_change_was_taken_back_goes_nowhere_once_restored(rota, monkeypatch, actions):
+    h, publication_id = rota
+    draft = sent_and_undone(h, publication_id, 'add', kept=False)
+    with monkeypatch.context() as older:
+        older.setattr(published_changes, 'taken_back', lambda *_: {})
+        for action in actions:
+            step(h, draft, action, 'approver' if action == 'approve' else 'coordinator')
+    new = h.publish(h.workspace('Another change', base=publication_id))['publication_id']
+    assert h.detail(draft)['workspace']['archive_reason'] == 'Every change in this draft was taken back before'
+    if actions[-1] == 'reopen':
+        step(h, draft, 'restore')  # an unsent draft comes back, to be read
+        assert 'Archive this draft' in refused(h, draft, 'submit')
+    else:
+        assert 'Leave it archived' in refused(h, draft, 'restore')
+    for action, role in (('submit', 'coordinator'), ('approve', 'approver'), ('publish', 'coordinator')):
+        step(h, draft, action, role, status=409)
+    assert schedule(h, new) == PUBLISHED and statuses(h, new) == []
 
 
 def unsent_again_by_the_older_version(h, publication_id, monkeypatch, kind):

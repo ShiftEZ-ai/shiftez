@@ -5798,6 +5798,8 @@ tr.rc-changed>td,.rt-ln.rc-changed{background:var(--info-soft)}
 .rc-lp-section:last-child{border-bottom:0}
 .rc-lp-title{margin:0 0 var(--space-2);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);font-weight:700;letter-spacing:.3px;text-transform:uppercase;color:var(--muted)}
 .rc-lp-title .muted{text-transform:none;letter-spacing:0;font-weight:550}
+.rc-lp-headline{display:flex;align-items:center;gap:var(--space-2);min-height:var(--space-8)}
+.rc-lp-headline>.rc-lp-title{flex:1;margin:0}
 .rc-lp-tools{display:flex;justify-content:flex-end;align-items:center;gap:var(--space-2);margin:calc(-1 * var(--space-7)) 0 var(--space-2)}
 .rc-lp-tools:empty{display:none}  /* read-only: nothing pulled up over the section title */
 .rc-lp-list{list-style:none;margin:0;padding:0;display:grid}
@@ -5833,6 +5835,12 @@ span.rc-strength{cursor:default}
 .rc-says{margin-top:var(--space-2);padding:var(--space-2-5) var(--space-3);border-radius:calc((var(--radius-md) + var(--radius-lg)) / 2);background:color-mix(in srgb,var(--accent) 8%,transparent);border:1px solid color-mix(in srgb,var(--accent) 30%,transparent);font-size:calc((var(--text-sm) + var(--text-base)) / 2);line-height:1.45}
 .rc-says-label{display:block;margin-bottom:var(--space-0-5);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);font-weight:650;letter-spacing:.3px;text-transform:uppercase;color:var(--muted)}
 .rc-says-text{margin:0;overflow-wrap:anywhere}
+.rc-change{margin:0 0 var(--space-1);overflow-wrap:anywhere}
+.rc-change.is-number{font-size:var(--text-lg)}
+.rc-change.is-number::first-letter{text-transform:uppercase}
+.rc-change s,.rc-change-of{color:var(--muted)}
+.rc-change+.rc-says-label{margin-top:var(--space-2)}
+.rc-waiting-beside{display:none}
 .rc-overlap-host:empty{display:none}
 .rc-overlap-box{margin-top:var(--space-2);padding:var(--space-2-5) var(--space-3);border-radius:calc((var(--radius-md) + var(--radius-lg)) / 2);background:var(--warn-soft);border:1px solid var(--warn-line);display:grid;gap:var(--space-2);min-width:0}
 .rc-overlap-head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1-5);color:var(--warn-text);font-size:var(--text-sm)}
@@ -6572,7 +6580,10 @@ button.tl-ag-item{cursor:pointer}
 .dialog:has(.export-studio) #toast-tray{bottom:96px}
 .export-studio .export-actions>*{flex:none}.export-studio .export-actions>.export-summary{flex:0 1 auto;min-width:0}
 .export-studio .export-actions>.grow{flex:1 1 0}
+.export-studio .export-summary:has(>.sr-only:only-child){position:absolute}  /* nothing to see: it takes no room */
 .export-studio .export-actions{flex-wrap:nowrap;margin:0;padding:var(--space-3) var(--space-4);border-top:1px solid var(--line)}
+/* No room for words between the formats and Save: they stand on a line of their own, when there are any. */
+@media(min-width:721px) and (max-width:1280px){.export-studio .export-actions{flex-wrap:wrap}.export-studio .export-actions>.export-summary:not(:empty){order:-1;flex:1 0 100%}}
 .export-gallery{flex:none;width:236px;overflow:auto;padding:var(--space-3);border-right:1px solid var(--line)}
 .export-gallery>.dt-pop-label{display:none}
 .export-save-as{display:flex;align-items:center;gap:var(--space-2)}.export-save-as:empty{display:none}

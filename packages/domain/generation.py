@@ -2033,6 +2033,9 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
         return rule['session_priority'] if trainee_place_ordinal(rule) == 1 else trainee_place_source(policy)
 
     session_priorities = {}
+    # An advice beside a must is a wish: where it ranks a place earlier, the place keeps its turn among the musts too.
+    must_order = [p for p in order_rules if p['definition']['severity'] == 'mandatory']
+    wishes_beside = 0 < len(must_order) < len(order_rules)
     stage_people = defaultdict(list)
     round_people = defaultdict(set)
     if order_rules:
@@ -2047,6 +2050,8 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                     rank = allocation_tier(data, shift, pid, rules=order_rules)
                     scores.append(rank)
                     stage_people[rank, shift['id']].append(pid)
+                    if wishes_beside and 0 < (turn := allocation_tier(data, shift, pid, rules=must_order)) < rank:
+                        stage_people[turn, shift['id']].append(pid)
                     for policy in trainee_order_rules:
                         rule = policy['definition']['rule']
                         ordinal = trainee_place_ordinal(rule)

@@ -15,7 +15,7 @@ from packages.domain.generation import generate as greedy
 from packages.domain.rule_lines import attention, line_relations, outranking_by_number, winning_today
 from packages.domain.time import aware
 from packages.domain.validation import evaluate, policy_applies
-from tests.rota_strategies import CLINIC as NORTH, RANK, policy, snapshot, uid
+from tests.rota_strategies import CLINIC as NORTH, RANK, policy, snapshot, uid, with_places
 
 pytestmark = pytest.mark.unit
 
@@ -116,6 +116,42 @@ def test_a_wish_that_cannot_come_first_leaves_the_place_at_its_own_turn(schedule
     result = schedule({**data, 'policies': [WEEKLY, order([*EVERYONE, (OF_RANK, SOUTH, 30, ADVICE)])]}, 5, deterministic=True)
     assert sorted(row['shift_id'] for row in result['additions']) == sorted(data['focus_ids'])
     assert result['status'] == 'candidate_feasible' and result['validation']['valid']
+
+
+WEST, OTHER_RANK = uid('west'), uid('other rank')
+MONDAY_TO_FRIDAY = ['day'] * 5 + ['late'] * 4  # one duty a day, then a second one from Monday on
+# (people, who of them has the rank, the clinic of each duty, the places): one duty a week each, more duties than people.
+DEPARTMENTS = {
+    'five people': (5, {0, 1, 3}, [SOUTH, SOUTH, SOUTH, SOUTH, NORTH, NORTH, NORTH],
+                    [(None, NORTH, 14, MUST), (None, SOUTH, 11, MUST), (OF_RANK, SOUTH, 27, ADVICE)]),
+    'three clinics': (5, {0, 2, 3}, [NORTH, SOUTH, NORTH, SOUTH, WEST, SOUTH, SOUTH, WEST, NORTH],
+                      [(None, NORTH, 23, MUST), (None, SOUTH, 17, MUST), (None, WEST, 8, MUST), (OF_RANK, SOUTH, 28, 'high'), (ONE, WEST, 43, 'high')]),
+    'six people': (6, {0, 2, 4, 5}, [SOUTH, NORTH, NORTH, SOUTH, SOUTH, WEST, WEST, NORTH],
+                   [(None, NORTH, 24, MUST), (None, SOUTH, 20, MUST), (None, WEST, 12, MUST), (OF_RANK, NORTH, 1, 'low', '2027-06-14', '2027-06-20'),
+                    (OF_RANK, SOUTH, 43, 'low', '2027-06-14', '2027-06-20'), (ONE, WEST, 41, ADVICE)]),
+}
+
+
+@pytest.mark.parametrize('name', DEPARTMENTS)
+def test_wishes_leave_no_place_open_that_the_musts_alone_fill(name):
+    count, ranked, clinics, places = DEPARTMENTS[name]
+    data = snapshot({'zone': 'Etc/UTC', 'first': '2027-06-14', 'people': count, 'duties': [[n % 5, kind] for n, kind in enumerate(MONDAY_TO_FRIDAY[:len(clinics)])],
+                     'rules': [], 'leave': [], 'cover': {'day': [0, 1], 'late': [0, 1]}, 'placed': []})
+    data['categories'][OTHER_RANK] = {**data['categories'][RANK], 'id': OTHER_RANK, 'name': 'Other rank'}
+    for row in data['memberships']:
+        if row['person_id'] not in {uid(f'p{n}') for n in ranked}:
+            row['category_id'] = OTHER_RANK
+    for clinic in (SOUTH, WEST):
+        data['services'][clinic] = {**data['services'][NORTH], 'id': clinic, 'name': clinic}
+    data['eligibilities'] = [{**row, 'id': uid(clinic + row['id']), 'service_id': clinic} for row in data['eligibilities'] for clinic in (NORTH, SOUTH, WEST)]
+    for shift, clinic in zip(data['shifts'], clinics):
+        shift['service_ids'] = [clinic]
+        shift['type_snapshot']['definition']['requirements'][0]['target'] = 1
+    musts = [WEEKLY, order([place for place in places if place[3] == MUST])]
+    plain, wished = (greedy({**copy.deepcopy(data), 'policies': copy.deepcopy(rules)}, 5, deterministic=True)['additions'] for rules in (musts, [WEEKLY, order(places)]))
+    assert len(wished) == len(plain) == count
+    rota = with_places(copy.deepcopy(data), {(row['shift_id'], row['participant']['person_id']) for row in wished})
+    assert [row for row in evaluate({**rota, 'policies': musts})['findings'] if row['severity'] == 'error'] == []
 
 
 def test_a_narrower_must_replaces_a_broader_advice():

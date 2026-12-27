@@ -15,7 +15,7 @@ from apps.api.db import transaction
 from .test_browser import browser, live_server, navigate  # noqa: F401
 from .test_browser_rule_catalogue import flag
 from .test_browser_rule_catalogue_v2 import reason, themed
-from .test_browser_fairness_dashboard import october, section
+from .test_browser_fairness_dashboard import against_guide, october, section
 from .test_browser_fair_share_dials import fair_share_rule
 
 pytestmark = pytest.mark.browser
@@ -159,18 +159,20 @@ def test_supervision_fair_share_line_saves_edits_and_shows_in_fairness(browser, 
         october(page)
         page.get_by_label('Measure', exact=True).select_option(label='Trainee sessions supervised')
         dist = section(page, 'distribution')
+        expect(dist.get_by_label('Compare with', exact=True).locator('option:checked')).to_contain_text('Trainee sessions supervised')  # the goal that counts it
+        dist = against_guide(page)
         expect(dist).to_contain_text('Trainee sessions supervised per person')
-        expect(dist.locator('.fx-basis')).to_have_text('Reference (not a goal) · pro rata to days available')
-        expect(dist).to_contain_text('Default band (not a goal’s)')
+        expect(dist.locator('.fx-basis')).to_have_attribute('data-tip', 'Shared by days each person is available')
+        expect(dist).to_contain_text('General guide (not a goal’s)')
         # With no one chosen, Supervision compares the people who can supervise, never the trainee.
         expect(page.locator('.fx-scope')).to_contain_text('Demo supervision')
         expect(dist.locator('.fx-drow')).to_have_count(2)
         expect(dist.get_by_role('button', name=re.compile('^Staff 01\\(test\\)'))).to_have_count(0)
-        jordan = dist.get_by_role('button', name=re.compile('^Staff 02\\(test\\): 4 trainee sessions supervised'))
+        jordan = dist.get_by_role('button', name=re.compile('^Staff 02\\(test\\), .*: 4 trainee sessions supervised'))
         expect(jordan).to_be_visible()
-        expect(dist.get_by_role('button', name=re.compile('^Staff 03\\(test\\): 0 trainee sessions supervised'))).to_be_visible()
+        expect(dist.get_by_role('button', name=re.compile('^Staff 03\\(test\\), .*: 0 trainee sessions supervised'))).to_be_visible()
         # A goal card names each person beside a long unit (the name never shrinks to nothing).
-        goal = section(page, 'goals').locator('.fx-goal').filter(has_text='Trainee sessions supervised')
+        goal = section(page, 'goals').filter(has_text='Trainee sessions supervised').locator('.fx-goal').filter(has_text='Trainee sessions supervised')
         expect(goal.get_by_role('button', name=re.compile('^Staff 02\\(test\\)'))).to_be_visible()
         assert goal.locator('.fx-link .truncate').first.evaluate('x => x.getBoundingClientRect().width > 40')
         goal.scroll_into_view_if_needed()
@@ -197,7 +199,7 @@ def test_a_goal_that_applies_to_nobody_says_so(browser, live_server, h, width, t
     try:
         navigate(page, 'insights/fairness')
         october(page)
-        card = section(page, 'goals').locator('.fx-goal').filter(has_text='Trainee sessions supervised')
+        card = section(page, 'goals').filter(has_text='Trainee sessions supervised').locator('.fx-goal').filter(has_text='Trainee sessions supervised')
         expect(card).to_contain_text('Applies to nobody')
         expect(card.locator('.fx-goal-score')).to_have_count(0)
         card.scroll_into_view_if_needed()
@@ -219,22 +221,27 @@ def test_a_supervision_goals_distribution_shows_its_goal_card_numbers(browser, l
     try:
         navigate(page, 'insights/fairness')
         october(page)
-        card = section(page, 'goals').locator('.fx-goal').filter(has_text='Trainee sessions supervised')
-        listed = card.locator('.fx-list .fx-link')
+        card = section(page, 'goals').filter(has_text='Trainee sessions supervised').locator('.fx-goal').filter(has_text='Trainee sessions supervised')
+        listed = card.locator('.fx-load, .fx-list .fx-link')
         expect(listed).to_have_count(2)  # Jordan above and Taylor below their supervisable share
-        said = {row.locator('.truncate').inner_text(): row.locator('small').inner_text().split(' ')[:3] for row in listed.all()}
+        report = h.get('coordinator', '/api/fairness/goals?starts_on=2026-10-01&ends_on=2026-11-01')
+        shares = {p['name']: p for g in report['goals'] if g['metric'] == 'supervision' for p in g['people']}
+        said = {row.locator('.truncate').inner_text(): row.locator('.fx-val, small').first.inner_text().split(' ')[0] for row in listed.all()}
+        assert said == {name: f"{p['actual']:g}" for name, p in shares.items() if p['status'] != 'within'}
         dist = section(page, 'distribution')
-        expect(dist.locator('.fx-basis')).to_contain_text('Reference (not a goal)')
         pick = dist.get_by_label('Compare with', exact=True)
-        pick.select_option(pick.locator('option', has_text='Trainee sessions supervised').get_attribute('value'))
+        # Nobody chose: the goal the page leads with. A press on the supervision goal's name compares with that one.
+        expect(pick.locator('option:checked')).to_have_text(page.locator('.fx-goal.lead').get_attribute('aria-label'))
+        card.locator('h3').get_by_role('button').click()
         dist = section(page, 'distribution')
-        expect(dist.locator('.fx-basis')).to_contain_text('Shared by sessions each person can supervise')
-        expect(dist.locator('.fx-basis')).to_contain_text('Each group on its own')
+        expect(pick.locator('option:checked')).to_contain_text('Trainee sessions supervised')
+        expect(dist.locator('.fx-basis')).to_have_attribute('data-tip', re.compile('Shared by sessions each person can supervise'))
+        expect(dist.locator('.fx-basis')).to_have_attribute('data-tip', re.compile('Each group on its own'))
         expect(dist).to_contain_text('Expected band (the goal’s leeway)')
-        for name, (actual, _, expected) in said.items():
+        for name, actual in said.items():
             row = dist.locator('.fx-drow').filter(has=page.locator('.fx-name', has_text=name))
             expect(row.locator('.fx-val')).to_have_text(actual)
-            expect(row.locator('.fx-expv')).to_have_text(expected)
+            expect(row.locator('.fx-expv')).to_have_text(f"{shares[name]['expected']:.1f}".removesuffix('.0'))
         dist.scroll_into_view_if_needed()
         shot(page, 'supervision-goal-distribution', width, theme)
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')

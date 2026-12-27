@@ -562,7 +562,7 @@ def test_issued_personal_quota_dates_and_shared_selectors_stay_scoped_in_json_an
         if role == 'staff':
             detail = '/api/publications/' + pub
             assert h.get(role, detail)['snapshot']['quota_report'] == report
-            assert h.get(role, detail + '/coverage')['evaluation']['quota_report']['rows'] == report['rows']
+            assert 'quota_report' not in h.get(role, detail + '/coverage')['evaluation']
         else:
             assert set(rows[own]['scope']['person_ids']) == subjects
 

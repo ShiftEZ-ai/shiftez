@@ -225,8 +225,8 @@ def test_two_workers_at_once_name_a_closed_room_once(pg, runtime, early, monkeyp
     engines, both, arrived = [make_engine(url, settings=settings) for _ in range(2)], threading.Barrier(2, timeout=30), threading.local()
     look = cover_alerts.due_checks
 
-    def together(db, now, limit):
-        found = look(db, now, limit)
+    def together(db, organisation_id, now, limit):
+        found = look(db, organisation_id, now, limit)
         if not getattr(arrived, 'once', False):
             arrived.once = bool(found)
             both.wait()  # Each has found a check by now, and neither has written yet.

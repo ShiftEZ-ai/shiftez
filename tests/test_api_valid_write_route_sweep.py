@@ -29,11 +29,11 @@ EXPECTED = {
                      ('POST', '/api/time/resolve'), ('POST', '/api/score-imports'), ('PUT', '/api/system/monitor-integration')), ELSEWHERE),
     **dict.fromkeys((('PUT', '/api/admin/auth-config'), ('DELETE', '/api/admin/auth-config'), ('POST', '/api/admin/auth-config/undo'),
                      ('POST', '/api/admin/auth-config/test-connection')), SHARED),
-    **dict.fromkeys((key for key in ROUTES if key[1].startswith('/api/platform/')), INSTALLATION),
+    **dict.fromkeys((key for key in ROUTES if key[1].startswith(('/api/platform/', '/api/releases/', '/api/feature-rollouts/'))), INSTALLATION),
     ('POST', '/api/admin/branding/images'): SHARED,
     # Only these roles have a list of people to select from.
     **dict.fromkeys((('POST', '/api/bulk/resolve'), ('POST', '/api/bulk/rows')),
-                    {**LEFT_OUT, 'limited': frozenset({'staff', 'operator', 'installation_admin'})}),
+                    {**LEFT_OUT, 'limited': frozenset({'staff', 'operator', 'installation_admin', 'billing'})}),
     **dict.fromkeys((('POST', '/api/bulk/leave-file/check'), ('POST', '/api/people/properties'), ('POST', '/api/account-onboarding/preview'),
                      ('POST', '/api/rules/catalogue/{catalogue_id}/check'),
                      ('POST', '/api/rules/catalogue/{catalogue_id}/effect')), LEFT_OUT),

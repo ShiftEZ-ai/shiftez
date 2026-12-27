@@ -3,36 +3,24 @@
  * The numbers each kind has come from the server (RULE_NUMBERS, generated); who matches is never decided here. */
 import {probeValidity,formatDay,el,icon,plural,formatDate,badge,field,select,button,iconButton,armed,announce,compact,WEEKDAYS,weekOrder,avatar,departmentToday,statusLabel,statusTone,type Tone} from './dom.js';
 import {dateRange,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
-import {RULE_CATALOGUE_V2,RULE_NUMBERS,STRENGTH_LABELS} from './generated.js';
+import {RULE_NUMBERS} from './generated.js';
+import {RULE_CATALOGUE_V2} from './generated_tables.js';
 import {quotaUnits} from './quotas.js';
 import {SESSION_FIELDS,RULE_FIELDS,scopeAsConditions,conditionsText,conditionsSummary} from './conditions.js';
 import type {Row} from './types.js';
-import type {PersonAmount} from './generated.js';
-import {bindsNote,type MapRule} from './planner_rules.js';
+import type {PersonAmount,Condition,Conditions} from './generated.js';
+import {type MapRule} from './planner_rules.js';
+import {bindsNote} from './rota_rule_words.js';
 import {goalSentence} from './balance_goal.js';
-import {isOrder,catalogueEntryOf} from './forms.js';
+import {isOrder,catalogueEntryOf} from './form_facts.js';
+import {levelWords,VARIES,UNRESOLVED,variesWords,variesOf,isZeroMax,num,isZero,rangeParts,ZERO_MAX_LABEL,runWords,CALENDAR_DAY,NIGHT_ON_BOTH,runEnds,oneLevel} from './rule_numbers.js';
+export {appliesWords,levelWords,VARIES,UNRESOLVED,isZeroMax,variesLevel,rangeParts,ZERO_MAX_LABEL,runWords,CALENDAR_DAY,NIGHT_ON_BOTH,partsText,withUnitParts} from './rule_numbers.js';
 
 type Name=(kind:string,id:string)=>string;
 export type Limits={min:number|null;max:number|null;target:number|null;unit:string;strength?:string|null};
-const num=(v:unknown)=>v==null||v===''||Number.isNaN(Number(v))?null:Number(v);
-const isZero=(v:unknown)=>num(v)===0;
-/** Plain-language label when a maximum is zero with no positive minimum or target (a prohibition, never "≤ 0"). */
-export const ZERO_MAX_LABEL='Not allowed';
-/** True when a rule or line sets a zero maximum with no positive minimum or target (a prohibition, not a numeric cap). */
-export const isZeroMax=(min:unknown,max:unknown,target?:unknown):boolean=>
-  isZero(max)&&(num(min)===null||isZero(min))&&(num(target)===null||isZero(target));
-const partNum=(p:NumberPart|null)=>p?num(p.text.replace(/↰$/,'')):null;
-const isZeroMaxPart=(p:NumberPart)=>p.text===ZERO_MAX_LABEL||p.text===`${ZERO_MAX_LABEL}↰`;
-/** Turn a standalone zero-max part ("Not allowed") into "No" when followed by a unit ("No people", "No duties per week"). */
-export function withUnitParts(parts:NumberPart[],unit:string):NumberPart[]{
-  if(!unit||parts.length!==1||!isZeroMaxPart(parts[0]))return parts;
-  return [{...parts[0],text:parts[0].text.replace(ZERO_MAX_LABEL,'No')}];
-}
 
 /** The rules that one person's day could not settle, all by name: none is missing without a word. '' when there are none. */
 export const openRulesWords=(names:string[])=>names.length?`${plural(names.length,'rule')} could not be worked out for this day: ${names.join(', ')}`:'';
-/** The person card's short form: "5 apply · 1 could not be worked out". */
-export const appliesWords=(n:number,left:number)=>`${n} appl${n===1?'ies':'y'}${left?` · ${left} could not be worked out`:''}`;
 
 /** A rule's minimum, maximum and target (null: not set) and their unit; null for rules without a number. */
 export function ruleLimits(rule:Row):Limits|null{
@@ -68,51 +56,7 @@ export function allLimits(definition:Row):Limits[]{
 /** One piece of a rule's numbers: its text ("3", "2↰", "1–2"), its strength (`level`: "mandatory", an advisory level,
  *  null taken from the broader line; absent on a separator) and, for a number taken from a broader line, that line. */
 export type NumberPart={text:string;from?:string;level?:string|null;reason?:string};
-/** A live number whose applied strength (the server's applied_strengths) differs across who and where it matches on the
- *  day (VARIES, with the levels that apply: `variesLevel`), or could not be read from the catalogue: words, never a level. */
-export const VARIES='varies',UNRESOLVED='unresolved';
-/** A varying strength and the levels that apply: "varies:mandatory,high". */
-export const variesLevel=(levels:readonly string[])=>`${VARIES}:${levels.join(',')}`;
-/** The levels a varying strength applies at (none: bare VARIES); null for any other strength. */
-const variesOf=(level:string|null|undefined)=>level===VARIES?[]:level?.startsWith(VARIES+':')?level.slice(VARIES.length+1).split(','):null;
 export const isVaries=(level:string|null|undefined)=>variesOf(level)!==null;
-const variesWords=(levels:string[])=>levels.map(x=>levelWords(x)).join(', ');
-/** A strength in words: "Mandatory", "Advisory · high", "Inherited strength", "Strength varies · Mandatory, Advisory ·
- *  high" (bare VARIES: "Strength varies", the Rules list's badge), "Strength couldn’t be read". */
-export function levelWords(level:string|null|undefined):string{
-  const varies=variesOf(level);
-  if(varies)return ['Strength varies',...(varies.length?[variesWords(varies)]:[])].join(' · ');
-  return level==='mandatory'?'Mandatory':level==='advisory'?'Advisory':level==='off'?'Off':level===UNRESOLVED?'Strength couldn’t be read'
-    :level?`Advisory · ${(STRENGTH_LABELS[level as keyof typeof STRENGTH_LABELS]||level).toLowerCase()}`:'Inherited strength';
-}
-/** Rule numbers, one style everywhere: min – max → target as "1 – 2", "≥ 1", "≤ 5",
- *  "2 – 5 → 4" ("↰" inherited), or "Not allowed" for a zero maximum, in parts so an inherited number can be drawn muted;
- *  the strength is a labelled badge. */
-export function rangeParts(min:NumberPart|null,max:NumberPart|null,target:NumberPart|null):NumberPart[]{
-  const out:NumberPart[]=[],at=(x:NumberPart,before:string)=>({...x,text:before+x.text});
-  if(max&&isZeroMax(partNum(min),partNum(max),partNum(target))){
-    const inherited=!!max.from||max.text.endsWith('↰');
-    return [{...max,text:inherited?`${ZERO_MAX_LABEL}↰`:ZERO_MAX_LABEL,reason:max.reason||min?.reason||target?.reason}];
-  }
-  const same=!!min&&!!max&&min.text===max.text&&(min.from??'')===(max.from??'')&&(min.level??null)===(max.level??null);
-  if(same)out.push({...min!,reason:min!.reason||max!.reason});
-  else if(min&&max)out.push(min,{text:' – '},max);else if(min)out.push(at(min,'≥ '));else if(max)out.push(at(max,'≤ '));
-  if(target)out.push(...(out.length?[{text:' '}]:[]),at(target,'→ '));
-  return out;
-}
-/** The strengths of numbered parts: one when they agree (shown once, after them), else null (shown after each). */
-const oneLevel=(parts:NumberPart[])=>{const ls=[...new Set(parts.filter(x=>x.level!=null).map(x=>x.level))];return ls.length===1?{level:ls[0],reason:parts.find(x=>x.reason)?.reason}:ls.length?null:undefined;};
-/** "≥ 11 · Mandatory", "≤ 6 duties per week · Mandatory", "No people · Mandatory", "2 – 5 mandatory → 4 advisory · medium":
- *  numbers (then what they count, `unit`) with their strength in words (titles, search, sentences). */
-export function partsText(parts:NumberPart[],unit=''):string{
-  const shown=withUnitParts(parts,unit),one=oneLevel(shown),u=unit?' '+unit:'';
-  if(one===undefined)return shown.map(x=>x.text).join('')+u;
-  if(one)return shown.map(x=>x.text).join('')+u+' · '+levelWords(one.level);
-  return shown.map((x,i)=>x.level==null||!runEnds(shown,i)?x.text:`${x.text} ${levelWords(x.level).toLowerCase()}`).join('')+u;
-}
-/** Numbers that differ in strength: a strength is said once after each run of numbers that share it ("2 – 5
- *  mandatory → 4 advisory · medium"). */
-const runEnds=(parts:NumberPart[],i:number)=>{const next=parts.slice(i+1).find(x=>x.level!=null);return !next||next.level!==parts[i].level;};
 /** The strength as a small labelled badge (never a "!" to decode): solid accent for Mandatory, outline for Advisory. */
 /** What an advisory strength weighs in the schedule score (Configuration › Auto-schedule & scoring), once read. */
 let weights:Record<string,number>={};
@@ -173,15 +117,15 @@ export function limitPill(ls:Limits[]):string{
   const text=rangeParts(p(min),p(max),p(target)).map(x=>x.text).join('');
   return text&&u?`${text} ${u}`:text;
 }
-/** A count over a window: "per day", "per week", "in any 7 days" (a one-day window: "per day"). */
-const windowWords=(rule:Row)=>rule.window==='rolling'?(Number(rule.window_days)===1?'per day':`in any ${rule.window_days} days`):rule.window==='day'?'per day':'per week';
-/** A quota's period: "each week", "each month", "every 14 days", "in any 7 days", "each day", "over the whole period". */
+/** A count over a window: "per calendar day", "per week", "in any 7 days", "in any 24 hours". */
+const windowWords=(rule:Row)=>rule.window==='rolling'?runWords(Number(rule.window_days),false):rule.window==='day'?CALENDAR_DAY:'per week';
+/** A quota's period: "each week", "each month", "every 14 days", "in any 7 calendar days", "over the whole period". */
 export function quotaPeriod(rule:Row):string{
   const days=Number(rule.window_days);
   if(rule.window_alignment==='calendar_week')return 'each week';
   if(rule.window_alignment==='calendar_month')return 'each month';
   if(!rule.window_days)return 'over the whole period';
-  return days===1?'each day':rule.window_alignment==='fixed'?`every ${days} days`:`in any ${days} days`;
+  return rule.window_alignment==='fixed'?(days===1?'each day':`every ${days} days`):runWords(days,true);
 }
 /** What a number is counted per: "per session", "each week", "per day". */
 export function perWords(rule:Row):string{
@@ -227,10 +171,27 @@ const kindOf=(field:string)=>RULE_FIELDS.find(f=>f.key===field)?.kind||'';
 /** The top-level "is any of" lines of a scope by field, when the scope is that simple (else null: read it as conditions). */
 function simpleScope(scope:Row):Map<string,string[]>|null{
   const tree=scopeAsConditions(scope||{}),out=new Map<string,string[]>();
-  if(!tree)return out;
+  if(!tree)return null;
   if(tree.match==='any'&&tree.conditions.length>1)return null;
-  for(const c of tree.conditions){if('conditions' in c||c.op==='none'||c.value!=null||c.op==='empty'||c.op==='not_empty')return null;out.set(c.field,[...(out.get(c.field)||[]),...c.values]);}
+  for(const c of tree.conditions){if('conditions' in c||(c.op||'any')!=='any'||c.value!=null||!c.values?.length)return null;out.set(c.field,[...(out.get(c.field)||[]),...c.values]);}
   return out;
+}
+type ScopeNode=Condition|Conditions;
+type ScopeSplit={person:Conditions|null;session:Conditions|null;mixed:boolean};
+/** Split an all-of tree by who and where fields when doing so preserves its boolean groups. */
+function splitScope(tree:Conditions|null):ScopeSplit{
+  if(!tree)return {person:null,session:null,mixed:false};
+  const split=(node:ScopeNode):{person:ScopeNode|null;session:ScopeNode|null;mixed:boolean}=>{
+    if(!('conditions' in node))return PERSON(node.field)?{person:node,session:null,mixed:false}:{person:null,session:node,mixed:false};
+    const children=node.conditions.map(split);
+    if(children.some(child=>child.mixed))return {person:null,session:null,mixed:true};
+    const people=children.flatMap(child=>child.person?[child.person]:[]),sessions=children.flatMap(child=>child.session?[child.session]:[]);
+    if(node.match==='any'&&people.length&&sessions.length)return {person:null,session:null,mixed:true};
+    const group=(conditions:ScopeNode[]):Conditions|null=>conditions.length?{...node,conditions}:null;
+    return {person:group(people),session:group(sessions),mixed:false};
+  };
+  const result=split(tree);
+  return {person:result.person as Conditions|null,session:result.session as Conditions|null,mixed:result.mixed};
 }
 /** One value in words. A tag is stored by its id (older rules: by its name) and has no record kind of its own. */
 const valueName=(name:Name,field:string,v:string)=>kindOf(field)||/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(v)?name(kindOf(field),v):v;
@@ -240,7 +201,8 @@ const names=(name:Name,field:string,ids:string[])=>ids.map(v=>valueName(name,fie
 export function whoShort(scope:Row,name:Name,shown=2):string{
   const parts=simpleScope(scope);
   if(!parts){const tree=scopeAsConditions(scope||{});
-    return conditionsText({match:tree!.match,conditions:tree!.conditions.filter(c=>'conditions' in c||PERSON(c.field))},(f,v)=>valueName(name,f,v))||'Everyone';}
+    const split=splitScope(tree);
+    return conditionsText(split.mixed?tree:split.person,(f,v)=>valueName(name,f,v))||'Everyone';}
   const all=[...parts].filter(([f])=>PERSON(f)).flatMap(([f,ids])=>names(name,f,ids));
   return !all.length?'Everyone':all.length>shown?`${all.slice(0,shown).join(', ')} +${all.length-shown}`:all.join(', ');
 }
@@ -253,8 +215,12 @@ function scopeWords(scope:Row|undefined,name:Name,short=false):{who:(n:unknown)=
   const tree=scope?scopeAsConditions(scope):null,parts=scope?simpleScope(scope):null,person=(n:unknown)=>Number(n)===1?'person':'people';
   if(!tree)return {who:person,where:''};
   const of=(f:string)=>names(name,f,parts?.get(f)||[]);
+  if(!parts){
+    const full=(short?conditionsSummary:conditionsText)(tree,(f,v)=>valueName(name,f,v));
+    return {who:n=>person(n)+(full?` (${full})`:''),where:''};
+  }
   // Conditions too complex for one place phrase are told whole; else only those about people.
-  const about=parts?tree.conditions.filter(c=>'conditions' in c||PERSON(c.field)):tree.conditions;
+  const about=tree.conditions.filter(c=>'conditions' in c||PERSON(c.field));
   const one=about.length===1&&!('conditions' in about[0])?about[0]:null;
   // A rank's name is never made into a noun or a plural.
   const who=!about.length?'':parts&&one?.field==='category_ids'&&(one.op!=='all'||one.values.length===1)?` with rank ${few(of('category_ids'),!short)}`
@@ -279,8 +245,6 @@ export const lineSessions=(l:Record<string,any>,name:Name)=>[...(l.service_ids||
   ||[l.person_id?name('people',l.person_id):'',l.programme_id?name('programmes',l.programme_id):''].filter(Boolean).join(' · ')||'Any session';
 /** An allocation order's lines, first to last. */
 export const orderedLines=(definition:Row):Row[]=>[...(definition.per_person||[])].sort((a,b)=>Number(b.amount??0)-Number(a.amount??0));
-/** The kinds whose sentence names where they apply (duty types, clinics, locations). */
-const WHERE_IN_SENTENCE=['minimum_cover','maximum_participants','restriction','allocation_overtime'];
 /** One short plain sentence for what a rule asks (the Rules row, the sheet's title, the schedule's rule panel, history):
  *  its numbers, who (ranks by name, or the conditions on people) and where (duty types, clinics). Numbers may be ranges
  *  ("1–2") when lines differ. How it counts in detail is in ruleDetails. `definition` gives the scope and the lines.
@@ -291,7 +255,7 @@ export function ruleSentence(rule:Row,definition:Row|undefined,name:Name,short=f
   const ranks=(ids:string[]=[])=>ids.map(id=>name('categories',id)).join(', ');
   switch(rule.kind){
     case 'min_rest':return `At least ${plural(rule.hours,'hour')} rest between duties.`;
-    case 'max_hours':return isZero(rule.hours)?`No hours ${windowWords(rule)}.`:`At most ${plural(rule.hours,'hour')} ${windowWords(rule)}.`;
+    case 'max_hours':return isZero(rule.hours)?`No hours ${windowWords(rule)}.`:`At most ${plural(rule.hours,'hour')} ${windowWords(rule)}${rule.window==='day'?`; ${NIGHT_ON_BOTH}`:''}.`;
     case 'max_duties':{const scope=rule.group_by==='supervisor'?' with each named supervisor':rule.group_by==='weekday'?' on each weekday':'';
       return isZero(rule.maximum)?`No duties${scope} ${windowWords(rule)}.`:`At most ${plural(rule.maximum,'duty','duties')}${scope} ${windowWords(rule)}.`;}
     case 'max_consecutive_days':return isZero(rule.maximum)?'No working days.':`At most ${plural(rule.maximum,'day')} in a row.`;
@@ -324,22 +288,24 @@ export function ruleSentence(rule:Row,definition:Row|undefined,name:Name,short=f
     case 'travel_buffer':return `At least ${plural(rule.minutes,'minute')} to travel from ${name('locations',rule.from_location_id)} to ${name('locations',rule.to_location_id)}.`;
     case 'block_quota':{
       const counted=rule.assignment_type_ids?.length?types(rule.assignment_type_ids):'',amount=(a:unknown)=>{const q=quotaAmount(rule,a);
-        return !counted?q:rule.metric==='duties'?q.replace(/^(\S+) /,`$1 ${counted} `):q.replace(/ (each|every|in any|over) /,` of ${counted} $1 `);};
+        return !counted?q:rule.metric==='duties'?q.replace(/^(\S+) /,`$1 ${counted} `):q.replace(/ (each|every|in any|over|per) /,` of ${counted} $1 `);},
+        // A maximum over calendar days says where its days begin.
+        midnight=(rule.window_alignment??'rolling')!=='rolling'||!rule.window_days?'':Number(rule.window_days)>1?', counted from midnight':/hours$/.test(rule.metric)?`; ${NIGHT_ON_BOTH}`:'';
       const aim=rule.target_amount!=null&&rule.comparison!=='target'?` · aim for ${rule.target_amount}`:'';
       const quotaUnit=QUOTA_UNITS[rule.metric]||rule.metric;
       const noQuota=`No ${!counted?quotaUnit:rule.metric==='duties'?`${counted} ${quotaUnit}`:`${quotaUnit} of ${counted}`} ${quotaPeriod(rule)}.`;
       // A range reads as one: "Between 6 and 8 session units each week · aim for 7"; equal bounds collapse to one number.
       if(rule.comparison==='range'){
         if(isZeroMax(rule.amount,rule.maximum_amount,rule.target_amount))return noQuota;
-        if(rule.amount===rule.maximum_amount)return `${amount(rule.amount)}${aim}.`;
-        return `Between ${rule.amount} and ${amount(rule.maximum_amount)}${aim}.`;
+        if(rule.amount===rule.maximum_amount)return `${amount(rule.amount)}${midnight}${aim}.`;
+        return `Between ${rule.amount} and ${amount(rule.maximum_amount)}${midnight}${aim}.`;
       }
       if(rule.comparison==='maximum'&&isZeroMax(null,rule.amount,rule.target_amount))return noQuota;
-      return `${({minimum:'At least',maximum:'At most',target:'Aim for'} as Record<string,string>)[rule.comparison]||''} ${amount(rule.amount)}${aim}.`;}
+      return `${({minimum:'At least',maximum:'At most',target:'Aim for'} as Record<string,string>)[rule.comparison]||''} ${amount(rule.amount)}${rule.comparison==='maximum'?midnight:''}${aim}.`;}
     case 'run_length':return isZeroMax(rule.minimum,rule.maximum)?'Prefer no working days.':`Prefer ${[rule.minimum?`at least ${rule.minimum}`:'',rule.maximum?`at most ${rule.maximum}`:''].filter(Boolean).join(' and ')} working days in a row.`;
     case 'days_off_run':return `Prefer days off in blocks of at least ${plural(rule.minimum,'day')}.`;
     case 'weekend_shape':return rule.shape==='complete'?'Prefer whole weekends on or off.':'Prefer the same duty on each weekend day.';
-    case 'shift_succession':return rule.mode==='forward'?`Forward rotation: ${(rule.type_order||[]).map((id:string)=>name('assignment_types',id)).join(' → ')}.`
+    case 'shift_succession':return rule.mode==='forward'?`Forward rotation: ${(rule.type_order||[]).map((id:string)=>name('assignment_types',id)).join(', then ')}.`
       :rule.mode==='avoid'?`Avoid ${types(rule.to_type_ids)} within ${plural(rule.within_days,'day')} after ${types(rule.from_type_ids)}.`
       :`After ${rule.series_length}+ days in a row of ${types(rule.from_type_ids)}, prefer ${plural(rule.rest_days,'day')} off.`;
     case 'together_apart':return `Prefer ${(rule.person_ids||[]).map((id:string)=>name('people',id)).join(', ')} ${rule.mode==='apart'?'not ':''}on duty ${rule.level==='session'?'in the same session':'on the same day'}.`;
@@ -367,12 +333,19 @@ export function ruleDetails(rule:Row,zone:string):string[]{
     allocation_preference:['Safety and eligibility rules still apply.'],allocation_overtime:['All limits and clinical checks still apply.'],
   } as Record<string,string[]>)[rule.kind]?.filter(Boolean)||[];
 }
+/** Rule kinds whose sentence already names the session fields in a simple scope. */
+const WHERE_IN_SENTENCE=['minimum_cover','maximum_participants','restriction','allocation_overtime'];
 /** Which sessions, short: "Physical UCC, Virtual UCC, together · Day shift · Sun–Thu · 08:00–16:00". */
 export function whereShort(scope:Row,rule:Row,name:Name):string{
   // The rule's sentence already names its clinics and duty types: not again.
-  const parts=WHERE_IN_SENTENCE.includes(rule.kind)?new Map():simpleScope(scope)||new Map(),list=(f:string)=>names(name,f,parts.get(f)||[]).join(', ');
+  const parts=simpleScope(scope),tree=scopeAsConditions(scope||{}),split=parts?null:splitScope(tree),plainParts=WHERE_IN_SENTENCE.includes(rule.kind)?new Map():parts||new Map(),list=(f:string)=>names(name,f,plainParts.get(f)||[]).join(', ');
   const days=scope?.weekdays&&scope.weekdays.length<7?daysWords(scope.weekdays,true):'';
   const hours=(scope?.start_time||'00:00')!=='00:00'||(scope?.end_time||'24:00')!=='24:00'?`${scope.start_time||'00:00'}–${scope.end_time||'24:00'}`:'';
+  if(split){
+    const session=split.mixed?null:split.session;
+    const full=session?conditionsText(session,(f,v)=>valueName(name,f,v)):'';
+    return [full?`(${full})`:'',days,hours].filter(Boolean).join(' · ');
+  }
   const clinics=list('service_ids');
   return [clinics&&rule.aggregation==='service_group'?clinics+', together':clinics,list('location_ids'),list('assignment_type_ids'),days,hours].filter(Boolean).join(' · ');
 }
@@ -383,7 +356,13 @@ export function whoWhen(scope:Row,rule:Row,name:Name,listedOnly=false):HTMLEleme
   const days=daysWords(scope?.weekdays),hours=(scope?.start_time||'00:00')!=='00:00'||(scope?.end_time||'24:00')!=='24:00'?`${scope.start_time||'00:00'}–${scope.end_time||'24:00'}`:'all day';
   const counts=['minimum_cover','maximum_participants'].includes(rule.kind);
   if(!parts){
-    p.append('Applies where these conditions hold: ',el('b',{},conditionsText(scopeAsConditions(scope),(f,v)=>valueName(name,f,v))),`, on ${days}, ${hours}.`);
+    const text=conditionsText(scopeAsConditions(scope),(f,v)=>valueName(name,f,v));
+    if(!text){
+      if(listedOnly){p.append('Applies only to the people and programmes listed below.');return p;}
+      p.append('All sessions, on ',el('b',{},days),`, ${hours}.`);
+      return p;
+    }
+    p.append('Applies where these conditions hold: ',el('b',{},text),`, on ${days}, ${hours}.`);
     return p;
   }
   const of=(f:string)=>names(name,f,parts.get(f)||[]);

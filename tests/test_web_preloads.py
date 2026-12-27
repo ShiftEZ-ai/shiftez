@@ -175,8 +175,10 @@ def test_the_shipped_bundle_is_a_few_minified_files_each_compressed_twice():
     import json
     dist = ROOT / 'apps/web/dist'
     bundle = bundle_directory(dist)
-    start = ['app.js', 'startup.js', 'app.css', 'schedule_teams.css', *module_names(dist)]
+    start = ['start.js', 'startup.js', 'app.css', 'schedule_teams.css', *module_names(dist)]
     assert len(start) <= 20, start
+    start += {'app.js', *module_names(dist, entry='app.js')} - set(start)
+    start = [name for name in start if (bundle / name).stat().st_size > 200]  # a smaller one has nothing to gain
     for name in start:
         file = bundle / name
         zipped, smaller = (file.with_name(name + suffix).read_bytes() for suffix in ('.gz', '.br'))
@@ -191,3 +193,18 @@ def test_the_shipped_bundle_is_a_few_minified_files_each_compressed_twice():
 def test_browser_probes_never_import_an_unversioned_module():
     sources = [*(ROOT / 'tests').glob('test_browser*.py'), ROOT / 'tests/collection_fixture.py']
     assert not [p.name for p in sources if re.search(r"\bimport\(['\"]/assets/", p.read_text())]
+
+
+def test_the_page_names_the_apps_files_and_the_schedules_apart_from_what_everyone_gets():
+    """startup.ts asks for the app's files on a device that is signed in, and a coordinator's desktop for the Schedule's
+    (lazy.ts preload): each list is the whole import graph less what was asked for already."""
+    dist = ROOT / 'apps/web/dist'
+    html = (dist / 'index.html').read_text(encoding='utf-8')
+    everyone = {'start.js', *module_names(dist)}
+    app, schedule = (set(re.search(f'<meta name="{name}" content="([^"]+)">', html).group(1).split())
+                     for name in ('rota-app', 'rota-schedule'))
+    assert app == {'app.js', *module_names(dist, entry='app.js')} - everyone
+    opened = [path.name for name in ('planner_pages', 'wb_schedule', 'wb_dims')
+              for path in bundle_directory(dist).glob(f'{name}-????????.js')]
+    assert len(opened) == 3
+    assert schedule == {file for name in opened for file in (name, *module_names(dist, entry=name))} - everyone - app

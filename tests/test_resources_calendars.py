@@ -1,6 +1,6 @@
 """Independent calendar/capacity arithmetic plus migrated API/lifecycle evidence."""
 import copy
-from datetime import date
+from datetime import date, timedelta
 import json
 import subprocess
 import uuid
@@ -11,8 +11,8 @@ from sqlalchemy.exc import IntegrityError
 from packages.contracts import schemas as s
 from packages.domain.finding_identity import finding_key
 from packages.domain.generation import citation_finding_key
-from packages.domain.resources import closed_intervals
-from packages.domain.time import aware
+from packages.domain.resources import check_calendar, closed_intervals
+from packages.domain.time import aware, local_midnight
 from packages.domain.validation import evaluate
 from apps.api.db import transaction
 from apps.api import models as m
@@ -417,6 +417,55 @@ def test_dst_ambiguous_calendar_never_guesses_an_opening(on,begin,end):
     cal={'starts_on':'2020-01-01','active':True,'definition':{'timezone':'America/New_York',
         'week':[],'overrides':[{'on':on,'label':'Unresolved boundary','windows':[{'start_time':begin,'end_time':end}]}]}}
     with pytest.raises(ValueError):closed_intervals(cal,aware(on+'T05:00:00Z'),aware(on+'T10:00:00Z'))
+
+
+def open_daily(zone, start_time='00:00', end_time='24:00'):
+    return {'starts_on': '2020-01-01', 'active': True, 'definition': {'timezone': zone, 'overrides': [], 'week': [
+        {'weekday': day, 'windows': [{'start_time': start_time, 'end_time': end_time}]} for day in range(7)]}}
+
+
+def calendar_findings(opening, a, b):
+    found = []
+    check_calendar({'operating_calendars': {'opening': opening}}, 'opening', a, b, 'session',
+                   lambda code, message, shift, *, a, b, **detail: found.append((code, a, b)), {'service_id': 'clinic'})
+    return found
+
+
+@pytest.mark.parametrize('zone,first,last', [
+    ('Africa/Cairo', '2027-04-01', '2027-05-01'),     # 30 April has no 00:00
+    ('Africa/Cairo', '2027-10-01', '2027-11-01'),     # 28 October has 23:00 twice, and midnight once
+    ('America/Havana', '2025-11-01', '2025-12-01'),   # 2 November has 00:00 twice
+])
+def test_opening_all_day_has_no_gap_when_the_clocks_change_at_midnight(zone, first, last):
+    a, b = local_midnight(first, zone), local_midnight(last, zone)
+    assert closed_intervals(open_daily(zone), a, b) == []
+    assert calendar_findings(open_daily(zone), a, b) == []
+
+
+def test_opening_from_or_until_a_skipped_midnight_keeps_the_other_hours_closed():
+    zone = 'Africa/Cairo'
+    a, b, eight = local_midnight('2027-04-30', zone), local_midnight('2027-05-01', zone), aware('2027-04-30T08:00:00+03:00')
+    assert a == aware('2027-04-30T01:00:00+03:00')
+    assert closed_intervals(open_daily(zone, '00:00', '08:00'), a, b) == [(eight, b)]
+    assert closed_intervals(open_daily(zone, '08:00', '24:00'), a, b) == [(a, eight)]
+
+
+@pytest.mark.parametrize('zone,day,start_time,end_time', [
+    pytest.param('Africa/Cairo', '2027-04-30', '00:30', '24:00', id='skipped-start'),
+    pytest.param('Africa/Cairo', '2027-04-30', '00:00', '00:30', id='skipped-end'),
+    pytest.param('America/New_York', '2026-03-08', '02:30', '24:00', id='skipped-start-at-night'),
+    pytest.param('America/New_York', '2026-03-08', '00:00', '02:30', id='skipped-end-at-night'),
+    pytest.param('Africa/Cairo', '2027-10-28', '23:30', '24:00', id='repeated-start'),
+    pytest.param('Africa/Cairo', '2027-10-28', '00:00', '23:30', id='repeated-end'),
+    pytest.param('America/Havana', '2025-11-02', '00:15', '24:00', id='repeated-start-after-midnight'),
+    pytest.param('America/New_York', '2026-11-01', '00:00', '01:30', id='repeated-end-at-night'),
+])
+def test_an_opening_time_that_is_skipped_or_repeated_is_still_refused(zone, day, start_time, end_time):
+    opening = open_daily(zone, start_time, end_time)
+    a, b = local_midnight(day, zone), local_midnight(date.fromisoformat(day) + timedelta(days=1), zone)
+    with pytest.raises(ValueError):
+        closed_intervals(opening, a, b)
+    assert calendar_findings(opening, a, b) == [('CALENDAR_TIME_UNRESOLVED', a, b)]
 
 
 def test_demand_is_once_per_common_duty_not_per_service_or_person(h):

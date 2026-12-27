@@ -14,7 +14,7 @@ from packages.contracts.rule_catalogue import (PRIMITIVE_CONDITION_FIELDS, QUEST
                                                 question_group_entry, question_group_for_effective_kind)
 
 from .conditions import (INHERITED_LEVEL, OUTRANKED, OVERRIDDEN, OWN_LINE, TAG_FIELDS, _requirements, absolute_values,
-                         active_rules, has_session_lines, safety_scope_inputs, scope_applies, scope_tree,
+                         active_rules, choice_scopes, has_session_lines, safety_scope_inputs, scope_applies, scope_tree,
                          scope_has_duty_witness)
 from .input_manifest import digest
 from .rank_words import rank_parts
@@ -522,12 +522,16 @@ def _period_words(rule, line):
         return 'a month'
     if alignment == 'calendar_week' or window == 'week':
         return 'a week'
-    if alignment == 'day' or window == 'day' or days == 1:
+    if alignment == 'day' or window == 'day' or days == 1 and kind == 'block_quota' and alignment != 'fixed':
+        return 'a calendar day'
+    if days == 1 and window == 'rolling':
+        return 'in any 24 hours'
+    if days == 1:
         return 'a day'
     if alignment == 'fixed' or window == 'fixed':
         return f'per {days}-day block' if days else 'a period'
     if (alignment == 'rolling' or window == 'rolling' or days) and days:
-        return f'in any {days} days'
+        return f"in any {days} {'calendar ' if kind == 'block_quota' else ''}days"  # a quota counts whole calendar days
     if alignment == 'block':
         return 'a period'
     return ''
@@ -905,15 +909,18 @@ def _scope_reaches_person(data, scope, person_id, first, last):
     last = person_active_end(data['people'].get(person_id), last, data['organisation']['timezone'])
     if last is None or first >= last:
         return False
-    if not has_session_lines(scope_tree(scope)):
-        return scope_applies(data, scope, person_id, None, first, last)
-    try:
-        return scope_has_duty_witness(data, scope, person_id, first, last, data['workspace']['department_id'])
-    except ValueError:
-        # A malformed or unsupported session projection cannot make a configured
-        # person line disappear from an explanation; the checker remains the
-        # authority for validation of that scope.
-        return scope_applies(data, scope, person_id, None, first, last)
+
+    def reached(scope):
+        if not has_session_lines(scope_tree(scope)):
+            return scope_applies(data, scope, person_id, None, first, last)
+        try:
+            return scope_has_duty_witness(data, scope, person_id, first, last, data['workspace']['department_id'])
+        except ValueError:
+            # A malformed or unsupported session projection cannot make a configured
+            # person line disappear from an explanation; the checker remains the
+            # authority for validation of that scope.
+            return scope_applies(data, scope, person_id, None, first, last)
+    return any(reached(one) for one in choice_scopes(data, scope))
 
 
 def _effective_scope(copy, source_line):

@@ -308,6 +308,7 @@ def test_a_self_approval_permission_offers_only_the_work_its_grantee_can_do(brow
         page.unroute_all(behavior='ignoreErrors')
         context.close()
 
+@pytest.mark.both_looks
 def test_the_published_footer_counts_causes_as_the_fix_list_does(browser, live_server, h):
     """SX-13 (SW3-B-09): the published footer read "50 checks could improve" while the rota's Fix list said "5 could
     improve"; it now says the Fix list's causes the server sends, and the count of stored checks no longer shows."""

@@ -7,40 +7,18 @@
  *  - Merge into rota… previews a three-way merge (base, rota now, draft) and applies the chosen changes at once
  *    (`workspace.merge.preview` / `workspace.merge.apply`, P2-BE). Merging shares the draft and archives it. Both run as
  *    worker jobs (PERF-5): waited for in the panel, cancelled with job.cancel; a failed one keeps the draft and choices. */
-import {el,icon,button,badge,note,plural,notify,confirmAction,rolePlural,reportError,type Child,needText,needCount,needRow} from './dom.js';import {get,background,command,sessionChanged,onSessionChange,awaitJob,ApiError,stepSaveBlock,beginSaveHold,UNCONFIRMED_MESSAGE} from './api.js';
+import {el,icon,button,badge,note,plural,notify,confirmAction,rolePlural,reportError,type Child,needText,needCount,needRow} from './dom.js';import {get,background,command,sessionChanged,onSessionChange,onSessionReset,awaitJob,ApiError,stepSaveBlock,beginSaveHold,UNCONFIRMED_MESSAGE} from './api.js';
 import {elapsed,working} from './loading.js';
 import {dockPanel,closeDock} from './side_panel.js';
 import {outcome,tile,change} from './autoschedule_result.js';
 import {issueList} from './issue_marker.js';
-import {CAPABILITIES,type WorkerSummary} from './generated.js';
+import {CAPABILITIES,type LiveChange,type WorkerSummary} from './generated.js';
 import type {Row} from './types.js';
 import type {PlanningSettingsRead} from './scheduling_groups.js';
+import {} from './draft_kinds.js';
+export {DRAFT_GROUPS,rotaFor,sandboxPill,draftKind,draftGlyph,draftHint,draftGroup,editableDraft} from './draft_kinds.js';
 
 export type DraftKind='rota'|'private'|'mine_shared'|'shared'|'alternative';
-/** What a workspace is to this person, from its access facts (maintenance serialization: visibility, purpose, owner). */
-export function draftKind(w:Row,me:string):DraftKind{
-  if(w.purpose==='integrated')return 'rota';
-  if(w.purpose!=='sandbox')return 'alternative';
-  return w.visibility==='private'?'private':w.owner_identity_id===me?'mine_shared':'shared';
-}
-/** A sandbox only its creator edits; everyone else views and copies it (maintenance require_edit). */
-export const editableDraft=(w:Row,me:string)=>w.purpose!=='sandbox'||w.owner_identity_id===me;
-/** The drafts list's groups, in order (maintenance): the period's rota, your private drafts, shared drafts, other drafts, in review. */
-export const DRAFT_GROUPS=['Rota','Your private drafts','Shared drafts','Drafts','In review'];
-export function draftGroup(w:Row,me:string):string{
-  const k=draftKind(w,me);
-  return w.status!=='draft'?'In review':k==='rota'?'Rota':k==='private'?'Your private drafts':k==='alternative'?'Drafts':'Shared drafts';
-}
-export const draftHint=(w:Row,me:string)=>({private:'Private',mine_shared:'Yours · shared',shared:'View only',rota:'',alternative:''})[draftKind(w,me)];
-export const draftGlyph=(w:Row,me:string)=>({private:'lock',mine_shared:'eye',shared:'eye',rota:undefined,alternative:undefined} as const)[draftKind(w,me)];
-/** The top bar's stage pill for a sandbox: "Private draft" with a lock, "Shared draft" with an eye. */
-export function sandboxPill(w:Row,me:string):HTMLElement|null{
-  const k=draftKind(w,me);if(k==='rota'||k==='alternative')return null;
-  return el('span',{class:'rota-status sandbox','data-tip':k==='private'?'Only you can see this draft':k==='mine_shared'?'Planners can view and copy it; only you change it':'View only · copy it to change it'},
-    icon(k==='private'?'lock':'eye'),k==='private'?'Private draft':'Shared draft');
-}
-/** The period's shared rota a draft merges into: an integrated rota still being planned that overlaps it. */
-export const rotaFor=(w:Row,list:Row[])=>list.find(r=>r.purpose==='integrated'&&r.id!==w.id&&r.status==='draft'&&!r.archived_at&&r.starts_on<w.ends_on&&w.starts_on<r.ends_on)||null;
 
 /** New private draft (maintenance): a fork of the rota (or draft) shown (P2-BE `fork_from`: people, rule adjustments and target
  *  overrides, with the lineage a merge needs), named "<name> · draft N", opened at once. No dialog. */
@@ -63,11 +41,13 @@ export function designateDraft(w:Row,done:()=>unknown){
     'Make it the rota',el('p',{class:'span-2'},'Every scheduling group edits its own people in it. Other drafts stay as they are.'));
 }
 let coordinators:Promise<string[]>|null=null;
-/** The configured Rota Coordinators (planning settings), read once per page load; the reply's one type is the contract's.
- *  A failed read rejects and is asked again next time: it never answers "none". */
+/** The configured Rota Coordinators (planning settings), kept until the settings change or the session ends; the reply's
+ *  one type is the contract's. A failed read rejects and is asked again next time: it never answers "none". */
 export const rotaCoordinators=()=>coordinators||=get<PlanningSettingsRead>('/api/planning-settings')
   .then(r=>r.definition.coordinator_identity_ids).catch(e=>{coordinators=null;throw e;});
 window.addEventListener('rota-saved',e=>{if(String((e as CustomEvent).detail?.kind||'').startsWith('planning.settings'))coordinators=null;});
+window.addEventListener('live-changes',e=>{const changes=(e as CustomEvent<LiveChange[]|null>).detail;if(!changes||changes.some(c=>c.scope==='settings'))coordinators=null;});
+onSessionReset(()=>{coordinators=null;});
 
 // ---- maintenance · Merge into rota (P2-BE `workspace.merge.preview` / `.apply`) ----
 type Choice='rota'|'yours'|'left_out'|'not_merged';

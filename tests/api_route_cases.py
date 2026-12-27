@@ -100,6 +100,28 @@ def _(h, method, path):
     return Send('admin', {'enabled': True, 'note': 'Synthetic pilot'}, path={'flag_key': 'pilot_planner'})
 
 
+@route('PUT /api/releases/{version}')
+def _(h, method, path):
+    return Send('operator', {'expected_revision': None, 'title': 'Synthetic release', 'summary': 'Synthetic notes', 'items': [],
+                             'published': True}, path={'version': '0.0.1'})
+
+
+@route('PUT /api/feature-rollouts/{flag_key}')
+def _(h, method, path):
+    return Send('operator', {'expected_revision': None, 'name': 'Synthetic feature', 'stage': 'gradual', 'percent': 10},
+                path={'flag_key': 'synthetic_feature'})
+
+
+@route('DELETE /api/feature-rollouts/{flag_key}')
+def _(h, method, path):
+    with transaction(h.app.state.engine, write=True) as db:
+        row = m.FeatureRollout(flag_key='synthetic_feature', name='Synthetic feature')
+        db.add(row)
+        db.flush()
+        rollout_id = row.id
+    return Send('operator', None, path={'flag_key': 'synthetic_feature'}, params={'rollout_id': rollout_id, 'expected_revision': 1})
+
+
 @route('POST /api/platform/organisations')
 def _(h, method, path):
     from .test_platform_organisations import value
@@ -117,6 +139,15 @@ def _(h, method, path):
     if path.endswith('reactivate'):
         post(h, f"/{made['id']}/pause")
     return Send('operator', {'reason': REASON}, path={'organisation_id': made['id']})
+
+
+@route('POST /api/platform/organisations/{organisation_id}/payments')
+def _(h, method, path):
+    from .test_billing_invoices import payment, set_up
+    from .test_billing_plans import choose, save_plan
+    set_up(h)
+    choose(h, save_plan(h))
+    return Send('operator', payment(h, 57500), path={'organisation_id': h.seed['organisation_id']})
 
 
 @route('PUT /api/system/monitor-integration')

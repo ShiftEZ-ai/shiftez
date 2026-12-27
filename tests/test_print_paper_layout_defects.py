@@ -251,6 +251,7 @@ def _run_node(client_modules: Path, body: str, payload=None):
         'PW_URL': (client_modules / 'planner_week.js').as_uri(),
         'PPL_URL': (client_modules / 'planner_people.js').as_uri(),
         'SG_URL': (client_modules / 'schedule_grid.js').as_uri(),
+        'SPL_URL': (client_modules / 'schedule_people.js').as_uri(),
     }
     imports = '\n'.join(f'const {name} = {json.dumps(url)};' for name, url in module_urls.items())
     script = (
@@ -265,6 +266,7 @@ def _run_node(client_modules: Path, body: str, payload=None):
         + '\nconst pw = await import(PW_URL);'
         + '\nconst ppl = await import(PPL_URL);'
         + '\nconst sg = await import(SG_URL);'
+        + '\nconst spl = await import(SPL_URL);'
         + '\nconst input = JSON.parse(process.argv[1]);'
         + f'\nconst out = (() => {{{body}}})();'
         + '\nconsole.log(JSON.stringify(out));'

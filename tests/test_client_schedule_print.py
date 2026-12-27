@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 
+from .export_layout_support import days, people, run, schedule, session
 from .test_client_home_rota_strip import HOME_DOM
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -182,6 +183,20 @@ def test_render_schedule_print_only_expands_collisions_within_printed_set_and_ne
     assert got['monthHeads'] == 1 and got['monthRepeatedBands'] == 0
 
 
+def test_the_week_and_month_print_name_someone_without_a_record_as_the_screen_does(client_modules):
+    """Ended or deactivated since, and still on the draft: the screen's words, two told apart, and never an id."""
+    who = people(19)
+    on = ['p018', {'person_id': 'gone-1', 'participation': 'supervisor'}, {'person_id': 'gone-2', 'participation': 'trainee', 'supervisor_person_id': 'gone-1'}]
+    data = schedule([session(1, '2026-12-07', on), session(2, '2026-12-08', ['p018'], proposed_additions=[{'person_id': 'gone-2'}])], who, days('2026-12-07', 7))
+    props = [{'key': k, 'on': True} for k in ('label', 'time', 'open')] + [{'key': 'supervisor', 'on': True, 'form': 'tree'}]
+    body = """return input.map(data => { const {root} = sp.renderSchedulePrint(data), said = [];
+        for (const n of [root, ...root.querySelectorAll('*')]) for (const k of ['aria-label', 'title', 'data-tip']) said.push(n.getAttribute?.(k) || '');
+        return [root.textContent, said.join(' ')]; });"""
+    cases = [{**data, 'mode': mode, 'properties': props, 'label': {'parts': [part], 'honorific': 'none'}} for mode in ('week', 'month') for part in ('full', 'short', 'code')]
+    for text, said in run_node(client_modules, body, cases):
+        assert 'Unavailable record (1)' in text and 'Unavailable record (2)' in text and 'gone-' not in text + said
+
+
 def test_agenda_names_uses_paper_labels_only_when_printing(client_modules):
     body = r"""
         pl.useLabel(() => ({parts: ['short'], honorific: 'dr'}));
@@ -339,3 +354,28 @@ def test_paper_counts_everyone_as_the_screen_does_and_breaks_only_words_no_day_c
     assert got['sums'] == ['2/1 over', '3/1 over', '1/1 filled', '—', '2/2 filled', '1/2 short', '—', '—']
     assert got['name'] == f'{long_word} {kept}' and got['breaks'] == 3
     assert '.export-body .sp-week :is(.wk-rowhead-in,.sp-group-title) :is(.clamp-2,small){overflow-wrap:anywhere;min-width:0}' in APP_CSS.read_text(encoding='utf-8')
+
+
+def test_the_schedules_own_published_paper_points_at_nobody(client_modules):
+    """What the Schedule's own views draw for paper: a finding stands at its session, never at a name, but for a missing
+    supervisor, as on the sheets. Who fills no place is a number, by the sheets' own count. A check that is out of date
+    counts nobody."""
+    at = {'start': '2026-10-05T08:00:00Z', 'end': '2026-10-05T12:00:00Z'}
+
+    def duty(i, who):
+        return {'id': i, **at, 'participants': [{'id': i + p, 'person_id': p, 'team_lead': p == 'b', **at} for p in who]}
+    shifts = [duty('alone', ['a']), duty('pair', ['b', 'c']), duty('same', ['a', 'c']), duty('fine', ['b'])]
+
+    def found(code, shift, person, severity='error'):
+        return {'code': code, 'severity': severity, 'shift_id': shift, 'person_id': person, 'message': code}
+    findings = [found('NOT_ELIGIBLE', 'alone', 'a'), found('LEAD_NOT_QUALIFIED', 'pair', 'b'), found('RESTRICTION', 'pair', 'c'), found('NOT_ELIGIBLE', 'same', 'a'), found('NOT_ELIGIBLE', 'same', 'c'),
+                found('MIN_REST', 'pair', 'c'), found('SUPERVISION_GAP', 'pair', 'c')]
+    shifts[3]['double_booking_conflicts'] = [{'code': 'TIME_OVERLAP', 'person_id': 'b'}, {'code': 'UNAVAILABLE', 'person_id': 'b'}]
+    data = {'workspace': {'id': 'w', 'status': 'published', 'validation': {'findings': findings, 'coverage': []}}, 'shifts': shifts}
+    seen, old, kept = run(client_modules, """
+        const was = JSON.stringify(input), say = d => [d.workspace.validation.findings.map(f => [f.code, f.person_id]), d.shifts.map(s => [s.uncounted_people || 0, s.participants.filter(p => p.team_lead).length]), d.shifts[3].double_booking_conflicts.map(c => c.person_id)];
+        return [say(publishedPaper(input, true)), say(publishedPaper(input, false)), JSON.stringify(input) === was];""", data, publishedPaper='schedule_print')
+    left = [['LEAD_NOT_QUALIFIED', None], ['MIN_REST', None], ['SUPERVISION_GAP', 'c']]
+    # One of a pair is a number; everybody, or the only one, would be a name.
+    assert seen == [left, [[0, 0], [1, 0], [0, 0], [0, 1]], [None, 'b']]
+    assert old == [left, [[0, 0]] * 3 + [[0, 1]], [None, 'b']] and kept

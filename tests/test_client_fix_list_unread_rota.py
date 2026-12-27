@@ -23,6 +23,7 @@ def page(client_modules, body):
 const {el,icon,note,button,footerStatus,addStepHold,whenPressEnds}=await loadModule('dom.js');
 const {ApiError,notReadable,transientRead}=await loadModule('api.js');
 const {fixPills,fixGate}=await loadModule('fix_list.js'),againRead=()=>{};
+const {gateBusy,gateWarns}=await loadModule('rule_check_api.js');
 const {errorWords,toLocal,formatDay}=await loadModule('dom.js');
 const CAPABILITY={COORDINATOR:'coordinator',APPROVER:'approver',PROGRAMME_LEAD:'programme_lead',ADMIN:'admin'},permits=(...ks)=>ks.includes('coordinator');
 const view='schedule',routeParts=['issues'],NEWER_VERSION='',keep=false,startTick=()=>{};
@@ -32,7 +33,7 @@ const readsDone=()=>reads,readsAsked=()=>asked,renderStarted=0,zone=()=>'UTC',fo
 const schedulingSettings={},manualRequests=new Map(),fixCache=new Map(),scheduleCache={drafts:new Map()};
 const held=()=>({workspace:{id:'r1',status:'draft',revision:3,starts_on:'2027-03-01',validation_current:true},shifts:[]});
 const rows=()=>[],activeOn=()=>true,choices=()=>[],departmentToday=()=>'2027-03-01',sidePanel=()=>{},focusOn=()=>{},fixHooks=()=>({}),planningOf=()=>null;
-const lastFixList=()=>null,readyStep=()=>'submit',checkStopFor=()=>null,followCheck=()=>{},gateBusy=()=>false,rotaFixGateCheck=()=>({kind:'idle'}),closedSessionReview=()=>[];
+const lastFixList=()=>null,readyStep=()=>'submit',checkStopFor=()=>null,followCheck=()=>{},rotaFixGateCheck=()=>({kind:'idle'}),closedSessionReview=()=>[];
 const list={summary:{must:0,could:0,score:72.7,checked_at:'2027-03-01T08:00:00Z'},causes:[]};let listsRead=0;
 const fixListPage=async(column,id,hooks)=>{const l=await hooks.read();column.append(el('div',{class:'fix-body'},fixGate(l.summary,undefined,undefined,hooks.step)));return l;};
 const fixListFor=async()=>{listsRead++;reads+=opts.memory?0:1;return list;};
@@ -92,6 +93,21 @@ scheduleCache.drafts.set('r1',held());
 console.log(JSON.stringify(await draw(failed(500,'INTERNAL_ERROR'),{opened:true,memory:true})));""")
     assert got['drawn'] and got['held'], got
     assert got['notice'].startswith('Couldn’t refresh') and 'May be out of date' in got['footer'], got
+
+
+def test_a_pill_keeps_its_name_when_the_last_check_is_said_of_it(client_modules):
+    """A pill named by its own words keeps them, a second call says nothing twice, and "Check again" is not from the last check."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    got = run_node(client_modules, r"""
+const {el}=await loadModule('dom.js');
+""" + cut(source, r'\n(function staleHealth\(pills, check\) \{.*?\n\})\n') + r"""
+const pill=(attrs,...words)=>el('span',{class:'health-pill',...attrs},...words);
+const pills=el('div',{class:'health-pills'},pill({'aria-label':'3 must fix'},'3'),pill({},'No sessions yet'),
+  pill({},el('span',{class:'label','aria-hidden':'true'},'All clear'),el('span',{class:'sr-only'},'All clear')));
+staleHealth(pills,pill({},'Check again'));staleHealth(pills,pill({},'May be out of date'));
+console.log(JSON.stringify([...pills.children].map(b=>b.getAttribute('aria-label')||b.textContent)));""")
+    assert got == ['3 must fix · from the last check', 'No sessions yet · from the last check', 'All clear · from the last check',
+                   'Check again', 'May be out of date']
 
 
 @pytest.mark.parametrize('status,code', [(403, 'FORBIDDEN'), (404, 'NOT_FOUND')])

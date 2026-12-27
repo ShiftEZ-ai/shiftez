@@ -21,6 +21,8 @@ KINDS = {
     # page panels (sidePanel)
     'auto-schedule', 'rules-in-context', 'schedule', 'day-summary', 'merge', 'notifications', 'published-changes',
     'rule-proposal',
+    # who an announcement or event reached, and its email
+    'receipts', 'email',
 }
 
 
@@ -83,6 +85,7 @@ DIALOGS = {
     ('feedback.ts', "'Create GitHub issue"),
     ('forms.ts', "'Request a rule exce"),
     ('home.ts', "'Calendar file','You"),  # phone personal calendar file download chooser, as on Exports
+    ('monitor_connection.ts', "'Monitor token','Cop"),  # the token, shown once: it blocks until it is copied
     ('pwa.ts', "way==='in-app'?'Open"),
     ('planner_tools.ts', '`Move ${personName}`'),
     ('requests.ts', '`Decline ${plural(op'),
@@ -91,6 +94,7 @@ DIALOGS = {
     ('rule_review.ts', "'Change check','This"),
     ('rule_review.ts', "w.name||'Rota check'"),
     ('schedule_export.ts', "'Print or export',''"),
+    ('wishes.ts', "'Change for one rota"),  # a small form: one wish, one rota
 }
 
 

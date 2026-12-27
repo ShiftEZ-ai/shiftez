@@ -68,7 +68,7 @@ from .snapshots import (domain_snapshot,
                         publication_snapshot, fingerprint, snapshot_hash)
 from .services.common import CATALOGUES, scoped, expected
 from .services.access import SWAP_AUTOMATION_ISSUER
-from .services.schedule import in_force_snapshot
+from .services.schedule import in_force_snapshot, publication_zone
 from .services.planning import health, edit_availability, allowed_actions
 from .services import schedule
 from .services import notifications as notification_service
@@ -1048,7 +1048,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/me")
     def me(request: Request, response: Response):
-        from .services import access, bulk_staged, organisation_settings, training
+        from .services import access, bulk_staged, feature_flags, organisation_settings, training
         with transaction(engine) as db:
             actor = actor_for(request, db)
             response.headers[session_header] = actor.session_id
@@ -1057,6 +1057,7 @@ def create_app(settings: Settings | None = None, engine=None):
             return {"identity_id": actor.identity_id, "display_name": actor.display_name,
                     "department": record(department, exclude=("email_settings",)), "organisation": record(org),
                     "can_edit_organisation_settings": access.can_edit_organisation_settings(db, actor),
+                    "features": feature_flags.enabled_features(db, actor.organisation_id),
                     "clear_leaver_absence_notes": organisation_settings.effective(db, actor.organisation_id).clear_leaver_absence_notes
                     if actor.permits("admin") else None,
                     "catalogue_version": department_version(db, actor.department_id),
@@ -1419,7 +1420,13 @@ def create_app(settings: Settings | None = None, engine=None):
                     "page": page, "page_size": page_size, "total": total}
         return JSONResponse(jsonable_encoder(body))
 
-    @app.get('/api/email/settings')
+    @app.get('/api/email/options', response_model=s.EmailOptions)
+    def email_options(request: Request):
+        from .services import email_settings
+        with transaction(engine) as db:
+            return email_settings.options(db, actor_for(request, db))
+
+    @app.get('/api/email/settings', response_model=s.EmailSettingsStatus)
     def email_configuration(request: Request):
         from .services import email_settings
         with transaction(engine) as db:
@@ -1452,9 +1459,14 @@ def create_app(settings: Settings | None = None, engine=None):
             except Problem as exc:
                 result = JSONResponse(status_code=exc.status, content={'error': {'code': exc.code,
                     'message': exc.message}, 'draft_available': True}, headers={'Cache-Control': 'no-store'})
+        if 'text/html' in request.headers.get('accept', ''):
+            # The person's browser comes back from Microsoft: return it to the page it left, with the outcome only.
+            outcome = 'failed' if isinstance(result, Response) else 'connected'
+            return RedirectResponse(f'/#configuration/email?mailbox={outcome}', status_code=303,
+                                    headers={'Cache-Control': 'no-store'})
         return result if isinstance(result, Response) else JSONResponse(result, headers={'Cache-Control': 'no-store'})
 
-    @app.get('/api/content/{content_id}/email-preview')
+    @app.get('/api/content/{content_id}/email-preview', response_model=s.EmailPreview, response_model_exclude_unset=True)
     def content_email_preview(content_id: s.ID, request: Request, page: int = Query(default=1, ge=1, le=100000),
                               page_size: int = Query(default=50, ge=1, le=s.CONTENT_PAGE_SIZE)):
         from .services import email_messages
@@ -1469,7 +1481,7 @@ def create_app(settings: Settings | None = None, engine=None):
             return Response(message.as_bytes(), media_type='message/rfc822', headers={
                 'Content-Disposition': 'attachment; filename="announcement.eml"', 'Cache-Control': 'no-store'})
 
-    @app.get('/api/events/{event_id}/email-preview')
+    @app.get('/api/events/{event_id}/email-preview', response_model=s.EmailPreview, response_model_exclude_unset=True)
     def event_email_preview(event_id: s.ID, request: Request, page: int = Query(default=1, ge=1, le=100000),
                             page_size: int = Query(default=50, ge=1, le=s.CONTENT_PAGE_SIZE)):
         from .services import email_messages
@@ -1521,10 +1533,10 @@ def create_app(settings: Settings | None = None, engine=None):
                                     {k: v for k, v in record(r).items() if k in visible} for r in rows]}
 
     @app.get('/api/events/occurrences', response_model=s.EventOccurrenceList, response_model_exclude_unset=True)
-    def events_list(request: Request, starts_on: s.date, ends_on: s.date):
+    def events_list(request: Request, starts_on: s.date, ends_on: s.date, mine: bool = False):
         from .services import events
         with transaction(engine) as db:
-            return events.occurrences(db, actor_for(request, db), starts_on, ends_on)
+            return events.occurrences(db, actor_for(request, db), starts_on, ends_on, mine=mine)
 
     @app.get('/api/events/definitions/{event_id}')
     def event_definition(event_id: s.ID, request: Request):
@@ -3485,6 +3497,7 @@ def create_app(settings: Settings | None = None, engine=None):
         # The rota as in force: days a later rota replaced it from are left out (the stored snapshot is unchanged).
         data = copy.deepcopy({key: value for key, value in in_force_snapshot(db, publication).items()
                               if key not in {'fairness_qualification', 'staffing_role_bindings'}})
+        data['timezone'] = publication_zone(db, publication)
         from .services.former_staff import with_current_labels
         data = with_current_labels(db, data, data.get('people'))
         from .auth import can_read_rules
@@ -3762,7 +3775,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 result = workload(projection, person_id)
             if actor.permits("coordinator", "approver", "programme_lead", "auditor") and not person_id:
                 from packages.domain.resources import resource_report
-                result["resources"] = resource_report(projection)
+                result["resources"] = resource_report(projection, projection['timezone'])
             result.update({"publication_id": pub.id, "publication_sequence": pub.sequence, "filters": {"person_id": person_id}, "current": pub.current})
             if not own_only and not person_id and issued_score is not None:
                 result["schedule_score"] = issued_score
@@ -4789,20 +4802,22 @@ def create_app(settings: Settings | None = None, engine=None):
                 workspace = db.get(m.Workspace, job.workspace_id)
                 stale = metadata(job).get('input_fingerprint') != feasibility_fingerprint(db, workspace) or snapshot.get('compiler_version') != COMPILER_VERSION
                 from .services.rule_effects import repair_bindings
+                from packages.domain.rule_lines import fact_policy
                 bindings = repair_bindings(snapshot.get('bindings'), allow_empty=True)
                 if bindings is None or (job.status == 'succeeded' and
                         repair_bindings((result or {}).get('bindings'), allow_empty=True) != bindings):
                     stale, bindings = True, {}
                     value['checked_rules'] = []
-                selector_currencies = {binding['safety_selector_currency'] for binding in bindings.values()
-                                       if 'safety_selector_currency' in binding}
-                if not stale and selector_currencies:
-                    from .workspace_baselines import safety_selector_currency
-                    stale = selector_currencies != {safety_selector_currency(db, actor)}
+                definitions = {}
                 for binding in bindings.values():
                     # A person/calendar fact binding names the fact (its policy_id is the fact id).
                     policy = db.get(m.SchedulingFact if binding.get('fact_id') else m.Policy, binding['policy_id'])
                     stale = stale or policy is None or snapshot_hash(record(policy)) != binding['source_hash']
+                    if not stale and not binding['temporary_change']:
+                        definitions[policy.id] = fact_policy(record(policy))['definition'] if binding.get('fact_id') else policy.definition
+                if not stale:
+                    from .workspace_baselines import trial_lists_current
+                    stale = not trial_lists_current(db, actor, bindings.values(), definitions)
                 value['check_stale'] = stale
             if job.kind == 'catalogue_proof':
                 from .services.jobs import catalogue_proof_stale
@@ -5164,6 +5179,43 @@ def create_app(settings: Settings | None = None, engine=None):
         admit_before_writer(request, csrf=True)
         return retry_write(engine, lambda db: feature_flags.change(
             db, actor_for(request, db, write=True), flag_key, data, request.state.correlation_id))
+
+    @app.get("/api/releases", response_model=s.ReleaseList)
+    def release_list(request: Request):
+        from .services import releases
+        with transaction(engine) as db:
+            return releases.listing(db, actor_for(request, db))
+
+    def save_release(request, operation):
+        request.state.database.write_intent = True
+        enforce(engine, "commands", [session_identity(engine, request.cookies.get(cookie_name))],
+                settings.rate_commands_per_minute, 60, "Too many changes; wait a minute and try again")
+        admit_before_writer(request, csrf=True)
+        return retry_write(engine, lambda db: operation(db, actor_for(request, db, write=True)))
+
+    @app.put("/api/releases/{version}", response_model=s.ReleaseNoteEntry)
+    def save_release_note(version: s.ReleaseVersion, data: s.ReleaseNoteInput, request: Request):
+        from .services import releases
+        return save_release(request, lambda db, actor: releases.save_note(
+            db, actor, version, data, request.state.correlation_id))
+
+    @app.get("/api/feature-rollouts", response_model=s.FeatureRolloutList)
+    def feature_rollouts(request: Request):
+        from .services import releases
+        with transaction(engine) as db:
+            return releases.rollouts(db, actor_for(request, db))
+
+    @app.put("/api/feature-rollouts/{flag_key}", response_model=s.FeatureRolloutEntry)
+    def save_feature_rollout(flag_key: s.FeatureFlagKey, data: s.FeatureRolloutInput, request: Request):
+        from .services import releases
+        return save_release(request, lambda db, actor: releases.save_rollout(
+            db, actor, flag_key, data, request.state.correlation_id))
+
+    @app.delete("/api/feature-rollouts/{flag_key}", response_model=s.FeatureRolloutEntry)
+    def remove_feature_rollout(flag_key: s.FeatureFlagKey, request: Request, rollout_id: s.ID, expected_revision: int = Query(ge=1)):
+        from .services import releases
+        return save_release(request, lambda db, actor: releases.remove_rollout(
+            db, actor, flag_key, rollout_id, expected_revision, request.state.correlation_id))
 
     @app.get("/api/platform/organisations", response_model=s.PlatformOrganisationList)
     def platform_organisation_list(request: Request):

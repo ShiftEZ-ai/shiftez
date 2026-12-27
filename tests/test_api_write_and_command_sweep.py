@@ -29,7 +29,7 @@ from .test_postgres_roles import runtime  # noqa: F401
 COMMAND_ROLE_EXPECTATIONS: dict[str, frozenset[str]] = {
     **dict.fromkeys((
         "availability.undo_update", "availability.update", "availability_pattern.decide",
-        "availability_pattern.undo", "calendar.protection.propose", "closure.create",
+        "availability_pattern.undo", "calendar.protection.propose", "closure.create", "closure.remove", "closure.update",
         "department_content.remind", "draft.move", "draft.swap", "email.microsoft.connect",
         "email.microsoft.disconnect", "event.occurrence.update", "exception.create",
         "exception.create_many", "generation.apply", "generation.sequence.start",
@@ -203,6 +203,9 @@ WRITE_ROUTE_EXPECTATIONS: dict[tuple[str, str], WriteRouteSpec] = {
     ("POST", "/api/score-imports"): WriteRouteSpec(COORD, csrf=True, mutates=True),
     ("POST", "/api/score-imports/{import_id}/sources"): WriteRouteSpec(COORD, csrf=True, mutates=True, path_id_map={"import_id": "score_import_id"}),
     ("POST", "/api/series/preview"): WriteRouteSpec(roles("admin", "coordinator", "approver"), csrf=False, mutates=False),
+    ("DELETE", "/api/feature-rollouts/{flag_key}"): WriteRouteSpec(OPERATOR, csrf=True, mutates=True),
+    ("PUT", "/api/feature-rollouts/{flag_key}"): WriteRouteSpec(OPERATOR, csrf=True, mutates=True),
+    ("PUT", "/api/releases/{version}"): WriteRouteSpec(OPERATOR, csrf=True, mutates=True),
     ("PUT", "/api/organisation/feature-flags/{flag_key}"): WriteRouteSpec(ADMIN | {"installation_admin"}, csrf=True, mutates=True),
     **dict.fromkeys((("POST", "/api/platform/organisations"), *(("POST", "/api/platform/organisations/{organisation_id}/" + step)
                       for step in ("pause", "reactivate", "invitation"))), WriteRouteSpec(OPERATOR, csrf=True, mutates=True)),

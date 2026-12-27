@@ -317,11 +317,11 @@ def test_actionable_only_attention_excludes_pure_safety_and_unreachable_overlaps
           attention_counts: {rules: 3, lines: 10},
         };
         const list = tree.actionableIssues(data);
-        const count = tree.attentionLineCount(list);
+        const attentionCount = tree.attentionLineCount(list);
         const safeOv = tree.isActionableOverlap(safetyEntry, safetyEntry.rule.definition.rule.lines[0], {line_id:'s2',people:5,winner:null}, new Map(safetyEntry.rule.definition.rule.lines.map(l=>[l.id,l])), '2026-10-04');
         const realOv = tree.isActionableOverlap(workloadEntry, workloadEntry.rule.definition.rule.lines[0], {line_id:'w2',people:5,winner:null}, new Map(workloadEntry.rule.definition.rule.lines.map(l=>[l.id,l])), '2026-10-04');
         const zeroOv = tree.isActionableOverlap(workloadEntry, workloadEntry.rule.definition.rule.lines[0], {line_id:'w2',people:0,winner:null}, new Map(workloadEntry.rule.definition.rule.lines.map(l=>[l.id,l])), '2026-10-04');
-        console.log(JSON.stringify({ids:list.map(x=>x.id),count,safeOv,realOv,zeroOv}));
+        console.log(JSON.stringify({ids:list.map(x=>x.id),count:attentionCount,safeOv,realOv,zeroOv}));
         """,
     )
     assert got['ids'] == ['real-both', 'safe-ending']

@@ -14,9 +14,10 @@ const {{viewTools}}=await mod('wb_tabs.js');
 const delayed=[];window.setTimeout=fn=>{{delayed.push(fn);return delayed.length;}};window.clearTimeout=()=>{{}};
 const page=document.createElement('main');document.body.append(page);
 const check=(pageName,view,host)=>{{
-  const listeners=new Set();
+  const listeners=new Set(),leavers=new Set();
   const store={{page:pageName,view,meta:{{id:pageName,name:pageName,locked:false,scope:'department',builtin:true,canEdit:true}},dirty:false,
     on(fn){{listeners.add(fn);return ()=>listeners.delete(fn);}},
+    leaving(fn){{leavers.add(fn);return ()=>leavers.delete(fn);}},
     change(edit){{edit(view);for(const fn of [...listeners])fn('view');return true;}},
     isDirty(){{return false;}},tabs:[],hiddenTabs:[],tabStyle:'both',canShare:false}};
   let bar=viewTools(store,host);page.append(bar);

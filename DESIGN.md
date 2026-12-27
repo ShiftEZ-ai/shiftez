@@ -277,7 +277,7 @@ ratio; teal while it runs; dashed red for an open place or another gap, dashed g
 come is first, one with any gap today is never hidden, then who is on now, what is next, what is over; ten clinics, then **Show all**. A small department names everyone on duty, a large one
 the first few of each clinic and "+N". A block or a gap opens that published duty, and a block's name and tip list its people (the first eight, then "+N"). The strip
 redraws when a duty starts or ends and its line moves each half minute, with no read; when the department's day ends, also while the tab or the device slept, the card reads the new day and says nothing about now until it has, and all of Home is drawn again once for every role (`newDayOnHome` in `app.ts`), after an open menu or form. One clock serves whichever Today is on screen; a live update keeps what was opened on it (Show all clinics). A phone lists every gap still to come, then up to five sessions on now or next, with "Until" or "From" and names.
-Long clinic and people's names wrap, never cut. Planners also get
+Long clinic and people's names wrap, never cut (a phone's Coming up gives a clinic the row under the time, two lines at most). Planners also get
 **Rota** at the top of the side column (last, this and the next two months, stacked there and side by side in a wide card: the published days teal where they fall and named as ranges, the draft
 amber by sessions filled, today marked, Open / Start for that month, a state the bar and key already show said only to a screen reader; after its months, one line for each submitted rota
 outside them that is not yet decided or published, with its one status badge and Open). The setup card shows only to someone who
@@ -789,7 +789,7 @@ and a desktop window narrowed below it gets the same rule at once.
   Properties, Colour by and Layers in View settings choose both; the key has no settings button of its own (one View settings per collection).
   **A legend is always BELOW the content it explains and ONE line only, on every page; never above, never multi-line**.
   The one `legend()` component draws a single line under its grid, schedule or table. What does not fit (the last first; the first entry
-  always stays) goes behind the key's own "+N" (`overflowMore`, the shared "+N"), which lists every entry. The footer's
+  always stays, on a second line when it is a long sentence) goes behind the key's own "+N" (`overflowMore`, the shared "+N"), which lists every entry. The footer's
   "? +N" (below) is a separate button that lists status items only; no legend entry ever goes there. "+N" is a button: a click, tap or Enter opens the
   shared popover, and hover or focus shows only its tip. The popover lists every item, one per line, as symbol and meaning. "Always visible" means this one-line strip
   plus +N. Exports cannot hover, so a PNG or PDF prints the full list at the bottom of the page instead of +N

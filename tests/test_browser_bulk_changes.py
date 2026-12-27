@@ -40,6 +40,8 @@ def h(_bulk_changes_sqlite_pool):
     harness = _bulk_changes_sqlite_pool.prepare_test()
 
     def cached_scenario(build, *args, **kw):
+        if not harness._pristine:
+            return build(harness, *args, **kw)
         key = (build, args, tuple(sorted(kw.items())))
         return _bulk_changes_sqlite_pool.restore(key, lambda template: build(template, *args, **kw))
 

@@ -6,10 +6,15 @@ implies a supervision relationship.
 from bisect import bisect_right
 from collections import defaultdict
 from datetime import timedelta
+from typing import get_args
 from zoneinfo import ZoneInfo
+
+from packages.contracts.schemas import ParticipationKind
 
 from .time import aware, local_midnight
 from .validation import categories_for, draft_type_safety_key, index_person_rows, role_on_duty
+
+ROLES = frozenset(get_args(ParticipationKind))
 
 
 def team_order(participants, roster=None):
@@ -65,14 +70,15 @@ def team_facts(participants):
 
 
 def shown_role(participant):
-    """The role that screens, exports and messages name: the label, or the stored role in a rota issued before there was one."""
-    return participant.get('role_on_duty') or participant.get('participation') or 'staff'
+    """The role that screens, exports and messages name: the label, or the stored role in a rota issued before there was one.
+    An issued rota is never rewritten: a place without a role, or with one this version does not know, is staff."""
+    return next((role for role in (participant.get('role_on_duty'), participant.get('participation')) if role in ROLES), 'staff')
 
 
 def with_duty_ranks(data, shifts, *, issued=None):
     """Resolve only missing labels: the rank on the session's local day, and the role on the duty.
-    Labels of an issued rota stay as they were frozen. `issued`: {workspace id: {assignment id: role}} of the duties here that
-    are issued; none of them gets a role from today's ranks."""
+    Labels of an issued rota stay as they were frozen. `issued`: {publication id, or workspace id of a duty that
+    names no publication: {assignment id: role}} of the duties here that are issued; none of them gets a role from today's ranks."""
     context = {**data, '_person_rows': index_person_rows(data)}
     zone = data.get('timezone') or data['organisation']['timezone']
     context['organisation'] = {**data.get('organisation', {}), 'timezone': zone}
@@ -94,8 +100,9 @@ def with_duty_ranks(data, shifts, *, issued=None):
             result.append(shift)
             continue
         day, since = stretch(aware(shift['start']))
-        # A duty given without its type has a rank and no role.
-        frozen = issued.get(shift.get('workspace_id'), None if shift.get('type_snapshot') else {})
+        # A duty given without its type's definition has a rank and no role.
+        frozen = issued.get(shift.get('publication_id') or shift.get('workspace_id'),
+                            {} if (shift.get('type_snapshot') or {}).get('definition') is None else None)
         if frozen is None:
             rule = shift['type_snapshot']['definition'].get('supervision') or {}
             # What the role depends on beside the person and the days.
@@ -112,7 +119,7 @@ def with_duty_ranks(data, shifts, *, issued=None):
                     context, pid, local_midnight(day, zone), local_midnight(day + timedelta(days=1), zone))]
                 ranks[pid, since] = ' / '.join(sorted({r.get('short_code') or r['name'] for r in held}))
             if frozen is not None:
-                role = frozen.get(p['id'])
+                role = frozen.get(p.get('id'))
             elif (p.get('participation') or 'staff') != 'staff':
                 role = role_on_duty(context, shift, p)
             else:

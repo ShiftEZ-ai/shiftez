@@ -9,6 +9,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from packages.domain.reports import assignments_csv
 from .conftest import TEST_ZONE
+from .test_schedule_export import download, published_source
 from .test_todays_lists_stored import WEEKS
 
 both = pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
@@ -125,6 +126,36 @@ def test_the_same_publish_sent_twice_has_one_answer_after_a_rank_ended(h):
         assert db.scalar(select(func.count()).select_from(m.Publication)) == 1
         assert db.scalar(select(func.count()).select_from(m.Outbox).where(m.Outbox.event_key == 'publication:' + once['publication_id'])) == 1
     assert shown(schedule(h)) == [roles, roles]
+
+
+@both
+@pytest.mark.parametrize('stored', [{}, {'participation': None}, {'participation': 'observer'}, {'participation': 'observer', 'role_on_duty': 'observer'}],
+                         ids=['none', 'empty', 'unknown', 'unknown label'])
+def test_a_rota_issued_without_roles_or_with_unknown_ones_opens_everywhere_and_shows_none(h, monkeypatch, stored):
+    """What was issued is never rewritten: its places can lack what this version writes."""
+    from packages.domain import supervision_teams
+    rota, _, _ = filled(h)
+    label = supervision_teams.with_duty_ranks
+    with monkeypatch.context() as earlier:
+        earlier.setattr(supervision_teams, 'with_duty_ranks', lambda *args, **options: [
+            {**shift, 'participants': [{**{key: value for key, value in p.items() if key not in ('role_on_duty', 'participation')}, **stored}
+                                       for p in shift['participants']]} for shift in label(*args, **options)])
+        published = h.publish(rota)['publication_id']
+    with transaction(h.app.state.engine) as db:
+        seats = [p for shift in db.get(m.Publication, published).snapshot['shifts'] for p in shift['participants']]
+        assert len(seats) == 6 and all({key: p[key] for key in ('role_on_duty', 'participation') if key in p} == stored for p in seats)
+    read = h.client('coordinator')
+    calendar = read.get('/api/calendar' + WINDOW)
+    pages = [calendar, *(read.get(path) for path in ('/api/schedule/sessions' + WINDOW, f"/api/workspaces/{rota['id']}",
+        f"/api/workspaces/{rota['id']}/parts{WINDOW}&part=shifts", '/api/publications/' + published,
+        *(f'/api/reports/{published}?format={kind}' for kind in ('json', 'print', 'assignments', 'ics', 'csv'))))]
+    source = published_source(h, published)
+    pages += [download(h, 'coordinator', source, format=kind, grouping=grouping) for kind, grouping in (('csv', 'person'), ('xlsx', None))]
+    assert [(page.request.url.path, page.status_code, page.text[:200]) for page in pages if page.status_code != 200] == []
+    duties = [event for event in calendar.json()['events'] if event['kind'] == 'duty']
+    assert duties and {event['role_on_duty'] for event in duties} == {'staff'}
+    for shifts in (pages[1].json()['shifts'], pages[4].json()['snapshot']['shifts']):
+        assert {p.get('role_on_duty') for shift in shifts for p in shift['participants']} <= {None, 'staff'}
 
 
 def test_the_label_cannot_be_sent_back(h):

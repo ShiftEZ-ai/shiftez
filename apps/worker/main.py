@@ -3195,6 +3195,7 @@ def prepare_deferred_generation(engine, claim, settings, *, cancelled=lambda: Fa
 
 _invoices_issued = WeakKeyDictionary()
 PAYMENT_LOOKUP_SECONDS = 60
+_payment_lookup_ended = WeakKeyDictionary()  # engine -> the organisation asked about last: the next pass starts after it
 
 
 def issue_invoices(engine, settings=None):
@@ -3209,7 +3210,9 @@ def issue_invoices(engine, settings=None):
             return 0
         organisations = list(db.scalars(select(m.Organisation.id).where(m.Organisation.paused_at.is_(None))
                                         .order_by(m.Organisation.id)))
-    # A slow provider holds the worker for this long at most; the pages not reached are asked about in the next pass.
+    ended = _payment_lookup_ended.get(engine, '')
+    organisations.sort(key=lambda organisation_id: organisation_id <= ended)
+    # A slow provider holds the worker for this long at most; the organisations not reached come first in the next pass.
     issued, until = 0, time.monotonic() + PAYMENT_LOOKUP_SECONDS
     for organisation_id in organisations:
         _touch_alive_file()
@@ -3219,6 +3222,9 @@ def issue_invoices(engine, settings=None):
             if organisation_faults.database_fault(exc):
                 raise
             log.warning("invoice_issue_failed", extra={"organisation_id": organisation_id, "error_code": type(exc).__name__})
+        if time.monotonic() > until:
+            continue
+        _payment_lookup_ended[engine] = organisation_id
         try:  # a notice that never arrived
             sync(engine, organisation_id, settings or Settings.from_env(), until=until)
         except Exception as exc:

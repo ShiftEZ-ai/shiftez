@@ -8,10 +8,12 @@ from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
-from apps.api.services import payment_providers
+from apps.api.services import checkouts, payment_providers
 from apps.worker import main as worker
 from .test_billing_invoices import REASON, account, run_worker, set_up
-from .test_billing_plans import choose, save_plan
+from .test_billing_plans import SELLER, choose, save_plan
+from .test_organisation_isolation import tenants  # noqa: F401 (two organisations on SQLite and PostgreSQL)
+from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped role harness)
 
 KEY = "sk_test_synthetic_key"
 LIVE_KEY = "sk_live_synthetic_key"
@@ -249,6 +251,24 @@ def test_a_key_that_can_no_longer_be_read_is_said_so(h, provider, monkeypatch):
     monkeypatch.setenv("FMUC_DATA_KEY", "18" * 32)
     object.__setattr__(h.settings, "fmuc_data_key", "18" * 32)
     assert open_page(h, 409)["error"]["code"] == "PAYMENT_PROVIDER_KEY"
+
+
+def test_the_next_pass_starts_after_the_organisation_asked_about_last(tenants, monkeypatch):  # noqa: F811
+    h, owner, other, _ = tenants
+    with transaction(owner, write=True) as db:
+        db.add(m.InvoiceSettings(**SELLER))
+        both = sorted(db.scalars(select(m.Organisation.id)))
+    asked, clock = [], [0.0]
+
+    def slow(_engine, organisation_id, _settings, until):
+        asked.append(organisation_id)
+        clock[0] += worker.PAYMENT_LOOKUP_SECONDS + 1
+
+    monkeypatch.setattr(checkouts, "sync", slow)
+    monkeypatch.setattr(worker.time, "monotonic", lambda: clock[0])
+    for _ in range(3):
+        run_worker(h)
+    assert len(both) == 2 and asked == [both[0], both[1], both[0]]
 
 
 def test_the_worker_stops_asking_when_its_time_is_up(h, provider, monkeypatch):

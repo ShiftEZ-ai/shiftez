@@ -140,8 +140,9 @@ def take_off_pause(db, organisation_id, paused_on, day):
             continue
         credit = _share(sum(line['amount_minor'] for line in charges), away, (old.period_ends_on - old.period_starts_on).days)
         if credit:
-            starts = max(paused[0], old.period_starts_on)
-            _issue(db, row, _settings(db, lock=True), starts, starts + timedelta(days=away), day, [
+            # Never the first day of the period: its own invoice has that one, and no two of an agreement share it.
+            starts = max(paused[0], old.period_starts_on + timedelta(days=1))
+            _issue(db, row, _settings(db, lock=True), starts, max(starts + timedelta(days=1), min(day, old.period_ends_on)), day, [
                 {'description': f"{_days(away, 'paused')} of invoice {old.number}", 'quantity': 1, 'unit_minor': -credit,
                  'amount_minor': -credit, 'tax_rate_bp': charges[0]['tax_rate_bp']}])
     issue_due(db, organisation_id, day, paused)
@@ -175,8 +176,10 @@ def _day(organisation):
 
 
 def issue_for(db, organisation_id):
-    """The worker's pass for one organisation, on that organisation's own day."""
-    return issue_due(db, organisation_id, _day(db.get(m.Organisation, organisation_id)))
+    """The worker's pass for one organisation, on that organisation's own day. One paused since the pass began waits for its
+    reactivation."""
+    organisation = db.get(m.Organisation, organisation_id)
+    return issue_due(db, organisation_id, _day(organisation)) if organisation.paused_at is None else 0
 
 
 def add_payment(db, organisation_id, source, reference, amount_minor, received_on):

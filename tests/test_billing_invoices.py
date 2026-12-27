@@ -293,6 +293,24 @@ def test_paused_days_are_taken_off_what_a_plan_costs(h, paused_on, day, issued):
         assert invoices.issue_due(db, organisation, date.fromisoformat(day)) == 0, "nothing skipped is invoiced later"
 
 
+def test_a_period_invoiced_during_the_pause_is_credited_without_a_clash(h):
+    organisation = billed_to(h, invoiced_on="2027-02-01")
+    assert after_pause(h, organisation, "2027-01-31", "2027-02-05")[1:] == [("2027-02-02", "2027-02-05", [-4429])]
+    assert after_pause(h, organisation, "2027-02-05", "2027-02-08")[2:] == [("2027-02-06", "2027-02-08", [-2214])]
+
+
+def test_an_organisation_paused_during_the_workers_pass_is_not_invoiced(h):
+    organisation = billed_to(h, activated=str(TODAY - timedelta(days=40)), invoiced_on=str(TODAY - timedelta(days=40)))
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Organisation, organisation)
+        row.paused_at = m.now()
+        db.flush()
+        assert invoices.issue_for(db, organisation) == 0
+        row.paused_at = None
+        db.flush()
+        assert invoices.issue_for(db, organisation) == 1
+
+
 def test_two_pauses_in_one_period_are_each_credited_once_at_its_own_tax_rate(h):
     organisation = billed_to(h, tax=1500)
     after_pause(h, organisation, "2027-01-02", "2027-01-05")

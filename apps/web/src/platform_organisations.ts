@@ -84,7 +84,7 @@ function organisationPanel(row:PlatformOrganisation,o:PlatformHooks,position?:Pa
       const actions=[
         x.paused_at?formButton('Reactivate',()=>confirmAction(`Reactivate ${x.name}?`,'Everyone who had access has it again, and waiting work continues.',async reason=>{
             await change('/reactivate',reason);notify(`${x.name} is active again.`);},'Reactivate'),'primary')
-          :x.own?null:formButton('Pause',()=>{const billed=check('Bill it for the days it is paused',detail.pause_billed);
+          :x.own?null:formButton('Pause',()=>{const billed=check('Bill it for the days it is paused',detail.pause_billed,'If not, reactivating it takes the full days in between off its invoices. The day you pause it and the day you reactivate it count as used.');
             confirmAction(`Pause ${x.name}?`,'Nobody there can sign in or work until you reactivate it. Nothing is deleted.',async reason=>{
               await change('/pause',reason,{billed:(billed.input as HTMLInputElement).checked});notify(`${x.name} is paused.`);},'Pause',billed.wrap);},'secondary'),
         admin&&!admin.accepted_at?formButton('New invitation link',()=>confirmAction('Make a new invitation link?',`The earlier link for ${admin.display_name} stops working.`,async reason=>

@@ -222,8 +222,8 @@ jobs:
         include: ${{ fromJSON(needs.plan.outputs.tests) }}
     services: &services
       postgres:
-        # An empty image starts no service. Use AWS ECR Public mirror to avoid Docker Hub anonymous pull rate limits.
-        image: ${{ matrix.postgres && 'public.ecr.aws/docker/library/postgres:17' || '' }}
+        # An empty image starts no service. Use Google's mirror.gcr.io to avoid Docker Hub / ECR Public anonymous pull limits.
+        image: ${{ matrix.postgres && 'mirror.gcr.io/library/postgres:17' || '' }}
         env: &postgres_env
           POSTGRES_DB: rota_disposable_test
           POSTGRES_USER: rota_test
@@ -571,7 +571,7 @@ jobs:
       issues: write
     services:
       postgres:
-        image: public.ecr.aws/docker/library/postgres:17
+        image: mirror.gcr.io/library/postgres:17
         env: *postgres_env
         ports: *postgres_ports
         options: *postgres_options
@@ -941,7 +941,7 @@ jobs:
         shard: [1, 2, 3, 4, 5, 6, 7, 8]
     services: &quality_services
       postgres:
-        image: public.ecr.aws/docker/library/postgres:17
+        image: mirror.gcr.io/library/postgres:17
         env: *postgres_env
         ports: *postgres_ports
         # Daily shards peak near 0.8 GiB, too close to the 1 GiB of the other jobs, which a full try has already run out of.

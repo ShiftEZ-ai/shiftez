@@ -1616,10 +1616,10 @@ def test_postgres_service_options_never_contain_server_c_flags():
             "Do not put PostgreSQL -c flags in services.postgres.options")
 
 
-def test_postgres_service_images_use_ecr_public_mirror():
-    """Avoid Docker Hub anonymous pull rate limits on shared GitHub Actions runners."""
+def test_postgres_service_images_use_gcr_mirror():
+    """Avoid Docker Hub and ECR Public anonymous pull limits on shared GitHub Actions runners."""
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
-    expected = "public.ecr.aws/docker/library/postgres:17"
+    expected = "mirror.gcr.io/library/postgres:17"
     postgres_jobs = {
         name: job["services"]["postgres"]["image"]
         for name, job in workflow["jobs"].items()

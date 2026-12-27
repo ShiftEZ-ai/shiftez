@@ -259,8 +259,26 @@ def with_adjustment_names(db, actor, workspace_record):
     return workspace_record
 
 
-def duty_ranks(db, department_id, shifts, zone):
-    """Expose dated rank labels on authorised duties without disclosing membership/contact rows."""
+_ISSUED_ROLES = {}  # {publication's workspace id: roles}, of the latest rotas read: what was issued never changes.
+
+
+def issued_roles(db, workspace_ids):
+    """{workspace id: {assignment id: role}} that these issued rotas were shown with, where it is not the stored role. Rotas
+    issued before roles were kept have none."""
+    P = m.Publication
+    if missing := set(workspace_ids) - _ISSUED_ROLES.keys():
+        for ident, shifts in db.execute(select(P.workspace_id, P.snapshot['shifts']).where(P.workspace_id.in_(missing))):
+            _ISSUED_ROLES[ident] = {p['id']: p['role_on_duty'] for shift in shifts or () for p in shift['participants']
+                                    if p.get('role_on_duty') not in (None, p['participation'])}
+    found = {ident: _ISSUED_ROLES.get(ident, {}) for ident in workspace_ids}
+    while len(_ISSUED_ROLES) > 256:
+        _ISSUED_ROLES.pop(next(iter(_ISSUED_ROLES)), None)
+    return found
+
+
+def duty_ranks(db, department_id, shifts, zone, *, issued=False):
+    """Expose dated rank labels and roles on authorised duties without disclosing membership/contact rows. `issued`: all of
+    these duties are of an issued rota, as one with a `publication_id` is; its roles are those it was issued with."""
     from datetime import timedelta
     from packages.domain.time import aware
     from packages.domain.supervision_teams import with_duty_ranks
@@ -269,12 +287,21 @@ def duty_ranks(db, department_id, shifts, zone):
     if not pending:
         return shifts
     people = {p['person_id'] for s in pending for p in s['participants'] if 'rank' not in p}
-    days = [aware(s['start']).astimezone(ZoneInfo(zone)).date() for s in pending]
-    first, end = min(days), max(days) + timedelta(days=1)
-    M, C = m.Membership, m.Category
+    first = min(aware(s['start']) for s in pending).astimezone(ZoneInfo(zone)).date()
+    end = max(aware(s['end']) for s in pending).astimezone(ZoneInfo(zone)).date() + timedelta(days=1)
+    M, C, G, K = m.Membership, m.Category, m.CapabilityGrant, m.Capability
     memberships = [record(r) for r in db.scalars(select(M).where(M.department_id == department_id,
         M.person_id.in_(people), M.starts_on < end, M.ends_on.is_(None) | (M.ends_on > first)))]
     categories = {r.id: record(r) for r in db.scalars(select(C).where(C.department_id == department_id,
         C.id.in_({r['category_id'] for r in memberships})))} if memberships else {}
-    return with_duty_ranks({'organisation': {'timezone': zone}, 'memberships': memberships,
-                            'categories': categories}, shifts)
+    kept = {s['workspace_id'] for s in pending if issued or s.get('publication_id')}
+    skills = {rule['capability_id'] for s in pending if s['workspace_id'] not in kept
+              and (rule := s['type_snapshot']['definition'].get('supervision'))}
+    grants = list(db.execute(select(G, K).join(K, K.id == G.capability_id).where(
+        G.department_id == department_id, G.person_id.in_(people), G.capability_id.in_(skills), G.revoked.is_(False),
+        G.starts_on < end, G.ends_on.is_(None) | (G.ends_on > first)))) if skills else []
+    return with_duty_ranks({
+        'organisation': {'timezone': zone}, 'memberships': memberships, 'categories': categories,
+        'types': {s['assignment_type_id']: {'department_id': department_id} for s in pending},
+        'grants': [record(grant) for grant, _ in grants], 'capabilities': {skill.id: record(skill) for _, skill in grants},
+    }, shifts, issued=issued_roles(db, kept) if kept else None)

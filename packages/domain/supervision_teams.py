@@ -8,7 +8,7 @@ from datetime import timedelta
 from zoneinfo import ZoneInfo
 
 from .time import aware, local_midnight
-from .validation import categories_for, index_person_rows
+from .validation import categories_for, index_person_rows, role_on_duty
 
 
 def team_order(participants, roster=None):
@@ -63,16 +63,24 @@ def team_facts(participants):
     return result
 
 
-def with_duty_ranks(data, shifts):
-    """Resolve only missing labels on the session's local day; preserve frozen issued labels."""
+def shown_role(participant):
+    """The role that screens, exports and messages name: the label, or the stored role in a rota issued before there was one."""
+    return participant.get('role_on_duty') or participant.get('participation') or 'staff'
+
+
+def with_duty_ranks(data, shifts, *, issued=None):
+    """Resolve only missing labels: the rank on the session's local day, and the role on the duty.
+    Labels of an issued rota stay as they were frozen. `issued`: {workspace id: {assignment id: role}} of the duties here that
+    are issued; none of them gets a role from today's ranks."""
     context = {**data, '_person_rows': index_person_rows(data)}
     zone = data.get('timezone') or data['organisation']['timezone']
     context['organisation'] = {**data.get('organisation', {}), 'timezone': zone}
-    labels = {}
+    labels, issued = {}, issued or {}
     result = []
     for shift in shifts:
         day = aware(shift['start']).astimezone(ZoneInfo(zone)).date()
         start, end = local_midnight(day, zone), local_midnight(day + timedelta(days=1), zone)
+        frozen = issued.get(shift.get('workspace_id'))
         participants = []
         for p in shift['participants']:
             key = p['person_id'], day
@@ -82,7 +90,8 @@ def with_duty_ranks(data, shifts):
             if key not in labels:
                 ranks = [context['categories'][rid] for rid in categories_for(context, p['person_id'], start, end)]
                 labels[key] = ' / '.join(sorted({r.get('short_code') or r['name'] for r in ranks}))
-            participants.append({**p, 'rank': labels[key]})
+            role = role_on_duty(context, shift, p) if frozen is None else frozen.get(p['id'])
+            participants.append({**p, 'rank': labels[key], 'role_on_duty': role})
         result.append({**shift, 'participants': participants})
     return result
 
@@ -101,14 +110,14 @@ def session_supervision_summary(participants, *, supervisors=None, trainees=None
     """Pure per-session supervision counts and per-supervisor named pairing breakdown.
 
     When callers supply validated ``supervisors`` and ``trainees`` (e.g. from ``validation.evaluate``),
-    those authoritative sets are used directly. Otherwise, participants are classified from their
-    recorded ``participation`` and explicit ``supervisor_person_id`` links.
+    those authoritative sets are used directly. Otherwise, participants are classified from the role
+    they are shown with (``shown_role``) and explicit ``supervisor_person_id`` links.
     """
     rows = [p for p in (participants or ()) if isinstance(p, dict) and p.get('person_id')]
     if trainees is None:
         trainee_rows = [
             p for p in rows
-            if p.get('participation') == 'trainee'
+            if shown_role(p) == 'trainee'
             or (p.get('supervisor_person_id') and p['supervisor_person_id'] != p['person_id'])
         ]
     else:
@@ -123,7 +132,7 @@ def session_supervision_summary(participants, *, supervisors=None, trainees=None
         supervisor_ids = sorted({
             p['person_id'] for p in rows
             if p['person_id'] not in trainee_set
-            and (p.get('participation') == 'supervisor' or p['person_id'] in paired_targets)
+            and (shown_role(p) == 'supervisor' or p['person_id'] in paired_targets)
         })
     else:
         supervisor_ids = sorted({

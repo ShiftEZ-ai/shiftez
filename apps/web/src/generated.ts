@@ -1222,6 +1222,7 @@ export type CalendarDuty = {
   "participation": string;
   "supervisor_person_id": string | null;
   "rank": string;
+  "role_on_duty": "staff" | "trainee" | "supervisor";
   "trainee_ids": Array<string>;
   "supervisor_not_on_session": boolean;
   "pair_ranks": Record<string, string>;
@@ -4294,6 +4295,7 @@ export type ParticipantRecord = {
   "segments"?: Array<InstantInterval>;
   "person_id": string;
   "rank"?: string;
+  "role_on_duty"?: "staff" | "trainee" | "supervisor" | null;
   "id": string;
   "shift_id": string;
   "revision": number;
@@ -5351,6 +5353,7 @@ export type PublishedScheduleColleague = {
   "team_lead": boolean;
   "overtime": boolean;
   "rank": string;
+  "role_on_duty"?: "staff" | "trainee" | "supervisor" | null;
 };
 
 export type PublishedScheduleParticipant = {
@@ -5373,6 +5376,7 @@ export type PublishedScheduleParticipant = {
   "team_lead": boolean;
   "segments": Array<ScheduleReadSegment>;
   "rank": string;
+  "role_on_duty"?: "staff" | "trainee" | "supervisor" | null;
 };
 
 export type PublishedScheduleShift = {

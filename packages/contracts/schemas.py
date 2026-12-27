@@ -7004,8 +7004,10 @@ class AssignmentSource(Schema):
 
 
 class ParticipantRecord(ParticipantInput, AssignmentSource):
-    # Dated rank is a read-only schedule label; assignments never store it.
+    # Read-only schedule labels; assignments never store them. `role_on_duty` is the role by rank and skill, or the one a
+    # planner chose; without it (a rota published before there was one) `participation` is all that is known.
     rank: str = ''
+    role_on_duty: ParticipationKind | None = None
     id: ID
     shift_id: ID
     revision: int
@@ -14449,6 +14451,7 @@ class CalendarDuty(CalendarEvent):
     participation: str
     supervisor_person_id: str | None
     rank: str
+    role_on_duty: ParticipationKind
     trainee_ids: list[str]
     supervisor_not_on_session: bool
     pair_ranks: dict[str, str]
@@ -14552,6 +14555,7 @@ class PublishedScheduleParticipant(ReadRecord):
     team_lead: bool
     segments: list[ScheduleReadSegment]
     rank: str
+    role_on_duty: ParticipationKind | None = None
 
 
 class PublishedScheduleStaffing(ReadProjection):
@@ -14569,6 +14573,7 @@ class PublishedScheduleColleague(ReadProjection):
     team_lead: bool
     overtime: bool
     rank: str
+    role_on_duty: ParticipationKind | None = None
 
 
 class PublishedScheduleShift(ReadRecord):

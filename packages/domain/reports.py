@@ -1,7 +1,7 @@
 """Scheduled metrics only. No attendance or completed-overtime inference."""
 
 from .recurrence import inactive
-from .supervision_teams import own_and_paired, session_supervision_summary, team_order
+from .supervision_teams import own_and_paired, session_supervision_summary, shown_role, team_order
 from .time import now as clock_now
 from collections import Counter, defaultdict
 import csv
@@ -203,7 +203,7 @@ def supervisor_label(snapshot, participant):
 
 
 def participation_label(snapshot, participant, *, include_supervisor=True):
-    parts = [participant.get('participation', 'staff')]
+    parts = [shown_role(participant)]
     if participant.get('team_lead'):
         parts.append('team lead')
     if participant.get('absent'):
@@ -551,7 +551,7 @@ def assignments_csv(snapshot, publication_id, sequence, person_id=None):
                 row += [shift["attributes"].get(key, "") if key in allowed else "" for key in sorted(fields)]
                 if segmented:
                     row += [p["id"], index, p["start"], p["end"]]
-                row += [p.get('participation', 'staff'), str(p.get('team_lead', False)).lower(), supervisor_label(snapshot, p),
+                row += [shown_role(p), str(p.get('team_lead', False)).lower(), supervisor_label(snapshot, p),
                         teams[p.get('id', p['person_id'])],
                         sup_summary['supervisor_count'], sup_summary['trainee_count'], sup_summary['pairing_credit'], units,
                         str(p.get('absent', False)).lower()]

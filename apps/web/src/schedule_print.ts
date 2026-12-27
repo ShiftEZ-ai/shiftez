@@ -10,6 +10,7 @@ import {fullNameOf,paperLabels} from './person_label.js';
 import {personPill} from './person_pill.js';
 import {NC,NO_PLACE_CODES,OVER_KEY,UNCOUNTED,UNCOUNTED_KEY,absentFrom,addDays,isClosed,staffingTally,findingsNow,outOfDate,waitsForCheck,paperCounts,type RoleGap} from './planner_logic.js';
 import {teamGroups} from './planner_teams.js';
+import {dutyRole} from './terms.js';
 import {coverOf,drawnPeople,openBeside,roleGap,showPairs as pairsShown,teamLayout} from './planner_week.js';
 import {byValue,dimensionReader,dutyTime,personTags,priorityTag,type Dim} from './schedule_dimensions.js';
 import {dutyColour,weekView} from './week_state.js';
@@ -790,7 +791,7 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
           person_id:String(p.person_id),
           start:String(p.start||s.start),
           end:String(p.end||s.end),
-          participation:p.participation?String(p.participation):undefined,
+          participation:dutyRole(p),
           supervisor_person_id:p.supervisor_person_id?String(p.supervisor_person_id):null,
           supervisor_absent:!!p.supervisor_person_id&&absent.has(String(p.supervisor_person_id)),
           team_problem:problems.get(p),

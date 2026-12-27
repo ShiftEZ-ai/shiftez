@@ -671,7 +671,7 @@ def next_review_audience(db, workspace):
     submitter_keys = independence.person_keys(db, submission_ids)
     shared_permissions = independence.active_permissions(db, workspace.department_id)
     swap = db.scalar(select(m.SwapRequest).where(m.SwapRequest.workspace_id == workspace.id))
-    swap_keys = (set(independence.person_keys(db, {swap.proposer_id, swap.recipient_id}).values())
+    swap_keys = (independence.person_keys(db, {swap.proposer_id, swap.recipient_id})
                  | {'person:' + swap.proposer_person_id, 'person:' + swap.recipient_person_id}
                  if swap else set())
     delegations = tuple(db.scalars(select(m.ReviewDelegation).where(
@@ -685,7 +685,11 @@ def next_review_audience(db, workspace):
     candidate_keys = {identity_id: ('person:' + identity.person_id if identity.person_id else 'identity:' + identity_id)
                       for identity_id, identity in identities.items()}
     delegation_ids = {row.delegator_id for row in delegations}
-    identity_keys = {**candidate_keys, **independence.person_keys(db, delegation_ids)}
+    delegation_people = dict(db.execute(select(m.Identity.id, m.Identity.person_id).where(
+        m.Identity.id.in_(delegation_ids or {""}))).all())
+    identity_keys = {**candidate_keys, **{
+        identity_id: ("person:" + person_id if person_id else "identity:" + identity_id)
+        for identity_id, person_id in delegation_people.items()}}
     audience = set()
     for identity_id in candidates:
         identity = identities.get(identity_id)

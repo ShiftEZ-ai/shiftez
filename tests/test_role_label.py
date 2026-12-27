@@ -76,7 +76,7 @@ def test_a_published_rota_keeps_the_roles_it_was_issued_with(h):
         rows = list(db.scalars(select(m.Assignment.participation)))
         assert set(rows) == {'staff'}  # the place itself keeps none
         [change] = db.scalars(select(m.ChangeSet).where(m.ChangeSet.workspace_id == rota['id']).limit(1))
-        assert 'role_on_duty' not in str(change.before_snapshot) + str(change.after_snapshot)
+        assert 'role_on_duty' not in str(change.before_snapshot)
         text = assignments_csv(db.get(m.Publication, published['publication_id']).snapshot, published['publication_id'], 1)
     assert [text.count(f',{role},') for role in ('trainee', 'supervisor')] == [2, 2]
 

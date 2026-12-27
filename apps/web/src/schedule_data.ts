@@ -271,3 +271,6 @@ export function overlapChoice(o:Overlaps,zone:string,onChange:()=>void,legendTex
   const kept=():OverlapValue|null=>{const v=value();return v&&{...v,starts_on:v.choice==='replace_from'&&chosen&&date&&dateValue(date)||''};};
   return {root,value,kept,verb,needed:o.publications.some(p=>p.relation==='conflict')};
 }
+/** The day summaries as this page may show them: `stale` marks the draft on screen whose last check no longer holds
+ *  (checkHolds). What was wrong stays; nothing of it says that all is well. */
+export const withStale=<T extends {sources:readonly {id:string;checked?:boolean}[]}>(data:T,id:string,holds:boolean):T=>holds?data:{...data,sources:data.sources.map(s=>s.id===id&&s.checked?{...s,stale:true}:s)};

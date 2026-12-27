@@ -8,6 +8,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
+from .browser_seed import seeded
 from .test_browser import browser, live_server, sign_in, navigate, toolbar  # noqa: F401
 from .test_browser import whole_list
 from .test_browser_requests import leave
@@ -38,12 +39,42 @@ def labelled(name, full):
 VIEWS = [(view, scheme) for view in ({'width': 1440, 'height': 900}, {'width': 390, 'height': 844}) for scheme in ('light', 'dark')]
 
 
+@seeded
 def short_names(h):
     department = h.get('admin', '/api/me')['department']
     h.command('admin', 'department.display', {'names_default': 'short', 'reason': 'Short names for the label test'},
               department['id'], department['revision'])
     created = h.configure('people', {'display_name': FULL})
     return (created.get('record') or created)['id']
+
+
+@seeded
+def _two_requests(h):
+    person = short_names(h)
+    leave(h, role='coordinator', person=person)
+    leave(h, role='coordinator')  # a second person, so the list names who each request is for
+
+
+@seeded
+def _home_on_duty(h):
+    short_names(h)
+    populated(h)
+
+
+@seeded
+def _supervised_team(h):
+    short_names(h)
+    supervised_duty(h)
+
+
+@seeded
+def _department_label(h):
+    short_names(h)
+    department = h.get('admin', '/api/me')['department']
+    h.command('admin', 'department.display', {'person_labels_enabled': True, 'reason': 'Department person label',
+        # One name format per label (PersonLabel.one_name, the editor's Name choice): the short name without its title,
+        # which the contract's short default (SHORT) keeps.
+        'person_label': {'parts': ['short'], 'separator': 'dot', 'honorific': 'none'}}, department['id'], department['revision'])
 
 
 @pytest.mark.parametrize('view,scheme', VIEWS)
@@ -66,9 +97,7 @@ def test_people_list_shows_the_label_and_keeps_the_full_name(browser, live_serve
 
 @pytest.mark.parametrize('view,scheme', VIEWS)
 def test_request_list_links_the_person_with_the_full_name_in_its_accessible_name(browser, live_server, h, view, scheme):
-    person = short_names(h)
-    leave(h, role='coordinator', person=person)
-    leave(h, role='coordinator')  # a second person, so the list names who each request is for
+    _two_requests(h)
     context, page = sign_in(browser, live_server, 'coordinator', viewport=view)
     page.emulate_media(color_scheme=scheme)
     try:
@@ -85,8 +114,7 @@ def test_request_list_links_the_person_with_the_full_name_in_its_accessible_name
 
 @pytest.mark.parametrize('view,scheme', VIEWS)
 def test_home_today_names_people_on_duty_with_the_label(browser, live_server, h, view, scheme):
-    short_names(h)
-    populated(h)
+    _home_on_duty(h)
     full = {p['id']: p['display_name'] for p in h.get('coordinator', '/api/catalogues')['people']}
     context, page = sign_in(browser, live_server, 'coordinator', viewport=view)
     page.emulate_media(color_scheme=scheme)
@@ -128,8 +156,7 @@ def test_where_is_everyone_rows_show_the_label(browser, live_server, h, view, sc
 
 @pytest.mark.parametrize('view,scheme', VIEWS)
 def test_duty_team_shows_the_label_and_says_the_full_names(browser, live_server, h, view, scheme):
-    short_names(h)
-    supervised_duty(h)
+    _supervised_team(h)
     short = 'F. Trainee'  # "Fictional Card Trainee" with the department's Initial + family name
     context, page = sign_in(browser, live_server, 'staff', viewport=view)
     page.emulate_media(color_scheme=scheme)
@@ -155,12 +182,7 @@ def test_duty_team_shows_the_label_and_says_the_full_names(browser, live_server,
 def test_department_person_label_names_people_and_keeps_its_history(browser, live_server, h, view, scheme):
     """D75/D80: with person labels on, the department's own Person label (row-versioned display settings) is the default
     everywhere; Configuration › Names & codes edits it with the shared editor, and its History lists every save with Undo or Restore."""
-    short_names(h)
-    department = h.get('admin', '/api/me')['department']
-    h.command('admin', 'department.display', {'person_labels_enabled': True, 'reason': 'Department person label',
-        # One name format per label (PersonLabel.one_name, the editor's Name choice): the short name without its title,
-        # which the contract's short default (SHORT) keeps.
-        'person_label': {'parts': ['short'], 'separator': 'dot', 'honorific': 'none'}}, department['id'], department['revision'])
+    _department_label(h)
     context, page = sign_in(browser, live_server, 'admin', viewport=view)
     page.emulate_media(color_scheme=scheme)
     try:

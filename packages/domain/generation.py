@@ -55,6 +55,7 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 76: a duty keeps its times on the wall when the clocks change, for its length, staffing and equipment (#4621, #4981).
 # 76: a night over the week's end counts its hours in each week under that week's strength (#4751).
 # 76: candidates are ranked and tried against mandatory limits on today's lists in an open draft (#4592).
+# 77: in Allocation order an advice never replaces a mandatory place (#4760).
 # 78: a limit that changes inside a week, a month or a run counts the work the narrower number holds for, and a rule for a
 #     clinic, a duty type or some dates replaces a limit only where all the work is its own (#4930, #5044).
 ALGORITHM_VERSION = "bounded-greedy-78"
@@ -1578,11 +1579,12 @@ def _repair_trainee_places(snapshot, placements, first, deadline, cancelled, det
 
 def _generate_with_redistribution(snapshot: dict, time_budget_seconds: float, *, cancelled=None) -> dict:
     deadline = time.monotonic() + time_budget_seconds
-    first = _generate(snapshot, time_budget_seconds, cancelled=cancelled)
+    wish_time = [time_budget_seconds / 3]  # one share for all passes: a later one only gets what is left of it
+    first = _generate(snapshot, time_budget_seconds, cancelled=cancelled, wish_time=wish_time)
     protection = first.pop('_try_transition_protection', False)
     remaining = deadline - time.monotonic()
     if protection and remaining > 0 and not (cancelled and cancelled()):
-        preferred = _generate(snapshot, remaining, cancelled=cancelled, protect_transitions=True)
+        preferred = _generate(snapshot, remaining, cancelled=cancelled, protect_transitions=True, wish_time=wish_time)
         pairs = preferred.pop('_protected_transition_pairs', {})
         # The preference may change a greedy choice only when the whole result is feasible
         # and it meets at least as much demand as the existing order.
@@ -1605,7 +1607,7 @@ def _generate_with_redistribution(snapshot: dict, time_budget_seconds: float, *,
         return first
     # shortcut: one alternative order, not an optimizer; extend only if measured gaps justify it.
     # Rebuild from the immutable input so only this run's suggestions can be redistributed.
-    second = _generate(snapshot, remaining, gaps, cancelled=cancelled)
+    second = _generate(snapshot, remaining, gaps, cancelled=cancelled, wish_time=wish_time)
     second.pop('_try_transition_protection', None)
     better = (second.get('validation') and
               deficit_score(second['validation']) < deficit_score(first['validation']))
@@ -1805,7 +1807,8 @@ def pair_attached(data, shifts, added, removals, period):
                 added.append({'shift_id': shift['id'], 'participant': paired, **duty_labels(data, shift)})
 
 
-def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *, cancelled=None, protect_transitions=False) -> dict:
+def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *, cancelled=None, protect_transitions=False,
+              wish_time=None) -> dict:
     deadline = time.monotonic() + time_budget_seconds
     def interrupted():
         return time.monotonic() >= deadline or bool(cancelled and cancelled())
@@ -2034,6 +2037,16 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
         return rule['session_priority'] if trainee_place_ordinal(rule) == 1 else trainee_place_source(policy)
 
     session_priorities = {}
+    # An advice beside a must is a wish: where it ranks a place earlier, the place keeps its turn among the musts too.
+    must_order = [p for p in order_rules if p['definition']['severity'] == 'mandatory']
+    wishes_beside = 0 < len(must_order) < len(order_rules)
+    # Those wishes get a third of the time: a slow run gives up wishes, not the places the musts fill.
+    wishing, wish_since = defaultdict(set), None
+    wish_time = [time_budget_seconds / 3] if wish_time is None else wish_time  # seconds left, shared with the caller
+
+    def wishes_over():
+        return time.monotonic() - wish_since >= wish_time[0]
+
     stage_people = defaultdict(list)
     round_people = defaultdict(set)
     if order_rules:
@@ -2048,6 +2061,9 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                     rank = allocation_tier(data, shift, pid, rules=order_rules)
                     scores.append(rank)
                     stage_people[rank, shift['id']].append(pid)
+                    if wishes_beside and 0 < (turn := allocation_tier(data, shift, pid, rules=must_order)) < rank:
+                        stage_people[turn, shift['id']].append(pid)
+                        wishing[rank, shift['id']].add(pid)
                     for policy in trainee_order_rules:
                         rule = policy['definition']['rule']
                         ordinal = trainee_place_ordinal(rule)
@@ -2384,6 +2400,10 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
         if interrupted():
             timed_out = True
             break
+        if wish_since is not None:
+            wish_time[0] -= time.monotonic() - wish_since
+        wishers = wishing.get((stage, shift['id']), ()) if (round_place or 1) == 1 else ()
+        wish_since = time.monotonic() if wishers else None
         if shift["locked"]:
             continue
         definition = (effective_type_definition(data, shift) if draft_safety and draft_type_safety_key(shift) in draft_safety
@@ -2395,6 +2415,10 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
         first_place_only = round_place is not None
         candidates = (sorted(round_people[stage, ordinal, shift['id']]) if ordinal > 1 else
                       stage_people[stage, shift['id']] if stage is not None else data['people'])
+        if wishers and wishes_over():
+            candidates = [pid for pid in candidates if pid not in wishers]
+            if not candidates:
+                continue
         pool = [pid for pid in candidates if population_allows(data, shift, pid) and person_active_for_interval(data, pid, a, b) and series_candidate_allowed(data, shift, pid)
                 and qualified(data, pid, shift, definition, a, b)
                 and not rotation_blocks(data, pid, a, b) and not restriction_blocks(data, pid, shift, a, b)
@@ -2575,7 +2599,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
             candidates = ([] if extra_cover
                           else [(pid, False) for pid in ordered]) + [(pid, True) for pid in overtime_order if settings[pid][1]]
             for pid, overtime in candidates:
-                if pid in current_ids:
+                if pid in current_ids or pid in wishers and wishes_over():
                     continue
                 profile = None
                 place_only = False
@@ -2693,6 +2717,9 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                     if interrupted():
                         timed_out = True
                         break
+                    if pid in wishers and wishes_over():
+                        full = False  # not every supervisor was tried, so this says nothing about a colleague
+                        break
                     if supervisor_id:
                         participant['supervisor_person_id'] = supervisor_id
                     else:
@@ -2785,6 +2812,9 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
             hours[pid] += duration_hours(aware(participant["start"]), aware(participant["end"]))
         if timed_out:
             break
+    if wish_since is not None:
+        wish_time[0] -= time.monotonic() - wish_since
+        wish_since = None
     if not timed_out:
         name_leads()
         pair_attached(data, shifts, added, removals, period)

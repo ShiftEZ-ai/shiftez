@@ -71,6 +71,7 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 96: a night over the week's end counts its hours in each week under that week's strength (#4751).
 # 96: an open draft holds every mandatory limit on today's lists, and continuity counts today's trainees (#4592).
 # 97: duties worked before a rota was archived go on counting beside it (#4840).
+# 98: in Allocation order an advice never replaces a mandatory place (#4760).
 # 99: a limit that changes inside a week, a month or a run counts the work the narrower number holds for, and a rule for a
 #     clinic, a duty type or some dates replaces a limit only where all the work is its own (#4930, #5044).
 ENGINE_VERSION = "manual-core-99"

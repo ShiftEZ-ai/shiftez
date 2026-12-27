@@ -259,7 +259,7 @@ def test_allow_once_for_an_exception_permitting_limit_prefills_the_real_rule(bro
         blocked = panel.get_by_role('region', name=re.compile(r'^Blocked by a rule')).locator('.why-row').filter(has_text=names[person])
         blocked.get_by_role('button', name=f'Allow once… {names[person]}').click()
         dialog = page.get_by_role('dialog', name='Request a rule exception')
-        expect(dialog.get_by_label('Exception-permitting rule')).to_have_value(limit['id'])
+        expect(dialog.get_by_label('Rule', exact=True)).to_have_value(limit['id'])
         expect(dialog.get_by_label('Person', exact=True)).to_have_value(person)
         expect(dialog.get_by_label('Exception starts')).to_have_value('Sun 4 Oct 2026')
         page.keyboard.press('Escape')

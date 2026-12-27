@@ -34,7 +34,7 @@ def test_an_exception_opens_with_the_whole_week_and_sends_nothing_shorter(browse
         expect(dialog.locator('.exception-days')).to_contain_text(re.compile(r'\d+–\d+ Oct 2026, the whole week'))
         first, last = dialog.get_by_label('Exception starts', exact=True), dialog.get_by_label('Exception ends (included)', exact=True)
         whole, send = last.input_value(), dialog.get_by_role('button', name='Request exception', exact=True)
-        dialog.get_by_label('Exception reason', exact=True).fill('Synthetic cover for a busy week')
+        dialog.get_by_label('Reason', exact=True).fill('Synthetic cover for a busy week')
         expect(send).to_be_enabled()
         last.fill(first.input_value())
         last.press('Tab')

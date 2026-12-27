@@ -2357,6 +2357,8 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
   },'Propose rule');
 }
 
+/** What an exception never lifts, said in its window. */
+const STILL_APPLIES='Overlaps, eligibility and staffing still apply.';
 /** What an exception is asked for: a rule and a person, with what the check found (its whole period), or only a day. */
 export type ExceptionAsk={policy_id?:string;person_id?:string;day?:string;found?:Row[]};
 /** The one window that asks for exceptions: opened empty (Exceptions), for a person's day, or for what the check found. A
@@ -2373,8 +2375,8 @@ export function exceptionForm(ctx:Context,ask:ExceptionAsk|ExceptionAsk[]={},don
       return [JSON.stringify([a.policy_id,a.person_id,from,to]),{ask:a,words:m?.words||dayRange(from,from),item:{policy_id:a.policy_id!,person_id:a.person_id!,starts_on:from,ends_on:to}}] as const;})).values()];
     if(!rows.length){notify('These issues are under rules that keep people safe (rest, restrictions, supervision, cover): they cannot have exceptions.','warning');return;}
     if(rows.length>1){
-      formDialog(`Request ${rows.length} exceptions`,'Each is approved separately and relaxes its rule for that person only on those days.',form=>{
-        const reason=area('Exception reason','');reason.input.required=true;reason.input.minLength=3;
+      formDialog(`Request ${rows.length} exceptions`,STILL_APPLIES,form=>{
+        const reason=area('Reason','');reason.input.required=true;reason.input.minLength=3;
         form.append(table(['Rule','Person','Days'],rows.map(({item,words})=>[labelOf(rule(item.policy_id)),fullNameOf(lookup(ctx,'people',item.person_id)),dateUnits([words])])),
           left?el('p',{class:'muted span-2'},`${left} left out: rules that keep people safe (rest, restrictions, supervision, cover) cannot have exceptions.`):'',reason.wrap);
         return async()=>{await command('exception.create_many',{items:rows.map(x=>x.item),reason:reason.input.value});done?.();notify(`${rows.length} exceptions proposed. They do not relax the rules until approved.`);};
@@ -2384,22 +2386,22 @@ export function exceptionForm(ctx:Context,ask:ExceptionAsk|ExceptionAsk[]={},don
   const one=ask,able=all(ctx,'policies').filter(r=>r.status==='active'&&allowsException(r));
   // Nothing to choose: say why instead of showing a form that cannot be completed.
   if(!able.length){showDialog('Request a rule exception','No active rule allows exceptions yet. When proposing a rule, tick “Permit separately approved, expiring exceptions”; once it is approved, exceptions can be requested here.',()=>undefined);return;}
-  formDialog('Request a rule exception','Choose a rule that allows exceptions. Overlap, clinical eligibility and basic staffing requirements still apply.',form=>{
-    const policy=select('Exception-permitting rule',options(able),one.policy_id||''),person=select('Person',peopleChoices(ctx),one.person_id||''),needed=must(one);
+  const given=!!one.person_id&&able.some(r=>r.id===one.policy_id);
+  formDialog('Request a rule exception',(given?'':'Choose a rule that allows exceptions. ')+STILL_APPLIES,form=>{
+    const policy=select('Rule',options(able),one.policy_id||''),person=select('Person',peopleChoices(ctx),one.person_id||''),needed=must(one);
     const start=field('Exception starts','date',needed?.from||one.day||departmentToday(),{required:true}),end=field('Exception ends (included)','date',needed?.to||(one.day?after(one.day):''),{required:true});lastDayIncluded(end.input);
-    const reason=area('Exception reason','');reason.input.required=true;reason.input.minLength=3;
-    const period=el('p',{class:'exception-days span-2'}),why=el('p',{class:'why-unavailable span-2',role:'status'});
+    const reason=area('Reason','');reason.input.required=true;reason.input.minLength=3;
+    const period=el('span',{class:'exception-days muted'}),dates=dateRange('Dates',start,end),why=el('p',{class:'why-unavailable span-2',role:'status'});
     /** Why these dates are not sent; '' when they are. Another rule or person than the finding's is a request of its own. */
     const short=()=>{const m=policy.input.value===one.policy_id&&person.input.value===one.person_id?needed:policy.input.value?must({policy_id:policy.input.value}):null;
-      period.hidden=!m;why.textContent='';if(!m)return '';
+      period.textContent=m?' · '+m.words:'';why.textContent='';if(!m)return '';
       const p=rule(policy.input.value)!,exact=p.definition?.rule?.kind==='block_quota',from=dateValue(start.input),to=dateValue(end.input);
-      period.replaceChildren(el('strong',{},m.words),' · ',exact?'the exception has these dates':'the limit counts all of it, so the exception covers all of it');
       // The server keeps an exception inside its rule's dates: then none can cover this period.
       if(p.starts_on>m.from||p.ends_on&&p.ends_on<m.to)return `The rule holds only ${p.starts_on>m.from?`from ${formatDate(p.starts_on)}`:`until ${formatDate(lastIncludedDate(p.ends_on))}`}, so no exception can cover ${m.words}.`;
       return !from||!to||(exact?from===m.from&&to===m.to:from<=m.from&&to>=m.to)?'':`These days do not cover ${m.words}: the problem would stay.`;};
     const paint=()=>{const said=short(),send=form.querySelector<HTMLButtonElement>('.form-footer button[type=submit]');if(send)disabledWhy(send,said,[],why);else why.textContent=said;};
     for(const x of [policy,person,start,end])for(const type of ['input','change'])x.input.addEventListener(type,paint);
-    form.append(policy.wrap,person.wrap,period,dateRange('Dates',start,end),why,reason.wrap);queueMicrotask(paint);
+    dates.querySelector('.field-label')!.append(period);form.append(policy.wrap,person.wrap,dates,why,reason.wrap);queueMicrotask(paint);
     return async()=>{const said=short();if(said)throw new Error(said);
       await command('exception.create',{policy_id:policy.input.value,person_id:person.input.value,starts_on:dateValue(start.input),ends_on:dateValue(end.input),reason:reason.input.value});
       notify('Exception proposed. It has not relaxed the rule yet.');if(done)done();else await ctx.refresh();};

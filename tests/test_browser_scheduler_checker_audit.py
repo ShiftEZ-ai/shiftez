@@ -813,7 +813,7 @@ def test_historical_safety_flag_cannot_offer_exceptions_or_weaker_rota_adjustmen
         page.get_by_role('button', name=re.compile(r'^Exceptions( \(\d+ pending\))?$')).click()
         page.get_by_role('region', name='Exceptions', exact=True).get_by_role('button', name='Request exception', exact=True).click()
         dialog = page.get_by_role('dialog', name='Request a rule exception', exact=True)
-        choices = dialog.get_by_label('Exception-permitting rule', exact=True).locator('option')
+        choices = dialog.get_by_label('Rule', exact=True).locator('option')
         expect(choices.filter(has_text=hours['name'])).to_have_count(1)
         assert hours['name'] in choices.all_text_contents()
         assert rest['name'] not in choices.all_text_contents()

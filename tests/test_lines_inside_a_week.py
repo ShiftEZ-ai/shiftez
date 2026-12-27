@@ -78,6 +78,21 @@ def test_everyones_number_still_stops_what_its_own_days_hold(kind):
     assert numbers(rota(days(6)[1:], limit)) == set()
 
 
+def test_a_fixed_block_of_dates_stays_a_period_by_itself():
+    """Limits over one block of dates each, not in weeks or months: a neighbour's block never makes them longer. At most three
+    duties from Monday to Wednesday and two from Thursday to Sunday are five in that week, whatever everyone's block is."""
+    block = {'kind': 'block_quota', 'comparison': 'maximum', 'metric': 'duties'}
+    own = all_of(PEOPLE['a person'])
+    first, last = {'starts_on': '2027-06-14', 'ends_on': THURSDAY}, {'starts_on': THURSDAY, 'ends_on': '2027-06-21'}
+    limit = catalogue(block, 'amount', ('general', 8, None, {'starts_on': '2027-06-01', 'ends_on': '2027-08-01'}),
+                      ('first', 3, own, first), ('last', 2, own, last))
+    assert numbers(rota(days(5), limit)) == set() and numbers(rota(days(6), limit)) == {2}
+    assert placed(rota(days(7), limit, placed=False)) == 5
+    rows = [{'settings': {'block_quota': {**{k: v for k, v in block.items() if k != 'kind'}, **dates}}, **dates} for dates in (first, last)]
+    listed = catalogue(block, 'amount', ('first', 3, own, rows[0]), ('last', 2, own, rows[1]))
+    assert numbers(rota(days(5), listed)) == set() and numbers(rota(days(6), listed)) == {2}
+
+
 def held(data, what, late, day=THURSDAY):
     """Give p0 a rank, a skill or a programme only from Thursday (`day`) on, or only until then."""
     own = {'starts_on': day} if late else {'ends_on': day}

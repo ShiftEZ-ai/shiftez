@@ -1468,8 +1468,9 @@ def _lines_count_together(copies):
             # Whole periods: a line with dates had only a part of them. Everyone's line keeps its part beside a person's own.
             if rule['kind'] == 'block_quota' and (people or not any(whose for _, whose, _ in near)):
                 # A limit that repeats without dates of its own (as the rule editor writes it) has each line's as its period.
+                # One fixed block of dates is a period by itself: it is not made longer by the block of another line.
                 spans = [line.get('_quota_full_window') or (line['definition']['rule'].get('starts_on'), line['definition']['rule'].get('ends_on'))
-                         for line, _, _ in near]
+                         for line in ([copy] if _one_block(rule) else [line for line, _, _ in near if not _one_block(line['definition']['rule'])])]
                 first = min(a for a, _ in spans) if all(a for a, _ in spans) else None
                 last = max(b for _, b in spans) if all(b for _, b in spans) else None
                 rule = {**rule, 'starts_on': first, 'ends_on': last}
@@ -1485,6 +1486,11 @@ def _lines_count_together(copies):
                 joined = _counts_with_others(joined, counted, [other for other, whose, _ in near if whose and whose != people])
             together[id(copy)] = joined
     return [together.get(id(copy), copy) for copy in copies]
+
+
+def _one_block(rule):
+    """Whether a quota counts once from its first to its last day, not in weeks, months or any so many days."""
+    return not rule.get('repeat') and not rule.get('window_days') and rule.get('window_alignment', 'rolling') == 'rolling'
 
 
 _LINE_INTERNAL = INTERNAL - {COUNT_BUCKET}  # which line holds and how strongly, not which work it counts

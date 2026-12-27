@@ -189,7 +189,7 @@ def test_plan_and_billing_opens_alone_once_it_is_the_only_page_left(browser, liv
         reader.lose('staff')
         expect(page.locator('.topbar .bell')).to_have_count(0, timeout=RELOADED)
         expect_loaded(page, 'configuration/plan-and-billing')
-        assert urlsplit(page.url).fragment == 'configuration/billing'
+        assert urlsplit(page.url).fragment == 'configuration/plan-and-billing'
         expect(page.locator('.config-pane')).to_have_attribute('data-kind', 'billing')
         expect(page.locator('dialog[open], .dock-panel')).to_have_count(0)
         expect(page.get_by_role('heading', name='Restricted page', exact=True)).to_have_count(0)

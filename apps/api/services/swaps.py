@@ -20,7 +20,7 @@ from apps.api.auth import Actor, _local_today, current_roles, department_roles, 
 from apps.api.errors import Problem, require
 from apps.api.serialization import record
 from apps.api.snapshots import (domain_snapshot, snapshot_hash, workspace_shifts, frozen_series_states,
-                                inactive_series_shift_ids)
+                                inactive_series_shift_ids, shift_records)
 from .access import SWAP_AUTOMATION_ISSUER
 from .leave_disclosure import staff_overlap_labels
 from .organisation_pause import not_paused
@@ -63,6 +63,9 @@ TOO_MANY_HOURS = "One of the two people would exceed the limit on working hours.
 # The findings a swap can end with that need their own words here. None says who it is about.
 ENDED_WORDS = {COLLEAGUE_NOT_FREE: ONE_NOT_FREE, "MAX_HOURS": TOO_MANY_HOURS, **dict.fromkeys(("SUPERVISION_RANK", "ATTACHMENT_PAIRING"), NOT_A_PAIR),
                **dict.fromkeys(("SUPERVISION_GAP", "SUPERVISION_PAIRING"), NO_SUPERVISOR)}
+# Who may supervise whom on a duty: the words for these say nothing about anybody's time and name nobody.
+SUPERVISION_CODES = {"SUPERVISION_GAP", "SUPERVISION_PAIRING", "SUPERVISION_RANK", "ATTACHMENT_PAIRING",
+                     "SUPERVISOR_CAPACITY", "SUPERVISOR_SCOPED_CAPACITY", "SUPERVISION_LEVEL"}
 SUPERVISOR_CHANGED = "The supervisor named before can no longer take this"
 CONTINUED = "A new version of the rota was published. Both duties are unchanged, so the swap goes on."
 ROTA_ARCHIVED = "The rota it was made for was archived."
@@ -824,6 +827,13 @@ class Eligibility:
             'QUOTA_BELOW_MINIMUM': 'This swap would leave a person below their required duty count.',
             'CAPABILITY_GAP': 'This swap would leave a duty without the required skills.',
             'SUPERVISION_PAIRING': 'This swap would leave a duty without the required supervision.',
+            # Neither says who is the trainee: the person taking the duty can be either of the two.
+            'SUPERVISION_GAP': 'This swap would leave a duty without the required supervision.',
+            'SUPERVISION_RANK': 'The trainee and the supervisor on this duty may not be paired.',
+            'SUPERVISOR_CAPACITY': 'A supervisor on this duty would have more trainees than allowed.',
+            'SUPERVISOR_SCOPED_CAPACITY': 'A supervisor on this duty would have more trainees than allowed.',
+            'SUPERVISION_LEVEL': 'This swap would spread the trainees on a duty too unevenly.',
+            'ATTACHMENT_PAIRING': 'A trainee on this duty is attached to another supervisor.',
             'RESOURCE_CAPACITY': 'Too many people would work at the same place at that time.',
             'CALENDAR_CLOSED': 'The clinic or location is closed for this duty.',
         }
@@ -1459,17 +1469,20 @@ def check_agreed(db, swap_id):
         return {"refusal": PERSON_UNAVAILABLE, "about": unavailable_parties(db, row)}
     if state != "accepted":
         return {"refusal": None}
+    people = {row.proposer_person_id, row.recipient_person_id}
     preview = Eligibility(db, db.get(m.Publication, row.publication_id))
     result = preview.pair(
         row.first_assignment_id, row.second_assignment_id, recipient_id=row.recipient_person_id)
     if result["eligible"]:
         return {"refusal": None}
-    found = [(staff_refusal(f), pid) for f, pid in preview.concerned]
+    # Who may supervise whom is recorded against the trainee: one who only stays on a duty is neither of the two, so that
+    # reason is about the duty, and both read it.
+    found = [(staff_refusal(f), None if f["code"] in SUPERVISION_CODES and pid not in people else pid) for f, pid in preview.concerned]
     # What has words of its own here comes first, else the order of the check.
     found = [(ENDED_WORDS.get(f["code"], f["message"]), pid) for f, pid in sorted(found, key=lambda one: one[0]["code"] not in ENDED_WORDS)]
     refusal = found[0][0]
     about = sorted({pid for words, pid in found if pid and words == refusal})
-    own = {pid: words for words, pid in reversed(found) if pid in {row.proposer_person_id, row.recipient_person_id} - set(about)}
+    own = {pid: words for words, pid in reversed(found) if pid in people - set(about)}
     return {"refusal": refusal, "about": about or None, "own": own}
 
 
@@ -1873,12 +1886,15 @@ def prepare(db, actor, row, value):
     if row.kind == "give":
         before = planning.workspace_content(db, workspace)
         participant = db.get(m.Assignment, mapping[row.first_assignment_id])
+        # The trainees named to the giver go to the taker, whom the check found able to supervise them (joined_participants).
         planning.replace_participants(db, actor, workspace, before, {participant.id: row.recipient_person_id}, pick=True, named=named)
         for key, field in planning.assignment_source(actor, 'swap').items():
             setattr(participant, key, field)
         shift = db.get(m.Shift, participant.shift_id)
         if shift.series_id:
             shift.series_modified = True
+        db.flush()
+        planning.require_pairing_authority(db, actor, workspace, shift_records(db, [shift]), planning.saved_sessions(before))
         result = planning.changed(db, actor, workspace, before, value.reason)
         require(result["validation"]["valid"], "SWAP_INVALID", "The complete duty transfer failed validation; no change was saved",
                 422, result["validation"])
@@ -1930,6 +1946,25 @@ def automatic_lifecycle(db, actor, row, action, *, notify=True):
     return result
 
 
+def true_refusal(db, row, problem):
+    """`problem`, the refusal of a preparation that is rolled back, with its true reason where that is who may supervise
+    whom: both people and whoever decides read it on the swap, which stays agreed. Any other refusal stays as it is."""
+    if problem.code != "SWAP_INVALID":
+        return problem
+    found = Eligibility(db, db.get(m.Publication, row.publication_id)).pair(
+        row.first_assignment_id, row.second_assignment_id, recipient_id=row.recipient_person_id)["findings"]
+    said = next((ENDED_WORDS.get(f["code"], f["message"]) for f in found if f["code"] in SUPERVISION_CODES), None)
+    return problem if said is None else Problem(problem.status, problem.code, said.rstrip("."), problem.details)
+
+
+def prepare_by_hand(db, actor, row, value):
+    try:
+        with db.begin_nested():
+            return prepare(db, actor, row, value)
+    except Problem as exc:
+        raise true_refusal(db, row, exc) from exc
+
+
 def automatically_prepare(db, row, *, again=False, submit=True, notify=True, urgency="routine", urgency_reason=""):
     """`again`: a change prepared again after a publication stands where it stood (`submit`, the urgency), and nobody hears
     twice that it is in review (`notify`: its approver has to decide again) or, for the same cause, could not be prepared."""
@@ -1948,6 +1983,7 @@ def automatically_prepare(db, row, *, again=False, submit=True, notify=True, urg
             if submit:
                 result = automatic_lifecycle(db, actor, row, "submit", notify=notify)
     except Problem as exc:
+        exc = true_refusal(db, row, exc)
         earlier = next(continued_offers(db, row), None)
         known = prepare_refusal(db, earlier) if earlier is not None else None
         event(db, actor, row, "prepare_refused", exc.message, {"code": exc.code, "message": exc.message},
@@ -2119,7 +2155,7 @@ def swap_command(db, actor, command):
         elif kind == "swap.prepare":
             require_role(actor, "coordinator")
             value = s.SwapPrepareInput.model_validate(command.payload)
-            result = prepare(db, actor, row, value)
+            result = prepare_by_hand(db, actor, row, value)
         else:
             require(False, "UNKNOWN_COMMAND", "Unsupported swap command")
     if kind != "swap.prepare":

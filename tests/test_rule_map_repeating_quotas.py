@@ -321,7 +321,8 @@ def test_the_panel_opens_beside_an_invalid_current_rule_and_the_check_stops(h):
         error = h.lifecycle(draft, action, status=422)['error']
         assert error['code'] == 'SCHEMA_INVALID'
         assert error['details'][0]['field'] == f"rules.{counted['id']}.definition.rule.lines.0.window_days"
-    assert h.detail(draft)['workspace']['status'] == 'draft'
+    with transaction(h.app.state.engine) as db:  # the page of the rota does not open beside it either
+        assert db.get(m.Workspace, draft['id']).status == 'draft'
     assert history() == kept
 
 

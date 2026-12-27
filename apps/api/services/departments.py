@@ -10,6 +10,7 @@ from apps.api.serialization import record
 from apps.api.settings import new_department_display_settings, new_department_session_limits
 from apps.api.snapshots import snapshot_hash
 from packages.contracts import schemas as s
+from . import billing
 from .access import live_role_holder, require_sign_in, sign_in_identities
 from .common import history_many
 from .independence import person_key, today
@@ -86,7 +87,10 @@ def prepare(db, actor, command, settings):
 
 
 def preview(db, actor, command, settings):
-    return prepare(db, actor, command, settings)[-1]
+    review = prepare(db, actor, command, settings)[-1]
+    if review['would_create']:
+        billing.require_room(db, actor, new_departments=1)
+    return review
 
 
 def create(db, actor, command, settings):

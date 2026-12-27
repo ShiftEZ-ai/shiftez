@@ -580,7 +580,9 @@ def test_a_second_sigterm_while_the_hand_over_waits_for_the_database(h, two, tmp
         assert row['worker_id'] is None and 'job_handed_over' in said(), said()[-3000:]
         assert worker.claim_pending(new)['attempt'] == 2 and columns(h, job_id)['error_code'] is None
         return
-    assert (row['status'], row['attempts'], row['worker_id']) == ('running', 1, 'old') and 'job_hand_over_failed' in said()
+    assert (row['status'], row['attempts'], row['worker_id']) == ('running', 1, 'old')
+    # The database's answer to the last try may come before or after the time is up.
+    assert 'job_hand_over_failed' in said() or 'job_hand_over_unfinished' in said(), said()[-3000:]
     assert worker.claim_pending(new) is None
     lease_over(h, job_id)
     assert worker.claim_pending(new)['attempt'] == 2
@@ -719,6 +721,7 @@ def test_a_lost_database_ends_the_worker_and_leaves_the_run_to_its_lease(h, two,
     assert ended.returncode == 1 and 'Synthetic: the database is lost' in said, said[-3000:]
     assert 'worker_stop_requested' in said and 'job_handed_over' not in said
     assert ('job_hand_over_failed' in said) == (mode == 'refuses')
+    assert said.count('job_hand_over_unfinished') == (mode == 'silent')  # it never answers, and the log says so once
     row, new = columns(h, job_id), two('new')
     assert (row['status'], row['attempts'], row['worker_id']) == ('running', 1, 'old')
     assert worker.claim_pending(new) is None

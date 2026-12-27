@@ -2,9 +2,9 @@
 import pytest
 
 from .api_command_sweep import cases, check_command
-from .api_refusal_sweep import prepared, worlds  # noqa: F401
+from .api_command_sweep_pool import command_prepared, command_worlds  # noqa: F401
 
 
 @pytest.mark.parametrize('name', cases('rotas'))
-def test_valid_command_is_refused_for_everyone_else_then_accepted(prepared, name):  # noqa: F811
-    check_command(prepared, name)
+def test_valid_command_is_refused_for_everyone_else_then_accepted(command_prepared, name):  # noqa: F811
+    check_command(command_prepared, name)

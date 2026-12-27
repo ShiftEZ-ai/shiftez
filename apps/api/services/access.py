@@ -164,7 +164,19 @@ def other_invite_resenders(db, department_id, target_id, *, lock_accounts=False)
     from apps.api.commands import command_roles
     from .independence import today as local_today
 
-    if not in_department_only(list(db.scalars(select(m.RoleBinding).where(m.RoleBinding.identity_id == target_id))), department_id):
+    department = db.get(m.Department, department_id)
+    target = db.get(m.Identity, target_id)
+    if department is None or target is None:
+        return False
+    org_departments = set(db.scalars(select(m.Department.id).where(m.Department.organisation_id == department.organisation_id)))
+    target_bindings = list(db.scalars(select(m.RoleBinding).where(m.RoleBinding.identity_id == target_id)))
+    # A role (even revoked) or linked person in another organisation leaves the sign-in outside this department's scope.
+    if not all(binding.department_id in org_departments for binding in target_bindings):
+        return False
+    if target.person_id is not None and db.scalar(select(m.Person.id).where(
+            m.Person.id == target.person_id, m.Person.organisation_id == department.organisation_id)) is None:
+        return False
+    if not in_department_only(target_bindings, department_id):
         return False
     today = local_today(db, department_id)
     resend_roles = tuple(command_roles(s.Command(kind="account.resend", payload={"reason": "Recovery eligibility check"})))
@@ -187,7 +199,7 @@ def other_invite_resenders(db, department_id, target_id, *, lock_accounts=False)
             continue
         roles = effective_roles(held_roles(db, binding.identity_id, department_id, day=today))
         if s.INSTALLATION_ADMIN_ROLE in system_roles and has_installation_admin(
-                db, binding.identity_id, organisation_id=db.get(m.Department, department_id).organisation_id):
+                db, binding.identity_id, organisation_id=department.organisation_id):
             roles = roles | {s.INSTALLATION_ADMIN_ROLE}
         if roles.intersection(resend_roles) and (not protected or roles.intersection(system_roles)):
             return True
@@ -534,7 +546,7 @@ def require_role_change(db, actor, role, *, grant=False):
             db.flush()
             identity = db.get(m.Identity, actor.identity_id)
             held = current_roles(db, actor.identity_id, actor.department_id) - {role}
-            installation_admin = role in allowed and actor.permits(role) and has_installation_admin(
+            installation_admin = actor.permits(s.INSTALLATION_ADMIN_ROLE) and has_installation_admin(
                 db, actor.identity_id, organisation_id=actor.organisation_id)
             require(identity is not None and not identity.disabled and
                     (installation_admin or bool(held.intersection(allowed, actor.roles))), "INSTALLATION_ADMIN_REQUIRED",

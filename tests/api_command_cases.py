@@ -200,6 +200,12 @@ def _(h, kind):
     return on_rota(h.workspace())
 
 
+@case('workspace.worked')
+def _(h, kind):
+    published = h.publish(draft(h)[0])['workspace']
+    return on_rota(h.lifecycle(h.detail(published)['workspace'], 'archive')['workspace'], worked=False)
+
+
 def series(h):
     from .test_series_overlap_api import candidate, reviewed
     return reviewed(h, candidate(h))
@@ -427,6 +433,8 @@ def _(h, kind):
 
 @case('billing.plan.save', 'billing.plan.choose', 'billing.subscription.end', 'billing.subscription.resume')
 def _(h, kind):
+    from .test_billing_plans import ready
+    ready(h)
     value = {'name': 'Synthetic plan', 'currency': 'SAR', 'interval': 'month', 'price_minor': 50000, 'available': True,
              'reason': REASON}
     plan = h.command('operator', 'billing.plan.save', value)['record']
@@ -440,6 +448,16 @@ def _(h, kind):
     if kind == 'billing.subscription.resume':
         row = h.command('billing', 'billing.subscription.end', {'reason': REASON}, row['id'], row['revision'])['subscription']
     return Change('billing', {'reason': REASON}, row)
+
+
+@case('billing.settings.save', 'billing.details.save')
+def _(h, kind):
+    role = 'operator' if kind == 'billing.settings.save' else 'billing'
+    value = {'name': 'Synthetic party', 'reason': REASON}
+    if role == 'operator':
+        value |= {'tax_name': 'VAT', 'tax_rate_bp': 1500, 'due_days': 14}
+    saved = h.command(role, kind, value)['record']
+    return Change(role, {**value, 'address': 'Synthetic street'}, bare(saved['revision']))
 
 
 @case('notification.policy.update')

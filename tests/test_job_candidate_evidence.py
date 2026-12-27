@@ -22,13 +22,14 @@ from apps.api.serialization import (CANDIDATE_EVIDENCE_REF, CANDIDATE_EVIDENCE_V
 from apps.api.services.generation_resume import checkpoint_belongs, proposal_digest, requeue_conflicted_generation
 from apps.worker import main as worker
 from apps.worker.generation_preparation import candidate_evidence_for_followup
-from apps.worker.main import claim_job, finish_job
+from apps.worker.main import claim_job, claim_pending, finish_job
 from migrations import safety
 from packages.contracts.schemas import GENERATION_SEARCH_FINISHED_STAGES
 from packages.domain.input_manifest import digest
 from packages.domain.time import aware
 from packages.domain.worker_contract import JOB_LEASE_SECONDS
 from scripts import manage
+from . import once_a_minute
 from .clock_support import freeze_clock
 from .conftest import postgres_database
 from .test_autosched_reuse_p0 import followup
@@ -328,7 +329,7 @@ def test_worker_completion_binds_evidence_under_its_lease(request, backend):
     h = request.getfixturevalue(backend)
     job_id = _cached_generation_job(h)
     engine = h.app.state.engine
-    claim = retry_write(engine, claim_job)
+    claim = claim_pending(engine)
     rows = [{'shift_id': 'clinic', 'person_id': 'selected', 'exclusions': []},
             {'shift_id': 'clinic', 'person_id': 'unavailable', 'exclusions': [{'code': 'UNAVAILABLE'}]}]
     proposal = {'status': 'candidate_feasible', 'input_fingerprint': claim['input']['fingerprint'],
@@ -511,7 +512,7 @@ def test_abnormal_clash_continuation_preserves_only_referenced_evidence(request,
         assert db.scalars(stored).all() == clash_rows
 
     if exit_path in {'cancel_running', 'cancel_referenced', 'revoke_running', 'lease_exhausted'}:
-        claim = retry_write(engine, claim_job)
+        claim = claim_pending(engine)
         assert claim['id'] == job_id
     if exit_path.startswith('cancel'):
         if exit_path == 'cancel_referenced':
@@ -532,12 +533,12 @@ def test_abnormal_clash_continuation_preserves_only_referenced_evidence(request,
     elif exit_path == 'lease_exhausted':
         for _ in range(2):
             retry_write(engine, lambda db: expire(db, job_id))
-            claim = retry_write(engine, claim_job)
+            claim = claim_pending(engine)
             assert claim['id'] == job_id
             with transaction(engine) as db:
                 assert db.scalars(stored).all() == clash_rows
         retry_write(engine, lambda db: expire(db, job_id))
-        assert retry_write(engine, claim_job) is None
+        assert claim_pending(engine) is None
     else:
         def fail(*args, **kwargs):
             raise RuntimeError('Synthetic solver failure')
@@ -601,7 +602,7 @@ def test_worker_evidence_matches_insert_and_rolls_back(request, backend):
         assert db.execute(stored).all() == reference
         raise RuntimeError('forced completion failure')
 
-    event.listen(engine, 'before_cursor_execute', observe_insert)
+    once_a_minute.listen(engine, observe_insert)
     try:
         with pytest.raises(RuntimeError, match='forced completion failure'):
             retry_write(engine, fail_after_finish)
@@ -621,7 +622,7 @@ def test_worker_evidence_matches_insert_and_rolls_back(request, backend):
             assert job.result[CANDIDATE_EVIDENCE_REF]['digest'] == expected_digest
             assert job.input_snapshot['generation_manifest']['result'][CANDIDATE_EVIDENCE_REF]['digest'] == expected_digest
     finally:
-        event.remove(engine, 'before_cursor_execute', observe_insert)
+        once_a_minute.remove(engine, observe_insert)
     assert len(evidence_inserts) == (2 if backend == 'h' else 0)
 
 
@@ -811,7 +812,7 @@ def department_generation_finish(scale_harness, monkeypatch):
     count_work(worker, 'review_allocation_quality')
     count_work(generation_evidence, 'job_result_projection')
     count_work(serialization, 'refresh_job_result_projection')
-    event.listen(engine, 'before_cursor_execute', reads)
+    once_a_minute.listen(engine, reads)
     try:
         with ThreadPoolExecutor(max_workers=1) as pool:
             run = pool.submit(worker.process_one, engine, settings=replace(pg.settings, generation_engine='cp_sat'))
@@ -831,7 +832,7 @@ def department_generation_finish(scale_harness, monkeypatch):
                 resume_finish.set()
             assert run.result(timeout=60)
     finally:
-        event.remove(engine, 'before_cursor_execute', reads)
+        once_a_minute.remove(engine, reads)
 
     print('Shared writer hold seconds by phase:', {phase: max(seconds for name, shared, seconds in timings
           if name == phase and shared) for phase, shared, _ in timings if shared},
@@ -920,11 +921,11 @@ def test_scoped_candidate_writers_do_not_read_frozen_input(cp_sat_engine, backen
     inactive_monitor = SimpleNamespace(start=lambda: None, join=lambda: None)
     monkeypatch.setattr(worker, 'threading', SimpleNamespace(Event=Event, Lock=Lock, Thread=lambda **_: inactive_monitor))
     monkeypatch.setattr(cp_sat, 'generate', solve)
-    event.listen(engine, 'before_cursor_execute', observe)
+    once_a_minute.listen(engine, observe)
     try:
         assert worker.process_one(engine, settings=h.settings)
     finally:
-        event.remove(engine, 'before_cursor_execute', observe)
+        once_a_minute.remove(engine, observe)
 
     with transaction(engine) as db:
         job = db.get(m.Job, job_id)
@@ -973,12 +974,12 @@ def test_unscoped_candidate_writers_are_stamped_and_do_not_read_frozen_input(req
         monkeypatch.setattr(worker, 'threading',
                             SimpleNamespace(Event=Event, Lock=Lock, Thread=lambda **_: inactive_monitor))
         monkeypatch.setattr(cp_sat, 'generate', solve)
-    event.listen(engine, 'before_cursor_execute', observe)
+    once_a_minute.listen(engine, observe)
     try:
         assert worker.process_one(engine, settings=h.settings,
                                   scheduler=None if native else lambda snapshot, **_: proposal(snapshot))
     finally:
-        event.remove(engine, 'before_cursor_execute', observe)
+        once_a_minute.remove(engine, observe)
 
     with transaction(engine) as db:
         job = db.get(m.Job, job_id)
@@ -1069,7 +1070,7 @@ def test_an_unconfirmed_staged_candidate_is_never_reported_failed_or_written_aga
 def test_scoped_candidate_writers_support_legacy_metadata_without_preparation(h):
     job_id = role_scoped_generation(h)
     engine = h.app.state.engine
-    claim = retry_write(engine, claim_job)
+    claim = claim_pending(engine)
     assert claim['id'] == job_id and worker.prepare_deferred_generation(engine, claim, h.settings)
     with transaction(engine, write=True) as db:
         job = db.get(m.Job, job_id)
@@ -1184,7 +1185,7 @@ def test_native_checkpoint_cannot_replace_repaired_candidate_before_lease_recove
                 recovering.append(True)
                 write(engine, lambda db: expire(db, case.job_id))
                 monkeypatch.setattr(worker, 'WORKER_ID', 'synthetic-other-worker')
-                assert write(engine, worker.claim_job) is None
+                assert worker.claim_pending(engine) is None
         return stored
 
     monkeypatch.setattr(worker, 'retry_write', interrupt)
@@ -1208,7 +1209,7 @@ def test_native_checkpoint_cannot_replace_repaired_candidate_before_lease_recove
         if point == 'before':
             assert case.run()  # nothing was stored, so the other worker starts again
         else:
-            assert retry_write(case.engine, worker.claim_job) is None
+            assert worker.claim_pending(case.engine) is None
             assert {**case.stored().result, 'resume_available': None} == {**left.result, 'resume_available': None}
 
     if scored and point in {'between', 'lease_lost'}:

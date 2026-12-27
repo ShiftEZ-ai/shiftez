@@ -1,5 +1,6 @@
-import {statusLabel,el,field,area,select,check,button,note,badge,viewOnlyBadge,empty,sectionHead,table,formDialog,showDialog,confirmAction,notify,dateUnits,formatDate,formatTime,formatDutySpan,toLocal,roleLabel,statusBadge,footerStatus,plural,formatDay,dayRange,moreWords,armed,type Tone,hasAccess,capabilityForRole,CAPABILITY,roleForCapability,icon,helpButton,factLine,departmentToday,roleAction,onlyHolders} from './dom.js';
-import {couldntLoad} from './dom.js';  // a failed read's words (DL-045)
+import {statusLabel,el,field,area,select,check,button,note,badge,viewOnlyBadge,empty,sectionHead,table,formDialog,confirmAction,notify,dateUnits,formatDate,formatTime,formatDutySpan,toLocal,roleLabel,statusBadge,footerStatus,plural,formatDay,dayRange,moreWords,armed,type Tone,hasAccess,capabilityForRole,CAPABILITY,icon,helpButton,factLine,departmentToday,roleAction,onlyHolders} from './dom.js';
+import {SWAP_KIND_WORDS} from './settings_defs.js';
+import {couldntLoad,formButton} from './dom.js';  // a failed read's words (DL-045)
 import {byLabel,distinct} from './dom.js';  // the one name order and duplicate disambiguation of every list of people
 import {failedNote} from './dom.js';  // a failed check: refused (403) or an error with Retry (maintenance)
 import {closePicker} from './picker.js';
@@ -15,8 +16,9 @@ import {turnaroundNode,turnaroundWords} from './agenda.js';
 import type {DutyTurnaround,ReviewStep,ReviewRouteInput,ReviewDelegationInput,SelfApprovalInput} from './generated.js';
 import {mayDecide} from './independence.js';
 import {ROLE_NAMES,SWAP_LIMITS,SWAP_KINDS,MAX_APPROVALS_REQUIRED} from './generated.js';
+import {swapDeclinedBy,notDecider,APPROVER_ROLE,PROGRAMME_LEAD_ROLE,decidesStep} from './review_facts.js';
+export {swapDeclinedBy,notDecider,decidesStep} from './review_facts.js';
 
-const APPROVER_ROLE=roleForCapability(CAPABILITY.APPROVER),PROGRAMME_LEAD_ROLE=roleForCapability(CAPABILITY.PROGRAMME_LEAD);
 
 const permitted=(ctx:Context,...keys:string[])=>ctx.permits(...keys);
 const zone=(ctx:Context)=>ctx.me.organisation.timezone;
@@ -68,7 +70,7 @@ function routeForm(ctx:Context,existing?:Row,copy=false,urgentOn=false){
   formDialog(copy?'Propose replacement review route':existing?'Edit proposed review route':'Propose review route',
     'A proposal has no operational authority until another approver activates it. Steps are sequential; each seat represents a different person.',form=>{
       const name=field('Route name','text',existing?.name||'',{required:true,maxlength:160});
-      // A swap route reviews swap amendments only and may overlap the rota routes (Department settings picks it).
+      // A swap route reviews swap amendments only and may overlap the rota routes (Configuration › Swaps picks it).
       const purpose=select('Reviews',ROUTE_PURPOSES,existing?.purpose||'rota');
       const start=field('Effective from','date',existing?.starts_on||departmentToday(),{required:true});
       const end=field('Effective until (included)','date',existing?.ends_on||'');lastDayIncluded(end.input);
@@ -161,7 +163,7 @@ export function retireAuthorityText(route:Row,impact?:RouteRetireImpact|null):st
   const proposed=after?.proposed_replacements||[];
   const proposedNote=proposed.length?` Proposed replacement waiting for activation: ${proposed.map(routeRefText).join('; ')}.`:'';
   if(impact?.in_use_as_swap_route||after?.kind==='blocked_swap_setting'){
-    return 'Selected for swap amendments in Department settings. Choose another swap review route or clear it there before retiring this route.';
+    return 'Selected for swap amendments in Configuration › Swaps. Choose another swap review route or clear it there before retiring this route.';
   }
   if(after?.kind==='built_in'){
     return 'Built-in independent approval — one independent approver.';
@@ -179,7 +181,7 @@ export function retireAuthorityText(route:Row,impact?:RouteRetireImpact|null):st
     return `Swap amendments will use ${list} in its dates; dates covered by a retired rota route need a replacement route.${proposedNote}`;
   }
   if(route.purpose==='swap'){
-    return `Swap amendments in dates covered by a retired rota route cannot be submitted until a replacement route is activated or another swap route is chosen in Department settings.${proposedNote}`;
+    return `Swap amendments in dates covered by a retired rota route cannot be submitted until a replacement route is activated or another swap route is chosen in Configuration › Swaps.${proposedNote}`;
   }
   return `Nobody can submit or approve rotas in these dates until a replacement route is activated.${proposedNote||' Propose and activate a replacement route afterward.'}`;
 }
@@ -221,14 +223,14 @@ export async function routingPage(ctx:Context,target:HTMLElement,o:{phone?:boole
   const readOnly=reviewRoutesReadOnly(ctx,!!o.phone);
   // Header first (it moves into the top bar), then the footer status describing the active Review routes collection.
   target.append(sectionHead('Effective review routes','',
-    permitted(ctx,CAPABILITY.ADMIN)&&!o.phone?button('Propose review route',()=>routeForm(ctx),'primary'):null,
+    permitted(ctx,CAPABILITY.ADMIN)&&!o.phone?formButton('Propose review route',()=>routeForm(ctx),'primary'):null,
     readOnly?viewOnlyBadge():null));
   target.append(footerStatus(el('span',{class:'muted'},reviewRoutesFooterText(data.routes,data.total))));
   for(const route of data.routes){
     const actions=el('div',{class:'actions'});
     if(permitted(ctx,CAPABILITY.ADMIN)&&!o.phone){
-      if(route.status==='proposed')actions.append(button('Edit proposal',()=>routeForm(ctx,route),'secondary'));
-      actions.append(button('Propose replacement',()=>routeForm(ctx,route,true),'secondary'));
+      if(route.status==='proposed')actions.append(formButton('Edit proposal',()=>routeForm(ctx,route),'secondary'));
+      actions.append(formButton('Propose replacement',()=>routeForm(ctx,route,true),'secondary'));
     }
     // Its author decides it only under a self-approval permission (the server also counts later editors).
     if(['proposed','active'].includes(route.status)){
@@ -238,7 +240,7 @@ export async function routingPage(ctx:Context,target:HTMLElement,o:{phone?:boole
       const why=!approver?onlyHolders(CAPABILITY.APPROVER,action==='activate'?'activate review routes':'retire review routes')
         :'Another approver decides your own route proposal.';
       // F20: deciding your own proposal is said before it is done (it is recorded and announced as self-approved).
-      const btn=roleAction(button(action==='activate'?'Activate route':'Retire route',()=>confirmAction(action==='activate'?'Activate review route':'Retire review route',
+      const btn=roleAction(formButton(action==='activate'?'Activate route':'Retire route',()=>confirmAction(action==='activate'?'Activate review route':'Retire review route',
         (own?'You proposed this route: deciding it is self-approved, recorded and announced. ':'')+(action==='activate'?'Affected rotas will need fresh review; anything that must be fixed still stops them being submitted.':route.purpose==='swap'?'Affected rotas will need fresh approval.':'Then activate its replacement: until one is active, rotas in its dates cannot be submitted for review. Affected rotas will need fresh approval.'),async reason=>{
           await command('review_route.'+action,{reason},route.id,route.revision);
           notify(action==='activate'?`${route.name||'The review route'} is active. Rotas submitted from now use it.`:`${route.name||'The review route'} is retired. Affected rotas need fresh approval.`);
@@ -280,7 +282,7 @@ export async function routingPage(ctx:Context,target:HTMLElement,o:{phone?:boole
   if(!data.routes.some((r:Row)=>r.status==='active')&&!delegationData.delegations.length)return;
   target.append(sectionHead('Review delegation','',
     // Only approved routes have steps to hand over; the built-in approval has none.
-    permitted(ctx,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD)&&data.routes.some((r:Row)=>r.status==='active')?button('Delegate review step',()=>delegationForm(ctx,data.routes,delegationData.reviewers),'secondary'):null));
+    permitted(ctx,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD)&&data.routes.some((r:Row)=>r.status==='active')?formButton('Delegate review step',()=>delegationForm(ctx,data.routes,delegationData.reviewers),'secondary'):null));
   if(delegationData.delegations_partial||delegationData.reviewers_partial)target.append(note('This list is incomplete. Some reviewers or delegations are not shown.','warning'));
   // A delegation names its step by the step's label (the key is internal).
   const stepLabel=(row:Row)=>{const route=data.routes.find(r=>r.id===row.route_id);
@@ -288,7 +290,7 @@ export async function routingPage(ctx:Context,target:HTMLElement,o:{phone?:boole
   if(!delegationData.delegations.length)target.append(empty('No delegations','A reviewer can hand one review step to a colleague for a set period, for example during leave.',null,'swap'));else target.append(table(['Step','From','Delegate','Effective interval','State','Action'],delegationData.delegations.map(row=>[
     stepLabel(row),who(row.delegator_id),who(row.delegate_id),dateUnits([formatDate(row.starts_at,zone(ctx)),formatTime(row.starts_at,zone(ctx)),'— '+formatDate(row.expires_at,zone(ctx)),formatTime(row.expires_at,zone(ctx))]),
     row.revoked?'Revoked':Date.parse(row.expires_at)<=Date.now()?'Expired':Date.parse(row.starts_at)>Date.now()?'Future':'Active',
-    !row.revoked&&(permitted(ctx,CAPABILITY.ADMIN)||row.delegator_id===ctx.me.identity_id)?button('Revoke delegation',()=>confirmAction('Revoke delegation','A candidate relying on this delegation must receive renewed review.',async reason=>{
+    !row.revoked&&(permitted(ctx,CAPABILITY.ADMIN)||row.delegator_id===ctx.me.identity_id)?formButton('Revoke delegation',()=>confirmAction('Revoke delegation','A candidate relying on this delegation must receive renewed review.',async reason=>{
       await command('review_delegation.revoke',{reason},row.id,row.revision);notify('Delegation revoked.');await ctx.refresh();
     }),'small'):'—'])));
 }
@@ -344,15 +346,6 @@ export function reviewPanel(ctx:Context,data:WorkspaceData):HTMLElement{
       step.complete?'Complete':step.escalated?`Escalated to ${step.escalation_role}`:progress.pending_step?.key===step.key?(progress.stale_inputs?'On hold · needs resubmitting':statusLabel('submitted')):'Not yet open'])));
 }
 
-/** `summary`: the rota as Submit showed it (app.ts rotaReviewSummary, SR-32), drawn into the form, for a whole rota and
- *  a published change alike. It may answer what Approve adds (acknowledged gaps, D3): `gaps` decided, sent as its `payload`; with gaps the
- *  reason is required and Approve says how many and is pressed twice. */
-/** SX-01 (maintenance): the server's decision facts for the reader (`review_progress.can_decide`, the step's
- *  `can_decide_as_self` and the live delegations it may act under), the same ones approve_step enforces. */
-export const decidesStep=(data?:Pick<WorkspaceData,'review_progress'>|null)=>data?.review_progress?.can_decide===true;
-/** Who reviews the pending step, said to someone who does not decide it (never an empty dialog, never silence). */
-export function notDecider(data:WorkspaceData){const pending=data.review_progress?.pending_step;
-  notify(`This step is reviewed by ${roleLabel(String(pending?.role||APPROVER_ROLE))}${pending?.escalation_role?' (or '+roleLabel(String(pending.escalation_role))+' once escalated)':''}.`,'warning');}
 export function approvalDialog(ctx:Context,data:WorkspaceData,summary:(form:HTMLElement)=>void|{gaps:number;payload:()=>Record<string,unknown>;label?:()=>string}){
   const w=data.workspace,pending=data.review_progress?.pending_step;
   if(!decidesStep(data)){notDecider(data);return;}
@@ -372,6 +365,7 @@ export function approvalDialog(ctx:Context,data:WorkspaceData,summary:(form:HTML
       // under a self-approval permission still needs a genuine reason.
       const self=data.reviewer_involved??[w.created_by,w.last_edited_by].includes(ctx.me.identity_id);
       const reason=self?reasonField():area('Note','',2);if(!self){reason.input.maxLength=500;reason.input.placeholder='Optional';}
+      reason.input.dataset.answer='note';delegation.input.dataset.answer='authority';
       // ME-26/27: what is being approved is the summary the Publish dialog shows (the rota's Fix list, what an amendment
       // changes, the submit note), so its counts are causes everywhere; a published change adds that its check is scoped.
       const v=w.validation,scoped=v?.scope==='swap'||v?.scope==='published_changes',swap=v?.scope==='swap'||!!data.swap_id;
@@ -392,7 +386,7 @@ export function approvalDialog(ctx:Context,data:WorkspaceData,summary:(form:HTML
         const blocked=stepSaveBlock(String(w.id));
         if(blocked)throw new ApiError(blocked.kind==='unconfirmed'?'SAVE_UNCONFIRMED':'SAVE_IN_PROGRESS',blocked.words,0);
         const result=await command('workspace.approve',{...decided?.payload(),...(self?{reason:reason.input.value}:{note:reason.input.value.trim()||null}),delegation_id:delegation.input.value==='self'||!delegation.input.value?null:delegation.input.value},w.id,w.revision);
-        // An approved swap amendment may publish itself (Department settings); otherwise publishing is a separate step.
+        // An approved swap amendment may publish itself (Configuration › Swaps); otherwise publishing is a separate step.
         // Said before the page reads again (SW3-B-03): the approval is saved whatever that read does.
         notify(result.publication_id?'Approved · the swap is published':result.workspace.status==='approved'?'Approved · ready to publish':result.workspace.status==='draft'?'Returned to the coordinator with your decisions':'Review step saved · another review is required');
         await ctx.refresh();};
@@ -434,7 +428,7 @@ function assignmentCard(ctx:Context,title:string,a:Row|null,turnaround?:DutyTurn
 }
 
 /** Keyed by the contract's SWAP_KINDS, so a new kind fails the build here. */
-export const SWAP_KIND_WORDS:Record<typeof SWAP_KINDS[number],string>={exchange:'Exchange',give:'Give away'};
+export {SWAP_KIND_WORDS};
 /** `allowed_kinds`: the kinds the department allows now (sent by newer servers, maintenance); else the department record says. */
 export type SwapOptions={assignments:Row[];recipients:Row[];assignments_partial:boolean;recipients_partial:boolean;allowed_kinds?:string[];no_eligible_recipients_reason?:string|null};
 /** Your own future published duties and the colleagues you may offer one to. */
@@ -444,7 +438,7 @@ const swapChoices=(q:Record<string,string>)=>get<SwapOptions>('/api/swaps/option
 /** The fields of a swap offer built into `form`; returns the save (Requests › New request › Swap). */
 /** `ask`: opens another request instead (Requests › Other request), offered when nobody can receive an offer. */
 export function offerFields(ctx:Context,form:HTMLElement,options:SwapOptions,chosen?:string,ask?:()=>void){
-  // The kinds of offer the department allows (Department settings › Swaps): an exchange with a named colleague, or
+  // The kinds of offer the department allows (Configuration › Swaps): an exchange with a named colleague, or
   // without naming anyone (open offers) an exchange or a give-away.
   const dept=(ctx.me.department||{}) as Row,allowed=(options.allowed_kinds??dept.swap_kinds_allowed??SWAP_KINDS) as string[],open=dept.swap_open_offers!==false;
   const kinds=[...(allowed.includes('exchange')?[{value:'exchange',label:'Swap with a colleague'}]:[]),
@@ -463,7 +457,7 @@ export function offerFields(ctx:Context,form:HTMLElement,options:SwapOptions,cho
   watchDutyFullHint(ctx,duty,options.assignments);
   // Eligible colleagues populate only after the chosen duty is checked, and always open in the shared searchable picker.
   const recipient=select('Swap with',[]);
-  recipient.input.dataset.picker='';
+  recipient.input.dataset.picker='';recipient.input.dataset.noun='colleague';
   // The colleague is always chosen by the person, even when only one is possible (LIVE-51).
   const blank=()=>{if(!recipient.input.querySelector('option[value=""]'))recipient.input.prepend(el('option',{value:'',disabled:true,hidden:true},'Choose…'));recipient.input.value='';};
   const setRecipients=(rows:Row[])=>{closePicker(recipient.input);
@@ -570,28 +564,14 @@ function prepareForm(ctx:Context,row:Row){
   },'Prepare draft amendment');
 }
 
-export type SwapHistoryEvent={action:string;actor?:string|null;actor_person_id?:string|null};
-/** Who declined a swap when the invited colleague closed it instead of the proposer withdrawing it.
- *  Checks server-projected fields when present, else the swap's own history from GET /api/requests/all?id=
- *  where the closing swap.withdraw actor differs from the swap.offered actor. Null on self-withdrawal. */
-export function swapDeclinedBy(r:Row,history?:readonly SwapHistoryEvent[]):string|null{
-  if((r.effective_status||r.status)!=='withdrawn')return null;
-  if(r.declined_by_name)return String(r.declined_by_name);
-  if(r.declined_by&&(r.declined_by===r.recipient_person_id||r.declined_by===r.recipient_id))return String(r.recipient_name||'Colleague');
-  if(r.withdrawn_by&&r.proposer_id&&r.withdrawn_by!==r.proposer_id&&r.withdrawn_by!==r.proposer_person_id)
-    return String(r.withdrawn_by_name||r.recipient_name||'Colleague');
-  if(!history?.length)return null;
-  const closed=[...history].reverse().find(e=>e.action==='swap.withdraw'||e.action==='swap.withdrawn');
-  if(!closed?.actor)return null;
-  const offered=history.find(e=>e.action==='swap.offered');
-  const proposer=offered?.actor||r.proposer_name;
-  if(!proposer||closed.actor===proposer)return null;
-  return String(r.recipient_name||closed.actor);
-}
+export type SwapHistoryEvent={action:string;reason?:string|null;actor?:string|null;actor_person_id?:string|null};
 /** What happens next on a swap and who it waits on (the status tip and the side panel). */
 export const swapNext=(r:Row,ctx?:Context,history?:readonly SwapHistoryEvent[])=>{
   const declined=swapDeclinedBy(r,history);
   if(declined)return ctx?.me.person_id&&r.recipient_person_id===ctx.me.person_id?'You declined this swap offer':`Declined by ${declined}`;
+  // Its end as it was recorded: the real reason, not one read from the clock.
+  const end=({withdrawn:'swap.ended',expired:'swap.expired'} as Record<string,string>)[r.effective_status],ended=end&&history?.find(e=>e.action===end);
+  if(ended&&ended.reason)return ended.reason;
   if(r.effective_status==='offered'&&r.open_offer&&!r.recipient_person_id){
     if(r.audience_failed)return 'Withdraw this offer and offer it again to retry';
     // F12: the server found nobody to tell; never "waiting" for a colleague who cannot exist.
@@ -603,11 +583,13 @@ export const swapNext=(r:Row,ctx?:Context,history?:readonly SwapHistoryEvent[])=
   }
   // Whose turn it is is the status word ("Waiting for your reply", "Waiting for Staff 02(test)"): this line names only the step.
   return (({
-  offered:r.kind==='give'?'Accept the duty':'Offer a duty in return',
+  // Said to whoever's step it is; the one who asked reads what the colleague does.
+  offered:ctx?.me.identity_id&&r.proposer_id===ctx.me.identity_id?r.kind==='give'?'They accept or decline it':'They choose a duty to give you'
+    :r.kind==='give'?'Accept the duty':'Offer a duty in return',
   counteroffered:r.kind==='give'?'Confirm the hand-over':'Confirm the pair',
   accepted:r.prepare_refusal?`Could not be prepared automatically (${r.prepare_refusal.message}); a coordinator prepares it`:'Both agreed; a coordinator prepares the rota change',
   reviewing:r.publish_refusal?`Approved, but not published automatically (${r.publish_refusal.message}); a coordinator publishes it`:'The rota change is waiting for independent approval',
-  published:'Published in the rota',expired:'Nobody acted before it expired',stale:'The rota changed since this was offered',
+  published:'Published in the rota',expired:r.confirmed_at?'Not approved before the first duty began; the published rota counts':'Nobody acted before it expired',stale:'The rota changed since this was offered',
   access_revoked:'One person no longer has access',withdrawn:'Withdrawn before it was published',rejected:'Closed by a coordinator or approver',
 } as Record<string,string>)[r.effective_status]||'');};
 /** The next steps on a swap for this person: a button for what waits on them, the rest in the row menu. Both people must
@@ -619,21 +601,21 @@ export function swapActions(ctx:Context,row:Row):{buttons:HTMLElement[];menu:Row
   const unclaimed=row.open_offer&&!row.recipient_person_id&&row.proposer_id!==ctx.me.identity_id;
   const give=row.kind==='give',recipient=staff&&state==='offered'&&(row.recipient_person_id===ctx.me.person_id||unclaimed);
   // A give-away is taken as it is; an exchange needs one of the recipient's own duties in return.
-  if(recipient&&give){const gap=turnaroundWords(row.viewer_turnaround,{includeIsolated:true});out.push(button(TERMS.acceptDuty,()=>confirmAction(TERMS.acceptDuty,
+  if(recipient&&give){const gap=turnaroundWords(row.viewer_turnaround,{includeIsolated:true});out.push(formButton(TERMS.acceptDuty,()=>confirmAction(TERMS.acceptDuty,
     `You would take ${assignmentLabel(ctx,row.offered_assignment)} and give nothing in return.${gap?` Your turnaround: ${gap}.`:''} ${row.proposer_name} confirms next, then a coordinator updates the rota.`,async reason=>{
       await command('swap.accept',{reason},row.id,row.revision);notify('Accepted. They confirm next, then a coordinator updates the rota.');await ctx.refresh();
     },TERMS.acceptDuty,undefined,true,false,'Reason',true),'secondary small'));}  // #1360: an optional note, stored as typed
   if(recipient&&!give)out.push(button(TERMS.offerInReturn,async()=>{
     // The offered duty in full (participation, overtime) and your own duties to choose from.
     const [full,options]=await Promise.all([get<{swap:Row}>('/api/swaps/'+row.id),swapChoices({swap_id:row.id}).catch(()=>swapOptions())]);counterofferForm(ctx,full.swap,options.assignments);},'secondary small'));
-  if(staff&&row.proposer_id===ctx.me.identity_id&&state==='counteroffered')out.push(button('Confirm swap',()=>confirmAction('Confirm swap',
+  if(staff&&row.proposer_id===ctx.me.identity_id&&state==='counteroffered')out.push(formButton('Confirm swap',()=>confirmAction('Confirm swap',
     `${give?`${row.recipient_name} takes ${assignmentLabel(ctx,row.offered_assignment)}; you receive no duty in return`:`Your received duty: ${assignmentLabel(ctx,row.counteroffered_assignment)}`}. The published rota remains unchanged until independent approval and publication.`,async reason=>{
       const done=(await command('swap.confirm',{reason},row.id,row.revision)).swap;
       notify(done?.effective_status==='reviewing'?'Swap confirmed. The rota change was prepared and sent for independent approval.'
         :done?.prepare_refusal?`Swap confirmed. It could not be prepared automatically (${done.prepare_refusal.message}); a coordinator prepares it.`:'Swap confirmed. A coordinator prepares the rota change next.');
       await ctx.refresh();
     },'Confirm swap',undefined,true,false,'Reason',true),'secondary small'));  // #1360: an optional note, stored as typed
-  if(permitted(ctx,CAPABILITY.COORDINATOR)&&state==='accepted')out.push(button('Prepare amendment',()=>prepareForm(ctx,row),'secondary small'));
+  if(permitted(ctx,CAPABILITY.COORDINATOR)&&state==='accepted')out.push(formButton('Prepare amendment',()=>prepareForm(ctx,row),'secondary small'));
   if(permitted(ctx,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)&&row.workspace_id)out.push(button('Open rota',()=>{ctx.setWorkspace(row.workspace_id);ctx.navigate('schedule');},'secondary small'));
   const menu:RowAction[]=[];
   if(staff&&open&&(row.proposer_id===ctx.me.identity_id||(row.recipient_person_id===ctx.me.person_id&&(!row.recipient_id||row.recipient_id===ctx.me.identity_id)))){
@@ -651,12 +633,12 @@ export function swapActions(ctx:Context,row:Row):{buttons:HTMLElement[];menu:Row
 const declineSwap=(ctx:Context,row:Row)=>confirmAction('Decline swap request','Close this request without changing published duties. Both people are told.',async reason=>{
   await command('swap.reject',{reason},row.id,row.revision);notify('Swap declined.');await ctx.refresh();},'Decline swap');
 /** Issue 2740: a swap's rota change whose review went out of date (approved leave, say) is said in words, not only in
- *  the "?" help, with its one way out beside it for those who may decline it. A coordinator may still reopen and resubmit
- *  it unchanged when it still fits; any edit stops it matching what both people agreed. */
+ *  the "?" help. The worker makes it anew within minutes, or ends the swap (issue 4801); declining it stays possible. */
+export const SWAP_BEING_PREPARED='Something changed after this swap was sent, such as approved leave. Its rota change is being prepared again: look again in a few minutes. If the swap no longer fits, it ends and both people are told.';
 function outdatedSwap(ctx:Context,swapId:string):HTMLElement{
   const decline=permitted(ctx,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)
-    ?button('Decline swap',async()=>declineSwap(ctx,(await get<{swap:Row}>('/api/swaps/'+encodeURIComponent(swapId))).swap),'secondary small'):null;
-  const said=note('Something changed after this swap was sent, such as approved leave, so it can’t be approved as it is. Decline the swap to close it and archive this change; both duties stay as published and the two people can agree a new swap.','warning');
+    ?formButton('Decline swap',async()=>declineSwap(ctx,(await get<{swap:Row}>('/api/swaps/'+encodeURIComponent(swapId))).swap),'secondary small'):null;
+  const said=note(SWAP_BEING_PREPARED,'warning');
   if(decline)said.append(' ',decline);
   return said;
 }
@@ -669,7 +651,7 @@ function urgentSection(ctx:Context,routes:Row[],phone=false):HTMLElement{
   const live=routes.find(r=>r.status==='active'&&r.purpose!=='swap'&&r.starts_on<=today&&(!r.ends_on||today<r.ends_on));
   const steps=(live?.definition.urgent_steps||[]) as ReviewStep[];
   const who=steps.map(st=>`${plural(st.approvals_required||1,roleLabel(st.role||APPROVER_ROLE).toLowerCase())}`).join(', then ');
-  const change=permitted(ctx,CAPABILITY.ADMIN)&&!phone?button(live?'Change…':'Set up…',()=>routeForm(ctx,live,!!live,true),'secondary'):null;
+  const change=permitted(ctx,CAPABILITY.ADMIN)&&!phone?formButton(live?'Change…':'Set up…',()=>routeForm(ctx,live,!!live,true),'secondary'):null;
   return el('section',{class:'urgent-route'},sectionHead('Urgent approval','',change),
     el('div',{class:'panel urgent-route-state'},steps.length?badge('On','ok'):badge('Off','neutral'),
       steps.length?el('span',{},`${who} notified at once`):''));
@@ -685,7 +667,7 @@ async function selfApprovalSection(ctx:Context):Promise<HTMLElement>{
   const who=(p:Row)=>p.subject||`Everyone with the ${roleLabel(String(p.role)).toLowerCase()} role`;
   const stage=(p:Row):[string,Tone|'']=>(({active:['Active','ok'],upcoming:['Starts later','info'],ended:['Ended','neutral']} as Record<string,[string,Tone]>)[p.state]||[p.state,'']);
   const section=el('section',{'data-no-footer-lift':''},sectionHead('Self-approval permissions','',
-    admin?button('Add permission',()=>selfApprovalForm(ctx,data.actions,data.limits?.default_days,data.grantable),'secondary'):null));
+    admin?formButton('Add permission',()=>selfApprovalForm(ctx,data.actions,data.limits?.default_days,data.grantable),'secondary'):null));
   const list=dataTable<Row>({id:'self-approval',noun:['permission','permissions'],rows:data.permissions,rowId:r=>r.id,
     // F-A2: the reason wraps, so Status stays beside the row's actions at 1280 instead of under them.
     searchLabel:'Search permissions',searchPlaceholder:'Person, role or reason',defaults:{group:'state',wrap:['reason']},

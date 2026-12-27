@@ -12,7 +12,7 @@ VIEWPORTS = [{'width': 1440, 'height': 1000}, {'width': 390, 'height': 844}]
 def test_admin_sets_how_leave_shows_with_undo(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'admin')
     try:
-        open_config(page, 'Department settings')
+        open_config(page, 'Department details')
         leave = page.get_by_label('Leave on planning issues', exact=True)
         expect(leave).to_have_value('type')  # the default
         leave.select_option('details')
@@ -48,9 +48,8 @@ def test_leave_issue_card_shows_type_pill_dates_and_note(browser, live_server, h
         context.close()
     # Hidden: the card says only that they are away, and nothing about why.
     setting(h, 'none')
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=viewport)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=viewport, route=f"schedule/issues?draft={w['id']}&view=checks")
     try:
-        navigate(page, f"schedule/issues?draft={w['id']}&view=checks")
         issues = page.locator('#main')
         expect(issues.get_by_role('heading', name=re.compile('^All checks'))).to_be_visible(timeout=20000)
         expect(issues).to_contain_text('the reason stays private')

@@ -5,7 +5,7 @@ from datetime import date
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, navigate, open_rota, sign_in, reads_settled, route_fetch  # noqa: F401
+from .test_browser import wait_held, browser, live_server, navigate, open_rota, sign_in, reads_settled, route_fetch  # noqa: F401
 from .test_browser_live_scopes import RECORD_PULSES, command
 from .test_browser_rule_catalogue import flag
 from .test_home import identity
@@ -32,6 +32,7 @@ def details(scope):
     return scope.locator('.notice.rule-problem-details')
 
 
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('op,effect', [(NEVER, 'never'), (EVERY, 'every_date')])
 def test_the_rules_page_names_it_and_opens_the_line_with_its_present_values(browser, live_server, h, store, op, effect):
     flag(h, legacy=False)
@@ -164,6 +165,7 @@ def test_a_rule_the_rules_page_no_longer_lists_is_explained_when_a_rota_opens_it
 
 
 @pytest.mark.parametrize('check', ['could_improve', 'none'])
+@pytest.mark.both_looks
 def test_a_published_rota_never_says_all_clear_beside_it(browser, live_server, h, store, check):
     flag(h, legacy=False)
     if check == 'could_improve':
@@ -184,6 +186,7 @@ def test_a_published_rota_never_says_all_clear_beside_it(browser, live_server, h
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_a_rule_page_explains_its_own_rules_only(browser, live_server, h, store):
     flag(h, legacy=False)
     store('rule.propose', {'catalogue_id': 'workload_limit', 'catalogue_version': 2, 'reason': 'Synthetic rule', 'lines': [
@@ -196,9 +199,11 @@ def test_a_rule_page_explains_its_own_rules_only(browser, live_server, h, store)
         navigate(page, 'rules/workload_limit')
         expect(heading).to_be_visible()
         expect(details(page.locator('#main'))).to_have_count(0)
-        page.route('**/api/rules/catalogue/workload_limit/detail?*', lambda route: route.fulfill(status=404, json={'error': {'code': 'NOT_FOUND', 'message': 'Not found'}}))
+        missing = []
+        page.route('**/api/rules/catalogue/workload_limit/detail?*', lambda route: (missing.append(route), route.fulfill(status=404, json={'error': {'code': 'NOT_FOUND', 'message': 'Not found'}})))
         navigate(page, 'rules')
         navigate(page, 'rules/workload_limit')
+        wait_held(page, missing)  # not read alone: drawn from the whole list
         expect(heading).to_be_visible()
         expect(details(page.locator('#main'))).to_have_count(0)
         # An older kind in force beside the rule of a page is named there.
@@ -234,6 +239,7 @@ def test_a_personal_limit_is_explained_where_open_rule_leads(browser, live_serve
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_a_waiting_rule_is_not_described_as_in_force(browser, live_server, h, store):
     flag(h, legacy=False)
     store('rule.propose', catalogue_cover(NEVER), False)
@@ -294,6 +300,9 @@ def test_a_list_read_before_a_rule_was_retired_is_not_shown_again(browser, live_
         expect(page.locator('.app-footer .health-pill.rule-problem')).to_have_count(1)
         h.command('approver', 'policy.retire', {'reason': 'It never applied'}, row['id'], row['revision'])
         expect(page.locator('.app-footer .health-pill.rule-problem')).to_have_count(0, timeout=90_000)  # the page's own periodic check, slower on a busy host
+        # The rules changed since the check, so the rota is not Ready until it is checked again, from here.
+        expect(ready).to_have_count(0)
+        page.locator('.app-footer').get_by_role('button', name='Needs a check', exact=True).click()
         ready.click(timeout=60_000)
         expect(popover.get_by_role('button', name='Open all in Fix list').or_(popover.locator('.fix-gate')).first).to_be_visible()
         expect(mark(popover)).to_have_count(0)

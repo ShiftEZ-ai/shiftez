@@ -5,7 +5,7 @@ import subprocess
 
 import pytest
 
-from .test_client_app_fragments import cut, live_state
+from .test_client_app_fragments import NO_PRESS, cut, live_state
 
 
 def node(client_modules, body):
@@ -33,8 +33,8 @@ def test_every_page_says_what_lets_a_reader_see_other_people(client_modules):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     pages = cut(source, r'\n(const paths = .*?\n\}\);)\n')
     keys = re.findall(r"^    (\w+): \{", pages, re.M)
-    assert len(keys) == 12 and re.findall(r"^    (\w+): \{ title: [^,]*, holds: \(\) => ", pages, re.M) == keys
-    assert re.findall(r"^    (\w+): \{ title: [^,]*, holds: \(\) => \[\],", pages, re.M) == ['inbox', 'feedback']
+    assert len(keys) == 14 and re.findall(r"^    (\w+): \{ title: [^,]*, holds: \(\) => ", pages, re.M) == keys
+    assert re.findall(r"^    (\w+): \{ title: [^,]*, holds: \(\) => \[\],", pages, re.M) == ['inbox', 'feedback', 'releases']
 
 
 AGAIN, CLOSE, DRAW, STAY = 'again', 'close', 'draw', 'stay'  # DRAW: drawn for the roles left, what is open stays
@@ -48,12 +48,14 @@ CASES = [
     ('requests', [C], [U], AGAIN), ('requests', [C, L], [L], AGAIN), ('requests', [C, A], [A], CLOSE), ('requests', [S, C], [S], AGAIN),
     ('home', [S, C], [S], AGAIN), ('home', [C, U], [U], AGAIN), ('home', [S, C], [C], DRAW),
     ('people', [S, C], [S], AGAIN), ('people', [C], [U], CLOSE), ('people', [C], [K], AGAIN),
-    ('programmes', [C, L], [L], AGAIN), ('programmes', [D, L], [D], AGAIN), ('programmes', [D, C], [D], CLOSE),
+    ('programmes', [C, L], [L], AGAIN), ('programmes', [D, L], [D], AGAIN), ('programmes', [S, C], [S], AGAIN), ('programmes', [D, C], [D], CLOSE),
     ('insights/fairness', [S, C], [S], AGAIN), ('insights/fairness', [C], [U], CLOSE), ('insights/exports', [S, C], [S], AGAIN),
-    ('rules', [C], [S], AGAIN), ('configuration', [D], [S], AGAIN), ('configuration', [D, C], [C], DRAW),
+    ('rules', [C], [S], AGAIN), ('rules', [S, C], [S], AGAIN), ('configuration', [D], [S], AGAIN), ('configuration', [S, C], [S], AGAIN),
+    # An administrator reads the audit log, and a coordinator does not: an entry left open closes with that role.
+    ('configuration', [D, C], [C], CLOSE), ('system/audit', [D, C], [D], CLOSE), ('system/audit', [D, C], [C], AGAIN),
     ('access/people', [D, U], [U], AGAIN), ('access/routes', [C], [U], CLOSE), ('access/routes', [S, C], [S], AGAIN),
-    ('system/audit', [S, U], [S], AGAIN), ('system/imports', [C, U], [U], AGAIN), ('system/audit', [C, U], [U], CLOSE),
-    ('inbox', [S, C], [S], CLOSE), ('feedback', [S, C], [S], CLOSE), ('people', [S], [S, C], STAY), ('people', [C], [C], STAY),
+    ('system/audit', [S, U], [S], AGAIN), ('system/bulk', [S, C], [S], AGAIN), ('system/imports', [C, U], [U], AGAIN), ('system/audit', [C, U], [U], CLOSE),
+    ('inbox', [S, C], [S], CLOSE), ('feedback', [S, C], [S], CLOSE), ('releases', [S, D], [S], CLOSE), ('people', [S], [S, C], STAY), ('people', [C], [C], STAY),
 ]
 
 
@@ -117,9 +119,26 @@ const exported={querySelector:()=>({})},form={querySelector:()=>null},exportServ
 const document={querySelector:()=>null,querySelectorAll:q=>q.startsWith('dialog')?[exported,form]:[]};
 const dockDirty=()=>false,dockKey=()=>'',ownSavingNow=()=>false,typedWords=()=>[],dropHoverCard=()=>{},closePopover=()=>{},closeDock=()=>{};
 const closeDialog=d=>log.push(d===form?'form closed':'export closed'),showTyped=()=>{},ACCESS_CHANGED='';
-let me={roles:['coordinator','auditor']},renderSerial=0,drops=0;const applyDriftInputs=()=>{},forgetReads=()=>{},forgetSchedule=()=>{},forgetDraftFixes=()=>{},workspaceId='',tellSaves=()=>{},toastsNow=()=>[],wordsOnly=()=>{},setEarlier=()=>{},startForRoles=()=>log.push('drawn for '+me.roles),clearOfflineDuties=()=>{};
+let me={roles:['coordinator','auditor']},renderSerial=0,drops=0;const applyDriftInputs=()=>{},forgetReads=()=>{},forgetSchedule=()=>{},forgetDraftFixes=()=>{},workspaceId='',tellSaves=()=>{},toastsNow=()=>[],wordsOnly=()=>{},setEarlier=()=>{},startForRoles=async()=>{log.push('drawn for '+me.roles);},recoveryAccountKey=()=>'',startAsAnother=()=>{},clearOfflineDuties=()=>{};
 drawForRoles(['auditor'],()=>true);console.log(JSON.stringify([log,reviewRuns.size,stepReads.size]));process.exit(0);""")
     assert got == [['dropped schedule|w1', 'forgot w1', 'form closed', 'drawn for auditor'], 0, 0]
+
+
+@pytest.mark.parametrize('account, said', [('one', ['drawn', 'words back']), ('two', ['drawn', 'afresh']), (None, ['drawn'])])
+def test_a_new_drawing_goes_on_for_its_account(client_modules, account, said):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    got = node(client_modules, cut(source, r'\n(function drawForRoles\(roles, keeps\) \{.*?\n\})\n') + r"""
+const none=()=>{},log=[],document={querySelector:()=>null,querySelectorAll:()=>[]},exportServerState={},ACCESS_CHANGED='',workspaceId='';
+const dockDirty=()=>false,dockKey=()=>'',ownSavingNow=()=>false,typedWords=()=>[['Reason','words']],toastsNow=()=>[];
+const dropSteps=none,dropHoverCard=none,closePopover=none,closeDialog=none,closeDock=none,wordsOnly=none,tellSaves=none,clearOfflineDuties=none;
+const applyDriftInputs=none,forgetReads=none,forgetSchedule=none,forgetDraftFixes=none,setEarlier=none;
+let me={account:'one',roles:['coordinator']},renderSerial=0,drops=0;const recoveryAccountKey=who=>who.account;
+const showTyped=()=>log.push('words back'),startAsAnother=()=>log.push('afresh');
+const startForRoles=async()=>{await 0;log.push('drawn');me=account?{account}:null;};
+""" + f"const account={json.dumps(account)};\n" + r"""
+drawForRoles(['auditor']);const before=log.length;await new Promise(done=>setImmediate(done));
+console.log(JSON.stringify([before,log]));process.exit(0);""")
+    assert got == [0, said]
 
 
 SAVED, REFUSED, UNKNOWN = ('The change you were saving was saved.', 'The change you were saving was not saved.',
@@ -174,7 +193,7 @@ def test_the_page_that_stays_answers_every_save_under_way(client_modules, answer
 def test_the_app_started_again_says_how_every_save_ended(client_modules, before, after, said):
     """As startAgain runs it: the messages go with the page, and one sentence is said once the new one stands."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    collect = cut(source, r'\n(    const last = outlived, ended = .*?\]; // a start just before this one)\n')
+    collect = cut(source, r'\n(    const last = outlived, ended = .*?\];)\n')
     assert saves(client_modules, r"""
 let waiting=0;const stepSaveBlock=()=>null,unsentSaves=()=>waiting,again=()=>{
 """ + collect + r"""
@@ -197,7 +216,7 @@ const wait=()=>new Promise((yes,no)=>{done=yes;fail=status=>no(Object.assign(new
 const background=()=>read==='account'?wait():Promise.resolve(me),loadCatalogues=()=>read==='lists'?wait():Promise.resolve(),followAccess=()=>false,manualAccessRead=()=>{},applyDisplay=()=>{},sessionChanged=()=>false;
 const refused=e=>e.status===403,pageStep=()=>'people/',failedPageName=()=>'People',readerBusy=()=>false,refreshRelated=()=>wait(),refreshRequests=()=>wait(),showStale=on=>log.push('stale '+on);if(read==='related')routeParts.push('related','x');
 const renderPage=async()=>log.push('drawn'),showConnection=ok=>log.push('connection '+ok),loadNavBadges=()=>log.push('badges'),notify=words=>log.push(words),document={querySelector:()=>null};
-""" + live_state(source) + cut(source, r'\n(async function refreshOnce\(.*?\n\})\n') + r"""
+""" + live_state(source) + NO_PRESS + cut(source, r'\n(async function refreshOnce\(.*?\n\})\n') + r"""
 const run=refreshOnce();await new Promise(r=>setImmediate(r));
 log.length=0;refreshFailed='its own';me=auditor;bootAttempt++;""" + answer + r""";await run;
 console.log(JSON.stringify([me.roles,log,refreshFailed,drawFailure]));process.exit(0);""")

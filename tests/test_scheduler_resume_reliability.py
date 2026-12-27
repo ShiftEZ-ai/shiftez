@@ -8,7 +8,7 @@ import threading
 
 import pytest
 from ortools.sat.python import cp_model
-from sqlalchemy import event, null, select, update
+from sqlalchemy import null, select, update
 
 from apps.api import models as m
 from apps.api.db import retry_write, transaction
@@ -20,6 +20,7 @@ from packages.domain.generation_outcome import generation_outcome
 from packages.domain.solver_control import Cancelled
 from tests.test_autoschedule_budget_worker import generation_job
 from tests.test_autoschedule_budget_api import budget_h, start
+from . import once_a_minute
 
 
 @pytest.mark.parametrize('result_status', sorted(RESUMABLE_GENERATION_RESULTS))
@@ -42,8 +43,11 @@ def test_resumable_outcomes_preserve_legacy_proposals_and_worker_failure(
         row.status, row.result = worker_status, result
     detail = h.get('coordinator', '/api/jobs/' + job['id'])['job']
     history = h.get('coordinator', '/api/jobs?workspace_id=' + workspace['id'])['jobs']
-    assert detail['outcome'] == next(row for row in history if row['id'] == job['id'])['outcome'] == expected
-    assert detail['result'] == {**result, 'generation_outcome': generation_outcome(result)}
+    listed = next(row for row in history if row['id'] == job['id'])
+    assert detail['outcome'] == listed['outcome'] == expected
+    assert {k: v for k, v in detail['result'].items() if k != 'generation_manifest'} == {
+        **result, 'generation_outcome': generation_outcome(result)}
+    assert detail['result']['generation_manifest'] == listed['result']['generation_manifest']
 
 
 def test_unknown_without_validation_is_inconclusive_even_with_empty_legacy_check():
@@ -77,7 +81,7 @@ def assert_narrow_lease(statements):
 @pytest.mark.parametrize('legacy', [False, True])
 def test_heartbeat_does_not_reread_large_payloads_and_backfills_legacy_metadata_once(h, legacy):
     job_id, engine = large_job(h), h.app.state.engine
-    claim = retry_write(engine, worker.claim_job)
+    claim = worker.claim_pending(engine)
     assert claim['id'] == job_id
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
@@ -88,7 +92,7 @@ def test_heartbeat_does_not_reread_large_payloads_and_backfills_legacy_metadata_
     statements = []
     def capture(_connection, _cursor, statement, _parameters, _context, _many):
         statements.append(statement)
-    event.listen(engine, 'before_cursor_execute', capture)
+    once_a_minute.listen(engine, capture)
     try:
         assert retry_write(engine, lambda db: worker.heartbeat_job(db, claim, {'stage': 'finding'}))
         if legacy:
@@ -102,7 +106,7 @@ def test_heartbeat_does_not_reread_large_payloads_and_backfills_legacy_metadata_
             {'stage': 'improving', 'search_elapsed_seconds': 2}))
         assert_narrow_lease(statements)
     finally:
-        event.remove(engine, 'before_cursor_execute', capture)
+        once_a_minute.remove(engine, capture)
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
         assert row.read_metadata == job_read_metadata(snapshot, result)
@@ -126,11 +130,11 @@ def test_real_outer_lease_renewal_does_not_load_raw_payloads(budget_h, monkeypat
         assert renewed.wait(5), 'The real lease monitor never completed a renewal'
         assert not cancelled()
         return {'status': 'needs_more_time', 'additions': [], 'removals': []}
-    event.listen(engine, 'before_cursor_execute', capture)
+    once_a_minute.listen(engine, capture)
     try:
         assert worker.process_one(engine, scheduler=solving)
     finally:
-        event.remove(engine, 'before_cursor_execute', capture)
+        once_a_minute.remove(engine, capture)
     assert_narrow_lease(statements)
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
@@ -140,7 +144,7 @@ def test_real_outer_lease_renewal_does_not_load_raw_payloads(budget_h, monkeypat
 @pytest.mark.parametrize('change', ['new_attempt', 'cancelled', 'disabled', 'revoked', 'stale'])
 def test_narrow_heartbeat_keeps_ownership_access_and_current_input_checks(h, change):
     job_id, engine = generation_job(h), h.app.state.engine
-    claim = retry_write(engine, worker.claim_job)
+    claim = worker.claim_pending(engine)
     with transaction(engine, write=True) as db:
         row = db.get(m.Job, job_id)
         row.resume_state, row.resume_checkpoint = {'model': 'fictional'}, {'hint': [1]}

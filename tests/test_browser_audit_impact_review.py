@@ -122,7 +122,7 @@ def close_preview(context, page):
 
 
 def test_preview_teardown_preserves_failure_and_keeps_next_context_usable(browser):
-    entered, release = [], Event()
+    entered, routed, release = [], [], Event()
 
     class PreviewServer(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -147,6 +147,7 @@ def test_preview_teardown_preserves_failure_and_keeps_next_context_usable(browse
     following = None
     try:
         def preview(route):
+            routed.append(route)
             response = route_fetch(route)
             route.fulfill(response=response)
 
@@ -154,6 +155,7 @@ def test_preview_teardown_preserves_failure_and_keeps_next_context_usable(browse
         page.route('**/preview', preview)
         page.evaluate("() => { void fetch('/preview'); }")
         wait_held(page, entered)
+        assert routed, 'the preview must wait in its route, which the teardown disposes of'
         with pytest.raises(AssertionError, match='Synthetic preview assertion'):
             try:
                 raise AssertionError('Synthetic preview assertion')
@@ -431,6 +433,7 @@ def test_changed_values_save_while_an_optional_check_is_pending(browser, live_se
         with page.expect_request('**/api/catalogue/preview'):
             dialog.get_by_role('button', name='Preview impact', exact=True).click()
         expect(dialog.get_by_text('Checking the impact. Nothing has been saved.', exact=True)).to_be_attached()
+        wait_held(page, held)  # the check stays unanswered until the save is through
         form_submit(dialog).click()
         expect(dialog).to_have_count(0)
         for route in held:

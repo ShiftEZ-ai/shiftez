@@ -269,7 +269,7 @@ def test_select_mode_turns_taps_into_add_and_remove(browser, live_server, h):
         expect(panel.get_by_role('heading', level=2)).to_have_text('2 selected')
         page.locator('.wk-day[data-rk*="2026-10-06"]').first.click()  # again: taken out
         expect(page.locator('.rk-selected')).to_have_count(1)
-        panel.get_by_role('button', name='Close rules panel (Esc)', exact=True).click()
+        panel.get_by_role('button', name='Close panel (Esc)', exact=True).click()
         page.locator('.wk-day[data-rk*="2026-10-05"]').first.click()
         expect(page.locator('.rk-panel').get_by_role('button', name='Select', exact=True)).to_have_attribute('aria-pressed', 'false')
     finally:

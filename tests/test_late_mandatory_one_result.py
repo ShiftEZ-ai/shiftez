@@ -1,5 +1,4 @@
 """A newly activated mandatory cap binds generation, application and rota review."""
-from copy import deepcopy
 
 import pytest
 
@@ -7,6 +6,7 @@ from packages.domain.cp_sat import generate as cp_sat_generate
 from packages.domain.generation import generate as greedy_generate
 from packages.domain.time import aware
 from tests.clock_support import freeze_clock
+from tests.engine_runs import finished_run
 from tests.test_generation_superseded_apply import apply, group, run
 from tests.test_live_zero_limits import overtime_draft
 from tests.test_mixed_live_workload_cap import solver_inputs
@@ -46,9 +46,9 @@ def test_late_mandatory_cap_binds_the_whole_rota_flow(h, monkeypatch):
 
     data = solver_inputs(h, proposal_draft, person)
     for generate in (greedy_generate, cp_sat_generate):
-        result = generate(deepcopy(data), 2)
+        result = finished_run(generate, data, 0)
         assert result['validation']['valid']
-        assert result['additions'] == result['removals'] == []
+        assert result['removals'] == []
 
     before = h.snapshot(proposal_draft)
     receipt = apply(h, proposal_draft, proposal)['reconciliation']

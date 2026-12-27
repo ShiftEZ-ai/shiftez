@@ -35,7 +35,7 @@ MARKS = ("cpu_budget", "wall_benchmark")
 LANES = ("daily", "weekly")
 # The jobs beside the shards. A daily job is in both lanes.
 JOBS = {"load-ramp": "weekly", "load-soak": "weekly", "random-data": "weekly", "screens": "daily",
-        "screen-walk": "daily", "webkit": "daily", "firefox": "daily"}
+        "screen-walk-1": "daily", "screen-walk-2": "daily", "webkit": "daily", "firefox": "daily"}
 WEEKLY_ONLY = re.compile(r"\[(?:.*-)?(?:stress|xl)(?:-.*)?\]|largest_size")  # The 480-person department.
 RECENT_RUNS = 10  # A median covers at most this many runs.
 KEPT_RUNS = 30  # For each lane.
@@ -158,8 +158,6 @@ def write(**row):
 
 def pytest_collection_modifyitems(config, items):
     if os.environ.get("QUALITY_JOB"):
-        if os.environ.get("PYTEST_XDIST_WORKER", "gw0") == "gw0":  # Every worker collects the same tests.
-            write(planned=sorted(named(item.nodeid) for item in items))
         return
     planned = json.loads(Path(os.environ["QUALITY_PLAN"]).read_text(encoding="utf-8"))
     due = [item for item in items if any(map(item.get_closest_marker, MARKS))
@@ -172,6 +170,12 @@ def pytest_collection_modifyitems(config, items):
     # Playwright leaves an event loop running, in which other tests cannot start their own, so browser tests go last.
     items[:] = sorted((item for item in items if item.nodeid in keep),
                       key=lambda item: item.get_closest_marker("browser") is not None)
+
+
+def pytest_collection_finish(session):
+    """A job plans what -k left it, because another job can run the rest of the same file."""
+    if os.environ.get("QUALITY_JOB") and os.environ.get("PYTEST_XDIST_WORKER", "gw0") == "gw0":  # Each worker collects the same.
+        write(planned=sorted(named(item.nodeid) for item in session.items))
 
 
 def failure_message(report):

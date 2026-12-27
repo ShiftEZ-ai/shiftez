@@ -82,7 +82,7 @@ const built = ui.configSectionLayout({
   sectionLabel: kinds.kindLabel('department'),
 });
 const input = ui.el('input', {type: 'text', 'aria-label': 'Department name'});
-built.pane.append(ui.sectionHead('Department settings', ''), input);
+built.pane.append(ui.sectionHead('Department details', ''), input);
 main.append(built.skip, built.layout);
 document.body.append(main);
 
@@ -124,7 +124,7 @@ out.inputIndex = order.findIndex(item => item.tag === 'input');
     assert out['menuButtonCount'] >= 22, out
     assert out['skipClass'] == 'skip-link'
     assert out['skipHref'] == f"#{out['sectionContentId']}"
-    assert out['skipText'] == 'Skip to Department settings'
+    assert out['skipText'] == 'Skip to Department details'
     assert out['paneId'] == out['sectionContentId']
     assert out['paneKind'] == 'department'
     assert str(out['paneTabindex']) == '-1'

@@ -42,6 +42,56 @@ AXE_RUN = """async rules => (await axe.run(document, {resultTypes: ['violations'
 # WCAG 2.2 A and AA, contrast and the 24 px target included. Only contrast can differ between the themes.
 AXE_RULES = {"runOnly": ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"], "rules": {"target-size": {"enabled": True}}}
 AXE_CONTRAST = {"runOnly": {"type": "rule", "values": ["color-contrast"]}}
+# axe measures a control where it stands: a row that lies half behind the fixed footer at this scroll position counts as a
+# small target, and one hidden completely is not named at all. So each is brought to the middle of its scrollers and
+# measured there. What no scrolling brings out from under a fixed or sticky bar is a fault of its own: "covered".
+IN_THE_FREE = """async found => {
+    const frame = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+    const modal = [...document.querySelectorAll('dialog')].filter(d => d.matches(':modal')).at(-1);
+    // The bar that lies over the middle of a control, if one does.
+    const bar = node => {
+        const box = node.getBoundingClientRect(), x = box.x + box.width / 2, y = box.y + box.height / 2;
+        const top = x >= 0 && y >= 0 && x < innerWidth && y < innerHeight ? document.elementFromPoint(x, y) : null;
+        if (!top || node.contains(top) || top.contains(node) || top.closest('label')?.control === node) return null;
+        for (let over = top; over; over = over.parentElement)
+            if (/fixed|sticky/.test(getComputedStyle(over).position)) return over.contains(node) ? null : over;
+        return null; };
+    const middle = async (node, measure) => {
+        const scrolled = [];
+        for (let at = node.parentElement; at; at = at.parentElement) scrolled.push([at, at.scrollLeft, at.scrollTop]);
+        node.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
+        await frame();
+        const said = await measure();
+        for (const [at, left, down] of scrolled) at.scrollTo({left, top: down, behavior: 'instant'});
+        await frame();
+        return said; };
+    const name = node => {
+        const parts = [];
+        for (let at = node; at && at !== document.body && parts.length < 4; at = at.parentElement)
+            parts.unshift(at.tagName.toLowerCase() + (at.id && !/\\d/.test(at.id) ? '#' + at.id : '') + [...at.classList].slice(0, 2).map(c => '.' + c).join(''));
+        return parts.join(' > '); };
+    const kept = [];
+    for (const fault of found) {
+        const node = fault.kind === 'axe target-size' && document.querySelector(fault.where);
+        if (!node || await middle(node, async () => (await axe.run(node, {runOnly: {type: 'rule', values: ['target-size']}})).violations.length > 0)) kept.push(fault); }
+    for (const node of document.querySelectorAll('button, a[href], input, select, textarea, [tabindex="0"]')) {
+        if (node.disabled || node.closest('[inert]') || modal && !modal.contains(node)
+            || !node.checkVisibility({visibilityProperty: true, opacityProperty: true}) || !bar(node)) continue;
+        const over = await middle(node, () => bar(node));
+        if (over) kept.push({kind: 'covered', where: name(node), detail: node.outerHTML.slice(0, 160) + ' behind ' + name(over)}); }
+    return kept; }"""
+# What each block of the page, or of the dialog over it, says to the eye (DESIGN.md, Quiet screens).
+TEXTS = """() => {
+    const root = [...document.querySelectorAll('dialog[open]')].at(-1) || document.body, said = new Map();
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let text; text = walker.nextNode();) {
+        let block = text.parentElement;
+        if (!text.data.trim() || block.closest('.sr-only, script, style, select, textarea')
+            || !block.checkVisibility({visibilityProperty: true, opacityProperty: true})) continue;
+        while (block !== root && getComputedStyle(block).display === 'inline') block = block.parentElement;
+        said.set(block, (said.get(block) || '') + ' ' + text.data);
+    }
+    return [...said.values()].map(words => words.replace(/\\s+/g, ' ').trim()); }"""
 # A cold open of one screen. Times are only reported: they depend on the runner.
 MAX_REQUESTS = 200
 MAX_BYTES = 3_000_000
@@ -108,6 +158,23 @@ def registered(page):
     return {route.replace("/", "-").replace("_", "-"): route for route in routes}, tables["aliases"]
 
 
+def person_tabs(page):
+    """Every tab of a person's page, as {tab: the first role that has it}, asked of the page's own list of tabs."""
+    found = page.evaluate(f"""(async load => {{
+        const [profile, dom] = await Promise.all(['person_profile.js', 'dom.js'].map(load));
+        const tabs = role => profile.personSections({{me: {{roles: [role]}}, catalogues: {{_versions: {{}}}},
+            permits: (...keys) => keys.some(key => dom.hasAccess([role], key))}}, {{id: 'one'}}, true).map(([key]) => key);
+        return {list(ROLE_NAMES)}.map(role => [role, tabs(role)]);
+    }})({IMPORT_BUNDLE})""")
+    tabs = dict(found)
+    first = {}
+    for role in dict.fromkeys(["coordinator", "admin", "auditor", *ROLE_NAMES]):  # an operator does not open People
+        for tab in tabs[role]:
+            first.setdefault(tab, role)
+    assert first, "A person's page has no tabs"
+    return first
+
+
 def uncovered(routes, aliases):
     """Words of the app's route vocabulary that no captured address holds: a page kind this module does not know yet."""
     words = {word for route in routes for word in route.split("/")}
@@ -128,6 +195,9 @@ def screens(page, records):
     only = {"states": ("populated",)}
     return found + [
         Screen("people-person", f"/#people?open={records['person']}", ".person-panel", **only),
+        *(Screen(f"people-person-{tab}", f"/#people?open={records['person']}&tab={tab}",
+                 f".person-panel [role=tab][aria-selected=true][id$='-{tab}-tab']", role, **only)
+          for tab, role in person_tabs(page).items()),
         Screen("programmes-programme", f"/#programmes/programmes?open={records['programme']}", "dialog[open]", "admin", **only),
         Screen("requests-decide", f"/#requests?open={records['request']}", ".request-panel button:text-is('Approve')",
                "approver", **only),
@@ -339,6 +409,7 @@ class Studio:
             if count > most:
                 record["findings"].append({"kind": kind, "detail": f"{count:,} {kind}, over {most:,}"})
         self._picture(page, screen, state, record)
+        record["texts"] = [_public(text) for text in page.evaluate(TEXTS)]
         record["findings"] += [finding for finding in traffic.findings() if finding["detail"] != screen.shows]
 
     def _interrupted(self, page, traffic, screen, records):
@@ -403,9 +474,15 @@ class Studio:
             found += [{"kind": "no-name", "detail": html} for html in unnamed_controls(page)]
             if viewport == "phone":
                 found += page.evaluate(PHONE_TARGETS)
-        page.evaluate(self.axe)
-        found += page.evaluate(AXE_RUN, AXE_RULES if theme == THEMES[0] else AXE_CONTRAST)
-        return found
+        return found + axe_faults(page, self.axe, theme)
+
+
+def axe_faults(page, axe, theme=THEMES[0]):
+    """What axe-core finds, controls measured where nothing lies over them, and the controls no scrolling brings there."""
+    page.evaluate(axe)
+    if theme != THEMES[0]:
+        return page.evaluate(AXE_RUN, AXE_CONTRAST)
+    return page.evaluate(IN_THE_FREE, page.evaluate(AXE_RUN, AXE_RULES))
 
 
 def shown_view(page):

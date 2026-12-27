@@ -57,27 +57,27 @@ def _search(stream, seconds, best=None, event=None):
 @pytest.mark.parametrize('view,scheme', FOUR)
 def test_the_panel_follows_the_search_to_a_plateau_and_done(browser, cp_server, h, view, scheme):
     context, page, stream, panel, job, (_, s_open, s_later), b = _running(browser, cp_server, h, view, scheme)
-    # A run on the department's options carries none of its own: the panel uses the department's stop window.
-    stall = (h.get('coordinator', '/api/jobs/' + job['id'])['job']['effective_options']
-             or GenerationOptions().model_dump())['stop_without_improvement_seconds']
+    # Every run carries the options it was accepted with, the department's too.
+    stall = h.get('coordinator', '/api/jobs/' + job['id'])['job']['effective_options']['stop_without_improvement_seconds']
     try:
         stage, search = panel.locator('.auto-stage'), panel.locator('.auto-search')
         # Running, before the search: the step only; nothing to say about schedules yet.
         expect(stage).to_contain_text('2/5 Preparing')
         expect(search).to_have_count(0)
 
-        # Improving (D76 run card): the best score big, when the better schedule came, then three numbers; the allowance
+        # Improving (D76 run card): the best score big, when the better schedule came (both times on the search's clock,
+        # which began 2 s into the run), then three numbers; the allowance
         # is the ceiling, said as such.
         _search(stream, 12, best=70.0, event=(s_open, b))
         expect(search.locator('.auto-best')).to_have_text('70best score so far')
-        expect(search.locator('.auto-last')).to_have_text('First schedule after 3 s · last better at 12 s')
+        expect(search.locator('.auto-last')).to_have_text('First schedule after 1 s · last better at 12 s')
         facts = search.locator('.auto-facts')
         expect(facts.locator('div')).to_have_text(['Open places0', 'Better schedules1', f'Stops after no gain{stall} s'])
         # Times as people read them reviewed: used, and what is left of the allowance as a ceiling.
         expect(stage).to_have_text(re.compile(r'^3/5 Improving staffing cover · \d+% · 12 s used · up to 1 min 48 s left$'))
         _search(stream, 18, best=72.5, event=(s_later, b))
         expect(search.locator('.auto-best-num')).to_have_text('72.5')
-        expect(search.locator('.auto-last')).to_have_text('First schedule after 3 s · last better at 18 s')
+        expect(search.locator('.auto-last')).to_have_text('First schedule after 1 s · last better at 18 s')
         expect(facts.locator('div').nth(1)).to_have_text('Better schedules2')
         expect(search.get_by_role('img', name='Best score so far: from 70 to 72.5')).to_be_visible()
         # Running: Stop and keep best (the primary, it keeps the best schedule) and more time once the search runs; Cancel
@@ -106,7 +106,7 @@ def test_the_panel_follows_the_search_to_a_plateau_and_done(browser, cp_server, 
 
         # Plateau: nothing better within the run's own stop window is said, never a guessed end time.
         _search(stream, 18 + stall + 2, best=72.5)
-        expect(search.locator('.auto-last')).to_have_text('First schedule after 3 s · levelling off, none better since 18 s')
+        expect(search.locator('.auto-last')).to_have_text('First schedule after 1 s · levelling off, none better since 18 s')
         # No room left under the department's ceiling: no Add time at all (never "Add 0 min").
         ceiling = (h.get('coordinator', '/api/me')['department'].get('generation_defaults') or {}).get(
             'max_search_minutes') or GenerationOptions().max_search_minutes
@@ -125,9 +125,14 @@ def test_the_panel_follows_the_search_to_a_plateau_and_done(browser, cp_server, 
         expect(review).to_be_visible(timeout=20000)
         expect(search).to_have_count(0)
         expect(panel.get_by_role('progressbar')).to_have_count(0)
-        # The result (D76): one sentence, four numbers, then Discard and Apply.
+        # The result (D76): one sentence, its numbers (one that is 0 before and after the run says nothing; Open places
+        # stays beside a Must fix), then Discard and Apply.
+        result = h.get('coordinator', '/api/jobs/' + job['id'])['job']['result']
+        was, now = result['fix_list_before']['summary'], result['fix_list_after']['summary']
+        assert was['places_open']  # two sessions were empty
         expect(review.get_by_role('group', name='Result').locator('.auto-stat small')).to_have_text(
-            ['Must fix', 'Could improve', 'Open places', re.compile('^(Score|Changes)$')])
+            [*(label for label, key in (('Must fix', 'must'), ('Could improve', 'could'), ('Open places', 'places_open'))
+               if was[key] or now[key]), re.compile('^(Score|Changes)$')])
         shot(page, f"run-card-result-{view['width']}-{scheme}")
     finally:
         page.unroute_all(behavior='ignoreErrors')
@@ -238,4 +243,41 @@ def test_a_rota_check_runs_in_the_footer_not_the_panel(browser, cp_server, h):
         assert process_one(h.app.state.engine)
         expect(footer.locator('[data-check-line]').filter(has_text=re.compile('Waiting to check|Checking the rota'))).to_have_count(0, timeout=20000)
     finally:
+        context.close()
+
+
+def test_a_run_shows_the_settings_it_was_accepted_with_not_the_forms(browser, cp_server, h):
+    """Issue 4641: asked for elsewhere with its own search time, and stopping without improvement off. This page's form holds
+    the department's defaults; the card says the run's own settings while it runs and when it is finished."""
+    w, _ = rota(h, [(4, 8, []), (5, 8, [])], name='Own settings')
+    defaults = GenerationOptions()
+    assert defaults.search_minutes != 8 and defaults.stop_without_improvement_seconds
+    h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation', 'generation_options': {
+        'search_minutes': 8, 'stop_without_improvement_seconds': 0}}, revision=w['revision'])
+    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 1000})
+    stream = Stream(page, cp_server, w['id'])
+    stream.extra = {'search_control': {'minutes': 8, 'stop': False}}
+    try:
+        open_rota(page, w['id'])
+        panel = page.locator('#auto-panel')
+        line = panel.locator('.rl-done').first
+        expect(panel.locator('.auto-stage')).to_contain_text('2/5 Preparing')
+        expect(line).to_contain_text(re.compile(r'^Run of .* · keeps existing assignments · .* · after 8 minChange$'))
+        shot(page, 'run-settings-running-1440')
+        stream.on = False
+        process_one(h.app.state.engine)
+        expect(panel.get_by_role('region', name='Review')).to_be_visible(timeout=20000)
+        expect(line).to_contain_text(re.compile(r' · kept existing assignments · .* · after 8 minChange$'))
+        expect(line).not_to_contain_text('without improvement')
+        # Changing the setup for a next run starts from the form, as before.
+        line.get_by_role('button', name='Change', exact=True).click()
+        expect(panel.get_by_label('Search time', exact=True)).to_have_value(f'{defaults.search_minutes} min')
+        panel.get_by_role('button', name='Back to the result', exact=True).click()
+        panel.get_by_role('button', name='Review latest result', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Auto-schedule results')
+        dialog.locator('details.auto-run-details > summary').click()
+        expect(dialog.locator('.run-phases')).to_have_text(re.compile(r'^Preparing .* · Searching .* · Final checks '))
+        shot(page, 'run-settings-details-1440')
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
         context.close()

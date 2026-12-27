@@ -109,8 +109,8 @@ def test_give_a_role_offers_only_new_roles_and_its_message_undoes_it(browser, li
         dialog = page.get_by_role('dialog', name='Give a role to ' + target['display_name'])
         # The role they hold already (Staff) is not offered again; the form has no preamble.
         options = dialog.get_by_label('Role', exact=True).locator('option')
-        expect(options.filter(has_text=re.compile('^Staff$'))).to_have_count(0)
         expect(options.filter(has_text='Credentialer')).to_have_count(1)
+        expect(options.filter(has_text=re.compile('^Staff$'))).to_have_count(0)
         expect(dialog.locator('.dialog-head p')).to_have_count(0)
         dialog.get_by_label('Role', exact=True).select_option('credentialer')
         dialog.get_by_label('Reason', exact=True).fill('Fictional credential cover')
@@ -146,6 +146,7 @@ def test_link_a_sign_in_to_a_person_and_its_message_undoes_it(browser, live_serv
         page.get_by_role('menuitem', name='Link to a person', exact=True).click()
         dialog = page.get_by_role('dialog', name='Link a person to ' + name)
         picker = dialog.get_by_label('Their staff profile', exact=True)
+        expect(picker.locator(f'option[value="{person}"]')).to_have_count(1)
         expect(picker.locator(f'option[value="{unranked}"]')).to_have_count(0)
         picker.select_option(person)
         dialog.get_by_label('Reason', exact=True).fill('Fictional invitation without a staff profile')
@@ -197,12 +198,12 @@ def test_access_tabs_share_one_read_until_a_save(browser, live_server, h):
         expect(main).to_have_attribute('data-loaded-tab', 'people')
         for tab, key in [('Role history', 'history'), ('Review routes', 'routes'), ('People & roles', 'people'),
                          ('Role history', 'history')]:
-            tabs.get_by_role('tab', name=tab, exact=True).click()
+            tabs.get_by_role('tab', name=re.compile(f'^{re.escape(tab)}')).click()
             expect(main).to_have_attribute('data-loaded-tab', key)
         expect(main.locator('tbody tr').first).to_be_visible()
         assert len(reads) == 1, reads
         # A save reads it again (the new grant shows).
-        tabs.get_by_role('tab', name='People & roles', exact=True).click()
+        tabs.get_by_role('tab', name=re.compile('^People & roles')).click()
         expect(main).to_have_attribute('data-loaded-tab', 'people')
         target = staff_identity(h)
         page.get_by_role('button', name=f"More actions for {target['display_name']}", exact=True).first.click()
@@ -303,7 +304,7 @@ def test_another_organisations_admin_never_sees_the_last_accounts_access(browser
         for name in a_names:
             expect(main).not_to_contain_text(name)
         for tab, key in [('Role history', 'history'), ('Review routes', 'routes')]:  # bindings and routes too
-            page.get_by_role('tablist', name='Access & approvals').get_by_role('tab', name=tab, exact=True).click()
+            page.get_by_role('tablist', name='Access & approvals').get_by_role('tab', name=re.compile(f'^{re.escape(tab)}')).click()
             expect(main).to_have_attribute('data-loaded-tab', key)
             for name in a_names:
                 expect(main).not_to_contain_text(name)
@@ -345,7 +346,7 @@ def test_access_people_phone_toolbar_tabs_and_saved_view_fit_without_clipping(us
         # All three tabs and the third tab's count badge fit unclipped inside the tab bar and viewport.
         tablist = page.get_by_role('tablist', name='Access & approvals')
         expect(tablist.get_by_role('tab')).to_have_count(3)
-        third_badge = tablist.get_by_role('tab', name='Role history', exact=True).locator('.tab-count')
+        third_badge = tablist.get_by_role('tab', name=re.compile('^Role history')).locator('.tab-count')
         expect(third_badge).to_be_visible()
         tab_metrics = tablist.evaluate("""list => {
             const lr = list.getBoundingClientRect();
@@ -400,7 +401,7 @@ def test_access_phone_tabs_show_scroll_cue_and_reveal_role_history_with_wide_cou
         expect(main).to_have_attribute('data-loaded-tab', 'people')
         tablist = page.get_by_role('tablist', name='Access & approvals')
         expect(tablist.get_by_role('tab')).to_have_count(3)
-        history_tab = tablist.get_by_role('tab', name='Role history', exact=True)
+        history_tab = tablist.get_by_role('tab', name=re.compile('^Role history'))
         expect(history_tab.locator('.tab-count')).to_have_text('250')
         fonts_ready(page)
 
@@ -435,7 +436,7 @@ def test_access_phone_tabs_show_scroll_cue_and_reveal_role_history_with_wide_cou
         # Selecting Role history brings the whole tab and its count badge cleanly inside the strip and viewport.
         navigate(page, 'access/history')
         expect(main).to_have_attribute('data-loaded-tab', 'history')
-        expect(tablist.get_by_role('tab', name='Role history', exact=True)).to_have_attribute('aria-selected', 'true')
+        expect(tablist.get_by_role('tab', name=re.compile('^Role history'))).to_have_attribute('aria-selected', 'true')
         page.wait_for_function("""() => {
             const list = document.querySelector('#main .page-tabs');
             const tab = document.querySelector('#page-tab-history');

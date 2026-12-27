@@ -28,7 +28,7 @@ def residency(h):
     trainee, local, visitor = h.seed["people"][:3]
     for pid, extra in ((trainee, {}), (local, {}), (visitor, {"external": True, "home_programme": "Fictional visiting programme"})):
         h.configure("programme_memberships", {"person_id": pid, "programme_id": p["id"], "starts_on": "2026-07-01", "ends_on": "2027-07-01", **extra},
-                    role="programme_lead")
+                    role="coordinator")
     blocks = [{"rotation_type_id": t["id"], "length": 1, "unit": "months"} for t in types]
     planned = h.command("programme_lead", "rotation.plan", {"cohort_id": cohort["id"], "person_ids": [trainee, local, visitor], "starts_on": "2026-10-01",
                                                             "blocks": blocks, "stagger": True, "reason": REASON})["created"]
@@ -56,7 +56,7 @@ def test_programme_lead_reads_filters_groups_and_decides(browser, live_server, a
         page.keyboard.press("Escape")
         expect(board.locator(".tl-row")).to_have_count(1)
         expect(board.locator(".wk-tag.ext")).to_have_count(1)
-        page.get_by_role("button", name="Filter: External rotators (1 active)").click()
+        page.get_by_role("button", name="Filter: External rotators, 1 active").click()
         page.get_by_role("button", name="Clear all filters").click()
         page.keyboard.press("Escape")
         expect(board.locator(".tl-row")).to_have_count(3)
@@ -72,7 +72,7 @@ def test_programme_lead_reads_filters_groups_and_decides(browser, live_server, a
         # The decided rotation (exact name): the waiting change's own bar ("Change waiting: Clinic, 1 Oct – 31 Oct 2026")
         # also contains these words and shows before the approval is saved.
         expect(board.locator(f'[data-row="{trainee}"]').get_by_role("button", name="Clinic, 1 Oct – 31 Oct 2026", exact=True)).to_be_visible()
-        expect(board.get_by_role("button", name=re.compile("^Change waiting: "))).to_have_count(0)
+        expect(board.get_by_role("button", name=re.compile("Change waiting: "))).to_have_count(0)
         changed = next(r for r in h.get("programme_lead", "/api/catalogues")["rotations"] if r["id"] == first["id"])
         assert changed["rotation_type_id"] == types[2]["id"]
         page.reload()
@@ -331,7 +331,7 @@ def test_changes_waiting_is_its_own_layer_with_rotations_hidden(browser, live_se
         page.emulate_media(color_scheme=scheme)
         navigate(page, "programmes/board")
         board = page.get_by_role("region", name="Rotation timeline")
-        proposed = board.get_by_role("button", name=re.compile("^Change waiting: Clinic"))
+        proposed = board.get_by_role("button", name=re.compile("^Proposed: Change waiting: Clinic"))
         expect(proposed).to_be_visible()
         page.get_by_role("button", name=re.compile("^View settings")).click()
         layers = page.locator(".dt-pop").get_by_role("group", name="Layers")
@@ -352,7 +352,7 @@ def test_every_plan_entry_says_a_cohort_is_missing_and_creates_one(browser, live
     lead_of(h, p)
     trainee = h.seed["people"][0]
     h.configure("programme_memberships", {"person_id": trainee, "programme_id": p["id"], "starts_on": "2026-07-01", "ends_on": "2027-07-01"},
-                role="programme_lead")
+                role="coordinator")
     context, page = sign_in(browser, live_server, "programme_lead", {"width": 1440, "height": 900})
     try:
         navigate(page, "programmes/board")

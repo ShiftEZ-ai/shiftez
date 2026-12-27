@@ -1,5 +1,5 @@
-"""Start-up and reconnect waits (DESIGN.md › Loading): the start-up screen centres the configured emblem and the app's
-name on both axes on every viewport and theme, breathes calmly (still under reduced motion), and a module that never
+"""Start-up and reconnect waits (DESIGN.md › Loading): the start-up screen centres the logo and the app's name across every
+viewport and theme, where the sign-in card then draws them, breathes calmly (still under reduced motion), and a module that never
 answers shows only its moving line, then one quiet "Still loading · 0:15" under it after 15 s (no Retry while it may still
 answer), then "Didn’t load in 1:00. Retry" (F-L1, DL-045). A live update that changes roles
 never closes an open form or any other dialog, and the restart after it says why (F-L2)."""
@@ -8,17 +8,19 @@ import re
 from urllib.parse import urlsplit
 import pytest
 from playwright.sync_api import expect
+from packages.contracts.schemas import BRANDING_DEFAULTS
 from .test_browser import (  # noqa: F401
-    browser, live_server, sign_in, navigate, bundle_file, route_fetch, reconnect, holding, wait_held,
+    browser, live_server, sign_in, navigate, bundle_file, route_fetch, reconnect, holding, wait_held, new_context,
+    fill_sign_in, wait_until,
 )
 
 pytestmark = pytest.mark.browser
 
-# Centre of the emblem, of the name and of the whole column against the viewport's centre.
+# Centre of the logo, of the name and of the line against the viewport's centre; the logo's top edge.
 GEOMETRY = """() => {const r=n=>n.getBoundingClientRect(),main=document.querySelector('#main.boot');
-  const e=r(main.querySelector('.boot-emblem')),h=r(main.querySelector('h1')),l=r(main.querySelector('.sk-boot'));
+  const e=r(main.querySelector('.brand-logo')),h=r(main.querySelector('h1')),l=r(main.querySelector('.sk-boot'));
   return {emblem:e.left+e.width/2-innerWidth/2,name:h.left+h.width/2-innerWidth/2,line:l.left+l.width/2-innerWidth/2,
-    column:(e.top+l.bottom)/2-innerHeight/2,emblemWidth:main.querySelector('.boot-emblem').offsetWidth,scrolls:document.documentElement.scrollWidth>innerWidth};}"""
+    top:main.querySelector('.brand-logo').offsetTop,emblemWidth:main.querySelector('.brand-logo').offsetWidth,scrolls:document.documentElement.scrollWidth>innerWidth};}"""
 
 NAME_TOP = "() => document.querySelector('#main.boot h1').getBoundingClientRect().top"
 
@@ -30,19 +32,19 @@ def test_start_up_screen_is_centred_and_recovers_a_module_that_never_answers(bro
     held, hold = [], [True]
     # Held, not aborted (an abort is a failed load, the other screen). Retry's reload drops the held request; unrouting
     # instead would release it (Chromium continues paused requests) and the app would start under the click.
-    page.route(bundle_file('app.js'), lambda route: held.append(route) if hold[0] else route.continue_())
+    page.route(bundle_file('start.js'), lambda route: held.append(route) if hold[0] else route.continue_())
     try:
         page.clock.install()
         page.goto(live_server, wait_until='commit')
         boot = page.locator('#main.boot')
-        expect(boot.get_by_role('heading', level=1)).to_have_text('Rota')
-        # It fades in after 300 ms (CSS, real time): wait for it, then measure.
-        page.wait_for_function("() => getComputedStyle(document.querySelector('#main.boot')).opacity === '1'")
+        expect(boot.get_by_role('heading', level=1)).to_have_text(BRANDING_DEFAULTS['app_name'])  # the configured name, before the app runs
+        # The words follow the logo after 300 ms (real time): wait for them, then measure.
+        page.wait_for_function("() => getComputedStyle(document.querySelector('#main.boot h1')).opacity === '1'")
         g = page.evaluate(GEOMETRY)
-        assert all(abs(g[k]) <= 1 for k in ('emblem', 'name', 'line', 'column')), g
+        assert all(abs(g[k]) <= 1 for k in ('emblem', 'name', 'line')), g
         assert g['emblemWidth'] == 72 and not g['scrolls'], g
         # The emblem breathes while it waits.
-        assert page.evaluate("getComputedStyle(document.querySelector('.boot-emblem')).animationName") == 'boot-breathe'
+        assert page.evaluate("getComputedStyle(document.querySelector('.brand-logo')).animationName") == 'boot-breathe'
         name_top = page.evaluate(NAME_TOP)
         page.clock.run_for(3000)
         expect(boot.locator('.sk-slow')).to_have_count(0)  # the moving line alone (owner, 8 Nov 2026)
@@ -59,6 +61,60 @@ def test_start_up_screen_is_centred_and_recovers_a_module_that_never_answers(bro
         hold[0] = False
         retry.click()
         expect(page.get_by_label('Username or email', exact=True)).to_be_visible()
+        # The same logo, where start-up drew it: nothing jumps.
+        logo = page.locator('.login-form .brand-logo')
+        expect(logo).to_be_visible()
+        assert abs(logo.evaluate('n => n.getBoundingClientRect().top') - g['top']) <= 1
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('signs_in', [False, True])
+def test_the_app_that_never_answers_ends_its_wait_with_a_retry(browser, live_server, signs_in):
+    """The page's first module (start.js) answers and the app's own (app.js) does not: somebody signed in waits on the
+    start-up screen, somebody signing in on the form. Both waits end in the words and the Retry of any read."""
+    context, page = (new_context(browser), None) if signs_in else sign_in(browser, live_server, 'coordinator')
+    page = page or context.new_page()
+    held, hold = [], [True]
+    page.route(bundle_file('app.js'), lambda route: held.append(route) if hold[0] else route.continue_())
+    try:
+        page.clock.install()
+        page.goto(live_server, wait_until='commit')
+        if signs_in:
+            fill_sign_in(page, 'coordinator')
+            expect(page.get_by_role('button', name='Signing in…')).to_be_visible()
+        else:
+            wait_until(page, lambda: bool(held), 'the app asked for')
+            page.clock.run_for(16000)
+            # The clock runs on from here, so a slow machine is past 0:19 when it looks.
+            expect(page.locator('#main.boot .sk-slow')).to_have_text(re.compile(r'^Still loading · 0:[1-5]\d$'))
+        page.clock.run_for(61000)
+        expect(page.locator('#main')).to_contain_text('Didn’t load in 1:00.')
+        expect(page.get_by_text('Still loading')).to_have_count(0)
+        retry = page.get_by_role('button', name='Retry', exact=True)
+        if signs_in:
+            expect(retry).to_be_focused()
+        hold[0] = False
+        retry.click()
+        expect(page.get_by_role('button', name=re.compile(r'^Account menu, '))).to_be_visible()
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('lost', ['**/api/me*', '**/auth/config*'])
+def test_a_lost_first_read_and_an_app_that_never_answers_end_in_a_reload(browser, live_server, lost):
+    """Signed out, start.js reads the account and the ways to sign in itself. What it then needs the app for ends too."""
+    context = new_context(browser)
+    page = context.new_page()
+    held = []
+    page.route(lost, lambda route: route.abort())
+    page.route(bundle_file('app.js'), lambda route: held.append(route))
+    try:
+        page.clock.install()
+        page.goto(live_server, wait_until='commit')
+        wait_until(page, lambda: held or page.clock.run_for(1000), 'the app asked for')
+        page.clock.run_for(61000)
+        expect(page.locator('#main.boot-failed').get_by_role('button', name='Reload', exact=True)).to_be_focused()
     finally:
         context.close()
 
@@ -66,12 +122,12 @@ def test_start_up_screen_is_centred_and_recovers_a_module_that_never_answers(bro
 def test_reduced_motion_keeps_the_start_up_screen_still(browser, live_server):
     context = browser.new_context(viewport={'width': 390, 'height': 844}, reduced_motion='reduce')
     page = context.new_page()
-    page.route(bundle_file('app.js'), lambda route: None)  # never answers
+    page.route(bundle_file('start.js'), lambda route: None)  # never answers
     try:
         page.goto(live_server, wait_until='commit')
-        emblem = page.locator('#main.boot .boot-emblem')
+        emblem = page.locator('#main.boot .brand-logo')
         expect(emblem).to_be_visible()
-        assert page.evaluate("getComputedStyle(document.querySelector('.boot-emblem')).animationName") == 'none'
+        assert page.evaluate("getComputedStyle(document.querySelector('.brand-logo')).animationName") == 'none'
         # The line stands still as a full accent bar: the wait is still shown, without movement.
         bar = page.evaluate("(() => {const s=getComputedStyle(document.querySelector('.sk-boot .sk'),'::after');"
                             "return [s.animationName, s.left, s.width];})()")
@@ -150,5 +206,17 @@ def test_a_role_change_waits_for_any_dialog_then_says_why(browser, live_server, 
         expect(page.get_by_role('status').filter(has_text='Your access changed.')).to_be_visible()
         expect(dialog).to_have_count(0)
         assert len(reads) == 1, reads
+    finally:
+        context.close()
+
+
+def test_the_badge_of_the_installed_app_goes_when_the_page_opens_signed_out(browser, live_server):
+    context = new_context(browser)
+    page = context.new_page()
+    try:
+        page.add_init_script('navigator.clearAppBadge=async()=>{window.cleared=(window.cleared||0)+1;}')
+        page.goto(live_server)
+        expect(page.get_by_label('Username or email', exact=True)).to_be_visible()
+        assert page.evaluate('window.cleared') == 1
     finally:
         context.close()

@@ -299,7 +299,9 @@ def test_no_qualified_supervisor_cannot_assign_or_bypass(browser, live_server, h
         panel, result = open_manual_place(page, case['workspace'], case['shift'])
         row = next(r for r in result['candidates'] if r['person_id'] == case['trainee'])
         card = trainee_card(page, panel, row)
-        expect(card).to_contain_text(re.compile('supervis', re.I))
+        # The reason stands once, in the heading above the people it is about (#4645).
+        expect(page.locator('.wk-panel .wk-blocked-group').filter(has=page.get_by_text(row['display_name'], exact=True))
+               ).to_contain_text(re.compile('supervis', re.I))
         expect(card.get_by_role('button', name=re.compile('Assign|Break rule', re.I))).to_have_count(0)
         assert h.detail(case['workspace']) == case['before']
         shot(page, 'manual-no-supervisor-1440-dark', full_page=False)

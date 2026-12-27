@@ -104,6 +104,27 @@ def test_armed_confirm_on_a_phone_tap_arms_tap_again_acts_tap_elsewhere_disarms(
         context.close()
 
 
+def test_a_question_passes_to_the_same_action_drawn_again_and_to_no_other(browser, live_server, h):
+    """A page built beside the one on screen replaces it: the button with the same key asks on; another run's, a closed
+    one, or one drawn while the first is still there stays as it is."""
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    try:
+        assert page.evaluate("""async () => {
+            const {armed, button, passArmed} = await importBundle('dom.js'), host = document.createElement('div'), out = [];
+            document.querySelector('#main').append(host);
+            const make = (key, off) => armed(button('Cancel', () => out.push('acted'), '', off ? {disabled: true} : {}), 'Sure?', undefined, key);
+            for (const [key, off] of [['run:2'], ['run:1', true], ['run:1']]) {
+                const old = make('run:1'); host.replaceChildren(old); old.click();
+                const next = make(key, off), before = next.textContent;
+                host.replaceChildren(next); passArmed();
+                out.push([before, next.textContent]);
+                document.body.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));  // a press elsewhere ends any question
+            }
+            host.remove(); return out;}""") == [['Cancel', 'Cancel'], ['Cancel', 'Cancel'], ['Cancel', 'Sure?']]
+    finally:
+        context.close()
+
+
 def test_an_irreversible_action_asks_twice_with_no_time_limit(browser, live_server, h):
     """Stop sharing a calendar link cannot be undone (the link dies; a new one is a different link): it asks twice."""
     person = h.get('staff', '/api/me')['person_id']

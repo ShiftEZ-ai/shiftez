@@ -1,9 +1,14 @@
 """Choose the tests a CI run needs and plan its shards. Standard library only, so planning needs no installation.
 
 Push, nightly and manual runs always get every test file. A pull request gets the invariant tests, the test files it
-changes, and then the browser and Python tests closest to its changed code until its workers are full. A change to a
-web file that much of the client depends on gets every browser test. The full-ci label, or a change to one of
-FULL_CI_PATHS, gives a pull request every test file. main runs everything after merge.
+changes, the client tests that name a changed client module, and then the browser and Python tests closest to its
+changed code until its workers are full. A change to a web file that much of the client depends on gets every browser
+test. The full-ci label, or a change to one of FULL_CI_PATHS, gives a pull request every test file, except that a
+backend-only critical change (outside FULL_CI_EXTRA_PATHS, with populated test history and no frontend, contract,
+workflow, script, infra or test-infra changes) keeps every Python test while narrowing browser tests to browser
+invariants, directly changed browser tests, and statically or history-proven affected browser tests (falling back to
+every browser test when history cannot prove them). A draft gets neither, and at most DRAFT_WORKERS shards, until it is
+marked ready. main runs everything after merge.
 """
 import argparse
 import ast
@@ -40,11 +45,16 @@ PRODUCT = ("apps/", "packages/", "migrations/")
 WEB = "apps/web/"
 WEB_WORKERS = 32  # Default of CI_PR_WEB_MAX_WORKERS.
 WEB_SOURCE, WEB_PUBLIC = f"{WEB}src/", f"{WEB}public/"
+WEB_APP = f"{WEB_SOURCE}app.ts"  # The page's script opens it with an import().
 # A changed web file that at least this share of the client depends on runs every browser test, on up to this many
 # workers. Defaults of CI_PR_WEB_BLAST_THRESHOLD and CI_PR_FULL_WEB_WORKERS.
 WEB_BLAST_THRESHOLD, FULL_WEB_WORKERS = 0.25, 60
 # A static import or re-export of a client module, types included. The sources can hold several on one line.
 WEB_IMPORT = re.compile(r"(?:^|;)[ \t]*(?:import|export)\b(?:[^'\"`;=()]*?\bfrom)?\s*(['\"])(\.[^'\"\n]*)\.js\1", re.M)
+# A client test runs the compiled modules in Node, outside Python's own file reads, so only its text says which it uses.
+CLIENT_TEST = "test_client_"
+MODULE_NAME = re.compile(r"([\w-]*\w)\.[jt]s\b")
+COMPUTED_NAME, QUOTED_NAME = re.compile(r"\}\.[jt]s\b"), re.compile(r"[\"'](\w+)[\"']")  # f"{name}.js" for name in ("api", "dom")
 # The closest browser and Python tests always get these shares. The required tests of a large change can use the whole
 # budget, and such a change needs its closest tests most. CI_PR_BROWSER_FLOOR replaces the first.
 BROWSER_FLOOR, DIRECT_SHARE = 1 / 16, 1 / 4
@@ -80,8 +90,23 @@ FULL_CI_EXTRA_PATHS = (
     "apps/api/services/rule_numbers.py",
 )
 FULL_CI_PATHS = CRITICAL_PATHS + FULL_CI_EXTRA_PATHS
+# Backend-only critical changes outside FULL_CI_EXTRA_PATHS may narrow browser tests when history proves affected
+# browser tests and no non-backend path is touched. API modules that serve or read web assets always keep full browser.
+BACKEND_ONLY_SOURCE_PREFIXES = ("packages/domain/", "apps/api/", "migrations/")
+BACKEND_WEB_ASSET_PATHS = (
+    "apps/api/main.py",
+    "apps/api/read_io.py",
+    "apps/api/services/branding.py",
+    "apps/api/services/pwa.py",
+)
+# The verifier starts a separate worker process, so Python import tracing cannot record its backend use.
+ALWAYS_BROWSER_INVARIANTS = frozenset({"tests/test_browser_verify_journeys.py"})
 # Defaults of CI_MAIN_MAX_WORKERS and CI_MAIN_TARGET_SHARD_SECONDS, which size such a pull request.
 FULL_WORKERS, FULL_TARGET_SECONDS = 120, 90.0
+# The same for any other pull request: CI_PR_MAX_WORKERS and CI_PR_TARGET_SHARD_SECONDS.
+PR_WORKERS, PR_TARGET_SECONDS = 16, 60.0
+DRAFT_WORKERS = 16  # The most shards of a draft pull request, whatever it changes. Lower limits still apply.
+MIN_TARGET_SECONDS = 1  # Far less, such as 1e-320, would ask for endless shards.
 MAX_TARGET_SECONDS = 20 * 60  # A longer shard could reach its 30-minute job limit.
 MIN_FULL_WORKERS = 60  # With fewer, a full run's shards could reach their 30-minute job limit.
 MIN_ORG_WORKERS = 16  # The same for every browser test, whatever CI_ORG_CONCURRENCY says: more shards only queue.
@@ -177,7 +202,7 @@ def web_structure(root):
     def source(url):
         return f"{WEB_SOURCE}{url.removeprefix('/assets/').removesuffix('.js')}.ts"
 
-    shell = set()
+    shell = {WEB_APP} & modules.keys()
     for page in sorted((root / WEB_PUBLIC).glob("*.html")):
         assets = PageAssets(page.read_text(encoding="utf-8"))
         boot = {source(url) for url in assets.scripts}
@@ -227,6 +252,7 @@ class Repository:
                      for top in CODE for path in sorted((root / top).rglob("*.py")) if "node_modules" not in path.parts}
         self.tests = [path for path in self.text if path.startswith("tests/") and Path(path).name.startswith("test_")]
         self.modules = {self.module(path): path for path in [*removed, *self.text]}
+        self.web_modules = {path.stem for path in (root / WEB_SOURCE).rglob("*.ts")}
         self.imports = {path: self.resolve(path) for path in self.text}
         self.importers = defaultdict(set)
         for path, targets in self.imports.items():
@@ -302,6 +328,32 @@ class Repository:
             required = Path(path).name.startswith("test_web_") or uses(WEB_REQUIRED)
             return need("postgres", POSTGRES), required or need("web", WEB_POSSIBLE)
         return answer
+
+
+def client_tests(changed, repository):
+    """The client tests a change to apps/web/src/ always runs: those that name a changed module, and those that name none.
+
+    Only a test's own text counts, and that of helper modules it imports. A module that a named module imports does not,
+    nor does another test file: most client tests share a few of those, so nearly every change would run them all."""
+    stems = {Path(path).stem for path in changed if path.startswith(WEB_SOURCE)}
+    if not stems:
+        return set()
+    known = repository.web_modules | stems  # A deleted module is no longer in the checkout. "Node.js" never was.
+    found = set()
+    for test in repository.tests:
+        if not Path(test).name.startswith(CLIENT_TEST):
+            continue
+        helpers = {path for path in repository.imports[test] if path.startswith("tests/") and path != CONFTEST
+                   and not Path(path).name.startswith("test_")}
+        named = set()
+        for text in (repository.text[path] for path in {test, *helpers}):
+            named.update(MODULE_NAME.findall(text))
+            if COMPUTED_NAME.search(text):
+                named.update(QUOTED_NAME.findall(text))
+        named &= known
+        if not named or named & stems or Path(test).stem.removeprefix(CLIENT_TEST) in stems:
+            found.add(test)
+    return found
 
 
 def relevance(tests, sources, edited, repository, users, cost):
@@ -392,6 +444,9 @@ def select(changed, repository, history, budget, edited="", python_budget=None, 
                 for name in names:
                     if f"tests/test_{name}.py" in repository.text:
                         chosen.setdefault(f"tests/test_{name}.py", "unit")
+    # Whatever the budget, and last: they must neither be left out nor push out a test chosen above. plan_shards() gives
+    # them their share of the workers.
+    chosen.update(dict.fromkeys(client_tests(changed, repository), "full"))
     skipped = sum(test not in chosen for test in rank)
     print(f"{len(chosen)} test files for {len(changed)} changed files; {skipped} distant matches left to main")
     return chosen
@@ -452,9 +507,84 @@ def full_ci():
     return os.environ.get("EVENT_NAME") == "pull_request" and os.environ.get("FULL_CI") == "true"
 
 
+def draft_pull_request():
+    """Whether this is a draft, which never runs every test. Marking it ready starts a new run without this limit."""
+    return os.environ.get("EVENT_NAME") == "pull_request" and os.environ.get("PR_DRAFT") == "true"
+
+
 def full_ci_escalation(changed):
     """The changed paths, sorted, that make a pull request run every test file without the full-ci label."""
     return names_on(FULL_CI_PATHS, changed)
+
+
+def is_backend_only_source(path):
+    """Whether a changed path is pure backend source eligible for backend-only critical browser scoping."""
+    if ".." in Path(path).parts or path in BACKEND_WEB_ASSET_PATHS or names_on(FULL_CI_EXTRA_PATHS, [path]):
+        return False
+    return path.startswith(BACKEND_ONLY_SOURCE_PREFIXES) and (path.startswith("migrations/") or path.endswith(".py"))
+
+
+def is_backend_only_companion(path):
+    """Non-source paths (non-browser Python tests/helpers, non-infra docs) allowed beside backend-only sources."""
+    if ".." in Path(path).parts:
+        return False
+    if path.startswith("tests/") and path.endswith(".py"):
+        name = Path(path).name
+        return (path != CONFTEST
+                and not is_browser(path)
+                and not name.startswith(("browser_", CLIENT_TEST, "cross_browser_", "ui_coverage_")))
+    return path.endswith(".md") and not path.startswith((".github/", WEB, "packages/contracts/", "infra/"))
+
+
+def is_backend_only_critical_escalation(changed, escalated=None):
+    """Whether an escalated pull request touches strictly backend-only critical paths (and safe companions).
+
+    Any change to FULL_CI_EXTRA_PATHS, contracts, web/client assets, workflows, scripts, infra, dependencies, or
+    test infrastructure returns False so the full browser suite runs.
+    """
+    escalated = full_ci_escalation(changed) if escalated is None else escalated
+    if not escalated or names_on(FULL_CI_EXTRA_PATHS, changed):
+        return False
+    if not all(is_backend_only_source(path) for path in escalated):
+        return False
+    return all(is_backend_only_source(path) or is_backend_only_companion(path) for path in changed)
+
+
+def select_backend_critical_browser_tests(changed, repository, history):
+    """Return (selected_browser_set, None) when history proves affected browser tests, else (None, fallback_reason).
+
+    Always retains every browser invariant (regardless of its guards), every directly changed browser test, every
+    browser test directly importing a changed file, and every browser test recorded as using a changed file in
+    history["sources"]. Fails safe whenever history has no recorded sources, no recorded browser dependencies, or no
+    recorded dependencies for any changed backend source file.
+    """
+    all_browser = {path for path in repository.tests if is_browser(path)}
+    backend_sources = [path for path in changed if is_backend_only_source(path)]
+    sources = history.get("sources") or {}
+    if not sources:
+        return None, "test history has no recorded source dependencies"
+    recorded_browser = {test for tests in sources.values() for test in tests if test in all_browser}
+    if not recorded_browser:
+        return None, "test history has no recorded browser test dependencies"
+    missing = sorted({
+        path for path in backend_sources
+        if not any(test in all_browser for test in sources.get(path, ()))
+    })
+    if missing:
+        shown = ", ".join(missing[:3]) + (f" and {len(missing) - 3} more" if len(missing) > 3 else "")
+        return None, f"test history has no recorded dependencies for {shown}"
+
+    invariant_browser = ({path for path in all_browser if invariant_guards(repository.text[path]) is not None}
+                         | ALWAYS_BROWSER_INVARIANTS & all_browser)
+    changed_set = set(changed)
+    changed_browser = changed_set & all_browser
+    static_browser = {path for path in all_browser if repository.imports[path] & changed_set}
+    history_browser = {
+        test for path in changed
+        for test in sources.get(path, ())
+        if test in all_browser
+    }
+    return invariant_browser | changed_browser | static_browser | history_browser | (all_browser - set(history.get("files", ()))), None
 
 
 def worker_limit(full_pr=False, most=None):
@@ -462,9 +592,11 @@ def worker_limit(full_pr=False, most=None):
 
     A pull request that runs every test file gets no token, so it cannot ask which runners are free. It takes the
     organisation's limit less CI_PR_BUFFER, and never more than most."""
-    fixed = min(int(most or os.environ.get("CI_MAX_WORKERS") or 16), MATRIX_LIMIT)
+    full = full_pr or os.environ.get("EVENT_NAME") in FULL_RUNS
+    # A limit above MATRIX_LIMIT is only lowered to it.
+    fixed = min(most or setting("CI_MAX_WORKERS", FULL_WORKERS if full else PR_WORKERS, int, 1, 10_000), MATRIX_LIMIT)
     total = (os.environ.get("CI_ORG_CONCURRENCY") or "").strip()
-    if not total or not (full_pr or os.environ.get("EVENT_NAME") in FULL_RUNS):
+    if not total or not full:
         return fixed
     try:
         total, buffer = int(total), int(os.environ.get("CI_PR_BUFFER") or 16)
@@ -549,7 +681,8 @@ def main():
         for branch in dict.fromkeys(filter(None, options.prepare_base)):
             print(f"origin/{branch} merge base: {prepare_base(branch)}")
         return
-    labelled = options.changed is None and full_ci()
+    draft = options.changed is None and draft_pull_request()
+    labelled = options.changed is None and full_ci() and not draft
     changed = options.changed
     # Without a comparison, every line of the given files counts as changed.
     edited = "\n".join((ROOT / path).read_text(encoding="utf-8") for path in changed or ()
@@ -561,16 +694,18 @@ def main():
         changed = list(filter(None, git("-c", "core.quotepath=false", "diff", "--name-only",
                                         "--no-renames", "-z", base, "HEAD").split("\0")))
         edited = changed_lines(base)
-    escalated = full_ci_escalation(changed or ())
+    escalated = [] if draft else full_ci_escalation(changed or ())
     if escalated:  # ci.yml sized this run as an ordinary pull request, before anyone knew what it changes.
         fixed = worker_limit(full_pr=True, most=setting("CI_MAIN_MAX_WORKERS", FULL_WORKERS, int, 1, MATRIX_LIMIT))
-        target = setting("CI_MAIN_TARGET_SHARD_SECONDS", FULL_TARGET_SECONDS, float, 0, MAX_TARGET_SECONDS, above_low=True)
+        target = setting("CI_MAIN_TARGET_SHARD_SECONDS", FULL_TARGET_SECONDS, float, MIN_TARGET_SECONDS, MAX_TARGET_SECONDS)
     else:
         fixed = worker_limit(labelled)
-        target = float(os.environ.get("CI_TARGET_SHARD_SECONDS") or 60)
+        full = labelled or os.environ.get("EVENT_NAME") in FULL_RUNS
+        target = setting("CI_TARGET_SHARD_SECONDS", FULL_TARGET_SECONDS if full else PR_TARGET_SECONDS, float,
+                         MIN_TARGET_SECONDS, MAX_TARGET_SECONDS)
+    if draft:
+        fixed = min(fixed, DRAFT_WORKERS)
     cores = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 4
-    if fixed < 1 or target <= 0:
-        raise SystemExit("The most workers and the target seconds of a shard must be positive")
     # The target covers the whole pytest step, so shards are packed with what is left of it after start-up. The choice
     # of tests keeps the whole target: start-up must not cost a pull request any coverage.
     packed = max(target - STARTUP_SECONDS, target / 4)
@@ -579,16 +714,29 @@ def main():
     history = ci_test_history.load(ci_test_history.SEED, options.history)
     web = changes_web(selected or ())
     workers = setting("CI_PR_WEB_MAX_WORKERS", WEB_WORKERS, int, 1, MATRIX_LIMIT) if web else fixed
+    if draft:
+        workers = min(workers, fixed)
+    backend_only_escalation = bool(escalated) and is_backend_only_critical_escalation(changed, escalated)
+    selected_browser = None
+    browser_fallback_reason = None
     blast = []
     if selected is None:
-        repository = Repository()
-        selection = dict.fromkeys(repository.tests, "full")
+        repository = Repository(removed=[path for path in changed if path.endswith(".py")]) if changed else Repository()
+        if backend_only_escalation:
+            selected_browser, browser_fallback_reason = select_backend_critical_browser_tests(changed, repository, history)
+        if selected_browser is not None:
+            selection = dict.fromkeys(
+                [path for path in repository.tests if not is_browser(path)] + sorted(selected_browser),
+                "full",
+            )
+        else:
+            selection = dict.fromkeys(repository.tests, "full")
     else:
         repository = Repository(removed=[path for path in changed if path.endswith(".py")])
         selection = select(changed, repository, history, budget=workers * target * cores, edited=edited,
                            python_budget=fixed * target * cores,
                            browser_floor=setting("CI_PR_BROWSER_FLOOR", BROWSER_FLOOR, float, 0, 0.5))
-    if web:
+    if web and not draft:
         threshold = setting("CI_PR_WEB_BLAST_THRESHOLD", WEB_BLAST_THRESHOLD, float, 0, 1, above_low=True)
         full_web_workers = setting("CI_PR_FULL_WEB_WORKERS", FULL_WEB_WORKERS, int, 1, MATRIX_LIMIT)
         blast = web_blast_radius(changed, repository, history, threshold)
@@ -598,13 +746,43 @@ def main():
     plan = plan_shards(selection, history, repository.needs(history), max_workers=workers, target=packed, cores=cores)
     if selected is not None:  # Shards narrow their marker audit to these paths, which a full run must not.
         plan["changed"] = changed
+    if draft:
+        note = (f"Draft pull request: capped at fast selective CI (<= {DRAFT_WORKERS} shards), here "
+                f"{len(plan['tests'])} Python and {len(plan['browser'])} browser shards. "
+                "Marking it ready for review starts a new run, with full CI when the change needs it.")
+        print(note)
+        write_summary("Draft pull request", note)
     if escalated:
         shown = ", ".join(escalated[:5]) + (f" and {len(escalated) - 5} more" if len(escalated) > 5 else "")
-        note = (f"Automatic full run, because this pull request changes {shown}: {len(selection)} test files across "
-                f"{len(plan['tests'])} Python and {len(plan['browser'])} browser shards.")
-        plan["full_ci_escalation"] = {"triggered": True, "files": escalated, "note": note}
-        print(note)
-        write_summary("Automatic full run", note)
+        if selected_browser is not None:
+            python_count = sum(not is_browser(path) for path in selection)
+            total_browser = sum(is_browser(path) for path in repository.tests)
+            note = (f"Automatic backend-only critical run, because this pull request changes {shown}: "
+                    f"all {python_count} Python test files across {len(plan['tests'])} shards, and "
+                    f"{len(selected_browser)}/{total_browser} invariant, changed, and affected browser test files "
+                    f"across {len(plan['browser'])} shards.")
+            plan["full_ci_escalation"] = {
+                "triggered": True,
+                "scope": "backend_only",
+                "files": escalated,
+                "browser_tests": len(selected_browser),
+                "total_browser_tests": total_browser,
+                "browser_shards": len(plan["browser"]),
+                "note": note,
+            }
+            print(note)
+            write_summary("Automatic backend-only critical run", note)
+        else:
+            fallback = f" (full browser fallback: {browser_fallback_reason})" if browser_fallback_reason else ""
+            note = (f"Automatic full run, because this pull request changes {shown}{fallback}: "
+                    f"{len(selection)} test files across {len(plan['tests'])} Python and "
+                    f"{len(plan['browser'])} browser shards.")
+            escalation = {"triggered": True, "scope": "full", "files": escalated, "note": note}
+            if browser_fallback_reason:
+                escalation["browser_fallback_reason"] = browser_fallback_reason
+            plan["full_ci_escalation"] = escalation
+            print(note)
+            write_summary("Automatic full run", note)
     if blast:
         browser_count = sum(is_browser(path) for path in selection)
         details = ", ".join(f"{path} ({reach:.0%})" for path, reach in blast)
@@ -622,12 +800,15 @@ def main():
         write_summary("Web blast-radius escalation", note)
     options.plan.write_text(json.dumps(plan), encoding="utf-8")
     buckets = ("tests", "browser")
+    total_browser_files = sum(is_browser(path) for path in repository.tests)
     for bucket in buckets:
         shards = plan[bucket]
         loads = [shard["full_seconds"] + shard["unit_seconds"] for shard in shards]
         print(f"{bucket}: {len(shards)} shards, {sum(loads):.0f}s of tests, "
               f"{min(loads, default=0):.0f}-{max(loads, default=0):.0f}s each")
-        if selected is not None:
+        if selected is not None or (
+            selected_browser is not None and bucket == "browser" and len(selected_browser) < total_browser_files
+        ):
             for path, depth in sorted(selection.items()):
                 if is_browser(path) == (bucket == "browser"):
                     print(f"  {path} ({depth})")

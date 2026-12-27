@@ -12,7 +12,7 @@ from apps.api.db import transaction
 from apps.api.services import contacts
 from packages.contracts.schemas import ROLE_LABELS
 from .governance_support import identity, second_department
-from .test_browser import open_add_session, browser, live_server, sign_in, navigate, new_draft, save_dialog  # noqa: F401
+from .test_browser import keyboard_focus, open_add_session, browser, live_server, sign_in, navigate, new_draft, save_dialog  # noqa: F401
 from .test_browser_configuration_shell import expect_coordinator_sections
 from .test_browser_people_merged import row as person_row
 from .test_browser_w3_setup_today import finish_required_steps, empty_department, waiting_rule
@@ -48,6 +48,14 @@ def test_data_health_stays_first_and_set_hours_opens_the_clinics_without_hours(b
         rows = page.locator('.config-pane[data-kind=services] .dt-body tbody tr')
         expect(rows).to_have_count(1)  # only the clinic without opening hours
         expect(rows.filter(has_text=clinic['name']).filter(has_text='Not set')).to_have_count(1)
+        # The guide's filter was for that visit: from the menu, also after a reload, the list is whole again.
+        everyone = len([s for s in h.get('admin', '/api/catalogues')['services'] if s.get('active') is not False])
+        assert everyone > 1
+        navigate(page, 'configuration/locations')
+        navigate(page, 'configuration/services')
+        expect(rows).to_have_count(everyone)
+        page.reload()
+        expect(rows).to_have_count(everyone)
     finally:
         context.close()
 
@@ -130,8 +138,8 @@ def test_empty_recurring_sessions_offer_the_missing_step_not_create(browser, liv
 
 
 def test_new_department_setup_guide_guides_every_prerequisite_without_dead_ends(browser, live_server, h):
-    """Issue 2738: a new department guides Location types -> Locations -> Services -> Duty types -> Ranks -> People
-    without unguided dead ends, and shows missing-prerequisite links only while the prerequisite is missing."""
+    """Issue 2738: a new department guides Opening hours -> Location types -> Locations -> Services -> Ranks -> Duty types
+    -> People, each form after what it chooses from, without unguided dead ends, and shows missing-prerequisite links only while the prerequisite is missing."""
     with transaction(h.app.state.engine, write=True) as db:
         dept = m.Department(organisation_id=h.seed['organisation_id'], name='Synthetic fresh setup department')
         db.add(dept)
@@ -142,13 +150,15 @@ def test_new_department_setup_guide_guides_every_prerequisite_without_dead_ends(
     context, page = sign_in(browser, live_server, 'fresh-setup-admin')
     try:
         navigate(page, 'configuration/setup')
+        expect(page.locator('.setup-step .setup-title strong').first).to_be_visible()
         titles = page.locator('.setup-step .setup-title strong').all_inner_texts()
-        assert titles.index('Location types') == 0
-        assert (titles.index('Location types') < titles.index('Locations') < titles.index('Services')
-                < titles.index('Opening hours') < titles.index('Duty types')
-                < titles.index('Ranks & skills') < titles.index('People & eligibility')), titles
-        expect(page.locator('.setup-step.current')).to_contain_text('Location types')
-        expect(page.locator('.setup-step').filter(has=page.get_by_text('People & eligibility', exact=True))).to_contain_text('current rank')
+        assert titles[:7] == ['Opening hours', 'Location types', 'Locations', 'Services', 'Ranks & skills', 'Duty types',
+                              'People & eligibility'], titles
+        expect(page.locator('.setup-step.current')).to_contain_text('Opening hours')
+        # A later step says what it is for behind its "?" (#4685), here with the keyboard.
+        keyboard_focus(page.get_by_role('button', name='About People & eligibility', exact=True))
+        expect(page.get_by_role('tooltip')).to_contain_text('give them a current rank')
+        page.keyboard.press('Escape')
 
         # 1. Locations before Location types: empty state guides straight to Location types instead of an unsaveable form.
         navigate(page, 'configuration/locations')
@@ -167,6 +177,7 @@ def test_new_department_setup_guide_guides_every_prerequisite_without_dead_ends(
         navigate(page, 'configuration/locations')
         page.locator('.config-pane[data-kind=locations]').get_by_role('button', name='New location', exact=True).click()
         dialog = page.get_by_role('dialog', name='New location', exact=True)
+        expect(dialog).to_be_visible()
         expect(dialog.locator('.missing-setup')).to_have_count(0)
         dialog.get_by_label('Name', exact=True).fill('Room 1')
         dialog.get_by_label('Location type', exact=True).select_option(label='Clinic room')
@@ -176,12 +187,14 @@ def test_new_department_setup_guide_guides_every_prerequisite_without_dead_ends(
         navigate(page, 'configuration/assignment_types')
         page.locator('.config-pane[data-kind=assignment_types]').get_by_role('button', name='New duty type', exact=True).click()
         dialog = page.get_by_role('dialog', name='New duty type', exact=True)
-        expect(dialog.locator('.missing-setup')).to_contain_text('Staffed duties need a service')
-        expect(dialog.locator('.missing-setup').get_by_role('button', name='Add services', exact=True)).to_be_visible()
+        # Permitted ranks says that there are none yet; the service is asked for beside it, only where a duty needs one.
+        expect(dialog.locator('.missing-setup').filter(has_text='No ranks yet').get_by_role('button', name='Add ranks', exact=True)).to_be_visible()
+        no_service = dialog.locator('.missing-setup').filter(has_text='Staffed duties need a service')
+        expect(no_service.get_by_role('button', name='Add services', exact=True)).to_be_visible()
         dialog.get_by_label('Purpose', exact=True).select_option('protected')
-        expect(dialog.locator('.missing-setup')).to_be_hidden()
+        expect(no_service).to_be_hidden()
         dialog.get_by_label('Purpose', exact=True).select_option('staffed')
-        expect(dialog.locator('.missing-setup')).to_be_visible()
+        expect(no_service).to_be_visible()
         dialog.get_by_label('Name', exact=True).fill('Morning clinic')
         save_dialog(dialog)
 
@@ -216,7 +229,9 @@ def test_new_department_setup_guide_guides_every_prerequisite_without_dead_ends(
         navigate(page, 'configuration/assignment_types')
         page.locator('.config-pane[data-kind=assignment_types]').get_by_role('button', name='New duty type', exact=True).click()
         dialog = page.get_by_role('dialog', name='New duty type', exact=True)
-        expect(dialog.locator('.missing-setup')).to_have_count(0)
+        expect(dialog).to_be_visible()
+        expect(dialog.locator('.missing-setup').filter(has_text='No ranks yet')).to_be_visible()
+        expect(dialog.locator('.missing-setup')).to_have_count(1)
         dialog.get_by_role('button', name='Cancel', exact=True).click()
         expect(dialog).to_have_count(0)
 
@@ -245,19 +260,28 @@ def test_new_department_setup_guide_guides_every_prerequisite_without_dead_ends(
         person_panel.get_by_role('button', name='Authorise eligibility', exact=True).click()
         dialog = page.get_by_role('dialog', name='Authorise clinics', exact=True)
         expect(dialog.locator('.missing-setup')).to_contain_text('no current rank (department membership)')
-        dialog.locator('.missing-setup').get_by_role('button', name='Add rank', exact=True).click()
-
+        # Add rank opens over Authorise clinics, which keeps what was ticked. Cancelled, nothing has changed.
+        dialog.get_by_label('General clinic', exact=True).check()
         rank_dialog = page.get_by_role('dialog', name='Add rank', exact=True)
+        dialog.locator('.missing-setup').get_by_role('button', name='Add rank', exact=True).click()
+        rank_dialog.get_by_role('button', name='Cancel', exact=True).click()
+        expect(rank_dialog).to_have_count(0)
+        expect(dialog.locator('.missing-setup')).to_contain_text('no current rank (department membership)')
+        expect(dialog.get_by_label('General clinic', exact=True)).to_be_checked()
+
+        dialog.locator('.missing-setup').get_by_role('button', name='Add rank', exact=True).click()
         rank_dialog.get_by_label('Rank', exact=True).select_option(label='Consultant')
         rank_dialog.get_by_role('button', name='Add rank', exact=True).click()
         expect(rank_dialog).to_have_count(0)
 
-        # Once the person has a current rank, Authorise clinics shows zero missing-setup helper text and saves cleanly.
-        person_panel.get_by_role('button', name='Authorise eligibility', exact=True).click()
-        dialog = page.get_by_role('dialog', name='Authorise clinics', exact=True)
+        # Once the rank is saved, the same window has no missing-setup text, still has the clinic ticked and saves cleanly.
         expect(dialog.locator('.missing-setup')).to_have_count(0)
-        dialog.get_by_label('General clinic', exact=True).check()
+        expect(dialog.get_by_label('General clinic', exact=True)).to_be_checked()
         dialog.get_by_role('button', name='Authorise clinics', exact=True).click()
         expect(dialog).to_have_count(0)
+        # Opened again, it says nothing is missing either.
+        person_panel.get_by_role('button', name='Authorise eligibility', exact=True).click()
+        expect(dialog.get_by_label('General clinic', exact=True)).to_be_visible()
+        expect(dialog.locator('.missing-setup')).to_have_count(0)
     finally:
         context.close()

@@ -125,8 +125,6 @@ def test_the_panel_says_the_servers_words_without_its_details_or_a_resend(client
     # The server's sentences for these commands are fixed: they name no session, person or reason.
     # The item ids beside a 409 stay unsaid; a 422 still says what to correct.
     run(client_modules, f"const kind='{kind}';" + r"""
-const {setTimeout:pause}=await import('node:timers/promises');
-const until=async ready=>{for(let i=0;i<1000&&!ready();i++)await pause(5);await settle();};
 const {draftConfigPanel}=await mod('draft_config_panel.js');
 const label={'workspace.input.keep':'Keep','workspace.input.use_default':'Use default','workspace.input.use_all_defaults':'Use all defaults'}[kind];
 const item={item:'categories.c1',family:'categories',groups:['duties'],name:'Synthetic rank',captured:{name:'A'},draft:{name:'A'},

@@ -11,6 +11,7 @@ from .test_browser_cp_sat import _joins, _check_after_apply
 from .test_browser_rule_catalogue_v2 import choose, supervision_server  # noqa: F401
 from .test_events import event_type
 from .test_browser import auto_setup, auto_result, holding, route_fetch, wait_held, wait_run_created, browser, live_server, sign_in, navigate, open_scheduling, open_rota, planner_tool  # noqa: F401
+from .test_browser_message_room import home_drawn
 
 pytestmark = pytest.mark.browser
 
@@ -233,6 +234,7 @@ def test_staff_reach_their_calendar_subscription_from_schedule_and_search(browse
         expect(link).to_have_value(re.compile(r'/calendar/[\w-]+\.ics$'))
         expect(link).to_be_focused()
         assert h.get('staff', '/api/calendar-feed')['active'] is True
+        expect(dialog.locator('.subscription-detail small')).to_have_text('“Duty” and times')  # what the choice shows, seen
         detail = dialog.get_by_role('radio', name='Event and date', exact=True)
         held = []
         page.route('**/api/commands', lambda route: held.append(route))
@@ -572,9 +574,16 @@ def test_subscribe_from_two_inactive_visits_keeps_the_first_installed_link(brows
     first_context, first = sign_in(browser, live_server, 'staff')
     next_context, other = sign_in(browser, live_server, 'staff')
     try:
+        # The other visit hears nothing from here on: told of the new link, it would rightly offer that one's actions instead.
+        other.route(re.compile(r'/api/(events|pulse)'), lambda route: route.abort('failed'))
+        other.reload()
         for page in (other, first):
             navigate(page, 'insights/exports')
             expect(page.get_by_role('button', name='Subscribe in my calendar')).to_be_visible()
+        # Without its connection it also reads again after a while. Until it sends its own Subscribe it is told what it knows.
+        known, sent = h.get('staff', '/api/calendar-feed'), []
+        other.on('request', lambda r: sent.append(r) if r.method == 'POST' and r.url.endswith('/api/commands') else None)
+        other.route('**/api/calendar-feed', lambda route: route.continue_() if sent else route.fulfill(json=known))
         first.get_by_role('button', name='Subscribe in my calendar').click()
         link = first.get_by_label('Your private calendar link', exact=True)
         expect(link).to_be_visible()
@@ -933,7 +942,7 @@ def test_nothing_is_cut_off_on_a_phone(browser, live_server, h, role):
         cut = {}
         for view in pages:
             navigate(page, view)
-            page.evaluate('() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))')
+            home_drawn(page)
             found = page.evaluate(PHONE_CUT_OFF)
             if found:
                 cut[view] = found

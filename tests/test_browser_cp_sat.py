@@ -5,7 +5,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 import pytest
 from playwright.sync_api import expect
-from .test_browser import wait_run_created, route_fetch, browser, live_server, sign_in, navigate, open_scheduling, pick_view, open_rota, wait_held, wait_until, auto_setup, auto_result, holding, view_settings, choose_layout, close_popover, pause_clock
+from .test_browser import reads_settled, wait_run_created, route_fetch, browser, live_server, sign_in, navigate, open_scheduling, pick_view, open_rota, wait_held, wait_until, auto_setup, auto_result, holding, view_settings, choose_layout, close_popover, pause_clock
 from apps.api.main import create_app
 from apps.worker.main import process_one
 from packages.contracts.schemas import FIX_ACTION_LABELS, GENERATION_WEIGHT_PRESETS
@@ -100,7 +100,7 @@ def test_planner_configures_generates_and_applies_cp_sat(browser, cp_server, h):
     auto_setup(panel, fields=False)
     # A run picks a preset and its own search time; scoring, advisory strengths and tuning are department settings.
     expect(panel.get_by_label('Search time', exact=True)).to_be_visible()
-    for label in ('Coverage weight', 'Default for each run', 'Stop after no improvement', 'Low strength (×)'):
+    for label in ('Coverage weight', 'Existing assignments', 'Stop after no improvement', 'Low strength (×)'):
         expect(page.get_by_label(label, exact=True)).to_have_count(0)
     expect(panel.get_by_role('button', name='Change scoring settings')).to_have_count(0)
     expect(panel).not_to_contain_text('set by an admin')  # no tagline (G-05)
@@ -576,8 +576,10 @@ def test_queued_generation_survives_a_planner_view_change_and_applies(queued_gen
 
 
 @pytest.mark.wall_benchmark
-def test_queued_generation_view_change_cpu_budget(queued_generation_view_change):
+@pytest.mark.both_looks
+def test_queued_generation_view_change_cpu_budget(queued_generation_view_change, record_property):
     *_, elapsed = queued_generation_view_change
+    record_property('queued_seconds', round(elapsed, 2))
     assert elapsed < 8  # The empty panel's idle poll takes 10 seconds.
 
 
@@ -656,6 +658,7 @@ def test_planner_explains_workload_and_clinic_conflict(browser, cp_server, h):
         expect(panel.get_by_role('button', name=re.compile(r'^Apply'))).to_have_count(0)
         page.get_by_role('button', name='Review latest result', exact=True).click()
         dialog = page.get_by_role('dialog')
+        expect(dialog).to_be_visible()
         expect(dialog.get_by_role('button', name=APPLY_ALL)).to_have_count(0)
         assert not h.detail(workspace)['shifts'][0]['participants']
     finally:
@@ -935,8 +938,8 @@ def test_auto_schedule_steps_review_issues_show_apply_and_undo(browser, cp_serve
         # A run picks a preset and its own search time; scoring, advisory strengths and wishes are department settings.
         auto_setup(panel, fields=False)
         expect(panel.get_by_role('radio', name='Department defaults')).to_be_checked()
-        for label in ('Fairness weight', 'Coverage weight', 'Wish points per person (0 = wishes off)', 'Wish points renew each',
-                      'Catch-up for declined wishes (up to ×)', 'Low strength (×)', 'Default for each run'):
+        for label in ('Fairness weight', 'Coverage weight', 'Wish points per person', 'Wish points renew each',
+                      'Catch-up for declined wishes', 'Low strength (×)', 'Existing assignments'):
             expect(panel.get_by_label(label, exact=True)).to_have_count(0)
         factory = h.get('coordinator', '/api/policies/capabilities')['generation_defaults']
         # The presets come from the contracts (one list); the last one clicked is Fairness first.
@@ -1009,8 +1012,8 @@ def test_auto_schedule_steps_review_issues_show_apply_and_undo(browser, cp_serve
         assert job['effective_options'].get('weight_preset') == 'fairness_first'
         assert 'objective_order' not in job['effective_options']
         assert [step['name'] for step in job['result']['objectives']] == ['coverage', 'desired_coverage', 'weighted']
-        # What is still to fix: each must-fix cause the run leaves is ONE Fix list row, in the server's words, with its
-        # one action (the shortage of ten in both clinics is one cause, not a card per clinic).
+        # What is still to fix: each must-fix cause the run leaves is ONE row, in the server's words, read only (the
+        # shortage of ten in both clinics is one cause, not a card per clinic).
         must = [c for c in result['fix_list_after']['causes'] if c['level'] == 'must']
         assert must
         _expect_still(review, must)
@@ -1054,9 +1057,8 @@ def test_auto_schedule_empty_review_and_a_refused_range(browser, cp_server, h, w
 
 
 @pytest.mark.parametrize('h', [pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
-@pytest.mark.parametrize('width, elapsed, duration', [(1440, 0.2, '< 1 s'), (390, 2.5, '3 s')])
-def test_postgres_auto_schedule_empty_review_and_a_refused_range(browser, cp_server, h, width, elapsed, duration):
-    _auto_schedule_empty_review_and_a_refused_range(browser, cp_server, h, width, elapsed, duration)
+def test_postgres_auto_schedule_empty_review_and_a_refused_range(browser, cp_server, h):
+    _auto_schedule_empty_review_and_a_refused_range(browser, cp_server, h, 1440, 0.2, '< 1 s')  # the phone: on SQLite, above
 
 
 def _auto_schedule_empty_review_and_a_refused_range(browser, cp_server, h, width, elapsed, duration):
@@ -1234,13 +1236,13 @@ def _still(review):
 
 
 def _expect_still(review, must):
-    """D76: one row, the top cause; any others counted with the way to the Fix list."""
+    """D76: one row, the top cause; any others behind their count, in place."""
     expect(_still(review)).to_have_count(1)
     expect(_still(review)).to_contain_text(must[0]['sentence'])
-    more = review.get_by_role('button', name=re.compile(r'^\d+ more causes? in the Fix list$'))
+    more = review.get_by_role('region', name='Still to fix').get_by_role('button', name=re.compile(r'^Show all \d+$'))
     expect(more).to_have_count(1 if len(must) > 1 else 0)
     if len(must) > 1:
-        expect(more).to_have_text(f"{len(must) - 1} more cause{'s' if len(must) > 2 else ''} in the Fix list")
+        expect(more).to_have_text(f'Show all {len(must)}')
 
 
 def _finish(page, h):
@@ -1274,8 +1276,8 @@ def _finish(page, h):
 
 
 def test_auto_schedule_use_suggested_person_and_allow_an_exception(browser, cp_server, h):
-    """The fixes a run leaves are the Fix list's (A3, D9): each must-fix cause is ONE row with the server's one action
-    (a capped clinic and a one-duty-a-day limit each say what to do), nothing is approved or excepted from the result,
+    """The fixes a run leaves are the Fix list's (A3, D9): each must-fix cause is ONE row, read only
+    (what to do about it is in the saved draft's Fix list, named apart), nothing is approved or excepted from the result,
     and Apply keeps every cap."""
     typ = h.configure('assignment_types', {'name': 'FM capped clinic', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 3}]}})['record']['id']
@@ -1296,9 +1298,10 @@ def test_auto_schedule_use_suggested_person_and_allow_an_exception(browser, cp_s
         review = _review(page, h, w)
         must = [c for c in _job(h, w)['result']['fix_list_after']['causes'] if c['level'] == 'must']
         assert must
-        _expect_still(review, must)  # D76: the top cause is the one next step, with its one action
+        _expect_still(review, must)  # D76: the top cause is the one next step
         action_label = FIX_ACTION_LABELS[must[0]['action']['kind']]
-        expect(_still(review).get_by_role('button', name=action_label, exact=True)).to_be_visible()
+        expect(_still(review).get_by_role('button', name=action_label, exact=True)).to_have_count(0)
+        expect(review.get_by_role('region', name='In the saved draft').get_by_role('button', name='Open Fix list', exact=True)).to_be_visible()
         assert not h.detail(w)['workspace'].get('rule_adjustments')  # reading the result changed no rule
         panel = page.locator('#auto-panel')
         _apply(page, h, panel, re.compile(r'^Apply \d+ changes?$'))
@@ -1348,14 +1351,12 @@ def test_auto_schedule_review_in_dark_mode(browser, cp_server, h):
         context.close()
 
 
-@pytest.mark.parametrize('width,scheme', [(1440, 'light'), (390, 'dark')])
-def test_unchanged_advisory_candidate_shows_equal_before_after_scores(browser, cp_server, h, width, scheme):
+def test_unchanged_advisory_candidate_shows_equal_before_after_scores(browser, cp_server, h):
     h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, severity='advisory')
     w = h.shift(h.workspace('Unchanged advisory comparison'))['workspace']
     w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
-    context, page = sign_in(browser, cp_server, 'coordinator', {'width': width, 'height': 900})
+    context, page = sign_in(browser, cp_server, 'coordinator', {'width': 1440, 'height': 900})
     try:
-        page.emulate_media(color_scheme=scheme)
         open_rota(page, w['id'])
         open_scheduling(page)
         panel = page.locator('#auto-panel')
@@ -1376,7 +1377,7 @@ def test_unchanged_advisory_candidate_shows_equal_before_after_scores(browser, c
         expect(score).to_have_text(re.compile(r'^Score\s*±0\s*vs now$'))
         expect(score.locator('.score-delta')).to_have_count(0)
         score.scroll_into_view_if_needed()
-        _shot(page, f'unchanged-auto-review-score-{width}-{scheme}', full_page=False)
+        _shot(page, 'unchanged-auto-review-score-1440-light', full_page=False)
         panel.get_by_role('button', name='Review latest result', exact=True).click()
         history = page.get_by_role('dialog', name='Auto-schedule results', exact=True)
         expect(history.locator('.auto-stat').filter(has_text='Score')).to_have_text(re.compile(r'^Score\s*±0\s*vs now$'))
@@ -1385,17 +1386,18 @@ def test_unchanged_advisory_candidate_shows_equal_before_after_scores(browser, c
         context.close()
 
 
-@pytest.mark.parametrize('role', ['approver', 'credentialer', 'auditor', 'staff'])
+@pytest.mark.parametrize('role', ['approver', 'auditor'])
 def test_auto_schedule_is_only_for_people_who_edit_drafts(browser, cp_server, h, role):
+    """Both may read the draft. It must be open: without a draft nobody has the button. (Staff and credentialers get
+    the restricted page there.)"""
     w = h.shift(h.workspace('FM roles auto-schedule'), people=[])['workspace']
-    context, page = sign_in(browser, cp_server, role)
+    context, page = sign_in(browser, cp_server, role, route=f"schedule/week/2026-10-04?edit={w['id']}")
     try:
-        navigate(page, 'home')
-        page.goto(cp_server + '/#schedule')  # a role without the Schedule lands where it may be
-        expect(page.locator('.topbar')).to_be_visible()
-        expect(page.get_by_role('button', name='Auto-schedule', exact=True)).to_have_count(0)
+        expect(page.locator('.topbar').get_by_role('heading', name=w['name'])).to_be_visible()
+        expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule')
+        reads_settled(page)
+        expect(page.locator('.auto-button')).to_have_count(0)
         expect(page.locator('#auto-panel')).not_to_be_visible()
-        assert w['id']
     finally:
         context.close()
 

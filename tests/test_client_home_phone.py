@@ -19,7 +19,7 @@ def needs(client_modules, items):
               "const went=[];const ctx={me:{organisation:{timezone:'UTC'},person_id:'p0'},catalogues:{},navigate:t=>went.push(t),setWorkspace:()=>{}};"
               "const rows=m.needsOf(ctx,{},{attention:i,rotas:1,my_requests:[],recent_changes:[]});"
               "rows.find(r=>r.key==='blocking')?.go();"
-              "console.log(JSON.stringify({rows:rows.map(r=>({key:r.key,count:r.count,context:r.context,action:r.action,phone:m.onPhone(r)})),went}));")
+              "console.log(JSON.stringify({rows:rows.map(r=>({key:r.key,title:r.title,count:r.count,context:r.context,action:r.action,phone:m.onPhone(r)})),went}));")
     out = subprocess.run(['node', '--input-type=module', '-e', script, json.dumps(items)],
                          capture_output=True, text=True, check=True, timeout=15)
     return json.loads(out.stdout)
@@ -40,7 +40,41 @@ def test_a_draft_is_one_row_of_its_must_fix_causes_with_fix_list_on_a_phone(clie
 def test_nothing_must_be_fixed_says_what_could_improve(client_modules):
     got = needs(client_modules, [{'key': 'open_places', 'count': 5, 'rota_id': 'r2', 'rota_name': 'November', 'rotas': 1,
                                   'fix_list': {'summary': {'must': 0, 'could': 2, 'checked_at': None}}}])
-    assert got['rows'] == [{'key': 'open_places', 'count': 2, 'context': '2 could improve', 'action': 'Fix list', 'phone': True}]
+    assert got['rows'] == [{'key': 'open_places', 'title': 'November', 'count': 2, 'context': '2 could improve', 'action': 'Fix list', 'phone': True}]
+
+
+def test_blocking_issues_and_open_places_of_other_drafts_stay_two_rows(client_modules):
+    """Blocking issues and an open places count whose drafts may differ (A, and A+B; or A+B and A+C: the same count of
+    drafts is not the same drafts) are two rows, each naming its drafts with its own count. Of one and the same draft
+    they are one row."""
+    def rows(blocking, places):
+        items = [{'key': 'blocking', 'count': 1, 'rota_id': 'a', 'rota_name': 'Draft A', 'rotas': blocking},
+                 {'key': 'open_places', 'count': 6, 'rota_id': 'a', 'rota_name': 'Draft A', 'rotas': places}]
+        return [(r['key'], r['title'], r['count'], r['context']) for r in needs(client_modules, items)['rows']]
+    must = 'Must fix before submitting'
+    assert rows(1, 2) == [('blocking', 'Draft A', 1, must), ('open_places', 'Draft A and 1 other', 6, must)]
+    assert rows(2, 2) == [('blocking', 'Draft A and 1 other', 1, must), ('open_places', 'Draft A and 1 other', 6, must)]
+    assert rows(1, 1) == [('blocking', 'Draft A', 1, must)]
+
+
+def test_rule_changes_and_exceptions_open_what_waits(client_modules):
+    """maintenance: Rule change(s) and Rule exception(s) open the server's link_target, not the bare Rules list; without one
+    they still open Rules."""
+    named = [{'name': 'Weekly limit', 'by': 'Coordinator'}]
+    items = [{'key': 'rules', 'count': 1, 'link_target': '#rules/policy-under-review', 'sample': named},
+             {'key': 'exceptions', 'count': 1, 'link_target': '#rules?exceptions=1', 'sample': []},
+             {'key': 'exceptions', 'count': 2, 'link_target': '#rules?exceptions=1', 'sample': []},
+             {'key': 'rules', 'count': 1, 'sample': named}, {'key': 'exceptions', 'count': 1, 'sample': []}]
+    script = (f"const m=await import({json.dumps((client_modules/'home.js').as_uri())});const i=JSON.parse(process.argv[1]);"
+              "const out=i.map(item=>{const went=[];const ctx={me:{organisation:{timezone:'UTC'},person_id:'p0'},catalogues:{},navigate:t=>went.push(t),setWorkspace:()=>{}};"
+              "const [row]=m.needsOf(ctx,{},{attention:[item],rotas:1,my_requests:[],recent_changes:[]});row.go();return [row.title,row.action,went];});"
+              "console.log(JSON.stringify(out));")
+    out = subprocess.run(['node', '--input-type=module', '-e', script, json.dumps(items)],
+                         capture_output=True, text=True, check=True, timeout=15)
+    assert json.loads(out.stdout) == [
+        ['Rule change', 'Review', ['rules/policy-under-review']], ['Rule exception', 'Review', ['rules?exceptions=1']],
+        ['Rule exceptions', 'Review', ['rules?exceptions=1']], ['Rule change', 'Review', ['rules']],
+        ['Rule exception', 'Review', ['rules']]]
 
 
 def test_an_approved_absence_on_a_published_duty_is_a_phone_replace_for_the_coordinator(client_modules):
@@ -233,6 +267,9 @@ def test_swap_stage_words_address_viewer_on_home_and_show_colleague_decline(clie
         "  homeOpen:req.requestStageWord(homeOpen,asViewer('p1','i1')),"
         "  fullCoordinator:req.requestStageWord(fullOffer,asViewer('p9','i9')),"
         "  fullRecipient:req.requestStageWord(fullOffer,asViewer('p2','i2')),"
+        "  nextProposer:gov.swapNext(fullOffer,asViewer('p1','i1')),"
+        "  nextRecipient:gov.swapNext(fullOffer,asViewer('p2','i2')),"
+        "  nextGiver:gov.swapNext({...fullOffer,kind:'give'},asViewer('p1','i1')),"
         "  colleagueDeclinedBy:gov.swapDeclinedBy(closed,histColleague),"
         "  colleagueStage:req.requestStage(closed,histColleague),"
         "  colleagueWord:req.requestStageWord(closed,asViewer('p1','i1'),histColleague),"
@@ -256,6 +293,10 @@ def test_swap_stage_words_address_viewer_on_home_and_show_colleague_decline(clie
         'homeOpen': 'Waiting for a colleague',
         'fullCoordinator': 'Waiting for Staff 02(test)',
         'fullRecipient': 'Waiting for your reply',
+        # The one who asked reads the colleague's step, never their own button's words.
+        'nextProposer': 'They choose a duty to give you',
+        'nextRecipient': 'Offer a duty in return',
+        'nextGiver': 'They accept or decline it',
         'colleagueDeclinedBy': 'Staff 02(test)',
         'colleagueStage': 'declined',
         'colleagueWord': 'Declined',
@@ -358,6 +399,7 @@ answers(async url => {
     pair_names: {},
   });
   if (path.startsWith('/api/content')) return reply({ items: [] });
+  if (path.startsWith('/api/events')) return reply({ occurrences: [] });
   return reply({});
 });
 
@@ -532,6 +574,7 @@ globalThis.fetch = async url => {
   if (path.startsWith('/api/schedule/sessions')) return reply({ shifts: [], coverage: [], findings: [], people: {}, services: {}, locations: {} });
   if (path.startsWith('/api/calendar')) return reply({ events: [], people: [], pair_names: {} });
   if (path.startsWith('/api/content')) return reply({ items: [] });
+  if (path.startsWith('/api/events')) return reply({ occurrences: [] });
   return reply({});
 };
 

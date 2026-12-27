@@ -106,7 +106,9 @@ let live:HTMLElement|null=null;
 /** The one polite live region for waits ("Loading Schedule…") and for news that is no longer a toast's (a result that
  *  lands after the person moved on, maintenance); the same words twice in a row are said once. */
 export function say(text:string){
-  if(!live||!live.isConnected){live=node('div','sr-only');live.id='loading-live';live.setAttribute('role','status');live.setAttribute('aria-live','polite');document.body.append(live);}
+  if(!live||!live.isConnected){live=node('div','sr-only');live.id='loading-live';live.setAttribute('role','status');live.setAttribute('aria-live','polite');}
+  // An open window makes the rest of the page inert, so the region is in the top one (as dom.ts announce: never the sign-in).
+  const windows=[...document.querySelectorAll('dialog:modal')].filter(d=>!d.classList?.contains('login-resume')),into=windows[windows.length-1]||document.body;if(live.parentElement!==into)into.append(live);
   if(live.textContent!==text)live.textContent=text;
   // SW3-D-10: said, then cleared, so a screen reader reading the page later never finds "Loading …" after the load.
   const region=live;setTimeout(()=>{if(region.textContent===text)region.textContent='';},LIVE_CLEAR_MS);
@@ -141,7 +143,7 @@ export function flight(once:(stale:()=>boolean)=>Promise<void>,more:()=>boolean=
     // Cleared in the same step as the last run, so one asked for as it ends starts anew instead of joining it.
     const run=(async()=>{try{do{again=false;await once(stale);}while(again&&more()&&!stale());}finally{if(!stale())current=null;}})();
     return current=run;};
-  return {join():Promise<void>{if(current){again=true;return current;}return start();},
+  return {running:():Promise<void>|null=>current,join():Promise<void>{if(current){again=true;return current;}return start();},
     retry():Promise<void>{const at=now();if(!(retried&&current===retried.run&&at-retried.at<RETRY_AFTER))retried={run:start(),at};
       const left=RETRY_AFTER-(at-retried.at);return Promise.race([retried.run,new Promise<void>(done=>setTimeout(done,left))]);}};
 }
@@ -223,10 +225,7 @@ export function skeleton(shape:Shape,label='Loading…',o:{fill?:boolean;retry?:
     unwatch=observeSize(document.documentElement,()=>measure());addEventListener('resize',measure);requestAnimationFrame(()=>measure());}
   later(SHOW_AFTER,()=>{box.classList.remove('sk-wait');measure();if(box.isConnected)say(label);});
   // D-1, DL-045: past RETRY_AFTER one line says how long it has waited, in flow; the clock is not re-announced.
-  later(RETRY_AFTER,()=>{if(!box.isConnected)return;const born=Number(box.dataset.born),time=node('span','elapsed-time');
-    time.setAttribute('aria-hidden','true');const line=node('p','sk-slow',WAIT_WORDS.slow+' · ');line.append(time);
-    const tick=()=>{if(!box.isConnected||!box.getAttribute('aria-busy')){clearInterval(timer);return;}time.textContent=clock(now()-born);};
-    const timer=setInterval(tick,1000);tick();
+  later(RETRY_AFTER,()=>{if(!box.isConnected)return;const line=slowLine(Number(box.dataset.born),()=>box.isConnected&&!!box.getAttribute('aria-busy'));
     const again=o.retry;
     if(again&&shape!=='boot'){const run=retrying(again),b=node('button','link-button','Retry') as HTMLButtonElement;b.type='button';
       b.addEventListener('click',()=>{const hadFocus=document.activeElement===b,parent=box.parentElement;b.disabled=true;
@@ -237,6 +236,19 @@ export function skeleton(shape:Shape,label='Loading…',o:{fill?:boolean;retry?:
     say(WAIT_WORDS.slow);});
   return box;
 }
+/** "Still loading · 0:18", its clock ticking while `waits`. */
+function slowLine(born:number,waits:()=>boolean):HTMLElement{
+  const line=node('p','sk-slow',WAIT_WORDS.slow+' · '),time=node('span','elapsed-time');time.setAttribute('aria-hidden','true');line.append(time);
+  const tick=()=>{if(!waits()){clearInterval(timer);return;}time.textContent=clock(now()-born);};
+  const timer=setInterval(tick,1000);tick();return line;}
+let endLast=()=>{};
+/** The same line over content that stays on screen while it is read again: it is not said to be current meanwhile. The
+ *  content can outlast the wait (a newer read that failed gives it back), so the line goes with its own wait: at once when
+ *  the next one starts, else at its next tick. */
+export function stillLoading(host:HTMLElement,waits:()=>boolean){
+  endLast();const born=now();let line:HTMLElement|undefined;
+  const end=()=>{clearTimeout(timer);line?.remove();line=undefined;};endLast=end;
+  const timer=setTimeout(()=>{if(!waits())return;line=slowLine(born,()=>waits()||(end(),false));host.prepend(line);say(WAIT_WORDS.slow);},RETRY_AFTER);}
 /** When the skeleton may give way: at once if it never showed (false), else once it has been shown 400 ms (true). */
 export function settle(sk:Element|null):Promise<boolean>{
   const age=sk instanceof HTMLElement&&sk.dataset.born?now()-Number(sk.dataset.born):0;
@@ -251,8 +263,10 @@ export function reveal(content:Element){
 }
 /** Put `content` where a skeleton is, once settle() allows, fading in if the skeleton showed. A host that changed
  *  meanwhile (its skeleton gone) is left alone. */
-export async function swap(host:Element,...content:Node[]){
-  const sk=host.querySelector(':scope>.loading');const shown=await settle(sk);
+export const swap=(host:Element,...content:Node[])=>swapWhen(host,()=>null,...content);
+/** The same, once `free` says so too (nothing is held down that the content would move). */
+export async function swapWhen(host:Element,free:()=>Promise<void>|null,...content:Node[]){
+  const sk=host.querySelector(':scope>.loading');const shown=await settle(sk),wait=free();if(wait)await wait;
   if(sk&&!sk.isConnected)return;host.replaceChildren(...content);sizeMounted();if(shown)reveal(host);
 }
 

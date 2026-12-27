@@ -8,6 +8,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
+from .browser_seed import seeded
 from .test_browser import browser, live_server, sign_in, navigate, toolbar  # noqa: F401
 from .test_browser import whole_list
 from .test_browser_requests import leave
@@ -38,12 +39,42 @@ def labelled(name, full):
 VIEWS = [(view, scheme) for view in ({'width': 1440, 'height': 900}, {'width': 390, 'height': 844}) for scheme in ('light', 'dark')]
 
 
+@seeded
 def short_names(h):
     department = h.get('admin', '/api/me')['department']
     h.command('admin', 'department.display', {'names_default': 'short', 'reason': 'Short names for the label test'},
               department['id'], department['revision'])
     created = h.configure('people', {'display_name': FULL})
     return (created.get('record') or created)['id']
+
+
+@seeded
+def _two_requests(h):
+    person = short_names(h)
+    leave(h, role='coordinator', person=person)
+    leave(h, role='coordinator')  # a second person, so the list names who each request is for
+
+
+@seeded
+def _home_on_duty(h):
+    short_names(h)
+    populated(h)
+
+
+@seeded
+def _supervised_team(h):
+    short_names(h)
+    supervised_duty(h)
+
+
+@seeded
+def _department_label(h):
+    short_names(h)
+    department = h.get('admin', '/api/me')['department']
+    h.command('admin', 'department.display', {'person_labels_enabled': True, 'reason': 'Department person label',
+        # One name format per label (PersonLabel.one_name, the editor's Name choice): the short name without its title,
+        # which the contract's short default (SHORT) keeps.
+        'person_label': {'parts': ['short'], 'separator': 'dot', 'honorific': 'none'}}, department['id'], department['revision'])
 
 
 @pytest.mark.parametrize('view,scheme', VIEWS)
@@ -66,9 +97,7 @@ def test_people_list_shows_the_label_and_keeps_the_full_name(browser, live_serve
 
 @pytest.mark.parametrize('view,scheme', VIEWS)
 def test_request_list_links_the_person_with_the_full_name_in_its_accessible_name(browser, live_server, h, view, scheme):
-    person = short_names(h)
-    leave(h, role='coordinator', person=person)
-    leave(h, role='coordinator')  # a second person, so the list names who each request is for
+    _two_requests(h)
     context, page = sign_in(browser, live_server, 'coordinator', viewport=view)
     page.emulate_media(color_scheme=scheme)
     try:
@@ -85,15 +114,13 @@ def test_request_list_links_the_person_with_the_full_name_in_its_accessible_name
 
 @pytest.mark.parametrize('view,scheme', VIEWS)
 def test_home_today_names_people_on_duty_with_the_label(browser, live_server, h, view, scheme):
-    short_names(h)
-    populated(h)
+    _home_on_duty(h)
     full = {p['id']: p['display_name'] for p in h.get('coordinator', '/api/catalogues')['people']}
     context, page = sign_in(browser, live_server, 'coordinator', viewport=view)
     page.emulate_media(color_scheme=scheme)
     try:
         today = page.locator('#main .home-today')
-        today.get_by_role('button', name='Show people', exact=True).click()
-        chips = today.locator('.home-today-people .rp.person')
+        chips = today.locator('.home-strip-now .rp.person')
         expect(chips.first).to_be_visible()
         for i in range(chips.count()):
             chip = chips.nth(i)
@@ -121,10 +148,7 @@ def test_where_is_everyone_rows_show_the_label(browser, live_server, h, view, sc
         expect(name).to_have_attribute('data-tip', full[pid])
         shown = name.evaluate('n=>n.firstChild.textContent')
         assert shown != full[pid] and shown.endswith(full[pid].split()[-1]), shown
-        if view['width'] > 720:
-            expect(who).to_have_accessible_name(re.compile('^' + re.escape(f'{shown}, {full[pid]}: open')))  # says both
-        else:  # a phone: the name is not a button (M29); the full name is read after the label
-            expect(name).to_contain_text(f'{shown}, {full[pid]}')
+        expect(who).to_have_accessible_name(re.compile(f'^{re.escape(shown)}(, [^:]+)?: {re.escape(full[pid])}, (.+, )?open$'))  # what it shows, then the full name, on a phone too
         shot(page, 'where-is-everyone', view, scheme)
     finally:
         context.close()
@@ -132,8 +156,7 @@ def test_where_is_everyone_rows_show_the_label(browser, live_server, h, view, sc
 
 @pytest.mark.parametrize('view,scheme', VIEWS)
 def test_duty_team_shows_the_label_and_says_the_full_names(browser, live_server, h, view, scheme):
-    short_names(h)
-    supervised_duty(h)
+    _supervised_team(h)
     short = 'F. Trainee'  # "Fictional Card Trainee" with the department's Initial + family name
     context, page = sign_in(browser, live_server, 'staff', viewport=view)
     page.emulate_media(color_scheme=scheme)
@@ -145,7 +168,8 @@ def test_duty_team_shows_the_label_and_says_the_full_names(browser, live_server,
         expect(trainee).to_have_text(short)
         shot(page, 'home-team', view, scheme)
         trainee.click()
-        card = page.get_by_role('region', name=TRAINEE, exact=True)  # the hub and the card's heading keep the full name
+        # The card stands at the name on a computer and over the page on a phone; its heading keeps the full name.
+        card = page.get_by_role('region' if view['width'] < 600 else 'dialog', name=TRAINEE, exact=True)
         box = card.locator('.pc .team-box:not(.lg-mark)')
         expect(box).to_have_attribute('aria-label', re.compile(f'supervising {TRAINEE}'))
         expect(box.locator('.pchip-name', has_text=re.compile('^' + re.escape(short) + '$'))).to_have_count(1)
@@ -157,13 +181,8 @@ def test_duty_team_shows_the_label_and_says_the_full_names(browser, live_server,
 @pytest.mark.parametrize('view,scheme', VIEWS)
 def test_department_person_label_names_people_and_keeps_its_history(browser, live_server, h, view, scheme):
     """D75/D80: with person labels on, the department's own Person label (row-versioned display settings) is the default
-    everywhere; Configuration › Names & codes edits it with the shared editor and lists every saved version with Restore."""
-    short_names(h)
-    department = h.get('admin', '/api/me')['department']
-    h.command('admin', 'department.display', {'person_labels_enabled': True, 'reason': 'Department person label',
-        # One name format per label (PersonLabel.one_name, the editor's Name choice): the short name without its title,
-        # which the contract's short default (SHORT) keeps.
-        'person_label': {'parts': ['short'], 'separator': 'dot', 'honorific': 'none'}}, department['id'], department['revision'])
+    everywhere; Configuration › Names & codes edits it with the shared editor, and its History lists every save with Undo or Restore."""
+    _department_label(h)
     context, page = sign_in(browser, live_server, 'admin', viewport=view)
     page.emulate_media(color_scheme=scheme)
     try:
@@ -175,10 +194,12 @@ def test_department_person_label_names_people_and_keeps_its_history(browser, liv
         names = main.get_by_role('radiogroup', name='Name', exact=True)
         expect(names.get_by_role('radio', name='F. Lastname', exact=True)).to_have_attribute('aria-checked', 'true')
         expect(main.locator('.names-label .vs-prop[data-part="title"]')).to_have_count(0)
-        history = main.locator('section.panel', has=page.get_by_role('heading', name='History', exact=True))
-        expect(history).to_contain_text('Current')
-        expect(history.get_by_role('button', name='Restore', exact=True).first).to_be_visible()
         shot(page, 'names-person-label', view, scheme)
+        # Its save is the newest in the one settings history, and can be undone there.
+        page.locator('.config-pane').get_by_role('button', name='History', exact=True).click()
+        newest = page.get_by_role('region', name='Settings history').locator('.sh-item').first
+        expect(newest).to_contain_text('Department person label')
+        expect(newest.get_by_role('button', name='Undo this change', exact=True)).to_be_visible()
     finally:
         context.close()
 
@@ -210,6 +231,7 @@ def test_grid_expands_only_the_short_labels_that_clash_and_keeps_the_full_name_a
     row's tip is the full name. The grid and print share this rule (person_label.ts distinctNames)."""
     from .test_browser_qa_planner import clinic, settled
     from .test_browser import pick_view
+    from .test_browser_person_hover import reads_whole
     clash, unique = 'Dr Fictional Avery Lewis', 'Dr Fictional Avery Example'
     first, second, other = ((lambda c: (c.get('record') or c)['id'])(h.configure('people', {'display_name': n})) for n in (FULL, clash, unique))
     typ = clinic(h)
@@ -226,6 +248,6 @@ def test_grid_expands_only_the_short_labels_that_clash_and_keeps_the_full_name_a
         name = lambda pid: page.locator(f'#schedule-view .pg-row[data-row-person="{pid}"] .pg-name strong')
         for pid, full, shown in ((first, FULL, FULL), (second, clash, clash), (other, unique, 'Dr F. Example')):
             expect(name(pid)).to_have_text(shown)
-            expect(name(pid)).to_have_attribute('title', full)
+            reads_whole(page, name(pid), full)
     finally:
         context.close()

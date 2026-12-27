@@ -10,7 +10,7 @@ from playwright.sync_api import expect
 
 from apps.api import models as m
 from apps.api.db import transaction
-from .test_browser import route_fetch, browser, live_server, sign_in, navigate, fill_sign_in, reconnect, wait_until, wait_held, expect_loaded  # noqa: F401
+from .test_browser import route_fetch, browser, live_server, sign_in, navigate, fill_sign_in, reconnect, run_checks, wait_until, wait_held, expect_loaded  # noqa: F401
 from .test_browser_uiux_sessions import switch_account
 
 pytestmark = pytest.mark.browser
@@ -165,7 +165,7 @@ def test_a_deferred_inbox_pulse_does_not_reboot_the_next_accounts_page(browser, 
         # Wait for the next real timer tick (its pulse read) instead of a fixed sleep: a stale deferred pulse would
         # have been applied on that tick instead of reading a new one.
         with page.expect_response(lambda response: urlsplit(response.url).path == '/api/pulse', timeout=25000):
-            page.clock.run_for(71_000)  # past the next minute's check of the app's 10 s timer
+            run_checks(page)  # past the next minute's check of the app's 10 s timer
         assert '/api/me' not in reads, 'The former account pulse rebooted the staff session: ' + repr(reads)
         assert current.evaluate('(node) => node.isConnected'), 'The old account replaced the current page'
     finally:

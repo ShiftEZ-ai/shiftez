@@ -1,4 +1,5 @@
 """Batch proposal writes preserve assignment contracts, audit and atomic undo."""
+from . import once_a_minute
 from .clock_support import freeze_clock
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
@@ -138,13 +139,13 @@ def test_apply_refuses_missing_frozen_inputs_without_writes(request, backend, mi
         if any(statement.lstrip().lower().startswith(f'{verb} {table}')
                for verb in ('insert into', 'update', 'delete from') for table in before):
             writes.append(statement)
-    event.listen(h.app.state.engine, 'before_cursor_execute', record_write)
+    once_a_minute.listen(h.app.state.engine, record_write)
     try:
         reply = h.command('coordinator', 'generation.apply', {'workspace_id': workspace['id'],
             'job_id': job['id'], 'reason': 'Reject a proposal without frozen inputs'},
             revision=workspace['revision'], status=409)
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', record_write)
+        once_a_minute.remove(h.app.state.engine, record_write)
     assert reply['error']['code'] == 'STALE_INPUTS'
     assert reply['error']['message'] == 'This proposal has no complete frozen inputs; run auto-schedule again'
     assert writes == []
@@ -258,12 +259,12 @@ def test_apply_reads_unchanged_proposal_payload_once(pg):
                 payload_reads.append(fields)
 
     engine = pg.app.state.engine
-    event.listen(engine, 'before_cursor_execute', count_payload_reads)
+    once_a_minute.listen(engine, count_payload_reads)
     try:
         reply = pg.command('coordinator', 'generation.apply', {'workspace_id': workspace['id'],
             'job_id': job['id'], 'reason': 'Apply the reviewed proposal'}, revision=workspace['revision'])
     finally:
-        event.remove(engine, 'before_cursor_execute', count_payload_reads)
+        once_a_minute.remove(engine, count_payload_reads)
 
     assert reply['reconciliation']['status'] == 'applied'
     assert payload_reads == [{'input_snapshot', 'result'}]

@@ -171,7 +171,7 @@ def test_request_history_uses_balance_read_permissions(h, role, may_read_balance
 
 
 @pytest.mark.parametrize('role,request_role,may_read_balance', [
-    *((role, None, False) for role in PERMISSIONS['audit.read']),
+    *((role, None, role == 'admin') for role in PERMISSIONS['audit.read']),
     ('auditor', 'staff', True),
     ('auditor', 'approver', True),
     ('auditor', 'programme_lead', True),

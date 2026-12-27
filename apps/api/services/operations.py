@@ -8,6 +8,7 @@ from apps.api.auth import require_permission
 from apps.api.errors import require
 from apps.api.serialization import record, json_value
 from apps.api.services.job_slots import CHECK_NOT_STARTED, active_slot_counts, expired_lease, reported_job_status
+from apps.api.services.recovery_wait import KEY as RECOVERY_WAIT, SHOWN, recovery_wait, waiting_for_recovery
 from apps.api.settings import Settings
 from apps.api.version import build
 from packages.contracts.schemas import WorkerSlotUsage
@@ -201,6 +202,16 @@ def _failed_job_diagnostics(db, dept, limit, job_status):
     ]
 
 
+def _recovery_waits(db, dept):
+    """Metadata-only, like the jobs of an operator's history: never a rota, a requester or a result."""
+    rows = db.execute(select(m.Job.id, m.Job.kind, m.Job.status, m.Job.attempts, m.Job.created_at, m.Job.read_metadata[RECOVERY_WAIT])
+                      .where(m.Job.department_id == dept, waiting_for_recovery())
+                      .order_by(m.Job.created_at, m.Job.id).limit(SHOWN)).all()
+    waits = [(row, recovery_wait(row[5], status=row.status, attempts=row.attempts)) for row in rows]
+    return [{"id": row.id, "kind": row.kind, "created_at": json_value(row.created_at), **wait.model_dump(mode="json")}
+            for row, wait in waits if wait]
+
+
 def operator_job_history(db, actor, job_status, *, workspace_id=None, status=None, offset=0, limit=100):
     """Metadata-only job history for operators; never loads workspaces, requesters, snapshots, results, or payloads."""
     from .generation_sequence import KIND as SEQUENCE_KIND
@@ -323,8 +334,11 @@ def observe(db, actor, backend, environment, offset=0, state=None, kind=None, q=
                                   long_solve_limit=settings.worker_long_solve_slots, cpu_cap=settings.worker_cpu_cap)
     latest_worker = latest_worker_heartbeat(db, now)
     failed_jobs = _failed_job_diagnostics(db, dept, limit, job_status)
+    waiting = count(m.Job, waiting_for_recovery())
     return {"outbox": [outbox_diagnostic(event) for event in events],
             "failed_jobs": failed_jobs,
+            # As the list of failed jobs opens on the page: an auditor reads the number, not the jobs.
+            "recovery_waits": _recovery_waits(db, dept) if waiting and actor.permits("operator", "coordinator", "approver") else [],
             "build": _build_info(),
             "offset": offset, "limit": limit, "total": total, "state": state,
             "kinds": list(db.scalars(select(m.Outbox.kind).where(scoped(m.Outbox)).distinct().order_by(m.Outbox.kind))),
@@ -340,6 +354,7 @@ def observe(db, actor, backend, environment, offset=0, state=None, kind=None, q=
                 "job_states": states(job_rows, JOB_STATES),
                 "oldest_queued_job_age_seconds": age(queued_since),
                 "expired_running_job_leases": count(m.Job, m.Job.status == "running", expired_lease(now)),
+                "jobs_waiting_for_recovery": waiting,
                 "running_jobs_without_lease_start": count(m.Job, m.Job.status == "running", m.Job.started_at.is_(None)),
                 "job_lease_seconds": JOB_LEASE_SECONDS,
                 "worker_slots": worker_slots.model_dump(),

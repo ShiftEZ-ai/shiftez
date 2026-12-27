@@ -3,7 +3,7 @@ import {sidePanel,panelResizeButton} from './side_panel.js';
 /* Rules in context on the schedule: what applies to whatever you point at, which rule wins, where something deviates
  * from the general rule, and a highlight of everything one rule applies to. The server decides every match
  * (GET /api/workspaces/{id}/rule-map, the same evaluator the checks use); this file only maps ids to the screen. */
-import {el,icon,plural,overflowMore,hoverCard,refreshHoverCard,restingHover,notify,reportError,button,guard,labelOf,formatDate,formatTime,formatDutySpan,formatDutyDays,note,unavailableNote,announce,toLocal,tabs,legend,segmented,menu,menuSource,awaitAdoption,opens,openerOf,returnFocus,alive,whenPageMounts,type Opener,type Legend,type Child,type MenuEntry,legendAt,roleMenuAction,onlyHolders} from './dom.js';
+import {el,icon,plural,overflowMore,hoverCard,refreshHoverCard,restingHover,notify,reportError,button,guard,labelOf,formatDate,formatTime,formatDutySpan,formatDutyDays,unavailableNote,announce,toLocal,tabs,legend,segmented,menu,menuSource,awaitAdoption,opens,openerOf,returnFocus,alive,whenPageMounts,type Opener,type Legend,type Child,type MenuEntry,legendAt,roleMenuAction,onlyHolders} from './dom.js';
 import {availabilityPanel} from './rota_availability.js';
 import {personLink,fullNameOf} from './person_label.js';
 import {rotaSentences,unexplainedLine,type ExplainedRule,type Conflict} from './rules_explained.js';
@@ -17,11 +17,11 @@ import type {RuleMapProposal} from './generated.js';
 import {dateInput,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {causeText} from './findings.js';
 import {recordMatcher,type SearchOptions} from './search.js';
-import {staffingTally} from './planner_logic.js';
+import {staffingTally,findingsNow} from './planner_logic.js';
+import {bindsNote,both,numText,numOne,bindsNow,ROTA_TARGETS} from './rota_rule_words.js';
+export {bindsNote,ROTA_TARGETS,dayTitle} from './rota_rule_words.js';
 
 export type Num={field:string;value:number;maximum?:number|null;unit:string;stricter:'higher'|'lower'|null};
-/** The rota's workload targets dock (app.ts): rules for this rota are this panel's, the server's rule map. */
-export const ROTA_TARGETS='Workload targets for this rota';
 export type MapRule={id:string;name:string;kind:string;severity:string;strength?:string;safety:boolean;exception_allowed:boolean;adjustable:boolean;overridable?:boolean;
   number:Num|null;department_value:number|null;binding_value?:number|null;adjusted:null|{mode:'set'|'off';amount:number|null;by:string|null;by_name?:string|null;at:string|null;applied?:boolean;unapplied_reason?:string};off:boolean;workspace_only:boolean;
   overrides:string[];overridden_by:string[];person_side?:boolean;session_side?:boolean;starts_on?:string;ends_on?:string|null;block?:[string,string]|null;
@@ -84,7 +84,7 @@ function loadSentences(onLoad?:()=>void){
   if(saidKey===k){if(onLoad&&said===null)onSentences=onLoad;return;}
   saidKey=k;said=null;conflicts=[];overlaps=new Map();onSentences=onLoad||null;
   rotaSentences(dataNow.workspace.id,k).then(reply=>{if(saidKey!==k)return;said=new Map((reply.rules??[]).map(r=>[r.rule_id,r]));
-    const all=reply.conflicts??[];overlaps=ownOverlaps(all);conflicts=all.filter(c=>c.rule_ids[0]!==c.rule_ids[1]);
+    const all=reply.conflicts??[];overlaps=ownOverlaps(all);conflicts=all.filter(c=>c.kind==='cannot_be_met'||c.rule_ids[0]!==c.rule_ids[1]);
     const done=onSentences;onSentences=null;
     if(refill)refill();else if(pinned)drawPanel();done?.();},
     ()=>{if(saidKey===k){saidKey='';onSentences=null;  // the rows keep the client's sentence; the next draw asks again
@@ -136,8 +136,6 @@ let pending='';
 // Read when used, not at load: record_text pulls this module into Node-run logic tests, which have no matchMedia.
 const touch={get matches(){return typeof matchMedia==='function'&&matchMedia('(hover: none)').matches;}};
 
-/** "Monday 5 Oct": a day as the panel names it. */
-export const dayTitle=(day:string)=>new Intl.DateTimeFormat('en-GB',{weekday:'long',day:'numeric',month:'short',timeZone:'UTC'}).format(new Date(day+'T12:00:00Z'));
 /** The rota version a rule map answers for. */
 export const keyOf=(d:WorkspaceData)=>`${d.workspace.id}:${d.workspace.revision}:${d.workspace.validation?.evaluated_at||''}:${d.current_fingerprint}`;
 export function loadRuleMap(d:WorkspaceData):Promise<RuleMap>{
@@ -208,8 +206,12 @@ function hits(r:MapRule,t:Target):'named'|'applies'|null{
 }
 /** Findings from the rota check that belong to this rule and this target. */
 function findingsFor(r:MapRule,t:Target):Row[]{
-  return findingsOf(t,((dataNow?.workspace.validation?.findings||[]) as unknown as Row[]).filter(f=>f.rule_id===r.id));
+  const all=findingsNow(dataNow?.workspace);
+  // By rule once per check: a hover card and the panel ask for every rule of the rota.
+  let by=ruleFindings.get(all);if(!by){by=new Map();ruleFindings.set(all,by);for(const f of all){const l=by.get(f.rule_id);if(l)l.push(f);else by.set(f.rule_id,[f]);}}
+  const mine=by.get(r.id);return mine?findingsOf(t,mine):[];
 }
+const ruleFindings=new WeakMap<Row[],Map<unknown,Row[]>>();
 /** The findings of `all` that belong to a target. A cell (a row on one day) holds only its own sessions' findings. */
 function findingsOf(t:Target,all:Row[]):Row[]{
   if(t.kind==='rota')return all;
@@ -298,19 +300,9 @@ function markersAt(t:Target):Marker[]{
   return xs.map(x=>x.m);
 }
 
-// ---- Words ------------------------------------------------------------------------------------------------------
-const unitWord=(n:Num)=>n.unit==='hours'?'h':n.unit==='minutes'?'min':n.value===1&&n.maximum==null?n.unit==='people'?'person':n.unit.replace(/ies$/,'y').replace(/s$/,''):n.unit;
 export const ruleNumber=(n:Num|null)=>numText(n);
-const numOne=(v:number)=>Number.isInteger(v)?String(v):v.toFixed(1);
-const numRange=(n:Num)=>`${numOne(n.value)}${n.maximum!=null?`–${numOne(n.maximum)}`:""}`;
-const numText=(n:Num|null)=>n?`${numRange(n)} ${unitWord(n)}`.trim():"";
-/** The live value when it differs from the number shown (a safety rule's map may already show the live value). */
-const bindsNow=(n:Num|null,binds?:number|null)=>n&&binds!=null&&binds!==n.value?binds:null;
-const both=(n:Num,binds:number)=>`${numRange(n)}, now binds ${numText({...n,value:binds,maximum:null})}`;
 /** A number a revised mandatory rule now binds stricter than the draft captured (the rule map's binding_value): both. */
 export const numBoth=(n:Num|null,binds?:number|null)=>{const v=bindsNow(n,binds);return v!=null?'captured '+both(n!,v):numText(n);};
-/** The same as a sentence for secondary text; nothing when the captured number still binds. */
-export const bindsNote=(n:Num|null,binds?:number|null)=>{const v=bindsNow(n,binds);return v!=null?`Captured ${both(n!,v)}.`:'';};
 /** The binding value for the number shown: a person's own line's, else the rule's. */
 const bindsOf=(r:MapRule,own?:Row)=>(own?own.binding_value:r.binding_value)??null;
 const STATE:Record<string,[string,string,string]>={breach:['err','!','Broken'],warning:['warn','!','Warning'],met:['ok','✓','Met'],unchecked:['na','–','Not checked yet'],off:['na','–','Switched off for this rota'],replaced:['na','↷','Replaced here']};
@@ -378,6 +370,8 @@ let selecting=false;
 /** Whether a click should add to the selection: a modifier, or Select mode while a selection is open. */
 /** Whether a session is in the open selection (its ring where the view's own marking does not reach, e.g. a popover). */
 export const sessionSelected=(id:string)=>selectionOf().some(t=>t.kind==='session'&&t.shift===id);
+/** Whether the rules panel is open on this rota: what is pressed is chosen for it. */
+export const ruleTargetOpen=()=>!!pinned&&!!dataNow&&pinned.workspace===dataNow.workspace.id;
 export const addsToSelection=(e:MouseEvent|KeyboardEvent)=>e.ctrlKey||e.metaKey||e.shiftKey||(selecting&&!!selectionOf().length);
 /** A session added to (or taken from) the selection: a modifier-click on anything of it in a cell, or a tap in Select
  *  mode. A plain click still opens the session panel, where it is staffed. */
@@ -428,6 +422,27 @@ function wire(n:HTMLElement){
     n.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target===n){e.preventDefault();pin(t,undefined,'',e.shiftKey||(selecting&&!!selectionOf().length));}});
   }
 }
+/** In a Schedule grid it joins the roving set (planner_week.ts roving owns the one stop; arrows reach it): never a
+ *  Tab stop of its own, which roving, settled already and watching child lists only, would not take back (S-17). */
+function wirePin(n:HTMLElement){
+  if(!n.dataset.rkPin||n.classList.contains('rk-pinnable'))return;
+  if(n.dataset.rkPin!=='mouse'&&!n.matches('button,a,[tabindex]'))n.tabIndex=n.closest('[role=grid]')?-1:0;
+  n.classList.add('rk-pinnable');
+}
+/** A view drawn for the page being built (mountRules has run for its rota) is wired before it is shown and styled, not
+ *  in the frame after; any other waits for decorate. */
+export function pinEarly(workspace:string,view:HTMLElement){
+  if(main&&!main.isConnected&&alive(main)&&dataNow?.workspace.id===workspace)for(const n of view.querySelectorAll<HTMLElement>('[data-rk-pin]'))wirePin(n);
+}
+/** A mark can wrap a person's name to a second line, and the browser does not keep its place then (People by day): the row
+ *  under the pointer, else the first one in view of a scrolled grid, stays where it is. Returns what puts it back. */
+function holdRow(){
+  const grid=main!.querySelector<HTMLElement>('.people-grid.far-rows'),box=grid?.parentElement;if(!grid||!box)return ()=>{};
+  const top=box.getBoundingClientRect().top+(grid.querySelector<HTMLElement>('.pg-head>*')?.offsetHeight||0);
+  const row=grid.querySelector(':scope>.person-group:hover')||(box.scrollTop?[...grid.querySelectorAll(':scope>.person-group')].find(r=>r.getBoundingClientRect().top>=top):null);
+  const at=row?.getBoundingClientRect().top;
+  return ()=>{const by=row?row.getBoundingClientRect().top-at!:0;if(by)box.scrollBy({top:by,behavior:'instant'});};
+}
 function decorate(){
   if(!main||!main.isConnected)return;
   observer?.disconnect();
@@ -435,14 +450,9 @@ function decorate(){
   const started=performance.now();
   try{
     const nodes=[...main.querySelectorAll<HTMLElement>('[data-rk]')];
-    const ok=ready();
+    const ok=ready(),hold=ok?holdRow():null;
     for(const n of nodes){
-      // In a Schedule grid it joins the roving set (planner_week.ts roving owns the one stop; arrows reach it): never a
-      // Tab stop of its own, which roving, settled already and watching child lists only, would not take back (S-17).
-      if(n.dataset.rkPin&&!n.classList.contains('rk-pinnable')){
-        if(n.dataset.rkPin!=='mouse'&&!n.matches('button,a,[tabindex]'))n.tabIndex=n.closest('[role=grid]')?-1:0;
-        n.classList.add('rk-pinnable');
-      }
+      wirePin(n);
       // Markers: something here deviates from the general rule. Drawn where the old one was (a list row's first cell).
       const slot=n.matches('button')?n:n.querySelector<HTMLElement>(':scope>.rk-mark-slot')||n;
       slot.querySelector(':scope>.rk-mark')?.remove();
@@ -464,6 +474,7 @@ function decorate(){
     }
     applyHighlight(nodes);
     markSelection();
+    hold?.();
     // A ready signal (tests, tooling): the map is drawn onto this view. An attribute, so the observer ignores it.
     if(ok)main.dataset.rkRules=String(map!.rules.length);
   }finally{if(main?.isConnected)observer?.observe(main,{childList:true,subtree:true});performance.measure?.('rk-decorate',{start:started});}
@@ -614,7 +625,7 @@ function drawPanel(focus=false,fromPanel?:HTMLElement|null){
   const t=pinned.target,state=pinned;
   // Focus goes back to what opened the panel (or the rules pill when that is gone after a refresh).
   const close=()=>{pinned=null;selecting=false;drawPanel();markSelection();const back=opener;opener=null;returnFocus(back,document.querySelector<HTMLElement>('.rules-pill'));};
-  const x=el('button',{type:'button',class:'icon-button bare','aria-label':'Close rules panel (Esc)','data-tip':'Close · Esc'},icon('close'));
+  const x=el('button',{type:'button',class:'icon-button bare','aria-label':t.kind==='rota'?'Close rules panel (Esc)':'Close panel (Esc)','data-tip':'Close · Esc'},icon('close'));
   // Select (touch has no modifier keys): while on, a tap adds to or takes from the selection; off again on close.
   const pick=t.kind==='rota'?null:el('button',{type:'button',class:'button ghost small rk-select','aria-pressed':String(selecting),'data-tip':'Tap things on the schedule to add or remove them'},icon('check'),'Select');
   pick?.addEventListener('click',()=>{selecting=!selecting;pick.setAttribute('aria-pressed',String(selecting));announce(selecting?'Select is on: tap to add or remove':'Select is off');});
@@ -625,7 +636,7 @@ function drawPanel(focus=false,fromPanel?:HTMLElement|null){
   if(!keep&&old&&panelOf.get(old)===pinned)aside.classList.add('rk-steady');
   aside.setAttribute('aria-busy','true');
   aside.replaceChildren(
-    el('header',{class:'rk-head'},el('span',{class:'rk-head-icon','aria-hidden':'true'},icon('rules')),el('div',{},el('h2',{id:'rk-title',class:'truncate'},t.kind!=='rota'?t.label:state.tab==='people'?'Who’s available':'Rules in this rota'),sub),pick||'',el('div',{class:'side-head-actions'},panelResizeButton(),x)),body);
+    el('header',{class:'rk-head'},el('span',{class:'rk-head-icon','aria-hidden':'true'},icon('rules')),el('div',{},el('h2',{id:'rk-title'},t.kind!=='rota'?t.label:state.tab==='people'?'Who’s available':'Rules in this rota'),el('div',{class:'rk-head-line'},sub,pick)),el('div',{class:'side-head-actions'},panelResizeButton(),x)),body);
   sidePanel(aside,{key:'rules-in-context',width:380,dismiss:close});
   panelGuard=guard(aside,close,true);
   x.addEventListener('click',()=>panelGuard!.tryClose());
@@ -784,8 +795,8 @@ export function quotaFactChips(rows:readonly Row[]):[string,string][]{
   return chips;
 }
 /** A selection's own facts, one line of chips: its sessions, places filled / needed and open (the last check's), and a
- *  person's duties, hours and workload targets in this rota. Never a list of dates. */
-function factsAt(sel:Target[]):HTMLElement|string{
+ *  person's duties, hours and workload targets in this rota. Never a list of dates. `alone`: a heading names the one session. */
+function factsAt(sel:Target[],alone=false):HTMLElement|string{
   if(!dataNow)return '';
   const shifts=dataNow.shifts as Row[],chip=(b:string,words:string)=>el('span',{class:'rk-fact'},el('b',{},b),' '+words);
   const people=[...new Set(sel.filter(t=>t.person&&t.kind!=='assignment').map(t=>t.person!))];
@@ -794,8 +805,9 @@ function factsAt(sel:Target[]):HTMLElement|string{
   if(ids.size||sel.some(t=>t.kind!=='person')){
     const list=shifts.filter(s=>ids.has(s.id));
     const t=staffingTally(list.map(s=>hooksNow?.cover?.(s.id)),list.length);
-    out.push(chip(String(list.length),list.length===1?'session':'sessions'));
+    if(!alone)out.push(chip(String(list.length),list.length===1?'session':'sessions'));
     if(t.need)out.push(chip(`${t.have}/${t.need}`,!t.short&&t.over?'over':'filled'));else out.push(chip(String(list.reduce((n,s)=>n+(s.participants||[]).length,0)),'assigned'));
+    if(t.old)out.push(chip(String(t.old),t.ended?'not checked':'being checked'));
     if(t.open)out.push(chip(String(t.open),t.open===1?'open place':'open places'));
   }
   if(people.length){
@@ -814,7 +826,7 @@ const selectionKind=(sel:Target[]):'person'|'cell'|'summary'=>sel.length!==1?'su
 /** A selection's issues (the rota's last check), in the one issue list (issue_marker.ts issueList): the same sentence is
  *  one item with its sessions as chips (the day, and who), each going to its session; it ends with Open all in Fix list. */
 function issuesOf(sel:Target[]):{count:number;node:HTMLElement}{
-  const all=(dataNow?.workspace.validation?.findings||[]) as unknown as Row[],found=new Set<Row>();
+  const all=findingsNow(dataNow?.workspace),found=new Set<Row>();
   for(const t of sel)for(const f of findingsOf(t,all))found.add(f);
   const shifts=new Map((dataNow?.shifts||[]).map(s=>[s.id as string,s])),people=ctxNow?.catalogues.people||[],z=zone();
   const xs=[...found].map(f=>{const s=f.shift_id?shifts.get(f.shift_id):undefined,who=f.person_id?fullNameOf(people.find(p=>p.id===f.person_id)):'';
@@ -827,11 +839,12 @@ function issuesOf(sel:Target[]):{count:number;node:HTMLElement}{
 function cellDetails(t:Target):HTMLElement{
   const cat=ctxNow?.catalogues,name=(kind:string,id:string)=>labelOf((cat?.[kind]||[]).find((x:Row)=>x.id===id))||'';
   const list=(dataNow?.shifts||[]).filter(s=>(t.shifts||[]).includes(s.id)),z=zone();
-  const facts=factsAt([t]);
+  // One session: the panel's own head says its duty, time and place already.
+  const said=list.length===1&&!!t.sub,facts=factsAt([t],said);
   if(!list.length)return el('div',{},facts||'',el('p',{class:'muted rk-none'},'No session here.'));
-  return el('div',{},facts||'',...list.map(s=>{const open=button('Open session',()=>{if(!sessionOpener?.(s))notify('Open the planner to see this session.','info');},'ghost small');
-    return el('section',{class:'rk-session','aria-label':s.type_snapshot.name},el('h3',{class:'rk-h3'},String(s.type_snapshot.name)),
-      el('p',{class:'rk-session-facts'},[`${formatTime(s.start,z)}–${formatTime(s.end,z)}`,name('locations',s.location_id),...(s.service_ids||[]).map((id:string)=>name('services',id))].filter(Boolean).join(' · ')),
+  return el('div',{},facts||'',...list.map(s=>{const open=button('Open session',()=>{if(!sessionOpener?.(s))notify('Open the planner to see this session.','info');},'secondary small');
+    return el('section',{class:'rk-session','aria-label':s.type_snapshot.name},said?'':el('h3',{class:'rk-h3'},String(s.type_snapshot.name)),
+      el('p',{class:'rk-session-facts'},[...(said?[]:[`${formatTime(s.start,z)}–${formatTime(s.end,z)}`,name('locations',s.location_id)]),...(s.service_ids||[]).map((id:string)=>name('services',id))].filter(Boolean).join(' · ')),
       (s.participants||[]).length?el('ul',{class:'rk-people'},...s.participants.map(p=>el('li',{},personLink(p.person_id,name('people',p.person_id)||'Someone',v=>ctxNow?.navigate(v))))):el('p',{class:'muted'},'No one yet'),open);}));
 }
 /** A person's duties in this rota, in date order: each opens its session. */
@@ -917,10 +930,11 @@ export function personBindingWords(told:ExplainedRule|undefined,personId:string|
   return {text:stop(b.sentence),why:stop(b.reason),number:b.number,lines,winning_line_id:b.winning_line_id};
 }
 /** One rule's overlapping lines (the server's conflicts naming the same rule twice, one per pair of lines): per rule,
- *  each line once with its department-wide number. They are that rule's row, never rows of their own. */
+ *  each line once with its department-wide number. They are that rule's row, never rows of their own. (Lines that cannot
+ *  be met together are a conflict row: "the strictest binds" would be wrong of them.) */
 export function ownOverlaps(cs:Conflict[]):Map<string,Map<string,number>>{
   const out=new Map<string,Map<string,number>>();
-  for(const c of cs)if(c.rule_ids[0]===c.rule_ids[1]){const m=out.get(c.rule_ids[0])||new Map<string,number>();
+  for(const c of cs)if(c.kind!=='cannot_be_met'&&c.rule_ids[0]===c.rule_ids[1]){const m=out.get(c.rule_ids[0])||new Map<string,number>();
     c.line_ids.forEach((id,n)=>m.set(id,c.line_refs[n]));out.set(c.rule_ids[0],m);}
   return out;
 }
@@ -948,9 +962,9 @@ function conflictRow(c:Conflict,key:Legend,both:()=>void):HTMLElement{
   const li=el('li',{class:'rk-row err rk-conflict'+(open?' open':''),'data-rk-conflict':c.conflict_id},head);
   if(open){const refs=c.line_refs,n=c.reach.sessions_count;
     li.append(el('div',{class:'rk-detail',id},
-      ...(refs.length===2?[el('p',{},`Lines #${refs[0]} and #${refs[1]}.`)]:[]),
+      ...(c.kind!=='cannot_be_met'&&refs.length===2?[el('p',{},`Lines #${refs[0]} and #${refs[1]}.`)]:[]),
       ...(n?[el('p',{},`${plural(n,'session')} ${n===1?'is':'are'} affected.`)]:[]),
-      el('div',{class:'rk-acts'},button('Open both',both,'primary small'))));}
+      el('div',{class:'rk-acts'},button(c.rule_ids[0]===c.rule_ids[1]?'Open the rule':'Open both',both,'primary small'))));}
   return li;
 }
 /** The safety lock, said in words to a screen reader and entered in the key as drawn. */

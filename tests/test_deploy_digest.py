@@ -48,6 +48,7 @@ def _setup_sandbox(
     repo_digests_override: str | None = None,
     revision_label_override: str | None = None,
     consume_stdin_on_run: bool = False,
+    prior_schema_check: str = "",
 ) -> tuple[Path, Path, Path, Path, dict[str, str]]:
     """Create mocked docker, curl, compose file, state file, and smoke script."""
     bin_dir = tmp_path / "bin"
@@ -133,6 +134,12 @@ if [[ "${cmd}" == "compose" ]]; then
   args="$*"
   if [[ "${args}" == *"check-migrations"* ]]; then
     [[ "${MOCK_FAIL_ON:-}" == "check-migrations" ]] && exit 1
+    exit 0
+  fi
+  if [[ "${args}" == *"require_current_schema"* ]]; then
+    # Only the prior image can say whether it runs on this schema. A refusal is an error exit without an answer.
+    [[ "${APP_IMAGE_SHA256:-}" == "${PRIOR_HEX}" && -n "${MOCK_PRIOR_SCHEMA_CHECK:-}" ]] || exit 1
+    printf '%s\\n' "${MOCK_PRIOR_SCHEMA_CHECK}"
     exit 0
   fi
   if [[ "${args}" == *"MigrationContext"* ]]; then
@@ -229,6 +236,8 @@ esac
         "MOCK_REPO_DIGESTS": TARGET_REF if repo_digests_override is None else repo_digests_override,
         "MOCK_REVISION_LABEL": COMMIT_SHA if revision_label_override is None else revision_label_override,
         "MOCK_CONSUME_STDIN": "1" if consume_stdin_on_run else "0",
+        "MOCK_PRIOR_SCHEMA_CHECK": prior_schema_check,
+        "PRIOR_HEX": PRIOR_HEX,
         "TARGET_HEX": TARGET_HEX,
         "DEPLOY_HEALTH_ATTEMPTS": "2",
         "DEPLOY_HEALTH_RETRY_SLEEP": "0",
@@ -482,6 +491,51 @@ def test_deploy_digest_refuses_incompatible_rollback_after_migration_applied(tmp
         f"[APP={PRIOR_HEX} SWAP={PRIOR_HEX}]" in line and "up -d" in line
         for line in calls
     )
+
+
+def _failed_deploy(tmp_path, **sandbox_kwargs):
+    compose_file, state_file, _smoke_script, log_file, env = _setup_sandbox(
+        tmp_path, prior_schema_rev="0147_prev", **{"rev_before": "0147_prev", "rev_after": "0148_next", **sandbox_kwargs})
+    res = subprocess.run(
+        [BASH, str(SCRIPT), "--digest", TARGET_REF, "--compose-file", str(compose_file), "--state-file", str(state_file),
+         "--health-url", "https://staging.example.invalid/health/ready"],
+        env=env, capture_output=True, text=True, check=False)
+    assert res.returncode != 0
+    # A failed deploy never becomes the recorded release.
+    assert state_file.read_text(encoding="utf-8").strip() == f"{PRIOR_DIGEST} 0147_prev"
+    calls = log_file.read_text(encoding="utf-8").splitlines()
+    rolled_back = any(f"[APP={PRIOR_HEX} SWAP={PRIOR_HEX}]" in line and line.endswith("api worker") for line in calls)
+    return res, calls, rolled_back
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+@pytest.mark.parametrize(("sandbox_kwargs", "reason"), [
+    ({"fail_on": "api-next-up"}, "api-next startup failed"),
+    ({"unhealthy_service": "api-next"}, "api-next health check failed"),
+    ({"fail_on": "api-up"}, "primary api rollout failed"),
+    ({"unhealthy_service": "worker"}, "worker heartbeat health check failed"),
+    ({"curl_behavior": "fail_on_target"}, "post-swap /health/ready probe failed"),
+    # A second attempt finds the schema already migrated by the first.
+    ({"fail_on": "api-next-up", "rev_before": "0148_next"}, "api-next startup failed"),
+])
+def test_deploy_digest_rolls_back_after_a_migration_the_prior_image_accepts(tmp_path, sandbox_kwargs, reason):
+    res, calls, rolled_back = _failed_deploy(tmp_path, prior_schema_check="accepted 0148_next", **sandbox_kwargs)
+    assert rolled_back, res.stderr
+    assert reason in res.stderr and f"automatic rollback to {PRIOR_DIGEST} succeeded" in res.stderr
+    assert any("--profile swap stop api-next" in line for line in calls)
+    # The prior image is asked after the migration and before any container is replaced.
+    asked = next(i for i, line in enumerate(calls) if "require_current_schema" in line)
+    migrated = next(i for i, line in enumerate(calls) if "manage.py migrate" in line)
+    assert migrated < asked < next(i for i, line in enumerate(calls) if " up -d " in line)
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+@pytest.mark.parametrize("fail_on", ["api-next-up", "api-up"])
+@pytest.mark.parametrize("answer", ["", "accepted", "accepted 0147_prev", "accepted 0149_other", "0148_next", "refused 0148_next"])
+def test_deploy_digest_refuses_rollback_unless_the_prior_image_accepts_this_exact_schema(tmp_path, answer, fail_on):
+    res, _calls, rolled_back = _failed_deploy(tmp_path, prior_schema_check=answer, fail_on=fail_on)
+    assert not rolled_back
+    assert "ROLL-FORWARD REQUIRED" in res.stderr and "0147_prev -> 0148_next" in res.stderr
 
 
 @pytest.mark.skipif(not BASH, reason="bash is unavailable")
@@ -876,6 +930,7 @@ def test_release_workflow_contracts_and_security_hygiene():
         "build-and-publish",
         "dispatch-deploy",
         "record-lkgr",
+        "github-release",
     ]
 
     # 1. plan-release: red-main fail-closed gate, fetch-depth: 0, rollback provenance verify, run_dev/stg/prod outputs
@@ -1119,7 +1174,7 @@ def test_release_workflow_job_graph_conditions_dispatch_only_verified_images():
         }
         return [name for name in jobs if _eval_gha_expr(jobs[name]["if"], ctx)]
 
-    plan, build, dispatch, record = jobs
+    plan, build, dispatch, record, publish = jobs
 
     # A call from ci.yml keeps the caller's push event. It releases only main or release/*, and only the verified commit.
     from_ci = {"event_name": "push", "ci_run_id": "9001", "ci_head_sha": COMMIT_SHA, "targets": "dev"}
@@ -1158,7 +1213,15 @@ def test_release_workflow_job_graph_conditions_dispatch_only_verified_images():
 
     # Tags and manual builds hand off but never move LKGR.
     for tag, targets in (("v0.1.3", "stg prod"), ("v0.1.3-rc.1", "stg")):
-        assert running("push", ref=f"refs/tags/{tag}", targets=targets) == [plan, build, dispatch]
+        assert running("push", ref=f"refs/tags/{tag}", targets=targets) == [plan, build, dispatch, publish]
+        # No release without a published image, but a failed hand-off does not hold it back.
+        for stop in ({"build_res": "failure"}, {"build_res": "cancelled"}, {"build_res": "skipped"}, {"mode": "rollback"}):
+            assert publish not in running("push", ref=f"refs/tags/{tag}", targets=targets, **stop), stop
+        assert publish in running("push", ref=f"refs/tags/{tag}", targets=targets, dispatch_res="failure")
+    assert publish not in running("workflow_dispatch", ref="refs/tags/v0.1.3", targets="stg")
+    # ci.yml grants the permission to its call for main and release/*, so a call must never reach this job.
+    for ref in ("refs/heads/main", "refs/heads/release/v0.1", "refs/tags/v0.1.3"):
+        assert publish not in running(**{**from_ci, "ref": ref}), ref
     for ref in ("refs/heads/main", "refs/heads/release/v0.1"):
         assert running("workflow_dispatch", ref=ref, targets="stg") == [plan, build, dispatch]
     assert running("workflow_dispatch", skip_deploy=True) == [plan, build]
@@ -1176,6 +1239,83 @@ def test_release_workflow_job_graph_conditions_dispatch_only_verified_images():
                      {"mode": "promote_lkgr"}, {"mode": "skip_build"}, {"mode": ""}):
             assert dispatch not in running(**{**base, **stop}), (base, stop)
     assert record not in running(**from_ci, cancelled=True)
+
+
+def _run_github_release(tmp_path: Path, *, view: tuple[int, str] = (1, "release not found"), **overrides: str):
+    """Run the real release step with a stub gh whose view gives this exit code and message; returns the process and the arguments of each gh call."""
+    (step,) = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["github-release"]["steps"]
+    case = Path(tempfile.mkdtemp(dir=tmp_path))
+    calls = case / "calls"
+    _write_executable(case / "gh", f"""#!/usr/bin/env bash
+printf '%s\\0' "$@" >> "{calls}"
+printf '\\n\\0' >> "{calls}"
+if [[ "$2" == view ]]; then printf '%s\\n' "$VIEW_MESSAGE" >&2; exit {view[0]}; fi
+""")
+    env = {**os.environ, "PATH": f"{case}{os.pathsep}{os.environ['PATH']}", "IMAGE_NAME": REPO, "TAG": "v0.1.3",
+           "DIGEST": TARGET_DIGEST, "COMMIT_SHA": COMMIT_SHA, "GH_REPO": "synthetic/repo", "GH_TOKEN": "synthetic",
+           "VIEW_MESSAGE": view[1], **overrides}
+    result = subprocess.run([BASH or "bash", "-c", step["run"]], env=env, capture_output=True, text=True, check=False)
+    recorded = calls.read_text(encoding="utf-8").split("\n\0")[:-1] if calls.exists() else []
+    return result, [call.split("\0")[:-1] for call in recorded]
+
+
+def test_github_release_job_is_the_only_one_that_may_write_contents():
+    jobs = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    job = jobs["github-release"]
+    assert job["permissions"] == {"contents": "write"}
+    assert [name for name, other in jobs.items() if other["permissions"].get("contents") == "write"] == ["github-release"]
+    assert job["needs"] == ["plan-release", "build-and-publish"]
+    assert "github.event_name == 'push'" in job["if"] and "startsWith(github.ref, 'refs/tags/v')" in job["if"]
+    assert not [name for name, other in jobs.items() if "github-release" in other.get("needs", [])]
+    (step,) = job["steps"]
+    outputs = "needs.build-and-publish.outputs"
+    assert step["env"] == {
+        "TAG": f"${{{{ {outputs}.release_tag }}}}", "DIGEST": f"${{{{ {outputs}.digest }}}}",
+        "COMMIT_SHA": f"${{{{ {outputs}.commit_sha }}}}",
+        "GH_REPO": "${{ github.repository }}", "GH_TOKEN": "${{ github.token }}"}
+    assert "${{" not in step["run"]
+
+
+@pytest.mark.parametrize("tag,prerelease", [("v0.1.3", False), ("v0.1.3-rc.1", True), ("v0.1.3-beta", True)])
+def test_github_release_names_the_digest_and_commit_above_the_generated_notes(tmp_path, tag, prerelease):
+    result, calls = _run_github_release(tmp_path, TAG=tag)
+    assert result.returncode == 0, result.stderr
+    view, create = calls
+    assert view == ["release", "view", tag] and create[:3] == ["release", "create", tag]
+    assert {"--generate-notes", "--verify-tag"} <= set(create) and ("--prerelease" in create) == prerelease
+    assert create[create.index("--notes") + 1] == f"**Image:** `{TARGET_REF}`\n\n**Commit:** `{COMMIT_SHA}`"
+
+
+def test_github_release_leaves_an_existing_release_alone(tmp_path):
+    result, calls = _run_github_release(tmp_path, view=(0, ""))
+    assert result.returncode == 0 and calls == [["release", "view", "v0.1.3"]]
+    assert "Release v0.1.3 already exists" in result.stdout
+
+
+@pytest.mark.parametrize("code,message", [
+    (1, "non-200 OK status code: 401 Unauthorized"), (1, "HTTP 403: Resource not accessible by integration"),
+    (1, "HTTP 500: Internal Server Error"), (1, "HTTP 404: Not Found"), (1, "error connecting to api.github.com"), (1, ""),
+    (2, "release not found"), (2, ""), (4, "To use GitHub CLI in a GitHub Actions workflow, set the GH_TOKEN variable"),
+    (127, "gh: command not found")])
+def test_github_release_creates_nothing_when_github_does_not_clearly_say_it_is_missing(tmp_path, code, message):
+    result, calls = _run_github_release(tmp_path, view=(code, message))
+    assert result.returncode == 1 and calls == [["release", "view", "v0.1.3"]]
+    assert f"::error::Could not tell whether release v0.1.3 exists (gh exit {code})" in result.stdout
+    assert message in result.stderr
+
+
+@pytest.mark.parametrize("name,value", [
+    ("TAG", ""), ("TAG", "main"), ("TAG", "v1 --draft"), ("DIGEST", ""), ("DIGEST", "sha256:abc"), ("COMMIT_SHA", "abc")])
+def test_github_release_refuses_unverified_values(tmp_path, name, value):
+    result, calls = _run_github_release(tmp_path, **{name: value})
+    assert result.returncode == 1 and calls == [] and "Invalid" in result.stderr
+
+
+def test_release_notes_use_the_labels_of_this_repository():
+    notes = yaml.safe_load((ROOT / ".github/release.yml").read_text(encoding="utf-8"))["changelog"]
+    assert {"kind:ci", "kind:test"} <= set(notes["exclude"]["labels"])
+    assert [label for category in notes["categories"] for label in category["labels"]] == [
+        "kind:safety", "kind:privacy", "kind:bug", "kind:gap", "kind:perf", "kind:design", "kind:data", "*"]
 
 
 PRIVATE_REPO = "synthetic-owner/synthetic-private.repo"
@@ -1509,6 +1649,9 @@ def test_delivery_doc_covers_lkgr_schema_pinned_rollback_and_three_tier_runbook(
         "release/vX.Y",
         "vX.Y.(Z+1)",
         "migrations/versions/",
+        "COMPATIBLE_RELEASE",
+        "COMPATIBLE_SCHEMA",
+        "## Schema Compatibility Between Releases",
     ):
         assert required in delivery, f"Expected {required!r} in DELIVERY.md"
 

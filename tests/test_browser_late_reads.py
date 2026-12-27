@@ -4,7 +4,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import form_submit, route_fetch, browser, live_server, sign_in, navigate, open_config, wait_held  # noqa: F401
+from .test_browser import form_submit, route_fetch, browser, live_server, sign_in, navigate, open_config, save_settings, wait_held  # noqa: F401
 from .governance_support import developer
 
 pytestmark = pytest.mark.browser
@@ -73,12 +73,12 @@ def test_an_older_filtered_answer_never_draws_over_cleared_filters(browser, live
         rotas = page.locator('.audit-row .audit-kind').filter(has_text=re.compile('^Rotas$'))
         expect(rotas).not_to_have_count(0)
         before = rows.count()
-        page.route(re.compile(r'.*/api/audit\?.*action=catalogue.*'), lambda route: held.append((route, route_fetch(route))))
+        page.route(re.compile(r'.*/api/audit\?.*group=config.*'), lambda route: held.append((route, route_fetch(route))))
         page.get_by_role('button', name=re.compile('^Filter')).click()
         pop = page.get_by_role('dialog', name='Filter')
         pop.get_by_label('Kind of change', exact=True).select_option('config')
         wait_held(page, held)
-        with page.expect_event('requestfinished', lambda r: '/api/audit?' in r.url and 'action=' not in r.url):
+        with page.expect_event('requestfinished', lambda r: '/api/audit?' in r.url and 'group=' not in r.url):
             pop.get_by_role('button', name='Clear all filters', exact=True).click()
         page.keyboard.press('Escape')
         expect(rows).to_have_count(before)
@@ -94,28 +94,24 @@ def test_an_older_filtered_answer_never_draws_over_cleared_filters(browser, live
 
 def test_a_save_during_a_live_redraw_is_not_drawn_over(browser, live_server, h):
     """#1772: a live update's redraw that read before the person's own save landed never draws its older answers over
-    that save (Department settings: the session limits saved, or undone, while the redraw still read); it reads again."""
+    that save (Approvals & bulk changes saved while the redraw still read); it reads again."""
     context, page = sign_in(browser, live_server, 'admin')
     held = []
     try:
-        open_config(page, 'Department settings')
-        pane = page.locator('.config-pane')
-        expect(pane.get_by_role('button', name='Edit session settings', exact=True)).to_be_visible()
-        # The redraw's last read before it draws; its sign-in sessions read (/api/access) has answered by then.
+        open_config(page, 'Approvals & bulk changes')
+        approvals = page.get_by_label('Approvals to retire or restore a rule', exact=True)
+        expect(approvals).to_have_value('1')
+        # The redraw's only read before it draws.
         page.route(re.compile(r'.*/api/bulk/settings$'), lambda route: route.continue_() if held else held.append(route))
         h.configure('rotation_types', {'name': 'Live change', 'starts_on': '2020-01-01'})  # someone else: a live redraw
         wait_held(page, held, 40)
-        pane.get_by_role('button', name='Edit session settings', exact=True).click()
-        dialog = page.get_by_role('dialog', name='Session settings', exact=True)
-        dialog.get_by_label('Sign out after inactivity (minutes)', exact=True).fill('45')
-        dialog.get_by_role('button', name='Save', exact=True).click()
-        expect(dialog).to_have_count(0)
-        expect(pane).to_contain_text('Signed out after 45 minutes without activity')
-        # Released: the redraw gives way and reads again, after the save (the old code drew its answers and stopped).
-        with page.expect_response(lambda r: r.url.endswith('/api/access') and r.ok, timeout=20000):
-            held[0].continue_()
+        approvals.fill('2')
+        save_settings(page, 'Two approvers')
+        expect(approvals).to_have_value('2')
+        # Released: the redraw gives way, never drawing what it read before the save.
+        held[0].continue_()
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'configuration')
-        expect(pane).to_contain_text('Signed out after 45 minutes without activity')
-        assert h.get('admin', '/api/me')['department']['session_idle_minutes'] == 45
+        expect(approvals).to_have_value('2')
+        assert h.get('admin', '/api/me')['department']['policy_retire_approvals_required'] == 2
     finally:
         context.close()

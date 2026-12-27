@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 from apps.api import models as m
 from apps.api.db import transaction, retry_write
-from apps.worker.main import claim_job, heartbeat_job, finish_job, process_one
+from apps.worker.main import claim_pending, heartbeat_job, finish_job, process_one
 from packages.domain.cp_sat import generate
 from packages.domain.solver_control import SolverControl, Cancelled
 from packages.domain import solver_control
@@ -133,11 +133,11 @@ def test_live_heartbeat_prevents_lease_recovery_and_late_results(h):
     w = h.workspace()
     job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'}, revision=w['revision'])['job']
     engine = h.app.state.engine
-    claim = retry_write(engine, claim_job)
+    claim = claim_pending(engine)
     with transaction(engine, write=True) as db:
         db.get(m.Job, job['id']).started_at = m.now() - timedelta(hours=1)
     assert retry_write(engine, lambda db: heartbeat_job(db, claim, {'stage': 'finding'}))
-    assert retry_write(engine, claim_job) is None
+    assert claim_pending(engine) is None
     with transaction(engine, write=True) as db:
         db.get(m.Job, job['id']).status = 'cancelled'
     assert not retry_write(engine, lambda db: heartbeat_job(db, claim, {'stage': 'ready'}))

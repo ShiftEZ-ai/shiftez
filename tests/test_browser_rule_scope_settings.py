@@ -148,6 +148,7 @@ def test_next_day_line_saves_and_reloads_the_protected_side(browser, live_server
         context.close()
 
 
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('width,theme', VIEWS)
 def test_one_team_lead_across_concurrent_duties_saves_reloads_and_edits(browser, live_server, h, width, theme):
     flag(h)
@@ -226,6 +227,7 @@ def test_fair_share_line_saves_the_least_used_lead_aim(browser, live_server, h):
         context.close()
 
 
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('width,theme', VIEWS)
 def test_fair_share_line_pools_its_groups(browser, live_server, h, width, theme):
     flag(h)
@@ -276,6 +278,7 @@ def test_fair_share_line_pools_its_groups(browser, live_server, h, width, theme)
         context.close()
 
 
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('width,theme', VIEWS)
 def test_workload_proration_basis_and_weekdays_edit_validate_save_clear_and_explain(browser, live_server, h, width, theme):
     """Desktop and phone: edit, validate, save, read-only inspect, diff and clear proration_basis (including

@@ -1,6 +1,6 @@
 """The same scheduled duties and presence intervals in each tabular view."""
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from io import BytesIO
 from itertools import chain
 import re
@@ -9,8 +9,8 @@ from xml.sax.saxutils import escape
 from zipfile import ZIP_DEFLATED, ZipFile
 from zoneinfo import ZoneInfo
 
-from packages.contracts.schemas import ScheduleExportGrouping
-from .participation import presence_intervals
+from packages.contracts.schemas import ABSENT_WORD, SESSION_STATE_LABELS, ScheduleExportGrouping
+from .participation import ABSENT_MARK, absent_people, double_booked_people, presence_intervals
 from .recurrence import inactive
 from .reports import clean_unit_number, csv_text, shift_session_units
 from .supervision_teams import own_and_paired, session_supervision_summary
@@ -20,15 +20,28 @@ from .validation import finding_observations
 
 CSV_MEDIA = "text/csv"
 XLSX_MEDIA = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-SHEETS: dict[ScheduleExportGrouping, str] = {"day": "By day", "person": "By person", "service": "By service"}
+HTML_MEDIA = "text/html"
+SHEET = "Schedule"
+# What the List says beside a session changed since the last check (planner_logic.ts checkWords).
+CHECKING, NOT_CHECKED_SINCE = "Checking", "Not checked since the last change"
 COLUMNS = ("Date", "Session ID", "Duty", "Location", "Services", "Status", "Session start", "Session end",
            "Person", "Role", "Reserved start", "Reserved end", "Presence start", "Presence end", "Presence interval",
            "Supervisor", "Supervisor count", "Trainee count", "Pairing credit", "Session units", "Coverage")
+# Instants of the schedule rows: the CSV keeps them exact with their offset, a workbook shows them by the department's clock.
+TIME_COLUMNS = frozenset({"Session start", "Session end", "Reserved start", "Reserved end", "Presence start", "Presence end"})
 FINDING_COLUMNS = ("Code", "Severity", "Rule ID", "Rule version", "Remediation type", "Session ID", "Person ID",
                    "Start", "End", "Message", "Finding key")
+DIAGNOSTICS_SUMMARY_COLUMNS = ("Metric", "Value")
+DIAGNOSTICS_COLUMNS = (
+    "Cause ID", "Level", "Safety", "New", "Cause", "Finding key", "Code", "Severity",
+    "Rule ID", "Rule", "Rule version", "Remediation type", "Action", "Person ID", "Person",
+    "Session IDs", "Effective start", "Effective end", "Scope", "Explanation",
+)
+UNAVAILABLE_SAFE_MESSAGE = "Known unavailability overlaps the scheduled participation; no private reason is disclosed"
 
 _HEADCOUNT_GAPS = frozenset({"COVERAGE_GAP", "SCOPED_COVERAGE_GAP"})
-_QUALIFICATION_GAPS = frozenset({"CAPABILITY_GAP", "DISTINCT_PERSON_GAP", "LEAD_GAP", "SUPERVISION_GAP", "SUPERVISION_LEVEL"})
+_QUALIFICATION_GAPS = frozenset({"CAPABILITY_GAP", "DISTINCT_PERSON_GAP", "LEAD_GAP", "LEAD_NOT_QUALIFIED", "SUPERVISION_GAP",
+                                 "SUPERVISION_LEVEL"})
 _ADVISORY_GAPS = frozenset({"COVERAGE_TARGET", "OPEN_EXTRA_COVER"})
 _COVERAGE_CODES = _HEADCOUNT_GAPS | _QUALIFICATION_GAPS | _ADVISORY_GAPS
 _FINDING_SEVERITIES = frozenset({"error", "warning", "info"})
@@ -40,6 +53,19 @@ _SHEET_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 _PART_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml."
 _INVALID_XML = re.compile(r"[^\x09\x0a\x0d\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 _XSTRING_ESCAPE = re.compile(r"_(?=x[0-9a-fA-F]{4}_)")
+# Cell styles, by their place in cellXfs. Written year first, so no reader's locale turns a date around.
+_DATE_STYLE, _TIME_STYLE, _HEAD_STYLE = 1, 2, 3
+_STYLES = (f'<styleSheet xmlns="{_SHEET_NS}"><numFmts count="2"><numFmt numFmtId="164" formatCode="yyyy\\-mm\\-dd"/>'
+           '<numFmt numFmtId="165" formatCode="yyyy\\-mm\\-dd\\ hh:mm"/></numFmts>'
+           '<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>'
+           '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>'
+           '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
+           '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="4">'
+           '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+           '<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>'
+           '<xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>'
+           '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs></styleSheet>')
+_EPOCH = datetime(1899, 12, 30)
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,7 +80,10 @@ class ScheduleExportRow:
 class CoverageIndex:
     coverage: dict[str, tuple[dict, ...]]
     findings: dict[str, tuple[dict, ...]]
-    global_unresolved: bool = False
+    must: frozenset[str] = frozenset()  # sessions an error names
+    current: bool = True  # False: what an earlier check found. It can say what is wrong, never that all is well.
+    changed: frozenset[str] = frozenset()  # sessions changed since that check, which `waits` says of each
+    waits: str = ""
 
 
 def _parse_instant(value):
@@ -112,7 +141,9 @@ def _valid_finding_shape(finding):
     end_dt = _parse_instant(end) if end is not None else None
     if (start is not None and start_dt is None) or (end is not None and end_dt is None):
         return False
-    if start_dt is not None and end_dt is not None and end_dt <= start_dt:
+    # Two duties right after each other leave a rest of no length; missing cover always lasts some time.
+    if start_dt is not None and end_dt is not None and (
+            end_dt < start_dt or end_dt == start_dt and code in _COVERAGE_CODES):
         return False
     detail = finding.get("detail")
     if detail is not None and not isinstance(detail, dict):
@@ -126,27 +157,36 @@ def _valid_finding_shape(finding):
         return False
     if "derived_findings" not in detail:
         return True
-    children = detail["derived_findings"]
-    return isinstance(children, list) and all(_valid_finding_shape(child) for child in children)
+    # A grouped finding may be abbreviated: what it leaves out is its parent's (validation.py finding_observations).
+    children, parent = detail["derived_findings"], {key: value for key, value in finding.items() if key != "detail"}
+    return isinstance(children, list) and all(
+        isinstance(child, dict) and _valid_finding_shape({**parent, **child}) for child in children)
 
 
 def coverage_receipt(validation):
     """Accept only a complete, unscoped validation receipt supplied by the API gate."""
     from .input_manifest import FORMAT
-    from .validation import ENGINE_VERSION, check_contracts
 
     manifest = validation.get("input_manifest") if isinstance(validation, dict) else None
     components = manifest.get("components") if isinstance(manifest, dict) else None
-    if (not isinstance(validation, dict) or validation.get("scope")
-            or not isinstance(validation.get("fingerprint"), str)
+    if (not isinstance(validation, dict) or not isinstance(validation.get("fingerprint"), str)
             or not isinstance(manifest, dict) or manifest.get("format") != FORMAT
             or manifest.get("token") != validation["fingerprint"]
             or not isinstance(components, dict)
             or not all(isinstance(components.get(key), str)
                        for key in ("content", "mandatory_inputs", "objective_inputs", "toolchain"))
+            or not validation.get("evaluated_at")):
+        return None
+    return _sound_check(validation)
+
+
+def _sound_check(validation):
+    """A whole check by today's rules of checking, every finding and coverage row of it readable; else None."""
+    from .validation import ENGINE_VERSION, check_contracts
+
+    if (not isinstance(validation, dict) or validation.get("scope")
             or validation.get("engine_version") != ENGINE_VERSION
             or validation.get("contracts") != check_contracts()
-            or not validation.get("evaluated_at")
             or not isinstance(validation.get("findings"), list)
             or not all(_valid_finding_shape(finding) for finding in validation.get("findings", ()))
             or not isinstance(validation.get("coverage"), list)):
@@ -166,79 +206,120 @@ def coverage_index(validation):
     """Index one validated receipt once so each exported session has bounded lookup work."""
     if isinstance(validation, CoverageIndex):
         return validation
-    validation = coverage_receipt(validation)
+    return _index(coverage_receipt(validation))
+
+
+def live_coverage_index(validation):
+    """The same index of a check made now: what vouches for it is the caller's stamp, not the proof a stored one carries."""
+    return _index(_sound_check(validation))
+
+
+def earlier_coverage_index(validation, *, running=False):
+    """What a check from before the last change found, as the List goes on showing it. `running`: the new check is on its way."""
+    if not isinstance(validation, dict):
+        return None
+    from .validation import ENGINE_VERSION, check_contracts
+    return _index(_sound_check({**validation, "scope": None, "engine_version": ENGINE_VERSION, "contracts": check_contracts()}),
+                  current=False, running=running)
+
+
+def _places_open(row):
+    if row.get("places_open") is not None:
+        return row["places_open"]
+    required = row.get("required")
+    return max(0, (row["status"] == "gap" if required is None else required) - (row.get("available_eligible") or 0))
+
+
+def _index(validation, *, current=True, running=False):
+    """A session changed since an earlier check never looks fine (planner_logic.ts heldCheck). While the new check runs, nothing
+    found on it before is said, and of its places only those counted open after the change. Without a new check, what was wrong."""
     if validation is None:
         return None
+    changed = frozenset(() if current else map(str, validation.get("stale_shift_ids") or ()))
+    counted = frozenset(map(str, validation.get("counted_shift_ids") or ()))
     coverage = {}
     for row in validation["coverage"]:
-        coverage.setdefault(row["shift_id"], []).append(row)
-    findings = {}
-    global_unresolved = False
-    for finding in finding_observations(validation):
+        sid = row["shift_id"]
+        if sid not in changed or (sid in counted and _places_open(row) > 0 if running
+                                  else row["status"] == "gap" or _places_open(row) > 0):
+            coverage.setdefault(sid, []).append(row)
+    hidden = changed if running else frozenset()
+    findings, must = {}, set()
+    for finding in validation["findings"]:
+        if finding.get("shift_id") in hidden:
+            continue
+        # As the List reads them: by the sessions a finding names, whatever its hours (a short rest lies between two
+        # duties), and what is grouped under it goes with it.
         detail = finding.get("detail") or {}
         targets = {target for target in ({finding.get("shift_id")} | set(detail.get("affected_shift_ids") or ()))
-                   if isinstance(target, str)}
-        if targets:
-            for sid in targets:
-                findings.setdefault(sid, []).append(finding)
-        elif finding.get("severity") == "error":
-            global_unresolved = True
+                   if isinstance(target, str)} - hidden
+        seen = tuple(finding_observations({**validation, "findings": [finding]})) if targets else ()
+        for sid in targets:
+            findings.setdefault(sid, []).extend(seen)
+        if finding.get("severity") == "error":
+            must |= targets
     return CoverageIndex({sid: tuple(rows) for sid, rows in coverage.items()},
-                         {sid: tuple(rows) for sid, rows in findings.items()},
-                         global_unresolved)
+                         {sid: tuple(rows) for sid, rows in findings.items()}, frozenset(must), current,
+                         changed, CHECKING if running else NOT_CHECKED_SINCE)
 
 
-def _coverage_value(shift, validation, *, include_coverage=True):
-    """Project only authorized, source-pinned coverage evidence into export-safe labels."""
+def _coverage_value(shift, validation, *, include_coverage=True, person_id=None):
+    """Project only authorized, source-pinned coverage evidence into export-safe labels. `person_id`: the one person a file is
+    about. It is often passed on to them, so it does not say that a colleague is absent or double-booked, nor whose place they fill."""
     if not include_coverage:
         return ""
     if shift.get("cancelled") or shift.get("closed"):
         return ""
     validation = coverage_index(validation)
+    waits = validation.waits if validation is not None and shift["id"] in validation.changed else ""
+    return " · ".join(filter(None, (_coverage_found(shift, validation, person_id), waits)))
+
+
+def _coverage_found(shift, validation, person_id):
+    """The worst that is known of a session; "" when it changed since the check and nothing is."""
+    # Who is there now comes before what the check once found, in the List's order (planner_tools.ts scheduleView).
+    twice = double_booked_people(shift)
+    if twice and (person_id is None or person_id in twice):
+        return SESSION_STATE_LABELS["double_booked"]
+    if away := absent_people(shift):
+        return SESSION_STATE_LABELS["absent" if person_id is None or person_id in away else "needs_cover"]
     if validation is None:
         return "Unknown"
     sid = shift["id"]
+    changed = sid in validation.changed
     coverage = validation.coverage.get(sid, ())
-    if not coverage or not covers_shift(shift, coverage):
-        return "Unknown"
-    shift_start = _parse_instant(shift.get("start"))
-    shift_end = _parse_instant(shift.get("end"))
-    if shift_start is None or shift_end is None or shift_start >= shift_end:
-        return "Unknown"
-    findings = []
+    # From here on the List's own projection (planner_logic.ts coverageProjection, planner_tools.ts scheduleView):
+    # tests/test_export_coverage_as_list.py runs both.
+    headcount = qualification = advisory = False
+    for row in coverage:
+        if row.get("status") == "gap" and isinstance(row.get("required"), (int, float)):
+            short = max(0, row["required"] - (row.get("available_eligible") or 0))
+            places = row.get("places_open") or 0
+            headcount |= short > 0
+            qualification |= places > short or not short and not places
     for finding in validation.findings.get(sid, ()):
-        start, end = finding.get("start"), finding.get("end")
-        start_dt = _parse_instant(start) if start is not None else None
-        end_dt = _parse_instant(end) if end is not None else None
-        if (start is not None and start_dt is None) or (end is not None and end_dt is None):
+        code = finding.get("code")
+        if code not in _COVERAGE_CODES:
+            continue
+        if finding.get("severity") == "error":
+            role = code in _QUALIFICATION_GAPS or code == "SCOPED_COVERAGE_GAP" and bool((finding.get("detail") or {}).get("supervisor_shortfalls"))
+            qualification |= role
+            headcount |= not role
+        elif finding.get("severity") == "warning":
+            advisory = True
+    # `twice`: somebody else on it, in a file about one person. Never "Covered", and never who or why.
+    if not headcount and not qualification and (sid in validation.must or twice):
+        return SESSION_STATE_LABELS["must"]
+    if changed and not headcount and sid not in validation.must:
+        return ""
+    labels = [label for label, on in (("Mandatory headcount gap", headcount), ("Mandatory qualification gap", qualification),
+                                      ("Advisory gap", advisory)) if on]
+    if not labels:
+        active = [row for row in coverage if row.get("status") not in {"closed", "cancelled"}]
+        if not validation.current or not active or not all(row.get("status") in {"covered", "not_staffed"} for row in active) or not covers_shift(shift, active):
             return "Unknown"
-        if start_dt is not None and end_dt is not None:
-            if end_dt <= start_dt:
-                return "Unknown"
-            if not (start_dt < shift_end and shift_start < end_dt):
-                continue
-        findings.append(finding)
-    labels = []
-    if any(f.get("severity") == "error" and f.get("code") in _HEADCOUNT_GAPS for f in findings):
-        labels.append("Mandatory headcount gap")
-    if any(f.get("severity") == "error" and f.get("code") in _QUALIFICATION_GAPS for f in findings):
-        labels.append("Mandatory qualification gap")
-    if any(f.get("severity") == "warning" and f.get("code") in (_HEADCOUNT_GAPS | _QUALIFICATION_GAPS | _ADVISORY_GAPS)
-           for f in findings):
-        labels.append("Advisory target gap")
-    # A check can carry a covered interval and a separate unresolved error, such as a resource or supervision issue.
-    # Never turn the lack of a recognized label into a claim that the session is covered.
-    unresolved = any(f.get("severity") == "error" for f in findings) or validation.global_unresolved
-    mandatory = any(f.get("severity") == "error" and f.get("code") in (_HEADCOUNT_GAPS | _QUALIFICATION_GAPS)
-                    for f in findings)
-    if unresolved and not mandatory:
-        return "Unknown"
-    active_coverage = [row for row in coverage if row.get("status") not in {"closed", "cancelled"}]
-    if (not labels and not unresolved and active_coverage
-            and all(row.get("status") == "covered" for row in active_coverage)
-            and covers_shift(shift, active_coverage)):
-        labels.append("Covered usual absence" if shift.get("usual_assignee_unavailability") else "Covered")
-    return " | ".join(labels) if labels else "Unknown"
+        labels.append("Covered usual absence" if person_id is None and shift.get("usual_assignee_unavailability") else "Covered")
+    return " | ".join(labels)
 
 
 def presence_rows(shifts, people, locations, services, timezone, person_id=None, validation=None,
@@ -259,35 +340,43 @@ def presence_rows(shifts, people, locations, services, timezone, person_id=None,
         participants = shift["participants"] if not inactive(shift) else []
         status = ("Cancelled" if shift.get("cancelled") else "Closed" if shift.get("closed")
                   else "Scheduled" if participants else "Unassigned")
-        coverage = _coverage_value(shift, validation, include_coverage=include_coverage)
+        coverage = _coverage_value(shift, validation, include_coverage=include_coverage, person_id=person_id)
         sup_scope = participants if person_id is None else own_and_paired(participants, person_id)
         sup = session_supervision_summary(sup_scope)
         sup_counts = (sup["supervisor_count"], sup["trainee_count"], sup["pairing_credit"])
         units = shift_session_units(shift)
-        session_cells = (start.astimezone(zone).date().isoformat(), shift["id"], shift["type_snapshot"]["name"],
-                         locations.get(shift["location_id"], ""), service_names, status,
-                         stamp(start), stamp(shift["end"]))
+        absent, double_booked = absent_people(shift), double_booked_people(shift)
+        what = (start.astimezone(zone).date().isoformat(), shift["id"], shift["type_snapshot"]["name"],
+                locations.get(shift["location_id"], ""), service_names)
+        when = (stamp(start), stamp(shift["end"]))
         if not participants and person_id is None:
-            cells = (*session_cells, "", "", "", "", "", "", "", "", *sup_counts, units)
+            cells = (*what, status, *when, "", "", "", "", "", "", "", "", *sup_counts, units)
             yield ScheduleExportRow(start, ("", ""), service_key, cells + ((coverage,) if include_coverage else ()))
         for participant in participants:
             pid = participant["person_id"]
             if person_id is not None and person_id != pid:
                 continue
             name = people.get(pid, "Former staff")
+            state = (ABSENT_WORD.capitalize() if pid in absent else SESSION_STATE_LABELS["double_booked"] if pid in double_booked
+                     else status)
             sup_id = participant.get("supervisor_person_id")
             supervisor_name = people.get(sup_id, "") if sup_id else ""
+            if supervisor_name and sup_id in absent and person_id is None:
+                supervisor_name += ABSENT_MARK
             reservation = (name, participant.get("participation") or "staff", stamp(participant["start"]),
                            stamp(participant["end"]))
             for index, (first, last) in enumerate(presence_intervals(participant, cache_result=False), 1):
-                cells = (*session_cells, *reservation, stamp(first), stamp(last), index, supervisor_name, *sup_counts, units)
+                cells = (*what, state, *when, *reservation, stamp(first), stamp(last), index, supervisor_name, *sup_counts, units)
                 yield ScheduleExportRow(start, (name.casefold(), pid), service_key,
                                         cells + ((coverage,) if include_coverage else ()))
 
 
-def grouped_rows(rows, grouping: ScheduleExportGrouping):
+def grouped_rows(rows, grouping: ScheduleExportGrouping, *, note=""):
+    """`note`: why the coverage is not that of a current check. In the head of its column, so that the file stays one table."""
     rows = list(rows)
     columns = COLUMNS if any(len(row.cells) == len(COLUMNS) for row in rows) else COLUMNS[:-1]
+    if note and columns[-1] == "Coverage":
+        columns = (*columns[:-1], f"Coverage ({note})")
 
     def day(row):
         # Coverage is appended after Presence interval. Keep synthetic rows with the pre-coverage
@@ -315,7 +404,7 @@ def finding_summary_rows(findings):
         version = finding.get("rule_version")
         version_cell = version if isinstance(version, int) and version >= 1 else ""
         remediation = str(finding.get("remediation_type") or remediation_type_for(code, detail=finding.get("detail")))
-        message = ("Known unavailability overlaps the scheduled participation; no private reason is disclosed"
+        message = (UNAVAILABLE_SAFE_MESSAGE
                    if code == "UNAVAILABLE" else str(finding.get("message") or ""))
         rows.append((
             code,
@@ -338,52 +427,341 @@ def findings_csv(findings):
     return csv_text(chain((FINDING_COLUMNS,), finding_summary_rows(findings))).encode()
 
 
-def schedule_csv(rows, grouping: ScheduleExportGrouping, *, findings=None):
-    all_rows = grouped_rows(rows, grouping)
+def schedule_csv(rows, grouping: ScheduleExportGrouping, *, findings=None, note="", dated=True):
+    """`dated`: the note holds for the findings too. Those of a published rota are always the ones it was published with."""
+    all_rows = grouped_rows(rows, grouping, note=note)
     if findings is not None:
         summary = finding_summary_rows(findings)
-        all_rows = chain(all_rows, (("",), ("Validation findings",), FINDING_COLUMNS), summary)
+        all_rows = chain(all_rows, (("",), ("Validation findings" + (f" ({note})" if note and dated else ""),), FINDING_COLUMNS), summary)
     return csv_text(all_rows).encode()
 
 
-def _cell(column, index, value):
+def _cell(column, index, value, style=0):
     address = f'{column}{index}'
+    if isinstance(value, date):
+        timed = isinstance(value, datetime)
+        days = ((value if timed else datetime(value.year, value.month, value.day)) - _EPOCH).total_seconds() / 86400
+        return f'<c r="{address}" s="{_TIME_STYLE if timed else _DATE_STYLE}"><v>{days!r}</v></c>'
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         num = clean_unit_number(value) if isinstance(value, float) else value
         return f'<c r="{address}"><v>{num}</v></c>'
     # Inline strings cannot become formulas, hyperlinks or external references.
     value = _XSTRING_ESCAPE.sub('_x005F_', _INVALID_XML.sub('\ufffd', value))
     value = escape(value, {'\r': '&#13;'})
-    return f'<c r="{address}" t="inlineStr"><is><t xml:space="preserve">{value}</t></is></c>'
+    mark = f' s="{style}"' if style else ''
+    return f'<c r="{address}"{mark} t="inlineStr"><is><t xml:space="preserve">{value}</t></is></c>'
 
 
-def schedule_xlsx(rows, *, findings=None):
+def _table_head(rows):
+    """Before the rows of a table: its header stays in sight, and each column is as wide as what it holds, within reason."""
+    longest = [max(16 if isinstance(value, datetime) else len(str(value)) for value in column) for column in zip(*rows)]
+    cols = ''.join(f'<col min="{i}" max="{i}" width="{min(44, max(9, size + 3))}" customWidth="1"/>' for i, size in enumerate(longest, 1))
+    return ('<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>'
+            f'</sheetView></sheetViews><cols>{cols}</cols>')
+
+
+def _xlsx_workbook(sheets, *, tables=False):
+    """Build one strict OPC SpreadsheetML workbook with inline strings only (no formulas or hyperlinks). `tables`: each sheet
+    is one table under one header, with dates as dates."""
     output = BytesIO()
     with ZipFile(output, "w", compression=ZIP_DEFLATED) as workbook:
-        parts = [(i, key, name, f"worksheets/sheet{i}.xml") for i, (key, name) in enumerate(SHEETS.items(), 1)]
-        if findings is not None:
-            parts.append((len(parts) + 1, None, "Findings", f"worksheets/sheet{len(parts) + 1}.xml"))
+        parts = [(i, name, row_iter, f"worksheets/sheet{i}.xml") for i, (name, row_iter) in enumerate(sheets, 1)]
         types = ''.join(f'<Override PartName="/xl/{path}" ContentType="{_PART_TYPE}worksheet+xml"/>'
                         for _, _, _, path in parts)
         workbook.writestr("[Content_Types].xml", f'<Types xmlns="{_OPC}content-types">'
             '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
             '<Default Extension="xml" ContentType="application/xml"/>'
-            f'<Override PartName="/xl/workbook.xml" ContentType="{_PART_TYPE}sheet.main+xml"/>{types}</Types>')
+            f'<Override PartName="/xl/workbook.xml" ContentType="{_PART_TYPE}sheet.main+xml"/>{types}'
+            + (f'<Override PartName="/xl/styles.xml" ContentType="{_PART_TYPE}styles+xml"/>' if tables else '') + '</Types>')
         workbook.writestr("_rels/.rels", f'<Relationships xmlns="{_OPC}relationships">'
             f'<Relationship Id="rId1" Type="{_OFFICE_REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>')
-        names = ''.join(f'<sheet name="{name}" sheetId="{i}" r:id="rId{i}"/>' for i, _, name, _ in parts)
+        names = ''.join(f'<sheet name="{escape(name)}" sheetId="{i}" r:id="rId{i}"/>' for i, name, _, _ in parts)
         workbook.writestr("xl/workbook.xml",
-            f'<workbook xmlns="{_SHEET_NS}" xmlns:r="{_OFFICE_REL}"><sheets>{names}</sheets></workbook>')
+            f'<workbook xmlns="{_SHEET_NS}" xmlns:r="{_OFFICE_REL}">'
+            f'{"<bookViews><workbookView/></bookViews>" if tables else ""}<sheets>{names}</sheets></workbook>')
         links = ''.join(f'<Relationship Id="rId{i}" Type="{_OFFICE_REL}/worksheet" Target="{path}"/>'
                         for i, _, _, path in parts)
+        if tables:
+            links += f'<Relationship Id="rId{len(parts) + 1}" Type="{_OFFICE_REL}/styles" Target="styles.xml"/>'
+            workbook.writestr("xl/styles.xml", _STYLES)
         workbook.writestr("xl/_rels/workbook.xml.rels", f'<Relationships xmlns="{_OPC}relationships">{links}</Relationships>')
-        for _, grouping, _, path in parts:
+        for _, _, row_iter, path in parts:
             with workbook.open(f"xl/{path}", "w") as sheet:
-                sheet.write(f'<worksheet xmlns="{_SHEET_NS}"><sheetData>'.encode())
-                sheet_rows = (chain((FINDING_COLUMNS,), finding_summary_rows(findings))
-                              if grouping is None else grouped_rows(rows, grouping))
-                for index, values in enumerate(sheet_rows, 1):
-                    cells = ''.join(_cell(col, index, value) for col, value in zip(ascii_uppercase, values))
+                if tables:
+                    row_iter = list(row_iter)
+                sheet.write(f'<worksheet xmlns="{_SHEET_NS}">{_table_head(row_iter) if tables else ""}<sheetData>'.encode())
+                for index, values in enumerate(row_iter, 1):
+                    cells = ''.join(_cell(col, index, value, _HEAD_STYLE if tables and index == 1 else 0) for col, value in zip(ascii_uppercase, values))
                     sheet.write(f'<row r="{index}">{cells}</row>'.encode())
-                sheet.write(b"</sheetData></worksheet>")
+                span = f'<autoFilter ref="A1:{ascii_uppercase[len(row_iter[0]) - 1]}{len(row_iter)}"/>' if tables else ''
+                sheet.write(f'</sheetData>{span}</worksheet>'.encode())
     return output.getvalue()
+
+
+def _sheet_rows(rows, note=""):
+    """The rows by day as a table to read, sort and filter: dates and local times as such, the session's own number last."""
+    header, *body = grouped_rows(rows, "day", note=note)
+    order = sorted(range(len(header)), key=lambda i: header[i] == "Session ID")
+
+    def shown(i, value):
+        if not value or header[i] not in TIME_COLUMNS | {"Date"}:
+            return value
+        return date.fromisoformat(value) if header[i] == "Date" else datetime.fromisoformat(value).replace(tzinfo=None)
+
+    yield tuple(header[i] for i in order)
+    yield from (tuple(shown(i, row[i]) for i in order) for row in body)
+
+
+def _finding_rows(findings, timezone):
+    """The findings with their start and end by the department's clock, as the schedule beside them has its times."""
+    zone, timed = ZoneInfo(timezone), {FINDING_COLUMNS.index("Start"), FINDING_COLUMNS.index("End")}
+
+    def shown(value):
+        try:
+            at = datetime.fromisoformat(value)
+        except ValueError:
+            return value  # empty, or not an instant: as the check wrote it
+        return at.date() if len(value) == 10 else at.astimezone(zone).replace(tzinfo=None) if at.tzinfo else at
+
+    yield FINDING_COLUMNS
+    yield from (tuple(shown(cell) if i in timed else cell for i, cell in enumerate(row)) for row in finding_summary_rows(findings))
+
+
+def schedule_xlsx(rows, *, findings=None, timezone="UTC", note="", dated=True, filtered=""):
+    """`filtered`: what the view left out, on a sheet of its own. The table is read by programs, the score check among them, so
+    nothing ever stands above its header."""
+    sheets = [(SHEET, _sheet_rows(rows, note))]
+    if filtered:
+        sheets.append(("Filtered", [["Filtered"], [filtered]]))
+    if findings is not None:
+        sheets.append(("Findings (not current)" if note and dated else "Findings", _finding_rows(findings, timezone)))
+    return _xlsx_workbook(sheets, tables=True)
+
+
+def _diagnostic_scope(cause, ev):
+    parts = []
+    seen = set()
+    for session in ev.get("sessions") or ():
+        if not isinstance(session, dict):
+            continue
+        services = [str(name) for name in (session.get("service_names") or ()) if name]
+        label = ", ".join(services) or str(session.get("assignment_type_name") or session.get("location_name") or "")
+        if label and label not in seen:
+            seen.add(label)
+            parts.append(label)
+    if not parts:
+        where = cause.get("where")
+        where_label = where.get("label") if isinstance(where, dict) else ""
+        if where_label:
+            parts.append(str(where_label))
+    if ev.get("outside_rota"):
+        parts.append("Outside rota")
+    return " · ".join(parts)
+
+
+def staff_diagnostics_causes(staff_findings, *, person_name=""):
+    """Wrap staff-allowlisted findings into canonical cause records without introducing any colleague data."""
+    from .finding_identity import public_finding_key
+    from .validation import remediation_type_for
+
+    causes = []
+    for finding in staff_findings or ():
+        if not isinstance(finding, dict):
+            continue
+        code = str(finding.get("code") or "")
+        severity = str(finding.get("severity") or "warning")
+        key = str(finding.get("finding_key") or public_finding_key(finding))
+        remediation = str(finding.get("remediation_type") or remediation_type_for(code, detail=finding.get("detail")))
+        message = UNAVAILABLE_SAFE_MESSAGE if code == "UNAVAILABLE" else str(finding.get("message") or "")
+        shift_id = finding.get("shift_id")
+        rule_version = finding.get("rule_version")
+        causes.append({
+            "id": f"staff:{key[:24]}",
+            "level": "must" if severity == "error" else "could",
+            "safety": False,
+            "new": False,
+            "checks": 1,
+            "sentence": message,
+            "remediation_type": remediation,
+            "rule_version": rule_version,
+            "action": {"kind": "", "scope": {}},
+            "evidence": [{
+                "finding_key": key,
+                "code": code,
+                "severity": severity,
+                "rule_id": finding.get("rule_id"),
+                "rule_name": "",
+                "rule_version": rule_version,
+                "remediation_type": remediation,
+                "person_id": finding.get("person_id"),
+                "person_name": person_name,
+                "shift_id": shift_id,
+                "shift_ids": [shift_id] if shift_id else [],
+                "start": finding.get("start"),
+                "end": finding.get("end"),
+                "outside_rota": False,
+                "message": message,
+                "reason": message,
+                "explanation": None,
+                "detail": finding.get("detail"),
+            }],
+        })
+    return causes
+
+
+def reconciled_diagnostics(causes, *, level=None, remediation_type=None, sort="priority", metadata=None):
+    """Full, untruncated diagnostic rows reconciled with the canonical cause filter/sort/reconciliation helpers."""
+    from packages.contracts.schemas import FIX_ACTION_LABELS
+    from .finding_identity import public_finding_key
+    from .rota_summary import cause_reconciliation, matching_causes
+    from .validation import remediation_type_for
+
+    matched = matching_causes(causes or (), level=level, remediation_type=remediation_type, sort=sort)
+    reconciliation = cause_reconciliation(matched)
+    summary = {"total_causes": len(matched), **reconciliation}
+    summary_rows: list[tuple[str, str | int | float]] = [
+        ("total_causes", summary["total_causes"]),
+        ("raw_finding_count", summary["raw_finding_count"]),
+        ("unique_finding_key_count", summary["unique_finding_key_count"]),
+        ("merged_finding_count", summary["merged_finding_count"]),
+        ("deduplicated", "true" if summary["deduplicated"] else "false"),
+        ("level", level or ""),
+        ("remediation_type", remediation_type or ""),
+        ("sort", sort),
+    ]
+    for key, value in (metadata or {}).items():
+        if value is None:
+            continue
+        cell = value if isinstance(value, (int, float)) and not isinstance(value, bool) else str(value)
+        summary_rows.append((str(key), cell))
+
+    rows = []
+    for cause in matched:
+        cause_id = str(cause.get("id") or "")
+        cause_level = str(cause.get("level") or "")
+        safety = "true" if cause.get("safety") else "false"
+        is_new = "true" if cause.get("new") else "false"
+        sentence = str(cause.get("sentence") or "")
+        action_obj = cause.get("action") if isinstance(cause.get("action"), dict) else {}
+        action_kind = str(action_obj.get("kind") or "")
+        action_label = str(FIX_ACTION_LABELS.get(action_kind, action_kind))
+        scope_obj = action_obj.get("scope") if isinstance(action_obj.get("scope"), dict) else {}
+        cause_remediation = str(cause.get("remediation_type") or "")
+        cause_version = cause.get("rule_version")
+
+        for ev in cause.get("evidence") or ():
+            if not isinstance(ev, dict):
+                continue
+            code = str(ev.get("code") or "")
+            severity = str(ev.get("severity") or "")
+            rule_id = str(ev.get("rule_id") or "")
+            # UNAVAILABLE rows never echo any raw message as a rule label or explanation.
+            rule_name = "" if code == "UNAVAILABLE" else str(ev.get("rule_name") or "")
+            version = ev.get("rule_version") if ev.get("rule_version") is not None else cause_version
+            version_cell = version if isinstance(version, int) and version >= 1 else ""
+            remediation = str(ev.get("remediation_type") or cause_remediation
+                              or remediation_type_for(code, detail=ev.get("detail")))
+            person_id = str(ev.get("person_id") or "")
+            person_name = str(ev.get("person_name") or "")
+            shift_ids = [str(sid) for sid in (ev.get("shift_ids") or ()) if sid]
+            if not shift_ids and ev.get("shift_id"):
+                shift_ids = [str(ev["shift_id"])]
+            start = str(ev.get("start") or scope_obj.get("starts_on") or "")
+            end = str(ev.get("end") or scope_obj.get("ends_on") or "")
+            scope_text = _diagnostic_scope(cause, ev)
+            if code == "UNAVAILABLE":
+                explanation = UNAVAILABLE_SAFE_MESSAGE
+            else:
+                text_parts = []
+                for candidate in (ev.get("reason") or ev.get("message"), ev.get("explanation")):
+                    text = str(candidate or "").strip()
+                    if text and text not in text_parts:
+                        text_parts.append(text)
+                explanation = " · ".join(text_parts)
+            finding_key = str(ev.get("finding_key") or public_finding_key(ev))
+            rows.append((
+                cause_id,
+                cause_level,
+                safety,
+                is_new,
+                sentence,
+                finding_key,
+                code,
+                severity,
+                rule_id,
+                rule_name,
+                version_cell,
+                remediation,
+                action_label,
+                person_id,
+                person_name,
+                " | ".join(shift_ids),
+                start,
+                end,
+                scope_text,
+                explanation,
+            ))
+    return {"summary": summary, "summary_rows": summary_rows, "rows": rows}
+
+
+def diagnostics_csv(causes, *, level=None, remediation_type=None, sort="priority", metadata=None, projected=None):
+    """Full reconciled diagnostics CSV reusing the canonical formula-safe CSV writer."""
+    data = projected if projected is not None else reconciled_diagnostics(
+        causes, level=level, remediation_type=remediation_type, sort=sort, metadata=metadata)
+    all_rows = chain(
+        (("Reconciliation summary",), DIAGNOSTICS_SUMMARY_COLUMNS),
+        data["summary_rows"],
+        (("",), ("Diagnostics",), DIAGNOSTICS_COLUMNS),
+        data["rows"],
+    )
+    return csv_text(all_rows).encode("utf-8")
+
+
+def diagnostics_xlsx(causes, *, level=None, remediation_type=None, sort="priority", metadata=None, projected=None):
+    """Full reconciled diagnostics XLSX workbook with Summary and Diagnostics sheets (inline strings only)."""
+    data = projected if projected is not None else reconciled_diagnostics(
+        causes, level=level, remediation_type=remediation_type, sort=sort, metadata=metadata)
+    return _xlsx_workbook([
+        ("Summary", chain((DIAGNOSTICS_SUMMARY_COLUMNS,), data["summary_rows"])),
+        ("Diagnostics", chain((DIAGNOSTICS_COLUMNS,), data["rows"])),
+    ])
+
+
+def diagnostics_html(causes, *, title, stylesheet_url, level=None, remediation_type=None, sort="priority",
+                     metadata=None, projected=None):
+    """Strict-CSP, escaped printable HTML report of full reconciled diagnostics (zero inline styles or scripts)."""
+    from html import escape as html_escape
+
+    data = projected if projected is not None else reconciled_diagnostics(
+        causes, level=level, remediation_type=remediation_type, sort=sort, metadata=metadata)
+    summary_body = "".join(
+        "<tr><th scope=\"row\">" + html_escape(str(metric)) + "</th><td>" + html_escape(str(value)) + "</td></tr>"
+        for metric, value in data["summary_rows"]
+    )
+    finding_key_idx = DIAGNOSTICS_COLUMNS.index("Finding key")
+    head_cells = "".join("<th scope=\"col\">" + html_escape(col) + "</th>" for col in DIAGNOSTICS_COLUMNS)
+    row_html = "".join(
+        "<tr data-finding-key=\"" + html_escape(str(row[finding_key_idx])) + "\">"
+        + "".join("<td>" + html_escape(str(cell)) + "</td>" for cell in row)
+        + "</tr>"
+        for row in data["rows"]
+    ) or f'<tr><td colspan="{len(DIAGNOSTICS_COLUMNS)}">No matching diagnostics.</td></tr>'
+    return (
+        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        '<meta name="color-scheme" content="light">'
+        '<title>' + html_escape(str(title)) + '</title>'
+        '<link rel="stylesheet" href="' + html_escape(str(stylesheet_url), quote=True) + '">'
+        '</head><body>'
+        '<h1>' + html_escape(str(title)) + '</h1>'
+        '<section class="print-reconciliation" aria-label="Reconciliation summary">'
+        '<h2>Reconciliation summary</h2>'
+        '<div class="print-table" role="region" aria-label="Reconciliation summary" tabindex="0">'
+        '<table><thead><tr><th scope="col">Metric</th><th scope="col">Value</th></tr></thead>'
+        '<tbody>' + summary_body + '</tbody></table></div></section>'
+        '<section class="print-findings" aria-label="Reconciled diagnostics">'
+        '<h2>Diagnostics</h2>'
+        '<div class="print-table" role="region" aria-label="Reconciled diagnostics" tabindex="0">'
+        '<table><thead><tr>' + head_cells + '</tr></thead><tbody>' + row_html + '</tbody></table></div></section>'
+        '</body></html>'
+    )

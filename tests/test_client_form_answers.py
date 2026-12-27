@@ -200,7 +200,7 @@ const paths=[],checks=[];globalThis.fetch=path=>{path=String(path);paths.push(pa
   if(path.includes('/api/policies/check'))return new Promise(answer=>checks.push(answer));
   return Promise.resolve(json(path.includes('/api/policies/capabilities')?{rule_kinds:['max_shifts'],always_mandatory_kinds:[]}:{workspaces:[]}));};
 const f=await import(FORMS);
-await f.policyForm(ctx);await settle();
+await f.policyForm(ctx,'',{kind:'max_shifts'});await settle();
 const dlg=document.querySelector('dialog'),form=dlg.querySelector('form');
 form.dispatchEvent(new Event('input'));const pending=[...timers.values()].some(t=>t.ms>0);
 dlg.querySelectorAll('button').find(b=>b.textContent==='Check against rotas').click();await settle();

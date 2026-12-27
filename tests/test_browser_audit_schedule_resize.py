@@ -146,7 +146,7 @@ def test_schedule_resize_preserves_pinned_rule_forms(browser, live_server, h, ac
                 expect(form.get_by_role("textbox", name="Reason", exact=True)).to_have_value(reason)
 
         # The original dirty guard and form actions must survive the remount too.
-        panel.get_by_role("button", name="Close rules panel (Esc)", exact=True).click()
+        panel.get_by_role("button", name="Close panel (Esc)", exact=True).click()
         expect(panel.get_by_role("button", name="Keep editing", exact=True)).to_be_visible()
         panel.get_by_role("button", name="Keep editing", exact=True).click()
         expect(number).to_have_value("6")
@@ -211,7 +211,7 @@ def test_panel_replacement_keeps_or_discards_the_rule_form(browser, live_server,
         panel.get_by_role('button', name='Keep editing', exact=True).click()
         expect(number).to_have_value('6')
         # Keeping edits cancels the earlier replacement; an ordinary Close still asks to close only Rules.
-        panel.get_by_role('button', name='Close rules panel (Esc)', exact=True).click()
+        panel.get_by_role('button', name='Close panel (Esc)', exact=True).click()
         panel.get_by_role('button', name='Keep editing', exact=True).click()
         expect(next_panel).not_to_be_visible()
         expect(number).to_have_value('6')

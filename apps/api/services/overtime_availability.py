@@ -35,6 +35,7 @@ def _value(row):
 def _context(db, actor, person_id, starts_on, ends_on):
     from .policies import people_data
     data, _, _ = people_data(db, actor, starts_on, last=ends_on)
+    data["date_sets"] = {}  # who may offer overtime does not depend on date sets yet
     if person_id not in data["people"]:
         return data
     data["policies"] = [record(p) for p in db.scalars(select(m.Policy).where(

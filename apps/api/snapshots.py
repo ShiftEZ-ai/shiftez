@@ -5,7 +5,7 @@ import uuid
 from collections import defaultdict
 from collections.abc import Mapping
 from packages.contracts.schemas import GENERATION_RUNTIME_OPTIONS
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from operator import itemgetter
 from typing import Literal, NamedTuple
@@ -181,9 +181,9 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
     # Live stages that are part of the domain input even though they are not
     # copied into the shared catalogue projection above.
     SnapshotInputSpec('organisation', m.Organisation, 'general', 'organisation', None,
-        frozenset({'revision', 'input_revision', 'availability_revision'}),
+        frozenset({'revision', 'input_revision', 'availability_revision', 'paused_at', 'paused_reason'}),
         SnapshotInputBaseline('live', fields=dict.fromkeys((
-            'id', 'revision', 'created_at', 'name', 'timezone', 'week_start', 'input_revision', 'availability_revision',
+            'paused_at', 'paused_reason', 'id', 'revision', 'created_at', 'name', 'timezone', 'week_start', 'input_revision', 'availability_revision',
             'share_people_between_departments',
         ), ()))),
     SnapshotInputSpec('publications', m.Publication, 'general', 'department', None, frozenset(),
@@ -565,13 +565,13 @@ def inactive_series_shift_ids(db, selected_ids):
     return inactive_ids
 
 
-def workspace_content(db, workspace) -> dict:
+def workspace_content(db, workspace, *, shifts=None) -> dict:
     # Batch commands disable autoflush. The ORM read must see pending session changes.
     read_shifts = full_shifts if db.autoflush else workspace_shifts
     # Undo, Redo and the edit-authority guard compare the draft's configuration entries; the public record omits them.
     return {"workspace": {**record(workspace, exclude=("validation", "submitted_fingerprint")),
                           "input_entries": json_value(workspace.input_entries)},
-            "shifts": read_shifts(db, workspace.id)}
+            "shifts": read_shifts(db, workspace.id) if shifts is None else shifts}
 
 
 def precondition_snapshot(db, workspace, *, for_series_expansion=False):
@@ -583,16 +583,41 @@ def precondition_snapshot(db, workspace, *, for_series_expansion=False):
         return held['data']
     department = db.get(m.Department, workspace.department_id)
     organisation = db.get(m.Organisation, department.organisation_id)
+    state = db.info.get('_planning_preparation') if for_series_expansion else None
+    if state is not None and state['kind'] != 'series.expand':
+        state = None
+    stamp = preparation_stamp(db, workspace) if state is not None else None
+    if state is not None and state['replay'] and (kept := state['expansion']) and (
+            currency_match(kept['stamp'], stamp) and prepared_event_currency_matches(db, kept['events'])):
+        # Nothing moved since the preparation read this rota: the save expands from the same snapshot.
+        held = db.info['_precondition_snapshot'] = {**kept['held'], 'data': _detached(kept['held']['data']),
+            'edit_sources': {'shared_inputs': kept['held']['inputs'], 'prepared': kept['prepared']},
+            'context': (workspace, department, organisation)}
+        return held['data']
     inputs = snapshot_inputs(db, organisation)
     content = workspace_content(db, workspace)
     edit_sources = {'shared_inputs': inputs} if for_series_expansion else None
     snapshot_options = {'complete_own_shifts': True} if for_series_expansion else {}
+    events = []
+    if state is not None:
+        snapshot_options['_event_currency'] = events
     data = domain_snapshot(db, workspace, shared_inputs=inputs, own_shifts=content['shifts'],
                            edit_sources=edit_sources, **snapshot_options)
-    db.info['_precondition_snapshot'] = {'workspace_id': workspace.id, 'content_revision': workspace.content_revision,
-                                         'inputs': inputs, 'data': data, 'content': content, 'context_draft': context,
-                                         'edit_sources': edit_sources, 'context': (workspace, department, organisation)}
+    held = {'workspace_id': workspace.id, 'content_revision': workspace.content_revision,
+            'inputs': inputs, 'data': data, 'content': content, 'context_draft': context}
+    # An older draft's first baseline moves no revision, so nothing could prove its snapshot current.
+    if state is not None and not state['replay'] and edit_sources['draft_inputs'][0] is not None:
+        edit_sources['prepared'] = PreparedEdit(None, [], [])
+        state['expansion'].update(stamp=stamp, events=events, held={**held, 'data': _detached(data)},
+                                  prepared=edit_sources['prepared'])
+    db.info['_precondition_snapshot'] = {**held, 'edit_sources': edit_sources,
+                                         'context': (workspace, department, organisation)}
     return data
+
+
+def _detached(data):
+    """The same snapshot for a caller that keeps lookups of its own on it (materialise_occurrence)."""
+    return DomainSnapshot(data, read_quality=getattr(data, 'read_quality', None))
 
 
 def take_precondition(db, workspace):
@@ -646,8 +671,7 @@ def _seed_baseline_hints(db, workspaces):
 
 def _verified_baseline(db, workspace):
     """Load and integrity-check one draft baseline once in this request/session."""
-    from .workspace_baselines import (CAPTURED_GENERATION_STATES, baseline_rows, frozen_department_settings,
-                                      latest_for_verified, verify_in_transaction)
+    from .workspace_baselines import baseline_rows, latest_for_verified, verify_in_transaction
 
     rows = baseline_rows(db)
     # Session edits only update their own sessions and workspace metadata. Their snapshots
@@ -660,6 +684,14 @@ def _verified_baseline(db, workspace):
         org_id = dept.organisation_id if dept is not None else None
         baseline = rows[row_key] = latest_for_verified(db, workspace.id, org_id)
     payload = verify_in_transaction(db, baseline)
+    remember_verified_baseline(db, workspace, baseline, payload)
+    return baseline, payload
+
+
+def remember_verified_baseline(db, workspace, baseline, payload):
+    """Answer this transaction's later baseline questions from the one already verified for this rota revision."""
+    from .workspace_baselines import CAPTURED_GENERATION_STATES, frozen_department_settings
+
     remember_baseline_hint(db, workspace, baseline.id if baseline else None, baseline.payload_hash if baseline else None)
     if baseline is not None and payload is not None and workspace.status in CAPTURED_GENERATION_STATES:
         memo = db.info.setdefault('read_projection_inputs', {})
@@ -668,7 +700,6 @@ def _verified_baseline(db, workspace):
             frozen = frozen_department_settings(payload, workspace.department_id, baseline.included_sources or ())
             memo[gen_key] = ({'generation_defaults': frozen['generation_defaults']}
                              if 'generation_defaults' in frozen else {})
-    return baseline, payload
 
 
 def _baseline_inputs_view(payload):
@@ -682,8 +713,8 @@ def _baseline_inputs_view(payload):
             for key, value in payload.items()}
 
 
-DRAFT_POLICY_BASIS = 'live_mandatory_with_resolved_zero_limits_and_catalogue_safety'
-REVIEW_POLICY_BASIS = 'current_mandatory_with_captured_and_live_catalogue_safety'
+DRAFT_POLICY_BASIS = 'live_mandatory_on_todays_lists_with_resolved_zero_limits_and_catalogue_safety'
+REVIEW_POLICY_BASIS = 'current_mandatory_on_todays_lists_with_captured_and_live_catalogue_safety'
 
 
 def draft_policy_hint(workspace, *, current_mandatory=False):
@@ -1586,8 +1617,8 @@ def _snapshot_inputs(db, org, *, rotation_period=None):
 
 def external_schedule(db, workspace, department_ids, lo, hi, zone, *, context_draft=None):
     """Neighbouring duties, with the selected draft replacing matched published duties."""
-    from .services.schedule import current_publications, in_force_clause, until
-    publications = [p for p in current_publications(db, department_ids, *overlap_dates(lo, hi, zone), light=True)
+    from .services.schedule import counted_publications, in_force_clause, until
+    publications = [p for p in counted_publications(db, department_ids, *overlap_dates(lo, hi, zone), light=True)
                     if p.workspace_id != workspace.id and p.id != workspace.base_publication_id]
     clauses = {p.workspace_id: in_force_clause(p, zone, workspace.starts_on if p.id == workspace.replaces_publication_id else None)
                for p in publications}
@@ -1731,7 +1762,8 @@ def has_overtime_offers(snapshot):
 
 
 def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None, fact_overrides=None,
-                      current_scheduling=False, mandatory_rules=True, current_mandatory=False, current_openings=False,
+                      current_scheduling=False, current_safety=False,
+                      mandatory_rules=True, current_mandatory=False, current_openings=False,
                       shared_inputs=None, scope_interval_cache=None, rule_map_bindings=False,
                       current_goals=False, current_generation_defaults=False,
                       draft_inputs=None, draft_refs=None, reuse_catalogue=False, live_memberships=False,
@@ -1753,8 +1785,8 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
     baseline = None
     policies_captured = False
     projected_overrides = set()
-    prospective_facts = None
-    captured_locations = {}
+    prospective_facts = todays_lists = None
+    captured_locations, booked = {}, ((), ())
     if shared_inputs is None and not current_scheduling:
         if coverage_window is None:
             shared_inputs = _fingerprint_shared_inputs(db, workspace)
@@ -1766,7 +1798,7 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
     if not current_scheduling:
         from .workspace_baselines import (CAPTURED_GENERATION_STATES, LIVE_VALIDITY_SOURCES,
                                           _OPENING_KEYS, _current_safety_inputs, follow_uncaptured_inputs,
-                                          live_safety_inputs, prospective_safety_policies, projection as baseline_projection)
+                                          live_safety_inputs, moved_places, prospective_safety_policies, projection as baseline_projection)
         baseline, verified_inputs = draft_inputs or _verified_baseline(db, workspace)
         if baseline is not None:
             # Keep the verified payload memo immutable; overlay work receives
@@ -1790,6 +1822,7 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
             # catalogue rows needed to interpret that local content. The captured
             # policy/configuration is the basis for the overlay below.
             type_ids, location_ids, service_ids = draft_refs or _draft_catalogue_refs(db, workspace, window=coverage_window)
+            booked = location_ids, service_ids
             if type_ids or location_ids:
                 # Baselines freeze governed inputs, not only people already assigned in a draft.
                 # The prepared phase payload already contains every organisation person.
@@ -1840,9 +1873,12 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
                                               validity_baseline=validity_baseline,
                                               policies_captured=policies_captured, operational=operational,
                                               prospective_policies=prospective, prospective_facts=prospective_facts)
+            todays_lists = shared_inputs.pop('_todays_lists', None)
             if draft_capacity:
                 _complete_draft_location_ancestry(shared_inputs['locations'], captured_locations,
                                                   live_inputs['locations'], location_ids)
+                if places := moved_places(shared_inputs, live_inputs, workspace.department_id):
+                    shared_inputs['_duty_places'] = places
                 shared_inputs['_captured_locations'] = captured_locations
                 shared_inputs['_current_locations'] = live_inputs['locations']
                 # New occurrences must pass the writer's current type checks even in an empty draft.
@@ -1892,6 +1928,9 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
     if result['organisation']['id'] != org.id:
         raise ValueError('Snapshot inputs belong to another organisation')
     department_ids = result.pop('department_ids')
+    if current_safety:
+        # Also a department that did not exist yet when the rota was published: people can have a duty there now.
+        department_ids = snapshot_department_ids(db, org.id)
     result.update({"workspace": record(workspace, exclude=("validation",)), "department": record(department),
                    "operational": operational,
                    "quota_policy_limit": quota_policy_limit()})
@@ -2094,8 +2133,8 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
     mixed_draft = policies_captured and workspace.status in CAPTURED_GENERATION_STATES
     if current_openings and not operational and workspace.status == 'approved':
         # The publish check: what it uses is what the publication keeps.
-        from .publication_rules import checked_sources
-        result['_checked_rules'] = checked_sources(result, captured=mixed_draft)
+        from .publication_rules import checked_sources, moved_lists
+        result['_checked_rules'] = {**checked_sources(result, captured=mixed_draft), 'lists': moved_lists(todays_lists, result, workspace.department_id)}
 
     def resolve(policies, quality, context=result):
         policies = bound_policies(checked_policy_shapes(policies), context, read_quality=quality,
@@ -2111,6 +2150,15 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
     original_policies = result["policies"]
     result["policies"] = resolve(original_policies, read_quality)
     result["_catalogue_v2_materialized"] = True
+    if todays_lists is not None:
+        from .workspace_baselines import bind_todays_lists
+        bind_todays_lists(result, todays_lists)
+    if workspace.status in ('published', 'superseded') and not current_scheduling:
+        from .publication_rules import bind_checked_lists
+        kept_lists = m.Publication.snapshot['fairness_qualification']['checked_lists']
+        bind_checked_lists(result, (own_publication.snapshot.get('fairness_qualification') or {}).get('checked_lists') if own_publication
+                           else db.scalar(select(kept_lists).where(m.Publication.workspace_id == workspace.id)),
+                           operational=operational, booked=booked, live=live_inputs)
     if explain_rules:
         current_tags = (live_inputs or {}).get('tags') or {}
         # Older captures omit tag ownership. Resolve it without taking the live name.
@@ -2120,6 +2168,13 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
         with_tags(result, explain=True)
     else:
         with_tags(result)
+    if current_safety and own_publication:
+        # Back in force today (restore_check): today's safety rules in place of those it was published with.
+        from .workspace_baselines import with_safety_rules
+        today = with_tags({'policies': resolve(live_inputs['policies'], {}, live_inputs), 'tags': live_inputs.get('tags'),
+                           '_catalogue_v2_materialized': True})['policies']
+        result['policies'] = with_safety_rules(result['policies'], today)
+        result['type_lead_ownership'] = json_value(live_inputs.get('type_lead_ownership') or [])
     if workspace.status in CAPTURED_GENERATION_STATES and has_overtime_offers(result):
         from packages.domain.generation import overtime_authority
         if mixed_draft:
@@ -2223,8 +2278,8 @@ def line_trial_snapshot(before, workspace, policy, zone, current, *, planned_pub
             or any(p['id'] in predecessors and p['status'] == 'active' for p in before['policies'])):
         return None
     if before.get('baseline'):
-        from .workspace_baselines import prospective_safety_policies
-        if prospective_safety_policies(before, current, [policy])[1]:
+        from .workspace_baselines import prospective_safety_policies, reads_todays_lists
+        if reads_todays_lists(before, current, policy) or prospective_safety_policies(before, current, [policy])[1]:
             return None  # A changed safety scope must use the same catalogue overlay as activation.
     previous = [p for p in before['policies'] if p['id'] == ident]
     after = DomainSnapshot(before, read_quality=dict(getattr(before, 'read_quality', {})))
@@ -2309,9 +2364,10 @@ def _own_snapshot_shifts(db, workspace, *, window=None):
     return edited[1] if edited is not None and edited[0] == workspace.id else workspace_shifts(db, workspace.id)
 
 
-def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides: list[dict] | None = None, *, wish_debt_cap: float | None = None,
+def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides: list[dict] | None = None, *, wish_debt_cap: float | None = None,
                     lead_balance: str | None = None, fact_overrides: list[dict] | None = None,
-                    current_scheduling: bool = False, mandatory_rules: bool = True, current_mandatory: bool = False,
+                    current_scheduling: bool = False, current_safety: bool = False,
+                    mandatory_rules: bool = True, current_mandatory: bool = False,
                     current_openings: bool = False,
                     current_goals: bool = False, current_generation_defaults: bool = False,
                     own_shifts: list[dict] | None = None, complete_own_shifts: bool = False,
@@ -2329,7 +2385,7 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
                     include_external: bool = True) -> dict:
     current_scheduling = current_scheduling or current_goals
     options = dict(operational=operational, policy_overrides=policy_overrides, fact_overrides=fact_overrides,
-                   current_scheduling=current_scheduling, mandatory_rules=mandatory_rules,
+                   current_scheduling=current_scheduling, current_safety=current_safety, mandatory_rules=mandatory_rules,
                    current_mandatory=current_mandatory, current_openings=current_openings, shared_inputs=shared_inputs,
                    scope_interval_cache=scope_interval_cache, rule_map_bindings=rule_map_bindings,
                    current_goals=current_goals, current_generation_defaults=current_generation_defaults,
@@ -2364,7 +2420,7 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
                                    "complete": True, "limit_exceeded": len({p['id'] for p in quota_policies}) > policy_limit or len(quota_policies) > MAX_ROWS}
     if include_fairness:
         from .services.fairness import prepare_history_window
-        prepare_history_window(db, result)
+        prepare_history_window(db, result, archived=True)
     availability_lo = lo
     offer_start = workspace.starts_on
     if include_fairness:
@@ -2558,6 +2614,103 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
     return result
 
 
+@dataclass
+class PreparedEdit:
+    """What a session edit read before its save asked for the writer (planning.prepare_assignment_edit), or what a
+    recurring-session expansion read in the preparation that wrote and rolled back its sessions."""
+    data: dict | None  # the snapshot of the rota as the save would leave it; None until an expansion has written it
+    own_shifts: list
+    events: list
+    unmoved: bool = True  # no input revision moved since; the save finds out under the writer
+    holds: bool = False  # the save's own snapshot turned out to be ``data``
+    options: dict = field(default_factory=lambda: ADMISSION_SNAPSHOT)  # what ``data`` was asked for with
+
+
+ADMISSION_SNAPSHOT = {'include_fairness': False, 'include_objectives': False}
+# Named by a caller to save a read, never to change what a snapshot holds.
+SNAPSHOT_READ_HINTS = {'_edit_sources', '_event_currency', 'external_snapshot'}
+
+
+def _domain_snapshot(db, workspace, *args, **kwargs):
+    """The snapshot a request decides on. A prepared edit's save takes the prepared one if it still is the rota's:
+    unread while no input moved, or read again and equal."""
+    if (read := db.info.get('_snapshot_events')) is not None:
+        # A preview trial keeps the clock-dependent occurrences each of its snapshots read (planner_tools.preview).
+        if kwargs.get('_event_currency') is None:
+            kwargs['_event_currency'] = []
+        read.append(kwargs['_event_currency'])
+    prepared = (kwargs.get('_edit_sources') or {}).get('prepared')
+    options = {key: value for key, value in kwargs.items() if key not in SNAPSHOT_READ_HINTS and value is not None}
+    if prepared is not None and prepared.data is None and not args:
+        prepared.own_shifts, prepared.options = _own_snapshot_shifts(db, workspace), options
+        prepared.data = _gather_snapshot(db, workspace, **{**kwargs, '_event_currency': prepared.events,
+                                                          'own_shifts': prepared.own_shifts, 'complete_own_shifts': True})
+        return prepared.data
+    if prepared is None or args or options != prepared.options:
+        return _gather_snapshot(db, workspace, *args, **kwargs)
+    data = _prepared_with_saved(db, workspace, prepared) if prepared.unmoved else None
+    if data is None:
+        data = _gather_snapshot(db, workspace, **kwargs, include_manifest=False)
+        prepared.holds = _same_inputs(prepared.data, data)
+        if prepared.holds:
+            # A manifest follows from its snapshot, except for the two revisions it was read at.
+            moved = {key: data['organisation'][key] for key in ('input_revision', 'availability_revision')}
+            known = prepared.data['input_manifest']
+            data['input_manifest'] = {**known, 'dirty_hint': {**known['dirty_hint'], **moved}}
+        else:
+            from packages.domain.input_manifest import manifest
+            data['input_manifest'] = manifest(data)
+        data['fingerprint'] = data['input_manifest']['token']
+        return data
+    prepared.holds = True
+    return data
+
+
+def prepared_edit_snapshot(db, workspace, own_shifts, sources):
+    """The admission snapshot of a session edit before its save, from ``own_shifts`` as the save would leave them.
+
+    It fills ``sources``, the memo every snapshot of one edit shares."""
+    events = []
+    data = _gather_snapshot(db, workspace, own_shifts=own_shifts, complete_own_shifts=True, _edit_sources=sources,
+                            _event_currency=events, **ADMISSION_SNAPSHOT)
+    return PreparedEdit(data, own_shifts, events)
+
+
+def _without_write_times(row):
+    """A session without the moments it and its bookings were written, which no rule reads."""
+    return {**row, 'created_at': None,
+            'participants': [{key: value for key, value in p.items() if key not in ('created_at', 'source_at')}
+                             for p in row['participants']]}
+
+
+def _prepared_with_saved(db, workspace, prepared):
+    """The prepared snapshot with the saved bookings, or None if the rota, a session or the clock is not as prepared."""
+    data, saved = prepared.data, _own_snapshot_shifts(db, workspace)
+    pairs = list(zip(prepared.own_shifts, saved))
+    if (len(saved) != len(prepared.own_shifts) or data['workspace'] != record(workspace, exclude=('validation',))
+            or any(new is not old and _without_write_times(new) != _without_write_times(old) for old, new in pairs)
+            or not prepared_event_currency_matches(db, prepared.events)):
+        return None
+    written = {new['id']: {key: new[key] for key in ('created_at', 'participants')} for old, new in pairs if new is not old}
+    return DomainSnapshot({**data, 'shifts': [{**row, **written[row['id']]} if row['id'] in written else row
+                                              for row in data['shifts']]}, read_quality=getattr(data, 'read_quality', None))
+
+
+def _same_inputs(prepared, current):
+    """Whether two snapshots of one edit are equal, value for value: only the organisation's revision counters, and the
+    moment a booking was written, may differ. A check reads nothing else, so its verdict on one is its verdict on the
+    other. ``input_manifest`` and ``fingerprint`` are left out because both follow from the rest: ``current`` has none yet,
+    and gets the prepared ones, or its own, by this answer."""
+    def comparable(data):
+        organisation = {key: value for key, value in data['organisation'].items()
+                        if key not in ('revision', 'input_revision', 'availability_revision')}
+        return {**{key: value for key, value in data.items() if key not in ('input_manifest', 'fingerprint')},
+                'organisation': organisation,
+                'shifts': [_without_write_times(row) if row['id'] in focus else row for row in data['shifts']]}
+    focus = set(current['focus_ids'])
+    return comparable(prepared) == comparable(current)
+
+
 def preparation_stamp(db, workspace):
     """Complete bounded source currency, checked again under the serialized writer."""
     from .services.planning import validation_stamp
@@ -2695,6 +2848,8 @@ def _publication_cover(data, department_id, shifts, person_ids, starts_on, ends_
                 if ident in ids and row['department_id'] == department_id}
 
     authority = {key: scoped(data[key], references) for key in COVER_DUTY_AUTHORITY_KEYS if key in data}
+    if authority.get('_duty_programmes') == scoped(data['programmes'], references):
+        authority.pop('_duty_programmes', None)  # An earlier release takes the evidence only without a key it does not know.
     if safety and any((p['definition'].get('scope') or {}).get('_current_safety_scope') for p in policies):
         # The resolved cover lines already carry expanded tag selectors.
         scope = {key: scoped(safety[key], references) for key in (*COVER_CATALOGUE_KEYS, 'date_sets') if key in safety}
@@ -2779,6 +2934,13 @@ def publication_snapshot(db, workspace, evaluation: dict | None = None, *, own_s
     result['fairness_history_start'] = data.get('fairness_history_start')
     # Frozen dated qualifications let future supervision shares read issued opportunities.
     result['fairness_qualification'] = json_value({key: data.get(key, []) for key in FAIRNESS_QUALIFICATION_KEYS})
+    from packages.domain.validation import duty_places
+    lists = (data.get('_checked_rules') or {}).get('lists')
+    if places := duty_places(data, [row for row in data['shifts'] if row['workspace_id'] == workspace.id]):
+        # The rooms and pools a duty type of this rota read otherwise than the draft had them; an earlier release ignores them.
+        lists = {**(lists or {'lists': {}, 'moved': {}}), 'places': json_value(places)}
+    if lists:
+        result['fairness_qualification']['checked_lists'] = lists
     # Keep amendment comparison facts private with the frozen fairness evidence.
     person_ids = {p['person_id'] for shift in result['shifts'] for p in shift['participants']}
     result['fairness_qualification']['cover'] = json_value(_publication_cover(

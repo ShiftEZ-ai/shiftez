@@ -162,9 +162,9 @@ def test_person_results_open_exact_duplicates_from_home_and_survive_reload(brows
         expect(page).to_have_url(re.compile(r"#people\?open=" + person["id"] + "$"))
         panel = page.get_by_role("region", name=person["display_name"], exact=True)
         expect(panel).to_be_visible()
-        expect(panel.locator(".pc .view-legend")).to_be_attached()  # Drawn only after the card read succeeds.
+        expect(panel.locator(".pc-who")).to_be_visible()  # Drawn only after the card read succeeds.
         expect(panel).to_contain_text("Beta section")
-        expect(panel.get_by_role("button", name="More", exact=True)).to_have_count(0 if role == "credentialer" else 1)
+        expect(panel.get_by_role("button", name="More", exact=True)).to_have_count(0)
         if role in EXTENSION_ROLES:
             expect(panel).to_contain_text("6543")
         else:
@@ -177,9 +177,9 @@ def test_person_results_open_exact_duplicates_from_home_and_survive_reload(brows
             expect(panel.get_by_role("button", name=re.compile("^Edit"))).to_have_count(0)
         page.reload()
         expect(panel).to_be_visible()
-        expect(panel.locator(".pc .view-legend")).to_be_attached()  # Drawn only after the card read succeeds.
+        expect(panel.locator(".pc-who")).to_be_visible()  # Drawn only after the card read succeeds.
         expect(panel).to_contain_text("Beta section")
-        expect(panel.get_by_role("button", name="More", exact=True)).to_have_count(0 if role == "credentialer" else 1)
+        expect(panel.get_by_role("button", name="More", exact=True)).to_have_count(0)
         if role in EXTENSION_ROLES:
             expect(panel).to_contain_text("6543")
         else:
@@ -235,8 +235,9 @@ def test_rota_search_opens_unloaded_draft_and_exact_publication_sources(browser,
         page.reload()
         expect(page.locator("#main")).to_have_attribute("data-loaded-view", "schedule")
         expect(page).to_have_url(re.compile("edit=" + draft_id))
-        # The finite publications list may omit an older version. Its exact authorized source remains readable.
-        page.route(re.compile(r"/api/publications$"), lambda route: route.fulfill(json={"publications": []}))
+        # The finite publications list may omit an older version, so a source is read by its own address, never found there.
+        lists = []
+        page.on("request", lambda request: lists.append(request.url) if request.url.endswith("/api/publications") else None)
         bar = page.locator('.planner-toolbar')
         for name, publication_id, wording in (("Original searched publication", old_pub, "superseded and read-only"),
                                                ("Current searched publication", current_pub, "published and read-only")):
@@ -277,6 +278,7 @@ def test_rota_search_opens_unloaded_draft_and_exact_publication_sources(browser,
             expect(today_button).to_be_disabled()
             expect(page.locator("#main")).to_have_attribute("data-loaded-view", "schedule")
             expect(page.locator("#main")).to_contain_text(name)
+        assert lists == []
         # Stale publication links report a read failure rather than showing an unrelated draft.
         page.evaluate("id=>location.hash='schedule/week/2026-10-04?edit=none&source='+id", str(uuid.uuid4()))
         expect(page.locator("#main [role=alert]")).to_contain_text("Couldn’t load the schedule.")

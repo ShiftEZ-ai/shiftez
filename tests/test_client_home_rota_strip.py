@@ -185,6 +185,7 @@ def render_home(
     person_id: str | None = None,
     has_setup_gap: bool = False,
     slow_ms: int = 0,
+    my_requests: list[dict] | None = None,
 ):
     """Run the real compiled homePage() in Node against mocked Home API responses and return a structured snapshot."""
     payload = {
@@ -200,6 +201,7 @@ def render_home(
         'person_id': person_id,
         'has_setup_gap': has_setup_gap,
         'slow_ms': slow_ms,
+        'my_requests': my_requests or [],
     }
     script = (
         HOME_DOM
@@ -225,12 +227,13 @@ answers(async url => {
     attention: cfg.attention,
     rotas: cfg.rotas.length,
     review_rotas: cfg.review_rotas,
-    my_requests: [],
+    my_requests: cfg.my_requests,
     recent_changes: [],
   });
   if (path.startsWith('/api/schedule/sessions')) return json({ shifts: [], coverage: [], findings: [], people: {}, services: {}, locations: {} });
   if (path.startsWith('/api/calendar')) return json({ events: [], people: [], pair_names: {} });
   if (path.startsWith('/api/content')) return json({ items: [] });
+  if (path.startsWith('/api/events')) return json({ occurrences: [] });
   if (path.startsWith('/api/requests/all')) return json({ items: [] });
   return json({});
 }, cfg.slow_ms);
@@ -276,6 +279,7 @@ const hooks = {
 };
 
 await homeMod.homePage(ctx, main, hooks);
+// Flush card fetches, showReviews redraw, and legend microtask paint().
 await atRest(main);
 
 const rotaCard = main.querySelector('.home-rota');
@@ -363,6 +367,8 @@ console.log(JSON.stringify({
   hasRotaCard: !!rotaCard,
   footer: footerNode ? footerNode.textContent.trim() : '',
   needs: needsRows,
+  requests: main.querySelectorAll('.home-request-list li').map(li => ({
+    text: li.textContent.trim(), badge: li.querySelector('.badge')?.textContent.trim() || '' })),
   rota,
   navigated,
   selectedWorkspaces,
@@ -499,7 +505,7 @@ def test_read_only_roles_never_see_draft_workflow_wording_controls_bars_or_legen
     assert 'needs a check' not in all_text.lower(), (roles, all_text)
     assert [e['key'] for e in rota['legendEntries']] == ['published', 'today']
     assert [e['label'] for e in rota['legendEntries']] == ['Published', 'Today']
-    assert months['2026-10']['srNotes'] == ['Today, 15 Oct']
+    assert months['2026-10']['srNotes'] == ['Published', 'Today, 15 Oct']  # its bar and the key say Published; a screen reader hears it
 
 
 @pytest.mark.parametrize('roles', [['auditor'], ['programme_lead'], ['approver']])
@@ -631,6 +637,9 @@ def test_coordinator_avoids_repeated_planning_facts_across_strip_attention_and_f
         rotas=[_rota('draft-nov', 'Blank draft', 'draft', '2026-11-01', '2026-12-01', fresh=True, places_needed=0, places_filled=0, session_count=0)],
     )
     _assert_legend_bijection(out_c['rota'])
+    cm = next(m for m in out_c['rota']['months'] if m['month'] == '2026-11')
+    assert cm['fills'] == []
+    assert 'draft-unknown' not in {entry['key'] for entry in out_c['rota']['legendEntries']}
     assert out_c['footer'] == ''
 
     # Case D: Coordinator with ONLY submitted/approved rotas (no draft) -> footer stays empty, no draft bar, no % filled.

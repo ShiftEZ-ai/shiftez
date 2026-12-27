@@ -9,6 +9,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.worker.main import process_one
 
+from .browser_seed import seeded
 from .governance_support import identity, second_department
 from .test_browser import TEST_PASSWORD, browser, draft_chip, holding, live_server, navigate, planner_tool, reads_settled, sign_in, wait_held, wait_until  # noqa: F401
 from .test_browser_be18_check import unserved_check
@@ -22,10 +23,19 @@ def binding(h, who, role):
     return next(b for b in h.get('admin', '/api/access')['bindings'] if b['identity_id'] == who and b['role'] == role)
 
 
+@seeded
+def access_scenario(h, roles):
+    """Build each repeated rota and reader-role combination once per worker."""
+    rota(h)
+    return identity(h, 'changing-reader', list(roles), person=h.seed['people'][1])
+
+
 class Reader:
     """Someone with `roles`, on their own page; `lose` takes roles away through another session on the live server."""
-    def __init__(self, browser, origin, h, *roles):
-        self.who, self.h = identity(h, 'changing-reader', list(roles), person=h.seed['people'][1]), h
+    def __init__(self, browser, origin, h, *roles, seeded_setup: bool = False):
+        roles = tuple(roles)
+        self.who = access_scenario(h, roles) if seeded_setup else identity(h, 'changing-reader', list(roles), person=h.seed['people'][1])
+        self.h = h
         self.held = {role: binding(h, self.who, role) for role in roles}
         self.admin = Other(browser, origin, 'admin')
         self.context, self.page = sign_in(browser, origin, 'changing-reader', viewport=WIDE)
@@ -43,16 +53,13 @@ def hold(page):
     expect(page.locator('.popover')).to_be_visible()
 
 
-# Every page with team content (app.ts paths `holds`), and a role whose loss takes it away.
-PAGES = {'home': 'coordinator', 'requests': 'coordinator', 'people': 'coordinator', 'programmes': 'coordinator',
-         'insights/fairness': 'coordinator', 'insights/exports': 'coordinator', 'rules': 'coordinator',
-         'configuration': 'coordinator', 'access/routes': 'coordinator', 'system/bulk': 'coordinator'}
+# Three pages with team content, and a role whose loss takes them away. Every page and tab: test_client_rota_visit.py.
+PAGES = {'home': 'coordinator', 'people': 'coordinator', 'configuration': 'coordinator'}
 
 
 @pytest.mark.parametrize('address', PAGES)
 def test_a_page_goes_with_the_role_that_showed_it(browser, live_server, h, address):
-    rota(h)
-    reader = Reader(browser, live_server, h, 'staff', PAGES[address])
+    reader = Reader(browser, live_server, h, 'staff', PAGES[address], seeded_setup=True)
     navigate(reader.page, address)
     hold(reader.page)
     reader.lose(PAGES[address])
@@ -61,8 +68,7 @@ def test_a_page_goes_with_the_role_that_showed_it(browser, live_server, h, addre
 
 
 def test_a_focused_search_never_keeps_the_people_list(browser, live_server, h):
-    rota(h)
-    reader = Reader(browser, live_server, h, 'staff', 'coordinator')
+    reader = Reader(browser, live_server, h, 'staff', 'coordinator', seeded_setup=True)
     page = reader.page
     navigate(page, 'people')
     page.locator('#main input[type=search]').first.fill('Staff')
@@ -71,11 +77,10 @@ def test_a_focused_search_never_keeps_the_people_list(browser, live_server, h):
     expect(page.locator('[data-before]')).to_have_count(0)
 
 
-@pytest.mark.parametrize('open_', ['nothing', 'duty', 'export', 'form'])
+@pytest.mark.parametrize('open_', ['duty', 'export', 'form'])
 def test_a_role_that_still_reads_the_rota_keeps_it(browser, live_server, h, open_):
     """Coordinator to auditor: the published rota, its panel and its export stay; what only a coordinator edits closes."""
-    rota(h)
-    reader = Reader(browser, live_server, h, 'staff', 'coordinator', 'auditor')
+    reader = Reader(browser, live_server, h, 'staff', 'coordinator', 'auditor', seeded_setup=True)
     page = reader.page
     week(page, h)
     page.evaluate("""chip => {window.emptied = 0; new MutationObserver(() => {
@@ -89,7 +94,7 @@ def test_a_role_that_still_reads_the_rota_keeps_it(browser, live_server, h, open
         page.evaluate("""() => {const tray = document.querySelector('#toast-tray') || document.body.appendChild(Object.assign(document.createElement('div'), {id: 'toast-tray'}));
             tray.append(Object.assign(document.createElement('div'), {className: 'toast with-action', id: 'offer'}));}""")
         expect(page.locator('#offer')).to_have_count(1)
-    elif open_ == 'form':
+    else:
         page.get_by_role('button', name='New rota', exact=True).click()
         expect(page.locator('dialog[open] form')).to_be_visible()
     reader.lose('coordinator')
@@ -128,8 +133,7 @@ def keep_messages(page):
 def test_a_lost_role_is_drawn_before_anything_under_way_ends(browser, live_server, h, busy):
     """Nothing holds the draw for the roles left: not the person's own save (unanswered here until the page is drawn), nor
     someone typing. The save's answer is said once, afterwards."""
-    rota(h)
-    reader = Reader(browser, live_server, h, 'staff', 'coordinator', 'auditor')
+    reader = Reader(browser, live_server, h, 'staff', 'coordinator', 'auditor', seeded_setup=True)
     page = reader.page
     week(page, h)
     keep_messages(page)
@@ -177,8 +181,7 @@ def test_a_lost_role_is_drawn_before_anything_under_way_ends(browser, live_serve
 
 def test_a_lost_role_is_drawn_under_an_open_menu(browser, live_server, h):
     """A coordinator who also approved: no page or window needs the approver role alone, and still nothing waits."""
-    rota(h)
-    reader = Reader(browser, live_server, h, 'staff', 'coordinator', 'approver')
+    reader = Reader(browser, live_server, h, 'staff', 'coordinator', 'approver', seeded_setup=True)
     page = reader.page
     week(page, h)
     reads_settled(page)
@@ -197,8 +200,7 @@ SESSIONS = '**/api/schedule/sessions?*'  # what every draw of the week waits for
 def test_the_page_kept_for_new_roles_can_be_used_again(browser, live_server, h, order):
     """While the page is drawn for the new roles the old one stays, not to be used. A quiet redraw of the page's own meets
     that draw, before or after it, and the reader has opened the account menu: the page never stays unusable."""
-    rota(h)
-    reader = Reader(browser, live_server, h, 'staff', 'coordinator', 'auditor')
+    reader = Reader(browser, live_server, h, 'staff', 'coordinator', 'auditor', seeded_setup=True)
     page = reader.page
     week(page, h)
     reads_settled(page)
@@ -287,21 +289,18 @@ def started_elsewhere(page, h):
     expect(duty(page, h, 0)).to_have_count(0)
 
 
-@pytest.mark.parametrize('open_', ['nothing', 'duty', 'export', 'form'])
+@pytest.mark.parametrize('open_', ['duty', 'form'])
 def test_another_department_starts_the_page_again(browser, live_server, h, open_):
     """The same browser signs in to another department in a second tab: the first tab's live stream then answers for that
     department, and everything of the first one goes before anything of the second is drawn."""
-    rota(h)
+    reader = Reader(browser, live_server, h, 'staff', 'coordinator', seeded_setup=True)
     other = second_department(h)
-    reader = Reader(browser, live_server, h, 'staff', 'coordinator')
     add_role(h, reader.who, other)
     page = reader.page
     week(page, h)
     if open_ == 'duty':
         duty(page, h, 0).click()
-    elif open_ == 'export':
-        open_export(page)
-    elif open_ == 'form':
+    else:
         page.get_by_role('button', name='New rota', exact=True).click()
     reads_settled(page)  # a read sent with the last sign-in would be refused first (the next test)
     # The stream really drops: a hand-fired job-subscriptions-changed connects it again only when a new job is followed.
@@ -316,9 +315,8 @@ def test_another_department_starts_the_page_again(browser, live_server, h, open_
 def test_a_page_that_followed_a_check_still_learns_of_an_access_change(browser, live_server, h, change, job):
     """Its stream stays open when the check ends, and still belongs to this sign-in: a role lost there, or the sign-in
     replaced by one to another department, reaches the page while it follows the check and right after."""
-    rota(h)
+    reader = Reader(browser, live_server, h, 'staff', 'coordinator', seeded_setup=True)
     other = second_department(h)
-    reader = Reader(browser, live_server, h, 'staff', 'coordinator')
     add_role(h, reader.who, other)
     w, check = unserved_check(h)  # last: a check that waited for minutes is no longer followed
     page, streams = reader.page, []
@@ -344,8 +342,7 @@ def test_a_page_that_followed_a_check_still_learns_of_an_access_change(browser, 
 
 
 def test_a_form_of_other_people_gives_back_only_the_typed_words(browser, live_server, h):
-    rota(h)
-    reader = Reader(browser, live_server, h, 'staff', 'coordinator')
+    reader = Reader(browser, live_server, h, 'staff', 'coordinator', seeded_setup=True)
     page = reader.page
     navigate(page, 'requests')
     form = new_request(page, 'Record leave')
@@ -361,9 +358,8 @@ def test_a_form_of_other_people_gives_back_only_the_typed_words(browser, live_se
 def test_a_page_signed_out_by_another_department_starts_again_when_it_is_used(browser, live_server, h):
     """The other order: a read of the page's own is refused before its stream learns of the other department. The page is
     covered by the sign-in at once, over an open form too; coming back to the tab starts it again for that department."""
-    rota(h)
+    reader = Reader(browser, live_server, h, 'staff', 'coordinator', seeded_setup=True)
     other = second_department(h)
-    reader = Reader(browser, live_server, h, 'staff', 'coordinator')
     add_role(h, reader.who, other)
     page = reader.page
     week(page, h)

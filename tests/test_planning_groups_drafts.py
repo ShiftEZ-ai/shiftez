@@ -17,6 +17,7 @@ from apps.api.db import transaction
 from apps.api.services import planning_groups, policies
 from packages.contracts import schemas as s
 from packages.domain.planning_groups import GroupResolver, attribute_cause
+from . import once_a_minute
 from .governance_support import identity
 
 REASON = 'Synthetic scheduling responsibility decision'
@@ -77,7 +78,7 @@ def test_private_names_content_jobs_history_and_copy_are_creator_only_for_every_
         revision=workspace['revision'])['job']
     allowed = role == 'coordinator'
     planner = role in {'admin', 'coordinator', 'approver', 'auditor', 'programme_lead'}
-    for suffix in ('', '/summary', '/rule-map', '/shifts/' + shift['id'] + '/history'):
+    for suffix in ('', '/summary', '/rule-map', '/shifts/' + shift['id'] + '/history', '/days/' + shift['start'][:10] + '/history'):
         h.get(role, '/api/workspaces/' + workspace['id'] + suffix, status=200 if allowed else 404 if planner else 403)
     listing = h.get(role, '/api/workspaces?q=Secret', status=200 if planner else 403)
     if planner:
@@ -366,13 +367,13 @@ def test_group_projection_at_department_scale_does_no_per_person_or_session_sql(
     statements = []
     def capture(*args):
         statements.append(args[2])
-    event.listen(h.app.state.engine, 'before_cursor_execute', capture)
+    once_a_minute.listen(h.app.state.engine, capture)
     start = perf_counter()
     try:
         resolver = GroupResolver(data, definitions)
         assigned = [resolver.primary(pid, shift)['group_id'] for shift in shifts for pid in people]
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', capture)
+        once_a_minute.remove(h.app.state.engine, capture)
     assert len(assigned) == 75_000 and not statements
     assert assigned[:75] == [definitions[0]['group_id']] * 75
     print({'people': 150, 'sessions': 500, 'resolutions': len(assigned), 'sql': len(statements), 'seconds': perf_counter() - start})

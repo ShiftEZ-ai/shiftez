@@ -2,6 +2,7 @@
 
 from .recurrence import inactive
 from datetime import date, timedelta
+from zoneinfo import ZoneInfo
 import hashlib
 import json
 from .quotas import QUOTA_DEVIATION_CODES, rounding_words
@@ -144,6 +145,33 @@ def refresh_fix_list_context(context, data, scope):
         'people': {**context.get('people', {}), **{pid: data['people'][pid]['display_name'] for pid in people if pid in data['people']}},
         'timezone': data['organisation']['timezone'],
         'workspace': {k: data.get('workspace', {}).get(k) for k in ('id', 'starts_on', 'ends_on')}}
+
+
+def cause_order(cause):
+    """The one order of causes. Its last part is the cause's own identity, so no two causes ever tie."""
+    return cause['level'] != 'must', not cause['safety'], -cause['checks'], cause['id']
+
+
+def matching_causes(causes, *, level=None, remediation_type=None, sort='priority'):
+    """Filter and deterministically order Fix-list causes; safety causes stay first in every sort order."""
+    rows = [cause for cause in causes if (level is None or cause['level'] == level)
+            and (remediation_type is None or cause['remediation_type'] == remediation_type)]
+    if sort == 'new':
+        return sorted(rows, key=lambda cause: (cause['level'] != 'must', not cause['safety'],
+                                               not cause.get('new', False), -cause['checks'], cause['id']))
+    return sorted(rows, key=cause_order)
+
+
+def cause_reconciliation(causes):
+    """Reconcile cause rows with their raw evidence and canonical finding keys."""
+    from .finding_identity import public_finding_key
+    raw = sum(len(cause.get('evidence') or ()) for cause in causes)
+    unique = len({
+        str(row.get('finding_key') or public_finding_key(row))
+        for cause in causes for row in (cause.get('evidence') or ()) if isinstance(row, dict)
+    })
+    return {'raw_finding_count': raw, 'unique_finding_key_count': unique,
+            'merged_finding_count': raw - unique, 'deduplicated': raw > len(causes) or raw > unique}
 
 
 def fix_list(check, places, accepted_issues=(), *, context=None):
@@ -414,6 +442,12 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                     if prefill.get('ends_on'):
                         ends.append(prefill['ends_on'])
                     evidence_ids.update(prefill.get('shift_ids') or [])
+                if observation['code'] == 'ALLOCATION_ORDER' and starts and observation.get('start') and observation.get('end'):
+                    # The hint names the open earlier place. The dates shown reach the place used before it as well.
+                    zone = ZoneInfo(context.get('timezone', DEFAULT_TIME_ZONE))
+                    starts.append(aware(observation['start']).astimezone(zone).date().isoformat())
+                    ends.append(((aware(observation['end']) - timedelta(microseconds=1)).astimezone(zone).date()
+                                 + timedelta(days=1)).isoformat())
                 if family == 'fairness':
                     evidence_ids.update(context.get('person_shift_ids', {}).get(observation.get('person_id'), []))
                 sids.update(evidence_ids)
@@ -429,12 +463,15 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                         full_unit += ' on selected weekdays'
                     horizon = (f" × {proration['planned_days']} / {proration['window_days']} planned days"
                                if 'planned_days' in proration else '')
+                    kept = (f"{proration['kept_days']} / {proration['counted_days']} days this rule counts"
+                            if 'counted_days' in proration else '')
+                    days = (f"{proration['working_days']}{day_unit} / {proration['full_working_days']} {full_unit}{horizon}"
+                            if not kept or horizon or proration['working_days'] < proration['full_working_days'] else '')
                     ratio = (f"The configured amount of {proration['amount']:g} applies in full. "
                              if proration.get('status') in ('full', 'fixed') else
-                             f"No {full_unit} are counted in this period; the amount is 0. "
+                             f"No {'days this rule counts are left' if kept else full_unit + ' are counted'} in this period; the amount is 0. "
                              if proration.get('status') == 'zero' else
-                             f"{proration['configured_amount']:g} × {proration['working_days']}{day_unit} / "
-                             f"{proration['full_working_days']} {full_unit}{horizon}, "
+                             f"{proration['configured_amount']:g} × {' × '.join(filter(None, (days, kept)))}, "
                              f"{rounding_words(proration, detail.get('metric'))} {proration['amount']:g}. "
                              if proration['full_working_days'] else
                              f"The window has no {full_unit}{horizon}; prorated to {proration['amount']:g}. "
@@ -629,7 +666,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
             'remediation_type': cause_remediation_type,
             'finding_keys': keys, 'evidence_hash': evidence_hash, 'acknowledgeable': bool(acknowledgeable and not identity[4]),
             'acknowledgement': matches[0] if acknowledged and not identity[4] else None})
-    causes.sort(key=lambda cause: (cause['level'] != 'must', not cause['safety'], -cause['checks'], cause['id']))
+    causes.sort(key=cause_order)
     must = [c for c in causes if c['level'] == 'must']
     # Attribute existing scorer losses once, without inventing an alternate score or solver promise.
     score = (check.get('score') or {}) if not check.get('scope') else {}
@@ -719,7 +756,6 @@ def fix_list_effect_projection(before_data, before_validation, after_data, after
 
 def remember_fix_list(previous, current, *, submitted=False, accepted_issues=(), summary_cache=None):
     """Persist only derived ID receipts in the existing check JSON; edits retain their normal Undo."""
-    from zoneinfo import ZoneInfo
     from .draft_assignment_rules import settled_assignment_limits
     before = rota_summary(previous, accepted_issues=accepted_issues, compact=True, cache=summary_cache)['fix_list'] if previous else None
     at = current['evaluated_at']
@@ -918,10 +954,10 @@ def normalized_check(check):
     """Project historical findings without changing stored validation or its safety verdict."""
     if not check:
         return check
-    from .coverage import PENDING_ASSIGNMENT_COVERAGE, coverage_rows
+    from .coverage import COUNTED_SESSIONS, PENDING_ASSIGNMENT_COVERAGE, coverage_rows
     from .validation import INTERNAL_CHECK_KEYS
     check = {key: value for key, value in check.items()
-             if key not in INTERNAL_CHECK_KEYS and key not in (PENDING_ASSIGNMENT_COVERAGE, 'weekly_rounds', 'rejected_rounds', '_rounds_pending',
+             if key not in INTERNAL_CHECK_KEYS and key not in (PENDING_ASSIGNMENT_COVERAGE, COUNTED_SESSIONS, 'weekly_rounds', 'rejected_rounds', '_rounds_pending',
                                                                         'ranked_turns', 'rejected_turns', '_ranked_pending')}
     result = check
     score = normalized_score(check.get('score')) if not check.get('scope') else None

@@ -8,6 +8,7 @@ from apps.api.db import transaction
 from packages.domain.cp_sat import generate as cp_sat_generate
 from packages.domain.generation import generate as greedy_generate
 from packages.domain.validation import evaluate
+from .engine_runs import COMPLETE, LEFT_OPEN, finished_run
 from .test_generation_superseded_apply import apply, run
 from .unit_seed import (
     PgTemplatePool,
@@ -555,22 +556,6 @@ def tighten(h, source, rule, **fields):
             setattr(row, key, value)
         row.revision += 1
         db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
-
-
-# How each engine says that it has finished: every required place filled, or one the rules leave open.
-COMPLETE = {'greedy': 'candidate_feasible', 'cp_sat': 'candidate_feasible'}
-LEFT_OPEN = {'greedy': 'candidate_with_gaps', 'cp_sat': 'requirements_conflict'}
-# Greedy has seconds only, and needs under 0.1 of them: a stalled machine does not reach 60. CP-SAT counts its work.
-BUDGET = {'greedy': 60, 'cp_sat': 2}
-
-
-def finished_run(generate, data, additions, ends=COMPLETE, case=''):
-    """The result of a run that ended as named, with this many additions. A run that time cut short adds too few people,
-    or none, so it is never an answer."""
-    engine = {greedy_generate: 'greedy', cp_sat_generate: 'cp_sat'}[generate]
-    result = generate(deepcopy(data), BUDGET[engine], deterministic=True)
-    assert (result['status'], len(result['additions'])) == (ends[engine], additions), f'{engine}: {case}'
-    return result
 
 
 def empty_for_person(data, person_id):

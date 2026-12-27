@@ -206,8 +206,9 @@ def test_generation_shares_indexed_change_points_with_candidate_filtering(h, mon
         seen[key] = (count + 1, cache)
         return original(view, person)
     monkeypatch.setattr(conditions, '_change_points', checked)
-    result = (cp_sat.generate(data, 3, workers=1, feasibility_only=True) if engine == 'cp_sat'
-              else generation.generate(data, 3))
+    # Not finished_run, which copies its input: whether this input was left alone is checked below.
+    result = (cp_sat.generate(data, 2, deterministic=True, feasibility_only=True) if engine == 'cp_sat'
+              else generation.generate(data, 60))
     assert result['status'] == 'candidate_feasible', result['status']
     assert seen and all(count == 1 for count, _ in seen.values())
     assert not any(row['participant']['person_id'] == pid for row in result['additions'])
@@ -221,12 +222,12 @@ def broad_restriction_preparation(request):
         from packages.domain import validation
         data = restriction_data(150, field)
         stamps, eligible = 0, []
-        original = validation.local_stamp
-        def counted(*args):
+        original = validation.local_clock
+        def counted(*args, **named):
             nonlocal stamps
             stamps += 1
-            return original(*args)
-        monkeypatch.setattr(validation, 'local_stamp', counted)
+            return original(*args, **named)
+        monkeypatch.setattr(validation, 'local_clock', counted)
         started = time.process_time()  # CPU time: other jobs on a shared runner must not count
         for n in range(500):
             shift, _, _ = duty(n)

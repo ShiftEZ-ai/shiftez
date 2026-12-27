@@ -1,7 +1,6 @@
 """Whoever can publish a rota is told which rules changed since its review, and which rules in force its check does not use."""
 import json
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
 from threading import Barrier
 from uuid import uuid4
 
@@ -213,8 +212,9 @@ def without_time(_db, rota):
 
 def unreadable_version(db, rota):
     rule = db.scalar(select(m.Policy).where(m.Policy.department_id == rota.department_id, m.Policy.status == 'active'))
+    # The submission's own time: after the rule's last version however quickly the two followed, and before the approval.
     db.add(m.DefinitionHistory(department_id=rota.department_id, kind='policy', object_id=rule.id, object_revision=rule.revision + 1,
-                               actor_id=rota.created_by, reason='Synthetic unreadable version', created_at=rota.submitted_at - timedelta(seconds=1),
+                               actor_id=rota.created_by, reason='Synthetic unreadable version', created_at=rota.submitted_at,
                                snapshot={'id': rule.id, 'status': 'active', 'definition': None}))
 
 
@@ -284,7 +284,8 @@ def test_a_rule_of_the_check_that_this_release_does_not_know_is_not_compared(h, 
         row, submitted = db.get(m.Policy, weekly['id']), db.get(m.Workspace, rota['id']).submitted_at
         later = {**row.definition, 'rule': {**row.definition['rule'], **LATER[part]}}
         versions = [(row.revision + 1, later, m.now())] if when == 'now' else [
-            (row.revision + 1, later, submitted - timedelta(seconds=1)), (row.revision + 2, row.definition, m.now())]
+            # After the rule's own version, however quickly the submission followed it, and before the approval.
+            (row.revision + 1, later, submitted), (row.revision + 2, row.definition, m.now())]
         for revision, definition, at in versions:
             db.add(m.DefinitionHistory(department_id=row.department_id, kind='policy', object_id=row.id, object_revision=revision, created_at=at,
                 actor_id=h.seed['identities']['coordinator'], reason='Synthetic later release', snapshot={**weekly, 'revision': revision, 'definition': definition}))

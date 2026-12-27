@@ -9,7 +9,7 @@ from playwright.sync_api import expect
 
 from .governance_support import identity, retirement_vote
 from .test_browser import PAGE_LOAD_MS, route_fetch, browser, live_server, sign_in, navigate, open_config, save_dialog, open_rule  # noqa: F401
-from .test_browser_fairness_dashboard import october, group_by, section, published_month
+from .test_browser_fairness_dashboard import against_guide, group_by, october, published_month, section
 from .test_browser_live_scopes import RECORD_PULSES, command
 from .test_rule_templates import activate, propose
 
@@ -38,13 +38,13 @@ def test_fairness_measure_and_group_changes_reload_only_what_depends_on_them(bro
         assert len(asked) == 1 and 'group_by=category_ids' in asked[0], asked  # trends per person reuse the ungrouped answer
         asked.clear()
         page.get_by_label('Measure', exact=True).select_option('hours')
-        expect(section(page, 'distribution').get_by_role('button', name=re.compile('^Staff 01\\(test\\): 12 h'))).to_be_visible()
+        expect(section(page, 'distribution').get_by_role('button', name=re.compile('^Staff 01\\(test\\), .*: 12 h'))).to_be_visible()
         expect(page.locator('.fx-page[data-ready=true]')).to_have_count(1)
         # Only the distribution depends on the measure (one read serves the people's rows too); goals, trends and exposure don't.
         assert len(asked) == 1 and '/distribution?' in asked[0] and 'metric=hours' in asked[0] and 'group_by=category_ids' in asked[0], asked
         asked.clear()
         page.get_by_label('Measure', exact=True).select_option('duties')  # back: every answer is still held
-        expect(section(page, 'distribution').get_by_role('button', name=re.compile('^Staff 01\\(test\\): 3 duties'))).to_be_visible()
+        expect(section(page, 'distribution').get_by_role('button', name=re.compile('^Staff 01\\(test\\), .*: 3 duties'))).to_be_visible()
         assert asked == [], asked
     finally:
         context.close()
@@ -188,7 +188,7 @@ def test_auto_schedule_settings_save_from_the_bottom_on_a_phone(browser, live_se
         pane = page.locator('.config-pane')
         bar = pane.get_by_role('region', name='Unsaved changes')
         expect(bar).to_be_hidden()
-        pane.get_by_role('tab', name='Advanced', exact=True).click()
+        pane.get_by_role('tab', name='Fine tuning', exact=True).click()
         field = pane.get_by_label('People tried first for each place', exact=True)
         field.scroll_into_view_if_needed()
         field.fill('5')
@@ -267,7 +267,7 @@ def test_staff_read_their_own_wording_and_a_perfect_score_has_no_empty_breakdown
     try:
         navigate(page,'insights/fairness')
         october(page)
-        expect(section(page, 'distribution').get_by_role('heading', name='Your duties', exact=True)).to_be_visible()
+        expect(against_guide(page).get_by_role('heading', name='Your duties', exact=True)).to_be_visible()
         expect(section(page, 'people').get_by_role('heading', name='Your duties by month', exact=True)).to_be_visible()
     finally:
         context.close()

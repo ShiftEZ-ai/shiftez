@@ -29,16 +29,14 @@ def test_auto_schedule_fields_fit_and_groups_read_alike(browser, live_server, h)
     context, page = sign_in(browser, live_server, 'admin')
     try:
         open_config(page, 'Auto-schedule & scoring')
-        page.get_by_role('tab', name='Staff preferences', exact=True).click()
-        wishes = page.locator('fieldset').filter(has=page.locator('legend', has_text='Staff wishes'))
-        # A heading like every other group: the legend with its help button (the help is a tooltip, not a paragraph).
-        expect(wishes.locator('legend').get_by_role('button', name='About Staff wishes', exact=True)).to_be_visible()
-        assert wishes.locator('legend').bounding_box()['y'] < wishes.get_by_label('Wish points renew each', exact=True).bounding_box()['y']
-        page.get_by_role('tab', name='How it decides', exact=True).click()
-        mode_width = page.get_by_label('Default for each run', exact=True).bounding_box()['width']
-        page.get_by_role('tab', name='Timing', exact=True).click()  # search time and its ceiling (6e92c7b43)
+        page.get_by_role('tab', name='Staff wishes', exact=True).click()
+        wishes = page.get_by_role('region', name='Wish points', exact=True)
+        # A heading like every other group, above its rows.
+        assert wishes.get_by_role('heading').bounding_box()['y'] < wishes.get_by_label('Wish points renew each', exact=True).bounding_box()['y']
+        page.get_by_role('tab', name='Main choices', exact=True).click()
+        mode_width = page.get_by_role('radiogroup', name='Existing assignments', exact=True).bounding_box()['width']
         budget = page.get_by_role('textbox', name='Search time', exact=True)
-        assert mode_width > 1.5 * budget.bounding_box()['width']  # two columns: its choice is not cut off
+        assert mode_width > 1.5 * budget.bounding_box()['width']  # its choices and what they lead to have the row
     finally:
         context.close()
 

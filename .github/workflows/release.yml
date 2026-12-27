@@ -1018,3 +1018,51 @@ jobs:
             echo ""
             echo "This covers the build, scan, publish and deploy request. The deploy itself runs and is timed privately."
           } >> "${GITHUB_STEP_SUMMARY}"
+
+  # Runs only for a version tag, once its image is published and attested, and never when ci.yml calls this workflow for
+  # main or release/*. It neither waits for a deploy nor blocks one.
+  github-release:
+    name: Create GitHub Release
+    needs: [plan-release, build-and-publish]
+    if: >-
+      inputs.ci_run_id == '' &&
+      github.event_name == 'push' &&
+      startsWith(github.ref, 'refs/tags/v') &&
+      needs.plan-release.outputs.mode == 'build' &&
+      needs.build-and-publish.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write # Create the release. No other job here may write to the repository
+    steps:
+      - name: Create the release unless it exists
+        env:
+          TAG: ${{ needs.build-and-publish.outputs.release_tag }}
+          DIGEST: ${{ needs.build-and-publish.outputs.digest }}
+          COMMIT_SHA: ${{ needs.build-and-publish.outputs.commit_sha }}
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "${TAG}" =~ ^v[0-9A-Za-z._-]+$ ]] || { echo "Invalid release tag." >&2; exit 1; }
+          [[ "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "Invalid digest output." >&2; exit 1; }
+          [[ "${COMMIT_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid commit SHA output." >&2; exit 1; }
+          # gh exits with 1 for a missing release and for a refused or failed request, so only its message tells them apart.
+          code=0
+          answer="$(gh release view "${TAG}" 2>&1 >/dev/null)" || code=$?
+          if (( code == 0 )); then
+            echo "Release ${TAG} already exists, so it stays as it is."
+            exit 0
+          fi
+          if (( code != 1 )) || [[ "${answer}" != "release not found" ]]; then
+            echo "::error::Could not tell whether release ${TAG} exists (gh exit ${code}), so none was created."
+            printf '%s\n' "${answer}" >&2
+            exit 1
+          fi
+          notes="$(printf '**Image:** `%s`\n\n**Commit:** `%s`' "${IMAGE_NAME}@${DIGEST}" "${COMMIT_SHA}")"
+          # --notes goes above the generated notes. --verify-tag never creates a missing tag.
+          args=("${TAG}" --verify-tag --title "${TAG}" --generate-notes --notes "${notes}")
+          if [[ "${TAG}" == *-* ]]; then
+            args+=(--prerelease)
+          fi
+          gh release create "${args[@]}"

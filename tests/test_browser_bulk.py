@@ -2,7 +2,7 @@
 import re
 import pytest
 from playwright.sync_api import expect
-from .test_browser import browser, live_server, sign_in, navigate, toolbar, close_popover, set_layout, filter_by, wait_held  # noqa: F401
+from .test_browser import config_section, browser, live_server, sign_in, navigate, toolbar, close_popover, set_layout, filter_by, wait_held  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -35,7 +35,7 @@ def test_bulk_tag_people_and_switch_off_services(browser, live_server, h):
     context, page = sign_in(browser, live_server, "admin")
     try:
         navigate(page, "configuration")
-        page.get_by_role("button", name=re.compile(r"^Services")).click()
+        config_section(page, 'Services').click()
         page.get_by_role("checkbox", name="Select all services shown").check()
         bar = page.get_by_role("toolbar", name="Bulk actions")
         bar.get_by_role("button", name="Set colour").click()
@@ -64,6 +64,7 @@ def test_admin_removes_a_leavers_personal_details(browser, live_server, h):
         bar.get_by_role("button", name="Remove personal details").click()
         dialog = page.get_by_role("dialog")
         expect(dialog).to_contain_text("Rotas, publications and the audit log keep what they recorded")
+        expect(dialog).to_contain_text("the notes and document references on their absence reports")
         dialog.get_by_label("Reason", exact=True).fill("Left the department (test)")
         dialog.get_by_role("button", name="Remove details").click()
         # Destructive bulk changes go through Preview: Apply there is the armed same-button confirm.

@@ -70,7 +70,7 @@ def test_requirements_conflict_summary_preserves_canonical_causes_hints_and_grou
     expected = rota_summary(checked)
     cause = next(finding for finding in expected['findings'] if finding['code'] == 'COVERAGE_GAP')
     assert cause['cause'] and cause['fix_hints'] and expected['cause_groups']
-    result = cp_sat.generate(data, 2)
+    result = cp_sat.generate(data, 2, deterministic=True)
     assert result['status'] == 'requirements_conflict', result
     public = result['summary']['rota_summary']
     finding = next(finding for finding in public['findings'] if finding['code'] == 'COVERAGE_GAP')

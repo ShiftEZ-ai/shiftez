@@ -82,6 +82,7 @@ def test_forms_have_no_layout_toggle(browser, live_server, h):
         navigate(page, 'people')
         page.get_by_role('button', name='New person', exact=True).click()
         dialog = page.get_by_role('dialog', name='New person')
+        expect(dialog).to_be_visible()
         expect(dialog.get_by_role('radiogroup', name='Form layout')).to_have_count(0)
     finally:
         context.close()
@@ -104,12 +105,17 @@ def test_weights_show_their_total_and_setup_runs_in_order(browser, live_server, 
     context, page = sign_in(browser, live_server, 'admin', viewport=DESKTOP)
     try:
         open_config(page, 'Auto-schedule & scoring')
-        expect(page.get_by_label('Coverage weight', exact=True)).to_have_accessible_description(re.compile(r'^\d+%$'))  # its share
+        page.get_by_role('radio', name='Your own mix', exact=True).check()
+        expect(page.get_by_label('Coverage weight', exact=True)).to_have_accessible_description(re.compile(r'^\d+% '))  # its share
         navigate(page, 'configuration/setup')
         expect(page.locator('.setup-step').first).to_be_visible()
-        titles = page.locator('.setup-step .setup-title strong').all_inner_texts()
-        assert titles.index('Locations') < titles.index('Opening hours') < titles.index('Duty types'), titles
-        assert titles[-2:] == ['Recurring sessions', 'Announcements'], titles  # optional steps last
+        # Every part keeps the order each step needs the one before; what is left comes before what is done.
+        order = ['Opening hours', 'Location types', 'Locations', 'Services', 'Ranks & skills', 'Duty types', 'People & eligibility', 'Rules',
+                 'Create your first rota', 'Recurring sessions', 'Announcements']
+        parts = {part.get_attribute('aria-label'): part.locator('.setup-title strong').all_inner_texts() for part in page.locator('.setup-list').all()}
+        assert list(parts) == [name for name in ('Next', 'After that', 'Optional', 'Done') if name in parts] and list(parts)[-1] == 'Done', parts
+        assert all(titles == sorted(titles, key=order.index) for titles in parts.values()), parts
+        assert parts['Optional'] == ['Recurring sessions', 'Announcements'], parts
         # System has its own icon, not Configuration's.
         icons = page.evaluate("""() => Object.fromEntries([...document.querySelectorAll('nav button, nav a')]
             .filter(b => /^(Configuration|System)/.test(b.getAttribute('aria-label') || b.textContent.trim()))

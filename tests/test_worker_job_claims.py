@@ -137,9 +137,8 @@ def test_expired_lease_is_reclaimed_once(pg, validation_job, monkeypatch):
         expire(db, validation_job)
 
     monkeypatch.setattr(worker, 'WORKER_ID', 'next-test-worker')
-    with Session(engine) as db, db.begin():
-        second = worker.claim_job(db)
-        assert (second['id'], second['attempt']) == (validation_job, first['attempt'] + 1)
+    second = worker.claim_pending(engine)
+    assert (second['id'], second['attempt']) == (validation_job, first['attempt'] + 1)
 
     with Session(engine) as db, db.begin():
         assert worker.claim_job(db) is None

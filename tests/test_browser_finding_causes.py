@@ -309,7 +309,7 @@ def test_department_chooses_the_opening_hours_that_prorate_targets_with_audit_an
     before = h.get('admin', '/api/me')['department']['operating_calendar_id'] or ''
     context, page = sign_in(browser, live_server, 'admin', viewport=DESKTOP)
     try:
-        open_config(page, 'Department settings')
+        open_config(page, 'Department details')
         pane = page.locator('.config-pane')
         choice = pane.get_by_label('Working days for prorated targets', exact=True)
         expect(choice).to_have_value(before)

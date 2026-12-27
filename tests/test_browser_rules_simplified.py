@@ -60,7 +60,7 @@ def test_in_force_topics_count_history_and_filters(browser, live_server, h):
         page.keyboard.press('Escape')
         expect(page.locator('.rule-item')).to_have_count(1)
         # The shared toolbar shows the active filter on its button, with a count.
-        expect(page.locator('.rule-toolbar').get_by_role('button', name='Filter: Staffing & cover (1 active)', exact=True)).to_be_visible()
+        expect(page.locator('.rule-toolbar').get_by_role('button', name='Filter: Staffing & cover, 1 active', exact=True)).to_be_visible()
         # Active filters live inside Filter (no chip row), each with its ×.
         expect(page.locator('.dt-chips')).to_have_count(0)
         page.get_by_role('dialog', name='Filter').get_by_role('button', name='Remove filter Topic: Staffing & cover').click()

@@ -1,5 +1,5 @@
 """Sanitized source references on the existing command audit, including bulk histories."""
-from sqlalchemy import event, select, delete, func, column, JSON, true, inspect, case, literal
+from sqlalchemy import and_, event, select, delete, func, column, JSON, true, inspect, case, literal
 from sqlalchemy.orm import Session
 from . import models as m
 from .errors import require
@@ -45,6 +45,15 @@ def rules_changed(facts):
 
 _KIND_ALIASES = {'policy': 'policies', 'scheduling_fact': 'scheduling_facts', 'exception': 'exceptions',
                  'department_settings': 'department', 'organisation_settings': 'organisation'}
+# Manifest sources that project a record the audit names differently.
+_SOURCE_KIND_ALIASES = {'rotation_leave_availability': 'availability', 'types': 'assignment_types',
+                        '_duty_capabilities': 'capabilities', '_duty_categories': 'categories', '_duty_programmes': 'programmes'}
+
+
+def _actor_key(row):
+    """The audit reference that names who changed this manifest source."""
+    kind = row.get('source_kind', row['kind'])
+    return _SOURCE_KIND_ALIASES.get(kind, kind), row.get('source_id', row['id'])
 
 
 def _tracked_fields(row, kind):
@@ -52,9 +61,11 @@ def _tracked_fields(row, kind):
     if isinstance(row, m.Policy):
         return POLICY_INPUT_FIELDS
     if isinstance(row, m.Shift):
-        return SHIFT_FIELDS
+        return (*SHIFT_FIELDS, 'participants')  # As in `shift_input`: a session's people are part of its input.
     if isinstance(row, m.Assignment):
-        return PARTICIPANT_FIELDS
+        return (*PARTICIPANT_FIELDS, 'shift_id')
+    if isinstance(row, m.Availability):
+        return FIELDS['rotation_leave_availability']  # The leave type decides rotation leave checks.
     return FIELDS.get(kind, ())
 
 
@@ -77,7 +88,7 @@ def record_bulk_changes(db, *, deleted=(), updated=()):
             continue
         kind = KINDS[type(row)]
         fields = _tracked_fields(row, kind)
-        if fields and not any(field in fields for field in changed_fields if field not in {'id', 'revision'}):
+        if fields and not any(field in fields for field in changed_fields if field != 'id'):
             metadata_only.add((kind, row.id))
             continue
         metadata_only.discard((kind, row.id))
@@ -115,8 +126,9 @@ def collect(db, _context, _instances):
     refs = db.info.setdefault('_input_changes', {})
     metadata_only = db.info.setdefault('_input_metadata_only', set())
     rows = set(db.new) | set(db.dirty) | set(db.deleted)
-    # Classify ORM edits before their history records, retaining the classification across flushes.
-    for row in sorted(rows, key=lambda row: isinstance(row, m.DefinitionHistory)):
+    # Classify ORM edits before their history records, retaining the classification across flushes. One flush can hold
+    # several versions of a record: in revision order the newest is the one named, whatever order the set gives.
+    for row in sorted(rows, key=lambda row: (1, row.object_revision) if isinstance(row, m.DefinitionHistory) else (0, 0)):
         if isinstance(row, m.DefinitionHistory):
             kind, ident, version = row.kind, row.object_id, row.object_revision
         elif type(row) in KINDS:
@@ -130,7 +142,7 @@ def collect(db, _context, _instances):
                 fields = _tracked_fields(row, kind)
                 # A later display-name edit must not take credit for an earlier scheduling change.
                 if fields and not any(inspect(row).attrs[key].history.has_changes()
-                                      for key in fields if key not in {'id', 'revision'} and key in inspect(row).attrs):
+                                      for key in fields if key != 'id' and key in inspect(row).attrs):
                     metadata_only.add((kind, ident))
                     continue
                 metadata_only.discard((kind, ident))
@@ -146,8 +158,16 @@ def collect(db, _context, _instances):
         _record_ref(refs, kind, ident, version)
 
 
+# An event is recorded a moment after its time, so the last one recorded is always among the newest by time.
+WATERMARK_EVENTS = 1_000
+
+
 def watermark(db, department_id):
-    return db.scalar(select(func.max(m.AuditEvent.seq)).where(m.AuditEvent.department_id == department_id)) or 0
+    """The insertion number of the department's last event, without looking up that of every event it ever had."""
+    E = m.AuditEvent
+    newest = select(E.id).where(E.department_id == department_id).order_by(E.created_at.desc()).limit(WATERMARK_EVENTS).subquery()
+    return db.scalar(select(func.max(m.RecordInsertion.seq)).where(
+        m.RecordInsertion.table_name == E.__tablename__, m.RecordInsertion.record_id.in_(select(newest.c.id)))) or 0
 
 
 def comparison_sources(manifest):
@@ -292,7 +312,7 @@ def changed_facts(db, frozen, current, department_id, since):
             'actor': None, 'attribution_complete': False})
     if not rows:
         return []
-    keys = {(r.get('source_kind', r['kind']), r.get('source_id', r['id'])) for r in rows}
+    keys = {_actor_key(row) for row in rows}
     actors = {}
     if db.bind.dialect.name == 'sqlite':
         entries = func.json_each(m.AuditEvent.detail, '$.input_changes').table_valued(column('value', JSON))
@@ -302,10 +322,14 @@ def changed_facts(db, frozen, current, department_id, since):
         source = case((func.json_typeof(source) == 'array', source), else_=literal([], JSON))
         entries = func.json_array_elements(source).table_valued(column('ref', JSON)).render_derived()
         kind, ident = entries.c.ref['kind'].as_string(), entries.c.ref['id'].as_string()
+    # Joined, not looked up for each event: the few insertions after `since` are found first, by their number.
+    inserted = m.RecordInsertion
     ranked = select(kind.label('kind'), ident.label('id'), m.AuditEvent.actor_id,
-        func.row_number().over(partition_by=(kind, ident), order_by=m.AuditEvent.seq.desc()).label('position')).select_from(
-            m.AuditEvent).join(entries, true()).where(m.AuditEvent.department_id == department_id,
-                m.AuditEvent.seq > since, ident.in_({key[1] for key in keys})).subquery()
+        func.row_number().over(partition_by=(kind, ident), order_by=inserted.seq.desc()).label('position')).select_from(
+            m.AuditEvent).join(inserted, and_(inserted.table_name == m.AuditEvent.__tablename__,
+                inserted.record_id == m.AuditEvent.id)).join(entries, true()).where(
+                m.AuditEvent.department_id == department_id,
+                inserted.seq > since, ident.in_({key[1] for key in keys})).subquery()
     for kind, ident, actor in db.execute(select(ranked.c.kind, ranked.c.id, ranked.c.actor_id).where(ranked.c.position == 1)):
         if (kind, ident) in keys:
             actors[kind, ident] = actor
@@ -315,7 +339,7 @@ def changed_facts(db, frozen, current, department_id, since):
     require(person_names.keys() == people, 'INPUT_COMPARISON_UNAVAILABLE',
             'The saved scheduling inputs cannot be compared', 409)
     for row in rows:
-        actor = actors.get((row.get('source_kind', row['kind']), row.get('source_id', row['id'])))
+        actor = actors.get(_actor_key(row))
         row['actor'] = {'id': actor, 'display_name': names.get(actor)} if actor else None
         row['attribution_complete'] = actor is not None
         if row.get('person_id'):

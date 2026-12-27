@@ -10,6 +10,7 @@ from packages.domain.conditions import active_rules
 from packages.domain.cp_sat import generate
 from packages.domain.time import aware, local_midnight
 from packages.domain.validation import evaluate, policy_applies
+from .engine_runs import COMPLETE, LEFT_OPEN, finished_run
 
 
 def _line(number, *, who=None, level='mandatory'):
@@ -69,8 +70,7 @@ def test_validator_and_solver_enforce_the_matching_skill_or_default_limit(h, ver
     validation = evaluate(witness)
     assert validation['valid'] is allowed, validation
     assert any(f['code'] == 'MAX_DUTIES' for f in validation['findings']) is not allowed
-    result = generate(data, 3, feasibility_only=True)
-    assert result['status'] == ('candidate_feasible' if allowed else 'requirements_conflict'), result
+    result = finished_run(generate, data, ends=COMPLETE if allowed else LEFT_OPEN, feasibility_only=True)
     if allowed:
         assert result['validation']['valid'], result
 

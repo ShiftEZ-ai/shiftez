@@ -131,6 +131,76 @@ def test_a_stopped_worker_is_said_with_cancel_and_cleared_when_it_answers_again(
         context.close()
 
 
+@pytest.mark.parametrize('viewport', [None, {'width': 390, 'height': 844}], ids=['desktop', 'phone'])
+def test_a_run_that_waits_for_its_recovery_says_what_is_saved_and_the_next_try(browser, cp_server, h, viewport):
+    """Instead of "No sign of life", and at once: the server knows it (issue 4389)."""
+    context, page, stream, worker, w = running(browser, cp_server, h, *([viewport] if viewport else []))
+    try:
+        signs = {'attempts': 1, 'started_at': ago(900), 'heartbeat_at': ago(700), 'worker_seen_at': ago(700), 'last_attempt': False}
+        stream.extra = {**signs, 'recovery_wait': {'next_try_at': ago(-600), 'schedule_saved': True}}
+        open_rota(page, w['id'])
+        answers(page, 6)
+        panel = page.locator('#auto-panel')
+        note = panel.locator('.auto-liveness-note')
+        expect(note).to_contain_text(re.compile(
+            r'Your schedule is saved but not finished yet\. Next try about \d\d:\d\d\. You can wait, or cancel and run again\.'))
+        expect(panel.locator('.auto-liveness-badge')).to_have_text('Waits for its next try')
+        expect(panel).not_to_contain_text('For over a minute')  # that is the time without a sign
+        expect(panel.get_by_role('button', name='Cancel auto-schedule', exact=True)).to_be_visible()
+        heard = page.get_by_role('status').filter(has_text='Your schedule is saved but not finished yet. It is tried again.')
+        expect(heard).to_have_count(1)  # heard whole, and once
+        expect(page.get_by_text('No sign of life')).to_have_count(0)
+        assert page.evaluate('document.documentElement.scrollWidth<=document.documentElement.clientWidth')
+        stream.extra = {**signs, 'recovery_wait': {'next_try_at': ago(5), 'schedule_saved': True}}
+        answers(page, 6)
+        expect(note).to_contain_text('Next try soon.')
+        stream.extra = {**signs, 'heartbeat_at': ago(0), 'worker_seen_at': ago(0), 'attempts': 2}
+        answers(page, 6)
+        expect(note).to_have_count(0)
+        expect(heard).to_have_count(0)
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('width', [1280, 390])
+def test_operations_names_the_jobs_that_wait_for_their_recovery(browser, cp_server, h, width):
+    """A short line for each, the rest once it is opened. An auditor reads the number."""
+    w = h.workspace('Waiting for recovery')
+    entry = {'attempt': 1, 'tries': 3, 'cause': 'no_answer', 'code': 'DATABASE_UNAVAILABLE', 'since': ago(1500), 'next_try_at': ago(-600)}
+    with transaction(h.app.state.engine, write=True) as db:
+        row = m.Job(department_id=h.seed['department_id'], kind='generation', workspace_id=w['id'], status='running', attempts=1,
+                    requested_by=h.seed['identities']['coordinator'], input_fingerprint='f' * 64, input_snapshot={},
+                    started_at=clock_now() - timedelta(seconds=1600), heartbeat_at=clock_now() - timedelta(seconds=1500))
+        db.add(row)
+        db.flush()
+        row.read_metadata = {**row.read_metadata, 'recovery_wait': entry}
+        job_id = row.id
+    context, page = sign_in(browser, cp_server, 'operator', viewport={'width': width, 'height': 844}, route='system/operations')
+    try:
+        waiting = page.get_by_role('main').get_by_role('button', name=re.compile(r'1\s*waiting for recovery'))
+        waiting.click()
+        dialog = page.get_by_role('dialog', name='Jobs waiting for recovery')
+        line = dialog.locator('summary')
+        expect(line).to_have_text(re.compile(r'^Auto-schedule · 3 tries · next about \d\d:\d\d$'))
+        expect(dialog.get_by_text('The database did not answer in time')).to_be_hidden()
+        line.click()
+        expect(dialog.get_by_text('The database did not answer in time')).to_be_visible()
+        expect(dialog.get_by_text(job_id)).to_be_visible()
+        expect(dialog.get_by_text('DATABASE_UNAVAILABLE')).to_be_visible()
+        expect(dialog.get_by_role('button', name='Run details')).to_have_count(0)  # an operator may not read the run
+        assert page.evaluate('document.documentElement.scrollWidth<=document.documentElement.clientWidth')
+        assert dialog.evaluate('n=>n.scrollWidth<=n.clientWidth')
+    finally:
+        context.close()
+    context, page = sign_in(browser, cp_server, 'auditor', viewport={'width': width, 'height': 844}, route='system/operations')
+    try:
+        main = page.get_by_role('main')
+        expect(main.get_by_text('waiting for recovery')).to_be_visible()
+        expect(main.get_by_role('button', name=re.compile('waiting for recovery'))).to_have_count(0)
+    finally:
+        context.close()
+
+
 def test_a_phone_hears_the_whole_message_once(browser, cp_server, h):
     context, page, stream, _, w = running(browser, cp_server, h, {'width': 390, 'height': 844})
     try:

@@ -4,7 +4,7 @@ from datetime import date, timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
-from pydantic import ValidationError
+from pydantic import TypeAdapter
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import aliased
 
@@ -265,14 +265,15 @@ _STAFF_PREFILL_FIELDS = ("starts_on", "ends_on", "assignment_type_ids", "service
                          "start_time", "end_time", "rule_id")
 
 
-def _contract(model, value):
-    """The value's contract fields, or None: a row stored in another shape loses only this explanation."""
-    if isinstance(value, dict):
-        value = {key: value[key] for key in model.model_fields if key in value}
-    try:
-        return model.model_validate(value).model_dump(mode="json", exclude_unset=True)
-    except ValidationError:
-        return None
+_STAFF_CAUSE, _STAFF_HINTS = TypeAdapter(s.PublicFindingCause), TypeAdapter(s.PublicFixHints)
+
+
+def _staff_hint(hint, person_id):
+    """A hint in another shape stays as it is: the contract leaves it out and logs that."""
+    if not isinstance(hint, dict) or not isinstance(hint.get("prefill"), dict):
+        return hint
+    prefill = {key: hint["prefill"][key] for key in _STAFF_PREFILL_FIELDS if key in hint["prefill"]}
+    return {"action": hint.get("action"), "matching_series": [], "prefill": {**prefill, "person_id": person_id}}
 
 
 def staff_timeline_findings(db, actor, findings):
@@ -283,15 +284,16 @@ def staff_timeline_findings(db, actor, findings):
         shown.pop("leave", None)  # The leave item itself carries its own type here.
         if not finding["code"].startswith("QUOTA_"):
             continue
-        if cause := _contract(s.FindingCause, finding.get("cause")):
-            shown["cause"] = cause
-        hints = finding.get("fix_hints")
-        hints = [_contract(s.FindingFixHint, {"action": hint.get("action"), "matching_series": [], "prefill": {
-            **{key: hint["prefill"][key] for key in _STAFF_PREFILL_FIELDS if key in hint["prefill"]},
-            "person_id": actor.person_id}}) for hint in (hints if isinstance(hints, list) else ())
-            if isinstance(hint, dict) and isinstance(hint.get("prefill"), dict)]
-        if hints := [hint for hint in hints if hint]:
-            shown["fix_hints"] = hints
+        cause = finding.get("cause")
+        if isinstance(cause, dict):
+            cause = {key: cause[key] for key in s.FindingCause.model_fields if key in cause}
+        if cause is not None and (cause := _STAFF_CAUSE.validate_python(cause)):
+            shown["cause"] = cause.model_dump(mode="json", exclude_unset=True)
+        hints = finding.get("fix_hints") or []
+        if isinstance(hints, list):
+            hints = [_staff_hint(hint, actor.person_id) for hint in hints]
+        if hints := _STAFF_HINTS.validate_python(hints):
+            shown["fix_hints"] = [hint.model_dump(mode="json", exclude_unset=True) for hint in hints]
     return result
 
 
@@ -383,7 +385,9 @@ def _evaluate_rota_eligibility(data, person_ids):
 
 
 def _rota_eligibility(db, workspace, person_ids):
-    data = domain_snapshot(db, workspace, include_fairness=False, include_objectives=False)
+    # Only the rota's own sessions are evaluated: neighbouring duties and the input manifest are never read.
+    data = domain_snapshot(db, workspace, include_fairness=False, include_objectives=False,
+                           include_external=False, include_manifest=False)
     eligible, sessions = _evaluate_rota_eligibility(data, person_ids)
     return eligible, {"workspace_id": workspace.id, "sessions": sessions, "basis": "qualified"}
 
@@ -413,7 +417,7 @@ def list_data(db, actor, start, end, person_ids=None, q=None, group_by="none", s
     def area_filter(ids):
         nonlocal preloaded
         require(bucket is not None, 'TIMELINE_BUCKET', 'Choose a bucket to filter by work area', 422)
-        preloaded = whereabouts.read_work(db, actor, ids, start, end, str(zone), selected_sources, workspace_id)
+        preloaded = whereabouts.read_work(db, actor, ids, start, end, str(zone), selected_sources, workspace_id, bucket=bucket)
         return preloaded[0]
     # A conflict read is a projection of the last stored publication check.  It does not need the full domain
     # snapshot; the explicit write/preview paths remain the only callers of the evaluator.
@@ -684,7 +688,9 @@ def list_data(db, actor, start, end, person_ids=None, q=None, group_by="none", s
     counts["conflict"] = sum(len(person["conflicts"]) for person in people.values())
     return {"start": start.isoformat(), "end": end.isoformat(), "timezone": str(zone), "total": total,
         "offset": offset, "limit": limit, "has_more": offset + len(people) < total, "group_by": group_by,
-        "sort_by": sort_by, "sort_direction": sort_direction, "names": names, "people": list(people.values()),
+        "sort_by": sort_by, "sort_direction": sort_direction,
+        "names": {kind: dict(sorted(entries.items())) for kind, entries in names.items()},
+        "people": list(people.values()),
         "rota_eligibility": rota_eligibility,
         "choices": training.rotation_choices(db, actor), "can_note": actor.permits("programme_lead"),
         "note_person_ids": sorted(note_person_ids),

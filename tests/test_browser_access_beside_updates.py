@@ -16,7 +16,7 @@ from .test_browser_session_address import FRAMES
 
 pytestmark = pytest.mark.browser
 HOLDS = ['unconfirmed', 'saving', 'checking', 'manual-check', 'whole-loading', 'redraw', 'press']  # dom.ts STEP_HOLD_PRIORITY
-HOLD_STEP = """async reasons => {const {addStepHold} = await import(document.querySelector('script[type=module]').src.replace(/app\\.js.*$/, 'dom.js'));
+HOLD_STEP = """async reasons => {const {addStepHold} = await import(document.querySelector('script[type=module]').src.replace(/[^/]*$/, 'dom.js'));
     for (const reason of reasons) addStepHold(document.querySelector('.rota-decisions [data-rota-step]'), reason, {why: 'Waits: ' + reason, shown: true});}"""
 
 
@@ -155,7 +155,7 @@ def test_an_unconfirmed_save_is_still_said_and_checked_after_a_lost_role(browser
     reader = Reader(browser, live_server, h, 'staff', 'coordinator', 'approver')
     page = reader.page
     w = draft(h, page)
-    page.evaluate("""async id => {const {beginSaveHold} = await import(document.querySelector('script[type=module]').src.replace(/app\\.js.*$/, 'api.js'));
+    page.evaluate("""async id => {const {beginSaveHold} = await import(document.querySelector('script[type=module]').src.replace(/[^/]*$/, 'api.js'));
         beginSaveHold('shift.update', [id]).unconfirm();}""", w['id'])
     check = page.locator('.planner-bar .check-rota-btn')
     expect(check).to_be_visible()
@@ -209,9 +209,10 @@ GATE = """(() => {const send = window.fetch, gate = window.gate = {answers: []},
 ME, POLL = '**/api/me', '**/api/pulse*'
 
 
-@pytest.mark.parametrize('order', ['before the redraw', 'while it reads', 'after it stands', 'in the same moment'])
-@pytest.mark.parametrize('kept', ['auditor', 'nothing'])
-@pytest.mark.parametrize('ends', [200, 403])
+# Every order with both pages and both ends. The words for each end and count: test_client_rota_visit.py.
+@pytest.mark.parametrize('ends,kept,order', [
+    (200, 'auditor', 'before the redraw'), (403, 'nothing', 'before the redraw'), (200, 'auditor', 'while it reads'), (403, 'nothing', 'while it reads'),
+    (403, 'auditor', 'after it stands'), (200, 'nothing', 'after it stands'), (200, 'auditor', 'in the same moment'), (403, 'nothing', 'in the same moment')])
 def test_how_a_save_ended_is_said_once_in_every_order(browser, live_server, h, ends, kept, order):
     """An own save meets the withdrawal. `auditor`: the page stays and is drawn again, with the save's own message.
     `nothing`: the app starts again, and says how the save ended once the new page stands."""
@@ -274,6 +275,33 @@ def test_how_a_save_ended_is_said_once_in_every_order(browser, live_server, h, e
     expect(said.locator('.toast-action').filter(has_text='Undo')).to_have_count(0)  # no longer theirs to do
 
 
+@pytest.mark.both_looks
+def test_a_message_waiting_for_its_page_gives_up_its_undo_with_the_role(browser, live_server, h):
+    """The save is answered while the page is being read again, so its message waits for that page (#5136); the coordinator
+    role goes meanwhile. The message is still said, once, without the Undo that is no longer theirs."""
+    reader = Reader(browser, live_server, h, 'staff', 'coordinator', 'auditor')
+    page = reader.page
+    w = h.workspace('Draft rota')
+    navigate(page, 'schedule/week/2026-10-06?edit=none')
+    keep_messages(page)
+    reads_settled(page)
+    lists = []
+    page.route('**/api/workspaces?*', lambda route: route.continue_() if lists else lists.append(route))
+    reader.admin.command('workspace.create', {'name': 'Colleague rota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11', 'base_publication_id': None})
+    wait_held(page, lists)
+    page.evaluate(SEND, ['shift.create', {'workspace_id': w['id'], 'assignment_type_id': h.seed['type'], 'location_id': h.seed['locations'][0],
+                         'service_ids': [h.seed['services'][0]], 'start': at(6), 'end': at(6, 12), 'participants': [],
+                         'attributes': {}, 'override_reason': 'Synthetic change'}, None, w['revision']])
+    said = page.locator('.toast').filter(has_text='Session added')
+    expect(said.filter(visible=True)).to_have_count(0)
+    reader.lose('coordinator')
+    without(page, 'Coordinator')
+    lists[0].continue_()
+    expect(said).to_be_visible()
+    expect(said.locator('.toast-action')).to_have_count(0)
+
+
+@pytest.mark.both_looks
 @pytest.mark.parametrize('kept', ['nothing', 'auditor'])
 def test_a_change_waiting_behind_another_is_said_after_a_lost_role(browser, live_server, h, kept):
     """Two changes to one rota: the first is saved but not answered, the second waits for it. `nothing`: the app starts

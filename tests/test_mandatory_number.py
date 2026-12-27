@@ -10,6 +10,7 @@ from apps.api.services.duty_relative import department_notices
 from packages.contracts.rule_catalogue import CATALOGUE_REGISTRIES
 from packages.contracts.schemas import NO_NUMBER, NO_NUMBER_FIX, NO_NUMBER_RETURN
 from packages.domain.rule_numbers import lines_limit_nothing, missing_from, notice
+from . import once_a_minute
 from .test_bulk import preview
 from .test_home import identity
 from .test_rule_catalogue_api import approve, entry, line, person, propose
@@ -379,8 +380,8 @@ def test_a_rota_is_judged_from_its_first_day(h, before):
 
 
 @pytest.mark.parametrize('path,module,name', [
-    ('/api/workspaces', 'workspace_reads', 'workspace-list-3'), ('/api/workspaces/{rota}/fix-list', 'conditional_reads', 'workspace-fix-list-4'),
-    ('/api/workspaces/{rota}/summary', 'workspace_reads', 'workspace-summary-v5')])
+    ('/api/workspaces', 'workspace_reads', 'workspace-list-6'), ('/api/workspaces/{rota}/fix-list', 'conditional_reads', 'workspace-fix-list-6'),
+    ('/api/workspaces/{rota}/summary', 'workspace_reads', 'workspace-summary-v7')])
 def test_a_reply_a_page_kept_from_before_the_update_is_read_again(h, stored, monkeypatch, path, module, name):
     from apps.api.services import conditional_reads, workspace_reads
     owner = {'workspace_reads': workspace_reads, 'conditional_reads': conditional_reads}[module]
@@ -435,7 +436,7 @@ def test_every_rule_of_a_healthy_department_has_its_number(size, shape):
     {'id': 'unknown'}, {'lines': None}, {'lines': ['x']}, {'lines': [{'id': 'a', 'numbers': {'max': None}}]},
     {'lines': [{'id': 'a', 'numbers': NONE, 'settings': 'x'}]}, {'id': None}])
 def test_a_damaged_rule_does_not_stop_the_pages_that_name_the_others(h, before, damage):
-    """What is said about a damaged rule is not decided here; Home and the rota list read as they did."""
+    """It has a notice of its own (tests/test_rule_damage.py), and Home and the rota list read as they did."""
     rows = before(lambda: [approve(h, offer(h, [line(numbers=number(SEEN[ident][0], None))], catalogue_id=ident))
                            for ident in (RULE, 'days_in_a_row')])
     h.workspace()
@@ -444,9 +445,8 @@ def test_a_damaged_rule_does_not_stop_the_pages_that_name_the_others(h, before, 
         broken.definition = {**broken.definition, 'rule': {**broken.definition['rule'], **damage}}
     with transaction(h.app.state.engine) as db:
         found = department_notices(db, h.seed['department_id'], independence.today(db, h.seed['department_id']))
-    # A rule whose number can still be read is named, whatever else is damaged.
-    named = [rows[0]['id']] if 'settings' in str(damage) else []
-    assert {said['rule_id'] for said in found} == {*named, rows[1]['id']}
+    # Also of one whose missing number can still be read, the damage is said and nothing else (tests/test_one_notice_per_fault.py).
+    assert sorted((said['rule_id'], said['effect']) for said in found) == sorted([(rows[1]['id'], 'no_number'), (rows[0]['id'], 'unreadable' if damage == {'id': 'unknown'} else 'damaged')])
 
 
 # From the review ------
@@ -491,7 +491,8 @@ def test_a_personal_exception_needs_a_department_rule_that_binds(h, before, broa
         db.add(fact)
         db.flush()
         said = department_notices(db, h.seed['department_id'], independence.today(db, h.seed['department_id']))
-        assert [(n['rule_id'], n['effect']) for n in said] == [(fact.id, 'no_number')]
+        broken = [(row['id'], 'damaged')] if broader == 'damaged' else []
+        assert sorted((n['rule_id'], n['effect']) for n in said) == sorted([(fact.id, 'no_number'), *broken])
 
 
 def test_a_rule_that_is_over_is_explained_on_its_own_page(h, before):
@@ -528,18 +529,17 @@ def test_a_home_stored_before_the_update_is_built_again(h, stored, monkeypatch):
 
 
 def test_the_notices_cost_two_reads_however_many_kinds_there_are(h, stored):
-    from sqlalchemy import event
     read = []
 
     def seen(connection, cursor, statement, *more):
         read.append(statement)
     for expected in (3, 2):  # the seeded lines are read only when a rule may lack its number
         with transaction(h.app.state.engine) as db:
-            event.listen(h.app.state.engine, 'before_cursor_execute', seen)
+            once_a_minute.listen(h.app.state.engine, seen)
             read.clear()
             department_notices(db, h.seed['department_id'], date(2026, 10, 5))
             count = len(read)
-            event.remove(h.app.state.engine, 'before_cursor_execute', seen)
+            once_a_minute.remove(h.app.state.engine, seen)
         assert count == expected, read
         if expected == 3:
             h.command('approver', 'policy.retire', {'reason': 'It limits nothing'}, stored['id'], stored['revision'])

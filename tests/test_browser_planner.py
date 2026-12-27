@@ -1,8 +1,11 @@
 """Real browser task coverage for saved layouts and coherent bulk impact previews."""
 import contextlib
+import json
 import re
 import pytest
 from playwright.sync_api import expect, Error as PlaywrightError
+from apps.api import models as m
+from apps.api.db import transaction
 from .browser_acceptance_support import shot
 from .browser_seed import seeded
 from .test_browser import reads_settled, wait_held, session_action, browser, live_server, sign_in, navigate, save_dialog, open_scheduling, pick_view, session_row, open_session, planner_filter, filter_pick, toolbar, close_popover, planner_tool
@@ -30,17 +33,15 @@ def test_absent_participant_is_not_labelled_covered_and_closure_reason_is_visibl
         expect(details.get_by_text('Private detail never shown',exact=True)).to_have_count(0)
         session_action(page, 'Prepare automatic cover')
         dialog.get_by_label('Change reason',exact=True).fill('Keep the FM clinic open with available staff')
-        dialog.get_by_role('button',name='Calculate impact',exact=True).click()
         expect(dialog.get_by_text('Not saved yet.',exact=False)).to_be_visible(timeout=20000)
-        save_dialog(dialog,'Apply previewed draft change')
+        save_dialog(dialog,'Prepare automatic cover')
         expect(session_row(page).get_by_text('Covered',exact=True)).to_be_visible()
         assert [p['person_id'] for p in h.detail(w)['shifts'][0]['participants']]==[h.seed['people'][1]]
         open_session(page)
         session_action(page, 'Close session')
         dialog.get_by_label('Closure reason',exact=True).fill('Reviewed test clinic closure')
-        dialog.get_by_role('button',name='Calculate impact',exact=True).click()
         expect(dialog.get_by_text('Not saved yet.',exact=False)).to_be_visible(timeout=20000)
-        save_dialog(dialog,'Apply previewed draft change')
+        save_dialog(dialog,'Close 1 session')
         expect(session_row(page).get_by_text('Closed',exact=True)).to_be_visible()
         # The calendar grid shows the closed session with its reason.
         pick_view(page,'Week')
@@ -117,7 +118,7 @@ def test_saved_month_person_layout_and_bulk_impact_are_real_server_workflows(bro
         expect(page.locator('#main .wk-grid')).to_be_visible()
         expect(filters).to_be_visible()
         expect(filters.locator('.cond-line .pick-button').first).to_contain_text(person)
-        expect(page.locator('.planner-toolbar').get_by_role('button',name=re.compile(r'^Filter: .+ \(1 active\)$'))).to_be_visible()
+        expect(page.locator('.planner-toolbar').get_by_role('button',name=re.compile(r'^Filter: .+, 1 active$'))).to_be_visible()
         close_popover(page)
         # The scheduling disclosure survives the same rerender used by polling; planner tools stay one menu away.
         pick_view(page,'Week')
@@ -146,18 +147,21 @@ def test_saved_month_person_layout_and_bulk_impact_are_real_server_workflows(bro
         expect(page.get_by_role('checkbox',name=re.compile('^Select ')).first).to_be_checked()
         page.locator('#selection-bar').get_by_role('button',name='Close sessions',exact=True).click()
         form=page.get_by_role('dialog');form.get_by_label('Closure reason',exact=True).fill('Preview one exact cancellation')
-        form.get_by_role('button',name='Calculate impact',exact=True).click()
         expect(form.get_by_text('Not saved yet.',exact=False)).to_be_visible()
         assert not any(s['cancelled'] for s in h.detail(w)['shifts'])
-        save_dialog(form,'Apply previewed draft change')
+        save_dialog(form,'Close 1 session')
         assert sum(s['cancelled'] for s in h.detail(w)['shifts'])==1
         assert h.detail(w)['workspace']['status']=='draft'
         # Only per-viewer display preferences and the sign-in page's remembered account (with its expiry timestamp) may be
         # stored; never rota, people or session data. (The phone notice's "Continue anyway" pages are one:
         # tests/test_browser.py seeds it; sign-out removes it. The shared picker's recently chosen ids, rota.recent.*,
-        # are another: picker.ts, cleared at sign-out. rota.rotated is when the session's token pair was last rotated.)
+        # are another: picker.ts, cleared at sign-out. rota.rotated is when the session's token pair was last rotated.
+        # rota.first-reads is what the last starts asked for, api.ts endFirstReads: addresses only, no name in them.)
         stored=page.evaluate("({keys:Object.keys(localStorage),session:Object.keys(sessionStorage),prefs:JSON.parse(localStorage.getItem('rota.prefs')||'{}'),account:JSON.parse(localStorage.getItem('rota.account')||'{}')})")
-        assert set(stored['session'])<={'rota.phone-continue'} and {k for k in stored['keys'] if not k.startswith('rota.recent.')}<={'rota.prefs','rota.account','rota.rotated'}
+        assert set(stored['session'])<={'rota.phone-continue'} and {k for k in stored['keys'] if not k.startswith('rota.recent.')}<={'rota.prefs','rota.account','rota.rotated','rota.first-reads'}
+        first=json.loads(page.evaluate("localStorage.getItem('rota.first-reads')") or '{}')
+        assert set(first)<={'account','day','reads'} and all(re.fullmatch(r'/(api|auth)/[\w./?=&%:,-]*',path) and 'q=' not in path for paths in first.get('reads',{}).values() for path in paths)
+        assert not any(word in json.dumps(first) for word in ('Planner tools','(test)','%28test%29'))
         assert set(stored['account'])<={'identity','name','username','at'}
         assert set(stored['prefs'])<={'theme','navPinned','names','forms'}
         assert not errors
@@ -176,11 +180,10 @@ def _checking_label_rota(h):
     return h.shift(h.workspace('Checking label rota'))['workspace']
 
 
-@pytest.mark.parametrize('scheme', ['light', 'dark'])
-def test_submit_busy_label_says_checking(browser, live_server, h, scheme):
+def test_submit_busy_label_says_checking(browser, live_server, h):
     """LIVE-01 / FD-05: while Submit for review only checks the rota, the button says Checking..., never Submitting."""
     w = _checking_label_rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator', color_scheme=scheme, route=f"schedule/week/2026-10-04?edit={w['id']}")
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-04?edit={w['id']}")
     try:
         held = []
         hold_rota_review(page, held)
@@ -225,11 +228,10 @@ def _optional_session_rota(h):
     return h.shift(h.workspace('Optional session rota'), typ=typ['id'], people=[])['workspace']
 
 
-@pytest.mark.parametrize('scheme', ['light', 'dark'])
-def test_empty_session_cell_opens_fill_panel(browser, live_server, h, scheme):
+def test_empty_session_cell_opens_fill_panel(browser, live_server, h):
     """SI-17: a session with no minimum and no people is a target: "No one yet" opens the fill panel, by pointer and key."""
     w = _optional_session_rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator', color_scheme=scheme, route=f"schedule/week/2026-10-04?edit={w['id']}")
+    context, page = sign_in(browser, live_server, 'coordinator', color_scheme='dark', route=f"schedule/week/2026-10-04?edit={w['id']}")
     try:
         empty = page.locator('button.pchip.empty')
         expect(empty).to_have_count(1)
@@ -253,12 +255,11 @@ def _two_strengths_rota(h):
     return h.shift(h.workspace('Two strengths rota'), people=[])['workspace']
 
 
-@pytest.mark.parametrize('scheme', ['light', 'dark'])
-def test_assign_anyway_labels_distinguish_strength(browser, live_server, h, scheme):
+def test_assign_anyway_labels_distinguish_strength(browser, live_server, h):
     """SR-13 / RUL-E04: adding a warning and breaking a mandatory rule are two named buttons; the second asks for a reason,
     then its own button arms ("Confirm?") before anything is sent."""
     w = _two_strengths_rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator', color_scheme=scheme, route=f"schedule/week/2026-10-04?edit={w['id']}")
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-04?edit={w['id']}")
     try:
         page.locator('button.pchip.empty, button.pchip.gap').first.click()
         panel = page.locator('.wk-panel')
@@ -465,21 +466,42 @@ def three_session_week(h, name='Three-session week rota'):
     return h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00')['workspace']
 
 
-@pytest.mark.parametrize('scheme', ['light', 'dark'])
-def test_week_selection_target_is_24px_and_visible_at_rest(browser, live_server, h, scheme):
-    """SI-11: the session's select box has a 24 px target that does not cover a name, and shows at rest."""
-    w = three_session_week(h)
-    context, page = sign_in(browser, live_server, 'coordinator', color_scheme=scheme, route=f"schedule/week/2026-10-04?edit={w['id']}")
+def test_a_week_says_how_to_read_it_and_selects_with_a_24px_target(browser, live_server, h):
+    """One visit: a passing name says nothing of rules (SI-31), the select box has a 24 px target that does not cover a
+    name and shows at rest (SI-11), the help names every view letter, Timeline's T included (SR-09), and with a filter on
+    the day numbers say they count the filtered sessions only (SI-34 / SI-32)."""
+    typ = needing_type(h)
+    w = h.shift(three_session_week(h), people=[], typ=typ)['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator', color_scheme='dark', route=f"schedule/week/2026-10-04?edit={w['id']}")
     try:
-        hit = page.locator('.wk-grid .wk-check-hit').first
+        chips = page.locator('.wk-grid button.pchip:not(.gap)')
+        expect(chips).to_have_count(3)
+        expect(page.locator('.wk-grid button.pchip.gap')).to_have_count(1, timeout=20000)
+        assert not [n for n in chips.evaluate_all('cs => cs.map(c => c.getAttribute("aria-label"))') if 'no broken rules' in n]
+
+        shift = chips.first.get_attribute('data-shift')
+        tick = page.locator(f'.wk-check[data-shift="{shift}"]')
+        hit = page.locator('.wk-grid .wk-check-hit').filter(has=tick)
         box = hit.bounding_box()
         # Chromium lays boxes out in 1/64 px units, so a 24 px box at a fractional offset can measure a hair short.
         assert box['width'] >= 24 - 1 / 64 and box['height'] >= 24 - 1 / 64, box
-        assert float(page.locator('.wk-grid .wk-check').first.evaluate('b => getComputedStyle(b).opacity')) > 0
-        chip = page.locator('.wk-grid button.pchip').first.bounding_box()
+        assert float(tick.evaluate('b => getComputedStyle(b).opacity')) > 0
+        chip = chips.first.bounding_box()
         assert chip['x'] + chip['width'] <= box['x'] + 0.5, (chip, box)  # beside the name, not over it
         hit.click()
         expect(page.locator('#selection-bar')).to_contain_text('1 session selected')
+        hit.click()
+        expect(page.locator('#selection-bar')).to_be_hidden()
+
+        page.get_by_role('button', name='How to read this schedule').click()
+        expect(page.locator('.wk-help li').filter(has_text='Views').locator('kbd')).to_have_text(list('YMWDTPCL'))
+        page.get_by_role('button', name='Close help', exact=True).click()
+
+        day = page.locator('.wk-day').nth(0)
+        expect(day).not_to_have_attribute('aria-label', re.compile('filtered'))
+        planner_filter(page).get_by_label('Only sessions with open places', exact=True).check()
+        close_popover(page)
+        expect(day).to_have_attribute('aria-label', re.compile('filtered'))
     finally:
         context.close()
 
@@ -547,8 +569,11 @@ def test_hover_card_closes_with_panel_escape(browser, live_server, h):
 
 def test_copy_previous_rota_lists_all_or_says_cut(browser, live_server, h):
     """UX-15: with more than 100 rotas, New rota › Copy a previous rota says the list is the latest 100."""
-    for i in range(101):
-        h.workspace(f'Old rota {i}', '2026-01-04', '2026-01-11')
+    first = h.workspace('Old rota', '2026-01-04', '2026-01-11')['id']
+    with transaction(h.app.state.engine, write=True) as db:  # a hundred more like it, in one write
+        rotas = m.Workspace.__table__
+        row = {k: v for k, v in db.execute(rotas.select().where(rotas.c.id == first)).mappings().one().items() if v is not None}
+        db.execute(rotas.insert(), [{**row, 'id': m.uid(), 'name': f'Old rota {i}'} for i in range(100)])
     context, page = sign_in(browser, live_server, 'coordinator', route='schedule/week/2026-10-05?edit=none')
     try:
         # SX-14: an empty week offers New rota once, in its empty state (the toolbar's is hidden then).
@@ -595,6 +620,7 @@ def test_chip_menu_offers_replace_exchange_remove(browser, live_server, h):
         context.close()
 
 
+@pytest.mark.both_looks
 def test_exchange_from_chip_menu_prefills_first_side(browser, live_server, h):
     """SR-14 / SI-26 / LIVE-38: Shift+F10 on a name › Exchange with… opens the dialog with that assignment first and only
     the same week's other assignments to pick from (the shared picker), no helper sentence: three steps, not six."""
@@ -657,6 +683,54 @@ def test_drop_shows_the_preview_before_the_reason(browser, live_server, h):
         expect(dialog.get_by_text('Not saved yet', exact=False)).to_be_visible(timeout=20000)
         assert dialog.evaluate("""d => {const p = d.querySelector('.form-section'), r = d.querySelector('textarea');
           return !!(p.compareDocumentPosition(r) & Node.DOCUMENT_POSITION_FOLLOWING);}"""), 'the preview comes before the note'
+    finally:
+        context.close()
+
+
+@pytest.mark.both_looks
+def test_a_drop_beside_the_names_of_a_cell_opens_the_move_or_says_why_not(browser, live_server, h):
+    """The whole cell takes the drop: with an open place the move opens for that session, without one a word says why."""
+    a, b, c = h.seed['people']
+    typ = needing_type(h, 'One or two people')
+    w = h.shift(h.workspace('Free space week rota'), people=[a], typ=typ)['workspace']
+    opened = h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[], typ=typ)
+    w = h.shift(opened['workspace'], start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[b, c], typ=typ)['workspace']
+    for day in ('07', '08'):
+        w = h.shift(w, start=f'2026-10-{day}T08:00:00+02:00', end=f'2026-10-{day}T12:00:00+02:00', people=[], typ=typ)['workspace']
+    w = h.lifecycle(w, 'validate')['workspace']
+    full = next(s['id'] for s in h.detail(w)['shifts'] if len(s['participants']) == 2)
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-04?edit={w['id']}")
+
+    def beside_the_names(shift):
+        """A point of the cell that is on no name and no other control."""
+        cell = page.locator(f".wk-grid .wk-cell[data-session~='{shift}']")
+        point = cell.evaluate("""c => {const r = c.getBoundingClientRect();
+          for (let y = r.bottom - 3; y > r.top; y -= 3) for (let x = r.right - 3; x > r.left; x -= 3) {
+            const at = document.elementFromPoint(x, y);
+            if (at && c.contains(at) && !at.closest('button, a, [data-move-target]')) return {x: x - r.left, y: y - r.top};}
+          return null;}""")
+        assert point, 'the cell has free space'
+        return cell, point
+
+    try:
+        chip = page.locator(f".wk-grid {draft_chip(a)}").first
+        chip.evaluate("c => c.dispatchEvent(new DragEvent('dragstart', {bubbles: true, cancelable: true, dataTransfer: new DataTransfer()}))")
+        expect(page.locator('.toast.info')).to_contain_text('Whole rota loaded · drag again')
+        cell, point = beside_the_names(full)
+        chip.drag_to(cell, target_position=point)
+        expect(page.locator('.toast').filter(has_text='No open place here. Drop on a person to exchange.')).to_be_visible()
+        expect(page.get_by_role('dialog')).to_have_count(0)
+        cell, point = beside_the_names(opened['shift_id'])
+        chip.drag_to(cell, target_position=point)
+        dialog = page.get_by_role('dialog').filter(has=page.get_by_label('Move to session', exact=True))
+        expect(dialog.get_by_label('Move to session', exact=True)).to_have_value(opened['shift_id'])
+        # Checked by itself, and said as one line: who, from and to.
+        expect(dialog.locator('.fx-move')).to_have_count(1, timeout=20000)
+        # What is already in the rota is folded, with the footer's own number: three open sessions are one problem there.
+        expect(page.locator('.app-footer .health-pill.err').first).to_contain_text('1 must fix')
+        expect(dialog.locator('.fx-rest summary')).to_have_text('Already in the rota · 1 must fix')
+        expect(dialog.get_by_role('button', name='Calculate draft impact')).to_be_hidden()
+        assert h.detail(w)['workspace']['revision'] == w['revision']
     finally:
         context.close()
 
@@ -818,6 +892,7 @@ def test_why_tab_and_mode_move_the_ring_without_drawing_the_grid_again(browser, 
         context.close()
 
 
+@pytest.mark.both_looks
 def test_open_place_card_says_places_filled(browser, live_server, h):
     """SR-24: the open place's card counts places filled, not "counted"."""
     typ = needing_type(h)
@@ -832,17 +907,7 @@ def test_open_place_card_says_places_filled(browser, live_server, h):
         context.close()
 
 
-def test_help_lists_every_view_letter(browser, live_server, h):
-    """SR-09: the help names every view letter, Timeline's T included (built from the views list)."""
-    w = three_session_week(h)
-    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-04?edit={w['id']}")
-    try:
-        page.get_by_role('button', name='How to read this schedule').click()
-        expect(page.locator('.wk-help')).to_contain_text('Press Y, M, W, D, T, P, C or L')
-    finally:
-        context.close()
-
-
+@pytest.mark.both_looks
 def test_refused_save_marks_the_session(browser, live_server, h):
     """SI-29: a refused edit puts the names back and marks the session "Couldn't save" for a few seconds."""
     w = two_people_week(h)
@@ -854,34 +919,6 @@ def test_refused_save_marks_the_session(browser, live_server, h):
         expect(page.locator('.wk-grid .save-mark.failed')).to_contain_text("Couldn't save")
     finally:
         page.unroute_all(behavior='ignoreErrors')
-        context.close()
-
-
-def test_chip_names_say_only_the_exceptions(browser, live_server, h):
-    """SI-31: a passing name's accessible name does not end in "no broken rules" (silence is fine)."""
-    w = three_session_week(h)
-    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-04?edit={w['id']}")
-    try:
-        chips = page.locator('.wk-grid button.pchip')
-        expect(chips).to_have_count(3)
-        assert not [n for n in chips.evaluate_all('cs => cs.map(c => c.getAttribute("aria-label"))') if 'no broken rules' in n]
-    finally:
-        context.close()
-
-
-def test_filtered_day_numbers_say_filtered(browser, live_server, h):
-    """SI-34 / SI-32: with a filter on, the day numbers say they count the filtered sessions only."""
-    typ = needing_type(h)
-    w = h.shift(h.workspace('Filtered days rota'), people=[], typ=typ)['workspace']
-    w = h.shift(w)['workspace']
-    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-04?edit={w['id']}")
-    try:
-        expect(page.locator('.wk-grid button.pchip.gap')).to_have_count(1, timeout=20000)
-        filters = planner_filter(page)
-        filters.get_by_label('Only sessions with open places', exact=True).check()
-        close_popover(page)
-        expect(page.locator('.wk-day').nth(0)).to_have_attribute('aria-label', re.compile('filtered'))
-    finally:
         context.close()
 
 
@@ -1014,6 +1051,7 @@ def test_agenda_swipes_to_the_next_week(browser, live_server, h):
         context.close()
 
 
+@pytest.mark.both_looks
 def test_exchange_refusal_is_said_at_once_and_save_does_not_ask_again(browser, live_server, h):
     """H-03: an exchange the server refuses (it would put someone in two places at once) says so in the dialog with the
     clash on the exchanged sessions first, and Exchange then brings that one refusal back at once: no second copy, no
@@ -1081,9 +1119,10 @@ def test_opening_a_duty_keeps_saturday_visible_and_suppresses_resting_pointer_ho
         pub = h.shift(pub, start=f'2026-10-{day:02d}T08:00:00+03:00', end=f'2026-10-{day:02d}T12:00:00+03:00',
                       people=[people[day % len(people)]])['workspace']
     h.publish(pub)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    first_route = f"schedule/week/2026-10-04?edit={w['id']}"
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900}, route=first_route)
     try:
-        for route, panel_sel in ((f"schedule/week/2026-10-04?edit={w['id']}", '.wk-panel'),
+        for route, panel_sel in ((first_route, '.wk-panel'),
                                  ('schedule/week/2026-10-11?edit=none', '.dock-panel')):
             navigate(page, route)
             chips = page.locator('.wk-grid button.pchip')

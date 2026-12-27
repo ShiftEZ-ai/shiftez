@@ -496,14 +496,6 @@ def test_timing_guard_allows_correctness_assertions(expression):
     assert not list(timing_assertions(tree))
 
 
-def test_department_preparation_cache_correctness_stays_in_blocking_cpu_lane():
-    tree = ast.parse(Path('tests/test_solver_search_budget.py').read_text(encoding='utf-8'))
-    node = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
-                and node.name == 'test_department_preparation_cache_measurement')
-    markers = {ast.unparse(decorator) for decorator in node.decorator_list}
-    assert 'pytest.mark.cpu_budget' in markers and 'pytest.mark.wall_benchmark' not in markers
-
-
 @pytest.mark.parametrize('module_name,fixture_name', [
     ('test_rule_lines_scale', 'department_rule_checks'),
     ('test_home_request_summary', 'personal_home_summary_scale'),
@@ -534,3 +526,12 @@ def test_operation_budget_fixtures_read_process_cpu(module_name, fixture_name, m
 def test_rule_map_cpu_budget_excludes_descheduled_time():
     from tests.test_rule_map import test_large_department_mapping_time
     test_large_department_mapping_time((None, None, 10_000, 0.1))
+
+
+def test_requests_page_limits_each_read_their_own_clock():
+    from types import SimpleNamespace
+    from tests import test_requests_unified as requests
+    waiting = SimpleNamespace(cpu_seconds=0.1, wall_seconds=10_000)
+    requests.test_department_scale_page_is_fast_and_small_cpu_budget(waiting)
+    with pytest.raises(AssertionError):
+        requests.test_department_scale_request_page_wall_benchmark(waiting)

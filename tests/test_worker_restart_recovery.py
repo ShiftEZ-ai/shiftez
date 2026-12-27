@@ -62,8 +62,8 @@ def test_startup_recovers_only_owned_jobs_immediately_and_fences_previous_attemp
         db.flush()
         foreign_id = foreign.id
         assert 'worker_id' not in job_record(owned)
-    assert retry_write(engine, worker.claim_job) is None
-    resumed = retry_write(engine, lambda db: worker.claim_job(db, recovering_worker=worker.WORKER_ID))
+    assert worker.claim_pending(engine) is None
+    resumed = worker.claim_pending(engine, recovering_worker=worker.WORKER_ID)
     assert resumed['id'] == old['id'] and resumed['attempt'] == old['attempt'] + 1
     assert not retry_write(engine, lambda db: worker.heartbeat_job(db, old, {}))
     assert not retry_write(engine, lambda db: worker.finish_job(db, old, {'valid': True}, None))

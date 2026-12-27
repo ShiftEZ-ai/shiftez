@@ -42,14 +42,27 @@ def pairwise_outranking_by_number(policy):
     if R.CATALOGUE_BY_ID[rule['id']]['safety'] or len(lines) < 2:
         return {}
     tiers, dates, out = [tier(line) for line in lines], [when(rule, line) for line in lines], {}
-    def strength(n, k):
-        return lines[n]['numbers'][k].get('level', 'mandatory')
-    def same_strength(n, w, k):
-        # A more specific line keeps a broader line's binding strength: mandatory and advisory never replace each other.
-        return strength(n, k) is None or strength(w, k) is None or (strength(n, k) == 'mandatory') == (strength(w, k) == 'mandatory')
+    first, last = policy['starts_on'], '9999-12-31'
+    spans = [(max(a or first, first), b or last) for a, b in dates]
+    def musts(n, k, group):
+        """Whether this number can be a must, and whether it can be advice: a blank strength takes that of the broader lines
+        it meets, and is a must on its own on any date no line for everyone covers."""
+        level = lines[n]['numbers'][k].get('level', 'mandatory')
+        if level is not None:
+            return {level == 'mandatory'}
+        from_ = [w for w in group if tiers[w] < tiers[n] and has_value(lines[w], k) and _overlap(spans[n], spans[w])
+                 and lines[w]['numbers'][k].get('level', 'mandatory') is not None]
+        covered = any(tiers[w] == 1 and spans[w][0] <= spans[n][0] and spans[n][1] <= spans[w][1] for w in from_)
+        return {lines[w]['numbers'][k].get('level', 'mandatory') == 'mandatory' for w in from_} | (set() if covered else {True})
+    def takes_over(n, w, k, group):
+        # Mandatory and advisory never replace each other, and what can only be advice never replaces what can only be a must.
+        broad, narrow = musts(n, k, group), musts(w, k, group)
+        if lines[n]['numbers'][k].get('level', 'mandatory') is None or lines[w]['numbers'][k].get('level', 'mandatory') is None:
+            return not (broad == {True} and narrow == {False})
+        return broad == narrow
     for (k, _), group in _by_number(rule).items():
         for n in group:
-            if wins := [w for w in group if tiers[w] > tiers[n] and _overlap(dates[n], dates[w]) and same_strength(n, w, k)]:
+            if wins := [w for w in group if tiers[w] > tiers[n] and _overlap(dates[n], dates[w]) and takes_over(n, w, k, group)]:
                 out[(n, k)] = wins
     return dict(sorted(out.items()))
 
@@ -133,7 +146,8 @@ def test_buckets_say_what_every_pair_says(seed):
 
 @pytest.mark.parametrize('broad,narrow,wins', [
     ('mandatory', 'medium', False), ('medium', 'mandatory', False),
-    ('medium', 'high', True), ('mandatory', None, True), (None, 'medium', True),
+    ('medium', 'high', True), ('mandatory', None, True), ('medium', None, True), (None, 'mandatory', True),
+    (None, 'medium', False),  # a blank with nothing above it is the rule's own strength, here a must
 ])
 def test_pairwise_strength_contract_keeps_independent_obligations(broad, narrow, wins):
     lines = [{'id': L(0), 'numbers': {'max': {'value': 5, 'level': broad}}},

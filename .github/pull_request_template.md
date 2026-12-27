@@ -1,19 +1,15 @@
-Closes #N / Refs #N / No issue: <reason>
+Closes #N
+
+<!-- Or "Refs #N" for part of an issue, or "No issue: <reason>". CI checks for one of these lines. -->
 
 ## What
 
-<!-- Briefly describe what this pull request changes. -->
-
 ## Why
-
-<!-- Explain why this change is needed. -->
 
 ## Test
 
-<!-- List the commands and checks run to verify this change. -->
-- [ ] `npm run check`
-- [ ] Relevant `pytest` suite
+<!-- The commands and checks you ran, such as `npm run check` and the relevant `pytest` files. -->
 
 ## Changelog
 
-<!-- Add a user-facing release note, or write `none`. -->
+<!-- One line for users, or "None". The pull request's title and kind:* label place it in the release notes. -->

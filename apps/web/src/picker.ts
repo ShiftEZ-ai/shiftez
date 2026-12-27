@@ -11,6 +11,7 @@
  *   choice keeps rank sections, in that order. The chips follow that order in both.
  * - Multiple choice stays open, offers "Select all N shown" (the filtered rows only) and "Clear", and lists what
  *   was already chosen first (fixed while open, so rows never jump under the pointer).
+ * - One highlight, moved by the pointer and the arrow keys.
  * - Keyboard (WAI-ARIA combobox/listbox): arrows move the highlight only, Enter picks, Page keys jump 10, Esc clears
  *   the search then closes, Tab leaves; a key typed on the closed field starts the search. A polite status announces counts.
  * - At most 200 rows are drawn ("type to narrow" beyond that); phones get a bottom sheet with 16 px text.
@@ -19,7 +20,7 @@
  * Every native <select> in the app opens through `enhanceSelects()` below, so the <select> stays the single
  * holder of the value (forms, tests and screen readers keep working) while people get the searchable list.
  */
-import {alive, distinct, el, icon, openerOf, opens, phoneQuery, placeNear, returnFocus, type Choice} from './dom.js';
+import {alive, distinct, dropArrow, el, icon, openerOf, opens, phoneQuery, placeNear, returnFocus, tie, type Choice} from './dom.js';
 
 export type PickerConfig = {
   label: string;
@@ -271,6 +272,14 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
     if (scroll) row.scrollIntoView({block: 'nearest'});
   };
 
+  // The one highlight follows the pointer too: the row under it is the row that Enter and a click take. Only a pointer
+  // that moves: the arrow keys may scroll a list under one that rests.
+  list.addEventListener('pointermove', e => {
+    if (e.pointerType === 'touch') return;
+    const at = rows.findIndex(row => row.contains(e.target as Node));
+    if (at >= 0 && at !== active) setActive(at, false);
+  });
+
   function rowFor(it: Item, words: string[], withGroup: boolean, stripGroup = false): HTMLElement {
     const chosen = cfg.selected.has(it.c.value);
     const displayLabel = stripGroup && it.c.group && it.c.label.endsWith(' · ' + it.c.group)
@@ -330,6 +339,7 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
       ...items.filter(it => !lead(it) && !firstChosen.has(it.c.value) && !recent.has(it.c.value))];
     if (words.length && cfg.lookupMore && looked?.query === q) shown.push(...looked.items);
     if (onlyGroups.size) shown = shown.filter(it => onlyGroups.has(it.c.group || ''));
+    const onChip = [...chips.children].indexOf(document.activeElement!);
     chips.replaceChildren(...groupNames.map(name => {
       const on = onlyGroups.has(name), n = items.filter(it => it.c.group === name).length;
       const chip = el('button', {type: 'button', class: 'picker-chip' + (on ? ' on' : ''), 'aria-pressed': String(on)}, name, el('span', {class: 'picker-count'}, String(n)));
@@ -337,11 +347,13 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
       chip.addEventListener('click', () => { on ? onlyGroups.delete(name) : onlyGroups.add(name); draw(); });
       return chip;
     }));
-    list.replaceChildren(); rows = [];
+    if (onChip >= 0) (chips.children[onChip] as HTMLElement | undefined)?.focus();  // drawn again: the keyboard stays on its group
+    // Built apart and put in at once: the open list never shows, or styles, half of itself.
+    rows = []; const parts: Node[] = [];
     const drawn = shown.slice(0, LIMIT);
-    let group: string | null = null, section: HTMLElement = list;
+    let group: string | null = null, section = null as HTMLElement | null;
     const startGroup = (name: string, members: Item[]) => {
-      const head = el('div', {class: 'picker-group', id: `${id}-g${list.children.length}`, role: 'presentation'});
+      const head = el('div', {class: 'picker-group', id: `${id}-g${parts.length}`, role: 'presentation'});
       const open = members.filter(m => !m.c.disabled && !m.c.exclusive);
       if (cfg.multiple && name !== 'Chosen' && name !== 'Recent' && open.length) {
         const all = open.length > 0 && open.every(m => cfg.selected.has(m.c.value)), some = open.some(m => cfg.selected.has(m.c.value));
@@ -357,11 +369,13 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
         head.append(toggle); rows.push(toggle);
       } else head.append(el('span', {}, name), el('span', {class: 'picker-count'}, String(members.length)));
       section = el('div', {role: 'group', 'aria-labelledby': head.id});
-      list.append(head, section);
+      parts.push(head, section);
     };
     // A single choice never sections a group with a configured place (a person's rank): the row says it instead.
     const onRow = (it: Item) => !cfg.multiple && it.c.groupOrder !== undefined;
     const sectionOf = (it: Item) => lead(it) ? '' : firstChosen.has(it.c.value) ? 'Chosen' : recent.has(it.c.value) && !onlyGroups.size ? 'Recent' : (!onRow(it) && it.c.group) || 'Others';
+    // A group's box and count take the whole group, also the people drawn under Chosen or Recent instead.
+    const inGroup = (it: Item, name: string) => !lead(it) && (it.c.group || 'Others') === name;
     // A short list keeps the groups its values have (Relative values, a rank) but no Chosen / Recent sections.
     // One section alone ("Others · 26" and nothing else) is no grouping: its header is left out (F-R8).
     const sectionNames = new Set(drawn.map(sectionOf));
@@ -370,29 +384,30 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
     for (const it of drawn) {
       if (grouped) {
         const name = sectionOf(it);
-        if (name !== group) { group = name; if (name) startGroup(name, shown.filter(s => sectionOf(s) === name)); else section = list; }
+        if (name !== group) { group = name; if (name) startGroup(name, shown.filter(s => cfg.multiple && name !== 'Chosen' && name !== 'Recent' ? inGroup(s, name) : sectionOf(s) === name)); else section = null; }
       }
       // SW3-D-11: on-row groups (ranks) follow the opened list; sectioned groups only name their group on ungrouped rows that mix groups.
-      const row = rowFor(it, words, onRow(it) ? groupNames.length > 1 : !grouped && mixedGroups, onlyGroups.size === 1); rows.push(row); section.append(row);
+      const row = rowFor(it, words, onRow(it) ? groupNames.length > 1 : !grouped && mixedGroups, onlyGroups.size === 1); rows.push(row); section ? section.append(row) : parts.push(row);
     }
     const typedText = q && cfg.creatable && !items.some(it => it.label === whole) ? q : '';
     if (typedText) {
       const add = el('button', {type: 'button', class: 'picker-row picker-add', id: id + '-add'}, icon('plus'), el('span', {}, `Add “${typedText}”`));
       add.addEventListener('pointerdown', e => e.preventDefault());
       add.addEventListener('click', () => { cfg.onCreate?.(typedText); items = itemsOf(); search.value = ''; draw(); });
-      rows.push(add); list.append(add);
+      rows.push(add); parts.push(add);
     }
     if (looked?.query === q && !cfg.lookupMore && rows[0]) rows[0].classList.add('best');
     // A lookup on its way or failed says so, never "Nothing matches" before the answer.
     const waiting = !!cfg.lookup && !!q && looked?.query !== q;
     if (!shown.length && !typedText) {
       const customEmpty = !waiting && !q ? cfg.emptyState?.() : null;
-      if (customEmpty) list.append(customEmpty);
-      else list.append(el('p', {class: 'picker-empty'}, waiting && lookFailed === q ? 'Could not search. Type again to retry.' : waiting && (cfg.lookupOnly || cfg.lookupMore) ? 'Searching…' : q ? `Nothing matches “${q}”` : cfg.emptyText || 'Nothing to choose yet'));
+      if (customEmpty) parts.push(customEmpty);
+      else parts.push(el('p', {class: 'picker-empty'}, waiting && lookFailed === q ? 'Could not search. Type again to retry.' : waiting && (cfg.lookupOnly || cfg.lookupMore) ? 'Searching…' : q ? `Nothing matches “${q}”` : cfg.emptyText || 'Nothing to choose yet'));
     }
-    else if (waiting && lookFailed === q && cfg.lookupMore) list.append(el('p', {class: 'picker-more'}, 'Could not search other departments. Type again to retry.'));
-    if (looked?.query === q && looked.more) list.append(el('p', {class: 'picker-more'}, 'More matches · type to narrow'));
-    if (shown.length > LIMIT) list.append(el('p', {class: 'picker-more'}, `Showing ${LIMIT} of ${shown.length} · type to narrow`));
+    else if (waiting && lookFailed === q && cfg.lookupMore) parts.push(el('p', {class: 'picker-more'}, 'Could not search other departments. Type again to retry.'));
+    if (looked?.query === q && looked.more) parts.push(el('p', {class: 'picker-more'}, 'More matches · type to narrow'));
+    if (shown.length > LIMIT) parts.push(el('p', {class: 'picker-more'}, `Showing ${LIMIT} of ${shown.length} · type to narrow`));
+    list.replaceChildren(...parts);
     if (cfg.multiple) {
       const visible = shown.filter(it => !it.c.disabled && !it.c.exclusive), allOn = visible.length > 0 && visible.every(it => cfg.selected.has(it.c.value));
       const pick = el('button', {type: 'button', class: 'button ghost small', disabled: allOn || !visible.length}, words.length ? `Select all ${visible.length} shown` : `Select all ${visible.length}`);
@@ -426,8 +441,9 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
     if ((k === 'Home' || k === 'End') && e.ctrlKey) { e.preventDefault(); setActive(k === 'Home' ? 0 : rows.length - 1); return; }
     if (k === 'Enter') { e.preventDefault(); rows[active]?.click(); }
     // Backspace in an empty search takes back the last value chosen (as in a chip field).
-    if (k === 'Backspace' && !search.value && cfg.multiple && cfg.selected.size) {
+    if (k === 'Backspace' && !e.repeat && !search.value && cfg.multiple && cfg.selected.size) {
       e.preventDefault(); const last = [...cfg.selected].pop()!; cfg.selected.delete(last); cfg.onToggle?.([last], false); draw(false);
+      status.textContent = `${cfg.choices.find(c => c.value === last)?.label || 'Last choice'} removed`;
     }
   }
   // Esc is handled before dialogs and outer popovers: first clear the search, then close this list only.
@@ -454,7 +470,7 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
   const onDown = (e: Event) => { const t = e.target as Node; if (!panel.isConnected || (!panel.contains(t) && !anchor.contains(t) && !inAnchorLabel(t)) || onBackdrop(e)) close(false); };
   let dialog = host.closest('dialog');
   const keepDialog = (e: Event) => e.preventDefault();
-  // The one placement engine (dom.ts placeNear): at least 300px or the field's width, 180–420px tall, below while 260px
+  // The one placement engine (dom.ts placeNear): at least 300px or the field's width, 180–420px tall (560 with actions under the list), below while 260px
   // fit there; a phone sheet is laid out by CSS. Started once the panel is shown.
   let placer: {place: () => void; dispose: () => void} | null = null;
   const place = () => placer?.place();
@@ -470,9 +486,9 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
     window.removeEventListener('keydown', onEscape, true); document.removeEventListener('pointerdown', onDown, true);
     window.removeEventListener('scroll', reposition, true);
     dialog?.removeEventListener('cancel', keepDialog);
-    anchor.setAttribute('aria-expanded', 'false'); anchor.removeAttribute('aria-controls'); anchor.classList.remove('is-open'); placer?.dispose();
-    try { (panel as HTMLElement & {hidePopover?: () => void}).hidePopover?.(); } catch { /* already hidden */ }
-    panel.remove();
+    // Out first: the browser styles the page at once when what holds the focus goes, with whatever was changed before that.
+    dropArrow(panel); panel.remove(); placer?.dispose();
+    anchor.setAttribute('aria-expanded', 'false'); anchor.removeAttribute('aria-controls'); anchor.classList.remove('is-open');
     if (refocus) {
       if (anchor.isConnected) anchor.focus();
       else if (!document.activeElement || document.activeElement === document.body || !document.activeElement.isConnected) returnFocus(trigger);
@@ -503,7 +519,8 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
     if (opts?.onCreate) cfg.onCreate = opts.onCreate;
     if (opts?.selected) cfg.selected = opts.selected;
     const activeEl = document.activeElement as HTMLElement | null;
-    const hadFocus = panel.contains(activeEl);
+    // Taken away with its page, the list left the focus on nothing: it was in the list, which closes when it goes elsewhere.
+    const hadFocus = panel.contains(activeEl) || !panel.isConnected && (!activeEl || activeEl === document.body);
     const caret = activeEl === search ? [search.selectionStart, search.selectionEnd] as const : null;
     anchor.setAttribute('aria-expanded', 'false'); anchor.removeAttribute('aria-controls'); anchor.classList.remove('is-open');
     state.anchor = anchor = next;
@@ -556,10 +573,14 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
   panel.addEventListener('change', e => e.stopPropagation());
   panel.addEventListener('focusout', onLeave);
   search.addEventListener('keydown', onKey);
-  host.append(panel);
-  if ('showPopover' in panel) { panel.setAttribute('popover', 'manual'); (panel as HTMLElement & {showPopover: () => void}).showPopover(); }
   if (cfg.query) lookUp();
-  placer = placeNear(panel, () => anchor, {gap: 8, width: {min: 300}, room: [180, 420], enough: 260}, () => {
+  // Everything that changes the page goes in before the panel is shown and measured, so it is styled once.
+  draw();
+  // While open the field names the dialog it controls; the panel leaves the page on close, so the reference does too.
+  opensPicker(anchor); anchor.setAttribute('aria-expanded', 'true'); anchor.setAttribute('aria-controls', id);
+  host.append(panel); if (!sheet) tie(panel, anchor);
+  if ('showPopover' in panel) { panel.setAttribute('popover', 'manual'); (panel as HTMLElement & {showPopover: () => void}).showPopover(); }
+  placer = placeNear(panel, () => anchor, {gap: 8, width: {min: 300}, room: [180, cfg.extra ? 560 : 420], enough: 260}, () => {
     if (current !== state) return false;
     if (!panel.isConnected || (opened && !anchor.isConnected)) {
       if (cfg.key && pendingAdopt?.key === cfg.key && pendingAdopt.anchor.isConnected) {
@@ -572,9 +593,8 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
       return false;
     }
     return true;
-  }); draw();
-  // While open the field names the dialog it controls; the panel leaves the page on close, so the reference does too.
-  opensPicker(anchor); anchor.setAttribute('aria-expanded', 'true'); anchor.setAttribute('aria-controls', id);
+  });
+  rows[active]?.scrollIntoView({block: 'nearest'});
   window.addEventListener('keydown', onEscape, true); document.addEventListener('pointerdown', onDown, true);
   window.addEventListener('scroll', reposition, true);
   dialog?.addEventListener('cancel', keepDialog);

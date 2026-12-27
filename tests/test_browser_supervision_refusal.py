@@ -22,9 +22,7 @@ def test_removing_the_named_supervisor_is_refused_with_the_next_step(browser, li
         open_session(page)
         page.get_by_role('button', name='Edit session', exact=True).click()
         form = page.locator('.dock-panel')
-        # Save before the people list has loaded says "Load the people list before saving." and sends nothing; the
-        # person pickers are enabled once it has (people_picker.ts).
-        expect(form.locator('select[name="Participant"]').first).to_be_enabled()
+        # The people list can still be on its way here: Save waits for it (needed_read.ts, #4510).
         with holding(page) as held:
             # The form recalculates its draft impact by itself 0.9 s after a change (draft_impact.ts). A refused preview
             # landing first makes Save send nothing and point at that refusal again (H-03), so the Save under test would

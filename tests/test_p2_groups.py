@@ -21,6 +21,7 @@ from packages.domain.rota_summary import planning_projection, rota_summary, fix_
 from packages.domain.validation import evaluate
 from packages.domain.workspace_merge import plan
 from packages.domain.time import aware
+from . import once_a_minute
 from .governance_support import identity
 from .test_stored_check_after_apply import assert_check_current
 from .test_planning_groups_drafts import group as _group, settings, integrated as _integrated, edit, roles, REASON
@@ -178,7 +179,6 @@ def test_merge_display_facts_copy_time_and_explicit_skipped_choices(h):
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_group_names_latest_slice_change_active_run_and_canonical_fill(h):
-    from sqlalchemy import event
     from apps.api.services.planning_groups import last_group_changes
     workspace, shift, first = integrated(h)
     second = group(h,people=[h.seed['people'][1]],owner='admin')
@@ -201,11 +201,11 @@ def test_group_names_latest_slice_change_active_run_and_canonical_fill(h):
         assert groups[second['group_id']]['last_change']['by_name']==db.get(m.Identity,h.seed['identities']['admin']).display_name
         statements = []
         def capture(*args): statements.append(args[2])
-        event.listen(h.app.state.engine,'before_cursor_execute',capture)
+        once_a_minute.listen(h.app.state.engine, capture)
         try:
             assert set(last_group_changes(db,db.get(m.Workspace,workspace['id'])))=={first['group_id'],second['group_id']}
         finally:
-            event.remove(h.app.state.engine,'before_cursor_execute',capture)
+            once_a_minute.remove(h.app.state.engine, capture)
         assert len([q for q in statements if 'change_sets' in q])==1
     assert groups[first['group_id']]['active_run'] and not groups[second['group_id']]['active_run']
     assert all(g['owner_name'] and g['owner_names'] and g['filled']==g['total']==1 for g in groups.values())
@@ -701,7 +701,6 @@ def test_three_way_diff_at_department_scale_is_batched_and_measured(h):
 
 
 def test_joint_witness_at_department_scale_is_measured_without_sql(h):
-    from sqlalchemy import event
     from packages.domain.cp_sat import generate
     from packages.domain.input_manifest import manifest
     from .test_planning_groups_drafts import tree
@@ -738,7 +737,7 @@ def test_joint_witness_at_department_scale_is_measured_without_sql(h):
     statements = []
     def capture(*args):
         statements.append(args[2])
-    event.listen(h.app.state.engine,'before_cursor_execute',capture)
+    once_a_minute.listen(h.app.state.engine, capture)
     started = perf_counter()
     try:
         result = generate(data,workers=1)
@@ -751,7 +750,7 @@ def test_joint_witness_at_department_scale_is_measured_without_sql(h):
             validation=result['validation'])
         projection_seconds = perf_counter()-projection_started
     finally:
-        event.remove(h.app.state.engine,'before_cursor_execute',capture)
+        once_a_minute.remove(h.app.state.engine, capture)
     assert result['completion']['status'] in {'OPTIMAL','FEASIBLE'}
     assert len(result['additions']) == 275 and not result['removals'] and not statements
     assert result['open_places_after'] == 225 and result['validation']['valid'] is False

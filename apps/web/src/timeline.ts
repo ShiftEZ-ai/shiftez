@@ -1,11 +1,12 @@
-import {el,icon,groupToggle,check,select,hoverCard,popover,phoneQuery,WEEKEND_DAYS,weekOrder,departmentToday,PALETTE,plural,type Child,type IconName,type Legend} from './dom.js';
-import {spokenName} from './person_label.js';
+import {opens,opensForm,nameByShown,shownName,el,icon,groupToggle,check,select,hoverCard,popover,phoneQuery,WEEKEND_DAYS,departmentToday,PALETTE,plural,type Child,type IconName,type Legend} from './dom.js';
+import {describePerson,spokenName} from './person_label.js';
 import {observeSize} from './loading.js';
-import {segment} from './view_settings.js';
+import {segment} from './segment.js';
 import {markOpen} from './side_panel.js';
 import {issueMarker} from './issue_marker.js';
 import {enableDrag,focusOwed,type DragSpec} from './timeline_drag.js';
-import {lastIncludedDate} from './date_picker.js';
+import {units,plusDays,dayNumber,dayOf,weekday,lengthWords,spanWords,shortDay,fmt,SHOWS} from './timeline_dates.js';
+export {units,plusDays,dayNumber,dayOf,plusMonths,weekStartOf,lengthWords,spanWords,shortDay,timelineWindow} from './timeline_dates.js';
 
 /**
  * The Timeline layout of the shared collection system (Table · Cards · Timeline; approved mockup 21 Oct 2026): one row
@@ -41,6 +42,7 @@ export type TimelineRow={id:string;name:string;
   /** Short marks after the name (EXT: an external rotator; a notes count), each with its words; `key`: its legend entry (a mark tag). */tags?:{text:string;tip:string;icon?:IconName;class?:string;key?:NonNullable<Bar['keys']>[number]}[];
   /** Duty density per day (yyyy-mm-dd → 0–3); `errors` are days that conflict (a duty on leave). */heat?:{levels:Record<string,number>;errors?:string[]};
   /** What the row draws besides its bars (its heat strip) for the view's key, as `Bar.keys`. */keys?:Bar['keys'];
+  /** The row is a person: their name shows the shared person card on hover and focus (person_label.ts). */person?:boolean;
   open?:()=>void};
 export type TimelineGroup={key:string;name:string;rows:TimelineRow[];summary?:{text:string;tone?:'error'|'warn'}[]};
 export type TimelineSpec={label:string;start:string;end:string;zoom:Zoom;groups:TimelineGroup[];corner?:Child;
@@ -61,37 +63,9 @@ export const BAR_LABELS:[BarLabel,string][]=[['name_length','Name and length'],[
 export const HUES=PALETTE.filter(c=>c!=='coral');
 /** Named by the span they show reviewed. */
 export const ZOOMS:[Zoom,string][]=[['week','3 months'],['month','6 months'],['quarter','9 months'],['year','12 months']];
-/** What each zoom shows (its window) and where a dragged bar snaps. Week: 13 weeks by week, weekends shaded;
- *  Month: 6 months by week; Quarter: 9 months by month; Year: 12 months by month. */
-const SHOWS:Record<Zoom,{weeks?:number;months?:number;snap:'day'|'week'|'month'}>={week:{weeks:13,snap:'day'},month:{months:6,snap:'week'},quarter:{months:9,snap:'week'},year:{months:12,snap:'month'}};
 export const snapOf=(z:Zoom)=>SHOWS[z].snap;
 
-export const dayNumber=(day:string)=>Math.round(Date.parse(day.slice(0,10)+'T00:00:00Z')/864e5);
-export const dayOf=(n:number)=>new Date(n*864e5).toISOString().slice(0,10);
-export const plusDays=(day:string,n:number)=>dayOf(dayNumber(day)+n);
-export const plusMonths=(day:string,n:number)=>{const [y,m]=day.split('-').map(Number),t=y*12+m-1+n;return `${Math.floor(t/12)}-${String(t%12+1).padStart(2,'0')}-01`;};
-/** Server weekday numbers: Monday 0 … Sunday 6. */
-const weekday=(day:string)=>(new Date(day+'T00:00:00Z').getUTCDay()+6)%7;
-const fmt=(day:string,o:Intl.DateTimeFormatOptions)=>new Intl.DateTimeFormat('en-GB',{...o,timeZone:'UTC'}).format(new Date(day+'T12:00:00Z')).replace('Sept','Sep');  // three-letter months everywhere
-export const shortDay=(day:string)=>fmt(day,{day:'numeric',month:'short'});
-/** "1 Oct – 30 Nov 2026" (the year once when both share it), from a start and the day after the last. */
-export const spanWords=(a:string,b:string)=>{const last=lastIncludedDate(b);return `${shortDay(a)}${a.slice(0,4)===last.slice(0,4)?'':' '+a.slice(0,4)} – ${shortDay(last)} ${last.slice(0,4)}`;};
-export const lengthWords=(a:string,b:string)=>{const d=dayNumber(b)-dayNumber(a);return d>=14?`${Math.round(d/7)} wk`:plural(d,'day');};
 
-/** The first day of the department week (its first weekday) that holds a day. */
-export const weekStartOf=(day:string)=>plusDays(day,-((weekday(day)-weekOrder()[0]+7)%7));
-/** The window a zoom shows from a day: weeks start on the department's first weekday, months on the 1st. */
-export function timelineWindow(zoom:Zoom,from:string){
-  const s=SHOWS[zoom];
-  const start=s.weeks?weekStartOf(from):from.slice(0,7)+'-01';
-  const end=s.weeks?plusDays(start,s.weeks*7):plusMonths(start,s.months!);
-  const last=lastIncludedDate(end);
-  const label=s.weeks?`${fmt(start,{day:'numeric',month:'short',year:'numeric'})} – ${fmt(last,{day:'numeric',month:'short',year:'numeric'})}`
-    :`${fmt(start,{month:'short',year:'numeric'})} – ${fmt(last,{month:'short',year:'numeric'})}`;
-  /** Previous or next: a week at week zoom, a month otherwise. */
-  const step=(n:number)=>s.weeks?plusDays(start,7*n):plusMonths(start,n);
-  return {start,end,label,step};
-}
 
 /** Short name for a narrow bar: the initials of a several-word name ("Urgent care" → UC); one word stays whole (it
  *  ends in an ellipsis where it does not fit). */
@@ -172,14 +146,6 @@ function lineRow(r:TimelineRow,span:[number,number],perDay:number,compact:boolea
   return {placed,height,pad:barTop,main:barTop,heatTop:barTop+24,lanes:{thin:0,main:1}};
 }
 
-/** The axis's calendar periods from `start` to `end` (exclusive), each [start, end): weeks from the department's week
- *  start, months from the 1st, cut at both ends. One helper for every date axis (the timeline's head, Who's available). */
-export function units(start:string,end:string,unit:'week'|'month'|'quarter'){
-  const out:[string,string][]=[];let d=unit==='week'?weekStartOf(start):start.slice(0,7)+'-01';
-  if(unit==='quarter')d=plusMonths(d,-((Number(d.slice(5,7))-1)%3));
-  while(d<end){const n=unit==='week'?plusDays(d,7):plusMonths(d,unit==='quarter'?3:1);out.push([d<start?start:d,n>end?end:n]);d=n;}
-  return out;
-}
 
 /** Where each timeline (by its label) was scrolled: a redraw (a collapse, a layer, new data) keeps the reader's place. */
 const kept=new Map<string,number>();
@@ -229,10 +195,10 @@ export function timelineView(spec:TimelineSpec):HTMLElement{
   const lineBar=(p:Placed,first:boolean)=>{const b=p.bar;
     // No dot or icon on the line: the words and the mark's form say what it is (View settings › Show is the key).
     const words=p.mode==='thin'||p.mode==='quiet'?null:p.mode==='in'?b.label:b.code||b.short||b.label;
-    // A short form ("Emer · GM") is said too, after the full words it stands for.
-    const aria=words&&!b.aria.includes(words)?`${b.aria}, shown as ${words}`:b.aria;
+    // A short form ("Emer · GM") is said first, then the full words it stands for.
+    const aria=words&&!b.aria.includes(words)?shownName([words],b.aria):b.aria;
     const n=el('button',{type:'button',class:`tl-bar tl-${b.style}${b.hue?' duty-'+b.hue:''}${b.draft?' draft':''}${b.external?' ext':''}${p.joined?' joined':''}${p.mode==='thin'||p.mode==='bare'?' '+p.mode:''}`,'data-bar':b.id,
-      'aria-label':aria,tabindex:first?'0':'-1'},words?el('span',{class:'tl-lbl'},words):null);stamp(n,b.keys,!!words);
+      'aria-label':aria,tabindex:first?'0':'-1'},words?el('span',{class:'tl-lbl'},words):null);stamp(n,b.keys,!!words);if(b.card&&!b.open&&!canHover())opens(n,'dialog');
     place(n,Math.max(dayNumber(b.start),span[0]),Math.min(dayNumber(b.end),span[1]));n.style.setProperty('--t',String(p.lane));
     if(b.card){hoverCard(n,b.card);
       // A tap (no hover) opens the same card.
@@ -240,11 +206,14 @@ export function timelineView(spec:TimelineSpec):HTMLElement{
     else if(b.open)n.addEventListener('click',b.open);
     return n;};
   const rowNode=(r:TimelineRow,lay:Layout)=>{
-    const who=el(r.open?'button':'div',{class:'tl-who',...(r.open?{type:'button','aria-label':`${spokenName(r.label||r.name,r.name)}${typeof r.sub==='string'&&r.sub?', '+r.sub:''}: open`}:{})},
+    const said=r.label||r.name,tags=r.tags||[];
+    const who=el(r.open?'button':'div',{class:'tl-who',...(r.open?{type:'button','aria-label':shownName([said,typeof r.sub==='string'?r.sub:'',...tags.map(t=>t.text)],
+      [spokenName(said,r.name)===said?'':r.name,...tags.map(t=>t.tip),'open'].filter(Boolean).join(', '))}:{})},
       // No initials disc (DESIGN: a name says who; audit C19 keeps one avatar, for accounts and candidates).
-      el('span',{class:'tl-nm'},el('b',{'data-tip':r.label&&r.label!==r.name?r.name:undefined,'data-ctip':!r.label||r.label===r.name?r.name:undefined},r.label||r.name,!r.open&&spokenName(r.label||r.name,r.name)!==(r.label||r.name)?el('span',{class:'sr-only'},', '+r.name):''),r.sub?el('small',{},r.sub):null),...(r.tags||[]).map(t=>{const n=el('abbr',{class:t.class||'wk-tag ext','data-tip':t.tip,'aria-label':t.tip},t.icon?icon(t.icon):null,t.text);stamp(n,t.key&&[t.key]);return n;}),
+      el('span',{class:'tl-nm'},el('b',{'data-tip':r.label&&r.label!==r.name?r.name:undefined,'data-ctip':!r.label||r.label===r.name?r.name:undefined},r.label||r.name,!r.open&&spokenName(r.label||r.name,r.name)!==(r.label||r.name)?el('span',{class:'sr-only'},', '+r.name):''),r.sub?' ':null,r.sub?el('small',{},r.sub):null),...tags.flatMap(t=>{const n=el('abbr',{class:t.class||'wk-tag ext','data-tip':t.tip,'aria-label':t.tip},t.icon?icon(t.icon):null,t.text);stamp(n,t.key&&[t.key]);return [' ',n];}),
       r.flag?(m=>(m&&stamp(m,[ZONE_KEYS.error]),m))(issueMarker([{severity:'error',words:r.flag}],{title:r.name})):null);  // its key: the row's conflict
     if(r.open)who.addEventListener('click',r.open);
+    if(r.person){describePerson(who,r.id,r.name);describePerson(who.querySelector<HTMLElement>('.tl-nm b')!,r.id,r.name);}
     const lane=el('div',{class:'tl-lane','data-main':String(lay.main)});
     if(spec.oneLine){lay.placed.forEach((p,i)=>lane.append(lineBar(p,i===0)));return el('div',{class:'tl-row','data-row':r.id},who,lane);}
     for(const p of lay.placed){const b=p.bar,away=AWAY.includes(b.style),tiny=p.px<34||p.mode==='side'&&away;
@@ -252,14 +221,17 @@ export function timelineView(spec:TimelineSpec):HTMLElement{
       // Initials only for rotation-like blocks ("UC"); other words keep their start and end in an ellipsis.
       const dates=spec.barLabel==='dates'&&b.style!=='plan',meta=(!spec.barLabel||spec.barLabel==='name_length')&&b.meta;
       const text=dates?(p.mode==='short'?shortDay(b.start):spanWords(b.start,b.end)):p.mode==='short'&&(b.short||b.style==='block'||b.style==='outline')?b.short||shortName(b.label):b.label;
+      const lbl=!(away&&p.mode==='side')&&(p.px>=18||b.style==='milestone')?text:'',more=meta&&p.px>=110?String(meta):'';
+      const aria=b.aria.includes([lbl,more].filter(Boolean).join(' '))?b.aria:shownName([lbl,more],b.aria);
       const n=el(b.open?'button':'span',{class:`tl-bar tl-${b.style}${b.hue?' duty-'+b.hue:''}${b.external?' ext':''}${tiny?' tiny':''}`,'data-bar':b.id,
-        ...(b.open?{type:'button','aria-label':b.aria}:{role:'img','aria-label':b.aria})},
-        p.px>=(away?0:34)?mark:null,!(away&&p.mode==='side')&&(p.px>=18||b.style==='milestone')?el('span',{class:'tl-lbl'},text):null,
-        meta&&p.px>=110?el('span',{class:'tl-meta'},meta):null,...(b.marks||[]).map(icon));
+        ...(b.open?{type:'button','aria-label':aria}:{role:'img','aria-label':aria})},
+        p.px>=(away?0:34)?mark:null,lbl?el('span',{class:'tl-lbl'},lbl):null,
+        more?' ':null,more?el('span',{class:'tl-meta'},more):null,...(b.marks||[]).map(icon));
       place(n,Math.max(dayNumber(b.start),span[0]),Math.min(dayNumber(b.end),span[1]));n.style.setProperty('--t',String(p.lane));
       if(spec.drag?.movable(b.id,r.id)){n.dataset.start=b.start;n.dataset.end=b.end;n.classList.add('movable');
         n.setAttribute('aria-keyshortcuts','ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight Alt+ArrowLeft Alt+ArrowRight Control+D');}
       if(b.open)n.addEventListener('click',b.open);
+      if(b.open&&b.style==='plan')opensForm(n);
       if(b.card&&canHover())hoverCard(n,b.card);
       stamp(n,b.keys);lane.append(n);
       if(p.mode==='side'&&away){const o=el('span',{class:'tl-side','aria-hidden':'true'},`${b.label} · ${lengthWords(b.start,b.end)}`);
@@ -429,10 +401,10 @@ export function timelineAgenda(spec:{label:string;rows:TimelineRow[];start:strin
   /** The view's key: each item is stamped as its bar's entries (every mark has one). */legend?:Legend}):HTMLElement{
   const today=spec.today||departmentToday(),root=el('div',{class:'tl-agenda',role:'region','aria-label':spec.label});
   const on=(b:Bar)=>b.start<=today&&b.end>today;
-  const item=(b:Bar,who?:TimelineRow)=>{const n=el(b.open?'button':'div',{class:`tl-ag-item tl-${b.style}${b.hue?' duty-'+b.hue:''}`,...(b.open?{type:'button','aria-label':b.aria}:{})},
+  const item=(b:Bar,who?:TimelineRow)=>{const n=el(b.open?'button':'div',{class:`tl-ag-item tl-${b.style}${b.hue?' duty-'+b.hue:''}`,...(b.open?{type:'button'}:{})},
     el('b',{},b.external?icon('external'):ICONS[b.style]?icon(ICONS[b.style]!):null,who?who.name:b.label),
     el('span',{},`${who?b.label+' · ':''}${spanWords(b.start,b.end)} · ${lengthWords(b.start,b.end)}`),...(b.marks||[]).map(icon));
-    if(b.open)n.addEventListener('click',b.open);stamp(n,b);return n;};
+    if(b.open)nameByShown(n,b.aria).addEventListener('click',b.open);stamp(n,b);return n;};
   const stamp=(n:Element,b:Bar)=>{if(spec.legend)for(const k of b.keys||[])if(!k.code)spec.legend.mark(n,k.key,swatchOf(k),k.words,k.order);};
   const section=(title:string,items:HTMLElement[])=>items.length?el('section',{class:'tl-ag-sec'},el('h3',{},el('span',{},title),el('span',{class:'muted'},String(items.length))),...items):null;
   if(spec.mine){

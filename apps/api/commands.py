@@ -5,9 +5,10 @@ import logging
 import re
 import time
 from copy import deepcopy
-from sqlalchemy import select, text
+from sqlalchemy import event, inspect, select, text
 from types import SimpleNamespace
 from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.orm import Session as DatabaseSession
 from packages.contracts import schemas as s
 from . import models as m
 from .auth import authenticate, person_access, require_permission, require_role
@@ -19,8 +20,9 @@ from .serialization import bulk_result_rows, compact_reply, json_value, without_
 from .snapshots import snapshot_hash, fingerprint
 from .services import table_views, availability_patterns, request_batches
 from .services import duty_staffing, former_staff, staff_import
-from .services import planner_tools, catalogue, planning, policies, availability, access, imports, jobs, reviews, swaps, rule_catalogue
+from .services import billing, planner_tools, catalogue, planning, policies, availability, access, imports, jobs, reviews, swaps, rule_catalogue
 from .services.common import scoped, expected, PROGRAMME_CATALOGUES, is_department_content_write
+from .services.duty_relative import damaged_safety_rules
 
 
 log = logging.getLogger(__name__)
@@ -31,8 +33,11 @@ COMMAND_PERMISSIONS = {
     "department.create": "department.create",
     "branding.update": "branding.configure",
     "branding.undo": "branding.configure",
+    **dict.fromkeys(("billing.plan.save", "billing.settings.save"), "billing.plans"),
+    "billing.details.save": "billing.manage",
+    **dict.fromkeys(("billing.plan.choose", "billing.subscription.end", "billing.subscription.resume"), "billing.manage"),
     **{kind: kind for kind in s.BULK_ITEM_KINDS},
-    **dict.fromkeys(('workspace.archive', 'workspace.restore', 'workspace.delete_draft'), 'workspace.archive'),
+    **dict.fromkeys(('workspace.archive', 'workspace.restore', 'workspace.delete_draft', 'workspace.worked'), 'workspace.archive'),
     **dict.fromkeys(('score.settings', 'score.settings.rollback'), 'planning.configure'),
     **dict.fromkeys(('planning_group.create', 'planning_group.update', 'planning_group.rollback',
                      'planning.settings', 'planning.settings.rollback'), 'planning.configure'),
@@ -134,13 +139,14 @@ def command_roles(command):
         return ['approver']
     if kind == "account.end_other_sessions":
         return ALL_ROLES
-    if kind in {'department.settings', 'department.display', 'department.display.restore', 'department.sessions'} or kind.startswith('account.'):
+    if kind in {'organisation.settings', 'department.settings', 'department.display', 'department.display.restore',
+                'department.sessions'} or kind.startswith('account.'):
         return ['admin']
     if kind.startswith("planner_view."):
         return sorted(planner_tools.PLANNER_ROLES)
     if kind.startswith("staff_import."):
         return ["admin", "coordinator", "credentialer"]  # apply/undo then split the work by these roles
-    if kind == "closure.create":
+    if kind.startswith("closure."):
         return ["admin", "coordinator"]
     if kind.startswith(("identity.", "self_approval.")):
         return ["admin"]
@@ -180,7 +186,7 @@ def require_workspace_command(db, actor, command):
     if (command.kind.startswith("publication.change") or command.kind == "absence_report.settings"
             or is_department_content_write(command.kind, command.payload)):
         return
-    if command.kind in {'workspace.archive', 'workspace.restore', 'workspace.delete_draft'}:
+    if command.kind in {'workspace.archive', 'workspace.restore', 'workspace.delete_draft', 'workspace.worked'}:
         # Lifecycle commands are the one supported path for change-list
         # workspaces; editing still remains behind this guard.
         return
@@ -286,7 +292,7 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
         return catalogue.update_relationship_dates(db, actor, command)
     if command.kind == 'email.settings':
         from .services import email_settings
-        return email_settings.save(db, actor, command)
+        return email_settings.save(db, actor, command, settings)
     if command.kind in {'email.microsoft.connect', 'email.microsoft.disconnect'}:
         from .services import mailboxes
         s.Decision.model_validate(command.payload)
@@ -346,6 +352,9 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
     if kind == "session.revoke":
         from .services import person_accounts
         return person_accounts.revoke(db, actor, command, settings)
+    if kind == 'organisation.settings':
+        from .services import organisation_settings
+        return organisation_settings.change(db, actor, command)
     if kind == 'department.settings':
         return access.department_settings(db, actor, command, settings)
     if kind in {'score.settings', 'score.settings.rollback'}:
@@ -354,6 +363,8 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
     if kind in {'branding.update', 'branding.undo'}:
         from .services import branding
         return branding.change(db, actor, command)
+    if kind.startswith('billing.'):
+        return billing.command(db, actor, command)
     if kind in {'department.display', 'department.display.restore'}:
         return access.display_settings(db, actor, command)
     if kind == 'department.sessions':
@@ -399,6 +410,8 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
         return availability_patterns.end(db, actor, command)
     if kind == "table_view.set_default":
         return table_views.set_default(db, actor, command)
+    if kind == "table_view.set_tabs":
+        return table_views.set_tabs(db, actor, command)
     if kind in {"table_view.create", "table_view.update", "table_view.delete"}:
         return table_views.view_command(db, actor, command)
     if kind == "agent_grant.revoke":
@@ -437,8 +450,10 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
         return catalogue.withdraw_relationship(db, actor, command)
     if kind == "eligibility.extend":
         return catalogue.extend_eligibility(db, actor, command)
-    if kind == "closure.create":
+    if kind in {"closure.create", "closure.update"}:
         return catalogue.closure(db, actor, command)
+    if kind == "closure.remove":
+        return catalogue.remove_closure(db, actor, command)
     if kind == "workspace.create":
         return planning.create_workspace(db, actor, command, settings)
     if kind == "workspace.context":
@@ -472,7 +487,7 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
         return planning.swap(db, actor, command)
     if kind == 'draft.move':
         return planning.move(db, actor, command)
-    if kind in {"workspace.archive", "workspace.restore", "workspace.delete_draft"}:
+    if kind in {"workspace.archive", "workspace.restore", "workspace.delete_draft", "workspace.worked"}:
         return planning.archive(db, actor, command)
     if kind == "workspace.undo":
         return planning.undo(db, actor, command)
@@ -489,7 +504,9 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
         return cancel_occurrence(db, actor, command)
     if kind == "series.expand":
         return planning.expand_series(db, actor, command)
-    if kind in {"workspace.validate", "workspace.submit", "workspace.approve", "workspace.publish", "workspace.reopen"}:
+    if kind == "workspace.reopen":
+        return planning.reopen(db, actor, command)
+    if kind in {"workspace.validate", "workspace.submit", "workspace.approve", "workspace.publish"}:
         return planning.lifecycle(db, actor, command)
     if kind == "policy.create":
         return policies.create_policy(db, actor, command)
@@ -793,14 +810,46 @@ def _authorize_request_results(db, actor, results):
                 "FORBIDDEN", "This request is outside your current authority", 403)
 
 
+ROLE_CHANGES = {'role.grant', 'role.restore', 'role.revoke'}
+
+
+@event.listens_for(DatabaseSession, 'before_flush')
+def _note_rights(db, _context, _instances):
+    """Whose roles, sign-in or linked person this command changes."""
+    if not db.info.get('_track_input_changes'):
+        return
+    for row in (*db.new, *db.dirty):
+        if isinstance(row, m.RoleBinding):
+            db.info.setdefault('_rights_changed', set()).add(row.identity_id)
+        elif isinstance(row, m.Identity) and row in db.dirty and any(
+                inspect(row).attrs[key].history.has_changes() for key in ('disabled', 'person_id')):
+            db.info.setdefault('_rights_changed', set()).add(row.id)
+
+
+def announce_rights(db, actor, changes):
+    """Open pages refresh after an access change: it is announced in each department the person has a place in."""
+    db.flush()
+    if not (identities := db.info.pop('_rights_changed', None)):
+        return
+    places = set(db.scalars(select(m.RoleBinding.department_id).where(m.RoleBinding.identity_id.in_(identities)).distinct()))
+    if any(change['scope'] == 'access' for change in changes or ()):
+        places.discard(actor.department_id)
+    for department_id in sorted(places):
+        live.signal(db, department_id, scope='access')
+
+
 def _authorize_result(db, actor, kind, result, *, catalogue_kind=None):
     """Single and nested receipts keep the command's current sensitive-object authority checks."""
     if kind in {'branding.update', 'branding.undo'}:
         from .services import branding
-        branding.require_editor(actor)
-    if kind in {'role.grant', 'role.restore', 'role.revoke'}:
+        branding.require_editor(db, actor)
+    if kind == 'organisation.settings':
+        from .services import organisation_settings
+        organisation_settings.require_editor(db, actor)
+    if kind in ROLE_CHANGES:
         from .services.access import require_role_change
-        require_role_change(db, actor, result['record']['role'], grant=kind != 'role.revoke')
+        from .services.organisation_settings import acting_in
+        require_role_change(db, acting_in(db, actor, result['record']['department_id']), result['record']['role'], grant=kind != 'role.revoke')
     if kind == 'timeline.rotation':
         from .services import timeline_commands
         timeline_commands.authorize_result(db, actor, result)
@@ -909,7 +958,7 @@ def receipt_result(kind, result, *, db=None, actor=None, settings=None, receipt=
         if kind == 'workspace.approve':
             from .services.workspace_detail import approval_reply
             result = approval_reply(db, actor, result)
-        result = former_staff.of_job_reply(db, actor, result)
+        result = former_staff.of_reply(db, actor, former_staff.of_job_reply(db, actor, result))
     if db is not None and kind.startswith('swap.'):
         result = swaps.read_command_result(actor, result)
     if db is not None and kind == 'timeline.rotation':
@@ -946,7 +995,7 @@ def idempotency_hash_input(command):
 
 
 def _execute(engine, settings, token, csrf, idempotency_key, command, correlation_id, *,
-             assignment_reply=False, invite_guard=None, generation_step=None, deadline=None):
+             assignment_reply=False, prepared_edit=None, invite_guard=None, generation_step=None, deadline=None):
     require(idempotency_key is not None and 16 <= len(idempotency_key) <= 128
             and idempotency_key.isascii() and idempotency_key.isprintable(),
             "IDEMPOTENCY_KEY_REQUIRED", "Every write requires a 16–128 character Idempotency-Key", 428)
@@ -1000,10 +1049,15 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                     state = {'workspace.submit': 'draft', 'workspace.approve': 'submitted', 'workspace.publish': 'approved'}[command.kind]
                     require(workspace.status == state, 'WORKFLOW_STATE', 'The rota is not ready for this action', 409)
                     planning.require_official_context(db, workspace)
-                # Pending drafts go directly to lifecycle so authority and state checks keep their usual order.
+                    # Before the check is computed; an approval may reject items instead, which its writer tells apart.
+                    if command.kind != 'workspace.approve':
+                        planning.schedule.require_free_days(db, actor, workspace)
+                # Pending drafts go directly to lifecycle so authority and state checks keep their usual order; so do rotas
+                # beside a damaged safety rule, which it refuses and which this check may not be able to read.
                 # Publish keeps the cheap preconditions; only its final writer acquires inputs.
                 if command.kind != 'workspace.publish' and (command.kind == 'workspace.validate'
-                                                            or not planning.assignment_check_pending(workspace)):
+                                                            or not planning.assignment_check_pending(workspace)
+                                                            and not damaged_safety_rules(db, workspace)):
                     since = m.now()
                     if command.kind == 'workspace.submit':
                         checked, data = planning.review_gate_check(db, workspace, reuse=True)
@@ -1193,7 +1247,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
     changed_department = []
 
     def operation(db):
-        nonlocal fresh_activation
+        nonlocal fresh_activation, prepared_edit
         writer_started = time.monotonic() if activation_command else None
         require_current_schema(db)
         if command.kind == 'department.sessions' and db.get_bind().dialect.name == 'sqlite':
@@ -1205,11 +1259,15 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         db.info.pop("self_approved", None)  # a retried attempt starts clean
         db.info.pop("entered_on_behalf_by", None)
         db.info.pop("one_time_link", None)
+        db.info.pop("audit_changes", None)
         db.info["correlation_id"] = correlation_id
         db.info['_assignment_reply'] = assignment_reply
         if assignment_reply and command.kind == 'shift.update':
             # The edit writes draft assignments, leaving the shared catalogue inputs intact.
             db.info['_assignment_reply_inputs'] = {}
+            # Taken once: a retried transaction reads and evaluates everything itself.
+            db.info['_prepared_edit'] = prepared_edit
+            prepared_edit = None
         if planning_plan is not None:
             planning_preparation.bind(db, planning_plan, replay=True)
         if generation_queue:
@@ -1298,7 +1356,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                for kind in [command.kind, *authorization_kinds]):
             from .services import mailboxes
             db.flush()
-            mailboxes.prune(db, settings)
+            mailboxes.prune_organisation(db, actor, settings)
         conditional_cancel_missed = command.kind == 'job.cancel' and result.get('cancelled') is False
         changes = (None if conditional_cancel_missed else
                    live.command_changes(command.kind, command.payload, result, target_id=command.target_id))
@@ -1310,6 +1368,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         # recovery path, while no writer emits an unscoped invalidation.
         for change in changes or ():
             live.signal(db, actor.department_id, **change, command=idempotency_key, writer_id=actor.identity_id)
+        announce_rights(db, actor, changes)
         changed_department.append((actor.department_id, changes))
         result["receipt_id"] = receipt_id
         if generation_step is not None:
@@ -1388,11 +1447,14 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             made = {'id': (result.get('group') or {}).get('group_id')}
         if command.kind == 'department.create':
             made = result['department']
+        if command.kind.startswith('billing.'):
+            made = result.get('record') or result['subscription']
         if command.kind.startswith('planning.settings') or command.kind == 'department.leave_balance_settings':
             made = {'id': actor.department_id}
         listed = command.payload.get("catalogue")
         from .services.audit_log import command_event
         db.flush()
+        billing.require_room(db, actor)
         automatic_check = command.payload.get('automatic') is True and (command.kind == 'workspace.validate'
             or command.kind == 'job.create' and command.payload.get('kind') == 'validation')
         # The grant service already writes a single audit event for its actual revocation.
@@ -1404,7 +1466,9 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                 target_id = made.get('id')
             else:
                 target_id = command.target_id or made.get('id')
-            event = command_event(db, command.kind, result, department_id=actor.department_id,
+            # A role given or removed in another department is that department's event.
+            where = result['record']['department_id'] if command.kind in ROLE_CHANGES else actor.department_id
+            event = command_event(db, command.kind, result, department_id=where,
                                 actor_id=actor.identity_id, target_id=target_id, reason=reason,
                                 detail={"receipt_id": receipt_id, 'input_changes': list(db.info.get('_input_changes', {}).values()), "payload_fields": sorted(
                                     key for key in command.payload if key != "token" or command.kind != "integration.github.connect"),
@@ -1439,6 +1503,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                                                           if command.kind == 'date_set.copy_next_year' else {}),
                                                        **({"leave_balance_overdrawn": True} if result.get("leave_balance_overdrawn") else {}),
                                                        **({"self_approved": used} if (used := db.info.pop("self_approved", None)) else {}),
+                                                       **({"changes": changes} if (changes := db.info.pop("audit_changes", None)) else {}),
                                                        **({"sign_in_store_synced": synced}
                                                           if (synced := db.info.pop("sign_in_store_synced", None)) is not None
                                                           else {}),
@@ -1446,6 +1511,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                                                            if (enterers := db.info.pop("entered_on_behalf_by", None)) else {}),
                                                        **({'assignment_override_blockers': override_blockers}
                                                           if override_blockers else {}),
+                                                       **({'worked': result['worked']} if result.get('worked') is not None else {}),
+                                                       **({'on_duty': result['on_duty']} if result.get('on_duty') else {}),
                                                        **({'rule_changes': result['rule_changes']}
                                                           if result.get('rule_changes') else {}),
                                                        **({'closure_provenance': result['closure_provenance']}
@@ -1565,9 +1632,13 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
     actor = None
     if deadline is None and planning_preparation.may_stage(command):
         deadline = planning_preparation.write_deadline(engine)
+    # A session edit is also read and evaluated here, before it queues for the writer: from one snapshot.
+    editing, prepared_edit = command.kind == 'shift.update', None
     try:
         # Refuse obvious forbidden roles before queuing for the department writer.
-        with transaction(engine, deadline=deadline) as db:
+        with transaction(engine, deadline=deadline, snapshot=editing) as db:
+            if editing:
+                db.info['_request_parents'] = {}  # one snapshot: the department and organisation are read once
             require_current_schema(db)
             actor = authenticate(db, token, csrf, write=True, settings=settings)
             require_role(actor, *command_roles(command))
@@ -1584,6 +1655,11 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
             automatic_check = command.kind == 'workspace.validate' and command.payload.get('automatic') is True
             if automatic_check:
                 planning.validation_workspace(db, actor, command)
+            if assignment_reply and editing:
+                try:
+                    prepared_edit = planning.prepare_assignment_edit(db, actor, command)
+                except (Problem, OperationalError):
+                    db.rollback()  # the save decides, and reports, on its own
         if automatic_check and engine.dialect.name == 'postgresql':
             # The workerless fallback shares CPU work across API processes too. Hold only this rota's lock;
             # the next reader starts its fresh snapshot after the first result has committed.
@@ -1600,7 +1676,8 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
                     raise Problem(409, 'CHECK_IN_PROGRESS', 'This rota is already being checked; its result will refresh here') from error
                 raise
         return _execute(engine, settings, token, csrf, idempotency_key, command, correlation_id,
-                        assignment_reply=assignment_reply, invite_guard=invite_guard, deadline=deadline)
+                        assignment_reply=assignment_reply, prepared_edit=prepared_edit, invite_guard=invite_guard,
+                        deadline=deadline)
     except Problem as error:
         if error.code == 'STALE_REVISION' and command.kind.startswith(('shift.', 'workspace.', 'generation.')):
             submitted = command.model_dump(mode='json')

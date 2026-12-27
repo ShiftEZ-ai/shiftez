@@ -11,6 +11,7 @@ from packages.domain.conditions import active_rules, rule_holds, OUTRANKED, OVER
 from packages.domain.rule_lines import source_key
 from packages.domain.time import aware
 from packages.domain.validation import evaluate, staffing_counts
+from .engine_runs import LEFT_OPEN, finished_run
 from .test_rule_catalogue_guard import catalogue, line
 
 ENGINES = ("cp_sat", "greedy")
@@ -30,10 +31,8 @@ def rule(data, entry, *lines):
     return policy
 
 
-def solve(data, engine):
-    if engine == "cp_sat":
-        return cp_sat.generate(data, 3, 1, deterministic=True)
-    return generation.generate(data, 3)
+def solve(data, engine, ends):
+    return finished_run(cp_sat.generate if engine == "cp_sat" else generation.generate, data, ends=ends)
 
 
 def outcome(result):
@@ -87,7 +86,7 @@ def independent_programme_rest_breaches(data, person):
 @pytest.mark.parametrize("engine", ENGINES)
 def test_nested_programme_rest_applies_across_membership_midnight(h, engine):
     data, person, _ = dated_programme_rest(h, nested=True)
-    result = solve(data, engine)
+    result = solve(data, engine, LEFT_OPEN)
     candidate = proposal(data, result)
     assert not independent_programme_rest_breaches(candidate, person), outcome(result)
 
@@ -118,8 +117,7 @@ def midnight_rank_cover(h, *, assigned=False):
 @pytest.mark.parametrize('engine', ENGINES)
 def test_midnight_rank_does_not_satisfy_cover_before_membership(h, engine):
     data, _, _ = midnight_rank_cover(h)
-    result = solve(data, engine)
-    assert result['status'] != 'candidate_feasible', outcome(result)
+    solve(data, engine, LEFT_OPEN)
 
 
 def test_validator_midnight_rank_does_not_satisfy_cover_before_membership(h):

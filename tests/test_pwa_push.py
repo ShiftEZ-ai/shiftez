@@ -104,7 +104,7 @@ def event(h, kind='availability', *, fan_out=True, **payload):
 
 
 def claims(h):
-    return retry_write(h.app.state.engine, lambda db: delivery.claim_batch(db, h.settings))
+    return delivery.claim_pending(h.app.state.engine, h.settings)
 
 
 def test_vapid_signature_audience_expiration_and_draining(ready):
@@ -535,7 +535,7 @@ def test_a_run_that_could_not_finish_says_what_to_do_by_its_code(h):
         assert claim['id'] == job_id
         if lost:
             retry_write(engine, lambda db: expire(db, job_id, exhausted=True))
-            assert retry_write(engine, worker.claim_job) is None
+            assert worker.claim_pending(engine) is None
         else:
             assert retry_write(engine, lambda db: worker.finish_job(db, claim, None, code or 'RuntimeError'))
         if code is None:  # an event written before its code was kept
@@ -543,7 +543,7 @@ def test_a_run_that_could_not_finish_says_what_to_do_by_its_code(h):
                 event, = [e for e in db.scalars(select(m.Outbox)) if e.payload.get('job_id') == job_id]
                 event.payload = {k: v for k, v in event.payload.items() if k != 'stop_code'}
         retry_write(engine, worker.dispatch_batch)
-        assert retry_write(engine, worker.claim_job) is None  # a worker that looks again says nothing more
+        assert worker.claim_pending(engine) is None  # a worker that looks again says nothing more
         retry_write(engine, worker.dispatch_batch)
         workspace_id = h.get('coordinator', '/api/jobs/' + job_id)['job']['workspace_id']
         note, = [n for n in h.get('coordinator', '/api/notifications')['notifications']

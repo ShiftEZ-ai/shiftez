@@ -61,9 +61,9 @@ RATCHET = {
     ('step rail', 'score_check.ts'): 1,
     # Segmented choices still hand-built: app.ts Appearance (names-c19b; becomes the Account menu's radio items) and
     # Auto-schedule priorities (autosched-stop, autosched-no-chain); drafts.ts (audit-words, fixlist-live-fixes,
-    # footer-health-click); fairness.ts (names-c19b). Lanes: fix_list.ts FIXLIST; view_settings.ts LABEL.
+    # footer-health-click); fairness.ts (names-c19b). Lanes: fix_list.ts FIXLIST; segment.ts.
     ('segmented', 'app.ts'): 2, ('segmented', 'drafts.ts'): 1, ('segmented', 'fairness.ts'): 1, ('segmented', 'fix_list.ts'): 1,
-    ('segmented', 'view_settings.ts'): 1,
+    ('segmented', 'segment.ts'): 1,
     # Group headers still drawn with a chevron: planner_people.ts and rules_tree.ts
 
     # (the per-rule toggle, kept with its column head "Show all lines" so the tree changes at once) wait for wave-1
@@ -103,7 +103,7 @@ def counts(pattern):
 def test_shared_control_is_built_only_by_its_owner(name, pattern, owners, instead):
     found = {f: n for f, n in counts(pattern).items() if f not in owners}
     over = {f: n for f, n in found.items() if n > RATCHET.get((name, f), 0)}
-    assert not over, f'{name} built outside {sorted}: {over}. Use {instead}.'
+    assert not over, f'{name} built outside {", ".join(sorted(owners))}: {over}. Use {instead}.'
     fixed = {f: n for (row, f), n in RATCHET.items() if row == name and found.get(f, 0) < n}
     assert not fixed, f'{name}: fewer copies now, lower RATCHET to {found}'
 

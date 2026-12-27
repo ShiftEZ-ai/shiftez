@@ -1,11 +1,11 @@
-import {ownDefault,phoneQuery,el,checkTarget,icon,popover,adoptPopover,closeOrphanPopover,multiPick,menuItem,menu,menuSource,opens,badge,empty,field,select,check,button,iconButton,formDialog,notify,note,couldntLoad,unavailableNote,departmentToday,plural,alive,whenPageMounts,PAGE_WHY,type Child,type Choice,type IconName,CAPABILITY} from './dom.js';
+import {openChange,sheetCode,stagedNotice} from './openers.js';
+import {readFailed,shownName,ownDefault,phoneQuery,el,checkTarget,icon,popover,adoptPopover,closeOrphanPopover,multiPick,menuItem,menu,menuSource,opens,badge,empty,field,select,check,button,iconButton,formDialog,notify,note,couldntLoad,unavailableNote,departmentToday,plural,alive,whenPageMounts,PAGE_WHY,type Child,type Choice,type IconName,CAPABILITY} from './dom.js';
 import {dateInput,dateValue,setDateValue,showDay} from './date_picker.js';
 import {treeMatches,conditionBuilder,conditionsText,negativeOp,type BuilderOptions,exclusiveLastDay,shownLastDay,lineMatches,relativeLines,relativeSummary,resolveOperands,resolvedNow,resolvable,resolveFailure,retryResolve,operandText,type ConditionField,type ResolveScope,type ValueKind} from './conditions.js';
 import type {Condition,Conditions,TableViewDefaults} from './generated.js';
-import {TABLE_CONDITION_DEFINITIONS} from './generated.js';
-import {background,command,sessionChanged,sessionKey,applyUndone,onSessionReset,readOutcome,outcomeData,type ReadOutcome,type Undone} from './api.js';
+import {background,command,requireSession,sessionChanged,sessionKey,applyUndone,onSessionReset,readOutcome,outcomeData,type ReadOutcome,type Undone} from './api.js';
+import {TABLE_CONDITION_DEFINITIONS} from './generated_tables.js';
 import {bulkSelection,canChange,recentlyChanged,forgetChanged,lastUndo,actOn,bulkContext,type BulkAction} from './bulk.js';
-import {openChange,stagedNotice} from './bulk_change.js';
 import {showTheir} from './bulk_children.js';
 import {registry} from './bulk.js';
 import {columnHeader,wrapAllColumns,columnGrip,headerReorder,trackWidths,sized,sizeColumn} from './table_menu.js';
@@ -13,9 +13,10 @@ import {setTriState,triStateOf} from './check_tree.js';
 import {markOpen,rowMark,type PanelPosition} from './side_panel.js';
 import {skeleton,observeSize,delayed,say,unsay,WAIT_WORDS} from './loading.js';
 import {filteredWords,findReferences,kindLabel,normalSearch,ownKind,recordMatcher,searchCollection,searchWords,serverCapability,type SearchCapability,type SearchEntityKind,type SearchOptions,type SearchScope} from './search.js';
-import {SEARCH_MODES,SEARCH_SCOPES} from './generated.js';
+import {SEARCH_MODES,SEARCH_SCOPES,WEB_KEPT_READS} from './generated.js';
 import {openPicker} from './picker.js';
-import {timelineSettings,timelineWindow,plusMonths,type Layer,type Zoom} from './timeline.js';
+import {timelineSettings,type Layer,type Zoom} from './timeline.js';
+import {timelineWindow,plusMonths} from './timeline_dates.js';
 import type {TimelineViewSettings} from './generated.js';
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {collator} from './dom.js';  // the one collator for every list's sort and value order
@@ -37,8 +38,8 @@ export interface Column<T>{
   sort?:false|((row:T)=>string|number);
   /** Values this row has for filtering and grouping (several for tags, services…). */
   facet?:(row:T)=>string|string[];
-  /** A stable group key and its label, when the facet's value is shared by distinct groups. */
-  group?:(row:T)=>{key:string;label:string};
+  /** Its stable group keys and labels, when the facet's value is shared by distinct groups or is not what it groups by. */
+  group?:(row:T)=>GroupValue|GroupValue[];
   /** Filter values always offered, even when no loaded row has them (lists paged on the server). */
   options?:string[];
   /** The row's record ids behind its facet values (a Person column's person ids): the viewer's values (Me, People I
@@ -81,6 +82,7 @@ export interface Column<T>{
   /** Inline editing (click the cell). With several rows selected, the value can go to all of them. */
   edit?:EditSpec<T>;
 }
+type GroupValue={key:string;label:string};
 /** How a cell is edited in place. `save` gets every row to change and writes them in one audited request. */
 export interface EditSpec<T>{
   kind:'text'|'number'|'date'|'select'|'multi'|'toggle'|'custom';
@@ -98,7 +100,9 @@ export interface EditSpec<T>{
   /** No "saved" message: the edit goes to a local draft that is saved later (a rule's lines). */
   quiet?:boolean;
 }
-export interface RowAction{label:string;icon:IconName;run:()=>unknown;danger?:boolean;/** Same-button confirm, only for an action that cannot be undone (D42). */armed?:boolean}
+export interface RowAction{label:string;icon:IconName;run:()=>unknown;danger?:boolean;/** Same-button confirm, only for an action that cannot be undone (D42). */armed?:boolean;/** It opens a form or another dialog. */form?:boolean}
+/** How a table is grouped, sorted (each key in turn) and folded (the keys of closed groups; `group › then` inside one). */
+export interface Arrangement{group:string;then:string;sort:SortKey[];collapsed:string[]}
 export interface TableSpec<T>{
   id:string;noun:[string,string];rows:T[];rowId:(row:T)=>string;columns:Column<T>[];
   /** The count's own words for every row shown (unfiltered), in place of "N <noun>". */countWords?:(rows:T[])=>string;
@@ -110,6 +114,9 @@ export interface TableSpec<T>{
   bulk?:(ids:string[])=>BulkAction[];
   /** Use a selection kept elsewhere (e.g. the planner's session bar) instead of the table's own bulk bar. */
   selection?:{set:Set<string>;changed:()=>void};
+  /** Another page's view says how this table is grouped, sorted and folded, and hears each change made in its headings,
+   *  its columns' order and widths included; nothing of it is kept as this list's own. */
+  arrange?:{state:Arrangement;changed:(now:Arrangement)=>void};
   /** The row's ⋯ menu (dom.ts menu()): actions, a named group of them, or a separator. */
   rowActions?:(row:T)=>(RowAction|'separator'|{group:string;items:RowAction[]})[];
   /** Always-visible buttons for a row (kept for the most common action, e.g. Edit). */
@@ -199,7 +206,8 @@ export interface TableSpec<T>{
   timeline?:{draw:(groups:{key:string;name:string;rows:T[]}[],t:TimelineDraw<T>)=>HTMLElement;layers:(settings:Required<TimelineViewSettings>)=>Omit<Layer,'on'>[]};
   /** Built-in views that set a whole view (a layout, its grouping and settings), offered under Built-in after the
    *  default or status views: People › Where is everyone. Choosing one names the toolbar's Saved view until another view is chosen. */
-  presets?:{label:string;definition:Partial<Definition>;/** Optional client-side filter applied while this preset is active. */where?:(row:T)=>boolean;/** Called when this preset becomes active (e.g. to load lazy preset data). */onApply?:()=>void}[];
+  presets?:{label:string;definition:Partial<Definition>;/** Optional client-side filter applied while this preset is active. */where?:(row:T)=>boolean;/** Called when this preset becomes active (e.g. to load lazy preset data). */onApply?:()=>void;
+    /** Its rows could not be told, because a read failed: said in place of the empty list. */failed?:()=>HTMLElement|null}[];
   /** Pin this preset's layout (People on a phone: Where is everyone). Its state is kept apart from the list's own (another
    *  device's choices stay), and the Saved view control stays first while keeping the pinned layout. */
   pinned?:string;
@@ -296,12 +304,10 @@ type View=Definition&{page:number;collapsed:string[];widths?:Record<string,numbe
 type Saved=SavedView<Definition>;
 const LAYOUTS:[Layout,string,IconName][]=[['table','Table','menu'],['cards','Cards','grid'],['board','Board','layers'],['calendar','Calendar','calendar'],['timeline','Timeline','timeline'],['sheet','Sheet','edit']];
 /** The Sheet layout (View settings › Layout) of a list in the bulk registry: the Bulk editor's grid (sheet.ts) draws
- *  the same collection in place. sheet.ts registers it, so this module does not depend on it. */
+ *  the same collection in place, loaded with its first use (openers.ts sheetCode). */
 export type SheetLayout=(o:{collection:string;table:string;rows:unknown[];rowId:(row:unknown)=>string;refresh:()=>void;
   /** The visible columns' keys, in order, and the grouping, as the list shows them. */columns:string[];group:string;sort?:[string,'asc'|'desc']|null;
   /** Staged-change status shown beside the list's row count in the footer. */onStatus?:(text:string)=>void})=>HTMLElement;
-let sheetLayout:SheetLayout|null=null;
-export const useSheetLayout=(draw:SheetLayout)=>{sheetLayout=draw;};
 type Node=Condition|Conditions;
 const isGroup=(n:Node):n is Conditions=>'conditions' in n;
 /** The Filter's tree, split into its plain rows (`filters`, a property is any of values, joined by And: what server-paged
@@ -373,6 +379,8 @@ export const namedValues=(t:Conditions|null|undefined,field:string):string[]=>!t
 export function conditionFilter(o:{fields:()=>ConditionField[];get:()=>FilterState;set:(next:FilterState)=>void;
   /** A property's name in the active list (a date part reads "Dates · Start"); a value's, when it is an id. */label:(key:string)=>string;valueLabel?:(key:string,value:string)=>string;
   builder?:BuilderOptions;before?:(panel:HTMLElement,changed:()=>void)=>void;
+  /** A property's values as one chip in these words ("Cohort 1, 16 people"), removed together; null: a chip each. */
+  group?:(key:string,values:readonly string[])=>string|null;
   extra?:()=>{count:number;active:ActiveFilter[];clear:()=>void};result?:()=>string;watch?:(changed:(fields?:boolean)=>void)=>void;
   /** The list's own filter (its defaults, the built-in or saved view shown): not counted, so Filter is "on" only once the
    *  person changes it. Still a builder row. */
@@ -383,15 +391,18 @@ export function conditionFilter(o:{fields:()=>ConditionField[];get:()=>FilterSta
     return {filters:Object.fromEntries(Object.entries(s.filters).filter(([k,x])=>!sameValues(x,b.filters[k]))),
       conditions:JSON.stringify(s.conditions||null)===JSON.stringify(b.conditions||null)?null:s.conditions};};
   let live:ReturnType<typeof conditionBuilder>|null=null;
-  const all=()=>{const s=o.get();return Object.values(s.filters).reduce((a,x)=>a+x.length,0)+leafCount(s.conditions)+(o.extra?.().count||0);};
+  const picked=(filters:Record<string,string[]>)=>Object.entries(filters).reduce((a,[k,x])=>a+(o.group?.(k,x)?1:x.length),0);
+  const all=()=>{const s=o.get();return picked(s.filters)+leafCount(s.conditions)+(o.extra?.().count||0);};
   return {any:()=>all()>0,total:all,
-    count:()=>{const s=changed();return Object.values(s.filters).reduce((a,x)=>a+x.length,0)+leafCount(s.conditions)+(o.extra?.().count||0);},
+    count:()=>{const s=changed();return picked(s.filters)+leafCount(s.conditions)+(o.extra?.().count||0);},
     clear:()=>{o.extra?.().clear();o.set({filters:{},conditions:null});},
     reset:()=>{const b=o.baseline?.();o.extra?.().clear();o.set(b?structuredClone(b):{filters:{},conditions:null});},
     // Rows of the builder are marked `row`: the popover shows them as builder rows, not a second list (X-02).
     active:()=>{const s=changed();return [...(o.extra?.().active||[]),
-      ...Object.entries(s.filters).flatMap(([k,want])=>want.map(x=>({name:o.label(k),value:value(k,x),row:true,
-        remove:()=>{const now=o.get(),f={...now.filters,[k]:(now.filters[k]||[]).filter(y=>y!==x)};if(!f[k].length)delete f[k];o.set({filters:f,conditions:now.conditions});}}))),
+      ...Object.entries(s.filters).flatMap(([k,want])=>{const one=o.group?.(k,want);
+        if(one)return [{name:o.label(k),value:one,row:true,remove:()=>{const now=o.get(),f={...now.filters};delete f[k];o.set({filters:f,conditions:now.conditions});}}];
+        return want.map(x=>({name:o.label(k),value:value(k,x),row:true,
+        remove:()=>{const now=o.get(),f={...now.filters,[k]:(now.filters[k]||[]).filter(y=>y!==x)};if(!f[k].length)delete f[k];o.set({filters:f,conditions:now.conditions});}}));}),
       ...(s.conditions?[{name:'',value:text(s.conditions),row:true,remove:()=>o.set({filters:o.get().filters,conditions:null})}]:[])];},
     result:o.result,watch:o.watch,refield:()=>live?.setFields(o.fields()),
     build:(panel,changed)=>{
@@ -404,10 +415,11 @@ export function conditionFilter(o:{fields:()=>ConditionField[];get:()=>FilterSta
 const views=new Map<string,View>();
 /** A named view saved on the server for one list (or the planner): its owner's, or (Schedule) shared with the department,
  *  which only coordinators and admins change (`can_edit`). */
-export type SavedView<D>={id:string;revision:number;name:string;definition:D;scope?:'personal'|'department';can_edit?:boolean};
+export type SavedView<D>={id:string;revision:number;name:string;definition:D;scope?:'personal'|'department';can_edit?:boolean;
+  /** Somebody else changed it while it is on screen (keepShown): `revision` is still the one shown, this is the newest. */latest?:number};
 // Saved views are read once per list and account: a page redraw (after any save) does not ask again; a saved-view
-// change (table_view.*) or another account reads afresh.
-type ViewRead={session:number;list:Promise<SavedViewList<unknown>>;views:Promise<unknown[]>;got?:unknown[]};
+// change (table_view.*) or another account reads afresh, and so does viewsNow.
+type ViewRead={session:number;at:number;list:Promise<SavedViewList<unknown>>;views:Promise<unknown[]>;got?:unknown[]};
 const viewCache=new Map<string,ViewRead>();
 /** Each list's default choices (personal → department → built-in), as last read or set (an Undo included). */
 const viewDefaults=new Map<string,TableViewDefaults>();
@@ -415,7 +427,8 @@ const viewDefaults=new Map<string,TableViewDefaults>();
 let defaultsSet=0;
 const putDefaults=(key:string,d:TableViewDefaults)=>{defaultsSet++;viewDefaults.set(key,d);};
 if(typeof window!=='undefined')window.addEventListener('rota-saved',e=>{const d=(e as CustomEvent).detail;if(!String(d?.kind).startsWith('table_view.'))return;
-  viewCache.clear();if(d.kind==='table_view.set_default'&&d.result?.defaults)putDefaults(d.payload.table_key,d.result.defaults);});
+  viewCache.clear();if(d.result?.view?.id)viewSaved.set(d.result.view.id,d.result.view);
+  if(d.kind==='table_view.set_default'&&d.result?.defaults)putDefaults(d.payload.table_key,d.result.defaults);});
 /** A list's saved views with the default choices of the same read (one snapshot). */
 export type SavedViewList<D>={views:SavedView<D>[];defaults:TableViewDefaults};
 const readViewList=(key:string):ViewRead=>{
@@ -425,11 +438,38 @@ const readViewList=(key:string):ViewRead=>{
     const defaults=r.defaults||{};if(turn===defaultsSet)viewDefaults.set(key,defaults);
     if(account&&account===tableAccount)try{const k=datedKey(account,key);if((defaultView(key,r.views)?.definition as {as_of?:string}|undefined)?.as_of)localStorage.setItem(k,'1');else localStorage.removeItem(k);}catch{/* not persisted */}
     return {views:r.views,defaults};}),views=list.then(r=>r.views);
-  const entry:ViewRead={session:sessionKey(),list,views};viewCache.set(key,entry);
+  const entry:ViewRead={session:sessionKey(),at:Date.now(),list,views};viewCache.set(key,entry);
   views.then(r=>{entry.got=r;missedViewErrors.delete(key);},e=>{viewCache.delete(key);if(!sessionChanged(e))missedViewErrors.set(key,e);});return entry;};
 export const fetchViews=<D>(key:string):Promise<SavedView<D>[]>=>readViewList(key).views as Promise<SavedView<D>[]>;
-/** fetchViews' one read (cached per session, cleared by any saved-view change) with the defaults it brought. */
-export const fetchViewList=<D>(key:string):Promise<SavedViewList<D>>=>readViewList(key).list as Promise<SavedViewList<D>>;
+/** A list's saved views asked for again: a colleague may have shared, changed or removed one. One read, none when the last
+ *  is only seconds old; a read that fails leaves the list that was known. */
+export function viewsNow<D>(key:string):Promise<SavedView<D>[]>{
+  const known=viewCache.get(key);
+  if(known?.session===sessionKey()&&Date.now()-known.at<WEB_KEPT_READS.fresh_ms)return known.views as Promise<SavedView<D>[]>;
+  viewCache.delete(key);const {views}=readViewList(key);
+  views.catch(()=>{if(known?.session===sessionKey()&&!viewCache.has(key)){viewCache.set(key,known);missedViewErrors.delete(key);}});
+  return views as Promise<SavedView<D>[]>;
+}
+/** `next` as just read, while the view `shown` is on screen as it was in `last`. If somebody else changed what it shows, it
+ *  keeps the revision it was shown with: saving over it is refused until it is chosen again (takeView). */
+export const keepShown=<D>(next:SavedView<D>[],last:SavedView<D>[],shown:string):SavedView<D>[]=>{
+  const had=last.find(x=>x.id===shown);
+  return next.map(x=>had&&x.id===shown&&x.revision!==had.revision&&(had.latest||JSON.stringify(x.definition)!==JSON.stringify(had.definition))?{...x,revision:had.revision,latest:x.revision}:x);};
+/** The view is put on screen as it is now. */
+export const takeView=<D>(saved:SavedView<D>[],id:string):SavedView<D>[]=>
+  saved.map(({latest,...x})=>x.id===id&&latest?{...x,revision:latest}:latest?{...x,latest}:x);
+// Each saved view as the last save made here left it, and the save of it that is on its way.
+const viewSaved=new Map<string,SavedView<unknown>>(),viewTurns=new Map<string,Promise<void>>();
+/** A saved view as last read, or as a save made here left it since. */
+export const newestView=<D>(id:string,read?:SavedView<D>):SavedView<D>|undefined=>{
+  const saved=viewSaved.get(id) as SavedView<D>|undefined;return saved&&(!read||saved.revision>read.revision)?saved:read;};
+/** Saves of one view take turns, whichever part of the page they come from: each looks up the revision to save over when its
+ *  turn comes. Nothing waits unless one is on its way. One still waiting ends with its session. */
+export function inTurn<T>(id:string,save:()=>Promise<T>):Promise<T>{
+  const session=sessionKey(),before=viewTurns.get(id),run=before?before.then(()=>{requireSession(session);return save();}):save(),done=run.then(()=>{},()=>{});
+  viewTurns.set(id,done);void done.then(()=>{if(viewTurns.get(id)===done)viewTurns.delete(id);});return run;}
+/** fetchViews' one read (cached per session, cleared by any saved-view change; `fresh` asks again) with the defaults it brought. */
+export const fetchViewList=<D>(key:string,fresh=false):Promise<SavedViewList<D>>=>{if(fresh)viewCache.delete(key);return readViewList(key).list as Promise<SavedViewList<D>>;};
 /** Explicit read outcome for a list's saved views: never collapses a failed read into an empty list. */
 export const readViews=<D>(key:string,last?:SavedView<D>[]):Promise<ReadOutcome<SavedView<D>[]>>=>
   readOutcome(()=>fetchViews<D>(key),r=>r.length===0,last);
@@ -520,9 +560,18 @@ const watchEdge=(s:Element)=>{unwatchEdge.get(s)?.();unwatchEdge.set(s,observeSi
 function scrollEdge(s:HTMLElement){s.addEventListener('scroll',()=>edgeMark(s),{passive:true});return s;}
 
 const leads=()=>bulkContext().permits(CAPABILITY.COORDINATOR,CAPABILITY.ADMIN);
+/** The options of the new Schedule and Rules a view holds, which today's lists do not show: an update here keeps them. */
+export function keptLook(view:SavedView<any>,next:any){const look=view.definition?.look;if(!look)return {};
+  // The groups it hides belong to its grouping: grouped another way here, it hides none.
+  const by=(d:any)=>JSON.stringify([d?.planner?.group_by??null,d?.planner?.subgroup??null]);
+  if(!look.schedule?.hiddenGroups||by(next)===by(view.definition))return {look};
+  const {hiddenGroups,...schedule}=look.schedule;return {look:{...look,schedule}};}
 export function viewActions<D>(o:Omit<SavedViewMenu<D>,'close'|'apply'>){
   const t=o.thing||'view',T=t[0].toUpperCase()+t.slice(1);
   const found=o.saved.find(x=>x.id===o.activeId),active=found?.can_edit===false?undefined:found;  // a read-only shared view: Save as new only
+  // Changed by somebody else since it was put on screen: said, never saved over.
+  const unlessChanged=<A extends unknown[]>(run:(...a:A)=>unknown)=>async(...a:A):Promise<void>=>{
+    if(found?.latest)notify(`“${found.name}” was changed by someone else. Choose it again to see it as it is now, or save what you see as a new ${t}.`,'warning');else await run(...a);};
   // A saved view shown before the saved views have loaded is named by its id: the defaults name it too (never the first
   // built-in in its place), and once loaded its own scope decides which defaults it offers.
   const loading=!found&&!!o.activeId;
@@ -550,9 +599,9 @@ export function viewActions<D>(o:Omit<SavedViewMenu<D>,'close'|'apply'>){
     followDepartment:own.set?setDefault('personal',true):null,
     // A copy of what is on screen now (unsaved changes included), opened at once.
     duplicate:found?()=>named(`Duplicate ${t}`,`A new ${t} with the same settings; the original stays as it was.`,`${found.name} copy`,'Duplicate',async name=>{await create(name);notify(`${T} duplicated.`);}):null,
-    rename:active?(name?:string)=>name!==undefined?renameTo(active,name):named(`Rename ${t}`,'Only the name changes; the settings stay as saved.',active.name,'Rename',name=>renameTo(active,name)):null,
-    update:active?async()=>{const r=await command<{view:SavedView<D>}>('table_view.update',{table_key:o.key,name:active.name,definition:o.current()},active.id,active.revision);o.done(o.saved.map(x=>x.id===active.id?r.view:x),active.id);notify(`${T} updated.`);}:null,
-    remove:active?async()=>{await command('table_view.delete',{},active.id,active.revision);o.done(o.saved.filter(x=>x!==active),'');notify(`${T} deleted.`);}:null};
+    rename:active?unlessChanged((name?:string)=>name!==undefined?renameTo(active,name):named(`Rename ${t}`,'Only the name changes; the settings stay as saved.',active.name,'Rename',name=>renameTo(active,name))):null,
+    update:active?unlessChanged(async()=>{const r=await command<{view:SavedView<D>}>('table_view.update',{table_key:o.key,name:active.name,definition:{...o.current(),...keptLook(active,o.current())}},active.id,active.revision);o.done(o.saved.map(x=>x.id===active.id?r.view:x),active.id);notify(`${T} updated.`);}):null,
+    remove:active?unlessChanged(async()=>{await command('table_view.delete',{},active.id,active.revision);o.done(o.saved.filter(x=>x!==active),'');notify(`${T} deleted.`);}):null};
   async function renameTo(view:SavedView<D>,name:string){
     if(!name.trim()||name.trim()===view.name)return;
     const r=await command<{view:SavedView<D>}>('table_view.update',{table_key:o.key,name:name.trim(),definition:view.definition},view.id,view.revision);
@@ -683,7 +732,7 @@ export interface ToolbarSpec{
     /** What the settings show now, for the button's accessible name (the Schedule: "Calendar, Week"). */label?:()=>string;
     /** The tooltip (the Schedule lists what its settings hold). */tip?:string};
   /** Named views: the button shows the active view's name, with a dot when it has unsaved changes. */
-  saved?:{name:()=>string;dirty:()=>boolean;items:(close:()=>void)=>HTMLElement[];
+  saved?:{name:()=>string;dirty:()=>boolean;items:(close:()=>void)=>HTMLElement[];/** The menu was opened: a chance to ask for the views again. */opened?:()=>void;
     /** The shown view's count, and a warning that stays on the button ("2 waiting for you"). */
     warn?:()=>string;/** What the button says when no named view is shown (else "Default view"). */defaultName?:()=>string;
     /** Explicit unavailable state when saved views failed to load: shown on the button and inside the menu with Retry. */
@@ -804,7 +853,7 @@ export type SearchOptionsSpec={value:()=>SearchOptions|undefined;set:(next:Searc
 /** The search box's options behind its search icon: Match, Search in (where the list tells a record's own text from the
  *  records it references) and Find a record (a person, programme or tag picked by name: its id is what is searched, its
  *  name only shown). Narrowed options stay written in the box, a picked record is a token beside the text. */
-function searchOptionControls(o:SearchOptionsSpec,input:HTMLInputElement,typed:(text:string)=>void,key?:string):{nodes:HTMLElement[];sync:()=>void}{
+export function searchOptionControls(o:SearchOptionsSpec,input:HTMLInputElement,typed:(text:string)=>void,key?:string):{nodes:HTMLElement[];sync:()=>void}{
   const words=el('span',{class:'dt-search-opt-text'});
   const btn=el('button',{type:'button',class:'dt-search-opt',...popup('dialog'),...(key?{'data-focus-key':key}:{})},icon('search'),words);
   const kind=el('span',{class:'dt-search-ref-kind'});
@@ -844,10 +893,10 @@ function searchOptionControls(o:SearchOptionsSpec,input:HTMLInputElement,typed:(
  *  says what they hide, none left included ("Filtered: 9 of 43 people shown · Show all"), so no list filtered to
  *  nothing is a dead end. */
 export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;strip:HTMLElement;sync:()=>void;search:HTMLInputElement|null;searchPending:()=>boolean;shown:(count:number,of:number|undefined,noun:[string,string])=>void}{
-  const tool=(label:string,glyph:IconName)=>el('button',{type:'button',class:'dt-tool',...popup('dialog'),'aria-label':label,'data-tip':label},icon(glyph),el('span',{class:'dt-tool-label'},label),el('span',{class:'dt-tool-count'}));
+  const tool=(label:string,glyph:IconName)=>el('button',{type:'button',class:'dt-tool',...popup('dialog'),'aria-label':label,'data-tip':label},icon(glyph),el('span',{class:'dt-tool-label'},label),' ',el('span',{class:'dt-tool-count'}));
   const state=(b:HTMLElement,label:string,on:boolean,count='',detail='')=>{
     b.classList.toggle('on',on);b.querySelector('.dt-tool-count')!.textContent=count;
-    b.setAttribute('aria-label',on?`${label}${detail?': '+detail:''}${count?` (${count} active)`:''}`:label);};
+    b.setAttribute('aria-label',on?shownName([label,count&&count+' active'],detail):label);};
   const pop=(anchor:HTMLElement,label:string,build:(panel:HTMLElement,close:()=>void)=>void)=>{
     const key=spec.key&&`${spec.key}:${label}`;
     if(key)anchor.dataset.focusKey=key;
@@ -891,7 +940,7 @@ export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;strip:HTML
   const filterBtn=stamp('filter',spec.filter?tool('Filter','filter'):null),groupBtn=stamp('group',spec.group?tool('Group','layers'):null),sortBtn=stamp('sort',spec.sort?tool('Sort','sort'):null);
   // View settings is an icon (named for screen readers and in its tooltip): the saved view's name says what is shown.
   const viewBtn=stamp('view',spec.view?el('button',{type:'button',class:'dt-tool dt-glyph','aria-haspopup':'dialog','aria-expanded':'false','aria-label':'View settings','data-tip':spec.view.tip||'View settings'},icon('sliders')):null);
-  const savedBtn=stamp('saved',spec.saved?el('button',{type:'button',class:'dt-tool dt-saved','aria-haspopup':'dialog','aria-expanded':'false','data-tip':'Switch, add or manage views'},icon('layers'),el('span',{class:'dt-tool-label'}),el('span',{class:'dt-dirty','aria-hidden':'true'}),el('span',{class:'dt-view-warn','aria-hidden':'true'}),icon('chevronDown')):null);
+  const savedBtn=stamp('saved',spec.saved?el('button',{type:'button',class:'dt-tool dt-saved','aria-haspopup':'dialog','aria-expanded':'false','data-tip':'Switch, add or manage views'},icon('layers'),el('span',{class:'dt-tool-label'}),el('span',{class:'dt-dirty','aria-hidden':'true'}),' ',el('span',{class:'dt-view-warn','aria-hidden':'true'}),icon('chevronDown')):null);
   let syncSaved:(()=>void)|undefined;
   // The filtered strip: a search, or filters beyond the view's own (filter.count() leaves those out), hiding rows. Show
   // all clears exactly those, and the list draws again through its own search apply and filter set.
@@ -932,8 +981,9 @@ export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;strip:HTML
       // The view's own rules are counted on the button too, without the accent (that marks a change from the view).
       const own=Math.max(0,(spec.filter.total?.()||0)-n);
       state(filterBtn,'Filter',n>0,n||own?String(n+own):'');filterBtn.querySelector('.dt-tool-label')!.textContent=act.length?'Filter: '+values:'Filter';
-      if(act.length)filterBtn.setAttribute('aria-label',`Filter: ${values} (${n} active${own?`, ${own} from the view`:''})`);
-      else if(own)filterBtn.setAttribute('aria-label',`Filter (${own} from the view)`);
+      // The number shown counts both; the name then says which are the view's own.
+      const label=act.length?'Filter: '+values:'Filter';
+      if(act.length||own)filterBtn.setAttribute('aria-label',own&&n?shownName([label,n+own],`${n} active, ${own} from the view`):shownName([label,own?`${own} from the view`:`${n} active`]));
       filterBtn.dataset.tip=act.length?'Filter: '+act.map(a=>a.name?`${a.name}: ${a.value}`:a.value).join(' · '):own?`Filter · ${own} from the view`:'Filter';}
     // Group names its field on the button ("Group: Clinic", "Group: Clinic › Rank"), as in Notion.
     if(groupBtn&&spec.group){const k=spec.group.value(),o=spec.group.options.find(x=>x.key===k),t=o&&spec.group.options.find(x=>x.key===spec.group!.then?.value());
@@ -943,14 +993,13 @@ export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;strip:HTML
       state(sortBtn,'Sort',spec.sort.active?spec.sort.active():!!o,more.length?String(more.length+1):'',o&&v?[v,...more].map(words).filter(Boolean).join(', then '):'');}
     if(viewBtn&&spec.view){const l=spec.view.layouts?.find(x=>x[0]===spec.view!.value?.()),named=spec.view.label?.();
       viewBtn.classList.toggle('on',!!spec.view.active?.());viewBtn.setAttribute('aria-label','View settings'+(named||spec.view.active?.()&&l?': '+(named||l![1]):''));}
-    if(savedBtn&&spec.saved){const name=spec.saved.name(),dirty=spec.saved.dirty(),shownName=name||spec.saved.defaultName?.()||'Default view';savedBtn.querySelector('.dt-tool-label')!.textContent=shownName;savedBtn.querySelector('.dt-dirty')!.textContent=dirty?'•':'';
+    if(savedBtn&&spec.saved){const name=spec.saved.name(),dirty=spec.saved.dirty(),view=name||spec.saved.defaultName?.()||'Default view';savedBtn.querySelector('.dt-tool-label')!.textContent=view;savedBtn.querySelector('.dt-dirty')!.textContent=dirty?'•':'';
       // The view's row count is the footer's; the views menu lists each view's count.
       const unavail=spec.saved.unavailable?.()||null;
       const warn=[spec.saved.warn?.()||'',unavail?'Saved views unavailable':''].filter(Boolean).join(' · ');
       const w=savedBtn.querySelector('.dt-view-warn')!;w.replaceChildren(...(warn?[icon('alert'),el('span',{class:'dt-view-warn-words'},warn)]:[]));
       savedBtn.classList.toggle('on',!!name);savedBtn.classList.toggle('is-unavailable',!!unavail);
-      savedBtn.setAttribute('aria-label',`Saved views: ${shownName}${dirty?' (changed)':''}${warn?', '+warn:''}`);
-      savedBtn.dataset.tip=`Saved views: ${shownName}${dirty?' (changed)':''}${warn?', '+warn:''}`;syncSaved?.();}
+      savedBtn.dataset.tip=`Saved views: ${view}${warn?', '+warn:''}${dirty?' (changed)':''}`;savedBtn.setAttribute('aria-label',savedBtn.dataset.tip);syncSaved?.();}
     paintStrip();
   };
   if(filterBtn){const f=spec.filter!;pop(filterBtn,'Filter',(panel,close)=>{
@@ -997,6 +1046,7 @@ export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;strip:HTML
       panel.append(el('div',{class:'dt-pop-label'},'Layout'),group);}
     o.build?.(panel,sync,close);});}
   if(savedBtn){const o=spec.saved!;pop(savedBtn,'Saved views',(panel,close)=>{
+    o.opened?.();
     const statusSlot=el('div',{class:'dt-views-status'});
     const paintStatus=()=>{const u=o.unavailable?.()||null;statusSlot.hidden=!u;
       statusSlot.replaceChildren(...(u?[unavailableNote('saved views',u.error,{retry:u.retry,what:'saved views',compact:true,stale:true})]:[]));};
@@ -1160,7 +1210,19 @@ function roveRows(tbody:HTMLElement){
   });
   return ()=>sync();  // rows appended later join the one Tab stop
 }
-function save(id:string,v:View){if(!tableAccount)return;try{localStorage.setItem('rota.table.'+tableAccount+id,JSON.stringify({filters:v.filters,conditions:v.conditions||null,group:v.group,then:v.then,wrap:v.wrap,order:v.order,sort:v.sort,then_sort:v.then_sort||[],timeline:v.timeline||null,layout:v.layout,hidden:v.hidden,collapsed:v.collapsed,widths:v.widths||{},group_sort:v.group_sort||[],viewId:v.viewId,chosen:v.chosen,preset:v.preset||''}));}catch{/* not persisted */}}
+/** A filter given for one visit (openOnce): what the list had before, kept on this device meanwhile and back in the list
+ *  once the reader goes elsewhere. A filter they change themselves is theirs and stays. */
+const oneVisit=new Map<string,{page:string;given:string;was:Pick<View,'filters'|'conditions'|'q'|'viewId'|'preset'>}>();
+const pageOf=(hash:string)=>hash.split('?')[0];
+const lasting=(id:string,v:View):View=>{const o=oneVisit.get(id);return o&&JSON.stringify(v.filters)===o.given?{...v,...o.was}:v;};
+if(typeof window!=='undefined')window.addEventListener?.('hashchange',()=>{for(const [id,o] of oneVisit)if(pageOf(location.hash)!==o.page){
+  const v=views.get(id);if(v)Object.assign(v,lasting(id,v));oneVisit.delete(id);}});
+function save(id:string,shown:View){if(!tableAccount)return;const v=lasting(id,shown);try{localStorage.setItem('rota.table.'+tableAccount+id,JSON.stringify({filters:v.filters,conditions:v.conditions||null,group:v.group,then:v.then,wrap:v.wrap,order:v.order,sort:v.sort,then_sort:v.then_sort||[],timeline:v.timeline||null,layout:v.layout,hidden:v.hidden,collapsed:v.collapsed,widths:v.widths||{},group_sort:v.group_sort||[],viewId:v.viewId,chosen:v.chosen,preset:v.preset||''}));}catch{/* not persisted */}}
+/** What a page that draws its own list keeps beside the tables' states: account-scoped in memory and on this device,
+ *  and gone with them at sign-out. Null: nothing kept. */
+const pageStates=new Map<string,string>();
+export function keepPageState(id:string,state:unknown){if(!tableAccount)return;const raw=JSON.stringify(state);pageStates.set(id,raw);try{localStorage.setItem('rota.table.'+tableAccount+'page:'+id,raw);}catch{/* private mode: this visit only */}}
+export const keptPageState=<T>(id:string):T|null=>{if(!tableAccount)return null;const raw=pageStates.get(id)??(()=>{try{return localStorage.getItem('rota.table.'+tableAccount+'page:'+id);}catch{return null;}})();if(!raw)return null;try{return JSON.parse(raw) as T;}catch{return null;}};
 /** Keeps a list's whole state as it is now (in memory and on this device) and returns how to put it back exactly, as often
  *  as asked: a passing change (Print or export's Columns) never stays with the list. The same View, no second schema. */
 export function holdTableState(id:string):()=>void{
@@ -1179,6 +1241,9 @@ const pendingFilters=new Map<string,Record<string,string[]>>(),pendingConditions
 export function openFiltered(id:string,filters:Record<string,string[]>,q='',conditions:Conditions|null=null){
   pendingFilters.set(id,filters);pendingSearch.set(id,q);pendingConditions.set(id,conditions);
 }
+/** Open a list filtered for this visit only (the Setup guide's "Not set"): the list is as it was on the next one. */
+const pendingOnce=new Set<string>();
+export function openOnce(id:string,filters:Record<string,string[]>){openFiltered(id,filters);pendingOnce.add(id);}
 /** Open a list on a day ('' = today), e.g. a child list on its parent list's As of: applied on that list's next draw. */
 export function openAsOf(id:string,day:string){pendingAsOf.set(id,day);}
 /** A list's current filters, including ones queued by openFiltered (for pages that filter on the server). */
@@ -1218,9 +1283,9 @@ export const sameColumns=(id:string,c:Partial<TableColumns>|undefined)=>JSON.str
 /** The list's columns become `c`'s (none: the defaults, every column shown in its own order, one line, natural widths). */
 export function setTableColumns(id:string,c:Partial<TableColumns>|undefined){const n=columnsOf(id,c),next={...n,widths:n.widths||{}};
   const v=views.get(id);if(!v){pendingColumns.set(id,next);return;}Object.assign(v,next);save(id,v);}
-const clearTableMemory=()=>{views.clear();openedLists.clear();viewDefaults.clear();missedViews.clear();missedViewErrors.clear();pendingFilters.clear();pendingConditions.clear();pendingSearch.clear();pendingAsOf.clear();pendingColumns.clear();pendingSavedFocus.clear();viewCache.clear();serverTrees.clear();};
+const clearTableMemory=()=>{views.clear();oneVisit.clear();pendingOnce.clear();openedLists.clear();viewDefaults.clear();missedViews.clear();missedViewErrors.clear();pendingFilters.clear();pendingConditions.clear();pendingSearch.clear();pendingAsOf.clear();pendingColumns.clear();pendingSavedFocus.clear();viewCache.clear();serverTrees.clear();pageStates.clear();};
 // A sign-out forgets the lists' state with the session: the next account starts with no inherited (hidden) filter.
-onSessionReset(clearTableMemory);
+onSessionReset(()=>{clearTableMemory();viewSaved.clear();viewTurns.clear();});
 /** Queries may contain private notes. Keep every local view with its canonical account and department; never adopt
  * unscoped legacy preferences whose owner is unknown. Expiry drops memory while same-account reload retains storage. */
 export function setTableAccount(identity='',department=''){
@@ -1286,8 +1351,14 @@ function fitHeight(root:HTMLElement){
   if(root.dataset.scroll==='page'){root.style.removeProperty('--dt-top');return;}
   const s=root.querySelector<HTMLElement>(':scope>.dt-body>.table-scroll, :scope>.panel>.dt-body>.table-scroll');if(!s?.isConnected)return;
   const host=s.closest<HTMLElement>('.page-contained');
-  root.style.setProperty('--dt-top',`${Math.round(s.getBoundingClientRect().top+(host?host.scrollTop-host.getBoundingClientRect().top:scrollY))}px`);
+  // A list drawn before at this window width starts from its last place, so the table is laid out once at its height, not
+  // once in full and again beside its scrollbar.
+  const key=`${root.dataset.table}|${innerWidth}`,known=lastTop.get(key),put=(top:string)=>{if(root.style.getPropertyValue('--dt-top')!==top)root.style.setProperty('--dt-top',top);};
+  if(known&&!root.style.getPropertyValue('--dt-top'))put(known);
+  const top=`${Math.round(s.getBoundingClientRect().top+(host?host.scrollTop-host.getBoundingClientRect().top:scrollY))}px`;
+  put(top);lastTop.set(key,top);
 }
+const lastTop=new Map<string,string>();
 /** fitHeight in the next frame, once however often the list redraws before it: reading the layout straight after
  *  writing the rows forced a layout per draw (PI-5, SH-05); the frame lays out once before it paints. */
 const fitting=new WeakSet<HTMLElement>();
@@ -1301,13 +1372,20 @@ narrowQuery.addEventListener('change',()=>{
   }
 });
 
+const groupsIn=(x:GroupValue|GroupValue[])=>Array.isArray(x)?x:[x];
 /** A resized column: its heading and every cell take its width (a heading alone cannot narrow a table column). */
 export function dataTable<T>(spec:TableSpec<T>){
   const account=tableAccount;
   // A pinned preset keeps its own state (`<id>.<preset>`), starting from the preset.
   const pin=spec.pinned?spec.presets?.find(x=>x.label===spec.pinned):undefined,stateId=tableStateId(spec.id,pin?.label);
-  const v=load(stateId,spec.defaults as TableSpec<unknown>['defaults']);
-  const columns=pendingColumns.get(stateId);if(columns){pendingColumns.delete(stateId);Object.assign(v,columns);save(stateId,v);}
+  const listState=load(stateId,spec.defaults as TableSpec<unknown>['defaults']);
+  const columns=pendingColumns.get(stateId);if(columns){pendingColumns.delete(stateId);Object.assign(listState,columns);save(stateId,listState);}
+  const given=spec.arrange?.state,v:View=given?{...listState,group:given.group,then:given.then,sort:given.sort[0]||null,then_sort:given.sort.slice(1),group_sort:[],collapsed:[...given.collapsed]}:listState;
+  let heard='';
+  function keepView(){if(!spec.arrange){save(stateId,v);return;}
+    Object.assign(listState,{hidden:v.hidden,order:v.order,wrap:v.wrap,widths:v.widths,page:v.page});save(stateId,listState);
+    const now:Arrangement={group:v.group,then:v.then,sort:v.sort?[v.sort,...(v.then_sort||[])]:[],collapsed:v.collapsed},said=JSON.stringify([now,tableColumns(stateId)]),first=!heard;
+    if(said!==heard){heard=said;if(!first)spec.arrange.changed(now);}}
   if(pin&&v.preset!==pin.label)Object.assign(v,{...pin.definition,filters:{...pin.definition.filters},preset:pin.label});
   if(!pin&&v.preset&&!spec.presets?.some(x=>x.label===v.preset))v.preset='';
   /** A saved filter's earlier values read as today's (spec.filterAliases), without rewriting what is stored. */
@@ -1317,6 +1395,8 @@ export function dataTable<T>(spec:TableSpec<T>){
   const preset=pendingFilters.get(spec.id);// An explicit preset (Home's "Active") is the whole filter: no condition from an earlier visit stays under it.
   // A day given on purpose (the parent list's, a link's) wins over the one a named view brings back on its first read.
   const givenDay=pendingAsOf.has(spec.id);if(givenDay){v.as_of=pendingAsOf.get(spec.id)!;pendingAsOf.delete(spec.id);v.page=0;}
+  if(preset&&pendingOnce.delete(spec.id))oneVisit.set(stateId,{page:pageOf(location.hash),given:JSON.stringify(preset),was:{filters:v.filters,conditions:v.conditions,q:v.q,viewId:v.viewId,preset:v.preset}});
+  else if(preset)oneVisit.delete(stateId);
   if(preset){pendingFilters.delete(spec.id);v.filters={...preset};v.conditions=pendingConditions.get(spec.id)??null;pendingConditions.delete(spec.id);v.q=pendingSearch.get(spec.id)||'';v.search_options=undefined;pendingSearch.delete(spec.id);v.page=0;v.viewId='';v.preset=pin?.label||'';}
   // A list paged on the server draws every row it has loaded: one pager, the page's own (no Previous / Next here).
   const size=()=>spec.serverPaged?Math.max(1,spec.rows.length):spec.pageSize||50,facetCols=spec.columns.filter(c=>c.facet),typedCols=spec.columns.filter(c=>c.filter),sortableCols=spec.columns.filter(c=>c.sort!==false&&(c.sort||c.text)),drawable=spec.columns.filter(c=>!c.hidden);
@@ -1346,7 +1426,7 @@ export function dataTable<T>(spec:TableSpec<T>){
   const pageActions=(ids:string[])=>{const own=(spec.bulk?.(ids)||[]).map(a=>({...a,run:(...x:Parameters<BulkAction['run']>)=>{actOn(spec.id);return a.run(...x);}}));return [...(universal()?own.map(a=>({...a,primary:false})):own),...theirs()];};
   // The list as the server knows it: Paste names and Select by condition resolve there (on the list's As of day).
   const serverBase=()=>spec.collection?{collection:spec.collection,...(spec.parent?.()?{parent:spec.parent()!}:{}),...(v.as_of?{where:{as_of:v.as_of}}:{})}:null;
-  const bulk:{all:HTMLInputElement;bar:HTMLElement;selected:Set<string>;show:(ids:string[])=>void;box:(id:string,label:string)=>HTMLInputElement;group:(ids:string[],label:string)=>HTMLInputElement;head?:HTMLElement;banner?:HTMLElement;keys?:(scope:HTMLElement)=>void}|null=spec.bulk||(editable.length||universal()||theirs().length)&&!ext?bulkSelection(spec.noun,ids=>[...editAction(ids),...pageActions(ids)],undefined,
+  const bulk:{all:HTMLInputElement;bar:HTMLElement;selected:Set<string>;show:(ids:string[],kept?:boolean)=>void;box:(id:string,label:string)=>HTMLInputElement;group:(ids:string[],label:string)=>HTMLInputElement;head?:HTMLElement;banner?:HTMLElement;keys?:(scope:HTMLElement)=>void}|null=spec.bulk||(editable.length||universal()||theirs().length)&&!ext?bulkSelection(spec.noun,ids=>[...editAction(ids),...pageActions(ids)],undefined,
     // A child list remembers its selection for its parents only (another parent set starts afresh).
     {key:selectionKey(spec.id,spec.parent?.()),held:()=>unsettled().length>0,matching:()=>matches().filter(pickable).map(spec.rowId),all:()=>base().filter(pickable).map(spec.rowId),base:serverBase,asOf:()=>v.as_of?showDay(v.as_of):'',
       // Paged on the server: "Select all N matching" is the server's matches of the search (counted by the resolver);
@@ -1359,7 +1439,7 @@ export function dataTable<T>(spec:TableSpec<T>){
         if(!b||n===undefined||onlyChanged||Object.keys(v.filters).some(k=>!own(k))||v.conditions&&!tree)return null;
         const f=Object.fromEntries(Object.entries(v.filters).filter(([k])=>own(k)));
         const so=normalSearch(v.search_options);
-        return {...b,where:{...b.where,...(v.q.trim()?{q:v.q.trim()}:{}),...(so?{search_options:so}:{}),...(Object.keys(f).length?{filters:f}:{}),...(tree?{conditions:tree}:{})}};}}):ext?{all:extAll!,bar:el('span',{}),selected:ext.set,show:(ids:string[])=>{extShown=ids;extBoxes.clear();extSync();},box:(id:string,label:string)=>{
+        return {...b,where:{...b.where,...(v.q.trim()?{q:v.q.trim()}:{}),...(so?{search_options:so}:{}),...(Object.keys(f).length?{filters:f}:{}),...(tree?{conditions:tree}:{})}};}}):ext?{all:extAll!,bar:el('span',{}),selected:ext.set,show:(ids:string[],kept=false)=>{extShown=ids;for(const [id,b] of extBoxes)if(!kept||!b.isConnected||!ids.includes(id))extBoxes.delete(id);extSync();},box:(id:string,label:string)=>{
     const b=el('input',{type:'checkbox',class:'bulk-check','aria-label':'Select '+label}) as HTMLInputElement;b.checked=ext.set.has(id);
     b.addEventListener('change',()=>{b.checked?ext.set.add(id):ext.set.delete(id);extSync();ext.changed();});b.addEventListener('click',e=>e.stopPropagation());extBoxes.set(id,b);return b;},
     group:(ids:string[],label:string)=>{const b=el('input',{type:'checkbox',class:'bulk-check','aria-label':`Select all ${label}`}) as HTMLInputElement;
@@ -1393,7 +1473,7 @@ export function dataTable<T>(spec:TableSpec<T>){
   const defaultDefinition=():Definition=>({layout:spec.defaults?.layout||'table',hidden:spec.defaults?.hidden||[],filters:{...spec.defaults?.filters},group:spec.defaults?.group||'',sort:spec.defaults?.sort||null,q:'',then:spec.defaults?.then||'',wrap:spec.defaults?.wrap||[],order:[]});
   const baseDefinition=():Definition=>pin?{...defaultDefinition(),...pin.definition,filters:{...defaultDefinition().filters,...pin.definition.filters}}:defaultDefinition();
   const sameAsSaved=(d:Definition)=>same(definitionOf(v,spec.id),pin?.definition.layout?{...d,layout:pin.definition.layout}:d);
-  const layouts=LAYOUTS.filter(l=>(!pin||l[0]===pin.definition.layout)&&(l[0]!=='board'||facetCols.length)&&(l[0]!=='calendar'||!!spec.calendar)&&(l[0]!=='timeline'||!!spec.timeline)&&(l[0]!=='sheet'||!!sheetLayout&&!!spec.collection));
+  const layouts=LAYOUTS.filter(l=>(!pin||l[0]===pin.definition.layout)&&(l[0]!=='board'||facetCols.length)&&(l[0]!=='calendar'||!!spec.calendar)&&(l[0]!=='timeline'||!!spec.timeline)&&(l[0]!=='sheet'||!!spec.collection));
   // Built-in views (a status tab strip, as views): each sets the filters it names; the shown one is the one whose
   // filters match on those properties, so filtering by hand names it too.
   // Before the toolbar: its views count rows as it is built.
@@ -1407,7 +1487,7 @@ export function dataTable<T>(spec:TableSpec<T>){
   const withView=(b:Builtin,baseFilters=v.filters)=>{const f={...baseFilters};for(const k of dims()){if(b.filters[k]?.length)f[k]=[...b.filters[k]];else delete f[k];}return f;};
   // A view's own count: its rows, whatever is typed in the search (R-35: "All requests 4", not "0" while searching).
   const countOf=(b:Builtin)=>b.count??matches(withView(b),'',null).length;
-  const applyBuiltin=(b:Builtin)=>{if(b.open){b.open();return;}if(v.preset){apply({...defaultDefinition(),filters:withView(b,defaultDefinition().filters)},'');return;}v.filters=withView(b);v.viewId='';v.preset=pin?.label||'';v.page=0;draw();};
+  const applyBuiltin=(b:Builtin)=>{if(b.open){b.open();return;}if(v.preset){apply({...defaultDefinition(),filters:withView(b,defaultDefinition().filters)},'');return;}v.filters=withView(b);v.viewId='';v.preset=pin?.label||'';v.page=0;redraw();};
   /** The filter the list shows by itself: the saved view's, else the active preset's, else its defaults with the built-in
    *  view shown (Status = Active on People, a status view on Feedback). Filter counts only what differs from it (X-01, A-33). */
   const ownFilter=():FilterState=>{const named=saved.find(x=>x.id===v.viewId);
@@ -1465,12 +1545,12 @@ export function dataTable<T>(spec:TableSpec<T>){
   const searchOptions:SearchOptionsSpec|undefined=can?{value:()=>v.search_options||undefined,set:next=>{v.search_options=normalSearch(next);v.page=0;},can}:undefined;
   // An adopted toolbar popover or column-value filter picker may outlive this table instance across a page redraw:
   // route its interactive updates to the live mounted table for the same id so edits never write into a detached body.
-  const drawLive=(resetScroll=false)=>{
+  const drawLive=(resetScroll=false,byPage=false)=>{
     if(!root.isConnected){
       const live=document.querySelector<HTMLElement>(`[data-table="${CSS.escape(spec.id)}"]`);
       if(live&&live!==root){tableDraws.get(live)?.();return;}
     }
-    draw(resetScroll);
+    if(byPage)draw(resetScroll);else redraw(resetScroll);
   };
   const parts:Omit<ToolbarSpec,'label'>={
     // A long list searched here waits for a pause in typing (one draw, not one per key: PI-3); a short one answers each key.
@@ -1592,10 +1672,10 @@ export function dataTable<T>(spec:TableSpec<T>){
   // ↑ ↓ step through every row (other pages, rows behind "Show N more"): the one opened is drawn first.
   const positionOf=(order:{r:T;page:number}[],i:number):PanelPosition=>({index:i,total:order.length,noun:spec.noun[0],
     ...(spec.panelNumber?{number:spec.panelNumber(order[i].r)}:{}),go:j=>{const x=drawnOrder()[j];if(!x)return;
-    if(x.page!==v.page){v.page=x.page;draw();}
+    if(x.page!==v.page){v.page=x.page;redraw();}
     if(!body.querySelector(rowMark(spec.rowId(x.r)))){const {groupKey}=layoutNow(),then=v.then&&v.then!==groupKey?v.then:'',keys=(k:string)=>{
-      const c=spec.columns.find(c=>c.key===k),group=c?.group?.(x.r),values=list(c?.facet?.(x.r));return group?[group.key]:values.length?values:['—'];};
-      for(const k of keys(groupKey)){unlimited.add(k);if(then)for(const k2 of keys(then))unlimited.add(k+' › '+k2);}draw();}
+      const c=spec.columns.find(c=>c.key===k),group=c?.group?.(x.r),values=list(c?.facet?.(x.r));return group?groupsIn(group).map(g=>g.key):values.length?values:['—'];};
+      for(const k of keys(groupKey)){unlimited.add(k);if(then)for(const k2 of keys(then))unlimited.add(k+' › '+k2);}redraw();}
     openRow(x.r);}});
   let pendingOpen:string|null=null,pendingRead:Promise<unknown>|null=null;
   const openRow=(r:T)=>{const id=spec.rowId(r);if(busy()){pendingOpen=id;return;}
@@ -1637,7 +1717,7 @@ export function dataTable<T>(spec:TableSpec<T>){
     if(editable&&c.edit)return false;
     const said=typeof value==='string'?value:value instanceof Node?value.textContent:null;
     if(said===null)return false;
-    const text=said.trim(),f=list(c.group?.(r).label??c.facet?.(r));
+    const group=c.group?.(r),text=said.trim(),f=group?groupsIn(group).map(g=>g.label):list(c.facet?.(r));
     if(!f.length){
       if(typeof Element!=='undefined'&&value instanceof Element&&value.querySelector('svg,img,input,button,a,[class*=swatch],[class*=dot]'))return false;
       return text===''||text==='—';
@@ -1651,15 +1731,33 @@ export function dataTable<T>(spec:TableSpec<T>){
   };
   const rowOf=(r:T,cols:Column<T>[],groupKey='',then='')=>{
     const groupedKeys=new Set([groupKey,then].filter(Boolean));
-    return opener(el('tr',{'data-row':spec.rowId(r)},...(bulk?[el('td',{class:'dt-check'},boxOf(r))]:[]),...cols.map((c,i)=>cellOf(r,c,i>0&&groupedKeys.has(c.key))),
+    const tr=opener(el('tr',{'data-row':spec.rowId(r)},...(bulk?[el('td',{class:'dt-check'},boxOf(r))]:[]),...cols.map((c,i)=>cellOf(r,c,i>0&&groupedKeys.has(c.key))),
       ...(spec.rowActions||spec.rowButtons?[el('td',{class:'dt-actions-col'},...actionsOf(r))]:[])),r);
+    // Wrapped pills make a tall row: its cells then read from the top (app.css, which cannot ask the row's cells cheaply).
+    if(tr.querySelector(':scope>td.dt-wrap .pill-list'))tr.classList.add('dt-pills');
+    return tr;
   };
+  // An unwrapped composed name scrolls with its row instead of staying pinned (app.css .dt-composed).
+  const markComposed=(tbody:HTMLElement)=>tbody.closest('table')?.classList.toggle('dt-composed',!!tbody.querySelector('td:not(.dt-wrap)>.ct-main'));
   // Group headings carry a box that ticks the group (mixed when part of it is ticked; rolls up to select-all).
   const headingRow=(k:string,rows:T[],name:string,closed:boolean,key:string,width:number,sub=false)=>el('tr',{class:'dt-group'+(sub?' dt-subgroup':'')},el('td',{colspan:String(width)},...groupHead(k,rows,name,closed,key)));
   const roving=new WeakMap<HTMLElement,()=>void>();
   // The table drawn last: Show more (more rows of the same list, the earlier ones unchanged) appends to it instead of
   // building every row again, so 300 rows cost what 100 new ones do (SH-02).
-  let drawn:{sig:string;items:T[];tbody:HTMLElement;groupKey:string;cols:string}|null=null;
+  let drawn:{sig:string;items:T[];tbody:HTMLElement;groupKey:string;cols:string;rowSig?:string;rows:Map<string,DrawnRow>;head:HTMLElement;scroll:HTMLElement}|null=null;
+  // A view change (search, filter, sort, page, a group opened or shut) moves rows, it does not change them: rows of the
+  // same records drawn alike stay as they are, and only the others are built. A draw a page asks for (`refresh`: what
+  // the cells read may have changed) builds every row.
+  type DrawnRow={r:T;tr:HTMLElement};
+  let viewChange=false;
+  const redraw=(resetScroll=false)=>{viewChange=true;draw(resetScroll);};
+  // All a row's look depends on besides its record: its columns, and the day and settings its cells read.
+  const rowSignature=(cols:Column<T>[],groupKey:string,then:string)=>JSON.stringify([cols.map(c=>[c.key,v.wrap.includes(c.key),v.widths?.[c.key]]),groupKey,then,v.as_of,menuSlot,v.preset||'',[...recentlyChanged(spec.id)||[]]]);
+  /** `want` in order inside `tbody`: rows already in place are not touched. */
+  function arrange(tbody:HTMLElement,want:HTMLElement[]){
+    const stay=new Set<Element>(want);for(const n of [...tbody.children])if(!stay.has(n))n.remove();
+    const left=[...tbody.children];let i=0;
+    for(const n of want){if(left[i]===n){i++;continue;}const j=left.indexOf(n,i);if(j>=0)left.splice(j,1);if(left[i])left[i].before(n);else tbody.append(n);}}
   function appendRows(items:T[],groupKey:string):boolean{
     const was=drawn;if(!was||!was.tbody.isConnected||was.groupKey!==groupKey||items.length<=was.items.length||!was.items.every((r,i)=>items[i]===r))return false;
     const cols=colsOf(items,groupKey);if(cols.map(c=>c.key).join()!==was.cols)return false;
@@ -1668,7 +1766,8 @@ export function dataTable<T>(spec:TableSpec<T>){
     const byId=new Map(was.items.map(r=>[spec.rowId(r),r]));
     for(const tr of tbody.querySelectorAll<HTMLElement>(':scope>tr[data-row]')){const r=byId.get(tr.dataset.row!),cell=tr.querySelector(':scope>td.dt-check');
       if(r&&cell){const b=boxOf(r);cell.replaceChildren(...(b?[b]:[]));}}
-    if(!groupKey)tbody.append(...items.slice(was.items.length).map(r=>rowOf(r,cols)));
+    const add=(r:T,at='')=>{const tr=rowOf(r,cols,at&&groupKey);was.rows.set(at+'\n'+spec.rowId(r),{r,tr});return tr;};
+    if(!groupKey)tbody.append(...items.slice(was.items.length).map(r=>add(r)));
     else{const headings=new Map<string,HTMLElement>();
       for(const tr of tbody.querySelectorAll<HTMLElement>(':scope>tr.dt-group'))headings.set(tr.querySelector<HTMLElement>('.dt-group-toggle')?.dataset.group||'',tr);
       const groups=grouped(items,groupKey);
@@ -1676,14 +1775,14 @@ export function dataTable<T>(spec:TableSpec<T>){
         // A group's heading (its count and box) is drawn again; its rows stay.
         const prior=headings.get(k),head=headingRow(k,rows,name,closed,k,width);
         if(prior)tbody.replaceChild(head,prior);else tbody.insertBefore(head,next);
-        if(!closed)for(const r of rows)if(!old.has(r))tbody.insertBefore(rowOf(r,cols,groupKey),next);});}
-    roving.get(tbody)?.();
+        if(!closed)for(const r of rows)if(!old.has(r))tbody.insertBefore(add(r,k),next);});}
+    roving.get(tbody)?.();markComposed(tbody);
     drawn={...was,items};return true;
   }
   // ---- Column width and order by pointer ----
   // Width: the heading's right edge is a focusable separator (WAI-ARIA window splitter): drag it, ← → (Shift: larger
   // steps) or double-click it to fit the contents again; the column menu's Reset width does the same.
-  function setWidth(key:string,w:number|undefined){const rest={...v.widths};if(w)rest[key]=w;else delete rest[key];v.widths=rest;save(stateId,v);}
+  function setWidth(key:string,w:number|undefined){const rest={...v.widths};if(w)rest[key]=w;else delete rest[key];v.widths=rest;keepView();}
   function widthGrip(c:Column<T>){return columnGrip({label:`${c.label} column`,width:()=>v.widths?.[c.key],keep:w=>setWidth(c.key,w),size:(w,g)=>sizeColumn(g.closest('table')!,c.key,w)});}
   // Order: drag a heading onto another column (table_menu.ts headerReorder). The first column stays first. It takes the
   // target's place: the columns between move one step towards where it came from.
@@ -1691,7 +1790,7 @@ export function dataTable<T>(spec:TableSpec<T>){
     const keys=orderedCols().slice(1).map(x=>x.key),from=keys.indexOf(c.key),at=keys.indexOf(to.dataset.col!);
     if(from<0||at<0)return;keys.splice(from,1);keys.splice(at,0,c.key);v.order=keys;draw();
     body.querySelector<HTMLElement>(`thead th[data-col="${CSS.escape(c.key)}"] .dt-sort`)?.focus({preventScroll:true});});}
-  function tableOf(items:T[],groupKey:string){
+  function tableOf(items:T[],groupKey:string,keep=false){
     const then=v.then&&v.then!==groupKey?v.then:'';
     const cols=colsOf(items,groupKey,then);
     const head=el('tr',{},...(bulk?[el('th',{class:'dt-check'},bulk.head||checkTarget(bulk.all))]:[]),...cols.map((c,i)=>{
@@ -1701,7 +1800,7 @@ export function dataTable<T>(spec:TableSpec<T>){
       const others=cols.slice(1),at=others.indexOf(c);
       const b=columnHeader({label:c.label,
         content:c.unit?el('span',{class:'dt-column-label'},c.label,' ',el('span',{class:'dt-col-unit'},`(${c.unit})`)):undefined,
-        sort:sortableCols.includes(c)?{dir,set:d=>{v.sort=d?[c.key,d]:null;v.then_sort=[];v.page=0;draw();}}:undefined,
+        sort:sortableCols.includes(c)?{dir,set:d=>{v.sort=d?[c.key,d]:null;v.then_sort=[];v.page=0;redraw();}}:undefined,
         filter:own&&c.facet&&values(c).length?panel=>panel.append(multiPick(c.label,values(c).map(([x,n])=>({value:x,label:x,hint:c.options?undefined:String(n)})),v.filters[c.key]||[],
           picked=>{if(picked.length)v.filters[c.key]=picked;else delete v.filters[c.key];v.page=0;drawLive();},'Any',false,undefined,`table:${stateId}:col-filter:${c.key}`).wrap):undefined,
         group:c.facet?{on:v.group===c.key,set:g=>{v.group=g?c.key:'';if(!g||v.then===c.key)v.then='';v.page=0;draw();}}:undefined,
@@ -1721,20 +1820,29 @@ export function dataTable<T>(spec:TableSpec<T>){
       const th=el('th',{scope:'col',class:cls,'aria-label':headingLabel||undefined,'data-col':c.key,'data-reorder':i>0&&others.length>1?'':undefined,...(sortableCols.includes(c)?{'aria-sort':on?(dir==='asc'?'ascending':'descending'):'none'}:{})},b,widthGrip(c));
       sized(th,v.widths?.[c.key]);if(i>0&&others.length>1)dragToOrder(th,c);return th;}),
       ...(spec.rowActions||spec.rowButtons?[el('th',{class:'dt-actions-col'},el('span',{class:'sr-only'},'Actions'))]:[]));
-    const width=head.childElementCount,tbody=el('tbody',{});
-    const row=(r:T)=>rowOf(r,cols,groupKey,then),heading=(k:string,rows:T[],name:string,closed:boolean,key:string,sub=false)=>headingRow(k,rows,name,closed,key,width,sub);
-    if(groupKey){for(const [k,rows,name] of grouped(items,groupKey)){const closed=v.collapsed.includes(k);tbody.append(heading(k,rows,name,closed,k));if(closed)continue;
-      if(!then){const [few,more]=limited(k,rows,name);tbody.append(...few.map(row),...(more?[el('tr',{class:'dt-more-row'},el('td',{colspan:String(width)},more))]:[]));continue;}
-      for(const [k2,sub,subName] of grouped(rows,then)){const key=k+' › '+k2,shut=v.collapsed.includes(key);tbody.append(heading(k2,sub,subName,shut,key,true));if(!shut)tbody.append(...sub.map(row));}}}
-    else tbody.append(...items.map(row));
-    roving.set(tbody,roveRows(tbody));
-    drawn={sig:'',items,tbody,groupKey,cols:cols.map(c=>c.key).join()};
+    const rowSig=rowSignature(cols,groupKey,then),was=keep&&drawn?.rowSig===rowSig?drawn:null,had=was?.rows,rows=new Map<string,DrawnRow>();
+    const width=head.childElementCount,tbody=was?.tbody||el('tbody',{}),content:HTMLElement[]=[];
+    // A record in two groups has a row in each: `at` is its group.
+    const rowIn=(at:string)=>(r:T)=>{const key=at+'\n'+spec.rowId(r),old=had?.get(key),
+      tr=old&&old.r===r&&!rows.has(key)&&!old.tr.querySelector('.dt-editor')?old.tr:rowOf(r,cols,groupKey,then);rows.set(key,{r,tr});return tr;};
+    const heading=(k:string,rows:T[],name:string,closed:boolean,key:string,sub=false)=>headingRow(k,rows,name,closed,key,width,sub);
+    if(groupKey){for(const [k,rs,name] of grouped(items,groupKey)){const closed=v.collapsed.includes(k);content.push(heading(k,rs,name,closed,k));if(closed)continue;
+      if(!then){const [few,more]=limited(k,rs,name);content.push(...few.map(rowIn(k)),...(more?[el('tr',{class:'dt-more-row'},el('td',{colspan:String(width)},more))]:[]));continue;}
+      for(const [k2,sub,subName] of grouped(rs,then)){const key=k+' › '+k2,shut=v.collapsed.includes(key);content.push(heading(k2,sub,subName,shut,key,true));if(!shut)content.push(...sub.map(rowIn(key)));}}}
+    else content.push(...items.map(rowIn('')));
+    drawn={sig:'',items,tbody,groupKey,cols:cols.map(c=>c.key).join(),rowSig,rows,head,scroll:was?.scroll||tbody};
+    if(was){
+      was.head.replaceWith(head);arrange(tbody,content);roving.get(tbody)?.();markComposed(tbody);
+      return {scroll:was.scroll,head,kept:true};
+    }
+    tbody.append(...content);roving.set(tbody,roveRows(tbody));
     const hint=`dt-rove-${++roveSequence}`;
     // The hint follows the table: the table stays the scroller's first child (its height is the content's).
     const scroll=scrollEdge(el('div',{class:'table-scroll',tabindex:0,'aria-label':`${spec.noun[1]} table`},
       // Every shared table is named by its caption (WCAG 1.3.1, QA-127e), visually hidden: the page heading says it.
       el('table',{class:'dt-table','aria-describedby':hint},el('caption',{class:'sr-only'},spec.noun[1].charAt(0).toUpperCase()+spec.noun[1].slice(1)),el('thead',{},head),tbody),el('span',{class:'sr-only',id:hint},ROVE_HINT)));
-    return {scroll,head};
+    drawn.scroll=scroll;markComposed(tbody);
+    return {scroll,head,kept:false};
   }
   // ---- Inline editing ----
   function cellOf(r:T,c:Column<T>,inGroup=false){
@@ -1796,7 +1904,7 @@ export function dataTable<T>(spec:TableSpec<T>){
         el('div',{class:'actions'},button('Cancel',()=>{done=true;close();},'ghost small'),button('Save',()=>finish(true),'primary small')));},
       // A redraw (a check landing) replaces the cell: the editor moves to the same row's cell, named open, so help on the
       // new cell's marks stays shut and Escape reaches the editor; with no such cell any more it closes.
-      {label:'Edit '+c.label,keep:()=>document.querySelector<HTMLElement>(`[data-table="${CSS.escape(spec.id)}"] ${rowMark(spec.rowId(r))} td.dt-edit[data-col="${CSS.escape(c.key)}"]`)});return;}
+      {label:'Edit '+c.label,edits:true,keep:()=>document.querySelector<HTMLElement>(`[data-table="${CSS.escape(spec.id)}"] ${rowMark(spec.rowId(r))} td.dt-edit[data-col="${CSS.escape(c.key)}"]`)});return;}
     const before=[...td.childNodes],restore=()=>{td.replaceChildren(...before);td.classList.remove('editing','saving');};
     const ed=editorFor(c,current);let done=false;
     const finish=(save:boolean,move?:1|-1)=>{if(done)return;done=true;const value=ed.read(),then=()=>{if(move)moveFrom(r,c,move);};
@@ -1856,27 +1964,27 @@ export function dataTable<T>(spec:TableSpec<T>){
   const wholeGroups=(rows:T[],groupKey:string,then:string)=>{const m=new Map<string,T[]>();if(!groupKey)return m;
     for(const [k,rs] of grouped(rows,groupKey)){m.set(k,rs);if(then)for(const [k2,s] of grouped(rs,then))m.set(k+' › '+k2,s);}return m;};
   const groupHead=(k:string,rows:T[],name:string,closed:boolean,key:string)=>{const all=whole.get(key)||rows,ids=all.filter(pickable).map(spec.rowId);
-    const shownName=spec.groupLabel?.(k,all)??name;
+    const heading=spec.groupLabel?.(k,all)??name;
     const box=ids.length?bulk?.group?.(ids,name==='—'?'without a value':name):null;
-    return [box?checkTarget(box):null,groupToggle(key,groupCount(key,k,all.length),closed,shownName),spec.groupAction?.(k,all)];};
+    return [box?checkTarget(box):null,groupToggle(key,groupCount(key,k,all.length),closed,heading),spec.groupAction?.(k,all)];};
   // A list paged on the server knows how many a group holds beyond the rows read so far ("100 of 411").
   const groupCount=(key:string,k:string,loaded:number)=>{const total=key===k?spec.groupTotal?.(layoutNow().groupKey,k):undefined;return total&&total>loaded?`${loaded} of ${total}`:String(loaded);};
   // Groups opened past their limit this visit ("Show N more").
   const unlimited=new Set<string>();
   const limited=(k:string,rows:T[],name:string):[T[],HTMLElement|null]=>{const n=spec.groupLimit;if(!n||unlimited.has(k)||rows.length<=n+1)return [rows,null];
-    return [rows.slice(0,n),button(`Show ${rows.length-n} more`,()=>{unlimited.add(k);draw();},'link-button',{'aria-label':`Show ${rows.length-n} more in ${name==='—'?'None':name}`})];};
+    return [rows.slice(0,n),button(`Show ${rows.length-n} more`,()=>{unlimited.add(k);redraw();},'link-button',{'aria-label':`Show ${rows.length-n} more in ${name==='—'?'None':name}`})];};
   // The redraw replaces the toggle: keep keyboard focus on the same group instead of dropping it to the page.
   const groupToggle=(k:string,n:string,closed:boolean,name=k)=>sharedGroupToggle(el('strong',name.length>56?{'data-tip':name}:{},name==='—'?'None':name),n,!closed,()=>{
-    v.collapsed=closed?v.collapsed.filter(x=>x!==k):[...v.collapsed,k];draw();[...body.querySelectorAll<HTMLElement>('.dt-group-toggle')].find(x=>x.dataset.group===k)?.focus({preventScroll:true});},
+    v.collapsed=closed?v.collapsed.filter(x=>x!==k):[...v.collapsed,k];redraw();[...body.querySelectorAll<HTMLElement>('.dt-group-toggle')].find(x=>x.dataset.group===k)?.focus({preventScroll:true});},
     {cls:'dt-group-toggle',attrs:{'data-group':k}});
   function grouped(items:T[],key:string){
     const c=spec.columns.find(x=>x.key===key),groups=new Map<string,[string,T[],string]>();
     const first=(keys:string[])=>Array.isArray(c?.ordered)?[...keys].sort((a,b)=>((c.ordered as string[]).indexOf(a)+1||1e9)-((c.ordered as string[]).indexOf(b)+1||1e9)).slice(0,1):keys.slice(0,1);
     for(const r of items){
-      const group=c?.group?.(r),all=group?[group.key]:list(c?.facet?.(r)),keys=c?.groupFirst?first(all):all;
+      const own=c?.group?.(r),named=own&&groupsIn(own),all=named?named.map(g=>g.key):list(c?.facet?.(r)),keys=c?.groupFirst?first(all):all;
       for(const k of keys.length?keys:['—']){
         const g=groups.get(k);
-        if(g)g[1].push(r);else groups.set(k,[k,[r],group?.label??k]);
+        if(g)g[1].push(r);else groups.set(k,[k,[r],named?.find(g=>g.key===k)?.label??k]);
       }
     }
     const entries=[...groups.values()];
@@ -1892,7 +2000,7 @@ export function dataTable<T>(spec:TableSpec<T>){
   function layoutNow(){
     // On a phone a wide table is hard to read: cards by default, unless the person picked a layout.
     const narrow=!spec.print&&!v.chosen&&!v.viewId&&v.layout==='table'&&narrowQuery.matches;
-    const layout=narrow?'cards':v.layout==='board'&&!facetCols.length||v.layout==='calendar'&&!spec.calendar||v.layout==='timeline'&&!spec.timeline||v.layout==='sheet'&&!(sheetLayout&&spec.collection)?'table':v.layout;
+    const layout=narrow?'cards':v.layout==='board'&&!facetCols.length||v.layout==='calendar'&&!spec.calendar||v.layout==='timeline'&&!spec.timeline||v.layout==='sheet'&&!spec.collection?'table':v.layout;
     return {layout,groupKey:layout==='board'?(v.group||facetCols[0]?.key||''):v.group};
   }
   let reported:string|null=null,reportedSearch:string|null=null,reportedSort:string|null=null;
@@ -1900,6 +2008,8 @@ export function dataTable<T>(spec:TableSpec<T>){
   // After a change the owning list reads its records again (afterChange) before the rows are drawn anew.
   const reload=async()=>{await spec.afterChange?.();if(root.isConnected)draw();};
   function draw(resetScroll=false){
+    // Taken first: a page called back below may draw the list itself.
+    const byView=viewChange;viewChange=false;
     if(account!==tableAccount)return;  // a delayed search from a signed-out table cannot write into another account
     const scroller=body.querySelector<HTMLElement>(':scope>.table-scroll');
     const left=scroller?.isConnected?scroller.scrollLeft:v.scroll?.left||0,top=scroller?.isConnected?scroller.scrollTop:v.scroll?.top||0;
@@ -1915,7 +2025,7 @@ export function dataTable<T>(spec:TableSpec<T>){
     // Older views may name a column that never supplied a usable sort value.
     if(v.sort&&!sortableCols.some(c=>c.key===v.sort![0]))v.sort=null;
     v.then_sort=v.sort?(v.then_sort||[]).filter(([k])=>k!==v.sort![0]&&sortableCols.some(c=>c.key===k)):[];
-    save(stateId,v);
+    keepView();
     // A paged list hears of its filters and of its condition tree as the server reads it (also when first drawn with one).
     const tree=v.conditions?serverTree(v.conditions,spec.columns) as Conditions|null:null;serverTrees.set(spec.id,tree);
     const f=JSON.stringify(v.filters),heard=f+JSON.stringify(tree);
@@ -1933,13 +2043,14 @@ export function dataTable<T>(spec:TableSpec<T>){
     const rows=matches(),per=size(),pages=Math.max(1,Math.ceil(rows.length/per));v.page=Math.min(v.page,pages-1);
     // A changed result set starts at the top. Selection, expansion, wrapping and data refresh keep the reader's place.
     const scope=JSON.stringify([spec.resultScope?.()??location.hash,q,f,v.as_of,v.sort,v.then_sort,v.page,layout,groupKey,v.then,v.preset||'']),keepTop=!resetScroll&&scope===v.scroll?.scope;
-    v.scroll={scope,left,top:keepTop?top:0};
+    listState.scroll=v.scroll={scope,left,top:keepTop?top:0};
     // shortcut: a calendar shows every matching row (no pages), so a group is never split across pages; page it when
     // one list's calendar outgrows a few hundred rows.
     const shown=layout==='calendar'||layout==='timeline'?rows:rows.slice(v.page*per,(v.page+1)*per);
     period.hidden=layout!=='timeline';if(layout==='timeline')paintPeriod();
+    const keep=byView&&layout==='table'&&!spec.decorate&&!!drawn?.tbody.isConnected;let inPlace=false;
     whole=wholeGroups(rows,groupKey,layout!=='board'&&v.then&&v.then!==groupKey?v.then:'');
-    bulk?.show(shown.filter(pickable).map(spec.rowId));
+    bulk?.show(shown.filter(pickable).map(spec.rowId),keep);
     menuSlot=!!spec.rowActions&&shown.some(r=>spec.rowActions!(r).length>0);
     // The count is out of what the page offers (after its own `where`); the source total keeps recovery controls visible.
     const total=spec.rows.length,offered=spec.where?base().length:total;
@@ -1965,7 +2076,7 @@ export function dataTable<T>(spec:TableSpec<T>){
     // "Show changed · N": the rows the last bulk change changed, one toggle away.
     const changed=recentlyChanged(spec.id),inList=changed?base().filter(r=>changed.has(spec.rowId(r))).length:0;if(!inList)onlyChanged=false;
     changedSlot.replaceChildren(...(inList?[(()=>{const b=el('button',{type:'button',class:'dt-tool'+(onlyChanged?' on':''),'aria-pressed':String(onlyChanged)},icon('check'),el('span',{class:'dt-tool-label'},`Show changed · ${inList}`));
-      b.addEventListener('click',()=>{onlyChanged=!onlyChanged;v.page=0;draw();});return b;})(),
+      b.addEventListener('click',()=>{onlyChanged=!onlyChanged;v.page=0;redraw();});return b;})(),
       // "Undo last change" stays with the list (and History has the batch) until the next change.
       ...(onlyChanged?[]:[iconButton('Stop marking changed rows','close',()=>{forgetChanged(spec.id);draw();},{class:'bare'})])]:[]));
     // "Undo last change" + History sit with the list's status in the page footer (design §3.1b) until the next change.
@@ -1975,6 +2086,8 @@ export function dataTable<T>(spec:TableSpec<T>){
       el('a',{href:'#system/audit',class:'link-button'},'History')]:[]));
     // Nothing matches: one message, with the way back (Show all) inside it.
     if(!rows.length&&spec.loading?.()){spec.onEmptyAction?.(false);body.replaceChildren(skeleton('lines'));pager.replaceChildren();drawn=null;if(root.isConnected)closeOrphanPopover();return;}
+    const failed=rows.length?null:presetOn()?.failed?.();
+    if(failed){spec.onEmptyAction?.(false);body.replaceChildren(failed);pager.replaceChildren();drawn=null;if(root.isConnected)closeOrphanPopover();return;}
     // A built-in view with its own words, shown as it is (no search or conditions): those words, and the unfiltered view.
     const shownView=!rows.length&&!searching&&!v.conditions?builtinOn():undefined;
     if(shownView?.empty){spec.onEmptyAction?.(false);const every=builtins().find(b=>b!==shownView&&!b.open&&dims().every(k=>!b.filters[k]?.length));
@@ -1991,7 +2104,7 @@ export function dataTable<T>(spec:TableSpec<T>){
         v.filters={};v.conditions=null;v.q='';v.search_options=undefined;v.viewId='';v.preset=pin?.label||'';v.page=0;
         if(v.as_of)setAsOf('');
         if(bar.search)bar.search.value='';
-        draw();
+        redraw();
       },'secondary small'):null;
       const action=none?clear:(spec.emptyAction?.()??null);
       spec.onEmptyAction?.(!none&&!!action);
@@ -2003,16 +2116,20 @@ export function dataTable<T>(spec:TableSpec<T>){
     const sig=JSON.stringify([scope,v.conditions,v.collapsed,v.hidden,v.wrap,v.order,v.widths,menuSlot,onlyChanged,recentlyChanged(spec.id)?.size||0,[...unlimited],own,shownCols().map(c=>c.key),v.preset||'']);  // a column that appears with a row (whenAny) redraws the head
     const appendable=layout==='table'&&!(groupKey&&(spec.groupLimit||v.then&&v.then!==groupKey))&&drawn?.sig===sig;
     if(layout!=='sheet')footStatus.textContent='';
-    if(!(appendable&&appendRows(shown,groupKey))){drawn=null;
+    if(!(appendable&&appendRows(shown,groupKey))){
+      if(layout!=='table')drawn=null;
       if(layout==='table'){
-        const {scroll,head}=tableOf(shown,groupKey);
-        body.replaceChildren(scroll);
+        const {scroll,head,kept}=tableOf(shown,groupKey,keep);inPlace=kept;
+        if(!kept)body.replaceChildren(scroll);
         // A second redraw can remove this table before the first frame sees it connected.
         watchEdge(scroll);trackWidths(head);drawn!.sig=sig;
       }
       else drawLayout();}
     function drawLayout(){
-    if(layout==='sheet')body.replaceChildren(sheetLayout!({collection:spec.collection!,table:spec.id,rows,rowId:spec.rowId as (r:unknown)=>string,refresh:()=>void reload(),
+    const sheet=layout==='sheet'?sheetCode.now():null;
+    if(layout==='sheet'&&!sheet){body.replaceChildren(skeleton('table','Loading the Sheet…'));
+      void sheetCode.load().then(()=>draw(),e=>{if(layoutNow().layout==='sheet')body.replaceChildren(readFailed('the Sheet',e,()=>draw()));});}
+    else if(sheet)body.replaceChildren(sheet.sheetLayout({collection:spec.collection!,table:spec.id,rows,rowId:spec.rowId as (r:unknown)=>string,refresh:()=>void reload(),
       // The view's columns as record fields, the grouped column first after the record, rows in their groups' order.
       columns:[...new Set([...(groupKey?[groupKey]:[]),...shownCols().map(c=>c.key)].map(k=>spec.columns.find(c=>c.key===k)?.field||k))],group:groupKey,sort:v.sort,
       onStatus:s=>{footStatus.textContent=s;},
@@ -2036,14 +2153,15 @@ export function dataTable<T>(spec:TableSpec<T>){
       status:`Page ${v.page+1} of ${pages}`,
       hasPrevious:v.page>0,
       hasNext:v.page<pages-1,
-      onPrevious:()=>{v.page--;draw();},
-      onNext:()=>{v.page++;draw();},
+      onPrevious:()=>{v.page--;redraw();},
+      onNext:()=>{v.page++;redraw();},
     });
     fitLater(root);
     if(root.isConnected)closeOrphanPopover();
     markOpen(body,false,spec.onOpen?m=>{const order=drawnOrder(),i=order.findIndex(x=>rowMark(spec.rowId(x.r))===m);return i<0?undefined:positionOf(order,i);}:undefined);
-    const next=body.querySelector<HTMLElement>(':scope>.table-scroll');if(next?.isConnected&&(left!==0||v.scroll.top!==0)){next.scrollLeft=left;next.scrollTop=v.scroll.top;v.scroll.left=next.scrollLeft;v.scroll.top=next.scrollTop;}
+    const next=body.querySelector<HTMLElement>(':scope>.table-scroll');if(next?.isConnected&&(v.scroll.top!==0||(inPlace?top:left)!==0)){next.scrollLeft=left;next.scrollTop=v.scroll.top;v.scroll.left=next.scrollLeft;v.scroll.top=next.scrollTop;}
     // Redrawn controls keep keyboard ownership; focusing must not undo the scroll position just restored.
+    if(focused?.isConnected&&document.activeElement===document.body)focused.focus({preventScroll:true});  // its row moved
     if(focused&&!focused.isConnected&&(focusKey||focusSelector)&&document.activeElement===document.body){
       const byKey=focusKey?root.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(focusKey)}"]`):null;
       const host=focusSelector?root.querySelectorAll<HTMLElement>(focusSelector)[focusAt]:undefined;
@@ -2160,8 +2278,10 @@ export function dataTable<T>(spec:TableSpec<T>){
     if(next.length)v.filters={...v.filters,[key]:[...next]};
     else{const f={...v.filters};delete f[key];v.filters=f;}
     v.page=0;
-    drawLive();
+    drawLive(false,true);  // a page's own call: its rows may have changed with it
   };
   const filters=():FilterState=>({filters:{...v.filters},conditions:v.conditions||null});
-  return {root,refresh:draw,refreshToolbar:bar.sync,fieldsChanged:()=>resultChanged?.(true),uses,selected:()=>bulk?[...bulk.selected]:[],parts,ids,position,setFilter,filters};
+  /** One row's cell saved from elsewhere on the row (its menu), exactly as an edit in the cell. */
+  const change=async(r:T,key:string,value:unknown)=>{const c=spec.columns.find(c=>c.key===key);if(c?.edit)await commit(c,[r],value,()=>{});};
+  return {root,change,refresh:draw,refreshToolbar:bar.sync,fieldsChanged:()=>resultChanged?.(true),uses,selected:()=>bulk?[...bulk.selected]:[],parts,ids,position,setFilter,filters};
 }

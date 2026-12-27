@@ -7,6 +7,7 @@ OVERFLOW_REPORT=<file>: write every finding there and do not fail (to survey a c
 OVERFLOW_SHOTS=<folder>: a screenshot of each state at each width (to look at a fix)."""
 from .browser_seed import seeded
 from .conftest import sqlite_harness
+import json
 import os
 import re
 from pathlib import Path
@@ -20,7 +21,7 @@ from apps.api.db import transaction
 from .conftest import grant_branding_editor
 from .governance_support import identity
 from .legend_guard import KEY_FITTED
-from .test_browser import browser, live_server, sign_in, navigate, new_context, open_app, fonts_ready  # noqa: F401
+from .test_browser import browser, expect_loaded, live_server, sign_in, navigate, new_context, open_app, fonts_ready, route_fetch  # noqa: F401
 
 from .test_browser import DRAFT_CHIP, draft_chip  # noqa: F401
 pytestmark = pytest.mark.browser
@@ -36,6 +37,8 @@ GUARD_SETTLED = (
     "  const reported = () => new Promise(r => { const own = new ResizeObserver(() => { own.disconnect(); r(); });\n"
     "    own.observe(document.documentElement); });\n"
     "  for (let n = 0; n < 2; n++) { await reported(); await frame(); }\n"
+    # The schedule's side panel slides in, and again when a width changes its place: measured where it comes to stand.
+    "  await Promise.allSettled([...document.querySelectorAll('.rk-panel')].flatMap(p => p.getAnimations()).map(a => a.finished));\n"
     "  const fitted = " + KEY_FITTED + ";\n"
     "  const refitDue = () => [...document.querySelectorAll('.view-legend')].some(k => k.clientWidth && !fitted(k)) ||\n"
     "    [...document.querySelectorAll('.planner-bar,.page-actions')].some(b => b.clientWidth && !b.dataset.fitted);\n"
@@ -264,6 +267,8 @@ CHECKING = (
 def wait_for_checks(page):
     """Wait until any active rota read or background check finishes and findings are drawn."""
     expect(page.locator(CHECKING)).to_have_count(0, timeout=20000)
+    # Insights draws its answers after the page counts as loaded: at the first width there were only placeholders to measure.
+    expect(page.locator('#main .fx-section[aria-busy=true]')).to_have_count(0, timeout=20000)
 
 
 def crawl(page, guard, address):
@@ -273,7 +278,7 @@ def crawl(page, guard, address):
     guard.check(address)
     open_first_row(page, guard, address)
     tabs = page.locator('#main [role=tablist]').first.get_by_role('tab')
-    sections = page.locator('#main nav.config-nav button')  # Configuration sections, Programmes' lists
+    sections = page.locator('#main nav.config-nav button')  # Configuration areas and sections, Programmes' lists
     for items in (tabs, sections):
         for k in range(1 if items is tabs else 0, items.count()):
             if k >= items.count():  # a tab drew a page with fewer of them
@@ -432,6 +437,110 @@ def test_a_docked_schedule_panel_never_pushes_the_page_sideways(browser, live_se
         no_sideways(page, '.rk-panel')
     finally:
         context.close()
+
+
+def test_an_answers_help_button_stands_beside_its_words(browser, adversarial_server):
+    """Insights leads with the answer and its "?": at phone widths and beside a panel the words wrap, the button keeps its
+    size on their line, and nothing lies over anything, whatever the answer is."""
+    def people(rows, *states, share=False):
+        return [{**rows[0], 'person_id': f'{rows[0]["person_id"][:-4]}{n:04}', 'status': state, 'expected': 4 + n * share} for n, state in enumerate(states)]
+    answers = {'Everyone is within the goal': (['within'] * 3, False), '1 person is within the goal': (['within'], False),
+               '45 of 45 outside the goal: 23 over, 22 under': (['above'] * 23 + ['below'] * 22, False),
+               '44 of 45 under the minimum': (['within'] + ['below'] * 44, True)}  # with a badge: how it is shared
+    now, used = {}, set()
+
+    def answered(route):
+        response = route_fetch(route)
+        body = response.json()
+        goal = next((g for g in body.get('goals') or [] if g.get('people') and not g.get('pairs')), None)
+        if goal is None:  # no rota to answer for yet: the page asks again for the one it finds
+            return route.fulfill(response=response, body=json.dumps(body))
+        states, share = answers[now['text']]
+        goal.update(people=people(goal['people'], *states, share=share), **({'aim': 'equal_share', 'share_by': 'available_days'} if share else {}))
+        body['goals'] = [goal]
+        used.add(now['text'])
+        route.fulfill(response=response, body=json.dumps(body))
+    origin, w, _ = adversarial_server
+    context, page = sign_in(browser, origin, 'coordinator', route='inbox')
+    try:
+        page.route('**/api/fairness/goals?**', answered)
+        for text in answers:
+            now['text'] = text
+            page.set_viewport_size({'width': 1440, 'height': 900})
+            page.evaluate("location.hash = 'inbox'")
+            expect_loaded(page, 'inbox')
+            page.reload()
+            expect_loaded(page, 'inbox')
+            # Nothing is published here: Insights is about the draft last open on the Schedule.
+            navigate(page, f'schedule/week?draft={w["id"]}')
+            wait_for_checks(page)
+            navigate(page, 'insights')
+            wait_for_checks(page)
+            row = page.locator('#main .fx-verdict-words')
+            expect(row).to_be_visible()
+            assert text in used, 'the page shows an answer of its own'
+            expect(row.locator('strong')).to_have_text(text)
+            expect(row.locator('.badge')).to_have_count(int(answers[text][1]))
+            for width in (320, 360, 390, 1024):
+                page.set_viewport_size({'width': width, 'height': 900})
+                found = [f for f in page.evaluate(GUARD_SETTLED, {'allow': list(ALLOW), 'focus': False}) if 'fx-' in f['where'] + f['detail']]
+                assert not found, (text, width, found)
+                words, button = row.locator('strong').bounding_box(), row.get_by_role('button', name='About this goal').bounding_box()
+                assert min(button['width'], button['height']) >= (44 if width < 721 else 24), (text, width, button)
+                assert button['x'] >= words['x'] + words['width'] and button['y'] < words['y'] + words['height'] and words['y'] < button['y'] + button['height'], (text, width, words, button)
+    finally:
+        context.close()
+
+
+# One word longer than its place: a name with nowhere to break is what pushes a column, a panel's head or a chip apart.
+ONE_WORD = WORD + 'departmentoutpatients'
+
+
+def test_a_name_of_one_long_word_stays_in_its_place(browser, live_server, h):
+    """The Day's row heads, the session panel's title and the Replace panel, with a clinic and a duty of one long word."""
+    from .test_browser_qa_planner import settled
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(update(m.Service).where(m.Service.id == h.seed['services'][0]).values(name=ONE_WORD))
+        db.execute(update(m.AssignmentType).where(m.AssignmentType.id == h.seed['type']).values(name=ONE_WORD))
+        db.execute(update(m.Person).where(m.Person.id == h.seed['people'][1]).values(display_name=ONE_WORD))
+    w = h.shift(h.workspace('One long word'), people=[h.seed['people'][0]])['workspace']
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[])['workspace']
+    w = h.lifecycle(w, 'validate')['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    guard, view = Guard(page, 'coordinator'), page.locator('#schedule-view')
+
+    def look(state):
+        page.mouse.move(160, 1)
+        for width in (1440, 1024):
+            page.set_viewport_size({'width': width, 'height': 900})
+            for f in page.evaluate(GUARD_SETTLED, {'allow': list(ALLOW), 'focus': True}):
+                guard.found.setdefault((state, f['kind'], f['where'], f['detail']), []).append(str(width))
+            if os.getenv('OVERFLOW_SHOTS'):
+                page.screenshot(path=os.path.join(os.environ['OVERFLOW_SHOTS'], f'one-word-{state}-{width}.png'))
+        page.set_viewport_size({'width': 1440, 'height': 900})
+    try:
+        navigate(page, f"schedule/day/2026-10-04?edit={w['id']}"); settled(page)
+        look('day')
+        navigate(page, f"schedule/week/2026-10-04?edit={w['id']}"); settled(page)
+        view.locator('.wk-cell[data-session]').first.click(position={'x': 4, 'y': 4})
+        panel = page.locator('.rk-panel')
+        title = panel.get_by_role('heading', level=2)
+        expect(title).to_contain_text(ONE_WORD)
+        assert title.evaluate('x => x.scrollWidth <= x.clientWidth + 1 && x.scrollHeight <= x.clientHeight + 1'), 'the title is cut'
+        expect(panel.get_by_role('button', name='Close panel (Esc)', exact=True)).to_be_visible()
+        look('session')
+        panel.get_by_role('button', name='Open session', exact=True).click()
+        expect(page.locator('.wk-panel')).to_contain_text(ONE_WORD)
+        look('session opened')
+        page.keyboard.press('Escape')
+        view.locator(draft_chip(h.seed['people'][0])).first.focus()
+        page.keyboard.press('Shift+F10')
+        page.get_by_role('menuitem', name=re.compile('^Replace')).click()
+        expect(page.locator('.wk-panel')).to_contain_text(ONE_WORD)
+        look('replace')
+    finally:
+        context.close()
+    assert not guard.lines(), '\n'.join(guard.lines())
 
 
 # X3 (live verify 235391b): a Fix list row's words were squeezed to 49 px, one word per line ("sessio n"), beside its two

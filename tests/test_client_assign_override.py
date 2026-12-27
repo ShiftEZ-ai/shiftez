@@ -308,6 +308,8 @@ globalThis.fetch=async(path,opts={})=>{
 const sessionStub={
   mode:'edit',sessionTarget:'session',valid:()=>true,problem:()=>'',canCheckReceipt:()=>false,
   pin:()=>{},requireReopen:m=>m||'reopen',conflict:()=>undefined,
+  // The rota does not move here.
+  hold:()=>{},asked:()=>{},moved:()=>{},behind:()=>false,twin:()=>'',waiting:()=>'',asking:()=>false,sessions:()=>['s1'],
 };
 let saveWithoutDone=null;
 const saveEdit=draftImpact(editForm,ctx,async()=>{

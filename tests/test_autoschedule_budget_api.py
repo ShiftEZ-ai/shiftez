@@ -16,17 +16,69 @@ from apps.api.main import create_app
 from apps.api.serialization import job_record, record
 from apps.api.snapshots import domain_snapshot
 from apps.api.workspace_baselines import verify_generation_snapshot
-from apps.worker.main import claim_job, prepare_deferred_generation, process_one
+from apps.worker.main import claim_job, claim_pending, prepare_deferred_generation, process_one
 from packages.contracts.schemas import AUTO_SCHEDULE_LIMITS, GENERATION_SEARCH_FINISHED_STAGES, ROLE_NAMES, GenerationOptions
 from .test_staff_wishes import department_settings
+from .unit_seed import PgTemplatePool, SqliteScenarioPool, _apply_cookies, _snapshot_cookies
+from fastapi.testclient import TestClient
+
+
+def _base_setup(h):
+    for role in ('coordinator', 'admin', 'approver', 'staff'):
+        h.client(role)
+
+
+@pytest.fixture(scope='module')
+def _budget_api_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(tmp_path_factory.mktemp('autoschedule-budget-api'), template_path, seed,
+                              base_setup=_base_setup)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture(scope='module')
+def _budget_api_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed, base_setup=_base_setup)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(request):
+    if getattr(request, 'param', 'sqlite') == 'postgresql':
+        with request.getfixturevalue('_budget_api_pg_pool').test_harness() as harness:
+            yield harness
+        return
+    yield request.getfixturevalue('_budget_api_sqlite_pool').prepare_test()
+
+
+def _ensure_cp_sat(h):
+    if h.settings.generation_engine == 'cp_sat':
+        return h
+    saved = {role: _snapshot_cookies(client) for role, client in h.clients.items()}
+    for client in list(h.clients.values()):
+        client.close()
+    h.clients.clear()
+    h.app.state.engine.dispose()
+    h.settings = replace(h.settings, generation_engine='cp_sat')
+    h.app = create_app(h.settings)
+    for role, saved_cookies in saved.items():
+        client = TestClient(h.app, base_url=h.settings.public_origin)
+        client.headers['origin'] = h.settings.public_origin
+        _apply_cookies(client, saved_cookies)
+        h.clients[role] = client
+    return h
 
 
 @pytest.fixture
 def budget_h(h):
-    h.app.state.engine.dispose()
-    h.settings = replace(h.settings, generation_engine='cp_sat')
-    h.app = create_app(h.settings)
-    return h
+    return _ensure_cp_sat(h)
 
 
 def start(h, options=None, workspace=None):
@@ -586,8 +638,7 @@ def test_worker_refuses_frozen_run_from_before_strict_lead_counts(budget_h, monk
     elif attempt == 'queued':
         assert not process_one(engine, settings=h.settings, scheduler=rejected)
     else:
-        with transaction(engine, write=True) as db:
-            assert claim_job(db, kinds={'generation'}) is None
+        assert claim_pending(engine, kinds={'generation'}) is None
     with transaction(engine) as db:
         row = db.get(m.Job, job['id'])
         assert (row.status, row.error_code) == ('failed', 'STALE_SCHEDULER')

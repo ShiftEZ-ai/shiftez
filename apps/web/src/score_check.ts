@@ -4,15 +4,17 @@
  *  the same rules. Every server call goes through scoreCheckApi.ts. */
 import {brand} from './brand.js';
 import {LEVEL_WORDS} from './issue_marker.js';
-import {mustWords} from './fix_list.js';
+import {mustWords} from './fix_facts.js';
 import {el,badge,icon,button,iconButton,withIcon,note,notify,empty,plural,popover,menuItem,field,footerStatus,tabs,showDialog,table,
   formatDay,announce,departmentToday,type Child,type Choice} from './dom.js';
 import {dateValue,lastIncludedDate} from './date_picker.js';
-import {ApiError} from './api.js';
+import {ApiError,notReadable,sessionChanged} from './api.js';
+import {alive,readFailed} from './dom.js';  // a failed read's words (DL-045)
 import {columnSizing} from './table_menu.js';
 import {openPicker} from './picker.js';
 import {renderPager} from './table_view.js';
 import * as api from './scoreCheckApi.js';
+import {saidWithRestore} from './rota_lifecycle.js';
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 
 export type Step='upload'|'check'|'compare';
@@ -57,7 +59,7 @@ export function periodChoices(s:Pick<api.ImportSource,'period_start'|'period_end
   return out;
 }
 /** The page's name (its heading, the Schedule's action and command): the product named by its short name. */
-export const scoreCheckTitle=()=>`Compare your rota with ${brand().short_name}`;
+const {scoreCheckTitle}=api;
 /** A side in words: the department's own rota and Rota's, never their draft names. */
 export const sideName=(s:Pick<api.BenchmarkSide,'origin'|'name'>)=>s.origin==='import'?'Your rota':s.origin==='auto'?brand().short_name:s.name;
 /** The answer first, without overclaiming: a winner only when both scores are known, they differ, and the higher one
@@ -141,13 +143,17 @@ async function uploadPage(target:HTMLElement,h:ScoreCheckHooks){
   const reading=()=>!!imp?.sources.some(s=>s.status==='reading');
   // While files are read, the import is read again every 2 s and only what changed is patched (update), so focus,
   // an open picker and the screen reader's place survive.
-  const poll=()=>{window.clearTimeout(timer);if(!reading()||!imp)return;
-    timer=window.setTimeout(async()=>{if(!col.isConnected)return;const next=await api.readImport(imp!.id).catch(()=>null);
-      if(next&&col.isConnected){imp=next;update();}else poll();},2000);};
+  // An answer that did not come is said once and asked for again; a refusal (403, 404) ends it.
+  let unread:HTMLElement|null=null;
+  const poll=()=>{window.clearTimeout(timer);if(!reading()||!imp)return;timer=window.setTimeout(ask,2000);};
+  const ask=async()=>{window.clearTimeout(timer);if(!alive(col))return;
+    try{const next=await api.readImport(imp!.id);if(!alive(col))return;unread?.remove();unread=null;imp=next;update();}
+    catch(e){if(!alive(col)||sessionChanged(e))return;if(notReadable(e)){col.replaceChildren(readFailed('this rota',e));return;}
+      if(!unread||!col.contains(unread))col.prepend(unread=readFailed('your files',e,()=>void ask(),'your files','They are asked for again by themselves.'));poll();}};
   const edit=(s:api.ImportSource,patch:{group?:string;period_start?:string;period_end?:string})=>act(async()=>{imp=await api.updateSource(imp!,s.id,patch);update();announce('Saved.');},reload);
   const status=(s:api.ImportSource):HTMLElement=>s.status==='ready'?el('span',{class:'bm-ready'},icon('check'),'Ready')
     :s.status==='needs_check'?badge(plural(s.unclear_cells,'cell')+' to check','warn','',{icon:'alert'})
-    :s.status==='failed'?badge('Not readable','err','',{icon:'alert',tip:s.error||''})
+    :s.status==='failed'?el('span',{class:'bm-failed'},badge('Not readable','err','',{icon:'alert'}),el('small',{class:'muted'},s.error==='SCORE_READING_INTERRUPTED'?'Interrupted. Remove it and add it again.':'Check the file, then remove it and add it again.'))
     :el('span',{class:'bm-reading',role:'status'},el('span',{class:'bm-progress','aria-hidden':'true'},el('i',{})),'Reading');
   /** What was understood about a file, as inline edits. The buttons stay the same elements for the file's life (a poll
    *  only relabels them, fillSaid), so an open Group or Month picker keeps its anchor while the file is read. */
@@ -237,7 +243,7 @@ async function checkPage(target:HTMLElement,h:ScoreCheckHooks){
   const effectiveFrom=()=>imp.sources.map(s=>s.period_start).filter((d):d is string=>!!d).sort()[0]?.slice(0,10)||departmentToday();
   const col=el('div',{class:'bm-col'});target.append(col);
   const reload=async()=>{[c,imp]=await Promise.all([api.readCheck(id),api.readImport(id)]);draw();};
-  const save=button('Save as draft',async()=>{const r=await api.saveDraft(c);h.setLeave(null);notify('Saved as a draft of the period.');h.go('compare',{draft:r.workspace_id});},'primary',{'aria-describedby':'bm-alarms'});
+  const save=button('Save as draft',async()=>{const r=await api.saveDraft(c).catch(e=>{if(!saidWithRestore(e))throw e;return null;});if(!r)return;h.setLeave(null);notify('Saved as a draft of the period.');h.go('compare',{draft:r.workspace_id});},'primary',{'aria-describedby':'bm-alarms'});
   const decide=async(item:api.CheckItem,decision:api.ImportDecisionInput|null)=>{c=await api.decide(c,item.id,decision);draw();
     announce(decision?`${item.as_written}: ${c.items.find(x=>x.id===item.id)?.decision?.label||'decided'}.`:`${item.as_written}: undone.`);};
   // From a button (which reports its own errors) and from a picker (act: errors said, Reload on a conflict).
@@ -389,7 +395,7 @@ async function comparePage(target:HTMLElement,h:ScoreCheckHooks){
   const primary=el('span',{class:'bm-primary'});
   const drawPrimary=()=>{const side=b.sides[chosen];if(!h.canEdit||!side){primary.replaceChildren();return;}
     primary.replaceChildren(side.blocking>0?withIcon(button(`Resolve ${mustWords(side.blocking)}`,()=>h.openIssues(side.workspace_id),'primary'),'alert')
-      :withIcon(button('Submit for review…',()=>h.submit(side.workspace_id),'primary'),'send'));};
+      :withIcon(button('Submit for review…',()=>h.submit(side.workspace_id),'primary',{'data-rota-step':''}),'send'));};
   if(!ours){
     target.prepend(head(h,'compare','',...(h.canEdit?[withIcon(button('Auto-schedule now',()=>h.autoSchedule(draftId),'primary'),'sparkle')]:[])));
     col.append(title('Your rota is ready to compare',`${period}. ${plural(b.sessions,'session')}.`),

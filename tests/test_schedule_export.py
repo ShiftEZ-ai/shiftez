@@ -2,6 +2,7 @@
 from collections import Counter
 import copy
 import csv
+import re
 from datetime import date, datetime, timedelta, timezone
 from io import BytesIO, StringIO
 from urllib.parse import unquote
@@ -11,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi.testclient import TestClient
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -19,6 +20,7 @@ from packages.contracts import schemas as s
 from packages.domain import schedule_export as files
 from packages.domain.input_manifest import FORMAT
 from packages.domain.validation import ENGINE_VERSION, check_contracts
+from . import once_a_minute
 from .clock_support import freeze_clock
 from .conftest import TEST_PASSWORD
 from .governance_support import add_department_people, identity
@@ -53,6 +55,11 @@ def csv_rows(response):
     return list(csv.DictReader(StringIO(response.content.decode("utf-8-sig"), newline="")))
 
 
+def coverage_of(row):
+    """Its head says when the check is not current. None: a file without the column."""
+    return next((value for name, value in row.items() if name.startswith("Coverage")), None)
+
+
 def workbook_rows(content):
     # Follow the actual OPC relationships and require all strings to be inline, including hostile labels.
     with ZipFile(BytesIO(content)) as workbook:
@@ -65,8 +72,11 @@ def workbook_rows(content):
         assert declared >= {"/" + book_path}
         sheets = ET.fromstring(workbook.read(book_path)).findall(".//{*}sheet")
         links = ET.fromstring(workbook.read("xl/_rels/workbook.xml.rels"))
-        assert all(link.attrib["Type"].endswith("/worksheet") and "TargetMode" not in link.attrib for link in links)
+        assert all(link.attrib["Type"].endswith(("/worksheet", "/styles")) and "TargetMode" not in link.attrib for link in links)
         paths = {link.attrib["Id"]: "xl/" + link.attrib["Target"] for link in links}
+        styled = "xl/styles.xml" in workbook.namelist()
+        assert (["xl/styles.xml"] if styled else []) == [p for p in paths.values() if p.endswith("styles.xml")]
+        formats = [f.attrib["formatCode"].replace("\\", "") for f in ET.fromstring(workbook.read("xl/styles.xml")).findall(".//{*}numFmt")] if styled else []
         assert set(workbook.namelist()) == {"[Content_Types].xml", "_rels/.rels", book_path,
                                               "xl/_rels/workbook.xml.rels", *paths.values()}
         result = {}
@@ -83,11 +93,20 @@ def workbook_rows(content):
                     if cell.attrib.get("t") == "inlineStr":
                         values.append(cell.find("{*}is/{*}t").text or "")
                     else:
-                        assert set(cell.attrib) == {"r"}
-                        values.append(cell.find("{*}v").text)
+                        assert set(cell.attrib) <= {"r", "s"}
+                        value = cell.find("{*}v").text
+                        if style := int(cell.attrib.get("s", 0)):  # a date or a local time, as its format shows it
+                            at = datetime(1899, 12, 30) + timedelta(seconds=round(float(value) * 86400))
+                            value = at.strftime(formats[style - 1].replace("yyyy", "%Y").replace("hh:mm", "%H:%M").replace("mm", "%m").replace("dd", "%d"))
+                        values.append(value)
                 rows.append(values)
             result[sheet.attrib["name"]] = [dict(zip(rows[0], cells)) for cells in rows[1:]]
         return result
+
+
+def as_in_workbook(rows):
+    """CSV rows as the workbook shows them: the same values, each instant by the department's clock without its offset."""
+    return [{k: v[:16].replace("T", " ") if k in files.TIME_COLUMNS else v for k, v in row.items()} for row in rows]
 
 
 def events(h):
@@ -147,8 +166,9 @@ def test_workbook_and_grouped_csv_share_one_scoped_presence_projection(h):
     assert "Synthetic-peer-name" not in filename
     assert "x-example" not in reply.headers
     workbook = workbook_rows(reply.content)
-    assert list(workbook) == ["By day", "By person", "By service"]
-    day = workbook["By day"]
+    assert list(workbook) == ["Schedule"]
+    day = workbook["Schedule"]
+    assert list(day[0])[0] == "Date" and list(day[0])[-1] == "Session ID"
     assert Counter(row["Session ID"] for row in day) == Counter({
         multi: 3, earlier_service["shift_id"]: 1, open_shift["shift_id"]: 1, closed["shift_id"]: 1,
     })
@@ -158,7 +178,7 @@ def test_workbook_and_grouped_csv_share_one_scoped_presence_projection(h):
     zone = ZoneInfo(h.get("coordinator", "/api/me")["organisation"]["timezone"])
 
     def local(instant):
-        return datetime.fromisoformat(instant).astimezone(zone).isoformat()
+        return datetime.fromisoformat(instant).astimezone(zone).strftime("%Y-%m-%d %H:%M")
 
     assert [(row["Presence start"], row["Presence end"], row["Presence interval"]) for row in split] == [
         (local(start), local("2026-10-04T09:00:00+03:00"), "1"),
@@ -166,15 +186,16 @@ def test_workbook_and_grouped_csv_share_one_scoped_presence_projection(h):
     ]
     assert [(row["Reserved start"], row["Reserved end"]) for row in split] == [(local(start), local(end))] * 2
     assert all(row["Person"] == "" for row in day[-2:])
-    assert [row["Coverage"] for row in day if row["Status"] == "Cancelled"] == [""]
-    assert workbook["By service"][0]["Session ID"] == earlier_service["shift_id"]
-    assert workbook["By person"][0]["Person"] == hostile
+    assert [coverage_of(row) for row in day if row["Status"] == "Cancelled"] == [""]
     assert "Synthetic private" not in repr(workbook)
 
-    for grouping, sheet in zip(("day", "person", "service"), workbook):
-        reply = download(h, "coordinator", source, grouping=grouping)
-        expected = [{**row, "Person": "'" + hostile} if row["Person"] == hostile else row for row in workbook[sheet]]
-        assert csv_rows(reply) == expected
+    expected = [{**row, "Person": "'" + hostile} if row["Person"] == hostile else row for row in day]
+    in_order = {}
+    for grouping in ("day", "person", "service"):  # the same rows in each order; the sheet has them by day
+        in_order[grouping] = as_in_workbook(csv_rows(download(h, "coordinator", source, grouping=grouping)))
+        assert sorted(map(str, in_order[grouping])) == sorted(map(str, in_order["day"]))
+    assert in_order["day"] == expected
+    assert in_order["service"][0]["Session ID"] == earlier_service["shift_id"] and in_order["person"][0]["Person"] == "'" + hostile
     assert [event.detail["row_count"] for event in events(h)] == [6] * 4
     assert all(event.target_id == workspace["id"] for event in events(h))
     assert "Synthetic private" not in repr([event.detail for event in events(h)])
@@ -269,7 +290,7 @@ def test_published_coverage_exports_a_mandatory_gap_label(h, publication, monkey
         validation = copy.deepcopy(db.get(m.Publication, source["id"]).validation)
     target = next(row for row in validation["coverage"] if row["shift_id"] == both)
     validation["coverage"] = [
-        {**row, "status": "gap"} if row["shift_id"] == both else row
+        {**row, "status": "gap", "required": 3, "available_eligible": 2, "places_open": 1} if row["shift_id"] == both else row
         for row in validation["coverage"]
     ]
     validation["findings"] = [*validation["findings"], {
@@ -277,8 +298,7 @@ def test_published_coverage_exports_a_mandatory_gap_label(h, publication, monkey
         "start": target["start"], "end": target["end"],
     }]
     from apps.api.services import schedule_export
-    monkeypatch.setattr(schedule_export, "_published_validation",
-                        lambda publication, shifts, stored: files.coverage_index(validation))
+    monkeypatch.setattr(schedule_export, "_live_validation", lambda *_: (files.coverage_index(validation), ""))
     rows = csv_rows(download(h, "coordinator", source))
     assert {row["Coverage"] for row in rows if row["Session ID"] == both} == {"Mandatory headcount gap"}
     assert {row["Coverage"] for row in rows if row["Session ID"] == other} == {"Covered"}
@@ -297,7 +317,7 @@ def test_draft_coverage_requires_a_current_complete_check(h):
         original = copy.deepcopy(db.get(m.Workspace, checked["id"]).validation)
     h.policy({"kind": "min_rest", "hours": 11})
     stale = csv_rows(download(h, "coordinator", source))
-    assert {item["Coverage"] for item in stale} == {"Unknown"}
+    assert {coverage_of(item) for item in stale} == {"Unknown"} and "Coverage" not in stale[0]
     with transaction(h.app.state.engine) as db:
         assert db.get(m.Workspace, checked["id"]).validation == original
     for mutation in (
@@ -308,7 +328,7 @@ def test_draft_coverage_requires_a_current_complete_check(h):
     ):
         with transaction(h.app.state.engine, write=True) as db:
             db.get(m.Workspace, checked["id"]).validation = mutation(copy.deepcopy(original))
-        assert {item["Coverage"] for item in csv_rows(download(h, "coordinator", source))} == {"Unknown"}
+        assert {coverage_of(item) for item in csv_rows(download(h, "coordinator", source))} == {"Unknown"}
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Workspace, checked["id"]).validation = original
 
@@ -321,13 +341,13 @@ def test_current_checked_export_has_batched_database_reads(h):
     def observe(conn, cursor, sql, bindings, context, executemany):
         statements.append(sql)
 
-    event.listen(h.app.state.engine, "before_cursor_execute", observe)
+    once_a_minute.listen(h.app.state.engine, observe)
     try:
         response = download(h, "coordinator", draft_source(checked), format="xlsx", grouping=None)
     finally:
-        event.remove(h.app.state.engine, "before_cursor_execute", observe)
+        once_a_minute.remove(h.app.state.engine, observe)
     assert len(statements) < 80, f"One current-check download made {len(statements)} SQL statements"
-    assert [len(rows) for rows in workbook_rows(response.content).values()] == [1] * 3
+    assert [len(rows) for rows in workbook_rows(response.content).values()] == [1]
 
 
 def test_coverage_does_not_hide_a_gap_from_an_unrelated_error(h, publication):
@@ -347,12 +367,12 @@ def test_coverage_does_not_hide_a_gap_from_an_unrelated_error(h, publication):
          "start": "2026-10-04T12:00:00+00:00", "end": "2026-10-04T16:00:00+00:00"},
     ]
     shift = {"id": shift_id, "start": "2026-10-04T08:00:00+00:00", "end": "2026-10-04T16:00:00+00:00"}
-    assert files._coverage_value(shift, validation) == "Unknown"
+    assert files._coverage_value(shift, validation) == "Must fix"
     validation["findings"] = []
     assert files._coverage_value(shift, validation) == "Unknown"
 
 
-def test_coverage_never_claims_covered_with_an_unresolved_global_error():
+def test_an_error_that_names_no_session_leaves_each_session_as_the_list_shows_it():
     receipt = {
         "fingerprint": "f",
         "input_manifest": {"format": FORMAT, "token": "f",
@@ -366,7 +386,7 @@ def test_coverage_never_claims_covered_with_an_unresolved_global_error():
                       "end": "2026-01-01T09:00:00Z", "status": "covered"}],
     }
     shift = {"id": "shift", "start": "2026-01-01T08:00:00Z", "end": "2026-01-01T09:00:00Z"}
-    assert files._coverage_value(shift, receipt) == "Unknown"
+    assert files._coverage_value(shift, receipt) == "Covered"
     malformed = {**receipt, "findings": ["not a finding"]}
     assert files._coverage_value(shift, malformed) == "Unknown"
     malformed_nested = {**receipt, "findings": [{
@@ -435,7 +455,7 @@ def test_incomplete_or_malformed_coverage_intervals_export_unknown(h):
         db.get(m.Workspace, checked["id"]).validation = truncated
     try:
         rows = csv_rows(download(h, "coordinator", source))
-        assert {row["Coverage"] for row in rows} == {"Unknown"}
+        assert {coverage_of(row) for row in rows} == {"Unknown"}
     finally:
         with transaction(h.app.state.engine, write=True) as db:
             db.get(m.Workspace, checked["id"]).validation = original
@@ -499,7 +519,7 @@ def test_malformed_findings_and_stored_checks_fail_closed(h):
             with transaction(h.app.state.engine, write=True) as db:
                 db.execute(update(m.Workspace).where(m.Workspace.id == checked["id"]).values(validation=mutated))
             rows = csv_rows(download(h, "coordinator", source))
-            assert {row["Coverage"] for row in rows} == {"Unknown"}
+            assert {coverage_of(row) for row in rows} == {"Unknown"}
     finally:
         with transaction(h.app.state.engine, write=True) as db:
             db.execute(update(m.Workspace).where(m.Workspace.id == checked["id"]).values(validation=original))
@@ -580,7 +600,7 @@ def test_csrf_rate_limit_and_serialization_failure_leave_no_audit(h, monkeypatch
     assert client.post(s.SCHEDULE_EXPORT_PATH, json=value, headers={"x-csrf-token": ""}).status_code == 403
     assert client.post(s.SCHEDULE_EXPORT_PATH + "?include_colleagues=true", json=value).status_code == 422
 
-    def fail(*args):
+    def fail(*args, **kwargs):
         raise ValueError("Synthetic serialization failure")
 
     with monkeypatch.context() as patch:
@@ -637,11 +657,112 @@ def test_month_export_has_batched_database_reads(h):
     def observe(conn, cursor, sql, bindings, context, executemany):
         statements.append(sql)
 
-    event.listen(engine, "before_cursor_execute", observe)
+    once_a_minute.listen(engine, observe)
     try:
         response = download(h, "coordinator", draft_source(workspace), format="xlsx", grouping=None)
     finally:
-        event.remove(engine, "before_cursor_execute", observe)
+        once_a_minute.remove(engine, observe)
     assert len(statements) < 80, f"One rota download made {len(statements)} SQL statements"
     assert len(response.content) < 1_000_000
-    assert [len(rows) for rows in workbook_rows(response.content).values()] == [2000] * 3
+    assert [len(rows) for rows in workbook_rows(response.content).values()] == [2000]
+
+
+def test_the_workbook_shows_dates_by_the_departments_clock_and_stays_one_table():
+    """A night across two dates in a zone ahead of UTC, and one across a clock change: what a planner reads on the wall."""
+    def night(start, end):
+        return {"id": "s", "start": start, "end": end, "type_snapshot": {"name": "Night", "definition": {}}, "location_id": "l",
+                "service_ids": [], "participants": [{"id": "a", "person_id": "p", "start": start, "end": end}]}
+    for zone, start, end, shown in (("Asia/Riyadh", "2026-12-21T17:00:00Z", "2026-12-22T05:00:00Z", ("2026-12-21", "2026-12-21 20:00", "2026-12-22 08:00")),
+                                    ("Europe/Oslo", "2026-10-24T18:00:00Z", "2026-10-25T07:00:00Z", ("2026-10-24", "2026-10-24 20:00", "2026-10-25 08:00"))):
+        rows = list(files.presence_rows([night(start, end)], {"p": "=Synthetic"}, {"l": "Room"}, {}, zone))
+        content = files.schedule_xlsx(rows)
+        [row] = workbook_rows(content)["Schedule"]
+        assert (row["Date"], row["Session start"], row["Session end"]) == shown and row["Person"] == "=Synthetic"
+        with ZipFile(BytesIO(content)) as book:
+            sheet = ET.fromstring(book.read("xl/worksheets/sheet1.xml"))
+        assert [part.tag.split("}")[1] for part in sheet] == ["sheetViews", "cols", "sheetData", "autoFilter"]  # the order Excel requires
+        assert sheet.find("{*}autoFilter").attrib["ref"] == "A1:U2" and sheet.find(".//{*}pane").attrib["state"] == "frozen"
+    assert workbook_rows(files.schedule_xlsx([])) == {"Schedule": []}
+
+
+def _stored(content, column):
+    """The numbers written in a column of the first sheet, as they are in the file."""
+    with ZipFile(BytesIO(content)) as book:
+        sheet = ET.fromstring(book.read("xl/worksheets/sheet1.xml"))
+    return [cell.find("{*}v").text for cell in sheet.findall(".//{*}c") if re.fullmatch(column + r"(?!1$)\d+", cell.attrib["r"])]
+
+
+def test_every_minute_is_stored_as_itself_and_never_a_moment_before():
+    """A program that shows a time cuts off what is under the minute, so 07:59:59.7 reads 07:59. Each minute of a day, and of both
+    nights the clocks change, is stored to less than a thousandth of a second."""
+    zone = ZoneInfo("Europe/Oslo")
+    for night in ("2026-12-21", "2026-03-29", "2026-10-25"):
+        begins = datetime.fromisoformat(night).replace(tzinfo=zone).astimezone(timezone.utc)
+        instants = [begins + timedelta(minutes=n) for n in range(1440)]
+        shifts = [{"id": f"s{n:04}", "start": at.isoformat(), "end": (at + timedelta(hours=8)).isoformat(), "type_snapshot": {"name": "Duty", "definition": {}},
+                   "location_id": "l", "service_ids": [], "participants": []} for n, at in enumerate(instants)]
+        stored = _stored(files.schedule_xlsx(list(files.presence_rows(shifts, {}, {"l": "Room"}, {}, "Europe/Oslo"))), "F")
+        wall = [at.astimezone(zone).replace(tzinfo=None) for at in instants]
+        assert len(stored) == 1440 and len({(w.hour, w.minute) for w in wall}) == {"2026-03-29": 1380}.get(night, 1440 if night == "2026-12-21" else 1380)
+        for text, at in zip(stored, wall):
+            stored_at = float(text) * 86400
+            whole = (at - datetime(1899, 12, 30)).total_seconds()
+            assert abs(stored_at - whole) < .001 and int(stored_at + .0005) // 60 == whole // 60, (text, at)
+
+
+def test_findings_in_the_workbook_have_the_departments_clock_too():
+    finding = {"code": "MAX_DUTIES", "severity": "warning", "message": "Synthetic", "start": "2026-10-25T00:30:00Z", "end": "2026-10-25T07:00:00+00:00", "finding_key": "k"}
+    dated = {**finding, "start": "2026-10-04", "end": ""}
+    rows = workbook_rows(files.schedule_xlsx([], findings=[finding, dated], timezone="Europe/Oslo"))["Findings"]
+    assert [(r["Start"], r["End"]) for r in rows] == [("2026-10-25 02:30", "2026-10-25 08:00"), ("2026-10-04", "")]
+
+
+def test_what_a_filter_leaves_out_never_moves_a_table_a_program_reads():
+    """Excel says it on a sheet of its own: the schedule's sheet is the same, byte for byte, and the app's own score check reads it
+    as before."""
+    from apps.api.services import score_check_parser
+    at = datetime(2026, 10, 4, 8, tzinfo=timezone.utc)
+    shift = {"id": "s", "start": at.isoformat(), "end": (at + timedelta(hours=4)).isoformat(), "type_snapshot": {"name": "Early", "definition": {}}, "location_id": "l", "service_ids": [],
+             "participants": [{"id": "a", "person_id": "p", "start": at.isoformat(), "end": (at + timedelta(hours=4)).isoformat()}]}
+    rows = list(files.presence_rows([shift], {"p": "Alex"}, {"l": "Room"}, {}, "UTC"))
+    whole = files.schedule_xlsx(rows, findings=[])
+    for line in ("Clinic A · 2 of 5 sessions", "=1+1 · 2 of 5 sessions", "＝1+1", "<b> & \"x\""):
+        content = files.schedule_xlsx(rows, findings=[], filtered=line)
+        with ZipFile(BytesIO(content)) as book, ZipFile(BytesIO(whole)) as plain:
+            assert book.read("xl/worksheets/sheet1.xml") == plain.read("xl/worksheets/sheet1.xml")
+            said = ET.fromstring(book.read("xl/worksheets/sheet2.xml"))
+            names = [sheet.attrib["name"] for sheet in ET.fromstring(book.read("xl/workbook.xml")).findall(".//{*}sheet")]
+        assert names == ["Schedule", "Filtered", "Findings"] and not said.findall(".//{*}f")
+        assert ["".join(cell.itertext()) for cell in said.findall(".//{*}c")] == ["Filtered", line]
+        read, before = (score_check_parser.prepare_score_check_file(data, "rota.xlsx") for data in (content, whole))
+        assert read.sheets["Schedule"] == before.sheets["Schedule"]
+    assert files.schedule_xlsx(rows, filtered="") == files.schedule_xlsx(rows)
+
+
+def test_a_download_of_a_filtered_view_says_so_in_its_name_and_its_data_keeps_its_columns(h, publication):
+    source, _, _, other = publication
+    line = "Synthetic clinic\r\n · 1 of 2 sessions"
+    named = lambda response: re.search(r"filename\*=UTF-8''(\S+)", response.headers["content-disposition"])[1]
+    filtered, whole = download(h, "coordinator", source, shift_ids=[other], filtered=line), download(h, "coordinator", source, shift_ids=[other])
+    assert filtered.content == whole.content
+    assert named(filtered) == named(whole).replace(".csv", "-filtered.csv") and "clinic" not in named(filtered)
+    book = download(h, "coordinator", source, format="xlsx", grouping=None, shift_ids=[other], filtered=line)
+    assert named(book).endswith("-filtered.xlsx") and workbook_rows(book.content)["Filtered"] == [{"Filtered": "Synthetic clinic · 1 of 2 sessions"}]
+    assert "Filtered" not in workbook_rows(download(h, "coordinator", source, format="xlsx", grouping=None).content)
+    download(h, "coordinator", source, filtered="x" * (s.SCHEDULE_EXPORT_FILTERED_MAX + 1), status=422)
+    assert events(h) and not any("Synthetic clinic" in str(event.detail) for event in events(h))  # a name in a filter stays out of the audit
+
+
+def test_a_filtered_file_of_an_old_check_says_both(h):
+    """What is left out never hides that nothing is known of the cover: the one is on its own sheet, the other in the table."""
+    draft = h.shift(h.workspace("Synthetic checked draft"), people=[h.seed["people"][0]])["workspace"]
+    draft = h.shift(draft, "2026-10-05T08:00:00+02:00", "2026-10-05T12:00:00+02:00", people=[h.seed["people"][0]])["workspace"]
+    checked = h.lifecycle(draft, "validate")["workspace"]
+    kept = h.detail(checked)["shifts"][0]["id"]
+    book = lambda: workbook_rows(download(h, "coordinator", draft_source(checked), format="xlsx", grouping=None, shift_ids=[kept], filtered="Clinic A · 1 of 2 sessions").content)
+    now = book()
+    h.policy({"kind": "min_rest", "hours": 11})  # the check no longer holds
+    old = book()
+    assert [{coverage_of(row) for row in file["Schedule"]} for file in (now, old)] == [{"Covered"}, {"Unknown"}]
+    assert "Coverage" in now["Schedule"][0] and "Coverage (not checked since the last change)" in old["Schedule"][0]
+    assert now["Filtered"] == old["Filtered"] == [{"Filtered": "Clinic A · 1 of 2 sessions"}]

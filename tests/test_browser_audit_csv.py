@@ -59,6 +59,7 @@ def test_audit_export_csv_matches_actor_action_dates_and_permitted_history(brows
                 for event in h.get(role, '/api/audit?' + query + '&offset=' + str(offset))['events']]
     assert {event['correlation_id'] for event in expected} == refs
     assert len(expected) == 105 and all(event['actor_id'] == actor for event in expected)
+    department = h.get(role, '/api/me')['department']['name']
     context, page = sign_in(browser, live_server, role, viewport={'width': width, 'height': 900})
     page.emulate_media(color_scheme=scheme)
     try:
@@ -74,7 +75,7 @@ def test_audit_export_csv_matches_actor_action_dates_and_permitted_history(brows
             pop.get_by_label('To date', exact=True).fill('2026-10-04')
             pop.get_by_label('To date', exact=True).blur()
         page.keyboard.press('Escape')
-        expect(page.get_by_role('button', name='Filter (4 active)', exact=True)).to_be_visible()
+        expect(page.get_by_role('button', name='Filter, 4 active', exact=True)).to_be_visible()
         expect(page.locator('.app-footer .footer-status')).to_have_text('1–100 changes')
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
         # The tooltip describes the export without changing its accessible name.
@@ -90,7 +91,7 @@ def test_audit_export_csv_matches_actor_action_dates_and_permitted_history(brows
         text = Path(downloaded.path()).read_text(encoding='utf-8-sig')
         parsed = list(csv.DictReader(io.StringIO(text)))
         assert len(parsed) == 105  # the export includes the five matching records beyond the visible page
-        assert list(parsed[0]) == ['time', 'person', 'action', 'what_changed', 'reason', 'self_approved', 'reference']
+        assert list(parsed[0]) == ['time', 'person', 'action', 'what_changed', 'reason', 'self_approved', 'reference', 'values', 'department']
         wanted = []
         for event in expected:
             at = datetime.fromisoformat(event['created_at'].replace('Z', '+00:00'))
@@ -100,7 +101,7 @@ def test_audit_export_csv_matches_actor_action_dates_and_permitted_history(brows
                            # SW3-D-22 (BE-23): the CSV says what changed in the on-screen sentence, not a raw id.
                            'action': event['action'], 'what_changed': event['summary'],
                            'reason': "'" + reason if reason.startswith('=') else reason,
-                           'self_approved': 'no', 'reference': event['correlation_id']})
+                           'self_approved': 'no', 'reference': event['correlation_id'], 'values': '', 'department': department})
         assert parsed == wanted
         assert not any('g10-excluded-' in value for row in parsed for value in row.values())
         expect(button).to_be_focused()

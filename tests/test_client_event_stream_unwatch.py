@@ -153,7 +153,8 @@ const watchPanelJob = id => {{
 }};
 const setBadge = () => {{}};
 let tabPushEnabled = false;
-const resuming = () => false;
+let signingInAgain = false;
+const resuming = () => signingInAgain;
 
 {listen_block}
 {timer_block}
@@ -303,7 +304,7 @@ dispatched.length = 0;
 sRecovered.emit('pulse', new MessageEvent('pulse', {
   data: JSON.stringify({ activity: 13, input_revision: 2, changes: null }),
 }));
-const resumedRedrawOwed = redrawOwed;
+const resumedBack = streamBack;
 const resumedDispatches = dispatched.map(d => [d.type, d.detail]);
 
 // 3. Deferred pulse replay is preserved across job unwatch and runs on the 10 s tick.
@@ -321,22 +322,30 @@ await Promise.resolve();
 const afterExpiredOpened = opened.length;
 const afterExpiredJobs = jobParams(opened.at(-1));
 
+// 5. The server could not be asked whether the session still holds: nobody is told that it ended.
+const ended = [];
+window.addEventListener('session-expired', () => ended.push(1));
+renewResult = null;
+opened.at(-1).emit('expired', new MessageEvent('expired', { data: '{}' }));
+for (let i = 0; i < 5; i++) await Promise.resolve();
+
 console.log(JSON.stringify({
   lostEventDispatches, lostEventPulses,
-  closedAfterError, recoveredJobs, resumedRedrawOwed, resumedDispatches,
+  closedAfterError, recoveredJobs, resumedBack, resumedDispatches,
   openedBeforeTick, replayedActivity: replayedEntry?.pulse?.activity ?? null,
-  afterExpiredOpened, afterExpiredJobs, maxActive,
+  afterExpiredOpened, afterExpiredJobs, maxActive, endedWhenUnknown: ended.length,
 }));
 """)
     assert got['lostEventDispatches'] == [['jobs-changed', None], ['catalogue-changed', None]]
     assert got['lostEventPulses'] == 1
     assert got['closedAfterError'] is True
     assert got['recoveredJobs'] == []
-    assert got['resumedRedrawOwed'] is True
+    assert got['resumedBack'] is True  # onPulse then says whether a redraw is owed (test_client_app_fragments.py)
     assert got['resumedDispatches'] == [['jobs-changed', None], ['catalogue-changed', None]]
     assert got['replayedActivity'] == 14
     assert got['afterExpiredOpened'] == got['openedBeforeTick'] + 1
     assert got['afterExpiredJobs'] == []
+    assert got['endedWhenUnknown'] == 0
     assert got['maxActive'] == 1
 
 
@@ -380,3 +389,58 @@ console.log(JSON.stringify({
     assert (got['atQuiet1'], got['atQuiet2']) == (2, 3)
     assert got['countAfterReopen'] == got['countBeforeReopen'] + 1
     assert got['maxActive'] == 1
+
+
+def test_only_a_healthy_stream_hands_its_cursor_to_the_next(client_modules):
+    """Issue 4482: a stream replaced to follow a new job goes on from the last pulse that arrived here. Any other new one
+    (a drop, a sign-in, a server that gives no cursor) starts without one, so its first pulse names nothing."""
+    got = _run_stream_harness(client_modules, r"""
+const since = [], note = () => since.push(new URL(opened.at(-1).url, 'http://localhost').searchParams.get('since'));
+const hear = (cursor, changes = null) => opened.at(-1).emit('pulse', new MessageEvent('pulse', {
+  data: JSON.stringify({ activity: 11, input_revision: 1, changes, ...(cursor ? { cursor } : {}) }) }));
+listen(); note();
+watchJob('no-pulse-yet'); note();
+hear('first');
+const kept = opened.at(-1);
+watchJob('job-1'); note();
+kept.emit('pulse', new MessageEvent('pulse', { data: JSON.stringify({ activity: 12, changes: [], cursor: 'late' }) }));  // the stream left
+watchJob('job-2'); note();  // before the last one's first pulse: still from where the page is
+hear('second', []);
+watchJob('job-3'); note();
+hear('');
+watchJob('job-4'); note();
+hear('third');
+opened.at(-1).emit('error', new MessageEvent('error', { data: '{}' }));
+now += 60_000; runDueTimers(); note();
+hear('fourth');
+opened.at(-1).readyState = MockEventSource.CONNECTING; opened.at(-1).emit('error');  // the browser connects it again by itself
+watchJob('job-5'); note();
+hear('fifth');
+window.dispatchEvent(new CustomEvent('session-expired'));
+listen(); note();
+hear('covered');
+signingInAgain = true; listen(); const waiting = stream === null;  // while the page asks to sign in again none opens
+signingInAgain = false; listen(); note();
+// After a drop the first pulse still redraws what a failed refresh left, whatever it names.
+refreshFailed = true; streamBack = false;
+opened.at(-1).emit('error');
+hear('sixth', []);
+const back = streamBack;
+// A followed check may have started unsaid: every wait reads its status at a stream's first pulse, beside the job that
+// one names (a closed panel hears only its own run's name); later only the one named.
+const told = changes => {
+  dispatched.length = 0;hear('next', changes);
+  return dispatched.filter(d => d.type === 'jobs-changed').map(d => d.detail);
+};
+const end = id => [{ scope: 'jobs', id }];
+listen();
+const waits = [told([]), told([]), told(end('job-5'))];
+listen(); waits.push(told(end('job-5')));
+listen(); waits.push(told(watchedJobs().map(id => end(id)[0])));
+listen(); waits.push(told(null));
+console.log(JSON.stringify({ since, waiting, waits, back, resumed: pulses.at(-1).streamResumed, last: streamLost }));
+""")
+    assert got['since'] == [None, None, 'first', 'first', 'second', None, None, None, None, None] and got['waiting'] is True
+    assert got['back'] is True and got['last'] is False
+    assert got['waits'][:4] == [[None], [], [['job-5']], [['job-5'], None]]
+    assert [len(detail) for detail in got['waits'][4]] == [6] and got['waits'][5] == [None]

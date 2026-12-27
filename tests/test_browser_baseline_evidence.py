@@ -131,12 +131,14 @@ def test_undo_of_use_all_defaults_reads_the_restored_baseline(browser, live_serv
         ask.get_by_label("Reason").fill("Follow the department again (test)")
         ask.get_by_role("button", name="Use all defaults", exact=True).click()
         expect(page.locator("#toast-tray .toast").filter(has_text="This rota uses the department’s values.")).to_be_visible()
+        # The message comes before the page has read the new baseline: opened sooner, the panel would read twice.
+        expect(configuration.locator(".cfg-empty")).to_contain_text("Everything matches the department.")
         planner_tool(page, TITLE)
         panel = page.get_by_role("region", name=TITLE, exact=True)
         panel.get_by_label("Source", exact=True).select_option("duties")
         expect(panel.locator(f'tr[data-dependency-row="{category["id"]}"]')).to_be_visible()
         before = len(reads)
-        with page.expect_response(READS):
+        with page.expect_request(READS):
             page.get_by_role("button", name=re.compile("^Undo last edit")).click()
         expect(panel.locator(f'tr[data-dependency-row="{category["id"]}"]')).to_be_visible()
         assert reads[before:] == [("duties", "", "0")], reads
@@ -154,5 +156,25 @@ def test_a_baseline_from_before_rows_were_recorded_says_so(browser, live_server,
         expect(panel.get_by_label("Source", exact=True)).to_be_hidden()
         expect(panel.get_by_role("table")).to_have_count(0)
         expect(panel).not_to_contain_text("0 rows")
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize("state, line", [
+    ("damaged", "The record of this baseline’s rows is damaged and cannot be read"),
+    ("a_state_of_a_later_version", "The rows of this baseline cannot be shown here."),
+])
+def test_a_baseline_without_readable_rows_is_not_called_an_old_one(browser, live_server, h, state, line):
+    draft = h.workspace("Synthetic damaged rows")
+    context, page = sign_in(browser, live_server, "coordinator", viewport=DESKTOP)
+    try:
+        page.route(READS, lambda route: route.fulfill(json={
+            "items": [], "total": 0, "limit": 100, "offset": 0, "has_more": False, "manifest": None,
+            "manifest_state": state}))
+        panel = open_evidence(page, draft)
+        expect(panel).to_contain_text(line)
+        expect(panel).not_to_contain_text("saved before rows were recorded")
+        expect(panel).not_to_contain_text("0 rows")
+        expect(panel.get_by_role("table")).to_have_count(0)
     finally:
         context.close()

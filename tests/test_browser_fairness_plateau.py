@@ -28,11 +28,11 @@ def test_admin_sets_how_long_fairness_keeps_improving(browser, live_server, h, w
     try:
         open_config(page, 'Auto-schedule & scoring')
         pane = page.locator('.config-pane')
-        pane.get_by_role('tab', name='Timing', exact=True).click()
+        pane.get_by_role('tab', name='Fine tuning', exact=True).click()
         fair = pane.get_by_label(LABEL, exact=True)
         expect(fair).to_have_value('15 s')
-        expect(pane.get_by_role('button', name=f'About {LABEL}', exact=True)).to_have_attribute(
-            'data-tip', 'While fair shares still improve, the search goes on until this long passes without progress. 0 uses the whole search time.')
+        expect(fair).to_have_accessible_description(
+            'While fair shares still improve, the search goes on until this long passes without progress. 0 uses the whole search time.')
         fair.fill('40 s')
         shot(page, 'fairness-plateau-option', width, theme)
         pane.get_by_role('button', name='Save defaults', exact=True).click()
@@ -42,7 +42,7 @@ def test_admin_sets_how_long_fairness_keeps_improving(browser, live_server, h, w
         expect(page.get_by_role('button', name='Undo', exact=True)).to_be_visible()
         assert h.get('admin', '/api/me')['department']['generation_defaults']['fairness_plateau_seconds'] == 40
         open_config(page, 'Auto-schedule & scoring')
-        pane.get_by_role('tab', name='Timing', exact=True).click()
+        pane.get_by_role('tab', name='Fine tuning', exact=True).click()
         expect(pane.get_by_label(LABEL, exact=True)).to_have_value('40 s')
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
     finally:

@@ -33,10 +33,12 @@ def test_every_stop_option_has_a_title_and_help():
 
 
 def test_the_cost_of_continuing_past_a_conflict_is_written_once_in_the_contract():
-    # app.ts says the help after its first sentence beside the choice (CONFLICT_COST) and never types it again.
+    # The client says the help after its first sentence beside the choice (CONFLICT_COST) and never types it again.
     from pathlib import Path
     first, cost = GenerationOptions.model_fields['on_conflict'].description.split('. ', 1)
     assert cost == 'Every broken rule is a must-fix and blocks publishing until fixed.' and '.' not in first
-    app = (Path(__file__).resolve().parents[1] / 'apps/web/src/app.ts').read_text(encoding='utf-8')
-    assert cost not in app
-    assert "CONFLICT_COST=GENERATION_STOP_FIELDS.on_conflict.help.replace(" in app and app.count('CONFLICT_COST') == 3
+    app, shared, settings = ((Path(__file__).resolve().parents[1] / 'apps/web/src' / name).read_text(encoding='utf-8')
+                             for name in ('app.ts', 'generation_options.ts', 'autoschedule_settings.ts'))
+    assert not any(cost in source for source in (app, shared, settings))
+    assert "CONFLICT_COST=GENERATION_STOP_FIELDS.on_conflict.help.replace(" in shared
+    assert app.count('CONFLICT_COST') == 3 and settings.count('CONFLICT_COST') == 2  # imported, then said beside each choice

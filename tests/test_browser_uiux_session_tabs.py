@@ -98,7 +98,7 @@ def test_session_tabs_steps_preference_short_form_fallback_saves_exact_values(br
         # Calculate and explicitly save the actual short form, with no helper that could press a hidden calculator.
         calculate=form.get_by_role('button',name='Calculate draft impact',exact=True)
         expect(calculate).to_be_visible();calculate.click()
-        expect(form.get_by_text('Not saved yet: review what this changes',exact=False)).to_be_visible(timeout=20000)
+        expect(form.get_by_text('Not saved yet.',exact=False)).to_be_visible(timeout=20000)
         save=form.get_by_role('button',name='Save draft session',exact=True)
         expect(save).to_be_visible();expect(save).to_be_enabled();save.click()
         expect(form).not_to_be_visible(timeout=20000)

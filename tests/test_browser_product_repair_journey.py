@@ -182,7 +182,7 @@ def test_cancel_edit_guard_preserves_form_and_hidden_roster_then_edit_stales_his
         editor.get_by_label('Session end', exact=True).fill('2026-10-04T13:00')
         roster = editor.get_by_label('Participant', exact=True)
         expect(roster).to_have_value(h.seed['people'][0])
-        expect(editor.get_by_text('Not saved yet: review what this changes', exact=False)).to_be_visible()
+        expect(editor.get_by_text('Not saved yet.', exact=False)).to_be_visible()
         # The roster step may be off-screen; save/cancel must keep its native picker values as well as visible fields.
         values = editor.locator('form').evaluate("f=>[...f.elements].filter(e=>e.matches('input,select,textarea')).map(e=>[e.id,e.value,e.checked])")
         page.on('request', lambda r: commands.append(r.post_data_json) if r.url.endswith('/api/commands') else None)
@@ -357,7 +357,7 @@ def test_edit_guard_review_returns_to_its_own_draft_without_writing(browser, liv
         page.locator('.wk-panel').get_by_role('button', name='Edit session', exact=True).click()
         editor = page.get_by_role('region', name='Edit session and participants', exact=True)
         editor.get_by_label('Session end', exact=True).fill('2026-10-04T13:00')
-        expect(editor.get_by_text('Not saved yet: review what this changes', exact=False)).to_be_visible()
+        expect(editor.get_by_text('Not saved yet.', exact=False)).to_be_visible()
         page.on('request', lambda r: commands.append(r.post_data_json) if r.url.endswith('/api/commands') else None)
         form_submit(editor).click()
         guard = page.get_by_role('dialog', name='Edit the draft now?', exact=True)
@@ -557,7 +557,7 @@ def test_setup_hours_need_every_service_and_recurring_stays_optional(browser, li
         expect(hours).not_to_have_class(re.compile(r'\bdone\b'))
         expect(hours).to_contain_text(f'{len(missing)} services without opening hours')
         recurring = page.locator('.setup-step').filter(has=page.get_by_text('Recurring sessions', exact=True))
-        expect(recurring).to_contain_text('Optional')
+        expect(page.get_by_role('list', name='Optional', exact=True).filter(has=recurring)).to_have_count(1)
         expect(page.locator('.setup-health')).not_to_contain_text('Cannot be scheduled yet')
     finally:
         context.close()

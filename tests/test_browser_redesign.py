@@ -4,7 +4,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 from .governance_support import developer
-from .test_browser import browser, live_server, sign_in, navigate, open_scheduling, pick_view, show_names, open_session, planner_filter, toolbar, close_popover, open_config, open_rota, view_settings, no_opening_hours, wait_run_created  # noqa: F401
+from .test_browser import config_section, browser, live_server, sign_in, navigate, open_scheduling, pick_view, show_names, open_session, planner_filter, toolbar, close_popover, open_config, open_rota, view_settings, no_opening_hours, wait_run_created, year_day  # noqa: F401
 from .rules_support import rule_row
 
 pytestmark = pytest.mark.browser
@@ -253,6 +253,7 @@ def test_fill_panel_lists_people_not_available_in_view(browser, live_server, h):
         context.close()
 
 
+@pytest.mark.both_looks
 def test_rota_calendar_setup_guide_and_publish_summary(browser, live_server, h):
     no_opening_hours(h)
     w = rota(h)
@@ -260,12 +261,12 @@ def test_rota_calendar_setup_guide_and_publish_summary(browser, live_server, h):
     try:
         # The Year view (the old rota calendar): each day says what needs attention; its panel opens the week.
         navigate(page, "schedule/year/2026-10-05")
-        cell = page.locator('.sd-yday[aria-label^="5 Oct 2026:"]')
-        expect(cell).to_have_attribute("aria-label", re.compile(r"Redesign rota, draft, 1 session, 1 open place"))
+        cell = year_day(page, '2026-10-05')
+        expect(cell).to_have_attribute("aria-label", re.compile(r"Redesign rota, draft, 1 session, 1 open place|, draft, 1 to fix$"))
         cell.click()
-        panel = page.locator(".sd-panel")
+        panel = page.locator(".sd-panel,.dock-panel")
         expect(panel).to_contain_text("1 open place")
-        panel.get_by_role("button", name="Open in Week").click()
+        panel.get_by_role("button", name=re.compile("^(Open in Week|Open the week)$")).click()
         expect(page.locator("#schedule-view")).to_have_attribute("aria-label", "Week view")
         expect(page).to_have_url(re.compile(r"#schedule/week/2026-10-05"))
         # Must-fix causes (A5): Submit for review… says so, cannot submit, and points straight at them.
@@ -289,7 +290,7 @@ def test_rota_calendar_setup_guide_and_publish_summary(browser, live_server, h):
         expect(page.get_by_role("img", name=re.compile(r"of \d+ required steps complete"))).to_be_visible()
         page.get_by_role("button", name="Set opening hours").click()
         expect(page.locator("#main")).to_have_attribute("data-loaded-view", "configuration")
-        expect(page.get_by_role("navigation", name="Configuration sections").get_by_role("button", name="Opening hours", exact=True)).to_have_attribute("aria-current", "page")
+        expect(config_section(page, "Opening hours")).to_have_attribute("aria-current", "page")
     finally:
         context.close()
 
@@ -394,7 +395,7 @@ def test_session_editor_tabs_suggest_staff_history_and_live_impact(browser, live
         open_session(page, shift["type_snapshot"]["name"])
         page.get_by_role("button", name="Edit session", exact=True).click()
         sheet = page.get_by_role("region", name="Edit session and participants")
-        expect(sheet.get_by_text("Not saved yet: review what this changes", exact=False)).to_be_visible(timeout=20000)  # live, no button press
+        expect(sheet.get_by_text("Not saved yet.", exact=False)).to_be_visible(timeout=20000)  # live, no button press
         sheet.get_by_role("tab", name="History").click()
         expect(sheet.get_by_text("Session created", exact=True).first).to_be_visible()
         sheet.get_by_role("tab", name="Checks").click()
@@ -416,7 +417,7 @@ def test_department_display_defaults_apply_until_someone_picks_their_own(browser
     context, page = sign_in(browser, live_server, "admin")
     try:
         navigate(page, "configuration")
-        page.get_by_role("button", name="Names & codes").click()
+        config_section(page, 'Names & codes').click()
         bar = page.get_by_role("region", name="Unsaved changes")
         save = bar.get_by_role("button", name="Save defaults", exact=True)
         expect(bar).to_be_hidden()  # the one save control appears once something changes

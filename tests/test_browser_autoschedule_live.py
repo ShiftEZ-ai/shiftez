@@ -12,6 +12,8 @@ from playwright.sync_api import expect
 
 from apps.worker.main import process_one
 from packages.domain.time import now as clock_now
+from packages.web_assets import WEB
+from scripts.preload_web import module_names
 from .test_autoschedule_animation import save
 from .test_browser import browser, close_popover, live_server, open_config, open_rota, pick_view, route_fetch, sign_in, navigate, view_settings, wait_held  # noqa: F401
 from .test_browser_cp_sat import cp_server  # noqa: F401
@@ -119,6 +121,8 @@ def start_run(browser, origin, h, sessions, view='People', **options):
     # A run going opens the panel; closed, the grid and the footer carry the run.
     auto = page.get_by_role('button', name='Auto-schedule', exact=True)
     expect(auto).to_have_attribute('aria-expanded', 'true')
+    if options.get('has_touch'):  # a tap within a second of the panel opening by itself was meant to open it (app.ts pressAuto)
+        page.clock.run_for(1000)
     auto.click()
     expect(page.locator('#auto-panel')).to_be_hidden()
     return context, page, stream, w, ids
@@ -142,7 +146,7 @@ def test_a_run_plays_on_the_people_grid_from_the_solvers_events(browser, cp_serv
         expect(strip.locator(STEP)).to_have_text('2/5 Preparing')
         expect(strip.locator('.asl-left')).to_have_text('0 s used')  # time used as people read it, never a guessed end (A4)
         expect(strip.get_by_role('status')).to_have_text('Step 2 of 5: Preparing')
-        assert any(u.endswith('/autoschedule_live.js') for u in stream.loaded)  # loaded for the run
+        assert any(re.search(r'/autoschedule_live-[0-9A-Z]{8}\.js$', u) for u in stream.loaded)  # loaded for the run
         expect(page.locator('#schedule-view .people-grid')).to_have_attribute('aria-busy', 'true')
         open_row = page.locator('#schedule-view .pg-open-row')
         expect(open_row.locator('.pg-cell[data-day="2026-10-05"] .pg-open')).to_have_text('+1')
@@ -517,7 +521,8 @@ def test_the_live_view_is_not_loaded_without_a_run(browser, live_server, h):
         page.reload()
         open_rota(page, w['id'])
         expect(page.locator('#schedule-view .pg-chip, #schedule-view .pchip').first).to_be_visible()
-        assert urls and not [u for u in urls if re.search(r'/autoschedule_(live|motion)\.js$', u)]
+        live = [name for name in module_names(WEB, later=True) if name.startswith('autoschedule_live-')]
+        assert live and urls and not [u for u in urls if u.rsplit('/', 1)[-1] in live]
         expect(page.locator('.asl-strip')).to_have_count(0)
     finally:
         context.close()
@@ -564,8 +569,9 @@ def test_admin_sets_the_animation_with_preview_validation_guard_and_save(browser
         dialog.get_by_label('Reason', exact=True).fill('Show the auto-schedule as flights')
         dialog.get_by_role('button', name='Save defaults', exact=True).click()
         expect(bar).to_be_hidden()
-        saved = h.get('admin', '/api/me')['department']['autoschedule_animation']
-        assert saved['mode'] == 'fly' and saved['max_updates_per_second'] == 5
+        if scheme == 'light':
+            saved = h.get('admin', '/api/me')['department']['autoschedule_animation']
+            assert saved['mode'] == 'fly' and saved['max_updates_per_second'] == 5
         page.reload()
         open_config(page, 'Auto-schedule & scoring')
         pane.get_by_role('tab', name='Animation', exact=True).click()
@@ -577,7 +583,8 @@ def test_admin_sets_the_animation_with_preview_validation_guard_and_save(browser
         dialog.get_by_label('Reason', exact=True).fill('Try rolling changes')
         dialog.get_by_role('button', name='Save defaults', exact=True).click()
         expect(bar).to_be_hidden()
-        assert h.get('admin', '/api/me')['department']['autoschedule_animation']['mode'] == 'roll'
+        if scheme == 'light':
+            assert h.get('admin', '/api/me')['department']['autoschedule_animation']['mode'] == 'roll'
         page.locator('.toast').get_by_role('button', name='Undo', exact=True).click()
         expect(page.get_by_text('Undone', exact=False).first).to_be_visible()
         assert h.get('admin', '/api/me')['department']['autoschedule_animation']['mode'] == 'fly'

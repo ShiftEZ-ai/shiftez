@@ -67,28 +67,26 @@ def _(h, method, path):
 def _(h, method, path):
     from apps.api import oidc
     body = {'expected_revision': 0, 'confirmed': True, 'reason': REASON, 'remember_me_days': 45}
-    admin = h.client(s.INSTALLATION_ADMIN_ROLE)
-    saved = admin.put('/api/admin/auth-config', json=body)
+    saved = h.client('operator').put('/api/admin/auth-config', json=body)
     assert saved.status_code == 200, saved.text
     body['expected_revision'] = saved.json()['revision']
     if method == 'PUT':
-        return Send(s.INSTALLATION_ADMIN_ROLE, {**body, 'remember_me_days': 60})
+        return Send('operator', {**body, 'remember_me_days': 60})
     if path.endswith('test-connection'):
         with transaction(h.app.state.engine, write=True) as db:
             row = db.get(m.AuthConfiguration, 'environment')
             row.data = {**row.data, 'mode': 'both', 'institutional_enabled': True, 'issuer': 'https://idp.test',
                         'client_id': 'synthetic-client', 'allowed_hosts': ['idp.test']}
-        return Send(s.INSTALLATION_ADMIN_ROLE, {'expected_revision': body['expected_revision']}, patches=(
+        return Send('operator', {'expected_revision': body['expected_revision']}, patches=(
             (oidc, 'document', lambda settings: {'jwks_uri': 'https://idp.test/jwks'}),
             (oidc, 'signing_keys', lambda settings, uri: {'keys': [{'kid': 'synthetic', 'kty': 'RSA'}]})))
-    return Send(s.INSTALLATION_ADMIN_ROLE, {key: body[key] for key in ('expected_revision', 'confirmed', 'reason')})
+    return Send('operator', {key: body[key] for key in ('expected_revision', 'confirmed', 'reason')})
 
 
 @route('POST /api/admin/branding/images')
 def _(h, method, path):
     from .test_branding_configuration import raster
-    h.client(s.INSTALLATION_ADMIN_ROLE)
-    return Send(s.INSTALLATION_ADMIN_ROLE, options={'content': raster(), 'headers': {'content-type': 'image/png'}})
+    return Send('operator', options={'content': raster(), 'headers': {'content-type': 'image/png'}})
 
 
 @route('PUT /api/organisation/feature-flags/{flag_key}')
@@ -100,6 +98,56 @@ def _(h, method, path):
             db.add(m.RoleBinding(identity_id=h.seed['identities'][name], department_id=department,
                                  role=s.INSTALLATION_ADMIN_ROLE, starts_on=date(2020, 1, 1)))
     return Send('admin', {'enabled': True, 'note': 'Synthetic pilot'}, path={'flag_key': 'pilot_planner'})
+
+
+@route('PUT /api/releases/{version}')
+def _(h, method, path):
+    return Send('operator', {'expected_revision': None, 'title': 'Synthetic release', 'summary': 'Synthetic notes', 'items': [],
+                             'published': True}, path={'version': '0.0.1'})
+
+
+@route('PUT /api/feature-rollouts/{flag_key}')
+def _(h, method, path):
+    return Send('operator', {'expected_revision': None, 'name': 'Synthetic feature', 'stage': 'gradual', 'percent': 10},
+                path={'flag_key': 'synthetic_feature'})
+
+
+@route('DELETE /api/feature-rollouts/{flag_key}')
+def _(h, method, path):
+    with transaction(h.app.state.engine, write=True) as db:
+        row = m.FeatureRollout(flag_key='synthetic_feature', name='Synthetic feature')
+        db.add(row)
+        db.flush()
+        rollout_id = row.id
+    return Send('operator', None, path={'flag_key': 'synthetic_feature'}, params={'rollout_id': rollout_id, 'expected_revision': 1})
+
+
+@route('POST /api/platform/organisations')
+def _(h, method, path):
+    from .test_platform_organisations import value
+    with_accounts(h)
+    return Send('operator', value())
+
+
+@route('POST /api/platform/organisations/{organisation_id}/pause', 'POST /api/platform/organisations/{organisation_id}/reactivate',
+       'POST /api/platform/organisations/{organisation_id}/invitation')
+def _(h, method, path):
+    from .test_platform_organisations import post, value
+    with_accounts(h)
+    made = value()
+    post(h, body=made)
+    if path.endswith('reactivate'):
+        post(h, f"/{made['id']}/pause")
+    return Send('operator', {'reason': REASON}, path={'organisation_id': made['id']})
+
+
+@route('POST /api/platform/organisations/{organisation_id}/payments')
+def _(h, method, path):
+    from .test_billing_invoices import payment, set_up
+    from .test_billing_plans import choose, save_plan
+    set_up(h)
+    choose(h, save_plan(h))
+    return Send('operator', payment(h, 57500), path={'organisation_id': h.seed['organisation_id']})
 
 
 @route('PUT /api/system/monitor-integration')

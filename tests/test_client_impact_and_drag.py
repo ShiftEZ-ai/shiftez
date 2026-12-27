@@ -69,8 +69,8 @@ def test_a_draft_edit_saves_on_one_press_without_running_the_preview():
     # Nothing refuses before the command is sent: a throw is allowed only in the reply's own handling (a server refusal
     # already said in the panel, e.g. Save without, ends silently so the form adds no second copy).
     assert 'throw new Error(' not in save[:save.index('await command(')]
-    assert 'stillRefused(now)' in save
-    assert re.search(r"seen=!running&&started===epoch&&!!fingerprint&&now===captured", save)
+    assert 'stillRefused(same(value))' in save
+    assert re.search(r"seen=!running&&started===epoch&&!!fingerprint&&same\(value\)===captured", save)
     assert 'seen?fingerprint:undefined' in save
     for gone in ('press Save again', 'exact current values', 'before saving', 'before you save'):
         assert gone not in text, gone

@@ -1,5 +1,5 @@
 """Real Chromium browser tests for read-only agent access (issue 1818):
-- Department settings Agents tab (operator vs admin) + Session settings agent idle/max days
+- AI & agents switch (operator vs admin) + Session settings agent idle/max days
 - Desktop Configuration > Department > Connected agents collection & armed revocation
 - Person Access > Connected agents on desktop (1440 light/dark) and phone (390)
 - Standalone OAuth consent screen on desktop (1440 light/dark) and phone (390) + refusals
@@ -25,7 +25,7 @@ from packages.contracts.agent_access import AGENT_PATH, EMPLOYEE_READ
 from .conftest import TEST_PASSWORD
 from .governance_support import developer
 from .test_agent_oauth import agent as probe_agent
-from .test_browser import (  # noqa: F401
+from .test_browser import (save_settings,   # noqa: F401
     PAGE_LOAD_MS,
     browser,
     expect_loaded,
@@ -168,7 +168,7 @@ def _signed_in_blank(browser, origin, role, viewport, theme):
 
 
 def test_department_agents_admin_disabled_and_session_limits(browser, agent_ready, live_server):
-    """Non-operator admin sees Agents tab switch disabled with capability reason, Connected agents hidden in nav,
+    """Non-operator admin sees the Agent access switch disabled with capability reason, Connected agents hidden in nav,
     and session limits display/save agent idle & max days."""
     ctx_admin, page = sign_in(
         browser,
@@ -176,30 +176,32 @@ def test_department_agents_admin_disabled_and_session_limits(browser, agent_read
         "admin",
         {"width": 1440, "height": 900},
         color_scheme="light",
-        route="configuration/department",
+        route="configuration/ai-and-agents",
     )
     try:
         expect(page.locator('.config-nav [data-section="connected_agents"]')).to_have_count(0)
-        page.get_by_role("tab", name="Agents", exact=True).click()
         toggle = page.get_by_role("checkbox", name="Agent access")
         expect(toggle).to_be_disabled()
         expect(toggle).not_to_be_checked()
-        expect(page.locator(".settings-form")).to_contain_text("Only Developers turn on agent access.")
+        expect(page.locator(".settings-rows")).to_contain_text("Only Developers turn on agent access.")
 
-        sessions_panel = page.locator("section.panel").filter(has=page.get_by_role("heading", name="Sign-in sessions", exact=True))
-        expect(sessions_panel).to_contain_text("Agents connect again after 14 days unused, and after 90 days at the latest.")
-        sessions_panel.get_by_role("button", name="Edit session settings").click()
-        dlg = page.locator("dialog[open]")
-        dlg.get_by_label("Agent connection ends after unused (days)", exact=True).fill("21")
-        dlg.get_by_label("Longest agent connection (days)", exact=True).fill("95")
-        dlg.get_by_role("button", name="Save", exact=True).click()
-        expect(sessions_panel).to_contain_text("Agents connect again after 21 days unused, and after 95 days at the latest.")
+        navigate(page, "configuration/sign-in-sessions")
+        unused = page.get_by_label("Agent connection ends after unused", exact=True)
+        longest = page.get_by_label("Longest agent connection", exact=True)
+        expect(unused).to_have_value("14")
+        expect(longest).to_have_value("90")
+        unused.fill("21")
+        longest.fill("95")
+        save_settings(page, "Agents reconnect every season")
+        page.reload()
+        expect(unused).to_have_value("21")
+        expect(longest).to_have_value("95")
     finally:
         ctx_admin.close()
 
 
 def test_department_agents_operator_enables_with_undo(browser, agent_ready, live_server):
-    """Operator enables Agent access via Department settings > Agents tab + reason dialog + Undo toast."""
+    """Operator enables Agent access via AI & agents + reason dialog + Undo toast."""
     h = agent_ready
     operator_role = developer(h)
     ctx_op, page_op = sign_in(
@@ -208,10 +210,9 @@ def test_department_agents_operator_enables_with_undo(browser, agent_ready, live
         operator_role,
         {"width": 1440, "height": 900},
         color_scheme="light",
-        route="configuration/department",
+        route="configuration/ai-and-agents",
     )
     try:
-        page_op.get_by_role("tab", name="Agents", exact=True).click()
         toggle = page_op.get_by_role("checkbox", name="Agent access")
         expect(toggle).to_be_enabled()
         toggle.check()
@@ -235,7 +236,7 @@ def test_admin_connected_agents_and_revocation(browser, agent_ready, live_server
 
     ctx_dark, page_dark = _sign_in_themed(browser, live_server, "admin", {"width": 1440, "height": 900}, "dark")
     try:
-        navigate(page_dark, "configuration/department")
+        navigate(page_dark, "configuration/sign-in-sessions")
         nav_item = page_dark.locator('.config-nav [data-section="connected_agents"]')
         expect(nav_item).to_be_visible()
         nav_item.click()

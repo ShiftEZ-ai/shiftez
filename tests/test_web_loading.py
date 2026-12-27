@@ -80,33 +80,36 @@ def test_static_start_up_wait_keeps_the_shared_timing():
     assert 'Taking longer than usual' not in loading + startup  # DL-045 retired those words
 
 
-def test_start_up_clock_matches_the_shared_clock(client_modules, tmp_path):
-    from scripts.preload_web import inline_loading_clock
-
+def test_start_up_clock_matches_the_shared_clock(client_modules):
+    """The bundler puts loading_clock.ts into the classic start-up script. Here its compiled source goes in by hand."""
     startup = (client_modules / 'startup.js').read_text(encoding='utf-8')
+    clock = (client_modules / 'loading_clock.js').read_text(encoding='utf-8').replace('export const', 'const')
+    startup, imports = re.subn(r"^import \{ loadingClock \} from './loading_clock\.js';$", lambda _: clock, startup, flags=re.M)
+    assert imports == 1
     live = client_modules / 'loading.js'
-    if startup.startswith('import '):
-        # The unit fixture may hold raw compiler output or the published artifact.
-        (tmp_path / 'startup.js').write_text(startup, encoding='utf-8')
-        (tmp_path / 'loading_clock.js').write_bytes((client_modules / 'loading_clock.js').read_bytes())
-        (tmp_path / 'loading.js').write_bytes(live.read_bytes())
-        (tmp_path / 'package.json').write_text('{"type":"module"}', encoding='utf-8')
-        live = tmp_path / 'loading.js'
-        inline_loading_clock(tmp_path)
-        startup = (tmp_path / 'startup.js').read_text(encoding='utf-8')
-        assert not (tmp_path / 'loading_clock.js').exists()
     script = (f"const m=await import({json.dumps(live.as_uri())});"
               "const {runInNewContext}=await import('node:vm');"
               "const ms=[0,999,1000,18000,59999,60000,754000,3600000,3725000];"
               f"const startup={json.dumps(startup)};"
               "const boot=runInNewContext(startup+'\\nms.map(loadingClock)',"
-              "{ms,document:{querySelector:()=>null,addEventListener(){},documentElement:{classList:{add(){}}}},setTimeout(){}});"
+              "{ms,AbortController,fetch:()=>new Promise(()=>{}),location:{pathname:'/'},document:{cookie:'',querySelector:()=>null,addEventListener(){},documentElement:{classList:{add(){}}}},setTimeout(){}});"
               "console.log(JSON.stringify({boot,shared:ms.map(m.clock),limit:m.timedOutWords()}));")
     run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=15)
     assert run.returncode == 0, run.stderr
     out = json.loads(run.stdout)
     assert out['boot'] == out['shared'] == ['0:00', '0:00', '0:01', '0:18', '0:59', '1:00', '12:34', '60:00', '62:05']
     assert out['limit'] == 'Didn’t load in 1:00.'
+
+
+def test_the_reads_asked_before_the_app_send_its_headers():
+    """startup.ts asks for the account and the live baseline before any module: its headers and stored name are api.ts's."""
+    from packages.contracts import schemas as s
+
+    startup = (SRC / 'startup.ts').read_text(encoding='utf-8')
+    assert f"'{s.NOTICE_KINDS_HEADER}': '{s.DUTY_REMINDER_EVENT_ID}'" in startup
+    api = (SRC / 'api.ts').read_text(encoding='utf-8')
+    assert "'rota.first-reads'" in startup and "FIRST_READS='rota.first-reads'" in api
+    assert "headers.set('X-Rota-Client'," in api and "'X-Rota-Client': client" in startup
 
 
 def test_icons_are_drawn_at_even_sizes():
@@ -154,7 +157,7 @@ class N{constructor(tag){this.tag=tag;this.children=[];this.attrs={};this.datase
   append(...c){for(const x of c){if(typeof x!=='string')x.parent=this;this.children.push(x);}}prepend(...c){for(const x of c.reverse()){if(typeof x!=='string')x.parent=this;this.children.unshift(x);}}
   remove(){const p=this.parent;if(p)p.children.splice(p.children.indexOf(this),1);}addEventListener(){}
   all(){return this.children.flatMap(c=>typeof c==='string'?[]:[c,...c.all()]);}}
-globalThis.document={createElement:t=>new N(t),body:new N('body')};
+globalThis.document={createElement:t=>new N(t),querySelectorAll:()=>[],body:new N('body')};  // no window is open
 const visible=n=>n.classList.contains('sr-only')?'':n.text+n.children.map(c=>typeof c==='string'?c:visible(c)).join('');
 """
 
@@ -181,6 +184,25 @@ def test_a_skeleton_shows_only_itself_then_its_elapsed_time_after_15_s(client_mo
         assert o['at'] == (o['count'] - 1 if shape == 'boot' else 0), (shape, o)  # under the bar; else at the top
         assert o['said'] == ['Still loading', 'Still loading'], (shape, o)  # said once, never the ticking clock
         assert o['stopped'] == ['Still loading · 0:18'], (shape, o)  # the clock stops once the wait is over
+
+
+def test_the_line_over_a_page_that_stays_goes_with_its_own_wait(client_modules):
+    """A page read again keeps its content under the line (app.ts drawPage). A newer read takes over and fails: the page it
+    gives back must not go on saying that it is still loading."""
+    script = (f"{FAKE_DOM}const m=await import({json.dumps((client_modules / 'loading.js').as_uri())});"
+              "const first=new N('div'),second=new N('div');first.append(new N('table'));second.append(first);"
+              "const lines=()=>second.all().filter(n=>n.classList.contains('sk-slow')).map(n=>n.textContent),seen={};let waits=1;"
+              "m.stillLoading(first,()=>waits===1);advance(m.RETRY_AFTER-1);seen.early=lines();advance(1);seen.slow=lines();"
+              "waits=2;m.stillLoading(second,()=>waits===2);seen.newer=lines();"
+              "advance(3000);waits=0;seen.failed=lines();advance(m.RETRY_AFTER*2);seen.later=lines();"
+              "waits=3;m.stillLoading(second,()=>waits===3);advance(m.RETRY_AFTER);seen.again=lines();"
+              "waits=0;advance(1000);seen.over=lines();seen.kept=second.all().filter(n=>n.tag==='table').length;"
+              "console.log(JSON.stringify(seen));")
+    run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=15)
+    assert run.returncode == 0, run.stderr
+    assert json.loads(run.stdout) == {
+        'early': [], 'slow': ['Still loading · 0:15'], 'newer': [], 'failed': [], 'later': [],
+        'again': ['Still loading · 0:15'], 'over': [], 'kept': 1}
 
 
 def test_layout_matched_skeleton_variants_and_no_visible_loading_text(client_modules):

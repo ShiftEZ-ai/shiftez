@@ -23,7 +23,7 @@ from packages.domain.input_manifest import digest
 
 
 CHECK_SUMMARY = ('valid', 'error_count', 'warning_count', 'evaluated_at', 'fingerprint', 'engine_version', 'scope',
-                 'stale_since', 'stale_shift_ids')
+                 'stale_since', 'stale_shift_ids', 'counted_shift_ids')
 # What the page draws of a score (score.ts: the pill and "Why this score"). The rest, every lost point and rule weight,
 # grows with the rota; it stays on the rota's own check.
 SCORE_SUMMARY = ('score', 'uncapped_score', 'blocking_count', 'publishable', 'gate', 'components', 'why')
@@ -150,6 +150,7 @@ def compact_reply(result):
 _RECORD_EXCLUSIONS = {
     'publications': ('calendar_lineage',),
     'push_subscription_versions': ('endpoint_ciphertext', 'endpoint_digest', 'p256dh_ciphertext', 'auth_ciphertext'),
+    'organisations': ('paused_at', 'paused_reason'),
     'jobs': ('resume_state', 'resume_checkpoint', 'read_metadata', 'result_summary', 'worker_id', 'supersedes'),
     'rotations': ('mentor_id',),
     'requests': ('private_undo_note',),
@@ -245,7 +246,7 @@ def _finish_record(table, value, row=None):
     # Rows written while #4098 was live hold trace and timing keys that no reader uses. They stay out of every answer.
     if table == 'jobs' and isinstance(value.get('read_metadata'), dict):
         value['read_metadata'] = {key: part for key, part in value['read_metadata'].items()
-                                  if key not in {'_trace', 'phase_timings'}}
+                                  if key not in {'_trace', 'phase_timings', 'recovery_wait', 'handed_over'}}
     if table == 'outbox' and isinstance(value.get('payload'), dict):
         value['payload'] = {key: part for key, part in value['payload'].items() if key != '_trace'}
     if table == 'jobs' and value.get('search_control') is not None:
@@ -270,12 +271,15 @@ def _finish_record(table, value, row=None):
                 if row.archived_by:
                     from .models import Identity
                     archived_by_name = db.scalar(select(Identity.display_name).where(Identity.id == row.archived_by))
+                if value.get('return_note'):
+                    from .services.former_staff import return_notes
+                    [value['return_note']] = return_notes(db, [value['return_note']])
         value['archived_by_name'] = archived_by_name
         # The durable pre-archive snapshot can contain review/check evidence;
         # expose only lifecycle metadata and keep the full state server-side.
         if isinstance(value.get('archive_state'), dict):
             value['archive_state'] = {key: value['archive_state'][key] for key in (
-                'status', 'content_revision', 'visibility', 'purpose') if key in value['archive_state']}
+                'status', 'content_revision', 'visibility', 'purpose', 'worked', 'taken') if key in value['archive_state']}
     if table == 'departments' and 'generation_defaults' in value:
         value['generation_defaults'] = generation_defaults_record(value['generation_defaults'])
     if table == 'departments' and 'wish_settings' in value:
@@ -741,23 +745,33 @@ def job_result_summary(result):
     return value
 
 
-def scoped_generation_manifest(result, manifest_summary):
+def scoped_generation_manifest(result, visible):
     """Keep generation provenance private while exposing only caller-visible totals.
 
     The worker and the immutable job snapshot retain the whole manifest. Public job
     responses must not copy department-wide totals into a planner's response when
-    the caller can see only part of the baseline evidence.
+    the caller can see only part of the baseline evidence. `visible` is baseline_manifest.visible_run_manifest; without
+    it nothing was read, and the answer says neither totals nor a state.
     """
     if not isinstance(result, dict) or not isinstance(result.get('generation_manifest'), dict):
         return result
     manifest = deepcopy(result['generation_manifest'])
     baseline = manifest.get('baseline')
     generation = manifest.get('generation')
+    state, manifest_summary = (visible['state'], visible['summary']) if visible else (None, None)
+    if manifest_summary is not None:
+        saved = baseline.get('manifest') if isinstance(baseline, dict) else None
+        hashes = {saved.get('manifest_hash') if isinstance(saved, dict) else saved,
+                  generation.get('baseline_manifest_hash') if isinstance(generation, dict) else None}
+        if not hashes <= {None, manifest_summary['manifest_hash']}:
+            state, manifest_summary = 'damaged', None
     if isinstance(baseline, dict):
         if manifest_summary is None:
             baseline.pop('manifest', None)
         else:
             baseline['manifest'] = deepcopy(manifest_summary)
+        if state is not None:
+            baseline['manifest_state'] = state
     if isinstance(generation, dict):
         if manifest_summary is None:
             for key in ('baseline_manifest_hash', 'baseline_dependency_count', 'baseline_dependency_counts'):
@@ -1382,7 +1396,7 @@ def job_progress_record(progress, *, include_events=False, focus_ids=()):
 def job_record(row, *, expired=False, include_result=True, include_events=False, include_progress_solution=True,
                input_snapshot=None, result_metadata=..., result_summary=...,
                input_fingerprint=..., include_error_detail=False,
-               generation_manifest_summary=None):
+               visible_manifest=None):
     snapshot = row.input_snapshot if input_snapshot is None else input_snapshot
     if isinstance(snapshot, Mapping) and unfrozen_generation_request(snapshot):
         input_fingerprint = None
@@ -1410,7 +1424,7 @@ def job_record(row, *, expired=False, include_result=True, include_events=False,
     if row.kind == 'generation':
         from .services.generation_resume import generation_search_receipt
         result = public_generation_result(result)
-        result = scoped_generation_manifest(result, generation_manifest_summary)
+        result = scoped_generation_manifest(result, visible_manifest)
         control = row.search_control if isinstance(row.search_control, Mapping) else {}
         current, continuation = generation_search_receipt(snapshot, result, control.get('spent_seconds'))
         if continuation is not None:
@@ -1419,23 +1433,22 @@ def job_record(row, *, expired=False, include_result=True, include_events=False,
                 result = {**result, 'continuation': continuation, 'search_elapsed_seconds': current}
     error_detail = job_error_detail(result) if include_error_detail else None
     if include_result:
-        value['result'] = job_result_summary(result)
+        result = value['result'] = job_result_summary(result)
     else:
         result = value['result'] = job_result_metadata(result)
-        result = scoped_generation_manifest(result, generation_manifest_summary)
-        value['result'] = result
-        manifest = (result or {}).get('generation_manifest')
-        if isinstance(manifest, dict) and row.kind == 'generation':
-            owner = manifest.get('job')
-            if not isinstance(owner, Mapping) or owner.get('id') != row.id or owner.get('run_id') != row.id:
-                result.pop('generation_manifest')
-                if result == {'status': None}:
-                    result = value['result'] = None
-                manifest = None
-            elif row.status in {'queued', 'running'} or row.status == 'cancelled' and owner.get('status') != 'cancelled':
-                result['generation_manifest'] = {**manifest, 'job': {**owner, 'status': row.status,
-                    'started_at': row.started_at.isoformat() if row.started_at else None,
-                    'completed_at': row.completed_at.isoformat() if row.completed_at else None}}
+    manifest = (result or {}).get('generation_manifest')
+    if isinstance(manifest, dict) and row.kind == 'generation':
+        owner = manifest.get('job')
+        if not isinstance(owner, Mapping) or owner.get('id') != row.id or owner.get('run_id') != row.id:
+            result.pop('generation_manifest')
+            if not include_result and result == {'status': None}:
+                result = value['result'] = None
+            manifest = None
+        elif row.status in {'queued', 'running'} or row.status == 'cancelled' and owner.get('status') != 'cancelled':
+            result['generation_manifest'] = {**manifest, 'job': {**owner, 'status': row.status,
+                'started_at': row.started_at.isoformat() if row.started_at else None,
+                'completed_at': row.completed_at.isoformat() if row.completed_at else None}}
+    if not include_result:
         retained = manifest.get('result') if isinstance(manifest, dict) else None
         if isinstance(retained, dict):
             if (count := candidate_evidence_count(retained.get(CANDIDATE_EVIDENCE_REF))) is not None:

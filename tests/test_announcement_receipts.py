@@ -2,7 +2,7 @@
 from datetime import date, timedelta
 
 import pytest
-from sqlalchemy import delete, event, func, insert, select
+from sqlalchemy import delete, func, insert, select
 
 from apps.api import models as m
 from apps.api.commands import NON_SERIALIZED_COMMANDS
@@ -13,13 +13,14 @@ from apps.worker import main as worker
 from tests.outbox_support import dispatch_batch_after_undo, process_one_after_undo as process_one
 from packages.contracts.schemas import CONTENT_PAGE_SIZE, ROLE_NAMES
 from packages.domain.time import aware
+from . import once_a_minute
 from .clock_support import freeze_clock
 from .governance_support import identity
 
 
-def notice(h, audience=None, *, importance="normal", notify=False, name="Receipt notice", starts_on="2020-01-01"):
+def notice(h, audience=None, *, importance="normal", notify=False, name="Receipt notice", starts_on="2020-01-01", description="Synthetic notice"):
     return h.command("coordinator", "catalogue.create", {"catalogue": "department_content", "reason": "Tell the team",
-        "value": {"name": name, "description": "Synthetic notice", "starts_on": starts_on, "kind": "announcement",
+        "value": {"name": name, "description": description, "starts_on": starts_on, "kind": "announcement",
                   "audience": audience or {"everyone": True}, "importance": importance, "notify": notify}})["record"]
 
 
@@ -101,7 +102,7 @@ def test_settings_kept_from_before_a_delivery_or_a_reminder_are_read_again(h):
         content.receipts_checked_on, content.last_reminded_at = date(2020, 1, 1), m.now() - timedelta(days=4)
     assert shown()['receipts_checked_on'] == '2020-01-01'
     with transaction(engine, write=True) as db:
-        announcements.reconcile(db)
+        announcements.reconcile(db, h.seed['organisation_id'])
     automatic = shown()
     assert automatic['receipts_checked_on'] != '2020-01-01' and automatic['last_reminded_at'] > reminded
     seen(h, [row['id']])
@@ -111,7 +112,7 @@ def test_settings_kept_from_before_a_delivery_or_a_reminder_are_read_again(h):
         content.receipts_checked_on, content.last_reminded_at = date(2020, 1, 1), m.now() - timedelta(days=4)
     shown()
     with transaction(engine, write=True) as db:
-        announcements.reconcile(db)
+        announcements.reconcile(db, h.seed['organisation_id'])
     assert shown()['reminder_empty_checked_on']
     assert client.get('/api/catalogues?include=department_content', headers=tags).status_code == 304
 
@@ -131,12 +132,12 @@ def test_get_content_does_not_write_receipts_notifications_or_daily_reconciliati
     def record_statement(conn, cursor, statement, parameters, context, executemany):
         statements.append(statement.strip().upper())
 
-    event.listen(engine, "before_cursor_execute", record_statement)
+    once_a_minute.listen(engine, record_statement)
     try:
         shown = next(item for item in h.get("staff", "/api/content")["items"] if item["id"] == row["id"])
         late = next(item for item in h.get("late_home_reader", "/api/content")["items"] if item["id"] == row["id"])
     finally:
-        event.remove(engine, "before_cursor_execute", record_statement)
+        once_a_minute.remove(engine, record_statement)
     assert shown["receipt"]["read_at"] is None and late["receipt"] is None
     assert not any(sql.startswith(("INSERT", "UPDATE", "DELETE", "BEGIN IMMEDIATE")) for sql in statements)
     assert receipts(h, row["id"])["receipts"] == before and notes(h, row["id"]) == before_notes
@@ -360,7 +361,7 @@ def test_seen_does_not_take_global_writer_or_scan_department_recipients(pg, monk
     warmup_id = notice_row("Seen scale warmup")
     seen(pg, [warmup_id])
     small_id = notice_row("Seen scale 10")
-    event.listen(engine, "before_cursor_execute", capture)
+    once_a_minute.listen(engine, capture)
     try:
         before = len(statements)
         seen(pg, [small_id])
@@ -371,7 +372,7 @@ def test_seen_does_not_take_global_writer_or_scan_department_recipients(pg, monk
         seen(pg, [large_id])
         large = statements[before:]
     finally:
-        event.remove(engine, "before_cursor_execute", capture)
+        once_a_minute.remove(engine, capture)
 
     lock_statements = [sql.lower() for sql in small + large if "advisory_xact_lock" in sql.lower()]
     assert not lock_statements
@@ -807,7 +808,7 @@ def test_150_person_receipt_and_delivery_queries_do_not_grow_per_person(pg):
     def count_statement(conn, cursor, statement, parameters, context, executemany):
         statements.append(statement)
 
-    event.listen(engine, "before_cursor_execute", count_statement)
+    once_a_minute.listen(engine, count_statement)
     try:
         one = notice(pg, {"person_ids": [people[0]["id"]], "everyone": False}, notify=True, name="One recipient")
         process_one(engine)
@@ -818,7 +819,7 @@ def test_150_person_receipt_and_delivery_queries_do_not_grow_per_person(pg):
         process_one(engine)
         large = len(statements)
     finally:
-        event.remove(engine, "before_cursor_execute", count_statement)
+        once_a_minute.remove(engine, count_statement)
     assert counts(pg, one["id"])["delivered"] == 1
     assert counts(pg, many["id"]) == {"audience": 150, "delivered": 150, "read": 0, "acknowledged": 0}
     assert large <= small + 15, (small, large)

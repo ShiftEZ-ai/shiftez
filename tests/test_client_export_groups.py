@@ -1,0 +1,93 @@
+"""Print or export › Images for › Each group, from the compiled client in Node with the server's real answers: which roles
+are offered it, for which roles leave is drawn, and that a group's leave is days alone, whatever the department shows
+planners of leave. What the pages draw is in tests/test_browser_schedule_export.py."""
+import json
+
+import pytest
+
+from packages.contracts.schemas import ROLE_NAMES
+from tests.governance_support import identity
+
+from .test_client_app_fragments import cut, node
+from .test_leave_disclosure import setting
+
+DAY, NEXT = '2026-10-04', '2026-10-05'
+REASON = 'Synthetic leave note'
+
+
+def record_leave(h):
+    """One recorded day of leave of the first person; the leave type it has."""
+    kind = next(t for t in h.get('admin', '/api/catalogues')['leave_types'] if t.get('counts_as_unavailable', True))
+    h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0], 'kind': 'recorded_leave',
+              'leave_type_id': kind['id'], 'start': f'{DAY}T14:00:00+02:00', 'end': f'{DAY}T20:00:00+02:00',
+              'private_reason': REASON})
+    return kind
+
+
+def export_rules(client_modules):
+    """The app's own role tests for the export, and the reading of a group's leave, as compiled."""
+    source = (client_modules/'app.js').read_text(encoding='utf-8')
+    names = {'dom.js': 'hasAccess,grants,CAPABILITY,toLocal', 'planner_logic.js': 'addDays', 'schedule_export.js': 'awayMap'}
+    return ('\n'.join(f"const {{{name}}}=await import({json.dumps((client_modules/file).as_uri())});" for file, name in names.items())
+            + '\nlet me=null,plannerMemo={views:[]},before={definition:{planner:{}}};\n'
+            + '\n'.join(cut(source, pattern) for pattern in (
+                r'\n(const permits = [^\n]*;)\n', r'\n(const may = [^\n]*;)\n', r'\n(const readsTeamLeave = [^\n]*;)\n'))
+            + '\nconst offered=()=>({' + cut(source, r"\n +(groups: may\('schedule\.read_team'\) \?.*? : undefined),\n") + '}).groups;\n'
+            + "const drawn=()=>" + cut(source, r'const leave = ([^\n]*?) \? await exportAway\(') + ';\n')
+
+
+@pytest.mark.parametrize('extra', [[], ['staff']], ids=['alone', 'with_staff'])
+def test_each_group_is_offered_to_team_readers_with_leave_for_those_the_server_gives_it(h, client_modules, extra):
+    record_leave(h)
+    colleague, own = h.seed['people'][:2]
+    readers, served = {}, {}
+    for role in ROLE_NAMES:
+        name = 'export_' + role
+        identity(h, name, sorted({role, *extra}), own)
+        readers[role] = {'roles': h.get(name, '/api/me')['roles']}
+        answer = h.client(name).get(f'/api/availability?start={DAY}&end={NEXT}')
+        served[role] = answer.status_code == 200 and colleague in {a['person_id'] for a in answer.json()['availability']}
+    rows = node(export_rules(client_modules) + f"const readers={json.dumps(readers)};" + r"""
+console.log(JSON.stringify(Object.fromEntries(Object.entries(readers).map(([name,reader])=>{me=reader;const g=offered();
+  return [name,{offered:!!g,says:!!g?.leave,drawn:drawn()}];}))));""")
+    assert sorted(role for role, row in rows.items() if row['offered']) == ['admin', 'approver', 'auditor', 'coordinator', 'programme_lead']
+    # The images draw leave, and the dialog does not say "without leave", exactly where the server gives colleagues' leave.
+    assert {role: (row['says'], row['drawn']) for role, row in rows.items()} == {role: (given, given) for role, given in served.items()}
+    assert sorted(role for role, given in served.items() if given) == ['admin', 'approver', 'coordinator']
+
+
+def test_a_groups_leave_is_days_alone_whatever_the_leave_display(h, client_modules):
+    kind = record_leave(h)
+    person = h.seed['people'][0]
+    zone = h.get('coordinator', '/api/me')['organisation']['timezone']
+    source = (client_modules/'app.js').read_text(encoding='utf-8')
+    for mode in ('none', 'type', 'details'):
+        setting(h, mode)
+        answer = h.get('coordinator', f'/api/availability?start={DAY}&end=2026-10-11')
+        # The setting reached the answer: only a wider one than none names the type.
+        assert answer['availability'][0]['leave_type_name'] == ('' if mode == 'none' else kind['name']), mode
+        for partial in (False, True):
+            got = node(export_rules(client_modules)
+                       + f"const zone=()=>{json.dumps(zone)},asked=[];"
+                       + f"const answer={json.dumps({**answer, 'availability_partial': partial})};"
+                       + "const scheduleLeave=(_me,start,end)=>{asked.push([start,end]);return {p:Promise.resolve(answer)};};\n"
+                       + cut(source, r'\n(async function exportAway\(.*?\n\})\n')
+                       + "\nconst r=await exportAway(['2026-10-04','2026-10-05','2026-10-06'],{});"
+                       + "console.log(JSON.stringify({asked,away:[...r.away].map(([p,d])=>[p,[...d]]),rest:Object.keys(r).sort(),partial:r.leavePartial}));")
+            assert got == {'asked': [['2026-10-04', '2026-10-07']], 'away': [[person, [DAY]]],
+                           'rest': ['away', 'leavePartial'], 'partial': partial}, mode
+
+
+def test_each_group_is_for_views_of_people_by_days(client_modules):
+    views = {'person': {'mode': 'person'}, 'timeline': {'mode': 'timeline'},
+             'timeline_people_days': {'mode': 'timeline', 'rows': 'person', 'columns': 'day', 'cells': 'counts'},
+             'timeline_duties': {'mode': 'timeline', 'rows': 'duty'}, 'timeline_hours': {'mode': 'timeline', 'columns': 'hour'},
+             'week': {'mode': 'week'}}
+    shown = node(export_rules(client_modules) + f"const views={json.dumps(views)};me={{roles:['coordinator']}};" + r"""
+const people=offered().people,out={};
+for(const [id,planner] of Object.entries(views)){plannerMemo={views:[{id,definition:{planner}}]};before={definition:{planner}};
+  out[id]=[people(id),people('')];}
+console.log(JSON.stringify(out));""")
+    # A saved view by its id, and the open one ('').
+    assert shown == {'person': [True, True], 'timeline': [True, True], 'timeline_people_days': [True, True],
+                     'timeline_duties': [False, False], 'timeline_hours': [False, False], 'week': [False, False]}

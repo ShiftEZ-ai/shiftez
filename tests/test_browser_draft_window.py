@@ -185,7 +185,7 @@ def assert_feature(page, feature, w):
     elif feature == 'resolve':
         expect(page.locator('.wk-panel .resolve-bar')).to_contain_text('1 to resolve')
     elif feature == 'cover':
-        expect(page.get_by_role('dialog', name='Prepare automatic cover', exact=True).get_by_role('button', name='Calculate impact')).to_be_visible()
+        expect(page.get_by_role('dialog', name='Prepare automatic cover', exact=True).get_by_label('Change reason', exact=True)).to_be_visible()
     elif feature == 'auto':
         expect(page.locator('#auto-panel').get_by_role('button', name='Run auto-schedule', exact=True)).to_be_visible()
     elif feature == 'submit':

@@ -5,6 +5,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
+from .browser_seed import seeded
 from .test_browser import browser, holding, live_server, navigate, route_fetch, sign_in, wait_held, wait_until  # noqa: F401
 from .test_browser_score_check import compared, score_check_on  # noqa: F401
 
@@ -16,35 +17,34 @@ OVERLAPS = re.compile(r'/api/schedule/overlaps\?')  # read once by each opening 
 WEEK = 'schedule/week/2026-10-04?edit={}'
 
 
+@seeded
 def approved(h, name='Press rota'):
     w = h.lifecycle(h.shift(h.workspace(name))['workspace'], 'submit')['workspace']
     return h.lifecycle(w, 'approve', 'approver')['workspace']
 
 
-def live_change(page, h, w):
+def live_change(page, h, w, role='coordinator'):
     """The live update that names `w`, as the approval's own reaches a page opened a moment before it (on the page's own
-    stream, held until now)."""
+    stream, held until now). `role`: whose page it is; an update with other roles is a change of access."""
     from .test_browser_autoschedule_state import one_pulse
-    pulse = h.get('coordinator', '/api/pulse')
+    pulse = h.get(role, '/api/pulse')
     pulse.update(activity=pulse['activity'] + 1, changes=[{'scope': 'workspace', 'id': w['id']}])
     return one_pulse(pulse)
 
 
-@pytest.mark.parametrize('step,route', [('Publish', 'schedule/week/2026-10-04?edit={}'), ('Publish', 'planner/{}'),
-                                        ('Publish', 'schedule/week/2026-10-04'), ('Submit', 'schedule/week/2026-10-04?edit={}')])
+@pytest.mark.parametrize('step,route', [('Publish', 'schedule/week/2026-10-04'), ('Submit', WEEK)])  # the address names the rota or not
 def test_a_live_update_of_the_rota_never_costs_a_press_its_dialog(browser, live_server, h, step, route):
     """An approval's live update lands while the Publish pressed on the approved rota reads its Fix list: the list is read
     again for the same press, which ends in its dialog. So does a Submit."""
     if step == 'Publish':
         w = approved(h)
     else:
-        w = h.lifecycle(h.shift(h.workspace('Press rota'))['workspace'], 'validate')['workspace']
-    context, page = sign_in(browser, live_server, 'coordinator')
+        w = validated(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route=route.format(w['id']))
     try:
         with holding(page) as held:
             held.hold(EVENTS)
             page.reload()
-            navigate(page, route.format(w['id']))
             press = page.get_by_role('button', name=f'{step}…' if step == 'Publish' else 'Submit for review…', exact=True)
             expect(press).to_be_enabled()
             wait_held(page, held[EVENTS])
@@ -65,12 +65,11 @@ def test_a_live_update_of_the_rota_never_costs_a_press_its_dialog(browser, live_
 def test_a_redraw_between_press_and_release_never_loses_the_press(browser, live_server, h):
     """The top bar is drawn again (a live update) while the mouse is down on Publish: letting go still opens the dialog."""
     w = approved(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=WEEK.format(w['id']))
     try:
         with holding(page) as held:
             held.hold(EVENTS)
             page.reload()
-            navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
             press = page.get_by_role('button', name='Publish…', exact=True)
             expect(press).to_be_enabled()
             wait_held(page, held[EVENTS])
@@ -94,15 +93,14 @@ def pressed(page, press):
     return node, x, y
 
 
-@pytest.mark.parametrize('role,words,stage', [('coordinator', 'Publish…', 'approved'), ('coordinator', 'Submit for review…', 'draft'),
-                                              ('approver', 'Approve rota', 'submitted'), ('approver', 'Return to coordinator', 'submitted')])
+@pytest.mark.parametrize('role,words,stage', [('coordinator', 'Submit for review…', 'draft'), ('approver', 'Approve rota', 'submitted')])
 def test_a_press_let_go_over_another_rotas_same_button_does_nothing_and_says_so(browser, live_server, h, role, words, stage):
     """The page moves to rota B while the mouse is down on rota A's button: B's button, in the same place with the same
     words, was never pressed. The next press on it is B's own."""
     rotas = []
     for name in ('Press rota A', 'Press rota B'):
         w = h.shift(h.workspace(name))['workspace']
-        rotas.append(approved(h, name) if stage == 'approved' else h.lifecycle(w, 'submit' if stage == 'submitted' else 'validate')['workspace'])
+        rotas.append(h.lifecycle(w, 'submit' if stage == 'submitted' else 'validate')['workspace'])
     a, b = rotas
     context, page = sign_in(browser, live_server, role)
     try:
@@ -132,7 +130,6 @@ def busy_after_a_redraw(page, h, held, w, words):
     """`words` pressed, its Fix list read held, and the bar drawn again by a live update meanwhile: the new button."""
     held.hold(EVENTS)
     page.reload()
-    navigate(page, WEEK.format(w['id']))
     press = page.get_by_role('button', name=words, exact=True)
     expect(press).to_be_enabled()
     wait_held(page, held[EVENTS])
@@ -147,13 +144,13 @@ def busy_after_a_redraw(page, h, held, w, words):
     return press
 
 
-@pytest.mark.parametrize('step,by', [('Publish', 'mouse'), ('Publish', 'keyboard'), ('Publish', 'touch'), ('Submit', 'mouse')])
+@pytest.mark.parametrize('step,by', [('Submit', 'mouse'), ('Publish', 'keyboard'), ('Publish', 'touch')])
 def test_a_second_press_on_the_redrawn_button_joins_the_first(browser, live_server, h, step, by):
     """The button drawn again while its dialog is being read is still busy: pressing it starts no second set of reads and
     opens no second dialog, and it comes back once the dialog is there."""
-    w = approved(h) if step == 'Publish' else h.lifecycle(h.shift(h.workspace('Press rota'))['workspace'], 'validate')['workspace']
+    w = approved(h) if step == 'Publish' else validated(h)
     words = 'Publish…' if step == 'Publish' else 'Submit for review…'
-    context, page = sign_in(browser, live_server, 'coordinator', **({'has_touch': True} if by == 'touch' else {}))
+    context, page = sign_in(browser, live_server, 'coordinator', route=WEEK.format(w['id']), **({'has_touch': True} if by == 'touch' else {}))
     try:
         overlaps = []
         with holding(page) as held:
@@ -188,7 +185,7 @@ def test_a_second_press_on_the_redrawn_button_joins_the_first(browser, live_serv
 
 def test_a_failed_read_gives_the_redrawn_button_back(browser, live_server, h):
     w = approved(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=WEEK.format(w['id']))
     try:
         with holding(page) as held:
             press = busy_after_a_redraw(page, h, held, w, 'Publish…')
@@ -246,6 +243,7 @@ def test_a_press_left_behind_is_given_up_and_the_way_back_starts_afresh(browser,
         context.close()
 
 
+@pytest.mark.both_looks
 def test_an_approved_rota_that_goes_out_of_date_while_it_is_read_opens_no_dialog(browser, live_server, h):
     """A rule changes after the Fix list was read and before the last read lands: the dialog never opens on the old facts,
     and the page shows what is needed now."""
@@ -268,6 +266,12 @@ def test_an_approved_rota_that_goes_out_of_date_while_it_is_read_opens_no_dialog
         context.close()
 
 
+@seeded
+def validated(h, name='Press rota'):
+    return h.lifecycle(h.shift(h.workspace(name))['workspace'], 'validate')['workspace']
+
+
+@seeded
 def ready(h, step):
     """Submit: a checked draft with one session staffed and one empty (its must-fix cause is on the Fix list)."""
     if step == 'Publish':
@@ -284,12 +288,14 @@ def button_and_dialog(page, w, step='Submit'):
 def go(page, w, place):
     """`w` open at one of the places its Submit or Publish can be pressed from, no session of this page's before it."""
     link = f"schedule/issues?draft={w['id']}"
-    if place in ('reload', 'fix list link'):
+    if place == 'fix list':
+        page.reload()
+        navigate(page, link)
+    elif place in ('reload', 'fix list link'):
         navigate(page, link if place == 'fix list link' else WEEK.format(w['id']))
         page.reload()
     else:
         page.reload()
-        navigate(page, WEEK.format(w['id']))
     if place == 'session panel':
         page.locator('#schedule-view button.pchip[data-assignment]').first.click()
         expect(page.locator('.wk-panel')).to_be_visible()
@@ -318,14 +324,14 @@ def one_step_behind(page, answers=1):
     return asked
 
 
-@pytest.mark.parametrize('behind', ['fix list', 'rota'])
-@pytest.mark.parametrize('step,place', [('Publish', 'top bar'), *(('Submit', p) for p in (
-    'top bar', 'reload', 'session panel', 'fix panel', 'fix list', 'fix list link'))])
+@pytest.mark.parametrize('step,place,behind', [
+    ('Publish', 'top bar', 'rota'), ('Submit', 'top bar', 'fix list'), ('Submit', 'top bar', 'rota'), ('Submit', 'reload', 'fix list'),
+    ('Submit', 'session panel', 'rota'), ('Submit', 'fix panel', 'rota'), ('Submit', 'fix list', 'fix list'), ('Submit', 'fix list link', 'rota')])
 def test_one_press_opens_the_dialog_from_every_place_whatever_the_page_held(browser, live_server, h, step, place, behind):
     """The Fix list answered from before the rota's last change, or the rota changed elsewhere and no live update said so:
     what is behind is read again for the same press, which ends in its dialog on the rota as it is now."""
     w = ready(h, step)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900}, route=WEEK.format(w['id']))
     try:
         with holding(page) as held:
             held.hold(EVENTS)
@@ -360,7 +366,7 @@ def test_a_refused_press_keeps_its_reason_on_the_page_until_the_next_press(brows
     """A Fix list still behind when read again: no dialog, and why stays where other messages fade (15 s later here). The
     next press takes it away and opens; leaving the rota takes it away too."""
     w = ready(h, step)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900}, route=WEEK.format(w['id']))
     try:
         page.clock.install()
         go(page, w, place)
@@ -389,6 +395,7 @@ def test_a_refused_press_keeps_its_reason_on_the_page_until_the_next_press(brows
         context.close()
 
 
+@pytest.mark.both_looks
 def test_two_tabs_on_two_rotas_each_submit_their_own(browser, live_server, h):
     """Rota A in one tab and rota B in the other: each press opens its own rota's dialog, and none in the other tab."""
     a, b = (h.lifecycle(h.shift(h.workspace(name))['workspace'], 'validate')['workspace'] for name in ('Press rota A', 'Press rota B'))

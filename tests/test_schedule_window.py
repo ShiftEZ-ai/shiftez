@@ -225,9 +225,9 @@ def test_days_show_one_dot_per_source_with_open_places_and_errors_from_the_store
         "draft", "draft", None, None)
     assert sources[d["id"]]["checked"] is True and sources[d["id"]]["name"] == "Next week" and sources[pid]["name"] == "October rota"
     assert set(found["days"]) == {"2026-10-04", "2026-10-09", "2026-10-12", "2026-10-13"}  # unplanned days carry no dot
-    assert found["days"]["2026-10-04"] == [{"source": pid, "sessions": 1, "open": 0, "errors": 0, "warnings": 0, "issue": None,
+    assert found["days"]["2026-10-04"] == [{"source": pid, "sessions": 1, "open": 0, "errors": 0, "warnings": 0, "issue": None, "sessions_to_fix": 0,
                                            "places_needed": 1, "places_filled": 1, "places_open": 0,
-                                           "places_open_mandatory": 0, "places_open_advisory": 0}]
+                                           "places_open_mandatory": 0, "places_open_advisory": 0, "people_on": 1}]
     [gap] = found["days"]["2026-10-12"]
     assert (gap["source"], gap["sessions"], gap["open"]) == (d["id"], 1, 1)
     assert (gap["places_needed"], gap["places_filled"], gap["places_open"]) == (1, 0, 1)
@@ -248,9 +248,9 @@ def test_a_replacement_takes_the_days_from_its_first_day(h):
     qid = h.publish(q)["publication_id"]
     found = days(h)
     assert [(s["id"], s["in_force_until"]) for s in found["sources"]] == [(pid, "2026-10-08"), (qid, "2026-10-15")]
-    assert found["days"]["2026-10-09"] == [{"source": qid, "sessions": 1, "open": 0, "errors": 0, "warnings": 0, "issue": None,
+    assert found["days"]["2026-10-09"] == [{"source": qid, "sessions": 1, "open": 0, "errors": 0, "warnings": 0, "issue": None, "sessions_to_fix": 0,
                                            "places_needed": 1, "places_filled": 1, "places_open": 0,
-                                           "places_open_mandatory": 0, "places_open_advisory": 0}]
+                                           "places_open_mandatory": 0, "places_open_advisory": 0, "people_on": 1}]
     assert [e["source"] for e in found["days"]["2026-10-04"]] == [pid]
     window = sessions(h)
     assert [(s["start"][:10], s["publication_id"]) for s in window["shifts"]] == [("2026-10-04", pid), ("2026-10-09", qid)]
@@ -392,7 +392,7 @@ def test_staff_published_duty_shows_own_leave_type_under_every_disclosure_settin
             assert 'Synthetic private note' not in serialized and 'Sick' not in serialized
 
 
-def test_staff_open_places_come_from_the_live_whole_session_check(h):
+def test_staff_window_names_colleagues_and_holds_no_staffing(h):
     staff, colleague, outsider = h.seed['people']
     identity(h, 'staff_two', ['staff'], colleague)
     h.policy({'kind': 'minimum_cover', 'minimum': 2})
@@ -418,13 +418,6 @@ def test_staff_open_places_come_from_the_live_whole_session_check(h):
         full['shift_id']: [staff], gap['shift_id']: [staff]}
     assert all([p['person_id'] for p in row['colleagues']] == [colleague] for row in window['shifts'])
     assert window['coverage'] == [] and window['findings'] == []
-
-    live = h.get('staff', f'/api/publications/{pub}/coverage')['evaluation']
-    places = {}
-    for row in live['coverage']:
-        places[row['shift_id']] = max(places.get(row['shift_id'], 0), row['places_open'])
-    assert places == {full['shift_id']: 0, gap['shift_id']: 1}
-    assert live['findings'] == []
 
 
 def test_exclude_leaves_out_the_amended_rota(h):

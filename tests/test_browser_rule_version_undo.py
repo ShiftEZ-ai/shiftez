@@ -14,7 +14,7 @@ from .test_browser_autoschedule_budget import confirm
 from .test_bulk_inverse_gates import generations
 from .test_bulk import REASON
 
-pytestmark = pytest.mark.browser
+pytestmark = [pytest.mark.browser, pytest.mark.todays_rules]
 
 
 @pytest.fixture(autouse=True)

@@ -1,26 +1,31 @@
+import {relationshipForm,shiftForm} from './openers.js';
 import {LEGEND_ORDER,legendMark,markOrder,markTag,type Legend,phoneQuery,el,legend,icon,iconButton,withIcon,badge,popover,field,area,select,button,note,empty,sectionHead,table,formDialog,formInto,showDialog,confirmAction,notify,labelOf,formatDate,formatDay,formatTime,toLocal,plural,routineReason,bidi,type Choice,type Tone,hostLegend,PAGE_WHY} from './dom.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {fullNameOf} from './person_label.js';
-import {get,command,request,sessionRefusal,UnavailableChange} from './api.js';
-import {calendarPeriod,filterShifts,touchesDay,isWeekend,isClosed,absentFrom,usualAbsenceWords,coverageProjection,coverageText,ownDutyCoverage,staffingTally,staffingWords,type PlanRange} from './planner_logic.js';
-import {draftImpact,stopDraftImpact,draftImpactSummary,previewFindings,refreshAfterDraftSave} from './draft_impact.js';
-import {relationshipForm,shiftForm,type Context} from './forms.js';
+import {get} from './api.js';
+import {calendarPeriod,filterShifts,touchesDay,isWeekend,isClosed,absentFrom,awayOn,usualAbsenceWords,coverageProjection,coverageText,ownDutyCoverage,staffingTally,staffingWords,type StaffingTally,type PlanRange,findingsNow,coverageNow,outOfDate,checkWords,waitsForCheck,coverageRowsOf,hasCheck,paperCounts} from './planner_logic.js';
+import {scheduleFacts,type Trouble} from './schedule_facts.js';
+import {checkNow,checkShown,draftImpact} from './draft_impact.js';
+import {type Context} from './forms.js';
 import {supervisorChoice,supervisorReads,unsupervised,type MatchesSeat} from './supervisor_options.js';
 import {selectSearch} from './picker.js';
 import type {Row,WorkspaceData} from './types.js';
-import type {Command,PlannerViewDefinition} from './generated.js';
+import {ABSENT_WORD,type Command,type PlannerViewDefinition} from './generated.js';
 import {personPill} from './person_pill.js';
-import {plannerPanels,weekGrid,dayAgenda,sessionItems,weekLayoutNow,weekView,showPairs,teamLayout,drawnPeople,periodNav,periodTitle,dutyColour,coverOf,openPlaces,type WeekHooks,markWeekend} from './planner_week.js';
-import {dataTable} from './table_view.js';
+import {plannerPanels,weekGrid,dayAgenda,sessionItems,showPairs,teamLayout,drawnPeople,periodNav,periodTitle,coverOf,openPlaces,type WeekHooks,markWeekend,uncountedNote,waitMark} from './planner_week.js';
+import {dataTable,type Column} from './table_view.js';
+import {workbenchOn} from './wb_switch.js';
+import {weekLayoutNow,weekView,dutyColour} from './week_state.js';
 import {teamParts,teamGroups} from './planner_teams.js';
-import {teamView,teamProblem,rankOn} from './team_view.js';
+import {teamView,teamProblem,problemSaid,rankOn} from './team_view.js';
 import {pillList,columnSizing} from './table_menu.js';
 import {coverageCell} from './planner_logic.js';
 import {peopleTimeline} from './planner_people.js';
 import {scoreChange} from './score.js';
 import {compareDetail} from './fairness.js';
-import {tag,dayTitle} from './planner_rules.js';
-import {clashesOf} from './double_booking.js';
+import {tag} from './planner_rules.js';
+import {clashesOf,sessionNow} from './double_booking.js';
+import {dayTitle} from './rota_rule_words.js';
 import {scheduleEmpty,scheduleEmptyWords} from './schedule.js';
 import {issueGlyph,SEVERITY_WORDS} from './issue_marker.js';
 
@@ -28,8 +33,8 @@ import {issueGlyph,SEVERITY_WORDS} from './issue_marker.js';
 function describe(ctx:Context,shift:Row|null){
   if(!shift)return 'No session';
   const zone=ctx.me.organisation.timezone;
-  const people=shift.participants.map((p:Row)=>fullNameOf(ctx.catalogues.people.find(person=>person.id===p.person_id))).join(', ')||'Unstaffed';
-  return `${shift.type_snapshot.name} · ${formatDate(shift.start,zone)} ${formatTime(shift.start,zone)} → ${formatDate(shift.end,zone)} ${formatTime(shift.end,zone)} · ${people} · ${shift.cancelled?'Closed · '+(shift.cancellation_reason||'Reason not recorded'):'Open'} · ${shift.locked?'Locked':'Unlocked'}`;
+  const people=shift.participants.flatMap((p:Row,i:number)=>[i?', ':'',bidi(fullNameOf(ctx.catalogues.people.find(person=>person.id===p.person_id)))]);
+  return el('span',{},bidi(shift.type_snapshot.name),` · ${formatDate(shift.start,zone)} ${formatTime(shift.start,zone)} → ${formatDate(shift.end,zone)} ${formatTime(shift.end,zone)} · `,...(people.length?people:['Unstaffed']),` · ${shift.cancelled?'Closed · '+(shift.cancellation_reason||'Reason not recorded'):'Open'} · ${shift.locked?'Locked':'Unlocked'}`);
 }
 
 function impactTable(ctx:Context,changes:Row[]){
@@ -68,6 +73,20 @@ export function canDropMoveTarget(data:WorkspaceData,assignmentId:string,targetS
   return isMoveTargetEligible(data,coverOf(data),source,seat,target);
 }
 
+/** Why a drop on a cell with these sessions moves nobody ('' when it was put back where it came from). */
+export function dropWords(data:WorkspaceData,assignmentId:string,ids:string[]):string{
+  const {source,seat}=moveSource(data,assignmentId);
+  if(!source||!seat||ids.includes(String(source.id)))return '';
+  if(source.locked)return 'Unlock this session before moving someone from it.';
+  const here=data.shifts.filter(s=>ids.includes(String(s.id))),own=here.filter(s=>!s.context);
+  if(!here.length)return 'No session here. Drop on a session with an open place, or on a person to exchange.';
+  if(!own.length)return 'Not part of this draft, so nobody can be moved here.';
+  if(own.every(isClosed))return 'This session is closed. Reopen it first.';
+  if(own.every(s=>s.locked||isClosed(s)))return 'This session is locked. Unlock it first.';
+  if(own.some(s=>(s.participants||[]).some((p:{person_id:string})=>p.person_id===seat.person_id)))return 'Already works in this session.';
+  return 'No open place here. Drop on a person to exchange.';
+}
+
 /** Eligible unlocked open destination sessions in the same draft, sorted chronologically and grouped by day. */
 export function moveTargetOptions(ctx:Context,data:WorkspaceData,assignmentId:string):{source:Row|null;seat:{id:string;person_id:string}|null;choices:Choice[]}{
   const {source,seat}=moveSource(data,assignmentId);
@@ -83,7 +102,7 @@ export function moveTargetOptions(ctx:Context,data:WorkspaceData,assignmentId:st
       const open=openForMove(data,cover,s);
       return {
         value:String(s.id),
-        label:`${s.type_snapshot.name} · ${formatTime(s.start,zone)}–${formatTime(s.end,zone)}${place?' · '+place:''}`,
+        label:`${formatDay(s.start,zone)} · ${formatTime(s.start,zone)}–${formatTime(s.end,zone)} · ${s.type_snapshot.name}${place?' · '+place:''}`,
         group:formatDay(s.start,zone),
         hint:open>0?plural(open,'open place'):undefined,
       };
@@ -101,24 +120,24 @@ export function moveAssignmentDialog(ctx:Context,data:WorkspaceData,assignmentId
   const personName=fullNameOf((ctx.catalogues.people||[]).find(p=>p.id===seat.person_id));
   const zone=ctx.me.organisation.timezone;
   const sourcePlace=labelOf((ctx.catalogues.locations||[]).find(l=>l.id===source.location_id));
-  const fromLine=`${personName} · ${formatDay(source.start,zone)} · ${source.type_snapshot.name} ${formatTime(source.start,zone)}–${formatTime(source.end,zone)}${sourcePlace?' · '+sourcePlace:''}`;
+  const fromLine=[bidi(personName),` · ${formatDay(source.start,zone)} · `,bidi(source.type_snapshot.name),` ${formatTime(source.start,zone)}–${formatTime(source.end,zone)}`,...(sourcePlace?[' · ',bidi(sourcePlace)]:[])];
   if(targetShiftId&&!choices.some(c=>c.value===targetShiftId)){
     notify('This session no longer has an available place.','warning');return;
   }
   showDialog(`Move ${personName}`,'',(body,close,tryClose,onClose)=>formInto(body,close,tryClose,form=>{
-    const from=el('div',{class:'field span-2'},el('span',{class:'field-label'},'From'),el('strong',{},fromLine));
+    const from=el('div',{class:'field span-2'},el('span',{class:'field-label'},'From'),el('strong',{},...fromLine));
     const target=select('Move to session',choices,targetShiftId);
     target.wrap.classList.add('span-2');
     const reason=area('Change reason','',2);reason.input.maxLength=500;
     const named=select('Named supervisor',[],'',true,'Choose…',false);
-    const revision=data.workspace.revision;
     let destination=target.input.value;
     // Move checks retained links at both ends. Changing the moving person's choices cannot repair them.
     const blocked=new Map<string,string[]>();
     let unmatched=false;
     const repair=el('div',{'aria-live':'polite'});
     target.wrap.append(repair);
-    const reads=supervisorReads(form,ctx,data.workspace,'move',()=>decision.available()||blocked.size>0||unmatched,()=>ordinary());
+    const reads=supervisorReads(form,ctx,data.workspace,'move',()=>decision.available()||blocked.size>0||unmatched,()=>ordinary(),
+      {opened:()=>[source,...data.shifts.filter(s=>!s.context&&s.id===target.input.value&&s.id!==source.id)]});
     onClose(reads.dispose);
     const ordinary=()=>{const shift=data.shifts.find(s=>s.id===destination);return !!shift&&unsupervised(ctx,shift.assignment_type_id,shift);};
     const needsRepair=()=>unmatched||blocked.has(source.id)||blocked.has(destination);
@@ -154,7 +173,7 @@ export function moveAssignmentDialog(ctx:Context,data:WorkspaceData,assignmentId
       }
       showRepair();
     });
-    const validTarget=()=>destination===target.input.value&&revision===data.workspace.revision
+    const validTarget=()=>destination===target.input.value
       &&canDropMoveTarget(data,assignmentId,destination);
     const supervisorName=(id:string)=>{
       const target=data.shifts.find(s=>s.id===destination);
@@ -171,7 +190,7 @@ export function moveAssignmentDialog(ctx:Context,data:WorkspaceData,assignmentId
     },async()=>{
       reads.requireAccess();
       if(!validTarget())throw new Error('Choose a session with an open place.');
-      return {workspace_id:data.workspace.id,expected_revision:revision,trainee_person_id:seat.person_id,
+      return {workspace_id:data.workspace.id,expected_revision:reads.revision(),trainee_person_id:seat.person_id,
         shift_id:destination,move_assignment_id:assignmentId};
     },selectSearch(named.input,()=>undefined),who=>relationshipForm(ctx,'grant',who,reads.granted),supervisorName);
     form.append(from,target.wrap,named.wrap);
@@ -182,65 +201,47 @@ export function moveAssignmentDialog(ctx:Context,data:WorkspaceData,assignmentId
     decision.refresh();
     const save=draftImpact(form,ctx,async()=>{
       if(!target.input.value)throw new Error('Choose the session to move to.');
-      reads.requireAccess();
+      await reads.settled();
       if(needsRepair())throw new Error('Repair the saved supervisor link, then reopen Move.');
       await decision.check();
       reads.requireAccess();
       if(!validTarget())throw new Error('Choose a session with an open place.');
-      return {kind:'draft.move',expected_revision:revision,payload:{
+      return {kind:'draft.move',expected_revision:reads.revision(),payload:{
         workspace_id:data.workspace.id,assignment_id:assignmentId,target_shift_id:target.input.value,
         ...(!named.wrap.hidden&&named.input.value?{supervisor_person_id:named.input.value}:{}),reason:routineReason(reason.input.value),
       }};
-    },true,()=>[source.id,target.input.value].filter(Boolean),undefined,()=>!!target.input.value&&!needsRepair()&&decision.ready(),reads);
+    },'quiet',()=>[source.id,target.input.value].filter(Boolean),undefined,()=>!!target.input.value&&!needsRepair()&&decision.ready(),reads);
     form.append(reason.wrap);
     return async()=>{await save();notify(`${personName} moved to the selected session.`);};
   },'Move'));
 }
 
+const BULK_VERBS:Readonly<Record<string,string>>={cancel:'Close',reopen:'Reopen',remove:'Remove',lock:'Lock',unlock:'Unlock',unassign:'Clear people from',refresh_types:'Use current settings for'};
 export function bulkImpactDialog(ctx:Context,data:WorkspaceData,ids:string[],action:string,after:()=>void){
   const unique=[...new Set(ids)];
-  const title=action==='cancel'?'Close sessions':action==='release_unavailable'?'Prepare automatic cover':'Preview '+action.replaceAll('_',' ');
-  const description=action==='release_unavailable'?'Remove only assignments affected by recorded absence or an external rotation. Sessions remain open; other fixed assignments stay protected. Then run auto-schedule to find eligible cover.':action==='cancel'?'Closed sessions stay visible with your reason and do not count as worked or filled duties. Do not include private leave details.':`Review the complete impact on ${plural(unique.length,'selected session')} before saving. This is a draft change, never publication.`;
+  const title=action==='release_unavailable'?'Prepare automatic cover':`${BULK_VERBS[action]||'Change'} ${plural(unique.length,'session')}`;
+  const description=action==='release_unavailable'?'Remove only assignments affected by recorded absence or an external rotation. Sessions remain open; other fixed assignments stay protected. Then run auto-schedule to find eligible cover.':action==='cancel'?'Closed sessions stay visible with your reason and do not count as worked or filled duties. Do not include private leave details.':'Changes this draft only. Nothing is published.';
   formDialog(title,description,form=>{
-    refreshAfterDraftSave(form,ctx);
     const reason=area(action==='cancel'?'Closure reason':'Change reason','',3);reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;
-    const result=el('div',{class:'span-2','aria-live':'polite'});let preview:Row|null=null,previewBody='';
-    const payload=()=>({workspace_id:data.workspace.id,shift_ids:unique,action,reason:reason.input.value});
-    const inspect=button('Calculate impact',async()=>{
-      if(!reason.input.reportValidity())return;
-      preview=null;result.replaceChildren(note('Checking the latest rota and rules. Nothing saved yet.'));
-      const body=JSON.stringify(payload());
-      try{
-        const value=await request<Row>('/api/planner/preview',{method:'POST',question:true,body:JSON.stringify({kind:'shift.action',payload:JSON.parse(body),expected_revision:data.workspace.revision})});
-        preview=value;previewBody=body;
-        result.replaceChildren(note(draftImpactSummary(value.impact.counts,value.validation.error_count,false),value.validation.valid?'info':'warning'),impactTable(ctx,value.impact.changes));
-        if(value.validation.findings.length)result.append(previewFindings(ctx,value.validation.findings,unique));
-      }catch(error){
-        const refusal=sessionRefusal(error,'shift.action',payload(),true);
-        if(refusal instanceof UnavailableChange){stopDraftImpact(form,inspect,result,refusal.message);return;}
-        result.replaceChildren(note((error as Error).message,'error',error));throw error;
-      }
-    },'secondary');
-    reason.input.addEventListener('input',()=>{if(form.dataset.submitReason)return;preview=null;result.replaceChildren(note('The reason changed. Calculate the impact again before saving.','warning'));});
-    form.append(reason.wrap,el('div',{class:'span-2'},inspect),result,note('You can save a draft with issues, but must clear the Fix list’s Must fix before review. Changes to the rota or rules require a new preview.','warning'));
+    form.append(reason.wrap);
+    const save=draftImpact(form,ctx,()=>({kind:'shift.action',expected_revision:data.workspace.revision,
+      payload:{workspace_id:data.workspace.id,shift_ids:unique,action,reason:reason.input.value}}),'first',()=>unique);
+    form.append(note('A draft can be saved with issues. Its must fix issues are cleared before review.'));
     return async()=>{
-      if(!preview||previewBody!==JSON.stringify(payload()))throw new Error('Calculate the current impact before applying this bulk change.');
-      try{await command('shift.action',payload(),undefined,data.workspace.revision,preview.source_fingerprint);}
-      catch(error){
-        if(!(error instanceof UnavailableChange))throw error;
-        stopDraftImpact(form,inspect,result,error.message);throw new Error('');
-      }
-      notify('Draft changes saved and checked. Nothing published.');after();
+      // Pressed before the check was there: it is shown first, and the next press saves what was seen.
+      if(!checkShown(form)){await checkNow(form);throw new Error(checkShown(form)?'Look at what this changes, then press again.':'Nothing was saved.');}
+      await save();notify('Draft changes saved and checked. Nothing published.');after();
     };
-  },'Apply previewed draft change');
+  },title);
 }
 
 /** Two rotas side by side: scores, score parts and the sessions that differ. Neither rota changes. The Schedule's
  *  Side by side mode draws it in place; `other` is the rota compared with (picked here too). */
-export function comparePanel(ctx:Context,data:WorkspaceData,body:HTMLElement,other='',picked?:(id:string)=>void){
+export function comparePanel(ctx:Context,data:WorkspaceData,body:HTMLElement,other='',picked?:(id:string)=>void,
+  /** Drawn between the picker and the differences: the two rotas themselves, told which one is compared. */drawn?:{host:HTMLElement;show:(id:string)=>unknown}){
   {
     let workspaceOffset=0,differenceOffset=0;
-    const directory=el('div',{}),result=el('div',{});body.append(directory,result);
+    const directory=el('div',{}),result=el('div',{});body.append(directory,drawn?.host||'',result);
     const choose=async()=>{
       const page=await get<{workspaces:Row[];total:number;has_more:boolean}>(`/api/workspaces?limit=50&offset=${workspaceOffset}`);
       const others=page.workspaces.filter(w=>w.id!==data.workspace.id);
@@ -249,7 +250,7 @@ export function comparePanel(ctx:Context,data:WorkspaceData,body:HTMLElement,oth
       const before=others.find(w=>w.id===other)||others.filter(w=>w.starts_on<=data.workspace.starts_on).sort((a,b)=>String(b.starts_on).localeCompare(String(a.starts_on)))[0]||others[0];
       const picker=select('Compare with',others.map(w=>({value:w.id,label:`${w.name} · ${w.status}`})),before?.id||'');
       const compare=async(reset=false)=>{
-        if(reset)differenceOffset=0;if(!picker.input.value)return;
+        if(reset)differenceOffset=0;if(!picker.input.value)return;if(reset)drawn?.show(picker.input.value);
         const value=await get<Row>(`/api/workspaces/${data.workspace.id}/compare?other_id=${picker.input.value}&limit=50&offset=${differenceOffset}`);
         const paged=value.has_more||differenceOffset>0;
         result.replaceChildren(sectionHead(`${value.before.name} → ${value.after.name}`,`${value.counts.added} added · ${value.counts.removed} removed · ${value.counts.changed} changed · ${value.unchanged} unchanged`),
@@ -276,14 +277,28 @@ export function comparePanel(ctx:Context,data:WorkspaceData,body:HTMLElement,oth
   }
 }
 
+/** Between what is known of a session in the List and that its check is out of date. */
+const WAITS=' · ';
+/** The new look's List (`?look=new`) also says how full each session is and how long it lasts, in columns like any other.
+ *  Paper and its file never say how full from an old check, as no sheet does. */
+function listNumbers(data:WorkspaceData,fresh?:boolean):Column<Row>[]{
+  const cover=coverOf(data),checked=weekView.forPrint?paperCounts(data.workspace,fresh):hasCheck(data.workspace),tally=(s:Row)=>staffingTally([cover.get(s.id)],1);
+  const filled=(s:Row)=>{const t=tally(s);return isClosed(s)||!checked||!t.need?'':`${t.have}/${t.need}`;};
+  const hours=(s:Row)=>Math.round((new Date(s.end).getTime()-new Date(s.start).getTime())/36e3)/100;
+  return [{key:'filled',label:'Filled',num:true,text:filled,sort:s=>{const t=tally(s);return checked&&t.need?t.have/t.need:-1;},cell:s=>filled(s)||'—'},
+    {key:'hours',label:'Hours',num:true,text:s=>String(hours(s)),sort:hours,cell:s=>String(hours(s))}];
+}
+
 /** One view engine: a layout (calendar grid, people, coverage or list) over one range of days. Month and week are the same grid. */
 export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,filters:PlannerViewDefinition,layout:string,range:PlanRange,page:number,onPage:(page:number)=>void,week:WeekHooks,fixed?:ReturnType<typeof calendarPeriod>,
   /** Filters applied before (the Schedule's): People then lists only the people they keep. */filtered=false){
   // The Schedule passes its own period (any days, not bounded by one rota).
   const zone=ctx.me.organisation.timezone,period=fixed||calendarPeriod(data.workspace,range,page,ctx.me.organisation.week_start);
   const v=data.workspace.validation;
-  const gaps=new Set((v?.coverage||[]).filter((r:Row)=>r.status==='gap').map((r:Row)=>r.shift_id)),errs=new Set((v?.findings||[]).filter((f:Row)=>f.severity==='error'&&f.shift_id).map((f:Row)=>f.shift_id));
-  const visible=filterShifts(data.shifts,ctx.catalogues,filters).filter(s=>(range==='rota'||period.days.some(d=>touchesDay(s,d,zone)))&&(!weekView.onlyOpen||gaps.has(s.id))&&(!weekView.onlyIssues||errs.has(s.id)));
+  const gaps=new Set(coverageNow(data.workspace).filter(r=>r.status==='gap').map(r=>r.shift_id)),errs=new Set(findingsNow(data.workspace).filter((f:Row)=>f.severity==='error'&&f.shift_id).map((f:Row)=>f.shift_id));
+  const visible=filterShifts(data.shifts,ctx.catalogues,filters).filter(s=>(range==='rota'||period.days.some(d=>touchesDay(s,d,zone)))&&(waitsForCheck(data.workspace,s)||(!weekView.onlyOpen||gaps.has(s.id))&&(!weekView.onlyIssues||errs.has(s.id))));
+  // The List and a phone's day list have them all; Week, People and Coverage then say themselves what they draw.
+  weekView.kept=visible.map(s=>String(s.id));
   // Every planner layout registers the same panel owner; published renderers never enter this path.
   const narrowed=!!(filtered||filters.search||filters.location_id||filters.assignment_type_id||filters.person_id||weekView.onlyOpen||weekView.onlyIssues);
   const withPanels=(body:HTMLElement)=>{
@@ -310,15 +325,25 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
     // A double booking is a state of its own (the same clashesOf the grid's mark reads), never "Covered" (S-07).
     // Someone absent on it (the grid's absent chip, absentFrom) is never "Covered" either: a printed or CSV copy must not
     // show an absent doctor covering a clinic (SW3-C-02).
-    const findingsOf=new Map<string,Row[]>();for(const f of (v?.findings||[]) as Row[]){
+    const old=outOfDate(data.workspace),findingsOf=new Map<string,Row[]>();for(const f of findingsNow(data.workspace)){
       const ids=[...(f.shift_id?[String(f.shift_id)]:[]),...(Array.isArray(f.detail?.affected_shift_ids)?f.detail.affected_shift_ids.map(String):[])];
       for(const id of new Set(ids))findingsOf.set(id,[...findingsOf.get(id)||[],f]);
     }
     const absentOf=(s:Row)=>absentFrom(s,data.workspace.status,findingsOf.get(s.id)||[]);
-    const current=!!v&&week.fresh!==false,coverRows=(s:Row)=>(v?.coverage||[]).filter((r:Row)=>r.shift_id===s.id) as Row[];
-    const coverage=(s:Row)=>coverageProjection(coverRows(s),findingsOf.get(s.id)||[],current);
-    const state=(s:Row)=>s.cancelled?'Closed':clashesOf(s).length?'Double-booked':absentOf(s).size?'Absent · needs cover':week.checks===false?ownDutyCoverage(coverRows(s),current):!v?'Unknown':(c=>errs.has(s.id)&&!c.headcount&&!c.qualification?LEVEL_WORDS.must:coverageText(c))(coverage(s));
-    const toneOf=(state:string):Tone|''=>state==='Closed'||state==='Unknown'?'':state==='Double-booked'||state.startsWith('Mandatory qualification')||state===LEVEL_WORDS.must?'err':state==='Covered'?'ok':state.startsWith('Mandatory headcount')||state.startsWith('Advisory')||state.startsWith('Absent')||/^\d+ places? open$/.test(state)?'warn':'';
+    // An error counts for every session it names, also for those it only shares (a handover, a quota): none of them is "Covered".
+    const failed=(s:Row)=>(findingsOf.get(s.id)||[]).some(f=>f.severity==='error');
+    const facts=scheduleFacts(data,zone);
+    const current=!!v&&week.fresh!==false,coverRows=(s:Row)=>coverageRowsOf(data.workspace,s.id);
+    const coverage=(s:Row)=>coverageProjection(coverRows(s),findingsOf.get(s.id)||[],current&&!old.has(String(s.id)));
+    const found=(s:Row)=>s.cancelled?'Closed':sessionNow(s,absentOf(s))||(week.checks===false?ownDutyCoverage(coverRows(s),current):!v?'Unknown':(c=>old.has(String(s.id))&&!failed(s)?c.headcount?coverageText(c):'':failed(s)&&!c.headcount&&!c.qualification?LEVEL_WORDS.must:coverageText(c))(coverage(s)));
+    // Changed since the check: said beside whatever is known without it, so the row never looks fine.
+    const waits=(s:Row)=>old.has(String(s.id))&&!s.cancelled&&week.checks!==false?checkWords(data.workspace):'',status=(s:Row)=>[found(s),waits(s)].filter(Boolean).join(WAITS);
+    // One state is named, the worst; what else is wrong with the session is counted after it. A gap counts once: the open
+    // place an absence leaves is that absence, named or counted, and one a missing skill leaves is that gap; places open
+    // beyond who is away are one more.
+    const tells=(said:string,t:Trouble,away:number)=>t.kind==='away'?said.startsWith('Absent'):t.kind==='clash'?said==='Double-booked':t.kind==='open'?t.count<=away||said.includes('gap'):t.kind==='rule'?t.gap===true&&said.includes('gap'):said.includes('qualification gap')&&!(t.kind==='supervisor'&&t.pairing);
+    const state=(s:Row)=>{const said=found(s),n=week.checks===false?0:facts.of(s).troubles.filter(t=>!tells(said,t,facts.of(s).away.size)).length-Number(said===LEVEL_WORDS.must);return [said,n>0?`${n} more`:'',waits(s)].filter(Boolean).join(WAITS);};
+    const toneOf=(said:string):Tone|''=>{const [state]=said.split(WAITS);return state==='Closed'||state==='Unknown'?'':state==='Double-booked'||state.startsWith('Mandatory qualification')||state===LEVEL_WORDS.must?'err':state==='Covered'?'ok':state.startsWith('Mandatory headcount')||state.startsWith('Advisory')||state.startsWith('Absent')||/^\d+ places? open$/.test(state)?'warn':'';};
     // People, places and clinics by id, once per draw: every row's columns (text, facet, sort, cell) name them.
     const byId=(list:Row[]|undefined)=>new Map((list||[]).map(r=>[r.id,r]));
     const placesById=byId(ctx.catalogues.locations),servicesById=byId(ctx.catalogues.services),peopleById=byId(ctx.catalogues.people);
@@ -332,43 +357,48 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
     const hue=<T extends Element>(n:T,s:Row)=>mark(n,'c:t:'+s.assignment_type_id,'duty-'+dutyColour(s),s.type_snapshot.name,0);
     const leadMark=legendMark('lead');
     const led=<T extends Element>(n:T,p:Row)=>{const sw=p.team_lead&&leadMark.on?markTag('lead'):null;return sw?mark(n,'tag:lead',sw,leadMark.label,markOrder(leadMark)):n;};
-    const tl=(p:Row,s?:Row)=>(p.team_lead&&leadMark.on?' '+leadMark.short:'')+(s&&absentOf(s).has(p.person_id)?' (absent)':'');
+    const tl=(p:Row,s?:Row)=>(p.team_lead&&leadMark.on?' '+leadMark.short:'')+(s&&absentOf(s).has(p.person_id)?` (${ABSENT_WORD})`:'');
     // A person display (Search › Show) leaves others out: they are counted, never dropped silently.
-    const who=(s:Row)=>{const d=drawnPeople(s);return [...(showPairs()?teamParts(d.shown,nameOf,p=>tl(p,s),s.participants as Row[]):d.shown.map(p=>nameOf(p.person_id)+tl(p,s))),...(d.hidden.length?[`+${d.hidden.length} others`]:[]),usualAbsenceWords(s)];};
+    const errorsOn=(s:Row)=>(pid:string)=>(findingsOf.get(s.id)||[]).filter(f=>f.person_id===pid&&f.severity==='error');
+    // Its text is also the file's: a trainee without a supervisor says so there, as the marker says it here.
+    const alone=(s:Row,shown:Row[])=>teamGroups(shown,s.participants as Row[]).map(t=>{const p=teamProblem(t,s.participants as Row[],errorsOn(s));return p&&p.kind!=='elsewhere'?` (${problemSaid(p)})`:'';});
+    const who=(s:Row)=>{const d=drawnPeople(s),said=showPairs()?alone(s,d.shown):[];return [...(showPairs()?teamParts(d.shown,nameOf,p=>tl(p,s),s.participants as Row[]).map((x,i)=>x+said[i]):d.shown.map(p=>nameOf(p.person_id)+tl(p,s))),...(d.hidden.length?[`+${d.hidden.length} others`]:[]),usualAbsenceWords(s)];};
     // The People cell: one short pill per person, a supervision team as one one-line team box (team_view.ts), the first
     // few then "+N" (the numbered list); the relationship in words stays in the box's name and the searchable text.
     // Not one pill of team prose, which made the column thousands of pixels wide.
     const fullOf=(id:string)=>fullNameOf(peopleById.get(id));
     // People per pill: a team box holds its team (pillList's "+N" counts people).
     const pillCounts=(s:Row)=>{const d=drawnPeople(s);return showPairs()?teamGroups(d.shown,s.participants as Row[]).map(t=>t.length):d.shown.map(()=>1);};
-    const pills=(s:Row)=>{const d=drawnPeople(s),day=toLocal(s.start,zone).slice(0,10),errs=(pid:string)=>(findingsOf.get(s.id)||[]).filter(f=>f.person_id===pid&&f.severity==='error');
+    const pills=(s:Row)=>{const d=drawnPeople(s),day=toLocal(s.start,zone).slice(0,10),errs=errorsOn(s);
       // The one person pill (person_pill.ts, D78), in the session's tint.
       const pill=(p:Row)=>led(hue(personPill({label:nameOf(p.person_id)+tl(p,s),full:fullOf(p.person_id),hue:dutyColour(s)}),s),p);
       // A lone person keeps their ordinary pill; only a team (or a pairing problem) is a one-line group.
       return teamGroups(d.shown,s.participants as Row[]).flatMap(t=>{const problem=showPairs()?teamProblem(t,s.participants as Row[],errs):null;
         return !showPairs()||t.length===1&&!problem?t.map(e=>pill(e.p)):[hue(teamView(t,{density:'row',key:keyed,nameOf:id=>nameOf(id)||'Named supervisor',fullName:id=>fullOf(id)||'Named supervisor',
-        rankOf:id=>rankOn(ctx.catalogues,id,day),problem,layout:teamLayout(),hue:dutyColour(s),
+        rankOf:id=>rankOn(ctx.catalogues,id,day),problem,words:weekView.forPrint,layout:teamLayout(),hue:dutyColour(s),
         member:e=>led(personPill({label:nameOf(e.p.person_id)+tl(e.p,s),full:fullOf(e.p.person_id)}),e.p)}),s)];});};
     // The planner's toolbar owns search, filters and saved views for every layout; this table offers Group and Sort.
     const listFiltered=!!(filtered||filters.search||filters.location_id||filters.assignment_type_id||(filters.person_id&&!week?.mine)||weekView.onlyOpen||weekView.onlyIssues);
+    const columns:Column<Row>[]=[
+      {key:'when',label:'When',sort:s=>String(s.start),facet:s=>formatDate(s.start,zone),text:s=>formatDate(s.start,zone),cell:s=>el('div',{class:'swap-duty'},el('strong',{},formatDate(s.start,zone)),el('small',{class:'muted mono'},`${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`))},
+      {key:'duty',label:'Duty',text:s=>s.type_snapshot.name,facet:s=>s.type_snapshot.name,cell:s=>el('span',{class:'lane-name'},hue(el('span',{class:`lane-dot duty-${dutyColour(s)}`,'aria-hidden':'true'}),s),el('span',{class:'truncate'},s.type_snapshot.name))},
+      {key:'place',label:'Place',text:place,facet:place,cell:place},
+      {key:'service',label:'Service',text:s=>services(s).join(' '),facet:services,cell:s=>services(s).join(', ')},
+      {key:'people',label:'People',text:s=>who(s).filter(Boolean).join(' '),sort:s=>s.participants.length,cell:s=>el('div',{},s.participants.length?pillList(pills(s),{label:['person','people'],shown:3,rest:{count:drawnPeople(s).hidden.length,open:()=>week?.details(s)},counts:pillCounts(s)}):el('span',{class:'muted'},'No one yet'),usualAbsenceWords(s)?el('small',{class:'muted'},usualAbsenceWords(s)):'',s.uncounted_people?uncountedNote(key,s.uncounted_people):'')},
+      {key:'status',label:'Status',text:state,facet:status,cell:s=>s.locked?el('span',{class:'tag-row'},badge(state(s),toneOf(state(s))),badge('Locked')):badge(state(s),toneOf(state(s)))},
+      ...(workbenchOn('schedule')?listNumbers(data,week.fresh):[]),
+    ];
     const list=dataTable<Row>({id:'planner-list',noun:['session','sessions'],rows:visible,rowId:s=>s.id,toolbar:false,pageSize:weekView.forPrint?Math.max(visible.length,1):undefined,print:weekView.forPrint,
       // The same words as every Schedule view (schedule.ts scheduleEmpty, S-01); the table's card has no button.
       empty:(e=>[e.title,e.kind==='create'?e.line||`Use ${week!.create} to add one.`:e.line] as [string,string])(scheduleEmptyWords(period.unit,{filtered:listFiltered,hooks:week,published:data.workspace.status==='published'})),defaults:{sort:['when','asc']},
       selection:week?.editable?{set:week.selected,changed:week.onSelect}:undefined,
-      columns:[
-        {key:'when',label:'When',sort:s=>String(s.start),facet:s=>formatDate(s.start,zone),text:s=>formatDate(s.start,zone),cell:s=>el('div',{class:'swap-duty'},el('strong',{},formatDate(s.start,zone)),el('small',{class:'muted mono'},`${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`))},
-        {key:'duty',label:'Duty',text:s=>s.type_snapshot.name,facet:s=>s.type_snapshot.name,cell:s=>el('span',{class:'lane-name'},hue(el('span',{class:`lane-dot duty-${dutyColour(s)}`,'aria-hidden':'true'}),s),el('span',{class:'truncate'},s.type_snapshot.name))},
-        {key:'place',label:'Place',text:place,facet:place,cell:place},
-        {key:'service',label:'Service',text:s=>services(s).join(' '),facet:services,cell:s=>services(s).join(', ')},
-        {key:'people',label:'People',text:s=>who(s).filter(Boolean).join(' '),sort:s=>s.participants.length,cell:s=>el('div',{},s.participants.length?pillList(pills(s),{label:['person','people'],shown:3,rest:{count:drawnPeople(s).hidden.length,open:()=>week?.details(s)},counts:pillCounts(s)}):el('span',{class:'muted'},'No one yet'),usualAbsenceWords(s)?el('small',{class:'muted'},usualAbsenceWords(s)):'')},
-        {key:'status',label:'Status',text:state,facet:state,cell:s=>s.locked?el('span',{class:'tag-row'},badge(state(s),toneOf(state(s))),badge('Locked')):badge(state(s),toneOf(state(s)))},
-      ],
+      columns,...weekView.look?.list?.(columns,visible),
       onOpen:s=>week?.details(s),
       // Each row is a session for the rule highlight; exception markers sit in its first cell.
       decorate:(s,n)=>{n.dataset.session=s.id;n.dataset.person=(s.participants as Row[]).map(p=>p.person_id).join(' ');n.querySelector('td:not(.dt-check)')?.classList.add('rk-mark-slot');tag(n,{kind:'session',shift:s.id,label:s.type_snapshot.name},{own:true});},
       rowActions:s=>[{label:'Open session',icon:'rules',run:()=>week?.details(s)},...(gaps.has(s.id)&&week?.fill?[{label:'Fill open place',icon:'people' as const,run:()=>week.fill!(s)}]:[])]});
     key.follow([hostLegend(list.root,key)]);  // and the rule map's exception marks in its rows are this key's
-    week?.onTable?.({group:list.parts.group,sort:list.parts.sort,view:list.parts.view});
+    week?.onTable?.({group:list.parts.group,sort:list.parts.sort,view:list.parts.view,columns:columns.slice(1).map(({key,label})=>({key,label}))});
     target.append(withPanels(el('section',{class:'panel'},list.root,key.root)));
 }
 const dutyClass=dutyColour;
@@ -378,15 +408,18 @@ function coverageMatrix(ctx:Context,data:WorkspaceData,visible:Row[],period:Retu
   const zone=ctx.me.organisation.timezone;
   // One count of places for the Week grid and this view (planner_week coverOf: the check's places_*, R-2).
   const cover=coverOf(data),gapIds=new Set([...cover].filter(([,c])=>c.gap).map(([id])=>id));
-  const checked=!!data.workspace.validation;
-  const findingsOf=new Map<string,Row[]>();
-  for(const f of (data.workspace.validation?.findings||[]) as Row[]){
+  const checked=weekView.forPrint?paperCounts(data.workspace,hooks.fresh):hasCheck(data.workspace);  // paper never prints an old check's places
+  const old=outOfDate(data.workspace),findingsOf=new Map<string,Row[]>();
+  for(const f of findingsNow(data.workspace)){
     const ids=[...(f.shift_id?[String(f.shift_id)]:[]),...(Array.isArray(f.detail?.affected_shift_ids)?f.detail.affected_shift_ids.map(String):[])];
     for(const id of new Set(ids))findingsOf.set(id,[...findingsOf.get(id)||[],f]);
   }
   // The same issues the Week grid marks: a blocking rule finding or a double booking is never "Fully staffed" (S-35).
-  const broken=new Set([...(data.workspace.validation?.findings||[]).filter((f:Row)=>f.severity==='error'&&f.shift_id).map((f:Row)=>f.shift_id),
-    ...data.shifts.filter(s=>clashesOf(s).length).map(s=>s.id)]);
+  const names=new Map(ctx.catalogues.people.map(p=>[String(p.id),p])),awayOf=(s:Row)=>awayOn(s,String(data.workspace.status),findingsOf.get(s.id)||[],id=>fullNameOf(names.get(id)));
+  const broken=new Set([...findingsNow(data.workspace).filter((f:Row)=>f.severity==='error'&&f.shift_id).map((f:Row)=>f.shift_id),
+    ...data.shifts.filter(s=>clashesOf(s).length||awayOf(s)).map(s=>s.id)]);
+  // Without a check that counts them, sessions are only counted, never "staffed".
+  const staffed=(items:Row[],t:StaffingTally,gaps:number)=>checked&&t.need?`${t.have}/${t.need}`:checked&&!t.old?`${items.length-gaps}/${items.length}`:plural(items.length,'session');
   const count=(items:Row[])=>staffingTally(items.map(s=>cover.get(s.id)),items.length);
   // Same rows as the week grid: duty · time · place, so a short cell points at one kind of session.
   const types=new Map<string,{name:string;sub:string;colour:string;shifts:Row[]}>();
@@ -394,10 +427,11 @@ function coverageMatrix(ctx:Context,data:WorkspaceData,visible:Row[],period:Retu
   for(const s of visible.filter(s=>!s.cancelled)){const k=`${s.assignment_type_id}|${hhmm(s)}|${s.location_id}`;if(!types.has(k))types.set(k,{name:s.type_snapshot.name,sub:`${hhmm(s)} · ${labelOf(ctx.catalogues.locations.find(l=>l.id===s.location_id))}`,colour:dutyClass(s),shifts:[]});types.get(k)!.shifts.push(s);}
   const rows=[...types.values()].sort((a,b)=>a.name.localeCompare(b.name)||a.sub.localeCompare(b.sub));
   const weekShifts=rows.flatMap(r=>r.shifts.filter(s=>period.days.includes(toLocal(s.start,zone).slice(0,10))));
+  weekView.kept=weekShifts.map(s=>String(s.id));  // after its last filter: a cancelled session has no place in it
   const totalCell=(items:Row[])=>{const t=count(items),gaps=items.filter(s=>gapIds.has(s.id)).length;
     // A short day or duty says its gap in words too, so it reads at a glance.
     if(checked&&t.need&&(t.short||gaps))return el('td',{class:'cov-total'},el('span',{class:'short'},`${t.have}/${t.need}`),el('small',{class:'short'},t.open?`${t.open} open`:'Role gap'));
-    return el('td',{class:'cov-total'},!items.length?'—':checked&&t.need?el('span',{class:t.short||gaps?'short':t.over?'over':'ok'},`${t.have}/${t.need}`):`${items.length-gaps}/${items.length}`);};
+    return el('td',{class:'cov-total'},!items.length?'—':checked&&t.need?el('span',{class:t.short||gaps?'short':t.over?'over':'ok'},staffed(items,t,gaps)):staffed(items,t,gaps));};
   const dayLabel=(day:string)=>new Intl.DateTimeFormat('en-GB',{weekday:'short',day:'numeric',timeZone:'UTC'}).format(new Date(day+'T12:00:00Z'));
   const strip=periodNav(periodTitle(period,zone),period.unit,period,onPage,
     checked?'People assigned against people required, per duty and day. Select a short cell to see who can fill it.':'Sessions per duty and day. Run a rota check to see places filled against places needed.');
@@ -415,26 +449,30 @@ function coverageMatrix(ctx:Context,data:WorkspaceData,visible:Row[],period:Retu
       // Every place filled but still short: a missing team lead, skill or supervisor, never counted as an open place (TL-02).
       const roleOnly=checked&&gaps>0&&t.need>0&&!t.short;
       const isShort=gaps>0||t.short,isOver=checked&&!isShort&&t.over;
-      const labels:string[]=checked&&hooks.checks!==false?[...new Set(items.flatMap(s=>coverageProjection((data.workspace.validation?.coverage||[]).filter((r:Row)=>r.shift_id===s.id),findingsOf.get(s.id)||[],hooks.fresh!==false).labels))]:['Unknown'];
-      const awayWords=[...new Set(items.map(usualAbsenceWords).filter(Boolean))];if(awayWords.length)labels.push(...awayWords);
+      const labels:string[]=checked&&hooks.checks!==false?[...new Set(items.flatMap(s=>coverageProjection(coverageNow(data.workspace).filter(r=>r.shift_id===s.id),findingsOf.get(s.id)||[],hooks.fresh!==false&&!old.has(String(s.id))).labels))]:['Unknown'];
+      const awayWords=[...new Set(items.map(usualAbsenceWords).filter(Boolean))],gone=hooks.checks===false?[]:items.flatMap(s=>awayOf(s)||[]),booked=items.some(s=>clashesOf(s).length);
+      if(booked)labels.unshift('Double-booked');
+      if(awayWords.length||gone.length)labels.push(...awayWords,...new Set(gone.map(x=>x.words)));
       const stateWords=labels.join(' | ');
       // The cell leads with its gap in words; a covered one is a quiet tick and count (planner_logic coverageCell).
-      const says=coverageCell(t,labels,gaps,checked),filled=checked&&t.need?`${t.have}/${t.need}`:`${items.length-gaps}/${items.length}`;
-      const shown=[says.lead,[filled,says.note,...awayWords].filter(Boolean).join(' · ')].filter(Boolean).join(' ');
-      const what=(checked&&t.need?staffingWords(t):`${items.length-gaps} of ${items.length} sessions staffed`)+(stateWords?` · ${stateWords}`:'')+(roleOnly?' · a team lead, skill or supervisor is missing':'');
+      const says=coverageCell(t,labels,gaps,checked),filled=staffed(items,t,gaps);
+      // Somebody away or in two places comes before the gap, and never drops it.
+      const lead=[gone.length?`${gone.reduce((n,x)=>n+x.count,0)} away`:'',booked?'Double-booked':'',says.lead].filter(Boolean).join(' · ');
+      const shown=[lead,[filled,says.note,...awayWords].filter(Boolean).join(' · ')].filter(Boolean).join(' ');
+      const what=(checked&&t.need?staffingWords(t):checked&&!t.old?`${items.length-gaps} of ${items.length} sessions staffed`:plural(items.length,'session'))+(stateWords?` · ${stateWords}`:'')+(roleOnly?' · a team lead, skill or supervisor is missing':'');
       const td=(n=>isWeekend(day)?markWeekend(key,n):n)(el('td',{class:isWeekend(day)?'weekend':''})),issue=items.some(s=>broken.has(s.id));
       // The cell is the drawn mark of its state and its issue (dom.ts legend `mark`).
       // A must fix in the cell (a broken rule or a double booking): the shared issue mark (D78) and its key entry.
       const kind=!items.length?'none':isShort||says.kind==='role'?'short':says.kind==='advisory'?'advisory':isOver?'over':says.kind==='covered'?'full':'full unchecked';
       const state=(n:HTMLElement)=>{if(issue)key.mark(n,'issue:error',issueGlyph('error'),SEVERITY_WORDS.error);
         if(!items.length)return key.mark(n,'none',el('span',{class:'cov-key none','aria-hidden':'true'}),'No session');
-        if(says.kind==='covered')return key.mark(n,'full',el('span',{class:'cov-key full','aria-hidden':'true'},icon('check')),'Covered');
+        if(says.kind==='covered')return lead?n:key.mark(n,'full',el('span',{class:'cov-key full','aria-hidden':'true'},icon('check')),'Covered');
         if(says.kind==='unchecked')return key.mark(n,'unchecked',el('span',{class:'cov-key unchecked','aria-hidden':'true'},'n/n'),'Places filled, not checked');
         return key.mark(n,says.kind==='role'?'short-role':says.kind,el('span',{class:'cov-key '+kind,'aria-hidden':'true'}),({role:'Role gap: needs a team lead, skill or supervisor',short:'Open: needs people',advisory:'Advisory gap',over:'Overfilled'})[says.kind]);};
       if(!items.length){td.append(state(el('span',{class:'cov-cell none','aria-label':`${row.name}, ${formatDate(day,zone)}: no sessions`},'—')));}
       else{
         const cell=state(tag(el('button',{type:'button',class:'cov-cell '+kind+(issue?' issue':''),'data-session':items.map(s=>s.id).join(' '),'data-person':items.flatMap(s=>(s.participants as Row[]).map(p=>p.person_id)).join(' '),'aria-label':`${row.name}, ${formatDate(day,zone)}: ${shown}, ${what}${issue?', must fix':''}${gaps&&fill?'. Select to fill.':''}`,'data-tip':what},
-          ...(says.lead?[el('strong',{},says.lead),' ']:says.kind==='covered'?[icon('check')]:[]),el('span',{},[filled,says.note,...awayWords].filter(Boolean).join(' · ')),issue?issueGlyph('error'):''),{kind:'row',type:items[0].assignment_type_id,location:items[0].location_id,label:row.name,shifts:items.map(s=>s.id)},{own:true}));
+          ...(lead?[el('strong',{},lead),' ']:says.kind==='covered'?[icon('check')]:[]),el('span',{},[filled,says.note,...awayWords].filter(Boolean).join(' · ')),issue?issueGlyph('error'):'',t.old?waitMark(data.workspace,key,t.old):''),{kind:'row',type:items[0].assignment_type_id,location:items[0].location_id,label:row.name,shifts:items.map(s=>s.id)},{own:true}));
         const open=items.filter(s=>gapIds.has(s.id));
         cell.addEventListener('click',()=>{if(open.length===1&&fill){fill(open[0]);return;}popover(cell,(panel,close)=>{panel.classList.add('cov-popover');panel.append(el('div',{class:'popover-head'},el('strong',{},row.name),el('small',{},formatDate(day,zone)+' · '+what)),
           ...(fill&&open.length?[el('div',{class:'cov-fill'},...open.map(s=>button(`Fill ${formatTime(s.start,zone)}–${formatTime(s.end,zone)} · ${labelOf(ctx.catalogues.locations.find(l=>l.id===s.location_id))}`,()=>{close();fill(s);},'primary small')))]:[]),

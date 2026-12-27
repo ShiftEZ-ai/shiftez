@@ -68,6 +68,7 @@ const emptyBoard = (overrides = {{}}) => ({{
   names: {{ programmes: {{}}, cohorts: {{}}, rotation_types: {{}}, services: {{}} }},
   choices: {{ rotation_types: {{}}, services: {{}} }},
   can_plan: true,
+  can_enrol: true,
   can_note: false,
   reference_leave_conflicts: [],
   ...overrides,
@@ -87,6 +88,7 @@ const inspect = (host) => {{
     text: b.textContent.trim(),
     aria: b.getAttribute('aria-label') || '',
     disabled: b.getAttribute('aria-disabled') || '',
+    opens: b.getAttribute('aria-haspopup') || '',
     cls: b.className,
   }}));
   const inputs = host.querySelectorAll('input').map(i => ({{
@@ -147,12 +149,12 @@ out.editorWithDeptPeopleAndRetiredProgramme = (await mount(
 )).snap;
 
 // 3. Read-only viewer (can_plan=false) with zero programmes.
-out.readOnlyZeroProgrammes = (await mount(emptyBoard({{ can_plan: false }}), {{ programmes: [] }})).snap;
+out.readOnlyZeroProgrammes = (await mount(emptyBoard({{ can_plan: false, can_enrol: false }}), {{ programmes: [] }})).snap;
 
 // 4. Programme exists, zero trainees in the current window (editor + read-only).
 const activeProgramme = [{{ id: 'prog-1', name: 'Fictional programme', active: true }}];
 out.programmeNoTraineesEditor = (await mount(emptyBoard({{ can_plan: true }}), {{ programmes: activeProgramme }})).snap;
-out.programmeNoTraineesReadOnly = (await mount(emptyBoard({{ can_plan: false }}), {{ programmes: activeProgramme }})).snap;
+out.programmeNoTraineesReadOnly = (await mount(emptyBoard({{ can_plan: false, can_enrol: false }}), {{ programmes: activeProgramme }})).snap;
 
 // 5. Programme exists with trainees, then filtered to zero matching rows via Search trainees.
 const populatedBoard = emptyBoard({{
@@ -190,7 +192,20 @@ if (showAll) {{
 out.afterShowAll = inspect(pop.host);
 
 // 6. Trainee own board (mine=true) with zero rotations keeps period switcher and Request leave.
-out.traineeOwnEmpty = (await mount(emptyBoard({{ can_plan: false }}), {{ programmes: [] }}, {{ mine: true }})).snap;
+out.traineeOwnEmpty = (await mount(emptyBoard({{ can_plan: false, can_enrol: false }}), {{ programmes: [] }}, {{ mine: true }})).snap;
+
+// 7. A search left on the board, then a sign-out: the next person on this device sees every trainee.
+const left = await mount(populatedBoard, {{ programmes: activeProgramme }});
+const again = left.host.querySelector('.dt-search');
+again.value = 'NoSuchTrainee';
+again.dispatchEvent(new Event('input'));
+const enterAgain = new Event('keydown');
+enterAgain.key = 'Enter';
+again.dispatchEvent(enterAgain);
+await frames();
+out.searchedBeforeSignOut = inspect(left.host);
+(await import({json.dumps((client_modules / 'api.js').as_uri())})).clearSessionState();
+out.nextPerson = (await mount(populatedBoard, {{ programmes: activeProgramme }})).snap;
 
 console.log(JSON.stringify(out));
 process.exit(0);
@@ -248,7 +263,8 @@ def test_empty_rotation_board_hides_toolbar_until_a_programme_exists(client_modu
     assert prog_ed['controls']['addMembers'] is True
     assert prog_ed['controls']['newProgramme'] is False
     plan_btn = next(b for b in prog_ed['buttons'] if b['text'] == 'Plan rotations')
-    assert plan_btn['disabled'] == 'true'
+    # Without trainees it opens nothing: it says why.
+    assert (plan_btn['disabled'], plan_btn['opens']) == ('true', '')
 
     prog_ro = got['programmeNoTraineesReadOnly']
     assert prog_ro['toolbarCount'] == 1
@@ -260,7 +276,8 @@ def test_empty_rotation_board_hides_toolbar_until_a_programme_exists(client_modu
     pop = got['populated']
     assert pop['toolbarCount'] == 1
     assert pop['rowCount'] == 2
-    assert pop['controls']['planRotations'] is True
+    plan_btn = next(b for b in pop['buttons'] if b['text'] == 'Plan rotations')
+    assert (plan_btn['disabled'], plan_btn['opens']) == ('', 'dialog')
 
     zero = got['filteredZero']
     assert zero['toolbarCount'] == 1
@@ -280,3 +297,9 @@ def test_empty_rotation_board_hides_toolbar_until_a_programme_exists(client_modu
     assert mine['emptyHeading'] == 'No rotations in these months'
     assert mine['controls']['requestLeave'] is True
     assert mine['controls']['newProgramme'] is False
+
+
+def test_a_sign_out_forgets_the_board_of_the_person_who_left(client_modules):
+    got = _run_rotation_board_scenarios(client_modules)
+    assert got['searchedBeforeSignOut']['emptyHeading'] == 'No one matches'
+    assert got['nextPerson']['emptyHeading'] == ''

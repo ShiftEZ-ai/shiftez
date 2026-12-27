@@ -10,7 +10,7 @@ from .test_browser_rule_catalogue import flag
 from .test_browser_rule_catalogue_v2 import reason, themed
 from .test_rule_catalogue_api import approve, line, person, propose
 
-pytestmark = pytest.mark.browser
+pytestmark = [pytest.mark.browser, pytest.mark.todays_rules]
 ENTRY = 'rest_after_duty_run'
 
 

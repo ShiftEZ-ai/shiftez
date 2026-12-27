@@ -292,6 +292,7 @@ const busyLabel=s=>s+'…',confirmingNow=()=>false,forgetSchedule=()=>{calls.pus
 const ownSavingNow=()=>saveState?.kind==='saving';
 const ownUnconfirmedNow=id=>saveState?.kind==='unconfirmed'&&(!id||id===saveState.id||saveState.id==='*');
 const unconfirmedRotaIds=()=>[...unconfirmedIds],unconfirmedMark=()=>0;
+const unconfirmedReceipts=()=>false,settleUnconfirmed=async()=>({saved:0,unsaved:0});
 const clearUnconfirmedSave=id=>{calls.push(['clearUnconfirmed',id??'ALL']);if(!id||saveState?.id===id||saveState?.id==='*'){saveState=null;unconfirmedIds=[];}};
 const stepSaveBlock=id=>saveState&&(saveState.kind==='saving'||saveState.id===id||saveState.id==='*')?{kind:saveState.kind,words:saveState.words}:null;
 const notify=(msg,tone,act)=>{calls.push(['notify',msg,tone,act?.label||null]);return ()=>calls.push(['closed',msg]);};
@@ -302,7 +303,7 @@ const refresh=async()=>{calls.push(['refresh']);};
 let onReadReview=async()=>({o:{conflict:null,drafts:[]},fix:{revision:1,summary:{}}});
 const readRotaReview=async()=>await onReadReview();
 const rotaReviewSummary=()=>({ack:false,gaps:0,blocked:()=>false,payload:()=>({})});
-const area=()=>({input:{value:'',maxLength:0},wrap:el('div')});
+const area=()=>({input:{value:'',maxLength:0,dataset:{}},wrap:el('div')});
 const routineReason=v=>v||'Routine update',plural=(n,s)=>`${n} ${s}`;
 let capturedConfirm=null;
 const formDialog=(title,_sub,build)=>{calls.push(['dialog',title]);const form=el('form');capturedConfirm=build(form);};
@@ -657,6 +658,35 @@ process.exit(0);
         assert r['s4'] == {'disabled': None, 'tip': rest, 'whyText': '', 'whyVisible': False, 'reasons': []}
 
 
+CALL = re.compile(r"\b(?:request|fetch)\s*(?:<[^()]*>\s*)?\(")
+# Questions about the rota, sent as POST for their size: they write nothing.
+QUESTIONS = ('/lead-context`', '/adjustment-effect`')
+
+
+def rota_writes(text):
+    """The calls in client source that send something other than a GET to a rota's address. A call is read to its own
+    closing bracket: the address and the reply's type hold brackets of their own."""
+    found = []
+    for call in CALL.finditer(text):
+        depth, end = 1, call.end()
+        while depth and end < len(text):
+            depth += {'(': 1, ')': -1}.get(text[end], 0)
+            end += 1
+        sent = text[call.start():end]
+        if '/api/workspaces/' in sent and re.search(r"method\s*:\s*['\"`](?!GET)", sent, re.I) and not any(q in sent for q in QUESTIONS):
+            found.append(sent)
+    return found
+
+
+@pytest.mark.parametrize('write', [
+    "request(`/api/workspaces/${encodeURIComponent(id)}/x`,{method:'POST'})",
+    "request<T>(`/api/workspaces/${id}/x`,{method:'POST'})",
+    "request<{rows:Row[];n:number}>(\n  `/api/workspaces/${encodeURIComponent(String(w.id))}/x`,\n  {body:JSON.stringify(f(x)),method: \"DELETE\"})",
+    "fetch('/api/workspaces/A/x', {method: 'put'})"])
+def test_a_rota_write_is_found_however_it_is_written(write):
+    assert rota_writes('const a=(b);' + write + ';get(`/api/workspaces/${id}/y`);') == [write]
+
+
 def test_rota_writing_workspace_requests_use_counted_path():
     """The closure reconciliation is the sole non-command rota write and must stay behind api.ts tracking."""
     from pathlib import Path
@@ -668,7 +698,7 @@ def test_rota_writing_workspace_requests_use_counted_path():
         text = source.read_text(encoding='utf-8')
         if source.name == 'api.ts':
             continue
-        assert not re.search(r"(?:request|fetch)\s*\([^)]*?/api/workspaces/[^)]*(?:POST|PUT|PATCH|DELETE)", text, re.S | re.I), source
+        assert not rota_writes(text), source
 
 
 def test_reconcile_closures_direct_request_is_a_save_hold(client_modules):
@@ -912,7 +942,7 @@ mark([]);console.log(JSON.stringify({first,read,again:[kind('X'),kind('W')]}));
 
 CHECK_FRAGMENT = r'\n(let unconfirmedSaid = .*?\nasync function checkRotaAfterUnconfirmed\(.*?\n\})\n'
 CHECK_STUBS = r"""
-const {sessionKey,unconfirmedRotaIds,unconfirmedMark,clearUnconfirmedSave,ownUnconfirmedNow,sessionChanged,ApiError}=api;
+const {sessionKey,unconfirmedRotaIds,unconfirmedMark,clearUnconfirmedSave,ownUnconfirmedNow,unconfirmedReceipts,settleUnconfirmed,sessionChanged,ApiError}=api;
 let saveError='',saveUnconfirmed=false,inPlace=true,refreshFailed=false,pageFailed=false,bootAttempt=0,workspaceId='X',during=()=>{},reads=0,unreadable=false;
 const checkViewDraft=()=>workspaceId,forgetSchedule=()=>{},paintSave=()=>{},settleRefusal=()=>{},releaseSteps=()=>{},holdSteps=()=>{};
 const notify=()=>{},couldntLoad=x=>x,readsDone=()=>reads,refresh=async()=>{await null;if(!workspaceId)during();reads++;};
@@ -957,7 +987,9 @@ def test_footer_says_a_refused_save_while_another_is_unconfirmed(client_modules)
     (unless the rota in view was checked)."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     got = run_api(client_modules, HELD_REPLIES + CHECK_STUBS + r"""
-let dialogs=[];document.querySelectorAll=()=>dialogs;const {automatic}=api,ownSave=()=>true;
+// The sign-in over a kept page is never the window a save was refused in, though it stands on top.
+const cover=new EventTarget();let dialogs=[];document.querySelectorAll=q=>q.includes(':not(.login-resume)')?dialogs:[...dialogs,cover];
+const {automatic}=api,ownSave=()=>true;
 """ + cut(source, CHECK_FRAGMENT) + cut(source, r"\n(let saveErrorIn = null;\nwindow\.addEventListener\('rota-save-failed'.*?)\nwindow\.setInterval") + r"""
 const footer=()=>[saveUnconfirmed,saveError],refuse=()=>window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{kind:'shift.action',code:'INVALID',message:'Refused'}}));
 const closed=()=>{const d=new EventTarget();dialogs=[d];return ()=>{dialogs=[];d.dispatchEvent(new Event('close'));};};
@@ -1035,6 +1067,37 @@ console.log(JSON.stringify({length:sent?.length,during,seen,after:api.savingNow(
     assert got == {'length': 36, 'during': [True, False], 'seen': [[True, 7, True, ['A'], False, True]], 'after': False}
 
 
+def test_a_reason_behind_the_one_said_leaves_its_button_alone_and_never_becomes_the_buttons_own_tip(client_modules):
+    """A redraw waiting for a press joins a merge's hold: the merge's words and its Cancel are not drawn again (a press or
+    the focus on Cancel would be lost). An edit's check that joins a waiting redraw never takes the redraw's words for the
+    button's own tip."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    got = node(PAGE + modules(client_modules,
+                              ('dom.js', 'el,addStepHold,removeStepHold,hasStepHold')) + r"""
+const workspaceId='w1',checkViewDraft=()=>workspaceId,saveCheckClock={start:()=>100},checkWait=()=>'Waits for the rota check';
+""" + cut(source, r'\n(const holdCheckSteps = .*?\n\};)\n') + r"""
+const REDRAW='The page is being updated. Try again in a moment.',b=el('button',{type:'button'},'Submit');
+Object.assign(b.dataset,{step:'',stepRota:'w1',tip:'Submit tip'});
+document.body.append(el('div',{class:'rota-decisions'},b));mirror(document.body);
+const cancel=el('button',{type:'button'},'Cancel merge');
+addStepHold(b,'saving',{why:'Drafts are being merged.',shown:true,more:[' ',cancel]});mirror(document.body);
+const words=b.parentElement.querySelector('.why-unavailable'),draw=words.replaceChildren;let drawn=0;
+words.replaceChildren=(...nodes)=>{drawn++;return draw.apply(words,nodes);};
+addStepHold(b,'redraw',REDRAW);const beside=[drawn,b.dataset.tip];
+removeStepHold(b,'redraw');beside.push(drawn,b.dataset.tip);
+removeStepHold(b,'saving');beside.push(b.getAttribute('aria-disabled'),b.dataset.tip);
+const tips=[];
+for(let round=0;round<2;round++){
+  addStepHold(b,'redraw',REDRAW);holdCheckSteps();removeStepHold(b,'redraw');tips.push(b.dataset.tip);
+  removeStepHold(b,'checking');tips.push(b.dataset.tip);
+}
+console.log(JSON.stringify({beside,tips}));
+""")
+    merging = 'Drafts are being merged.'
+    assert got['beside'] == [0, merging, 0, merging, None, 'Submit tip']
+    assert got['tips'] == ['Waits for the rota check', 'Submit tip'] * 2
+
+
 def test_an_undo_or_redo_under_way_holds_every_step(client_modules):
     """The top bar's Undo (undoLatestDraft), a message's Undo and a Redo hold Submit, Approve, Publish and Merge like any
     other save: from the press, while it waits behind another save, until its reply. A lost reply, or one that comes after
@@ -1061,3 +1124,59 @@ console.log(JSON.stringify(got));process.exit(0);
     row = {'pressed': 'saving', 'steps': ['SAVE_IN_PROGRESS'], 'done': [None, 'SENT'], 'queued': 'saving',
            'signedInAgain': ['saving', 'unconfirmed'], 'lost': 'unconfirmed'}
     assert got == {'bar': row, 'message': row, 'redo': row}
+
+
+def test_a_refusal_that_may_wait_for_a_redraw_leaves_no_listener_behind(client_modules):
+    """orHeld ends with the refresh, or at once when that refresh waits for a press (dom.ts). Either way, and when the
+    refresh fails, it listens no longer."""
+    got = node(PAGE + modules(client_modules, ('dom.js', 'el,orHeld,setBehind')) + r"""
+const listening=new Set(),add=window.addEventListener.bind(window),remove=window.removeEventListener.bind(window);
+window.addEventListener=(type,run,...o)=>{if(type==='page-behind')listening.add(run);return add(type,run,...o);};
+window.removeEventListener=(type,run,...o)=>{if(type==='page-behind')listening.delete(run);return remove(type,run,...o);};
+const got={};
+for(let i=0;i<3;i++)await orHeld(Promise.resolve());
+got.ended=listening.size;
+got.failed=await orHeld(Promise.reject(new Error('Refused'))).then(()=>'',e=>e.message);got.afterFailure=listening.size;
+const waits=orHeld(new Promise(()=>{}));got.meanwhile=listening.size;
+const part=el('div');setBehind(part,true);await waits;got.told=listening.size;
+await orHeld(new Promise(()=>{}));got.already=listening.size;
+setBehind(part,false);console.log(JSON.stringify(got));process.exit(0);
+""")
+    assert got == {'ended': 0, 'failed': 'Refused', 'afterFailure': 0, 'meanwhile': 1, 'told': 0, 'already': 0}
+
+
+@pytest.mark.parametrize('body', [
+    "{items:[{target_id:'p1'},{target_id:'p2'}],item_kind:'catalogue.update',common:{catalogue:'people'}}",
+    "{items:[{item_kind:'rule.propose',target_id:'p1',payload:{}}]}",
+])
+def test_an_unconfirmed_bulk_edit_of_records_holds_every_rota_and_names_none(client_modules, body):
+    """As the same edit sent for one record: a person's or a rule's id is never read as a rota's."""
+    got = run_api(client_modules, r'''
+globalThis.fetch=async()=>{throw new TypeError('connection dropped')};
+virtualClock=true;
+const result=await api.command('bulk.apply',''' + body + r''').catch(e=>e.code);
+virtualClock=false;
+console.log(JSON.stringify({result,ids:api.unconfirmedRotaIds(),a:api.stepSaveBlock('A')?.kind}));
+''')
+    assert got == {'result': 'SAVE_UNCONFIRMED', 'ids': [], 'a': 'unconfirmed'}
+
+
+@pytest.mark.parametrize('then,noted', [('signed out', False), ('signed out, another person', False),
+    ('signed out, the same person', True), ('signed in again over the page', True)])
+def test_a_lost_edit_is_remembered_for_its_own_person_only(client_modules, then, noted):
+    """An edit still on its way when the session ends, and lost after it: who sent it is told that it may be stored; the
+    next person is not."""
+    got = run_api(client_modules, f"const then={json.dumps(then)};" + r'''
+let lose,sent,who='first';const onItsWay=new Promise(r=>{sent=r;});
+globalThis.fetch=async path=>path==='/api/me'
+  ?new Response(JSON.stringify({identity_id:who,department:{id:'d1'}}),{headers:{'Content-Type':'application/json','X-Session-Id':'session of '+who}})
+  :new Promise((_ok,no)=>{lose=()=>no(new TypeError('connection dropped'));sent();});
+await api.request('/api/me');
+const edit=api.command('shift.update',{workspace_id:'A',shift_id:'s1'},undefined,4).catch(e=>e.code);
+await onItsWay;const before=api.mayLackOwnSave('A',4);
+if(then==='signed in again over the page')(await api.probeSession()).adopt();
+else{api.clearSessionState();if(then.endsWith('person')){if(then.includes('another'))who='second';await api.request('/api/me');}}
+lose();await edit;api.clearUnconfirmedSave('A');  // the page has read the rota since; a window opened before has not
+console.log(JSON.stringify({before,after:api.mayLackOwnSave('A',4),newer:api.mayLackOwnSave('A',5)}));
+''')
+    assert got == {'before': False, 'after': noted, 'newer': False}

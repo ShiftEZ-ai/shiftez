@@ -520,6 +520,12 @@ def _role_input_organisations(session, organisation_ids):
     return affected
 
 
+def require_compatible_formats(value):
+    from .errors import require_compatible_overtime_lines, require_compatible_supervision
+    require_compatible_supervision(value)
+    require_compatible_overtime_lines(value)
+
+
 @event.listens_for(Session, 'before_flush')
 def guard_supervision_formats(session, _flush_context, _instances):
     # Inspect changed JSON only. A retained future record remains readable,
@@ -527,12 +533,15 @@ def guard_supervision_formats(session, _flush_context, _instances):
     if s.SUPERVISION_WRITES and s.CANDIDATE_TIER_WRITES and s.OVERTIME_LINE_LIMIT_WRITES:
         return
     from . import models as m
-    from .errors import require_compatible_overtime_lines, require_compatible_supervision
     from sqlalchemy import JSON
 
+    # A prepared session edit inspected these saved sessions before it took the writer; its change set keeps the list itself.
+    inspected = session.info.get('_inspected_sessions')
+
     def require_compatible(value):
-        require_compatible_supervision(value)
-        require_compatible_overtime_lines(value)
+        if inspected is not None and isinstance(value, dict) and value.get('shifts') is inspected:
+            value = {**value, 'shifts': None}
+        require_compatible_formats(value)
 
     for row in (*session.new, *session.dirty):
         if isinstance(row, m.Policy):
@@ -1622,8 +1631,16 @@ def make_engine(url: str, *, settings: Settings | None = None, long_statements: 
                             + (f"SELECT set_config('statement_timeout', '{int(read_statement_timeout_ms)}ms', false); "
                                if read_statement_timeout_ms else "")
                             + f"SET idle_in_transaction_session_timeout = '{int(settings.db_idle_tx_timeout_minutes)}min'; "
+                            # Large values (a rota's check, the copy an Undo restores) compress more than twice as
+                            # fast with lz4. Only a server that lists it is asked, and only when nobody chose a method there;
+                            # any other server keeps its own. Every row records its method, so old and new ones mix.
+                            + "SELECT set_config('default_toast_compression', 'lz4', false) FROM pg_settings "
+                            "WHERE name = 'default_toast_compression' AND source = 'default' AND 'lz4' = ANY(enumvals); "
+                            # Compiling a query costs far more here than it saves: a page of the audit log spent four
+                            # fifths of its time in the compiler. Every read is short, so none is compiled.
+                            + "SET jit = off; "
                             # The statement limit now in force, in milliseconds: the server's own when zero leaves it.
-                            "SELECT setting FROM pg_settings WHERE name = 'statement_timeout'").encode()
+                            + "SELECT setting FROM pg_settings WHERE name = 'statement_timeout'").encode()
 
         @event.listens_for(engine, "connect")
         def postgres_timeouts(connection, record):
@@ -1800,6 +1817,11 @@ def bind_organisation(db, organisation_id):
     db.info["rota_organisation_id"] = organisation_id
 
 
+def organisation_engine(engine, organisation_id):
+    """The engine for work that belongs to one organisation: every transaction on it is bound from its first statement."""
+    return engine.execution_options(rota_organisation_id=organisation_id)
+
+
 _DRIVER_CONNECTION = "_rota_driver_connection"
 
 
@@ -1921,7 +1943,9 @@ def _write_phase(state, phase):
 
 
 @contextmanager
-def transaction(engine, write: bool = False, *, deadline=None, context=None, serialize=True):
+def transaction(engine, write: bool = False, *, deadline=None, context=None, serialize=True, snapshot=False):
+    """One transaction. ``snapshot``: a read that sees one state of the database throughout, on ``engine`` itself, so that
+    what this process keeps for the engine is found (an engine derived with other options has nothing kept)."""
     settings = engine.get_execution_options().get("rota_write_settings") or Settings()
     # Bulk imports/fixture setup use this primitive too; retry_write owns the command's total budget.
     connection = None
@@ -1930,6 +1954,8 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
              "lock_deadline": started + settings.command_write_budget_ms / 1000}
     phase = "pool"
     session = Session(engine, expire_on_commit=False)
+    if organisation_id := engine.get_execution_options().get("rota_organisation_id"):
+        session.info["rota_organisation_id"] = organisation_id  # set on the connection as the transaction begins
     request_db = request_database.get()
     if request_db is not None:
         session.info['_request_workspace_criteria'] = {}
@@ -1942,8 +1968,10 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
     committed = quarantined = False
     try:
         cookie = request_db is not None and request_db.has_session_cookie
-        if write or cookie or deadline is not None:
+        if write or cookie or deadline is not None or snapshot:
             connection = engine.connect()
+            if snapshot and engine.dialect.name == 'postgresql':
+                connection.execution_options(isolation_level='REPEATABLE READ', postgresql_readonly=True)
             session.bind = connection
             if not write and cookie:
                 session.info['_restart_auth_read'] = True
@@ -1957,6 +1985,8 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
             if engine.dialect.name == "sqlite":
                 connection.connection.driver_connection.set_progress_handler(
                     lambda: int(time.monotonic() >= deadline), 1000)
+        if snapshot and engine.dialect.name == 'sqlite':
+            session.execute(text('BEGIN'))
         if write:
             session.connection()
             log.info("write_connection_acquired", extra={**state["context"], "pool_wait_ms": round((time.monotonic() - started) * 1000, 2)})
@@ -2003,7 +2033,7 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
         with _write_phase(state, "operation") if write else nullcontext():
             yield session
         activity = session.info.get('_session_activity')
-        snapshot = engine.get_execution_options().get('isolation_level') == 'REPEATABLE READ'
+        snapshot = snapshot or engine.get_execution_options().get('isolation_level') == 'REPEATABLE READ'
         if write:
             with _write_phase(state, "flush"):
                 session.flush()

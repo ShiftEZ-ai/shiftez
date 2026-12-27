@@ -80,12 +80,13 @@ def test_thousand_dynamic_lines_map_150_people_and_531_sessions_within_existing_
     assert mapped['sessions'] == [i for i, shift in enumerate(data['shifts']) if shift['service_ids'][0] in clinics]
 
     expanded = {**data, 'policies': copies}
-    # Two people change rank in opposite directions. The person's number stays 3 while its strength follows rank;
+    # Two people change rank in opposite directions on a Thursday. The person's number stays 3 and is mandatory for all of that
+    # week, as a blank strength is one strength in a week, the strongest it takes (#4577). The ranks' own lines change that day;
     # at a different clinic the unrelated personal line must not replace that clinic's broad number of 8.
     for i, pid in enumerate(people[:2]):
         for day, half in (('2026-10-14', 0), ('2026-10-15', 1)):
             level = ('low', 'mandatory')[(i + half) % 2]
-            for clinic, maximum in ((clinics[i], 3), (clinics[2], 8)):
+            for clinic, maximum, strength in ((clinics[i], 3, 'mandatory'), (clinics[2], 8, level)):
                 shift = next(s for s in data['shifts'] if s['start'].startswith(day) and s['service_ids'] == [clinic])
                 actual = []
                 for copy in copies:
@@ -93,7 +94,7 @@ def test_thousand_dynamic_lines_map_150_people_and_531_sessions_within_existing_
                         definition = copy['definition']
                         actual.append((definition['rule']['maximum'],
                                        'mandatory' if definition['severity'] == 'mandatory' else definition['strength']))
-                assert actual == [(maximum, level)], (pid, day, clinic, actual)
+                assert actual == [(maximum, strength)], (pid, day, clinic, actual)
 
 
 @pytest.mark.cpu_budget

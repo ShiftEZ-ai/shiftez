@@ -29,9 +29,6 @@ const focusedError=form=>{
   assert.equal(document.activeElement.tabIndex,-1);
 };
 const buttonText=(node,label)=>node.querySelectorAll('button').find(b=>b.textContent.trim()===label);
-// Hashing a command runs off the event loop, so a busy machine can outlast settle(): wait for the outcome itself.
-const {setTimeout:pause}=await import('node:timers/promises');
-const until=async ready=>{for(let i=0;i<1000&&!ready();i++)await pause(5);await settle();};
 """
 
 
@@ -464,7 +461,7 @@ bulkImpactDialog(ctx,{workspace,shifts},['from'],'release_unavailable',()=>asser
 const form=document.querySelector('form'),reason=form.querySelector('textarea');
 change(reason,'Keep my reason');
 buttonText(form,'Calculate impact').focus();buttonText(form,'Calculate impact').click();await settle();
-if(phase==='command'){buttonText(form,'Apply previewed draft change').focus();submit(form);}
+if(phase==='command'){buttonText(form,'Prepare automatic cover').focus();submit(form);}
 await issued.promise;await settle();
 assert.equal(reason.value,'Keep my reason');focusedError(form);
 if(code==='NOT_FOUND')assert.ok(form.textContent.includes(words('the rota',phase==='preview')),form.textContent);
@@ -472,7 +469,7 @@ else assert.match(form.textContent,/supervisor.*latest rota on Schedule.*authori
 assert.doesNotMatch(form.textContent,/Private|seat-|choose another|Retry/i);
 assert.equal(footer.length,phase==='preview'?0:1);
 assert.ok(buttonText(form,'Calculate impact').disabled);
-assert.ok(buttonText(form,'Apply previewed draft change').disabled);
+assert.ok(buttonText(form,'Prepare automatic cover').disabled);
 const sent=previews.length+writes.length;
 submit(form);buttonText(form,'Calculate impact').click();await settle();assert.equal(previews.length+writes.length,sent);
 """)
@@ -607,8 +604,10 @@ def test_refused_drag_exchange_and_selected_copy_use_the_dialog_actions(client_m
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     dialogs = cut(source, r'\n(const routineNote = .*?\nfunction copySelected\(.*?\nfunction swapDialog\(.*?\n\})\n')
     run(client_modules, f"const drag={str(drag).lower()};" + REFUSE + r"""
-const {draftImpact}=await mod('draft_impact.js'),{isClosed}=await mod('planner_logic.js');
+const {draftImpact}=await mod('draft_impact.js'),{isClosed,copyDays,startDays}=await mod('planner_logic.js');
+Object.assign(workspace,{starts_on:'2026-10-01',ends_on:'2026-11-01'});  // the days a copy may start on
 const {area,field,formDialog,inlineCheck,select,plural,el,button,routineReason,toLocal,formatDay,formatTime}=dom;
+const {SHIFT_COPY_LIMIT}=await mod('generated.js');
 const {shiftMonth,dateValue,setDateValue}=picker,selected=new Set(['from']);
 const zone=()=> 'UTC',me={organisation:{}},name=(_,id)=>id;
 const open=(ctx)=>{
@@ -640,8 +639,10 @@ def test_copying_past_a_supervisors_last_day_asks_for_another_day_while_the_rota
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     dialogs = cut(source, r'\n(const routineNote = .*?\nfunction copySelected\(.*?\nfunction swapDialog\(.*?\n\})\n')
     run(client_modules, f"const phase='{phase}',gone={str(gone).lower()},edited={str(edited).lower()};" + REFUSE + r"""
-const {draftImpact}=await mod('draft_impact.js'),{isClosed}=await mod('planner_logic.js');
+const {draftImpact}=await mod('draft_impact.js'),{isClosed,copyDays,startDays}=await mod('planner_logic.js');
+Object.assign(workspace,{starts_on:'2026-10-01',ends_on:'2026-11-01'});  // the days a copy may start on
 const {area,field,formDialog,inlineCheck,select,plural,el,button,routineReason,toLocal,formatDay,formatTime}=dom;
+const {SHIFT_COPY_LIMIT}=await mod('generated.js');
 const {shiftMonth,dateValue,setDateValue}=picker,selected=new Set(['from']);
 const zone=()=> 'UTC',me={organisation:{}},name=(_,id)=>id,sent=()=>previews.length+writes.length;
 const open=(ctx)=>{
@@ -679,6 +680,35 @@ if(gone){
   submit(form);await until(()=>!form.isConnected);
   assert.equal(writes.at(-1).payload.offset_days,2);assert.equal(writes.at(-1).payload.reason,edited?'Keep the note, edited':'Keep the note');
 }
+""")
+
+
+@pytest.mark.parametrize('chosen,last_day,offset', [(['friday', 'last'], '2026-10-09', -1), (['friday'], '2026-10-10', 1)])
+def test_a_selection_with_the_rotas_last_night_is_copied_by_the_days_its_nights_start_on(client_modules, chosen, last_day, offset):
+    """Rota Sunday 4 to Saturday 10 October. Its last night ends on Sunday: that morning takes no day away from a copy."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    dialogs = cut(source, r'\n(const routineNote = .*?\nfunction copySelected\(.*?\nfunction swapDialog\(.*?\n\})\n')
+    run(client_modules, f"const chosen={json.dumps(chosen)},lastDay='{last_day}',offset={offset};" + REFUSE + r"""
+const {draftImpact}=await mod('draft_impact.js'),{isClosed,copyDays,startDays}=await mod('planner_logic.js');
+Object.assign(workspace,{starts_on:'2026-10-04',ends_on:'2026-10-11'});
+const {area,field,formDialog,inlineCheck,select,plural,el,button,routineReason,toLocal,formatDay,formatTime}=dom;
+const {SHIFT_COPY_LIMIT}=await mod('generated.js');
+const {shiftMonth,dateValue,setDateValue}=picker,selected=new Set(chosen),zone=()=> 'UTC';
+const nights=[['friday','2026-10-09','2026-10-10'],['last','2026-10-10','2026-10-11']].map(([id,from,to])=>
+  ({...shifts[0],id,participants:[],start:from+'T20:00:00+00:00',end:to+'T08:00:00+00:00'}));
+const open=(ctx)=>{
+""" + dialogs + r"""
+  copySelected({workspace,shifts:nights});
+};
+globalThis.fetch=async(path,opts)=>{
+  const q=JSON.parse(opts.body);(path==='/api/commands'?writes:previews).push(q);
+  return json(path==='/api/commands'?{workspace:{...workspace,revision:5},shifts:[],validation:{error_count:0}}:preview);
+};
+open(()=>ctx);await settle();
+const form=document.querySelector('form'),day=form.querySelector('input');
+assert.deepEqual(['min','max'].map(limit=>day.getAttribute(limit)),['2026-10-04',lastDay]);
+submit(form);await until(()=>!form.isConnected);
+assert.deepEqual(writes.map(q=>[q.kind,q.payload.shift_ids,q.payload.offset_days]),[['shift.copy',chosen,offset]]);
 """)
 
 

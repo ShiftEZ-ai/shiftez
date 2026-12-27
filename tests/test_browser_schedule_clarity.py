@@ -7,6 +7,7 @@ from playwright.sync_api import expect
 
 from .legend_guard import assert_legend_matches
 from .test_browser import browser, live_server, reads_settled, sign_in  # noqa: F401
+from .test_browser_person_hover import reads_whole
 from .test_browser_schedule import at, checked, show
 
 pytestmark = pytest.mark.browser
@@ -86,7 +87,12 @@ def test_people_are_one_line_each_and_a_long_name_keeps_its_code(browser, live_s
         # The long name fills the column and keeps its code under it, inside the column.
         name, code, column = box(head(long).locator('strong')), box(head(long).locator('small')), box(head(long))
         assert code[1] >= name[3] - 2 and code[2] <= column[2] and name[2] <= column[2]
-        expect(head(long).locator('strong')).to_have_attribute('title', LONG_PERSON)
+        # The cut name can be read whole: its card says it at once, and still does when the card's facts cannot be read.
+        page.route('**/api/people/*/card?**', lambda route: route.abort('failed'))
+        with page.expect_event('requestfailed', lambda r: '/card?' in r.url):
+            head(long).locator('strong').hover()
+            expect(page.locator('.hovercard.who-card .who-name')).to_have_text(LONG_PERSON)
+        reads_whole(page, head(long).locator('strong'), LONG_PERSON)
         # The group's people and hours sit beside its name.
         group = page.locator(f'{VIEW} .pg-group-head').first
         assert box(group.locator('.wk-count'))[0] - box(group.locator('strong'))[2] <= 12

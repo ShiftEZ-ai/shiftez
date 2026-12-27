@@ -4,8 +4,8 @@
 import {brand} from './brand.js';
 import {cssToken} from './theme.js';
 import {working} from './loading.js';
-import {el,icon,button,iconButton,showDialog,formInto,area,check,note,notify,empty,sectionHead,statusBadge,badge,plural,
-  formatDate,formatTime,select,field,holders,setProblemReporter,phoneQuery,reportError,type Child,type IconName,emptyLine} from './dom.js';
+import {pageListFailed,el,icon,button,iconButton,showDialog,formInto,area,check,note,notify,empty,sectionHead,statusBadge,badge,plural,
+  formatDate,formatTime,select,field,holders,phoneQuery,reportError,type Child,type IconName,emptyLine} from './dom.js';
 import {ApiError,readOutcome,request,get,command,newest} from './api.js';
 import {dataTable,renderMorePager,openTableState,tableState,openFiltered,tableSearch,tableSearchOptions,type Column} from './table_view.js';
 import {searchParam,type SearchOptions} from './search.js';
@@ -18,14 +18,12 @@ import {WEB_COMMIT} from './build.js';
 import {theme} from './theme.js';
 import {parseRoute} from './routes.js';
 import {personName,personRef} from './person_label.js';
-import type {Me} from './types.js';
-import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
+import {segmented,formButton} from './dom.js';  // the one segmented choice (UX › controls S6)
+import {host,installFeedback,SHORTCUT} from './feedback_open.js';
+export {installFeedback,SHORTCUT};
 import {alive,readFailed,unavailableNote} from './dom.js';  // a failed read (DL-045)
 
 type Kind=typeof FEEDBACK_KINDS[number];type Status=typeof FEEDBACK_STATUSES[number];
-/** The shell's side of feedback: who is signed in and how to move around (set once by app.ts). */
-export interface FeedbackHost{me:()=>Me|null;navigate:(target:string)=>void;zone:()=>string;pageLabel:(route:string)=>string}
-let host:FeedbackHost|null=null;
 
 /** Each kind: its name, icon, what the message box asks, and its hint. */
 export const KINDS:Record<Kind,{label:string;icon:IconName;ask:string;hint:string}>={
@@ -40,19 +38,8 @@ const kindBadge=(k:string)=>{const d=KINDS[k as Kind];return el('span',{class:'f
 // Stored routes are canonical ("/access/people"); older reports kept the hash ("#access/people"): the app's own address either way.
 const ADDRESS=(route:string)=>route.replace(/^#?\/?/,''),PATH=(route:string)=>ADDRESS(route).split('?')[0];
 
-/** Sets up every way in: the error reporter on toasts and notices, and the keyboard shortcut. */
-export function installFeedback(h:FeedbackHost){
-  host=h;
-  setProblemReporter({available:()=>!!host?.me()&&!document.querySelector('.fb-dialog'),report:error=>openFeedback({kind:'problem',error})});
-  // The stylesheet and fonts the picture needs are read while the browser is idle (the browser tests await __fbWarm).
-  const warm=()=>{(window as unknown as {__fbWarm?:Promise<boolean>}).__fbWarm=warmCapture();};
-  if('requestIdleCallback' in window)requestIdleCallback(warm,{timeout:4000});else setTimeout(warm,2000);
-  document.addEventListener('keydown',e=>{
-    if(!host?.me()||!(e.ctrlKey||e.metaKey)||!e.shiftKey||e.altKey||e.key.toLowerCase()!=='f')return;
-    e.preventDefault();openFeedback();
-  });
-}
-export const SHORTCUT='Ctrl Shift F';
+/** Reads the stylesheet and fonts the picture needs, ahead of the first press (the browser tests await __fbWarm). */
+export const warmPicture=()=>(window as unknown as {__fbWarm?:Promise<boolean>}).__fbWarm=warmCapture();
 /** Empty-state guidance for My feedback: phones show "No feedback yet" only because the Send feedback button is already on the page (no footer control or shortcut). */
 export function myFeedbackEmptyCopy(phone=phoneQuery.matches):string{
   return phone?'':`Send feedback from any page: the account menu, the footer, or ${SHORTCUT}.`;
@@ -134,11 +121,11 @@ type Box={kind:'mark'|'hide';x:number;y:number;w:number;h:number};type Area=Box&
 const MIN_SIDE=0.02;
 /** Opens Send feedback. The dialog opens at once; the page (with the error message still on it, the dialog left out) is
  *  copied on the next frame, so the key press or click that opened it is never held up by a copy of a long page. */
-export function openFeedback(o:{kind?:Kind;error?:string}={}){
+export function openFeedback(o:{kind?:Kind;error?:string;/** The page as it was at the press (feedback_open.ts). */shot?:Snapshot}={}){
   if(!host?.me()||document.querySelector('.fb-dialog'))return;
-  let shot:Snapshot|null=null,shotError='';
+  let shot:Snapshot|null=o.shot||null,shotError='';
   // Report this problem (a click on an error message, which then goes) copies the page now, while the message is on it.
-  if(o.error){try{shot=snapshot();}catch(e){shotError=(e as Error).message;}}
+  if(o.error&&!shot){try{shot=snapshot();}catch(e){shotError=(e as Error).message;}}
   const context=contextNow(o.error);
   // One key per dialog: sending again after a lost connection cannot file the report twice.
   const key=crypto.randomUUID();
@@ -315,6 +302,8 @@ export async function feedbackPage(target:HTMLElement,o:{mine:boolean;query:URLS
   // The search and its options (JSON `search_options`) go to the server: they span every report before it counts and pages.
   const load=newest((page:number,q:string,so?:SearchOptions)=>{const opts=searchParam(so);
     return get<FeedbackList>(`/api/feedback?${new URLSearchParams({...(o.mine?{mine:'true'}:{}),page:String(page),...(q?{q}:{}),...(opts?{search_options:opts}:{})})}`);});
+  // Read again in place and refused: the page's to draw (dom.ts pageListFailed).
+  const again=(...asked:Parameters<typeof load>)=>load(...asked).catch(e=>{if(pageListFailed(e,target))return undefined;throw e;});
   const tableId=o.mine?'feedback-mine':'feedback';
   if(o.triage&&!o.mine&&!o.query.has('open'))openFiltered(tableId,{status:['New','Triaged','In progress']},tableSearch(tableId));
   // The first read asks for the search the list shows (kept across a redraw or a phone/desktop switch), as other server lists do.
@@ -345,12 +334,12 @@ export async function feedbackPage(target:HTMLElement,o:{mine:boolean;query:URLS
     show:data.total>rows.length,
     label:`Show ${Math.min(PAGE,data.total-rows.length)} more`,
     onMore:async()=>{
-      const next=await load(page+1,q,so);if(!next)return;
+      const next=await again(page+1,q,so);if(!next)return;
       page++;data=next;rows.push(...next.rows.filter(n=>!rows.some(r=>r.id===n.id)));redraw(false);
     },
   });
   const table=dataTable<FeedbackRow>({id:tableId,noun:['report','reports'],rows,rowId:r=>r.id,columns,serverPaged:true,serverTotal:()=>data.total,
-    searchLabel:'Search feedback',searchPlaceholder:'Message, note or page',searchIn:'feedback',onSearch:(text,options)=>{q=text;so=options;page=1;return load(1,q,so).then(next=>{if(next){data=next;rows.splice(0,rows.length,...next.rows);redraw(true);}},e=>{reportError(e);return false;});},
+    searchLabel:'Search feedback',searchPlaceholder:'Message, note or page',searchIn:'feedback',onSearch:(text,options)=>{q=text;so=options;page=1;return again(1,q,so).then(next=>{if(next){data=next;rows.splice(0,rows.length,...next.rows);redraw(true);}},e=>{reportError(e);return false;});},
     defaults:{sort:['sent','desc'],hidden:o.mine?['occurrences','version','reporter']:[]},
     views:o.triage?()=>[{label:'Open',filters:{status:['New','Triaged','In progress']}},{label:'New',filters:{status:['New']}},{label:'All reports',filters:{status:[]}}]:undefined,
     empty:o.mine?['No feedback yet',myFeedbackEmptyCopy()]:['No feedback yet',`Reports people send from inside ${brand().short_name} appear here.`],
@@ -359,7 +348,7 @@ export async function feedbackPage(target:HTMLElement,o:{mine:boolean;query:URLS
   });
   function redraw(resetScroll=false){table.refresh(resetScroll);paintMore();}
   paintMore();
-  target.append(o.mine?sectionHead('My feedback','',button('Send feedback',()=>openFeedback(),'primary',phoneQuery.matches?{}:{'data-tip':SHORTCUT})):'',
+  target.append(o.mine?sectionHead('My feedback','',formButton('Send feedback',()=>openFeedback(),'primary',phoneQuery.matches?{}:{'data-tip':SHORTCUT})):'',
     el('section',{class:'panel fb-panel'},table.root,more));
   const open=o.query.get('open');
   if(open){
@@ -394,7 +383,7 @@ function reportPanel(r:FeedbackRow,o:{triage:boolean;github:boolean;mine:boolean
     build:d=>{
       const back=button('Open where it happened',()=>reopen(r),'primary small',{'data-tip':'Opens the page with the view, filters and grouping the report was sent from'});
       withTip(back,'external','Opens the page with the view, filters and grouping the report was sent from');
-      const actions=el('div',{class:'fb-actions'},back,o.github?withTip(button('Create GitHub issue…',()=>githubDialog(r),'secondary small'),'external','Shows the issue text first; nothing private is included'):null,
+      const actions=el('div',{class:'fb-actions'},back,o.github?withTip(formButton('Create GitHub issue…',()=>githubDialog(r),'secondary small'),'external','Shows the issue text first; nothing private is included'):null,
         r.github_issue_url?el('a',{class:'link-button',href:r.github_issue_url,target:'_blank',rel:'noopener noreferrer'},icon('external'),'GitHub issue'):null);
       const shot=r.has_screenshot?screenshotView(r):emptyLine('No screenshot was sent.',null,'fb-no-shot');
       const said=el('section',{class:'fb-said'},el('div',{class:'fb-said-head'},statusOf(r.status),r.occurrences>1?badge(`Reported ${r.occurrences} times`,'warn'):null),
@@ -467,7 +456,7 @@ function screenshotView(r:FeedbackRow){
   if(r.mark){const m=el('span',{class:'fb-area mark static','aria-hidden':'true'});for(const [k,v] of [['left',r.mark.x],['top',r.mark.y],['width',r.mark.w],['height',r.mark.h]] as const)m.style.setProperty(k,`${v*100}%`);frame.append(m);}
   const open=el('button',{type:'button',class:'fb-shot-open','aria-label':'Show the screenshot full size'},frame);
   open.addEventListener('click',()=>{const d=showDialog('Screenshot','',body=>body.append(frame.cloneNode(true)));d.dialog.classList.add('fb-full');});
-  img.addEventListener('error',()=>open.replaceWith(el('p',{class:'muted fb-no-shot'},'The screenshot is no longer kept (screenshots are deleted after 180 days).')));
+  img.addEventListener('error',()=>open.replaceWith(el('p',{class:'muted fb-no-shot'},`The screenshot is no longer kept (screenshots are deleted after ${FEEDBACK_LIMITS.screenshot_days} days).`)));
   return el('figure',{class:'fb-shot'},open,r.mark?el('figcaption',{class:'hint'},'The box shows the spot the reporter marked.'):null);
 }
 

@@ -14,7 +14,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in, navigate, open_rota, route_fetch  # noqa: F401
+from .test_browser import wait_held, browser, live_server, sign_in, navigate, open_rota, route_fetch  # noqa: F401
 from .test_browser_fix_list import serve
 from .test_browser import fix_pill
 from .test_browser_fix_list_panel import DESKTOP, PHONE, real_gaps, two_gaps, with_gaps
@@ -235,34 +235,38 @@ def test_assign_shows_its_tick_the_next_session_and_undo_while_the_check_is_in_f
     """the edit's reply lands while the rota's automatic check is in flight and the
     draft's re-reads are slow. The ✓ chip, the next session and the Undo message come from the reply at once, not after
     them."""
+    from sqlalchemy import select
+    from apps.api import models as m
+    from apps.api.db import transaction
+    from .test_be18_command_latency import worker_up
     from .test_browser_team_box import open_view
     w, gaps, gap = real_gaps(h, 'in flight')
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     held, armed = [], []
 
-    def commands(route):
-        body = route.request.post_data_json or {}
-        if body.get('kind') == 'job.create' and (body.get('payload') or {}).get('kind') == 'validation':
-            held.append(route)  # the rota's check stays in flight
-            return
-        route.continue_()
-
     def reads(route):
         if armed:
-            held.append(route)  # the draft's own re-reads are slow from here on
+            held.append(route)  # the draft's and its check's reads are slow from here on
             return
         route.continue_()
     try:
         open_view(page, w, 'Week')
         open_panel(page)
         row, box = focused_gap(page, gap)
-        page.route(COMMANDS, commands)
-        page.route(re.compile(r'.*/api/workspaces/' + w['id'] + r'(\?.*)?$'), reads)
+        worker_up(h)  # the save queues its check, and no worker pass takes it: the check stays in flight
+        following = re.compile(r'.*/api/(workspaces/' + w['id'] + r'|jobs/).*')
+        page.route(following, reads)
         armed.append(True)
-        box.get_by_role('button', name=re.compile(r'^Assign ')).first.click()
+        with page.expect_request(following) as asked:
+            box.get_by_role('button', name=re.compile(r'^Assign ')).first.click()
         expect(row.locator('.fix-chip.done')).to_have_count(1)
         expect(row.locator('.fix-fill-box .fix-fill-day')).to_have_text(re.compile(r' 9 Oct$'))
         expect(page.locator('#toast-tray .toast-action', has_text='Undo')).to_be_visible()
+        wait_held(page, held)
+        assert held[0].request == asked.value  # none was answered first
+        with transaction(h.app.state.engine) as db:
+            checks = [job.status for job in db.scalars(select(m.Job).where(m.Job.kind == 'validation'))]
+        assert checks == ['queued']
     finally:
         for route in held:
             try:

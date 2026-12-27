@@ -21,6 +21,10 @@ window.clearTimeout=id=>timers.delete(id);
 const tick=async ms=>{for(const [id,t] of [...timers])if(t.ms===ms){timers.delete(id);t.fn();}await settle();};
 const fail=(status=500)=>new Response(JSON.stringify({error:{code:'READ_ERROR',message:'Try again later.'}}),
   {status,headers:{'content-type':'application/json'}});
+// Until what a test waits for is there: never a number of turns. A command's body is hashed off the event loop (api.ts
+// bodyId), so on a busy machine any number of turns can pass first. `run` ends the script if it never comes; this says what.
+const until=async met=>{for(const end=performance.now()+15000;!met();await new Promise(r=>setImmediate(r)))
+  assert.ok(performance.now()<end,'Never came: '+met+'\n'+document.body.textContent);await settle();};
 const hold=()=>{let send;const promise=new Promise(resolve=>send=resolve);return {promise,send};};
 const retry=async(root,what)=>{
   const button=root.querySelectorAll('button').find(b=>b.getAttribute('aria-label')==='Retry loading '+what);
@@ -131,9 +135,9 @@ mode='calendar';await retry(clash,'duplicate or overlapping requests');
 assert.match(clash.textContent,/already asked/);assert.doesNotMatch(clash.textContent,/No duty/);
 mode='empty';await retry(clash,'duties on these dates');clear(clash);
 assert.match(clash.textContent,/No duty/);assert.doesNotMatch(clash.textContent,/already asked/);
-mode='held';const until=named(main,'Request until');
-change(until,'2026-10-09');await tick(400);
-change(until,'2026-10-10');pending.send(fail());await settle();
+mode='held';const last=named(main,'Request until');
+change(last,'2026-10-09');await tick(400);
+change(last,'2026-10-10');pending.send(fail());await settle();
 assert.equal(clash.textContent,'');
 """)
 
@@ -197,6 +201,11 @@ mode='ok';change(modeField,'dates');await settle();
 assert.match(form.textContent,/Overtime rules cover/);assert.equal(text.value,'Keep this note');
 mode='hold';change(modeField,'dates');await settle();change(modeField,'weekly');
 held.send(fail());await settle();clear(form);assert.doesNotMatch(form.textContent,/Overtime rules cover/);
+mode='ok';change(modeField,'weekly');
+form.querySelectorAll('input[type=checkbox]').filter(n=>/^[0-6]$/.test(n.value)).forEach(n=>{n.checked=true;});
+const [from,to]=['Starting','Ending (included)'].map(n=>named(form,n));
+for(const [last,says] of [['11 Oct 2026',/11 Oct(?: 2026)?: no/],['12 Oct 2026',/ and 1 more day: no/],['13 Oct 2026',/ and 2 more days: no/]]){
+  change(from,'8 Oct 2026');change(to,last);await settle();assert.match(form.textContent,says,last);}
 assert.equal(sent,0);
 dialog.remove();main.replaceChildren();mode='none';api.readAfresh();
 const ineligible=await open();clear(ineligible);assert.ok(!ineligible.querySelector('input[value="overtime"]'));
@@ -261,7 +270,7 @@ assert.deepEqual(bulk.keptSelection(key(['a'])),['first','later']);
 
 def test_staged_work_reports_known_counts_recovers_and_drops_session_replies(client_modules):
     run(client_modules, r"""
-const bulk=await mod('bulk.js'),{stagedNotice}=await mod('bulk_change.js');
+const bulk=await mod('bulk.js'),{stagedNotice}=await mod('openers.js');
 let answer=()=>fail();
 globalThis.fetch=async()=>answer();
 const show=async(own,review)=>{
@@ -308,9 +317,9 @@ const propose=()=>checkBeforeProposing([{e,body:draft}],()=>{retried=propose();}
 assert.equal(await propose(),null); // A proposal needs a fresh check even after a successful one.
 const toast=document.querySelector('.toast');
 assert.equal(lostEffect.code,'READ_UNAVAILABLE');
-assert.doesNotMatch(lostEffect.message,/save may have committed/i);
+assert.doesNotMatch(lostEffect.message,/may have been saved/i);
 assert.match(toast.textContent,/Nothing was proposed.*Connection lost/);
-assert.doesNotMatch(toast.textContent,/save may have committed/i);
+assert.doesNotMatch(toast.textContent,/may have been saved/i);
 drop='';
 toast.querySelector('.toast-action').click();
 assert.deepEqual(await retried,[checked]);
@@ -318,7 +327,7 @@ assert.deepEqual(sent.map(([endpoint])=>endpoint),['effect','check','effect','ch
 assert.deepEqual(sent[0],sent[2]);assert.deepEqual(sent[1],sent[3]);assert.deepEqual(sent[3],sent[4]);
 drop='commands';
 await assert.rejects(api.request('/api/commands',{method:'POST',body:JSON.stringify({kind:'rule.propose'})}),
-  {code:'NETWORK_UNCERTAIN',message:/save may have committed/i});
+  {code:'NETWORK_UNCERTAIN',message:/may have been saved/i});
 """)
 
 
@@ -352,7 +361,7 @@ await assert.rejects(lineEffect(entry.id,{catalogue_version:2,line}),{code:'RULE
 
 def test_catalogue_conversion_preview_retries_the_selected_date_and_ignores_older_replies(client_modules):
     run(client_modules, CLONE + r"""
-const {ruleCataloguePage}=await mod('rule_catalogue.js'),{RULE_CATALOGUE_V2}=await mod('generated.js');
+const {ruleCataloguePage}=await mod('rule_catalogue.js'),{RULE_CATALOGUE_V2}=await mod('generated_tables.js');
 const entry={...RULE_CATALOGUE_V2.find(e=>e.id==='team_leads'),catalogue_version:2,legacy_leads:1,reach:{},people:0};
 ctx.me.roles=['coordinator'];ctx.me.catalogue_version=2;
 const earlier=hold(),sent=[];
@@ -368,7 +377,7 @@ await settle();
 const dialog=document.querySelector('dialog'),date=named(dialog,'Effective from');
 answer=()=>{throw new TypeError('No response');};
 change(date,'2026-11-01');await settle();
-assert.doesNotMatch(dialog.textContent,/save may have committed/i);
+assert.doesNotMatch(dialog.textContent,/may have been saved/i);
 answer=()=>json({duplicates:[],issues:[],lines:[],legacy_lead_conversion:null});
 await retry(dialog,'the conversion preview');
 earlier.send(fail());await settle();

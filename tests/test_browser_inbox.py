@@ -1,6 +1,8 @@
 """Inbox: a notification's kind is the server's `kind`, said the same on its card and in the Kind filter (audit R-09), and
 the saved-view button names the view shown (R-23)."""
 from datetime import date
+import os
+import re
 import uuid
 
 import pytest
@@ -8,7 +10,7 @@ from playwright.sync_api import expect
 
 from apps.api import models as m
 from apps.api.db import transaction
-from .test_browser import browser, live_server, sign_in, navigate, filter_by, holding, wait_held  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, filter_by, holding, route_fetch, wait_held  # noqa: F401
 
 pytestmark = pytest.mark.browser
 # The worker's titles for each kind; the weekly-unavailability title once fell under "Leave or absence" by its words.
@@ -351,5 +353,61 @@ def test_opening_a_notification_keeps_it_unread_until_the_server_records_the_rea
             page.locator('.note-main').filter(has_text='Moved revision notice').click()
         assert staff_read_at(h, moved_id)
         expect(page.locator('.toast.error')).to_have_count(0)
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('width,scheme', [(1440, 'light'), (390, 'dark')])
+def test_a_long_message_can_be_read_whole_before_it_is_acknowledged(browser, live_server, h, width, scheme):
+    """#4646: nothing is cut on a phone or where it must be acknowledged; on a computer a cut message opens in place."""
+    long, duty = 'Fictional words that go on for a while. ' * 12, 'A fictional duty with a long name of several words'
+    recipient = h.get('coordinator', '/api/me')['identity_id']
+    with transaction(h.app.state.engine, write=True) as db:
+        for title in ('To acknowledge', 'To read', 'Read before'):
+            event = m.Outbox(department_id=h.seed['department_id'], event_key=str(uuid.uuid4()), kind='publication', payload={},
+                             state='available_in_app', next_attempt_at=m.now())
+            db.add(event)
+            db.flush()
+            db.add(m.Notification(outbox_id=event.id, identity_id=recipient, title=title, message=long))
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900}, color_scheme=scheme)
+
+    def owed(route):  # the reply as the server sends it for a published change with an acknowledgement
+        reply = route_fetch(route)
+        body = reply.json()
+        for row in body['notifications']:
+            if row['title'] == 'To acknowledge':
+                times = {'start': '2026-10-05T06:00:00Z', 'end': '2026-10-05T14:00:00Z', 'type': duty, 'location': 'A place'}
+                row.update(acknowledgement_required=True, duty_changes={'removed': [times], 'added': [times]})
+            if row['title'] == 'Read before':
+                row['read_at'] = row['created_at']
+        route.fulfill(response=reply, json=body)
+    page.route('**/api/notifications?*', owed)
+    page.route('**/api/notifications', owed)
+    cut = 'n=>n.scrollHeight>n.clientHeight+1||n.scrollWidth>n.clientWidth+1'
+    try:
+        navigate(page, 'inbox')
+        must, plain = (page.locator('.inbox-panel .note-item').filter(has_text=t) for t in ('To acknowledge', 'To read'))
+        expect(must.get_by_role('button', name='I acknowledge: To acknowledge', exact=True)).to_be_visible()
+        assert not any(must.locator('.note-msg, .note-duties li').nth(i).evaluate(cut) for i in range(3))
+        expect(must.locator('.note-more')).to_be_hidden()
+        more = plain.locator('.note-more')
+        if width < 720:
+            message, acknowledge = (must.locator(c).bounding_box() for c in ('.note-main', '.note-acknowledge'))
+            assert acknowledge['y'] >= message['y'] + message['height']  # under what it acknowledges
+            assert not plain.locator('.note-msg').evaluate(cut)
+            expect(plain.locator('.note-more')).to_be_hidden()
+        else:
+            assert plain.locator('.note-msg').evaluate(cut)
+            expect(more).to_have_accessible_name('More: To read')
+            more.focus()
+            page.keyboard.press('Enter')
+            expect(more).to_have_attribute('aria-expanded', 'true')
+            expect(more).to_have_accessible_name('Show less: To read')
+            assert not plain.locator('.note-msg').evaluate(cut)
+        if shots := os.environ.get('SHOTS'):
+            page.locator('.inbox-panel').screenshot(path=f'{shots}/after-{width}-{scheme}.png')
+        page.locator('.topbar').get_by_role('button', name=re.compile('^Inbox')).click()  # the bell lists read ones too
+        read = page.locator('.note-pop .note-item').filter(has_text='Read before')
+        expect(read.get_by_role('img', name='Read', exact=True)).to_be_visible()
     finally:
         context.close()

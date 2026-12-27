@@ -1,8 +1,9 @@
 """A press in the Auto-schedule panel is for the run it began on. The panel draws its buttons again when a job changes, and
 a touch let go then reaches the button drawn in that place: it must never apply, stop or start a run nobody chose.
 
-Every redraw is forced while the button is down, from answers read before the press: a touch held for 500 ms is a long
-press and sends no click. One page takes mouse, touch and keys in turn, so each journey signs in once."""
+Every redraw is forced while the button is down, from answers read before the press. The panel waits for a press, but not
+longer than its limit (dom.ts HOLD_LIMIT): `replaced` lets that time pass, so the button goes while it is still held down.
+One page takes mouse, touch and keys in turn, so each journey signs in once."""
 import json
 import re
 from contextlib import contextmanager
@@ -11,6 +12,7 @@ import pytest
 from playwright.sync_api import expect
 
 from apps.worker.main import process_one
+from packages.contracts.schemas import AUTO_SCHEDULE_LIMITS
 from packages.domain.time import now as clock_now
 from .test_browser import browser, live_server, open_rota, open_scheduling, reads_settled, sign_in, wait_until  # noqa: F401
 from .test_browser_autoschedule_stop import _stopped
@@ -21,6 +23,7 @@ KEYS = {'enter': 'Enter', 'space': 'Space'}
 HELD = ['touch', 'mouse', 'pen', 'space']  # Enter clicks when it goes down: its press is over before any redraw
 NEWER = 'A newer run replaced this one. Look at it before you apply.'
 CHANGED = 'The panel changed while you pressed · nothing was done.'
+CEILING = AUTO_SCHEDULE_LIMITS['default_max_minutes']
 JOBS = re.compile(r'/api/jobs(\?|/[^/?]+(/status)?(\?|$))')
 
 
@@ -56,7 +59,15 @@ class Press:
         self.cdp.send('Input.dispatchMouseEvent', {'type': kind, **self.at, 'pointerType': 'pen', 'buttons': buttons,
                                                    **({} if kind == 'mouseMoved' else {'button': 'left', 'clickCount': 1})})
 
+    def waited_for(self):
+        """The panel has read what it would draw, and waits for this press."""
+        wait_until(self.page, lambda: self.page.evaluate("async () => (await importBundle('dom.js')).behind.size > 0"), 'the panel never waited for the press')
+        assert self.page.evaluate('window.pressedButton.isConnected')
+
     def replaced(self):
+        if self.pointer != 'enter':
+            assert self.page.evaluate('window.pressedButton.isConnected'), 'the panel did not wait for the press'
+            self.page.clock.run_for(5000)
         self.page.wait_for_function('() => !window.pressedButton.isConnected', polling='raf')
 
     def release(self):
@@ -75,31 +86,43 @@ class Jobs:
     read back; `draw` answers it, and each read it leads to, at once from what the server held when `hold` was called."""
     def __init__(self, page, h, w):
         self.page, self.h, self.w = page, h, w
-        self.running, self.held, self.answers, self.mark = None, None, None, 0
+        self.running, self.held, self.answers, self.mark, self.minutes = None, None, None, 0, 2
         page.route(JOBS, self.answer)
 
     def read(self):
+        jobs = self.list()
+        return jobs, {j['id']: self.one(j['id']) for j in jobs['jobs']}
+
+    def list(self):
         jobs = self.h.get('coordinator', '/api/jobs?workspace_id=' + self.w['id'])
-        full = {j['id']: self.h.get('coordinator', '/api/jobs/' + j['id']) for j in jobs['jobs']}
-        for job in [*jobs['jobs'], *(f['job'] for f in full.values())]:
-            job['drawn'] = self.mark  # a field nobody reads: the list has changed, so the panel is drawn again
-            if job['id'] == self.running:
-                job.update(status='running', result=None, started_at=clock_now().isoformat(), search_control={'minutes': 2},
-                           progress={'stage': 'improving', 'elapsed_seconds': 8, 'search_started_seconds': 4})
-        return jobs, full
+        for job in jobs['jobs']:
+            self.mark_drawn(job)
+        return jobs
+
+    def one(self, id):
+        full = self.h.get('coordinator', '/api/jobs/' + id)
+        self.mark_drawn(full['job'])
+        return full
+
+    def mark_drawn(self, job):
+        job['drawn'] = self.mark  # a field nobody reads: the list has changed, so the panel is drawn again
+        if job['id'] == self.running:
+            job.update(status='running', result=None, started_at=clock_now().isoformat(), search_control={'minutes': self.minutes},
+                       progress={'stage': 'improving', 'elapsed_seconds': 8, 'search_started_seconds': 4})
 
     def answer(self, route):
         if self.held is not None:
             self.held.append(route)
         else:
-            self.fulfil(route, self.answers or self.read())
+            self.fulfil(route, self.answers)
 
     def fulfil(self, route, answers):
-        jobs, full = answers
+        """From `answers`, or (none) what the server has now: only what is asked for, or the panel waits for reads of its other runs."""
         found = re.search(r'/api/jobs/([^/?]+)', route.request.url)
-        if found and found[1] not in full:
+        if found and answers and found[1] not in answers[1]:
             return route.fallback()
-        route.fulfill(status=200, content_type='application/json', body=json.dumps(full[found[1]] if found else jobs))
+        body = (answers[1][found[1]] if answers else self.one(found[1])) if found else answers[0] if answers else self.list()
+        route.fulfill(status=200, content_type='application/json', body=json.dumps(body))
 
     def wake(self):
         self.page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")  # back on the tab: the panel reads
@@ -177,6 +200,7 @@ def refused(page, h, w, sent, before, words, press):
     toast = page.locator('.toast').filter(has_text=words)
     try:
         expect(toast).to_have_count(1)
+        expect(page.locator('.toast').filter(has_text=re.compile('while you pressed|A newer run replaced'))).to_have_count(1)  # one press, one sentence
     finally:
         reads_settled(page)
         asked = page.locator('dialog[open], #auto-panel .armed').count()
@@ -219,14 +243,15 @@ def test_apply_let_go_on_run_auto_schedule_starts_no_run(browser, cp_server, h):
             expect(button(panel, 'Apply 1 change')).to_be_enabled(timeout=15000)
 
 
-@pytest.mark.parametrize('pointer', ['touch', 'enter'])
+@pytest.mark.parametrize('pointer', [*HELD, 'enter'])
 def test_apply_let_go_on_the_same_run_drawn_again_applies_it_once(browser, cp_server, h, pointer):
     with opened(browser, cp_server, h) as (page, panel, w, run, jobs):
         jobs.hold()
         sent = commands(page)
         press = Press(page, pointer, button(panel, 'Apply 1 change'))
         jobs.draw()
-        press.replaced()
+        if pointer != 'enter':
+            press.waited_for()
         press.release()
         wait_until(page, lambda: sent, 'the press was lost', 15)
         reads_settled(page)
@@ -234,10 +259,10 @@ def test_apply_let_go_on_the_same_run_drawn_again_applies_it_once(browser, cp_se
 
 
 def test_a_press_the_browser_loses_in_a_redraw_says_so(browser, cp_server, h):
-    """A mouse, pen or Space press on a button that was replaced gives no button a click, even for the same run."""
+    """A press held until its button was replaced gives no button a click, even for the same run, and says so by touch too."""
     with opened(browser, cp_server, h) as (page, panel, w, run, jobs):
         sent, before = commands(page), runs(h, w)
-        for pointer in ('mouse', 'pen', 'space'):
+        for pointer in HELD:
             jobs.hold()
             press = Press(page, pointer, button(panel, 'Apply 1 change'))
             jobs.draw()
@@ -266,6 +291,24 @@ def test_a_run_control_let_go_on_a_newer_run_leaves_it_alone(browser, cp_server,
             button(panel, name).wait_for()
             press.release()
             refused(page, h, w, sent, before, CHANGED, press)
+
+
+@pytest.mark.parametrize('pointer', HELD)
+def test_add_time_counts_when_its_words_change_for_the_same_run_during_the_press(browser, cp_server, h, pointer):
+    """Someone else's added time leaves room for 3 minutes, so "Add 5 min" becomes "Add 3 min" under the press."""
+    with opened(browser, cp_server, h, searching=True) as (page, panel, w, run, jobs):
+        sent = commands(page)
+        jobs.hold()
+        jobs.minutes = CEILING - 3
+        jobs.answers = jobs.read()
+        press = Press(page, pointer, button(panel, 'Add 5 min'))
+        jobs.draw()
+        press.waited_for()
+        press.release()
+        expect(page.get_by_role('dialog', name='Add search time', exact=True)).to_have_count(1)
+        assert page.locator('dialog[open]').count() == 1 and sent == []
+        expect(panel.get_by_role('button', name='Add 3 min', exact=True, include_hidden=True)).to_have_count(1)
+        expect(page.locator('.toast').filter(has_text='while you pressed')).to_have_count(0)
 
 
 @pytest.mark.parametrize('name,title,confirm', [('Stop and keep best', 'Stop and keep best', 'Stop and keep best'), ('Add 5 min', 'Add search time', 'Add time')])
@@ -381,7 +424,6 @@ def test_undo_let_go_on_a_panel_drawn_again_is_for_its_own_run(browser, cp_serve
         sent = commands(page)
         press = Press(page, 'touch', undo)
         jobs.draw()
-        press.replaced()
         press.release()
         wait_until(page, lambda: sent, 'the press was lost', 15)
         reads_settled(page)

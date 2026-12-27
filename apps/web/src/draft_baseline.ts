@@ -54,12 +54,35 @@ export function refreshPlan({changes=[],unknown_sources,unknown_omitted_sources=
   const apply=count>0||!!missing;
   return {count,missing,apply,decide:changes.some(c=>c.status==='conflict'),empty:apply?'':'No department changes since this baseline was saved'};
 }
+/** What the department changed, a line for each kind and way: "2 recurring sessions added: Monday clinic, Friday clinic".
+ *  Only its own changes (not what this draft changed); a group the server sent without records is named whole. */
+export function departmentChangeLines(changes:readonly BaselineChange[],counted:(list:string,n:number)=>string,shown=3):string[]{
+  const kinds=new Map<string,{list:string;way:string;names:string[]}>(),lines:string[]=[];
+  const add=(list:string,way:string,name:string)=>{const k=list+'|'+way,had=kinds.get(k)||{list,way,names:[]};had.names.push(name);kinds.set(k,had);};
+  const way=(before:unknown,after:unknown)=>before==null&&after!=null?'added':before!=null&&after==null?'removed':'changed';
+  for(const c of changes){
+    if(c.status==='draft')continue;
+    for(const r of c.catalogue_changes||[]){const n=r.fields.find(f=>f.field==='name');add(r.catalogue,n&&n.baseline_known?way(n.baseline,n.department):'changed',r.name);}
+    for(const r of c.rule_changes||[])if(!r.baseline_known||JSON.stringify(r.baseline)!==JSON.stringify(r.department))add('policies',r.baseline_known?way(r.baseline,r.department):'changed',r.name);
+    for(const f of c.settings_changes||[])add('settings','changed',f.label);
+    if(!c.catalogue_changes?.length&&!c.rule_changes?.length&&!c.settings_changes?.length)lines.push(`${baselineSourceLabel(c.source)} changed`);
+  }
+  return [...[...kinds.values()].map(({list,way:how,names})=>`${counted(list,names.length)} ${how}: ${names.slice(0,shown).join(', ')}${names.length>shown?` and ${names.length-shown} more`:''}`),...lines];
+}
 /** Uncovered dates said as warnings beside New rota's dates; the rest fold into one quiet line. */
 export const GAPS_SHOWN=2;
 /** Days in no rota, nearest to the chosen days [from, to) first (ISO days, `to` exclusive); ties by start. */
 export function nearestGaps<G extends {starts_on:string;ends_on:string}>(gaps:G[],from:string,to:string):G[]{
   const away=(g:G)=>g.ends_on<=from?Date.parse(from)-Date.parse(g.ends_on):Math.max(0,Date.parse(g.starts_on)-Date.parse(to));
   return [...gaps].sort((x,y)=>away(x)-away(y)||x.starts_on.localeCompare(y.starts_on));
+}
+
+/** The gaps without the `taken` days (all [starts_on, ends_on) in ISO days): what is left of each. A cut gap loses the
+ *  name suggested for the whole of it. */
+export function withoutDays<G extends {starts_on:string;ends_on:string;suggested_name?:string}>(gaps:readonly G[],taken:readonly {starts_on:string;ends_on:string}[]):G[]{
+  return taken.reduce<G[]>((left,t)=>left.flatMap(g=>t.ends_on<=g.starts_on||t.starts_on>=g.ends_on?[g]:[
+    ...(g.starts_on<t.starts_on?[{...g,suggested_name:undefined,ends_on:t.starts_on}]:[]),
+    ...(t.ends_on<g.ends_on?[{...g,suggested_name:undefined,starts_on:t.ends_on}]:[])]),[...gaps]);
 }
 
 // Baseline evidence: the rows a baseline recorded, read page by page (GET …/baseline/dependencies).

@@ -64,7 +64,7 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
   const status = el('div', {class: 'hint span-2'});
   let day: string | undefined, state: 'empty' | 'loading' | 'ready' | 'failed' = 'empty', failure: unknown;
   let choices: Choice[] = [], choiceById = new Map<string, Choice>(), optionsTemplate: DocumentFragment | null = null;
-  let sharing = false, pending: AbortController | undefined;
+  let sharing = false, pending: AbortController | undefined, reading: Promise<void> | undefined;
   let retained = new Map<string, string>(), savedNames: Record<string, string> = {}, hasSavedNames = false;
 
   function buildTemplate() {
@@ -85,6 +85,9 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
     status.replaceChildren(...state === 'loading' ? [skeleton('line', 'Loading people…')]
       : state === 'failed' ? [readFailed('the people list', failure, () => void load(day), 'the people list')] : []);
     status.hidden = !status.firstChild;
+    // While a refused save says the same beside its button, this box steps back (app.css).
+    if (state === 'failed') status.setAttribute('data-list-failed', '');
+    else status.removeAttribute('data-list-failed');
     for (const field of fields) field.draw();
   }
 
@@ -96,8 +99,12 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
     return '/api/people-picker?' + params;
   };
 
-  async function load(on?: string) {
-    if (day === on && (state === 'loading' || state === 'ready')) return;
+  function load(on?: string): Promise<void> {
+    if (day === on && (state === 'loading' || state === 'ready')) return reading ?? Promise.resolve();
+    const mine: Promise<void> = read(on).finally(() => { if (reading === mine) reading = undefined; });
+    return reading = mine;
+  }
+  async function read(on?: string) {
     day = on;
     pending?.abort();
     if (workspace && !day) { state = 'empty'; draw(); settled?.(); return; }
@@ -311,5 +318,7 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
   }
 
   draw();
-  return {picker, load, status, ready, requireReady};
+  return {picker, load, status, ready, requireReady,
+    // For a save that comes sooner than the list (needed_read.ts).
+    pending: () => reading, failed: () => state === 'failed' ? failure ?? new Error() : undefined, again: () => load(day)};
 }

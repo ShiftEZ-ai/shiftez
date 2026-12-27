@@ -554,6 +554,13 @@ export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options
   };
   if(o.parts[0]&&!o.bench&&version===2&&readsRules(ctx)&&await openDetail())return;
   const learnLive=(data:Catalogue)=>{for(const e of data.entries){settle(e);learn(linesOf(e),e.line_specificity);learnValidity(e,data.day);if(e.proposed)learn(e.proposed.definition.rule.lines||[],e.proposed.line_specificity);}};
+  // The list's other reads start beside the catalogue, not after it (as readRulesAhead does at boot): the questions are
+  // asked for today, the day the catalogue answers with; an answer for another day asks again below, as before.
+  let early:{day:string;rules:ReturnType<typeof departmentRules>}|null=null;
+  if(!o.parts[0]&&!o.ahead&&!o.source?.workspace){
+    const day=departmentToday(),rules=departmentRules(day);rules.catch(()=>undefined);early={day,rules};
+    ruleTreeViews().catch(()=>undefined);if(readsSimplify(ctx))conversions().catch(()=>undefined);  // each failure is told where it is used
+  }
   // Unsent changes or in-flight proposals hold back or mutate the live catalogue. Revalidate on navigation even if the
   // activation pulse has not arrived yet. In-place draws still share the catalogue.
   let data=await (o.ahead||readRuleCatalogue(ctx,{version,fresh:o.opening&&(drafts.size>0||anyRuleProposing()||!!o.bench&&!!o.parts[0])}));
@@ -620,7 +627,8 @@ export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options
       if(serial!==drawSerial)return;
     }
     let failed:unknown=null;
-    const byQuestion=await departmentRules(current.day,get,current.source).catch(err=>{if(sessionChanged(err))throw err;failed=err;return null;});
+    const begun=early;early=null;  // the first draw's only: Retry and another source ask for themselves
+    const byQuestion=await (begun&&!current.source&&begun.day===current.day?begun.rules:departmentRules(current.day,get,current.source)).catch(err=>{if(sessionChanged(err))throw err;failed=err;return null;});
     if(serial!==drawSerial)return;
     const selected=data.source_options?.find(option=>option.workspace_id===workspace);
     target.replaceChildren();

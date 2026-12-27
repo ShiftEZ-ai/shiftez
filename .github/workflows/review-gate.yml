@@ -1,4 +1,5 @@
 name: Review gate
+# disposable CI formatting check
 
 # Separate from ci.yml, so that a verdict comment re-runs this check alone. The review-gate job must run on every
 # pull_request type listed here: a skipped job counts as passed on the head commit. Never add labeled or unlabeled: a

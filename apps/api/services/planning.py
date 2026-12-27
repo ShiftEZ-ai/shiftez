@@ -3742,6 +3742,12 @@ def propose_move(db, actor, workspace, *, assignment_id, target_shift_id, superv
     shifts[source.id]['participants'].remove(participant)
     participant.update(start=shifts[target.id]['start'], end=shifts[target.id]['end'], segments=[], team_lead=False,
                        supervisor_person_id=supervisor_person_id)
+    from packages.domain.validation import carried_role, joining_fields
+    there = {**shifts[target.id], 'participants': list(shifts[target.id]['participants'])}
+    data = domain_snapshot(
+        db, workspace, own_shifts=before['shifts'], include_fairness=False, include_objectives=False, include_manifest=False)
+    participant.update(joining_fields(data, there, assignment.person_id),
+                       participation=carried_role(data, shifts[source.id], placed) or 'staff')
     shifts[target.id]['participants'].append(participant)
     if supervisor_person_id is not None:
         # Access at the proposed target, checked afresh even for the seat's former supervisor: an id the actor may
@@ -3754,12 +3760,6 @@ def propose_move(db, actor, workspace, *, assignment_id, target_shift_id, superv
         require(supervisor_person_id != assignment.person_id and any(
             p['person_id'] == supervisor_person_id for p in shifts[target.id]['participants']),
             'MOVE_INVALID', 'Name a supervisor who is on the target session; no assignment was moved')
-    from packages.domain.validation import carried_role, joining_fields
-    there = {**shifts[target.id], 'participants': [p for p in shifts[target.id]['participants'] if p is not participant]}
-    data = domain_snapshot(
-        db, workspace, own_shifts=before['shifts'], include_fairness=False, include_objectives=False, include_manifest=False)
-    participant.update(joining_fields(data, there, assignment.person_id),
-                       participation=carried_role(data, shifts[source.id], placed) or 'staff')
     return before, proposed
 
 

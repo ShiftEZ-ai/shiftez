@@ -8,7 +8,7 @@ from datetime import date, timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
 from apps.api import models as m
 from apps.api.db import make_engine, transaction
 from apps.api.services.leave_disclosure import (bulk_overlap_labels, disclose_leave, disclosure_scope, leave_wording,
@@ -73,6 +73,32 @@ def test_programme_lead_leave_details_follow_the_duty_date_and_keep_unavailabili
     assert result[0]['leave']['note'] == NOTE
     assert 'leave' not in result[1]
     assert result[1]['code'] == 'UNAVAILABLE'
+
+
+def test_programme_lead_reads_a_spanning_absence_on_a_post_join_duty(h):
+    identity_row, colleague = _programme_scope_fixture(h)
+    setting(h, 'details')
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.scalar(select(m.Availability).where(m.Availability.person_id == colleague,
+                                                     m.Availability.leave_type == 'Annual leave'))
+        row.start = aware('2026-10-01T00:00:00+00:00')
+        row.end = aware('2026-10-07T00:00:00+00:00')
+        actor = _programme_actor(h, identity_row)
+        result = disclose_leave(db, actor, [{'code': 'UNAVAILABLE', 'person_id': colleague,
+            'start': '2026-10-06T08:00:00+00:00', 'end': '2026-10-06T12:00:00+00:00'}])
+    assert result[0]['leave']['type'] == 'Annual leave'
+
+
+def test_bulk_overlap_labels_leaves_unlisted_findings_byte_identical_for_wide_reader(h):
+    identity_row, _ = _programme_scope_fixture(h)
+    body = {'findings': [{'code': 'UNAVAILABLE', 'person_id': h.seed['people'][1],
+                         'start': '2026-10-06T08:00:00+00:00', 'end': '2026-10-06T12:00:00+00:00'}],
+            'warnings': []}
+    before = copy.deepcopy(body)
+    with transaction(h.app.state.engine) as db:
+        actor = _programme_actor(h, identity_row, extra=('coordinator',))
+        result = bulk_overlap_labels(db, actor, body)
+    assert result['findings'] == before['findings']
 
 
 def test_programme_lead_neutral_shape_matches_none_for_all_leave_kinds(h):

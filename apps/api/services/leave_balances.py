@@ -211,7 +211,7 @@ def balances(db, actor, person_id, *, request=None, policy=None):
         lines, intervals = by_type[key], usage[key]
         visible_type = (leave_wording(department, actor, request, name,
                                       scope=scope,
-                                      on=request.start).get('leave_type_id')
+                                      on=request.start, until=request.end).get('leave_type_id')
                         if request is not None else key)
         for starts in years:
             amount = _allowance(lines, starts)

@@ -453,17 +453,24 @@ def urgent_route(db, workspace):
             'route_revision': route['route_revision']}
 
 
-def _disclosed_change(change, db, actor):
+def _change_scope_points(changes):
+    return [(absence.get('person_id'), absence.get('start'), absence.get('end'))
+            for change in changes for absence in (change.get('absences') or ())
+            if absence.get('person_id') and absence.get('start')]
+
+
+def _disclosed_change(change, db, actor, *, scope=None):
     if 'absence_reason' not in change:
         return change
     if actor is None:
         return {key: value for key, value in change.items() if key not in {'absence_reason', 'reason'}}
     department = current_request_parent(db, m.Department, actor.department_id)
-    row = SimpleNamespace(kind='absence_report', person_id=change.get('person_id'), private_reason=change.get('absence_reason'),
-                          start=change.get('start'),
+    absence = next(iter(change.get('absences') or ()), {})
+    row = SimpleNamespace(kind='absence_report', person_id=absence.get('person_id') or change.get('person_id'),
+                          private_reason=change.get('absence_reason'), start=absence.get('start'), end=absence.get('end'),
                           details={'reporter_category': change.get('absence_reason')})
-    wording = leave_wording(department, actor, row, own=False,
-                            scope=disclosure_scope(db, actor, [(row.person_id, row.start)]), on=row.start)
+    scope = scope or disclosure_scope(db, actor, _change_scope_points([change]))
+    wording = leave_wording(department, actor, row, own=False, scope=scope, on=row.start, until=row.end)
     return {key: value for key, value in change.items()
             if key not in {'absence_reason', 'reason'}} | (
         {'absence_reason': wording['absence_reason']} if wording.get('absence_reason') else {})
@@ -488,10 +495,11 @@ def review_payload(db, workspace, actor=None, *, projected_shifts=None):
     # approver reads why beside was/now. A submitted change's sessions are the candidate's (submitted_session_ids).
     row = change_list(db, publication.id) if publication else None
     why = {}
+    disclosure = disclosure_scope(db, actor, _change_scope_points(row.changes)) if row and actor is not None else None
     for c in row.changes if row else []:
         if c.get('workspace_id') == workspace.id and active_change(c):
             for sid in {sh['id'] for sh in c['after']} | set(c.get('submitted_session_ids', {}).values()):
-                disclosed = _disclosed_change(c, db, actor)
+                disclosed = _disclosed_change(c, db, actor, scope=disclosure)
                 why.setdefault(sid, []).append({'kind': disclosed['kind'], **(
                     {'absence_reason': disclosed['absence_reason']} if disclosed.get('absence_reason') else {}), **(
                     {'session_changed': True} if c.get('session_changed') else {})})
@@ -634,9 +642,10 @@ def public_changes(row, validation=None, *, db=None, actor=None):
                     if quota_report.get('context_complete') is False else [])
     rows = []
     changes = row.changes if row else []
+    disclosure = disclosure_scope(db, actor, _change_scope_points(changes)) if db is not None and actor is not None else None
     notes = [change.get('return_note') for change in changes]
     for change, returned in zip(changes, former_staff.return_notes(db, notes) if db is not None else notes):
-        change = _disclosed_change(change, db, actor) if db is not None else change
+        change = _disclosed_change(change, db, actor, scope=disclosure) if db is not None else change
         sessions = []
         aliases = change.get('submitted_session_ids', {})
         old = {r['id']: r for r in change['before']}

@@ -184,10 +184,10 @@ def calendar(db, actor, start, end, workspace_id=None, programme_id=None, catego
     names = {r['id']: r['leave_type_name'] for r in leave_types.names(db, actor.department_id, [record(r) for r in unavailable])}
     department = db.get(m.Department, actor.department_id)
     zone = ZoneInfo(org.timezone)
-    leave_scope = disclosure_scope(db, actor, [(r.person_id, r.start) for r in unavailable])
+    leave_scope = disclosure_scope(db, actor, [(r.person_id, r.start, r.end) for r in unavailable])
     for r in unavailable:
         report = reports.get(r.request_id)
-        wording = leave_wording(department, actor, report or r, names[r.id], scope=leave_scope, on=r.start)
+        wording = leave_wording(department, actor, report or r, names[r.id], scope=leave_scope, on=r.start, until=r.end)
         if report:
             label = wording.get('label') or ABSENCE_CATEGORY_LABELS.get(
                 wording.get('absence_reason'), wording.get('absence_reason', ABSENCE_REPORT_LABEL))

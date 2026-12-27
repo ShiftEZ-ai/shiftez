@@ -425,12 +425,12 @@ def _withdraw_retracted_approval(db, actor, absence):
     must not stay Approved without its leave."""
     request = _record_request(db, actor, absence)
     A = m.Availability
-    if request is None or request.kind != "leave" or request.status != "approved" or db.scalar(select(A.id).where(
+    if request is None or request.kind not in LEAVE_APPROVAL_REQUEST_KINDS or request.status != "approved" or db.scalar(select(A.id).where(
             A.request_id == request.id, A.id != absence.id, A.retracted.is_(False)).limit(1)):
         return
     request.details = {**(request.details or {}), "withdrawn_by": actor.identity_id,
                        "withdrawn_approval": _withdrawn_approval(request, [absence], retracted_record=absence.id)}
-    request.status, request.decision_reason, request.decided_at = "withdrawn", REQUEST_WITHDRAWAL_REASON, m.now()
+    request.status, request.decision_reason, request.decided_at = "withdrawn", withdrawal_wording(request.kind), m.now()
     request.revision += 1
     _request_event(db, actor, request, "request.withdraw", RECORD_RETRACTED_REASON)
 
@@ -483,9 +483,9 @@ def list_for_window(db, actor, start, end):
     department = current_request_parent(db, m.Department, actor.department_id)
     items = leave_types.names(db, actor.department_id,
         [record(row, exclude=("private_reason",)) for row in rows[:AVAILABILITY_LIST_LIMIT]])
-    scope = disclosure_scope(db, actor, [(item['person_id'], item['start']) for item in items])
+    scope = disclosure_scope(db, actor, [(item['person_id'], item['start'], item.get('end')) for item in items])
     for item in items:
-        if leave_display_mode(department, actor, item['person_id'], on=item['start'], scope=scope) == 'none':
+        if leave_display_mode(department, actor, item['person_id'], on=item['start'], until=item.get('end'), scope=scope) == 'none':
             item.update(leave_type_id=None, leave_type='', leave_type_name='')
     return {"availability": items, "availability_partial": len(rows) > AVAILABILITY_LIST_LIMIT}
 
@@ -1433,7 +1433,7 @@ def absence_report_record(row, actor=None, db=None, *, include_private_reason=Fa
     if row.kind == 'absence_report':
         department = current_request_parent(db, m.Department, actor.department_id) if actor and db else None
         item['details'] = _absence_report_details(department, actor, row, item['details'],
-                                                  scope=disclosure_scope(db, actor, [(row.person_id, row.start)]))
+                                                  scope=disclosure_scope(db, actor, [(row.person_id, row.start, row.end)]))
         item['absence_progress'] = ('waiting_for_approval' if row.status == 'submitted' else
             'finding_cover' if row.status == 'approved' else row.status)
     return item
@@ -1746,12 +1746,12 @@ def project_absence_receipt(db, actor, kind, result, *, receipt=None):
     reports = {row.id: row for row in db.scalars(select(report).where(report.department_id == actor.department_id,
         report.id.in_(ids), report.kind == 'absence_report', request_read_scope(db, actor)))} if ids else {}
     department = current_request_parent(db, m.Department, actor.department_id) if reports else None
+    scope = disclosure_scope(db, actor, [(row.person_id, row.start, row.end) for row in reports.values()]) if reports else None
     for ident, node in targets:
         node.pop('private_reason', None)
         report_row = reports.get(ident)
         node['details'] = _absence_report_details(department, actor, report_row, node.get('details'),
-                                                  scope=disclosure_scope(db, actor, [(report_row.person_id, report_row.start)])
-                                                  if report_row else None)
+                                                  scope=scope if report_row else None)
 
 
 def _for_me_sources(sources, pending_queries):

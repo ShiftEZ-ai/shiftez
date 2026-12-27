@@ -11,7 +11,7 @@ leave type. At none, answers say "on leave or away" for every absence, except to
 leave or decide on it (`general_leave_wording`). Other departments' absences still block duties, but this department's setting cannot disclose
 their details. Findings, scores and fingerprints are unchanged."""
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 from sqlalchemy import select
@@ -39,16 +39,52 @@ class DisclosureScope:
     zone: ZoneInfo | None
     allowed: frozenset[tuple[str, date]] = frozenset()
 
-    def allows(self, person_id, at):
+    def allows(self, person_id, at, until=None):
         if not self.programme_only or person_id == self.person_id:
             return True
         if not person_id or at is None or self.zone is None:
             return False
         try:
-            day = at if isinstance(at, date) and not hasattr(at, 'hour') else aware(at).astimezone(self.zone).date()
+            first = _shown_day(at, self.zone)
+            last = _shown_day(until, self.zone) if until is not None else first
         except (TypeError, ValueError, AttributeError):
             return False
-        return (person_id, day) in self.allowed
+        if first is None or last is None or last < first:
+            return False
+        day = first
+        while day <= last:
+            if (person_id, day) in self.allowed:
+                return True
+            day += timedelta(days=1)
+        return False
+
+
+def _shown_day(value, zone):
+    """Convert an instant or local date to the date shown for the duty."""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.astimezone(zone).date()
+    if isinstance(value, date):
+        return value
+    return aware(value).astimezone(zone).date()
+
+
+def _point_span(point, zone):
+    """Return the inclusive local dates touched by a duty or absence point."""
+    if len(point) == 2:
+        person, start = point
+        end = start
+    else:
+        person, start, end = point
+    if isinstance(start, datetime) and isinstance(end, datetime) and end > start:
+        end = end - timedelta(microseconds=1)
+    first, last = _shown_day(start, zone), _shown_day(end, zone)
+    if first is None:
+        return None
+    if last is None or last < first:
+        last = first
+    return person, first, last
 
 
 def programme_only_lead(actor):
@@ -59,12 +95,14 @@ def disclosure_scope(db, actor, points=()):
     """Load programme authority once for all leave-bearing points in one response."""
     if not programme_only_lead(actor):
         return DisclosureScope(False, getattr(actor, 'person_id', None), None)
+    if db is None:
+        return DisclosureScope(True, getattr(actor, 'person_id', None), None)
     organisation = db.get(m.Organisation, actor.organisation_id)
     zone = ZoneInfo(organisation.timezone)
-    points = [(person, at if isinstance(at, date) and not hasattr(at, 'hour')
-              else aware(at).astimezone(zone).date()) for person, at in points if person and at]
-    days = {day for _, day in points}
-    people = {person for person, _ in points if person != actor.person_id}
+    points = [span for point in points if len(point) >= 2 and point[0] and point[1]
+              if (span := _point_span(point, zone)) is not None]
+    days = {day for _, first, last in points for day in (first, last)}
+    people = {person for person, _, _ in points if person != actor.person_id}
     if not days or not people:
         return DisclosureScope(True, actor.person_id, zone)
     from .training import led_programmes
@@ -79,26 +117,39 @@ def disclosure_scope(db, actor, points=()):
         m.ProgrammeMembership.withdrawn.is_(False),
         m.ProgrammeMembership.starts_on <= max(days),
         m.ProgrammeMembership.ends_on > min(days))).all()
-    allowed = frozenset((person, day) for person, day in points
-                        if any(starts <= day < ends for member, starts, ends in memberships if member == person))
+    allowed = frozenset((person, day) for person, first, last in points
+                        for day in _date_range(first, last)
+                        if any(member == person and starts <= day < ends
+                               for member, starts, ends in memberships))
     return DisclosureScope(True, actor.person_id, zone, allowed)
+
+
+def _date_range(first, last):
+    day = first
+    while day <= last:
+        yield day
+        day += timedelta(days=1)
 
 
 def _body_points(body, *, opaque_fields=()):
     points = []
 
-    def walk(node, person=None, start=None):
+    def walk(node, person=None, start=None, end=None):
         if isinstance(node, list):
             for child in node:
-                walk(child, person, start)
+                walk(child, person, start, end)
         elif isinstance(node, dict):
             person = node.get('person_id') or person
             start = node.get('start') or node.get('starts_on') or start
+            end = node.get('end') or node.get('ends_on') or end
             if node.get('code') == 'UNAVAILABLE' and person and start:
-                points.append((person, start))
+                points.append((person, start, end) if end else (person, start))
+            if node.get('person_ids') and start:
+                points.extend((pid, start, end) if end else (pid, start)
+                              for pid in node['person_ids'] if pid)
             for key, child in node.items():
                 if key not in opaque_fields and isinstance(child, (dict, list)):
-                    walk(child, person, start)
+                    walk(child, person, start, end)
 
     walk(body)
     return points
@@ -156,13 +207,14 @@ def sanitize_leave_details(body, mode, can_disclose, *, opaque_fields=()):
 def general_leave_wording(department, actor):
     """Whether answers to this reader use the general words "on leave or away" for every absence."""
     return (not actor.permits(*LEAVE_DECIDERS)
-            and (department is None or department.leave_reason_display == 'none'))
+            and (not actor.permits(*PLANNING_ROLES)
+                 or department is None or department.leave_reason_display == 'none'))
 
 
-def availability_kind(department, actor, person_id, kind, *, on=None, scope=None):
+def availability_kind(department, actor, person_id, kind, *, on=None, until=None, scope=None):
     """The kind of an absence in this reader's wording. Protected time is no leave and has its own label."""
     own = actor.person_id is not None and person_id == actor.person_id
-    hidden = scope is not None and not scope.allows(person_id, on)
+    hidden = scope is not None and not scope.allows(person_id, on, until)
     return 'away' if kind != 'protected_time' and not own and (general_leave_wording(department, actor) or hidden) else kind
 
 
@@ -173,37 +225,54 @@ def _neutral(node):
     if not isinstance(node, dict):
         return node
     # Other parts of an answer use `classification` for something else.
-    result = _same_away_cause({key: _neutral(child) for key, child in node.items()
-                               if key != 'leave_shift_ids'
-                               and not (key == 'leave' and isinstance(child, (dict, list)))
-                               and not (key == 'classification' and child == DUTIES_DURING_APPROVED_LEAVE)})
-    if result.get('code') == 'UNAVAILABLE':
-        for key in ('classification', 'cause', 'reason', 'leave_shift_ids'):
-            result.pop(key, None)
-        result['message'] = 'Unavailable'
-        if 'label' in result:
-            result['label'] = 'Unavailable'
-    return result
+    return _same_away_cause({key: _neutral(child) for key, child in node.items() if key != 'leave_shift_ids'
+                             and not (key == 'classification' and child == DUTIES_DURING_APPROVED_LEAVE)})
 
 
-def _neutral_scoped(node, scope, person=None, start=None):
+def _neutral_scoped(node, scope, person=None, start=None, end=None):
     """Use the neutral finding form for points outside the reader's dated authority."""
     if not scope.programme_only:
         return node
     if isinstance(node, list):
-        return [_neutral_scoped(child, scope, person, start) for child in node]
+        return [_neutral_scoped(child, scope, person, start, end) for child in node]
     if not isinstance(node, dict):
         return node
     person = node.get('person_id') or person
     start = node.get('start') or node.get('starts_on') or start
-    if node.get('code') == 'UNAVAILABLE' and person and not scope.allows(person, start):
-        return _neutral(node)
+    end = node.get('end') or node.get('ends_on') or end
+    if node.get('code') == 'UNAVAILABLE' and person and not scope.allows(person, start, end):
+        return _scoped_neutral(node)
     person_ids = node.get('person_ids')
-    if person_ids and any(not scope.allows(pid, start) for pid in person_ids if pid):
-        return _neutral(node)
-    return {key: _neutral_scoped(child, scope, person, start)
+    if person_ids and start and any(not scope.allows(pid, start, end) for pid in person_ids if pid):
+        return _scoped_neutral(node)
+    return {key: _neutral_scoped(child, scope, person, start, end)
             if isinstance(child, (dict, list)) else child
             for key, child in node.items()}
+
+
+def _strip_leave(node):
+    if isinstance(node, list):
+        return [_strip_leave(child) for child in node]
+    if isinstance(node, dict):
+        return {key: _strip_leave(value) for key, value in node.items() if key != 'leave'}
+    return node
+
+
+def _scoped_neutral(node):
+    result = _strip_leave(_neutral(node))
+    if isinstance(result, dict) and result.get('code') == 'UNAVAILABLE':
+        for key in ('classification', 'cause', 'reason', 'leave_shift_ids', 'message'):
+            result.pop(key, None)
+        # WhyFinding requires a message, while the summary contracts reject it.
+        # Its stable ``kind`` field distinguishes that response shape.
+        if result.get('kind'):
+            result['message'] = 'Unavailable'
+    return result
+
+
+def _worded_neutral(body, scope):
+    result = _neutral(body)
+    return _neutral_scoped(result, scope) if scope.programme_only else result
 
 
 def _same_away_cause(cause):
@@ -227,7 +296,7 @@ def with_leave_wording(db, actor, body, *, scope=None):
     department = current_request_parent(db, m.Department, actor.department_id)
     scope = scope or disclosure_scope(db, actor, _body_points(body))
     if general_leave_wording(department, actor):
-        return _neutral(body)
+        return _worded_neutral(body, scope)
     return _neutral_scoped(body, scope)
 
 
@@ -236,7 +305,7 @@ def disclose_leave(db, actor, body, *, category_only=False, own_only=False, opaq
     department = current_request_parent(db, m.Department, actor.department_id)  # Held here, so it is read once.
     scope = disclosure_scope(db, actor, _body_points(body, opaque_fields=opaque_fields))
     if general_leave_wording(department, actor):
-        body = _neutral(body)
+        body = _worded_neutral(body, scope)
     else:
         body = _neutral_scoped(body, scope)
     return _add_leave(db, actor, body, category_only=category_only, own_only=own_only,
@@ -271,7 +340,7 @@ def _add_leave(db, actor, body, *, category_only=False, own_only=False, opaque_f
         evidence = node.pop('_availability_ids', ()) if category_only else None
         if (node.get('code') == 'UNAVAILABLE' and person and start and end
                 and (team or person == own_person) and (not category_only or evidence)):
-            items.append((node, person, aware(start), aware(end), evidence, scope.allows(person, start)))
+            items.append((node, person, aware(start), aware(end), evidence, scope.allows(person, start, end)))
             if 'other_shift_id' in node:
                 return  # Clash metadata and cancel commands contain no nested findings.
         for key, child in node.items():
@@ -339,7 +408,7 @@ def _add_leave(db, actor, body, *, category_only=False, own_only=False, opaque_f
             if getattr(source, 'kind', None) == 'absence_report':
                 if own_only:
                     continue
-                wording = leave_wording(department, actor, source, scope=scope, on=start)
+                wording = leave_wording(department, actor, source, scope=scope, on=a, until=b)
                 shown = (display('details' if wording.get('note') else 'type',
                                  wording.get('label') or ABSENCE_CATEGORY_LABELS.get(wording['absence_reason'], wording['absence_reason']),
                                  start, end, wording.get('note'), zone)
@@ -401,13 +470,13 @@ def overlap_labels(db, actor, body, *, disclose=True, own_only=False, opaque_fie
     return result
 
 
-def leave_display_mode(department, actor, person_id, *, own=None, absence_report=False, on=None, scope=None):
+def leave_display_mode(department, actor, person_id, *, own=None, absence_report=False, on=None, until=None, scope=None):
     if own is None:
         own = actor is not None and person_id == actor.person_id
     if own:
         return 'details' if absence_report else 'type'
     if department and actor and actor.permits(*PLANNING_ROLES):
-        if programme_only_lead(actor) and (scope is None or not scope.allows(person_id, on)):
+        if programme_only_lead(actor) and (scope is None or not scope.allows(person_id, on, until)):
             return 'none'
         return department.leave_reason_display
     return 'none'
@@ -449,7 +518,7 @@ def bulk_overlap_labels(db, actor, body):
     return body
 
 
-def leave_wording(department, actor, row, name=None, *, own=None, scope=None, on=None):
+def leave_wording(department, actor, row, name=None, *, own=None, scope=None, on=None, until=None):
     """Serialize one leave or absence reason for this reader.
 
     ``leave_reason_display`` is the one disclosure policy.  A person's own leave keeps its historical type-only
@@ -458,7 +527,9 @@ def leave_wording(department, actor, row, name=None, *, own=None, scope=None, on
     """
     is_report = row.kind == 'absence_report' or getattr(row, 'absence_report', False)
     on = on or getattr(row, 'start', None)
-    mode = leave_display_mode(department, actor, row.person_id, own=own, absence_report=is_report, on=on, scope=scope)
+    until = until or getattr(row, 'end', None)
+    mode = leave_display_mode(department, actor, row.person_id, own=own, absence_report=is_report,
+                              on=on, until=until, scope=scope)
     if is_report:
         if mode == 'none':
             return {'label': ABSENCE_REPORT_LABEL} if getattr(row, 'absence_report', False) else {}

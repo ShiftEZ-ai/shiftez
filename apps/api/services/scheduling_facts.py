@@ -271,6 +271,13 @@ def propose(db, actor, command):
     if inherited_default:
         require(value.on, "FACT_SOURCE_DEFAULT", "This fact retains an inherited rule default; change its reviewed source rule before disabling it")
         value.line.source_default = s.RuleLine.model_validate(inherited_default)
+    from packages.contracts.rule_catalogue import counting_change, counting_conflict
+    rule, own = {"id": value.catalogue_id, "catalogue_version": value.catalogue_version}, value.line.model_dump(mode="json")
+    ambiguous = counting_conflict(rule, own)
+    require(ambiguous is None, "AMBIGUOUS_COUNT", ambiguous or "", 422)
+    changed = counting_change({"id": previous.data["catalogue_id"], "catalogue_version": previous.data.get("catalogue_version", 2)},
+                              previous.data["line"], rule, own) if previous else None
+    require(changed is None, "COUNTING_MODE_CHANGE", changed or "", 422)
     ended = already_ended(given, line, today)
     require(ended is None, 'LIMIT_ALREADY_ENDED', ended or '', 422)
     require_available_proposal(db, actor, value, previous)

@@ -2157,6 +2157,11 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
     from packages.domain.rule_lines import duplicates as same_lines
     from packages.domain.rule_no_effect import covered_words, without_effect
     issues = ended + definition_issues(value, stored_quota=stored)
+    if not stored:
+        from packages.contracts.rule_catalogue import counting_change
+        issues += [{'field': f'definition.rule.lines.{n}.numbers.max', 'code': 'COUNTING_MODE_CHANGE',
+                    'message': f'Line {n + 1}: {issue}'} for n, line in enumerate(lines) if line['id'] in previous
+                   and (issue := counting_change(current.definition['rule'], previous[line['id']], definition['rule'], line))]
     duplicate_pairs = same_lines(definition['rule']) if not issues else []
     duplicates = [{"lines": [k, n], "line_ids": [lines[k]["id"], lines[n]["id"]],
                    "message": f"Lines {k + 1} and {n + 1} are the same line (what they count, who, where, days and dates overlap)"}

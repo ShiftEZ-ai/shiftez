@@ -927,7 +927,7 @@ def test_measure_or_period_alone_refreshes_draft_reach(browser, live_server, h):
         loads = pop.get_by_role('option').filter(has_text=re.compile(r'\d+ of \d+'))
         for label, option, field, changed in (
                 ('Measure', 'Scheduled hours', 'measure', 'scheduled_hours'),
-                ('Period', 'Calendar month', 'period', {'kind': 'calendar_month'})):
+                ('Period', 'Day', 'period', {'kind': 'day'})):
             people.click()
             expect(pop.locator('.picker-foot')).to_contain_text('Reach fixture')
             expect(loads).not_to_have_count(0)

@@ -95,10 +95,8 @@ def test_typed_workload_write_and_read_share_one_canonical_storage(measure, peri
 
 @pytest.mark.parametrize('measure, period, kind, options', [
     ('scheduled_hours', {'kind': 'calendar_week'}, 'max_hours', {'include_overtime': False, 'window': 'week'}),
-    ('duties', {'kind': 'calendar_month'}, 'block_quota',
-     {'overtime': 'exclude', 'metric': 'duties', 'window_alignment': 'calendar_month'}),
-    ('duties', {'kind': 'rolling', 'days': 40}, 'block_quota',
-     {'overtime': 'exclude', 'metric': 'duties', 'window_alignment': 'rolling', 'window_days': 40}),
+    ('session_units', {'kind': 'calendar_month'}, 'block_quota',
+     {'overtime': 'exclude', 'metric': 'session_units', 'window_alignment': 'calendar_month'}),
 ])
 def test_native_measure_or_period_edit_moves_options_to_one_count_kind(measure, period, kind, options):
     parsed = s.CatalogueRule.model_validate(rule(line(measure=measure, period=period,
@@ -107,6 +105,14 @@ def test_native_measure_or_period_edit_moves_options_to_one_count_kind(measure, 
     assert stored['settings'] == {kind: options}
     assert slot_for_number(V2_CATALOGUE_BY_ID['workload_limit'], 'max', parsed, stored, stored['numbers'])['kind'] == kind
     assert workload_fields(parsed, stored)['period'] == period
+
+
+@pytest.mark.parametrize('period', [{'kind': 'calendar_month'}, {'kind': 'rolling', 'days': 40}])
+def test_a_period_only_a_quota_can_count_is_not_a_silent_change_of_a_limit(period):
+    """The quota would drop the work elsewhere that the named limit counts."""
+    with pytest.raises(ValidationError, match='work elsewhere'):
+        s.CatalogueRule.model_validate(rule(line(measure='duties', period=period,
+            settings={'max_duties': {'include_overtime': False, 'group_by': 'all'}})))
 
 
 def test_typed_quota_edit_retains_quota_only_options_and_zero_count():

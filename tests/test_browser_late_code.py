@@ -174,6 +174,19 @@ def test_a_sheet_that_does_not_come_leaves_the_table_the_person_went_back_to(hel
     expect(page.get_by_text('Couldn’t load the Sheet')).to_have_count(0)
 
 
+def test_a_panel_whose_code_is_late_stands_there_and_says_that_it_loads(held):
+    page, come = held('operator', 'system/operations', 'monitor_connection')
+    panel, below = page.locator('.monitor-connection'), page.get_by_role('heading', name='Host status & alerts')
+    expect(panel.get_by_role('heading', name='Monitor connection')).to_be_visible()
+    expect(panel.locator('.loading')).to_contain_text('Loading the monitor connection…')
+    before = below.bounding_box()['y']
+    come()
+    expect(panel.get_by_role('button', name='Connect a monitor')).to_be_visible()
+    expect(panel.locator('.loading')).to_have_count(0)
+    moved = below.bounding_box()['y'] - before
+    assert moved < panel.bounding_box()['height'] / 2, moved
+
+
 ANIMATION = 'configuration/auto_schedule?tab=animation'
 
 

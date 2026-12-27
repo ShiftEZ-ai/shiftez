@@ -1384,7 +1384,15 @@ def _bound_policies(policies, context, *, match_goal_sources, strict_goal_ids, f
         source = None
         if destinations or not binding['destinations']:
             try:
-                source = source_policy(binding, destinations)
+                destination_ids = {destination['id'] for destination, _ in destinations if destination['kind'] == 'policy'}
+                overlay = {}
+                for policy in policies:
+                    if policy.get('id') in destination_ids and policy.get('_lead_count_sources'):
+                        overlay['_lead_count_sources'] = {
+                            **overlay.get('_lead_count_sources', {}),
+                            **deepcopy(policy['_lead_count_sources']),
+                        }
+                source = source_policy({**binding, **overlay}, destinations)
             except (KeyError, IndexError, TypeError, AttributeError, ValueError) as error:
                 if isinstance(error, ValidationError) and not for_solver:
                     raise
@@ -1613,7 +1621,7 @@ def tier(line):
     who = line.get('who')
     if not who or not who.get('conditions'):
         return 1
-    if line.get('who_group'):  # people named by a tag (conditions.with_tags)
+    if line.get('_who_group'):  # people named by a tag (conditions.with_tags)
         return 2
     return 3 if scope_people({'conditions': who}) else 2
 
@@ -1630,7 +1638,7 @@ def unconditional_people(line):
     while len(who.get('conditions') or []) == 1 and 'conditions' in who['conditions'][0]:
         who = who['conditions'][0]
     conditions = who.get('conditions') or []
-    return (not line.get('who_group') and len(conditions) == 1 and conditions[0].get('field') == 'person_ids'
+    return (not line.get('_who_group') and len(conditions) == 1 and conditions[0].get('field') == 'person_ids'
             and conditions[0].get('op', 'any') == 'any')
 
 

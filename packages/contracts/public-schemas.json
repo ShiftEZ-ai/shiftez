@@ -10060,7 +10060,7 @@
       },
       "DutyRelativeDateNotice": {
         "additionalProperties": false,
-        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory\nlimit without a number, one that the app ends, one with nothing but advice, or a damaged one. It never blocks a rota by itself.",
+        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory\nlimit without a number, one that the app ends, one with nothing but advice, or a damaged one. Only a damaged one that is `mandatory`\nstops a rota: it is not submitted, approved or published beside it.",
         "properties": {
           "rule_id": {
             "title": "Rule Id",
@@ -16679,6 +16679,19 @@
         ],
         "default": null,
         "title": "Assignment Stamp"
+      },
+      "handover": {
+        "anyOf": [
+          {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Handover"
       },
       "evaluated_at": {
         "format": "date-time",
@@ -29596,7 +29609,7 @@
     "$defs": {
       "DutyRelativeDateNotice": {
         "additionalProperties": false,
-        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory\nlimit without a number, one that the app ends, one with nothing but advice, or a damaged one. It never blocks a rota by itself.",
+        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory\nlimit without a number, one that the app ends, one with nothing but advice, or a damaged one. Only a damaged one that is `mandatory`\nstops a rota: it is not submitted, approved or published beside it.",
         "properties": {
           "rule_id": {
             "title": "Rule Id",
@@ -88734,6 +88747,13 @@
         "title": "Invalid Duration Dates",
         "type": "array"
       },
+      "invalid_duration_reasons": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "title": "Invalid Duration Reasons",
+        "type": "object"
+      },
       "conflict_check_incomplete": {
         "default": false,
         "title": "Conflict Check Incomplete",
@@ -89106,6 +89126,13 @@
             },
             "title": "Invalid Duration Dates",
             "type": "array"
+          },
+          "invalid_duration_reasons": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Invalid Duration Reasons",
+            "type": "object"
           },
           "conflict_check_incomplete": {
             "default": false,
@@ -95912,7 +95939,7 @@
     "$defs": {
       "DutyRelativeDateNotice": {
         "additionalProperties": false,
-        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory\nlimit without a number, one that the app ends, one with nothing but advice, or a damaged one. It never blocks a rota by itself.",
+        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory\nlimit without a number, one that the app ends, one with nothing but advice, or a damaged one. Only a damaged one that is `mandatory`\nstops a rota: it is not submitted, approved or published beside it.",
         "properties": {
           "rule_id": {
             "title": "Rule Id",
@@ -96972,7 +96999,7 @@
     "$defs": {
       "DutyRelativeDateNotice": {
         "additionalProperties": false,
-        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory\nlimit without a number, one that the app ends, one with nothing but advice, or a damaged one. It never blocks a rota by itself.",
+        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory\nlimit without a number, one that the app ends, one with nothing but advice, or a damaged one. Only a damaged one that is `mandatory`\nstops a rota: it is not submitted, approved or published beside it.",
         "properties": {
           "rule_id": {
             "title": "Rule Id",
@@ -113302,6 +113329,65 @@
     "type": "object"
   },
   "PublicationChangeInput": {
+    "$defs": {
+      "DutyHandover": {
+        "additionalProperties": false,
+        "description": "Who leads, and who supervises each trainee of the person who leaves, among those on the duty afterwards.",
+        "properties": {
+          "team_lead_person_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Team Lead Person Id"
+          },
+          "supervisors": {
+            "items": {
+              "$ref": "#/$defs/HandoverSupervisor"
+            },
+            "maxItems": 100,
+            "title": "Supervisors",
+            "type": "array"
+          }
+        },
+        "title": "DutyHandover",
+        "type": "object"
+      },
+      "HandoverSupervisor": {
+        "additionalProperties": false,
+        "properties": {
+          "trainee_person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Trainee Person Id",
+            "type": "string"
+          },
+          "supervisor_person_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supervisor Person Id"
+          }
+        },
+        "required": [
+          "trainee_person_id",
+          "supervisor_person_id"
+        ],
+        "title": "HandoverSupervisor",
+        "type": "object"
+      }
+    },
     "additionalProperties": false,
     "properties": {
       "reason": {
@@ -113317,7 +113403,8 @@
           "move",
           "cancel",
           "add",
-          "swap"
+          "swap",
+          "supervise"
         ],
         "title": "Kind",
         "type": "string"
@@ -113392,11 +113479,33 @@
         "default": null,
         "title": "Supervisor Person Id"
       },
+      "supervisors": {
+        "maxProperties": 2,
+        "patternProperties": {
+          "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          }
+        },
+        "title": "Supervisors",
+        "type": "object"
+      },
       "absence_reason": {
         "default": "",
         "maxLength": 500,
         "title": "Absence Reason",
         "type": "string"
+      },
+      "handover": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/DutyHandover"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
       }
     },
     "required": [
@@ -120551,6 +120660,13 @@
               }
             ],
             "default": null
+          },
+          "supervision": {
+            "items": {
+              "$ref": "#/$defs/SwapSupervision"
+            },
+            "title": "Supervision",
+            "type": "array"
           }
         },
         "required": [
@@ -120579,6 +120695,36 @@
           "audience_pending"
         ],
         "title": "SwapRequestItem",
+        "type": "object"
+      },
+      "SwapSupervision": {
+        "additionalProperties": false,
+        "description": "Who comes to a duty as a trainee by a prepared swap, and who supervises them there.",
+        "properties": {
+          "person_id": {
+            "title": "Person Id",
+            "type": "string"
+          },
+          "person": {
+            "title": "Person",
+            "type": "string"
+          },
+          "supervisor_person_id": {
+            "title": "Supervisor Person Id",
+            "type": "string"
+          },
+          "supervisor": {
+            "title": "Supervisor",
+            "type": "string"
+          }
+        },
+        "required": [
+          "person_id",
+          "person",
+          "supervisor_person_id",
+          "supervisor"
+        ],
+        "title": "SwapSupervision",
         "type": "object"
       },
       "WeeklyRequestItem": {
@@ -122868,6 +123014,13 @@
               }
             ],
             "default": null
+          },
+          "supervision": {
+            "items": {
+              "$ref": "#/$defs/SwapSupervision"
+            },
+            "title": "Supervision",
+            "type": "array"
           }
         },
         "required": [
@@ -122896,6 +123049,36 @@
           "audience_pending"
         ],
         "title": "SwapRequestItem",
+        "type": "object"
+      },
+      "SwapSupervision": {
+        "additionalProperties": false,
+        "description": "Who comes to a duty as a trainee by a prepared swap, and who supervises them there.",
+        "properties": {
+          "person_id": {
+            "title": "Person Id",
+            "type": "string"
+          },
+          "person": {
+            "title": "Person",
+            "type": "string"
+          },
+          "supervisor_person_id": {
+            "title": "Supervisor Person Id",
+            "type": "string"
+          },
+          "supervisor": {
+            "title": "Supervisor",
+            "type": "string"
+          }
+        },
+        "required": [
+          "person_id",
+          "person",
+          "supervisor_person_id",
+          "supervisor"
+        ],
+        "title": "SwapSupervision",
         "type": "object"
       },
       "WeeklyRequestItem": {

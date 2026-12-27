@@ -69,7 +69,7 @@ CASES = [
 
 def test_a_page_goes_only_with_the_last_role_that_showed_it(client_modules):
     got = node(client_modules, access_rule(client_modules) + r"""
-let me,view,routeParts,routeQuery,sourcePublication,showsDraft,did;const planDay='2026-10-06',moved=[];
+let me,view,routeParts,routeQuery,sourcePublication,showsDraft,did,stream=null,streamJobs;const planDay='2026-10-06',moved=[];
 const schedSubPage=()=>routeParts[0]==='issues',publishedHash=day=>'published '+day,writeAddress=to=>moved.push([view,...routeParts,...me.roles,to].join(' '));
 const startAgain=()=>{did='again';},drawForRoles=(roles,keeps)=>{if(roles.join()!==me.now)throw new Error('not the roles left');did=keeps?'close':'draw';},startAsAnother=()=>{did='another';};
 const out=[];

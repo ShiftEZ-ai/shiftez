@@ -141,16 +141,16 @@ def test_fewer_roles_leave_plan_and_billing_with_nothing_of_the_page_before(clie
     got = run_modules(client_modules, access_rule(client_modules) + parts + f"\nlet [view,...routeParts]={json.dumps(address)}.split('/');" + r"""
 const none=()=>{},no=()=>false,list=()=>[],log=[],kept=new Set(['rota.first-reads','rota.prefs']);
 globalThis.localStorage={removeItem:key=>kept.delete(key)};
-let me={identity_id:'one',roles:['billing','staff'],department:{id:'a'}},at='#'+[view,...routeParts].join('/'),dock='notifications',open=[{querySelector:()=>null}];
+let me={identity_id:'one',roles:['billing','staff'],department:{id:'a'}},shown='#'+[view,...routeParts].join('/'),dock='notifications',open=[{querySelector:()=>null}];
 let renderSerial=0,drops=0,stream=null,streamJobs=new Set(),outlived=null;
 const routeQuery=new URLSearchParams(),sourcePublication='',showsDraft=false,workspaceId='',exportServerState={},answers=[],FROM_BEST=[],SAVE_OUTCOME={};
 const document={querySelector:()=>null,querySelectorAll:q=>q.startsWith('dialog[open]')?[...open]:[]},root={replaceChildren:none};
-const schedSubPage=()=>'',writeAddress=to=>{at=to;},startAsAnother=none,recoveryAccountKey=who=>who.identity_id;
+const schedSubPage=()=>'',writeAddress=to=>{shown=to;},startAsAnother=none,recoveryAccountKey=who=>who.identity_id;
 const closeDialog=d=>{open=open.filter(x=>x!==d);},closeDialogs=()=>{open=[];},dockKey=()=>dock,closeDock=()=>{dock='';};
 const dockDirty=no,ownSavingNow=no,stillSaid=no,allowed=no,typedWords=list,toastsNow=list,unsentSaves=()=>0,totalOf=()=>0,stepSaveBlock=()=>null;
 const dropSteps=none,dropHoverCard=none,closePopover=none,wordsOnly=none,tellSaves=none,clearOfflineDuties=none,applyDriftInputs=none,forgetReads=none,forgetSchedule=none;
 const forgetDraftFixes=none,setEarlier=none,clearSessionState=none,manualAccessRead=none,el=none,note=none,notify=none,showTyped=none,sayEnded=none;
-const forgetSession=()=>{me=null;},now=how=>log.push([how,at,open.length,dock,[...kept]]);
+const forgetSession=()=>{me=null;},now=how=>log.push([how,shown,open.length,dock,[...kept]]);
 const boot=async()=>{now('starts again');me={identity_id:'one',roles:['billing']};},startForRoles=async()=>now('drawn');
 followAccess({roles:['billing'],department_id:'a'});await new Promise(done=>setImmediate(done));console.log(JSON.stringify(log));process.exit(0);""")
     assert got == [[said, "#configuration/billing", 0, "", ["rota.prefs"]]]

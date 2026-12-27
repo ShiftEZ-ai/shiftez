@@ -41,6 +41,7 @@ BILLING_ROLE: RoleName = "billing"
 BILLING_ROUTE_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
     ("GET", "/api/about"),
     ("GET", "/api/billing"),
+    ("GET", "/api/billing/account"),
     ("GET", "/api/conditions/catalogue"),
     ("GET", "/api/contracts"),
     ("GET", "/api/me"),

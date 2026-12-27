@@ -17,6 +17,7 @@ from .test_organisation_isolation import tenants  # noqa: F401,F811
 from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped role harness)
 from .test_api_get_role_privacy_sweep import GET_EXPECTATIONS, _dynamic_params, _resolve_path
 from .test_api_route_signed_out_sweep import PUBLIC_ROUTES
+from .test_billing_plans import choose, ready, save_plan
 from .governance_support import identity
 
 
@@ -83,6 +84,34 @@ def test_billing_only_account_has_no_operational_stream_notice_or_push_access(te
         response = client.post("/api/commands", headers={"idempotency-key": "billing-" + kind},
                                json={"kind": kind, "payload": {}})
         assert response.status_code == 403, (kind, response.status_code, response.text)
+
+
+def test_billing_manager_uses_their_own_invoices_and_nothing_of_the_seller(tenants):
+    """Everything the plan page reads and saves works for this role alone; prices, invoice settings and payments are the seller's."""
+    h, _, other, _ = tenants
+    client, reason = h.client(s.BILLING_ROLE), {"reason": "Synthetic invoice access"}
+    assert h.get(s.BILLING_ROLE, "/api/me")["roles"] == [s.BILLING_ROLE]
+    ready(h)
+    assert client.get("/api/billing/account").json()["invoices"] == []
+    saved = h.command(s.BILLING_ROLE, "billing.details.save", {"name": "Synthetic buyer", **reason})["record"]
+    row = choose(h, save_plan(h))["subscription"]
+    account = client.get("/api/billing/account")
+    assert account.status_code == 200 and account.json()["details"] == saved
+    assert [invoice["buyer"]["name"] for invoice in account.json()["invoices"]] == ["Synthetic buyer"]
+    row = h.command(s.BILLING_ROLE, "billing.subscription.end", reason, row["id"], row["revision"])["subscription"]
+    h.command(s.BILLING_ROLE, "billing.subscription.resume", reason, row["id"], row["revision"])
+
+    for kind in ("billing.settings.save", "billing.plan.save"):
+        assert h.command(s.BILLING_ROLE, kind, reason, status=403)["error"]["code"] == "FORBIDDEN", kind
+    payment = {"amount_minor": 1, "received_on": account.json()["today"], "reference": "SYNTHETIC-1", **reason}
+    for organisation in (h.seed["organisation_id"], other["organisation_id"]):
+        path = f"/api/platform/organisations/{organisation}"
+        assert client.get(path).status_code == client.get(path + "/billing").status_code == 403
+        assert client.post(path + "/payments", json=payment).status_code == 403
+    for path in ("/api/billing/plans", "/api/billing/settings", "/api/platform/organisations"):
+        assert client.get(path).status_code == 403, path
+    after = client.get("/api/billing/account").json()
+    assert (after["invoices"], after["payments"]) == (account.json()["invoices"], [])
 
 
 def test_billing_manager_ends_only_their_own_sessions(tenants):

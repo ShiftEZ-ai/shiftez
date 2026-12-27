@@ -64,9 +64,10 @@ def test_the_live_message_follows_the_rights_of_the_rotas_page(live_server, h, v
 
 @EVERY_DATABASE
 def test_a_message_older_than_a_change_of_access_says_no_more(h):
-    """Rights are asked for when a message is read, not when it was written."""
+    """Rights are asked for when a message is read, not when it was written, and again by the read it leads to."""
     identity(h, 'second', ['coordinator'])
-    rota = h.workspace('Synthetic plan')
+    rota = h.shift(h.workspace('Synthetic plan'))['workspace']
+    small = f"/api/workspaces/{rota['id']}/parts?part=edit&{WEEK}&shift_id={h.detail(rota)['shifts'][0]['id']}"
     change = {'scope': 'workspace', 'id': rota['id'], 'edit': {'base_revision': 1, 'revision': 2, 'shift_ids': [str(uuid4())]}}
     other = {'scope': 'inbox', 'id': None}
 
@@ -75,9 +76,11 @@ def test_a_message_older_than_a_change_of_access_says_no_more(h):
             actor = authenticate(db, h.client('second').cookies.get('rota_session'), settings=h.settings)
             return workspace_access.readable_changes(db, actor, [change, other], live.ROTA_FIELDS)
     assert heard() == [change, other]
+    assert len(h.get('second', small)['items']) == 1
     with transaction(h.app.state.engine, write=True) as db:
         set_access(h, db, rota['id'], 'private')
     assert heard() == [{'scope': 'workspace', 'id': rota['id']}, other]
+    assert h.client('second').get(small).status_code == h.client('second').get(f"/api/workspaces/{rota['id']}?view=compact").status_code == 404
 
 
 def named(count, base=4, revision=5):
@@ -91,6 +94,14 @@ def test_an_edit_names_its_sessions_up_to_the_limit():
     ids = {row['id'] for row in result['delta']['shifts']} | {*result['delta']['findings']['shift_ids']}
     assert change == {'scope': 'workspace', 'id': rota, 'edit': {'base_revision': 4, 'revision': 5, 'shift_ids': sorted(ids)}}
     assert named(s.LIVE_EDIT_SESSIONS + 1)[2].keys() == {'scope', 'id'}
+
+
+@pytest.mark.parametrize('unknown', [{'findings': None}, {'coverage': None}, {'stale': True}, {'removed_assignment_ids': ['gone']}, {'revision': 6}])
+def test_an_edit_whose_effects_are_not_all_known_names_no_sessions(unknown):
+    """The page then reads its days as a whole."""
+    rota, result, _ = named(2)
+    result['delta'].update(unknown)
+    assert live.command_changes('shift.update', {'workspace_id': rota}, result)[0].keys() == {'scope', 'id'}
 
 
 def test_an_amendment_names_no_sessions():

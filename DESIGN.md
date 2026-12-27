@@ -581,10 +581,10 @@ and a desktop window narrowed below it gets the same rule at once.
   columns behind the line stay in Properties, Filter, Group and Sort; Switch off is in the row's menu.
 - **Setup guide** leads with the next step, then what is left, then what is optional; done steps are a short list last.
   Until the first opening hours exist, that step asks for the weekend (a week strip with the weekend shaded, Change): a new department
-  starts with Friday and Saturday, whoever it is. **Rules is done only with a mandatory rest, hours or days-in-a-row
+  starts with Friday and Saturday, whoever it is. **Rules is ticked only with a mandatory rest, hours or days-in-a-row
   limit**, never with Fair share alone; otherwise it says, in one calm line, "No rest or hours limit yet" or "Rest and
-  hours limits are advice only". That blocks nothing: with only this left the department is ready, the step sits under
-  **Worth adding**, and no count, badge or Home card asks for it. The auto-schedule result says the same line beside its
+  hours limits are advice only". That blocks nothing: with only this left the department is ready, the limit is said under
+  **Worth adding**, and no count, badge or Home card asks for it, nor does any page but the guide read it. The auto-schedule result says the same line beside its
   outcome. A limit for one rank, or from a later date, is not a limit for everybody: the server counts **people**
   (`packages/domain/work_limits.py`), each day from today and each duty type, and the line gives the number ("12 of 44
   people have no rest or hours limit"). Beside a result it is the rota's own people and days. An approved exception, a

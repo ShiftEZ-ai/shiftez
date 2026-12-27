@@ -374,7 +374,6 @@ for (const sc of cfg.scenarios) {
     const countsResponse = {
       operating_calendars: sc.catalogues.operating_calendars.length,
       policies: sc.catalogues.policies.length,
-      limit_mandatory: sc.catalogues.policies.some(p => p.id === 'fair') ? 0 : 1, limit_advised: 0, limit_people: 0, limit_without: 0, limit_partly: 0,
     };
     const bootCatalogues = {
       _versions: {

@@ -120,7 +120,7 @@ def test_catalogue_projection_keeps_full_and_in_force_shapes_separate(h):
         compact_again = rule_catalogue.catalogue(db, actor, day=day, _stamp=stamp, in_force_only=True)
 
     assert 'entries' in full and 'catalogue_counts' in full
-    assert compact == compact_again and set(compact) == {'catalogue_counts', 'work_limits'}
+    assert compact == compact_again and set(compact) == {'catalogue_counts'}
     assert full == full_again and 'entries' in full_again
 
 
@@ -137,7 +137,7 @@ def test_counts_only_requires_catalogue_read_and_returns_exact_shape(h, role):
     assert response.status_code == 200, response.text
     body = response.json()
     assert set(body) == {'counts', 'rules_in_force'}
-    assert set(body['counts']) == ({'policies', *LIMITS} if role in s.PERMISSIONS['rules.read'] else {'policies'})
+    assert set(body['counts']) == {'policies'}
     assert isinstance(body['rules_in_force'], int)
 
 
@@ -367,12 +367,13 @@ def catalogue_rule(ident, number, *, level='mandatory', key='max', **line_fields
 
 
 HOURS = {'settings': {'max_hours': {'window': 'week'}}}
-LIMITS = ('limit_mandatory', 'limit_advised', 'limit_people', 'limit_without', 'limit_partly')
+LIMITS = ('mandatory', 'advised', 'people', 'without', 'partly')
+ASK = '/api/catalogues?counts_only=true&include=policies'
 
 
 def limited(h):
-    counts = h.get('coordinator', '/api/catalogues?counts_only=true&include=policies')['counts']
-    return [counts[key] for key in LIMITS]
+    reach = h.get('coordinator', ASK + '&limits=true')['work_limits']
+    return [reach[key] for key in LIMITS]
 
 
 @pytest.mark.parametrize('rule,fields,limit', [
@@ -466,8 +467,8 @@ def test_an_hours_quota_without_an_end_is_counted_and_a_failing_count_stops_neit
     monkeypatch.setattr(work_limits.WorkLimits, '__init__', lambda *_, **__: 1 / 0)
     assert run() is None
     add_policy(h, {'kind': 'max_duties', 'maximum': 5})  # so the counts are made anew
-    asked = h.client('coordinator').get('/api/catalogues?counts_only=true&include=policies')
-    assert asked.json()['counts']['limit_uncounted'] == 1 and 'limit_people' not in asked.json()['counts']
+    asked = h.client('coordinator').get(ASK + '&limits=true')
+    assert asked.status_code == 200 and asked.json()['work_limits'] is None and asked.json()['counts']['policies'] == 2
     assert asked.headers['cache-control'] == 'no-store' and 'etag' not in asked.headers
     # The cause is gone: the next read counts again, although no rule changed.
     monkeypatch.setattr(work_limits.WorkLimits, '__init__', works)
@@ -479,8 +480,26 @@ def test_the_built_in_fair_share_is_not_a_work_limit(h):
     with transaction(h.app.state.engine, write=True) as db:
         from apps.api.services.scoring_defaults import seed
         seed(db, h.seed['department_id'])
-    counts = h.get('coordinator', '/api/catalogues?counts_only=true&include=policies')['counts']
-    assert counts['policies'] >= 1 and counts['limit_mandatory'] == counts['limit_advised'] == 0
+    assert h.get('coordinator', ASK)['counts']['policies'] >= 1 and limited(h)[:2] == [0, 0]
+
+
+def test_only_who_asks_pays_for_the_limits_and_only_who_reads_rules_is_told(h, monkeypatch):
+    """The setup badge and Home read the plain counts on every page: nothing of the limits is worked out or sent there."""
+    works, asked = work_limits.WorkLimits.__init__, []
+    monkeypatch.setattr(work_limits.WorkLimits, '__init__', lambda self, *args, **kwargs: (asked.append(1), works(self, *args, **kwargs))[1])
+    client = h.client('coordinator')
+    plain = client.get(ASK)
+    assert set(plain.json()) == {'counts', 'rules_in_force'} and set(plain.json()['counts']) == {'policies'} and not asked
+    told = client.get(ASK + '&limits=true', headers={'If-None-Match': plain.headers['etag']})
+    assert told.status_code == 200 and asked == [1] and {**plain.json(), 'work_limits': told.json()['work_limits']} == told.json()
+    # Nothing changed: the guide's own answer still stands and is not counted again.
+    assert client.get(ASK + '&limits=true', headers={'If-None-Match': told.headers['etag']}).status_code == 304 and asked == [1]
+    role = next(role for role in s.ROLE_NAMES if role in s.PERMISSIONS['catalogue.read'] and role not in s.PERMISSIONS['rules.read'])
+    if role not in h.seed['identities']:
+        from .governance_support import identity
+        identity(h, role, [role])
+    untold = h.client(role).get(ASK + '&limits=true')
+    assert untold.status_code == 200 and 'work_limits' not in untold.json() and asked == [1]
 
 
 def test_a_rota_over_everyones_evening_limit_is_not_submitted_after_a_morning_duty(h):

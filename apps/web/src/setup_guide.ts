@@ -13,7 +13,7 @@ import {background,outcomeData,type ReadOutcome} from './api.js';
 export interface SetupStep {id:string;title:string;why:string;icon:IconName;count:number;unit:string;optional?:boolean;go?:()=>void;goLabel:string;kind?:string;
   /** What the step still lacks although some records exist ("2 services without opening hours"): not done while set. */
   missing?:string;
-  /** What is missing is worth doing but stops nothing: the step stays open, the department is not called unfinished. */
+  /** What is missing is worth doing but stops nothing: the step is said under Worth adding and counts as done. */
   calm?:boolean;
   /** A choice the step rests on, asked while it has no records yet (Opening hours: which days are the weekend). */
   ask?:()=>HTMLElement;
@@ -23,11 +23,8 @@ export interface SetupStep {id:string;title:string;why:string;icon:IconName;coun
   doneOwnerNote?:string}
 /** Done: its records exist and nothing they should cover is left without them. */
 export const stepDone=(s:SetupStep)=>s.count>0&&!s.missing;
-/** Nothing required is left: every required step is done, or lacks only what stops nothing (`calm`). */
-export const setupReady=(steps:SetupStep[])=>steps.every(s=>s.optional||stepDone(s)||s.count>0&&!!s.calm);
-/** The required steps the ring, the menu and the footer count. A ready department is not told that one is left: what
- *  would only be good to have is then said on its own (Worth adding). */
-export const countedSteps=(steps:SetupStep[])=>steps.filter(s=>!s.optional&&(stepDone(s)||!setupReady(steps)));
+/** Done as the counts have it: what a step lacks but stops nothing (`calm`) is said on its own (Worth adding). */
+const settled=(s:SetupStep)=>stepDone(s)||s.count>0&&!!s.calm;
 /** Where each setup step is done, and whether this person may do it (app.ts setupOpeners). */
 export interface SetupOpeners {catalogue:(kind:string)=>void;page:(view:string)=>void;can?:(kind:string)=>boolean;
   /** Opens the department's weekend days; missing for someone who may not change them. */
@@ -41,9 +38,6 @@ export const workLimitWords=(r:WorkLimitReach|null|undefined)=>{
   const of=(n:number)=>`${n} of ${plural(r.people,'person','people')}`,some='on some days or duties';
   return r.without?`${of(r.without)} ${r.without===1?'has':'have'} no rest or hours limit`+(r.partly?`, ${r.partly} may miss one ${some}`:'')
     :r.partly?`${of(r.partly)} may miss a rest or hours limit ${some}`:'';};
-/** The same count as it comes with the setup counts; undefined for someone who may not read the rules. */
-const limitsIn=(c:Record<string,number>):WorkLimitReach|undefined=>c.limit_people===undefined?undefined
-  :{mandatory:!!c.limit_mandatory,advised:!!c.limit_advised,people:c.limit_people,without:c.limit_without,partly:c.limit_partly};
 /** The week with its weekend shaded and named, as a question: a new department starts with a weekend nobody chose. */
 const weekendAsk=(change:()=>void)=>el('div',{class:'setup-weekend'},el('span',{class:'setup-week','aria-hidden':'true'},...weekOrder().map(d=>el('span',{class:WEEKEND_DAYS.includes(d)?'weekend':''},WEEKDAYS[d].slice(0,2)))),
   el('span',{},WEEKEND_DAYS.length?`Weekend: ${weekdayNames(WEEKEND_DAYS)}?`:'No weekend?'),button('Change',change,'link-button',{'aria-label':'Change the weekend days'}));
@@ -68,7 +62,7 @@ function canCap(ctx:Context,open:SetupOpeners,capability:Capability,kind?:string
 export const everOpen=(d:Partial<OperatingCalendarDefinition>)=>[...d.week||[],...d.overrides||[],...d.date_set_rules||[]].some(x=>x.windows?.length);
 /** Ordered department setup: what a form chooses from comes before that form (C-04). Opening hours, location types,
  *  places and services, ranks, duty types, people, rules, the first rota; optional steps last. Status comes only from records that already exist. */
-export function setupSteps(ctx:Context,open:SetupOpeners,workspaces:number|null,counts:Record<string,number>={}):SetupStep[]{
+export function setupSteps(ctx:Context,open:SetupOpeners,workspaces:number|null,counts:Record<string,number>={},limits?:WorkLimitReach|null):SetupStep[]{
   const n=(kind:string)=>counts[kind]??(ctx.catalogues[kind]||[]).filter(r=>r.active!==false).length;
   const cat=(kind:string,permission:Permission='catalogue.create')=>({kind,why:purposeOf(kind),go:canCap(ctx,open,permission,kind)?()=>open.catalogue(kind):undefined});
   const page=(view:string,permission:Permission,kind?:string)=>canCap(ctx,open,permission,kind)?()=>open.page(view):undefined;
@@ -79,7 +73,7 @@ export function setupSteps(ctx:Context,open:SetupOpeners,workspaces:number|null,
   const hoursGo=hoursNeedService
     ?(canCap(ctx,open,'catalogue.update','services')?()=>{openOnce('catalogue-services',{c1:['Not set']});open.catalogue('services');}:undefined)
     :cat('operating_calendars').go;
-  const limits=limitsIn(counts),unlimited=!limits&&(counts.limit_unread||counts.limit_uncounted)?'Rest and hours limits could not be counted':workLimitWords(limits);
+  const unlimited=limits===null?'Rest and hours limits could not be counted':workLimitWords(limits);
   const deptOwner={ownerNote:'An admin or coordinator sets this up.',doneOwnerNote:'An admin or coordinator manages this'};
   return [
     {id:'hours',title:'Opening hours',icon:'clock',count:n('operating_calendars'),unit:'calendars',kind:'operating_calendars',why:purposeOf('operating_calendars'),go:hoursGo,goLabel:'Set opening hours',
@@ -105,12 +99,10 @@ const noOpeners:SetupOpeners={catalogue:()=>{},page:()=>{}};
 let counting:{key:string;read:Promise<Record<string,number>|null>}|null=null;
 /** The setup counts without the deferred lists (S7): a required step's catalogue held since boot counts itself (services,
  *  so Opening hours still sees every service without a calendar); the rest come from one counts_only read, shared while
- *  it is in flight by the Configuration badge, the guide and Home. null when that read failed. Who has a rest or hours
- *  limit only the server can count: it comes with the rules' count, and `limits` (the guide, which says it) asks for that
- *  also when the rules are held. Nothing is kept: who did not ask says nothing of limits, never an older answer. */
-export function setupCounts(ctx:Context,limits=false):Promise<Record<string,number>|null>{
+ *  it is in flight by the Configuration badge and Home. null when that read failed. */
+export function setupCounts(ctx:Context):Promise<Record<string,number>|null>{
   const held=(ctx.catalogues._versions||{}) as object;
-  const kinds=setupSteps(ctx,noOpeners,null).flatMap(s=>!s.optional&&s.kind&&(limits&&s.kind==='policies'||!(s.kind in held))?[s.kind]:[]);
+  const kinds=setupSteps(ctx,noOpeners,null).flatMap(s=>!s.optional&&s.kind&&!(s.kind in held)?[s.kind]:[]);
   if(!kinds.length)return Promise.resolve({});
   const key='/api/catalogues?counts_only=true&'+kinds.map(k=>'include='+encodeURIComponent(k)).join('&');
   if(counting?.key===key)return counting.read;
@@ -119,6 +111,11 @@ export function setupCounts(ctx:Context,limits=false):Promise<Record<string,numb
   counting={key,read};
   return read;
 }
+
+/** Who has a rest or hours limit: only the server can count it and only the guide says it, so no other page asks. null
+ *  where it could not be counted, undefined for someone who may not read the rules. */
+export const readWorkLimits=()=>background<{work_limits?:WorkLimitReach|null}>('/api/catalogues?counts_only=true&include=policies&limits=true')
+  .then(r=>r.work_limits,()=>null);
 
 /** What a rota still needs before it can be planned (H-20), in setupSteps' words: "No duty types yet", or '' when
  *  duty types, location types, locations and services exist. */
@@ -240,24 +237,24 @@ export function dataHealth(ctx:Context,open:SetupOpeners,clashes:RankCodeClash[]
 
 /** Left-side footer status for Setup guide: required steps completed out of total (matching the ring and nav). */
 export function setupFooterText(steps:SetupStep[]):string{
-  const required=countedSteps(steps),counted=required.length?required:steps;
-  return `${counted.filter(stepDone).length} of ${plural(counted.length,'step')} done`;
+  const required=steps.filter(s=>!s.optional),counted=required.length?required:steps;
+  return `${counted.filter(settled).length} of ${plural(counted.length,'step')} done`;
 }
 
 /** The steps by what to do next, beside Data health; `importStaff` adds Import spreadsheet to the People step until it is done. */
 export function setupGuidePage(target:HTMLElement,steps:SetupStep[],health:HealthItem[]=[],importStaff?:()=>void,unavailable?:HealthUnavailable|null){
-  const ready=setupReady(steps),required=countedSteps(steps),done=required.filter(stepDone).length;
-  const current=ready?null:steps.find(s=>!s.optional&&!stepDone(s))||null;
+  const required=steps.filter(s=>!s.optional),done=required.filter(settled).length,ready=done===required.length;
+  const current=ready?null:steps.find(s=>!s.optional&&!settled(s))||null;
   // SW3-D-10: the ring counts the required steps and says so (the list also holds optional ones).
   const ring=el('div',{class:'setup-ring',role:'img','aria-label':`${done} of ${required.length} required steps complete`},el('span',{},`${done}/${required.length}`,el('small',{},'required')));
   ring.style.setProperty('--progress',String(Math.round(done/required.length*100)));
   // What to do comes first: the next step, then the rest still to do, then the optional ones; what is done is a short list below.
   const lists:Record<'next'|'todo'|'worth'|'optional'|'done',HTMLElement[]>={next:[],todo:[],worth:[],optional:[],done:[]};
   steps.forEach((s,i)=>{
-    const isDone=stepDone(s),isCurrent=s===current;
-    lists[isDone?'done':isCurrent?'next':s.optional?'optional':ready?'worth':'todo'].push(el('li',{class:'setup-step'+(isDone?' done':'')+(isCurrent?' current':'')},
+    const isDone=stepDone(s),isCurrent=s===current,worth=!isDone&&settled(s);
+    lists[isDone?'done':isCurrent?'next':s.optional?'optional':worth?'worth':'todo'].push(el('li',{class:'setup-step'+(isDone?' done':'')+(isCurrent?' current':'')},
       // An optional step is not numbered: the numbers are the required order the ring counts.
-      el('span',{class:'setup-mark','aria-hidden':'true'},isDone?icon('check'):s.optional||ready?'':String(i+1)),
+      el('span',{class:'setup-mark','aria-hidden':'true'},isDone?icon('check'):s.optional||worth?'':String(i+1)),
       el('div',{class:'setup-body'},
         el('div',{class:'setup-title'},el('strong',{},s.title),s.count?el('span',{class:'muted'},`${s.count} ${s.count===1?(s.unit==='people'?'person':s.unit.replace(/ies$/,'y').replace(/s$/,'')):s.unit}`+(s.missing?` · ${s.missing}`:'')):null,
           // The next step says what it is for; every other one says it behind "?".

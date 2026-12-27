@@ -1797,9 +1797,10 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/api/catalogues")
     def catalogues(request: Request, response: Response, known: str | None = Query(None, max_length=2000), boot: bool = False,
                    include: list[str] = Query([], max_length=40), active_only: bool = False, counts_only: bool = False,
-                   people_scope: s.PeopleCatalogueScope = 'active'):
+                   limits: bool = False, people_scope: s.PeopleCatalogueScope = 'active'):
         """Every list the app keeps in memory, with `_versions` (a short hash per list). With `known` (the versions the
-        app holds, comma-separated), only the lists that changed are sent. An organisation read returns just people
+        app holds, comma-separated), only the lists that changed are sent. With `counts_only`, `limits` adds who has a
+        rest or hours limit: only the setup guide asks for it, no other count pays for it. An organisation read returns just people
         and always records an audit event, including on repeated requests."""
         if people_scope == 'organisation':
             from .services.independence import today as local_today
@@ -1993,24 +1994,21 @@ def create_app(settings: Settings | None = None, engine=None):
                 dependency = rule_catalogue.in_force_dependency_stamp(today, timezone, input_revision, versions)
                 tag = revision_etag("catalogue-counts", actor.department_id, actor.identity_id, actor.person_id,
                                     sorted(actor.roles), catalogue_access, reads_rules, sorted(requested_lists),
-                                    active_only, versions.get('people'), dependency, counts)
+                                    active_only, versions.get('people'), dependency, counts, limits)
                 cached = conditional_response(request, tag, cache_control="private, no-cache")
                 if isinstance(cached, Response):
                     return cached
                 projection = rule_catalogue.catalogue(db, actor, day=today, _stamp=dependency,
                                                       build_wait_seconds=settings.catalogue_build_wait_seconds,
                                                       in_force_only=True)
-                if 'policies' in counts and reads_rules:
-                    # Who has a rest or hours limit from today on (packages/domain/work_limits.py).
-                    limits = projection['work_limits']
-                    counts |= {'limit_uncounted': 1} if limits is None else {
-                        f'limit_{key}': int(value) for key, value in limits.items()}
-                elif 'policies' in counts:
+                if 'policies' in counts and not reads_rules:
                     counts['policies'] = projection['catalogue_counts']['in_force']
-                # A count that failed is not kept by the browser either: the next read asks again.
-                return JSONResponse({'counts': counts,
-                                     'rules_in_force': projection['catalogue_counts']['in_force']},
-                                    headers={'Cache-Control': 'no-store'} if 'limit_uncounted' in counts else cached)
+                answer = {'counts': counts, 'rules_in_force': projection['catalogue_counts']['in_force']}
+                if limits and reads_rules:
+                    answer['work_limits'] = rule_catalogue.work_limits(db, actor, today)
+                    if answer['work_limits'] is None:  # it could not be counted: nobody keeps that, the next read asks again
+                        cached = {'Cache-Control': 'no-store'}
+                return JSONResponse(answer, headers=cached)
             have = set((known or "").split(",")) if known is not None else set()
             sent = [kind for kind in lists if versions[kind] not in have]
             body = ("{" + ",".join(f'"{kind}":{fragments[kind]}' for kind in sent)

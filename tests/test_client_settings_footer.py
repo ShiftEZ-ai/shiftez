@@ -278,7 +278,7 @@ const completeText = pageStatus.textContent.trim();
 
 // A department in use whose only rule limits no rest or hours: worth adding, not counted as setup left to do.
 const worthPane = el('div', {{class: 'config-pane'}});
-setupGuidePage(worthPane, setupSteps(fullCtx, open, 1, {{limit_mandatory: 0, limit_advised: 0, limit_people: 0, limit_without: 0, limit_partly: 0}}), []);
+setupGuidePage(worthPane, setupSteps(fullCtx, open, 1, {{}}, {{mandatory: false, advised: false, people: 0, without: 0, partly: 0}}), []);
 liftFooterStatus(worthPane);
 const worthText = pageStatus.textContent.trim();
 
@@ -296,7 +296,7 @@ process.exit(0);
     assert got == {
         'partialText': '4 of 9 steps done',
         'completeText': '9 of 9 steps done',
-        'worthText': '8 of 8 steps done',
+        'worthText': '9 of 9 steps done',
         'singularText': '1 of 1 step done',
         'afterSwitch': '5 ranks',
     }

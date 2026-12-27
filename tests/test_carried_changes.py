@@ -158,7 +158,8 @@ def test_the_supervisor_the_planner_chose_counts_and_has_to_be_there(kind, on_du
     assert [c['ended']['code'] for c in ended] == ([code] if code else [])
     if not code:
         new = next(p for p in going[0]['after'][0]['participants'] if p['person_id'] == 'cy')
-        assert (new['participation'], new['supervisor_person_id']) == ('trainee', 'bea')
+        # Nobody chose the role, so none is saved as chosen; the change names it by rank.
+        assert (new['participation'], new['role_on_duty'], new['supervisor_person_id']) == ('staff', 'trainee', 'bea')
 
 
 @pytest.mark.parametrize('there, codes', [(['sue'], ['supervisor_left']), (['sue', 'bea'], [])], ids=['not-there', 'there'])

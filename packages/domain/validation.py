@@ -3475,7 +3475,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     # apart, so where rank and skill say another one, the planner is asked: one line for each person.
     by_hand = {}
     for shift in () if quota_only else shifts:
-        if shift['workspace_id'] != data['workspace']['id'] or inactive(shift) or not supervision_configured(data, shift):
+        # A duty that is only tried has no rota yet: it is one of this rota.
+        if shift.get('workspace_id', data['workspace']['id']) != data['workspace']['id'] or inactive(shift) or not supervision_configured(data, shift):
             continue
         for participant in shift['participants']:
             pid, role = participant['person_id'], chosen_role(participant)

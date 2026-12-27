@@ -244,8 +244,8 @@ function observations(f:Row):Row[]{
 }
 const relatedSessions=(o:Row):string[]=>[...(Array.isArray(o.detail?.affected_shift_ids)?o.detail.affected_shift_ids:[]),...(o.shift_id?[o.shift_id]:[])].map(String);
 
-/** When the check a rota shows was made: the name an edit gives the checks it leads from and to (LiveEdit). */
-const checkOf=(w:{validation?:unknown}):string=>String((w.validation as Row|null|undefined)?.evaluated_at||'');
+/** Which check a rota shows, as an edit names the checks it leads from and to (planning.py check_name). */
+const checkName=(w:Row):string=>{const v=w.validation as Row|null|undefined;return `${v?.evaluated_at||''}/${v?.fingerprint||''}`;};
 /** Two edits of one rota named in a row, as one; null when the second does not follow the first, a check ended between
  *  them, or they name too many. */
 export function joinedEdit(first:LiveEdit|null|undefined,then:LiveEdit|null|undefined):LiveEdit|null{
@@ -258,7 +258,7 @@ export function joinedEdit(first:LiveEdit|null|undefined,then:LiveEdit|null|unde
  *  was read, which changed more than the edit names. It is read whole. */
 export function editedSessions(held:WorkspaceData|undefined,edit:LiveEdit|null|undefined):string[]|null{
   if(!held?.partial||!edit||held.workspace.status!=='draft'||held.workspace.base_publication_id
-    ||Number(held.workspace.revision)!==edit.base_revision||checkOf(held.workspace)!==edit.base_check)return null;
+    ||Number(held.workspace.revision)!==edit.base_revision||checkName(held.workspace)!==edit.base_check)return null;
   const named=new Set(edit.shift_ids);
   for(const s of held.shifts as unknown as Row[])if((s.double_booking_conflicts as Row[]|undefined)?.some(c=>named.has(String(c.other_shift_id))))named.add(String(s.id));
   return named.size>2*LIVE_EDIT_SESSIONS?null:[...named];
@@ -270,7 +270,7 @@ export function editedSessions(held:WorkspaceData|undefined,edit:LiveEdit|null|u
 export function applyEditedPart(held:WorkspaceData,edit:LiveEdit,page:WorkspacePartPage):WorkspaceData|null{
   const d=page.detail as unknown as WorkspaceData|null|undefined;
   if(page.part!=='edit'||!d||!page.shift_ids||!page.findings||page.has_more||page.revision!==edit.revision
-    ||Number(d.workspace.revision)!==edit.revision||d.workspace.status!=='draft'||checkOf(d.workspace)!==edit.check
+    ||Number(d.workspace.revision)!==edit.revision||d.workspace.status!=='draft'||checkName(d.workspace)!==edit.check
     ||d.current_input_revision!==held.current_input_revision||d.current_availability_revision!==held.current_availability_revision)return null;
   const named=new Set(page.shift_ids),old=held.workspace.validation,now=d.workspace.validation;
   const byId=new Map(held.shifts.filter(s=>!named.has(String(s.id))).map(s=>[String(s.id),s]));

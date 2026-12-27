@@ -26112,7 +26112,7 @@
       },
       "LiveEdit": {
         "additionalProperties": false,
-        "description": "Which sessions of a rota one edit, or edits in a row, changed: their rows, cover or findings. It says nothing of them.\nThey are what changed from the check stored before it to the one stored with it, each named by its `evaluated_at`.",
+        "description": "Which sessions of a rota one edit, or edits in a row, changed: their rows, cover or findings. It says nothing of them.\nThey are what changed from the check stored before it to the one stored with it (planning.check_name).",
         "properties": {
           "base_revision": {
             "minimum": 0,

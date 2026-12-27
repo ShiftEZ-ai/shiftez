@@ -11,6 +11,7 @@ from apps.api import models as m
 from apps.api.auth import authenticate
 from apps.api.db import transaction
 from apps.api.services import workspace_access
+from apps.api.services.planning import check_name
 from packages.contracts import schemas as s
 from . import governance_support
 from .test_browser import live_server  # noqa: F401
@@ -230,7 +231,7 @@ class Week:
         assert self.held['workspace']['revision'] == edit['base_revision']
         page = self.h.get('second', f'{self.path}/parts?part=edit&{WEEK}' + ''.join(f'&shift_id={ident}' for ident in sorted(ids)))
         # What the page asks for before it puts the answer in (edit_delta.ts): both rest on the checks the edit names.
-        assert [(part['workspace']['validation'] or {}).get('evaluated_at') or '' for part in (self.held, page['detail'])] == [edit['base_check'], edit['check']]
+        assert [check_name(part['workspace']['validation']) for part in (self.held, page['detail'])] == [edit['base_check'], edit['check']]
         spoken = {*page['shift_ids']}
         assert spoken >= ids and page['revision'] == edit['revision']
         self.held = {

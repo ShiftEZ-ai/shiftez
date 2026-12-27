@@ -569,9 +569,8 @@ def test_admin_sets_the_animation_with_preview_validation_guard_and_save(browser
         dialog.get_by_label('Reason', exact=True).fill('Show the auto-schedule as flights')
         dialog.get_by_role('button', name='Save defaults', exact=True).click()
         expect(bar).to_be_hidden()
-        if scheme == 'light':
-            saved = h.get('admin', '/api/me')['department']['autoschedule_animation']
-            assert saved['mode'] == 'fly' and saved['max_updates_per_second'] == 5
+        saved = h.get('admin', '/api/me')['department']['autoschedule_animation']
+        assert saved['mode'] == 'fly' and saved['max_updates_per_second'] == 5
         page.reload()
         open_config(page, 'Auto-schedule & scoring')
         pane.get_by_role('tab', name='Animation', exact=True).click()
@@ -583,8 +582,7 @@ def test_admin_sets_the_animation_with_preview_validation_guard_and_save(browser
         dialog.get_by_label('Reason', exact=True).fill('Try rolling changes')
         dialog.get_by_role('button', name='Save defaults', exact=True).click()
         expect(bar).to_be_hidden()
-        if scheme == 'light':
-            assert h.get('admin', '/api/me')['department']['autoschedule_animation']['mode'] == 'roll'
+        assert h.get('admin', '/api/me')['department']['autoschedule_animation']['mode'] == 'roll'
         page.locator('.toast').get_by_role('button', name='Undo', exact=True).click()
         expect(page.get_by_text('Undone', exact=False).first).to_be_visible()
         assert h.get('admin', '/api/me')['department']['autoschedule_animation']['mode'] == 'fly'

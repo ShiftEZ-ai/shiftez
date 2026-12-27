@@ -275,6 +275,7 @@ export const changePasswordDialog=accountPages.opens('changePasswordDialog');
 export const eventsCode=lazy(()=>import('./events.js'));
 export const closuresCode=lazy(()=>import('./closures.js'));
 export const emailCode=lazy(()=>import('./email_settings.js'));
+export const releasesCode=lazy(()=>import('./releases.js'));
 export const monitorCode=lazy(()=>import('./monitor_connection.js'));
 const alerts=lazy(()=>import('./notifications.js'));
 export const notificationsPanel=alerts.opens('notificationsPanel');

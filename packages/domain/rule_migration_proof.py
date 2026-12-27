@@ -71,9 +71,13 @@ def _retained_rules(data, retirement_cutoff):
 def _expanded_copies(data, retirement_cutoff=None):
     from .rule_lines import V2_RESOLVED_GUARDS
     resolved = _retained_rules(data, retirement_cutoff)
-    # The resolver's private idempotency and source-verification guards carry no clinical value.
-    return [{k: v for k, v in p.items() if k not in V2_RESOLVED_GUARDS}
-            for p in counting_views({**data, 'policies': resolved}, resolved)]
+
+    def bare(policy):
+        # The resolver's private idempotency and source-verification guards carry no clinical value. `_read_as` and `_hours_by`
+        # say again what the copy itself says; `_others` are numbers beside it.
+        kept = {k: v for k, v in policy.items() if k not in V2_RESOLVED_GUARDS and k not in ('_read_as', '_hours_by')}
+        return {**kept, '_others': [bare(other) for other in kept['_others']]} if '_others' in kept else kept
+    return [bare(p) for p in counting_views({**data, 'policies': resolved}, resolved)]
 
 
 def same_expanded(before, after):

@@ -15,6 +15,7 @@ from packages.domain.cp_sat import generate as cp_sat
 from packages.domain.generation import generate as basic
 from packages.domain.rule_catalogue_migration import after_snapshot, plan, plan_v2
 from packages.domain.rule_lines import bound_policies
+from packages.domain.rule_migration_proof import strict_expanded
 from packages.domain.validation import evaluate, finding_observations
 
 from .last_number import counted
@@ -167,6 +168,15 @@ def converted(data, policy):
     after = after_snapshot(before, plan_)
     entries = {next(iter(fact['data']['line']['source_bindings'].values()))['line_index']: fact for fact in after['scheduling_facts'] if fact.get('person_id')}
     return after, [entries[n] for n in range(len(policy['definition']['per_person']))]
+
+
+@pytest.mark.parametrize('rows', [[(4, 10, None)], [(4, None, 10)], [(1, None, 10), (4, 10, None)], [(4, None, None)]], ids=['from', 'until', 'one after the other', 'throughout'])
+@pytest.mark.parametrize('kind', [WEEKLY, 'a quota each calendar month'])
+def test_the_proof_of_a_conversion_reads_the_numbers_beside_a_row_as_the_rows(kind, rows):
+    """A number that begins or ends inside a week knows the ones beside it. What the conversion notes on those is no difference."""
+    data, policy = world([8, 9, 11]), older(2, rows, kind)
+    before, (after, _) = {**data, 'policies': [policy], 'scheduling_facts': [], 'source_bindings': []}, converted(data, policy)
+    assert strict_expanded(before, after)['equal']
 
 
 def redated(entry, number, a, b):

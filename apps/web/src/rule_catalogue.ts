@@ -272,11 +272,14 @@ export function countsWhole(e:RuleCatalogueEntry,l:RuleLine,lines:readonly RuleL
   // One block of dates counts all of it only where the line's own dates are inside it.
   if(own.kind==='block_quota'&&!own.window_days&&!/week|month/.test(String(own.window_alignment))
     &&!(own.starts_on&&own.ends_on&&(l.starts_on&&l.starts_on>String(own.starts_on)||l.ends_on&&l.ends_on<String(own.ends_on))))return '';
-  const text=(v:unknown)=>JSON.stringify(v??null),people=(x:RuleLine)=>x.who?.conditions?.length?text(x.who):'',mine=people(l);
-  const work=(x:RuleLine)=>text([x.where?.conditions?.length?x.where:null,x.weekdays?.length===7?null:x.weekdays,x.start_time==='00:00'?null:x.start_time,x.end_time==='24:00'?null:x.end_time,x.measure,repeats(counted(x))]);
+  // A rule can have a thousand lines: what two lines have in common is compared in full only where it begins alike.
+  const text=(v:unknown)=>JSON.stringify(v??null),some=(t:RuleLine['who'])=>t?.conditions?.length?t:null,begins=(t:RuleLine['who'])=>{const c=t?.conditions?.[0] as {field?:string;values?:unknown[]}|undefined;return `${c?.field} ${c?.values?.[0]}`;};
+  const alike=(a:RuleLine['who'],b:RuleLine['who'])=>begins(a)===begins(b)&&text(a)===text(b);
+  const work=(x:RuleLine)=>text([x.weekdays?.length===7?null:x.weekdays,x.start_time==='00:00'?null:x.start_time,x.end_time==='24:00'?null:x.end_time,x.measure,repeats(counted(x))]);
+  const mine=some(l.who),where=some(l.where),mineWork=work(l);
   const beside=(x:RuleLine)=>x.id!==l.id&&x.numbers?.max?.value!=null&&((x.starts_on||null)!==(l.starts_on||null)||(x.ends_on||null)!==(l.ends_on||null))
-    &&(!people(x)||people(x)===mine)&&work(x)===work(l);
-  return (mine||!lines.some(people))&&lines.some(beside)?whole:'';
+    &&(!some(x.who)||alike(some(x.who),mine))&&alike(some(x.where),where)&&work(x)===mineWork;
+  return (mine||!lines.some(x=>some(x.who)))&&lines.some(beside)?whole:'';
 }
 /** A line's dates in a list: with a tip of their own (hover, focus, tap) where they do not say all (`countsWhole`). */
 export const datesTip=(dates:HTMLElement|string,said:string):HTMLElement|string=>said?el('button',{type:'button',class:'date-tip','data-help':'','data-tip':said},dates):dates;

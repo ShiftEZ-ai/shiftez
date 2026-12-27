@@ -1452,24 +1452,24 @@ def _lines_count_together(copies, changes):
         line = copy, people, (copy.get('starts_on'), copy.get('ends_on'))
         groups.setdefault(key, (work, []))[1].append(line)
         rows.setdefault(reading, []).append(line)
-    together = {}
+    together, turns = {}, {}
     for work, lines in groups.values():
+        near_people = _lines_by_people(lines)
         for copy, people, dates in lines:
-            near = [line for line in lines if _may_share(people, line[1])]
+            near, whose, spans = near_people(people)
             # Everyone's number in an older rule gives way to a person's own row whatever work that row names.
             beside = rows[copy['id'], copy.get('_current_safety_scope') == 'mandatory'] if has_session_lines(copy['definition']['scope'].get('conditions'), {OWN_LINE}) else near
-            if not any(when != dates and changes(copy, line) for line, _, when in beside):
+            if id(beside) not in turns:
+                turns[id(beside)] = beside, changes.first(beside)
+            if not any(when != dates and changes(copy, line) for line, _, when in turns[id(beside)][1]):
                 continue
             d = copy['definition']
             counted, rule = copy.get('_counted_scope', d['scope']), d['rule']
             # Whole periods: a line with dates had only a part of them. Everyone's line keeps its part beside a person's own.
-            if rule['kind'] == 'block_quota' and (people or not any(whose for _, whose, _ in near)):
+            if rule['kind'] == 'block_quota' and (people or not whose):
                 # A limit that repeats without dates of its own (as the rule editor writes it) has each line's as its period.
                 # One fixed block of dates is a period by itself: it is not made longer by the block of another line.
-                spans = [line.get('_quota_full_window') or (line['definition']['rule'].get('starts_on'), line['definition']['rule'].get('ends_on'))
-                         for line in ([copy] if _one_block(rule) else [line for line, _, _ in near if not _one_block(line['definition']['rule'])])]
-                first = min(a for a, _ in spans) if all(a for a, _ in spans) else None
-                last = max(b for _, b in spans) if all(b for _, b in spans) else None
+                first, last = _span([copy]) if _one_block(rule) else spans
                 rule = {**rule, 'starts_on': first, 'ends_on': last}
             alone = copy.get('_lines_together')
             if not isinstance(alone, dict):  # else already read beside the others
@@ -1495,6 +1495,35 @@ def read_beside(copies, context):
     return _lines_count_together([read_alone(copy) for copy in copies], _changes_on_a_date(context))
 
 
+def _span(copies):
+    """The first and the last day that these quotas count; None: without an end on that side."""
+    spans = [copy.get('_quota_full_window') or (copy['definition']['rule'].get('starts_on'), copy['definition']['rule'].get('ends_on')) for copy in copies]
+    return min(a for a, _ in spans) if all(a for a, _ in spans) else None, max(b for _, b in spans) if all(b for _, b in spans) else None
+
+
+def _lines_by_people(lines):
+    """For the people of a line: the lines that can be for one of them (`_may_share`), whether one of those is for some people
+    only, and what they count from and until. Worked out once for the same people, and never line by line for a long list of names."""
+    named, others, known = {}, [], {}
+    for i, (_, people, _) in enumerate(lines):
+        who = _named(people, 'any')
+        for person in who or ():
+            named.setdefault(person, []).append(i)
+        if who is None:
+            others.append(i)
+
+    def near(people):
+        key = freeze_key(people)
+        if key not in known:
+            who = _named(people, 'any')
+            found = range(len(lines)) if who is None else sorted({*others, *(i for person in who for i in named.get(person, ()))})
+            mine = [lines[i] for i in found if _may_share(people, lines[i][1])]
+            quotas = [line for line, _, _ in mine if line['definition']['rule']['kind'] == 'block_quota' and not _one_block(line['definition']['rule'])]
+            known[key] = mine, any(whose for _, whose, _ in mine), _span(quotas) if quotas else (None, None)
+        return known[key]
+    return near
+
+
 def _changes_on_a_date(context):
     """Whether one limit takes the place of another on a date near the work of these inputs: inside it, or in a period that meets it.
     A rule that began long before is no different from one without dates, and a rank or a programme that changes is no date.
@@ -1508,18 +1537,30 @@ def _changes_on_a_date(context):
         days += [str(day) for key in ('starts_on', 'ends_on') if (day := (context.get('workspace') or {}).get(key))]
         return (date.fromisoformat(min(days)), date.fromisoformat(max(days))) if days else None
 
+    def around(rule):
+        days = timedelta(days=rule.get('window_days') or 31)
+        first, last = (str(day) for day in (work()[0] - days, work()[1] + days))
+        if _one_block(rule):
+            first, last = min(first, str(rule.get('starts_on') or first)), max(last, str(rule.get('ends_on') or last))
+        return first, last
+
     def changes(one, other):
         days = {str(day) for key in ('starts_on', 'ends_on') if str(one.get(key)) != str(other.get(key)) for day in (one.get(key), other.get(key)) if day}
         if not days or work() is None:
             return bool(days)
-        for rule in (one['definition']['rule'], other['definition']['rule']):
-            around = timedelta(days=rule.get('window_days') or 31)
-            first, last = (str(day) for day in (work()[0] - around, work()[1] + around))
-            if _one_block(rule):
-                first, last = min(first, str(rule.get('starts_on') or first)), max(last, str(rule.get('ends_on') or last))
-            if any(first <= day <= last for day in days):
-                return True
-        return False
+        return any(first <= day <= last for first, last in (around(one['definition']['rule']), around(other['definition']['rule'])) for day in days)
+
+    def first(lines):
+        """One line for each pair of dates, those near the work first: most lines find their answer at once. None where no date is near."""
+        lines = list({(when, freeze_key([line['definition']['rule'].get(key) for key in ('window_days', 'window_alignment', 'repeat', 'starts_on', 'ends_on')])): (line, who, when)
+                      for line, who, when in lines}.values())
+        if work() is None or len(lines) < 2:
+            return lines
+        spans = [around(line['definition']['rule']) for line, _, _ in lines]
+        start, end = min(a for a, _ in spans), max(b for _, b in spans)
+        near = [any(day and start <= str(day) <= end for day in when) for _, _, when in lines]
+        return [line for line, here in zip(lines, near) if here] + [line for line, here in zip(lines, near) if not here] if any(near) else []
+    changes.first = first
     return changes
 
 
@@ -1542,14 +1583,17 @@ def _changes(people):
     return any(_changes(line['conditions']) if 'conditions' in line else line['field'] in DATED_PERSON_FIELDS for line in people)
 
 
+def _named(lines, op):
+    """The people that all these conditions name (`any`), or that one of them leaves out (`none`); None: they name nobody."""
+    found = [set(absolute_values(line) or ()) for line in lines if line.get('field') == 'person_ids' and line.get('op', 'any') == op]
+    return (set.intersection(*found) if op == 'any' else set.union(*found)) if found else None
+
+
 def _may_share(one, other):
     """Whether two lines can be for the same person, by the people they name or leave out."""
-    def names(lines, op):
-        found = [set(absolute_values(line) or ()) for line in lines if line.get('field') == 'person_ids' and line.get('op', 'any') == op]
-        return (set.intersection(*found) if op == 'any' else set.union(*found)) if found else None
-    a, b = names(one, 'any'), names(other, 'any')
+    a, b = _named(one, 'any'), _named(other, 'any')
     both = a & b if a is not None and b is not None else a if a is not None else b
-    return both is None or bool(both - (names(one, 'none') or set()) - (names(other, 'none') or set()))
+    return both is None or bool(both - (_named(one, 'none') or set()) - (_named(other, 'none') or set()))
 
 
 def without_level(scope, field=None):

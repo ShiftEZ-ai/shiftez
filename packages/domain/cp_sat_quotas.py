@@ -128,7 +128,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                            and row['severity'] == 'mandatory'
                            and row['amount'] > 0
                            and any(overlaps(a, b, lo, hi) for lo, hi in selected_intervals))
-        own = [] if '_counted_scope' in policy else None  # its own duties, where this maximum and another replace each other
+        own, others = [] if '_counted_scope' in policy else None, []  # its own duties, where this maximum and another replace each other
         potential_by_session = {}
         potential_hours = Fraction(0)
         potential_weekends = 0
@@ -161,8 +161,8 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             if contribution is None:
                 continue
             definition, metric = shift['type_snapshot']['definition'], row['metric']
-            if own is not None and contribution['decides']:
-                own.append(x)
+            if own is not None:
+                (own if contribution['decides'] else others).append(x)
             can_add_credit = needs_staff and not isinstance(x, int) and x.domain.max() > x.domain.min()
             if metric != 'weekends' or contribution['weekends']:
                 session_ids.add(shift['id'])
@@ -233,6 +233,8 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                 if score_strengths is not None:
                     score_strengths.append(score_strength)
             continue
+        if own and not others:
+            own = None  # nothing here is another maximum's: it holds whatever is worked
         holds = None
         if own is not None:
             holds = model.new_bool_var('quota_has_own_duty')

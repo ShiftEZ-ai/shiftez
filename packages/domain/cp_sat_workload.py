@@ -162,6 +162,9 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                 continue  # the rule names other people (policy_applies would say no to every duty)
             entries = week_parts(data, policy, entries)
             decide = deciding(data, policy, pid, entries, 1)
+            if decide and rule['kind'] in {'max_hours', 'max_duties'} and {(id(row[0]), id(row[1]), *row[2:4]) for row in entries} <= {
+                    (id(row[0]), id(row[1]), *row[2:4]) for row in decide}:
+                decide = None  # nothing here is another limit's: this one holds whatever is worked
             if decide is None:
                 applies = {}  # regular and overtime forms of a duty share one answer
                 for row in entries:

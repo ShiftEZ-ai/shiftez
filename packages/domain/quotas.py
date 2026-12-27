@@ -1356,9 +1356,7 @@ def quota_contribution(data, policy, pid, shift, participant, members, a, b):
 
     def holds(scope):
         return any(scope_matches_throughout(data, scope, pid, shift, start, end, rotation_at=start, at_start=reading) for reading in readings)
-    # A night over a change counts whole for the number it begins under and for the one it ends under, as in `max_hours`.
-    if not holds(scope) and not ('_counted_scope' in policy and any(
-            overlaps(a, b, lo, hi) for lo, hi in _val()._hours_of(data, policy, pid, shift, start, end, rotation_at=start))):
+    if not holds(scope):
         return None
     try:
         presence = presence_intervals(p)
@@ -1383,8 +1381,8 @@ def quota_contribution(data, policy, pid, shift, participant, members, a, b):
         begun = {'duties': duty, 'lead_turns': duty, 'session_units': units, 'weekends': weekends}.get(rule['metric'], True)
         if not begun or not _applies_flat(data, policy, shift) or not _val().within_dates(policy, *period, data['organisation']['timezone']):
             return False
-        own = [(max(a, lo), min(b, hi)) for lo, hi in _val()._hours_of(data, policy, pid, shift, start, end, rotation_at=start) if overlaps(a, b, lo, hi)]
-        return bool(presence_weekends(own, data['organisation']['timezone'], rule) if rule['metric'] == 'weekends' else own)
+        # Also a night over the midnight at which one number follows another is the work of the one it starts under.
+        return any(lo <= start < hi for lo, hi in _val()._hours_of(data, policy, pid, shift, start, end, True, rotation_at=start))
     return {'duty': duty, 'session_units': units, 'intervals': intervals,
             'presence': windows, 'credits': credits, 'weekends': weekends,
             'decides': '_counted_scope' not in policy or decides()}

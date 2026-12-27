@@ -57,7 +57,7 @@ def test_kept_job_stream_preserves_cursor_across_unwatch_and_eviction(h, monkeyp
         live.attach(asyncio.get_running_loop())
         try:
             request = Request(
-                {"type": "http", "path": "/api/events",
+                {"type": "http", "method": "GET", "path": "/api/events",
                  "headers": [(b"cookie", f"rota_session={cookie}".encode())]},
                 receive,
             )
@@ -143,7 +143,7 @@ def _on_stream(h, monkeypatch, job_ids, scenario):
 
     async def run():
         live.attach(asyncio.get_running_loop())
-        request = Request({"type": "http", "path": "/api/events",
+        request = Request({"type": "http", "method": "GET", "path": "/api/events",
                            "headers": [(b"cookie", f"rota_session={cookie}".encode())]}, receive)
         body = (await endpoint(request, once=False, workspace_id=None, job_id=job_ids)).body_iterator
 
@@ -419,7 +419,7 @@ def test_kept_job_stream_enforces_tenant_scoping_deleted_workspace_retry_and_pul
         live.attach(asyncio.get_running_loop())
         try:
             request = Request(
-                {"type": "http", "path": "/api/events",
+                {"type": "http", "method": "GET", "path": "/api/events",
                  "headers": [(b"cookie", f"rota_session={cookie}".encode())]},
                 receive,
             )

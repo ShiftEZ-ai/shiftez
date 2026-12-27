@@ -220,9 +220,10 @@ def test_the_page_kept_for_new_roles_can_be_used_again(browser, live_server, h, 
             redraw()
             wait_held(page, held[SESSIONS], count=2)
         if order == 'read fails':
+            # Every one until the page says so: one that failed before the page needed it is asked for again.
+            page.route(SESSIONS, lambda route: route.abort())
             for route in held.routes.pop(SESSIONS):
                 route.abort()
-            page.unroute(SESSIONS)
         else:
             page.get_by_role('button', name=re.compile('^Account menu, ')).click()
             expect(page.locator('.popover')).to_be_visible()
@@ -230,7 +231,10 @@ def test_the_page_kept_for_new_roles_can_be_used_again(browser, live_server, h, 
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule', timeout=RELOADED)
         expect(page.locator('#main [inert], #main [data-earlier]')).to_have_count(0)
     if order == 'read fails':
-        page.locator('#main').get_by_role('button', name='Retry', exact=True).click()
+        retry = page.locator('#main').get_by_role('button', name='Retry', exact=True)
+        expect(retry).to_be_visible()
+        page.unroute(SESSIONS)
+        retry.click()
     else:
         page.keyboard.press('Escape')
     duty(page, h, 0).click(timeout=RELOADED)

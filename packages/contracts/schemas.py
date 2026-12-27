@@ -158,7 +158,7 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     "system.auth_summary": ("operator",),
     "agent_calls.read": ("admin", "auditor", "operator"),
     "job.cancel": ("coordinator", "operator"),
-    **dict.fromkeys(('workspace.archive', 'workspace.restore', 'workspace.delete_draft'), ('admin', 'coordinator')),
+    **dict.fromkeys(('workspace.archive', 'workspace.restore', 'workspace.delete_draft', 'workspace.worked'), ('admin', 'coordinator')),
     # Bulk item authority shares this map with the command bus, receipts and generated registry.
     **dict.fromkeys((
         'person.anonymise', 'catalogue.create', 'catalogue.undo_create', 'catalogue.update',
@@ -7279,11 +7279,17 @@ class ShiftCopy(Schema):
     reason: Reason
 
 
+# {trainee: supervisor} for whoever comes to a duty by a swap or a move, needed only where several may supervise them. Left
+# out of dumps when empty, so existing command fingerprints and replays are unchanged.
+SwapSupervisors = Annotated[dict[ID, ID], Field(max_length=2, exclude_if=lambda value: not value)]
+
+
 class DraftSwap(Schema):
     workspace_id: ID
     first_assignment_id: ID
     second_assignment_id: ID
     reason: Reason
+    supervisors: SwapSupervisors = Field(default_factory=dict)
 
 
 class DraftMove(Schema):
@@ -7417,6 +7423,17 @@ class ApprovalNote(ApprovalText):
         return self
 
 
+class HandoverSupervisor(Schema):
+    trainee_person_id: ID
+    supervisor_person_id: ID | None
+
+
+class DutyHandover(Schema):
+    """Who leads, and who supervises each trainee of the person who leaves, once somebody else is on the duty."""
+    team_lead_person_id: ID | None = None
+    supervisors: list[HandoverSupervisor] = Field(default_factory=list, max_length=100)
+
+
 class PublicationChangeInput(Decision):
     kind: Literal['replace', 'absence', 'move', 'cancel', 'add', 'swap']
     shift_id: ID
@@ -7426,7 +7443,11 @@ class PublicationChangeInput(Decision):
     target_assignment_id: ID | None = None
     # Replace and Add: who supervises the new person, only when they are a trainee on this duty.
     supervisor_person_id: ID | None = None
+    # Swap and Move: who supervises each trainee who comes.
+    supervisors: SwapSupervisors = Field(default_factory=dict)
     absence_reason: str = Field(default='', max_length=500)
+    # Replace only: asked for when others depend on the person who leaves. Never decided silently.
+    handover: DutyHandover | None = None
 
 
 class PublicationChangeUndo(Decision):
@@ -7483,6 +7504,16 @@ class AbsenceReportSettingsInput(Decision):
 class GapAcknowledgement(Schema):
     cause_id: str
     reason: Reason
+
+
+class WorkspaceArchiveInput(Decision):
+    # Of a published rota: False says it was not worked (a test, for one), so none of its duties counts for anybody.
+    worked: bool = True
+
+
+class WorkspaceWorkedInput(Decision):
+    """Whether an archived published rota was worked."""
+    worked: bool
 
 
 class WorkspaceSubmitInput(Decision):
@@ -14858,6 +14889,14 @@ class SwapRequestDuty(ReadProjection):
     publication_sequence: int | None = None
 
 
+class SwapSupervision(ReadProjection):
+    """Who comes to a duty as a trainee by a prepared swap, and who supervises them there."""
+    person_id: str
+    person: str
+    supervisor_person_id: str
+    supervisor: str
+
+
 class SwapRequestItem(RequestListItem):
     source: Literal['swap']
     type: Literal['swap']
@@ -14891,6 +14930,7 @@ class SwapRequestItem(RequestListItem):
     no_eligible_recipients_reason: str | None = None
     delivery_status: str | None = None
     viewer_turnaround: DutyTurnaround | None = None
+    supervision: list[SwapSupervision] = Field(default_factory=list)
 
 
 class SchedulingFactRequestItem(SchedulingFactApproval):

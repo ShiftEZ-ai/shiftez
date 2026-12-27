@@ -249,7 +249,7 @@ def test_branding_revision_stays_install_wide_unique_across_departments_without_
                     blocked = db.scalar(text('SELECT pg_backend_pid() = ANY(pg_blocking_pids(:pid))'), {'pid': pid})
                 assert blocked, 'PostgreSQL did not report the first branding writer blocking the second'
         assert pending.result(timeout=wait) == (409, 'STALE_REVISION', {'current_revision': revision + 1})
-    versions = h.get('admin', '/api/admin/branding/history')['versions']
+    versions = h.get('operator', '/api/admin/branding/history')['versions']
     assert [(v['object_revision'], v['department_id']) for v in versions] == [
         (n, h.seed['department_id']) for n in range(revision + 1, 0, -1)]
     assert h.get('staff', '/api/branding')['app_name'] == 'First department'
@@ -272,8 +272,9 @@ def test_first_branding_write_reraises_integrity_errors_that_are_not_a_concurren
 @pytest.mark.parametrize('grant', ['missing', 'revoked', 'expired', 'future', 'current'])
 @pytest.mark.parametrize('elsewhere', ['department', 'organisation'])
 @pytest.mark.usefixtures('branding_editor')
-def test_all_application_departments_require_current_admin_of_their_own_organisation(h, grant, elsewhere, monkeypatch):
-    """A current grant in another department of the same organisation counts here; one in another organisation does not."""
+def test_all_application_departments_require_current_admin_and_no_second_organisation(h, grant, elsewhere, monkeypatch):
+    """A current grant in another department of the same organisation edits the shared name and logo. One in another
+    organisation does not count here, and that organisation's existence leaves them to the operator."""
     # The signed-in department is already on October 4, while the other grant's department is on October 3.
     freeze_clock(monkeypatch, datetime(2026, 10, 3, 22, tzinfo=timezone.utc))
     client = h.client('admin')

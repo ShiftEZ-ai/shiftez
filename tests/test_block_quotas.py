@@ -547,7 +547,7 @@ def test_issued_quota_report_is_immutable_and_staff_never_receive_other_people(h
     snap = h.get("staff", "/api/publications/" + pub["publication_id"])["snapshot"]["quota_report"]
     assert snap == personal
     live = h.get("staff", "/api/publications/" + pub["publication_id"] + "/coverage")["evaluation"]
-    assert len(live["quota_report"]["rows"]) == 1
+    assert "quota_report" not in live and snap["rows"]  # it is read from the rota as published
     assert live["findings"] == []  # Rule issues belong to operators, even for the staff member's own quota.
     operator = h.get("coordinator", "/api/publications/" + pub["publication_id"] + "/coverage")["evaluation"]
     assert any(f["code"] == "QUOTA_BELOW_TARGET" for f in operator["findings"])
@@ -803,6 +803,8 @@ def test_quota_subject_report_and_participation_bounds_are_explicit(h, monkeypat
             patch.setattr(q, constant, 0)
             result = evaluate(data)
             assert "QUOTA_SCOPE_LIMIT" in codes(result) and not result["quota_report"]["complete"]
+            if constant in ("MAX_SUBJECTS", "MAX_ROWS"):
+                assert all(q.FEWER_ROWS in f["message"] for f in result["findings"] if f["code"] == "QUOTA_SCOPE_LIMIT")
 
 
 def test_quota_recovery_preserves_issued_values_and_revokes_restored_sessions(h, tmp_path):

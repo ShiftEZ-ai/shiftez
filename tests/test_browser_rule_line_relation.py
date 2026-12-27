@@ -199,6 +199,7 @@ def test_relax_for_a_person_applies_to_this_rota_with_a_justification(browser, l
         expect(panel.locator('.rc-says')).to_contain_text(name)
         foot = panel.locator('.rc-lp-foot')
         expect(foot.get_by_role('button', name='Change the department rule…', exact=True)).to_be_visible()
+        expect(panel.get_by_role('button', name='No limit', exact=True)).to_have_count(0)  # this rota takes a number
         apply = foot.get_by_role('button', name='Apply to this rota', exact=True)
         with page.expect_response(lambda response: response.url.endswith('/adjustment-effect')
                                   and response.request.post_data_json.get('adjustment', {}).get('amount') == 7):

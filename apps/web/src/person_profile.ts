@@ -1,16 +1,19 @@
 /** The person hub's tabs (People › a person). Each tab reads its own permitted source; mutation forms, request
  *  decisions and rule sources stay with their canonical owners. Sections with nothing to say are left out. */
+import {catalogueForm} from './openers.js';
 import {formButton,isolate,el,button,field,select,note,empty,badge,statusBadge,armed,notify,roleLabel,grants,weekdayNames,dateUnits,formatDate,formatTime,toLocal,labelOf,tabs,type Child,type IconName,emptyLine,CAPABILITY,departmentToday} from './dom.js';
 import {readFailed,holdsLists,alive,startsDay} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {get,command,newest,readOutcome,sessionChanged,sessionKey,ApiError} from './api.js';
 import {MEASURES} from './fairness.js';
+import {AUTH_ACTIVITY_RANGE_MAX_DAYS} from './generated.js';
 import type {AgentGrantList,CalendarResponse,PersonRotations,PersonAccounts,PersonAuthActivity,PersonAvailability,PersonFairness,PersonFairnessBucket,PersonScore,PersonScoreRota,PersonSession,PersonSessions,PersonWorkload} from './generated.js';
 import {personConnectedAgentsSection} from './agent_access.js';
+import {swapCard,watchPersonRead} from './person_card.js';
 import {skeleton} from './loading.js';
 import {dateRange,dateValue,lastIncludedDate} from './date_picker.js';
 import {addDays} from './planner_logic.js';
 import {dataTable,renderPager} from './table_view.js';
-import {catalogueForm,type Context} from './forms.js';
+import {type Context} from './forms.js';
 import {personRequests} from './requests.js';
 import {wishesPanel} from './wishes.js';
 import {personLink,fullNameOf} from './person_label.js';
@@ -18,8 +21,9 @@ import {personFacts} from './person_facts.js';
 import {whereWhen} from './rule_view.js';
 import {prorated} from './findings.js';
 import {personTimelineTab} from './person_timeline.js';
-import {sessionPlace} from './schedule_item.js';
+import {sessionPlace} from './session_place.js';
 import type {Row,Catalogues} from './types.js';
+import {profileCurrent,profileRead,type OwnProfile} from './person_summary.js';
 
 export type PersonPanel=[string,string,()=>Node];
 export type ProfileParts={
@@ -82,17 +86,47 @@ export function personProfilePanels(ctx:Context,p:Row,parts:ProfileParts):Person
   const linked=!!ctx.me.person_id&&ctx.me.person_id===p.id,access=permits(ctx,CAPABILITY.ADMIN)||linked;
   const timeline=permits(ctx,CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR)||mine;
   // A staff member's own records come from their own endpoint (they cannot read the department catalogues).
-  let profile:Promise<Catalogues>|null=null;
-  const ownRecords=()=>profile??=get<{person_id:string;catalogues:Catalogues}>('/api/me/profile').then(r=>{
-    if(r.person_id!==p.id)throw new Error('The profile returned is not this person’s.');return r.catalogues;},e=>{profile=null;throw e;});
+  const readOwnRecords=()=>profileRead(p.id).then(r=>{
+    if(r.person_id!==p.id)throw new Error('The profile returned is not this person’s.');return r.catalogues;
+  });
+  const ownRecords=()=>{
+    const box=el('div',{class:'ph-load'});let shown:OwnProfile|null=null,reading=false,again=false;
+    const load=async()=>{
+      if(reading)return;reading=true;again=false;const generation=sessionKey(),over=()=>generation!==sessionKey();
+      if(!shown)box.replaceChildren(skeleton('lines','Loading your records…'));
+      try{
+        const next=await profileRead(p.id,!!shown);
+        if(over()||!alive(box))return;
+        if(next.person_id!==p.id)throw new Error('The profile returned is not this person’s.');
+        shown=next;
+        swapCard(box,[el('div',{class:'ph'},...parts.records(next.catalogues,true))]);
+      }catch(e){
+        if(over()||!alive(box)||sessionChanged(e))return;
+        const failed=readFailed('your records',e,()=>void load(),'your records');
+        if(!shown||e instanceof ApiError&&(e.status===403||e.status===404)){shown=null;box.replaceChildren(failed);}
+        else if(!box.querySelector(':scope>.pc-failed'))box.prepend(el('div',{class:'pc-failed'},failed));
+      }finally{
+        reading=false;
+        if(again||over())queueMicrotask(()=>watch.check());
+        else if(shown&&!profileCurrent(p.id,shown)&&!box.querySelector(':scope>.pc-failed'))queueMicrotask(()=>watch.check());
+      }
+    };
+    const watch={check:()=>{
+      if(!box.isConnected){stop();return;}
+      if(document.querySelector('dialog.login-resume'))return;
+      if(reading){again=true;return;}
+      if(!shown||!profileCurrent(p.id,shown))void load();
+    },clear:()=>{shown=null;again=false;box.replaceChildren();}};
+    const stop=watchPersonRead(watch);void load();return box;
+  };
   const overview=()=>el('div',{class:'ph'},parts.contact(),...(full?parts.records(ctx.catalogues,false):[]),
-    own?loadingSection('Your records',async t=>{t.append(...parts.records(await ownRecords(),true));}):'');
+    own?ownRecords():'');
   return [
     ['overview','Overview',overview],
     ...(full||mine?[['schedule','Schedule',()=>el('div',{},
       // Rotations, leave, academic time and conflicts over a year, above the duties: the person timeline's readers (staff: their own).
       timeline?profileSection('Timeline','',personTimelineTab(p)):'',
-      own?loadingSection('Schedule',async t=>{t.append(personWork({...ctx,catalogues:await ownRecords()},p,calendar));}):personWork(ctx,p,calendar))] as PersonPanel]:[]),
+      own?loadingSection('Schedule',async t=>{t.append(personWork({...ctx,catalogues:await readOwnRecords()},p,calendar));}):personWork(ctx,p,calendar))] as PersonPanel]:[]),
     ...(calendar&&parts.team?[['team','Team',parts.team] as PersonPanel]:[]),
     ...(workload?[['workload','Workload',()=>personWorkload(ctx,p)] as PersonPanel]:[]),
     ...(requests||wishes?[['leave','Requests',()=>el('div',{class:'ph'},
@@ -415,8 +449,8 @@ function personWork(ctx:Context,p:Row,calendar:boolean):HTMLElement{
 /** Changes and permitted sign-in activity for this person, newest first, 50 at a time. */
 function personHistory(p:Row,feed:(events:Row[])=>Node,signIns:boolean):HTMLElement{
   const first=field('From','date'),last=field('Through','date');
-  // Sign-in reads refuse longer periods (AUTH_ACTIVITY_RANGE_MAX_DAYS on the server), so the picker holds the same limit.
-  const range=dateRange('Dates',first,last,signIns?{maxDays:366}:{});range.dataset.lookup='';
+  // Sign-in reads refuse longer periods, so the picker holds the same limit.
+  const range=dateRange('Dates',first,last,signIns?{maxDays:AUTH_ACTIVITY_RANGE_MAX_DAYS}:{});range.dataset.lookup='';
   const loading=()=>skeleton('lines','Loading history…');
   const list=el('div',{'aria-live':'polite'},loading()),pager=el('div',{class:'dt-pager'});
   const pageSize=50,generation=sessionKey();
@@ -431,7 +465,7 @@ function personHistory(p:Row,feed:(events:Row[])=>Node,signIns:boolean):HTMLElem
     if(fromDay)dates.from=fromDay;if(throughDay)dates.to=throughDay;
     const params=(offset:number)=>({...dates,limit:String(pageSize),offset:String(offset)});
     // Typed dates can exceed the sign-in limit the calendar holds: then changes still load and sign-ins say why they are missing.
-    const signInsTooLong=start.activity!==null&&!!dates.from&&!!dates.to&&(Date.parse(dates.to)-Date.parse(dates.from))/864e5+1>366;
+    const signInsTooLong=start.activity!==null&&!!dates.from&&!!dates.to&&(Date.parse(dates.to)-Date.parse(dates.from))/864e5+1>AUTH_ACTIVITY_RANGE_MAX_DAYS;
     list.setAttribute('aria-busy','true');
     try{
       const [changes,activity]=await Promise.all([
@@ -454,7 +488,7 @@ function personHistory(p:Row,feed:(events:Row[])=>Node,signIns:boolean):HTMLElem
       offsets[page+1]=next;
       const older=next.changes!==null||next.activity!==null,filtered=!!(dates.from||dates.to);
       const completeEmpty=!page&&filtered&&activity?.total===0&&!activity.has_more;
-      list.replaceChildren(...(signInsTooLong?[el('p',{class:'muted'},'Sign-ins show for periods of up to 366 days.')]:[]),
+      list.replaceChildren(...(signInsTooLong?[el('p',{class:'muted'},`Sign-ins show for periods of up to ${AUTH_ACTIVITY_RANGE_MAX_DAYS} days.`)]:[]),
         shown.length?feed(shown.map(row=>row.event)):empty(filtered||page?'Nothing matches':'No changes yet',
         completeEmpty?'No sign-ins in this period. Try other dates.':filtered||page?'Try other dates.':'Changes to this person and their records show here.',null,'history'));
       const offset=page*pageSize;

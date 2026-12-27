@@ -1,4 +1,4 @@
-"""The new Schedule (`?look=new`): today's Week grid in its new headings. It stays off until asked for, keeps every
+"""The new Schedule (`?look=new`): today's Week grid in its new headings. The Schedule opens in it; it keeps every
 control of the grid, and names a closed group's sessions that have a problem."""
 import re
 
@@ -13,6 +13,30 @@ pytestmark = pytest.mark.browser
 def show(page, route):
     from .test_browser_schedule import show
     show(page, route)
+
+
+def test_the_schedule_opens_in_the_new_look_and_a_phone_in_todays(browser, live_server, h):
+    from .test_browser_schedule import october
+    _, d = october(h)
+    route = f"schedule/week/2026-10-14?edit={d['id']}"
+    for size, new in (({'width': 1440, 'height': 900}, True), ({'width': 390, 'height': 844}, False)):
+        context, page = sign_in(browser, live_server, 'coordinator', size, todays_look=False)
+        try:
+            page.goto(f'{live_server}/#{route}')
+            expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule')
+            expect(page.locator('#schedule-view .loading')).to_have_count(0)
+            expect(page.locator('#schedule-view [data-session]').first).to_be_visible()
+            expect(page.locator('.wb-bar')).to_have_count(int(new))
+            if not new:
+                continue
+            page.goto(f'{live_server}/#{route}&look=today')
+            expect(page.locator('.wb-bar')).to_have_count(0)
+            page.goto(f'{live_server}/#{route}')
+            page.reload()
+            expect(page.locator('#schedule-view [data-session]').first).to_be_visible()
+            expect(page.locator('.wb-bar')).to_have_count(0)
+        finally:
+            context.close()
 
 
 def test_new_look_is_asked_for_kept_and_left(browser, live_server, h):
@@ -328,8 +352,8 @@ def test_settings_turn_the_people_panel_off_and_stay_open(browser, live_server, 
 
 # Changes the open view as its settings do; nothing is saved.
 CHANGE = """async edit=>{
-  const app=document.querySelector('script[type=module][src*="app.js"]').src;
-  const {openPage}=await import(app.replace('app.js','wb_schedule.js'));openPage().store.change(view=>{for(const [path,value] of Object.entries(edit)){
+  const app=document.querySelector('script[type=module][src*="start.js"]').src;
+  const {openPage}=await import(app.replace('start.js','wb_schedule.js'));openPage().store.change(view=>{for(const [path,value] of Object.entries(edit)){
     const keys=path.split('.'),last=keys.pop();keys.reduce((o,k)=>o[k],view)[last]=value;}});}"""
 
 
@@ -474,7 +498,7 @@ def test_the_keyboard_comes_back_to_the_tools_while_the_schedule_draws_again(bro
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
     try:
         show(page, f"schedule/week/2026-10-14?edit={d['id']}&look=new")
-        redraw = "async () => {const m = await import(document.querySelector('script[type=module][src*=\"app.js\"]').src.replace('app.js', 'wb_schedule.js')); m.openPage().store.change(v => {v.head.count = !v.head.count;});}"
+        redraw = "async () => {const m = await import(document.querySelector('script[type=module][src*=\"start.js\"]').src.replace('start.js','wb_schedule.js')); m.openPage().store.change(v => {v.head.count = !v.head.count;});}"
         for name in ('sort', 'filter', 'sort'):
             tool = page.locator(f'.wb-tool[data-page={name}]')
             tool.focus()

@@ -16,7 +16,6 @@ from .common import expected
 from .person_record import require_person
 
 
-AUTH_ACTIVITY_RANGE_MAX_DAYS = 366
 
 
 def linked_identities(actor, person_id):
@@ -81,8 +80,8 @@ def auth_activity(db, actor, person_id, limit=100, offset=0, *, start: date | No
     require_person(db, actor, person_id, readers=("admin",))
     validate_dates(start, end)
     if start and end:
-        require((end - start).days < AUTH_ACTIVITY_RANGE_MAX_DAYS, "INVALID_RANGE",
-                f"Choose a period of at most {AUTH_ACTIVITY_RANGE_MAX_DAYS} days")
+        require((end - start).days < s.AUTH_ACTIVITY_RANGE_MAX_DAYS, "INVALID_RANGE",
+                f"Choose a period of at most {s.AUTH_ACTIVITY_RANGE_MAX_DAYS} days")
     where = [m.AuditEvent.department_id == actor.department_id,
              m.AuditEvent.action.in_(SESSION_EVENT_REASONS),
              m.AuditEvent.detail["person_id"].as_string() == person_id]

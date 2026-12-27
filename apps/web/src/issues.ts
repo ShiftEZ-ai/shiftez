@@ -7,10 +7,10 @@ import {savingMark,savedMark,failedMark,conflict} from './loading.js';
 import {leaveDates,leavePill,issueKind,findingNumbers,alsoShort,causeText,causeHead,issueKey,takesOver,type Taken} from './findings.js';
 import type {FillIssue} from './planner_week.js';
 import {cancelButtons,type Clash} from './double_booking.js';
-import {RULE_KINDS,catalogueEntryOf,allowsException} from './forms.js';
+import {RULE_KINDS,catalogueEntryOf,allowsException} from './form_facts.js';
 import type {Row,WorkspaceData} from './types.js';
 import type {FindingCauseGroup} from './generated.js';
-import {FIX_LIST_PAGE_SIZE} from './fix_list.js';
+import {FIX_LIST_PAGE_SIZE} from './fix_facts.js';
 import {SEVERITY_WORDS,levelCounts} from './issue_marker.js';
 import {personFixMenu,tableKey} from './rule_catalogue.js';
 import type {Context} from './forms.js';
@@ -178,7 +178,7 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
     ...(picked().some(r=>r.f.shift_id)?[{label:'Remove sessions',icon:'trash' as const,danger:true,run:()=>resolve('remove',keys(),'Session removed')}]:[]),
   ];};
   const synced=()=>{const n=picked().length,kinds=[...new Set(picked().map(kind))];
-    bar.show(fresh&&n?{count:n,noun:['issue','issues'],detail:`issues · ${kinds.length===1?kinds[0]:plural(kinds.length,'reason')}`,clear:clearSelection,actions:actions()}:null);status();};
+    bar.show(fresh&&n?{count:n,noun:['issue','issues'],key:keys().sort().join(),detail:`issues · ${kinds.length===1?kinds[0]:plural(kinds.length,'reason')}`,clear:clearSelection,actions:actions()}:null);status();};
 
   // ---- Table ----
   const facet=(r:Issue,value:string)=>r.resolved?'Resolved':value;

@@ -134,6 +134,7 @@ N.prototype.setCustomValidity = function (m) {{ this._problem = m; }};
 const _valid = N.prototype.checkValidity;
 N.prototype.checkValidity = function () {{ return !this._problem && _valid.call(this); }};
 N.prototype.reportValidity = N.prototype.checkValidity;
+Object.defineProperty(N.prototype, 'placeholder', {{configurable: true, get() {{ return this.getAttribute('placeholder') || ''; }}, set(v) {{ this.setAttribute('placeholder', v); }}}});
 let me = {{
   can_edit_organisation_settings: {json.dumps(organisation)},
   organisation: {{id: 'org-1', name: 'Synthetic Health', revision: 4, timezone: 'UTC', week_start: 6, share_people_between_departments: false}},
@@ -154,6 +155,10 @@ globalThis.fetch = async (url, opts) => {{
   if (path === '/api/access') return reply({{sessions: {json.dumps(sessions or SESSIONS)}}});
   if (path.startsWith('/api/review-routes')) return reply({{routes: [], has_more: false}});
   if (path === '/api/bulk/settings') return reply({{settings: {json.dumps(BULK)}}});
+  if (path === '/api/organisation') return reply({{settings: {{invitation_days: 3, password_reset_hours: 24, invitation_email_domains: [], clear_leaver_absence_notes: true}},
+    departments: [{{id: 'dept-1', name: 'Clinical Unit', people: 4, admins: ['Synthetic admin']}}, {{id: 'dept-2', name: 'Front desk', people: 0, admins: []}}]}});
+  if (path === '/api/organisation/members') return reply({{members: [{{id: 'i-1', name: 'Synthetic member', disabled: false,
+    roles: [{{id: 'b-1', revision: 1, department_id: 'dept-2', role: 'coordinator', starts_on: '2020-01-01', ends_on: null}}]}}]}});
   if (path === '/api/me') return reply(me);
   return reply({{}});
 }};
@@ -169,6 +174,7 @@ document.body.append(target);
 const draw = async kind => {{ target.replaceChildren();
   if (kind === 'display') pages.displaySection(target, host);
   else if (kind === 'sign_in_sessions') await pages.sessionsSection(target, host, () => true);
+  else if (kind === 'organisation') await pages.organisationSection(target, host, () => true);
   else await pages.departmentSection(target, kind, host, () => true); }};
 const rowOf = key => target.querySelectorAll('[data-setting]').find(r => r.getAttribute('data-setting') === key);
 const named = (key, words) => rowOf(key).querySelectorAll('button').find(b => (b.getAttribute('aria-label') || b.textContent).startsWith(words));
@@ -206,7 +212,8 @@ out.untouched = defs.settingsPayload(saved, saved, 7, 'x');
     placed = [key for keys in out['keys'].values() for key in keys]
     assert out['missing'] == [] and len(placed) == len(set(placed))
     sent = (set(UNTOUCHED) | WHEN_CHANGED) - {'department_revision', 'bulk_settings'} | set(BULK)
-    assert set(placed) == sent
+    organisation = {'organisation_name', 'timezone', 'week_start', 'share_people_between_departments'}
+    assert set(placed) == sent - organisation  # on the Organisation page
     assert out['untouched'] == {**UNTOUCHED, 'reason': 'x'}
 
 
@@ -214,7 +221,6 @@ out.untouched = defs.settingsPayload(saved, saved, 7, 'x');
     ('department', 'department_name', 'Renamed Unit', {'department_name': 'Renamed Unit'}),
     ('department', 'print_min_scale', 85, {'print_min_scale': 0.85}),
     ('department', 'offline_duties_ttl_hours', 0, {'offline_duties_ttl_hours': 0}),
-    ('department', 'share_people_between_departments', True, {'share_people_between_departments': True}),
     ('swaps', 'swap_offer_window_days', 10, {'swap_offer_window_days': 10}),
     ('swaps', 'swap_auto_publish', False, {'swap_auto_publish': False}),
     ('changes', 'policy_retire_approvals_required', 2, {'policy_retire_approvals_required': 2}),
@@ -294,13 +300,47 @@ out.sent = commands[0].payload.cover_alert_lead_hours;
 
 
 def test_organisation_settings_say_who_may_change_them(client_modules):
-    out = run_section(client_modules, 'department', """
+    out = run_section(client_modules, 'organisation', """
 const keys = ['organisation_name', 'timezone', 'week_start', 'share_people_between_departments'];
 out.locked = keys.map(k => control(k).disabled);
 out.why = keys.map(k => described(control(k)).includes('Ask an Installation admin to change organisation-wide settings.'));
-out.own = control('department_name').disabled;
+out.rest = !!rowOf('invitation_days'); out.reads = reads;
 """, organisation=False)
-    assert out == {'locked': [True] * 4, 'why': [True] * 4, 'own': False}
+    assert out == {'locked': [True] * 4, 'why': [True] * 4, 'rest': False, 'reads': []}
+
+
+def test_the_organisation_page_sends_only_what_changed(client_modules):
+    out = run_section(client_modules, 'organisation', """
+out.missing = defs.settingsOf('organisation').map(([k]) => k).filter(k => !rowOf(k));
+out.said = target.textContent;
+put('week_start', '1'); put('invitation_email_domains', 'Example.org, clinic.example.org'); put('invitation_days', 7);
+put('clear_leaver_absence_notes', false);
+await save('A synthetic reason');
+out.sent = commands;
+""")
+    assert out['missing'] == []
+    assert 'Synthetic member' in out['said'] and 'Coordinator · Front desk' in out['said']
+    assert 'Front desk' in out['said'] and 'No active admin' in out['said']
+    [command] = out['sent']
+    assert (command['kind'], command['target_id'], command['expected_revision']) == ('organisation.settings', 'org-1', 4)
+    assert command['payload'] == {'week_start': 1, 'reason': 'A synthetic reason', 'settings': {
+        'invitation_days': 7, 'invitation_email_domains': ['Example.org', 'clinic.example.org'],
+        'clear_leaver_absence_notes': False}}
+
+
+def test_the_removal_dialog_says_what_the_organisation_setting_does(client_modules):
+    out = run_section(client_modules, 'department', f"""
+const {{removeDetailsText}} = await import({json.dumps((client_modules / 'terms.js').as_uri())});
+out.cleared = removeDetailsText(true); out.kept = removeDetailsText(false);
+""")
+    texts = 'the notes and document references on their absence reports'
+    removed, _, rest = out['cleared'].partition('are removed for good')
+    assert texts in removed and texts not in rest.lower()
+    removed, _, rest = out['kept'].partition('are removed for good')
+    assert texts not in removed and f'{texts} are kept' in rest.lower()
+    for said in (out['cleared'], out['kept']):
+        assert 'private leave reasons and notes' in said and 'Rotas, publications and the audit log keep what they recorded' in said
+        assert 'The dates and kinds of their leave and absences stay' in said
 
 
 @pytest.mark.parametrize('on,may,locked', [(False, False, True), (True, False, False), (False, True, False)])
@@ -410,7 +450,7 @@ def test_pictures_say_what_the_server_does(client_modules):
     settings (services/announcements.py), never simply at the hours between reminders."""
     week = run_section(client_modules, 'department', """
 const cells = () => rowOf('weekend_days').querySelectorAll('input').map(i => Number(i.value));
-out.saved = cells(); put('week_start', 0); out.monday = cells();
+out.saved = cells(); me.organisation.week_start = 0; await draw('department'); out.monday = cells();
 """)
     assert week['saved'] == [6, 0, 1, 2, 3, 4, 5] and week['monday'] == [0, 1, 2, 3, 4, 5, 6]
     swaps = run_section(client_modules, 'swaps', """

@@ -41,7 +41,6 @@ from .conftest import (
     ROLES,
     TEST_PASSWORD,
     disposable_postgres_url,
-    grant_branding_editor,
     postgres_database,
     seed_demo,
 )
@@ -358,7 +357,6 @@ def _seed_two_organisations(source_url: str) -> dict:
     h = Harness(source_url, seed)
     try:
         h.seed["identities"].update(other["identities"])
-        grant_branding_editor(h)
 
         # Make org 2's people eligible to publish rotas just like org 1's people.
         other_category = h.configure(
@@ -446,7 +444,7 @@ def _seed_two_organisations(source_url: str) -> dict:
 
         # Uploaded file: branding PNG uploaded through the API and published, plus feedback screenshot bytes.
         png_bytes = _synthetic_png()
-        upload_resp = h.client("admin").post(
+        upload_resp = h.client("operator").post(
             "/api/admin/branding/images",
             content=png_bytes,
             headers={"Content-Type": "image/png"},
@@ -454,7 +452,7 @@ def _seed_two_organisations(source_url: str) -> dict:
         assert upload_resp.status_code == 200, upload_resp.text
         uploaded_image = upload_resp.json()
         h.command(
-            "admin",
+            "operator",
             "branding.update",
             {
                 "app_name": "Synthetic Backup App",

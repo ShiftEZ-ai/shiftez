@@ -2279,11 +2279,12 @@ ALLOWED_BULK = {'Assignment', 'ShiftService', 'Shift', 'PublicationChangeList', 
                 'TestClassification', 'PersonTestClassification',  # audited sign-in command or person snapshot retains each change
                 'AgentCall',  # bounded expiry of agent call metadata under the deployment retention setting
                 'AuthLoginEvent'}  # explicit owner-approved security review: bounded authentication-only retention, at least one day; other audit evidence never expires
-ALLOWED_ROW = {'apps/api/services/catalogue.py': 2,      # Audited unchanged creations/rotation attachments, and their provenance links; definition history is retained
+ALLOWED_ROW = {'apps/api/services/catalogue.py': 3,      # Audited unchanged creations/rotation attachments, and their provenance links; definition history is retained. A location closure taken back (a planning input; its values stay in audit_events)
                'apps/api/services/github_integrations.py': 1,  # owner-requested credential revocation; receipts/audit remain
                'apps/api/services/planner_tools.py': 1,  # owner deletes a saved planner view
                'apps/api/services/planning.py': 1,       # series reconcile in a draft; selected draft removal uses the reviewed bulk Shift/Assignment/ShiftService path above
                'apps/api/services/mailboxes.py': 4,      # revoked consent tokens and unusable OAuth flows, including flows with ended sessions
+               'apps/api/services/releases.py': 1,       # Undo of a feature rollout: platform configuration; the audit log keeps what it was
                'apps/api/services/rule_catalogue.py': 1,  # an acknowledgement taken back (its snapshot stays in definition_history)
                'apps/api/services/table_views.py': 1,    # owner deletes a saved table view
                'apps/api/services/tags.py': 1}           # a record leaves a tag (a reference row; its snapshot stays in definition_history)

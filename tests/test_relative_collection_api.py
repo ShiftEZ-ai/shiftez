@@ -1,10 +1,11 @@
 """Relative and empty conditions filter complete authorized collections before paging."""
+from . import once_a_minute
 from .clock_support import freeze_clock
 from datetime import date, datetime, timedelta, timezone
 import json
 
 import pytest
-from sqlalchemy import event, literal, select
+from sqlalchemy import literal, select
 from packages.domain import conditions
 from packages.domain.time import local_midnight
 
@@ -264,7 +265,7 @@ def test_prepared_recipient_context_reuses_duty_date_for_unlinked_identities_wit
         statements = []
         def sql(*args):
             statements.append(args[2])
-        event.listen(h.app.state.engine, "before_cursor_execute", sql)
+        once_a_minute.listen(h.app.state.engine, sql)
         try:
             for _ in range(3):
                 result = audiences.recipients(db, h.seed["department_id"], {"where": {"conditions": [
@@ -273,7 +274,7 @@ def test_prepared_recipient_context_reuses_duty_date_for_unlinked_identities_wit
                 assert h.seed["identities"]["coordinator"] in result
             assert not statements
         finally:
-            event.remove(h.app.state.engine, "before_cursor_execute", sql)
+            once_a_minute.remove(h.app.state.engine, sql)
 
 
 

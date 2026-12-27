@@ -372,7 +372,8 @@ CACHES = {
     "web/public/assets/sw:SHELL": platform("Public application shell"),
     "api/oidc:_JWKS_CACHE": platform("Sign-in verification keys"),
     "api/main:list_cache": scoped("departments"),
-    **_names("api/live", "_events _waiters _versions _changes", scoped("departments")),
+    **_names("api/live", "_events _waiters _versions _changes _evicted _organisations", scoped("departments")),
+    "api/live:_held": scoped("organisations"),
     "api/services/bulk_selection:_ROWS_CACHE": scoped("departments"),
     "api/services/common:_PUBLICATION_LABELS": scoped("publications"),
     "api/services/duty_reminders:_positions": scoped("departments"),
@@ -417,6 +418,6 @@ CACHES = {
     "domain/rule_lines:_defaults": platform("Rule schema defaults"),
     "domain/rule_conflicts:_answer": scoped("policies"),
     "domain/rule_damage:_judged": scoped("policies"),
-    **_names("domain/time", "_parsed _repeated_time local_midnight _local_stamp local_clock zone_info parse_date", platform("Calendar arithmetic")),
+    **_names("domain/time", "_parsed _clock_change local_midnight _local_stamp local_clock zone_info parse_date", platform("Calendar arithmetic")),
     **_names("domain/validation", "_authority_intervals _workload_windows", platform("Calendar arithmetic")),
 }

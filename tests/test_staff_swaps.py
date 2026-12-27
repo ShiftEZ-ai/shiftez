@@ -429,13 +429,33 @@ def test_cap_can_exceed_old_limit_and_is_department_scoped(h):
         require_offer_capacity(db, other.id, h.seed['identities']['staff'])
 
 
-def test_undo_replacing_open_consent_does_not_need_capacity_after_cap_is_lowered(h):
-    row, _ = accepted(h, third=True)
-    h.command('staff', 'swap.offer', {'publication_id': row['publication_id'], 'assignment_id': row['first_assignment_id'],
-        'recipient_person_id': h.seed['people'][2], 'expires_at': (m.now() + timedelta(days=1)).isoformat(),
-        'reason': 'Another invitation before lowering the cap'})
+@pytest.mark.parametrize('same_duty', [False, True], ids=['another duty', 'the same duty, from before the update'])
+def test_undo_replacing_open_consent_does_not_need_capacity_after_cap_is_lowered(h, monkeypatch, same_duty):
+    """The person has a second offer open. It can be for the agreed duty itself only if an earlier release stored it
+    (issue 4834): Undo of the agreement works there too, and agreeing again ends that offer."""
+    from apps.api.services import swaps
+    for role, person in (('staff_two', 1), ('staff_three', 2)):
+        identity(h, role, ['staff'], h.seed['people'][person])
+    w = fast_shift(h, fast_workspace(h))['workspace']
+    for day, person in ((5, 1), (6, 2), (7, 0)):
+        w = fast_shift(h, w, f'2026-10-0{day}T08:00:00+02:00', f'2026-10-0{day}T12:00:00+02:00', people=[h.seed['people'][person]])['workspace']
+    pid = fast_publish(h, w)['publication_id']
+    shifts = h.get('coordinator', '/api/publications/' + pid)['snapshot']['shifts']
+    first, second, _, another = [s['participants'][0]['id'] for s in sorted(shifts, key=lambda s: s['start'])]
+    row = transition(h, offered(h, pid, first), 'counteroffer', 'staff_two', {'assignment_id': second, 'reason': 'I offer this exact duty'})['swap']
+    row = transition(h, row, 'confirm')['swap']
+    with monkeypatch.context() as earlier:
+        if same_duty:
+            earlier.setattr(swaps, 'require_unpromised', lambda *_args, **_kwargs: None)
+        other = h.command('staff', 'swap.offer', {'publication_id': pid, 'assignment_id': first if same_duty else another,
+            'recipient_person_id': h.seed['people'][2], 'expires_at': (m.now() + timedelta(days=1)).isoformat(),
+            'reason': 'Another invitation before lowering the cap'})['swap']
     swap_settings(h, swap_open_offer_cap=1)
-    assert transition(h, row, 'undo')['swap']['effective_status'] == 'counteroffered'
+    again = transition(h, row, 'undo')['swap']
+    state = lambda: h.get('staff', '/api/swaps/' + other['id'])['swap']['effective_status']
+    assert (again['effective_status'], state()) == ('counteroffered', 'offered')
+    assert transition(h, again, 'confirm')['swap']['status'] == 'accepted'
+    assert state() == ('withdrawn' if same_duty else 'offered')
 
 
 def test_expired_offers_free_capacity(h, monkeypatch):

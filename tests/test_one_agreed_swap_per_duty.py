@@ -195,6 +195,20 @@ def test_of_two_confirmations_at_the_same_moment_exactly_one_wins(pg, side):  # 
     assert len(ended) == 1
 
 
+def test_of_two_agreements_from_before_one_can_be_withdrawn_and_then_the_other_undone(h, monkeypatch):  # noqa: F811
+    """Undo of one would leave an offer that nobody can confirm beside the other agreement, so it is refused. Withdrawing one
+    works, and frees the duty for the Undo of the other."""
+    pid, seats = duties(h)
+    with monkeypatch.context() as earlier:
+        for rule in ("require_unpromised", "end_others"):
+            earlier.setattr(swaps, rule, lambda *_args, **_kwargs: 0)
+        one, other = (transition(h, answered(h, "staff", pid, seats, to, "give"), "confirm")["swap"] for to in ("staff_two", "staff_three"))
+    assert transition(h, one, "undo", status=409)["error"]["code"] == "SWAP_DUTY_PROMISED"
+    transition(h, one, "withdraw")
+    assert (state(h, one), state(h, other)) == ("withdrawn", "accepted")
+    assert transition(h, other, "undo")["swap"]["status"] == "counteroffered"
+
+
 def test_two_agreements_from_before_go_on_together_and_the_published_one_ends_the_other_once(offers, monkeypatch):  # noqa: F811
     """v0.1.5 could store two agreements for one duty. A publication carries both on, as neither duty changed. Then one of
     them is published: the other ends, everybody it concerns hears the true reason once, and the worker does not repeat it."""

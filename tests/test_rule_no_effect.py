@@ -375,20 +375,20 @@ def test_dates_outside_those_of_the_rule_are_compared_as_before():
 
 @pytest.mark.parametrize('shape', ('a person each', 'a day each'))
 def test_a_thousand_lines_are_not_each_compared_with_all(monkeypatch, shape):
-    """Only the line for everyone holds where another does. Said of all 999, after about one comparison for each and not a million."""
-    people = [str(uuid.UUID(int=n + 1)) for n in range(999)]
+    """No two of these share a person, or a day: none is covered, and that is known without going through a million pairs."""
+    people = [str(uuid.UUID(int=n + 1)) for n in range(1000)]
     first = datetime(2026, 1, 1).date()
-    more = ({'who': one('person_ids', people[n])} if shape == 'a person each' else {'starts_on': str(first + timedelta(days=n)), 'ends_on': str(first + timedelta(days=n + 1))} for n in range(999))
-    policy = rule('duty_spacing', [line('min', 20), *(line('min', 8, **row) for row in more)], 'd')
-    compared, inside = [], rule_no_effect._provable
-    monkeypatch.setattr(rule_no_effect, '_provable', lambda *args: compared.append(1) or inside(*args))
-    assert without_effect(policy, reach(policy, people)) == {n: {'min': [0]} for n in range(1, 1000)}
-    assert len(compared) < 3000
+    more = ({'who': one('person_ids', people[n])} if shape == 'a person each' else {'starts_on': str(first + timedelta(days=n)), 'ends_on': str(first + timedelta(days=n + 1))} for n in range(1000))
+    policy = rule('duty_spacing', [line('min', 8, **row) for row in more], 'd')
+    looked, merge = [], rule_no_effect.merge
+    monkeypatch.setattr(rule_no_effect, 'merge', lambda *rows: (looked.append(1) or row for row in merge(*rows)))
+    assert without_effect(policy, reach(policy, people)) == {}
+    assert len(looked) == 1000  # each finds only itself
 
 
 @pytest.mark.parametrize('rows,maybe', [
     # (whom it names, first day, last day not included); all is read from day 1 to day 9.
-    ([(None, 1, 9), ('a', 1, 9)], [0, 1]),
+    ([(None, 1, 9), ('a', 1, 9)], [1]),  # the others have no line but everyone's
     ([('a', 1, 9), ('b', 1, 9)], []),
     ([('ab', 1, 9), ('a', 1, 9), ('b', 1, 9)], [0, 1, 2]),
     ([('abc', 1, 9), ('a', 1, 9), ('b', 1, 9)], [1, 2]),
@@ -408,7 +408,7 @@ def test_only_lines_that_share_a_day_with_others_for_all_their_people_are_asked_
             'would': {row['id']: set('abc' if who is None else who) for row, (who, _, _) in zip(lines, rows)}}
     assert rule_catalogue._maybe_covered(policy, near, {}, first) == maybe
     # A line that takes a number from a broader one is not asked about, but still covers others.
-    assert rule_catalogue._maybe_covered(policy, near, {0: {'max': [1]}}, first) == [n for n in maybe if n != 1]
+    assert rule_catalogue._maybe_covered(policy, near, {(0, 'max'): [1]}, first) == [n for n in maybe if n != 1]
 
 
 def checked(h, lines, entry='workload_limit'):

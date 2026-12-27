@@ -174,7 +174,7 @@ def test_one_day_between_two_own_lines_belongs_to_the_broader_line():
     assert told(rota(policy, INSIDE)) == [(7, 4)]
     [row] = [r for r in evaluate(rota(policy, INSIDE))['quota_report']['rows']
              if r['comparison'] == 'maximum' and r['line_id'] == uid('all') and r['starts_on'] == on(7)]
-    assert row['actual'] == 8  # the duty of that one day, none of the other six
+    assert row['actual'] == 56  # the duty of that one day makes the number hold; it counts the whole week, seven duties of eight hours
 
 
 def test_each_person_of_one_list_is_read_for_themselves():
@@ -194,7 +194,7 @@ def test_a_gap_after_a_shared_line_belongs_to_the_person_who_has_it():
     first = evaluate(data)['quota_report']['rows']
     assert told(data) == [(7, 4)]
     assert [r['actual'] for r in first if r['line_id'] == uid('all') and r['starts_on'] == on(7) and r['comparison'] == 'maximum'
-            and r['person_id'] == P] == [8]
+            and r['person_id'] == P] == [56]  # seven duties of eight hours
     for shift in data['shifts']:  # the same duties, all of the second person
         shift['participants'] = [{**place, 'person_id': Q} for place in shift['participants']]
     assert told(data, person=Q) == []

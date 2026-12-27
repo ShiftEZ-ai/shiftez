@@ -219,7 +219,7 @@ def test_fill_options_reports_first_page_and_stops_before_remaining_candidates(m
     assert envelope.slot == {
         'start': participant['start'] if participant else data['shifts'][0]['start'],
         'end': data['shifts'][0]['end'], 'participation': 'staff',
-        'overtime': participant['overtime'] if participant else False, 'segments': []}
+        'overtime': False, 'segments': []}  # the overtime of the person before is not part of the place
     assert bool(envelope.replace_refusal) is replace
     assert all(isinstance(row['override_allowed'], bool) for row in envelope.candidates)
 
@@ -356,10 +356,10 @@ def test_partial_staffing_slot_rejected_even_when_no_candidate_matches(h):
         assert result['error']['code']=='FULL_ASSIGNMENT_REQUIRED'
 
 
-def test_replacement_keeps_configured_fixed_supervisor_and_lead_flags(h):
+def test_replacement_keeps_the_lead_of_the_place_and_nothing_decided_for_the_person_before(h):
     start=at('08:00');end=at('12:00')
     w,sh=source(h,people=[{'person_id':h.seed['people'][0], 'start':start, 'end':end,
         'fixed':True, 'team_lead':True, 'supervisor_person_id':h.seed['people'][2]}])
     result=ask(h,w,sh,replace_assignment_id=sh['participants'][0]['id'])
-    assert result['slot']['fixed'] and result['slot']['team_lead']
-    assert result['slot']['supervisor_person_id']==h.seed['people'][2]
+    assert result['slot']['team_lead'] and not result['slot']['fixed']
+    assert result['slot']['supervisor_person_id'] is None

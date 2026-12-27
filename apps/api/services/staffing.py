@@ -734,8 +734,7 @@ def suggestions(db, actor, value: s.StaffingSuggestionsInput) -> dict:
     if value.replace_assignment_id:
         replaced = next((row for row in shift['participants'] if row['id'] == value.replace_assignment_id), None)
         require(replaced is not None, 'NOT_FOUND', 'Participant not found in this session', 404)
-        slot = s.ParticipationInterval.model_validate({key: replaced[key] for key in
-            s.ParticipationInterval.model_fields if key in replaced})
+        slot = s.ParticipationInterval.model_validate({**fill_slot(shift, replaced), 'team_lead': bool(replaced.get('team_lead'))})
     else:
         require(len(shift['participants']) < 100, 'PARTICIPANT_LIMIT', 'This duty already has the supported maximum participants', 409)
         slot = value.slot or s.ParticipationInterval(start=shift['start'], end=shift['end'])
@@ -932,8 +931,7 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
     base = {'workspace_id': workspace.id, 'workspace_revision': workspace.revision, 'shift_id': shift['id'],
             **({'assignment_stamp': stamp} if stamp else {}),
             'replace_assignment_id': value.replace_assignment_id, 'replace_refusal': fixed_refusal,
-            'slot': {**fill_slot(shift, replaced), **(
-                {'participation': 'staff', 'overtime': joining_overtime(shift, replaced)} if change_list else {})},
+            'slot': {**fill_slot(shift, replaced), **({'overtime': joining_overtime(shift, replaced)} if change_list else {})},
             'source_fingerprint': source['fingerprint'],
             'evaluated_at': m.now().isoformat(),
             'basis': 'Checked against every active rule for this session and each person’s neighbouring duties. '
@@ -991,9 +989,12 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
 
 
 def fill_slot(shift, replaced=None):
-    """The exact participation checked and assigned, including a replacement's partial times."""
+    """The exact participation checked and assigned, including a replacement's partial times. What was decided for the
+    person before is no part of the place: nobody chose a role for whoever comes, so rank and skill say it."""
+    from packages.domain.validation import joining_overtime
     slot = {'start': shift['start'], 'end': shift['end'], 'participation': 'staff', 'overtime': False, 'segments': []}
-    return {key: replaced.get(key, value) for key, value in slot.items()} if replaced else slot
+    return {**slot, **{key: replaced.get(key, slot[key]) for key in ('start', 'end', 'segments')},
+            'overtime': joining_overtime(shift, replaced)} if replaced else slot
 
 
 def fill_options_workspace(db, actor, value, *, queued=False):
@@ -1441,6 +1442,8 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
     live, times, duties, rows_of = index['live'], index['times'], index['duties'], index['rows_of']
     kept = [p for p in shift['participants'] if not replaced or p['id'] != replaced['id']]
     slot = fill_slot(shift, replaced)
+    if retain_assignment and replaced:
+        slot = {key: replaced.get(key, value) for key, value in slot.items()}
 
     def seat_of(pid):
         return {**slot, **(joining_fields(index['fast'], shift, pid, replaced) if own_role else {}),

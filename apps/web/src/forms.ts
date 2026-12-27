@@ -1257,6 +1257,19 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
         overtime.input.setAttribute('aria-label',`Overtime — ${who}`);fixed.input.setAttribute('aria-label',`Keep assigned — ${who}`);
         supervisor.wrap.hidden=participation.input.value!=='trainee'&&!supervisor.input.value;
       };
+      // Another person never takes over what was decided for the one before: role, overtime and Keep assigned start anew
+      // (on extra cover the overtime stays with the place), and choosing the first person again brings theirs back.
+      const first=[participation.input.value,overtime.input.checked,fixed.input.checked] as const;let seated=person.input.value;
+      person.input.addEventListener('change',()=>{
+        const was=seated,back=!!prior&&person.input.value===prior.person_id;
+        if(person.input.value===was)return;
+        seated=person.input.value;
+        if(!was&&!back)return;  // what was chosen before anybody was there is for whoever comes
+        participation.input.value=back?first[0]:'staff';
+        if(back)overtime.input.checked=first[1];
+        else if(!lookup(ctx,'assignment_types',typ.input.value)?.definition?.extra_cover)overtime.input.checked=false;
+        fixed.input.checked=back&&first[2];
+      });
       person.input.addEventListener('change',syncRow);participation.input.addEventListener('change',syncRow);supervisor.input.addEventListener('change',syncRow);syncRow();
       const inspect=button('Check supervisors',()=>{
         if(!decision.canReuse()){

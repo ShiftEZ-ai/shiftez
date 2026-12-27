@@ -415,7 +415,7 @@ def test_a_second_planning_role_reads_what_that_role_reads(h, role):
 def test_one_place_chooses_the_level_for_every_role(mode):
     department = SimpleNamespace(leave_reason_display=mode)
     def level(*roles, **options):
-        actor = SimpleNamespace(person_id='reader', permits=lambda *asked: bool(set(asked) & set(roles)))
+        actor = SimpleNamespace(person_id='reader', support_grant_id=None, permits=lambda *asked: bool(set(asked) & set(roles)))
         return leave_display_mode(department, actor, options.pop('person', 'other'), **options)
     for role in ('admin', 'coordinator', 'approver', 'auditor'):
         assert level(role) == level(role, 'programme_lead') == level(role, deciding=True) == mode

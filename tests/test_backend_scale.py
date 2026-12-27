@@ -13,7 +13,7 @@ from collections import Counter
 from datetime import date, datetime
 from pathlib import Path
 
-from sqlalchemy import Date, DateTime, delete, event, func, select
+from sqlalchemy import Date, DateTime, delete, func, select
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -422,11 +422,11 @@ def test_revalidation_reuses_department_policy_context(h):
 
     with transaction(h.app.state.engine, write=True) as db:
         row = db.get(m.Workspace, workspace['id'])
-        event.listen(h.app.state.engine, 'before_cursor_execute', department_read)
+        once_a_minute.listen(h.app.state.engine, department_read)
         try:
             result = revalidate(db, row)
         finally:
-            event.remove(h.app.state.engine, 'before_cursor_execute', department_read)
+            once_a_minute.remove(h.app.state.engine, department_read)
     assert result['valid'] and result['score']['score'] == 100
     assert len(reads) == 1, 'Snapshot, swap scope and score reuse one department policy context'
 

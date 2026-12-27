@@ -12,6 +12,12 @@ from .common import scoped, expected, history, history_version, bump_inputs, ran
 from . import independence
 from .independence import person_key
 
+
+def key_of(db, identity_id, context=None):
+    """Use the audience's identity-key batch before falling back to one identity read."""
+    keys = (context or {}).get("identity_keys", {})
+    return keys[identity_id] if identity_id in keys else person_key(db, identity_id)
+
 REVIEW_ROLES = {"approver", "programme_lead"}
 DEFAULT_STEP = s.ReviewStep(key="independent_review", label="Independent approval").model_dump(mode="json")
 STALE_APPROVAL_MESSAGE = ("Approval is still recorded, but its review is out of date. Reopen this rota, check it, "
@@ -531,13 +537,8 @@ def validate_existing(db, workspace, *, now=None, contributors_keys=None):
 
 def can_review(db, actor, workspace, *, authority_id=None, context=None):
     authority_id = authority_id or actor.identity_id
-    identity_keys = (context or {}).get('identity_keys', {})
-    actor_key = identity_keys.get(actor.identity_id)
-    if actor_key is None:
-        actor_key = person_key(db, actor.identity_id)
-    authority_key = identity_keys.get(authority_id)
-    if authority_key is None:
-        authority_key = person_key(db, authority_id)
+    actor_key = key_of(db, actor.identity_id, context)
+    authority_key = key_of(db, authority_id, context)
     keys = {actor_key, authority_key}
     if context is not None and 'contributors' in context:
         involved = context['contributors']
@@ -600,11 +601,11 @@ def approve_step(db, actor, workspace, value, *, record_decision=True):
         if role not in actor.roles and pending["escalated"]:
             role = pending["escalation_role"]
         require(role in actor.roles, "REVIEW_STEP_ROLE", "Your role cannot approve the pending review step", 403)
-    keys = {person_key(db, actor.identity_id), person_key(db, authority_id)}
+    keys = {key_of(db, actor.identity_id), key_of(db, authority_id)}
     require_swap_independence(db, workspace, keys)
     involved = contributors(db, workspace)
     # A permission covers the person holding it, never someone who delegated their review to them.
-    require(authority_id == actor.identity_id or person_key(db, authority_id) not in involved, "SELF_APPROVAL",
+    require(authority_id == actor.identity_id or key_of(db, authority_id) not in involved, "SELF_APPROVAL",
             "A delegated review cannot approve the delegating reviewer's own rota", 403)
     permission = independence.ensure(db, actor, "rota.approve", not keys & involved,
                                      "Every contributor and swap party is excluded from independent review", value.reason, workspace.id)
@@ -633,7 +634,6 @@ def require_complete(db, workspace):
     require(progress(db, workspace, stale_inputs=False)["complete"], "REVIEW_INCOMPLETE", "Every configured review step must be completed", 409)
 
 
-
 def next_review_audience(db, workspace):
     """Return identities that can take the current review seat.
 
@@ -653,7 +653,6 @@ def next_review_audience(db, workspace):
     if not candidates:
         return set()
     department = db.get(m.Department, workspace.department_id)
-    from apps.api.errors import Problem
     try:
         if workspace.review_snapshot:
             assert_route_current(db, workspace)
@@ -704,10 +703,8 @@ def next_review_audience(db, workspace):
     return audience
 
 
-
 def decision_access(db, actor, workspace, progress, *, context=None):
     """Read the same current route, seats, independence and delegation facts enforced by approve_step."""
-    from apps.api.errors import Problem
     result = {'can_decide': False, 'can_decide_as_self': False, 'decision_role': None,
               'delegation_ids': [], 'decision_delegations': [], 'decision_reason': None}
     if workspace.status != 'submitted' or workspace.archived_at is not None:
@@ -732,10 +729,7 @@ def decision_access(db, actor, workspace, progress, *, context=None):
         result['decision_role'] = pending['role']
         own = pending['role'] in actor.roles or pending.get('escalated') and pending.get('escalation_role') in actor.roles
         can_review_own = can_review(db, actor, workspace, context=context)
-        identity_keys = (context or {}).get('identity_keys', {})
-        actor_key = identity_keys.get(actor.identity_id)
-        if actor_key is None:
-            actor_key = person_key(db, actor.identity_id)
+        actor_key = key_of(db, actor.identity_id, context)
         own = own and can_review_own and actor_key not in used
         delegations = []
         if workspace.review_snapshot and actor.roles & REVIEW_ROLES:
@@ -748,14 +742,7 @@ def decision_access(db, actor, workspace, progress, *, context=None):
             for row in rows:
                 try:
                     validate_delegation(db, workspace, pending, row.id, actor.identity_id, now=now)
-                    identity_keys = (context or {}).get('identity_keys', {})
-                    actor_key = identity_keys.get(actor.identity_id)
-                    if actor_key is None:
-                        actor_key = person_key(db, actor.identity_id)
-                    delegator_key = identity_keys.get(row.delegator_id)
-                    if delegator_key is None:
-                        delegator_key = person_key(db, row.delegator_id)
-                    keys = {actor_key, delegator_key}
+                    keys = {key_of(db, actor.identity_id, context), key_of(db, row.delegator_id, context)}
                     if not keys & used and can_review(db, actor, workspace, authority_id=row.delegator_id, context=context):
                         delegations.append({'id': row.id, 'expires_at': aware(row.expires_at).isoformat()})
                 except Problem:

@@ -633,16 +633,21 @@ def deliver_notifications(db, event, *, roles=None, identities=None, cover_duty=
     wishes = publication_wishes(db, publication) if publication and publication.current and remaining else {}
     labels = publication_labels(db, publication) if publication and remaining else None
     review_workspace = _get(db, m.Workspace, event.payload.get("workspace_id")) if event.kind == "review" else None
+    if identities is None and remaining:
+        identities = {identity.id: identity for identity in db.scalars(
+            select(m.Identity).where(m.Identity.id.in_(remaining), m.Identity.disabled.is_(False)))}
+    notices = []
     for identity_id in remaining:
-        identity = identities.get(identity_id) if identities is not None else db.get(m.Identity, identity_id)
+        identity = identities.get(identity_id)
         label = None
         if labels:
             swap_people, named, neutral = labels
             label = named if may_name_swap(roles.get(identity_id, ()), identity.person_id if identity else None, swap_people) else neutral
         title, message = describe(db, event, publication, identity, wishes=wishes, rota_label=label, cover_duty=cover_duty,
                                   review_workspace=review_workspace)
-        db.add(m.Notification(outbox_id=event.id, identity_id=identity_id, title=title, message=message,
+        notices.append(m.Notification(outbox_id=event.id, identity_id=identity_id, title=title, message=message,
             **({"source_kind": "department_content", "source_id": content.id} if content is not None else {})))
+    db.add_all(notices)
     db.flush()
 
 

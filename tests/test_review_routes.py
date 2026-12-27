@@ -1,6 +1,7 @@
 from .clock_support import freeze_clock
 from datetime import UTC, datetime, timedelta
 import copy
+from types import SimpleNamespace
 import uuid
 import pytest
 from sqlalchemy import event, select, text
@@ -495,6 +496,20 @@ def test_restore_of_standalone_submitted_rota_opens_one_notice(h):
 
 
 @pytest.mark.parametrize("action", ["returned", "reopened", "archived", "approved"])
+
+def test_legacy_review_notice_without_decision_count_is_reused(h):
+    w = submitted(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        event = db.scalar(select(m.Outbox).where(m.Outbox.event_key.like(f"review:{w['id']}:%")))
+        event.payload = {key: value for key, value in event.payload.items() if key != "decision_count"}
+        workspace = db.get(m.Workspace, w["id"])
+        from apps.api.services.published_changes import on_reviewed
+        on_reviewed(db, SimpleNamespace(department_id=h.seed["department_id"], identity_id=h.seed["identities"]["coordinator"]),
+                    workspace, "Legacy notice compatibility")
+        rows = list(db.scalars(select(m.Outbox).where(m.Outbox.event_key.like(f"review:{w['id']}:%"))))
+        assert len(rows) == 1
+
+
 def test_review_notice_is_settled_by_every_review_end(h, action):
     w = submitted(h)
     with transaction(h.app.state.engine, write=True) as db:

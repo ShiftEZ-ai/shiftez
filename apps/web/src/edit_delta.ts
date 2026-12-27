@@ -244,33 +244,35 @@ function observations(f:Row):Row[]{
 }
 const relatedSessions=(o:Row):string[]=>[...(Array.isArray(o.detail?.affected_shift_ids)?o.detail.affected_shift_ids:[]),...(o.shift_id?[o.shift_id]:[])].map(String);
 
-/** Two edits of one rota named in a row, as one; null when the second does not follow the first, or they name too many. */
+/** When the check a rota shows was made: the name an edit gives the checks it leads from and to (LiveEdit). */
+const checkOf=(w:{validation?:unknown}):string=>String((w.validation as Row|null|undefined)?.evaluated_at||'');
+/** Two edits of one rota named in a row, as one; null when the second does not follow the first, a check ended between
+ *  them, or they name too many. */
 export function joinedEdit(first:LiveEdit|null|undefined,then:LiveEdit|null|undefined):LiveEdit|null{
-  if(!first||!then||first.revision!==then.base_revision)return null;
+  if(!first||!then||first.revision!==then.base_revision||first.check!==then.base_check)return null;
   const shift_ids=[...new Set([...first.shift_ids,...then.shift_ids])];
-  return shift_ids.length>LIVE_EDIT_SESSIONS?null:{base_revision:first.base_revision,revision:then.revision,shift_ids};
+  return shift_ids.length>LIVE_EDIT_SESSIONS?null:{...then,base_revision:first.base_revision,base_check:first.base_check,shift_ids};
 }
 /** What to ask for once an edit is named on a week held (`parts?part=edit`): its sessions, and those the week shows as
- *  overlapping one of them, which may no longer. Null: this week is not the one the edit was made on, so it is read whole. */
+ *  overlapping one of them, which may no longer. Null: the edit was made on another week than this, or a check ended since it
+ *  was read, which changed more than the edit names. It is read whole. */
 export function editedSessions(held:WorkspaceData|undefined,edit:LiveEdit|null|undefined):string[]|null{
   if(!held?.partial||!edit||held.workspace.status!=='draft'||held.workspace.base_publication_id
-    ||Number(held.workspace.revision)!==edit.base_revision)return null;
+    ||Number(held.workspace.revision)!==edit.base_revision||checkOf(held.workspace)!==edit.base_check)return null;
   const named=new Set(edit.shift_ids);
   for(const s of held.shifts as unknown as Row[])if((s.double_booking_conflicts as Row[]|undefined)?.some(c=>named.has(String(c.other_shift_id))))named.add(String(s.id));
   return named.size>2*LIVE_EDIT_SESSIONS?null:[...named];
 }
 /** The week held with the answer to `editedSessions` put in: the sessions, cover and findings it speaks for are replaced
  *  whole, the rota's outline is the answer's, and the rest stays. It is then what readWindow would read. Null when the
- *  answer is of another revision or other scheduling inputs than the week, or a check has ended since the week was read:
- *  what stays would be of an older check than the outline says. That is read whole. */
+ *  answer is of another revision or other scheduling inputs, or a check has ended since the edit: what stays would be of
+ *  an older check than the outline says. That is read whole. */
 export function applyEditedPart(held:WorkspaceData,edit:LiveEdit,page:WorkspacePartPage):WorkspaceData|null{
   const d=page.detail as unknown as WorkspaceData|null|undefined;
   if(page.part!=='edit'||!d||!page.shift_ids||!page.findings||page.has_more||page.revision!==edit.revision
-    ||Number(d.workspace.revision)!==edit.revision||d.workspace.status!=='draft'
+    ||Number(d.workspace.revision)!==edit.revision||d.workspace.status!=='draft'||checkOf(d.workspace)!==edit.check
     ||d.current_input_revision!==held.current_input_revision||d.current_availability_revision!==held.current_availability_revision)return null;
   const named=new Set(page.shift_ids),old=held.workspace.validation,now=d.workspace.validation;
-  // An edit keeps the last whole check and its fingerprint (planning.py defer_complete_check).
-  if(now?now.scope!=='command_changes'||(now.fingerprint||'')!==(old?.fingerprint||''):old)return null;
   const byId=new Map(held.shifts.filter(s=>!named.has(String(s.id))).map(s=>[String(s.id),s]));
   for(const s of page.items)byId.set(String(s.id),s as unknown as ScheduleSession);
   const touched=(f:Row)=>observations(f).some(o=>{const related=relatedSessions(o);return !related.length||related.some(id=>named.has(id));});

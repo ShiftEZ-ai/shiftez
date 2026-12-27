@@ -195,7 +195,8 @@ def test_another_persons_edit_reaches_the_watcher_from_its_pulse(browser, live_s
             arg=[pulses, w['id'], request.headers['idempotency-key']], timeout=15000).json_value()
         if seated:
             assert change == {'scope': 'workspace', 'id': w['id'], 'command': request.headers['idempotency-key'],
-                              'edit': {'base_revision': base, 'revision': base + 1, 'shift_ids': [shift_id]}}
+                              'edit': {'base_revision': base, 'revision': base + 1, 'shift_ids': [shift_id],
+                                       **{key: saved.value.json()['delta'][key] for key in ('base_check', 'check')}}}
             assigned, = next(row['participants'] for row in saved.value.json()['delta']['shifts'] if row['id'] == shift_id)
             assert assigned['person_id'] == person
             expect(chips).to_have_count(1)

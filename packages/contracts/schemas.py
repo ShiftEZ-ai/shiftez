@@ -336,9 +336,12 @@ class JobErrorDetail(Schema):
 
 
 class LiveEdit(Schema):
-    """Which sessions of a rota one edit, or edits in a row, changed: their rows, cover or findings. It says nothing of them."""
+    """Which sessions of a rota one edit, or edits in a row, changed: their rows, cover or findings. It says nothing of them.
+    They are what changed from the check stored before it to the one stored with it, each named by its `evaluated_at`."""
     base_revision: int = Field(ge=0)
     revision: int = Field(ge=1)
+    base_check: str
+    check: str
     shift_ids: list[ID] = Field(min_length=1, max_length=LIVE_EDIT_SESSIONS)
 
 
@@ -527,6 +530,9 @@ class DraftEditDelta(Schema):
     current_availability_revision: int | None = Field(default=None, ge=0)
     # A pending edit's queued check, returned to the coordinator who saved it to follow. Never proof that it passed.
     validation_job_id: ID | None = None
+    # When the checks this patch leads from and to were made ('' for none): LiveEdit.
+    base_check: str | None = None
+    check: str | None = None
 
 
 class TimeResolveOption(Schema):

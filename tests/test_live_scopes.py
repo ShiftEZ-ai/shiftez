@@ -91,7 +91,7 @@ def _workspace_edit_result(*, base=4, revision=5, stale=False, partial=False):
              'assignments': [], 'removed_assignment_ids': [],
              'findings': {'shift_ids': [shift_id], 'person_ids': [], 'items': []},
              'coverage': {'shift_ids': [shift_id], 'person_ids': [], 'items': []},
-             'summary_counts': {}, 'current_fingerprint': 'f' * 64}
+             'summary_counts': {}, 'current_fingerprint': 'f' * 64, 'base_check': 'old', 'check': 'new'}
     if partial:
         delta.pop('coverage')
     return workspace_id, {'workspace': {'id': workspace_id, 'revision': revision, 'content_revision': revision + 1},
@@ -486,7 +486,8 @@ def test_command_emission_and_pulse_compatibility(h, history, monkeypatch, reque
     [key] = [change['command'] for _, change in emitted if change['scope'] == 'workspace']
     assert isinstance(key, str) and len(key) >= 16
     [session] = h.detail(workspace)['shifts']
-    edit = {'edit': {'base_revision': workspace['revision'], 'revision': seated['workspace']['revision'], 'shift_ids': [session['id']]}}
+    checks = {key: seated['delta'][key] for key in ('base_check', 'check')}
+    edit = {'edit': {'base_revision': workspace['revision'], 'revision': seated['workspace']['revision'], **checks, 'shift_ids': [session['id']]}}
     named = {'scope': 'workspace', 'id': workspace['id'], **edit, 'command': key, 'writer_id': writer}
     bare = {**named, 'shared': True}
     # At the command: the rota and its changed sessions by ID, and no change of this save carries anything else.

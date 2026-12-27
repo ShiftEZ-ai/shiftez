@@ -189,7 +189,7 @@ def _workspace_edit_fields(result):
         return {}
     # Only the saving coordinator's reply names the queued check in its patch; subscribers read its outcome from the
     # rota. The job itself keeps its usual authorised reads.
-    return {'delta': delta.model_dump(mode='json', exclude={'validation_job_id'}),
+    return {'delta': delta.model_dump(mode='json', exclude={'validation_job_id', 'base_check', 'check'}),
             'workspace': {key: value for key, value in workspace.items()
                           if key not in ('undo_edit', 'undo_change_id', 'created_by', 'last_edited_by', 'archived_by',
                                          'owner_identity_id')},
@@ -207,25 +207,27 @@ def _edited_sessions(result):
     ids = {row.get('id') for row in delta.get('shifts') or ()} | set(delta.get('removed_shift_ids') or ())
     ids |= {row.get('shift_id') for row in delta.get('assignments') or ()}
     ids.update(*(delta[key].get('shift_ids') or () for key in ('findings', 'coverage')))
-    return _live_edit(delta.get('base_revision'), delta['revision'], ids)
+    return _live_edit(delta, delta, ids)
 
 
-def _live_edit(base_revision, revision, ids):
+def _live_edit(first, last, ids):
+    """`ids` are what changed from the revision and check before `first` to those of `last`."""
     if len(ids) > LIVE_EDIT_SESSIONS or None in ids:
         return None
     try:
-        return LiveEdit(base_revision=base_revision, revision=revision, shift_ids=sorted(ids)).model_dump(mode='json')
+        return LiveEdit(base_revision=first.get('base_revision'), revision=last.get('revision'), base_check=first.get('base_check'),
+                        check=last.get('check'), shift_ids=sorted(ids)).model_dump(mode='json')
     except ValidationError:
         return None
 
 
 def _joined(earlier, change):
     """The later of two changes of one record. Two edits in a row are named as one; otherwise the later names its own
-    base, which a page that missed the earlier one does not hold."""
+    base, which a page that missed the earlier one does not hold. A check that ended between them changed more than they name."""
     first, then = (earlier or {}).get('edit'), change.get('edit')
-    if not first or not then or first['revision'] != then['base_revision']:
+    if not first or not then or (first['revision'], first['check']) != (then['base_revision'], then['base_check']):
         return change
-    edit = _live_edit(first['base_revision'], then['revision'], {*first['shift_ids'], *then['shift_ids']})
+    edit = _live_edit(first, then, {*first['shift_ids'], *then['shift_ids']})
     return {**{key: value for key, value in change.items() if key != 'edit'}, **({'edit': edit} if edit else {})}
 
 

@@ -2094,6 +2094,8 @@ export type DraftEditDelta = {
   "current_input_revision"?: number | null;
   "current_availability_revision"?: number | null;
   "validation_job_id"?: string | null;
+  "base_check"?: string | null;
+  "check"?: string | null;
 };
 
 export type DraftEditFindings = {
@@ -3803,6 +3805,8 @@ export type LiveChange = {
 export type LiveEdit = {
   "base_revision": number;
   "revision": number;
+  "base_check": string;
+  "check": string;
   "shift_ids": Array<string>;
 };
 

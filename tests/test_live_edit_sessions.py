@@ -71,7 +71,7 @@ def test_a_message_older_than_a_change_of_access_says_no_more(h):
     identity(h, 'second', ['coordinator'])
     rota = h.shift(h.workspace('Synthetic plan'))['workspace']
     small = f"/api/workspaces/{rota['id']}/parts?part=edit&{WEEK}&shift_id={h.detail(rota)['shifts'][0]['id']}"
-    change = {'scope': 'workspace', 'id': rota['id'], 'edit': {'base_revision': 1, 'revision': 2, 'shift_ids': [str(uuid4())]}}
+    change = {'scope': 'workspace', 'id': rota['id'], 'edit': {'base_revision': 1, 'revision': 2, 'base_check': 'old', 'check': 'new', 'shift_ids': [str(uuid4())]}}
     other = {'scope': 'inbox', 'id': None}
 
     def heard():
@@ -91,7 +91,7 @@ def test_a_stream_that_goes_on_from_before_a_change_of_access_names_no_sessions(
     """The page's position is from before, and the edit it is told of too: what it may read counts now."""
     identity(h, 'second', ['coordinator'])
     rota, job = h.workspace('Synthetic plan'), _job(h, h.workspace('Another plan'))  # a planner's stream goes on where it follows a check
-    edit = {'base_revision': 1, 'revision': 2, 'shift_ids': [str(uuid4())]}
+    edit = {'base_revision': 1, 'revision': 2, 'base_check': 'old', 'check': 'new', 'shift_ids': [str(uuid4())]}
     bare = {'scope': 'workspace', 'id': rota['id']}
 
     async def scenario(streams):
@@ -114,7 +114,7 @@ def test_a_planner_of_another_department_reads_and_hears_nothing_of_an_edit(h):
     path = f"/api/workspaces/{rota['id']}"
     for asked in (f'{path}/parts?part=edit&{WEEK}&shift_id={session}', f'{path}?view=compact'):
         assert h.client('elsewhere').get(asked).status_code == 404, asked
-    change = {'scope': 'workspace', 'id': rota['id'], 'edit': {'base_revision': 1, 'revision': 2, 'shift_ids': [session]}}
+    change = {'scope': 'workspace', 'id': rota['id'], 'edit': {'base_revision': 1, 'revision': 2, 'base_check': 'old', 'check': 'new', 'shift_ids': [session]}}
     with transaction(h.app.state.engine) as db:
         actor = authenticate(db, h.client('elsewhere').cookies.get('rota_session'), settings=h.settings)
         assert workspace_access.readable_changes(db, actor, [change], live.ROTA_FIELDS) == [{'scope': 'workspace', 'id': rota['id']}]
@@ -150,11 +150,12 @@ def named(count, base=4, revision=5):
 def test_an_edit_names_its_sessions_up_to_the_limit():
     rota, result, change = named(s.LIVE_EDIT_SESSIONS)
     ids = {row['id'] for row in result['delta']['shifts']} | {*result['delta']['findings']['shift_ids']}
-    assert change == {'scope': 'workspace', 'id': rota, 'edit': {'base_revision': 4, 'revision': 5, 'shift_ids': sorted(ids)}}
+    assert change == {'scope': 'workspace', 'id': rota, 'edit': {'base_revision': 4, 'revision': 5, 'base_check': 'old', 'check': 'new', 'shift_ids': sorted(ids)}}
     assert named(s.LIVE_EDIT_SESSIONS + 1)[2].keys() == {'scope', 'id'}
 
 
-@pytest.mark.parametrize('unknown', [{'findings': None}, {'coverage': None}, {'stale': True}, {'removed_assignment_ids': ['gone']}, {'revision': 6}])
+@pytest.mark.parametrize('unknown', [{'findings': None}, {'coverage': None}, {'stale': True}, {'removed_assignment_ids': ['gone']}, {'revision': 6},
+                                     {'base_check': None}, {'check': None}])
 def test_an_edit_whose_effects_are_not_all_known_names_no_sessions(unknown):
     """The page then reads its days as a whole."""
     rota, result, _ = named(2)
@@ -181,8 +182,9 @@ def test_the_longest_message_that_names_sessions_fits_a_notice():
 def test_edits_in_a_row_are_named_as_one(history):  # noqa: F811
     first, second, third = (str(uuid4()) for _ in range(3))
 
-    def edit(base, *ids):
-        return {'scope': 'workspace', 'id': 'rota', 'shared': True, 'edit': {'base_revision': base, 'revision': base + 1, 'shift_ids': sorted(ids)}}
+    def edit(base, *ids, **checks):
+        return {'scope': 'workspace', 'id': 'rota', 'shared': True, 'edit': {'base_revision': base, 'revision': base + 1, 'base_check': f'check {base}',
+                                                                             'check': f'check {base + 1}', 'shift_ids': sorted(ids), **checks}}
 
     def heard(*changes):
         seen = history.version('department')
@@ -192,7 +194,9 @@ def test_edits_in_a_row_are_named_as_one(history):  # noqa: F811
         return change.get('edit')
     writers = [{'command': f'synthetic-key-0000{n}', 'writer_id': f'writer-{n}'} for n in (1, 2)]
     assert heard({**edit(4, first, second), **writers[0]}, {**edit(5, second, third), **writers[1]}) == {
-        'base_revision': 4, 'revision': 6, 'shift_ids': sorted([first, second, third])}
+        'base_revision': 4, 'revision': 6, 'base_check': 'check 4', 'check': 'check 6', 'shift_ids': sorted([first, second, third])}
+    after_a_check = edit(5, second, base_check='a check that ended between them')
+    assert heard(edit(4, first), after_a_check) == after_a_check['edit']  # it changed more than the two name
     assert heard(edit(4, first), edit(6, second)) == edit(6, second)['edit']  # one was missed: it does not say so of itself
     assert heard(edit(4, first), {'scope': 'workspace', 'id': 'rota'}) is None
     many = [str(uuid4()) for _ in range(s.LIVE_EDIT_SESSIONS)]
@@ -225,9 +229,8 @@ class Week:
                 if any(conflict['other_shift_id'] in ids for conflict in row.get('double_booking_conflicts', ()))}
         assert self.held['workspace']['revision'] == edit['base_revision']
         page = self.h.get('second', f'{self.path}/parts?part=edit&{WEEK}' + ''.join(f'&shift_id={ident}' for ident in sorted(ids)))
-        before, now = (part['workspace']['validation'] or {} for part in (self.held, page['detail']))
-        # What the page asks before it puts the answer in (edit_delta.ts applyEditedPart): the week rests on the same whole check.
-        assert now.get('scope') == 'command_changes' and (now.get('fingerprint') or '') == (before.get('fingerprint') or '')
+        # What the page asks for before it puts the answer in (edit_delta.ts): both rest on the checks the edit names.
+        assert [(part['workspace']['validation'] or {}).get('evaluated_at') or '' for part in (self.held, page['detail'])] == [edit['base_check'], edit['check']]
         spoken = {*page['shift_ids']}
         assert spoken >= ids and page['revision'] == edit['revision']
         self.held = {
@@ -268,9 +271,10 @@ def editing(h, monkeypatch, rota):
 
 
 @EVERY_DATABASE
-@pytest.mark.parametrize('leave', ['none', 'type', 'details'])
-def test_a_week_with_only_the_named_sessions_read_again_is_a_fresh_week(h, monkeypatch, leave):
-    """Somebody is added, moved beside another duty, taken away, and it is undone: each time as the page would do it."""
+@pytest.mark.parametrize('leave, worker', [('none', False), ('type', False), ('details', False), ('type', True)])
+def test_a_week_with_only_the_named_sessions_read_again_is_a_fresh_week(h, monkeypatch, leave, worker):
+    """Somebody is added, moved beside another duty, taken away, and it is undone: each time as the page would do it. While a
+    worker runs, a change of people alone leaves the check to it."""
     identity(h, 'second', ['auditor'])
     first, second, _ = h.seed['people']
     h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, severity='advisory')
@@ -281,10 +285,14 @@ def test_a_week_with_only_the_named_sessions_read_again_is_a_fresh_week(h, monke
     rota = h.workspace('Synthetic plan')
     for day, people in ((5, [first]), (6, []), (7, [first]), (8, [])):
         rota = h.shift(rota, f'2026-10-0{day}T08:00:00+02:00', f'2026-10-0{day}T12:00:00+02:00', people=people)['workspace']
+    if worker:
+        with transaction(h.app.state.engine, write=True) as db:
+            db.add(m.WorkerHeartbeat(worker_id='synthetic-worker', started_at=m.now(), last_seen_at=m.now()))
     week, edits = editing(h, monkeypatch, rota)
     by_day = lambda day: next(row for row in week.held['sessions'].values() if row['start'].startswith(f'2026-10-0{day}'))
     page = edits('added', *update(rota['id'], by_day(6), participants=seats(by_day(6), [first])))
     assert len(page['items']) < len(week.held['sessions']), 'every session was read again: this test would prove nothing'
+    assert (page['detail']['workspace']['validation'].get('scope') == 'command_changes') == worker
     beside = {'start': '2026-10-05T14:00:00+02:00', 'end': '2026-10-05T18:00:00+02:00'}
     edits('moved', *update(rota['id'], by_day(6), **beside, participants=[{'person_id': first, **beside}]))
     edits('undone', 'workspace.undo', {'reason': 'Synthetic'}, rota['id'])

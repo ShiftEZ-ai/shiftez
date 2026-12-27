@@ -26112,7 +26112,7 @@
       },
       "LiveEdit": {
         "additionalProperties": false,
-        "description": "Which sessions of a rota one edit, or edits in a row, changed: their rows, cover or findings. It says nothing of them.",
+        "description": "Which sessions of a rota one edit, or edits in a row, changed: their rows, cover or findings. It says nothing of them.\nThey are what changed from the check stored before it to the one stored with it, each named by its `evaluated_at`.",
         "properties": {
           "base_revision": {
             "minimum": 0,
@@ -26123,6 +26123,14 @@
             "minimum": 1,
             "title": "Revision",
             "type": "integer"
+          },
+          "base_check": {
+            "title": "Base Check",
+            "type": "string"
+          },
+          "check": {
+            "title": "Check",
+            "type": "string"
           },
           "shift_ids": {
             "items": {
@@ -26138,6 +26146,8 @@
         "required": [
           "base_revision",
           "revision",
+          "base_check",
+          "check",
           "shift_ids"
         ],
         "title": "LiveEdit",
@@ -28059,6 +28069,30 @@
         ],
         "default": null,
         "title": "Validation Job Id"
+      },
+      "base_check": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Base Check"
+      },
+      "check": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Check"
       }
     },
     "required": [
@@ -59979,6 +60013,30 @@
             ],
             "default": null,
             "title": "Validation Job Id"
+          },
+          "base_check": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Base Check"
+          },
+          "check": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Check"
           }
         },
         "required": [

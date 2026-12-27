@@ -11,9 +11,42 @@ from apps.api.settings import Settings
 
 from .test_browser import config_section, add_filter, browser, live_server, sign_in, navigate, expect_loaded, toolbar, condition, close_popover, sort_direction, holding, wait_held, wait_until, pause_clock  # noqa: F401
 from .test_browser import reads_settled, whole_list
+from .unit_seed import SqliteScenarioPool
 
 pytestmark = pytest.mark.browser
 DESKTOP, PHONE = {'width': 1440, 'height': 1000}, {'width': 390, 'height': 844}
+
+
+def _preauth_roles(harness):
+    """Create reusable synthetic browser sessions in the immutable scenario template."""
+    for role in ('admin', 'approver', 'auditor', 'coordinator', 'credentialer', 'staff'):
+        harness.client(role)
+
+
+@pytest.fixture(scope='module')
+def _bulk_changes_sqlite_pool(tmp_path_factory, database_template):
+    """Build the migrated synthetic seed once for this slow browser cluster."""
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(tmp_path_factory.mktemp('bulk-changes'), template_path, seed, base_setup=_preauth_roles)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(_bulk_changes_sqlite_pool):
+    """Restore a pristine seeded harness for each browser case."""
+    harness = _bulk_changes_sqlite_pool.prepare_test()
+
+    def cached_scenario(build, *args, **kw):
+        if not harness._pristine:
+            return build(harness, *args, **kw)
+        key = (build, args, tuple(sorted(kw.items())))
+        return _bulk_changes_sqlite_pool.restore(key, lambda template: build(template, *args, **kw))
+
+    harness.cached_scenario = cached_scenario
+    return harness
 
 
 def watch_people_renders(page):

@@ -14,6 +14,10 @@ export interface PublishedVersionRow {
   supersedes_id?: string | null;
 }
 
+export function publishedVersionState(p: {current?: unknown; archived?: unknown}): 'archived' | 'published' | 'superseded' {
+  return p.archived ? 'archived' : p.current ? 'published' : 'superseded';
+}
+
 export interface PublishedVersionsContext {
   /** Department today (YYYY-MM-DD), e.g. from departmentToday(). */
   today: string;

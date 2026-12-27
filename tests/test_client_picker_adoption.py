@@ -923,3 +923,34 @@ console.log(JSON.stringify(out));
 """)
     assert result == {'pointer': [False, False, True], 'told': True, 'touch': [False, False, True],
                       'key': [False, True, False], 'chosen': [True, False, False], 'picked': ['b']}
+
+
+def test_a_filters_value_list_stays_open_when_its_tick_redraws_the_builder(client_modules):
+    """The new Schedule's filter is applied as it is ticked, and the redraw makes the settings, builder included, anew. The
+    list went with the old builder, so each further value needed it opened again. A builder that is named (`keep`) hands
+    the open list to the same line of the next one, past a line still without a value, with the keyboard in it."""
+    result = run_node(client_modules, r"""
+const {conditionBuilder} = await import(new URL('./conditions.js', MODULES).href);
+FakeElement.prototype.prepend = function (...added) { this.replaceChildren(...added, ...this.childNodes); };
+Object.defineProperty(FakeSelectElement.prototype, 'options', {configurable: true, get() { return this.querySelectorAll('option'); }});
+const fields = [{key: 'duty', label: 'Duty type', choices: ['a', 'b', 'c'].map(value => ({value, label: value.toUpperCase()}))}];
+const settle = () => new Promise(done => setTimeout(done, 20));
+const run = async keep => {
+  const start = {match: 'all', conditions: [{field: 'duty', op: 'any', values: []}, {field: 'duty', op: 'none', values: ['c']}]};
+  const page = dom.el('div', {}); document.body.replaceChildren(page);
+  const first = conditionBuilder(fields, start, {startEmpty: true, keep}); page.append(first.root); await settle();
+  first.root.querySelectorAll('.pick-button')[1].click();
+  const list = document.querySelector('.picker'), option = name => [...list.querySelectorAll('[role=option]')].find(x => x.textContent.includes(name));
+  option('A').click();
+  // What the page does with the change: it draws a new builder from what the old one reads, and puts it in place.
+  const next = conditionBuilder(fields, first.read(), {startEmpty: true, keep}); page.replaceChildren(next.root);
+  dom.closeOrphanPopover(); await settle();
+  const open = list.isConnected, inNext = next.root.contains(list), focused = list.contains(document.activeElement);
+  if (open) option('B').click();
+  return {open, inNext, focused, read: next.read()};
+};
+console.log(JSON.stringify({named: await run('page-filter'), unnamed: await run(undefined)}));
+""".replace('MODULES', json.dumps(client_modules.as_uri() + '/')))
+    line = lambda *values: {'match': 'all', 'conditions': [{'field': 'duty', 'op': 'none', 'values': list(values)}]}
+    assert result['named'] == {'open': True, 'inNext': True, 'focused': True, 'read': line('c', 'a', 'b')}
+    assert result['unnamed'] == {'open': False, 'inNext': False, 'focused': False, 'read': line('c', 'a')}

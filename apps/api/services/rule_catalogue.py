@@ -1490,6 +1490,7 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
         diff = waiting and _diff(rule and rule["definition"]["rule"], waiting["definition"]["rule"])
         if waiting and rule and rule['definition'].get('balance_between_people', True) != waiting['definition'].get('balance_between_people', True):
             diff['balance_between_people'] = waiting['definition'].get('balance_between_people', True)
+        validity = {line['id']: line_validity(rule, line, day) for line in lines} if rule else {}
         entries.append({**entry, "rule": rule,
                         **({'applied_strengths': strengths.get(rule['id'], {}) if rule else {}}
                            if strengths is not None else {}),
@@ -1505,14 +1506,18 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
                                                                          'inherited': found['inherited'],
                                                                          'line_replaces': found['line_replaces']},
                         "line_specificity": {line['id']: tier(line) for line in tagged[rule['id']]['definition']['rule']['lines']} if rule else {},
-                        "line_validity": {line['id']: line_validity(rule, line, day) for line in lines} if rule else {},
+                        "line_validity": validity,
                         "reach": {line["id"]: len(reach.get(line["id"], ())) for line in lines},
                         # The rule's reach: each person once, however many of its lines hold for them.
                         "people": len(set().union(*(reach.get(line["id"], ()) for line in lines))),
                         "line_overlaps": overlaps, "overlaps": _gives_way(overlaps),
                         'line_replaces': _line_replaces(tagged[rule['id']], would) if rule else {},
                         # Blank inherits: the numbers each line takes from a broader line (shown, never hidden).
-                        "inherited": inherited(tagged[rule["id"]], would) if rule else {}})
+                        "inherited": inherited(tagged[rule["id"]], would) if rule else {},
+                        "warnings": (_pool_shortfall_warnings(
+                            entry, rule["definition"]["rule"], lines, would,
+                            active_only=lambda line: validity[line['id']]['effective'] == 'active')
+                            if rule and rule["definition"]["rule"].get("on", True) else [])})
         if entry['id'] == 'fair_share':
             from packages.domain.rule_lines import read_quality_for
             entries[-1]['findings'] = read_quality_for(data).get('_fair_share_goal_findings', [])
@@ -1534,6 +1539,9 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
                 rule = entry["rule"]["definition"]["rule"]
                 visible = [line for line in rule["lines"] if include_hidden or not line.get("ends_on") or line["ends_on"] > str(day)]
                 entry["hidden_lines"] = len(rule["lines"]) - len(visible)
+                if not include_hidden and entry.get("warnings"):
+                    visible_ids = {line["id"] for line in visible}
+                    entry["warnings"] = [w for w in entry["warnings"] if w.get("line_id") in visible_ids]
                 entry["rule"] = {**entry["rule"], "definition": {**entry["rule"]["definition"], "rule": {
                     **rule, "lines": [{**line, **workload_fields(rule, line)} for line in visible]}}}
             # A proposal's lines read as the editor's do: the measure and period its settings stand for.
@@ -1659,7 +1667,7 @@ def _catalogue_stamp(db, actor):
     # SQLAlchemy returns aggregate rows as Row objects; convert the workspace
     # row to primitives before using the stamp in the canonical digest.
     # The issue number instead of a next one: other branches count on. Who takes a number is told anew (#4577).
-    return ('rules-in-force-v16-4585-4587-4647-4772-4887', department.revision, department.catalogue_revision, organisation.revision,
+    return ('rules-in-force-v16-4585-4587-4647-4772-4887-5474', department.revision, department.catalogue_revision, organisation.revision,
             organisation.input_revision, organisation.availability_revision, tuple(workspaces), tuple(policies),
             tuple(acknowledgements), tuple(facts))
 
@@ -2183,6 +2191,28 @@ def _split_order_warnings(db, actor, data, row, lines, would, a, b):
     return found
 
 
+def _pool_shortfall_warnings(entry, rule, lines, would, *, active_only=None):
+    from packages.contracts.rule_catalogue import slot_for_number, staffing_pool_message
+    found = []
+    for n, line in enumerate(lines):
+        if active_only is not None and not active_only(line):
+            continue
+        minimum = line['numbers'].get('min') or {}
+        if minimum.get('value') is None or minimum.get('level') == 'off':
+            continue
+        slot = slot_for_number(entry, 'min', rule, line, line['numbers'])
+        if slot['kind'] not in {'minimum_cover', 'team_lead_requirement', 'handover_overlap'}:
+            continue
+        # Union over the line's effective dates is a cheap, conservative upper bound.
+        pool = len(would.get(line['id'], ()))
+        required = 2 if slot['kind'] == 'handover_overlap' else minimum['value']
+        if required > pool:
+            found.append({'kind': 'pool_shortfall', 'line': n, 'line_id': line['id'],
+                          'required': required, 'eligible_people': pool,
+                          'message': staffing_pool_message(entry['name'], required, pool)})
+    return found
+
+
 def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_ends_on=None, stored=False,
            strength_context=None):
     from pydantic import ValidationError
@@ -2310,24 +2340,10 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
                      'ends_on': current.ends_on if current else None}
             copies = _display_copies(people_inputs, [draft])
             strengths = _strength_projection(db, actor, people_inputs, copies, start, end, people_bounds=(a, b))[draft['id']]
-        from packages.contracts.rule_catalogue import slot_for_number, staffing_pool_message
         if catalogue_id == 'handover_overlap':
             from packages.domain.handover import pool_issues
             issues.extend(pool_issues(lines, data.get('tags', {})))
-        for n, line in enumerate(lines):
-            minimum = line['numbers'].get('min') or {}
-            if minimum.get('value') is None or minimum.get('level') == 'off':
-                continue
-            slot = slot_for_number(entry, 'min', rule, line, line['numbers'])
-            if slot['kind'] not in {'minimum_cover', 'team_lead_requirement', 'handover_overlap'}:
-                continue
-            # Union over the line's effective dates is a cheap, conservative upper bound.
-            pool = len(would.get(line['id'], ()))
-            required = 2 if slot['kind'] == 'handover_overlap' else minimum['value']
-            if required > pool:
-                warnings.append({'kind': 'pool_shortfall', 'line': n, 'line_id': line['id'],
-                    'required': required, 'eligible_people': pool,
-                    'message': staffing_pool_message(entry['name'], required, pool)})
+        warnings.extend(_pool_shortfall_warnings(entry, rule, lines, would))
         if catalogue_id == 'companion_cover':
             warnings.extend(_companion_supervision_warnings(db, actor, data, row, lines, a, b))
         if catalogue_id == 'allocation_order':

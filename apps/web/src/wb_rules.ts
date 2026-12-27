@@ -59,7 +59,7 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
   // Links from Home, notices and old bookmarks name a ready view.
   const asked=query.get('status');if(asked==='waiting')store.open('waiting');else if(asked==='attention')store.open('attention');
   off();
-  let list:RuleList,state=placed(store.view,store.meta.id),shown:ShownRule[]=[],entry:Entry|null=null,lines:OpenLines|null=null,stamp='',strip:{refresh:()=>void}|null=null,sideBtn:HTMLButtonElement|null=null,groupsNow:RuleGroup[]=[],listener=()=>{},leftPage=()=>{};
+  let list:RuleList,state=placed(store.view,store.meta.id),shown:ShownRule[]=[],entry:Entry|null=null,lines:OpenLines|null=null,stamp='',strip:{refresh:()=>void}|null=null,sideBtn:HTMLButtonElement|null=null,groupsNow:RuleGroup[]=[],listener=()=>{},leftPage=()=>{},stopRule=()=>{};
   /** The rule named by the address or chosen here; empty: the first of the list (or, in a table or the findings, none). */
   if(o.parts[0])kept.rule=o.parts[0];else if(store.view.layout!=='ladder'||store.view.mode!=='rules')kept.rule='';
   const nav=el('nav',{class:'wr-nav','aria-label':'Rules'}),main=el('section',{class:'wr-main','aria-label':'Rule'}),side=el('aside',{class:'wr-side','aria-label':'Beside the rule'}),cols=el('div',{class:'wr-cols'}),root=el('div',{class:'wr'});
@@ -215,16 +215,17 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
   }
   function drawMain(typed=false){
     const v=store.view;
-    if(listed()){entry=null;lines=null;head=null;if(list.body.parentElement!==main){main.className='wr-main is-list';main.replaceChildren(list.captured?note('These are the rules as a rota captured them. They cannot be changed here.','info'):'',list.body,list.key);}return;}
-    if(v.layout==='week'&&!kept.rule){entry=null;lines=null;head=null;main.className='wr-main is-week';main.replaceChildren(weekMap(ctx,desk,shown));return;}
+    if(listed()){stopRule();stopRule=()=>{};entry=null;lines=null;head=null;if(list.body.parentElement!==main){main.className='wr-main is-list';main.replaceChildren(list.captured?note('These are the rules as a rota captured them. They cannot be changed here.','info'):'',list.body,list.key);}return;}
+    if(v.layout==='week'&&!kept.rule){stopRule();stopRule=()=>{};entry=null;lines=null;head=null;main.className='wr-main is-week';main.replaceChildren(weekMap(ctx,desk,shown));return;}
     const wanted=list.all.find(e=>e.id===kept.rule)||shown[0]?.e;
-    if(!wanted){entry=null;lines=null;main.className='wr-main';main.replaceChildren(el('div',{class:'wr-empty'},wbIcon(filtered()?'search':'list',20),el('p',{},filtered()?'No rule matches':total()?'Choose a rule from the list.':list.canEdit?'No rules in use. Add rule starts one, from its first line.':'No rules in use'),filtered()?button('Clear search and filter',()=>showAll(store),'secondary small'):''));return;}
+    if(!wanted){stopRule();stopRule=()=>{};entry=null;lines=null;main.className='wr-main';main.replaceChildren(el('div',{class:'wr-empty'},wbIcon(filtered()?'search':'list',20),el('p',{},filtered()?'No rule matches':total()?'Choose a rule from the list.':list.canEdit?'No rules in use. Add rule starts one, from its first line.':'No rules in use'),filtered()?button('Clear search and filter',()=>showAll(store),'secondary small'):''));return;}
     const match=canonical([...desk.matched(wanted)||['every line']]),same=typed&&match===matching;matching=match;
     if(entry?.id===wanted.id&&stamp===stampOf(wanted)){if(!same)lines?.refresh();return;}
+    stopRule();
     const top=kept.top['rule:'+wanted.id]||0;entry=wanted;stamp=stampOf(wanted);head=null;
     const host=el('div',{class:'wr-rule'});main.className='wr-main';main.replaceChildren(v.layout!=='ladder'?el('div',{class:'wr-back'},wbButton('chevron-left','All rules',leave,{words:true})):'',host);
     // The page's own guard and address hold for the open rule; the rest is today's rule page.
-    rulePage(ctx,host,list.data,wanted,{...o,setLeave:undefined,bench:parts,navigate:view=>{if(!bench.go(view))o.navigate(view);}},list.canEdit,async()=>{await ctx.refresh();});
+    stopRule=rulePage(ctx,host,list.data,wanted,{...o,setLeave:undefined,bench:parts,navigate:view=>{if(!bench.go(view))o.navigate(view);}},list.canEdit,async()=>{await ctx.refresh();});
     main.scrollTop=top;oneDiscard();
   }
   /** The open rule's heading: what it is on the left, what can be done on the right. */
@@ -290,7 +291,7 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
   off=listener;
   main.addEventListener('scroll',()=>{if(!main.isConnected||printing)return;if(entry)kept.top['rule:'+entry.id]=main.scrollTop;else if(listed())kept.places[ticked]={...kept.places[ticked],top:main.scrollTop};},{passive:true});
   nav.addEventListener('scroll',()=>{if(nav.isConnected)kept.top.nav=nav.scrollTop;},{passive:true});
-  watch?.abort();const mine=watch=new AbortController(),{signal}=mine;leftPage=()=>{listener();mine.abort();if(off===listener)off=()=>{};};
+  watch?.abort();const mine=watch=new AbortController(),{signal}=mine;leftPage=()=>{stopRule();stopRule=()=>{};listener();mine.abort();if(off===listener)off=()=>{};};
   narrow.addEventListener('change',()=>{if(root.isConnected)drawSide();},{signal});
   // Ctrl+P prints every rule as today's list, opened (rules_tree.ts printOpen, which hears this next), then the page returns.
   addEventListener('beforeprint',()=>{if(!root.isConnected||listed())return;printing=true;drawMain();},{signal});

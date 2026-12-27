@@ -472,3 +472,55 @@ def test_an_ambiguous_saved_personal_limit_is_shown_for_review_and_corrected(h):
     value['line']['settings'] = {'block_quota': both['block_quota']}
     corrected = decide(h, h.command('coordinator', 'person.workload.propose', value)['fact'])['fact']
     assert shown(corrected['id'])[1] == []
+
+
+@pytest.mark.parametrize('case', ['overtime_only', 'work_elsewhere'])
+def test_an_approved_count_reads_the_same_after_reload_and_refresh(h, case):
+    """What was approved is what a draft checks and fills: when the rule arrives, read again, and in its own baseline."""
+    from apps.api import models as m
+    from apps.api.db import transaction
+    from packages.domain import rule_lines
+    from packages.domain.conditions import resolved_rule_context
+    from .engine_runs import COMPLETE, LEFT_OPEN, finished_run
+    from .test_assignment_override_reason import availability
+    from .test_live_zero_limits import empty_for_person
+    from .test_resolved_zero_limits import activate, convert, open_duties, propose_cap
+    pid = h.seed['people'][0]
+    if case == 'overtime_only':
+        draft = open_duties(h, True)  # extra cover only overtime may fill, then one regular session
+        draft = h.shift(draft, '2026-10-07T08:00:00+02:00', '2026-10-07T12:00:00+02:00', people=[])['workspace']
+        block = {'starts_on': draft['starts_on'], 'ends_on': draft['ends_on']}
+        lines = [line(0, {'block_quota': {'metric': 'duties', 'overtime': 'only', **block}})]
+        rules, given, ends = {('block_quota', 0, 'only')}, [False], COMPLETE
+    else:
+        availability(h, pid, 'external_commitment', '2026-10-07T08:00:00+02:00', '2026-10-07T16:00:00+02:00')
+        draft = h.workspace('Synthetic work elsewhere')
+        for day in ('05', '06'):
+            draft = h.shift(draft, f'2026-10-{day}T08:00:00+02:00', f'2026-10-{day}T12:00:00+02:00', people=[])['workspace']
+        block = {'starts_on': draft['starts_on'], 'ends_on': draft['ends_on']}
+        aim = line(0, {'block_quota': {'metric': 'scheduled_hours', 'window_alignment': 'calendar_week', **block}}, who=person(pid))
+        aim['numbers'] = {'target': {'value': 4, 'level': 'medium'}}
+        lines = [line(8, {'max_hours': {'window': 'week'}}), aim]
+        rules, given, ends = {('max_hours', 8, True)}, [], LEFT_OPEN
+    convert(h)
+    source = activate(h, propose_cap(h, lines))
+    stored = copy.deepcopy(source['definition'])
+    assert [row['settings'] for row in stored['rule']['lines']] == [row['settings'] for row in lines]
+
+    def check():
+        rule_lines._expanded.cache_clear()
+        data = h.snapshot(draft)
+        bound = [row['definition']['rule'] for row in resolved_rule_context(data)['policies']
+                 if row.get('_source_policy_id', row['id']) == source['id'] and row['definition']['severity'] == 'mandatory']
+        assert {(rule['kind'], rule['hours'] if rule['kind'] == 'max_hours' else rule['amount'],
+                 rule['include_overtime'] if rule['kind'] == 'max_hours' else rule['overtime']) for rule in bound} == rules
+        for generate in (greedy_generate, cp_sat_generate):
+            result = finished_run(generate, empty_for_person(data, pid), len(given), ends)
+            assert [row['participant']['overtime'] for row in result['additions']] == given
+        with transaction(h.app.state.engine) as db:
+            assert db.get(m.Policy, source['id']).definition == stored
+
+    check()
+    check()
+    draft = h.refresh_draft_baseline(h.detail(draft)['workspace'])
+    check()

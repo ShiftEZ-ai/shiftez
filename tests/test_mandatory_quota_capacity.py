@@ -18,8 +18,10 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from packages.contracts.schemas import PolicyDefinition
 from packages.domain.candidate_evidence import candidate_evidence
 from packages.domain.cp_sat import generate
+from packages.domain.quota_capacity import DutyCapacity
 from packages.domain.finding_causes import quota_shortfalls
 from packages.domain.time import aware
 from packages.domain.validation import evaluate, finding_observations
@@ -137,6 +139,58 @@ def test_clinics_consume_hours_without_reducing_prorated_demand(working_data, se
     [finding] = [f for f in finding_observations(checked) if f['code'] == 'QUOTA_BELOW_MINIMUM']
     cause = finding['cause']
     assert (cause['sessions_found'], cause['required'], cause['possible'], cause['code']) == (17, 16, 3, 'capacity_short')
+
+
+DAILY = {'max_hours': {'window': 'day'}}
+OVERTIME_HOURS = {'block_quota': {'metric': 'scheduled_hours', 'overtime': 'only',
+                                  'starts_on': '2026-09-27', 'ends_on': '2026-10-25'}}
+
+
+def daily_line(data, pid, family, own, bound):
+    """The daily limit of `clinic_block` as a saved Workload line, with the settings where each case puts them."""
+    line = {'id': uid('daily-line'), 'who': {'conditions': [{'field': 'person_ids', 'values': [pid]}]},
+            'numbers': {'max': {'value': 8}}, 'settings': copy.deepcopy(own)}
+    if bound:
+        line['source_bindings'] = {'max': {'policy_id': uid('daily-source'), 'revision': 1, 'number_key': 'max',
+                                           'primitive_kind': bound, 'precedence_partition': 'original-policy'}}
+    definition = PolicyDefinition.model_validate({'rule': {
+        'kind': 'catalogue', 'catalogue_version': 2, 'id': 'workload_limit', 'settings': copy.deepcopy(family),
+        'lines': [line]}}, context={'historical': True}).model_dump(mode='json')
+    row = {'id': uid('daily-catalogue'), 'name': 'Constructed daily line', 'revision': 1, 'status': 'active', 'active': True,
+           'department_id': data['workspace']['department_id'], 'starts_on': '2020-01-01', 'ends_on': None,
+           'kind': 'catalogue', 'definition': definition}
+    data['policies'].append(row)
+    return row
+
+
+@pytest.mark.parametrize('family,own,bound', [
+    pytest.param(DAILY, {}, None, id='inherited'),
+    pytest.param({}, DAILY, None, id='explicit'),
+    pytest.param(OVERTIME_HOURS, DAILY, None, id='explicit-over-inherited'),
+    pytest.param({**DAILY, **OVERTIME_HOURS}, {}, None, id='conflicting'),
+    pytest.param({**DAILY, **OVERTIME_HOURS}, {}, 'max_hours', id='source-bound'),
+    pytest.param(DAILY, OVERTIME_HOURS, 'max_hours', id='source-bound-over-explicit'),
+])
+def test_a_daily_limit_bounds_the_minimum_wherever_its_settings_are(working_data, family, own, bound):
+    data, pid, _, rule, cap = clinic_block(working_data, {'amount': 18})
+    data['policies'].remove(cap)
+    daily_line(data, pid, family, own, bound)
+    assert [limit['definition']['rule']['hours'] for limits in DutyCapacity(data).limits.values() for limit in limits] == [8]
+    assert_shortage(data, pid, rule, 16, 3)
+
+
+@pytest.mark.parametrize('family,own,bound', [
+    pytest.param(OVERTIME_HOURS, {}, None, id='inherited'),
+    pytest.param({}, OVERTIME_HOURS, None, id='explicit'),
+    pytest.param(DAILY, OVERTIME_HOURS, None, id='explicit-over-inherited'),
+    pytest.param({**DAILY, **OVERTIME_HOURS}, {}, 'block_quota', id='source-bound'),
+])
+def test_an_overtime_only_maximum_never_bounds_a_regular_minimum(working_data, family, own, bound):
+    data, pid, _, _, cap = clinic_block(working_data, {'amount': 18})
+    data['policies'].remove(cap)
+    daily_line(data, pid, family, own, bound)
+    assert not any(DutyCapacity(data).limits.values())
+    assert quota_shortfalls(data) == []
 
 
 def test_one_fixed_clinic_leaves_exactly_sixteen_assignable_duties(working_data):

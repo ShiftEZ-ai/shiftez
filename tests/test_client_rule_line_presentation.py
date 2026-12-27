@@ -114,12 +114,12 @@ def test_replacement_words_follow_only_the_servers_listed_numbers(client_modules
 
 
 @pytest.mark.parametrize('period,said', [
-    ({'kind': 'block', 'starts_on': '2027-06-14', 'ends_on': '2027-06-28'}, 'block'), ({'kind': 'calendar_week'}, 'week'),
-    ({'kind': 'calendar_month'}, 'month'), ({'kind': 'fixed', 'days': 14}, '14-day block'), ({'kind': 'rolling', 'days': 7}, '7 days'), ({'kind': 'day'}, ''),
+    ({'kind': 'block', 'starts_on': '2027-06-14', 'ends_on': '2027-06-28'}, 'period'), ({'kind': 'calendar_week'}, 'week'),
+    ({'kind': 'calendar_month'}, 'month'), ({'kind': 'fixed', 'days': 14}, 'period'), ({'kind': 'rolling', 'days': 7}, 'period'), ({'kind': 'day'}, ''),
 ], ids=lambda value: value['kind'] if isinstance(value, dict) else '')
 def test_a_number_with_dates_says_that_it_counts_the_whole_period(client_modules, period, said):
-    """Three duties from Thursday to Saturday in place of everyone's five count all work of the week, month or block, and the
-    page says so beside the dates. Not where the dates say everything: nobody else's number holds on the other days."""
+    """Three duties from Thursday to Saturday in place of everyone's five count all work of the week, month or block. The dates'
+    tip says so, and the hint under the date fields. Not where the dates say everything: nobody else's number holds on the other days."""
     dates = {'starts_on': '2027-06-17', 'ends_on': '2027-06-20'}
     everyone, own = {**_maximum(5), 'period': period}, {**_maximum(3, who=_person()), 'period': period}
     clinic = {'match': 'all', 'conditions': [{'field': 'service_ids', 'values': ['s1']}]}
@@ -131,8 +131,9 @@ def test_a_number_with_dates_says_that_it_counts_the_whole_period(client_modules
     if period['kind'] == 'block':  # a block of its own, or one that its dates cover
         silent += [[everyone, {**own, **dates, 'period': {**period, **dates}}], [everyone, {**own, 'starts_on': '2027-06-01'}]]
     words = _evaluate(client_modules,
-        "p.map(lines=>m.countsWhole(g.RULE_CATALOGUE_V2.find(e=>e.id==='workload_limit'),lines[lines.length-1],lines))", [*whole, *silent])
-    assert words == [said and f'counts the whole {said}'] * len(whole) + [''] * len(silent)
+        "p.map(lines=>[false,true].map(hint=>m.countsWhole(g.RULE_CATALOGUE_V2.find(e=>e.id==='workload_limit'),lines[lines.length-1],lines,{},hint)))", [*whole, *silent])
+    shown = [f'Counts the whole {said}', f'Counts the whole {said}, not only these days.'] if said else ['', '']
+    assert words == [shown] * len(whole) + [['', '']] * len(silent)
 
 
 def test_replacement_words_have_one_server_driven_producer():

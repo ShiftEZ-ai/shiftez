@@ -67,18 +67,16 @@ export function replacedWords(limit:Row,by:{name:string;definition:Row}[]):strin
 const PLACE:Record<string,string>={service:'at this clinic',session:'at this clinic',location:'at this place',type:'of this duty type',row:'of this duty type',day:'on this day'};
 const period=(rule:Row)=>rule.window==='week'||rule.window_alignment==='calendar_week'?'week':rule.window==='day'?'day':rule.window_alignment==='calendar_month'?'month':'period';
 
-/** What a maximum with dates counts all of, where it holds on some days of it only: "week", "month", "block", "14-day block",
- *  "7 days"; '' where its dates say everything (one day, a run of days). As the check counts (packages/domain/conditions.py). */
-export function wholePeriod(rule:Row):string{
+/** What a maximum that holds on some days only counts all of, in words: "Counts the whole week" (month; else period), with
+ *  `hint` a sentence. '' where its dates say everything: one day, a run of days (packages/domain/conditions.py). */
+export function wholeWords(rule:Row,hint=false):string{
   if(!isLimit(rule)||RUNS.includes(rule.kind)||rule.window==='day')return '';
-  const named=period(rule);if(named!=='period')return named;
-  return rule.window_alignment==='fixed'?`${rule.window_days}-day block`:rule.window_days?`${rule.window_days} days`:'block';
+  return `Counts the whole ${period(rule)}${hint?', not only these days.':''}`;
 }
 
 /** Under a new number for one person or one part of the work and the dates chosen beside it, before it is sent. */
 export function ownNumberWords(name:string,rule:Row,target:string,number:number):string{
-  if(target==='person'||target==='assignment'){const whole=wholePeriod(rule);
-    return `On these dates, this number holds for all of this person’s work, instead of “${name}”.${whole?` It counts the whole ${whole}, not only these dates.`:''}`;}
+  if(target==='person'||target==='assignment')return [`On these dates, this number holds for all of this person’s work, instead of “${name}”.`,wholeWords(rule,true)].filter(Boolean).join(' ');
   const here=PLACE[target]||PLACE.service;
   if(!isLimit(rule))return `A narrower rule that replaces “${name}” on these dates for work ${here}.`;
   if(!(number>Number(numberOf(rule))))return `On these dates, this number holds for work ${here}. “${name}” still holds for all work together.`;

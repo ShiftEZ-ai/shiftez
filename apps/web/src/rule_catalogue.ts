@@ -47,7 +47,7 @@ import type {RuleLeavers} from './generated.js';
 import {returnedWords,versionDay,versionApprover,applies,shown,whoWins,fallbackLevel,mandatoryNumber,settingsOf,ruleSettingsOf,linesOf,catalogueVersion,amountWords,ONE,periodText,windowText,words,measureWords,numberLabel,NUMBER_LABELS,LONG_LABELS,allowedRanksApply,combinationSlot,goalOf,numbersText,numberParts,appliedLevel,displayedStrength,onThisLine,noLimitWords,noNumberText,strengthOf,newLine,countingEndText,measureText,validText,validParts,dateKey,appDates,convertedLimitNotice,hasConvertedLimits,treeText,valueText,settingWords,safetyRetirement,changeList,delta,combinationChangeList,lineScopeWords,changeWords,applyLimitWords,lineWords,unitText,modeText,appliesWord,daysText,daysOf,capped,lineChanges,countWords,KIND_NOUN,valuesOf,namer,WHO_EDITS_RULES,maySeeImpact,readsRules,type Num,type LineNumbers} from './rule_words.js';
 import {retireConfirmation,balanceWords,settingsChange,settingValue,choiceWords,ALL_WHEN_EMPTY,shareWords,idWords,listFor,singleWeekdayName,isSingleWeekdaySetting} from './rule_versions.js';
 import {countingWindowEditor,SETTING_HELP,validEditor} from './counting_window.js';
-import {wholePeriod} from './replacing_rule.js';
+import {wholeWords} from './replacing_rule.js';
 export {countingWindowEditor,validEditor} from './counting_window.js';
 export {restoreConfirmation,restoreWords,retireConfirmation,retireWords,catalogueDiffNodes,balanceWords,settingsChange,settingValue} from './rule_versions.js';
 export {returnedWords,versionDay,versionApprover,applies,numberText,restoredWords,whoWins,ruleLevels,settingsOf,ruleSettingsOf,linesOf,catalogueVersion,amountWords,periodText,measureWords,windowText,numberLabel,NUMBER_LABELS,allowedRanksApply,numbersText,numberParts,appliedLevel,noLimitWords,noNumberText,newLine,countingEndText,measureText,validText,overtimeCapWords,convertedLimitNotice,hasConvertedLimits,treeText,settingWords,safetyRetirement,changeList,changeWords,lineWords,unitText,modeText,appliesWord,daysText,lineChanges,countWords,valuesOf,namer,inForcePath,ruleInForce,WHO_EDITS_RULES,maySeeImpact,readsRules} from './rule_words.js';
@@ -260,22 +260,26 @@ export function replacedWords(e:RuleCatalogueEntry,l:RuleLine,lines:readonly Rul
   const numbers=Object.fromEntries(r[0].numbers.filter(k=>b.numbers?.[k]).map(k=>[k,{value:b.numbers[k].value}]));
   return numbersText({numbers} as RuleLine,undefined,appliesWord(e),unit);
 }
-/** Beside a line's dates: "counts the whole month" (week, block), where its maximum holds on some days of one and another line
- *  for the same work on the others (packages/domain/conditions.py `_lines_count_together`). A block counts so where the dates
- *  are inside it. '' where the dates say everything, and where no other line is certain to be for the same people. */
-export function countsWhole(e:RuleCatalogueEntry,l:RuleLine,lines:readonly RuleLine[],rule:Settings={}):string{
+/** What a line's dates do not say (`wholeWords`; `hint`: as a sentence): its maximum holds on some days of a week, month or block
+ *  and another line for the same work on the others, so it counts all of it (packages/domain/conditions.py
+ *  `_lines_count_together`). '' where the dates say everything, and where no other line is certain to be for the same people. */
+export function countsWhole(e:RuleCatalogueEntry,l:RuleLine,lines:readonly RuleLine[],rule:Settings={},hint=false):string{
   if(!l.starts_on&&!l.ends_on||l.numbers?.max?.value==null)return '';
-  const counted=(x:RuleLine):Record<string,unknown>|null=>{const p=x.period,slots=e.numbers.max||[],slot=slots.find(s=>s.kind in (x.settings||{}))||slots[0];
+  const counted=(x:RuleLine):Record<string,unknown>=>{const p=x.period,slots=e.numbers.max||[],slot=slots.find(s=>s.kind in (x.settings||{}))||slots[0];
     return p?{kind:'block_quota',comparison:'maximum',window:p.kind,window_alignment:p.kind,window_days:p.days,starts_on:p.starts_on,ends_on:p.ends_on}
-      :slot?{...e.default_settings?.[slot.kind],...rule[slot.kind],...x.settings?.[slot.kind],...slot.fixed,kind:slot.kind,comparison:'maximum'}:null;};
-  const own=counted(l),whole=own?wholePeriod(own):'';if(!whole)return '';
-  if(whole==='block'&&!(own!.starts_on&&own!.ends_on&&(l.starts_on&&l.starts_on>String(own!.starts_on)||l.ends_on&&l.ends_on<String(own!.ends_on))))return '';
+      :slot?{...e.default_settings?.[slot.kind],...rule[slot.kind],...x.settings?.[slot.kind],...slot.fixed,kind:slot.kind,comparison:'maximum'}:{};};
+  const own=counted(l),whole=wholeWords(own,hint),repeats=(r:Record<string,unknown>)=>[r.window??r.window_alignment,r.window_days||null,r.repeat||null];if(!whole)return '';
+  // One block of dates counts all of it only where the line's own dates are inside it.
+  if(own.kind==='block_quota'&&!own.window_days&&!/week|month/.test(String(own.window_alignment))
+    &&!(own.starts_on&&own.ends_on&&(l.starts_on&&l.starts_on>String(own.starts_on)||l.ends_on&&l.ends_on<String(own.ends_on))))return '';
   const text=(v:unknown)=>JSON.stringify(v??null),people=(x:RuleLine)=>x.who?.conditions?.length?text(x.who):'',mine=people(l);
-  const work=(x:RuleLine)=>text([x.where?.conditions?.length?x.where:null,x.weekdays?.length===7?null:x.weekdays,x.start_time==='00:00'?null:x.start_time,x.end_time==='24:00'?null:x.end_time,x.measure]);
+  const work=(x:RuleLine)=>text([x.where?.conditions?.length?x.where:null,x.weekdays?.length===7?null:x.weekdays,x.start_time==='00:00'?null:x.start_time,x.end_time==='24:00'?null:x.end_time,x.measure,repeats(counted(x))]);
   const beside=(x:RuleLine)=>x.id!==l.id&&x.numbers?.max?.value!=null&&((x.starts_on||null)!==(l.starts_on||null)||(x.ends_on||null)!==(l.ends_on||null))
-    &&(!people(x)||people(x)===mine)&&work(x)===work(l)&&wholePeriod(counted(x)||{})===whole;
-  return (mine||!lines.some(people))&&lines.some(beside)?`counts the whole ${whole}`:'';
+    &&(!people(x)||people(x)===mine)&&work(x)===work(l);
+  return (mine||!lines.some(people))&&lines.some(beside)?whole:'';
 }
+/** A line's dates in a list: with a tip of their own (hover, focus, tap) where they do not say all (`countsWhole`). */
+export const datesTip=(dates:HTMLElement|string,said:string):HTMLElement|string=>said?el('button',{type:'button',class:'date-tip','data-help':'','data-tip':said},dates):dates;
 
 export type Namer=ReturnType<typeof namer>;
 /** True when every leaf condition excludes values (`op: 'none'` or equivalent). */
@@ -867,7 +871,7 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
         // each cell keeps its strength, as its accessible name says it (only the Rules list says one strength once per rule).
         return numberCell(r.line,k,inhOf(r.line.id),from,marks,appliedOf(r.line.id));},
       edit:combinationSlot(e,k)?undefined:edit((r,finish)=>numberEditor(e,k,r.line,finish),(l,v)=>setNumber(l,k,v))})),
-    {key:'valid',label:'Valid',class:'rc-col-narrow',text:r=>validText(r.line),sort:r=>r.line.ends_on||'9999',cell:r=>{const whole=countsWhole(e,r.line,draft.lines,draft.settings);return whole?el('span',{},validCell(r.line),' ',el('small',{class:'muted'},whole)):validCell(r.line);},
+    {key:'valid',label:'Valid',class:'rc-col-narrow',text:r=>validText(r.line),sort:r=>r.line.ends_on||'9999',cell:r=>datesTip(validCell(r.line),countsWhole(e,r.line,draft.lines,draft.settings)),
       edit:edit(r=>validEditor(r.line),(l,v)=>{l.starts_on=v.starts_on||null;l.ends_on=v.ends_on||null;})},
     {key:'reach',label:'Reach',num:true,sort:r=>reachOf(r.line)??0,text:r=>String(reachOf(r.line)??''),cell:r=>marks.stamp(reachNode(reachOf(r.line),r.line))},
     // H-14: a click on the note opens the line's panel (its whole note, edited there), never a free-text edit in place.
@@ -1637,9 +1641,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
           drawNumbers();settingsSection.replaceWith(settingsSection=lineSettings());follow();});
         const initialNote=displayLineNote(w.note,e.name);
         const days=daysEditor(w),valid=validEditor(w),noteField=area('Note',initialNote,2);noteField.input.maxLength=500;
-        // Said under the dates as they are chosen: a number for some days of a month or block counts all work of it.
-        const wholeHint=el('small',{class:'hint'}),sayWhole=()=>{const said=countsWhole(e,{...w,...valid.read()},draft.lines,draft.settings);wholeHint.hidden=!said;
-          wholeHint.textContent=said?`This number ${said}, not only these dates.`:'';};
+        const wholeHint=el('small',{class:'hint'}),sayWhole=()=>{wholeHint.textContent=countsWhole(e,{...w,...valid.read()},draft.lines,draft.settings,true);wholeHint.hidden=!wholeHint.textContent;};
         valid.node.append(wholeHint);valid.node.addEventListener('change',sayWhole);sayWhole();
         for(const b of [...days.node.querySelectorAll<HTMLButtonElement>('button')])b.disabled=!s.editable;noteField.input.readOnly=!s.editable;
         const dates=[...valid.node.querySelectorAll<HTMLInputElement>('input')];for(const input of dates)input.readOnly=!s.editable;

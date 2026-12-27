@@ -390,11 +390,11 @@ def promised_duties(db, department_id, publication_ids, exclude_id=None):
     return {duty for pair in db.execute(query) for duty in pair if duty}
 
 
-def require_unpromised(db, department_id, publication_id, *duties, exclude_id=None):
+def require_unpromised(db, department_id, publication_id, *duties, exclude_id=None, way_out=""):
     """One agreed swap per duty. Every command holds the database's one writer lock, so of two confirmations at the same
-    moment the second reads the first here. The refusal names nobody."""
+    moment the second reads the first here. The refusal names nobody. `way_out`: what the person can do instead."""
     require(not promised_duties(db, department_id, [publication_id], exclude_id) & set(duties),
-            "SWAP_DUTY_PROMISED", DUTY_PROMISED, 409)
+            "SWAP_DUTY_PROMISED", DUTY_PROMISED + way_out, 409)
 
 
 def end_others(db, agreed):
@@ -2288,7 +2288,7 @@ def undo(db, actor, row, reason):
     publication = assert_live(db, again)  # unexpired, current publication, both people still on staff, both duties still offerable
     require_unique_offer(db, row.department_id, row.first_assignment_id, recipient_person_id, row.id)
     require_unpromised(db, row.department_id, row.publication_id, again.first_assignment_id, again.second_assignment_id,
-                       exclude_id=row.id)
+                       exclude_id=row.id, way_out=" Withdraw it instead." if row.status in OPEN_STATES else "")
     if row.status not in OPEN_STATES:
         require_offer_capacity(db, row.department_id, row.proposer_id)
     if recipient_person_id is not None:

@@ -203,10 +203,24 @@ def test_of_two_agreements_from_before_one_can_be_withdrawn_and_then_the_other_u
         for rule in ("require_unpromised", "end_others"):
             earlier.setattr(swaps, rule, lambda *_args, **_kwargs: 0)
         one, other = (transition(h, answered(h, "staff", pid, seats, to, "give"), "confirm")["swap"] for to in ("staff_two", "staff_three"))
-    assert transition(h, one, "undo", status=409)["error"]["code"] == "SWAP_DUTY_PROMISED"
-    transition(h, one, "withdraw")
+    refused = transition(h, one, "undo", status=409)["error"]
+    assert (refused["code"], refused["message"]) == ("SWAP_DUTY_PROMISED", swaps.DUTY_PROMISED + " Withdraw it instead.")
+    one = transition(h, one, "withdraw")["swap"]
     assert (state(h, one), state(h, other)) == ("withdrawn", "accepted")
+    assert transition(h, one, "undo", status=409)["error"]["message"] == swaps.DUTY_PROMISED  # it is withdrawn already
     assert transition(h, other, "undo")["swap"]["status"] == "counteroffered"
+
+
+def test_an_answer_from_before_beside_an_agreement_can_be_withdrawn_by_whoever_gave_it(h, monkeypatch):  # noqa: F811
+    pid, seats = duties(h)
+    with monkeypatch.context() as earlier:
+        for rule in ("require_unpromised", "end_others"):
+            earlier.setattr(swaps, rule, lambda *_args, **_kwargs: 0)
+        agreed = transition(h, answered(h, "staff", pid, seats, "staff_two", "give"), "confirm")["swap"]
+        half = answered(h, "staff", pid, seats, "staff_three", "give")
+    assert transition(h, half, "undo", "staff_three", status=409)["error"]["message"].endswith(" Withdraw it instead.")
+    transition(h, half, "withdraw", "staff_three")
+    assert (state(h, half), state(h, agreed)) == ("withdrawn", "accepted")
 
 
 def test_two_agreements_from_before_go_on_together_and_the_published_one_ends_the_other_once(offers, monkeypatch):  # noqa: F811

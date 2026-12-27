@@ -8848,7 +8848,7 @@ async function configurationPage(target:HTMLElement,mySerial:number){
 async function setupGuide(t:HTMLElement){if(canReadRotas())rotaTotal=(await get<{total:number}>('/api/workspaces?limit=1&offset=0')).total;const work=rotaCount(),open=setupOpeners();
   // SW3-D-11: ranks sharing a code, the server's own check (kept with explicit outcome so a failed read never reports healthy).
   if(permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.AUDITOR))rankCodeClashes=await readOutcome(()=>get<{duplicates:RankCodeClash[]}>('/api/catalogues/categories/duplicate-codes').then(r=>r.duplicates),r=>r.length===0,outcomeData(rankCodeClashes));
-  const counts=await setupCounts(ctx())||{limit_unread:1};
+  const counts=await setupCounts(ctx(),true)||{limit_unread:1};
   syncSetupProgress(counts);
   const unavailable=rankCodeClashes?.status==='unavailable'?{what:'the duplicate rank code check',error:rankCodeClashes.error,retry:()=>void renderPage(),hasLast:!!rankCodeClashes.last?.length}:null;
   setupGuidePage(t,setupSteps(ctx(),open,work,counts),dataHealth(ctx(),open,rankCodeClashes),allowed('system')&&tabsFor('system').some(x=>x.key==='imports')?()=>navigate('system/imports'):undefined,unavailable);}

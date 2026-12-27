@@ -7,7 +7,7 @@ import type {OperatingCalendarDefinition} from './generated.js';
 import type {Context} from './forms.js';
 import type {WorkLimitReach} from './generated.js';
 import {seriesGroups} from './series_groups.js';
-import {background,onSessionReset,outcomeData,type ReadOutcome} from './api.js';
+import {background,outcomeData,type ReadOutcome} from './api.js';
 
 /** `go` is missing when this person lacks permission to perform the step (packages/contracts PERMISSIONS). `kind`: the catalogue it fills. */
 export interface SetupStep {id:string;title:string;why:string;icon:IconName;count:number;unit:string;optional?:boolean;go?:()=>void;goLabel:string;kind?:string;
@@ -79,7 +79,7 @@ export function setupSteps(ctx:Context,open:SetupOpeners,workspaces:number|null,
   const hoursGo=hoursNeedService
     ?(canCap(ctx,open,'catalogue.update','services')?()=>{openOnce('catalogue-services',{c1:['Not set']});open.catalogue('services');}:undefined)
     :cat('operating_calendars').go;
-  const own=limitsIn(counts)||counts.limit_unread||counts.limit_uncounted?counts:lastRead,limits=limitsIn(own),unlimited=!limits&&(own.limit_unread||own.limit_uncounted)?'Rest and hours limits could not be counted':workLimitWords(limits);
+  const limits=limitsIn(counts),unlimited=!limits&&(counts.limit_unread||counts.limit_uncounted)?'Rest and hours limits could not be counted':workLimitWords(limits);
   const deptOwner={ownerNote:'An admin or coordinator sets this up.',doneOwnerNote:'An admin or coordinator manages this'};
   return [
     {id:'hours',title:'Opening hours',icon:'clock',count:n('operating_calendars'),unit:'calendars',kind:'operating_calendars',why:purposeOf('operating_calendars'),go:hoursGo,goLabel:'Set opening hours',
@@ -103,20 +103,18 @@ const none=(ctx:Context,kind:string)=>!(ctx.catalogues[kind]||[]).some(r=>r.acti
 const noOpeners:SetupOpeners={catalogue:()=>{},page:()=>{}};
 
 let counting:{key:string;read:Promise<Record<string,number>|null>}|null=null;
-/** What the last read said of the limits, also that it failed: only the server can count them, so a badge drawn without a
- *  read of its own says this, never an older answer. */
-let lastRead:Record<string,number>={};
-onSessionReset(()=>{lastRead={};});
 /** The setup counts without the deferred lists (S7): a required step's catalogue held since boot counts itself (services,
  *  so Opening hours still sees every service without a calendar); the rest come from one counts_only read, shared while
- *  it is in flight by the Configuration badge, the guide and Home. Always asked: who has a rest or hours limit is the
- *  server's count. null when that read failed. */
-export function setupCounts(ctx:Context):Promise<Record<string,number>|null>{
+ *  it is in flight by the Configuration badge, the guide and Home. null when that read failed. Who has a rest or hours
+ *  limit only the server can count: it comes with the rules' count, and `limits` (the guide, which says it) asks for that
+ *  also when the rules are held. Nothing is kept: who did not ask says nothing of limits, never an older answer. */
+export function setupCounts(ctx:Context,limits=false):Promise<Record<string,number>|null>{
   const held=(ctx.catalogues._versions||{}) as object;
-  const kinds=setupSteps(ctx,noOpeners,null).flatMap(s=>!s.optional&&s.kind&&(s.kind==='policies'||!(s.kind in held))?[s.kind]:[]);
+  const kinds=setupSteps(ctx,noOpeners,null).flatMap(s=>!s.optional&&s.kind&&(limits&&s.kind==='policies'||!(s.kind in held))?[s.kind]:[]);
+  if(!kinds.length)return Promise.resolve({});
   const key='/api/catalogues?counts_only=true&'+kinds.map(k=>'include='+encodeURIComponent(k)).join('&');
   if(counting?.key===key)return counting.read;
-  const read:Promise<Record<string,number>|null>=background<{counts:Record<string,number>}>(key).then(r=>lastRead=r.counts,()=>{lastRead={limit_unread:1};return null;})
+  const read:Promise<Record<string,number>|null>=background<{counts:Record<string,number>}>(key).then(r=>r.counts,()=>null)
     .finally(()=>{if(counting?.read===read)counting=null;});
   counting={key,read};
   return read;

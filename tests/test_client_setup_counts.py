@@ -71,27 +71,36 @@ def test_rules_leave_the_step_open_until_everyone_has_a_rest_or_hours_limit(clie
         *[[False, 'rest and hours limits could not be counted', True]] * 2]
 
 
-def test_who_has_a_limit_is_always_asked_and_kept_for_a_badge_drawn_without_a_read(client_modules):
+def test_only_the_guide_asks_who_has_a_limit_when_every_list_is_held(client_modules):
+    """The Configuration badge and Home ask for lists that are not held, and nothing once all are: no page reads more for the limits.
+    The guide says them, so it asks once. A badge without a read says nothing of limits, not what the guide heard before."""
     held = {**BOOT, '_versions': {**BOOT['_versions'], 'policies': 'p', 'operating_calendars': 'o'}, 'policies': [{'id': 'r'}]}
-    got = run(client_modules, held, "(async()=>{const words=()=>m.setupSteps(ctx,{catalogue:()=>{},page:()=>{}},null)"
-              ".find(s=>s.id==='rules').missing||'';const before=words();"
+    got = run(client_modules, held, "(async()=>{const words=counts=>m.setupSteps(ctx,{catalogue:()=>{},page:()=>{}},null,counts)"
+              ".find(s=>s.id==='rules').missing||'';"
               "globalThis.fetch=async url=>{asked.push(String(url));return new Response(JSON.stringify({counts:" + json.dumps(limits(0))
               + "}),{status:200,headers:{'content-type':'application/json'}});};"
-              "await m.setupCounts(ctx);return [before,words(),asked];})()")
-    assert got == ['', 'no rest or hours limit yet', ['/api/catalogues?counts_only=true&include=policies']]
+              "const badge=await m.setupCounts(ctx),before=asked.length,[guide]=await Promise.all([m.setupCounts(ctx,true),m.setupCounts(ctx,true)]);"
+              "return [badge,before,words(guide),asked,words(await m.setupCounts(ctx)),asked.length];})()")
+    assert got == [{}, 0, 'no rest or hours limit yet', ['/api/catalogues?counts_only=true&include=policies'], '', 1]
+
+
+def test_the_badge_and_the_guide_share_one_read_while_the_rules_are_not_held(client_modules):
+    """The limits come with the count of rules that the badge asks for anyway."""
+    got = run(client_modules, BOOT, "(async()=>{const [badge,guide]=await Promise.all([m.setupCounts(ctx),m.setupCounts(ctx,true)]);"
+              "return [badge===guide,badge.limit_mandatory,asked.length];})()")
+    assert got == [True, 1, 1]
 
 
 def test_a_count_that_can_not_be_read_replaces_an_older_answer(client_modules):
-    """Everybody had a limit; it is archived, and the next read fails: the step says so, and never the answer from before."""
+    """Everybody had a limit; it is archived, and the next read fails: the guide says so, and never the answer from before."""
     got = run(client_modules, {**BOOT, 'policies': [{'id': 'r'}]}, "(async()=>{const words=counts=>m.setupSteps(ctx,{catalogue:()=>{},page:()=>{}},null,counts)"
               ".find(s=>s.id==='rules').missing||'',said=[];const answer=globalThis.fetch;"
-              "const read=async()=>{const counts=await m.setupCounts(ctx);said.push([counts===null,words(),words(counts||{limit_unread:1})]);};"
+              "const read=async()=>{const counts=await m.setupCounts(ctx,true);said.push([counts===null,words(counts||{limit_unread:1})]);};"
               "await read();"
               "globalThis.fetch=async()=>new Response(JSON.stringify({error:{code:'INTERNAL_ERROR',message:'Synthetic'}}),"
               "{status:500,headers:{'content-type':'application/json'}});await read();"
               "globalThis.fetch=answer;await read();return said;})()")
-    unread = 'rest and hours limits could not be counted'
-    assert got == [[False, '', ''], [True, unread, unread], [False, '', '']]
+    assert got == [[False, ''], [True, 'rest and hours limits could not be counted'], [False, '']]
 
 
 def test_a_missing_limit_never_calls_the_department_unfinished(client_modules):

@@ -125,3 +125,30 @@ showAll(store);console.log(JSON.stringify({{carried:kept.search,cleared:view.sea
     result = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == {'carried': 'zq7', 'cleared': ''}
+
+
+def test_bare_schedule_route_clears_view_search_without_touching_saved_view_links(client_modules):
+    script = f"""
+const {{pathToFileURL}}=await import('node:url');
+const mods={json.dumps(str(client_modules))};const mod=file=>import(pathToFileURL(mods+'/'+file).href);
+const {{PageView}}=await mod('wb_page.js');const V=await mod('wb_view.js');
+const full=x=>V.withDefaults(V.scheduleDefaults(),x);
+const views={{week:full({{search:'zq7'}}),saved:full({{search:'zq7',group:'rank'}})}};
+const saved=Object.fromEntries(Object.entries(views).map(([id,v])=>[id,structuredClone(v)]));let current='week';const listeners=new Set();
+const store={{page:'schedule',get view(){{return views[current];}},get meta(){{return {{id:current,name:current,locked:false,scope:'department',builtin:false,canEdit:true}};}},
+  get dirty(){{return V.canonical(views[current])!==V.canonical(saved[current]);}},
+  on(fn){{listeners.add(fn);return ()=>listeners.delete(fn);}},open(id){{for(const fn of [...listeners])fn('before-view');current=id;for(const fn of [...listeners])fn('view');}},
+  async reach(id){{this.open(id);}},change(edit){{const next=structuredClone(views[current]);edit(next);views[current]=next;for(const fn of [...listeners])fn('view');return true;}}}};
+let state=V.toSaved('schedule',views.week).definition;
+const page=new PageView(store,{{read:()=>structuredClone(state),show:next=>{{state=structuredClone(next);}},opened:()=>{{}}}},()=>{{}});
+page.settle(true);state={{...state,planner:{{...state.planner,search:''}}}};page.settle(false,undefined,null,true);
+const bare={{search:store.view.search,dirty:store.dirty}};
+await page.visit('saved',()=>{{}},null);const savedLink={{search:store.view.search,dirty:store.dirty}};
+console.log(JSON.stringify({{bare,savedLink}}));process.exit(0);
+"""
+    result = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        'bare': {'search': '', 'dirty': True},
+        'savedLink': {'search': 'zq7', 'dirty': False},
+    }

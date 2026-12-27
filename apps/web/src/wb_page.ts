@@ -61,10 +61,13 @@ export class PageView{
   people():Definition|null{const v=this.view;return v.layout==='people'&&v.columns==='day'&&v.cells!=='counts'?toSaved('schedule',{...v,cells:'names'}).definition:null;}
   /** Before a draw. `address`: what the page's address asks for beside the view, on its first draw. `link`: the address
    *  names a person, a clinic, a place, a duty type or a session; `reveal`: nothing else the view hides may hide it. */
-  settle(first=false,address?:()=>void,link:{reveal:boolean}|null=null){
+  settle(first=false,address?:()=>void,link:{reveal:boolean}|null=null,clearSearch=false){
     const p=this.#paper;if(p){p.view=paperView(p.start,p.read,this.#now());return;}
     if(first){this.#show(true);address?.();}
     this.keep(!!link);
+    // An address with no saved view clears its search explicitly. Search belongs to the view, so carry() leaves it alone
+    // while other route state is brought over. Saved-view links keep their own search.
+    if(clearSearch)this.quietly(v=>{v.search='';v.searchOptions=null;});
     if(link?.reveal)this.quietly(v=>{const {filter}=v;unhide(v);v.filter=filter;},true);
     // Two views may look the same: which of them is open is said also when nothing has to be drawn.
     if(canonical(this.view)!==this.#shown)this.#show(first||!!link);else this.#page.opened(this.#id());

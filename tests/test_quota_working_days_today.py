@@ -7,6 +7,7 @@ import pytest
 from apps.worker.main import process_one
 from packages.contracts.schemas import BlockQuota, CATALOGUE_SCHEMAS
 from packages.domain.cp_sat import generate
+from .test_contextual_feasibility import use_checked_activation
 from .test_duty_type_reads_today import errors_everywhere, refreshed, said
 from .test_staff_wishes import department_settings
 from .test_template_scheduler_audit import use_cp_sat
@@ -172,6 +173,89 @@ def test_an_approval_does_not_wait_where_no_limit_is_sized_by_these_days(h, rule
     assert h.detail(made)['review_progress']['stale_inputs'] is False
     assert step(h, made, 'publish') == 'accepted'
     assert 'working_days' not in (publication(h, made)[1]['fairness_qualification'].get('checked_lists') or {})
+
+
+def trial(h, source, severity='mandatory', *, more=0, **kept):
+    """A number that waits for approval, tried once on an open draft; and the change of the days."""
+    policy, duties, breaks, _ = setting(h, source, 'least', severity)
+    h.command('approver', 'policy.retire', {'reason': 'Synthetic'}, policy['id'], policy['revision'])
+    waiting = h.command('coordinator', 'policy.create', {
+        'name': 'Synthetic waiting number', 'owner': 'Test policy owner', 'source': 'Constructed fixture', 'starts_on': '2020-01-01',
+        'definition': {**policy['definition'], **({'rule': {**PERIOD, **kept}} if kept else {})}})['record']
+    use_checked_activation(h)
+    made = rota(h, 'Tried', duties + more)
+    job = h.command('approver', 'job.create', {'workspace_id': made['id'], 'kind': 'feasibility', 'rule_changes': [
+        {'policy_id': waiting['id'], 'expected_revision': waiting['revision']}]}, revision=h.detail(made)['workspace']['revision'])['job']
+    assert process_one(h.app.state.engine, settings=h.settings)
+    return waiting, job, breaks
+
+
+def current(h, waiting, job):
+    """Whether the review may be decided with this trial, and whether the trial itself says that it is current."""
+    return (h.get('approver', f"/api/policies/{waiting['id']}/review")['ready'],
+            not h.get('approver', '/api/jobs/' + job['id'])['job']['check_stale'])
+
+
+def activated(h, waiting, job):
+    reply = h.command('approver', 'policy.activate', {'reason': 'Independent synthetic review', 'check_job_ids': [job['id']]},
+                      waiting['id'], waiting['revision'], status=(200, 409))
+    return (reply.get('error') or {}).get('code') or 'activated'
+
+
+@pytest.mark.parametrize('source', SOURCES)
+def test_a_waiting_number_is_tried_again_when_its_days_change(h, source):
+    waiting, job, breaks = trial(h, source)
+    assert current(h, waiting, job) == (True, True)
+    breaks()
+    assert current(h, waiting, job) == (False, False)
+    assert activated(h, waiting, job) == 'RULE_CHECK_REQUIRED'
+
+
+@pytest.mark.parametrize('rule', ['advice', 'a most that is never made smaller', 'another calendar'])
+def test_a_trial_stays_current_where_the_days_do_not_size_the_waiting_number(h, rule):
+    if rule == 'advice':
+        waiting, job, breaks = trial(h, 'week plan', 'advisory')
+    elif rule == 'another calendar':  # the clinic's calendar counts only where the rule counts by rotation
+        waiting, job, breaks = trial(h, 'clinic calendar', more=1, comparison='minimum')
+    else:
+        waiting, job, breaks = trial(h, 'week plan', comparison='maximum')
+    assert current(h, waiting, job) == (True, True)
+    breaks()
+    # The review only looks quickly: after any change of the department's settings it asks for another trial. The trial
+    # itself and the activation read the rule's own inputs.
+    assert current(h, waiting, job)[1] is True
+    assert activated(h, waiting, job) == 'activated'
+
+
+@both
+@pytest.mark.parametrize('token', ['none', 'the lists alone'])
+def test_a_trial_stored_before_the_days_belonged_to_it_is_run_once_more(h, token):
+    """An older version wrote no token for a mandatory number, and never the days."""
+    from types import SimpleNamespace
+
+    from sqlalchemy import select
+
+    from apps.api import models as m
+    from apps.api.db import transaction
+    from apps.api.workspace_baselines import safety_selector_currency
+    waiting, job, _ = trial(h, 'weekend')
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Job, job['id'])
+        actor = SimpleNamespace(organisation_id=h.seed['organisation_id'], department_id=h.seed['department_id'])
+        lists = {} if token == 'none' else {'safety_selector_currency': safety_selector_currency(db, actor)}
+
+        def older(value):
+            [binding] = value['bindings']
+            assert binding['safety_selector_currency'] not in lists.values()
+            return {**value, 'bindings': [{**{key: kept for key, kept in binding.items() if key != 'safety_selector_currency'}, **lists}]}
+        row.input_snapshot = older(row.input_snapshot)
+        row.read_metadata = {**row.read_metadata, 'input_snapshot': older(row.read_metadata['input_snapshot'])}
+        row.result_summary = {**row.result_summary, 'result': older(row.result_summary['result'])}
+        stored = db.scalar(select(m.JobFeasibilityResult).where(m.JobFeasibilityResult.job_id == row.id))
+        stored.payload = older(stored.payload)
+    # The page of the trial and the button of the approver give the same answer.
+    assert current(h, waiting, job) == (False, False)
+    assert activated(h, waiting, job) == 'RULE_CHECK_REQUIRED'
 
 
 @pytest.mark.parametrize('engine', ['cp_sat', 'legacy'])

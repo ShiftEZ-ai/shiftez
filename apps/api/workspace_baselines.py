@@ -546,6 +546,12 @@ def _strictest_team_leads(frozen, live, bound_ids):
     merged = deepcopy(live)
     # Keep the captured identity for the draft grouping. Conflict targets below name the editable live line.
     merged["id"], source_id = frozen["id"], reported_rule_id(frozen)
+    merged_definition = merged.setdefault("definition", {})
+    if "merged_ids" in merged_definition:
+        merged_definition["merged_ids"] = [ident for ident in merged_definition["merged_ids"]
+                                             if ident != merged["id"]]
+    if merged_definition.get("replaces_id") == merged["id"]:
+        merged_definition["replaces_id"] = None
     frozen_rule, rule = frozen["definition"]["rule"], merged["definition"]["rule"]
     frozen_lines = (frozen_rule.get("lines") or []) if frozen_rule.get("on", True) else []
     lines = rule.get("lines") or []

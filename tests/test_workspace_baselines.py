@@ -130,8 +130,8 @@ def test_catalogue_destination_strictness_handles_nullable_bounds(kind, field, d
     ) is expected
 
 
-def _team_lead_catalogue_line(h, *, maximum=None):
-    numbers = {"min": {"value": 1, "level": "mandatory"}}
+def _team_lead_catalogue_line(h, *, minimum=1, maximum=None):
+    numbers = {"min": {"value": minimum, "level": "mandatory"}}
     if maximum is not None:
         numbers["max"] = {"value": maximum, "level": "mandatory"}
     return {
@@ -151,6 +151,57 @@ def _activate_team_lead_catalogue(h, line, *, policy_id=None, revision=None):
     })["record"]
     return h.command("approver", "policy.activate", {"reason": "Independent catalogue review"},
                      proposal["id"], proposal["revision"])["record"]
+
+
+def _converted_team_leads(h, *, minimum=1):
+    original = _activate_team_lead_catalogue(h, _team_lead_catalogue_line(h, minimum=minimum, maximum=2))
+    plan = h.get("coordinator", "/api/rules/catalogue/migration?version=2&proof=true")
+    assert not plan["blocked"] and plan["proof"]["identical"]
+    conversion = h.command("coordinator", "rule.migrate_to_catalogue", {
+        "version": 2, "plan_hash": plan["plan_hash"], "reason": "Independent conversion review",
+    })["record"]
+    h.command("approver", "rule.catalogue.activate", {"reason": "Independent conversion review"},
+              conversion["id"], conversion["revision"])
+    with transaction(h.app.state.engine) as db:
+        row = next(row for row in db.scalars(select(m.Policy))
+                   if row.status == "active" and row.kind == "catalogue"
+                   and row.definition["rule"].get("id") == "team_leads")
+        active = {"id": row.id, "revision": row.revision, "definition": deepcopy(row.definition)}
+    assert active["definition"]["rule"]["catalogue_version"] == 2
+    assert all(line.get("source_bindings") for line in active["definition"]["rule"]["lines"])
+    return original, active
+
+
+def _team_lead_people(h, count, day="04"):
+    return [{"person_id": person, "start": f"2026-10-{day}T08:00:00+02:00", "end": f"2026-10-{day}T12:00:00+02:00",
+             "team_lead": True} for person in h.seed["people"][:count]]
+
+
+@pytest.mark.parametrize("edit,allowed,rejected", [
+    ("remove_max", 2, 3),
+    ("raise_max", 2, 3),
+    ("lower_min", 2, 1),
+], ids=["empty-maximum", "higher-maximum", "lower-minimum"])
+def test_converted_team_lead_source_bindings_keep_the_captured_bound(h, edit, allowed, rejected):
+    _, active = _converted_team_leads(h, minimum=2 if edit == "lower_min" else 1)
+    draft = fast_workspace(h, "Converted team lead source bindings")
+    line = deepcopy(active["definition"]["rule"]["lines"][0])
+    if edit == "remove_max":
+        line["numbers"]["max"]["value"] = None
+    elif edit == "raise_max":
+        line["numbers"]["max"]["value"] = 3
+    else:
+        line["numbers"]["min"]["value"] = 1
+    proposal = h.command("coordinator", "rule.propose", {
+        "catalogue_id": "team_leads", "catalogue_version": 2, "lines": [line],
+        "expected_policy_id": active["id"], "expected_revision": active["revision"],
+        "reason": "Independent catalogue review",
+    })["record"]
+    h.command("approver", "policy.activate", {"reason": "Independent catalogue review"},
+              proposal["id"], proposal["revision"])
+    assert h.detail(draft)["workspace"]["id"] == draft["id"]
+    draft = h.shift(draft, people=_team_lead_people(h, allowed))["workspace"]
+    h.shift(draft, people=_team_lead_people(h, rejected, day="05"), status=422)
 
 
 @pytest.mark.parametrize("initial_max,updated_max", [(2, None), (None, 2)],

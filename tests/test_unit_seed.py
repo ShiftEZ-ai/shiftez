@@ -48,3 +48,43 @@ def test_each_test_has_its_own_engine(pool):
     # Process-local caches elsewhere are keyed by engine, so a new one leaves them behind too.
     first = pool.prepare_test().app.state.engine
     assert pool.prepare_test().app.state.engine is not first
+
+
+def test_replacing_app_drops_stale_cached_clients(pool):
+    from dataclasses import replace
+    from apps.api.main import create_app
+
+    h = pool.prepare_test()
+    before = h.client('admin')
+    h.app.state.engine.dispose()
+    h.settings = replace(h.settings, generation_engine='cp_sat')
+    h.app = create_app(h.settings)
+    after = h.client('admin')
+    assert after is not before and after.app is h.app
+
+
+def test_frozen_future_clock_refreshes_expired_pooled_sessions(pool, monkeypatch):
+    from contextlib import contextmanager
+    from datetime import datetime, timezone
+    from apps.api import models as m
+    from tests.clock_support import freeze_clock
+
+    future = datetime(2026, 10, 15, tzinfo=timezone.utc)
+    h = pool.prepare_test()
+    freeze_clock(monkeypatch, future)
+    assert h.get('admin', '/api/me')['identity']['username'] == 'admin'
+
+    @contextmanager
+    def _pin():
+        previous = m.clock_now
+        m.clock_now = lambda: future
+        try:
+            yield
+        finally:
+            m.clock_now = previous
+
+    h2 = pool.prepare_test()
+    assert restore_scenario(h2, 'future-clock', lambda target: target.get('admin', '/api/me')['identity']['username'],
+                            clock_context=_pin) == 'admin'
+    freeze_clock(monkeypatch, future)
+    assert h2.get('admin', '/api/me')['identity']['username'] == 'admin'

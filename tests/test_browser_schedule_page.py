@@ -449,7 +449,7 @@ def test_what_a_search_leaves_out_stays_out_in_every_view(browser, client_module
         for view, span in (('Grid', 'Month'), ('Grid', 'Week'), ('Staff', 'Week'), ('Coverage', 'Week'), ('Grid', 'Week'), ('Staff', 'Month'), ('Grid', 'Month'), ('Coverage', 'Month')):
             view_as(page, view, span)
             if view == 'Coverage':
-                assert 0 < page.evaluate(needed) == whole[span] * on[span] // (14 if span == 'Week' else 62), (span, whole)
+                assert page.evaluate(needed) == 2 * on[span] < whole[span], (span, whole)  # each session needs two
                 continue
             found = page.evaluate(drawn)
             assert len(found) == on[span] and all('Early' in x for x in found), (view, span, found)

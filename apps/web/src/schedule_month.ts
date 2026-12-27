@@ -125,7 +125,7 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
     const days=row.filter((d):d is string=>!!d);if(!days.length)return el('span',{class:'wl-month-week'});
     const [number,dates]=weekRowLabel(days).split(' · '),list=days.flatMap(d=>byDay.get(d)||[]),idle=list.length?idleOn(list):[],none=list.length||!b.sessions.length?'':b.hooks?.mine||b.hooks?.personOnly?'No duties':'No sessions';
     const tip=[`${number}, ${dates}`,none,idle.length?`${idle.length} without sessions: ${idle.slice(0,6).join(', ')}${idle.length>6?` and ${idle.length-6} more`:''}`:''].filter(Boolean).join(' · ');
-    const n=el(o.whole?'span':'button',{...(o.whole?{}:{type:'button','data-tip':tip+' · open the week'}),class:'wl-month-week'},el('b',{},number),el('small',{},dates),none?el('small',{},none):null);
+    const n=el(o.whole?'span':'button',{...(o.whole?{}:{type:'button','data-tip':tip+' · open the week'}),class:'wl-month-week'},el('b',{},number),el('small',{},dates));  // its empty days show that nothing is planned: said in its name only
     if(!o.whole)nameByShown(n,tip+'. Open the week').addEventListener('click',()=>b.go(days[0],'week'));return n;};
   cells.forEach((day,at)=>{
     if(at%Math.max(1,heads.length)===0)root.append(weekHead(cells.slice(at,at+Math.max(1,heads.length))));

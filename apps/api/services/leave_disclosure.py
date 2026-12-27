@@ -20,6 +20,7 @@ from packages.contracts.schemas import ABSENCE_CATEGORIES, ABSENCE_CATEGORY_LABE
 from packages.domain.finding_causes import APPROVED_LEAVE_SENTENCE, DUTIES_DURING_APPROVED_LEAVE
 from packages.domain.time import aware
 from . import leave_types
+from .common import NAMED_PER_READ
 from .leave_types import KIND_LABELS
 
 PLANNING_ROLES = TEAM_READER_ROLES
@@ -166,19 +167,20 @@ def _add_leave(db, actor, body, *, category_only=False, own_only=False, opaque_f
     walk(body, None, None, None)
     if not items or category_only and (mode == 'none' or not team):
         return body
-    people = {person for _, person, _, _, _ in items}
+    from .planning import chunks
+    people = chunks(sorted({person for _, person, _, _, _ in items}), NAMED_PER_READ)
     lo, hi = min(a for _, _, a, _, _ in items), max(b for _, _, _, b, _ in items)
     availability_query = select(m.Availability).where(
-        m.Availability.department_id == actor.department_id, m.Availability.person_id.in_(people),
+        m.Availability.department_id == actor.department_id,
         m.Availability.start < hi, m.Availability.end > lo, m.Availability.retracted.is_(False),
         m.Availability.counts_as_unavailable.is_(True))
     if own_only:
         availability_query = availability_query.where(m.Availability.kind.in_(leave_types.LEAVE_KINDS))
-    availability = list(db.scalars(availability_query))
-    report_ids = {row.request_id for row in availability if row.request_id}
-    reports = {row.id: row for row in db.scalars(select(m.RequestRecord).where(
-        m.RequestRecord.department_id == actor.department_id, m.RequestRecord.id.in_(report_ids),
-        m.RequestRecord.kind == 'absence_report'))} if report_ids else {}
+    availability = [row for ids in people for row in db.scalars(availability_query.where(m.Availability.person_id.in_(ids)))]
+    report_ids = sorted({row.request_id for row in availability if row.request_id})
+    reports = {row.id: row for ids in chunks(report_ids, NAMED_PER_READ) for row in db.scalars(select(m.RequestRecord).where(
+        m.RequestRecord.department_id == actor.department_id, m.RequestRecord.id.in_(ids),
+        m.RequestRecord.kind == 'absence_report'))}
     records = [dict(id=r.id, person_id=r.person_id, start=aware(r.start), end=aware(r.end), leave_type_id=r.leave_type_id,
                     leave_type=r.leave_type, kind=r.kind, note=r.private_reason, request_id=r.request_id)
             for r in availability]
@@ -188,8 +190,9 @@ def _add_leave(db, actor, body, *, category_only=False, own_only=False, opaque_f
         rows.append((r['person_id'], r['start'], r['end'], r['leave_type_name'], r['note'], r['id'], source))
     zone = ZoneInfo(db.get(m.Organisation, actor.organisation_id).timezone)
     if not own_only:
-        patterns = db.scalars(select(m.AvailabilityPattern).where(m.AvailabilityPattern.department_id == actor.department_id,
-            m.AvailabilityPattern.status == 'active', m.AvailabilityPattern.person_id.in_(people)))
+        patterns = [row for ids in people for row in db.scalars(select(m.AvailabilityPattern).where(
+            m.AvailabilityPattern.department_id == actor.department_id,
+            m.AvailabilityPattern.status == 'active', m.AvailabilityPattern.person_id.in_(ids)))]
         from .availability_patterns import occurrences
         first, last = (lo.astimezone(zone) - timedelta(days=1)).date(), hi.astimezone(zone).date()
         rows += [(p.person_id, a, b, KIND_LABELS['weekly_unavailable'], p.note, f'pattern:{p.id}:{day.isoformat()}', p)

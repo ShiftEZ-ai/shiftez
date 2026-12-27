@@ -1,6 +1,7 @@
 """Whether a stored rule or personal limit still matches the contract, and if not, whether this version knows it at all.
 
-It says nothing about what the rota check does with a damaged one, changes no list, check or decision, and never raises."""
+It says nothing about what the rota check does with a damaged one, changes no list or check, and never raises. A rota is not
+submitted, approved or published beside one whose notice is `mandatory` (duty_relative.damaged_safety_rules)."""
 from datetime import date
 from functools import lru_cache
 import json
@@ -10,13 +11,16 @@ from pydantic import ValidationError
 
 from packages.contracts.schemas import (ALWAYS_MANDATORY_KINDS, CONDITION_FIELDS, NEVER_OVERRIDDEN, PRIMITIVE_MODELS, RULE_DAMAGED, RULE_DAMAGED_FIX,
                                         RULE_UNREADABLE, RULE_UNREADABLE_CHECK, RULE_UNREADABLE_FIX, SCHEDULING_FACT_CATALOGUES, Condition, Conditions,
-                                        PolicyDefinition, RuleLine, SchedulingFactInput)
+                                        PolicyDefinition, RuleAdjustmentInput, RuleLine, SchedulingFactInput, TargetOverrideInput)
 
 from .rule_serialization import stored_definition
 
 _MODELS = {model.model_fields['kind'].annotation.__args__[0]: model for model in PRIMITIVE_MODELS}
 _ANY = '00000000-0000-4000-8000-000000000000'  # which rule it is does not matter to the answer
 _UNREAD = (KeyError, IndexError, TypeError, AttributeError, ValueError, OverflowError, RecursionError)
+# What a rota keeps of each change to a rule, beside what was sent for it.
+_KEPT = frozenset({'id', 'policy_name', 'policy_revision', 'by', 'at', 'inherited_from_publication_id'})
+_CHANGES = ((RuleAdjustmentInput, _KEPT), (TargetOverrideInput, _KEPT | {'rule_fingerprints'}))
 _FACT_KEYS = frozenset({'catalogue_id', 'catalogue_version', 'line', 'overtime_duty_cap', 'goal_ref', 'kind', 'person_id', 'calendar_entry_id',
                         'programme_id', 'exception_allowed', 'offer_source', 'offer_dates', 'interval'})
 
@@ -103,13 +107,24 @@ def _errors(read):
         read()
         return []
     except ValidationError as error:
-        return error.errors(include_input=False, include_url=False, include_context=False)
+        return error.errors(include_url=False, include_context=False)
 
 
 def _types(model, stored):
-    """Types and names as they are stored. A date is stored as text; `_values` reads what it says."""
-    return [issue for issue in _errors(lambda: model.model_validate_json(json.dumps(stored), strict=True, context={'historical': True}))
-            if issue['type'].endswith('_type') and issue['type'] != 'date_type' or issue['type'] in ('extra_forbidden', 'literal_error')]
+    """Types and names as they are stored. JSON has no dates and no pairs: a date is stored as text, and `_values` reads what it says.
+    Read as Python and not as JSON: behind a `before` validator the contract reads Python in any case, and refuses a list for a pair."""
+    return [issue for issue in _errors(lambda: model.model_validate(_paired(stored), strict=True, context={'historical': True}))
+            if issue['type'].endswith('_type') and not (issue['type'] == 'date_type' and isinstance(issue['input'], str))
+            or issue['type'] in ('extra_forbidden', 'literal_error')]
+
+
+def _paired(part):
+    """The two operands of a condition (`between`) are the only pair of the contract; stored they are a list."""
+    if isinstance(part, list):
+        return [_paired(item) for item in part]
+    if not isinstance(part, dict):
+        return part
+    return {key: tuple(map(_paired, item)) if key == 'value' and 'op' in part and isinstance(item, list) else _paired(item) for key, item in part.items()}
 
 
 def _values(read):
@@ -119,7 +134,7 @@ def _values(read):
 
 def _unknown(record):
     """What of a rule or personal limit that does not match the contract this version does not know: its 'kind', its entry or
-    version in the 'catalogue', or a 'field'. A newer version may have written it. None: only what is known is damaged."""
+    version in the 'catalogue', or a 'field' or what stands in it. A newer version may have written it. None: only what is known is damaged."""
     from packages.contracts.rule_catalogue import catalogue_entry
     from .rule_lines import fact_catalogue_version
     try:
@@ -135,7 +150,7 @@ def _unknown(record):
             return 'catalogue'
     except _UNREAD:
         pass  # beside a damage that hides which rule it is, a field may still be one of a newer version
-    return 'field' if any(_quiet(look, record) for look in (_newer, _forbidden, _unknown_names)) else None
+    return 'field' if any(_quiet(look, record) for look in (_newer, _forbidden, _unknown_names, _unknown_values)) else None
 
 
 def _quiet(look, record):
@@ -181,6 +196,22 @@ def _unknown_names(record):
         issue['type'] == 'extra_forbidden' for issue in _setting_issues(rule, *lines))
 
 
+def _unknown_values(record):
+    """A choice or version this version does not have, such as another window of a limit. Nothing at all is no choice of a newer one."""
+    if 'definition' in record:
+        rule = record['definition']['rule']
+        lines = [line for line in rule.get('lines') or () if isinstance(line, dict)]
+        found = _types(PolicyDefinition, record['definition'])
+    else:
+        rule, lines = {}, [record['data']['line']]
+        found = _types(SchedulingFactInput, {key: value for key, value in record['data'].items() if key != 'kind'})
+    return any(map(_unknown_choice, found)) or any(map(_unknown_choice, _setting_issues(rule, *lines)))
+
+
+def _unknown_choice(issue):
+    return issue['type'] == 'literal_error' and issue['input'] is not None
+
+
 def _condition_fields(part):
     """The field of every condition anywhere in it."""
     if isinstance(part, list):
@@ -193,7 +224,7 @@ def _condition_fields(part):
 
 
 def _protects(record):
-    """Whether it is, or may be, a rule that protects someone. For the order of the notices alone."""
+    """Whether it is, or may be, a rule that protects someone."""
     from packages.contracts.rule_catalogue import catalogue_entry
     if 'definition' not in record:
         return record.get('kind') == 'protected_time'
@@ -201,10 +232,17 @@ def _protects(record):
         rule = record['definition']['rule']
         if rule['kind'] == 'catalogue':
             return bool(catalogue_entry(rule['id'], rule.get('catalogue_version', 1))['safety'])
-        advice = record['definition'].get('severity') == 'advisory'  # one kind protects only when it is mandatory
-        return any(kind in ALWAYS_MANDATORY_KINDS or kind in NEVER_OVERRIDDEN and not advice for kind in (rule['kind'], record['kind']))
+        severity = record['definition'].get('severity', 'mandatory')
+        advice = severity == 'advisory'  # one kind protects only when it is mandatory
+        return severity is None or any(kind in ALWAYS_MANDATORY_KINDS or kind in NEVER_OVERRIDDEN and not advice for kind in (rule['kind'], record['kind']))
     except _UNREAD:
         return record.get('kind') in NEVER_OVERRIDDEN or record.get('kind') == 'catalogue'
+
+
+def _switched_off(body):
+    """A catalogue rule that is off applies to nothing. Only of one this version knows: what else a newer one says beside it, nobody can tell."""
+    rule = body.get('rule')
+    return isinstance(rule, dict) and rule.get('kind') == 'catalogue' and rule.get('on') is False
 
 
 def _opens(record):
@@ -230,7 +268,24 @@ def notices(record):
     return [{'rule_id': str(record.get('id') or ''), 'name': record.get('name'), 'status': record.get('status'), 'source_kind': 'policy' if policy else 'fact',
             'person_id': record.get('person_id'), 'workspace_id': body.get('workspace_id') if isinstance(body.get('workspace_id'), str) else None,
             'catalogue_id': None, 'line': None, 'line_id': None, 'effect': 'unreadable' if unknown else 'damaged',
-            'mandatory': unknown or _protects(record), 'opens': not unknown and _opens(record),
+            'mandatory': unknown or not _switched_off(body) and _protects(record), 'opens': not unknown and _opens(record),
             'starts_on': record.get('starts_on') and str(record['starts_on']), 'ends_on': record.get('ends_on') and str(record['ends_on']),
             'message': f'{RULE_UNREADABLE} {RULE_UNREADABLE_CHECK[verdict]}' if unknown else RULE_DAMAGED,
             'correction': RULE_UNREADABLE_FIX if unknown else RULE_DAMAGED_FIX}]
+
+
+def change_notices(rota_id, adjustments, targets):
+    """The changes a rota makes to rules for itself that this version cannot read, as notices of the rules they change: how
+    such a rule applies in this rota nobody can say."""
+    return [{'rule_id': str(row.get('policy_id') or ''), 'name': row.get('policy_name'), 'status': 'active', 'source_kind': 'policy',
+             'person_id': row.get('person_id'), 'workspace_id': rota_id, 'catalogue_id': None, 'line': None, 'line_id': row.get('line_id'),
+             'effect': 'unreadable', 'mandatory': True, 'opens': False, 'starts_on': None, 'ends_on': None,
+             'message': f"{RULE_UNREADABLE} {RULE_UNREADABLE_CHECK['field']}", 'correction': RULE_UNREADABLE_FIX}
+            for (model, kept), rows in zip(_CHANGES, (adjustments, targets), strict=True) for stored in rows or ()
+            for row in [stored if isinstance(stored, dict) else {}] if _unread_change(model, kept, row)]
+
+
+def _unread_change(model, kept, row):
+    known = model.model_fields.keys()
+    return (bool(row.keys() - known - kept) or 'policy_id' not in row or 'mode' in known and 'mode' not in row
+            or any(issue['type'] == 'literal_error' for issue in _types(model, {key: row[key] for key in known & row.keys()})))

@@ -252,7 +252,8 @@ def test_whoever_replaces_somebody_shows_their_own_role_and_a_trainee_their_chos
         panel, summary = replace(1, 'Fictional Colleague')
         card = panel.locator('.wk-cand').filter(has_text='Fictional Trainee')
         expect(card.get_by_role('button', name=re.compile('^Assign'))).to_have_count(0)  # two may supervise: one is chosen first
-        card.get_by_label('Who supervises Fictional Trainee', exact=True).select_option(second)
+        for supervisor in (first, second):  # the list stays: another one can be chosen until Assign
+            card.get_by_label('Who supervises Fictional Trainee', exact=True).select_option(supervisor)
         card.get_by_role('button', name=re.compile('^Assign Fictional Trainee')).click()
         expect(panel.get_by_text('Passes every check')).to_be_visible()
         expect(summary).to_contain_text('Fictional Trainee · Trainee · supervised by Staff 02(test)')

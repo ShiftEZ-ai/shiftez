@@ -153,7 +153,7 @@ def workspace_list_etag(db, actor, representation):
     # invalidates this ETag; scanning the full access history here was a
     # repeated 3M-row read on large departments.
     today = m.now().astimezone(ZoneInfo(organisation.timezone)).date()
-    tag = revision_etag("workspace-list-5", actor.department_id, actor.identity_id, actor.person_id,
+    tag = revision_etag("workspace-list-6", actor.department_id, actor.identity_id, actor.person_id,
                         sorted(actor.roles), representation,
                         (department.revision, department.catalogue_revision, organisation.revision,
                          organisation.input_revision, organisation.availability_revision,
@@ -277,7 +277,7 @@ def rule_map_content_stamp(db, actor, workspace):
 def publication_coverage_etag(db, actor, publication, workspace, organisation, department):
     """Revision validator for publication coverage before loading its snapshot."""
     from apps.api.publication_rules import SUPPORTED
-    return revision_etag("publication-coverage-v6", SUPPORTED, publication.id, actor.identity_id, actor.person_id,
+    return revision_etag("publication-coverage-v7", SUPPORTED, publication.id, actor.identity_id, actor.person_id,
                          sorted(actor.roles), publication.revision, publication.effective_until,
                          workspace.revision, workspace.content_revision, department.revision,
                          department.catalogue_revision, organisation.revision,

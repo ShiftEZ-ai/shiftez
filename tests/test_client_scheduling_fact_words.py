@@ -147,7 +147,7 @@ def test_personal_target_agrees_with_rules_and_fairness(client_modules, parent, 
             'starts_on': '2026-12-20', 'ends_on': '2026-12-22'}
     assert row_words(client_modules, 0, [fact])[0][:2] == ['20–21 Dec 2026', f'About 2 {words} · Advisory · medium']
     script = (SHIM + f"const m=await import({json.dumps((client_modules / 'rule_catalogue.js').as_uri())});"
-              f"const g=await import({json.dumps((client_modules / 'generated.js').as_uri())});"
+              f"const g=await import({json.dumps((client_modules / 'generated_tables.js').as_uri())});"
               f"const f=await import({json.dumps((client_modules / 'fairness.js').as_uri())});"
               "const {rule,line,goal}=JSON.parse(process.argv[1]),names={label:(_,v)=>v,tag:()=>undefined};"
               "const e={...g.RULE_CATALOGUE_V2.find(x=>x.id===rule.id),rule:{definition:{rule}}},s=m.settingsOf(e);"

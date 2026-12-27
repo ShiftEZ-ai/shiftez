@@ -265,6 +265,13 @@ def _save_version(db, actor, cls, definition, command, reason, *, personal=False
     return row
 
 
+def _email_ready(db, actor, definition):
+    """No department setting, saved or brought back, turns email on before the department has email."""
+    require(email_configured(db, actor.department_id)
+            or not any(c.get('email') == 'on' for c in (definition.get('event_defaults') or {}).values()),
+            'EMAIL_NOT_CONFIGURED', 'Configure department email first', 409)
+
+
 def update_policy(db, actor, command):
     require_role(actor, 'admin')
     value = s.NotificationPolicyInput.model_validate(command.payload)
@@ -274,9 +281,7 @@ def update_policy(db, actor, command):
             'DUTY_REMINDERS_INACTIVE', 'Duty reminders are not available yet. Reload this page to save.', 409)
     definition = value.model_dump(mode='json', exclude={'department_id', 'expected_revision', 'reason'})
     current = policy(db, actor.department_id)[0]
-    if not email_configured(db, actor.department_id):
-        require(not any(c['email'] == 'on' for c in definition['event_defaults'].values()),
-                'EMAIL_NOT_CONFIGURED', 'Configure department email first', 409)
+    _email_ready(db, actor, definition)
     if 'duty_reminder_range' not in value.model_fields_set:
         definition['duty_reminder_range'] = current['duty_reminder_range']
     if active and s.DUTY_REMINDER_EVENT_ID not in definition['event_defaults'] and (
@@ -356,6 +361,8 @@ def rollback(db, actor, command):
     require(row is not None and row.department_id == actor.department_id and
             (not personal or row.identity_id == actor.identity_id), 'NOT_FOUND', 'Configuration version not found', 404)
     restored = row.definition
+    if not personal:
+        _email_ready(db, actor, without_reminder(cls, restored))
     if duty_reminders_active():
         current = latest(db, cls, actor.department_id, actor.identity_id if personal else None)
         restored = _keep_reminder(cls, row.definition, current.definition if current else {})
@@ -825,8 +832,13 @@ def notification_reaches(db, note, *, viewer=None):
         return bool(occurrence and identity.id in event_delivery.targets(db, occurrence, current_only=True))
     from apps.worker.main import recipients_of
     from apps.api.auth import department_roles
+    from .archive_effect import withheld
+    from .last_word import in_its_place
     publication_id = source.payload.get('publication_id')
     publication = db.get(m.Publication, publication_id) if source.kind == 'publication' and publication_id is not None else None
-    if source.kind == 'publication' and (publication is None or not publication.current):
+    if source.kind == 'publication' and (publication is None or withheld(db, source)):
+        return False
+    # That duties are withdrawn stays true when an independent rota takes the days: only one made from this rota says more.
+    if publication is not None and not publication.current and (not source.payload.get('withdrawn') or in_its_place(db, publication)):
         return False
     return identity.id in recipients_of(db, source, publication, {identity.id: roles}, identities={identity.id: identity})

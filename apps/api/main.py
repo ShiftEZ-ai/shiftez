@@ -45,7 +45,8 @@ from packages.domain.schedule_export import CSV_MEDIA, XLSX_MEDIA
 from packages.domain.conditions import active_rules, scope_matches_throughout
 from . import models as m
 from . import auth as auth_clock, oidc
-from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
+from .data_crypto import decrypt_secret, encrypt_secret
+from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, purpose_key, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
                    session_event, session_cookie_max_age, identifier_method, rotate_session, department_person, ended_session,
                    session_actor)
 from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result
@@ -68,7 +69,7 @@ from .snapshots import (domain_snapshot,
                         publication_snapshot, fingerprint, snapshot_hash)
 from .services.common import CATALOGUES, scoped, expected
 from .services.access import SWAP_AUTOMATION_ISSUER
-from .services.schedule import in_force_snapshot
+from .services.schedule import in_force_snapshot, publication_zone
 from .services.planning import health, edit_availability, allowed_actions
 from .services import schedule
 from .services import notifications as notification_service
@@ -88,6 +89,11 @@ AUDIT_EXPORT_MAX = 50_000  # rows per decision-history CSV
 AUDIT_EXPORT_BATCH = 1_000  # rows read per short decision-history CSV transaction
 log = logging.getLogger("rota.api")
 INTERNAL_ERROR_MESSAGE = "Something went wrong. Quote the reference if you contact support."
+# Institutional sign-in cannot work until an administrator changes its settings.
+SIGNIN_SETUP_ERRORS = frozenset({
+    "AUTH_CONFIG_CHANGED", "AUTH_KEY_UNAVAILABLE", "OIDC_UNCONFIGURED", "OIDC_CONFIGURATION_CHANGED",
+    "OIDC_ISSUER_MISMATCH", "OIDC_ENDPOINT_REJECTED", "OIDC_DISCOVERY_INVALID", "OIDC_PKCE_REQUIRED",
+    "OIDC_CODE_REQUIRED", "OIDC_CLIENT_AUTH_METHOD"})
 
 
 def _deferred_logout_cleanup(engine, browser, session_id, correlation_id):
@@ -451,6 +457,10 @@ def create_app(settings: Settings | None = None, engine=None):
                  and (exc.status == 429 or exc.code in {"RULE_CATALOGUE_BUSY", "SIGN_IN_BUSY"}) else None)
         if exc.code == "RULE_CATALOGUE_BUSY" and retry is None:
             retry = getattr(getattr(request.app.state, "settings", None), "catalogue_build_wait_seconds", 1)
+        if request.url.path == "/auth/start" and re.search(r"text/html(?!\s*;\s*q=0(\.0*)?\s*(,|$))", request.headers.get("accept", ""), re.I):
+            # A person's browser opened this address: the sign-in page says why. Any other caller gets the answer itself.
+            why = "busy" if exc.status == 429 else "config" if exc.code in SIGNIN_SETUP_ERRORS else "unavailable"
+            return RedirectResponse("/?signin_error=" + why, status_code=303)
         return JSONResponse({"error": problem_payload(exc),
                              "correlation_id": request.state.correlation_id}, status_code=exc.status,
                             headers={"Retry-After": str(retry)} if retry else None)
@@ -966,11 +976,11 @@ def create_app(settings: Settings | None = None, engine=None):
                 public_error = "provider_denied"
             elif outcome in {"OIDC_STATE", "OIDC_REAUTHENTICATION"}:
                 public_error = "expired"
-            elif outcome in {"AUTH_CONFIG_CHANGED", "AUTH_KEY_UNAVAILABLE", "OIDC_UNCONFIGURED",
-                             "OIDC_CONFIGURATION_CHANGED", "OIDC_ISSUER_MISMATCH", "OIDC_ENDPOINT_REJECTED",
-                             "OIDC_DISCOVERY_INVALID", "OIDC_PKCE_REQUIRED", "OIDC_CODE_REQUIRED",
-                             "OIDC_CLIENT_AUTH_METHOD"}:
+            elif outcome in SIGNIN_SETUP_ERRORS:
                 public_error = "config"
+            elif phase == "identity" and outcome in {"UNPROVISIONED_IDENTITY", "OIDC_EMAIL_DOMAIN", "INVALID_LOGIN"}:
+                # The provider has confirmed this person. One answer for all three: it does not say whether an account exists.
+                public_error = "no_access"
             else:
                 public_error = "failed"
             request.state.error_code = outcome
@@ -1039,7 +1049,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/me")
     def me(request: Request, response: Response):
-        from .services import access, bulk_staged, organisation_settings, training
+        from .services import access, bulk_staged, feature_flags, organisation_settings, training
         with transaction(engine) as db:
             actor = actor_for(request, db)
             response.headers[session_header] = actor.session_id
@@ -1048,6 +1058,7 @@ def create_app(settings: Settings | None = None, engine=None):
             return {"identity_id": actor.identity_id, "display_name": actor.display_name,
                     "department": record(department, exclude=("email_settings",)), "organisation": record(org),
                     "can_edit_organisation_settings": access.can_edit_organisation_settings(db, actor),
+                    "features": feature_flags.enabled_features(db, actor.organisation_id),
                     "clear_leaver_absence_notes": organisation_settings.effective(db, actor.organisation_id).clear_leaver_absence_notes
                     if actor.permits("admin") else None,
                     "catalogue_version": department_version(db, actor.department_id),
@@ -1182,10 +1193,12 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/events")
     async def events(request: Request, once: bool = False, workspace_id: s.ID | None = None,
-                     job_id: list[s.ID] = Query(default=[])):
+                     job_id: list[s.ID] = Query(default=[]), since: str | None = None):
         """Live updates: the pulse is pushed the moment something in the department changes (see apps/api/live.py),
         with a ping every 20 s so the page knows the stream is alive; the same 20 s also re-checks the session and picks
-        up anything a NOTIFY could not announce. The stream ends after 30 minutes; the browser reconnects by itself."""
+        up anything a NOTIFY could not announce. The stream ends after 30 minutes; the browser reconnects by itself.
+        `since`: the cursor of the last pulse a page got on the stream this one replaces. The first pulse then names what
+        changed after it; where that cannot be proven it names nothing, and the page reads everything as on any new one."""
         import asyncio
         from .streaming import ClosingStreamingResponse
         job_ids = tuple(dict.fromkeys(job_id)) if isinstance(job_id, list) else ()
@@ -1210,14 +1223,55 @@ def create_app(settings: Settings | None = None, engine=None):
                 "Too many open pages for this sign-in; close some tabs and reload", 429)
         once = once or live_updates.is_draining()
 
+        cursor_key = purpose_key(settings, b'live-stream-position:v1')
+
+        def whose(state):
+            return json.dumps([identity, state['department_id'], state['roles']])
+
+        def cursor(place, state):
+            """`place`, opaque to the page and bound to this person, department and roles: only they go on from it."""
+            return encrypt_secret(place, whose(state), settings, cursor_key)
+
+        def continues(topics):
+            """What changed since the cursor. Every stream listens to its department; of any other topic the cursor says
+            nothing, so only the jobs followed may join it: one that has ended is named below, whenever that was."""
+            followed = tuple(live_updates.job_topic(actor_state['department_id'], job) for job in job_ids)
+            if not isinstance(since, str) or topics != (actor_state['department_id'], *followed):
+                return None
+            try:
+                place = decrypt_secret(since, whose(actor_state), settings, cursor_key)
+            except RuntimeError:  # not given to this person for this department and these roles
+                return None
+            changes = live_updates.continued(topics, place)
+            # Access changed meanwhile, if only to what it was: the page starts from what may be read now.
+            return None if changes is None or any(change['scope'] == 'access' for change in changes) else changes
+
+        def with_ended(changes, ended):
+            """`changes` with the ended jobs, which nothing announces any more."""
+            known = {change['id'] for change in changes if change['scope'] == 'jobs'}
+            return [*changes, *({'scope': 'jobs', 'id': job} for job in job_ids if job in ended and job not in known)]
+
         async def updates():
-            nonlocal seen, topics, renewed_at
+            nonlocal seen, topics, renewed_at, initial_version
             # Flush a comment before the pulse transaction so proxies and the
             # browser receive a first byte even when a cold pulse read is slow.
             yield ": connected" + NL + NL
-            state = await run_in_threadpool(pulse_state, request, workspace_id, None, job_ids)
+            for _ in range(3):
+                # Captured together before reading, as in the loop below. A change heard during the read has moved its
+                # counters already: read again, so that a stream that goes on names what they count.
+                changes, place, initial_version = continues(topics), live_updates.position(topics[0]), live_updates.sequence()
+                heard = live_updates.version(topics)
+                state = await run_in_threadpool(pulse_state, request, workspace_id, changes, job_ids)
+                if changes is None or live_updates.version(topics) == heard:
+                    break
+            else:  # changed during each read: the page reads everything, as without a cursor
+                state['changes'] = None
+            if (state['department_id'], state['roles']) != (actor_state['department_id'], actor_state['roles']):
+                state['changes'] = None
             # Finished jobs, which are read no more: their rota may be deleted since.
             ended = set(state.pop('_ended_job_ids', ()))
+            if state['changes'] is not None:
+                state['changes'] = with_ended(state['changes'], ended)
             topics = live_updates.subscription_topics(state, workspace_id, job_ids, ended)
             seen = tuple(min(value, initial_version) for value in live_updates.version(topics))
             last, sent, started = None, 0.0, time.monotonic()
@@ -1238,7 +1292,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 key = {k: v for k, v in state.items() if k not in {"as_of", "changes"}}
                 if key != last or advanced:
                     last, sent = key, time.monotonic()
-                    yield "event: pulse" + NL + "data: " + json.dumps(state) + NL + NL
+                    yield "event: pulse" + NL + "data: " + json.dumps({**state, 'cursor': cursor(place, state)}) + NL + NL
                     if once:  # probes and tests: the current state, then end
                         return
                 elif time.monotonic() - sent > stream_leases.PING_SECONDS:
@@ -1251,7 +1305,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 current_seen = live_updates.version(topics)
                 advanced = current_seen != seen
                 changes = live_updates.changes_since(topics, seen, current_seen) if advanced else None
-                seen = current_seen  # Capture before reading so concurrent commits wake the next wait.
+                seen, place = current_seen, live_updates.position(topics[0])  # Capture before reading so concurrent commits wake the next wait.
                 try:
                     state = await run_in_threadpool(pulse_state, request, workspace_id, changes,
                                                     tuple(job for job in job_ids if job not in ended), kept=True)
@@ -1263,9 +1317,7 @@ def create_app(settings: Settings | None = None, engine=None):
                         if state['changes'] is not None and eligible == tuple(topic for topic in topics if topic not in left):
                             # Only finished jobs left. One that ended after the changes were captured is named here: its
                             # own event is no longer waited for.
-                            named = {change['id'] for change in state['changes'] if change['scope'] == 'jobs'}
-                            state['changes'] = [*state['changes'], *({'scope': 'jobs', 'id': job} for topic, job in left.items()
-                                                                     if topic in previous and job not in named)]
+                            state['changes'] = with_ended(state['changes'], {job for topic, job in left.items() if topic in previous})
                         else:
                             state['changes'] = None
                         topics, seen = eligible, tuple(previous.get(topic, -1) for topic in eligible)
@@ -1315,9 +1367,10 @@ def create_app(settings: Settings | None = None, engine=None):
                 for pid in (base_publication_id, replaces_publication_id):
                     if pid:
                         scoped(db, m.Publication, pid, actor)
-                target = schedule.candidate(starts_on, ends_on, base_publication_id, replaces_publication_id)
+                target = schedule.candidate(actor.department_id, starts_on, ends_on, base_publication_id, replaces_publication_id)
             from packages.domain.rota_summary import suggested_rota_name
             return {**schedule.overlaps(db, actor.department_id, target),
+                    'archived': schedule.archived_holds(db, actor, target), 'takes': schedule.archived_taken(db, target),
                     'suggested_name': suggested_rota_name(target.starts_on, target.ends_on)}
 
     @app.get("/api/schedule/days")
@@ -1410,7 +1463,13 @@ def create_app(settings: Settings | None = None, engine=None):
                     "page": page, "page_size": page_size, "total": total}
         return JSONResponse(jsonable_encoder(body))
 
-    @app.get('/api/email/settings')
+    @app.get('/api/email/options', response_model=s.EmailOptions)
+    def email_options(request: Request):
+        from .services import email_settings
+        with transaction(engine) as db:
+            return email_settings.options(db, actor_for(request, db))
+
+    @app.get('/api/email/settings', response_model=s.EmailSettingsStatus)
     def email_configuration(request: Request):
         from .services import email_settings
         with transaction(engine) as db:
@@ -1443,9 +1502,14 @@ def create_app(settings: Settings | None = None, engine=None):
             except Problem as exc:
                 result = JSONResponse(status_code=exc.status, content={'error': {'code': exc.code,
                     'message': exc.message}, 'draft_available': True}, headers={'Cache-Control': 'no-store'})
+        if 'text/html' in request.headers.get('accept', ''):
+            # The person's browser comes back from Microsoft: return it to the page it left, with the outcome only.
+            outcome = 'failed' if isinstance(result, Response) else 'connected'
+            return RedirectResponse(f'/#configuration/email?mailbox={outcome}', status_code=303,
+                                    headers={'Cache-Control': 'no-store'})
         return result if isinstance(result, Response) else JSONResponse(result, headers={'Cache-Control': 'no-store'})
 
-    @app.get('/api/content/{content_id}/email-preview')
+    @app.get('/api/content/{content_id}/email-preview', response_model=s.EmailPreview, response_model_exclude_unset=True)
     def content_email_preview(content_id: s.ID, request: Request, page: int = Query(default=1, ge=1, le=100000),
                               page_size: int = Query(default=50, ge=1, le=s.CONTENT_PAGE_SIZE)):
         from .services import email_messages
@@ -1460,7 +1524,7 @@ def create_app(settings: Settings | None = None, engine=None):
             return Response(message.as_bytes(), media_type='message/rfc822', headers={
                 'Content-Disposition': 'attachment; filename="announcement.eml"', 'Cache-Control': 'no-store'})
 
-    @app.get('/api/events/{event_id}/email-preview')
+    @app.get('/api/events/{event_id}/email-preview', response_model=s.EmailPreview, response_model_exclude_unset=True)
     def event_email_preview(event_id: s.ID, request: Request, page: int = Query(default=1, ge=1, le=100000),
                             page_size: int = Query(default=50, ge=1, le=s.CONTENT_PAGE_SIZE)):
         from .services import email_messages
@@ -1512,10 +1576,10 @@ def create_app(settings: Settings | None = None, engine=None):
                                     {k: v for k, v in record(r).items() if k in visible} for r in rows]}
 
     @app.get('/api/events/occurrences', response_model=s.EventOccurrenceList, response_model_exclude_unset=True)
-    def events_list(request: Request, starts_on: s.date, ends_on: s.date):
+    def events_list(request: Request, starts_on: s.date, ends_on: s.date, mine: bool = False):
         from .services import events
         with transaction(engine) as db:
-            return events.occurrences(db, actor_for(request, db), starts_on, ends_on)
+            return events.occurrences(db, actor_for(request, db), starts_on, ends_on, mine=mine)
 
     @app.get('/api/events/definitions/{event_id}')
     def event_definition(event_id: s.ID, request: Request):
@@ -2588,7 +2652,8 @@ def create_app(settings: Settings | None = None, engine=None):
                 query = query.where(m.Workspace.ends_on > start)
             if end:
                 query = query.where(m.Workspace.starts_on < end)
-            total = db.scalar(select(func.count()).select_from(query.subquery()))
+            total, archived = db.execute(select(func.count(), schedule.any_archived(actor.department_id)).select_from(query.subquery())).one()
+            schedule.know_archived(db, actor.department_id, archived)
             rows = list(db.scalars(query.order_by(
                 case((and_(m.Workspace.starts_on <= today, m.Workspace.ends_on > today), 0),
                      (and_(m.Workspace.starts_on >= today, m.Workspace.starts_on < near_until), 1),
@@ -2666,7 +2731,8 @@ def create_app(settings: Settings | None = None, engine=None):
                                     "publication_id": publications.get(r.id), "overlap": overlap.get(r.id),
                                     "suggested_name": suggested_rota_name(r.starts_on, r.ends_on),
                                     "coverage_gaps": [g for g in gaps if r.id in (g['before_workspace_id'], g['after_workspace_id'])]}
-                                   for r in rows], "total": total, "coverage_gaps": gaps, "previous_workspace_id": previous,
+                                   for r in rows], "total": total, "coverage_gaps": gaps,
+                    "archived_days": schedule.archived_days(db, actor.department_id, today), "previous_workspace_id": previous,
                     "limit": limit, "offset": offset, "has_more": offset + len(rows) < total}
 
     @app.get("/api/people-picker", response_model=s.PeoplePickerPage, response_model_exclude_none=True)
@@ -2947,6 +3013,31 @@ def create_app(settings: Settings | None = None, engine=None):
                       for p in shift["participants"]]
             return {"fresh": fresh, "checked": bool(validation), "people": people, "active_rules": len({p["id"] for p in policies}),
                     "rules_note": data.get("_rules_note")}
+
+    @app.get("/api/workspaces/{workspace_id}/archive-effect")
+    def archive_effect(workspace_id: str, request: Request):
+        """What archiving this published rota does: duties worked and still to come, and the rotas whose checks read them."""
+        from .services import archive_effect as effect
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_role(actor, "coordinator", "admin")
+            workspace = scoped(db, m.Workspace, workspace_id, actor, options=(
+                defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
+            return {**effect.extent(db, actor, workspace), **effect.readers(db, actor, workspace)}
+
+    @app.get("/api/workspaces/{workspace_id}/restore-effect")
+    def restore_effect(workspace_id: str, request: Request):
+        """What comes into conflict when this archived published rota is restored, before anybody presses Restore."""
+        from .services import restore_check
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_role(actor, "coordinator", "admin")
+            workspace = scoped(db, m.Workspace, workspace_id, actor)
+            publication = db.scalar(select(m.Publication).where(m.Publication.workspace_id == workspace.id,
+                                                                m.Publication.current.is_(True)))
+            if publication is None or workspace.archived_at is None:
+                return {"unchanged": True, "conflicts": [], "advice": [], "drafts": [], "alone": False, "taken": None}
+            return restore_check.effect(db, actor, workspace, publication)
 
     @app.get("/api/workspaces/{workspace_id}/closure-proposal")
     def closure_proposal(workspace_id: str, request: Request, starts_on: s.date | None = None, ends_on: s.date | None = None):
@@ -3455,19 +3546,20 @@ def create_app(settings: Settings | None = None, engine=None):
             actor = actor_for(request, db)
             require_role(actor, "staff", *s.PERMISSIONS['publications.read_team'])
             # Staff see the ones they are on, found through the publication_people index rather than by reading every snapshot.
-            query = select(m.Publication).where(
+            query = select(m.Publication, m.Workspace.archived_at.is_not(None)).join(
+                m.Workspace, m.Workspace.id == m.Publication.workspace_id).where(
                 m.Publication.department_id == actor.department_id).options(
                 defer(m.Publication.snapshot), defer(m.Publication.validation)).order_by(m.Publication.sequence.desc()).limit(100)
             if not actor.permits(*s.PERMISSIONS['publications.read_team']):
-                query = query.join(m.Workspace, m.Workspace.id == m.Publication.workspace_id).where(
+                query = query.where(
                     m.Workspace.archived_at.is_(None), m.Publication.id.in_(select(m.PublicationPerson.publication_id).where(
                     m.PublicationPerson.person_id == (actor.person_id or ""))))
-            rows = list(db.scalars(query))
+            rows = list(db.execute(query))
             from .services.common import publication_labels, rota_names
-            labels = publication_labels(db, actor.department_id, [p.id for p in rows])
-            names = rota_names(db, actor.roles, actor.person_id, {p.workspace_id: labels[p.id][0] for p in rows})
+            labels = publication_labels(db, actor.department_id, [p.id for p, _ in rows])
+            names = rota_names(db, actor.roles, actor.person_id, {p.workspace_id: labels[p.id][0] for p, _ in rows})
             return {"publications": [{**record(p, exclude=("snapshot", "validation",)), "name": names[p.workspace_id],
-                                      "has_quota_report": labels[p.id][1]} for p in rows]}
+                                      "has_quota_report": labels[p.id][1], "archived": archived} for p, archived in rows]}
 
     def public_projection(actor, publication, db):
         owner_workspace = db.get(m.Workspace, publication.workspace_id)
@@ -3476,6 +3568,7 @@ def create_app(settings: Settings | None = None, engine=None):
         # The rota as in force: days a later rota replaced it from are left out (the stored snapshot is unchanged).
         data = copy.deepcopy({key: value for key, value in in_force_snapshot(db, publication).items()
                               if key not in {'fairness_qualification', 'staffing_role_bindings'}})
+        data['timezone'] = publication_zone(db, publication)
         from .services.former_staff import with_current_labels
         data = with_current_labels(db, data, data.get('people'))
         from .auth import can_read_rules
@@ -3552,8 +3645,11 @@ def create_app(settings: Settings | None = None, engine=None):
                 zone, pub.starts_on, pub.effective_until or pub.ends_on, flagged=True)[pub.id]
             from packages.domain.rota_summary import rota_summary
             from .services.former_staff import checked
+            owner_workspace = db.get(m.Workspace, pub.workspace_id)
             body = {"current_input_revision": organisation.input_revision, "current_availability_revision": organisation.availability_revision,
-                    "operational": operational, "publication": record(pub, exclude=("snapshot", "validation")), "snapshot": data,
+                    "operational": operational, "snapshot": data,
+                    "publication": {**record(pub, exclude=("snapshot", "validation")),
+                                    "archived": bool(owner_workspace and owner_workspace.archived_at is not None)},
                     **({'summary': rota_summary(pub.validation)['issued_counts']}
                        if actor.permits(*s.PERMISSIONS['publications.read_team']) else {}),
                     "original_validation": with_leave_wording(db, actor, checked(db, without_round_evidence(pub.validation), pub.snapshot.get('people'))) if actor.permits(*s.PERMISSIONS['publications.read_team']) else {"valid_at_publication": pub.validation["valid"]}}
@@ -3608,6 +3704,20 @@ def create_app(settings: Settings | None = None, engine=None):
                 days.setdefault(day, {"date": day, "added": 0, "removed": 0, "changed": 0})[kind] += 1
             return {"publication_id": pub.id, "supersedes_id": previous.id, "days": sorted(days.values(), key=lambda d: d["date"])}
 
+    def published_staffing(pub, own, org):
+        """What a person reads of the staffing of their own published duties (`own`): places needed and people planned, from
+        the check stored when the rota was published. Nothing is checked again; a duty without a stored check has no row."""
+        from packages.domain.coverage import planned_places
+        rows = {}
+        for row in (pub.validation or {}).get("coverage", []):
+            rows.setdefault(row["shift_id"], []).append(row)
+        said = {"label": s.ISSUED_ASSESSMENT_LABEL, "basis": s.ISSUED_ASSESSMENT_BASIS}
+        return {"evaluation": {"valid": True, "error_count": 0, "warning_count": 0, "findings": [],
+                               "coverage": [planned_places(shift, rows[shift["id"]]) for shift in own if shift["id"] in rows]},
+                "publication_id": pub.id, "input_revision": org.input_revision, "availability_revision": org.availability_revision,
+                "as_of": pub.created_at.isoformat(), **said, "issued": {**said, "valid": (pub.validation or {}).get("valid")},
+                "input_changes": [], "rules_note": None}
+
     @app.get("/api/publications/{publication_id}/coverage")
     def coverage(publication_id: str, request: Request, response: Response):
         with duty_reader() as db:
@@ -3629,43 +3739,32 @@ def create_app(settings: Settings | None = None, engine=None):
             own_only = not actor.permits(*s.PERMISSIONS['publications.read_team'])
             db.refresh(pub, attribute_names=("snapshot", "validation") if own_only else ("validation",))
             if own_only:
-                visible = {sh["id"] for sh in schedule.in_force_shifts(
+                own = [sh for sh in schedule.in_force_shifts(
                     pub, pub.snapshot.get("shifts", []), pub.snapshot.get("timezone") or org.timezone)
-                           if any(p["person_id"] == actor.person_id for p in sh["participants"])}
-                require(bool(visible), "NOT_FOUND", "Publication not found", 404)
+                       if any(p["person_id"] == actor.person_id for p in sh["participants"])]
+                require(bool(own), "NOT_FOUND", "Publication not found", 404)
+                return published_staffing(pub, own, org)
             from .services.published_coverage import live_check
-            entry = live_check(db, actor, pub, workspace, tag, own_only=own_only)
+            entry = live_check(db, actor, pub, workspace, tag)
             result = without_round_evidence(dict(entry["evaluation"]))
             note = result.pop("rules_note", None)
-            if own_only:
-                result["coverage"] = [r for r in result["coverage"] if r["shift_id"] in visible]
-                # Rule findings are operator information, including on the staff member's own published duties.
-                result["findings"] = []
-                result["error_count"] = result["warning_count"] = 0
-                if "quota_report" in result:
-                    from packages.domain.quotas import project_report
-                    result["quota_report"] = project_report(result["quota_report"], actor.person_id)
-                from .services.fairness import personal_goals
-                result['goals'] = personal_goals(result.get('goals', []), actor.person_id)
-                result["valid"] = result["error_count"] == 0
             # The issued assessment is the publication's own stored evidence, never re-run or rewritten.
             from packages.domain.rota_summary import normalized_check
             from .services.former_staff import checked, without_removed_names
             issued_check = checked(db, normalized_check(pub.validation) or {}, pub.snapshot.get('people'))
             issued = {"label": s.ISSUED_ASSESSMENT_LABEL, "basis": s.ISSUED_ASSESSMENT_BASIS,
                       "valid": issued_check.get("valid")}
-            input_changes = [] if own_only else without_removed_names(db, entry["input_changes"])
-            if not own_only:
-                from .serialization import CHECK_SUMMARY
-                issued.update({key: issued_check[key] for key in CHECK_SUMMARY if key in issued_check},
-                              findings=issued_check.get("findings", []))
+            input_changes = without_removed_names(db, entry["input_changes"])
+            from .serialization import CHECK_SUMMARY
+            issued.update({key: issued_check[key] for key in CHECK_SUMMARY if key in issued_check},
+                          findings=issued_check.get("findings", []))
             result, issued = with_leave_wording(db, actor, [result, issued])
             return {"evaluation": result, "publication_id": pub.id,
                     "input_revision": org.input_revision, "availability_revision": org.availability_revision,
                     "as_of": m.now().isoformat(), "label": s.CURRENT_ASSESSMENT_LABEL,
                     "basis": f"As published, re-checked against {s.LIVE_RECHECK_BASIS}. Not attendance.",
                     "issued": issued, "input_changes": input_changes,
-                    "rules_note": None if own_only else note}
+                    "rules_note": note}
 
     @app.get("/api/reports/{publication_id}")
     def report(publication_id: str, request: Request, format: str = "json", person_id: str | None = None, grouping: str | None = None,
@@ -3750,7 +3849,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 result = workload(projection, person_id)
             if actor.permits("coordinator", "approver", "programme_lead", "auditor") and not person_id:
                 from packages.domain.resources import resource_report
-                result["resources"] = resource_report(projection)
+                result["resources"] = resource_report(projection, projection['timezone'])
             result.update({"publication_id": pub.id, "publication_sequence": pub.sequence, "filters": {"person_id": person_id}, "current": pub.current})
             if not own_only and not person_id and issued_score is not None:
                 result["schedule_score"] = issued_score
@@ -4777,20 +4876,22 @@ def create_app(settings: Settings | None = None, engine=None):
                 workspace = db.get(m.Workspace, job.workspace_id)
                 stale = metadata(job).get('input_fingerprint') != feasibility_fingerprint(db, workspace) or snapshot.get('compiler_version') != COMPILER_VERSION
                 from .services.rule_effects import repair_bindings
+                from packages.domain.rule_lines import fact_policy
                 bindings = repair_bindings(snapshot.get('bindings'), allow_empty=True)
                 if bindings is None or (job.status == 'succeeded' and
                         repair_bindings((result or {}).get('bindings'), allow_empty=True) != bindings):
                     stale, bindings = True, {}
                     value['checked_rules'] = []
-                selector_currencies = {binding['safety_selector_currency'] for binding in bindings.values()
-                                       if 'safety_selector_currency' in binding}
-                if not stale and selector_currencies:
-                    from .workspace_baselines import safety_selector_currency
-                    stale = selector_currencies != {safety_selector_currency(db, actor)}
+                definitions = {}
                 for binding in bindings.values():
                     # A person/calendar fact binding names the fact (its policy_id is the fact id).
                     policy = db.get(m.SchedulingFact if binding.get('fact_id') else m.Policy, binding['policy_id'])
                     stale = stale or policy is None or snapshot_hash(record(policy)) != binding['source_hash']
+                    if not stale and not binding['temporary_change']:
+                        definitions[policy.id] = fact_policy(record(policy))['definition'] if binding.get('fact_id') else policy.definition
+                if not stale:
+                    from .workspace_baselines import trial_lists_current
+                    stale = not trial_lists_current(db, actor, bindings.values(), definitions)
                 value['check_stale'] = stale
             if job.kind == 'catalogue_proof':
                 from .services.jobs import catalogue_proof_stale
@@ -5085,7 +5186,8 @@ def create_app(settings: Settings | None = None, engine=None):
             query = select(m.RoleBinding).join(m.Identity).where(
                 m.RoleBinding.department_id == actor.department_id, m.Identity.issuer != SWAP_AUTOMATION_ISSUER)
             if not full_access:
-                query = query.where(m.RoleBinding.role == s.INSTALLATION_ADMIN_ROLE)
+                query = query.where(m.RoleBinding.role.in_([
+                    role for role, permission in s.ROLE_GRANT_PERMISSIONS.items() if permission == "access.installation_admin"]))
             bindings = list(db.scalars(query))
             # Include sign-ins without bindings so authorized role managers can select them.
             from .services.access import ROLE_TARGET_IDENTITY_FIELDS, sign_in_identities
@@ -5111,6 +5213,18 @@ def create_app(settings: Settings | None = None, engine=None):
                     "accounts_enabled": store_for(settings) is not None,
                     "institutional_provider": {"issuer": provider.issuer, "enabled": provider.institutional_enabled},
                     "sessions": accounts.session_view(db.get(m.Department, actor.department_id), settings)}
+
+    @app.get("/api/billing", response_model=s.BillingOverview)
+    def billing_overview(request: Request):
+        from .services import billing
+        with transaction(engine) as db:
+            return billing.overview(db, actor_for(request, db))
+
+    @app.get("/api/billing/plans", response_model=s.BillingPlanList)
+    def billing_plans(request: Request):
+        from .services import billing
+        with transaction(engine) as db:
+            return billing.catalogue(db, actor_for(request, db))
 
     @app.get("/api/organisation", response_model=s.OrganisationOverview)
     def organisation_overview(request: Request):
@@ -5139,6 +5253,43 @@ def create_app(settings: Settings | None = None, engine=None):
         admit_before_writer(request, csrf=True)
         return retry_write(engine, lambda db: feature_flags.change(
             db, actor_for(request, db, write=True), flag_key, data, request.state.correlation_id))
+
+    @app.get("/api/releases", response_model=s.ReleaseList)
+    def release_list(request: Request):
+        from .services import releases
+        with transaction(engine) as db:
+            return releases.listing(db, actor_for(request, db))
+
+    def save_release(request, operation):
+        request.state.database.write_intent = True
+        enforce(engine, "commands", [session_identity(engine, request.cookies.get(cookie_name))],
+                settings.rate_commands_per_minute, 60, "Too many changes; wait a minute and try again")
+        admit_before_writer(request, csrf=True)
+        return retry_write(engine, lambda db: operation(db, actor_for(request, db, write=True)))
+
+    @app.put("/api/releases/{version}", response_model=s.ReleaseNoteEntry)
+    def save_release_note(version: s.ReleaseVersion, data: s.ReleaseNoteInput, request: Request):
+        from .services import releases
+        return save_release(request, lambda db, actor: releases.save_note(
+            db, actor, version, data, request.state.correlation_id))
+
+    @app.get("/api/feature-rollouts", response_model=s.FeatureRolloutList)
+    def feature_rollouts(request: Request):
+        from .services import releases
+        with transaction(engine) as db:
+            return releases.rollouts(db, actor_for(request, db))
+
+    @app.put("/api/feature-rollouts/{flag_key}", response_model=s.FeatureRolloutEntry)
+    def save_feature_rollout(flag_key: s.FeatureFlagKey, data: s.FeatureRolloutInput, request: Request):
+        from .services import releases
+        return save_release(request, lambda db, actor: releases.save_rollout(
+            db, actor, flag_key, data, request.state.correlation_id))
+
+    @app.delete("/api/feature-rollouts/{flag_key}", response_model=s.FeatureRolloutEntry)
+    def remove_feature_rollout(flag_key: s.FeatureFlagKey, request: Request, rollout_id: s.ID, expected_revision: int = Query(ge=1)):
+        from .services import releases
+        return save_release(request, lambda db, actor: releases.remove_rollout(
+            db, actor, flag_key, rollout_id, expected_revision, request.state.correlation_id))
 
     @app.get("/api/platform/organisations", response_model=s.PlatformOrganisationList)
     def platform_organisation_list(request: Request):

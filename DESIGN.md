@@ -188,7 +188,15 @@ The question for every screen: **can a planner tell in ten seconds what to do ne
   Escape; it never shrinks. Use it only for actions that cannot be undone (publish, end,
   delete for good); a reversible action acts at once and offers Undo instead. One exception: **Archive** a rota takes a reason and the armed press, then offers Undo, because it changes what staff or
   reviewers see. Archive, Restore and Delete draft are one action per rota state, named only by the server's
-  `allowed_actions` (`rota_lifecycle.ts`).
+  `allowed_actions` (`rota_lifecycle.ts`). Archiving a published rota, finished ones too, says before the press that
+  its duties leave the checks of other rotas and names those rotas. An archived published rota keeps its days: Archive says
+  that too and names what to do instead, and every place that refuses another rota there names it, with Restore or whom to ask
+  (`archivedHolds`). Restoring a published rota shows first what comes into conflict now: what must be solved, with both
+  duties and where to solve it, and what needs a reason, or a second person where theirs is not enough. Advice is shown
+  and asks nothing. Without either it stays one press. No day
+  belongs to two rotas: worked days stay with the archived rota, its other days are free for a new one. Archiving
+  a published rota says what stops counting: duties to come are withdrawn and their people told, worked ones go on counting
+  unless the coordinator says that the rota was not worked.
 - Geist / Geist Mono type (system fallback), 13–14px dense UI, mono for times.
 - Fine borders, 6–12px radii, shadows only on floating layers (menus, dialogs, cards on hover).
 - Floating layers take their stacking from one scale in `app.css` `:root` (`--z-bottom-bar`, `--z-popover`), never a
@@ -279,7 +287,8 @@ on (never their own request, rule or rota to decide); their own waiting requests
 (staff on a phone: **Coming up**, after a hero card for the next duty: when, the place, the duty, who they are with, then Offer swap, Add to calendar and Can’t make it; the colleagues come from one read of that duty's day, which fails and retries on its own line and says when the role may not read it; Add to calendar is drawn once its place is known, on the card, or beside Coming up when the duties could not be read, so it never moves under a tap), **My requests** (own,
 not decided yet: also a swap both people confirmed; "Swap with …", "Give-away to …"), **Away today** (a dot per kind beside its word, so no key; "N people", or "Nobody"; the reason only as Department details allow) and **Notices** (the first four lines as written, **More** when there is more; line breaks kept, web addresses are links, nothing else is markup). Every card loads, fails and retries alone; a planner's footer
 is empty unless a draft or an amendment has something to say, then it says that one line. Staff Home: no screen status in the footer — the hero card already shows the next duty.
-With nothing else for the side column, Notices joins the main column, so no column stands empty.
+**Events** (`events.ts`) stands above Notices while this person is asked to one: what, when, where, the first lines and **More**, then their answer.
+With nothing else for the side column, Events and Notices join the main column, so no column stands empty.
 On a desktop staff Home's **Coming up** is a calendar under the next duty (`home_weeks.ts`), so the same duties are never listed twice: this week and the four after it, from the organisation's first weekday, their own duties and time
 away on their days, and one line for the first duty after them ("Next after this: Tue 10 Nov", never the one the card above names), from two reads of their own calendar (31 days each, the most the server gives; two more, as far as that card looks, when nothing was found and a published rota goes on) and the published rotas; a duty, pressed on any of its days, opens a menu: Offer swap, Can’t make it, Open in Schedule (never Add to calendar, which is for all duties; a duty over or already reported opens there at once). A day no published rota covers for them is hatched, with a key entry, never shown as free; grey is a past day, nothing else, also under the pointer.
 By the room it has, not the window's (a side panel takes some): Needs you stands beside both from 1160 px of page, below that the calendar takes the whole width, and a card with less than 100 px a day, where a duty's time would break, shows the same duties and time away as a list (a night with both its ends, time away with its last day; no hatch, as no empty day is drawn). Rooms that already carry the clinic's name say it for both ("Eye clinic rooms", `dutyPlaceWords`). Rest is a gap in the list; only a short rest is put in words ("Short rest · 11 h before · 40 h after"; "Short rest · 11 h" on the calendar), and a screen reader hears every one, days in a row too (`restWords`). What is short is the server's `tight_turnaround` alone.
@@ -293,7 +302,7 @@ of their own are placed by the distance from their share, and no single range is
 the expected range, its key says "General guide (not a goal’s)", and it never takes a warning colour in its headline. People with no expected share are said to be not compared, and staff read only their own figure against the same limit. Workload says the lowest and highest scheduled hours; its "?" says they are not adjusted for leave or part-time
 work; its bars start on one line. Fairness's heads and rows share one set of columns, so a column is as wide as its longest words and all bars share one start and end (the score's parts too). An answer loads and leaves with its section. Its rows, bars and key follow **A control is named by the words it shows** through `shownName` ("Dr A, 12, 10.8, +1.2: 12 duties, expected 10.8 …"), as Home's do. **Exports** is one list of what this rota can leave as, an icon, what you get (Hours per person, Every duty, Commitments, One person’s duties, Printed rota, Full report)
 and one short format label (Spreadsheet, Calendar, PDF, JSON); paper and PDF stay the Schedule's own print dialog, one press away. The calendar subscription, the one copy that keeps itself up to date, stands beside it, first for staff.
-A person or a request opens in a side panel with tabs, not a dialog. The person hub (`person_profile.ts`) has the tabs the reader's role may read — Overview, Schedule, Workload, Requests, Rules, Quotas, History and Access — each reading its own permitted source; its sections are a heading with at most one action and compact dated rows (a badge only when a record is not simply current), and a section with nothing to say is left out. Its Overview is the **person card** (`person_card.ts`): everything this reader may see, at once, with no More. Groups with hairlines between them and no boxes, the most asked first: who (rank, programme, rotation, cohort, all tags, since when), **Today** (the duty and its team on a soft accent ground; what the team box means is behind a "?" on the duty, the one place a team has no key line), **Next** (what the shown duties share, their type, clinic or place, once above them; a row says only its own), **Leave**, **Contact**, **Hours**, **Can do** (clinics in their colour, then skills) and **Rules** (how many apply; it opens the Rules tab). An empty group is left out; Open in Schedule and Add leave share the last row; a long list shows the first ones, then "+N", which opens the rest in place. Hours are those of the limit in force today, with its own week or month beside them ("52 / 48 h · this week"); over the limit carries the alert mark and "+4", never colour alone; without a limit the number stands alone. A contact is one line: the type's label and the value in full, then icon buttons, **Copy** on every row and the kind's action from the contract's one mapping `CONTACT_KIND_ACTIONS` (Call `tel:` for phone-like kinds, Email `mailto:` for email) where the server gives that dial target (a type may switch it off); tapping the value copies too, and both say "Copied." through the announced toast; 44px targets and the bottom safe-area inset on a phone. An open card follows changes made elsewhere and the turn of the department's day by itself, on every page: a burst of changes is one read, the old card stands until the new one is there, and focus, scroll place and an opened list stay; when the session changes it is emptied at once and comes back only for the same account. All of it is exactly what `GET /api/people/{id}/card` permits the reader; every person name (`personLink`) opens it in place, for every role. Labels, order, visibility and dialling come from the contact types and the card, never from code. Contact types (Configuration › People) are configuration rows: name, kind, who can see it and one-tap call. Side panels (`sidePanel` in `side_panel.ts`) are
+A person or a request opens in a side panel with tabs, not a dialog; only a colleague on Home, for a reader without the lists, opens in a small card at the name (a phone: full width), as it has a few lines and no tabs. The person hub (`person_profile.ts`) has the tabs the reader's role may read — Overview, Schedule, Workload, Requests, Rules, Quotas, History and Access — each reading its own permitted source; its sections are a heading with at most one action and compact dated rows (a badge only when a record is not simply current), and a section with nothing to say is left out. Its Overview is the **person card** (`person_card.ts`): everything this reader may see, at once, with no More. Groups with hairlines between them and no boxes, the most asked first: who (rank, programme, rotation, cohort, all tags, since when), **Today** (the duty and its team on a soft accent ground; what the team box means is behind a "?" on the duty, the one place a team has no key line), **Next** (what the shown duties share, their type, clinic or place, once above them; a row says only its own), **Leave**, **Contact**, **Hours**, **Can do** (clinics in their colour, then skills) and **Rules** (how many apply; it opens the Rules tab). An empty group is left out; Open in Schedule and Add leave share the last row; a long list shows the first ones, then "+N", which opens the rest in place. Hours are those of the limit in force today, with its own week or month beside them ("52 / 48 h · this week"); over the limit carries the alert mark and "+4", never colour alone; without a limit the number stands alone. A contact is one line: the type's label and the value in full, then icon buttons, **Copy** on every row and the kind's action from the contract's one mapping `CONTACT_KIND_ACTIONS` (Call `tel:` for phone-like kinds, Email `mailto:` for email) where the server gives that dial target (a type may switch it off); tapping the value copies too, and both say "Copied." through the announced toast; 44px targets and the bottom safe-area inset on a phone. An open card follows changes made elsewhere and the turn of the department's day by itself, on every page: a burst of changes is one read, the old card stands until the new one is there, and focus, scroll place and an opened list stay; when the session changes it is emptied at once and comes back only for the same account. All of it is exactly what `GET /api/people/{id}/card` permits the reader; every person name (`personLink`) opens it in place, for every role. Labels, order, visibility and dialling come from the contact types and the card, never from code. Contact types (Configuration › People) are configuration rows: name, kind, who can see it and one-tap call. Side panels (`sidePanel` in `side_panel.ts`) are
 docked beside the content, which reflows (never floating over it), carry no coloured edge stripe and resize from a grip
 on their left edge (drag, double-click resets, ←/→ when focused; width kept per panel in this browser); narrower screens
 stack them in the flow. Every side panel goes through `sidePanel` (the docked item and task panels, the Schedule's
@@ -313,6 +322,14 @@ replacing a panel with unsaved changes asks Keep editing / Discard changes first
 (previous/next in its list) and × (Esc). It is always clear what opened a panel: the item it explains is outlined or
 ringed in its list (`panelHighlight`; on the Schedule with an "Open in panel" label, Why › A person rings that person's
 duties) and scrolled into view. A list's item panel — a person, a request, a rule, a tag — is dockPanel (side_panel.ts): the shell's last column beside the page (one at a time; another row, or ↑ ↓, replaces it after the unsaved-changes guard; leaving the page closes it, asking first when it holds unsaved changes), a labelled region (not modal) that takes focus on open and gives it back to its list on close; a phone or narrow screen shows it full width as a sheet. Task panels are the same docked panel: the session editor and session details on the Schedule, Workload targets for this rota, staffing options, the staff import review, bulk clinics/skills and the fairness drill-down (there is no modal side sheet). When a list is drawn again (a save, a live update) its "N of M", ↑ ↓ and outline follow the new list (`markOpen(…, locate)`), and ↑ ↓ reach rows behind other pages or "Show N more" (drawn first). One panel slot per page: a page's own panel (the Schedule's session, Auto-schedule and rules panels) and a docked panel never show side by side. A panel opened from inside another takes its place at its width with "‹ Back to <it>" in the header (Edit session ← session details ← the session panel), and Back returns focus to the control (or list row) that opened it; opened from anywhere else it replaces it; a page panel opened while a docked one is open replaces that. The unsaved-changes guard runs before anything is replaced or gone back from; × and Esc close the whole stack. Modal dialogs stay for small forms opened from a panel and for governed or irreversible confirmations.
+
+**What's new** (`#releases`, `releases.ts`; from the account menu and Ctrl K) holds everything about versions on one page:
+the published notes for everyone, an administrator's **Optional features** with one switch each, and, for the Developer role
+on a desktop, **Write notes** and **Feature rollouts** (nobody, some organisations by share and by name, every organisation).
+Notes written ahead of an update appear to everyone else once that version runs. A new feature reads
+`is_feature_enabled` on the server and `me.features` in the client; safety rules can never be behind one. An open window
+follows a changed rollout at its next account read, so the server always checks for itself. A rollout and an edit of notes
+are undone from their message.
 
 ### Schedule
 
@@ -518,7 +535,7 @@ and a desktop window narrowed below it gets the same rule at once.
   then seven areas (`CONFIG_KINDS` groups in `config_kinds.ts`): Duties & hours, Places & services, People, Planning,
   Messages & alerts, Organisation, Access & connections. The area of the section on screen is open; the others fold to
   their name and icon (`settings_nav.ts`), and opening one never leaves the page. A person with few sections sees them
-  all, unfolded. Record lists carry their count. No catch-all section or tab ("Advanced", "Other") and no tab for one
+  all, unfolded. While more of the menu follows below, its lower edge is soft. Record lists carry their count. No catch-all section or tab ("Advanced", "Other") and no tab for one
   control. An address that ever opened a setting still does (`ROUTE_ALIASES`, old tabs included).
   Organisation details holds what applies to every department (`organisation_settings.py`); only an admin who may change
   organisation-wide settings sees its invitation settings, departments and members (`organisation_members.ts`); other admins see the rest locked.
@@ -558,6 +575,10 @@ and a desktop window narrowed below it gets the same rule at once.
   most services keep are said there too ("Usual hours: …"); a row names only hours that differ. A repeated type is a group heading. The
   columns behind the line stay in Properties, Filter, Group and Sort; Switch off is in the row's menu.
 - **Setup guide** leads with the next step, then what is left, then what is optional; done steps are a short list last.
+- Opening hours in force open on at least one day; the list names the open days.
+- The Setup guide orders its steps so that what a form chooses from comes first (hours before services, ranks before duty
+  types). A list it opens filtered is filtered for that visit only (`openOnce`); a filter someone sets stays theirs.
+- An action that needs a choice asks for it ("Choose…"), never takes the first of several.
 - While a section is read its menu and search are already there and work; only the pane waits, as a skeleton from the
   first frame, and what replaces it is never faded in from nothing. A read that fails says so in the pane, with Retry.
   The pressed section is marked at once and its button never turns busy: no spinner beside a name, and nothing moves.
@@ -606,6 +627,17 @@ and a desktop window narrowed below it gets the same rule at once.
   (code in its colour, name, one-character code, start, colour, where it ends), the contract's defaults until saved; a name,
   code or start used twice is said on both rows; Save takes a reason, Undo one step. Colour by › Time of day draws each duty
   in the part its local start falls in, with the code on People and schedule chips and each part in the key.
+- Closures (Places & services, `closures.ts`): the periods a location is shut, one row each, whole days unless Whole days
+  is off. Admins and coordinators add, edit and remove them, each with Undo.
+- Events (Messages & alerts, `events.ts`): one row per date. A repeating event is one definition with many dates, so each
+  action names what it changes ("Edit this date", "Edit the whole event"). Who shows answers and reads (`receipts.ts`,
+  shared with announcements, where it also reminds the rest). The people an event is for see and answer it on Home ›
+  Events, which is hidden while there are none; planners manage every event here, and Home shows only their own.
+- Email (Messages & alerts, `email_settings.ts`): admins set how the department sends; each coordinator connects only their
+  own Microsoft mailbox and sees nothing else there. The server's password, client secret and data key have no field: a
+  line says what whoever runs the server must set, only while the setting that needs it is on. These settings keep no
+  shared history (their values are addresses), so the page has Undo but no History. "Email and draft" on an announcement
+  or event date (`email.ts`) says who it reaches, who has no address, what was sent, and downloads the draft.
 - Auto-schedule & scoring (`autoschedule_settings.ts`) opens on Main choices: what an admin decides, as three groups of
   setting rows: What matters most, What it may change, How long it may take. Priorities are chosen by name (Recommended,
   the contract's presets, Your own mix), each card drawn as the bar it makes; the chosen mix is one large bar with each
@@ -613,7 +645,9 @@ and a desktop window narrowed below it gets the same rule at once.
   places). A run's time is drawn to scale with what ends it sooner. The five weights show only for Your own mix; choosing it changes nothing until a number does.
   Weights are relative: any total is fine and is not said; a warning speaks only when they cannot be used, and says why.
   A choice with consequences is a pair of cards that say them (`choiceControl`), never a select. The numbers behind the
-  choices are on Fine tuning, the wish points and kinds on Staff wishes. A save sends only what changed.
+  choices are on Fine tuning, the wish points and kinds on Staff wishes. A save sends only what changed. A kind that may repeat offers Every week in
+  the wish form (weekdays, dates, a limit per points period); a coordinator changes one repeating wish for one draft rota
+  from its menu.
 - Score review (`score_review.ts`): Configuration › Auto-schedule & scoring ›
   Score review lists every soft rule line of a draft (the shared collection table) with its tier, weight and points
   lost (the number and its share, never a coloured bar), sorted by points lost; a tier or a Fair share weight changes
@@ -1484,6 +1518,14 @@ and a desktop window narrowed below it gets the same rule at once.
   the approver's "Closes the session". Someone already away (approved leave or Can't make it) gets Replace first
   in the footer and no Mark absent; a staged change shows in the panel in words with its Undo, and a staged closing
   reads "This session is closed". There is no month-wide amendment form for these.
+- Replacing the team lead, or somebody a trainee is named to, is the same one step on a published rota:
+  the person's card says who leads and who supervises each trainee afterwards. The new person does where they may;
+  otherwise somebody already on the session, and several who may are a choice before Assign appears. Two or more
+  trainees are decided together: only combinations that pass the check are offered, and a choice for one narrows the
+  others' lists. While another team
+  lead stays who may lead, and the rules ask for no more of them, nobody is asked about the lead. Where no rule asks for
+  a lead the duty has none afterwards, and the card offers to name one ("Nobody" stands there first). Nothing is handed
+  over without a word; the review step, the change list and the approver's "What changes" repeat it.
 - Replace opens inside the session panel with "‹ Back to session" and no tabs: Reason (Sick · Leave · Other), search,
   the shared candidate list (the first candidate is the only primary; a clash or leave row never offers "Break rule and
   assign"), then Review: WAS / NOW, one line "Passes every check". Its help covers the changed sessions, duties that
@@ -1496,6 +1538,10 @@ and a desktop window narrowed below it gets the same rule at once.
   where, state badge, its one fix such as "Find someone", Undo). "Send N changes for approval" stays disabled while a
   Must fix remains, the footer saying why; an urgent change may go alone. On the grid the person leaving is struck
   through and the person joining has a dashed ring until it is published.
+- When another change of the rota is published first, a waiting change goes on as what it changes (who goes, who comes),
+  on the session as it is now: its row says "Session changed since", for the planner and for the approver. One that was sent is sent again, said once above the
+  list. One that no longer applies, or was edited in its reopened draft, ends: a box above the list gives the reason, YOURS beside NOW and one press to take it
+  away, the top bar shows "N ended", and its author gets one notice that names the duty and nobody.
 
 ## Print and export
 
@@ -1533,11 +1579,12 @@ and a desktop window narrowed below it gets the same rule at once.
   stands wherever a filter, a quick filter, the search, *Only my duties* or a hidden group leaves somebody or something out, and counts
   from the people missing, those without a duty too where the view gives them a row; from the sessions where nobody is
   missing (`export_filtered.ts`). *Active filters* only writes the filters out. Files are passed on, a
-  draft's too, so no sheet names a tag, leave, broken rule, person or word searched for, only the kind: "Filtered by person · 12 of
-  31 people". Places, duty types and the like stand by name.
+  draft's too, so no sheet names a tag, leave, person or word searched for, only the kind: "Filtered by person · 12 of
+  31 people". Places, duty types and a session's state ("Open places", "Breaks a rule") stand by name.
   Hidden hours and weekdays count only what is then on no part of the file and shown by nothing on it: "2 sessions outside 07:00–19:00", or in a
   List and the CSV, which have no day headings, "3 sessions on Sat, Sun". Closed sessions a chosen layout leaves out are counted
   the same way: "2 closed sessions left out".
+  Excel and the server's CSV of what is shown name hidden weekdays, "Without Sat, Sun": the page has not read those days, so it cannot count them.
 - **Every page stands alone.** A later page, and each part of a web page, has one slim line at its top: title and period on the
   left as far as they are on, what is left out, the draft mark at the right as large as on the first page; with nothing to say there is none. It
   stands in the top margin, 5 mm from the edge at the least, so a normal or wide margin loses no row.

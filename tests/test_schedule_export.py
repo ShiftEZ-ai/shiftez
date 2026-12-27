@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi.testclient import TestClient
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -20,6 +20,7 @@ from packages.contracts import schemas as s
 from packages.domain import schedule_export as files
 from packages.domain.input_manifest import FORMAT
 from packages.domain.validation import ENGINE_VERSION, check_contracts
+from . import once_a_minute
 from .clock_support import freeze_clock
 from .conftest import TEST_PASSWORD
 from .governance_support import add_department_people, identity
@@ -340,11 +341,11 @@ def test_current_checked_export_has_batched_database_reads(h):
     def observe(conn, cursor, sql, bindings, context, executemany):
         statements.append(sql)
 
-    event.listen(h.app.state.engine, "before_cursor_execute", observe)
+    once_a_minute.listen(h.app.state.engine, observe)
     try:
         response = download(h, "coordinator", draft_source(checked), format="xlsx", grouping=None)
     finally:
-        event.remove(h.app.state.engine, "before_cursor_execute", observe)
+        once_a_minute.remove(h.app.state.engine, observe)
     assert len(statements) < 80, f"One current-check download made {len(statements)} SQL statements"
     assert [len(rows) for rows in workbook_rows(response.content).values()] == [1]
 
@@ -656,11 +657,11 @@ def test_month_export_has_batched_database_reads(h):
     def observe(conn, cursor, sql, bindings, context, executemany):
         statements.append(sql)
 
-    event.listen(engine, "before_cursor_execute", observe)
+    once_a_minute.listen(engine, observe)
     try:
         response = download(h, "coordinator", draft_source(workspace), format="xlsx", grouping=None)
     finally:
-        event.remove(engine, "before_cursor_execute", observe)
+        once_a_minute.remove(engine, observe)
     assert len(statements) < 80, f"One rota download made {len(statements)} SQL statements"
     assert len(response.content) < 1_000_000
     assert [len(rows) for rows in workbook_rows(response.content).values()] == [2000]
@@ -753,7 +754,7 @@ def test_a_download_of_a_filtered_view_says_so_in_its_name_and_its_data_keeps_it
 
 
 def test_a_filtered_file_of_an_old_check_says_both(h):
-    """What is left out never hides that nothing is known of the cover: the one is on its own sheet, the other in every row."""
+    """What is left out never hides that nothing is known of the cover: the one is on its own sheet, the other in the table."""
     draft = h.shift(h.workspace("Synthetic checked draft"), people=[h.seed["people"][0]])["workspace"]
     draft = h.shift(draft, "2026-10-05T08:00:00+02:00", "2026-10-05T12:00:00+02:00", people=[h.seed["people"][0]])["workspace"]
     checked = h.lifecycle(draft, "validate")["workspace"]
@@ -762,7 +763,8 @@ def test_a_filtered_file_of_an_old_check_says_both(h):
     now = book()
     h.policy({"kind": "min_rest", "hours": 11})  # the check no longer holds
     old = book()
-    assert [{row["Coverage"] for row in file["Schedule"]} for file in (now, old)] == [{"Covered"}, {"Unknown"}]
+    assert [{coverage_of(row) for row in file["Schedule"]} for file in (now, old)] == [{"Covered"}, {"Unknown"}]
+    assert "Coverage" in now["Schedule"][0] and "Coverage (not checked since the last change)" in old["Schedule"][0]
     assert now["Filtered"] == old["Filtered"] == [{"Filtered": "Clinic A · 1 of 2 sessions"}]
 
 

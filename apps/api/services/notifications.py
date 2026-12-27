@@ -56,6 +56,25 @@ def _kind():
     return case((m.Outbox.payload["request_id"].as_string().is_not(None), "request"), else_=m.Outbox.kind)
 
 
+def with_pairs(db, items):
+    """Name the reader's own supervisor and trainees on each of their changed duties, as they are called today."""
+    def ids(duty):
+        return [pid for pid in (duty.get('supervisor_person_id'), *duty.get('trainee_person_ids', ())) if pid]
+    wanted = {pid for item in items for side in (item['duty_changes'] or {}).values() for duty in side for pid in ids(duty)}
+    if not wanted:
+        return
+    names = dict(db.execute(select(m.Person.id, m.Person.display_name).where(m.Person.id.in_(wanted))).all())
+
+    def named(duty):
+        supervisor, trainees = duty.get('supervisor_person_id'), duty.get('trainee_person_ids')
+        return {**duty, **({'supervisor': names.get(supervisor)} if supervisor else {}),
+                **({'trainees': [names[pid] for pid in trainees if pid in names]} if trainees else {})}
+    for item in items:
+        if item['duty_changes']:
+            item['duty_changes'] = {side: [named(duty) if ids(duty) else duty for duty in rows]
+                                    for side, rows in item['duty_changes'].items()}
+
+
 def _rows(db, actor, *filters, limit=100, offset=0):
     N, O = m.Notification, m.Outbox
     rows = db.execute(select(N, _kind(), O.payload, m.DepartmentContent.importance,
@@ -73,8 +92,8 @@ def _rows(db, actor, *filters, limit=100, offset=0):
             | (m.AnnouncementReceipt.event_occurrence_id == m.EventOccurrence.id))
             & (m.AnnouncementReceipt.identity_id == N.identity_id))
         .where(*_scope(db, actor), *filters).order_by(N.created_at.desc(), N.seq.desc()).limit(limit).offset(offset)).all()
-    cover_refs = {published_cover_alerts.duty_reference(payload) for _, kind, payload, *_ in rows
-                  if kind == published_cover_alerts.KIND}
+    about_duty = lambda kind, payload: kind == published_cover_alerts.KIND or (payload or {}).get("notice") == "ended_earlier"
+    cover_refs = {published_cover_alerts.duty_reference(payload) for _, kind, payload, *_ in rows if about_duty(kind, payload)}
     cover_links = {}
     if cover_refs:
         from .notification_audience import source_visibility
@@ -106,7 +125,7 @@ def _rows(db, actor, *filters, limit=100, offset=0):
             if kind == 'credential_impact' and actor.permits('coordinator', 'approver', 'credentialer') else None,
         "link": (reminder_duties[row.id].link() if row.id in reminder_duties else {}) if kind == duty_reminders.KIND
             else cover_links.get(published_cover_alerts.duty_reference(payload), {})
-            if kind == published_cover_alerts.KIND else {
+            if about_duty(kind, payload) else {
                 **{key: (payload or {}).get(key) for key in links if (payload or {}).get(key)
                    and not (key == "swap_id" and (payload or {}).get("open_offer_step")
                        and not ((payload or {}).get("open_offer_step") == "taken" and actor.person_id is not None
@@ -116,6 +135,7 @@ def _rows(db, actor, *filters, limit=100, offset=0):
                        if rule_policies[(payload or {}).get("policy_id")] else {})}
                    if kind == "rule" and (payload or {}).get("policy_id") in rule_policies else {})}}
         for row, kind, payload, importance, data, cancelled, acknowledged_at, proposer, recipient, *_ in rows]
+    with_pairs(db, result)
     # The historical link stays as issued. Only the Replace button follows a still-approved duty.
     actionable = [item for item in result if item['replace_action']]
     if actionable:

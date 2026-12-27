@@ -24,14 +24,14 @@ const settle=async(n=4)=>{for(let i=0;i<n;i++)await tick();};
 
 
 def _run_node(client_modules, body: str):
-    modules = {name: (client_modules / f'{name}.js').as_uri() for name in ('api', 'bulk', 'dom', 'rule_catalogue', 'generated')}
+    modules = {name: (client_modules / f'{name}.js').as_uri() for name in ('api', 'bulk', 'dom', 'rule_catalogue', 'generated_tables')}
     script = (
         PREAMBLE
         + f"const api=await import({json.dumps(modules['api'])});\n"
         + f"const bulk=await import({json.dumps(modules['bulk'])});\n"
         + f"const dom=await import({json.dumps(modules['dom'])});\n"
         + f"const rc=await import({json.dumps(modules['rule_catalogue'])});\n"
-        + f"const gen=await import({json.dumps(modules['generated'])});\n"
+        + f"const gen=await import({json.dumps(modules['generated_tables'])});\n"
         + "dom.setWeekStart(0,'UTC');\n"
         + body
         + "\nprocess.exit(0);\n"

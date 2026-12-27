@@ -105,11 +105,11 @@ def configure(db, actor, command):
     row, changed = _append(db, actor, department, definition, reason)
     if not changed:
         return {'settings': record(row), 'department': record(department), 'undo': None}
-    options = s.GenerationOptions.model_validate(department.generation_defaults or {}).model_dump(mode='json')
-    scoring = dict(options.get('scoring') or {})
-    scoring.update(definition)
-    options['scoring'] = s.ScoringSettings.model_validate(scoring).model_dump(mode='json')
-    department.generation_defaults = s.GenerationOptions.model_validate(options).model_dump(mode='json')
+    # Only the two parts change. An option the department left open stays open and follows the default.
+    stored = department.generation_defaults or {}
+    options = {**stored, 'scoring': {**(stored.get('scoring') or {}), **definition}}
+    s.GenerationOptions.model_validate(options)
+    department.generation_defaults = options
     department.revision += 1
     bump_inputs(db, actor)
     history(db, actor, 'department_settings', department, reason)

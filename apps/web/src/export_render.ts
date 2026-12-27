@@ -413,10 +413,7 @@ export const DRAFT='Draft, not published';
 export const draftMark=()=>el('span',{class:'export-status draft'},DRAFT);
 /** Which draft it is, for two plans of the same days look alike, and whether its check can be relied on. */
 export interface DraftOf{name?:string;check?:string}
-/** What a draft's check is worth, said beside the mark: '' while it is of the draft as it is now. */
-export const checkWorth=(checked:boolean,current:boolean):string=>!checked?'Not checked':current?'':'Check out of date';
-/** Said of published days whose live cover could not be read, on screen and on paper: their open places are the stored check's. */
-export const PUBLICATION_CHECK='Showing the check from publication';
+export {checkWorth,PUBLICATION_CHECK} from './export_data.js';
 const checkSaid=(d:DraftOf|null|undefined)=>d?.check?el('strong',{class:'export-check'},d.check):null;
 /** The mark with its draft's name before it and the state of its check after it. */
 export const draftLine=(d:DraftOf|null|undefined):HTMLElement=>!d?.name&&!d?.check?draftMark():el('span',{class:'export-draft'},

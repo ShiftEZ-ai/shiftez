@@ -206,7 +206,9 @@ def test_publication_coverage_preserves_operator_and_staff_rows_without_copying_
     path = f"/api/publications/{publication}/coverage"
     operator = h.get("coordinator", path)["evaluation"]
     staff = h.get("staff", path)["evaluation"]
-    assert operator["coverage"] and staff["coverage"] == [row for row in operator["coverage"] if row["shift_id"] in visible]
+    said = ("shift_id", "start", "end", "scheduled", "places_needed", "places_open", "status")
+    assert operator["coverage"] and [[row[key] for key in said] for row in staff["coverage"]] == [
+        [row[key] for key in said] for row in operator["coverage"] if row["shift_id"] in visible]
     assert staff["findings"] == [] and staff["error_count"] == staff["warning_count"] == 0
     # This work-count ceiling does not depend on CI speed or coverage instrumentation.
     assert len(copies) == 0
@@ -249,7 +251,9 @@ def test_coverage_projection_reuses_across_apps_and_invalidates_inputs(pg, monke
             stored.status = 'published'
             publication = m.Publication(workspace_id=stored.id, department_id=stored.department_id, sequence=1,
                 starts_on=stored.starts_on, ends_on=stored.ends_on, current=True, published_by=stored.created_by,
-                snapshot=data, validation={'contracts': check_contracts()}, fingerprint=data['fingerprint'])
+                snapshot=data, fingerprint=data['fingerprint'], validation={'contracts': check_contracts(), 'coverage': [
+                    {'shift_id': s['id'], 'start': s['start'], 'end': s['end'], 'required': 1, 'scheduled': len(s['participants']),
+                     'status': 'covered'} for s in data['shifts']]})
             db.add(publication)
             db.flush()
             path = f'/api/publications/{publication.id}/coverage'

@@ -383,7 +383,8 @@ def generation_flag(db, source, *path):
     return (generation_boolean(db, source, *path) == 'true').is_(True)
 
 
-def prune_generation_resume(db, *, days, limit=None):
+def prune_generation_resume(db, *, days, limit=None, organisation_id=None):
+    """Release what no run can use again. Reads the rotas, so the worker names one organisation at a time."""
     newer = aliased(m.Job)
     superseded = exists(select(newer.id).where(newer.workspace_id == m.Job.workspace_id, newer.kind == 'generation',
         generation_admitted(db, newer), or_(newer.created_at > m.Job.created_at,
@@ -409,6 +410,9 @@ def prune_generation_resume(db, *, days, limit=None):
                    func.coalesce(m.Job.completed_at, m.Job.created_at) < deadline,
                    or_(requeued_at.is_(None), requeued_at < deadline.isoformat()))
     eligible = m.Job.kind == 'generation'
+    if organisation_id is not None:
+        eligible = and_(eligible, m.Job.department_id.in_(select(m.Department.id).where(
+            m.Department.organisation_id == organisation_id)))
     eligible = and_(eligible, or_(m.Job.resume_state.is_not(None), m.Job.resume_checkpoint.is_not(None)),
                     or_(expired, terminal, superseded, invalid_workspace))
     if limit is not None:

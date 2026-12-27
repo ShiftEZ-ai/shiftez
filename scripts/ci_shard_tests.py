@@ -150,7 +150,7 @@ def _import_candidates(path, node):
         if node.level:
             package = package[:len(package) - node.level + 1]
         module = tuple(filter(None, (node.module or "").split(".")))
-        base = (*package, *module)
+        base = (*package, *module) if node.level else module
         modules = [base, *((*base, alias.name) for alias in node.names if alias.name != "*")]
         if not modules and node.names:
             modules = [base]
@@ -221,9 +221,8 @@ def browser_needs_postgres(source, *, path=None, read=None, _seen=None, _selecte
         return True
     if read is None or path is None:
         return False
-    for statement in tree.body:
-        if not isinstance(statement, (ast.Import, ast.ImportFrom)):
-            continue
+    for statement in (current for node in _reachable_nodes(tree, nodes) for current in ast.walk(node)
+                      if isinstance(current, (ast.Import, ast.ImportFrom))):
         candidates = _import_candidates(path, statement)
         if not candidates:
             continue
@@ -242,7 +241,9 @@ def browser_needs_postgres(source, *, path=None, read=None, _seen=None, _selecte
             if browser_needs_postgres(imported, path=candidate, read=read, _seen=_seen, _selected=selected):
                 return True
             break
-        if not loaded and isinstance(statement, ast.ImportFrom) and statement.level:
+        absolute_tests_import = isinstance(statement, ast.ImportFrom) and not statement.level and (
+            statement.module or "").split(".", 1)[0] == "tests"
+        if not loaded and isinstance(statement, ast.ImportFrom) and (statement.level or absolute_tests_import):
             return True
     return False
 

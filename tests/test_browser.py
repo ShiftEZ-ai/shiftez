@@ -290,8 +290,7 @@ def _clear_app_list_cache(app):
                 waiting.append(value)
 
 
-@pytest.fixture(scope="module")
-def _reusable_live_server(tmp_path_factory):
+def _reusable_live_server_impl(tmp_path_factory):
     """One Uvicorn listener per browser module, with apps installed per test."""
     import logging
     import socket

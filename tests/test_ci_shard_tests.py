@@ -210,15 +210,22 @@ def test_browser_dynamic_or_imported_postgres_fixture_needs_postgres():
     sources = {
         "tests/test_browser_dynamic.py": "def test_dynamic(request): request.getfixturevalue(request.param)\n",
         "tests/test_browser_imported.py": "from .browser_pg_helper import make_pg\ndef test_imported(): make_pg()\n",
+        "tests/test_browser_absolute.py": "from tests.browser_pg_helper import make_pg\ndef test_absolute(): make_pg()\n",
+        "tests/test_browser_nested.py": "def test_nested(request):\n    from .browser_pg_helper import make_pg\n    make_pg(request)\n",
         "tests/browser_pg_helper.py": "def make_pg(request): return request.getfixturevalue('postgres_harness')\n",
     }
     assert browser_needs_postgres(sources["tests/test_browser_dynamic.py"])
     assert browser_needs_postgres(sources["tests/test_browser_imported.py"], path="tests/test_browser_imported.py",
                                   read=sources.__getitem__)
+    assert browser_needs_postgres(sources["tests/test_browser_absolute.py"], path="tests/test_browser_absolute.py",
+                                  read=sources.__getitem__)
+    assert browser_needs_postgres(sources["tests/test_browser_nested.py"], path="tests/test_browser_nested.py",
+                                  read=sources.__getitem__)
     files = {path: {"seconds": 10, "postgres": False} for path in sources if path.startswith("tests/test_browser")}
     result = plan(dict.fromkeys(files, "full"), files, sources=sources)
-    assert {shard["full"][0]: shard["postgres"] for shard in result["browser"]} == {
-        "tests/test_browser_dynamic.py": True, "tests/test_browser_imported.py": True,
+    assert {argument.partition("::")[0]: shard["postgres"]
+            for shard in result["browser"] for argument in shard["full"]} == {
+        path: True for path in files
     }
 
 

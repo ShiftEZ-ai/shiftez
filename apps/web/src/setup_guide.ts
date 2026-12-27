@@ -1,5 +1,5 @@
 import {CAPABILITY,el,icon,button,closeDialog,grants,type Capability,type IconName,type Permission,emptyLine,unavailableNote,departmentToday,footerStatus,plural,namesWords,notify,helpButton} from './dom.js';import {openOnce} from './table_view.js';
-import {askFirst,closeDock,dockPanel} from './side_panel.js';
+import {closeDock,dockPanel} from './side_panel.js';
 import {closePicker,selectEmptyState} from './picker.js';
 import {TERMS} from './terms.js';
 import {CONFIG_KINDS,purposeOf} from './config_kinds.js';
@@ -116,7 +116,10 @@ function setupDestination(ctx:Context,kind:string,always=false):SetupDestination
 }
 function closeAndGo(node:HTMLElement,go:()=>void){
   const d=node.closest<HTMLDialogElement>('dialog'),inDock=!!node.closest('.dock-panel');
-  askFirst(()=>{closePicker();if(d)closeDialog(d);if(inDock)closeDock();go();});
+  closePicker();
+  if(d)closeDialog(d);
+  if(inDock)closeDock();
+  go();
 }
 
 /** A form choice with nothing to choose from yet (no location types, duty types, locations, services…): said under the

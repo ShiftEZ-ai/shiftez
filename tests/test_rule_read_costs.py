@@ -1,16 +1,17 @@
 """The rule reads ask each question once: the same answers, however many sessions, lines and pairs a rota has."""
 from collections import Counter
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from sqlalchemy import delete, event
 
-from apps.api import models as m
+from apps.api import models as m, snapshots
 from apps.api.db import transaction
-from packages.domain import rule_lines, rule_map as rules
+from packages.domain import conditions, rule_lines, rule_map as rules
 from packages.domain.recurrence import usual_assignee_ids
-from packages.domain.time import local_midnight
+from packages.domain.time import aware, local_midnight
 from packages.domain.validation import every_day_all_day, within_dates
 from tests.synthetic_departments import seed_synthetic
+from tests.test_rule_lines import line, rule
 
 
 def bounds(data):
@@ -68,3 +69,47 @@ def test_session_rules_index_each_rule_once(h, monkeypatch):
     reply = h.get('approver', f"/api/workspaces/{data['workspace']['id']}/shifts/{shift['id']}/rules")
     assert len(reply['people']) == 3 and all(row['rules'] for row in reply['people'])
     assert read and max(Counter(map(id, read)).values()) == 1
+
+
+def test_session_rules_give_every_person_the_same_reading(h, monkeypatch):
+    """Quota rules with a blank strength read many possible duties: the first people must not use up the last ones' share."""
+    data = seed_synthetic(h, 's').snapshot()
+    workspace, session = data['workspace'], data['shifts'][0]
+    people, skill = sorted(data['people'])[:3], sorted(data['capabilities'])[0]
+    clinics = [key for key, row in sorted(data['services'].items()) if row['department_id'] == workspace['department_id']][:3]
+    day = aware(session['start']).date()
+    window = {'starts_on': str(day - timedelta(days=2)), 'ends_on': str(day + timedelta(days=12))}
+
+    def least(value, level):
+        return {'min': {'value': value, 'level': level}}
+    rules = [rule('workload_limit', line(numbers=least(1, 'high'), **window),
+                  line(numbers=least(2, 'low'), who={'conditions': [{'field': 'capability_ids', 'values': [skill]}]}, **window),
+                  line(numbers=least(3, None), who={'conditions': [{'field': 'person_ids', 'values': people}]}, **window),
+                  department_id=workspace['department_id'], starts_on='2020-01-01', name=name) for name in ('Quota A', 'Quota B')]
+    for item in rules:
+        item['definition']['rule'].update(catalogue_version=2, settings={'block_quota': {'metric': 'duties'}})
+    read = snapshots.domain_snapshot
+
+    def with_clinic_skills(*args, **options):
+        found = read(*args, **options)
+        return {**found, 'policies': rules,
+                'types': {key: {**row, 'definition': {**row['definition'], 'allow_shared_services': True}}
+                          for key, row in found['types'].items()},
+                'grants': [{'person_id': person, 'department_id': workspace['department_id'], 'capability_id': skill, 'service_id': clinic,
+                            'starts_on': f'2020-01-0{n}', 'ends_on': None, 'revoked': False}
+                           for person in people for n, clinic in enumerate(clinics, 1)],
+                'shifts': [{**row, 'participants': [{'person_id': person, 'start': row['start'], 'end': row['end']} for person in people]}
+                           if row['id'] == session['id'] else row for row in found['shifts']]}
+    monkeypatch.setattr(snapshots, 'domain_snapshot', with_clinic_skills)
+    duties, possible = [], conditions._scope_duty_contexts
+
+    def counted(*args, **options):
+        for duty in possible(*args, **options):
+            duties.append(duty)
+            yield duty
+    monkeypatch.setattr(conditions, '_scope_duty_contexts', counted)
+    url = f"/api/workspaces/{workspace['id']}/shifts/{session['id']}/rules"
+    expected = h.get('approver', url)
+    assert [len(person['rules']) for person in expected['people']] == [2, 2, 2] and len(duties) > 2
+    monkeypatch.setattr(conditions, 'SCOPE_CONTEXT_BUDGET', len(duties) // 2)  # Enough for one person, not for all three.
+    assert h.get('approver', url) == expected

@@ -7,6 +7,7 @@ import base64
 import hashlib
 import json
 import logging
+import math
 import re
 import signal
 import sqlite3
@@ -2959,7 +2960,9 @@ def create_app(settings: Settings | None = None, engine=None):
             plain = active_rules([p for p in raw_policies if p["id"] in winners], overrides=False, context=data) if winners else ()
             data = {**data, "policies": policies, "_policy_applies_cache": {}, "_policy_applies_people": True,
                     "_scope_interval_cache": {}, "_person_dates_cache": {}, "_categories_cache": {}, "_capabilities_cache": {},
-                    "_line_index_cache": {}}
+                    # Each check keeps its own limit on possible duties. One shared by the whole session would run out,
+                    # and leave the last people without their rules.
+                    "_line_index_cache": {}, "_quota_subject_context_budget": [math.inf]}
             approver_ids = {exc["approved_by"] for exc in data.get("exceptions", ()) if exc.get("approved_by")}
             names = (dict(db.execute(select(m.Identity.id, m.Identity.display_name)
                                      .where(m.Identity.id.in_(approver_ids))).all())

@@ -3,6 +3,7 @@
 from copy import deepcopy
 
 from apps.api.services.workspace_merge import copy_omitted_people, first_copy_content, reasoned_blockers
+from packages.domain.workspace_merge import plan
 
 
 def test_final_copy_sessions_are_renamed_to_the_first_copy_ids():
@@ -47,3 +48,20 @@ def test_reasoned_rule_blocker_uses_all_sessions_it_covers():
         {'code': 'MAX_DUTIES', 'person_id': 'p', 'shift_id': 'old'},
         {'code': 'MAX_HOURS', 'person_id': 'p', 'shift_id': 'old'},
         {'code': 'TRAVEL_BUFFER', 'person_id': 'p', 'shift_id': 'old'}]
+
+
+def test_peopleless_copy_uses_rota_content_as_three_way_assignment_base():
+    participant = {'person_id': '00000000-0000-0000-0000-000000000001', 'start': '2026-10-04T08:00:00+00:00',
+                   'end': '2026-10-04T12:00:00+00:00', 'segments': []}
+    session = {'id': 's', 'start': participant['start'], 'end': participant['end'],
+               'participants': [participant]}
+    empty_workspace = {'workspace': {}}
+    bundles = plan('source', {**empty_workspace, 'shifts': [session]},
+                   {**empty_workspace, 'shifts': [{**session, 'participants': []}]},
+                   {**empty_workspace, 'shifts': [session]},
+                   {**empty_workspace, 'shifts': [{**session, 'participants': []}]}, {'s': 's'},
+                   assignment_allowed=lambda *_: True,
+                   adjustment_allowed=lambda *_: True,
+                   organisation={'timezone': 'UTC'})
+
+    assert [bundle['kind'] for bundle in bundles] == ['both_changed']

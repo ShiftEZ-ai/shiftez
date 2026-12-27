@@ -130,9 +130,9 @@ def fork(h, workspace, role='coordinator'):
         hydrate_validation=False)['workspace']
 
 
-def preview(h, source, target, role='coordinator', status=200):
-    return h.command(role, 'workspace.merge.preview', {'source_workspace_id': source['id'], 'reason': REASON, 'background': False},
-        target['id'], target['revision'], status=status)
+def preview(h, source, target, role='coordinator', status=200, **options):
+    return h.command(role, 'workspace.merge.preview', {'source_workspace_id': source['id'], 'reason': REASON,
+        'background': False, **options}, target['id'], target['revision'], status=status)
 
 
 def apply(h, target, proposal, status=200, role='coordinator', **options):
@@ -311,12 +311,41 @@ def test_three_way_same_person_conflict_and_stale_preview_are_fail_closed(h):
     proposal = preview(h, source, workspace)
     bundle = proposal['merge']['bundles'][0]
     assert bundle['kind'] == 'both_changed'
-    assert apply(h, workspace, proposal, bundle_ids=[bundle['id']], status=422)['error']['code'] == 'MERGE_CHOICE'
+    # A caller cannot add a bundle after preview, even when it is a real bundle id.
+    assert apply(h, workspace, proposal, bundle_ids=[bundle['id']], status=409)['error']['code'] == 'MERGE_STALE'
     # Scope changes invalidate the preview even without changing either rota revision.
     row = group(h, people=[h.seed['people'][1]], primary_priority=20)
     denied = apply(h, workspace, proposal, bundle_ids=[bundle['id']], choices={bundle['id']: 'yours'}, status=409)
     assert denied['error']['code'] == 'MERGE_STALE'
     assert h.detail(workspace)['shifts'][0]['participants'][0]['team_lead']
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_merge_apply_rejects_choice_changed_after_preview(h):
+    workspace, shift, _ = integrated(h)
+    source = fork(h, workspace)
+    local = h.detail(source)['shifts'][0]
+    person = {'person_id': h.seed['people'][0], 'start': local['start'], 'end': local['end']}
+    source = edit(h, source, local, [person])['workspace']
+    proposal = preview(h, source, workspace)
+    bundle = proposal['merge']['bundles'][0]
+    chosen = preview(h, source, workspace, choices={bundle['id']: 'yours'})
+    assert apply(h, workspace, chosen, bundle_ids=chosen['merge']['selected_bundle_ids'],
+                 choices={bundle['id']: 'rota'}, status=422)['error']['code'] == 'MERGE_CHOICE'
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_merge_group_authority_uses_dated_role_membership(h):
+    binding = h.command('admin', 'role.grant', {'identity_id': h.seed['identities']['staff'],
+        'role': 'credentialer', 'starts_on': '2026-10-01', 'reason': REASON})['record']
+    membership = {'conditions': [{'field': 'roles', 'values': [binding['role']]}]}
+    workspace, shift, _ = integrated(h, membership=membership)
+    source = fork(h, workspace)
+    local = h.detail(source)['shifts'][0]
+    source = edit(h, source, local, [{'person_id': h.seed['people'][0], 'start': local['start'],
+                                      'end': local['end']}])['workspace']
+    proposal = preview(h, source, workspace)
+    assert [bundle['kind'] for bundle in proposal['merge']['bundles']] == ['fits']
 
 
 def test_merge_excludes_outgroup_changes_and_rechecks_new_absence(h):

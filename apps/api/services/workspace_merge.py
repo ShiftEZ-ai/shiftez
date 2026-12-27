@@ -8,7 +8,6 @@ from apps.api import models as m
 from apps.api.errors import require
 from apps.api.snapshots import domain_snapshot, workspace_content, snapshot_hash
 from packages.contracts import schemas as s
-from packages.domain.planning_groups import GroupResolver
 from packages.domain.workspace_merge import plan, overlay
 from packages.domain.proposal_reconciliation import comparison
 from packages.domain.time import aware, local_midnight
@@ -119,7 +118,8 @@ def prepare(db, actor, source, target):
     source_content = first_copy_content(workspace_content(db, source), chain)
     data = domain_snapshot(db, target)
     versions = groups.load_groups(db, actor.department_id, starts_on=target.starts_on, ends_on=target.ends_on)
-    resolver = GroupResolver(data, versions)
+    live_group_data = groups._live_group_data(db, target, data, versions)
+    resolver = groups._live_group_resolver(db, target, data, versions)
     is_coordinator = groups.coordinator(db, actor)
     def allowed(pid, shift, row):
         primary = resolver.primary(pid, shift, row)
@@ -161,7 +161,8 @@ def prepare(db, actor, source, target):
     binding = {'source_hash': snapshot_hash(source_content), 'source_revision': source.revision,
         'target_fingerprint': data['fingerprint'], 'target_revision': target.revision,
         'group_versions': versions, 'settings': groups.settings_definition(db, actor.department_id),
-        'fork_base_id': fork.id, 'bundles': bundles}
+        'fork_base_id': fork.id, 'bundles': bundles,
+        'generation_role_bindings': live_group_data.get('generation_role_bindings')}
     # Sessions and adjustments, as the preview counts them; the people of one session are one change.
     already = len({key if len(key) == 2 and isinstance(key[1], tuple) else key[0] for key in settled})
     return content, data, bundles, snapshot_hash(binding), fork, already, chain
@@ -317,16 +318,17 @@ def apply(db, actor, command):
     require(binding == proposal.payload['binding'], 'MERGE_STALE',
             'The draft, rota or scheduling inputs changed; preview the merge again', 409)
     by_id = {b['id']: b for b in bundles}
-    selected = set(proposal.payload['selected_bundle_ids'] if value.bundle_ids is None else value.bundle_ids)
-    require(selected <= by_id.keys() and value.choices.keys() <= by_id.keys() and all(
-                key in selected or choice in {'rota', 'not_merged'} and choice in by_id[key]['allowed_choices']
-                for key, choice in value.choices.items()),
-            'MERGE_BUNDLE', 'Choose bundles from this preview', 422)
-    choices = {}
-    for key in sorted(selected):
-        choice = value.choices.get(key, 'yours' if by_id[key]['kind'] == 'fits' else None)
-        require(choice in by_id[key]['allowed_choices'], 'MERGE_CHOICE', 'Resolve every selected conflict', 422)
-        choices[key] = choice
+    stored_selected = set(proposal.payload['selected_bundle_ids'])
+    if value.bundle_ids is not None:
+        require(set(value.bundle_ids) == stored_selected, 'MERGE_STALE',
+                'The selected merge changes differ from the preview; preview the merge again', 409)
+    require(value.choices.keys() <= by_id.keys(), 'MERGE_BUNDLE', 'Choose bundles from this preview', 422)
+    stored_choices = proposal.payload['choices']
+    for key, choice in value.choices.items():
+        require(choice == stored_choices.get(key), 'MERGE_CHOICE',
+                'The merge choice differs from the preview; preview the merge again', 422)
+    choices = dict(stored_choices)
+    selected = stored_selected
     active = [b for b in bundles if choices.get(b['id']) in {'yours', 'left_out'}]
     require(active, 'NO_MERGE_CHANGES', 'Choose at least one authorized draft change', 422)
     check = checked(db, data, before, bundles, choices, binding, for_apply=True)

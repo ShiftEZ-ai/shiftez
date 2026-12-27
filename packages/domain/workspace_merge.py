@@ -171,7 +171,10 @@ def plan(source_id, base, fork, source, target, session_map, *, assignment_allow
         # Who is on the session once every change of the draft is in, each with the supervisor named then.
         after = {pid: p for pid, p in c.items() if pid not in changed} | {pid: b[pid] for pid in changed if pid in b}
         for pid in sorted(changed | connected):
-            before, yours, rota = assignment(a.get(pid)), assignment(b.get(pid)), assignment(c.get(pid))
+            # Compare the current rota with the content that was actually copied.  The
+            # first copy may intentionally omit people, so the draft's empty snapshot
+            # is not the three-way base for assignment changes.
+            before, yours, rota = assignment(initial.get(pid)), assignment(b.get(pid)), assignment(c.get(pid))
             behind = False
             if yours and not coordinator and yours['fixed'] != (fixed := bool(rota and rota['fixed'])):
                 behind = yours['fixed'] != bool(before and before['fixed']) and now is not None

@@ -35,11 +35,15 @@ def _groups_use_roles(versions):
     return any('roles' in s.Conditions.model_validate(row['definition']['membership']).fields() for row in versions)
 
 
-def _live_group_resolver(db, workspace, data, versions):
+def _live_group_data(db, workspace, data, versions):
     if _groups_use_roles(versions):
         from apps.api.snapshots import generation_role_bindings
         data = {**data, 'generation_role_bindings': generation_role_bindings(db, workspace)}
-    return GroupResolver(data, versions)
+    return data
+
+
+def _live_group_resolver(db, workspace, data, versions):
+    return GroupResolver(_live_group_data(db, workspace, data, versions), versions)
 
 
 def default_rota_id(db, workspace):

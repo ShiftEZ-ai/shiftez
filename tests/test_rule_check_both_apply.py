@@ -168,6 +168,7 @@ def test_future_overlap_ignores_person_inactive_before_overlap_and_catches_futur
     assert f'from {join_day.day} {join_day:%b %Y}' in warn['message']
 
 
+@pytest.mark.cpu_budget
 def test_many_people_with_many_dated_rows_stay_exact_and_within_budget(h):
     """300 people with 20 dated rows each: exact simultaneous count and bounded CPU time."""
     rank_a, rank_b = _make_rank(h, 'Synthetic scale A'), _make_rank(h, 'Synthetic scale B')

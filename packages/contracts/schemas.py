@@ -363,6 +363,8 @@ class LivePulse(Schema):
     department_id: ID
     changes: list[LiveChange] | None
     generation_progress: int | None = None
+    # On the stream only: what a new stream of this sign-in may continue from (/api/events?since=). It grants nothing.
+    cursor: str | None = None
 
 
 class ReviewedRule(Schema):
@@ -7056,6 +7058,8 @@ class FillOptionsResult(Schema):
     slot: dict[str, Any]
     source_fingerprint: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
     assignment_stamp: AssignmentStamp | None = None
+    # Replacing somebody on a published duty: who may supervise their trainees if nobody comes (as each candidate's `handover`).
+    handover: dict[str, Any] | None = Field(default=None, exclude_if=lambda value: value is None)
     evaluated_at: datetime
     candidates: list[dict[str, Any]]
     basis: str
@@ -7438,13 +7442,14 @@ class HandoverSupervisor(Schema):
 
 
 class DutyHandover(Schema):
-    """Who leads, and who supervises each trainee of the person who leaves, once somebody else is on the duty."""
+    """Who leads, and who supervises each trainee of the person who leaves, among those on the duty afterwards."""
     team_lead_person_id: ID | None = None
     supervisors: list[HandoverSupervisor] = Field(default_factory=list, max_length=100)
 
 
 class PublicationChangeInput(Decision):
-    kind: Literal['replace', 'absence', 'move', 'cancel', 'add', 'swap']
+    # `supervise`: somebody already on the duty (`supervisor_person_id`) supervises a trainee who stays on it (`person_id`).
+    kind: Literal['replace', 'absence', 'move', 'cancel', 'add', 'swap', 'supervise']
     shift_id: ID
     assignment_id: ID | None = None
     person_id: ID | None = None
@@ -7455,7 +7460,7 @@ class PublicationChangeInput(Decision):
     # Swap and Move: who supervises each trainee who comes.
     supervisors: SwapSupervisors = Field(default_factory=dict)
     absence_reason: str = Field(default='', max_length=500)
-    # Replace only: asked for when others depend on the person who leaves. Never decided silently.
+    # Replace: asked for when others depend on the person who leaves. Absence: who supervises, named or left open. Never decided silently.
     handover: DutyHandover | None = None
 
 
@@ -14642,6 +14647,7 @@ class ScheduleWindow(ReadProjection):
 SCHEDULE_EXPORT_PATH = "/api/schedule/export"
 SCHEDULE_EXPORT_MAX_SHIFTS = 2000
 SCHEDULE_EXPORT_MAX_ROWS = 25_000
+SCHEDULE_EXPORT_FILTERED_MAX = 300
 FAIRNESS_SESSIONS_LIMIT = 500  # Sessions listed behind one fairness number.
 ScheduleExportGrouping = Literal["day", "person", "service"]
 
@@ -14673,6 +14679,8 @@ class ScheduleExportInput(Schema):
     shift_ids: list[ID] = Field(default_factory=list, max_length=SCHEDULE_EXPORT_MAX_SHIFTS)
     person_id: ID | None = None
     include_findings: bool = False
+    # What the client's view leaves out, already in words ("Clinic A · 12 of 40 sessions"): the file's name says that something is, and Excel has the words.
+    filtered: str = Field(default="", max_length=SCHEDULE_EXPORT_FILTERED_MAX)
 
     @model_validator(mode="after")
     def download_scope(self):

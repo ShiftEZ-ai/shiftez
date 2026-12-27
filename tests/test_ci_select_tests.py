@@ -213,6 +213,13 @@ def test_import_graph_resolves_relative_nested_and_removed_modules(small, tmp_pa
     assert removed.distances(["apps/api/service.py"]) == small.distances(["apps/api/service.py"])
 
 
+def test_deleted_source_still_selects_its_importers(small, tmp_path):
+    (tmp_path / "apps/api/service.py").unlink()
+    removed = Repository(tmp_path, removed=["apps/api/service.py"])
+    chosen = select(["apps/api/service.py"], removed, history(files=removed.tests), budget=10)
+    assert chosen["tests/test_direct.py"] == chosen["tests/test_far.py"] == "full"
+
+
 def test_closest_tests_come_first_and_unrelated_ones_never(small):
     changed = ["apps/api/service.py"]
     guards = {"tests/test_guard.py": "full", "tests/test_heavy.py": "full"}
@@ -1120,13 +1127,14 @@ def test_backend_only_critical_pr_narrows_browser_with_populated_history(
     printed = capsys.readouterr().out
     all_python = {(path, "full") for path in repository.tests if not ci_select_tests.is_browser(path)}
     all_browser = {path for path in repository.tests if ci_select_tests.is_browser(path)}
-    browser_invariants = {path for path in all_browser if invariant_guards(repository.text[path]) is not None}
+    browser_invariants = ({path for path in all_browser if invariant_guards(repository.text[path]) is not None}
+                          | (ci_select_tests.ALWAYS_BROWSER_INVARIANTS & all_browser))
     direct_importers = {path for path in all_browser if repository.imports[path] & set(changed)}
     unrecorded_browser = all_browser - set(known["files"])
     expected_browser = {(path, "full") for path in browser_invariants | set(affected) | direct_importers | unrecorded_browser}
 
     assert not seen and "changed" not in plan and "web_blast_radius" not in plan
-    assert SMOKE in browser_invariants
+    assert SMOKE in browser_invariants and "tests/test_browser_verify_journeys.py" in browser_invariants
     assert files_of(plan["tests"]) == all_python
     assert files_of(plan["browser"]) == expected_browser
     assert len(expected_browser) < len(all_browser)
@@ -1156,7 +1164,7 @@ def test_backend_only_critical_selection_includes_static_importers_and_test_help
     selected, reason = ci_select_tests.select_backend_critical_browser_tests(
         ["packages/domain/cp_sat.py"], repository, known)
     assert reason is None
-    assert selected == {SMOKE} | direct_cp_sat | unrecorded_browser
+    assert selected == {SMOKE} | ci_select_tests.ALWAYS_BROWSER_INVARIANTS | direct_cp_sat | unrecorded_browser
 
     # Editing a browser test module also pulls in any browser test that directly imports it.
     schedule_users = {path for path in all_browser if "tests/test_browser_schedule.py" in repository.imports[path]}
@@ -1165,10 +1173,41 @@ def test_backend_only_critical_selection_includes_static_importers_and_test_help
         ["packages/domain/fairness.py", "tests/test_browser_schedule.py"], repository, known)
     assert reason is None
     assert selected_with_helper == ({SMOKE, "tests/test_browser_fairness.py", "tests/test_browser_schedule.py"}
-                                    | schedule_users | unrecorded_browser)
+                                    | ci_select_tests.ALWAYS_BROWSER_INVARIANTS | schedule_users | unrecorded_browser)
 
 
-def test_backend_only_critical_selection_includes_unrecorded_browser_test(repository):
+@pytest.mark.parametrize("changed", ["packages/domain/cp_sat.py", "apps/api/services/solver_control.py"])
+def test_backend_only_critical_selection_always_includes_verify_journeys(repository, seed, changed):
+    assert "tests/test_browser_verify_journeys.py" in seed["files"]
+    known = {**seed, "sources": {changed: ["tests/test_browser_cp_sat.py"]}}
+    selected, reason = ci_select_tests.select_backend_critical_browser_tests([changed], repository, known)
+    assert reason is None
+    assert "tests/test_browser_verify_journeys.py" in selected
+
+
+def test_backend_only_critical_selection_handles_deleted_backend_file(tmp_path):
+    files = {
+        "packages/domain/legacy_rule.py": "VALUE = 1\n",
+        "tests/test_browser_importer.py": "from packages.domain import legacy_rule\n",
+        "tests/test_browser_other.py": "",
+        "tests/test_browser_smoke.py": "import pytest\npytestmark = pytest.mark.invariant(guards=('apps/web/',))\n",
+    }
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    (tmp_path / "packages/domain/legacy_rule.py").unlink()
+
+    removed = Repository(tmp_path, removed=["packages/domain/legacy_rule.py"])
+    known = history({"packages/domain/legacy_rule.py": ["tests/test_browser_other.py"]}, files=removed.tests)
+    selected, reason = ci_select_tests.select_backend_critical_browser_tests(
+        ["packages/domain/legacy_rule.py"], removed, known)
+
+    assert reason is None
+    assert selected == {"tests/test_browser_smoke.py", "tests/test_browser_importer.py", "tests/test_browser_other.py"}
+
+
+def test_backend_only_critical_selection_includes_unrecorded_browser_test():
+    repository = Repository()
     new_browser = "tests/test_browser_unrecorded.py"
     add(repository, {new_browser: ""})
     known = history({"packages/domain/fairness.py": ["tests/test_browser_fairness.py"]},
@@ -1749,6 +1788,15 @@ def test_a_draft_is_sized_like_an_ordinary_pull_request(labels):
         assert evaluate(step["env"]["PR_DRAFT"], event, draft=draft) is expected
 
 
+def test_a_draft_runs_only_static_checks_and_its_gate_is_not_required():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    jobs = workflow["jobs"]
+    skip_draft = "github.event_name != 'pull_request' || !github.event.pull_request.draft"
+    assert jobs["plan"]["if"] == jobs["web-build"]["if"] == skip_draft
+    assert jobs["ci-gate"]["name"] == (
+        "${{ github.event_name == 'pull_request' && github.event.pull_request.draft && 'ci-gate (draft)' || 'ci-gate' }}")
+
+
 def test_a_draft_never_reports_the_required_check():
     """The result of an earlier run counts until the new run reports, so auto-merge could use a draft's small run."""
     name = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["ci-gate"]["name"]
@@ -1825,7 +1873,7 @@ def test_the_job_name_says_whether_every_test_runs(event, full_ci, name):
 def test_a_labelled_pull_request_starts_only_the_jobs_of_a_pull_request(gate):
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
 
-    def started(labels):
+    def started(labels, draft=False):
         found = set()
         for name, job in jobs.items():
             condition = job.get("if", "always()").replace("needs.ci-gate.result", f"'{gate}'")
@@ -1833,24 +1881,28 @@ def test_a_labelled_pull_request_starts_only_the_jobs_of_a_pull_request(gate):
             needs = job.get("needs", [])
             needs = [needs] if isinstance(needs, str) else needs
             runs_anyway = "always()" in job.get("if", "") or "cancelled()" in condition
-            if (runs_anyway or found.issuperset(needs)) and evaluate(condition, "pull_request", "42/merge", labels=labels):
+            if (runs_anyway or found.issuperset(needs)) and evaluate(
+                    condition, "pull_request", "42/merge", labels=labels, draft=draft):
                 found.add(name)
         return found
 
-    assert started(("full-ci",)) == started(()) == {"static", "web-build", "plan", "tests", "browser", "ci-gate"}
+    ready = {"static", "web-build", "plan", "tests", "browser", "ci-gate"}
+    assert started(("full-ci",)) == started(()) == ready
+    assert started(("full-ci",), draft=True) == started((), draft=True) == {"static", "ci-gate"}
 
 
-def gate_passes(event, *results, web_build="success"):
+def gate_passes(event, *results, web_build="success", draft=False):
     """Run the real ci-gate script the way GitHub does, with bash -e."""
     step, report = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["ci-gate"]["steps"]
     assert report["continue-on-error"] is True  # Speed never decides the gate.
-    names = ("EVENT_NAME", "STATIC_RESULT", "PLAN_RESULT", "TESTS_RESULT", "BROWSER_RESULT", "BROWSER_SHARDS")
+    names = ("EVENT_NAME", "DRAFT", "STATIC_RESULT", "PLAN_RESULT", "TESTS_RESULT", "BROWSER_RESULT", "BROWSER_SHARDS")
     assert set(step["env"]) == {*names, "WEB_BUILD_RESULT"} and step["env"]["EVENT_NAME"] == "${{ github.event_name }}"
     assert {name: value for name, value in step["env"].items() if name.endswith("_RESULT")} == {
         f"{job.upper().replace('-', '_')}_RESULT": f"${{{{ needs.{job}.result }}}}"
         for job in ("static", "web-build", "plan", "tests", "browser")}
     return subprocess.run(["bash", "-e", "-c", step["run"]],
-                          env={**dict(zip(names, (event, *results), strict=True)), "WEB_BUILD_RESULT": web_build},
+                          env={**dict(zip(names, (event, str(draft).lower(), *results), strict=True)),
+                               "WEB_BUILD_RESULT": web_build},
                           capture_output=True).returncode == 0
 
 
@@ -1871,6 +1923,15 @@ def test_gate_accepts_an_empty_browser_plan_only_for_a_pull_request(event, resul
     assert gate_passes(event, *results) == (passes is True or passes == event)
 
 
+def test_a_draft_gate_accepts_only_static_checks():
+    assert gate_passes("pull_request", "success", "skipped", "skipped", "skipped", "", web_build="skipped", draft=True)
+    assert not gate_passes("pull_request", "failure", "skipped", "skipped", "skipped", "", draft=True)
+    assert not gate_passes("pull_request", "success", "success", "skipped", "skipped", "", draft=True)
+    assert not gate_passes("pull_request", "success", "skipped", "success", "skipped", "", draft=True)
+    assert not gate_passes("pull_request", "success", "skipped", "skipped", "success", "", draft=True)
+    assert not gate_passes("pull_request", "success", "skipped", "skipped", "skipped", "", web_build="success", draft=True)
+
+
 @pytest.mark.parametrize("event", ["pull_request", "push", "schedule", "workflow_dispatch"])
 @pytest.mark.parametrize("result", ["failure", "cancelled", "skipped", ""])
 @pytest.mark.parametrize("browser,shards", [("success", '[{"shard":1}]'), ("skipped", '[{"shard":1}]'), ("skipped", "[]")])
@@ -1887,8 +1948,10 @@ def test_shards_wait_for_the_plan_and_the_web_build_but_not_for_static_checks():
         assert set(jobs[bucket]["needs"]) == {"plan", "web-build"}
         # Without a status function in its condition, GitHub skips a job whose needs did not all succeed.
         assert jobs[bucket]["if"] == f"needs.plan.outputs.{bucket} != '[]'"
-    for name in ("static", "plan", "web-build"):
-        assert not {"needs", "if", "continue-on-error"} & jobs[name].keys()
+    assert not {"needs", "continue-on-error"} & jobs["static"].keys()
+    for name in ("plan", "web-build"):
+        assert not {"needs", "continue-on-error"} & jobs[name].keys()
+        assert jobs[name]["if"] == "github.event_name != 'pull_request' || !github.event.pull_request.draft"
     assert jobs["ci-gate"]["if"] == "always()"
 
 

@@ -779,12 +779,25 @@ def history_rows_read(engine, ask):
     from sqlalchemy import event
     read, scans = dict.fromkeys(HISTORY_TABLES, 0), []
 
+    def bitmap_indexes(node):
+        found = []
+        for child in node.get('Plans', []):
+            if child.get('Node Type') == 'Bitmap Index Scan':
+                found.append(child.get('Index Name'))
+            elif not child.get('Relation Name'):
+                found.extend(bitmap_indexes(child))
+        return found
+
     def walk(node):
         table = node.get('Relation Name')
         if table in read:
             rows = sum(node.get(key, 0) for key in ('Actual Rows', 'Rows Removed by Filter', 'Rows Removed by Index Recheck'))
             read[table] += rows * node['Actual Loops']
-            scans.append((table, node['Node Type'], node.get('Index Name'), rows * node['Actual Loops']))
+            if node['Node Type'] == 'Bitmap Heap Scan':
+                for index in bitmap_indexes(node) or [None]:
+                    scans.append((table, node['Node Type'], index, rows * node['Actual Loops']))
+            else:
+                scans.append((table, node['Node Type'], node.get('Index Name'), rows * node['Actual Loops']))
         for child in node.get('Plans', []):
             walk(child)
 

@@ -223,6 +223,42 @@ def test_every_page_answers_as_the_complete_snapshot_does(h, monkeypatch):
             break
         assert len(page["people"]) == 3
     assert pages >= 3 and people == whole["people"]
+    assert list(whole["names"]["categories"]) == sorted(whole["names"]["categories"])
+
+
+def test_names_map_order_stays_byte_identical_across_membership_plan_changes(h, monkeypatch):
+    """A mid-read ANALYZE or scan-plan change on memberships must not reorder names.categories."""
+    workspace, first, _ = rota_eligibility_fixture(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        rank = db.scalar(select(m.Category.id).where(m.Category.name == "Only this rota's rank"))
+        fixed = (
+            "d0000000-0000-4000-8000-000000000000",
+            "c91587b2-25b9-41f5-afd4-312ed6228e93",
+            "c1cfc1ca-9d11-45aa-8e11-c4714de77aa2",
+            "f9052840-6030-4f6b-8f79-f171dcc31baa",
+        )
+        added = [m.Person(id=ident, organisation_id=h.seed["organisation_id"], display_name=f"Synthetic page person {n}")
+                 for n, ident in enumerate(fixed)]
+        db.add_all(added)
+        db.flush()
+        db.add_all(m.Membership(department_id=h.seed["department_id"], person_id=person.id,
+                                category_id=rank if n % 2 else h.seed["category"], starts_on=SINCE)
+                   for n, person in enumerate(added))
+        db.flush()
+        added_ids = [person.id for person in added]
+        db.add_all(m.Eligibility(department_id=h.seed["department_id"], person_id=pid, service_id=h.seed["services"][0],
+                                 starts_on=SINCE) for pid in added_ids)
+    published_rota(h, second_department(h), h.seed["type"], people=[first, *added_ids])
+    path = address(workspace["id"], "&limit=3&offset=3")
+    body, _ = read(h, monkeypatch, path)
+    if h.app.state.engine.dialect.name == "postgresql":
+        from sqlalchemy import text
+        with h.app.state.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as db:
+            db.execute(text("ANALYZE memberships"))
+    complete_body, _ = read(h, monkeypatch, path, **COMPLETE)
+    assert body == complete_body
+    categories = json.loads(body)["names"]["categories"]
+    assert len(categories) == 2 and list(categories) == sorted(categories)
 
 
 def test_other_departments_and_organisations_stay_out_of_reach(h, monkeypatch):

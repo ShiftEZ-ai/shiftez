@@ -151,6 +151,8 @@ def test_what_a_rule_is_about_answers_a_press_and_the_keyboard(browser, live_ser
         about, tip = page.get_by_role('button', name='About Workload limit', exact=True), page.get_by_role('tooltip')
         about.tap()
         expect(tip).to_have_count(1)
+        # Chromium ends a tapped button's :active after 150 ms; between Space down and up that takes the click away.
+        expect(about.and_(page.locator(':active'))).to_have_count(0)
         page.keyboard.press('Escape')
         expect(tip).to_have_count(0)
         for key in ('Enter', 'Space'):

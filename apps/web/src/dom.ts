@@ -1464,7 +1464,7 @@ export function popover(anchor: HTMLElement, build: (panel: HTMLElement, close: 
   placer = placeNear(panel, () => state.anchor, {placement: options.placement}, () => {
     if (openPopover?.node !== panel) return false;
     if (options.keep) {
-      if (opened && !rehome() && !(awaited && awaited.key === state.key)) { close(); return false; }
+      if (opened && !rehome() && !(awaited && awaited.key === state.key)) { if (!state.dirty()) close(); return false; }
       return true;
     }
     if (state.key && opened && !state.anchor.isConnected && !alive(state.anchor)) {
@@ -1473,10 +1473,10 @@ export function popover(anchor: HTMLElement, build: (panel: HTMLElement, close: 
         adoptPopover(p.key, p.anchor);
         return true;
       }
-      if (!(awaited && awaited.key === state.key)) { close(); return false; }
+      if (!(awaited && awaited.key === state.key)) { if (!state.dirty()) close(); return false; }
       return true;
     }
-    if (!state.key && opened && !state.anchor.isConnected && (panel.matches('[role=menu]') || panel.querySelector('[role=menu]'))) { close(); return false; }
+    if (!state.key && opened && !state.anchor.isConnected && (panel.matches('[role=menu]') || panel.querySelector('[role=menu]'))) { if (!state.dirty()) close(); return false; }
     return true;
   });
   state.place = placer.place;
@@ -1503,7 +1503,7 @@ export function closeOrphanPopover() {
     // Only an awaited key: a keyless popover (undefined) never matches no adoption awaited.
     if (awaited && awaited.key === openPopover.key && !(next && next.key === openPopover.key && next.anchor.isConnected)) pendingAdopt = next;
     else if (next && next.key === openPopover.key && next.anchor.isConnected) adoptPopover(next.key, next.anchor);
-    else openPopover.close();
+    else if (!openPopover.dirty()) openPopover.close();
   }
   closeOrphanPicker();
 }
@@ -1517,7 +1517,7 @@ export function awaitAdoption(key: string): () => void {
     if (awaited !== mine) return;
     awaited = null;
     // After the new button's own hand-over (a microtask queued when it was built); one waiting for a frame is pendingAdopt's.
-    queueMicrotask(() => { if (openPopover?.key === key && awaited?.key !== key && !openPopover.anchor.isConnected && pendingAdopt?.key !== key && !openPopover.rehome()) openPopover.close(); });
+    queueMicrotask(() => { if (openPopover?.key === key && awaited?.key !== key && !openPopover.anchor.isConnected && pendingAdopt?.key !== key && !openPopover.rehome() && !openPopover.dirty()) openPopover.close(); });
   };
 }
 /** A screen redrew itself while its popover was open: the popover stays open and now belongs to the new button.

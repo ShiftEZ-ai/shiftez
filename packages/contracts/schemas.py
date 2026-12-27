@@ -3541,6 +3541,13 @@ def has_quota_policy(rule):
 
 
 WHOLE_COUNT_METRICS = ('duties', 'lead_turns', 'weekends')
+
+
+def quota_setting_error(field, message):
+    """A refusal that names its setting: a reader can point at the field without repeating what is stored in it."""
+    return PydanticCustomError('value_error', message, {'field': field})
+
+
 QuotaMetric = Literal["duties", "session_units", "scheduled_hours", "reserved_hours", "workload_credit", "training_credit", "lead_turns", "weekends"]
 
 
@@ -3606,9 +3613,13 @@ class BlockQuota(Schema):
         length = (self.ends_on - self.starts_on).days if self.ends_on else None
         if not self.repeat and (length is None or not 0 < length <= BLOCK_QUOTA_MAX_DAYS):
             raise ValueError(f"A quota block must be an explicit 1–{BLOCK_QUOTA_MAX_DAYS}-day interval")
-        if self.repeat and (length is not None and length <= 0 or self.prorate_department_days or not (
-                self.window_alignment in ('fixed', 'calendar_week', 'calendar_month') or self.window_days)):
-            raise ValueError('Repeating quotas need a counting window and valid dates, without department-day proration')
+        if self.repeat:  # an open end alone is allowed
+            invalid = ('ends_on' if length is not None and length <= 0 else
+                       'prorate_department_days' if self.prorate_department_days else
+                       'window_days' if self.window_alignment == 'rolling' and not self.window_days else None)
+            if invalid:
+                raise quota_setting_error(
+                    invalid, 'Repeating quotas need a counting window and valid dates, without department-day proration')
         if self.window_days and length is not None and self.window_days > length and self.window_alignment == 'rolling':
             raise ValueError('The effective quota period must contain a complete rolling window')
         if (self.window_anchor_on is not None or self.prorate_partial_windows) and self.window_alignment != 'fixed':
@@ -3616,7 +3627,7 @@ class BlockQuota(Schema):
         if self.prorate_partial_windows and self.prorate_department_days:
             raise ValueError('Choose partial-window or department-day proration')
         if self.window_alignment == "fixed" and not self.window_days:
-            raise ValueError("Repeating blocks need a block length in days")
+            raise quota_setting_error('window_days', 'Repeating blocks need a block length in days')
         if self.window_alignment in ("calendar_week", "calendar_month") and self.window_days:
             raise ValueError("Calendar weeks and months have their own length; leave the day count empty")
         if self.prorate_department_days and (self.comparison != 'target' or self.window_days):
@@ -7841,9 +7852,20 @@ class RuleMapEntry(Schema):
     lines: list[RuleMapCatalogueLine | PersonAmount]
 
 
+class RuleMapUnresolvedLine(Schema):
+    """A line that no check can read, without its content: which one it is, and the setting to correct."""
+    rule_id: ID
+    rule_name: str | None
+    line_id: ID
+    line: int = Field(ge=0, strict=True)
+    field: str
+    mandatory: bool
+
+
 class RuleMapResponse(Schema):
     model_config = ConfigDict(extra='allow')
     rules: list[RuleMapEntry]
+    unresolved_lines: list[RuleMapUnresolvedLine] = Field(default_factory=list)
 
 
 class RuleMapProposal(Schema):

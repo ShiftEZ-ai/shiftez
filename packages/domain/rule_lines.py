@@ -18,7 +18,7 @@ from copy import deepcopy
 from functools import lru_cache
 
 from pydantic import ValidationError
-from pydantic_core import to_jsonable_python
+from pydantic_core import PydanticCustomError, to_jsonable_python
 
 from packages.contracts.rule_catalogue import _MODELS, CATALOGUE_BY_ID, NUMBER_ORDER, catalogue_entry, slot_for_number as _slot
 from packages.contracts.schemas import DEFAULT_QUOTA_PRORATION_BASIS, BlockQuota, NEVER_OVERRIDDEN, QUOTA_PRORATION_FIELDS, SAFETY_STRICTNESS, PolicyDefinition, RANKED_TURNS, RuleLine, _canonical_tree, safety_rule
@@ -2543,6 +2543,68 @@ def _expand(policy, outrank=True, stored_goal=True):
     return out
 
 
+def unresolved_lines(policy):
+    """[(index, reference)]: the lines of an active rule that no check can read. A reference says which line and which
+    setting, never what is stored there. A fair-share goal has its own reader and findings."""
+    rule = policy['definition']['rule']
+    if (rule['kind'] != 'catalogue' or rule.get('id') == 'fair_share'
+            or policy.get('status') != 'active' or not policy.get('active', True)):
+        return []
+
+    def refusal(lines, read):
+        try:
+            read(json.dumps({**policy, 'definition': {**policy['definition'], 'rule': {**rule, 'lines': lines}}},
+                            sort_keys=True, default=str))
+        except ValueError as error:
+            return error
+
+    lines = rule.get('lines') or []
+    if refusal(lines, lambda text: _expanded(text, True, True)) is None:  # the call `expand` makes, so both share it
+        return []
+    found = []
+    for n, line in enumerate(lines):
+        error = refusal([line], lambda text: _expand(json.loads(text)))
+        if error is not None:
+            found.append((n, {
+                'rule_id': policy.get('_source_policy_id', policy['id']), 'rule_name': policy.get('name'),
+                'line_id': line.get('_source_identity', line['id']), 'line': line.get('_source_index', n),
+                'field': _refused_setting(error),
+                'mandatory': any(strength_of(number) in (None, 'mandatory') for number in (line.get('numbers') or {}).values())}))
+    return found
+
+
+def _refused_setting(error):
+    if not isinstance(error, ValidationError):
+        return 'numbers'
+    issue = error.errors(include_url=False, include_input=False)[0]
+    named = (issue.get('ctx') or {}).get('field')
+    return named if isinstance(named, str) else next((part for part in reversed(issue['loc']) if isinstance(part, str)), 'settings')
+
+
+def without_unresolved_lines(policies):
+    """(the rules with the lines a check can read, references to the others). For display only: a check refuses the rule."""
+    kept, found = [], []
+    for policy in policies:
+        if refused := dict(unresolved_lines(policy)):
+            rule = policy['definition']['rule']
+            policy = {**policy, 'definition': {**policy['definition'], 'rule': {
+                **rule, 'lines': [line for n, line in enumerate(rule['lines']) if n not in refused]}}}
+            found.extend(refused.values())
+        kept.append(policy)
+    return kept, found
+
+
+def named_refusal(policy, error):
+    """The same refusal of a rule, at the line and setting that cause it."""
+    refused = unresolved_lines(policy)
+    if not refused:
+        return error
+    message = error.errors(include_url=False, include_input=False)[0]['msg']
+    return ValidationError.from_exception_data(error.title, [
+        {'type': PydanticCustomError('value_error', message), 'input': None,
+         'loc': ('rules', ref['rule_id'], 'definition', 'rule', 'lines', ref['line'], ref['field'])} for _, ref in refused])
+
+
 def _has_apply_limit(rule, level, line):
     return (line.get('apply_max_deficit') is not None and level != 'mandatory'
             and (rule['kind'] == 'block_quota' or rule['kind'] == 'allocation_preference' and rule.get('session_priority')))
@@ -2614,7 +2676,10 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
     if kind == 'block_quota':
         # Validate the configured block before intersection: an inactive line cannot hide a malformed quota.
         body['starts_on'] = body.get('starts_on') or line.get('starts_on') or policy.get('starts_on')
-        body['ends_on'] = body.get('ends_on') or line.get('ends_on') or policy.get('ends_on')
+        end = body.get('ends_on') or line.get('ends_on') or policy.get('ends_on')
+        if body.get('repeat') and not body.get('ends_on') and end and str(end) <= str(body['starts_on']):
+            end = None  # Its counting has no end of its own: validity that ends before it begins leaves no day, below.
+        body['ends_on'] = end
     definition = {'scope': scope_of(line), 'severity': 'mandatory' if level == 'mandatory' else 'advisory',
                   'strength': 'medium' if level == 'mandatory' else level,
                   'balance_between_people': d.get('balance_between_people', True),

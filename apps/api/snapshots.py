@@ -2136,12 +2136,31 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
         from .publication_rules import checked_sources, moved_lists
         result['_checked_rules'] = {**checked_sources(result, captured=mixed_draft), 'lists': moved_lists(todays_lists, result, workspace.department_id)}
 
+    switched_off = [r for r in adjustments if r['mode'] == 'off' and not r.get('line_id')]
+    unresolved = {}
+
+    def readable(policies):
+        """(rules, the ids of those that lost a line): the rule map shows the lines a check can read and names the others.
+        Every other read keeps the whole rule, and refuses it."""
+        if not rule_map_bindings:
+            return policies, ()
+        from packages.domain.rule_lines import without_unresolved_lines
+        from packages.domain.rule_map import adjusted_rules
+        by_source = {p.get('_source_policy_id', p['id']): p for p in policies}
+        policies, found = without_unresolved_lines(policies)
+        unresolved.update(((ref['rule_id'], ref['line_id']), ref) for ref in found
+                          if adjusted_rules(by_source[ref['rule_id']], switched_off) is not None)
+        return policies, {ref['rule_id'] for ref in found}
+
     def resolve(policies, quality, context=result):
-        policies = bound_policies(checked_policy_shapes(policies), context, read_quality=quality,
+        policies, broken = readable(checked_policy_shapes(policies))
+        policies = bound_policies(policies, context, read_quality=quality,
                                   match_goal_sources=mixed_draft or kept.get('captured', False), strict_goal_ids=strict_goal_ids)
         if adjustments:
             from .services.planning import adjusted_rules
-            policies = [q for p in policies if (q := adjusted_rules(p, adjustments)) is not None]
+            # A changed number cannot be placed in a rule whose lines are not all there.
+            policies = [q for p in policies if (q := adjusted_rules(
+                p, switched_off if p.get('_source_policy_id', p['id']) in broken else adjustments)) is not None]
         # Rules added for one rota apply to that rota only.
         return [p for p in policies if (p.get("definition") or {}).get("workspace_id") in (None, workspace.id)]
 
@@ -2149,6 +2168,8 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
         result['_rule_map_policies'] = [resolve(policies, {}) for policies in result['_rule_map_policies']]
     original_policies = result["policies"]
     result["policies"] = resolve(original_policies, read_quality)
+    if unresolved:
+        result['_unresolved_lines'] = list(unresolved.values())
     result["_catalogue_v2_materialized"] = True
     if todays_lists is not None:
         from .workspace_baselines import bind_todays_lists
@@ -2183,7 +2204,7 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
             live = with_tags({"policies": live, "tags": live_inputs.get("tags"), "_catalogue_v2_materialized": True})
             authority, offers = overtime_authority(live, live_inputs, workspace.department_id, adjustments)
         else:
-            authority, offers = overtime_authority(result, {**result, "policies": original_policies},
+            authority, offers = overtime_authority(result, {**result, "policies": readable(original_policies)[0]},
                                                   workspace.department_id, adjustments)
         result["_overtime_authority"] = authority
         result["_overtime_current_offers"] = offers

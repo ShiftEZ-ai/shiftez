@@ -306,7 +306,7 @@ export const numBoth=(n:Num|null,binds?:number|null)=>{const v=bindsNow(n,binds)
 /** The binding value for the number shown: a person's own line's, else the rule's. */
 const bindsOf=(r:MapRule,own?:Row)=>(own?own.binding_value:r.binding_value)??null;
 const STATE:Record<string,[string,string,string]>={breach:['err','!','Broken'],warning:['warn','!','Warning'],met:['ok','✓','Met'],unchecked:['na','–','Not checked yet'],off:['na','–','Switched off for this rota'],replaced:['na','↷','Replaced here']};
-const markerWhat:Record<string,string>={template_line:'Own number',override:'Replaced here',exception:'Person exception',rota_adjustment:'Changed for this rota',target_override:'Target changed for this rota'};
+const markerWhat:Record<string,string>={template_line:'Own number',override:'Replaced here',exception:'Person exception',rota_adjustment:'Changed for this rota',target_override:'Target changed for this rota',unresolved_line:'Line not readable'};
 /** Who made a change: "You", the server's name for them, or nothing (an identity id is never shown). */
 const byWho=(by:unknown,name?:unknown)=>by&&by===ctxNow?.me.identity_id?'you':name?String(name):'';
 const markerWho=(m:Marker&{by_name?:string|null})=>{const who=byWho(m.by,m.by_name);return who||m.at?`${['rota_adjustment','target_override'].includes(m.kind)?'Changed':'Approved'}${who?' by '+who:''}${m.at?' · '+formatDate(m.at.slice(0,10)):''}`:'';};

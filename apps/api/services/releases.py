@@ -74,7 +74,8 @@ def save_note(db, actor, version, value, correlation_id):
     was = bool(previous and previous["published"])
     record_event(db, actor, "release_note.update", target_id=row.id, target_label=version, correlation_id=correlation_id,
                  reason=f"{'Published' if value.published else 'Saved a draft of'} {version}",
-                 changes={"title": (previous and previous["title"], row.title), "published": (was, value.published),
+                 changes={"title": (previous and previous["title"], row.title),
+                          "summary": (previous and previous["summary"] or None, row.summary or None), "published": (was, value.published),
                           "items": (len(previous["items"]) if previous else None, len(row.items))})
     return _note(row)
 
@@ -96,9 +97,10 @@ def rollouts(db, actor):
     return {"rollouts": [_rollout(row, everyone) for row in rows], "organisations": everyone}
 
 
-def _reach(values):
+def _audited(values):
     # A count, not ids: the audit log is read by auditors, who may not see which organisations exist.
-    return {"stage": values["stage"], "percent": values["percent"], "organisations": len(values["organisation_ids"])}
+    return {"name": values["name"], "description": values["description"] or None, "stage": values["stage"], "percent": values["percent"],
+            "organisations": len(values["organisation_ids"])}
 
 
 def save_rollout(db, actor, flag_key, value, correlation_id):
@@ -109,8 +111,8 @@ def save_rollout(db, actor, flag_key, value, correlation_id):
     row, previous = _save(db, actor, m.FeatureRollout, "flag_key", flag_key, value, {
         "name": value.name, "description": value.description, "stage": value.stage, "percent": value.percent,
         "organisation_ids": chosen})
-    after = _reach({**value.model_dump(), "organisation_ids": chosen})
-    before = _reach(previous) if previous else dict.fromkeys(after)
+    after = _audited({**value.model_dump(), "organisation_ids": chosen})
+    before = _audited(previous) if previous else dict.fromkeys(after)
     named = set(previous["organisation_ids"]) if previous else set()
     added, removed = len(set(chosen) - named), len(named - set(chosen))
     record_event(db, actor, "feature_rollout.update", target_id=row.id, target_label=row.name, correlation_id=correlation_id,
@@ -129,7 +131,7 @@ def remove_rollout(db, actor, flag_key, rollout_id, expected_revision, correlati
     expected(row, expected_revision)
     removed = _rollout(row, organisations(db))
     record_event(db, actor, "feature_rollout.delete", target_id=row.id, target_label=row.name, correlation_id=correlation_id,
-                 reason=f"{row.name}: rollout removed", changes={name: (held, None) for name, held in _reach(removed).items()},
+                 reason=f"{row.name}: rollout removed", changes={name: (held, None) for name, held in _audited(removed).items()},
                  detail={"flag_key": flag_key})
     db.delete(row)
     return removed

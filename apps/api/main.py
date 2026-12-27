@@ -45,7 +45,8 @@ from packages.domain.schedule_export import CSV_MEDIA, XLSX_MEDIA
 from packages.domain.conditions import active_rules, scope_matches_throughout
 from . import models as m
 from . import auth as auth_clock, oidc
-from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
+from .data_crypto import decrypt_secret, encrypt_secret
+from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, purpose_key, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
                    session_event, session_cookie_max_age, identifier_method, rotate_session, department_person, ended_session,
                    session_actor)
 from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result
@@ -1192,10 +1193,12 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/events")
     async def events(request: Request, once: bool = False, workspace_id: s.ID | None = None,
-                     job_id: list[s.ID] = Query(default=[])):
+                     job_id: list[s.ID] = Query(default=[]), since: str | None = None):
         """Live updates: the pulse is pushed the moment something in the department changes (see apps/api/live.py),
         with a ping every 20 s so the page knows the stream is alive; the same 20 s also re-checks the session and picks
-        up anything a NOTIFY could not announce. The stream ends after 30 minutes; the browser reconnects by itself."""
+        up anything a NOTIFY could not announce. The stream ends after 30 minutes; the browser reconnects by itself.
+        `since`: the cursor of the last pulse a page got on the stream this one replaces. The first pulse then names what
+        changed after it; where that cannot be proven it names nothing, and the page reads everything as on any new one."""
         import asyncio
         from .streaming import ClosingStreamingResponse
         job_ids = tuple(dict.fromkeys(job_id)) if isinstance(job_id, list) else ()
@@ -1220,14 +1223,55 @@ def create_app(settings: Settings | None = None, engine=None):
                 "Too many open pages for this sign-in; close some tabs and reload", 429)
         once = once or live_updates.is_draining()
 
+        cursor_key = purpose_key(settings, b'live-stream-position:v1')
+
+        def whose(state):
+            return json.dumps([identity, state['department_id'], state['roles']])
+
+        def cursor(place, state):
+            """`place`, opaque to the page and bound to this person, department and roles: only they go on from it."""
+            return encrypt_secret(place, whose(state), settings, cursor_key)
+
+        def continues(topics):
+            """What changed since the cursor. Every stream listens to its department; of any other topic the cursor says
+            nothing, so only the jobs followed may join it: one that has ended is named below, whenever that was."""
+            followed = tuple(live_updates.job_topic(actor_state['department_id'], job) for job in job_ids)
+            if not isinstance(since, str) or topics != (actor_state['department_id'], *followed):
+                return None
+            try:
+                place = decrypt_secret(since, whose(actor_state), settings, cursor_key)
+            except RuntimeError:  # not given to this person for this department and these roles
+                return None
+            changes = live_updates.continued(topics, place)
+            # Access changed meanwhile, if only to what it was: the page starts from what may be read now.
+            return None if changes is None or any(change['scope'] == 'access' for change in changes) else changes
+
+        def with_ended(changes, ended):
+            """`changes` with the ended jobs, which nothing announces any more."""
+            known = {change['id'] for change in changes if change['scope'] == 'jobs'}
+            return [*changes, *({'scope': 'jobs', 'id': job} for job in job_ids if job in ended and job not in known)]
+
         async def updates():
-            nonlocal seen, topics, renewed_at
+            nonlocal seen, topics, renewed_at, initial_version
             # Flush a comment before the pulse transaction so proxies and the
             # browser receive a first byte even when a cold pulse read is slow.
             yield ": connected" + NL + NL
-            state = await run_in_threadpool(pulse_state, request, workspace_id, None, job_ids)
+            for _ in range(3):
+                # Captured together before reading, as in the loop below. A change heard during the read has moved its
+                # counters already: read again, so that a stream that goes on names what they count.
+                changes, place, initial_version = continues(topics), live_updates.position(topics[0]), live_updates.sequence()
+                heard = live_updates.version(topics)
+                state = await run_in_threadpool(pulse_state, request, workspace_id, changes, job_ids)
+                if changes is None or live_updates.version(topics) == heard:
+                    break
+            else:  # changed during each read: the page reads everything, as without a cursor
+                state['changes'] = None
+            if (state['department_id'], state['roles']) != (actor_state['department_id'], actor_state['roles']):
+                state['changes'] = None
             # Finished jobs, which are read no more: their rota may be deleted since.
             ended = set(state.pop('_ended_job_ids', ()))
+            if state['changes'] is not None:
+                state['changes'] = with_ended(state['changes'], ended)
             topics = live_updates.subscription_topics(state, workspace_id, job_ids, ended)
             seen = tuple(min(value, initial_version) for value in live_updates.version(topics))
             last, sent, started = None, 0.0, time.monotonic()
@@ -1248,7 +1292,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 key = {k: v for k, v in state.items() if k not in {"as_of", "changes"}}
                 if key != last or advanced:
                     last, sent = key, time.monotonic()
-                    yield "event: pulse" + NL + "data: " + json.dumps(state) + NL + NL
+                    yield "event: pulse" + NL + "data: " + json.dumps({**state, 'cursor': cursor(place, state)}) + NL + NL
                     if once:  # probes and tests: the current state, then end
                         return
                 elif time.monotonic() - sent > stream_leases.PING_SECONDS:
@@ -1261,7 +1305,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 current_seen = live_updates.version(topics)
                 advanced = current_seen != seen
                 changes = live_updates.changes_since(topics, seen, current_seen) if advanced else None
-                seen = current_seen  # Capture before reading so concurrent commits wake the next wait.
+                seen, place = current_seen, live_updates.position(topics[0])  # Capture before reading so concurrent commits wake the next wait.
                 try:
                     state = await run_in_threadpool(pulse_state, request, workspace_id, changes,
                                                     tuple(job for job in job_ids if job not in ended), kept=True)
@@ -1273,9 +1317,7 @@ def create_app(settings: Settings | None = None, engine=None):
                         if state['changes'] is not None and eligible == tuple(topic for topic in topics if topic not in left):
                             # Only finished jobs left. One that ended after the changes were captured is named here: its
                             # own event is no longer waited for.
-                            named = {change['id'] for change in state['changes'] if change['scope'] == 'jobs'}
-                            state['changes'] = [*state['changes'], *({'scope': 'jobs', 'id': job} for topic, job in left.items()
-                                                                     if topic in previous and job not in named)]
+                            state['changes'] = with_ended(state['changes'], {job for topic, job in left.items() if topic in previous})
                         else:
                             state['changes'] = None
                         topics, seen = eligible, tuple(previous.get(topic, -1) for topic in eligible)
@@ -3609,8 +3651,11 @@ def create_app(settings: Settings | None = None, engine=None):
                 zone, pub.starts_on, pub.effective_until or pub.ends_on, flagged=True)[pub.id]
             from packages.domain.rota_summary import rota_summary
             from .services.former_staff import checked
+            owner_workspace = db.get(m.Workspace, pub.workspace_id)
             body = {"current_input_revision": organisation.input_revision, "current_availability_revision": organisation.availability_revision,
-                    "operational": operational, "publication": record(pub, exclude=("snapshot", "validation")), "snapshot": data,
+                    "operational": operational, "snapshot": data,
+                    "publication": {**record(pub, exclude=("snapshot", "validation")),
+                                    "archived": bool(owner_workspace and owner_workspace.archived_at is not None)},
                     **({'summary': rota_summary(pub.validation)['issued_counts']}
                        if actor.permits(*s.PERMISSIONS['publications.read_team']) else {}),
                     "original_validation": with_leave_wording(db, actor, checked(db, without_round_evidence(pub.validation), pub.snapshot.get('people'))) if actor.permits(*s.PERMISSIONS['publications.read_team']) else {"valid_at_publication": pub.validation["valid"]}}
@@ -3999,7 +4044,8 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_catalogue_read(actor, 'policies')
-            return check_policy(db, actor, body.get("definition", {}))
+            form = s.RuleReply.model_validate({'reply': body.get('reply', 'full')})
+            return check_policy(db, actor, body.get("definition", {}), reach_details=form.reply == 'full')
 
     @app.get("/api/policies/groups")
     def policy_groups(request: Request):
@@ -5187,6 +5233,18 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             return billing.catalogue(db, actor_for(request, db))
 
+    @app.get("/api/billing/account", response_model=s.BillingAccount)
+    def billing_account(request: Request):
+        from .services import invoices
+        with transaction(engine) as db:
+            return invoices.account(db, actor_for(request, db))
+
+    @app.get("/api/billing/settings", response_model=s.InvoiceSettingsReply)
+    def invoice_settings(request: Request):
+        from .services import invoices
+        with transaction(engine) as db:
+            return invoices.settings_view(db, actor_for(request, db))
+
     @app.get("/api/organisation", response_model=s.OrganisationOverview)
     def organisation_overview(request: Request):
         from .services import organisation_settings
@@ -5291,6 +5349,17 @@ def create_app(settings: Settings | None = None, engine=None):
         from .services import platform_organisations
         return platform_organisations.set_paused(engine, platform_writer(request), organisation_id, False, data.reason,
                                                  request.state.correlation_id)
+
+    @app.get("/api/platform/organisations/{organisation_id}/billing", response_model=s.BillingAccount)
+    def platform_billing_account(organisation_id: s.ID, request: Request):
+        from .services import platform_organisations
+        return platform_organisations.billing_account(engine, lambda db: actor_for(request, db), organisation_id)
+
+    @app.post("/api/platform/organisations/{organisation_id}/payments", response_model=s.BillingAccount)
+    def record_platform_payment(organisation_id: s.ID, data: s.PaymentInput, request: Request):
+        from .services import platform_organisations
+        return platform_organisations.record_payment(engine, platform_writer(request), organisation_id, data,
+                                                     request.state.correlation_id)
 
     @app.post("/api/platform/organisations/{organisation_id}/invitation", response_model=s.PlatformOrganisationChanged)
     def reissue_platform_invitation(organisation_id: s.ID, data: s.Decision, request: Request):

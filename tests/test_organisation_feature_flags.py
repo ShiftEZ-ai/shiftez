@@ -19,6 +19,7 @@ from .governance_support import identity
 from .test_mandatory_safety_rules import CASES, assert_hard_safety, rule_for, safety_workspace
 from .test_organisation_isolation import OTHER, tenants  # noqa: F401 (two organisations on SQLite and PostgreSQL)
 from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped role harness)
+from .unit_seed import SqliteScenarioPool
 
 pytestmark = pytest.mark.invariant(guards=(
     "tests/conftest.py", "requirements/", "pyproject.toml", "migrations/", "apps/api/db.py", "apps/api/models.py",
@@ -30,6 +31,34 @@ pytestmark = pytest.mark.invariant(guards=(
 PATH = "/api/organisation/feature-flags"
 FLAG = "pilot_planner"
 TARGETS = sorted(s.ALWAYS_MANDATORY_KINDS)
+
+
+def _preauth_roles(harness):
+    for role in ('admin', 'coordinator', 'staff', 'auditor', 'operator'):
+        harness.client(role)
+
+
+@pytest.fixture(scope='module')
+def _feature_flag_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(
+        tmp_path_factory.mktemp('organisation-feature-flags'),
+        template_path,
+        seed,
+        base_setup=_preauth_roles,
+    )
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(request):
+    if getattr(request, 'param', 'sqlite') == 'postgresql':
+        yield request.getfixturevalue('pg')
+        return
+    yield request.getfixturevalue('_feature_flag_sqlite_pool').prepare_test()
 
 
 @pytest.fixture

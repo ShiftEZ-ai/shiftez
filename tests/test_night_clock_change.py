@@ -30,7 +30,7 @@ def test_the_two_moments_of_a_time_that_comes_twice_keep_their_own_answer(order)
     zone, clocks_back = ZoneInfo('Europe/London'), datetime(2027, 10, 31, 1, 30)
     first, second = (clocks_back.replace(tzinfo=zone, fold=fold) for fold in (0, 1))
     assert first == second
-    clocks._repeated_time.cache_clear()
+    clocks._clock_change.cache_clear()
     end = datetime(2027, 10, 31, 8, tzinfo=zone)
     said = {fold: clocks.repeated_time((first, second)[fold], end, 'Europe/London') for fold in order}
     assert said == {0: timedelta(hours=1), 1: timedelta(0)}

@@ -391,12 +391,58 @@ def duty_text(duty, zone):
     return f"{duty['type']}{place} · {start:%a %d %b %Y %H:%M}–{end:%H:%M}"
 
 
+def earlier_duties(changes, zone):
+    """For each duty that is `added`, the `removed` one that is the same: same words (duty_text) and place, whatever the role,
+    overtime or clinics are now. None is taken twice: of several, the one that changed least goes first."""
+    from apps.api.services.published_changes import DUTY_ROLES
+    def words(row):
+        return duty_text(row, zone), row.get('location_id')
+    def people(row):
+        return words(row), [row.get(key) for key in DUTY_ROLES]
+    def rest(row):
+        return {key: value for key, value in row.items() if key not in DUTY_ROLES}
+    left, found = list(changes['removed']), [None] * len(changes['added'])
+    for same in (rest, people, words):
+        for at, duty in enumerate(changes['added']):
+            if found[at] is None:
+                found[at] = next((row for row in left if same(row) == same(duty)), None)
+                left = [row for row in left if row is not found[at]]
+    return found
+
+
+def duty_role(duty):
+    return duty.get('participation') or 'staff', bool(duty.get('overtime'))
+
+
+def roles_text(duty, was):
+    """What a publication changed in who leads this duty and who supervises whom, for everybody it is about; `was`: the same
+    duty before, if there was one. The stored text names nobody: the Inbox adds who it is now (notifications.with_pairs)."""
+    from apps.api.services.published_changes import DUTY_ROLES
+    lead, supervisor, trainees = (duty.get(key) for key in DUTY_ROLES)
+    said = []
+    if (was or {}).get('team_lead') != lead:
+        said.append('you lead this duty' if lead else 'you no longer lead this duty')
+    if was is not None and was.get('supervisor_person_id') != supervisor:
+        if supervisor:
+            said.append('new supervisor')
+        elif duty_role(duty)[0] in ('trainee', duty_role(was)[0]):  # whoever has another role now needs none
+            said.append('no supervisor yet')
+    if (was or {}).get('trainee_person_ids') != trainees:
+        said.append(f"you supervise {len(trainees)} trainee{'s' if len(trainees) > 1 else ''}" if trainees
+                    else 'you no longer supervise a trainee')
+    return ''.join(' · ' + words for words in said)
+
+
 def duty_changes_text(changes, zone):
-    """(what was, what is now). Where both read the same, the role or overtime is what changed, so it is said."""
-    was, now = ([(duty_text(d, zone), d) for d in changes[key]] for key in ('removed', 'added'))
-    same = {text for text, _ in was} & {text for text, _ in now}
-    return tuple('; '.join(text + (f" · as {d.get('participation') or 'staff'}{', overtime' if d.get('overtime') else ''}" if text in same else '')
-                           for text, d in rows) or 'No duty' for rows in (was, now))
+    """(what was, what is now). Where the role or the overtime of a duty changed and nothing else in its words, that is said;
+    then who leads it and who supervises whom (roles_text)."""
+    def text(duty, other):
+        role, overtime = duty_role(duty)
+        return duty_text(duty, zone) + (f" · as {role}{', overtime' if overtime else ''}" if other and duty_role(other) != (role, overtime) else '')
+    before = earlier_duties(changes, zone)
+    now = [text(duty, was) + roles_text(duty, was) for duty, was in zip(changes['added'], before)]
+    later = [next((duty for duty, was in zip(changes['added'], before) if was is row), None) for row in changes['removed']]
+    return ('; '.join(map(text, changes['removed'], later)) or 'No duty', '; '.join(now) or 'No duty')
 
 
 def spans_text(db, event, limit=3):

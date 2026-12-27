@@ -1384,7 +1384,15 @@ def _bound_policies(policies, context, *, match_goal_sources, strict_goal_ids, f
         source = None
         if destinations or not binding['destinations']:
             try:
-                source = source_policy(binding, destinations)
+                destination_ids = {destination['id'] for destination, _ in destinations if destination['kind'] == 'policy'}
+                overlay = {}
+                for policy in policies:
+                    if policy.get('id') in destination_ids and policy.get('_lead_count_sources'):
+                        overlay['_lead_count_sources'] = {
+                            **overlay.get('_lead_count_sources', {}),
+                            **deepcopy(policy['_lead_count_sources']),
+                        }
+                source = source_policy({**binding, **overlay}, destinations)
             except (KeyError, IndexError, TypeError, AttributeError, ValueError) as error:
                 if isinstance(error, ValidationError) and not for_solver:
                     raise

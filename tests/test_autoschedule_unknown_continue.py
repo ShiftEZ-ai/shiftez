@@ -18,9 +18,30 @@ from packages.domain.solver_resume import prepared_state, resume_key
 from packages.domain.time import aware
 from tests.test_autoschedule_budget_api import budget_h, exhausted, start
 from tests.test_autoschedule_budget_worker import (_budget_sqlite_pool, _ensure_cp_sat, _reset_housekeeping_throttles,
-                                                   native_checkpoint)
+                                                   _worker_pg_pool, native_checkpoint)
 from tests.unit_seed import restore_scenario
 from tests.test_generation_stop_grace import stop_clock  # noqa: F401
+
+
+@pytest.fixture
+def h(_budget_sqlite_pool, request):
+    if getattr(request, 'param', 'sqlite') == 'postgresql':
+        yield request.getfixturevalue('pg')
+        return
+    harness = _budget_sqlite_pool.prepare_test()
+    _reset_housekeeping_throttles(harness._app.state.engine)
+    yield harness
+
+
+@pytest.fixture
+def pg(_worker_pg_pool):
+    with _worker_pg_pool.test_harness() as harness:
+        yield _ensure_cp_sat(harness)
+
+
+@pytest.fixture
+def budget_h(h):
+    return h
 
 
 def test_unknown_time_limit_keeps_preparation_through_finish_prune_continue_and_worker(budget_h, monkeypatch):
@@ -179,6 +200,12 @@ def apply(h, workspace, job, status=200):
         revision = db.get(m.Workspace, workspace['id']).revision
     return h.command('coordinator', 'generation.apply', {'workspace_id': workspace['id'], 'job_id': job['id'],
                      'reason': 'Apply the reviewed proposal'}, revision=revision, status=status)
+
+
+def pooled_start(h, options=None):
+    """Restore a prepared generation request from the module pool for each parametrized case."""
+    key = ('generation-start', json.dumps(options or {}, sort_keys=True))
+    return restore_scenario(h, key, lambda target: start(_ensure_cp_sat(target), options))
 
 
 @pytest.mark.parametrize('component,version', [*EARLIER_ENGINES, (None, None)])
@@ -1624,7 +1651,7 @@ def test_three_generation_runs_bind_their_own_manifest_and_cumulative_time(budge
     from .test_solver_diagnostic_continuation import generation_views
 
     h = budget_h
-    workspace, first = start(h, {'search_minutes': 5})
+    workspace, first = pooled_start(h, {'search_minutes': 5})
     engine = h.app.state.engine
     generate, stage, decompress = cp_sat.generate, SolverControl.stage, solver_resume.decompress_state
     restored = []
@@ -1820,7 +1847,7 @@ def test_worker_lease_recovery_promotes_checkpoint_candidate_for_review_and_resu
 @pytest.mark.parametrize('status', ['failed', 'cancelled'])
 def test_checkpointed_failed_or_cancelled_run_can_continue_without_changing_options(budget_h, status):
     h = budget_h
-    _, job = start(h, {'search_minutes': 5, 'target_score': 90})
+    _, job = pooled_start(h, {'search_minutes': 5, 'target_score': 90})
     engine = h.app.state.engine
     claim = retry_write(engine, worker.claim_job)
     candidate = {'status': 'candidate_with_gaps', 'checkpointed': True,
@@ -1848,7 +1875,7 @@ def test_checkpointed_failed_or_cancelled_run_can_continue_without_changing_opti
     'invalid_inputs', 'unsupported_rules', 'unsupported_size', 'model_invalid', 'translation_error', 'cancelled', None])
 def test_continue_still_refuses_other_result_statuses(budget_h, status):
     h = budget_h
-    _, job = start(h)
+    _, job = pooled_start(h)
     exhausted(h, job)
     with transaction(h.app.state.engine, write=True) as db:
         row = db.get(m.Job, job['id'])
@@ -1865,7 +1892,7 @@ def test_continue_still_refuses_other_result_statuses(budget_h, status):
                                       ('compiler', 'STALE_SCHEDULER'), ('role', 'FORBIDDEN')])
 def test_unknown_time_limit_preserves_continuation_safety_gates(budget_h, change, code):
     h = budget_h
-    workspace, job = start(h)
+    workspace, job = pooled_start(h)
     exhausted(h, job)
     with transaction(h.app.state.engine, write=True) as db:
         row = db.get(m.Job, job['id'])

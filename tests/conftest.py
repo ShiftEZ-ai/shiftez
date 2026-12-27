@@ -28,6 +28,10 @@ from packages.contracts.schemas import BILLING_ROLE, INSTALLATION_ADMIN_ROLE
 # Integration dependencies are loaded only when a database/API fixture is actually used. This keeps collection and
 # pure unit tests independent of FastAPI, SQLAlchemy, Argon2, the migration CLI and browser seed helpers.
 _INTEGRATION_LOADED = False
+# Keep the lazily loaded hooks addressable for isolated unit tests that replace them with fakes.  The real
+# implementations are assigned by `_load_integration_dependencies()` before any integration fixture uses them.
+make_engine = transaction = m = migrate = demo_data = capture_state = restore_state = None
+
 def _load_integration_dependencies():
     global _INTEGRATION_LOADED, TestClient, event, select, create_app, Settings, MANUAL_PLACEMENT_BLOCKERS
     global make_engine, transaction, m, migrate, demo_data, capture_state, restore_state
@@ -850,9 +854,255 @@ def postgres_template(postgres_worker_url):
             engine=make_engine(scoped_url)
             try:
                 with transaction(engine,write=True) as db:seed=seed_demo(db,{role:TEST_PASSWORD for role in ROLES})
+                _reset_postgres_planner_stats(engine, reset_cumulative=False)
             finally:
                 engine.dispose()
         yield scoped_url,seed
+
+
+_POSTGRES_FAST_RESET_ENV = 'ROTA_POSTGRES_FAST_RESET'
+_POSTGRES_FORCE_CLONE_ENV = 'ROTA_POSTGRES_FORCE_CLONE'
+_POSTGRES_FAST_RESET_MARKERS = frozenset({'postgres_fresh', 'postgres_clone', 'postgres_isolated'})
+
+
+def _postgres_fast_reset_enabled():
+    """Return whether ordinary PostgreSQL fixtures may reuse their worker database."""
+    value = os.getenv(_POSTGRES_FAST_RESET_ENV, 'yes').strip().lower()
+    return value not in {'0', 'false', 'no', 'off'} and os.getenv(_POSTGRES_FORCE_CLONE_ENV, '').strip().lower() not in {
+        '1', 'true', 'yes', 'on'
+    }
+
+
+def _postgres_test_requests_clone(node):
+    if node is not None and any(getattr(node, 'get_closest_marker', lambda _name: None)(name) is not None
+                                for name in _POSTGRES_FAST_RESET_MARKERS):
+        return True
+    return not _postgres_fast_reset_enabled()
+
+
+def _postgres_schema_fingerprint(engine):
+    """Capture schema and policy objects whose mutation makes TRUNCATE reuse unsafe."""
+    from sqlalchemy import text
+    with engine.connect() as db:
+        queries = (
+            "SELECT c.relname, c.relkind, c.relrowsecurity, c.relforcerowsecurity, c.relacl "
+            "FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+            "WHERE n.nspname=current_schema() AND c.relkind IN ('r','p','v','m','S') ORDER BY c.relname",
+            "SELECT c.relname, a.attname, format_type(a.atttypid,a.atttypmod), a.attnotnull, "
+            "pg_get_expr(ad.adbin,ad.adrelid) FROM pg_attribute a "
+            "JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace "
+            "LEFT JOIN pg_attrdef ad ON ad.adrelid=a.attrelid AND ad.adnum=a.attnum "
+            "WHERE n.nspname=current_schema() AND a.attnum>0 AND NOT a.attisdropped ORDER BY c.relname,a.attnum",
+            "SELECT c.relname, con.conname, con.contype, pg_get_constraintdef(con.oid) "
+            "FROM pg_constraint con JOIN pg_class c ON c.oid=con.conrelid "
+            "JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema() "
+            "ORDER BY c.relname,con.conname",
+            "SELECT tablename, policyname, permissive, array_to_string(roles,','), cmd, qual, with_check "
+            "FROM pg_policies WHERE schemaname=current_schema() ORDER BY tablename,policyname",
+            "SELECT c.relname, t.tgname, pg_get_triggerdef(t.oid) FROM pg_trigger t "
+            "JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace "
+            "WHERE n.nspname=current_schema() AND NOT t.tgisinternal ORDER BY c.relname,t.tgname",
+            "SELECT tablename, indexname, indexdef FROM pg_indexes WHERE schemaname=current_schema() "
+            "ORDER BY tablename,indexname",
+            "SELECT p.proname, pg_get_function_identity_arguments(p.oid), pg_get_functiondef(p.oid) "
+            "FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace "
+            "WHERE n.nspname=current_schema() ORDER BY p.proname,p.oid",
+            "SELECT schemaname, sequencename FROM pg_sequences WHERE schemaname=current_schema() ORDER BY sequencename",
+        )
+        return tuple(tuple(tuple(row) for row in db.execute(text(query)).all()) for query in queries)
+
+
+def _postgres_active_connections(engine):
+    """Count connections other than the observer, after the harness engine was disposed."""
+    from sqlalchemy import text
+    with engine.connect() as db:
+        return int(db.scalar(text(
+            "SELECT count(*) FROM pg_stat_activity "
+            "WHERE datname=current_database() AND pid <> pg_backend_pid()")) or 0)
+
+
+def _clear_postgres_process_caches():
+    """Drop process-local answers before a reused database is handed to another test."""
+    cleared = set()
+    for module in tuple(sys.modules.values()):
+        if module is None or not (getattr(module, '__name__', '').startswith(('apps.api', 'packages.domain', 'packages.contracts'))):
+            continue
+        for value in vars(module).values():
+            clear = getattr(value, 'cache_clear', None)
+            identity = id(value)
+            if identity not in cleared and callable(clear):
+                clear()
+                cleared.add(identity)
+
+
+def _postgres_table_names(db):
+    from sqlalchemy import text
+    return tuple(db.scalars(text(
+        "SELECT quote_ident(schemaname)||'.'||quote_ident(tablename) "
+        "FROM pg_catalog.pg_tables WHERE schemaname=current_schema() AND tablename <> 'alembic_version' "
+        "ORDER BY tablename")).all())
+
+
+def _reset_postgres_planner_stats(engine, *, reset_cumulative=True):
+    """Refresh/clear planner statistics on seeded or previously analyzed tables so reused DBs
+    never inherit stale pg_statistic histograms or accumulated autovacuum counters."""
+    from sqlalchemy import text
+    with engine.connect().execution_options(isolation_level='AUTOCOMMIT') as db:
+        # PostgreSQL ANALYZE skips updating pg_statistic on empty tables, leaving stale column
+        # histograms from prior tests behind TRUNCATE; clear empty tables' pg_statistic rows explicitly.
+        if db.scalar(text(
+                "SELECT has_table_privilege(current_user, 'pg_catalog.pg_statistic', 'DELETE')")):
+            db.execute(text(
+                "DELETE FROM pg_catalog.pg_statistic WHERE starelid IN ("
+                "SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+                "WHERE n.nspname=current_schema() AND c.relkind IN ('r','p') "
+                "AND c.relname <> 'alembic_version' AND pg_relation_size(c.oid) = 0)"))
+        dirty = tuple(db.scalars(text(
+            "SELECT quote_ident(n.nspname)||'.'||quote_ident(c.relname) "
+            "FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+            "WHERE n.nspname=current_schema() AND c.relkind IN ('r','p') "
+            "AND c.relname <> 'alembic_version' "
+            "AND (EXISTS (SELECT 1 FROM pg_statistic st WHERE st.starelid=c.oid) "
+            "OR c.relpages > 0 OR c.reltuples > 0 OR pg_relation_size(c.oid) > 0) "
+            "ORDER BY c.relname")).all())
+        if dirty:
+            db.execute(text('ANALYZE ' + ', '.join(dirty)))
+        if reset_cumulative and db.scalar(text(
+                "SELECT has_function_privilege(current_user, 'pg_catalog.pg_stat_reset()', 'EXECUTE')")):
+            db.execute(text('SELECT pg_stat_force_next_flush()'))
+            db.execute(text('SELECT pg_stat_reset()'))
+
+
+def _reset_postgres_database(url, seed):
+    """Empty a migrated fixture, reset every identity sequence, reseed its synthetic baseline, and reset planner stats."""
+    from sqlalchemy import text
+    engine = make_engine(url)
+    try:
+        with engine.begin() as db:
+            tables = _postgres_table_names(db)
+            if tables:
+                db.execute(text('TRUNCATE TABLE ' + ', '.join(tables) + ' RESTART IDENTITY CASCADE'))
+        with transaction(engine, write=True) as db:
+            reseeded = seed_demo(db, {role: TEST_PASSWORD for role in ROLES})
+        _reset_postgres_planner_stats(engine)
+        return reseeded
+    finally:
+        engine.dispose()
+        _clear_postgres_process_caches()
+
+
+class _PostgresFastDatabase:
+    """One migrated database per worker, reused only while its schema and connections stay pristine."""
+    def __init__(self, worker_url, template, url):
+        self.worker_url = worker_url
+        self.template_url, self.seed = template
+        self.template_seed = copy.deepcopy(self.seed)
+        self.url = url
+        self._schema = None
+        self._first = True
+        self._unsafe = False
+
+    @contextmanager
+    def harness(self, node=None):
+        if self._unsafe or _postgres_test_requests_clone(node):
+            try:
+                with _postgres_harness_context(
+                        self.worker_url, (self.template_url, copy.deepcopy(self.template_seed))) as harness:
+                    yield harness
+            finally:
+                _clear_postgres_process_caches()
+            return
+
+        harness = None
+        ddl_seen = False
+        engine = None
+        try:
+            try:
+                if self._first:
+                    self._first = False
+                    engine = make_engine(self.url)
+                    self._schema = _postgres_schema_fingerprint(engine)
+                else:
+                    engine = make_engine(self.url)
+                    if _postgres_active_connections(engine):
+                        raise RuntimeError('Reusable PostgreSQL fixture has active connections')
+                    self.seed = _reset_postgres_database(self.url, self.seed)
+                    if _postgres_schema_fingerprint(engine) != self._schema:
+                        raise RuntimeError('Reusable PostgreSQL fixture schema changed')
+            except BaseException:
+                self._unsafe = True
+                with _postgres_harness_context(
+                        self.worker_url, (self.template_url, copy.deepcopy(self.template_seed))) as fallback_harness:
+                    yield fallback_harness
+                return
+            engine.dispose()
+            engine = None
+            harness = Harness(self.url, self.seed)
+            def notice_ddl(_conn, _cursor, statement, *_args):
+                nonlocal ddl_seen
+                ddl_seen = bool(re.match(r'\s*(?:CREATE|ALTER|DROP|GRANT|REVOKE|TRUNCATE|COMMENT)\b', statement, re.I))
+            event.listen(harness.app.state.engine, 'before_cursor_execute', notice_ddl)
+            yield harness
+        finally:
+            cleanup_error = None
+            if harness is not None:
+                try:
+                    try:
+                        for client in harness.clients.values():
+                            client.close()
+                    finally:
+                        harness.app.state.engine.dispose()
+                except BaseException as exc:
+                    cleanup_error = exc
+                    self._unsafe = True
+            if engine is not None:
+                try:
+                    engine.dispose()
+                except BaseException as exc:
+                    cleanup_error = cleanup_error or exc
+                    self._unsafe = True
+            observer = None
+            try:
+                # `apps.api.db.make_engine` owns the engine options and intentionally exposes only its supported
+                # settings.  These observer queries are read-only, so the default short-lived connection is enough.
+                observer = make_engine(self.url)
+                changed = ddl_seen or _postgres_active_connections(observer)
+                if not changed:
+                    changed = _postgres_schema_fingerprint(observer) != self._schema
+                self._unsafe = self._unsafe or bool(changed)
+            except BaseException as exc:
+                cleanup_error = cleanup_error or exc
+                self._unsafe = True
+            finally:
+                if observer is not None:
+                    try:
+                        observer.dispose()
+                    except BaseException as exc:
+                        cleanup_error = cleanup_error or exc
+                        self._unsafe = True
+                try:
+                    _clear_postgres_process_caches()
+                except BaseException as exc:
+                    cleanup_error = cleanup_error or exc
+                    self._unsafe = True
+            if cleanup_error is not None:
+                raise cleanup_error
+
+
+@pytest.fixture(scope='session')
+def postgres_fast_database(postgres_worker_url, postgres_template):
+    """Provision one reusable clone per worker and drop it with the worker lifecycle."""
+    from sqlalchemy.engine import make_url
+    if not _postgres_fast_reset_enabled():
+        database = _PostgresFastDatabase(postgres_worker_url, postgres_template, None)
+        database._unsafe = True
+        yield database
+        return
+    template_url, _seed = postgres_template
+    template_name = make_url(template_url).database
+    with postgres_database(postgres_worker_url, 'rota_test_' + uuid.uuid4().hex, template_name) as url:
+        yield _PostgresFastDatabase(postgres_worker_url, postgres_template, make_url(url).update_query_dict(
+            make_url(template_url).query).render_as_string(hide_password=False))
 
 
 @pytest.hookimpl(optionalhook=True)
@@ -870,8 +1120,7 @@ def pytest_configure_node(node):
 
 @pytest.fixture(scope="session",name="postgres_template")
 def worker_postgres_template(postgres_worker_url,request):
-    """Clone the controller seed per worker, retaining private templates and test databases."""
-    from sqlalchemy.engine import make_url
+    """Reuse the controller seed and keep only test databases private to each worker."""
     disposable_postgres_url()
     shared=getattr(request.config,'workerinput',{}).get('rota_postgres_template')
     if shared is None:
@@ -879,10 +1128,7 @@ def worker_postgres_template(postgres_worker_url,request):
             yield template
     else:
         template_url,seed=shared
-        template=make_url(template_url)
-        with postgres_database(postgres_worker_url,'rota_template_'+uuid.uuid4().hex,template.database) as url:
-            scoped_url=make_url(url).update_query_dict(template.query).render_as_string(hide_password=False)
-            yield scoped_url,copy.deepcopy(seed)
+        yield template_url,copy.deepcopy(seed)
 
 
 def postgres_harness(postgres_worker_url, postgres_template):
@@ -906,10 +1152,25 @@ def postgres_harness(postgres_worker_url, postgres_template):
                     harness.app.state.engine.dispose()
 
 
+@contextmanager
+def _postgres_harness_context(postgres_worker_url, postgres_template):
+    """Adapt the legacy generator harness and context-managed test doubles to one cleanup boundary."""
+    provision = postgres_harness(postgres_worker_url, postgres_template)
+    if hasattr(provision, '__enter__'):
+        with provision as harness:
+            yield harness
+        return
+    try:
+        yield next(provision)
+    finally:
+        next(provision, None)
+
+
 @pytest.fixture
-def pg(postgres_worker_url, postgres_template):
+def pg(request, postgres_worker_url, postgres_template, postgres_fast_database):
     """Authorised disposable PostgreSQL harness shared by API and live-browser gates."""
-    yield from postgres_harness(postgres_worker_url, postgres_template)
+    with postgres_fast_database.harness(request.node) as harness:
+        yield harness
 
 
 # The job running the suite (own runner or cloud pool) must not leak its identity into tests that compute a runner
@@ -920,8 +1181,11 @@ RUNNER_IDENTITY_ENV = ('CI_CLOUD_POOL_JOB', 'CI_CLOUD_POOL_ENABLED', 'CI_CLOUD_Q
 @pytest.fixture(autouse=True)
 def release_fastapi_endpoint_caches():
     """FastAPI keeps up to 4096 endpoint callables in module-level LRU caches; each test app's closures would
-    keep ~15 finished apps (engines, statement caches) alive per worker, so later tests pay for their GC scans."""
+    keep ~15 finished apps (engines, statement caches) alive per worker, so later tests pay for their GC scans.
+    Framework-free unit selections never import FastAPI, so their teardown should not import it solely to clear empty caches."""
     yield
+    if "fastapi.dependencies.models" not in sys.modules:
+        return
     from fastapi.dependencies import models as dependency_models
     for name in ('_is_gen_callable_cached', '_is_async_gen_callable_cached', '_is_coroutine_callable_cached'):
         getattr(dependency_models, name).cache_clear()

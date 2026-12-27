@@ -13,7 +13,8 @@ from packages.contracts import schemas as s
 from packages.domain.weekends import weekend_shape
 from tests.test_bulk_wish_dev_merge import apply_checked, preview
 from tests.test_client_toast_save import FAKE_DOM
-from tests.test_staff_wishes import wish
+from tests.test_fairness_archived_reports import PERIOD, session
+from tests.test_staff_wishes import department_settings, wish
 
 SRC = Path(__file__).resolve().parents[1] / 'apps/web/src'
 DEFAULT = {'weekend_start': s.WEEKEND_START_DEFAULT, 'weekend_days': s.WEEKEND_DAYS_DEFAULT}
@@ -48,11 +49,12 @@ def test_the_client_reads_every_weekend_as_the_server_does(client_modules):
 def test_a_new_catalogue_rule_starts_from_the_department_weekend_and_a_saved_one_stays(client_modules):
     entry = {'line_settings': {'max_consecutive_weekends': ['weekend_start', 'weekend_days', 'overtime_only']}, 'default_settings': {}}
     saved = {**entry, 'rule': {'definition': {'rule': {'settings': {}}}}}
+    waiting = {**entry, 'proposed': {'id': 'first', 'definition': {'rule': {'settings': {}}}}}
     other = {'line_settings': {'max_hours': ['window']}, 'default_settings': {'max_hours': {'window': 'week'}}}
     got = run_node(client_modules, '(()=>{const read=()=>p.map(e=>rc.settingsOf(e)),usual=read();d.setWeekend([5,6]);return [usual,read()];})()',
-                   [entry, saved, other])
-    assert got[0] == [{}, {}, other['default_settings']]
-    assert got[1] == [{'max_consecutive_weekends': {'weekend_start': 5, 'weekend_days': 2}}, {}, other['default_settings']]
+                   [entry, saved, waiting, other])
+    assert got[0] == [{}, {}, {}, other['default_settings']]
+    assert got[1] == [{'max_consecutive_weekends': {'weekend_start': 5, 'weekend_days': 2}}, {}, {}, other['default_settings']]
 
 
 @pytest.mark.parametrize(('given', 'expected'), [({}, (5, 2)), ({'weekend_start': 6, 'weekend_days': 3}, (6, 3))])
@@ -96,12 +98,45 @@ def test_a_preference_changed_to_a_weekend_kind_takes_the_departments_weekend(h)
     assert weekend_of(update(h, changed, kind='prefer_off')['wish']) == (None, None)
 
 
-def test_a_whole_weekend_has_two_days_where_the_department_or_the_preference_has_one(h):
+def test_a_whole_weekend_says_its_two_days_where_the_departments_weekend_is_one(h):
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Department, h.seed['department_id']).weekend_days = [6]
-    saved = wish(h, '2026-10-01', 'max_weekends_in_row', last='2026-10-31', limit=1)['wish']
-    assert weekend_of(saved) == (6, 1)
-    assert weekend_of(update(h, saved, kind='whole_weekends')['wish']) == (6, 2)
+    fields = {'person_id': h.seed['people'][0], 'first_day': '2026-10-01', 'last_day': '2026-10-31', 'kind': 'whole_weekends', 'points': 1}
+    refused = h.command('staff', 'wish.create', fields, status=422)
+    assert refused['error']['code'] == 'WEEKEND_NEEDED'
+    named = {'weekend_start': 5, 'weekend_days': 2}
+    saved = h.command('staff', 'wish.create', {**fields, **named})['wish']
+    assert weekend_of(update(h, saved, points=2)['wish']) == (5, 2)
+    runs = wish(h, '2026-11-01', 'max_weekends_in_row', last='2026-11-30', limit=1)['wish']
+    assert weekend_of(runs) == (6, 1)
+    changed = {key: runs[key] for key in ('person_id', 'first_day', 'last_day', 'points')} | {'kind': 'whole_weekends'}
+    refused = h.command('staff', 'wish.update', changed, runs['id'], runs['revision'], status=422)
+    assert refused['error']['code'] == 'WEEKEND_NEEDED'
+    assert weekend_of(update(h, runs, kind='whole_weekends', **named)['wish']) == (5, 2)
+
+
+def test_every_weekend_count_without_a_rule_uses_the_departments_weekend(h):
+    """Friday 9, Sunday 11 and Sunday 18 October: one weekend of Friday and Saturday, two of Saturday and Sunday."""
+    person = h.seed['people'][0]
+    rota = h.workspace('October', '2026-10-01', '2026-11-01')
+    for day in (9, 11, 18):
+        rota = session(h, rota, day, [person])
+    h.publish(rota)
+
+    def counts():
+        shown = h.get('coordinator', '/api/fairness/distribution?metric=weekends&' + PERIOD)['people']
+        properties = h.client('coordinator').post('/api/people/properties', json={
+            'person_ids': [person], 'keys': ['person.workload:weekends'], 'period': {'starts_on': '2026-10-01', 'ends_on': '2026-11-01'}})
+        month = next(row for row in h.get('coordinator', f'/api/people/{person}/workload?on=2026-10-06')['periods'] if row['key'] == 'this_month')
+        return [next(row['value'] for row in shown if row['person_id'] == person),
+                h.get('coordinator', f'/api/fairness/sessions?person_id={person}&metric=weekends&' + PERIOD)['metric_value'],
+                properties.json()[person]['person.workload:weekends'], *(row['value'] for row in month['weekends'])]
+
+    assert counts() == [1, 1, 1, 1]
+    current = department_settings(h)
+    h.command('admin', 'department.settings', {**current, 'weekend_days': [5, 6]}, h.seed['department_id'],
+              h.get('admin', '/api/me')['organisation']['revision'])
+    assert counts() == [2, 2, 2, 2]
 
 
 @pytest.mark.parametrize(('before', 'after', 'expected'), [

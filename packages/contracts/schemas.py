@@ -363,6 +363,8 @@ class LivePulse(Schema):
     department_id: ID
     changes: list[LiveChange] | None
     generation_progress: int | None = None
+    # On the stream only: what a new stream of this sign-in may continue from (/api/events?since=). It grants nothing.
+    cursor: str | None = None
 
 
 class ReviewedRule(Schema):
@@ -1878,11 +1880,18 @@ LIMIT_RUN_OUT_FIX = 'Under Needs attention, renew it for a year or let it end.'
 # A stored rule that does not match the contract (packages/domain/rule_damage.py): one sentence, true of every damage.
 RULE_DAMAGED = 'This rule is damaged and may not apply as written.'
 RULE_DAMAGED_FIX = 'Retire it, then add it again.'
-# One of which this version does not know the kind, the entry of the catalogue or a field: a newer one may have written it, so nobody may be told to retire it. The second
+# One of which this version does not know the kind, the entry of the catalogue, or a field or its value: a newer one may have written it, so nobody may be told to retire it. The second
 # sentence is what the rota check does beside it.
 RULE_UNREADABLE = 'This version cannot read this rule.'
 RULE_UNREADABLE_CHECK = {'kind': 'It is not applied.', 'catalogue': 'A rota beside it cannot be checked.', 'field': 'It may not apply as written.'}
 RULE_UNREADABLE_FIX = 'Do not retire it. Reload in a moment; if it stays, contact an administrator.'
+# Beside one that protects someone, or may, no rota is submitted, approved or published. No name: a refusal can reach people who may not read rules.
+RULE_DAMAGED_STOPS = ('A safety rule in force on these days is damaged, or this version cannot read it. Until that is solved, this rota '
+                      'cannot be submitted, approved or published.')
+RULES_DAMAGED_FIX = 'More than one thing is wrong, so do not retire a rule yet. Contact an administrator.'
+# Such a rule that only the rota still has, as it was when the rota was made.
+RULE_DAMAGED_COPY_FIX = ('The rota still uses an earlier copy of it. Return the rota to draft if needed, then open This rota’s configuration '
+                         'and choose Use all defaults.')
 # Mandatory "No limit" beside numbers that are all advice: said, never refused, as somebody chose the advice.
 ADVICE_ONLY = 'This rule has no mandatory number, so it only recommends.'
 ADVICE_ONLY_FIX = 'Make a number mandatory if it must hold.'
@@ -4681,15 +4690,16 @@ class CatalogueRule(Schema):
 
     @model_validator(mode='wrap')
     @classmethod
-    def far_numbers(cls, data, handler):
+    def far_numbers(cls, data, handler, info: ValidationInfo):
         """A number so large that no line may hold it (LineNumber) is told like any other, with its own line and limit. Read
-        again with the largest a line may hold, the rule names its true limit and every other refused number with it."""
+        again with the largest a line may hold, the rule names its true limit and every other refused number with it. Of a stored
+        rule the first answer stands: rule_damage reads what is stored in each refused field, and a second answer does not carry it."""
         try:
             return handler(data)
         except ValidationError as error:
             far = {e['loc'][:4]: e for e in error.errors(include_input=False) if e['type'] in ('less_than_equal', 'greater_than_equal')
                    and len(e['loc']) == 5 and e['loc'][0] == 'lines' and e['loc'][2] == 'numbers' and e['loc'][4] == 'value'}
-            if not far or not isinstance(data, dict) or data.get('catalogue_version') != 2:
+            if not far or not isinstance(data, dict) or data.get('catalogue_version') != 2 or (info.context or {}).get('historical'):
                 raise
             nearer = {**data, 'lines': deepcopy(data['lines'])}
             for (_, n, _, key), e in far.items():
@@ -6070,7 +6080,8 @@ class RotaReviewItem(Schema):
 
 class DutyRelativeDateNotice(Schema):
     """What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory
-    limit without a number, one that the app ends, one with nothing but advice, or a damaged one. It never blocks a rota by itself."""
+    limit without a number, one that the app ends, one with nothing but advice, or a damaged one. Only a damaged one that is `mandatory`
+    stops a rota: it is not submitted, approved or published beside it."""
     rule_id: str
     name: str | None = None
     status: str | None = None
@@ -7047,6 +7058,8 @@ class FillOptionsResult(Schema):
     slot: dict[str, Any]
     source_fingerprint: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
     assignment_stamp: AssignmentStamp | None = None
+    # Replacing somebody on a published duty: who may supervise their trainees if nobody comes (as each candidate's `handover`).
+    handover: dict[str, Any] | None = Field(default=None, exclude_if=lambda value: value is None)
     evaluated_at: datetime
     candidates: list[dict[str, Any]]
     basis: str
@@ -7429,13 +7442,14 @@ class HandoverSupervisor(Schema):
 
 
 class DutyHandover(Schema):
-    """Who leads, and who supervises each trainee of the person who leaves, once somebody else is on the duty."""
+    """Who leads, and who supervises each trainee of the person who leaves, among those on the duty afterwards."""
     team_lead_person_id: ID | None = None
     supervisors: list[HandoverSupervisor] = Field(default_factory=list, max_length=100)
 
 
 class PublicationChangeInput(Decision):
-    kind: Literal['replace', 'absence', 'move', 'cancel', 'add', 'swap']
+    # `supervise`: somebody already on the duty (`supervisor_person_id`) supervises a trainee who stays on it (`person_id`).
+    kind: Literal['replace', 'absence', 'move', 'cancel', 'add', 'swap', 'supervise']
     shift_id: ID
     assignment_id: ID | None = None
     person_id: ID | None = None
@@ -7446,7 +7460,7 @@ class PublicationChangeInput(Decision):
     # Swap and Move: who supervises each trainee who comes.
     supervisors: SwapSupervisors = Field(default_factory=dict)
     absence_reason: str = Field(default='', max_length=500)
-    # Replace only: asked for when others depend on the person who leaves. Never decided silently.
+    # Replace: asked for when others depend on the person who leaves. Absence: who supervises, named or left open. Never decided silently.
     handover: DutyHandover | None = None
 
 
@@ -14633,6 +14647,7 @@ class ScheduleWindow(ReadProjection):
 SCHEDULE_EXPORT_PATH = "/api/schedule/export"
 SCHEDULE_EXPORT_MAX_SHIFTS = 2000
 SCHEDULE_EXPORT_MAX_ROWS = 25_000
+SCHEDULE_EXPORT_FILTERED_MAX = 300
 FAIRNESS_SESSIONS_LIMIT = 500  # Sessions listed behind one fairness number.
 ScheduleExportGrouping = Literal["day", "person", "service"]
 
@@ -14664,6 +14679,8 @@ class ScheduleExportInput(Schema):
     shift_ids: list[ID] = Field(default_factory=list, max_length=SCHEDULE_EXPORT_MAX_SHIFTS)
     person_id: ID | None = None
     include_findings: bool = False
+    # What the client's view leaves out, already in words ("Clinic A · 12 of 40 sessions"): the file's name says that something is, and Excel has the words.
+    filtered: str = Field(default="", max_length=SCHEDULE_EXPORT_FILTERED_MAX)
 
     @model_validator(mode="after")
     def download_scope(self):

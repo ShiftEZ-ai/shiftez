@@ -519,7 +519,8 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
     if (opts?.onCreate) cfg.onCreate = opts.onCreate;
     if (opts?.selected) cfg.selected = opts.selected;
     const activeEl = document.activeElement as HTMLElement | null;
-    const hadFocus = panel.contains(activeEl);
+    // Taken away with its page, the list left the focus on nothing: it was in the list, which closes when it goes elsewhere.
+    const hadFocus = panel.contains(activeEl) || !panel.isConnected && (!activeEl || activeEl === document.body);
     const caret = activeEl === search ? [search.selectionStart, search.selectionEnd] as const : null;
     anchor.setAttribute('aria-expanded', 'false'); anchor.removeAttribute('aria-controls'); anchor.classList.remove('is-open');
     state.anchor = anchor = next;

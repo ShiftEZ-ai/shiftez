@@ -111,3 +111,17 @@ process.exit(0);
     result = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == {'input': 'zq7', 'current': 'people', 'week': '', 'people': 'zq7', 'carried': 'zq7'}
+
+
+def test_page_carry_keeps_search_owned_by_view_and_show_all_clears_it(client_modules):
+    script = f"""
+const {{pathToFileURL}}=await import('node:url');
+const mods={json.dumps(str(client_modules))};const mod=file=>import(pathToFileURL(mods+'/'+file).href);
+const {{carry}}=await mod('wb_page.js');const {{showAll}}=await mod('wb_tabs.js');const V=await mod('wb_view.js');
+const full=x=>V.withDefaults(V.scheduleDefaults(),x);const before=full({{search:'zq7'}}),after=full({{search:''}}),view=full({{search:'zq7'}});
+const kept=carry(view,before,after),listeners=[];const store={{view,change(edit){{edit(view);return true;}},on(fn){{listeners.push(fn);return ()=>{{}};}}}};
+showAll(store);console.log(JSON.stringify({{carried:kept.search,cleared:view.search}}));process.exit(0);
+"""
+    result = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {'carried': 'zq7', 'cleared': ''}

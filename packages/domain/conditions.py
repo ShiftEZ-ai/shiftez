@@ -127,6 +127,7 @@ def freeze_key(value):
 
 COVER_DUTY_AUTHORITY_KEYS = ('_duty_categories', '_duty_capabilities', '_duty_programmes')
 COVER_AUTHORITY_KEYS = (*COVER_DUTY_AUTHORITY_KEYS, '_current_safety_scope_inputs')
+DRAFT_PROOF_AUTHORITY_KEYS = (*COVER_AUTHORITY_KEYS, '_draft_type_safety')
 
 
 @dataclass

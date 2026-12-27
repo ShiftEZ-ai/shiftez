@@ -88,3 +88,35 @@ def test_prepared_trials_recompute_weekly_staffing_selection_for_reduced_shift_v
     full = validation.evaluate(prepared)
     assert [f for f in full['findings'] if f['code'] == 'SCOPED_COVERAGE_GAP' and f['shift_id'] == peer['id']]
     assert validation.evaluate({**prepared, 'shifts': [peer], 'focus_ids': [peer['id']]}) == expected
+
+
+def person_limits(data):
+    """Limits on what one person works, tight enough that people other than the moved one already break them."""
+    return [{**copy.deepcopy(data['policies'][0]), 'id': f'00000000-0000-4000-9000-00000000000{number}', 'name': rule['kind'],
+             'definition': {'severity': severity, 'scope': {}, 'rule': rule}} for number, (severity, rule) in enumerate((
+                 ('mandatory', {'kind': 'min_rest', 'hours': 40}),
+                 ('advisory', {'kind': 'max_hours', 'hours': 8, 'window': 'week'}),
+                 ('advisory', {'kind': 'max_duties', 'maximum': 1, 'window': 'week'})))]
+
+
+def test_score_trials_on_an_indexed_check_recheck_only_the_moved_person(monkeypatch):
+    """Why scores a person on several sessions: each trial keeps everyone else's findings and scores the same."""
+    data = department()
+    data['policies'] += person_limits(data)
+    prepared = validation.prepare_assignment_trials(data)
+    checked = validation.evaluate(prepared, explain_findings=False, session_parts=True)
+    assert checked['_person_parts']
+    before = copy.deepcopy(checked)
+    base = score.schedule_score(prepared, checked, limit=0)
+    moves = [(data['shifts'][index], pid) for index, pid in zip((0, 40, 80), list(data['people'])[:3])]
+    full = [score.placement_effects(prepared, checked, shift['id'], [pid], base_score=base) for shift, pid in moves]
+    calls, real = [], validation.workload_selected
+    monkeypatch.setattr(validation, 'workload_selected', lambda data, policy, pid, entries: (
+        calls.append(pid), real(data, policy, pid, entries))[1])
+    partial = {'complete': True, 'assignment_only': True, 'previous': checked}
+    trial_cache = {}
+    actual = [score.placement_effects({**prepared, '_partial': partial}, checked, shift['id'], [pid],
+                                      base_score=base, trial_cache=trial_cache) for shift, pid in moves]
+    assert actual == full
+    assert checked == before
+    assert calls and set(calls) <= {pid for _, pid in moves}

@@ -181,7 +181,7 @@ def test_keep_off_rotation_line_blocks_swap_recipient_with_public_wording(h):
     options = h.get("staff", path)
     choice = recipient(options, recipient_person)
     assert choice["eligible"] is False
-    assert choice["message"] == "This colleague is not free at that time."
+    assert choice["message"] == "Can't take this duty."
     assert "protected time" not in str(options) and "RESTRICTION" not in str(options)
     identity(h, "coordinator_staff", ["staff", "coordinator"], h.seed["people"][0])
     specific = recipient(h.get("coordinator_staff", path), recipient_person)

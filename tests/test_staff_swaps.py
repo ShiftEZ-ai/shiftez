@@ -845,8 +845,10 @@ def test_dated_leaver_cannot_take_a_duty_on_or_after_their_inactive_date(h, side
             'recipient_person_id': recipient, 'expires_at': (m.now() + timedelta(days=1)).isoformat(),
             'reason': 'Return duty after the leaving date'}, status=422)
     assert refusal['error']['code'] == 'SWAP_INELIGIBLE'
-    assert [f['code'] for f in refusal['error']['details']['findings']] == ['NOT_ELIGIBLE']
-    assert refusal['error']['message'].startswith('The person taking this duty is not eligible')
+    assert [f['code'] for f in refusal['error']['details']['findings']] == [
+        'COLLEAGUE_NOT_FREE' if side == 'recipient' else 'NOT_ELIGIBLE']
+    assert refusal['error']['message'].startswith("Can't take this duty." if side == 'recipient' else
+                                                  'The person taking this duty is not eligible')
 
 
 @pytest.mark.parametrize('days,state', [(1, 'offered'), (0, 'access_revoked')])
@@ -875,7 +877,7 @@ def test_joiner_cannot_take_a_duty_before_their_rank_starts(h):
         'recipient_person_id': joiner, 'expires_at': (m.now() + timedelta(days=1)).isoformat(),
         'reason': 'Duty before the rank starts'}, status=422)
     assert refusal['error']['code'] == 'SWAP_INELIGIBLE'
-    assert [f['code'] for f in refusal['error']['details']['findings']] == ['NOT_ELIGIBLE']
+    assert [f['code'] for f in refusal['error']['details']['findings']] == ['COLLEAGUE_NOT_FREE']
 
 
 @pytest.mark.parametrize('zone', ['Etc/GMT-10', 'Etc/GMT+10'])  # ten hours ahead of UTC, then ten hours behind
@@ -905,7 +907,7 @@ def test_leaving_cutover_uses_the_department_local_day_not_the_utc_day(h, monkey
     assert give(before, 200)['swap']['recipient_person_id'] == leaver  # ends at local midnight
     refusal = give(after, 422)['error']  # starts at local midnight
     assert refusal['code'] == 'SWAP_INELIGIBLE'
-    assert [f['code'] for f in refusal['details']['findings']] == ['NOT_ELIGIBLE']
+    assert [f['code'] for f in refusal['details']['findings']] == ['COLLEAGUE_NOT_FREE']
     for moment, active in zip(instants, (True, False)):
         freeze_clock(monkeypatch, moment)
         monkeypatch.setattr(auth, 'now', lambda moment=moment: moment)
@@ -936,7 +938,11 @@ def test_leaving_date_saved_mid_swap_refuses_each_later_step(h, step, side):
                'prepare': lambda: transition(h, row, 'prepare', 'coordinator', status=422)}[step]()['error']
     # Participants get the swap eligibility refusal; the coordinator's draft gets the full validator result.
     assert refusal['code'] == ('SWAP_INVALID' if step == 'prepare' else 'SWAP_INELIGIBLE')
-    assert {f['code'] for f in refusal['details']['findings']} & {'NOT_ELIGIBLE', 'PERSON_INACTIVE'}
+    codes = {f['code'] for f in refusal['details']['findings']}
+    if (step, side) in {('counteroffer', 'proposer'), ('confirm', 'recipient')}:  # about the other person
+        assert codes == {'COLLEAGUE_NOT_FREE'}
+    else:
+        assert codes & {'NOT_ELIGIBLE', 'PERSON_INACTIVE'}
     assert h.get('coordinator', '/api/swaps/' + row['id'])['swap']['status'] == row['status']
 
 

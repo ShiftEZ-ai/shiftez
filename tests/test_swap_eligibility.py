@@ -333,11 +333,11 @@ def test_staff_options_and_refusals_make_leave_and_protection_indistinguishable(
     path = f'/api/swaps/options?assignment_id={first}&kind=give'
     options = h.get('staff', path)
     assert_private_time_hidden(options)
-    safe_finding = {'code': 'COLLEAGUE_NOT_FREE', 'message': 'This colleague is not free at that time.'}
+    safe_finding = {'code': 'COLLEAGUE_NOT_FREE', 'message': "Can't take this duty."}
     for person in (on_leave, protected):
         assert {key: value for key, value in recipient(options, person).items() if key not in {'id', 'display_name'}} == {
             'eligible': False, 'message': safe_finding['message'], 'findings': [safe_finding]}
-    assert options['no_eligible_recipients_reason'] == 'Colleagues are not free at that time.'
+    assert options['no_eligible_recipients_reason'] == swaps.UNKNOWN_AUDIENCE_REASON
 
     for role in ('coordinator', 'approver'):
         login = role + '_staff'
@@ -375,14 +375,13 @@ def test_stored_swap_refusal_is_projected_for_the_current_reader(h, code, suffix
                            action='prepare_refused', pair_hash=swaps.pair_hash(db.get(m.SwapRequest, row['id'])),
                            reason=message, detail=detail))
     path = '/api/swaps/' + row['id']
-    safe = 'This colleague is not free at that time.'
+    safe = swaps.SWAP_REFUSED_MESSAGE
     staff = h.get('staff', path)
     assert_private_time_hidden(staff)
     refusal = next(event for event in staff['events'] if event['action'] == 'prepare_refused')
     assert refusal['reason'] == safe
     assert refusal['detail'] == staff['swap']['prepare_refusal'] == {
-        'code': 'SWAP_INELIGIBLE', 'message': safe,
-        'details': {'findings': [{'code': 'COLLEAGUE_NOT_FREE', 'message': safe}]}}
+        'code': 'SWAP_INELIGIBLE', 'message': safe}
     assert_private_time_hidden(h.get('staff', '/api/swaps'))
     history = h.get('staff', '/api/requests/all?id=' + row['id'])
     assert_private_time_hidden(history)
@@ -395,8 +394,9 @@ def test_stored_swap_refusal_is_projected_for_the_current_reader(h, code, suffix
         assert saved.reason == message and saved.detail == detail
 
 
-@pytest.mark.parametrize('code', sorted(swaps.NOT_FREE_CODES - {swaps.COLLEAGUE_NOT_FREE}))
-def test_every_not_free_code_reads_the_same_to_staff(h, monkeypatch, code):
+@pytest.mark.parametrize('code', ['UNAVAILABLE', 'RESTRICTION', 'EXTERNAL_ROTATION', 'ROTATION_LEAVE_NEEDS_APPROVAL',
+    'ROTATION_LEAVE_NOT_ALLOWED', 'TIME_OVERLAP', 'MIN_REST', 'MAX_HOURS', 'NOT_ELIGIBLE', 'FUTURE_CHECK'])
+def test_every_code_about_a_colleague_reads_the_same_to_staff(h, monkeypatch, code):
     publication, first, _, _ = source_pair(h, third=True)
     proposer, colleague, _ = h.seed['people']
     evaluate = swaps.evaluate
@@ -408,13 +408,13 @@ def test_every_not_free_code_reads_the_same_to_staff(h, monkeypatch, code):
     monkeypatch.setattr(swaps, 'evaluate', away)
 
     path = f'/api/swaps/options?assignment_id={first}&kind=give'
-    safe = {'code': 'COLLEAGUE_NOT_FREE', 'message': 'This colleague is not free at that time.'}
+    safe = {'code': 'COLLEAGUE_NOT_FREE', 'message': "Can't take this duty."}
     options = h.get('staff', path)
     assert code not in json.dumps(options) and 'Private validator detail' not in json.dumps(options)
     for row in options['recipients']:
         assert {key: value for key, value in row.items() if key not in {'id', 'display_name'}} == {
             'eligible': False, 'message': safe['message'], 'findings': [safe]}
-    assert options['no_eligible_recipients_reason'] == 'Colleagues are not free at that time.'
+    assert options['no_eligible_recipients_reason'] == swaps.UNKNOWN_AUDIENCE_REASON
     refusal = h.command('staff', 'swap.offer', offer_payload(h, publication, first, 'give'), status=422)
     assert refusal['error'] == {'code': 'SWAP_INELIGIBLE', 'message': safe['message'], 'details': {'findings': [safe]}}
 
@@ -425,9 +425,7 @@ def test_every_not_free_code_reads_the_same_to_staff(h, monkeypatch, code):
     assert h.get('lead_staff', path)['recipients'] == options['recipients']
 
 
-def test_audience_words_cover_codes_from_the_swap_validator():
-    assert {'UNAVAILABLE', 'RESTRICTION', 'EXTERNAL_ROTATION', 'ROTATION_LEAVE_NEEDS_APPROVAL',
-            'ROTATION_LEAVE_NOT_ALLOWED'} <= swaps.NOT_FREE_CODES
+def test_audience_words_are_about_the_duty_and_name_real_codes():
     # Read the producers used by partial validation. Some warnings share these producers with errors.
     def codes(expression):
         if isinstance(expression, ast.IfExp):
@@ -438,24 +436,25 @@ def test_audience_words_cover_codes_from_the_swap_validator():
 
     known = set(quotas.QUOTA_DEVIATION_CODES.values()) | {swaps.COLLEAGUE_NOT_FREE}
     for fn in (validation.evaluate, validation.validate_session_setup, validation.location_validity_findings,
-               validation.rotation_leave_findings, quotas.evaluate_quotas, resources.evaluate_resources,
-               resources.check_calendar, swaps.Eligibility):
+               validation.rotation_leave_findings, validation.attribute_finding, validation.service_shape_finding, quotas.evaluate_quotas,
+               resources.evaluate_resources, resources.check_calendar, swaps.Eligibility):
         for node in ast.walk(ast.parse(inspect.getsource(fn))):
             if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                    and node.func.id in {'add', 'violation', 'unresolved'} and node.args):
+                    and node.func.id in {'add', 'violation', 'unresolved', 'report'} and node.args):
                 known.update(codes(node.args[0]))
-            if isinstance(node, ast.Yield) and isinstance(node.value, ast.Tuple):
+            if isinstance(node, (ast.Yield, ast.Return)) and isinstance(node.value, ast.Tuple):
                 known.update(codes(node.value.elts[0]))
             if isinstance(node, ast.Dict):
                 for key, value in zip(node.keys, node.values):
                     if isinstance(key, ast.Constant) and key.value == 'code':
                         known.update(codes(value))
 
-    assert known <= swaps.AUDIENCE_WORDS.keys()
-    for code in known:
-        assert swaps.nobody_reason([{'code': code, 'message': 'Private validator detail'}]) == swaps.AUDIENCE_WORDS[code]
-    assert swaps.nobody_reason([{'code': 'FUTURE_CHECK', 'message': 'Private validator detail'}]) == (
-        'Nobody can take this duty under the current rules.')
+    assert swaps.AUDIENCE_WORDS.keys() <= known
+    for code in known | {'FUTURE_CHECK'}:
+        assert swaps.nobody_reason([{'code': code, 'message': 'Private validator detail'}]) == (
+            swaps.AUDIENCE_WORDS.get(code, 'Nobody can take this duty under the current rules.'))
+    # As many colleagues who can't as the duty is closed for: the duty's own reason is said.
+    assert swaps.nobody_reason([{'code': 'CALENDAR_CLOSED'}, {'code': swaps.COLLEAGUE_NOT_FREE}]) == swaps.AUDIENCE_WORDS['CALENDAR_CLOSED']
 
 
 def test_received_options_checks_only_own_return_duties_and_current_availability(h):
@@ -475,7 +474,7 @@ def test_received_options_checks_only_own_return_duties_and_current_availability
         'kind': 'actual_absence', 'private_reason': 'PRIVATE synthetic absence note'})
     blocked = h.get('staff_two', path)['assignments'][0]
     assert blocked['eligible'] is False and blocked['message']
-    assert 'COLLEAGUE_NOT_FREE' in {f['code'] for f in blocked['findings']}
+    assert [f['code'] for f in blocked['findings']] == ['UNAVAILABLE']  # their own
     assert all(set(f) == {'code', 'message'} for f in blocked['findings'])
     assert 'PRIVATE' not in str(blocked) and 'private_reason' not in str(blocked)
 
@@ -519,7 +518,7 @@ def test_received_give_away_options_recheck_single_transfer_and_do_not_disclose_
     before = counts(h)
     options = h.get('staff_two', path)
     assert options['assignments'] == [] and options['eligible'] is False and options['message']
-    assert 'COLLEAGUE_NOT_FREE' in {f['code'] for f in options['findings']}
+    assert 'UNAVAILABLE' in {f['code'] for f in options['findings']}  # their own
     assert all(set(f) == {'code', 'message'} for f in options['findings'])
     assert second not in str(options) and 'PRIVATE' not in str(options) and 'private_reason' not in str(options)
     assert transition(h, row, 'accept', 'staff_two', status=422)['error']['details']['findings'] == options['findings']
@@ -571,7 +570,9 @@ def test_changed_inputs_refuse_consent_atomically_on_postgres(pg, kind, stage):
             else None, status=422)
     error = result['error']
     assert error['code'] == 'SWAP_INELIGIBLE'
-    assert 'COLLEAGUE_NOT_FREE' in {f['code'] for f in error['details']['findings']}
+    # The colleague reads their own reason; the person asking reads one answer.
+    codes = [f['code'] for f in error['details']['findings']]
+    assert 'UNAVAILABLE' in codes if stage in {'counteroffer', 'accept'} else codes == ['COLLEAGUE_NOT_FREE']
     assert all(set(f) == {'code', 'message'} for f in error['details']['findings'])
     assert 'PRIVATE' not in str(error)
     assert counts(h) == before
@@ -622,7 +623,7 @@ def test_current_restrictions_block_mandatory_but_allow_advisory_pairs(h, severi
         return
 
     # Safety kinds are always mandatory. A stored advisory restriction still blocks the swap.
-    assert choice['eligible'] is False and choice['message'] == 'This colleague is not free at that time.'
+    assert choice['eligible'] is False and choice['message'] == "Can't take this duty."
     assert {'code': 'COLLEAGUE_NOT_FREE', 'message': choice['message']} in choice['findings']
     assert h.command('staff', 'swap.offer', offer_payload(h, pid, first, kind), status=422)['error']['code'] == 'SWAP_INELIGIBLE'
 
@@ -661,7 +662,7 @@ def test_return_options_keep_nearby_commitments_for_rest_without_rejecting_a_dif
     h.policy({'kind': 'min_rest', 'hours': 12})
     give = recipient(h.get('staff', '/api/swaps/options?kind=give&assignment_id=' + first
         + '&recipient_id=' + h.seed['people'][1]), h.seed['people'][1])
-    assert give['eligible'] is False and 'MIN_REST' in {f['code'] for f in give['findings']}
+    assert give['eligible'] is False and [f['code'] for f in give['findings']] == ['COLLEAGUE_NOT_FREE']
     assert h.command('staff', 'swap.offer', offer_payload(h, pid, first, 'give'), status=422)['error']['code'] == 'SWAP_INELIGIBLE'
     row = offered(h, pid, first)
     choices = h.get('staff_two', '/api/swaps/options?swap_id=' + row['id'])['assignments']
@@ -759,6 +760,16 @@ def test_next_day_rule_scoped_to_unchanged_target_is_not_hidden_by_intervening_d
         'reason': 'Intervening work cannot erase a next-day restriction'}, status=422)['error']['code'] == 'SWAP_INELIGIBLE'
 
 
+def colleague_refused(h, first, kind):
+    """Staff read one answer about the second person; returned is what somebody who also coordinates reads."""
+    path, colleague = f'/api/swaps/options?assignment_id={first}&kind={kind}', h.seed['people'][1]
+    assert recipient(h.get('staff', path), colleague)['findings'] == [{'code': 'COLLEAGUE_NOT_FREE', 'message': "Can't take this duty."}]
+    identity(h, 'staff_and_coordinator', ['staff', 'coordinator'], h.seed['people'][0])
+    choice = recipient(h.get('staff_and_coordinator', path), colleague)
+    assert choice['eligible'] is False
+    return choice
+
+
 def _build_cover_supervision_setup(h, requirement):
     identity(h, 'staff_two', ['staff'], h.seed['people'][1])
     definition = {'requirements': [{'minimum': 1, 'capabilities': [{'capability_id': h.seed['capability'], 'minimum': 1}]}]}
@@ -792,9 +803,8 @@ def test_cover_and_other_participants_supervision_are_checked_before_offer(h, re
         lambda target: _build_cover_supervision_setup(target, requirement),
         clock_context=_seed_ticks,
     )
-    choice = recipient(h.get('staff', '/api/swaps/options?assignment_id=' + first + '&recipient_id=' + h.seed['people'][1]
-        + '&kind=' + kind), h.seed['people'][1])
-    assert choice['eligible'] is False and expected_code in {f['code'] for f in choice['findings']}
+    choice = colleague_refused(h, first, kind)
+    assert expected_code in {f['code'] for f in choice['findings']}
     assert h.command('staff', 'swap.offer', offer_payload(h, pid, first, kind), status=422)['error']['code'] == 'SWAP_INELIGIBLE'
 
 
@@ -856,9 +866,7 @@ def test_exact_pair_can_remove_single_leg_overlap_and_restore_mandatory_quota(h)
     next(p for shift in data['shifts'] for p in shift['participants'] if p['id'] == first)['person_id'] = h.seed['people'][1]
     codes = {f['code'] for f in evaluate(data)['findings']}
     assert {'TIME_OVERLAP', 'QUOTA_ABOVE_MAXIMUM'} <= codes
-    give = recipient(h.get('staff', '/api/swaps/options?kind=give&assignment_id=' + first
-        + '&recipient_id=' + h.seed['people'][1]), h.seed['people'][1])
-    assert give['eligible'] is False
+    give = colleague_refused(h, first, 'give')
     assert {'TIME_OVERLAP', 'QUOTA_ABOVE_MAXIMUM'} <= {f['code'] for f in give['findings']}
     assert h.command('staff', 'swap.offer', offer_payload(h, pid, first, 'give'), status=422)['error']['code'] == 'SWAP_INELIGIBLE'
     assert recipient(h.get('staff', '/api/swaps/options?assignment_id=' + first + '&recipient_id=' + h.seed['people'][1]), h.seed['people'][1])['eligible']
@@ -892,9 +900,7 @@ def _build_duplicate_participant_setup(h):
 @pytest.mark.parametrize('kind', ['exchange', 'give'])
 def test_swap_cannot_duplicate_an_existing_participant_in_the_offered_session(h, kind):
     pid, first = restore_scenario(h, 'duplicate_participant', _build_duplicate_participant_setup, clock_context=_seed_ticks)
-    choice = recipient(h.get('staff', '/api/swaps/options?assignment_id=' + first + '&recipient_id=' + h.seed['people'][1]
-        + '&kind=' + kind), h.seed['people'][1])
-    assert choice['eligible'] is False
+    choice = colleague_refused(h, first, kind)
     assert 'DUPLICATE_PARTICIPATION' in {f['code'] for f in choice['findings']}
     assert h.command('staff', 'swap.offer', offer_payload(h, pid, first, kind), status=422)['error']['code'] == 'SWAP_INELIGIBLE'
 
@@ -1036,8 +1042,8 @@ def test_options_say_why_nobody_can_take_a_duty_from_the_same_check(h):
     h.policy({'kind': 'min_rest', 'hours': 12})
     give = h.get('staff', path + '&kind=give')
     assert recipient(give, colleague)['eligible'] is False
-    assert recipient(give, colleague)['message'] == 'This swap leaves too little rest between duties.'
-    assert give['no_eligible_recipients_reason'] == 'Taking this duty would leave too little rest between duties.'
+    assert recipient(give, colleague)['message'] == "Can't take this duty."
+    assert give['no_eligible_recipients_reason'] == swaps.UNKNOWN_AUDIENCE_REASON
     exchange = h.get('staff', path + '&kind=exchange')  # the colleague still has a valid duty to return
     assert recipient(exchange, colleague)['eligible'] is True and exchange['no_eligible_recipients_reason'] is None
 
@@ -1057,6 +1063,6 @@ def test_the_reason_nobody_can_take_a_duty_never_names_a_colleagues_protected_ti
     colleague = h.seed['people'][1]
     first = restore_scenario(h, 'protected_time_nobody', _build_protected_time_nobody_setup, clock_context=_seed_ticks)
     options = h.get('staff', '/api/swaps/options?assignment_id=' + first + '&kind=' + kind)
-    assert recipient(options, colleague)['message'] == 'This colleague is not free at that time.'
+    assert recipient(options, colleague)['message'] == "Can't take this duty."
     assert_private_time_hidden(options)
-    assert options['no_eligible_recipients_reason'] == 'Colleagues are not free at that time.'
+    assert options['no_eligible_recipients_reason'] == swaps.UNKNOWN_AUDIENCE_REASON

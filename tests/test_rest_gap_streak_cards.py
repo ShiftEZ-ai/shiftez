@@ -1,9 +1,13 @@
 """API and unit tests for adjacent rest-hour gaps and consecutive-duty streaks on phone agenda and swap cards."""
-from datetime import timedelta
+from datetime import date, timedelta
+
+from sqlalchemy import event
 
 from apps.api import models as m
+from apps.api.auth import Actor
 from apps.api.db import transaction
-from apps.api.services import person_workload
+from apps.api.services import fairness, person_workload
+from packages.contracts.schemas import PolicyDefinition
 from packages.domain.time import aware
 from packages.domain.validation import check_contracts
 from .governance_support import identity, transition
@@ -44,7 +48,7 @@ def test_duty_turnarounds_normal_tight_streak_overnight_and_non_mutating():
         {'id': 'd4', 'start': '2026-10-09T20:00:00+02:00', 'end': '2026-10-10T08:00:00+02:00'},
     ]
     snapshot = [dict(row) for row in duties]
-    result = person_workload.duty_turnarounds(duties, 'Europe/Berlin', tight_threshold_hours=13.0)
+    result = person_workload.duty_turnarounds(duties, 'Europe/Berlin')
     assert duties == snapshot
 
     # d1 -> d2 is 16 h (normal); d1..d3 is a 3-day consecutive streak.
@@ -54,7 +58,7 @@ def test_duty_turnarounds_normal_tight_streak_overnight_and_non_mutating():
         'consecutive_duty_days': 3,
         'tight_turnaround': False,
     }
-    # d2 -> d3 is 11.5 h (tight-but-legal under 11h min rest / 13h tight threshold).
+    # d2 -> d3 is 11.5 h (allowed under 11 h of rest, and short).
     assert result['d2'] == {
         'rest_before_hours': 16.0,
         'rest_after_hours': 11.5,
@@ -82,7 +86,6 @@ def test_duty_turnarounds_normal_tight_streak_overnight_and_non_mutating():
         'Europe/Berlin',
         '2026-10-08T08:00:00+02:00',
         '2026-10-08T16:00:00+02:00',
-        tight_threshold_hours=13.0,
     )
     assert bridged == {
         'rest_before_hours': 16.5,
@@ -301,3 +304,132 @@ def test_turnaround_respects_department_and_organisation_isolation(h):
         'consecutive_duty_days': 1,
         'tight_turnaround': False,
     }
+
+
+def _actor(h, person_id):
+    return Actor(h.seed['identities']['staff'], h.seed['department_id'], h.seed['organisation_id'], 'Synthetic viewer',
+                 frozenset({'staff'}), person_id, '')
+
+
+def _days(db, h, person_id, days):
+    """One duty from 08:00 to 12:00 on each of these days: twenty hours of rest between two."""
+    rota = m.Workspace(department_id=h.seed['department_id'], name='Synthetic days', starts_on=date(2026, 10, 1), ends_on=date(2026, 11, 1),
+                       status='draft', created_by=h.seed['identities']['coordinator'], last_edited_by=h.seed['identities']['coordinator'])
+    db.add(rota)
+    db.flush()
+    duties = []
+    for day in days:
+        times = {'start': aware(f'2026-10-{day:02}T08:00:00+02:00'), 'end': aware(f'2026-10-{day:02}T12:00:00+02:00')}
+        shift = m.Shift(workspace_id=rota.id, assignment_type_id=h.seed['type'], type_revision=1, type_snapshot={'name': 'Clinic'},
+                        location_id=h.seed['locations'][0], **times)
+        db.add(shift)
+        db.flush()
+        duty = m.Assignment(shift_id=shift.id, person_id=person_id, **times)
+        db.add(duty)
+        db.flush()
+        duties.append({'id': duty.id, **times})
+    return duties
+
+
+def _rest_rule(db, h, hours, scope):
+    definition = PolicyDefinition.model_validate({'rule': {'kind': 'min_rest', 'hours': hours}, 'scope': scope}).model_dump(mode='json')
+    row = m.Policy(department_id=h.seed['department_id'], name=f'Rest {hours}', kind='min_rest', status='active', starts_on=date(2020, 1, 1),
+                   definition=definition, owner='Test policy owner', source='Constructed fixture', created_by=h.seed['identities']['coordinator'])
+    db.add(row)
+    db.flush()
+    return row
+
+
+def _short(db, h, person_id, duties):
+    short = person_workload.short_rest(db, _actor(h, person_id), person_id, [duty['id'] for duty in duties])
+    return [turn['tight_turnaround'] for turn in person_workload.duty_turnarounds(duties, 'Europe/Berlin', short=short).values()]
+
+
+def test_only_a_rest_rule_that_holds_for_the_viewer_makes_a_rest_short(h):
+    viewer, other = h.seed['people'][:2]
+    since, dates = {'starts_on': date(2020, 1, 1)}, {'starts_on': date(2020, 1, 1), 'ends_on': date(2030, 1, 1)}
+    here = {'department_id': h.seed['department_id']}
+    with transaction(h.app.state.engine, write=True) as db:
+        rank = m.Category(**here, **since, name='Another rank')
+        own, foreign = (m.Programme(**here, **since, name=name) for name in ('Own programme', 'Another programme'))
+        db.add_all([rank, own, foreign])
+        db.flush()
+        db.add_all([m.Membership(**here, **dates, person_id=other, category_id=rank.id),
+                    m.ProgrammeMembership(**here, **dates, person_id=viewer, programme_id=own.id),
+                    m.ProgrammeMembership(**here, **dates, person_id=other, programme_id=foreign.id)])
+        duties = _days(db, h, viewer, (5, 6, 7))  # Monday to Wednesday
+        none, every = [False] * 3, [True] * 3
+        cases = {
+            'somebody else': (24, {'person_id': other}, none), 'the viewer': (24, {'person_id': viewer}, every),
+            'another rank': (24, {'category_id': rank.id}, none), "the viewer's rank": (24, {'category_id': h.seed['category']}, every),
+            'another programme': (24, {'programme_id': foreign.id}, none), "the viewer's programme": (24, {'programme_id': own.id}, every),
+            'another place': (24, {'location_id': h.seed['locations'][1]}, none), 'the place': (24, {'location_id': h.seed['locations'][0]}, every),
+            'Mondays': (24, {'weekdays': [0]}, [True, True, False]), 'everyone': (24, {}, every),
+            'two hours above the limit': (18, {}, every), 'more than two': (17, {}, none)}
+        assert _short(db, h, viewer, duties) == none
+        for name, (hours, scope, expected) in cases.items():
+            rule = _rest_rule(db, h, hours, scope)
+            assert _short(db, h, viewer, duties) == expected, name
+            rule.status = 'retired'
+            db.flush()
+        # The longest rest of the department is no measure for somebody whose own is shorter.
+        _rest_rule(db, h, 24, {'person_id': other})
+        _rest_rule(db, h, 17, {'person_id': viewer})
+        assert _short(db, h, viewer, duties) == none
+
+
+def test_the_hint_reads_its_rules_once_for_every_duty(h):
+    """No statement for each duty, and nothing about rules when no rest is within reach of one."""
+    viewer = h.seed['people'][0]
+    with transaction(h.app.state.engine, write=True) as db:
+        duties = _days(db, h, viewer, range(5, 25))
+        rule = _rest_rule(db, h, 24, {'person_id': viewer}).id
+    seen = []
+
+    def count(_c, _cursor, statement, *_):
+        seen.append(statement)
+
+    def read(some):
+        fairness._department_data_cache.clear()
+        with transaction(h.app.state.engine) as db:
+            seen.clear()
+            return set(_short(db, h, viewer, some)), len(seen)
+
+    event.listen(h.app.state.engine, 'before_cursor_execute', count)
+    try:
+        few, many = read(duties[:2]), read(duties)
+        with transaction(h.app.state.engine, write=True) as db:
+            row = db.get(m.Policy, rule)
+            row.definition = {**row.definition, 'rule': {**row.definition['rule'], 'hours': 11}}
+        out_of_reach = read(duties)
+    finally:
+        event.remove(h.app.state.engine, 'before_cursor_execute', count)
+    assert few == many and many[0] == {True}
+    assert out_of_reach == ({False}, 1)
+
+
+def test_the_calendar_and_every_swap_card_follow_the_viewers_own_rest_rules(h):
+    viewer, other = h.seed['people'][:2]
+    identity(h, 'staff_two', ['staff'], other)
+    publication, seats = _publish_duties(h, [
+        ('2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', [viewer]),
+        ('2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', [viewer]),
+        ('2026-10-07T08:00:00+02:00', '2026-10-07T12:00:00+02:00', [other]),
+    ])
+    offer = h.command('staff_two', 'swap.offer', {'kind': 'give', 'publication_id': publication, 'recipient_person_id': viewer,
+        'assignment_id': seats[other, aware('2026-10-07T08:00:00+02:00').isoformat()],
+        'expires_at': (m.now() + timedelta(days=1)).isoformat(), 'reason': 'Direct offer'})['swap']
+
+    def hints():
+        """On both of the viewer's duties, on the offer in the list and by itself, and on the page to answer it."""
+        events = h.get('staff', '/api/calendar?start=2026-10-05&end=2026-10-07')['events']
+        listed = next(row for row in h.get('staff', '/api/requests/all?type=swap')['items'] if row['id'] == offer['id'])
+        cards = [listed, h.get('staff', '/api/swaps/' + offer['id'])['swap'], h.get('staff', '/api/swaps/options?swap_id=' + offer['id'])]
+        found = [e['turnaround'] for e in events if e['kind'] == 'duty'] + [card['viewer_turnaround'] for card in cards]
+        assert len(found) == 5 and all(20.0 in (t['rest_before_hours'], t['rest_after_hours']) for t in found)
+        return [t['tight_turnaround'] for t in found]
+
+    h.policy({'kind': 'min_rest', 'hours': 24}, {'person_id': other})
+    assert hints() == [False] * 5
+    h.policy({'kind': 'min_rest', 'hours': 24}, {'person_id': viewer})
+    assert hints() == [True] * 5

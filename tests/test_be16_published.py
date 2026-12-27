@@ -349,7 +349,7 @@ def test_swap_picker_explains_ineligible_recipients_and_empty_audience(h, kind):
     options = h.get('staff', f"/api/swaps/options?assignment_id={shifts[0]['participants'][0]['id']}")
     two = next(r for r in options['recipients'] if r['id'] == h.seed['people'][1])
     three = next(r for r in options['recipients'] if r['id'] == h.seed['people'][2])
-    assert not two['eligible'] and 'not eligible' in two['message']
+    assert not two['eligible'] and two['message'] == "Can't take this duty."
     assert not three['eligible'] and 'no future duty' in three['message']
     if kind == 'give':
         with transaction(h.app.state.engine, write=True) as db:
@@ -550,9 +550,8 @@ def test_recipient_directory_never_names_a_private_return_duty(h):
         'private_reason': 'Private absence explanation'})
     options = h.get('staff', '/api/swaps/options?assignment_id=' + shifts[0]['participants'][0]['id'])
     recipient = next(r for r in options['recipients'] if r['id'] == h.seed['people'][1])
-    # A staff reader reads the neutral finding (issue 1659); the code that names absence stays out of the answer.
-    assert not recipient['eligible'] and 'COLLEAGUE_NOT_FREE' in {f['code'] for f in recipient['findings']}
-    assert 'UNAVAILABLE' not in str(options)
+    # The reader's own reason is named.
+    assert not recipient['eligible'] and {f['code'] for f in recipient['findings']} == {'UNAVAILABLE'}
     assert 'PRIVATE RETURN LABEL' not in str(options) and 'Private absence explanation' not in str(options)
     assert '05 Oct' not in recipient['message']
 

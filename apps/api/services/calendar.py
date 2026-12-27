@@ -141,15 +141,14 @@ def calendar(db, actor, start, end, workspace_id=None, programme_id=None, catego
                   and e['person_id'] == actor.person_id]
     if own_duties:
         from .person_workload import (
-            TURNAROUND_CONTEXT_DAYS, department_min_rest_hours, duty_turnarounds, own_published_duties,
-            tight_turnaround_threshold,
+            TURNAROUND_CONTEXT_DAYS, duty_turnarounds, own_published_duties, short_rest,
         )
         pad = timedelta(days=TURNAROUND_CONTEXT_DAYS)
         ctx_start = start - pad if start > date.min + pad else date.min
         ctx_end = end + pad if end < date.max - pad else date.max
         context_duties = own_published_duties(db, actor.department_id, actor.person_id, ctx_start, ctx_end, org.timezone)
-        threshold = tight_turnaround_threshold(department_min_rest_hours(db, actor.department_id))
-        turnarounds = duty_turnarounds(context_duties, org.timezone, tight_threshold_hours=threshold)
+        turnarounds = duty_turnarounds(context_duties, org.timezone,
+                                       short=short_rest(db, actor, actor.person_id, [d['id'] for d in context_duties]))
         for duty in own_duties:
             if duty['id'] in turnarounds:
                 duty['turnaround'] = turnarounds[duty['id']]

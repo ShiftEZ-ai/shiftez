@@ -228,7 +228,8 @@ def test_swap_automatic_gates_check_edited_duties_and_replay_once(request, datab
     if absence == "submit":
         assert checks[-1][2] != edited and "UNAVAILABLE" in checks[-1][3]
         assert row["status"] == "accepted" and row["workspace_id"] is None
-        assert row["prepare_refusal"]["code"] == "VALIDATION_FAILED"
+        assert row["prepare_refusal"]["message"] == swaps.SWAP_REFUSED_MESSAGE
+        assert h.get("coordinator", "/api/swaps/" + row["id"])["swap"]["prepare_refusal"]["code"] == "VALIDATION_FAILED"
         assert len(h.get("coordinator", "/api/workspaces")["workspaces"]) == 1
         assert h.get("coordinator", "/api/publications/" + row["publication_id"])["snapshot"] == source
         return
@@ -448,7 +449,9 @@ def test_preparation_refusals_preserve_consent_and_leave_no_half_amendment(reque
     row = transition(h, row, "confirm")["swap"]
     assert row["status"] == "accepted" and row["workspace_id"] is None
     assert row["counteroffered_at"] is not None and row["confirmed_at"] is not None
-    assert row["prepare_refusal"]["code"] == ("SWAP_INVALID" if refusal == "validation" else "REVIEW_ROUTE_BOUNDARY")
+    assert row["prepare_refusal"]["message"] == swaps.SWAP_REFUSED_MESSAGE
+    assert h.get("coordinator", "/api/swaps/" + row["id"])["swap"]["prepare_refusal"]["code"] == (
+        "SWAP_INVALID" if refusal == "validation" else "REVIEW_ROUTE_BOUNDARY")
     assert "Private clinical" not in str(h.get("staff", "/api/swaps/" + row["id"]))
     with transaction(h.app.state.engine) as db:
         assert [db.scalar(select(func.count()).select_from(model)) for model in models] == before
@@ -958,7 +961,9 @@ def test_a_rule_of_a_newer_version_stops_automatic_publication_and_staff_do_not_
     w = h.detail(result["swap"]["workspace_id"])["workspace"]
     assert h.lifecycle(w, "approve", "approver")["workspace"]["status"] == "approved"
     seen = h.get("staff", "/api/swaps/" + result["swap"]["id"])
-    assert seen["swap"]["publish_refusal"]["code"] == "VALIDATION_FAILED" and seen["swap"]["result_publication_id"] is None
+    assert seen["swap"]["publish_refusal"]["message"] == swaps.SWAP_REFUSED_MESSAGE and seen["swap"]["result_publication_id"] is None
+    exact = h.get("coordinator", "/api/swaps/" + result["swap"]["id"])["swap"]["publish_refusal"]
+    assert exact["code"] == "VALIDATION_FAILED"
     assert "Newer synthetic rest" not in str(seen)
     assert len(h.get("coordinator", "/api/publications")["publications"]) == 1
 
@@ -977,7 +982,8 @@ def test_refused_publication_rolls_back_partial_publication_and_can_be_published
     assert approved["status"] == "approved"
     final = h.get("staff", "/api/swaps/" + result["swap"]["id"])
     assert final["swap"]["status"] == "reviewing" and final["swap"]["result_publication_id"] is None
-    assert final["swap"]["publish_refusal"]["code"] == "PUBLICATION_REFUSED"
+    assert final["swap"]["publish_refusal"]["message"] == swaps.SWAP_REFUSED_MESSAGE
+    assert h.get("coordinator", "/api/swaps/" + result["swap"]["id"])["swap"]["publish_refusal"]["code"] == "PUBLICATION_REFUSED"
     assert {e["action"] for e in final["events"]} == {"offered", "counteroffer", "confirm", "prepare", "publish_refused"}
     assert len(h.get("coordinator", "/api/publications")["publications"]) == 1
     original = h.get("coordinator", "/api/publications/" + result["swap"]["publication_id"])

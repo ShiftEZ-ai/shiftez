@@ -175,7 +175,7 @@ def test_no_recipients_refusal_and_worker_notice_share_the_audience_reason(h):
     h.policy({'kind': 'restriction', 'weekdays': [6], 'start_time': '08:00', 'end_time': '12:00'},
              {'person_id': protected})
     audience_ready(h)
-    reason = 'Colleagues are not free at that time.'
+    reason = swaps.UNKNOWN_AUDIENCE_REASON
     detail = h.get('staff', '/api/swaps/' + row['id'])
     assert detail['swap']['delivery_status'] == 'no_recipients'
     assert detail['swap']['no_eligible_recipients_reason'] == reason
@@ -186,7 +186,7 @@ def test_no_recipients_refusal_and_worker_notice_share_the_audience_reason(h):
     transition(h, row, 'withdraw')
     refusal = h.command('staff', 'swap.offer', payload(pid, first, 'give'), status=422)['error']
     assert refusal['code'] == 'SWAP_NO_RECIPIENTS'
-    assert refusal['message'].endswith(reason)
+    assert refusal['message'] == 'Nobody can take this duty — ask your coordinator.'
     assert refusal['details']['no_eligible_recipients_reason'] == refusal['message']
 
 

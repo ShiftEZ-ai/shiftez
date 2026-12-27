@@ -88,7 +88,7 @@ def new_places(now, was):
     return {key for key, seat in now.items() if was.get(key) != seat and fresh(key, json.loads(seat))}
 
 
-def left_as_it_was(shifts, published):
+def left_as_it_was(shifts, published, seats=seats):
     """The changed duties without everybody and every duty that is new in them; None where nobody and nothing is."""
     issued, fresh = {row['id']: session_facts(row) for row in published}, new_places(seats(shifts), seats(published))
     kept = [{**row, 'participants': [p for p in row['participants'] if (p['person_id'], row['id']) not in fresh]}
@@ -97,7 +97,7 @@ def left_as_it_was(shifts, published):
     return kept if fresh or len(kept) < len(shifts) else None
 
 
-def as_planned(data, shifts, published):
+def as_planned(data, shifts, published, seats=seats):
     """{what is recorded of people: the rows} without the absences of whoever the change takes off a duty, or takes a role or the
     lead from, during that duty: it lacks nobody because of them. None where nobody of them was away."""
     zone, now, taken = ZoneInfo(data['organisation']['timezone']), seats(shifts), {}
@@ -227,7 +227,7 @@ def duties_of(finding):
             | {sid for row in named for key in row if key.endswith('shift_ids') for sid in row[key] or ()})
 
 
-def known_problems(errors, old, counted, shifts, published):
+def known_problems(errors, old, counted, shifts, published, seats=seats, problem_key=problem_key):
     """How many of each of these problems the `published` duties had already, no smaller: `old` are theirs.
 
     A problem is older if they had one by the same line of the same rule, about the same person and duties, no duty of it was
@@ -355,6 +355,17 @@ def asked_for_newly(finding, data, shifts, fresh):
                for rule in rules for row in shifts if row['id'] in {sid for _, sid in here})
 
 
+def remembered(answer):
+    """The same answer about the same object, while the caller holds on to it: a comparison asks for it many times."""
+    known = {}
+
+    def ask(asked):
+        if id(asked) not in known:
+            known[id(asked)] = asked, answer(asked)
+        return known[id(asked)][1]
+    return ask
+
+
 def mandatory(findings):
     return [as_compared(f) for f in finding_observations({'findings': findings}) if f['severity'] == 'error']
 
@@ -368,23 +379,28 @@ def mark_already_published(findings, before, shifts, published, data=None, check
     errors, old = mandatory(findings), mandatory(before['findings'])
     if not errors or not old:
         return findings
-    older = known_problems(errors, old, before.get('counted_windows') or {}, shifts, published)
+    placed, key = remembered(seats), remembered(problem_key)
+    older = known_problems(errors, old, before.get('counted_windows') or {}, shifts, published, placed, key)
 
-    def also(rows, sessions, apart):
-        """Older only as far as in these too, but for the kinds that are measured by the published duties `apart`."""
-        there = known_problems(errors, mandatory(rows), {}, shifts, sessions)
+    def alone(finding):
+        """What one person and their own duties decide: nobody who comes or goes beside them changes it."""
+        return own_time(finding) or finding['code'] in BLOCKERS
+
+    def also(rows, sessions):
+        """Older only as far as in these too, but for what one person alone decides."""
+        there = known_problems(errors, mandatory(rows), {}, shifts, sessions, placed, key)
         for finding in errors:
-            if not apart(finding):
-                older[problem_key(finding)] = min(older[problem_key(finding)], there[problem_key(finding)])
-    if check and any(older[problem_key(f)] and not own_time(f) for f in errors):
-        if planned := as_planned(data, shifts, published):
-            also(check(published, planned), published, lambda f: own_time(f) or f['code'] in BLOCKERS)
-        if (rest := left_as_it_was(shifts, published)) is not None:
-            also(check(rest, None), rest, own_time)
-        fresh = new_places(seats(shifts), seats(published))
+            if not alone(finding):
+                older[key(finding)] = min(older[key(finding)], there[key(finding)])
+    if check and any(older[key(f)] and not alone(f) for f in errors):
+        if planned := as_planned(data, shifts, published, placed):
+            also(check(published, planned), published)
+        if (rest := left_as_it_was(shifts, published, placed)) is not None:
+            also(check(rest, None), rest)
+        fresh = new_places(placed(shifts), placed(published))
         for finding in errors:
-            if older[problem_key(finding)] and asked_for_newly(finding, data, shifts, fresh):
-                older[problem_key(finding)] = 0
+            if older[key(finding)] and asked_for_newly(finding, data, shifts, fresh):
+                older[key(finding)] = 0
 
     def marked(finding):
         # Problems shown as one were there before only if every one of them was.

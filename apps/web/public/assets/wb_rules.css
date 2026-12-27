@@ -198,6 +198,7 @@
 .wr-sheet.is-order td{vertical-align:top}
 .wr[data-density=compact] .wr-cell{min-height:28px}
 .wr-cell:hover{background:var(--hover)}
+.wr-cell:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}  /* inside: the table's edge would cut it */
 .wr-sheet td.is-other .wr-cell{background:var(--accent-soft);color:var(--ink);font-weight:700}
 .wr-add{color:var(--muted);opacity:0}
 .wr-add:is(:hover,:focus-visible){opacity:1}

@@ -894,7 +894,8 @@ def department_scale_schedule_views(browser, live_server, h):
                 ('People', 'schedule/people/2026-10-14?edit=none', lambda: expect(page.get_by_role('columnheader', name=f'{count} people', exact=True)
                     # The new page counts them beside each rank; here all have the same one.
                     .or_(page.get_by_role('rowheader', name=re.compile(rf'\b{count} people\b'))).first).to_be_visible(timeout=30000)),
-                ('Year', 'schedule/year/2026-10-14?edit=none', lambda: expect(page.get_by_role('button', name=re.compile(r'^14 Oct 2026(: Big October, published, 16 sessions|, (today, )?published, )'))).to_be_visible(timeout=30000))):
+                # The new page's name for a day begins with what its button shows: the day and how many sessions to fix.
+                ('Year', 'schedule/year/2026-10-14?edit=none', lambda: expect(page.get_by_role('button', name=re.compile(r'^(14, \d+: )?14 Oct 2026(: Big October, published, 16 sessions|, (today, )?published, )'))).to_be_visible(timeout=30000))):
             began = time.perf_counter()
             show(page, route)
             ready()

@@ -6,7 +6,7 @@ from fractions import Fraction
 
 from .assignment_override import limit_excuse
 from .quota_capacity import DutyCapacity
-from .conditions import both_readings, reported_rule_id
+from .conditions import both_readings, numbers_beside, reported_rule_id
 from .quotas import (QUOTA_DEVIATION_CODES, evaluate_quotas, membership_overlaps, period_bounds, quota_contribution, adds_to_count,
                      quota_loss_terms, quota_window_amount)
 from .fairness import quota_target_key
@@ -97,7 +97,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                     closed_const = model.new_constant(1)
                 closed_by_person[participant['person_id']].append(
                     (shift, participant, aware(participant['start']), aware(participant['end']), closed_const))
-    readings, limits = {}, []
+    readings, limits, answers = {}, [], {}
     for row in report['rows']:
         if row.get('amount') is not None and (policy := row.pop('_evaluation_policy', None)) is not None:
             # One for everybody a limit takes: what is worked out for it is kept by it.
@@ -110,6 +110,8 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
         rule, scope = policy['definition']['rule'], policy['definition']['scope']
         pid = row['person_id']
         scored = score_items is not None and (row['severity'] == 'advisory' or row['comparison'] == 'target')
+        if '_beside' in policy and not scored and not numbers_beside(data, policy, pid):
+            continue  # no other number can hold for this person: the limit for all of the work says it already
         if scored:
             score_strength = row.get('strength', policy['definition'].get('strength', 'medium'))
             score_weight = strengths[score_strength]
@@ -125,6 +127,9 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             and (not category_scope_ids(scope) or m['category_id'] in category_scope_ids(scope))]
         terms, intervals, priority_terms, session_ids = [], [], [], set()
         turns = '_others' in policy or '_beside' in policy
+        # What a duty adds is the same for both limits of `both_readings`: the second takes the answers of the first.
+        if answers.get('row') is not row:
+            answers = {'row': row}
         context_terms = []
         weekends, kept_weekends = defaultdict(list), []
         context_hours = []
@@ -144,7 +149,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
         excused = (limit_excuse(data, policy, QUOTA_DEVIATION_CODES['above_maximum'], data.get('_kept_overlap_pairs', ()))
                    if row['comparison'] == 'maximum' else None)
         needs_staff = staffing_demand is not None and row['comparison'] in {'minimum', 'target'} and target > 0
-        for shift, participant, _, _, x in (*by_person.get(pid, ()), *closed_by_person.get(pid, ())):
+        for n, (shift, participant, _, _, x) in enumerate((*by_person.get(pid, ()), *closed_by_person.get(pid, ()))):
             check()
             if data['types'][shift['assignment_type_id']]['department_id'] != data['workspace']['department_id']:
                 continue
@@ -162,10 +167,12 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                     x = both
                 participant = {**participant, 'team_lead': True}
             try:
-                contribution = quota_contribution(data, policy, pid, shift, participant, members, a, b)
+                contribution = answers[n] if n in answers else quota_contribution(data, policy, pid, shift, participant, members, a, b)
             except ValueError:
                 issues.append({'code': 'QUOTA_PRESENCE_INVALID', 'rule_id': reported_rule_id(policy), 'person_id': pid})
                 continue
+            if '_beside' in policy:
+                answers[n] = contribution
             if contribution is None:
                 continue
             definition, metric = shift['type_snapshot']['definition'], row['metric']

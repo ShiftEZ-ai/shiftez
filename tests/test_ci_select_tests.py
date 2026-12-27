@@ -213,6 +213,13 @@ def test_import_graph_resolves_relative_nested_and_removed_modules(small, tmp_pa
     assert removed.distances(["apps/api/service.py"]) == small.distances(["apps/api/service.py"])
 
 
+def test_deleted_source_still_selects_its_importers(small, tmp_path):
+    (tmp_path / "apps/api/service.py").unlink()
+    removed = Repository(tmp_path, removed=["apps/api/service.py"])
+    chosen = select(["apps/api/service.py"], removed, history(files=removed.tests), budget=10)
+    assert chosen["tests/test_direct.py"] == chosen["tests/test_far.py"] == "full"
+
+
 def test_closest_tests_come_first_and_unrelated_ones_never(small):
     changed = ["apps/api/service.py"]
     guards = {"tests/test_guard.py": "full", "tests/test_heavy.py": "full"}
@@ -1120,13 +1127,14 @@ def test_backend_only_critical_pr_narrows_browser_with_populated_history(
     printed = capsys.readouterr().out
     all_python = {(path, "full") for path in repository.tests if not ci_select_tests.is_browser(path)}
     all_browser = {path for path in repository.tests if ci_select_tests.is_browser(path)}
-    browser_invariants = {path for path in all_browser if invariant_guards(repository.text[path]) is not None}
+    browser_invariants = ({path for path in all_browser if invariant_guards(repository.text[path]) is not None}
+                          | (ci_select_tests.ALWAYS_BROWSER_INVARIANTS & all_browser))
     direct_importers = {path for path in all_browser if repository.imports[path] & set(changed)}
     unrecorded_browser = all_browser - set(known["files"])
     expected_browser = {(path, "full") for path in browser_invariants | set(affected) | direct_importers | unrecorded_browser}
 
     assert not seen and "changed" not in plan and "web_blast_radius" not in plan
-    assert SMOKE in browser_invariants
+    assert SMOKE in browser_invariants and "tests/test_browser_verify_journeys.py" in browser_invariants
     assert files_of(plan["tests"]) == all_python
     assert files_of(plan["browser"]) == expected_browser
     assert len(expected_browser) < len(all_browser)
@@ -1156,7 +1164,7 @@ def test_backend_only_critical_selection_includes_static_importers_and_test_help
     selected, reason = ci_select_tests.select_backend_critical_browser_tests(
         ["packages/domain/cp_sat.py"], repository, known)
     assert reason is None
-    assert selected == {SMOKE} | direct_cp_sat | unrecorded_browser
+    assert selected == {SMOKE} | ci_select_tests.ALWAYS_BROWSER_INVARIANTS | direct_cp_sat | unrecorded_browser
 
     # Editing a browser test module also pulls in any browser test that directly imports it.
     schedule_users = {path for path in all_browser if "tests/test_browser_schedule.py" in repository.imports[path]}
@@ -1165,7 +1173,37 @@ def test_backend_only_critical_selection_includes_static_importers_and_test_help
         ["packages/domain/fairness.py", "tests/test_browser_schedule.py"], repository, known)
     assert reason is None
     assert selected_with_helper == ({SMOKE, "tests/test_browser_fairness.py", "tests/test_browser_schedule.py"}
-                                    | schedule_users | unrecorded_browser)
+                                    | ci_select_tests.ALWAYS_BROWSER_INVARIANTS | schedule_users | unrecorded_browser)
+
+
+@pytest.mark.parametrize("changed", ["packages/domain/cp_sat.py", "apps/api/services/solver_control.py"])
+def test_backend_only_critical_selection_always_includes_verify_journeys(repository, seed, changed):
+    assert "tests/test_browser_verify_journeys.py" in seed["files"]
+    known = {**seed, "sources": {changed: ["tests/test_browser_cp_sat.py"]}}
+    selected, reason = ci_select_tests.select_backend_critical_browser_tests([changed], repository, known)
+    assert reason is None
+    assert "tests/test_browser_verify_journeys.py" in selected
+
+
+def test_backend_only_critical_selection_handles_deleted_backend_file(tmp_path):
+    files = {
+        "packages/domain/legacy_rule.py": "VALUE = 1\n",
+        "tests/test_browser_importer.py": "from packages.domain import legacy_rule\n",
+        "tests/test_browser_other.py": "",
+        "tests/test_browser_smoke.py": "import pytest\npytestmark = pytest.mark.invariant(guards=('apps/web/',))\n",
+    }
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    (tmp_path / "packages/domain/legacy_rule.py").unlink()
+
+    removed = Repository(tmp_path, removed=["packages/domain/legacy_rule.py"])
+    known = history({"packages/domain/legacy_rule.py": ["tests/test_browser_other.py"]}, files=removed.tests)
+    selected, reason = ci_select_tests.select_backend_critical_browser_tests(
+        ["packages/domain/legacy_rule.py"], removed, known)
+
+    assert reason is None
+    assert selected == {"tests/test_browser_smoke.py", "tests/test_browser_importer.py", "tests/test_browser_other.py"}
 
 
 def test_backend_only_critical_selection_includes_unrecorded_browser_test():

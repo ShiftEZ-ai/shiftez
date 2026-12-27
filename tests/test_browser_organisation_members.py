@@ -18,9 +18,8 @@ def test_give_and_undo_a_role_in_another_department(browser, live_server, h):  #
     roles = lambda: {(role['department_id'], role['role']) for row in h.get('admin', '/api/organisation/members')['members']
                      if row['id'] == staff for role in row['roles']}
     name = next(row['name'] for row in h.get('admin', '/api/organisation/members')['members'] if row['id'] == staff)
-    context, page = sign_in(browser, live_server, 'admin', {'width': 1440, 'height': 1500})
+    context, page = sign_in(browser, live_server, 'admin', {'width': 1440, 'height': 1500}, route='configuration/organisation')
     try:
-        navigate(page, 'configuration/organisation')
         page.get_by_label('Organisation name', exact=True).fill('Unsaved synthetic name')
         row = page.get_by_role('region', name='Members', exact=True).locator(f'[data-row="{staff}"]')
         row.get_by_role('button', name='More').click()

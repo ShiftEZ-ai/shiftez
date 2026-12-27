@@ -76,6 +76,9 @@ def test_fast_postgres_reset_truncates_every_table_and_reseeds(monkeypatch):
     engine = MagicMock()
     db = engine.begin.return_value.__enter__.return_value
     db.scalars.return_value.all.return_value = ['"rota_test"."people"', '"rota_test"."workspaces"']
+    autocommit = engine.connect.return_value.execution_options.return_value.__enter__.return_value
+    autocommit.scalars.return_value.all.return_value = ['"rota_test"."departments"', '"rota_test"."workspaces"']
+    autocommit.scalar.return_value = True
     seeded = {'organisation_id': 'synthetic-reset'}
     @contextmanager
     def fake_transaction(_engine, **_kwargs):
@@ -88,7 +91,85 @@ def test_fast_postgres_reset_truncates_every_table_and_reseeds(monkeypatch):
     statements = [str(call.args[0]) for call in db.execute.call_args_list]
     assert any('TRUNCATE TABLE "rota_test"."people", "rota_test"."workspaces" '
                'RESTART IDENTITY CASCADE' in statement for statement in statements)
+    stats_statements = [str(call.args[0]) for call in autocommit.execute.call_args_list]
+    assert any('DELETE FROM pg_catalog.pg_statistic' in statement for statement in stats_statements)
+    assert any('ANALYZE "rota_test"."departments", "rota_test"."workspaces"' in statement for statement in stats_statements)
+    assert any('SELECT pg_stat_reset()' in statement for statement in stats_statements)
     engine.dispose.assert_called_once()
+
+
+@pytest.mark.postgres
+def test_fast_postgres_reset_clears_stale_planner_and_autovacuum_stats(postgres_worker_url, postgres_template):
+    """TRUNCATE alone keeps stale pg_statistic histograms and pg_stat_user_tables counters across reused tests."""
+    conftest._load_integration_dependencies()  # `make_engine`/`transaction` are lazy in fresh xdist workers
+    template_url, template_seed = postgres_template
+    template_name = make_url(template_url).database
+    with conftest.postgres_database(postgres_worker_url, 'rota_test_' + uuid.uuid4().hex, template_name) as url:
+        scoped_url = make_url(url).update_query_dict(make_url(template_url).query).render_as_string(hide_password=False)
+        engine = conftest.make_engine(scoped_url)
+        try:
+            with conftest.transaction(engine, write=True) as db:
+                db.execute(text(
+                    "INSERT INTO departments (id, organisation_id, name, revision, created_at) "
+                    "SELECT gen_random_uuid()::text, :o, 'Synthetic dep ' || n, 1, now() "
+                    "FROM generate_series(1, 200) n"
+                ), {'o': template_seed['organisation_id']})
+                db.execute(text(
+                    "INSERT INTO workspaces (id, department_id, name, starts_on, ends_on, status, "
+                    "created_by, last_edited_by, revision, content_revision, created_at) "
+                    "SELECT gen_random_uuid()::text, :d, 'Synthetic rota ' || n, DATE '2026-10-04', DATE '2026-10-11', "
+                    "'draft', :u, :u, 1, 1, now() FROM generate_series(1, 60) n"
+                ), {'d': template_seed['department_id'], 'u': template_seed['identities']['coordinator']})
+            with engine.connect().execution_options(isolation_level='AUTOCOMMIT') as db:
+                db.execute(text('ANALYZE departments, workspaces'))
+        finally:
+            engine.dispose()
+
+        conftest._reset_postgres_database(scoped_url, template_seed)
+
+        engine = conftest.make_engine(scoped_url)
+        try:
+            with engine.connect() as db:
+                stats = {row['relname']: dict(row) for row in db.execute(text("""
+                    SELECT c.relname, c.relpages, c.reltuples,
+                           (SELECT count(*) FROM pg_statistic st WHERE st.starelid = c.oid) AS st_rows,
+                           COALESCE(s.n_mod_since_analyze, 0) AS n_mod_since_analyze
+                    FROM pg_class c
+                    JOIN pg_namespace n ON n.oid = c.relnamespace
+                    LEFT JOIN pg_stat_user_tables s ON s.relid = c.oid
+                    WHERE n.nspname = current_schema() AND c.relname IN ('departments', 'workspaces')
+                """)).mappings()}
+            assert stats['workspaces']['st_rows'] == 0 and stats['workspaces']['reltuples'] <= 0.0
+            assert stats['departments']['reltuples'] == 1.0
+            assert stats['departments']['n_mod_since_analyze'] == 0
+            assert stats['workspaces']['n_mod_since_analyze'] == 0
+        finally:
+            engine.dispose()
+
+
+def test_fast_postgres_database_loads_integration_dependencies_when_worker_starts_fresh(monkeypatch):
+    fake_engine = MagicMock()
+    loaded = []
+
+    def fake_load():
+        loaded.append(True)
+        monkeypatch.setattr(conftest, 'make_engine', lambda *args, **kwargs: fake_engine)
+        monkeypatch.setattr(conftest, 'event', MagicMock(), raising=False)
+
+    monkeypatch.setattr(conftest, 'make_engine', None)
+    monkeypatch.setattr(conftest, '_load_integration_dependencies', fake_load)
+    monkeypatch.setattr(conftest, '_postgres_schema_fingerprint', lambda engine: ('stable',))
+    monkeypatch.setattr(conftest, '_postgres_active_connections', lambda engine: 0)
+    monkeypatch.setattr(conftest, 'Harness', lambda *args: type('HarnessStub', (), {
+        'app': type('App', (), {'state': type('State', (), {'engine': MagicMock()})()})(),
+        'clients': {}, 'seed': {'seed': True}})())
+    monkeypatch.setattr(conftest, '_clear_postgres_process_caches', lambda: None)
+
+    db = conftest._PostgresFastDatabase('worker', ('template', {'seed': True}), 'reused')
+    with db.harness() as harness:
+        assert harness.seed == {'seed': True}
+    assert loaded == [True]
+    assert db._unsafe is False
 
 
 def test_fast_postgres_database_uses_fresh_clone_after_reset_error(monkeypatch):

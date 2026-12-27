@@ -13,8 +13,7 @@ import packages.domain.time as clock
 from packages.domain.time import aware
 
 from tests.conftest import sqlite_harness
-from tests.browser_seed import capture_state
-from tests.browser_seed import authenticated
+from tests.browser_seed import capture_state, authenticated, storage_state
 
 
 def test_seed_reuse_clones_data_and_never_overwrites_composed_setup(tmp_path, database_template, scenario_cache):
@@ -91,6 +90,16 @@ def test_auth_reuse_validates_real_session_and_clears_invalid_cookies():
     context.request.get = lambda url: SimpleNamespace(ok=False)
     assert not authenticated(context, 'http://fixture', {'session': 'expired'})
     assert calls[-1] == 'clear'
+
+
+def test_storage_state_requires_a_proved_seeded_session(monkeypatch):
+    import tests.browser_seed as browser_seed
+
+    monkeypatch.setattr(browser_seed, 'auth_cache_valid', lambda harness, auth: False)
+    assert storage_state('http://fixture', {'rota_session': 'stale'}, harness=object(), role='admin') is None
+    state = storage_state('http://fixture', {'rota_session': 'synthetic'})
+    assert state == {'cookies': [{'name': 'rota_session', 'value': 'synthetic', 'url': 'http://fixture'}],
+                     'origins': []}
 
 
 @pytest.mark.parametrize('module,name', [('test_browser_bulk_changes','permission_overlap'),

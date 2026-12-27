@@ -117,6 +117,15 @@ def checked_lists(snapshot):
     return kept['lists'] if kept else None
 
 
+def bind_present_places(result, places):
+    """An operational check asks where a booked room lies today, up to the last area around it, whether each of these is in
+    use and by which hours it opens. The rows of the areas keep all else as the draft had it."""
+    rows, fields = result.get('locations') or {}, ('parent_id', 'calendar_id', 'active', 'starts_on', 'ends_on')
+    result['locations'] = json_value({
+        **{ident: row for ident, row in places.items() if ident not in rows},
+        **{ident: {**row, **{key: places[ident].get(key) for key in fields}} if ident in places else row for ident, row in rows.items()}})
+
+
 def bind_checked_lists(result, kept, *, operational, booked=((), ()), live=None):
     """Give a rota that was published the lists its mandatory limits were checked on, as `live_safety_inputs` gave the
     draft. `kept`: its publication's `checked_lists`.
@@ -128,8 +137,9 @@ def bind_checked_lists(result, kept, *, operational, booked=((), ()), live=None)
     if not kept:
         return
     lists, moved = kept['lists'], kept['moved']
-    # An operational check reads present ranks and skills for every rota.
-    lists = json_value({kind: rows for kind, rows in lists.items() if not (operational and kind in _ISSUED_QUALIFICATION_DEFINITIONS)})
+    # An operational check reads present ranks, skills and places (`bind_present_places`) for every rota.
+    present = (*_ISSUED_QUALIFICATION_DEFINITIONS, 'locations') if operational else ()
+    lists = json_value({kind: rows for kind, rows in lists.items() if kind not in present})
     moved = {kind: set(idents) for kind, idents in moved.items() if kind in lists}
     # Another department's entries are not kept: they are read as the draft held them.
     department = result['workspace']['department_id']

@@ -2,6 +2,7 @@
 solver rationale, closure provenance & policy reconcile trigger, readiness & diagnostic metadata)."""
 from pathlib import Path
 
+from tests.test_client_app_fragments import cut
 from tests.test_client_read_recovery import run as run_dom
 
 
@@ -282,4 +283,13 @@ const row=fl.fixRow({
 },{});
 const cells=[...row.querySelectorAll('tbody tr')].map(r=>[...r.querySelectorAll('td')].map(c=>c.textContent)).filter(c=>c.length);
 assert.deepEqual(cells.map(c=>[c[1],c[3]]),[['14–20 Jun 2027','40 of 24'],['14–20 Jun 2027','maximum 24 · actual 40']]);
+""")
+    # The finding card in the app draws the same week.
+    card = cut((client_modules / 'app.js').read_text(encoding='utf-8'), r'\n(function findingCard\(.*?\n\})\n')
+    run_dom(client_modules, "const {spanLabel,formatDate}=await mod('dom.js'),{findingNumbers,causeText}=await mod('findings.js');" + r"""
+const zone=()=>'UTC',find=()=>undefined,name=()=>'Synthetic person',findingItem=()=>({});
+""" + card + r"""
+const drawn=findingCard({code:'QUOTA_ABOVE_MAXIMUM',severity:'error',person_id:'p',message:'Weekly hours',start:'2027-06-14T00:00:00Z',end:'2027-06-21T00:00:00Z',
+  detail:{actual:40,amount:24,display:'40 of 24'}},undefined,[]);
+assert.deepEqual([drawn.session,drawn.detail],['14–20 Jun 2027','40 of 24']);
 """)

@@ -13,6 +13,7 @@ from .test_api_write_and_command_sweep import WRITE_ROUTE_EXPECTATIONS
 # Write routes without a valid request here, each with its reason. A route in neither list fails the first test below.
 UNEXERCISED_WRITE_ROUTES = {
     ('POST', '/api/commands'): 'One case per command kind in test_api_command_sweep_*.py',
+    ('POST', '/api/support-access/leave'): 'It takes a support session, which no role signs in to: tests/test_support_access.py',
 }
 # What each route answers where that is not the usual refusal (see Expected).
 NEIGHBOURS = ('organisation', 'sibling')

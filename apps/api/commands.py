@@ -1357,7 +1357,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             db.flush()
             mailboxes.prune_organisation(db, actor, settings)
         conditional_cancel_missed = command.kind == 'job.cancel' and result.get('cancelled') is False
-        changes = (None if conditional_cancel_missed else
+        already_checked = command.kind == 'job.create' and result.get('validation_current') is True
+        changes = (None if conditional_cancel_missed or already_checked else
                    live.command_changes(command.kind, command.payload, result, target_id=command.target_id))
         # The job wake is scoped to authorised readers. The workspace delta goes to the department.
         if (generation_step is not None and command.target_id in db.info.get('private_workspace_ids', ())

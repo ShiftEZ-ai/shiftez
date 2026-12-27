@@ -368,7 +368,7 @@ let forgotSchedule=0,redraws=0,me={id:'u1'},autoCheckKey='',autoChecking=false,c
   checkStarted=0,checkStop=null,checkCancelled='',checkUnstarted='',checkSync=false,checkJob=null,
   checkDueTimer=0,checkSettleTimer=0,renderSerial=1,renderedSerial=1,redrawOwed=false,refreshFailed=false,
   heldRenderSerial=0,drawFailure=null,checkLost='';
-const manualRequests=new Map(),checksEnded=new Set(),checkGone='',checkTaken=new Set(),checkOwed=new Map(),checkSettled=new Map(),
+const checkEndWaits=()=>false,manualRequests=new Map(),checksEnded=new Set(),checkGone='',checkTaken=new Set(),checkOwed=new Map(),checkSettled=new Map(),
   fixCache=new Map(),saveCheckClock={since:()=>0,clear:()=>{}},
   serverChecking=()=>true,workersKnown=()=>true,probeWorkers=()=>{},reprobeWorkers=()=>Promise.resolve(),
   ownSavingNow=()=>false,keepCheckRow=()=>{},forgetReads=()=>{},applyCheckDelta=()=>null,inputsMoved=()=>false,
@@ -1084,7 +1084,7 @@ let plannerMemo=null,forgotSchedule=0,redraws=0,me={id:'u1'},autoCheckKey='',aut
   checkStarted=0,checkStop=null,checkCancelled='',checkUnstarted='',checkSync=false,checkJob=null,
   checkDueTimer=0,checkSettleTimer=0,renderSerial=1,renderedSerial=1,redrawOwed=false,refreshFailed=false,
   heldRenderSerial=0,drawFailure=null,checkLost='',checkRejoined='',rejoining=false,jobs=null;
-const said=[],manualRequests=new Map(),checksEnded=new Set(),checkGone='',checkTaken=new Set(),checkOwed=new Map(),checkSettled=new Map(),
+const said=[],checkEndWaits=()=>false,manualRequests=new Map(),checksEnded=new Set(),checkGone='',checkTaken=new Set(),checkOwed=new Map(),checkSettled=new Map(),
   fixCache=new Map(),saveCheckClock={since:()=>0,clear:()=>{}},
   serverChecking=()=>true,workersKnown=()=>true,probeWorkers=()=>{},reprobeWorkers=()=>Promise.resolve(),
   ownSavingNow=()=>false,keepCheckRow=()=>{},forgetReads=()=>{},applyCheckDelta=()=>null,inputsMoved=()=>false,

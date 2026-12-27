@@ -1593,8 +1593,9 @@ def test_auto_check_never_repeats_a_request_on_its_way_nor_replaces_another_draf
     from tests.test_client_app_fragments import cut, node
 
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    auto_check = cut(source, r'\n(function autoCheck\([^\n]*\{.*?\n\})\n')
+    auto_check = cut(source, r'\n(const checkEndWaits = .*?;)\n') + '\n' + cut(source, r'\n(function autoCheck\([^\n]*\{.*?\n\})\n')
     got = node(r"""
+let burst=null,busy=false;const readerBusy=()=>busy;
 let me={id:'u1'},autoCheckKey='',autoChecking=false,checkExplicit=false,checkStarted=0,checkStop=null,checkCancelled='',
   checkUnstarted='',checkSync=false,checkJob=null,checkDueTimer=0,checkSettleTimer=0,renderSerial=1,renderedSerial=1,
   redrawOwed=false,refreshFailed=false,heldRenderSerial=0,drawFailure=null,checkLost='',plannerMemo=null;
@@ -1628,6 +1629,15 @@ run('otherDraftWaits',aWaits);
 run('otherDraftWorker',aWaits,job);
 run('otherDraftOwedEarlier',()=>{aWaits();checkOwed.set('b',{revision:3});});
 run('otherDraftOwed',()=>{aWaits();checkOwed.set('b',{revision:4});});
+// The update that this rota's check has ended waits already (onPulse applies it after the draw): it reads the rota again.
+const ends=changes=>()=>{burst={changes};busy=false;},end={scope:'workspace',id:'b',job_id:'jb'};
+run('endWaits',ends([{scope:'inbox',id:null},end]));
+run('endWaitsOwnEdit',()=>{ends([end])();checkOwed.set('b',{revision:4,jobId:'new'});});
+run('endWaitsBusy',()=>{ends([end])();busy=true;});
+run('endWaitsWorker',ends([end]),job);
+run('otherRotaEnds',ends([{...end,id:'a'}]));
+run('editWaits',ends([{scope:'workspace',id:'b'}]));
+run('unnamedWaits',ends(null));
 console.log(JSON.stringify(out));
 """)
     asked = {'runs': ['create'], 'joins': [], 'key': 'b:4:pending', 'job': None}
@@ -1638,6 +1648,10 @@ console.log(JSON.stringify(out));
     for name in ('otherDraftWaits', 'otherDraftWorker', 'otherDraftOwedEarlier'):
         assert got[name] == waits, (name, got)
     assert got['otherDraftOwed'] == asked, got
+    assert got['endWaits'] == {'runs': [], 'joins': [], 'key': '', 'job': None}, got
+    assert got['endWaitsWorker'] == got['requestedWorker'], got
+    for name in ('endWaitsOwnEdit', 'endWaitsBusy', 'otherRotaEnds', 'editWaits', 'unnamedWaits'):
+        assert got[name] == asked, (name, got)
 
 
 def live_lookup(client_modules):

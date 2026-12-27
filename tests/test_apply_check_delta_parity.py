@@ -693,7 +693,7 @@ const runScenario = async (movedInputs) => {
   globalThis.document = { querySelector: () => null };
   const drawnDrafts = new Map([[1, draft]]);
   const proofs = [];
-  const manualRequests = new Map(), checksEnded = new Set(), checkGone = '', checkTaken = new Set(), checkOwed = new Map(), checkSettled = new Map(),
+  const checkEndWaits = () => false, manualRequests = new Map(), checksEnded = new Set(), checkGone = '', checkTaken = new Set(), checkOwed = new Map(), checkSettled = new Map(),
     fixCache = new Map(), saveCheckClock = { since: () => 0, clear: () => {} },
     serverChecking = () => true, workersKnown = () => true, probeWorkers = () => {}, reprobeWorkers = () => Promise.resolve(),
     ownSavingNow = () => false, keepCheckRow = () => {}, forgetReads = () => {},

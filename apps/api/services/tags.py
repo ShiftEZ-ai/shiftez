@@ -8,6 +8,7 @@ import json
 from sqlalchemy import event, func, inspect, select
 from packages.contracts import schemas as s
 from packages.domain.conditions import absolute_values, with_tags
+from packages.domain.rule_tags import tag_names
 from apps.api import models as m
 from apps.api.errors import require
 from apps.api.serialization import record
@@ -79,17 +80,7 @@ def check_write(db, actor, value, row, removed=()):
 
 def names_used(definition):
     """Tag names (lower case) in native selectors, older flat scopes and condition lines."""
-    found, todo = set(), [definition or {}]
-    while todo:
-        value = todo.pop()
-        if isinstance(value, dict):
-            groups = [value.get('tags'), absolute_values(value) if value.get('field') == 'tags' else None]
-            found.update(name.lower() for group in groups if isinstance(group, list)
-                         for name in group if isinstance(name, str))
-            todo.extend(value.values())
-        elif isinstance(value, list):
-            todo.extend(value)
-    return found
+    return {name.lower() for name in tag_names(definition)}
 
 
 def renamed(db, actor, tag, old, reason):
@@ -301,21 +292,22 @@ def usage(db, department_id, tags, *, include_workspace=False, include_retired=F
 
 
 def lines_naming(definition, tag):
-    """Count tag references in native lines, embedded selectors and legacy scopes."""
+    """Count tag references in native lines, embedded selectors and legacy scopes. A tags line, or an older flat list, is one
+    reference whether it holds the tag's name, its id or both (conditions.with_tags adds the one to the other)."""
+    def names(group):
+        return isinstance(group, list) and any(isinstance(v, str) and (v == tag.id or v.lower() == tag.name.lower()) for v in group)
     todo, count = [definition or {}], 0
     while todo:
         value = todo.pop()
         if isinstance(value, dict):
-            literals = absolute_values(value) if 'field' in value else None
-            names = [group for group in (value.get('tags'), literals if value.get('field') == 'tags' else None)
-                     if isinstance(group, list)]
-            count += sum(any(isinstance(name, str) and name != tag.id and name.lower() == tag.name.lower()
-                             for name in group) for group in names)
+            count += names(value.get('tags'))
+            rest = {key: item for key, item in value.items() if key != 'tags' or not isinstance(item, list)}
             if 'field' in value:
-                count += sum(literal == tag.id for literal in literals or [])
-                todo.extend(item for key, item in value.items() if key not in {'value', 'values'})
+                literals = absolute_values(value) or []
+                count += names(literals) if value['field'] == 'tags' else sum(literal == tag.id for literal in literals)
+                todo.extend(item for key, item in rest.items() if key not in {'value', 'values'})
             else:
-                todo.extend(value.values())
+                todo.extend(rest.values())
         elif isinstance(value, list):
             todo.extend(value)
         elif value == tag.id:

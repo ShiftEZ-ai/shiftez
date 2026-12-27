@@ -212,6 +212,7 @@ def _context(db, actor, day, person_ids, *, fields=None, service_ids=()):
     data["_bulk_department"] = actor.department_id
     data["people"].update({p.id: record(p) for p in db.scalars(select(m.Person).where(
         m.Person.organisation_id == actor.organisation_id, m.Person.id.in_(person_ids)))})
+    data = conditions.with_tags(data)  # these rows are read anew: their tags too
     data["locations"] = {r.id: record(r) for r in db.scalars(select(m.Location).where(m.Location.department_id == actor.department_id))}
     data["services"] = {r.id: record(r) for r in db.scalars(select(m.Service).where(m.Service.department_id == actor.department_id))}
     data["date_sets"] = {r.id: record(r) for r in db.scalars(select(m.DateSet).where(m.DateSet.department_id == actor.department_id))}
@@ -355,7 +356,8 @@ def _held(data, start, end, row, collection, roles, *, fields=None):
     if person_id not in person_holds:
         person_holds[person_id] = conditions.rule_holds(data, person_id, None, start, end)
     held = person_holds[person_id]
-    own = {field: set(row.get(field) or []) for field in fields if isinstance(row.get(field), list)}
+    own = {field: set(row.get(field) or []) for field in fields if isinstance(row.get(field), list)
+           and (field, collection) != ("tags", "people")}  # the tags they hold in this department, not the names written on them
     if collection == "recurring_series":
         own["service_ids"] = set(row.get("definition", {}).get("service_ids", []))
         own["person_ids"] = set(row.get("definition", {}).get("default_person_ids", []))
@@ -396,8 +398,8 @@ def _held(data, start, end, row, collection, roles, *, fields=None):
         own["location_ids"] = {ancestor for location in data["_bulk_service_locations"].get(
             row["id"] if collection == "services" else row["service_id"], ()) for ancestor in ancestor_ids(data, location)}
     if "tags" in fields and collection != "people" and collection in s.TAG_KINDS:
-        own["tags"] = {tag["name"].lower() for tag in data.get("tags", {}).values()
-                       if row["id"] in tag.get("members", {}).get(collection, [])}
+        own["tags"] = {value for ident, tag in data.get("tags", {}).items()
+                       if row["id"] in tag.get("members", {}).get(collection, []) for value in (ident, tag["name"].lower())}
 
     def holds(field):
         metadata = s.condition_field_definition(field, collection) or {}
@@ -406,7 +408,8 @@ def _held(data, start, end, row, collection, roles, *, fields=None):
         if related and related.get("collection") == "people" and person_id:
             if source_field in conditions.PERSON_FIELDS:
                 canonical = {person_id} if source_field == "person_ids" else held(source_field) or set()
-                display = data["people"].get(person_id, {}).get(related["field"])
+                display = (conditions.person_tag_names(data, person_id) if related["field"] == "tags"
+                           else data["people"].get(person_id, {}).get(related["field"]))
                 return _choices(canonical) | _choices(display) if metadata.get("display_values") else canonical
             source = related["field"]
             return (held(source) or set()) if source in conditions.PERSON_FIELDS else _choices(data["people"].get(person_id, {}).get(source))
@@ -917,7 +920,10 @@ def _records(db, actor, selection, depth=0, *, sample_only=False):
 
             def tag_holds(field):
                 values = alias_source(alias if field == "tags" else field)
-                return {str(value).lower() for value in values} if field == "tags" else values
+                if field != "tags":
+                    return values
+                names = {str(value).lower() for value in values}  # a column shows names; the line compares ids
+                return names | {ident for name in names for ident in conditions.tag_ids_named(context[0].get("tags") or {}, name)}
             tag_holds.row = condition_row
             source = tag_holds
         return conditions.evaluate(line, source, evaluation, row=condition_row)
@@ -1126,6 +1132,8 @@ def _page_context(db, actor, day, people, services, fields, *, scoped=False):
 
 
 def _person_column_value(data, start, end, person_id, field, roles=None):
+    if field == "tags":
+        return sorted({name.lower() for name in conditions.person_tag_names(data, person_id)})
     if field in conditions.PERSON_FIELDS:
         return sorted(_held(data, start, end, {"id": person_id}, "people", roles or {})(field))
     return data["people"].get(person_id, {}).get(field)

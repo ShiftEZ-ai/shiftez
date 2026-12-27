@@ -60,10 +60,15 @@ def test_members_are_read_live_and_resolution_is_idempotent():
     assert not scope_matches(later, tag_scope(later, {'conditions': tree(line('service_ids', 'VIP'))}), 'p', SHIFT, *OCT)
 
 
-def test_people_hold_their_tags_names_alongside_the_older_free_text():
+def test_people_hold_their_tags_ids_and_show_the_names_alongside_the_older_free_text():
     d = tagged()
     assert d['people']['q']['tags'] == ['Charge'] and d['people']['p']['tags'] == ['Night']
-    assert scope_matches(d, {'conditions': tree(line('tags', 'charge'))}, 'q', SHIFT, *OCT)  # a rule naming it as text
+    assert d['people']['q']['tag_ids'] == ['TEAM'] and d['people']['p']['tag_ids'] == []
+
+    def named(text, person):  # a rule naming a tag as text
+        return scope_matches(d, tag_scope(d, {'conditions': tree(line('tags', text))}), person, SHIFT, *OCT)
+    assert named('charge', 'q') and not named('charge', 'p')
+    assert not named('night', 'p')  # free text that no tag of the department has names nobody
 
 
 # ---- the server: snapshots, people's tags kept in step, checks --------------------------------------------------
@@ -211,7 +216,8 @@ def test_who_may_lead_cannot_name_a_tag(h):
     "ignore:The default datetime adapter is deprecated as of Python 3\\.12:DeprecationWarning:sqlalchemy\\.engine\\.default"
 )
 def test_migration_copies_people_tags_into_tag_records(tmp_path):
-    """Data safety: 0054 adds two tables and copies each person's tags; people.tags keeps every value."""
+    """Data safety: 0054 adds two tables and copies each person's tags; people.tags keeps every value. No name is left without a
+    record that the person holds, in each department they ever had a rank in: rules that name a tag compare the records."""
     from .migration_support import add_historical_admin
 
     from alembic import command
@@ -219,8 +225,9 @@ def test_migration_copies_people_tags_into_tag_records(tmp_path):
     url = 'sqlite:///' + str(tmp_path / 'before.db')
     command.upgrade(alembic_config(url), '0053_person_pager')
     engine = make_engine(url)
-    ids = {k: str(uuid.uuid4()) for k in ('org', 'd1', 'd2', 'cat')} | {p: 'person-' + p for p in 'abc'}  # a first: 'Night' is spelled by a
-    people = {'a': ['Night', 'Locum'], 'b': ['night', ' ', 'Teaching'], 'c': ['Locum']}
+    ids = {k: str(uuid.uuid4()) for k in ('org', 'd1', 'd2', 'cat')} | {p: 'person-' + p for p in 'abcde'}  # a first: 'Night' is spelled by a
+    people = {'a': ['Night', 'Locum'], 'b': ['night', ' ', 'Teaching'], 'c': ['Locum'],
+              'd': ['Former rank'], 'e': ['Not active']}
     with engine.begin() as c:
         c.execute(text("INSERT INTO organisations (id, revision, created_at, name, timezone, week_start, input_revision, availability_revision) "
                        "VALUES (:id, 1, '2026-01-01', 'Org', 'Etc/GMT-2', 6, 1, 1)"), {'id': ids['org']})
@@ -231,10 +238,11 @@ def test_migration_copies_people_tags_into_tag_records(tmp_path):
                        "VALUES (:id, 1, '2026-01-01', :d, 'Rank', '', '2020-01-01', 1)"), {'id': ids['cat'], 'd': ids['d1']})
         for p, tags in people.items():
             c.execute(text("INSERT INTO people (id, revision, created_at, organisation_id, display_name, active, tags) "
-                           "VALUES (:id, 1, '2026-01-01', :o, :n, 1, :t)"), {'id': ids[p], 'o': ids['org'], 'n': p, 't': json.dumps(tags)})
-        for p in ('a', 'b'):  # c holds no rank: their tags go to both departments
-            c.execute(text("INSERT INTO memberships (id, revision, created_at, department_id, person_id, category_id, starts_on) "
-                           "VALUES (:id, 1, '2026-01-01', :d, :p, :c, '2020-01-01')"), {'id': str(uuid.uuid4()), 'd': ids['d1'], 'p': ids[p], 'c': ids['cat']})
+                           "VALUES (:id, 1, '2026-01-01', :o, :n, :on, :t)"), {'id': ids[p], 'o': ids['org'], 'n': p, 'on': p != 'e', 't': json.dumps(tags)})
+        for p in ('a', 'b', 'd', 'e'):  # c holds no rank: their tags go to both departments
+            c.execute(text("INSERT INTO memberships (id, revision, created_at, department_id, person_id, category_id, starts_on, ends_on) "
+                           "VALUES (:id, 1, '2026-01-01', :d, :p, :c, '2020-01-01', :end)"), {'id': str(uuid.uuid4()), 'd': ids['d1'], 'p': ids[p], 'c': ids['cat'],
+                                                                                          'end': '2021-01-01' if p == 'd' else None})
         add_historical_admin(c, ids['d1'])
         before = c.execute(text('SELECT id, tags FROM people ORDER BY id')).fetchall()
     engine.dispose()
@@ -244,12 +252,14 @@ def test_migration_copies_people_tags_into_tag_records(tmp_path):
         with engine.begin() as c:
             assert c.execute(text('SELECT id, tags FROM people ORDER BY id')).fetchall() == before
             tags = {(r[0], r[1]): r[2] for r in c.execute(text('SELECT department_id, name, labels FROM tags'))}
-            assert set(tags) == {(ids['d1'], 'Night'), (ids['d1'], 'Locum'), (ids['d1'], 'Teaching'), (ids['d2'], 'Locum')}
+            assert set(tags) == {(ids['d1'], 'Night'), (ids['d1'], 'Locum'), (ids['d1'], 'Teaching'), (ids['d2'], 'Locum'),
+                                 (ids['d1'], 'Former rank'), (ids['d1'], 'Not active')}
             assert all(json.loads(v) == ['people'] for v in tags.values())
             members = c.execute(text('SELECT t.department_id, t.name, m.member_id FROM tag_members m JOIN tags t ON t.id = m.tag_id '
                                      "WHERE m.kind = 'people'")).fetchall()
             expected = {(ids['d1'], 'Night', ids['a']), (ids['d1'], 'Locum', ids['a']), (ids['d1'], 'Night', ids['b']),
-                        (ids['d1'], 'Teaching', ids['b']), (ids['d1'], 'Locum', ids['c']), (ids['d2'], 'Locum', ids['c'])}
+                        (ids['d1'], 'Teaching', ids['b']), (ids['d1'], 'Locum', ids['c']), (ids['d2'], 'Locum', ids['c']),
+                        (ids['d1'], 'Former rank', ids['d']), (ids['d1'], 'Not active', ids['e'])}
             assert set(members) == expected and len(members) == len(expected)
     finally:
         engine.dispose()

@@ -14,6 +14,7 @@ from packages.domain.cp_sat import generate
 from packages.domain.quotas import quota_contribution
 from packages.domain.rule_lines import scope_of
 from packages.domain.validation import person_in_scope, scope_matches, policy_applies, workload_matches
+from .tag_support import hold_tags
 
 T = datetime.fromisoformat
 
@@ -449,7 +450,7 @@ def dimensions(h):
                               evidence='Synthetic', starts_on=oct6),
             m.ProgrammeMembership(person_id=a, department_id=dept, programme_id=programme.id, starts_on=oct6, ends_on=date(2027, 1, 1)),
             m.Rotation(person_id=a, department_id=dept, rotation_type_id=rtype.id, cohort_id=cohort.id, starts_on=oct6, ends_on=date(2027, 1, 1))])
-        db.get(m.Person, a).tags = ['Night']
+        hold_tags(db, dept, a, 'Night')
         db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
         return {'person_ids': a, 'category_ids': h.seed['trainee_category'], 'capability_ids': skill.id, 'programme_ids': programme.id,
                 'rotation_type_ids': rtype.id, 'cohort_ids': cohort.id, 'tags': 'night', 'service_ids': h.seed['services'][1],

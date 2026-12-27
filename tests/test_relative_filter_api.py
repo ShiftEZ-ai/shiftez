@@ -13,6 +13,7 @@ from apps.api.services import audiences
 from packages.contracts import schemas as s
 from tests.governance_support import identity
 from tests.test_bulk_selection import actor
+from .tag_support import hold_tags
 
 
 def relative(token, **kwargs):
@@ -472,7 +473,7 @@ def test_saved_viewed_rota_operand_uses_the_consuming_page_context(h):
 def test_relative_session_conditions_bind_to_one_assigned_person(h):
     first, second = h.seed["people"][:2]
     with transaction(h.app.state.engine, write=True) as db:
-        db.get(m.Person, second).tags = ["Other assigned person"]
+        hold_tags(db, h.seed["department_id"], second, "Other assigned person")
         db.get(m.Identity, h.seed["identities"]["coordinator"]).person_id = first
     h.shift(h.workspace(), people=[first, second])
     conditions = tree("person_ids", relative("me"))

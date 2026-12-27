@@ -785,6 +785,13 @@ def follow_uncaptured_inputs(payload, current, included):
             payload[key] = current[key]
 
 
+def holds_tag_names(captured, payload, included):
+    """Whether a rota can hold a tag by its name alone: it was frozen before tags had records, or it captured none and no
+    others are known. Its names go on being compared (conditions.with_tag_names), so that no limit is lost."""
+    chosen = "tags" in set().union(*(SOURCE_KEYS[name] for name in included))
+    return "tags" not in captured or not (chosen or payload.get("tags"))
+
+
 def group_payload(payload, source):
     keys = SOURCE_KEYS[source]
     return {key: payload.get(key) for key in sorted(keys) if key in payload}
@@ -1679,11 +1686,15 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
         result["policy_seed_lines"] = []
     if "team_lead_requirement" in kinds:
         result["type_lead_ownership"] = current.get("type_lead_ownership", [])
-    # Tag definitions and rota configuration memberships travel together in the projection.
+    # Tag definitions and rota configuration memberships travel together in the projection. Who holds a tag is live, so one
+    # made since is known by its people alone: a rule or a duty type may name it by its name.
     live_tags = current.get("tags") or {}
-    result["tags"] = {ident: {**tag, "members": {**_tag_members(tag, live=False),
-                                                **_tag_members(live_tags.get(ident, {}), live=True)}}
-                      for ident, tag in (result.get("tags") or {}).items()}
+    captured_tags = result.get("tags") or {}
+    result["tags"] = {
+        **{ident: {**tag, "members": {**_tag_members(tag, live=False), **_tag_members(live_tags.get(ident, {}), live=True)}}
+           for ident, tag in captured_tags.items()},
+        **{ident: {**tag, "members": held} for ident, tag in live_tags.items()
+           if ident not in captured_tags and (held := {kind: ids for kind, ids in _tag_members(tag, live=True).items() if ids})}}
     # Person exceptions and scheduling facts are live data. A safety policy's
     # frozen exception is retained so an approved exception can never waive a
     # NEVER_OVERRIDDEN rule inside an existing draft.

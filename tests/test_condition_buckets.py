@@ -44,20 +44,20 @@ def test_dated_fixture_matches_and_default_buckets_are_unchanged(field, value, e
     assert json.dumps(conditions, sort_keys=True) == before
 
 
-def test_all_tags_requires_both_names_and_resolves_tag_ids_without_an_impossible_extra_value():
+def test_all_tags_requires_both_tags_and_compares_their_ids_without_an_impossible_extra_value():
     source = data()
     source['tags'] = {
         'night-tag': {'name': 'Night_Capable', 'members': {'people': ['p']}},
         'senior-tag': {'name': 'Senior', 'members': {'people': ['p', 'q']}},
     }
     source = with_tags(source)
-    conditions = tree(line('tags', 'night-tag', 'senior-tag', op='all'))
+    conditions = tree(line('tags', 'night-tag', 'senior', op='all'))
     resolved = tag_scope(source, {'conditions': conditions})['conditions']
-    assert resolved['conditions'][0]['values'] == ['Night_Capable', 'Senior']
+    assert resolved['conditions'][0]['values'] == ['night-tag', 'senior-tag']
     assert evaluate(resolved, rule_holds(source, 'p', SHIFT, *OCT))
     assert not evaluate(resolved, rule_holds(source, 'q', SHIFT, *OCT))
     assert bucket_keys(resolved, rule_holds(source, 'p', SHIFT, *OCT)) == ((),)
-    assert conditions['conditions'][0]['values'] == ['night-tag', 'senior-tag']
+    assert conditions['conditions'][0]['values'] == ['night-tag', 'senior']
 
 
 @pytest.mark.parametrize('op,expected', [('all', False), ('any', False), ('none', True)])

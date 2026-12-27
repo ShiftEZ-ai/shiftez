@@ -1436,7 +1436,7 @@ def _goal_audience_label(data, policy):
         if field in ('person_id', 'person_ids'):
             return 'Selected people'
         if field == 'tags':
-            return ', '.join(values)
+            return ', '.join(dict.fromkeys((data.get('tags') or {}).get(value, {}).get('name') or value for value in values))
         catalogue = catalogues.get(field)
         if not catalogue:
             return ''

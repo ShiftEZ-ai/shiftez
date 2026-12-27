@@ -35,7 +35,7 @@ import {WAITING,isOn,draftOf,draftView,keepDraft,discardDraft,rememberProposed,r
 import {linesOf,numberText,noLimitWords,namer,treeText,numbersText,daysText,validText,newLine,changeList,settingsOf} from './rule_words.js';
 import {lastIncludedDate} from './date_picker.js';
 import {ruleNotice,writeAddress} from './routes.js';
-import {ruleProblemMark,ruleProblemWords,runsOut} from './rule_notices.js';
+import {ruleProblemMark,ruleProblemWords,runsOut,unknownTag} from './rule_notices.js';
 
 type Mode=NonNullable<RulesViewSettings['mode']>;
 /** `order`: the columns after Rule / who, as moved (Move left / right). `filters` + `conditions`: the shared Filter's
@@ -169,11 +169,13 @@ export function isActionableIssue(x:Issue,byId:ReadonlyMap<string,Entry>,day:str
   }
   return true;
 }
-/** Filter catalogue attention items down to actionable unacknowledged items usable from the Rules list. */
-export function actionableIssues(data:Pick<Catalogue,'entries'|'attention'|'day'>,opts:{includeAcknowledged?:boolean;applied?:ReadonlySet<string>;effective?:(l:RuleLine)=>string}={}):Issue[]{
+/** Filter catalogue attention items down to actionable unacknowledged items usable from the Rules list. That a line reaches
+ *  nobody is not said again of one that names a missing tag: its notice says why, and cannot be acknowledged. */
+export function actionableIssues(data:Pick<Catalogue,'entries'|'attention'|'day'|'rule_notices'>,opts:{includeAcknowledged?:boolean;applied?:ReadonlySet<string>;effective?:(l:RuleLine)=>string}={}):Issue[]{
   const byId=new Map(data.entries.map(e=>[e.id,e]));
   const eff=opts.effective??((l:RuleLine)=>effectiveOf(l,data.day));
-  return (data.attention||[]).filter(x=>(opts.includeAcknowledged||!x.acknowledged)&&(!opts.applied||!opts.applied.has(x.id))&&isActionableIssue(x,byId,data.day,eff));
+  const told=(x:Issue)=>x.kind==='nobody'&&(data.rule_notices||[]).some(n=>unknownTag(n)&&n.rule_id===x.rule_id&&x.line_ids.includes(n.line_id||''));
+  return (data.attention||[]).filter(x=>!told(x)&&(opts.includeAcknowledged||!x.acknowledged)&&(!opts.applied||!opts.applied.has(x.id))&&isActionableIssue(x,byId,data.day,eff));
 }
 /** Unique lines across actionable attention issues (an issue with no line ids counts as one). */
 export const attentionLineCount=(list:readonly Issue[]):number=>new Set(list.flatMap(x=>x.line_ids||[])).size+list.filter(x=>!(x.line_ids||[]).length).length;

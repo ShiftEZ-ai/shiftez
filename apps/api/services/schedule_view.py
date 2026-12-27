@@ -531,6 +531,9 @@ def _filter_shifts(shifts, filtering, collection_filter):
             if field in {'start', 'end', 'date'}:
                 instant = aware(row['start' if field == 'date' else field])
                 return instant.astimezone(ZoneInfo(filtering['zone'])).date().toordinal() if field == 'date' else instant.timestamp()
+            if field == 'tags':  # the order of the names, not of the ids that are compared
+                names = {ident: tag['name'].lower() for ident, tag in (filtering['data'].get('tags') or {}).items()}
+                return json.dumps(sorted({names.get(v, v) for v in _schedule_holds(row, filtering['data'])(field)}))
             raw = (sorted(_schedule_holds(row, filtering['data'])(field)) if field in {'category_ids', 'programme_ids', 'tags', 'weekday', 'consultation_mode'} else
                    row.get('publication_id') or row.get('workspace_id') if field == 'source' else
                    row.get('workspace_id') if field == 'rota_ids' else

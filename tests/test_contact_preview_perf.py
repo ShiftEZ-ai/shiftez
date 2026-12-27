@@ -195,14 +195,10 @@ def test_contact_edit_with_tag_drift_still_runs_full_impact(dbh, drift):
     assert len(result['impacts']) == 1 and 'Scheduling inputs are unchanged' not in result['message']
     impact = result['impacts'][0]
     assert impact['saved_draft_validation'] is not None
-    if drift == 'create_tag':
-        # The legacy name already restricts this person. Creating its missing tag must still take the full path,
-        # even though the evaluator confirms the same restriction before and after the reconciliation.
-        assert not impact['introduced'] and not impact['resolved']
-        assert any(f['code'] == 'RESTRICTION' for f in impact['saved_draft_validation']['findings'])
-    else:
-        findings = impact['resolved'] if drift == 'remove_membership' else impact['introduced']
-        assert any(f['code'] == 'RESTRICTION' for f in findings), impact
+    # In 'create_tag' only the person holds the name. The app never leaves that (written here by hand): the rule reaches
+    # nobody by it until the edit makes the tag, so the full impact has to say what saving brings.
+    findings = impact['resolved'] if drift == 'remove_membership' else impact['introduced']
+    assert any(f['code'] == 'RESTRICTION' for f in findings), impact
     assert person(h) == row and state(h) == before and h.snapshot(workspace) == snapshot
 
 

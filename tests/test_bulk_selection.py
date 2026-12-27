@@ -15,6 +15,7 @@ from apps.api.services import bulk_selection as bulk
 from apps.api.services.staff_import import match_people, plan
 from packages.contracts import schemas as s
 from .governance_support import add_department_people
+from .tag_support import hold_tags
 
 
 def actor(db, h, role="coordinator"):
@@ -250,7 +251,7 @@ def test_rule_lines_from_people_match_tag_groups_through_the_shared_evaluator(h)
 def test_session_conditions_bind_and_groups_to_one_assigned_person(h):
     first, second = h.seed["people"][:2]
     with transaction(h.app.state.engine, write=True) as db:
-        db.get(m.Person, second).tags = ["Synthetic selected"]
+        hold_tags(db, h.seed["department_id"], second, "Synthetic selected")
     h.shift(h.workspace(), people=[first, second])
     selection = {"collection": "sessions", "where": {"conditions": {"conditions": [line("tags", "Synthetic selected")]}}}
     assert resolve(h, selection)["count"] == 1

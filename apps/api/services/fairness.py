@@ -449,7 +449,7 @@ def precise_history(policy, windows):
 
     scope = policy['definition']['scope']
     return (bool(policy.get('_balance_sources'))
-            or bool(scope.get('conditions') or any(scope.get(field) for field in PERSON_SCOPE_KEYS - {'person_id', 'person_ids', 'tags'})
+            or bool(scope.get('conditions') or any(scope.get(field) for field in PERSON_SCOPE_KEYS - {'person_id', 'person_ids', 'tags', '_tag_ids'})
                  or any(scope.get(field) or scope.get(field[:-1]) for field in SESSION_FIELDS))
             or not every_day_all_day(scope)
             or bool(policy.get('ends_on')) or policy['definition']['rule']['metric'] in {'pair_exposure', 'supervision'}
@@ -1470,7 +1470,7 @@ def groups(data, rows, field, first, last, per_group=None):
     listed = {r['person_id']: r for r in rows}
     work = field in SESSION_GROUPS
     if field == 'tags':
-        keys = {t: t for pid in listed for t in data['people'].get(pid, {}).get('tags') or []}
+        keys = {t['name']: t['name'] for t in data['tags'].values() if not listed.keys().isdisjoint(t['members'].get('people', []))}
     else:
         keys = {k: v.get('name', k) for k, v in data[SESSION_GROUPS[field][0] if work else GROUPS[field]].items()}
     result, placed = [], set()

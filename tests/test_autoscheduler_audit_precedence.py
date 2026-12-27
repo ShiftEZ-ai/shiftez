@@ -64,6 +64,7 @@ def two_duties(h, *, assigned=False):
     data = h.snapshot(w)
     data["people"] = {person: data["people"][person]}
     data["people"][person]["tags"] = ["audit_group"]
+    data["tags"] = {str(uuid.uuid4()): {"name": "audit_group", "members": {"people": [person]}}}
     data["generation_options"] = {"mode": "fill_gaps", "shortlist_width": 0}
     return data, person
 

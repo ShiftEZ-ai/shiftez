@@ -8,6 +8,7 @@ from apps.api.db import transaction
 from packages.contracts import schemas as s
 from .test_bulk_linked_people import people_and_accounts, post
 from .test_bulk_rule_line_people import authored
+from .tag_support import hold_tags
 
 
 def subjects(h, collection):
@@ -21,7 +22,7 @@ def subjects(h, collection):
         for index, pid in enumerate(people):
             person = db.get(m.Person, pid)
             person.staff_number = f"ALIAS-{index}"
-            person.tags = [f"alias witness {index}"]
+            hold_tags(db, h.seed["department_id"], pid, f"alias witness {index}")
     expected = {
         "person.display_name": ("Synthetic Alex", "Synthetic Blair"),
         "person.staff_number": ("ALIAS-0", "ALIAS-1"),

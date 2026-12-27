@@ -49,9 +49,20 @@ def matches(audience, roles, person_id, holds, tags=None):
         return False
     if person_id in (audience.get("person_ids") or []):
         return True
-    asked = [(key, set(audience.get(key) or [])) for key, _, _ in GROUPS] + [("tags", {t.lower() for t in audience.get("tags") or []})]
+    asked = [(key, set(audience.get(key) or [])) for key, _, _ in GROUPS] + [
+        ("tags", {t.lower() for t in conditions.compared_tags(tags or {}, audience.get("tags") or [])})]
     asked = [(key, values) for key, values in asked if values]
     return bool(asked) and all(values & holds.get(key, set()) for key, values in asked)
+
+
+def in_department(audience, roles, person_id, holds):
+    """Whether somebody of the organisation can be meant by a department's audience at all: they hold a role,
+    a group or a tag in it, or it names them. A condition such as "tag is none of" is met by anybody."""
+    def names(tree):
+        return any(names(c) if "conditions" in c else c["field"] == "person_ids" and c.get("op", "any") not in {"none", "is_not"}
+                   and person_id in (conditions.absolute_values(c) or []) for c in (tree or {}).get("conditions") or [])
+    return bool(roles or any(holds.get(key) for key in (*(group[0] for group in GROUPS), "tags")) or person_id in (audience.get("person_ids") or [])
+                or names(audience.get("where")))
 
 
 def _calendar(organisation, day):
@@ -59,8 +70,8 @@ def _calendar(organisation, day):
         timezone=organisation['timezone'], week_start=organisation['week_start'], today=day, duty_day=day, context='audience')}
 
 
-def profile_context(db, department_id, organisation_id, person_ids):
-    """Load person facts once for a window of audience dates, in one query per group."""
+def profile_context(db, department_id, organisation_id, person_ids, *, tags=None):
+    """Load person facts once for a window of audience dates, in one query per group. `tags`: the department's, when already read."""
 
     organisation = db.get(m.Organisation, organisation_id)
     data = {'organisation': {'timezone': organisation.timezone, 'week_start': organisation.week_start}}
@@ -74,6 +85,8 @@ def profile_context(db, department_id, organisation_id, person_ids):
             cls.department_id == department_id, cls.person_id.in_(person_ids)))]
     for name, cls in (('categories', m.Category), ('capabilities', m.Capability), ('programmes', m.Programme)):
         data[name] = {r.id: record(r) for r in db.scalars(select(cls).where(cls.department_id == department_id))}
+    data['tags'] = tag_data(db, [department_id]) if tags is None else tags
+    data = conditions.with_tags(data)
     data['_person_rows'] = index_person_rows(data)
     return data
 
@@ -123,8 +136,8 @@ def recipient_facts(db, department_id, *, identity_ids=None):
     identities = list(db.scalars(select(m.Identity).where(
         m.Identity.id.in_({b.identity_id for b in bindings}), m.Identity.disabled.is_(False))))
     people = {i.person_id for i in identities if i.person_id}
-    context = profile_context(db, department_id, department.organisation_id, people)
-    return bindings, identities, context, tag_data(db, [department_id])
+    tags = tag_data(db, [department_id])
+    return bindings, identities, profile_context(db, department_id, department.organisation_id, people, tags=tags), tags
 
 
 def recipient_context(db, department_id, day, *, facts=None, identity_ids=None):
@@ -157,10 +170,11 @@ def viewer(db, actor, day, *, context=None, tags=None, bindings=None):
     """Everything needed to test many audiences against one person, loaded once."""
     organisation_id = getattr(actor, 'organisation_id', None) or db.get(m.Department, actor.department_id).organisation_id
     people = {actor.person_id} if actor.person_id else set()
-    context = context if context is not None else profile_context(db, actor.department_id, organisation_id, people)
+    tags = tag_data(db, [actor.department_id]) if tags is None else tags
+    context = context if context is not None else profile_context(db, actor.department_id, organisation_id, people, tags=tags)
     holds = profiles(db, actor.department_id, organisation_id, people, day, context=context)
     return (held_roles(db, actor.identity_id, actor.department_id, day=day, bindings=bindings), actor.person_id,
-        (holds.get(actor.person_id) or _calendar(context['organisation'], day)), tag_data(db, [actor.department_id]) if tags is None else tags)
+        (holds.get(actor.person_id) or _calendar(context['organisation'], day)), tags)
 
 
 

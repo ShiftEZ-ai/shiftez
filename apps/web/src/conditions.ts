@@ -447,7 +447,7 @@ export function conditionBuilder(fields:ConditionField[],given?:Conditions|null,
       if(NO_VALUE.has(now)||NO_VALUE.has(was)||typed||!values)drawValue();else paintTail();});
     drawValue();
     // Narrow: [field] [part] [operator] stay together, then the value wraps below as one, never apart.
-    const node=el('div',{class:'cond-line'+(typed?' is-typed':'')},field.wrap,...(part?[part.wrap]:[]),op.wrap,slot,more);
+    const node=el('div',{class:'cond-line'+(typed?' is-typed':''),'data-field':c.field},field.wrap,...(part?[part.wrap]:[]),op.wrap,slot,more);
     nodes.set(c,node);
     return node;
   }

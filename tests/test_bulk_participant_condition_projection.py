@@ -8,6 +8,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from .test_bulk_linked_people import people_and_accounts, post
 from .test_staff_swaps import fixed_clock, source_pair  # noqa: F401
+from .tag_support import hold_tags
 
 
 @pytest.mark.parametrize("collection", ["sessions", "recurring_series"])
@@ -105,7 +106,7 @@ def test_participant_groups_bind_positive_fields_to_one_person_and_exclude_all_f
         proposal = propose(h, "duties_per_week", [authored])["record"]
         row = {"id": authored["id"], "policy_id": proposal["id"]}
     with transaction(h.app.state.engine, write=True) as db:
-        db.get(m.Person, second).tags = ["Synthetic witness"]
+        hold_tags(db, h.seed["department_id"], second, "Synthetic witness")
     filters = {"id": [row["id"]]}
     if collection == "policy_lines":
         filters["policy_id"] = [row["policy_id"]]

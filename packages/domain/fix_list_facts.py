@@ -51,8 +51,8 @@ def who_words(data, tree):
     field = tree.get('field')
     collection = next((f['kind'] for f in CONDITION_FIELD_DEFINITIONS if f['key'] == field and not f['session']), None)
     if field == 'tags':
-        # Tag conditions store names, unlike the ID-valued catalogue operands.
-        return values[0], plural(values[0], 2)
+        name = ((data.get('tags') or {}).get(values[0]) or {}).get('name') or values[0]  # an older line holds the name itself
+        return name, plural(name, 2)
     if not collection:
         return None
     rows = data.get(collection) or {}

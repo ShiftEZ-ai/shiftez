@@ -11,6 +11,7 @@ from datetime import date, datetime, timedelta
 import json
 import math
 import re
+from collections import defaultdict
 from functools import lru_cache
 from itertools import combinations, product
 from urllib.parse import quote, unquote
@@ -360,7 +361,7 @@ SESSION_FIELDS = SESSION_SCOPE_FIELDS
 SESSION_SETUP_FIELDS = frozenset({'service_ids', 'location_ids', 'assignment_type_ids'})
 # Legacy flat scope fields that name people; everything else in a scope describes sessions or times.
 PERSON_SCOPE_KEYS = frozenset({'person_id', 'person_ids', 'category_id', 'category_ids', 'programme_id',
-                               'rotation_type_id', 'tags', 'capability_ids'})
+                               'rotation_type_id', 'tags', '_tag_ids', 'capability_ids'})
 # Internal person line (never saved): the active rules, by id, that replace this rule for the person at that moment.
 OVERRIDDEN = 'overridden_by'
 # Internal person line (never saved): the rule templates, by id, where the person has their own line at that moment.
@@ -485,31 +486,24 @@ def published_places(data, places):
 
 def with_tags(data, *, explain=False):
     """Tags read as their members at this moment (data['tags']: {id: {name, members: {kind: [ids]}}}), in place: each
-    person holds the names of their tags as `tags`, and every tag a rule names (in a line, a flat list or one of the
-    rule's lines) also names its members, so every reader of a scope (this evaluator, the reach map, the solver's quick
-    checks) sees plain records. A place's members match everything inside them, as places do. Idempotent."""
+    person holds the ids of their tags as `tag_ids` (`tags` keeps the names, to show), and every tag a rule names (in a
+    line, a flat list or one of the rule's lines) also names its members, so every reader of a scope (this evaluator, the
+    reach map, the solver's quick checks) sees plain records. Tags of two departments may share a name: a rule that holds a
+    name means the tag of its own department; a name without a tag is met by nobody (but see
+    with_tag_names). A place's members match everything inside them, as places do. Idempotent."""
     from .rule_lines import bound_policies, read_quality_for, unreadable_history
     if 'policies' in data and not data.get('_catalogue_v2_materialized') and (data.get('source_bindings') or data.get('scheduling_facts')):
         data['policies'] = bound_policies(data.get('policies') or [], data, read_quality=read_quality_for(data))
         data['_catalogue_v2_materialized'] = True
     tags = data.get('tags') or {}
     live = data.get('_current_safety_scope_inputs') or {}
+    if 'tags' in data and data.get('people'):
+        data['people'] = _with_tag_ids(data['people'], tags)
     if not tags and not live.get('tags'):
         return data
     if '_safety_person_tags' in live:
         tagged = with_tags({'tags': live.get('tags'), 'people': live['_safety_person_tags']})
         data['_current_safety_scope_inputs'] = {**live, '_safety_person_tags': tagged['people']}
-    # Callers can share the person maps with a frozen snapshot, including the live safety overlay.
-    people = data.get('people', {})
-    for t in tags.values():
-        for pid in t['members'].get('people', []):
-            person = people.get(pid)
-            if person is not None and t['name'].lower() not in {h.lower() for h in person.get('tags') or []}:
-                if people is data['people']:
-                    people = dict(people)
-                people[pid] = {**person, 'tags': (person.get('tags') or []) + [t['name']]}
-    if 'people' in data:
-        data['people'] = people
 
     def policy(p):
         # Binding has consumed replacement links and source defaults. Preview readers still need proposals.
@@ -524,92 +518,145 @@ def with_tags(data, *, explain=False):
         return tagged(p, live if p.get('_current_safety_scope') and 'tags' in live else data)
 
     def tagged(p, binding):
-        tags = binding.get('tags') or {}
+        tags, owner = binding.get('tags') or {}, p.get('department_id')
         d = p['definition']
         if (d.get('rule') or {}).get('kind') == 'catalogue':  # a catalogue rule names tags on its lines' who and where
             return {**p, 'definition': {**d, 'rule': {**d['rule'],
-                'settings': {kind: _tagged_rule(binding, values, kind) for kind, values in (d['rule'].get('settings') or {}).items()},
-                'lines': [_tagged_line(binding, line, explain=explain) for line in d['rule'].get('lines') or []]}}}
+                'settings': {kind: _tagged_rule(binding, values, kind, owner) for kind, values in (d['rule'].get('settings') or {}).items()},
+                'lines': [_tagged_line(binding, line, owner, explain=explain) for line in d['rule'].get('lines') or []]}}}
         rows = [{k: _named(tags, k, v) if k in TAG_FIELDS and isinstance(v, list) else v for k, v in r.items()}
                 for r in d.get('per_person') or []]
-        scope = tag_scope(binding, d['scope'])
+        scope = tag_scope(binding, d['scope'], owner)
         return {**p, **({'_authored_scope': d['scope']} if explain and scope != d['scope'] else {}),
-                **({'_v2_source_lines': {n: _tagged_line(binding, line, explain=explain)
+                **({'_v2_source_lines': {n: _tagged_line(binding, line, owner, explain=explain)
                                         for n, line in p['_v2_source_lines'].items()}}
                       if '_v2_source_lines' in p else {}),
-                **({'_v2_base_variants': [{**variant, 'line': _tagged_line(binding, variant['line'], explain=explain)}
+                **({'_v2_base_variants': [{**variant, 'line': _tagged_line(binding, variant['line'], owner, explain=explain)}
                                          for variant in p['_v2_base_variants']]}
                    if '_v2_base_variants' in p else {}),
-                'definition': {**d, **({'rule': _tagged_rule(binding, d['rule'])} if 'rule' in d else {}), 'scope': scope,
+                'definition': {**d, **({'rule': _tagged_rule(binding, d['rule'], owner=owner)} if 'rule' in d else {}), 'scope': scope,
                                **({'per_person': rows} if 'per_person' in d else {})}}
     data['policies'] = [policy(p) for p in data.get('policies') or [] if not unreadable_history(p)]
     return data
 
 
-def _tagged_line(data, line, *, explain=False):
+def _with_tag_ids(people, tags):
+    """The people with the ids of the tags they are a member of (`tag_ids`). `people.tags` holds names
+    alone, so it cannot say which tag is meant: it is only shown, with the names of these tags added. Rows are
+    copied: callers share them with frozen snapshots."""
+    held = defaultdict(list)
+    for ident, tag in tags.items():
+        for pid in tag['members'].get('people', []):
+            held[pid].append(ident)
+    changed = {}
+    for pid, person in people.items():
+        ids, names = held.get(pid, []), list(person.get('tags') or [])
+        if person.get('tag_ids', None if names else []) == ids:
+            continue
+        for ident in ids:
+            if tags[ident]['name'].lower() not in {name.lower() for name in names}:
+                names.append(tags[ident]['name'])
+        changed[pid] = {**person, 'tags': names, 'tag_ids': ids}
+    return {**people, **changed} if changed else people
+
+
+def with_tag_names(data):
+    """A rota from before tags had records, in place. A name that is no tag today is then compared with the names that
+    people hold, as it was when the rota was made: such a rule goes on holding for them, also by today's lists."""
+    def named(people):
+        return {pid: {**person, 'tag_names': list(person.get('tags') or [])} for pid, person in people.items()}
+    data['people'] = named(data['people'])
+    live = data.get('_current_safety_scope_inputs') or {}
+    if '_safety_person_tags' in live:
+        data['_current_safety_scope_inputs'] = {**live, '_safety_person_tags': named(live['_safety_person_tags'])}
+
+
+def person_tag_names(data, person_id):
+    """The names of the tags a person holds, after with_tags: of this department where the data holds only its tags."""
+    person, tags = (data.get('people') or {}).get(person_id) or {}, data.get('tags') or {}
+    return [tags[ident]['name'] for ident in person['tag_ids'] if ident in tags] if 'tag_ids' in person else list(person.get('tags') or [])
+
+
+def _tagged_line(data, line, owner=None, *, explain=False):
     """A catalogue line with the tags its who and where name read as their members. A who naming people by a tag is a
     group (`_who_group`), not a person: a person's own line is more specific than it."""
     tags = data.get('tags') or {}
     out = dict(line)
     for side in ('who', 'where'):
         if line.get(side):
-            out[side] = tag_scope(data, {'conditions': line[side]})['conditions']
+            out[side] = tag_scope(data, {'conditions': line[side]}, owner)['conditions']
     if explain:
         # Tag members are evaluation inputs. Keep the authored selectors for prose.
         authored = {side: line[side] for side in ('who', 'where') if line.get(side) != out.get(side)}
         if authored:
             out['_authored_selectors'] = authored
     if line.get('settings'):
-        out['settings'] = {kind: _tagged_rule(data, values, kind) for kind, values in line['settings'].items()}
+        out['settings'] = {kind: _tagged_rule(data, values, kind, owner) for kind, values in line['settings'].items()}
     if line.get('source_default'):
-        out['source_default'] = _tagged_line(data, line['source_default'], explain=explain)
+        out['source_default'] = _tagged_line(data, line['source_default'], owner, explain=explain)
     if any(v in tags for values in necessary_person_values(line.get('who')) for v in values):
         out['_who_group'] = True
     return out
 
 
-def _tagged_rule(data, rule, kind=None):
+def _tagged_rule(data, rule, kind=None, owner=None):
     """Embedded selectors use the same tag expansion as the rule's scope."""
     out = dict(rule)
     for key, many in PRIMITIVE_CONDITION_FIELDS.get(kind or rule.get('kind'), {}).items():
         if rule.get(key):
             trees = rule[key] if many else [rule[key]]
-            resolved = [tag_scope(data, {'conditions': tree})['conditions'] for tree in trees]
+            resolved = [tag_scope(data, {'conditions': tree}, owner)['conditions'] for tree in trees]
             out[key] = resolved if many else resolved[0]
     return out
 
 
-def tag_scope(data, scope):
-    """A scope with the tags it names read as their members (see with_tags)."""
+def tag_scope(data, scope, owner=None):
+    """A scope with the tags it names read as their members (see with_tags). `owner`: the department whose tags a name
+    means; the rota's own when nothing else is said."""
     tags = data.get('tags') or {}
     if not tags:
         return scope
+    owner = owner or (data.get('workspace') or {}).get('department_id')
 
     def tree(t):
         def line(c):
             operand = c.get('value')
             values = absolute_values(c)
             if operand is None:
-                return {**c, 'values': _named(tags, c['field'], values or [], replace=has_each(c) or c.get('op') == 'all')}
+                return {**c, 'values': _named(tags, c['field'], values or [], replace=has_each(c) or c.get('op') == 'all', owner=owner)}
             if values is not None and c['field'] in TAG_FIELDS | {'tags': ''}:
                 return {**c, 'value': {'kind': 'absolute', 'value': _named(tags, c['field'], values,
-                                                                        replace=c.get('op') == 'all')}}
+                                                                        replace=c.get('op') == 'all', owner=owner)}}
             return c
         return {**t, 'conditions': [tree(c) if 'conditions' in c else line(c) for c in t['conditions']]}
-    out = {k: _named(tags, k, v) if (k in TAG_FIELDS or k == 'tags') and isinstance(v, list) else v for k, v in scope.items()}
+    out = {k: _named(tags, k, v) if k in TAG_FIELDS and isinstance(v, list) else v for k, v in scope.items()}
+    if scope.get('tags'):  # the older flat list keeps its names; what is compared stands beside it (flat_tags)
+        out['_tag_ids'] = _named(tags, 'tags', scope['tags'], owner=owner)
     if scope.get('conditions'):
         out['conditions'] = tree(scope['conditions'])
     return out
 
 
-def _named(tags, field, values, replace=False):
-    """Values plus, for each tag among them, its name (a tags line) or its members of the line's kind."""
+def tag_ids_named(tags, name, owner=None):
+    """The ids of the tags with this name, whatever its case: of one department where the owners are known."""
+    return [ident for ident, tag in tags.items() if tag['name'].lower() == str(name).lower()
+            and (owner is None or tag.get('department_id') in (None, owner))]
+
+
+def compared_tags(tags, values, owner=None):
+    """The ids of these tags, each named or given by its id. A name without a tag stays, and is met by nobody."""
+    return list(dict.fromkeys(m for v in values for m in ([v] if v in tags else tag_ids_named(tags, v, owner) or [v])))
+
+
+def _named(tags, field, values, replace=False, owner=None):
+    """Values plus, for each tag among them, its members of the line's kind. A tags line holds ids alone, as people do in
+    `tag_ids`."""
+    if field == 'tags':
+        return compared_tags(tags, values, owner)
     if replace:
         return list(dict.fromkeys(m for v in values for m in (
-            [tags[v]['name']] if field == 'tags' and v in tags else
             tags[v]['members'].get(TAG_FIELDS[field], []) if field in TAG_FIELDS and v in tags else [v])))
-    extra = [m for v in values if v in tags
-             for m in ([tags[v]['name']] if field == 'tags' else tags[v]['members'].get(TAG_FIELDS.get(field), []))]
+    extra = [m for v in values if v in tags for m in tags[v]['members'].get(TAG_FIELDS.get(field), [])]
     return list(dict.fromkeys(list(values) + extra)) if extra else values
 
 
@@ -1064,9 +1111,15 @@ def check_definition_count_budget(data, definition):
         check_count_bucket_budget(tag_scope(data, {'conditions': tree})['conditions'], label)
 
 
+def flat_tags(scope):
+    """The older flat list of tags as it is compared: the ids that tag_scope found for its names, or the names."""
+    return (scope.get('_tag_ids') or scope['tags']) if scope.get('tags') else []
+
+
 def scope_tree(scope):
     """A rule's conditions, with the older group fields (tags, skills) read as the same lines. None: no conditions."""
-    lines = [{'field': f, 'op': 'any', 'values': scope[f]} for f in ('tags', 'capability_ids') if scope.get(f)]
+    lines = [{'field': f, 'op': 'any', 'values': values} for f, values in (
+        ('tags', flat_tags(scope)), ('capability_ids', scope.get('capability_ids'))) if values]
     if scope.get('conditions'):
         lines.append(scope['conditions'])
     return {'match': 'all', 'conditions': lines} if lines else None
@@ -1229,7 +1282,8 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHI
                     and scope_matches_throughout(data, o['definition']['scope'], person_id, shift, a, b, rotation_at=rotation_at)}
         if field == 'tags':
             person = data.get('_safety_person_tags', data['people']).get(person_id, {})
-            return {t.lower() for t in person.get('tags') or []}
+            # Data that with_tags has not read holds names only.
+            return {t.lower() for t in [*(person.get('tag_ids', person.get('tags')) or []), *person.get('tag_names', ())]}
         if field == 'category_ids':
             return categories_for(data, person_id, held_a, held_b)
         if field == 'capability_ids':
@@ -2658,7 +2712,7 @@ def _requirements(scope):
         ('person_ids', one('person_ids', 'person_id')), ('category_ids', one('category_ids', 'category_id')),
         ('service_ids', one('service_ids', 'service_id')),
         *((field, one('', single)) for field, single in FLAT_ONE.items()),
-        ('tags', scope.get('tags') or []),
+        ('tags', flat_tags(scope)),
         ('capability_ids', scope.get('capability_ids') or [])) if v]
     tree = scope.get('conditions')
     if tree:

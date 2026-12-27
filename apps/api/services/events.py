@@ -574,7 +574,7 @@ def viewer_occurrence_audiences(db, viewer, starts_on, ends_on):
     labels = audiences.tag_data(db, [viewer.department_id])
     bindings = audiences.role_bindings(db, viewer.department_id, viewer.identity_id)
     people = {viewer.person_id} if viewer.person_id else set()
-    context = audiences.profile_context(db, viewer.department_id, department.organisation_id, people)
+    context = audiences.profile_context(db, viewer.department_id, department.organisation_id, people, tags=labels)
     contexts, result = {}, []
     for row in rows:
         day = aware(row.start).astimezone(ZoneInfo(timezone)).date()
@@ -677,8 +677,9 @@ def protected_facts(db, department_ids, people, lo, hi, zone, *, acquired=None, 
     for row in rows:
         if row.department_id not in contexts:
             department = db.get(m.Department, row.department_id)
-            contexts[row.department_id] = (department.organisation_id, audiences.tag_data(db, [row.department_id]),
-                audiences.profile_context(db, row.department_id, department.organisation_id, people),
+            labels = audiences.tag_data(db, [row.department_id])
+            contexts[row.department_id] = (department.organisation_id, labels,
+                audiences.profile_context(db, row.department_id, department.organisation_id, people, tags=labels),
                 audiences.person_role_context(db, row.department_id, people),
                 ZoneInfo(db.get(m.Organisation, department.organisation_id).timezone))
         organisation_id, tags, context, role_context, timezone = contexts[row.department_id]
@@ -695,8 +696,8 @@ def protected_facts(db, department_ids, people, lo, hi, zone, *, acquired=None, 
             candidates = [pid for pid in candidates if roles.get(pid) or profiles.get(pid, {}).get("category_ids")]
         attendees = []
         for person_id in candidates:
-            if person_id in profiles and audiences.matches(audience, roles.get(person_id, set()),
-                    person_id, profiles[person_id], tags):
+            person = roles.get(person_id, set()), person_id, profiles.get(person_id)
+            if person[2] is not None and audiences.in_department(audience, *person) and audiences.matches(audience, *person, tags):
                 attendees.append(person_id)
         attendees.sort()
         # Keep each condition within the shared person-list bound, without a fact/query per attendee.

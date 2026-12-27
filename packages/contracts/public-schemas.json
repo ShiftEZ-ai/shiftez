@@ -10060,7 +10060,7 @@
       },
       "DutyRelativeDateNotice": {
         "additionalProperties": false,
-        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory\nlimit without a number, one that the app ends, one with nothing but advice, or a damaged one. It never blocks a rota by itself.",
+        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory\nlimit without a number, one that the app ends, one with nothing but advice, one that names a tag the department does not have, or a damaged one. It never blocks a rota by itself.",
         "properties": {
           "rule_id": {
             "title": "Rule Id",
@@ -10170,7 +10170,8 @@
               "ran_out",
               "damaged",
               "unreadable",
-              "advice_only"
+              "advice_only",
+              "unknown_tag"
             ],
             "title": "Effect",
             "type": "string"
@@ -29596,7 +29597,7 @@
     "$defs": {
       "DutyRelativeDateNotice": {
         "additionalProperties": false,
-        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory\nlimit without a number, one that the app ends, one with nothing but advice, or a damaged one. It never blocks a rota by itself.",
+        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory\nlimit without a number, one that the app ends, one with nothing but advice, one that names a tag the department does not have, or a damaged one. It never blocks a rota by itself.",
         "properties": {
           "rule_id": {
             "title": "Rule Id",
@@ -29706,7 +29707,8 @@
               "ran_out",
               "damaged",
               "unreadable",
-              "advice_only"
+              "advice_only",
+              "unknown_tag"
             ],
             "title": "Effect",
             "type": "string"
@@ -95926,7 +95928,7 @@
     "$defs": {
       "DutyRelativeDateNotice": {
         "additionalProperties": false,
-        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory\nlimit without a number, one that the app ends, one with nothing but advice, or a damaged one. It never blocks a rota by itself.",
+        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory\nlimit without a number, one that the app ends, one with nothing but advice, one that names a tag the department does not have, or a damaged one. It never blocks a rota by itself.",
         "properties": {
           "rule_id": {
             "title": "Rule Id",
@@ -96036,7 +96038,8 @@
               "ran_out",
               "damaged",
               "unreadable",
-              "advice_only"
+              "advice_only",
+              "unknown_tag"
             ],
             "title": "Effect",
             "type": "string"
@@ -96986,7 +96989,7 @@
     "$defs": {
       "DutyRelativeDateNotice": {
         "additionalProperties": false,
-        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory\nlimit without a number, one that the app ends, one with nothing but advice, or a damaged one. It never blocks a rota by itself.",
+        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory\nlimit without a number, one that the app ends, one with nothing but advice, one that names a tag the department does not have, or a damaged one. It never blocks a rota by itself.",
         "properties": {
           "rule_id": {
             "title": "Rule Id",
@@ -97096,7 +97099,8 @@
               "ran_out",
               "damaged",
               "unreadable",
-              "advice_only"
+              "advice_only",
+              "unknown_tag"
             ],
             "title": "Effect",
             "type": "string"

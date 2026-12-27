@@ -61,7 +61,7 @@ def two_sessions(h):
     session, dated = data['shifts'][0], {'starts_on': '2020-01-01', 'ends_on': '2027-01-01', 'active': True}
     own = {field: [f'71000000-0000-4000-8000-{n:012d}'] for n, field in enumerate(
         ('capability_ids', 'programme_ids', 'rotation_type_ids', 'cohort_ids', 'date_set_ids'))}
-    own |= {'person_ids': [person], 'usual_assignee_ids': [person], 'tags': ['audit_group'],
+    own |= {'person_ids': [person], 'usual_assignee_ids': [person], 'tags': ['Synthetic crew'],
             'category_ids': [next(r['category_id'] for r in data['memberships'] if r['person_id'] == person)],
             'eligible_service_ids': [next(r['service_id'] for r in data['eligibilities'] if r['person_id'] == person)],
             'service_ids': session['service_ids'], 'location_ids': [session['location_id']],
@@ -69,7 +69,7 @@ def two_sessions(h):
     skill, programme, rotation, cohort, days = (own[f][0] for f in (
         'capability_ids', 'programme_ids', 'rotation_type_ids', 'cohort_ids', 'date_set_ids'))
     department = data['workspace']['department_id']
-    data.update(people={person: {**data['people'][person], 'tags': ['audit_group']}},
+    data.update(people={person: {**data['people'][person], 'tags': ['Synthetic crew']}},
                 capabilities={**data['capabilities'], skill: {'id': skill, 'name': 'Synthetic skill', **dated}},
                 programmes={programme: {'id': programme, 'name': 'Synthetic programme', **dated}},
                 rotation_types={rotation: {'id': rotation, 'name': 'Synthetic rotation', **dated}},

@@ -16,7 +16,7 @@ from sqlalchemy.orm import defer, object_session
 from . import models as m
 from .serialization import (CATALOGUE_CONVERSION_DETAIL_FIELDS, json_array_rows, json_strings, json_value,
                             record, records_many, rows_many, shift_link_rows)
-from packages.domain.conditions import COVER_AUTHORITY_KEYS, COVER_DUTY_AUTHORITY_KEYS, has_session_lines, with_tags
+from packages.domain.conditions import COVER_AUTHORITY_KEYS, COVER_DUTY_AUTHORITY_KEYS, has_session_lines, with_tag_names, with_tags
 from packages.domain.duty_runs import MAX_CONTEXT_PADDING_DAYS, REST, context_padding
 from packages.domain.input_manifest import advice_cache_hint
 from packages.domain.time import aware, local_midnight, overlaps
@@ -1793,10 +1793,10 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
             # A concurrent duty can start before the read window; cover triggers read its start-day facts.
             days = overlap_dates(*coverage_window, org.timezone)
             shared_inputs = _snapshot_inputs(db, org, rotation_period=days)
-    live_inputs = shared_inputs
+    live_inputs, tag_names = shared_inputs, False
     if not current_scheduling:
         from .workspace_baselines import (CAPTURED_GENERATION_STATES, LIVE_VALIDITY_SOURCES,
-                                          _OPENING_KEYS, _current_safety_inputs, follow_uncaptured_inputs,
+                                          _OPENING_KEYS, _current_safety_inputs, follow_uncaptured_inputs, holds_tag_names,
                                           live_safety_inputs, moved_places, prospective_safety_policies, projection as baseline_projection)
         baseline, verified_inputs = draft_inputs or _verified_baseline(db, workspace)
         if baseline is not None:
@@ -1816,6 +1816,7 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
                 live_inputs = _current_safety_inputs(db, workspace, org, live_inputs)
                 follow_uncaptured_inputs(saved_inputs, live_inputs, sources)
                 captured_locations = saved_inputs.get('locations') or {}
+            tag_names = holds_tag_names(verified_inputs, saved_inputs, sources)
             # Drafts keep the captured department inputs even when callers prepared a live shared-input batch.
             # A draft may add a local duty after capture. Keep only the referenced
             # catalogue rows needed to interpret that local content. The captured
@@ -2155,6 +2156,8 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
         bind_checked_lists(result, (own_publication.snapshot.get('fairness_qualification') or {}).get('checked_lists') if own_publication
                            else db.scalar(select(kept_lists).where(m.Publication.workspace_id == workspace.id)),
                            operational=operational, booked=booked, live=live_inputs)
+    if tag_names:
+        with_tag_names(result)
     if explain_rules:
         current_tags = (live_inputs or {}).get('tags') or {}
         # Older captures omit tag ownership. Resolve it without taking the live name.
@@ -2881,7 +2884,8 @@ def _publication_cover(data, department_id, shifts, person_ids, starts_on, ends_
         'format': COVER_EVIDENCE_FORMAT,
         **{key: scoped(data[key], references) for key in COVER_CATALOGUE_KEYS},
         'authority': authority,
-        'people': {pid: {key: data['people'][pid].get(key) for key in ('id', 'active', 'inactive_from', 'tags')}
+        'people': {pid: {key: data['people'][pid].get(key) for key in ('id', 'active', 'inactive_from', 'tags', 'tag_ids', 'tag_names')
+                          if key not in {'tag_ids', 'tag_names'} or key in data['people'][pid]}
                    for pid in person_ids if pid in data['people']},
         'policies': policies,
         'commitments': commitments,

@@ -116,6 +116,12 @@ def takes_limit_away(rule, day, replaced):
                for old in replaced)
 
 
+def binds(rule, line, key):
+    """`_binds` for a rule of the catalogue."""
+    entry = _entry(rule)
+    return entry is not None and _binds(entry, rule, line, key)
+
+
 def _binds(entry, rule, line, key):
     """Whether what a line sets under this key must hold, "No duties" and other rules without an amount included."""
     if not has_value(line, key) or key not in entry['numbers']:

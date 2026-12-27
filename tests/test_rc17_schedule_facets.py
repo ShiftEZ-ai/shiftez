@@ -12,6 +12,7 @@ from packages.domain import conditions
 from packages.domain.validation import index_person_rows
 from .governance_support import identity
 from .test_requests_search import both  # noqa: F401
+from .tag_support import hold_tags
 
 
 def line(field, *values, op='any'):
@@ -85,8 +86,8 @@ def fixture(h):
                        starts_on=date(2026, 10, 5), ends_on=date(2026, 11, 1)),
                     m.ProgrammeMembership(department_id=h.seed['department_id'], person_id=q, programme_id=hidden.id,
                        starts_on=date(2020, 1, 1), ends_on=date(2030, 1, 1))])
-        db.get(m.Person, p).tags = ['own-team']
-        db.get(m.Person, q).tags = ['private-peer-tag']
+        hold_tags(db, h.seed['department_id'], p, 'own-team')
+        hold_tags(db, h.seed['department_id'], q, 'private-peer-tag')
         db.get(m.Service, h.seed['services'][0]).mode = 'physical'
         db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
         return p, q, publication, rank.id, programme.id, hidden.id

@@ -1,6 +1,6 @@
 """A rule can aim at a group of people (a tag, or a capability) instead of naming each person."""
-from apps.api import models as m
 from apps.api.db import transaction
+from .tag_support import hold_tags
 
 
 def rota_with_short_rest(h, people):
@@ -18,8 +18,8 @@ def hits(h, w, rule):
 def test_tag_rule_applies_to_everyone_with_the_tag_and_follows_tag_changes(h):
     a, b, c = h.seed['people'][:3]
     with transaction(h.app.state.engine, write=True) as db:
-        db.get(m.Person, a).tags = ['Resident']
-        db.get(m.Person, c).tags = ['resident', 'Night']
+        hold_tags(db, h.seed['department_id'], a, 'Resident')
+        hold_tags(db, h.seed['department_id'], c, 'resident', 'Night')
     rest = h.policy({'kind': 'min_rest', 'hours': 12}, scope={'tags': ['Resident']})
     w = rota_with_short_rest(h, (a, b, c))
     assert hits(h, w, rest) == {a, c}

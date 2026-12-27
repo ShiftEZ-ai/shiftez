@@ -20,8 +20,8 @@ def extra_context(db, department_id):
     people = list(db.scalars(select(m.Person).where(m.Person.organisation_id == department.organisation_id,
         m.Person.active.is_(True), ~select(m.Identity.id).where(m.Identity.person_id == m.Person.id).exists())
         .order_by(m.Person.id)))
-    facts = audiences.profile_context(db, department_id, department.organisation_id, {person.id for person in people})
-    return people, facts, tag_data(db, [department_id])
+    tags = tag_data(db, [department_id])
+    return people, audiences.profile_context(db, department_id, department.organisation_id, {person.id for person in people}, tags=tags), tags
 
 
 def extra_people(db, department_id, audience, day, *, context=None):

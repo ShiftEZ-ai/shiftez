@@ -3,7 +3,7 @@ from datetime import date
 import json
 
 from .conditions import (absolute_values, active_rules, change_points, reported_rule_id, safety_scope_inputs,
-                         scope_matches_throughout, scope_segments)
+                         scope_matches_throughout, scope_segments, tag_scope)
 from .staffing_selection import first_tier
 from .time import aware, local_midnight
 from .participation import presence_intervals
@@ -240,8 +240,12 @@ def _requirements(data, shift, a, b):
         from packages.contracts.schemas import TeamLead
         lead = TeamLead.model_validate(lead).model_dump(mode='json')
     if lead and a < min(b, cutover):
+        # A duty keeps its type as it was, so with_tags has not read the tags that "who may lead" names. They are today's in
+        # an open draft, like the people that lead_qualified compares them with.
+        today = safety_scope_inputs(data, {'_current_safety_scope': True})
+        who = tag_scope(today, {'conditions': lead['conditions']}, department_id(data, shift)) if lead.get('conditions') else {}
         result.append({'start': a, 'end': min(b, cutover), 'minimum': lead['minimum'], 'maximum': lead['maximum'],
-                       'continuity': 'continuous', 'legacy': lead,
+                       'continuity': 'continuous', 'legacy': lead, 'legacy_who': {**lead, **who},
                        'origin': {'legacy_type_id': shift['assignment_type_id'],
                                   'legacy_type_revision': shift.get('type_revision', shift['type_snapshot'].get('revision', 1))}})
     for policy in policies:
@@ -369,7 +373,7 @@ def count_conflict_at(blocked, shift_id, requirement, a, b):
 def matches(data, pid, shift, requirement, a, b):
     from .validation import lead_qualified
     if 'legacy' in requirement:
-        return lead_qualified(data, pid, shift, requirement['legacy'], a, b)
+        return lead_qualified(data, pid, shift, requirement['legacy_who'], a, b)
     return scope_matches_throughout(data, requirement['policy']['definition']['scope'], pid, shift, a, b)
 
 

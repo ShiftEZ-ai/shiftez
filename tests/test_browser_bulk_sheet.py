@@ -945,6 +945,7 @@ def test_a_list_shown_as_sheet_keeps_its_grouping_and_shown_columns(browser, liv
         page.keyboard.press('Escape')
         people_view(page, 'Sheet')
         grid = main.get_by_role('grid', name='People sheet')
+        expect(grid.locator('thead th').filter(has_text='In use')).to_be_visible()  # the sheet's code comes when it is first opened
         headers = [t.strip() for t in grid.locator('thead th').all_inner_texts()]
         assert {'In use', 'Title', 'Short code'} <= set(headers), headers
         assert not set(headers) & contact_labels(), headers

@@ -248,19 +248,28 @@ def test_new_department_setup_guide_guides_every_prerequisite_without_dead_ends(
         person_panel.get_by_role('button', name='Authorise eligibility', exact=True).click()
         dialog = page.get_by_role('dialog', name='Authorise clinics', exact=True)
         expect(dialog.locator('.missing-setup')).to_contain_text('no current rank (department membership)')
-        dialog.locator('.missing-setup').get_by_role('button', name='Add rank', exact=True).click()
-
+        # Add rank opens over Authorise clinics, which keeps what was ticked. Cancelled, nothing has changed.
+        dialog.get_by_label('General clinic', exact=True).check()
         rank_dialog = page.get_by_role('dialog', name='Add rank', exact=True)
+        dialog.locator('.missing-setup').get_by_role('button', name='Add rank', exact=True).click()
+        rank_dialog.get_by_role('button', name='Cancel', exact=True).click()
+        expect(rank_dialog).to_have_count(0)
+        expect(dialog.locator('.missing-setup')).to_contain_text('no current rank (department membership)')
+        expect(dialog.get_by_label('General clinic', exact=True)).to_be_checked()
+
+        dialog.locator('.missing-setup').get_by_role('button', name='Add rank', exact=True).click()
         rank_dialog.get_by_label('Rank', exact=True).select_option(label='Consultant')
         rank_dialog.get_by_role('button', name='Add rank', exact=True).click()
         expect(rank_dialog).to_have_count(0)
 
-        # Once the person has a current rank, Authorise clinics shows zero missing-setup helper text and saves cleanly.
-        person_panel.get_by_role('button', name='Authorise eligibility', exact=True).click()
-        dialog = page.get_by_role('dialog', name='Authorise clinics', exact=True)
+        # Once the rank is saved, the same window has no missing-setup text, still has the clinic ticked and saves cleanly.
         expect(dialog.locator('.missing-setup')).to_have_count(0)
-        dialog.get_by_label('General clinic', exact=True).check()
+        expect(dialog.get_by_label('General clinic', exact=True)).to_be_checked()
         dialog.get_by_role('button', name='Authorise clinics', exact=True).click()
         expect(dialog).to_have_count(0)
+        # Opened again, it says nothing is missing either.
+        person_panel.get_by_role('button', name='Authorise eligibility', exact=True).click()
+        expect(dialog.get_by_label('General clinic', exact=True)).to_be_visible()
+        expect(dialog.locator('.missing-setup')).to_have_count(0)
     finally:
         context.close()

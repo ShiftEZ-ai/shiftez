@@ -64,6 +64,7 @@ def test_admin_removes_a_leavers_personal_details(browser, live_server, h):
         bar.get_by_role("button", name="Remove personal details").click()
         dialog = page.get_by_role("dialog")
         expect(dialog).to_contain_text("Rotas, publications and the audit log keep what they recorded")
+        expect(dialog).to_contain_text("the notes and document references on their absence reports")
         dialog.get_by_label("Reason", exact=True).fill("Left the department (test)")
         dialog.get_by_role("button", name="Remove details").click()
         # Destructive bulk changes go through Preview: Apply there is the armed same-button confirm.

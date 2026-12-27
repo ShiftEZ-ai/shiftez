@@ -244,6 +244,7 @@ def test_a_press_left_behind_is_given_up_and_the_way_back_starts_afresh(browser,
         context.close()
 
 
+@pytest.mark.both_looks
 def test_an_approved_rota_that_goes_out_of_date_while_it_is_read_opens_no_dialog(browser, live_server, h):
     """A rule changes after the Fix list was read and before the last read lands: the dialog never opens on the old facts,
     and the page shows what is needed now."""
@@ -387,6 +388,7 @@ def test_a_refused_press_keeps_its_reason_on_the_page_until_the_next_press(brows
         context.close()
 
 
+@pytest.mark.both_looks
 def test_two_tabs_on_two_rotas_each_submit_their_own(browser, live_server, h):
     """Rota A in one tab and rota B in the other: each press opens its own rota's dialog, and none in the other tab."""
     a, b = (h.lifecycle(h.shift(h.workspace(name))['workspace'], 'validate')['workspace'] for name in ('Press rota A', 'Press rota B'))

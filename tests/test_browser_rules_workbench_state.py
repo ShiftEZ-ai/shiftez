@@ -179,7 +179,8 @@ def test_a_line_just_added_is_ticked_with_its_rule(browser, live_server, h):
     try:
         new_line(page, page.get_by_role('button', name='Add a line', exact=True), 'Continuity clinic')
         expect(page.locator('.topbar').get_by_role('button', name='Propose 1 change', exact=True)).to_be_visible()
-        page.get_by_label('Select Days in a row', exact=True).check(force=True)
+        # The answer of the line's check draws the side list once more; without `force` the box is found again in it.
+        page.get_by_label('Select Days in a row', exact=True).check()
         bar = page.locator('.selection-bar')
         expect(bar).to_contain_text('1 rule · 2 lines')
         expect(bar).not_to_contain_text('hidden')

@@ -342,10 +342,10 @@ def _capture_feasibility(db, actor, workspace, value, settings, baseline_events=
     operational = workspace.status == 'published'
     baseline = domain_snapshot(db, workspace, operational=operational, _event_currency=baseline_events)
     from .policies import check_policy
-    from apps.api.workspace_baselines import binds_on_todays_lists
+    from apps.api.workspace_baselines import safety_selector_currencies
     from packages.domain.solver_rules import COMPILER_VERSION
     overrides, fact_overrides, bindings = [], [], []
-    safety_ids = set()
+    definitions = {}
     for change in value.rule_changes:
         policy = scoped(db, m.Policy, change.policy_id, actor)
         expected(policy, change.expected_revision)
@@ -357,8 +357,7 @@ def _capture_feasibility(db, actor, workspace, value, settings, baseline_events=
         s.PolicyInput.model_validate({key: candidate[key] for key in s.PolicyInput.model_fields},
                                      context={"stored_quota": change.definition is None})
         overrides.append(candidate)
-        if binds_on_todays_lists(definition):
-            safety_ids.add(policy.id)
+        definitions[policy.id] = definition
         bindings.append({'policy_id': policy.id, 'revision': policy.revision,
             'source_hash': snapshot_hash(record(policy)), 'checked_hash': snapshot_hash(candidate),
             'temporary_change': change.definition is not None and definition != policy.definition})
@@ -373,8 +372,7 @@ def _capture_feasibility(db, actor, workspace, value, settings, baseline_events=
         checked = check_policy(db, actor, definition, preview=False, stored_quota=True)
         require(checked['compatible'], 'SOLVER_RULE_INCOMPATIBLE', 'Resolve fact settings before checking', 422, checked['issues'])
         fact_overrides.append(candidate)
-        if binds_on_todays_lists(definition):
-            safety_ids.add(fact.id)
+        definitions[fact.id] = definition
         bindings.append({'policy_id': fact.id, 'fact_id': fact.id, 'revision': fact.revision,
             'source_hash': snapshot_hash(record(fact)), 'checked_hash': snapshot_hash(candidate), 'temporary_change': False})
     if value.proposed_rule:
@@ -384,12 +382,10 @@ def _capture_feasibility(db, actor, workspace, value, settings, baseline_events=
         overrides.append({**candidate, 'id': str(uuid4()), 'department_id': actor.department_id,
                           'revision': 1, 'kind': candidate['definition']['rule']['kind'], 'status': 'active'})
         # No persisted policy binding: this receipt cannot authorise activation.
-    if safety_ids:
-        from apps.api.workspace_baselines import safety_selector_currency
-        selector_currency = safety_selector_currency(db, actor)
-        for binding in bindings:
-            if binding['policy_id'] in safety_ids:
-                binding['safety_selector_currency'] = selector_currency
+    tokens = safety_selector_currencies(db, actor, definitions)
+    for binding in bindings:
+        if binding['policy_id'] in tokens:
+            binding['safety_selector_currency'] = tokens[binding['policy_id']]
     proposed = domain_snapshot(db, workspace, operational=operational, policy_overrides=overrides,
                                fact_overrides=fact_overrides, _event_currency=proposed_events)
     from packages.domain.input_manifest import feasibility_token
@@ -941,6 +937,8 @@ def apply_generation(db, actor, command):
     require(not any((a["shift_id"], a["participant"]["person_id"]) in unselected_replacements for a in additions),
             "INCOMPLETE_REPLACEMENT", "Select the matching removal before applying a replacement assignment", 422)
     original_shifts = {r['id']: r for r in before['shifts']}
+    from packages.domain.assignment_override import retained_override_reason
+    from packages.domain.proposal_reconciliation import replaced_bookings
     from packages.domain.recurrence import inactive, series_placement_allowed
     proposed_shifts = {r['id']: r for r in job.input_snapshot['shifts']}
     shift_ids = {r['shift_id'] for r in removals} | {a['shift_id'] for a in additions}
@@ -991,7 +989,9 @@ def apply_generation(db, actor, command):
         fields = parsed.model_dump()
         fields["segments"] = json_value(fields["segments"])
         rows.append({'id': plan['assignment_ids'][index],
-                     'shift_id': shift.id, **fields, **assignment_source(actor, 'auto_schedule', job.id)})
+                     'shift_id': shift.id, **fields, **assignment_source(actor, 'auto_schedule', job.id),
+                     'override_reason': retained_override_reason(
+                         replaced_bookings(original_shifts[shift.id], removed), parsed.person_id, parsed.start, parsed.end)})
     # One reviewed edit per changed session, including additions without a removal.
     plain_shift_ids = [shift.id for shift in shifts.values() if not shift.series_id]
     series_shift_ids = [shift.id for shift in shifts.values() if shift.series_id]
@@ -1219,18 +1219,24 @@ def record_supersessions(db, job):
 
 
 def prepare_supersession_backfill(db, *, workspaces=50, rows=200):
-    """Read a bounded supersession batch without opening the global writer."""
+    """Read a bounded supersession batch of one organisation, which the transaction then names, without opening the
+    global writer."""
     from sqlalchemy import and_, or_
+    from apps.api.db import bind_organisation
 
     if not 1 <= workspaces or not 1 <= rows:
         raise ValueError('supersession backfill limits must be positive')
     J = m.Job
     pending = (J.kind == 'generation', J.supersedes.is_(None))
-    selected = db.execute(select(J.id, J.workspace_id, J.created_at, J.input_fingerprint, J.status)
-                          .where(*pending)
-                          .order_by(J.workspace_id, J.created_at, J.id).limit(rows)).all()
-    if not selected:
+    organisation_id = db.scalar(select(m.Department.organisation_id).join(J, J.department_id == m.Department.id)
+                                .where(*pending).order_by(J.workspace_id, J.created_at, J.id).limit(1))
+    if organisation_id is None:
         return [], False
+    bind_organisation(db, organisation_id)
+    departments = select(m.Department.id).where(m.Department.organisation_id == organisation_id)
+    selected = db.execute(select(J.id, J.workspace_id, J.created_at, J.input_fingerprint, J.status)
+                          .where(*pending, J.department_id.in_(departments))
+                          .order_by(J.workspace_id, J.created_at, J.id).limit(rows)).all()
     rota_ids = []
     for row in selected:
         if row.workspace_id not in rota_ids:

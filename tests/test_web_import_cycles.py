@@ -1,5 +1,8 @@
 """The compiled client gains no static import cycle (scripts/check_web_import_cycles.py, issue 2033)."""
-from scripts.check_web_import_cycles import KNOWN, cycles, findings, graph
+import os
+
+from scripts import check_web_import_cycles
+from scripts.check_web_import_cycles import COMPILED, KNOWN, cycles, findings, graph
 
 
 def modules(folder, sources):
@@ -52,3 +55,21 @@ def test_a_pinned_cycle_that_changes_must_be_repinned(tmp_path):
 
 def test_an_empty_folder_is_a_finding_not_a_pass(tmp_path):
     assert findings(tmp_path) == [f"{tmp_path}: no compiled modules; run the web build first"]
+
+
+def test_modules_older_than_a_source_are_no_pass(tmp_path, monkeypatch, capsys):
+    folder, sources = tmp_path / COMPILED, tmp_path / "apps/web/src"
+    folder.mkdir(parents=True)
+    sources.mkdir(parents=True)
+    modules(folder, {"a": "export const a = 1;\n"})
+    # tsc leaves an unchanged module as it was, so the end of the build counts; CI writes generated.ts again after it.
+    for path, time in ((folder / "a.js", 100), (sources / "a.ts", 200), (folder.parent / "complete.sha256", 300), (sources / "generated.ts", 400)):
+        path.touch()
+        os.utime(path, (time, time))
+    monkeypatch.setattr(check_web_import_cycles, "ROOT", tmp_path)
+    monkeypatch.setattr(check_web_import_cycles.findings, "__defaults__", ((),))
+    monkeypatch.setattr("sys.argv", ["check"])
+    assert check_web_import_cycles.main() == 0
+    os.utime(sources / "a.ts", (500, 500))
+    assert check_web_import_cycles.main() == 1
+    assert "compiled modules older than the sources: build first" in capsys.readouterr().err

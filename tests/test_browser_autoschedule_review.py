@@ -287,6 +287,7 @@ def test_success_ready_to_apply_one_score_apply_and_undo(browser, cp_server, h):
         context.close()
 
 
+@pytest.mark.both_looks
 def test_admin_creates_moves_schedules_and_publishes_rota(browser, cp_server, h):
     duty_type = h.configure('assignment_types', {'name': 'Paired duty', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 2}]}})['record']['id']

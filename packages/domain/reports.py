@@ -124,7 +124,7 @@ def workload(snapshot: dict, person_id=None, start=None, end=None) -> dict:
         lo = start if start is not None else local_midnight(date.fromisoformat(snapshot['workspace']['starts_on']), snapshot['timezone'])
         hi = local_midnight(date.fromisoformat(snapshot.get('effective_until') or snapshot['workspace']['ends_on']), snapshot['timezone'])
         if end is not None:
-            hi = min(hi, end)
+            hi = max(lo, min(hi, end))  # nothing is offered after the rota, in the hours its last duty still runs
         for pid, intervals in snapshot['overtime_offered_intervals'].items():
             if pid not in snapshot.get('people', {}) or (person_id and pid != person_id):
                 continue
@@ -172,6 +172,10 @@ def workload_breakdown(snapshot, person_id=None, grouping='week'):
         raise ValueError('Choose week or month grouping')
     begin = date.fromisoformat(snapshot['workspace']['starts_on'])
     finish = date.fromisoformat(snapshot['workspace']['ends_on'])
+    # A duty belongs to the rota it starts in, with all its hours: the periods run until the last one ends.
+    last = max((aware(p['end']) for shift in snapshot['shifts'] if not inactive(shift) for p in shift['participants']), default=None)
+    while last and local_midnight(finish, snapshot['timezone']) < last:
+        finish += timedelta(days=1)
     result = workload(snapshot, person_id)
     result['rows'] = []
     result['grouping'] = grouping
@@ -242,9 +246,9 @@ def supervision_teams(snapshot, participants, roster=None):
             names.setdefault(q['person_id'], ' '.join(filter(None, (q.get('rank'), named(q)))))
         text = ''
         if names:
-            text = 'Supervisor: ' + named(p) + ' — ' + ', '.join(names.values())
+            text = 'Supervisor: ' + named(p) + ' with ' + ', '.join(names.values())
         elif p.get('supervisor_person_id') and p['supervisor_person_id'] != p['person_id']:
-            text = 'Supervisor: ' + supervisor_label(snapshot, p) + ' — ' + ' '.join(filter(None, (p.get('rank'), named(p))))
+            text = 'Supervisor: ' + supervisor_label(snapshot, p) + ' with ' + ' '.join(filter(None, (p.get('rank'), named(p))))
         if head['missing']:
             text += ' (not on this session)'
         result.append((text, [entry['p'] for entry in group]))

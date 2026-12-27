@@ -62,6 +62,7 @@ def test_a_colleagues_save_elsewhere_keeps_the_form_and_both_changes_are_saved(d
     assert shifts[rota['second']]['participants'] == []
 
 
+@pytest.mark.both_looks
 def test_a_colleagues_save_of_the_same_session_asks_line_by_line(desk, rota):
     """Both changed the one person on it, one the role and one the overtime; the colleague also moved the end. Each keeps what the planner chose."""
     page, form = desk.page, edit_first(desk, rota)
@@ -111,6 +112,7 @@ def test_a_save_that_lands_during_the_forms_own_check_is_not_missed(desk, rota):
     expect(role).to_have_value('supervisor')
 
 
+@pytest.mark.both_looks
 def test_without_any_news_the_server_refuses_the_save_and_nothing_is_overwritten(desk, rota):
     page = desk.page
     form = edit_first(desk, rota)

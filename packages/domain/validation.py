@@ -73,7 +73,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 97: duties worked before a rota was archived go on counting beside it (#4840).
 # 98: in Allocation order an advice never replaces a mandatory place (#4760).
 # 99: on the night the clocks go forward, staffing, rooms and equipment keep their times on the wall (#4663).
-ENGINE_VERSION = "manual-core-99"
+# 103: a rule keeps the rooms and pools of a published rota as they were published (#4843).
+ENGINE_VERSION = "manual-core-103"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}

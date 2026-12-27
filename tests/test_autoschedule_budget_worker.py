@@ -97,6 +97,24 @@ def _worker_pg_pool(postgres_worker_url, postgres_template):
         pool.close()
 
 
+@pytest.fixture(scope='module')
+def _budget_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(
+        tmp_path_factory.mktemp('autoschedule-budget-worker-cp-sat'),
+        template_path,
+        seed,
+        base_setup=_preauth_roles,
+    )
+    pool.harness._app.state.engine.dispose()
+    pool.harness._settings = replace(pool.harness._settings, generation_engine='cp_sat')
+    pool.harness._app = create_app(pool.harness._settings)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
 def _reset_housekeeping_throttles(engine):
     for cache in (worker._pruned, worker._feedback_pruned, worker._bulk_staged_pruned, worker._generation_pruned):
         cache.pop(engine, None)

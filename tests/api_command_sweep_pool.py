@@ -7,6 +7,7 @@ import pytest
 
 from .api_command_world import CommandWorld, build_world, postgres_worlds
 from .api_refusal_sweep import headers
+from .command_freshness import forget_process_caches, standing_template
 from .unit_seed import SqliteScenarioPool
 
 
@@ -20,14 +21,14 @@ def _sqlite_pool(tmp_path_factory, database_template, label):
     pool = SqliteScenarioPool(tmp_path_factory.mktemp(label), template_path, seed, base_setup=setup)
     # build_world signs actors in through short-lived clients and returns their cookies. Attach those
     # cookies to the pooled harness so every case starts with the same pre-authenticated actors.
-    pool.base_cookies = copy.deepcopy(cookies)
+    pool.command_cookies = copy.deepcopy(cookies)
     return pool
 
 
 @contextmanager
 def _pooled_world(pool):
     harness = pool.prepare_test()
-    world = CommandWorld(harness, harness, {})
+    world = CommandWorld(harness, harness, getattr(pool, "command_cookies", {}))
     try:
         yield world
     finally:
@@ -80,11 +81,18 @@ def command_prepared(command_worlds, monkeypatch, tmp_path):
 @pytest.fixture(scope="module", params=["sqlite"])
 def route_worlds(request, tmp_path_factory):
     """A pooled SQLite world for route freshness cases."""
-    pool = _sqlite_pool(tmp_path_factory, request.getfixturevalue("database_template"), "route-freshness")
-    try:
-        yield lambda: _pooled_world(pool)
-    finally:
-        pool.close()
+    source = request.getfixturevalue("database_template")
+    with standing_template("sqlite", tmp_path_factory.mktemp("route-standing"), source, None) as standing:
+        pool = _sqlite_pool(tmp_path_factory, standing, "route-freshness")
+        try:
+            @contextmanager
+            def world():
+                with _pooled_world(pool) as current:
+                    forget_process_caches(current.setup._app)
+                    yield current
+            yield world
+        finally:
+            pool.close()
 
 
 @pytest.fixture

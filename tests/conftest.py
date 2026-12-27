@@ -76,6 +76,20 @@ LISTED_PASSWORD = "synthetic straße password 45!"
 ROLES = ("admin", "coordinator", "approver", "credentialer", "staff", "operator", "auditor")
 
 
+@pytest.fixture(scope="module")
+def _reusable_live_server(tmp_path_factory):
+    """Share the browser listener fixture with modules that import ``live_server``.
+
+    ``live_server`` is defined in ``test_browser.py`` and imported by most browser modules. Pytest registers that
+    imported fixture in each consumer module, while dependencies are resolved from the consumer's fixture namespace.
+    Keeping the reusable listener here makes its dependency available for every consumer without requiring each test
+    module to import a private helper fixture.
+    """
+    from tests.test_browser import _reusable_live_server_impl
+
+    yield from _reusable_live_server_impl(tmp_path_factory)
+
+
 @pytest.fixture
 def overtime_line_limit_writes(monkeypatch):
     """The writer-activation stage: per-line overtime limits and converted pins may be written.
@@ -976,6 +990,8 @@ def _reset_postgres_planner_stats(engine, *, reset_cumulative=True):
 def _reset_postgres_database(url, seed):
     """Empty a migrated fixture, reset every identity sequence, reseed its synthetic baseline, and reset planner stats."""
     from sqlalchemy import text
+    if make_engine is None or transaction is None:
+        _load_integration_dependencies()
     engine = make_engine(url)
     try:
         with engine.begin() as db:
@@ -1018,6 +1034,8 @@ class _PostgresFastDatabase:
         engine = None
         try:
             try:
+                if make_engine is None:
+                    _load_integration_dependencies()
                 if self._first:
                     self._first = False
                     engine = make_engine(self.url)

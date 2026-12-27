@@ -28,6 +28,10 @@ from packages.contracts.schemas import BILLING_ROLE, INSTALLATION_ADMIN_ROLE
 # Integration dependencies are loaded only when a database/API fixture is actually used. This keeps collection and
 # pure unit tests independent of FastAPI, SQLAlchemy, Argon2, the migration CLI and browser seed helpers.
 _INTEGRATION_LOADED = False
+# Keep the lazily loaded hooks addressable for isolated unit tests that replace them with fakes.  The real
+# implementations are assigned by `_load_integration_dependencies()` before any integration fixture uses them.
+make_engine = transaction = m = migrate = demo_data = capture_state = restore_state = None
+
 def _load_integration_dependencies():
     global _INTEGRATION_LOADED, TestClient, event, select, create_app, Settings, MANUAL_PLACEMENT_BLOCKERS
     global make_engine, transaction, m, migrate, demo_data, capture_state, restore_state
@@ -969,7 +973,9 @@ class _PostgresFastDatabase:
     def harness(self, node=None):
         if self._unsafe or _postgres_test_requests_clone(node):
             try:
-                yield from postgres_harness(self.worker_url, (self.template_url, copy.deepcopy(self.template_seed)))
+                with _postgres_harness_context(
+                        self.worker_url, (self.template_url, copy.deepcopy(self.template_seed))) as harness:
+                    yield harness
             finally:
                 _clear_postgres_process_caches()
             return
@@ -992,7 +998,9 @@ class _PostgresFastDatabase:
                         raise RuntimeError('Reusable PostgreSQL fixture schema changed')
             except BaseException:
                 self._unsafe = True
-                yield from postgres_harness(self.worker_url, (self.template_url, copy.deepcopy(self.template_seed)))
+                with _postgres_harness_context(
+                        self.worker_url, (self.template_url, copy.deepcopy(self.template_seed))) as fallback_harness:
+                    yield fallback_harness
                 return
             engine.dispose()
             engine = None
@@ -1022,7 +1030,9 @@ class _PostgresFastDatabase:
                     self._unsafe = True
             observer = None
             try:
-                observer = make_engine(self.url, isolation_level='AUTOCOMMIT', hide_parameters=True)
+                # `apps.api.db.make_engine` owns the engine options and intentionally exposes only its supported
+                # settings.  These observer queries are read-only, so the default short-lived connection is enough.
+                observer = make_engine(self.url)
                 changed = ddl_seen or _postgres_active_connections(observer)
                 if not changed:
                     changed = _postgres_schema_fingerprint(observer) != self._schema
@@ -1109,10 +1119,25 @@ def postgres_harness(postgres_worker_url, postgres_template):
                     harness.app.state.engine.dispose()
 
 
+@contextmanager
+def _postgres_harness_context(postgres_worker_url, postgres_template):
+    """Adapt the legacy generator harness and context-managed test doubles to one cleanup boundary."""
+    provision = postgres_harness(postgres_worker_url, postgres_template)
+    if hasattr(provision, '__enter__'):
+        with provision as harness:
+            yield harness
+        return
+    try:
+        yield next(provision)
+    finally:
+        next(provision, None)
+
+
 @pytest.fixture
 def pg(request, postgres_worker_url, postgres_template, postgres_fast_database):
     """Authorised disposable PostgreSQL harness shared by API and live-browser gates."""
-    yield from postgres_fast_database.harness(request.node)
+    with postgres_fast_database.harness(request.node) as harness:
+        yield harness
 
 
 # The job running the suite (own runner or cloud pool) must not leak its identity into tests that compute a runner

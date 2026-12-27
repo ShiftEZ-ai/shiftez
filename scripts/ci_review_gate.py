@@ -66,8 +66,8 @@ CRITICAL_PATHS = (
 REVIEWERS = {"OWNER", "MEMBER", "COLLABORATOR"}
 WRITERS = {"admin", "maintain", "write"}
 LOGIN = re.compile(r"[a-z0-9][a-z0-9_-]*")
-ISSUE_REFERENCE = re.compile(r"(?i)\b(?:closes|fixes|resolves|refs)\s+#\d+\b")
-NO_ISSUE = re.compile(r"(?i)\bno issue:\s*\S+")
+ISSUE_REFERENCE = re.compile(r"(?i)\b(?:closes|fixes|resolves|refs)[^\S\r\n]+#[1-9]\d*\b")
+NO_ISSUE = re.compile(r"(?i)\bno issue:[^\S\r\n]*\S+")
 BOT_AUTHORS = {"dependabot[bot]", "renovate[bot]", "github-actions[bot]"}
 # The verdict must be a line of its own, so prose that quotes one never counts.
 VERDICT = re.compile(r"(?m)^[^\S\n]*[*`]*VERDICT:[^\S\n]*GO[^\S\n]*\(?([0-9a-fA-F]{7,40})\)?[*`]*[^\S\n]*$")
@@ -212,19 +212,27 @@ def check(environment):
     issue, _ = request(f"{root}/issues/{number}", token)
     if not isinstance(issue, dict) or not isinstance(issue.get("labels"), list):
         raise GateError("GitHub returned malformed pull request metadata")
-    author = (issue.get("user") or {}).get("login")
+    if not all(isinstance(label, dict) and isinstance(label.get("name"), str) for label in issue["labels"]):
+        raise GateError("GitHub returned malformed pull request labels")
+    user = issue.get("user")
+    author = user.get("login") if isinstance(user, dict) else None
+    is_bot = isinstance(author, str) and author.lower() in BOT_AUTHORS
+    body = issue.get("body")
+    if body is None:
+        body = ""
+    elif not isinstance(body, str):
+        raise GateError("GitHub returned malformed pull request body")
+    body = re.sub(r"<!--.*?-->", "", body, flags=re.DOTALL)
     metadata_missing = []
-    if author not in BOT_AUTHORS:
-        body = issue.get("body") or ""
+    if not is_bot:
         if not (ISSUE_REFERENCE.search(body) or NO_ISSUE.search(body)):
             metadata_missing.append("PR body must include `Closes #N`, `Fixes #N`, `Resolves #N`, `Refs #N`, or `No issue: <reason>`")
-        if not any(isinstance(label, dict) and isinstance(label.get("name"), str)
-                   and label["name"].startswith("kind:") and label["name"][len("kind:"):]
-                   for label in (issue.get("labels") or [])):
+        if not any(label["name"].startswith("kind:") and bool(label["name"][len("kind:"):].strip())
+                   for label in issue["labels"]):
             metadata_missing.append("PR labels must include a non-empty `kind:*` label")
 
     reasons = [f"`{name}`" for name in critical_files(files)]
-    if any(label["name"] == LABEL for label in (issue.get("labels") or []) if isinstance(label, dict)):
+    if any(label["name"] == LABEL for label in issue["labels"]):
         reasons.append(f"label `{LABEL}`")
     if len(files) >= FILES_LIMIT:
         reasons.append(f"{FILES_LIMIT} or more changed files, more than GitHub lists")

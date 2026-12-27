@@ -139,10 +139,56 @@ def test_routine_pull_request_requires_issue_reference_or_reason(gate, body):
     assert code == 1 and "PR body must include" in output
 
 
-@pytest.mark.parametrize("labels", [[], ["kind:"]])
+@pytest.mark.parametrize("body", ["No issue:\n\n## What", "No issue:   \nnext", "Closes #0", "Closes\n#123", None])
+def test_routine_pull_request_rejects_faulty_issue_metadata(gate, body):
+    def answer(path):
+        if path == "/issues/42":
+            return Answer({"user": {"login": "synthetic-author"}, "body": body, "labels": [{"name": "kind:docs"}]})
+    code, output, *_ = gate(answer=answer)
+    assert code == 1 and "PR body must include" in output
+
+
+@pytest.mark.parametrize("body", [(ROOT / ".github/pull_request_template.md").read_text(encoding="utf-8"), "<!-- Closes #123 -->"])
+def test_html_comments_cannot_satisfy_issue_metadata(gate, body):
+    def answer(path):
+        if path == "/issues/42":
+            return Answer({"user": {"login": "synthetic-author"}, "body": body, "labels": [{"name": "kind:docs"}]})
+    code, output, *_ = gate(answer=answer)
+    assert code == 1 and "PR body must include" in output
+
+
+@pytest.mark.parametrize("labels", [[], ["kind:"], [{"name": "kind:   "}]])
 def test_routine_pull_request_requires_non_empty_kind_label(gate, labels):
-    code, output, *_ = gate(labels=labels)
+    answer = None if all(isinstance(label, str) for label in labels) else lambda path: Answer(
+        {"user": {"login": "synthetic-author"}, "body": "Closes #1", "labels": labels}) if path == "/issues/42" else None
+    code, output, *_ = gate(labels=labels if answer is None else ("kind:docs",), answer=answer)
     assert code == 1 and "PR labels must include" in output
+
+
+@pytest.mark.parametrize("labels", [["kind:bug"], [{"name": None}]])
+def test_malformed_labels_fail_closed(gate, labels):
+    def answer(path):
+        if path == "/issues/42":
+            return Answer({"user": {"login": "synthetic-author"}, "body": "Closes #1", "labels": labels})
+    code, output, *_ = gate(answer=answer)
+    assert code == 1 and "malformed pull request labels" in output
+
+
+def test_user_none_is_not_exempt_from_metadata(gate):
+    def answer(path):
+        if path == "/issues/42":
+            return Answer({"user": None, "body": None, "labels": []})
+    code, output, *_ = gate(answer=answer)
+    assert code == 1 and "PR metadata is incomplete" in output
+
+
+def test_bot_like_branch_and_title_do_not_exempt_a_non_bot(gate):
+    def answer(path):
+        if path == "/issues/42":
+            return Answer({"user": {"login": "synthetic-author"}, "body": "", "title": 'Revert "dependabot/thing"',
+                           "head": {"ref": "dependabot/thing"}, "labels": []})
+    code, output, *_ = gate(answer=answer)
+    assert code == 1 and "PR metadata is incomplete" in output
 
 
 def test_missing_metadata_requirements_are_reported_together(gate):
@@ -157,6 +203,21 @@ def test_automated_bot_authors_are_exempt_from_metadata(gate, login):
             return Answer({"user": {"login": login}, "body": "", "labels": []})
     assert gate(answer=answer)[0] == 0
     assert gate(files=[CRITICAL], answer=answer, comments=[said(GO)])[0] == 0
+
+
+def test_mixed_case_bot_author_is_exempt_from_metadata(gate):
+    def answer(path):
+        if path == "/issues/42":
+            return Answer({"user": {"login": "Dependabot[bot]"}, "body": "", "labels": []})
+    assert gate(answer=answer)[0] == 0
+
+
+def test_critical_bot_pull_request_still_requires_a_verdict(gate):
+    def answer(path):
+        if path == "/issues/42":
+            return Answer({"user": {"login": "Dependabot[bot]"}, "body": "", "labels": []})
+    code, output, *_ = gate(files=[CRITICAL], answer=answer)
+    assert code == 1 and "Waiting for independent" in output
 
 
 def test_critical_pull_request_with_verdict_still_requires_metadata(gate):

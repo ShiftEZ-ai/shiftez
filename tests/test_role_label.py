@@ -128,9 +128,14 @@ def test_the_same_publish_sent_twice_has_one_answer_after_a_rank_ended(h):
     assert shown(schedule(h)) == [roles, roles]
 
 
+# What release 0.1.0 wrote for each place of a published rota: its columns, the rank label, and no role label.
+PLACE_0_1_0 = ('id', 'revision', 'created_at', 'shift_id', 'person_id', 'start', 'end', 'participation', 'overtime', 'fixed', 'source', 'source_run_id',
+               'source_actor_id', 'source_at', 'override_reason', 'supervisor_person_id', 'team_lead', 'segments', 'rank')
+
+
 @both
-@pytest.mark.parametrize('stored', [{}, {'participation': None}, {'participation': 'observer'}, {'participation': 'observer', 'role_on_duty': 'observer'}],
-                         ids=['none', 'empty', 'unknown', 'unknown label'])
+@pytest.mark.parametrize('stored', [None, {}, {'participation': None}, {'participation': 'observer'}, {'participation': 'observer', 'role_on_duty': 'observer'}],
+                         ids=['release 0.1.0', 'none', 'empty', 'unknown', 'unknown label'])
 def test_a_rota_issued_without_roles_or_with_unknown_ones_opens_everywhere_and_shows_none(h, monkeypatch, stored):
     """What was issued is never rewritten: its places can lack what this version writes."""
     from packages.domain import supervision_teams
@@ -138,12 +143,15 @@ def test_a_rota_issued_without_roles_or_with_unknown_ones_opens_everywhere_and_s
     label = supervision_teams.with_duty_ranks
     with monkeypatch.context() as earlier:
         earlier.setattr(supervision_teams, 'with_duty_ranks', lambda *args, **options: [
-            {**shift, 'participants': [{**{key: value for key, value in p.items() if key not in ('role_on_duty', 'participation')}, **stored}
-                                       for p in shift['participants']]} for shift in label(*args, **options)])
+            {**shift, 'participants': [
+                {key: p[key] for key in PLACE_0_1_0 if key in p} if stored is None else
+                {**{key: value for key, value in p.items() if key not in ('role_on_duty', 'participation')}, **stored}
+                for p in shift['participants']]} for shift in label(*args, **options)])
         published = h.publish(rota)['publication_id']
     with transaction(h.app.state.engine) as db:
         seats = [p for shift in db.get(m.Publication, published).snapshot['shifts'] for p in shift['participants']]
-        assert len(seats) == 6 and all({key: p[key] for key in ('role_on_duty', 'participation') if key in p} == stored for p in seats)
+        assert len(seats) == 6 and all({key: p[key] for key in ('role_on_duty', 'participation') if key in p} == (
+            {'participation': 'staff'} if stored is None else stored) for p in seats)
     read = h.client('coordinator')
     calendar = read.get('/api/calendar' + WINDOW)
     pages = [calendar, *(read.get(path) for path in ('/api/schedule/sessions' + WINDOW, f"/api/workspaces/{rota['id']}",

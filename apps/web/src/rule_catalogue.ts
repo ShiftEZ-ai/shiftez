@@ -4,7 +4,7 @@
  *  with a line editor docked beside it. Every change goes into one local draft per rule, proposed together. */
 import {alive} from './dom.js';
 import {ruleReview,openChange,runBulk} from './openers.js';
-import {probeValidity,bidi,departmentTimeZone,notifyWaiting,statusTone,disabledWhy,distinct,el,helpButton,icon,iconButton,menuItem,formatTime,area,badge,grants,ruleFacts,departmentToday,button,formButton,compact,check,confirmAction,multiPick,relabel,note,empty,field,footerStatus,legend,dateUnits,formatDate,formDialog,labelOf,notify,plural,popover,closePopover,sectionHead,select,showDialog,spanLabel,statusBadge,weekOrder,weekdayNames,armed,WEEKDAYS,type Child,type Choice,CAPABILITY,typeColour} from './dom.js';
+import {probeValidity,bidi,departmentTimeZone,notifyWaiting,statusTone,disabledWhy,distinct,el,helpButton,icon,iconButton,menuItem,formatTime,area,badge,grants,ruleFacts,departmentToday,button,formButton,compact,check,confirmAction,multiPick,relabel,note,empty,field,footerStatus,legend,dateUnits,formatDate,formDialog,labelOf,notify,plural,popover,closePopover,sectionHead,select,showDialog,spanLabel,statusBadge,weekOrder,weekdayNames,armed,WEEKDAYS,type Child,type Choice,CAPABILITY,typeColour,whenPressEnds} from './dom.js';
 import {whenPageMounts,readFailed,refused,failedNote,couldntLoad,unavailableNote,roleLabel} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {fullNameOf} from './person_label.js';
 import {dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
@@ -719,10 +719,13 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     primedCheck=null;
     timer=window.setTimeout(()=>{const controller=new AbortController();inFlight=controller;
       void readOutcome(()=>checkLines(e,{...clone(draft),day:data.day},controller.signal),isCheckEmpty).then(outcome=>{
-        if(version!==checkVersion||controller.signal.aborted)return;
-        checkOutcome=outcome;
-        if(outcome.status==='unavailable'){found=null;table.refresh();summary();panel.sync();return;}
-        found=outcome.data;learn(draft.lines,found.line_specificity);table.refresh();paint();summary();panel.sync();o.bench?.changed();
+        // The answer comes by itself and draws the lines and the list of rules anew: never from under a press that has begun.
+        whenPressEnds(target.closest('#main')||target,()=>{
+          if(version!==checkVersion||controller.signal.aborted)return;
+          checkOutcome=outcome;
+          if(outcome.status==='unavailable'){found=null;table.refresh();summary();panel.sync();return;}
+          found=outcome.data;learn(draft.lines,found.line_specificity);table.refresh();paint();summary();panel.sync();o.bench?.changed();
+        });
       }).catch(err=>{if(version!==checkVersion||controller.signal.aborted||sessionChanged(err))return;throw err;});},300);};
   const words=checkWords(e,()=>draft.lines,names);
   /** An acknowledgement holds for the overlap as it was seen: the same line giving way to the same lines. */

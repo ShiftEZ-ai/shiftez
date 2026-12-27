@@ -8,7 +8,7 @@ from .test_browser import browser, live_server, navigate  # noqa: F401
 from .test_browser_rule_catalogue import duplicate, flag
 from .test_browser_rule_catalogue_v2 import line, v2_rule
 from .test_browser_rules_catalogue_scale import LINES, big_rule
-from .test_browser_rules_workbench import WEEK, at, cap, opened
+from .test_browser_rules_workbench import WEEK, at, cap, checks, opened, workload
 from .test_rule_catalogue_api import person
 from .test_rule_catalogue_conflicts import tag_people
 
@@ -193,6 +193,40 @@ def test_a_line_names_the_line_it_overrides_by_the_number_shown_on_it_beside_a_c
         numbered(4).locator('.wr-num').click()
         expect(panel).to_contain_text('Line 4 of 4')
         expect(panel.locator('.rc-relation')).to_contain_text('Overrides line 3')
+        assert errors == []
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('what', ['the box of a rule', 'the number of a line'])
+def test_a_press_survives_the_answer_of_the_check(browser, live_server, h, what):
+    """The check answers by itself shortly after a rule opens, and draws its lines and the list of rules anew. A box or a
+    number held down just then is still what is pressed when it is let go."""
+    flag(h, legacy=False)
+    workload(h)
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules/workload_limit')
+    try:
+        hold = checks(page)
+        hold(True)
+        page.reload()
+        lines = page.locator('.wr-lines-in')
+        expect(lines.locator('.wr-card')).to_have_count(3)
+        box, number = page.get_by_label('Select Workload limit', exact=True), lines.locator('.wr-num').first
+        pressed = box if what == 'the box of a rule' else number
+        lines.evaluate("n => n.dataset.drawn = 'before'")
+        pressed.hover(force=True)
+        page.mouse.down()
+        with page.expect_response(lambda reply: reply.url.endswith('/check')) as answer:
+            hold(False)
+        answer.value.finished()
+        page.wait_for_timeout(250)  # long enough to draw: nothing on the page says that it waits
+        page.mouse.up()
+        if pressed is box:
+            expect(box).to_be_checked()
+            expect(page.locator('.selection-bar')).to_contain_text('1 rule')
+        else:
+            expect(page.locator('.rc-line-panel')).to_be_visible()
+        expect(lines).not_to_have_attribute('data-drawn', 'before')  # and the answer is drawn after it
         assert errors == []
     finally:
         context.close()

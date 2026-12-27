@@ -5367,10 +5367,10 @@ def create_app(settings: Settings | None = None, engine=None):
         return platform_organisations.create(engine, platform_writer(request), data, settings, request.state.correlation_id)
 
     @app.post("/api/platform/organisations/{organisation_id}/pause", response_model=s.PlatformOrganisationChanged)
-    def pause_platform_organisation(organisation_id: s.ID, data: s.Decision, request: Request):
+    def pause_platform_organisation(organisation_id: s.ID, data: s.PlatformOrganisationPause, request: Request):
         from .services import platform_organisations
         return platform_organisations.set_paused(engine, platform_writer(request), organisation_id, True, data.reason,
-                                                 request.state.correlation_id)
+                                                 request.state.correlation_id, data.billed)
 
     @app.post("/api/platform/organisations/{organisation_id}/reactivate", response_model=s.PlatformOrganisationChanged)
     def reactivate_platform_organisation(organisation_id: s.ID, data: s.Decision, request: Request):

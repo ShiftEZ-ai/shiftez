@@ -126286,6 +126286,11 @@
         "title": "Number Prefix",
         "type": "string"
       },
+      "bill_paused": {
+        "default": false,
+        "title": "Bill Paused",
+        "type": "boolean"
+      },
       "reason": {
         "maxLength": 500,
         "minLength": 3,
@@ -126350,6 +126355,10 @@
           "number_prefix": {
             "title": "Number Prefix",
             "type": "string"
+          },
+          "bill_paused": {
+            "title": "Bill Paused",
+            "type": "boolean"
           }
         },
         "required": [
@@ -126359,7 +126368,8 @@
           "tax_name",
           "tax_rate_bp",
           "due_days",
-          "number_prefix"
+          "number_prefix",
+          "bill_paused"
         ],
         "title": "InvoiceSettings",
         "type": "object"
@@ -127564,6 +127574,10 @@
       "organisation": {
         "$ref": "#/$defs/PlatformOrganisation"
       },
+      "pause_billed": {
+        "title": "Pause Billed",
+        "type": "boolean"
+      },
       "events": {
         "items": {
           "$ref": "#/$defs/PlatformOrganisationEvent"
@@ -127588,6 +127602,7 @@
     },
     "required": [
       "organisation",
+      "pause_billed",
       "events",
       "department_admins"
     ],

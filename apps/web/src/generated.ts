@@ -3551,6 +3551,7 @@ export type InvoiceSettings = {
   "tax_rate_bp": number;
   "due_days": number;
   "number_prefix": string;
+  "bill_paused": boolean;
 };
 
 export type InvoiceSettingsInput = {
@@ -3561,6 +3562,7 @@ export type InvoiceSettingsInput = {
   "tax_rate_bp": number;
   "due_days": number;
   "number_prefix"?: string;
+  "bill_paused"?: boolean;
   "reason": string;
 };
 
@@ -5195,6 +5197,7 @@ export type PlatformOrganisationCreate = {
 
 export type PlatformOrganisationDetail = {
   "organisation": PlatformOrganisation;
+  "pause_billed": boolean;
   "events": Array<PlatformOrganisationEvent>;
   "department_admins": Array<PlatformDepartmentAdmin> | null;
 };

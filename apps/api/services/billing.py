@@ -135,12 +135,15 @@ def command(db, actor, command, settings):
     return {'subscription': _view(row, day), 'status': status(row, day)}
 
 
-def resume_trial(db, actor, organisation, reason):
+def resume(db, actor, organisation, reason):
     """Reactivating an organisation gives its trial back the days it was paused, when the trial still ran on the day of the
-    pause. Paid periods keep their dates."""
+    pause. Paid periods keep their dates; the paused days are taken off what they cost, unless the pause is billed."""
+    from . import invoices
     zone = ZoneInfo(organisation.timezone)
     paused_on, day = aware(organisation.paused_at).astimezone(zone).date(), m.now().astimezone(zone).date()
     row = _subscription(db, organisation.id, lock=True)
+    if not invoices.pause_billed(db, organisation):
+        invoices.take_off_pause(db, organisation.id, paused_on, day)
     if day <= paused_on or status(row, paused_on) != 'trial':
         return
     row.trial_ends_on += day - paused_on

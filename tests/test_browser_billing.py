@@ -47,3 +47,25 @@ def test_a_developer_records_a_payment_beside_the_organisation(h, browser, live_
         expect(page.get_by_role('row', name=re.compile('SYN-000001'))).to_contain_text('Paid')
     finally:
         context.close()
+
+
+def test_who_pauses_an_organisation_says_whether_those_days_are_billed(h, browser, live_server):  # noqa: F811
+    """The form starts with what the invoice settings say."""
+    from .api_command_cases import with_accounts
+    from .test_platform_organisations import post, value
+    set_up(h, bill_paused=True)
+    post(with_accounts(h), body=value())
+    context, page = sign_in(browser, live_server, 'operator')
+    try:
+        page.goto(live_server + '/#console/organisations')
+        page.get_by_role('button', name=value()['name'], exact=True).click(timeout=PAGE_LOAD_MS)
+        page.get_by_role('button', name='Pause', exact=True).click()
+        form = page.get_by_role('dialog', name=re.compile('^Pause'))
+        choice = form.get_by_role('checkbox', name='Bill it for the days it is paused')
+        expect(choice).to_be_checked()
+        choice.uncheck()
+        form.get_by_label('Reason').fill('Synthetic pause')
+        form.get_by_role('button', name='Pause', exact=True).click()
+        expect(page.locator('.dock-panel dt', has_text='Paused days').locator('+ dd')).to_have_text('Not billed')
+    finally:
+        context.close()

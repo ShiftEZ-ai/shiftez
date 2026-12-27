@@ -77,10 +77,11 @@ export function invoiceSettingsForm(s:InvoiceSettings|null,saved:()=>Promise<voi
     const p=partyFields(s),taxName=field('Tax name','text',s?.tax_name||'VAT',{required:true,maxLength:INVOICE_LIMITS.tax_name}),
       rate=field('Tax rate (%)','number',s?s.tax_rate_bp/100:'',{required:true,min:0,max:100,step:.01}),
       due=field('Days to pay','number',s?.due_days??'',{required:true,min:0,max:INVOICE_LIMITS.due_days,step:1}),
-      prefix=field('Invoice number starts with','text',s?.number_prefix||'',{maxLength:INVOICE_LIMITS.number_prefix,pattern:'[A-Za-z0-9\\/\\-]*'});
-    form.append(...p.wraps,taxName.wrap,rate.wrap,due.wrap,prefix.wrap,p.reason.wrap);
+      prefix=field('Invoice number starts with','text',s?.number_prefix||'',{maxLength:INVOICE_LIMITS.number_prefix,pattern:'[A-Za-z0-9\\/\\-]*'}),
+      paused=check('Bill organisations for the days they are paused',s?.bill_paused??false);
+    form.append(...p.wraps,taxName.wrap,rate.wrap,due.wrap,prefix.wrap,paused.wrap,p.reason.wrap);
     return async()=>{await command('billing.settings.save',{...p.value(),tax_name:taxName.input.value,tax_rate_bp:Math.round(Number(rate.input.value)*100),
-      due_days:Number(due.input.value),number_prefix:prefix.input.value},undefined,s?.revision);notify('Invoice settings saved.');await saved();};
+      due_days:Number(due.input.value),number_prefix:prefix.input.value,bill_paused:(paused.input as HTMLInputElement).checked},undefined,s?.revision);notify('Invoice settings saved.');await saved();};
   },'Save settings');
 }
 

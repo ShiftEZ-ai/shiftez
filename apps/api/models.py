@@ -117,6 +117,7 @@ class Organisation(Record, Base):
     # Paused by a platform operator while set (services/organisation_pause.py). No rota reads either column.
     paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     paused_reason: Mapped[str | None] = mapped_column(String(500))
+    pause_billed: Mapped[bool | None] = mapped_column(Boolean)  # None: as the invoice settings say (services/invoices.py)
     __table_args__ = (CheckConstraint("week_start BETWEEN 0 AND 6"),)
 
 
@@ -217,6 +218,7 @@ class InvoiceSettings(Record, Base):
     tax_name: Mapped[str] = mapped_column(String(20))
     tax_rate_bp: Mapped[int] = mapped_column(Integer)
     due_days: Mapped[int] = mapped_column(Integer)
+    bill_paused: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     number_prefix: Mapped[str] = mapped_column(String(12))
     next_number: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     __table_args__ = (CheckConstraint("singleton", name="ck_invoice_settings_singleton"),)

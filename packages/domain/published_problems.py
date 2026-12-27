@@ -370,16 +370,18 @@ def mandatory(findings):
     return [as_compared(f) for f in finding_observations({'findings': findings}) if f['severity'] == 'error']
 
 
-def mark_already_published(findings, before, shifts, published, data=None, check=None):
+def mark_already_published(findings, before, shifts, published, data=None, check=None, read=None, key=None):
     """The findings of the changed rota; those that it had already, as this module says, carry `already_published`.
 
     `before` is the check of `published`, the same sessions as they were issued, with the same session ids. Its
     `counted_windows` answer `windows_to_count`. `check(sessions, rows)` gives the findings of these sessions of the changed rota
-    or, with `rows`, of the published ones with these records of people. It is asked only while a problem can still be older."""
-    errors, old = mandatory(findings), mandatory(before['findings'])
+    or, with `rows`, of the published ones with these records of people. It is asked only while a problem can still be older.
+    `read` and `key` are `remembered` answers of `mandatory` and `problem_key`, for a caller who asks about the same findings again."""
+    read, key = read or remembered(mandatory), key or remembered(problem_key)
+    errors, old = mandatory(findings), read(before['findings'])
     if not errors or not old:
         return findings
-    placed, key = remembered(seats), remembered(problem_key)
+    placed = remembered(seats)
     older = known_problems(errors, old, before.get('counted_windows') or {}, shifts, published, placed, key)
 
     def alone(finding):
@@ -388,7 +390,7 @@ def mark_already_published(findings, before, shifts, published, data=None, check
 
     def also(rows, sessions):
         """Older only as far as in these too, but for what one person alone decides."""
-        there = known_problems(errors, mandatory(rows), {}, shifts, sessions, placed, key)
+        there = known_problems(errors, read(rows), {}, shifts, sessions, placed, key)
         for finding in errors:
             if not alone(finding):
                 older[key(finding)] = min(older[key(finding)], there[key(finding)])
@@ -404,8 +406,8 @@ def mark_already_published(findings, before, shifts, published, data=None, check
 
     def marked(finding):
         # Problems shown as one were there before only if every one of them was.
-        rows = Counter(problem_key(row) for row in finding_observations({'findings': [finding]}) if row['severity'] == 'error')
-        if finding['severity'] != 'error' or any(older[key] < count for key, count in rows.items()):
+        rows = Counter(key(row) for row in finding_observations({'findings': [finding]}) if row['severity'] == 'error')
+        if finding['severity'] != 'error' or any(older[row] < count for row, count in rows.items()):
             return finding
         older.subtract(rows)
         return {**finding, 'already_published': True}

@@ -954,10 +954,10 @@ def test_options_reuses_one_snapshot_and_bounds_validation_work_with_department_
     assert 1 <= len(trials) <= len(expected['recipients'])
 
 
-@pytest.fixture(scope="module", params=[False, True], ids=['as published', 'beside an older problem'])
-def department_swap_options(scale_harness, request):
-    """150 real staff lookups; ineligible selected staff must exhaust ten real validator trials. An older problem: somebody else on
-    the offered duty is away, and it is short of people anyway."""
+@pytest.fixture(scope="module")
+def department_swap_options(scale_harness):
+    """150 real staff lookups; ineligible selected staff must exhaust ten real validator trials. The same pages again beside an older
+    problem: somebody else on the offered duty is away, and it is short of people anyway."""
     h = scale_harness()
     with pytest.MonkeyPatch.context() as monkeypatch, ordered_clock(monkeypatch):
         with transaction(h.app.state.engine, write=True) as db:
@@ -979,7 +979,7 @@ def department_swap_options(scale_harness, request):
                 people.append(person_id)
         h.policy({'kind': 'restriction', 'weekdays': [6], 'start_time': '08:00', 'end_time': '12:00'},
                  {'person_ids': people[:-1]})
-        original_snapshot = swaps.domain_snapshot
+        original_snapshot, older = swaps.domain_snapshot, []
 
         def department_snapshot(*args, **kwargs):
             data = original_snapshot(*args, **kwargs)
@@ -1004,7 +1004,7 @@ def department_swap_options(scale_harness, request):
                     shift['participants'] = [{**shift['participants'][0], 'id': m.uid(), 'shift_id': shift['id'],
                         'person_id': person_id, 'start': shift['start'], 'end': shift['end']}]
                     data['shifts'].append(shift)
-            if request.param:
+            if older:
                 template['participants'].append({**template['participants'][0], 'id': m.uid(), 'person_id': people[1]})
                 data['availability'].append({'id': m.uid(), 'person_id': people[1], 'kind': 'recorded_leave',
                                              'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-05T00:00:00+02:00'})
@@ -1019,18 +1019,27 @@ def department_swap_options(scale_harness, request):
         monkeypatch.setattr(swaps, 'domain_snapshot', department_snapshot)
         h.client('staff')  # Exclude sign-in from the endpoint measurement.
         path = '/api/swaps/options?assignment_id=' + first
-        timings, responses = {}, {}
-        for name, query in (('directory', ''), ('ineligible', '&recipient_id=' + people[0]),
-                            ('eligible', '&recipient_id=' + people[-1])):
-            began, cpu = time.perf_counter(), time.process_time()
-            responses[name] = h.get('staff', path + query)
-            timings[name] = {'wall_seconds': time.perf_counter() - began, 'cpu_seconds': time.process_time() - cpu}
+        timings, responses, beside = {}, {}, {}
+        # In turns, and the quickest of three: whatever else the machine does meanwhile meets both alike.
+        for _ in range(3):
+            for problem, seconds in ((None, timings), ('older problem', beside)):
+                older[:] = [problem] if problem else []
+                for name, query in (('directory', ''), ('ineligible', '&recipient_id=' + people[0]), ('eligible', '&recipient_id=' + people[-1])):
+                    began, cpu = time.perf_counter(), time.process_time()
+                    answer = h.get('staff', path + query)
+                    spent = {'wall_seconds': time.perf_counter() - began, 'cpu_seconds': time.process_time() - cpu}
+                    seconds[name] = min(seconds.get(name, spent), spent, key=lambda row: row['cpu_seconds'])
+                    if problem is None:
+                        responses[name] = answer
+                    else:
+                        assert recipient(answer, people[-1])['eligible'] is True and recipient(answer, people[0])['eligible'] is False
+        print('beside an older problem', beside)
         print('swap options department performance', timings)
-        return people, responses, timings
+        return people, responses, timings, beside
 
 
 def test_options_with_ten_return_duties_per_recipient_stays_within_department_budget(department_swap_options, request):
-    people, responses, timings = department_swap_options
+    people, responses, timings, _ = department_swap_options
     request.node.user_properties.append(('swap_options_performance', json.dumps(timings)))
     assert all(len(options['recipients']) == 150 for options in responses.values())
     assert all(set(row) == {'id', 'display_name', 'eligible', 'message', 'findings'} for row in responses['directory']['recipients'])
@@ -1042,8 +1051,16 @@ def test_options_with_ten_return_duties_per_recipient_stays_within_department_bu
 
 @pytest.mark.cpu_budget
 def test_options_with_ten_return_duties_per_recipient_stays_within_department_budget_cpu_budget(department_swap_options):
-    _, _, timings = department_swap_options
+    _, _, timings, _ = department_swap_options
     assert all(timing['cpu_seconds'] < python_budget(2) for timing in timings.values()), timings
+
+
+@pytest.mark.cpu_budget
+def test_options_beside_an_older_problem_take_no_more_than_half_as_long_again_cpu_budget(department_swap_options):
+    """What the published rota lacked is read once, not for each colleague."""
+    *_, timings, beside = department_swap_options
+    spent, usual = (sum(page['cpu_seconds'] for page in pages.values()) for pages in (beside, timings))
+    assert spent < 1.5 * usual, (beside, timings)
 
 
 def test_options_say_why_nobody_can_take_a_duty_from_the_same_check(h):

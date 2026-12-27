@@ -696,6 +696,7 @@ class Eligibility:
         self.row_contexts = {}
         # Unchanged peers' session checks, shared by trials with the same people and focus (see `pair`).
         self.peer_checks = {}
+        self.side_reads = {}
         self.side_checks = {}  # what a session lacked before the change, and what the change leaves as it was (see `marked`)
 
     def marked(self, errors, trial, shifts, focus, sessions, whole):
@@ -703,12 +704,14 @@ class Eligibility:
         somebody's own duties, over days, which are another colleague's in each trial. What a session lacks is the same
         whoever could take the duty, so without such a problem it is read once: for the sessions the problems name, of the duties
         at their time."""
-        from packages.domain.published_problems import duties_of, mark_already_published, windows_to_count
+        from packages.domain.published_problems import duties_of, mandatory, mark_already_published, problem_key, remembered, windows_to_count
+        if not self.side_reads:  # the same published findings are asked about for every colleague
+            self.side_reads = {'read': remembered(mandatory), 'key': remembered(problem_key)}
         people = trial['_partial']['people'] if whole else frozenset()
         if not whole:
             sessions = set(sessions) & set().union(*map(duties_of, errors))
-            times = {self.spans[sid] for sid in sessions}
-            shifts = [shift for shift in shifts if any(overlaps(*self.spans[shift['id']], *time) for time in times)]
+            near = self.touching(sessions)
+            shifts = [shift for shift in shifts if shift['id'] in near]
             focus = sorted({shift['id'] for shift in shifts}.intersection(focus))
         published = [self.shifts[shift['id']] for shift in shifts]
 
@@ -730,7 +733,14 @@ class Eligibility:
                 self.side_checks[key] = found
             return found
         return mark_already_published(errors, check(published, _windows_to_count=windows_to_count(errors)), shifts, published,
-                                      trial, lambda rota, rows: check(rota, rows)['findings'])
+                                      trial, lambda rota, rows: check(rota, rows)['findings'], **self.side_reads)
+
+    def touching(self, ids):
+        """Every session at the time of one of these."""
+        spans = {self.spans[sid] for sid in ids}
+        for span in spans - self.near.keys():
+            self.near[span] = {sid for other, keys in self.by_span.items() if overlaps(*span, *other) for sid in keys}
+        return set().union(*(self.near[span] for span in spans))
 
     def pair(self, first_id, second_id, expires_at=None, recipient_id=None, *, public_only=False):
         self.offered_blocked = False  # early refusals (e.g. expiry) never evaluate the offered duty
@@ -748,16 +758,11 @@ class Eligibility:
             replacements[second_id] = first["person_id"]
             changed.add(two["id"])
         # Peers remain visible to pooled cover/limits; only the exchanged sessions change their participants.
-        def touching(ids):
-            spans = {self.spans[sid] for sid in ids}
-            for span in spans - self.near.keys():
-                self.near[span] = {sid for other, keys in self.by_span.items() if overlaps(*span, *other) for sid in keys}
-            return set().union(*(self.near[span] for span in spans))
-        adjacent = touching(changed) & self.focus
+        adjacent = self.touching(changed) & self.focus
         touched = (changed & self.focus) if self.audience else adjacent
         # Keep whole person histories and every overlapping peer needed by cover/supervision/session checks.
         context = set().union(*(self.by_person.get(pid, set()) for pid in people))
-        context.update(touching(adjacent))
+        context.update(self.touching(adjacent))
         shifts = []
         for sid in sorted(context):
             shift = self.shifts[sid]

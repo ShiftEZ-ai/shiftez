@@ -48,9 +48,8 @@ def test_leave_issue_card_shows_type_pill_dates_and_note(browser, live_server, h
         context.close()
     # Hidden: the card says only that they are away, and nothing about why.
     setting(h, 'none')
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=viewport)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=viewport, route=f"schedule/issues?draft={w['id']}&view=checks")
     try:
-        navigate(page, f"schedule/issues?draft={w['id']}&view=checks")
         issues = page.locator('#main')
         expect(issues.get_by_role('heading', name=re.compile('^All checks'))).to_be_visible(timeout=20000)
         expect(issues).to_contain_text('the reason stays private')

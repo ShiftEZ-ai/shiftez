@@ -91,6 +91,10 @@ def add_plan(h):
 
     if not hasattr(schemas, "PLAN_LIMITS"):
         return
+    if hasattr(schemas, "InvoiceSettingsInput"):  # a plan with a price needs these first
+        h.command("operator", "billing.settings.save", {
+            "name": "Synthetic seller", "address": "1 Synthetic Street", "tax_name": "VAT", "tax_rate_bp": 1500,
+            "due_days": 14, "reason": "Synthetic"})
     plan = h.command("operator", "billing.plan.save", {
         "name": "Department", "currency": "SAR", "interval": "month", "price_minor": 50000, "person_price_minor": 1500,
         "trial_days": 14, "limits": {"people": 50, "departments": 2}, "available": True, "reason": "Synthetic"})["record"]

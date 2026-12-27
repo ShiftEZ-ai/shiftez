@@ -97,9 +97,8 @@ def test_staff_choose_an_active_type_and_approvers_see_it(browser, live_server, 
     old = ask(h, 'EMERG', on=day(3))  # asked for before Emergency was archived: it keeps its type
     configure(h, 'EMERG', active=False)
     configure(h, 'STUDY', counts_as_unavailable=False)
-    context, page = sign_in(browser, live_server, 'staff', viewport)
+    context, page = sign_in(browser, live_server, 'staff', viewport, route='requests')
     try:
-        navigate(page, 'requests')
         dialog = new_request(page, 'Leave')
         # One required Type, active types only, in the department's order; no free text.
         expect(dialog.get_by_label('Type', exact=True)).to_have_attribute('required', '')
@@ -122,9 +121,8 @@ def test_staff_choose_an_active_type_and_approvers_see_it(browser, live_server, 
         expect(cards.filter(has_text='Emergency')).to_have_count(1)  # an archived type still names old leave
     finally:
         context.close()
-    context, page = sign_in(browser, live_server, 'approver', viewport)
+    context, page = sign_in(browser, live_server, 'approver', viewport, route='requests')
     try:
-        navigate(page, 'requests')
         whole_list(page)  # the whole list, not the decider's Waiting for you
         cards = page.locator('#main .dt-card') if viewport else rows(page)
         expect(cards.filter(has_text='Study/Conference')).to_have_count(1)
@@ -138,9 +136,8 @@ def test_hidden_setting_keeps_others_types_private_but_not_your_own(browser, liv
     published(h)
     ask(h, 'SICK')
     setting(h, 'none')
-    context, page = sign_in(browser, live_server, 'approver', viewport)
+    context, page = sign_in(browser, live_server, 'approver', viewport, route='requests')
     try:
-        navigate(page, 'requests')
         whole_list(page)  # the whole list, not the decider's Waiting for you
         cards = page.locator('#main .dt-card') if viewport else rows(page)
         expect(cards).to_have_count(1)
@@ -148,9 +145,8 @@ def test_hidden_setting_keeps_others_types_private_but_not_your_own(browser, liv
         expect(cards.first).not_to_contain_text('Sick')
     finally:
         context.close()
-    context, page = sign_in(browser, live_server, 'staff', viewport)
+    context, page = sign_in(browser, live_server, 'staff', viewport, route='requests')
     try:
-        navigate(page, 'requests')
         cards = page.locator('#main .dt-card') if viewport else rows(page)
         expect(cards.first).to_contain_text('Sick')
         navigate(page, 'home')
@@ -162,9 +158,8 @@ def test_hidden_setting_keeps_others_types_private_but_not_your_own(browser, liv
 def test_coordinator_records_leave_with_a_type_and_the_timeline_shows_it(browser, live_server, h):
     h.publish(h.shift(h.workspace(), people=h.seed['people'][:2])['workspace'])
     configure(h, 'STUDY', counts_as_unavailable=False)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='requests')
     try:
-        navigate(page, 'requests')
         whole_list(page)  # the whole list, not the decider's Waiting for you
         dialog = new_request(page, 'Record leave or absence')
         pick(dialog, 'People', ['Staff 01(test)'])
@@ -254,9 +249,8 @@ def test_admin_adds_a_dated_department_allowance(browser, live_server, h):
     finally:
         context.close()
 
-    context, page = sign_in(browser, live_server, 'auditor')
+    context, page = sign_in(browser, live_server, 'auditor', route='system/audit')
     try:
-        navigate(page, 'system/audit')
         expect(page.get_by_text(re.compile(r'Annual from .*2027 · 15 calendar days → 20 calendar days'))).to_be_visible()
         expect(page.get_by_text('Annual · No allowance → 15 calendar days', exact=True)).to_be_visible()
     finally:

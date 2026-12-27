@@ -893,7 +893,8 @@ def department_scale_schedule_views(browser, live_server, h):
                 ('People', 'schedule/people/2026-10-14?edit=none', lambda: expect(page.get_by_role('columnheader', name=f'{count} people', exact=True)
                     # The new page counts them beside each rank; here all have the same one.
                     .or_(page.get_by_role('rowheader', name=re.compile(rf'\b{count} people\b'))).first).to_be_visible(timeout=30000)),
-                ('Year', 'schedule/year/2026-10-14?edit=none', lambda: expect(page.get_by_role('button', name=re.compile(r'^14 Oct 2026(: Big October, published, 16 sessions|, (today, )?published, )'))).to_be_visible(timeout=30000))):
+                # The new page's name for a day begins with what its button shows: the day and how many sessions to fix.
+                ('Year', 'schedule/year/2026-10-14?edit=none', lambda: expect(page.get_by_role('button', name=re.compile(r'^(14, \d+: )?14 Oct 2026(: Big October, published, 16 sessions|, (today, )?published, )'))).to_be_visible(timeout=30000))):
             began = time.perf_counter()
             show(page, route)
             ready()
@@ -944,15 +945,17 @@ def test_department_scale_month_builds_only_the_chips_it_shows(browser, live_ser
 def test_department_scale_month_opens_without_a_long_task_cpu_budget(department_scale_schedule_views, record_property):
     """Perf SC-03 / PL-06: Week → Month at department scale has no main-thread task over 200 ms (it was 225-387 ms,
     most of it building chips the cells never show)."""
-    from .test_schedule_window import _budget
+    from .test_browser_frontend_budget import within_limit
     page, _, _, _ = department_scale_schedule_views
-    show(page, 'schedule/week/2026-10-14?edit=none')
-    page.evaluate("""() => {window.__long = []; new PerformanceObserver(l => window.__long.push(...l.getEntries().map(e => e.duration)))
-        .observe({type: 'longtask'});}""")
-    show(page, 'schedule/month/2026-10-14?edit=none')
-    longest = max(page.evaluate('window.__long') or [0])
-    record_property('longest_task_ms', round(longest))
-    assert longest < _budget(0.2) * 1000, longest
+
+    def measure():
+        show(page, 'schedule/week/2026-10-14?edit=none')
+        page.evaluate("""() => {window.__long = []; window.__watch?.disconnect();
+            window.__watch = new PerformanceObserver(l => window.__long.push(...l.getEntries().map(e => e.duration)));
+            window.__watch.observe({type: 'longtask'});}""")
+        show(page, 'schedule/month/2026-10-14?edit=none')
+        return {'longest_task_ms': max(page.evaluate('window.__long') or [0])}
+    within_limit(measure, 200, record_property)
 
 
 @pytest.mark.wall_benchmark

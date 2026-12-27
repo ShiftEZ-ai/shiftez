@@ -19,6 +19,7 @@ OLDER, NEW, GONE = 'older', 'new', 'gone'
 DAY, LATE, NIGHT = 'day', 'late', 'night'
 SINCE = {'starts_on': '2020-01-01', 'ends_on': None, 'active': True}
 SKILL, OTHER_SKILL, SENIOR, JUNIOR, ROOM_2 = (uid(name) for name in ('a skill', 'another skill', 'senior', 'junior', 'room two'))
+ROOM_3 = uid('room three')  # inside room two
 ELSEWHERE = 9  # the number of the duty on another day, which no problem of the table touches
 
 
@@ -47,15 +48,15 @@ class Kind:
         self.code, self.seats, self.ways, self.rule, self.scope, self.away = code, {key: dict(role) for key, role in seats.items()}, ways, rule, scope, away
         self.duties, self.data, self.issued, self.definition = duties, data, issued, definition or {}
 
-    def build(self, away=()):
+    def build(self, away=(), on_leave=True):
         duties = [[0, DAY], *self.duties]
         duties += [[3, DAY]] * (ELSEWHERE + 1 - len(duties))
         data = snapshot({'zone': 'Etc/UTC', 'first': '2027-06-14', 'people': 10, 'rules': [], 'placed': [], 'duties': duties,
-                         'cover': {kind: [0, None] for kind in (DAY, LATE, NIGHT)}, 'leave': [[person, 0] for person in (*self.away, *away)]})
+                         'cover': {kind: [0, None] for kind in (DAY, LATE, NIGHT)}, 'leave': [[person, 0] for person in (*self.away, *away) if on_leave]})
         data['workspace'].update(ends_on='2027-07-12', base_publication_id=uid('publication'))
         data['person_rule_subjects'] = set(data['people'])
         room, rank = next(iter(data['locations'].values())), next(iter(data['categories'].values()))
-        data['locations'][ROOM_2] = {**room, 'id': ROOM_2, 'name': 'Synthetic room two'}
+        data['locations'].update({ROOM_2: {**room, 'id': ROOM_2, 'name': 'Synthetic room two'}, ROOM_3: {**room, 'id': ROOM_3, 'name': 'Synthetic room three', 'parent_id': ROOM_2}})
         data['categories'].update({ident: {**rank, 'id': ident, 'name': name} for ident, name in ((SENIOR, 'Senior'), (JUNIOR, 'Junior'))})
         data['capabilities'] = {ident: {'id': ident, 'name': 'Synthetic skill', **SINCE} for ident in (SKILL, OTHER_SKILL)}
         if self.rule:
@@ -68,11 +69,13 @@ class Kind:
                     row['definition'][key] = value
         if self.data:
             self.data(data)
+        if not on_leave:
+            on_rotation(*self.away, *away)(data)
         return data
 
-    def check(self, change, away=()):
+    def check(self, change, away=(), on_leave=True):
         """{the problem's answer: how many times} after this change, and the check itself."""
-        data, seats, duties = self.build(away), deepcopy(self.seats), {}
+        data, seats, duties = self.build(away, on_leave), deepcopy(self.seats), {}
         for step in self.issued:
             step(seats, duties)
         published = self.rota(data, seats, duties)
@@ -288,7 +291,7 @@ KINDS = {
         {'kind': 'min_rest', 'hours': 20}, duties=[[1, DAY], [2, DAY], [5, DAY]]),
     'the way between two places': Kind('TRAVEL_BUFFER', {(0, 0): {}, (1, 0): {}}, {
         **OWN, 'later, longer, still too short': ([moved(1, start=1, end=1)], OLDER), 'an hour less': ([moved(1, start=-1)], NEW), 'another type': ([moved(1, **OTHER_TYPE)], NEW),
-        'the first of another type': ([moved(**OTHER_TYPE)], NEW), 'the same for another person': (TAKEN_OVER, NEW)},
+        'the first of another type': ([moved(**OTHER_TYPE)], NEW), 'another room there': ([moved(1, location_id=ROOM_3)], NEW), 'the same for another person': (TAKEN_OVER, NEW)},
         {'kind': 'travel_buffer', 'minutes': 1200, 'from_location_id': ROOM, 'to_location_id': ROOM_2}, duties=[[1, DAY]], issued=[moved(1, **OTHER_PLACE)]),
     'two duties that may not follow': Kind('FORBIDDEN_TRANSITION', {(0, 0): {}, (1, 0): {}}, {
         **OWN, 'an hour later': ([moved(1, start=1, end=1)], NEW), 'another place': ([moved(1, **OTHER_PLACE)], NEW), 'cut shorter': ([moved(1, end=-1)], OLDER), 'the same for another person': (TAKEN_OVER, NEW)},
@@ -310,11 +313,17 @@ KINDS = {
 }
 
 
-@pytest.mark.parametrize('kind,way', [pytest.param(kind, way, id=f'{name}: {way}') for name, kind in KINDS.items() for way in kind.ways])
-def test_a_problem_is_older_only_where_all_of_it_is_shown(kind, way):
+ROWS = [(name, way, on_leave) for name, kind in KINDS.items() for way, (_, _, *away) in kind.ways.items()
+        for on_leave in ((True, False) if (away or kind.away) and kind.code != 'UNAVAILABLE' else (True,))]
+
+
+@pytest.mark.parametrize('name,way,on_leave', ROWS, ids=[f"{name}: {way}{'' if on_leave else ', on another rotation'}" for name, way, on_leave in ROWS])
+def test_a_problem_is_older_only_where_all_of_it_is_shown(name, way, on_leave):
+    """Whoever is away in a row is on leave that day, and once more on another rotation."""
+    kind = KINDS[name]
     change, expected, *away = kind.ways[way]
-    check, found = kind.check(change, away)
-    assert kind.check([], away)[1], 'the published rota has this problem'
+    check, found = kind.check(change, away, on_leave)
+    assert kind.check([], away, on_leave)[1], 'the published rota has this problem'
     marks = [bool(f.get('already_published')) for f in found]
     assert (GONE if not found else OLDER if all(marks) else NEW) == expected, found
     # The setting: with it on every one of them stops the change, with it off only what is new.

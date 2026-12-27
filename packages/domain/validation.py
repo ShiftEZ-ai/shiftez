@@ -71,7 +71,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 96: a night over the week's end counts its hours in each week under that week's strength (#4751).
 # 96: an open draft holds every mandatory limit on today's lists, and continuity counts today's trainees (#4592).
 # 97: duties worked before a rota was archived go on counting beside it (#4840).
-# 99: a mandatory problem that a published rota had already is marked in the check of a change to it (#4952).
+# 98: in Allocation order an advice never replaces a mandatory place (#4760).
+# 99: on the night the clocks go forward, staffing, rooms and equipment keep their times on the wall (#4663).
 ENGINE_VERSION = "manual-core-99"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})

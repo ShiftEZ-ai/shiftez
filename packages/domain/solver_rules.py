@@ -62,8 +62,10 @@ from .rule_serialization import stored_definition
 # 96: a booking kept during leave with a typed reason is cover (#4838).
 # 96: a night over the week's end counts its hours in each week under that week's strength (#4751).
 # 96: mandatory limits and the pairings of supervision continuity are built on today's lists in an open draft (#4592).
-# 98: a missing supervisor counts as worse only with more trainees or fewer supervisors, in the shared comparison (#4952).
-COMPILER_VERSION = 'cp-sat-98'
+# 97: in Allocation order an advice never replaces a mandatory place (#4760).
+# 98: on the night the clocks go forward, staffing, rooms and equipment keep their times on the wall (#4663).
+# 99: the same schedules; a mandatory rolling limit over rota work only drops its switches and end-anchored windows (#4812).
+COMPILER_VERSION = 'cp-sat-99'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

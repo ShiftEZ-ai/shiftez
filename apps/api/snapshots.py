@@ -2156,7 +2156,9 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
         from .workspace_baselines import bind_todays_lists
         bind_todays_lists(result, todays_lists)
     if workspace.status in ('published', 'superseded') and not current_scheduling:
-        from .publication_rules import bind_checked_lists
+        from .publication_rules import bind_checked_lists, bind_present_places
+        if operational and baseline is not None:
+            bind_present_places(result, live_inputs['locations'])
         kept_lists = m.Publication.snapshot['fairness_qualification']['checked_lists']
         bind_checked_lists(result, (own_publication.snapshot.get('fairness_qualification') or {}).get('checked_lists') if own_publication
                            else db.scalar(select(kept_lists).where(m.Publication.workspace_id == workspace.id)),

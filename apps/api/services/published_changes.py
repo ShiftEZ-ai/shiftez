@@ -783,7 +783,7 @@ def out_of_date(db, workspace, approved, now):
             else 'People, duties or rules have changed since the approval.')
     row = change_list(db, workspace.base_publication_id)
     listed = row and any(change['workspace_id'] == workspace.id for change in row.changes)
-    return f"{what} {'Withdraw' if listed else 'Reopen'}, check and send again."
+    return f"{what} {'Withdraw' if listed else 'Reopen as draft'}, check and send again."
 
 
 def stopping(db, workspace, check):

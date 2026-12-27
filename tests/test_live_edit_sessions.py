@@ -15,6 +15,7 @@ from packages.contracts import schemas as s
 from . import governance_support
 from .test_browser import live_server  # noqa: F401
 from .test_event_stream_continues import on_streams, told
+from .test_event_stream_keep_cursor import _job
 from .test_home import identity
 from .test_live_change_audience import EVERY_DATABASE, Reader, set_access
 from .test_live_scopes import _workspace_edit_result, history  # noqa: F401
@@ -89,7 +90,7 @@ def test_a_message_older_than_a_change_of_access_says_no_more(h):
 def test_a_stream_that_goes_on_from_before_a_change_of_access_names_no_sessions(h, monkeypatch):
     """The page's position is from before, and the edit it is told of too: what it may read counts now."""
     identity(h, 'second', ['coordinator'])
-    rota = h.workspace('Synthetic plan')
+    rota, job = h.workspace('Synthetic plan'), _job(h, h.workspace('Another plan'))  # a planner's stream goes on where it follows a check
     edit = {'base_revision': 1, 'revision': 2, 'shift_ids': [str(uuid4())]}
     bare = {'scope': 'workspace', 'id': rota['id']}
 
@@ -97,11 +98,11 @@ def test_a_stream_that_goes_on_from_before_a_change_of_access_names_no_sessions(
         since = (await streams.first(who='second'))[0]['cursor']
         live.changed(h.seed['department_id'], **bare, shared=True, edit=edit)
         await told()
-        assert (await streams.first(since, who='second'))[0]['changes'] == [{**bare, 'edit': edit}]
-        assert (await streams.first(since, who='staff'))[0]['changes'] is None  # somebody else's position
+        assert (await streams.first(since, [job], 'second'))[0]['changes'] == [{**bare, 'edit': edit}]
+        assert (await streams.first(since, [job], 'coordinator'))[0]['changes'] is None  # somebody else's position
         with transaction(h.app.state.engine, write=True) as db:
             set_access(h, db, rota['id'], 'private')
-        assert (await streams.first(since, who='second'))[0]['changes'] == [bare]
+        assert (await streams.first(since, [job], 'second'))[0]['changes'] == [bare]
     on_streams(h, monkeypatch, scenario)
 
 

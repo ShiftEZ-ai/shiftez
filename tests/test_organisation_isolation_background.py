@@ -8,6 +8,7 @@ import queue
 import threading
 from types import SimpleNamespace
 from uuid import uuid4
+from weakref import WeakKeyDictionary
 
 import httpx
 import pytest
@@ -95,6 +96,12 @@ class Stream:
         while not seen or rota not in json.dumps(seen[-1]["changes"]):
             seen.append(self.next())
         return seen
+
+
+@pytest.fixture(autouse=True)
+def no_fault_of_another_test(monkeypatch):
+    """The health check reads the faults of every database of this process, also of an earlier test's."""
+    monkeypatch.setattr(organisation_faults, "_DATABASE_FAULTS", WeakKeyDictionary())
 
 
 @pytest.fixture

@@ -1,6 +1,6 @@
 """Versioned score settings and the complete advisory-line score review read."""
 import pytest
-from sqlalchemy import event, func, select
+from sqlalchemy import func, select
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -13,6 +13,7 @@ def _version_count(h):
                          .where(m.ScoreSettingsVersion.department_id == h.seed['department_id']))
 
 import pytest
+from . import once_a_minute
 
 
 def test_score_settings_are_versioned_projected_and_undoable(h):
@@ -476,12 +477,12 @@ def test_score_settings_read_roles_keep_authorization_and_read_is_write_free(h, 
         if statement.lstrip().split()[0].upper() in {'INSERT', 'UPDATE', 'DELETE'}:
             writes.append(statement)
 
-    event.listen(h.app.state.engine, 'before_cursor_execute', record_write)
+    once_a_minute.listen(h.app.state.engine, record_write)
     try:
         h.get(username, '/api/score-settings', status=200 if allowed else 403)
         h.get(username, '/api/score-settings?history=true', status=200 if allowed else 403)
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', record_write)
+        once_a_minute.remove(h.app.state.engine, record_write)
     after = h.get('admin', '/api/score-settings?history=true')['versions']
     assert [row['revision'] for row in after] == [row['revision'] for row in before]
     assert _version_count(h) == 0

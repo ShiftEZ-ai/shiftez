@@ -3,12 +3,13 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import db as database, main, models as m
 from apps.api.db import transaction
 from apps.api.services import availability, read_projections, workspace_access
-from packages.contracts.schemas import INSTALLATION_ADMIN_ROLE, ROLE_NAMES
+from packages.contracts.schemas import BILLING_ROLE, INSTALLATION_ADMIN_ROLE, ROLE_NAMES
+from . import once_a_minute
 from .clock_support import freeze_clock
 from .governance_support import identity
 from .test_planning_groups_drafts import private
@@ -47,14 +48,14 @@ def test_foreground_endpoint_select_budgets(request, backend):
 
     engine = h.app.state.engine
     observed = {}
-    event.listen(engine, 'before_cursor_execute', count)
+    once_a_minute.listen(engine, count)
     try:
         for path in READS:
             selects = 0
             assert client.get(path).status_code == 200
             observed[path] = selects
     finally:
-        event.remove(engine, 'before_cursor_execute', count)
+        once_a_minute.remove(engine, count)
 
     assert all(count <= READS[path] for path, count in observed.items()), observed
 
@@ -100,7 +101,7 @@ def test_warm_home_and_requests_query_and_criteria_budgets(request, backend, mon
     monkeypatch.setattr(workspace_access, '_workspace_graph_criteria', count_workspace)
     monkeypatch.setattr(availability, 'requests_etag', count_tag)
     engine = h.app.state.engine
-    event.listen(engine, 'before_cursor_execute', count_sql)
+    once_a_minute.listen(engine, count_sql)
     try:
         for path, headers, status, budget in (
                 (home, {}, 200, 13),
@@ -112,7 +113,7 @@ def test_warm_home_and_requests_query_and_criteria_budgets(request, backend, mon
             assert workspace_builds == 1, (path, status, workspace_builds)
             assert relationship_options == 0, (path, status, relationship_options)
     finally:
-        event.remove(engine, 'before_cursor_execute', count_sql)
+        once_a_minute.remove(engine, count_sql)
     assert tag_queries == [4, 4]
 
 
@@ -138,7 +139,7 @@ def test_home_and_requests_keep_role_response_bytes(request, backend, monkeypatc
         for role, client in clients.items():
             for path in ('/api/home', '/api/requests/all'):
                 response = client.get(path)
-                assert response.status_code == (403 if path.endswith('/all') and role in {'credentialer', 'operator', INSTALLATION_ADMIN_ROLE} else 200)
+                assert response.status_code == (403 if path.endswith('/all') and role in {'credentialer', 'operator', INSTALLATION_ADMIN_ROLE, BILLING_ROLE} else 200)
                 result[role, path] = response.content, response.headers.get('etag')
         return result
 

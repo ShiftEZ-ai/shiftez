@@ -1,4 +1,4 @@
-import {statusLabel,el,field,area,select,check,button,note,badge,viewOnlyBadge,empty,sectionHead,table,formDialog,showDialog,confirmAction,notify,dateUnits,formatDate,formatTime,formatDutySpan,toLocal,roleLabel,statusBadge,footerStatus,plural,formatDay,dayRange,moreWords,armed,type Tone,hasAccess,capabilityForRole,CAPABILITY,roleForCapability,icon,helpButton,factLine,departmentToday,roleAction,onlyHolders} from './dom.js';
+import {statusLabel,el,field,area,select,check,button,note,badge,viewOnlyBadge,empty,sectionHead,table,formDialog,confirmAction,notify,dateUnits,formatDate,formatTime,formatDutySpan,toLocal,roleLabel,statusBadge,footerStatus,plural,formatDay,dayRange,moreWords,armed,type Tone,hasAccess,capabilityForRole,CAPABILITY,icon,helpButton,factLine,departmentToday,roleAction,onlyHolders} from './dom.js';
 import {SWAP_KIND_WORDS} from './settings_defs.js';
 import {couldntLoad,formButton} from './dom.js';  // a failed read's words (DL-045)
 import {byLabel,distinct} from './dom.js';  // the one name order and duplicate disambiguation of every list of people
@@ -16,8 +16,9 @@ import {turnaroundNode,turnaroundWords} from './agenda.js';
 import type {DutyTurnaround,ReviewStep,ReviewRouteInput,ReviewDelegationInput,SelfApprovalInput} from './generated.js';
 import {mayDecide} from './independence.js';
 import {ROLE_NAMES,SWAP_LIMITS,SWAP_KINDS,MAX_APPROVALS_REQUIRED} from './generated.js';
+import {swapDeclinedBy,notDecider,APPROVER_ROLE,PROGRAMME_LEAD_ROLE,decidesStep} from './review_facts.js';
+export {swapDeclinedBy,notDecider,decidesStep} from './review_facts.js';
 
-const APPROVER_ROLE=roleForCapability(CAPABILITY.APPROVER),PROGRAMME_LEAD_ROLE=roleForCapability(CAPABILITY.PROGRAMME_LEAD);
 
 const permitted=(ctx:Context,...keys:string[])=>ctx.permits(...keys);
 const zone=(ctx:Context)=>ctx.me.organisation.timezone;
@@ -345,15 +346,6 @@ export function reviewPanel(ctx:Context,data:WorkspaceData):HTMLElement{
       step.complete?'Complete':step.escalated?`Escalated to ${step.escalation_role}`:progress.pending_step?.key===step.key?(progress.stale_inputs?'On hold · needs resubmitting':statusLabel('submitted')):'Not yet open'])));
 }
 
-/** `summary`: the rota as Submit showed it (app.ts rotaReviewSummary, SR-32), drawn into the form, for a whole rota and
- *  a published change alike. It may answer what Approve adds (acknowledged gaps, D3): `gaps` decided, sent as its `payload`; with gaps the
- *  reason is required and Approve says how many and is pressed twice. */
-/** SX-01 (maintenance): the server's decision facts for the reader (`review_progress.can_decide`, the step's
- *  `can_decide_as_self` and the live delegations it may act under), the same ones approve_step enforces. */
-export const decidesStep=(data?:Pick<WorkspaceData,'review_progress'>|null)=>data?.review_progress?.can_decide===true;
-/** Who reviews the pending step, said to someone who does not decide it (never an empty dialog, never silence). */
-export function notDecider(data:WorkspaceData){const pending=data.review_progress?.pending_step;
-  notify(`This step is reviewed by ${roleLabel(String(pending?.role||APPROVER_ROLE))}${pending?.escalation_role?' (or '+roleLabel(String(pending.escalation_role))+' once escalated)':''}.`,'warning');}
 export function approvalDialog(ctx:Context,data:WorkspaceData,summary:(form:HTMLElement)=>void|{gaps:number;payload:()=>Record<string,unknown>;label?:()=>string}){
   const w=data.workspace,pending=data.review_progress?.pending_step;
   if(!decidesStep(data)){notDecider(data);return;}
@@ -572,28 +564,14 @@ function prepareForm(ctx:Context,row:Row){
   },'Prepare draft amendment');
 }
 
-export type SwapHistoryEvent={action:string;actor?:string|null;actor_person_id?:string|null};
-/** Who declined a swap when the invited colleague closed it instead of the proposer withdrawing it.
- *  Checks server-projected fields when present, else the swap's own history from GET /api/requests/all?id=
- *  where the closing swap.withdraw actor differs from the swap.offered actor. Null on self-withdrawal. */
-export function swapDeclinedBy(r:Row,history?:readonly SwapHistoryEvent[]):string|null{
-  if((r.effective_status||r.status)!=='withdrawn')return null;
-  if(r.declined_by_name)return String(r.declined_by_name);
-  if(r.declined_by&&(r.declined_by===r.recipient_person_id||r.declined_by===r.recipient_id))return String(r.recipient_name||'Colleague');
-  if(r.withdrawn_by&&r.proposer_id&&r.withdrawn_by!==r.proposer_id&&r.withdrawn_by!==r.proposer_person_id)
-    return String(r.withdrawn_by_name||r.recipient_name||'Colleague');
-  if(!history?.length)return null;
-  const closed=[...history].reverse().find(e=>e.action==='swap.withdraw'||e.action==='swap.withdrawn');
-  if(!closed?.actor)return null;
-  const offered=history.find(e=>e.action==='swap.offered');
-  const proposer=offered?.actor||r.proposer_name;
-  if(!proposer||closed.actor===proposer)return null;
-  return String(r.recipient_name||closed.actor);
-}
+export type SwapHistoryEvent={action:string;reason?:string|null;actor?:string|null;actor_person_id?:string|null};
 /** What happens next on a swap and who it waits on (the status tip and the side panel). */
 export const swapNext=(r:Row,ctx?:Context,history?:readonly SwapHistoryEvent[])=>{
   const declined=swapDeclinedBy(r,history);
   if(declined)return ctx?.me.person_id&&r.recipient_person_id===ctx.me.person_id?'You declined this swap offer':`Declined by ${declined}`;
+  // Its end as it was recorded: the real reason, not one read from the clock.
+  const end=({withdrawn:'swap.ended',expired:'swap.expired'} as Record<string,string>)[r.effective_status],ended=end&&history?.find(e=>e.action===end);
+  if(ended&&ended.reason)return ended.reason;
   if(r.effective_status==='offered'&&r.open_offer&&!r.recipient_person_id){
     if(r.audience_failed)return 'Withdraw this offer and offer it again to retry';
     // F12: the server found nobody to tell; never "waiting" for a colleague who cannot exist.
@@ -611,7 +589,7 @@ export const swapNext=(r:Row,ctx?:Context,history?:readonly SwapHistoryEvent[])=
   counteroffered:r.kind==='give'?'Confirm the hand-over':'Confirm the pair',
   accepted:r.prepare_refusal?`Could not be prepared automatically (${r.prepare_refusal.message}); a coordinator prepares it`:'Both agreed; a coordinator prepares the rota change',
   reviewing:r.publish_refusal?`Approved, but not published automatically (${r.publish_refusal.message}); a coordinator publishes it`:'The rota change is waiting for independent approval',
-  published:'Published in the rota',expired:'Nobody acted before it expired',stale:'The rota changed since this was offered',
+  published:'Published in the rota',expired:r.confirmed_at?'Not approved before the first duty began; the published rota counts':'Nobody acted before it expired',stale:'The rota changed since this was offered',
   access_revoked:'One person no longer has access',withdrawn:'Withdrawn before it was published',rejected:'Closed by a coordinator or approver',
 } as Record<string,string>)[r.effective_status]||'');};
 /** The next steps on a swap for this person: a button for what waits on them, the rest in the row menu. Both people must
@@ -655,12 +633,12 @@ export function swapActions(ctx:Context,row:Row):{buttons:HTMLElement[];menu:Row
 const declineSwap=(ctx:Context,row:Row)=>confirmAction('Decline swap request','Close this request without changing published duties. Both people are told.',async reason=>{
   await command('swap.reject',{reason},row.id,row.revision);notify('Swap declined.');await ctx.refresh();},'Decline swap');
 /** Issue 2740: a swap's rota change whose review went out of date (approved leave, say) is said in words, not only in
- *  the "?" help, with its one way out beside it for those who may decline it. A coordinator may still reopen and resubmit
- *  it unchanged when it still fits; any edit stops it matching what both people agreed. */
+ *  the "?" help. The worker makes it anew within minutes, or ends the swap (issue 4801); declining it stays possible. */
+export const SWAP_BEING_PREPARED='Something changed after this swap was sent, such as approved leave. Its rota change is being prepared again: look again in a few minutes. If the swap no longer fits, it ends and both people are told.';
 function outdatedSwap(ctx:Context,swapId:string):HTMLElement{
   const decline=permitted(ctx,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)
     ?formButton('Decline swap',async()=>declineSwap(ctx,(await get<{swap:Row}>('/api/swaps/'+encodeURIComponent(swapId))).swap),'secondary small'):null;
-  const said=note('Something changed after this swap was sent, such as approved leave, so it can’t be approved as it is. Decline the swap to close it and archive this change; both duties stay as published and the two people can agree a new swap.','warning');
+  const said=note(SWAP_BEING_PREPARED,'warning');
   if(decline)said.append(' ',decline);
   return said;
 }

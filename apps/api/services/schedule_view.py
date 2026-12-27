@@ -29,7 +29,7 @@ from packages.domain.recurrence import inactive
 from packages.domain.reports import shift_session_units
 from packages.domain.supervision_teams import own_and_paired, session_supervision_summary
 from packages.domain.overlap import evaluate_overlaps, overlap_dates, per_session_overlaps
-from apps.api.services.common import rota_names
+from apps.api.services.common import NAMED_PER_READ, rota_names
 
 # shortcut: per-process memo of lightweight source facts, 64 source versions, oldest dropped first; a shared cache if the API
 # runs many workers and Year views stay slow.
@@ -613,8 +613,10 @@ def days(db, actor, start, end, if_none_match=None, collection_filter=None, *, i
                 team=True), zone, team=True)
             absences = {row['availability_id'] for shift in shifts for row in shift.get('double_booking_conflicts', ())
                         if row['code'] == 'UNAVAILABLE'}
-            away = _people_away(shifts, absences and set(db.scalars(select(m.Availability.id).where(
-                m.Availability.id.in_(absences), m.Availability.kind.not_in(REASON_ALLOWED_AVAILABILITY)))))
+            from .planning import chunks
+            away = _people_away(shifts, {ident for ids in chunks(sorted(absences - {None}), NAMED_PER_READ) for ident in db.scalars(
+                select(m.Availability.id).where(m.Availability.id.in_(ids),
+                                                m.Availability.kind.not_in(REASON_ALLOWED_AVAILABILITY)))})
         rows = operational_sources(db, actor, rows, zone, start, end, shifts=shifts, flagged=planner)
         if reusable:
             projections = {s['id']: s['operational'] for s, _, _ in rows if s['kind'] == 'published'}

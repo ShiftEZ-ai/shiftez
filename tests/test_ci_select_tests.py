@@ -213,6 +213,13 @@ def test_import_graph_resolves_relative_nested_and_removed_modules(small, tmp_pa
     assert removed.distances(["apps/api/service.py"]) == small.distances(["apps/api/service.py"])
 
 
+def test_deleted_source_still_selects_its_importers(small, tmp_path):
+    (tmp_path / "apps/api/service.py").unlink()
+    removed = Repository(tmp_path, removed=["apps/api/service.py"])
+    chosen = select(["apps/api/service.py"], removed, history(files=removed.tests), budget=10)
+    assert chosen["tests/test_direct.py"] == chosen["tests/test_far.py"] == "full"
+
+
 def test_closest_tests_come_first_and_unrelated_ones_never(small):
     changed = ["apps/api/service.py"]
     guards = {"tests/test_guard.py": "full", "tests/test_heavy.py": "full"}
@@ -1063,6 +1070,271 @@ def test_an_escalated_pull_request_gets_the_plan_of_a_labelled_one(
     assert labelled == plan  # The label needs no reason, so its plan names no files.
 
 
+def test_backend_web_asset_paths_exist():
+    for path in ci_select_tests.BACKEND_WEB_ASSET_PATHS:
+        assert (ROOT / path).is_file(), path
+
+
+@pytest.mark.parametrize("changed,expected", [
+    (["packages/domain/fairness.py"], True),
+    (["packages/domain/fairness.py", "tests/test_browser_fairness.py"], False),
+    (["packages/domain/conditions.py", "tests/test_condition_cases.py"], True),
+    (["apps/api/services/access.py", "tests/test_browser_access_page.py"], False),
+    (["apps/api/auth.py", "README.md"], True),
+    (["migrations/env.py"], True),
+    (["packages/domain/fairness.py", "apps/api/services/fairness.py"], True),
+    # Non-critical changes never enter backend-only critical escalation.
+    (["apps/api/services/home.py"], False),
+    (["README.md"], False),
+    # Every FULL_CI_EXTRA_PATHS entry keeps the full browser suite.
+    *((([path], False)) for path in ci_select_tests.FULL_CI_EXTRA_PATHS),
+    (["packages/domain/fairness.py", "apps/worker/main.py"], False),
+    (["packages/domain/fairness.py", "apps/api/models.py"], False),
+    (["packages/domain/fairness.py", "tests/conftest.py"], False),
+    # Contracts, frontend/web/asset, workflow, script, infra, dependency, and test-infra paths keep full browser.
+    (["packages/contracts/schemas.py"], False),
+    (["packages/contracts/tenancy.py"], False),
+    (["packages/domain/fairness.py", "packages/contracts/rule_catalogue.py"], False),
+    (["packages/domain/fairness.py", "packages/web_assets.py"], False),
+    (["packages/domain/fairness.py", *web("src/week.ts")], False),
+    (["packages/domain/fairness.py", *web("public/index.html")], False),
+    ([".github/workflows/ci.yml"], False),
+    (["packages/domain/fairness.py", ".github/workflows/ci.yml"], False),
+    (["packages/domain/fairness.py", "scripts/build_web.py"], False),
+    (["packages/domain/fairness.py", "scripts/ci_select_tests.py"], False),
+    (["packages/domain/fairness.py", "infra/Dockerfile"], False),
+    (["packages/domain/fairness.py", "requirements/test.lock"], False),
+    (["packages/domain/fairness.py", "package.json"], False),
+    (["packages/domain/fairness.py", "tests/browser_seed.py"], False),
+    (["packages/domain/fairness.py", "tests/overflow_guard.js"], False),
+    (["packages/domain/fairness.py", "tests/test_client_forms.py"], False),
+    *(((["packages/domain/fairness.py", path], False)) for path in ci_select_tests.BACKEND_WEB_ASSET_PATHS),
+])
+def test_backend_only_critical_escalation_classification(changed, expected):
+    assert ci_select_tests.is_backend_only_critical_escalation(changed) is expected
+
+
+def test_backend_only_critical_pr_narrows_browser_with_populated_history(
+        planned, repository, seed, tmp_path, capsys, api_calls):
+    affected = ["tests/test_browser_fairness.py", "tests/test_browser_fairness_dashboard.py"]
+    changed = ["packages/domain/fairness.py", "tests/test_fairness.py"]
+    known = {**seed, "sources": {"packages/domain/fairness.py": ["tests/test_fairness.py", *affected]}}
+    (tmp_path / "history.json").write_text(json.dumps(known), encoding="utf-8")
+    summary, output = tmp_path / "summary.md", tmp_path / "output"
+
+    _, seen, plan = planned(tmp_path, changed, given=False, **UNLABELLED,
+                            GITHUB_STEP_SUMMARY=str(summary), GITHUB_OUTPUT=str(output))
+    printed = capsys.readouterr().out
+    all_python = {(path, "full") for path in repository.tests if not ci_select_tests.is_browser(path)}
+    all_browser = {path for path in repository.tests if ci_select_tests.is_browser(path)}
+    browser_invariants = ({path for path in all_browser if invariant_guards(repository.text[path]) is not None}
+                          | (ci_select_tests.ALWAYS_BROWSER_INVARIANTS & all_browser))
+    direct_importers = {path for path in all_browser if repository.imports[path] & set(changed)}
+    unrecorded_browser = all_browser - set(known["files"])
+    expected_browser = {(path, "full") for path in browser_invariants | set(affected) | direct_importers | unrecorded_browser}
+
+    assert not seen and "changed" not in plan and "web_blast_radius" not in plan
+    assert SMOKE in browser_invariants and "tests/test_browser_verify_journeys.py" in browser_invariants
+    assert files_of(plan["tests"]) == all_python
+    assert files_of(plan["browser"]) == expected_browser
+    assert len(expected_browser) < len(all_browser)
+    assert 1 <= len(plan["browser"]) < len(all_browser)
+    assert api_calls == [] and "::warning::" not in printed
+
+    escalation = plan["full_ci_escalation"]
+    assert escalation["triggered"] is True and escalation["scope"] == "backend_only"
+    assert escalation["files"] == ["packages/domain/fairness.py"]
+    assert escalation["browser_tests"] == len(expected_browser)
+    assert escalation["total_browser_tests"] == len(all_browser)
+    assert escalation["browser_shards"] == len(plan["browser"])
+    assert escalation["note"] in printed and escalation["note"] in summary.read_text(encoding="utf-8")
+    assert outputs(output)["full_ci"] == "true"
+    assert gate_passes("pull_request", "success", "success", "success", "success", outputs(output)["browser"])
+    assert not gate_passes("pull_request", "success", "success", "success", "failure", outputs(output)["browser"])
+    assert not gate_passes("pull_request", "success", "success", "success", "skipped", outputs(output)["browser"])
+
+
+def test_backend_only_critical_selection_includes_static_importers_and_test_helpers(repository, seed):
+    all_browser = {path for path in repository.tests if ci_select_tests.is_browser(path)}
+    direct_cp_sat = {path for path in all_browser if "packages/domain/cp_sat.py" in repository.imports[path]}
+    assert direct_cp_sat  # Real browser tests directly importing packages/domain/cp_sat.py.
+    known = {**seed, "sources": {"packages/domain/cp_sat.py": ["tests/test_cp_sat_generation.py", "tests/test_browser_cp_sat.py"],
+                                 "packages/domain/fairness.py": ["tests/test_browser_fairness.py"]}}
+    unrecorded_browser = all_browser - set(known["files"])
+    selected, reason = ci_select_tests.select_backend_critical_browser_tests(
+        ["packages/domain/cp_sat.py"], repository, known)
+    assert reason is None
+    assert selected == {SMOKE} | ci_select_tests.ALWAYS_BROWSER_INVARIANTS | direct_cp_sat | unrecorded_browser
+
+    # Editing a browser test module also pulls in any browser test that directly imports it.
+    schedule_users = {path for path in all_browser if "tests/test_browser_schedule.py" in repository.imports[path]}
+    assert len(schedule_users) > 1
+    selected_with_helper, reason = ci_select_tests.select_backend_critical_browser_tests(
+        ["packages/domain/fairness.py", "tests/test_browser_schedule.py"], repository, known)
+    assert reason is None
+    assert selected_with_helper == ({SMOKE, "tests/test_browser_fairness.py", "tests/test_browser_schedule.py"}
+                                    | ci_select_tests.ALWAYS_BROWSER_INVARIANTS | schedule_users | unrecorded_browser)
+
+
+@pytest.mark.parametrize("changed", ["packages/domain/cp_sat.py", "apps/api/services/solver_control.py"])
+def test_backend_only_critical_selection_always_includes_verify_journeys(repository, seed, changed):
+    assert "tests/test_browser_verify_journeys.py" in seed["files"]
+    known = {**seed, "sources": {changed: ["tests/test_browser_cp_sat.py"]}}
+    selected, reason = ci_select_tests.select_backend_critical_browser_tests([changed], repository, known)
+    assert reason is None
+    assert "tests/test_browser_verify_journeys.py" in selected
+
+
+def test_backend_only_critical_selection_handles_deleted_backend_file(tmp_path):
+    files = {
+        "packages/domain/legacy_rule.py": "VALUE = 1\n",
+        "tests/test_browser_importer.py": "from packages.domain import legacy_rule\n",
+        "tests/test_browser_other.py": "",
+        "tests/test_browser_smoke.py": "import pytest\npytestmark = pytest.mark.invariant(guards=('apps/web/',))\n",
+    }
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    (tmp_path / "packages/domain/legacy_rule.py").unlink()
+
+    removed = Repository(tmp_path, removed=["packages/domain/legacy_rule.py"])
+    known = history({"packages/domain/legacy_rule.py": ["tests/test_browser_other.py"]}, files=removed.tests)
+    selected, reason = ci_select_tests.select_backend_critical_browser_tests(
+        ["packages/domain/legacy_rule.py"], removed, known)
+
+    assert reason is None
+    assert selected == {"tests/test_browser_smoke.py", "tests/test_browser_importer.py", "tests/test_browser_other.py"}
+
+
+def test_backend_only_critical_selection_includes_unrecorded_browser_test():
+    repository = Repository()
+    new_browser = "tests/test_browser_unrecorded.py"
+    add(repository, {new_browser: ""})
+    known = history({"packages/domain/fairness.py": ["tests/test_browser_fairness.py"]},
+                    files=[path for path in repository.tests if path != new_browser])
+
+    selected, reason = ci_select_tests.select_backend_critical_browser_tests(
+        ["packages/domain/fairness.py"], repository, known)
+
+    assert reason is None
+    assert {SMOKE, "tests/test_browser_fairness.py", new_browser} <= selected
+
+
+def test_backend_only_critical_selection_requires_browser_history_per_source(repository):
+    known = history({
+        "packages/domain/fairness.py": ["tests/test_fairness.py"],
+        "packages/domain/conditions.py": ["tests/test_browser_fairness.py"],
+    }, files=repository.tests)
+    selected, reason = ci_select_tests.select_backend_critical_browser_tests(
+        ["packages/domain/fairness.py", "packages/domain/conditions.py"], repository, known)
+    assert selected is None
+    assert reason == "test history has no recorded dependencies for packages/domain/fairness.py"
+
+
+@pytest.mark.parametrize("changed,sources,expected_fragment", [
+    # Cold cache / empty sources (SEED only).
+    (["packages/domain/fairness.py"], {}, "no recorded source dependencies"),
+    # Python-only history without any recorded browser test dependencies.
+    (["packages/domain/fairness.py"], {"packages/domain/fairness.py": ["tests/test_fairness.py"]},
+     "no recorded browser test dependencies"),
+    # Stale/incomplete history missing the changed backend file.
+    (["packages/domain/fairness.py"], {"packages/domain/conditions.py": ["tests/test_browser_fairness.py"]},
+     "packages/domain/fairness.py"),
+    # History covers the critical file, but not a companion backend file changed in the same PR.
+    (["packages/domain/fairness.py", "apps/api/services/fairness.py"],
+     {"packages/domain/fairness.py": ["tests/test_browser_fairness.py"]},
+     "apps/api/services/fairness.py"),
+    # A migration without browser history also fails safe when another backend source has browser history.
+    (["migrations/env.py", "packages/domain/conditions.py"],
+     {"migrations/env.py": ["tests/test_migration.py"],
+      "packages/domain/conditions.py": ["tests/test_browser_fairness.py"]},
+     "migrations/env.py"),
+])
+def test_backend_only_critical_pr_falls_back_to_full_browser_when_history_is_incomplete(
+        planned, recorded, tmp_path, capsys, changed, sources, expected_fragment):
+    add(recorded, {"tests/test_browser_fairness.py": "", "tests/test_browser_other.py": "",
+                   "tests/test_fairness.py": "", "tests/test_migration.py": ""})
+    known = history(sources, files=recorded.tests)
+    (tmp_path / "history.json").write_text(json.dumps(known), encoding="utf-8")
+    summary = tmp_path / "summary.md"
+
+    _, _, plan = planned(tmp_path, changed, recorded, given=False, **UNLABELLED, GITHUB_STEP_SUMMARY=str(summary))
+    printed = capsys.readouterr().out
+    assert files_of(plan["tests"]) | files_of(plan["browser"]) == {(path, "full") for path in recorded.tests}
+    escalation = plan["full_ci_escalation"]
+    assert escalation["triggered"] is True and escalation["scope"] == "full"
+    assert expected_fragment in escalation["browser_fallback_reason"]
+    assert escalation["note"] in printed and escalation["note"] in summary.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("changed,env", [
+    # full-ci label always runs every browser test, even for a backend-only critical change with populated history.
+    (["packages/domain/fairness.py"], FULL_CI),
+    # Contracts, frontend, FULL_CI_EXTRA_PATHS, workflows, and scripts always run every browser test.
+    (["packages/contracts/schemas.py"], UNLABELLED),
+    (["packages/domain/fairness.py", *web("src/week.ts")], UNLABELLED),
+    (["packages/domain/fairness.py", "packages/web_assets.py"], UNLABELLED),
+    (["apps/worker/main.py"], UNLABELLED),
+    (["apps/api/models.py"], UNLABELLED),
+    (["tests/conftest.py"], UNLABELLED),
+    ([".github/workflows/ci.yml"], UNLABELLED),
+    (["packages/domain/fairness.py", "scripts/ci_select_tests.py"], UNLABELLED),
+    # Push on main and release/*, schedule, and workflow_dispatch always run every Python and browser test.
+    ([], {**FULL_CI, "EVENT_NAME": "push", "GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main",
+          "FULL_CI": "false", "CI_ORG_CONCURRENCY": ""}),
+    ([], {**FULL_CI, "EVENT_NAME": "push", "GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/release/v0.1.6",
+          "FULL_CI": "false", "CI_ORG_CONCURRENCY": ""}),
+    ([], {**FULL_CI, "EVENT_NAME": "schedule", "FULL_CI": "false", "CI_ORG_CONCURRENCY": ""}),
+    ([], {**FULL_CI, "EVENT_NAME": "workflow_dispatch", "FULL_CI": "false", "CI_ORG_CONCURRENCY": ""}),
+])
+def test_full_browser_always_runs_for_protected_events_labels_and_non_backend_paths(
+        planned, recorded, tmp_path, changed, env):
+    add(recorded, {"tests/test_browser_fairness.py": "", "tests/test_browser_other.py": "", "tests/test_fairness.py": ""})
+    known = history({
+        "packages/domain/fairness.py": ["tests/test_fairness.py", "tests/test_browser_fairness.py"],
+        "packages/contracts/schemas.py": ["tests/test_browser_fairness.py"],
+        "apps/worker/main.py": ["tests/test_browser_fairness.py"],
+        "apps/api/models.py": ["tests/test_browser_fairness.py"],
+    }, files=recorded.tests)
+    (tmp_path / "history.json").write_text(json.dumps(known), encoding="utf-8")
+
+    _, _, plan = planned(tmp_path, changed, recorded, given=False, **env)
+    assert files_of(plan["tests"]) | files_of(plan["browser"]) == {(path, "full") for path in recorded.tests}
+    assert files_of(plan["browser"]) == {(path, "full") for path in browser_tests(recorded.tests)}
+
+
+def test_backend_only_critical_pr_saves_browser_shards_and_work_on_real_durations(repository, seed):
+    all_python = {path for path in repository.tests if not ci_select_tests.is_browser(path)}
+    all_browser = {path for path in repository.tests if ci_select_tests.is_browser(path)}
+    needs = repository.needs(seed)
+    packed = ci_select_tests.FULL_TARGET_SECONDS - ci_select_tests.STARTUP_SECONDS
+    full_plan = plan_shards(dict.fromkeys(repository.tests, "full"), seed, needs,
+                            max_workers=ci_select_tests.FULL_WORKERS, target=packed, cores=4,
+                            read=repository.text.__getitem__)
+    full_browser_shards = len(full_plan["browser"])
+    full_browser_weight = planned_work(full_plan["browser"])
+    assert full_browser_shards >= 40 and full_browser_weight > 60_000
+
+    representative = {
+        "packages/domain/fairness.py": sorted(p for p in all_browser if "fairness" in p),
+        "packages/domain/conditions.py": sorted(p for p in all_browser if "rule" in p),
+        "apps/api/services/access.py": sorted(p for p in all_browser if "access" in p),
+    }
+    complete_files = {**seed["files"], **{path: {"seconds": 1} for path in all_browser}}
+    for source, affected in representative.items():
+        assert affected, source
+        known = {**seed, "files": complete_files, "sources": {source: ["tests/test_about.py", *affected]}}
+        selected_browser, reason = ci_select_tests.select_backend_critical_browser_tests([source], repository, known)
+        assert reason is None and SMOKE in selected_browser and set(affected) <= selected_browser
+        narrow_selection = dict.fromkeys(all_python | selected_browser, "full")
+        narrow_plan = plan_shards(narrow_selection, known, repository.needs(known),
+                                  max_workers=ci_select_tests.FULL_WORKERS, target=packed, cores=4,
+                                  read=repository.text.__getitem__)
+        assert files_of(narrow_plan["tests"]) == {(path, "full") for path in all_python}
+        assert len(narrow_plan["browser"]) < full_browser_shards * 0.25
+        assert planned_work(narrow_plan["browser"]) < full_browser_weight * 0.20
+
+
 @pytest.mark.parametrize("variables,workers,target", [
     ({}, 120, 90), ({"CI_MAIN_MAX_WORKERS": "", "CI_MAIN_TARGET_SHARD_SECONDS": ""}, 120, 90),
     ({"CI_MAIN_MAX_WORKERS": "99", "CI_MAIN_TARGET_SHARD_SECONDS": "70"}, 99, 70),
@@ -1252,6 +1524,15 @@ def test_the_workflow_fetches_the_web_client_only_where_needed_and_reads_jobs_on
         assert step["env"][name] == f"${{{{ vars.{name} }}}}"
     assert [path.name for path in sorted((ROOT / ".github/workflows").iterdir())] == [
         "ci.yml", "dependency-review.yml", "release.yml", "review-gate.yml"]
+
+
+def test_postgres_service_options_never_contain_server_c_flags():
+    """PostgreSQL server settings belong in the image/config boundary, never service options."""
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    for job in workflow["jobs"].values():
+        options = ((job.get("services") or {}).get("postgres") or {}).get("options", "")
+        assert not re.search(r"(?:^|\s)-c(?:[\w=]|\s|$)", options), (
+            "Do not put PostgreSQL -c flags in services.postgres.options")
 
 
 REPAIR = "sudo sh -c apt-get update && apt-get install -f -y"
@@ -1507,6 +1788,15 @@ def test_a_draft_is_sized_like_an_ordinary_pull_request(labels):
         assert evaluate(step["env"]["PR_DRAFT"], event, draft=draft) is expected
 
 
+def test_a_draft_runs_only_static_checks_and_its_gate_is_not_required():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    jobs = workflow["jobs"]
+    skip_draft = "github.event_name != 'pull_request' || !github.event.pull_request.draft"
+    assert jobs["plan"]["if"] == jobs["web-build"]["if"] == skip_draft
+    assert jobs["ci-gate"]["name"] == (
+        "${{ github.event_name == 'pull_request' && github.event.pull_request.draft && 'ci-gate (draft)' || 'ci-gate' }}")
+
+
 def test_a_draft_never_reports_the_required_check():
     """The result of an earlier run counts until the new run reports, so auto-merge could use a draft's small run."""
     name = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["ci-gate"]["name"]
@@ -1583,7 +1873,7 @@ def test_the_job_name_says_whether_every_test_runs(event, full_ci, name):
 def test_a_labelled_pull_request_starts_only_the_jobs_of_a_pull_request(gate):
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
 
-    def started(labels):
+    def started(labels, draft=False):
         found = set()
         for name, job in jobs.items():
             condition = job.get("if", "always()").replace("needs.ci-gate.result", f"'{gate}'")
@@ -1591,24 +1881,28 @@ def test_a_labelled_pull_request_starts_only_the_jobs_of_a_pull_request(gate):
             needs = job.get("needs", [])
             needs = [needs] if isinstance(needs, str) else needs
             runs_anyway = "always()" in job.get("if", "") or "cancelled()" in condition
-            if (runs_anyway or found.issuperset(needs)) and evaluate(condition, "pull_request", "42/merge", labels=labels):
+            if (runs_anyway or found.issuperset(needs)) and evaluate(
+                    condition, "pull_request", "42/merge", labels=labels, draft=draft):
                 found.add(name)
         return found
 
-    assert started(("full-ci",)) == started(()) == {"static", "web-build", "plan", "tests", "browser", "ci-gate"}
+    ready = {"static", "web-build", "plan", "tests", "browser", "ci-gate"}
+    assert started(("full-ci",)) == started(()) == ready
+    assert started(("full-ci",), draft=True) == started((), draft=True) == {"static", "ci-gate"}
 
 
-def gate_passes(event, *results, web_build="success"):
+def gate_passes(event, *results, web_build="success", draft=False):
     """Run the real ci-gate script the way GitHub does, with bash -e."""
     step, report = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["ci-gate"]["steps"]
     assert report["continue-on-error"] is True  # Speed never decides the gate.
-    names = ("EVENT_NAME", "STATIC_RESULT", "PLAN_RESULT", "TESTS_RESULT", "BROWSER_RESULT", "BROWSER_SHARDS")
+    names = ("EVENT_NAME", "DRAFT", "STATIC_RESULT", "PLAN_RESULT", "TESTS_RESULT", "BROWSER_RESULT", "BROWSER_SHARDS")
     assert set(step["env"]) == {*names, "WEB_BUILD_RESULT"} and step["env"]["EVENT_NAME"] == "${{ github.event_name }}"
     assert {name: value for name, value in step["env"].items() if name.endswith("_RESULT")} == {
         f"{job.upper().replace('-', '_')}_RESULT": f"${{{{ needs.{job}.result }}}}"
         for job in ("static", "web-build", "plan", "tests", "browser")}
     return subprocess.run(["bash", "-e", "-c", step["run"]],
-                          env={**dict(zip(names, (event, *results), strict=True)), "WEB_BUILD_RESULT": web_build},
+                          env={**dict(zip(names, (event, str(draft).lower(), *results), strict=True)),
+                               "WEB_BUILD_RESULT": web_build},
                           capture_output=True).returncode == 0
 
 
@@ -1629,6 +1923,15 @@ def test_gate_accepts_an_empty_browser_plan_only_for_a_pull_request(event, resul
     assert gate_passes(event, *results) == (passes is True or passes == event)
 
 
+def test_a_draft_gate_accepts_only_static_checks():
+    assert gate_passes("pull_request", "success", "skipped", "skipped", "skipped", "", web_build="skipped", draft=True)
+    assert not gate_passes("pull_request", "failure", "skipped", "skipped", "skipped", "", draft=True)
+    assert not gate_passes("pull_request", "success", "success", "skipped", "skipped", "", draft=True)
+    assert not gate_passes("pull_request", "success", "skipped", "success", "skipped", "", draft=True)
+    assert not gate_passes("pull_request", "success", "skipped", "skipped", "success", "", draft=True)
+    assert not gate_passes("pull_request", "success", "skipped", "skipped", "skipped", "", web_build="success", draft=True)
+
+
 @pytest.mark.parametrize("event", ["pull_request", "push", "schedule", "workflow_dispatch"])
 @pytest.mark.parametrize("result", ["failure", "cancelled", "skipped", ""])
 @pytest.mark.parametrize("browser,shards", [("success", '[{"shard":1}]'), ("skipped", '[{"shard":1}]'), ("skipped", "[]")])
@@ -1645,8 +1948,10 @@ def test_shards_wait_for_the_plan_and_the_web_build_but_not_for_static_checks():
         assert set(jobs[bucket]["needs"]) == {"plan", "web-build"}
         # Without a status function in its condition, GitHub skips a job whose needs did not all succeed.
         assert jobs[bucket]["if"] == f"needs.plan.outputs.{bucket} != '[]'"
-    for name in ("static", "plan", "web-build"):
-        assert not {"needs", "if", "continue-on-error"} & jobs[name].keys()
+    assert not {"needs", "continue-on-error"} & jobs["static"].keys()
+    for name in ("plan", "web-build"):
+        assert not {"needs", "continue-on-error"} & jobs[name].keys()
+        assert jobs[name]["if"] == "github.event_name != 'pull_request' || !github.event.pull_request.draft"
     assert jobs["ci-gate"]["if"] == "always()"
 
 
@@ -1660,7 +1965,7 @@ def test_static_checks_need_no_web_build_and_lose_no_check():
     written = re.findall(r'ROOT / "((?:apps|packages)/[^"]+\.(?:ts|json))"',
                          (ROOT / "scripts/generate_contracts.py").read_text(encoding="utf-8"))
     compared, = re.findall(r"git diff --exit-code (.+)", static)
-    assert len(written) == 3 and set(compared.split()) == set(written)
+    assert len(written) == 4 and set(compared.split()) == set(written)
 
 
 def test_every_web_shard_uses_the_one_client_that_the_web_build_job_built():

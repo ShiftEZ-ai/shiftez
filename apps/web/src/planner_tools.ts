@@ -1,3 +1,4 @@
+import {relationshipForm,shiftForm} from './openers.js';
 import {LEGEND_ORDER,legendMark,markOrder,markTag,type Legend,phoneQuery,el,legend,icon,iconButton,withIcon,badge,popover,field,area,select,button,note,empty,sectionHead,table,formDialog,formInto,showDialog,confirmAction,notify,labelOf,formatDate,formatDay,formatTime,toLocal,plural,routineReason,bidi,type Choice,type Tone,hostLegend,PAGE_WHY} from './dom.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {fullNameOf} from './person_label.js';
@@ -5,15 +6,16 @@ import {get} from './api.js';
 import {calendarPeriod,filterShifts,touchesDay,isWeekend,isClosed,absentFrom,awayOn,usualAbsenceWords,coverageProjection,coverageText,ownDutyCoverage,staffingTally,staffingWords,type StaffingTally,type PlanRange,findingsNow,coverageNow,outOfDate,checkWords,waitsForCheck,coverageRowsOf,hasCheck,paperCounts} from './planner_logic.js';
 import {scheduleFacts,type Trouble} from './schedule_facts.js';
 import {checkNow,checkShown,draftImpact} from './draft_impact.js';
-import {relationshipForm,shiftForm,type Context} from './forms.js';
+import {type Context} from './forms.js';
 import {supervisorChoice,supervisorReads,unsupervised,type MatchesSeat} from './supervisor_options.js';
 import {selectSearch} from './picker.js';
 import type {Row,WorkspaceData} from './types.js';
 import {ABSENT_WORD,type Command,type PlannerViewDefinition} from './generated.js';
 import {personPill} from './person_pill.js';
-import {plannerPanels,weekGrid,dayAgenda,sessionItems,weekLayoutNow,weekView,showPairs,teamLayout,drawnPeople,periodNav,periodTitle,dutyColour,coverOf,openPlaces,type WeekHooks,markWeekend,uncountedNote,waitMark} from './planner_week.js';
+import {plannerPanels,weekGrid,dayAgenda,sessionItems,showPairs,teamLayout,drawnPeople,periodNav,periodTitle,coverOf,openPlaces,type WeekHooks,markWeekend,uncountedNote,waitMark} from './planner_week.js';
 import {dataTable,type Column} from './table_view.js';
 import {workbenchOn} from './wb_switch.js';
+import {weekLayoutNow,weekView,dutyColour} from './week_state.js';
 import {teamParts,teamGroups} from './planner_teams.js';
 import {teamView,teamProblem,problemSaid,rankOn} from './team_view.js';
 import {pillList,columnSizing} from './table_menu.js';
@@ -21,8 +23,9 @@ import {coverageCell} from './planner_logic.js';
 import {peopleTimeline} from './planner_people.js';
 import {scoreChange} from './score.js';
 import {compareDetail} from './fairness.js';
-import {tag,dayTitle} from './planner_rules.js';
+import {tag} from './planner_rules.js';
 import {clashesOf,sessionNow} from './double_booking.js';
+import {dayTitle} from './rota_rule_words.js';
 import {scheduleEmpty,scheduleEmptyWords} from './schedule.js';
 import {issueGlyph,SEVERITY_WORDS} from './issue_marker.js';
 
@@ -294,6 +297,8 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
   const v=data.workspace.validation;
   const gaps=new Set(coverageNow(data.workspace).filter(r=>r.status==='gap').map(r=>r.shift_id)),errs=new Set(findingsNow(data.workspace).filter((f:Row)=>f.severity==='error'&&f.shift_id).map((f:Row)=>f.shift_id));
   const visible=filterShifts(data.shifts,ctx.catalogues,filters).filter(s=>(range==='rota'||period.days.some(d=>touchesDay(s,d,zone)))&&(waitsForCheck(data.workspace,s)||(!weekView.onlyOpen||gaps.has(s.id))&&(!weekView.onlyIssues||errs.has(s.id))));
+  // The List and a phone's day list have them all; Week, People and Coverage then say themselves what they draw.
+  weekView.kept=visible.map(s=>String(s.id));
   // Every planner layout registers the same panel owner; published renderers never enter this path.
   const narrowed=!!(filtered||filters.search||filters.location_id||filters.assignment_type_id||filters.person_id||weekView.onlyOpen||weekView.onlyIssues);
   const withPanels=(body:HTMLElement)=>{
@@ -422,6 +427,7 @@ function coverageMatrix(ctx:Context,data:WorkspaceData,visible:Row[],period:Retu
   for(const s of visible.filter(s=>!s.cancelled)){const k=`${s.assignment_type_id}|${hhmm(s)}|${s.location_id}`;if(!types.has(k))types.set(k,{name:s.type_snapshot.name,sub:`${hhmm(s)} · ${labelOf(ctx.catalogues.locations.find(l=>l.id===s.location_id))}`,colour:dutyClass(s),shifts:[]});types.get(k)!.shifts.push(s);}
   const rows=[...types.values()].sort((a,b)=>a.name.localeCompare(b.name)||a.sub.localeCompare(b.sub));
   const weekShifts=rows.flatMap(r=>r.shifts.filter(s=>period.days.includes(toLocal(s.start,zone).slice(0,10))));
+  weekView.kept=weekShifts.map(s=>String(s.id));  // after its last filter: a cancelled session has no place in it
   const totalCell=(items:Row[])=>{const t=count(items),gaps=items.filter(s=>gapIds.has(s.id)).length;
     // A short day or duty says its gap in words too, so it reads at a glance.
     if(checked&&t.need&&(t.short||gaps))return el('td',{class:'cov-total'},el('span',{class:'short'},`${t.have}/${t.need}`),el('small',{class:'short'},t.open?`${t.open} open`:'Role gap'));

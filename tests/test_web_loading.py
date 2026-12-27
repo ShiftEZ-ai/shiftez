@@ -92,13 +92,24 @@ def test_start_up_clock_matches_the_shared_clock(client_modules):
               "const ms=[0,999,1000,18000,59999,60000,754000,3600000,3725000];"
               f"const startup={json.dumps(startup)};"
               "const boot=runInNewContext(startup+'\\nms.map(loadingClock)',"
-              "{ms,fetch:()=>new Promise(()=>{}),document:{querySelector:()=>null,addEventListener(){},documentElement:{classList:{add(){}}}},setTimeout(){}});"
+              "{ms,AbortController,fetch:()=>new Promise(()=>{}),location:{pathname:'/'},document:{cookie:'',querySelector:()=>null,addEventListener(){},documentElement:{classList:{add(){}}}},setTimeout(){}});"
               "console.log(JSON.stringify({boot,shared:ms.map(m.clock),limit:m.timedOutWords()}));")
     run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=15)
     assert run.returncode == 0, run.stderr
     out = json.loads(run.stdout)
     assert out['boot'] == out['shared'] == ['0:00', '0:00', '0:01', '0:18', '0:59', '1:00', '12:34', '60:00', '62:05']
     assert out['limit'] == 'Didn’t load in 1:00.'
+
+
+def test_the_reads_asked_before_the_app_send_its_headers():
+    """startup.ts asks for the account and the live baseline before any module: its headers and stored name are api.ts's."""
+    from packages.contracts import schemas as s
+
+    startup = (SRC / 'startup.ts').read_text(encoding='utf-8')
+    assert f"'{s.NOTICE_KINDS_HEADER}': '{s.DUTY_REMINDER_EVENT_ID}'" in startup
+    api = (SRC / 'api.ts').read_text(encoding='utf-8')
+    assert "'rota.first-reads'" in startup and "FIRST_READS='rota.first-reads'" in api
+    assert "headers.set('X-Rota-Client'," in api and "'X-Rota-Client': client" in startup
 
 
 def test_icons_are_drawn_at_even_sizes():

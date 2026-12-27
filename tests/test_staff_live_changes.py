@@ -207,9 +207,10 @@ def quiet(kind):
 # What the Home of each role that does not follow `workspace` reads (test_who_follows_an_edited_draft holds this list complete).
 NOTICES = '/api/content?page_size=4'
 HOMES = {'staff': PAGES['home'], 'credentialer': ('/api/home', '/api/home/expiring-credentials', NOTICES),
-         'installation_admin': ('/api/home', NOTICES)}
+         **dict.fromkeys(('installation_admin', 'billing'), ('/api/home', NOTICES))}
 # Sign-ins with that one role (api_command_world.py).
-SIGN_IN = {'staff': 'staff', 'credentialer': 'local_credentialer', 'installation_admin': 'local_installation_admin'}
+SIGN_IN = {'staff': 'staff', 'credentialer': 'local_credentialer', 'installation_admin': 'local_installation_admin',
+           'billing': 'local_billing'}
 
 
 @pytest.mark.parametrize('name', sorted(name for name in CASES if quiet(wire(name))))

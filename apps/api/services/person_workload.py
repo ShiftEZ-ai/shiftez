@@ -27,7 +27,8 @@ from .common import local_date_span, scoped
 from .fairness import READERS, department_data, period_records, viewer
 from .person_record import require_person
 from .planning import adjusted_rules
-from .schedule import acknowledged, current_publications, in_force_shifts, planned_publication_interval, until, window
+from .schedule import (acknowledged, counted_publications, counted_with_archived, current_publications, in_force_shifts,
+                       planned_publication_interval, until, window)
 from apps.api.services.common import neutral_rota_name
 
 
@@ -59,8 +60,11 @@ def department_min_rest_hours(db, department_id: str) -> float | None:
 
 
 def own_published_duties(db, department_id: str, person_id: str, start: date, end: date, zone: str) -> list[dict]:
-    """One person's own active, in-force published duties overlapping [start, end) in this department."""
+    """One person's own published duties that count (`schedule.counted_publications`) and overlap [start, end) in this
+    department: withdrawn ones and those of a rota nobody worked are no rest before or after another duty."""
     lo, hi = local_date_span(start, end, zone)
+    reach = start - timedelta(days=3) if start > date.min + timedelta(days=3) else None  # a duty begun before the window
+    counted = {pub.workspace_id: until(pub) for pub in counted_publications(db, [department_id], reach, end, light=True)}
     query = (
         select(
             m.Assignment.id,
@@ -69,13 +73,11 @@ def own_published_duties(db, department_id: str, person_id: str, start: date, en
             m.Assignment.end,
             m.Assignment.overtime,
             m.Shift.start.label('shift_start'),
-            m.Publication.effective_until,
+            m.Shift.workspace_id,
         )
         .join(m.Shift, m.Shift.id == m.Assignment.shift_id)
-        .join(m.Publication, m.Publication.workspace_id == m.Shift.workspace_id)
         .where(
-            m.Publication.department_id == department_id,
-            m.Publication.current.is_(True),
+            m.Shift.workspace_id.in_(list(counted)),
             m.Shift.cancelled.is_(False),
             m.Assignment.person_id == person_id,
             m.Assignment.start < hi,
@@ -86,9 +88,9 @@ def own_published_duties(db, department_id: str, person_id: str, start: date, en
     if inactive_ids:
         query = query.where(m.Shift.id.not_in(inactive_ids))
     duties = []
-    for aid, sid, a_start, a_end, overtime, shift_start, effective_until in db.execute(
+    for aid, sid, a_start, a_end, overtime, shift_start, workspace_id in db.execute(
             query.order_by(m.Assignment.start, m.Assignment.id)):
-        if effective_until is not None and aware(shift_start) >= local_midnight(effective_until, zone):
+        if aware(shift_start) >= local_midnight(counted[workspace_id], zone):
             continue
         duties.append({
             'id': aid,
@@ -285,6 +287,56 @@ def _limits(data, person_id, first, last):
     return result
 
 
+def _rota_display_end(data, person_id, first, last, shifts, quota_windows=()):
+    """Extend a rota display to a workload window reached by one of its duties.
+
+    A reserved duty on the rota's final local day can reach the next calendar
+    period.  The check already includes that window.  This helper only chooses
+    the visible end of the rota card and does not add any work or alter the
+    period used by rule evaluation.
+    """
+    zone = data['organisation']['timezone']
+    boundary = local_midnight(last, zone)
+    final_day = local_midnight(last - timedelta(days=1), zone)
+    entries = [(shift, participant, aware(participant['start']), aware(participant['end']))
+               for shift in shifts if not inactive(shift)
+               for participant in shift['participants']
+               if participant['person_id'] == person_id and aware(participant['start']) < boundary
+               and aware(participant['end']) > final_day]
+    if not entries:
+        return last
+    display = boundary
+    duty_end = max(end for _, _, _, end in entries)
+    weekend_defaults = ConsecutiveWeekends(kind='max_consecutive_weekends')
+    for window_start, window_end in quota_windows:
+        if window_start < duty_end and window_end > display:
+            display = window_end
+    policies = active_rules(data['policies'], context=data)
+    for policy in policies:
+        rule = policy['definition']['rule']
+        if (rule['kind'] == 'max_consecutive_weekends' or rule.get('metric') == 'weekends') and any(
+                _applies_during(data, policy, person_id, start, end)
+                for _, _, start, end in entries):
+            weekend = {'weekend_start': rule.get('weekend_start', weekend_defaults.weekend_start),
+                       'weekend_days': rule.get('weekend_days', weekend_defaults.weekend_days)}
+            for _, participant, _, _ in entries:
+                for weekend_start in participant_weekends(participant, zone, weekend):
+                    weekend_end = local_midnight(weekend_start + timedelta(days=weekend['weekend_days']), zone)
+                    display = max(display, weekend_end)
+        if rule['kind'] not in {'max_hours', 'max_duties'}:
+            continue
+        if not any(_applies_during(data, policy, person_id, start, end)
+                   for _, _, start, end in entries):
+            continue
+        selected, _ = workload_selected(data, policy, person_id, entries)
+        for _, _, start, end in selected:
+            for window_start, window_end in workload_windows(
+                    start, end, rule, zone, data['organisation']['week_start']):
+                if window_start < end and window_end > display:
+                    display = window_end
+    return display.astimezone(ZoneInfo(zone)).date()
+
+
 def read(db, actor, person_id, on: date | None = None, workspace_id=None):
     viewer(actor)
     require_person(db, actor, person_id, READERS)
@@ -323,23 +375,27 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None):
                                        for p in data['policies']) if q is not None]
     bounds = [(local_midnight(first - timedelta(days=32), organisation.timezone),
                local_midnight(last + timedelta(days=32), organisation.timezone))]
+    quota_windows = set()
     for key, start, end in periods:
         if chosen and key == 'this_rota':
             continue
         for policy in applicable_policies(_period_data({**data, 'policies': current_policies}, start, end)):
             try:
-                bounds.append(quota_context_bounds(policy, organisation.timezone))
+                quota_window = quota_context_bounds(policy, organisation.timezone)
+                bounds.append(quota_window)
+                quota_windows.add(quota_window)
             except ValueError:
                 pass  # The quota evaluator returns an explicit incomplete result for an ambiguous boundary.
     start, end = min(a for a, _ in bounds), max(b for _, b in bounds)
     data['exceptions'] = [record(e) for e in db.scalars(select(m.PolicyException).where(
         m.PolicyException.department_id == actor.department_id, m.PolicyException.person_id == person_id))]
     shifts, planned_intervals = [], []
-    publications = current_publications(db, [actor.department_id], *overlap_dates(start, end, organisation.timezone))
-    for pub in publications:
+    counted = counted_with_archived(db, [actor.department_id], *overlap_dates(start, end, organisation.timezone))
+    publications = [pub for pub, _ in counted]
+    for pub, archived in counted:
         if chosen and pub.id == chosen.base_publication_id:
             continue
-        if chosen and pub.starts_on < chosen.ends_on and chosen.starts_on < until(pub):
+        if chosen and not archived and pub.starts_on < chosen.ends_on and chosen.starts_on < until(pub):
             require(acknowledged(chosen, pub), 'SCHEDULE_OVERLAP',
                     'Resolve this draft\'s overlap with the published schedule before comparing workload', 409)
         before = chosen.starts_on if chosen and pub.id == chosen.replaces_publication_id else None
@@ -354,6 +410,15 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None):
         planned_intervals.append((chosen.starts_on.isoformat(), chosen.ends_on.isoformat()))
         own_shifts = workspace_shifts(db, chosen.id)
         shifts.extend(project_series_shifts(db, chosen, own_shifts))
+    if workspace and not chosen:
+        display_end = _rota_display_end(data, person_id, workspace.starts_on, until(rota), shifts, quota_windows)
+        if display_end > until(rota):
+            periods = [(key, start, display_end if key == 'this_rota' else end)
+                       for key, start, end in periods]
+    elif chosen:
+        display_end = _rota_display_end(data, person_id, chosen.starts_on, chosen.ends_on, shifts, quota_windows)
+        periods = [(key, start, display_end if key == 'this_rota' else end)
+                   for key, start, end in periods]
     # Quota and limit windows can extend beyond the displayed periods, including edge duties' full envelopes.
     data.update(period_records(db, actor.department_id, *overlap_dates(start, end, organisation.timezone)))
     data.update(shifts=shifts, focus_ids=[s['id'] for s in shifts], quota_subjects={person_id},
@@ -384,7 +449,7 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None):
                        'limits': _limits(period_data, person_id, first, last), 'complete': quota['complete'] if quota else True})
     return {'person_id': person_id, 'on': on.isoformat(), 'timezone': organisation.timezone,
             'basis': 'Planned departmental work only. Hours split at local boundaries; duties count at their start. '
-                     'Current publications only; a selected draft replaces its acknowledged publication. '
+                     'Current publications, and archived ones as far as they were worked; a selected draft replaces its acknowledged publication. '
                      'Rota adjustments and target overrides apply only to the rota comparison. '
                      'Limit windows count reserved duty time, and external commitments where a limit does not depend on the kind of work.',
             'rule_basis': 'captured_rota_quotas' if chosen else 'current_rules', 'unsupported_metrics': ['nights'],

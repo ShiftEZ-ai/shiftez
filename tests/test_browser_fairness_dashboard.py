@@ -102,6 +102,7 @@ def october(page):
     page.get_by_label('Until (included)', exact=True).fill('2026-10-31')  # stored end OCTOBER[1]
     page.get_by_label('Until (included)', exact=True).blur()  # leaving the field applies the dates at once
     expect(page.get_by_label('From', exact=True)).to_have_value('Thu 1 Oct 2026')  # the date picker shows the day in full
+    expect(page.locator('.fx-page')).to_have_attribute('data-ready', 'true')
 
 
 def group_by(page, label):
@@ -1338,8 +1339,12 @@ def test_empty_period_vs_filtered_empty_copy(browser, published_server):
         pop.locator('.picker').get_by_role('option', name='North consulting room', exact=True).check()
         page.keyboard.press('Escape')
         page.keyboard.press('Escape')
-        expect(section(page, 'distribution')).to_contain_text('No one in the department matches these filters in this period.')
-        expect(section(page, 'people')).to_contain_text('No one in the department matches these filters in this period.')
+        filtered_empty = page.locator('.fx-filtered-empty')
+        expect(filtered_empty).to_have_count(1)
+        expect(filtered_empty).to_contain_text('No one in the department matches these filters in this period.')
+        expect(section(page, 'distribution')).not_to_contain_text('matches these filters')
+        expect(section(page, 'people')).not_to_contain_text('matches these filters')
+        expect(section(page, 'distribution').locator('.fx-head .field')).to_be_hidden()
     finally:
         context.close()
 

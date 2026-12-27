@@ -81,7 +81,7 @@ assert.match(words,/08:00.*10:15/);assert.doesNotMatch(words,/06:00/);
 def test_their_workflow_records_open_on_the_collections_first_statuses(client_modules, child):
     """Proposed, Active, Approved…: never Current / Future, and counted as the list's own filter, not as one the reader set."""
     run(client_modules, FORM + f"const child={json.dumps(child)};" + r"""
-const {relatedPage}=await mod('bulk_children.js'),{BULK_COLLECTIONS}=await mod('generated.js');
+const {relatedPage}=await mod('bulk_children.js'),{BULK_COLLECTIONS}=await mod('generated_tables.js');
 const status=BULK_COLLECTIONS[child].status,first=status.defaults.map(v=>status.options.find(o=>o.value===v).label);
 let asked;globalThis.fetch=async(path,options)=>{if(!path.includes('/bulk/rows'))return json({views:[],defaults:{},tokens:[]});
   asked=JSON.parse(options.body).selection.where;return json({count:2,rows:status.defaults.map(v=>({id:v,revision:1,person_id:'p',status:v}))});};
@@ -140,4 +140,16 @@ form.querySelector('.bulk-foot').querySelectorAll('button').find(b=>b.className.
 assert.deepEqual(sent,[]);
 fill('Sort order','0');
 assert.deepEqual(await preview(),[{field:'sort_order',how:'set',value:0}]);
+""")
+
+
+def test_give_rank_asks_which_rank_and_from_when(client_modules):
+    """The first of several ranks is never chosen for the reader; one choice only stays chosen (Add to programme above)."""
+    run(client_modules, FORM + r"""
+bulk.setBulkContext({...bulk.bulkContext(),choices:(field,key)=>key==='category_id'?[{value:'r1',label:'Consultant'},{value:'r2',label:'Resident'}]:undefined});
+await open('people',[{id:'person-1'}]);await choose('Give rank');
+const rank=form.querySelectorAll('select').find(n=>n.getAttribute('aria-label')==='Rank');
+assert.deepEqual([rank.value,rank.required,rank.querySelectorAll('option').map(o=>o.textContent)],['',true,['Choose a rank…','Consultant','Resident']]);
+const from=form.querySelectorAll('input').find(n=>n.getAttribute('aria-label')==='From');
+assert.equal(dom.missingProblem(from),'Choose a start date');
 """)

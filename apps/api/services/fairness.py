@@ -17,19 +17,20 @@ from datetime import date, timedelta
 from threading import Event, RLock
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, case, delete, func, literal, select, true, union_all
-from sqlalchemy.orm import defer
+from sqlalchemy import and_, case, delete, func, literal, or_, select, true, union_all
+from sqlalchemy.orm import aliased, defer
 from sqlalchemy.exc import DBAPIError
 
 from apps.api import models as m
 from apps.api.auth import require_role
 from apps.api.errors import require
+from apps.api.publication_rules import checked_lists
 from apps.api.serialization import record, records_many
 from packages.contracts import schemas as s
 from packages.domain import fairness as f
 from packages.domain import leadership
 from packages.domain import ranked_turns
-from packages.domain.conditions import PERSON_SCOPE_KEYS, SESSION_FIELDS, conditions_match, tag_scope, with_tags
+from packages.domain.conditions import PERSON_SCOPE_KEYS, SESSION_FIELDS, conditions_match, published_places, tag_scope, with_tags
 from packages.domain.patterns import alternation_history_goal, alternation_history_key, duty_alternation_policies
 from packages.domain.rota_summary import normalized_check
 from packages.domain.rule_lines import bound_policies
@@ -39,7 +40,8 @@ from apps.api.snapshots import (FAIRNESS_QUALIFICATION_KEYS, POLICY_ORDER, SCHED
 from .common import scoped
 from .date_sets import data as date_set_data
 from .people import period_records
-from .schedule import current_publications, in_force_snapshot
+from .schedule import (any_archived, as_worked, counted_publications, current_publications, in_force_snapshot, know_archived,
+                       worked_days, zone_of)
 from apps.api.services.common import neutral_rota_name, rota_names
 
 ALL_ROLES = ("coordinator", "approver", "admin")
@@ -354,11 +356,49 @@ def ledger_measure(keys):
     return keys, m.FairnessLedger.person_id
 
 
-def in_force(db, department_id, column):
-    """`column` names a current publication of a non-archived rota (schedule.current_publications): archived rotas'
-    retained rows stay out of every read until Restore. A Boolean test keeps the (department, key, day) index."""
+def in_force(db, department_id, column, archived=None):
+    """`column` names a publication whose rows count (schedule.counted_publications): those in force, and an archived
+    rota's rows of the days it was worked (`archived`: schedule.worked_days). Its other rows, and its wishes, stay out
+    until Restore. A Boolean test keeps the (department, key, day) index."""
     ids = current_publications(db, [department_id], as_query=True).with_only_columns(m.Publication.id).order_by(None)
-    return column.in_(ids).is_(True)
+    current = column.in_(ids).is_(True)
+    L = m.FairnessLedger
+    if column.class_ is not L:
+        return current
+    archived = worked_days(db, department_id) if archived is None else archived
+    if not archived:
+        return current
+    # A goal's stored score is one number for the whole rota, so a partly worked one has none that is true.
+    partly = {ident: date.fromisoformat(row['until']) for ident, row in archived.items() if not row['whole']}
+    zone = zone_of(db, department_id) if partly else None
+    return or_(current, column.in_([ident for ident, row in archived.items() if row['whole']]).is_(True), *(
+        and_(column == ident, L.metric_key.not_like('goal:%'), or_(L.bucket < until, _ran_on(ident, until, zone)))
+        for ident, until in partly.items()))
+
+
+def _ran_on(ident, until, zone):
+    """The day after the last worked one, where that day's duty ran into it: rows are kept by the day a duty begins, except
+    `days_worked` (weekends are read from it), which has every day the duty touches. Asked of the duty itself, because the
+    same row could be a withdrawn duty's. Whether the duty was counted at all is asked of the rows of the day it began: a
+    closed session is or is not, by the rules it was published with. Two duties of one type that begin on one day, one of
+    them closed, cannot be told apart there. An earlier release could publish a duty shared by two people: the part that
+    begins after midnight keeps the weekend, but not its duty and hours."""
+    L, A, S, P, V = m.FairnessLedger, m.Assignment, m.Shift, m.Publication, m.ShiftService
+    own = aliased(L)
+    counted = select(own.id).where(own.department_id == L.department_id, own.publication_id == ident, own.person_id == L.person_id,
+                                   own.metric_key == 'duties|type:' + S.assignment_type_id, or_(*(
+        and_(own.bucket == day, A.start >= local_midnight(day, zone), A.start < local_midnight(day + timedelta(days=1), zone))
+        for day in (until - timedelta(days=2), until - timedelta(days=1), until)))).correlate(L, A, S).exists()
+    duty = select(A.id).join(S, S.id == A.shift_id).join(P, P.workspace_id == S.workspace_id).where(
+        P.id == ident, A.person_id == L.person_id, S.start < local_midnight(until, zone), counted)
+    # The row's own duty type, clinic or place, if it names one (packages/domain/fairness.py filters).
+    named = or_(L.metric_key == 'days_worked', L.metric_key == 'days_worked|type:' + S.assignment_type_id,
+                L.metric_key == 'days_worked|location:' + S.location_id,
+                select(V.shift_id).where(V.shift_id == S.id, L.metric_key == 'days_worked|service:' + V.service_id).correlate(L, S).exists())
+    # A duty lasts 36 hours at most (MAX_DUTY_DURATION): it touches two later days at the outside.
+    return and_(L.metric_key.like('days_worked%'), or_(*(
+        and_(L.bucket == day, duty.where(named, A.end > local_midnight(day, zone)).correlate(L).exists())
+        for day in (until, until + timedelta(days=1)))))
 
 
 def sums(db, department_id, keys, start, end, people, pairs=False):
@@ -383,9 +423,15 @@ def clinic_union(keys):
     return len(keys) > 1 and all('|service:' in key for key in keys)
 
 
+def issued_places(snapshot):
+    """The places a publication was checked with; None when it did not record any."""
+    kept = (checked_lists(snapshot) or {}).get('locations')
+    return {**(snapshot.get('locations') or {}), **kept} if kept else snapshot.get('locations')
+
+
 def published_snapshots(db, department_id, start, end):
     return [(publication.id, in_force_snapshot(db, publication))
-            for publication in current_publications(db, [department_id], start, end)]
+            for publication in counted_publications(db, [department_id], start, end)]
 
 
 def publication_facts(db, department_id, keys, start, end, people, snapshots=None, windows=None, policy=None, data=None,
@@ -401,7 +447,7 @@ def publication_facts(db, department_id, keys, start, end, people, snapshots=Non
         zone = snapshot.get('timezone') or data['organisation']['timezone']
         # Match old duties against their publication's frozen place ancestry, with publication-local caches.
         context = (prepared_context if prepared_context is not None else
-                   {**data, 'locations': snapshot.get('locations', data.get('locations', {})),
+                   {**data, **published_places(data, issued_places(snapshot)),
                     '_policy_applies_cache': {}, '_scope_interval_cache': {}, '_bucket_keys_cache': {}}) if policy is not None else data
         closure_policies = active_absence_closure_policies(context if context is not None else snapshot)
         counted = [shift for shift in snapshot['shifts'] if counts_in_workload_targets(
@@ -463,15 +509,38 @@ def weekends(db, department_id, keys, start, end, people, rule, windows=None):
     return {pid: float(len(days)) for pid, days in seen.items()}
 
 
-def prepare_history_window(db, data):
-    """One indexed lower-bound read; do this before availability and goal-window preparation."""
-    if f.legacy_semantics(data) or 'fairness_history_start' in data:
+def prepare_history_window(db, data, *, archived=False):
+    """One indexed lower-bound read; do this before availability and goal-window preparation. `archived`: archived rotas
+    count too, as far as they were worked. The check carries them for `history` (schedule.worked_days)."""
+    department = data['workspace']['department_id']
+    if f.legacy_semantics(data):
+        if archived and (worked := worked_days(db, department)):
+            data['fairness_history_archived'] = worked
+        return
+    if 'fairness_history_start' in data:
         return
     P = m.Publication
     first, _ = f.rota_dates(data)
-    earliest = db.scalar(current_publications(db, [data['workspace']['department_id']], end=first, as_query=True)
-                         .with_only_columns(func.min(P.starts_on)).order_by(None))
-    data['fairness_history_start'] = str(earliest or first)
+    query, worked = current_publications(db, [department], end=first, as_query=True).order_by(None), {}
+    if archived:
+        earliest, some = db.execute(query.with_only_columns(func.min(P.starts_on), any_archived(department))).one()
+        know_archived(db, department, some)
+        worked = worked_days(db, department)
+    else:
+        earliest = db.scalar(query.with_only_columns(func.min(P.starts_on)))
+    data['fairness_history_start'] = min(str(earliest or first), str(first), *(row['starts_on'] for row in worked.values()))
+    if worked:
+        data['fairness_history_archived'] = worked
+
+
+def history_start(data, policies, alternations):
+    """The first day of earlier published work these goals and alternation lines read (see `history`), or None."""
+    data = {**data, '_line_index_cache': {}, '_person_dates_cache': {}, '_fair_share_eligibility': {}}
+    until = f.rota_dates(data)[0] - SNAPSHOT_WINDOW_PADDING + timedelta(days=1)
+    goals = [*policies, *(() if f.legacy_semantics(data) else ranked_turns.history_probes(
+        data, [p for p in policies if f.ranked_turns(p)]))]
+    goals += [goal for p in alternations if (goal := alternation_history_goal(data, p, until))]
+    return min((start for goal in goals for start, _ in f.history_windows(data, goal, preload=True).values()), default=None)
 
 
 def add_turns(db, department_id, request, publication, snapshot, context, start, end):
@@ -536,15 +605,21 @@ def history(db, data, policies, alternations=None):
         return {}
     start, end = min(a for a, _ in bounds), max(b for _, b in bounds)
     P = m.Publication
-    query = current_publications(db, [department], start, end, as_query=True)
+    archived = data.get('fairness_history_archived') or {}  # As the start of the history was found (prepare_history_window).
+    query = current_publications(db, [department], start, end, as_query=True, also=archived)
     query = query.options(defer(P.validation)).execution_options(yield_per=1)
     spans = []
     for publication in db.scalars(query):
+        if row := archived.get(publication.id):
+            last = date.fromisoformat(row['until'])
+            if last <= max(publication.starts_on, start):
+                continue
+            publication = as_worked(publication, last)
         spans.append((publication.starts_on, publication.effective_until or publication.ends_on))
         snapshot = in_force_snapshot(db, publication)
         qualifications = snapshot.get('fairness_qualification') or {}
         context = {**data, **{key: qualifications[key] for key in FAIRNESS_QUALIFICATION_KEYS if key in qualifications},
-            'locations': snapshot.get('locations', data.get('locations', {})),
+            **published_places(data, issued_places(snapshot)),
             'organisation': {**data['organisation'], 'timezone': snapshot.get('timezone') or data['organisation']['timezone']},
             '_line_index_cache': {}, '_person_dates_cache': {}, '_policy_applies_cache': {},
             '_scope_interval_cache': {}, '_bucket_keys_cache': {}, '_fair_share_eligibility': {},
@@ -619,7 +694,7 @@ def history(db, data, policies, alternations=None):
         # once for the streamed ledger scan.
         query = select(L.metric_key, L.person_id, L.bucket, func.sum(L.value)).where(
             L.department_id == department, L.metric_key.in_(ledger_keys), L.bucket >= start, L.bucket < end,
-            L.person_id.in_(audience), in_force(db, department, L.publication_id),
+            L.person_id.in_(audience), in_force(db, department, L.publication_id, archived),
         ).group_by(L.metric_key, L.person_id, L.bucket).execution_options(yield_per=1000)
         for key, pid, day, value in db.execute(query):
             for request, intervals, keys in audience[pid]:
@@ -684,7 +759,7 @@ def _legacy_history(db, data, policies):
                  if modern and bounds else None)
     closure_policies = active_absence_closure_policies(data)
     data['_fair_share_history_shifts'] = [
-        {**shift, '_fair_share_locations': snapshot.get('locations', data.get('locations', {}))}
+        {**shift, '_fair_share_locations': issued_places(snapshot)}
         for _, snapshot in snapshots or [] for shift in snapshot['shifts']
         if counts_in_workload_targets(data, shift, policies=closure_policies)]
     requests, distributions = [], []
@@ -712,7 +787,7 @@ def _legacy_history(db, data, policies):
             for key, pid, other, day, value in db.execute(select(L.metric_key, L.person_id, L.other_person_id, L.bucket, func.sum(L.value))
                     .where(L.department_id == department, L.metric_key.in_(ledger_keys), L.person_id.in_(ledger_people),
                            L.bucket >= min(start for start, _ in ledger_windows), L.bucket < max(end for _, end in ledger_windows),
-                           in_force(db, department, L.publication_id))
+                           in_force(db, department, L.publication_id, data.get('fairness_history_archived') or {}))
                     .group_by(L.metric_key, L.person_id, L.other_person_id, L.bucket)):
                 indexed[key, pid].append((day, other, float(value)))
     cache = {}
@@ -801,7 +876,7 @@ def _legacy_history(db, data, policies):
         for policy, requested in distributions:
             totals = defaultdict(lambda: {'total': 0.0, 'selected': 0.0})
             for _, snapshot in published:
-                context = {**data, 'locations': snapshot.get('locations', data.get('locations', {})),
+                context = {**data, **published_places(data, issued_places(snapshot)),
                            'organisation': {**data['organisation'], 'timezone': snapshot.get('timezone') or data['organisation']['timezone']},
                            '_policy_applies_cache': {}, '_scope_interval_cache': {}, '_bucket_keys_cache': {}}
                 entries = []
@@ -1597,12 +1672,15 @@ def sessions(db, actor, person_id, other_person_id=None, metric='duties', pairin
     base = f.LEDGER_KEY.get(metric)
     publications, total, truncated = [], 0, False
     from .schedule import in_force_snapshot
+    archived = {} if metric in f.WISH_METRICS or goal is not None else worked_days(db, actor.department_id)
     counted = db.execute(select(P, WS.name).join(WS, WS.id == P.workspace_id).where(P.id.in_(list(value))).order_by(P.starts_on, P.sequence)).all()
     rotas = rota_names(db, actor.roles, actor.person_id, {pub.workspace_id: name for pub, name in counted})
     for pub, _ in counted:
-        snap, rows = in_force_snapshot(db, pub), []
+        # Of an archived rota only the duties that were worked: a weekend's days can hold a withdrawn one too.
+        worked = as_worked(pub, date.fromisoformat(archived[pub.id]['until'])) if pub.id in archived else pub
+        snap, rows = in_force_snapshot(db, worked), []
         zone = snap['timezone']
-        context = {**goal_data, 'locations': snap.get('locations', goal_data['locations']),
+        context = {**goal_data, **published_places(goal_data, issued_places(snap)),
                    '_policy_applies_cache': {}, '_scope_interval_cache': {}, '_bucket_keys_cache': {}} if goal is not None else None
         closure_policies = active_absence_closure_policies(context if context is not None else goal_data)
         for shift in snap['shifts'] if days[pub.id] else []:

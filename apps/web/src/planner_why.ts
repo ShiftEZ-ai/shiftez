@@ -7,11 +7,12 @@ import {working} from './loading.js';
 import {bidi,el,button,note,labelOf,formatTime,formatDay,toLocal,select,emptyLine,panelSearch,segmented,plural} from './dom.js';
 import {request,onSessionReset} from './api.js';
 import {reasonText,findingNumbers,leavePill,leaveLabel,leaveDates,warningLines} from './findings.js';
-import {peopleChoices,type Context} from './forms.js';
+import {type Context} from './forms.js';
+import {peopleChoices} from './form_facts.js';
 import {COMPONENT_LABELS} from './score.js';
 import {allRows} from './issue_marker.js';
 import type {Row,WorkspaceData} from './types.js';
-import {supervisedBy} from './planner_teams.js';
+import {leavesGap,supervisedBy} from './planner_teams.js';
 
 /** What the Why tab remembers while its panel is open. */
 export type WhyState={mode?:'session'|'person';person?:string;group?:string;q?:string};
@@ -75,7 +76,7 @@ function reason(r:Row,policy:WhyRules['policy']|undefined):string{
   if(r.group==='assigned')return ['On this session',r.team_lead?'team lead':'',r.participation&&r.participation!=='staff'?r.participation:'',...score].filter(Boolean).join(' · ');
   if(r.group==='free'){
     const lead=e&&e.points<0?`Not chosen: score ${signed(e.points)}`:e&&e.points>0?`Could be chosen: score ${signed(e.points)}`:'No rule stops them';
-    return [lead,...score,`${r.week_hours} h this week`,r.fills===false?'does not close the gap alone':''].filter(Boolean).join(' · ');
+    return [lead,...score,`${r.week_hours} h this week`,leavesGap(r)?'does not close the gap alone':''].filter(Boolean).join(' · ');
   }
   const f=(r.findings as Row[]).find(x=>x.severity==='error')||r.findings[0];
   return f?findingWords(f,policy):reasonText({kind:'RULE'});

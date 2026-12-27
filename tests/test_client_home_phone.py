@@ -399,6 +399,7 @@ answers(async url => {
     pair_names: {},
   });
   if (path.startsWith('/api/content')) return reply({ items: [] });
+  if (path.startsWith('/api/events')) return reply({ occurrences: [] });
   return reply({});
 });
 
@@ -573,6 +574,7 @@ globalThis.fetch = async url => {
   if (path.startsWith('/api/schedule/sessions')) return reply({ shifts: [], coverage: [], findings: [], people: {}, services: {}, locations: {} });
   if (path.startsWith('/api/calendar')) return reply({ events: [], people: [], pair_names: {} });
   if (path.startsWith('/api/content')) return reply({ items: [] });
+  if (path.startsWith('/api/events')) return reply({ occurrences: [] });
   return reply({});
 };
 

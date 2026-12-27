@@ -10,6 +10,7 @@ from apps.api.commands import command_roles
 from apps.api.services.bulk_selection import collection_readers
 from packages.contracts import schemas as s
 from scripts.generate_contracts import render
+from tests.generated_tables import generated_table
 
 
 def identifier():
@@ -31,7 +32,7 @@ def test_me_contract_requires_strict_nonnegative_bulk_counts_and_generates_them(
              'duty_types': [{'id': identifier(), 'created_at': '2026-10-18T00:00:00+00:00', 'colour': ''}],
              'environment': 'dev', 'deployment': 'local', 'production_qualified': False,
              'version': '0.0.0', 'release': 'synthetic', 'catalogue_version': 2,
-             'bulk_staged_count': 0, 'bulk_review_count': 0}
+             'bulk_staged_count': 0, 'bulk_review_count': 0, 'features': []}
     assert getattr(s.Me.model_validate(value), field) == 0
     schema = s.Me.model_json_schema()
     assert set(schema['required']) == set(value)
@@ -186,8 +187,7 @@ def test_generated_registry_and_types_share_the_exact_server_inputs():
     for name in ('BulkApply', 'BulkApplyResult', 'BulkPreview', 'BulkSelection', 'BulkResolved', 'BulkRowsInput', 'BulkRows',
                  'BulkStagedRow', 'BulkStagedList', 'AvailabilityUpdate', 'RelationshipUpdateDates'):
         assert (f'export type {name} =' in source or f'export interface {name} ' in source) and name in schemas
-    line = next(line for line in source.splitlines() if line.startswith('export const BULK_COLLECTIONS = '))
-    exported = json.loads(line.removeprefix('export const BULK_COLLECTIONS = ').removesuffix(' as const;'))
+    exported = generated_table('BULK_COLLECTIONS')
     assert exported == json.loads(json.dumps(s.bulk_collection_registry(command_roles, collection_readers)))
     assert all(collection['schema'] is None or collection['schema'] in schemas
                for collection in s.BULK_COLLECTIONS.values())

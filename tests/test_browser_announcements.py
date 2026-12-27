@@ -17,8 +17,9 @@ def test_coordinator_announces_to_a_rank_and_only_they_are_told(browser, live_se
     identity(h, 'colleague', ['staff'], other)
     rank = h.configure('categories', {'name': 'Night registrar', 'starts_on': '2020-01-01'})['record']
     h.command('coordinator', 'membership.create', {'person_id': me, 'category_id': rank['id'], 'starts_on': '2020-01-01'})
-    context, page = sign_in(browser, live_server, 'coordinator', route='inbox')
+    context, page = sign_in(browser, live_server, 'coordinator')
     try:
+        navigate(page, 'inbox')
         page.get_by_role('button', name='New announcement', exact=True).click()
         form = page.get_by_role('dialog')
         form.get_by_label('Title', exact=True).fill('North clinic closed Thursday')
@@ -58,8 +59,9 @@ def test_coordinator_can_target_a_colleague_with_access_and_no_rank(browser, liv
     recipient = h.configure('people', {'display_name': 'Unranked recipient'})['record']
     identity(h, 'recipient', ['staff'], recipient['id'])
     title = 'Message for one colleague'
-    context, page = sign_in(browser, live_server, 'coordinator', route='inbox')
+    context, page = sign_in(browser, live_server, 'coordinator')
     try:
+        navigate(page, 'inbox')
         page.get_by_role('button', name='New announcement', exact=True).click()
         form = page.get_by_role('dialog')
         form.get_by_label('Title', exact=True).fill(title)
@@ -80,8 +82,9 @@ def test_must_acknowledge_survives_edits_and_staff_acknowledge_on_home_and_in_th
     other = next(p for p in h.seed['people'] if p != h.get('staff', '/api/me')['person_id'])
     identity(h, 'colleague', ['staff'], other)
     title = 'Fire drill procedure updated'
-    context, page = sign_in(browser, live_server, 'coordinator', route='inbox')
+    context, page = sign_in(browser, live_server, 'coordinator')
     try:
+        navigate(page, 'inbox')
         page.get_by_role('button', name='New announcement', exact=True).click()
         form = page.get_by_role('dialog')
         form.get_by_label('Title', exact=True).fill(title)
@@ -121,8 +124,8 @@ def test_must_acknowledge_survives_edits_and_staff_acknowledge_on_home_and_in_th
         context.close()
     context, page = sign_in(browser, live_server, 'colleague')
     try:
-        # Signing in opens Home, which may mark this notice read while acknowledgement is still due.
         navigate(page, 'inbox')
+        # Signing in opens Home, which may mark this notice read while acknowledgement is still due.
         choose_view(page.locator('#main'), 'All notifications')
         ack = page.get_by_role('button', name='I acknowledge: Important: ' + title, exact=True)
         ack.click()
@@ -213,8 +216,9 @@ def test_announcement_form_toggle_help_matches_history_preserving_switch_off(bro
         'name': 'Room move notice', 'description': 'Use room 4 today.', 'starts_on': '2026-10-04',
         'kind': 'announcement', 'importance': 'normal', 'active': True,
     })['record']
-    context, page = sign_in(browser, live_server, 'coordinator', route='inbox')
+    context, page = sign_in(browser, live_server, 'coordinator')
     try:
+        navigate(page, 'inbox')
         page.get_by_role('button', name='New announcement', exact=True).click()
         form = page.get_by_role('dialog', name='New announcement', exact=True)
         expect(form).to_contain_text('Switch off to hide it from everyone while keeping it in history.')

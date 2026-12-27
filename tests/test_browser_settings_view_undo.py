@@ -12,8 +12,9 @@ pytestmark = pytest.mark.browser
 
 def test_display_defaults_undo_restores_saved_settings_and_reloaded_controls(browser, live_server, h):
     before = h.get('admin', '/api/me')['department']['display_settings'] or {}
-    context, page = sign_in(browser, live_server, 'admin', route='configuration')
+    context, page = sign_in(browser, live_server, 'admin')
     try:
+        navigate(page, 'configuration')
         config_section(page, 'Names & codes').click()
         page.get_by_role('radiogroup', name='Show names as').get_by_text('Short code', exact=True).click()
         page.get_by_role('region', name='Unsaved changes').get_by_role('button', name='Save defaults', exact=True).click()
@@ -37,8 +38,9 @@ def test_display_defaults_undo_restores_saved_settings_and_reloaded_controls(bro
 
 
 def test_saved_table_view_update_and_delete_undo_restore_query_selection_and_reload(browser, live_server, h):
-    context, page = sign_in(browser, live_server, 'coordinator', route='people')
+    context, page = sign_in(browser, live_server, 'coordinator')
     try:
+        navigate(page, 'people')
         search = page.get_by_role('searchbox', name='Search people', exact=True)
         search.fill('Staff 01')
         toolbar(page, 'Saved views').get_by_role('menuitem', name='New view…', exact=True).click()
@@ -71,8 +73,9 @@ def test_saved_table_view_update_and_delete_undo_restore_query_selection_and_rel
 
 def test_saved_planner_view_delete_undo_reselects_its_layout_and_new_identity(browser, live_server, h):
     h.shift(h.workspace('Planner recovery'))
-    context, page = sign_in(browser, live_server, 'coordinator', route='schedule/week/2026-10-04')
+    context, page = sign_in(browser, live_server, 'coordinator')
     try:
+        navigate(page, 'schedule/week/2026-10-04')
         bar = page.locator('.planner-toolbar')
         panel = view_settings(bar)
         choose_radio(panel, 'Range', '2 weeks')
@@ -103,8 +106,9 @@ def test_saved_planner_view_delete_undo_reselects_its_layout_and_new_identity(br
 def test_saved_rules_view_update_and_delete_undo_restore_mode_search_and_reload(browser, live_server, h):
     flag(h)
     ending_rules(h)
-    context, page = sign_in(browser, live_server, 'coordinator', route='rules')
+    context, page = sign_in(browser, live_server, 'coordinator')
     try:
+        navigate(page, 'rules')
         rules_view(page, 'Needs attention')
         search = page.get_by_role('searchbox', name='Search issues', exact=True)
         search.fill('Duties')
@@ -147,8 +151,9 @@ def test_saved_rules_view_update_and_delete_undo_restore_mode_search_and_reload(
 
 def test_saved_fairness_view_update_and_delete_undo_restore_measure_and_recover_after_reload(browser, live_server, h):
     h.publish(h.shift(h.workspace('Fairness view source'))['workspace'])  # with nothing published Fairness is one empty card (f10)
-    context, page = sign_in(browser, live_server, 'coordinator', route='insights/fairness')
+    context, page = sign_in(browser, live_server, 'coordinator')
     try:
+        navigate(page, 'insights/fairness')
         measure = page.get_by_label('Measure', exact=True)
         measure.select_option('hours')
         toolbar(page, 'Saved views').get_by_role('menuitem', name='New view…', exact=True).click()
@@ -185,8 +190,9 @@ def test_saved_fairness_view_update_and_delete_undo_restore_measure_and_recover_
 def test_saved_rules_filter_edits_keep_saved_definition_until_update_and_undo(browser, live_server, h):
     flag(h)
     ending_rules(h)
-    context, page = sign_in(browser, live_server, 'coordinator', route='rules')
+    context, page = sign_in(browser, live_server, 'coordinator')
     try:
+        navigate(page, 'rules')
         rules_view(page, 'Needs attention')
         condition(toolbar(page, 'Filter'), 'Rule', ['Duties per week'])  # the shared Filter
         close_popover(page)

@@ -88,17 +88,18 @@ def test_the_relaxed_number_holds_wherever_the_persons_own_number_did(h, way, ki
         assert event.reason == REASON
 
 
-@pytest.mark.parametrize('way', [from_issues, from_fix_list], ids=['Resolve issues', 'Fix list'])
-def test_relaxing_one_of_two_numbers_of_a_week_leaves_the_other(h, way):
-    """Three until Tuesday, two from Wednesday, five worked: both count the five. Relaxed is the one that was chosen."""
+@pytest.mark.parametrize('way,order', [(from_issues, (2, 3)), (from_issues, (3, 2)), (from_fix_list, (3, 2))],
+                         ids=['Resolve issues', 'Resolve issues, the other first', 'Fix list'])
+def test_relaxing_one_of_two_numbers_of_a_week_leaves_the_other(h, way, order):
+    """Three until Tuesday, two from Wednesday, five worked: both count the five. Relaxed is the one that was chosen; the Fix list
+    has both in one entry and offers them one after the other, as the rule lists them."""
     (_, first, then), rule = limits(h, WEEK, (6, None, None), (3, None, '2026-10-07'), (2, '2026-10-07', None))
     work = rota(h, october(*range(4, 9)))
     found = broken(h, work)
     assert set(found) == {2, 3}
-    relax(h, work, rule, then, from_issues(h, work, found[2]), 5)
-    assert set(broken(h, work)) == {3}
-    relax(h, work, rule, first, from_issues(h, work, found[3]), 5)
-    assert broken(h, work) == {}
+    for number, left in zip(order, ({order[1]}, set())):
+        relax(h, work, rule, {3: first, 2: then}[number], way(h, work, found[number]), 5)
+        assert set(broken(h, work)) == left
 
 
 def test_days_on_which_the_number_does_not_hold_are_refused(h):

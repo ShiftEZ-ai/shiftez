@@ -9,6 +9,7 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import payment_providers
+from apps.worker import main as worker
 from .test_billing_invoices import REASON, account, run_worker, set_up
 from .test_billing_plans import choose, save_plan
 
@@ -185,3 +186,77 @@ def test_a_key_needs_the_servers_data_key_and_the_right_shape(h, provider):
     assert connect(h, status=422, secret_key=None)["error"]["code"] == "PAYMENT_PROVIDER_KEY"
     object.__setattr__(h.settings, "fmuc_data_key", "")
     assert connect(h, status=409)["error"]["code"] == "INTEGRATION_KEY_MISSING"
+
+
+def test_a_refused_card_leaves_the_page_open_for_the_next_try(h, provider):
+    owing(h)
+    connect(h)
+    url = open_page(h)["url"]
+    page, = provider.pages.values()
+    provider.pay(page, "failed")
+    page["status"] = "failed"
+    assert notify(h, page).status_code == 204
+    assert open_page(h)["url"] == url and len(provider.pages) == 1
+    provider.pay(page)
+    assert notify(h, page).status_code == 204
+    assert account(h)["balance_minor"] == 0 and len(account(h)["payments"]) == 1
+
+
+def test_paid_without_its_payment_is_asked_again(h, provider):
+    owing(h)
+    connect(h)
+    open_page(h)
+    page, = provider.pages.values()
+    page["status"] = "paid"
+    assert notify(h, page).status_code == 502, "so the provider sends it again"
+    assert account(h)["checkout_open"] and account(h)["payments"] == []
+    provider.pay(page)
+    assert notify(h, page).status_code == 204 and account(h)["balance_minor"] == 0
+
+
+def test_a_test_key_settles_nothing_on_a_real_deployment(h, provider):
+    owed = owing(h)
+    saved = connect(h)["record"]
+    open_page(h)
+    page, = provider.pages.values()
+    provider.pay(page)
+    object.__setattr__(h.settings, "deployment", "production")
+    assert h.get("operator", "/api/billing/settings")["test_keys"] is False
+    assert notify(h, page).status_code == 204 and account(h)["balance_minor"] == owed
+    assert open_page(h, 409)["error"]["code"] == "PAYMENT_PROVIDER_OFF"
+    for key in (KEY, None):
+        assert connect(h, saved["revision"], 422, secret_key=key)["error"]["code"] == "PAYMENT_PROVIDER_TEST_KEY"
+    assert connect(h, saved["revision"], secret_key=LIVE_KEY)["record"]["live"]
+
+
+def test_a_card_payment_is_in_the_audit_log_without_its_amount(h, provider):
+    owing(h)
+    connect(h)
+    open_page(h)
+    page, = provider.pages.values()
+    provider.pay(page)
+    notify(h, page)
+    notify(h, page)
+    with transaction(h.app.state.engine) as db:
+        event = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == "organisation.payment.record")).one()
+        assert (event.actor_id, event.reason, event.detail) == (
+            h.seed["identities"]["billing"], "Paid online with Moyasar", {"provider": "moyasar"})
+
+
+def test_a_key_that_can_no_longer_be_read_is_said_so(h, provider, monkeypatch):
+    owing(h)
+    connect(h)
+    monkeypatch.setenv("FMUC_DATA_KEY", "18" * 32)
+    object.__setattr__(h.settings, "fmuc_data_key", "18" * 32)
+    assert open_page(h, 409)["error"]["code"] == "PAYMENT_PROVIDER_KEY"
+
+
+def test_the_worker_stops_asking_when_its_time_is_up(h, provider, monkeypatch):
+    owing(h)
+    connect(h)
+    open_page(h)
+    provider.pay(*provider.pages.values())
+    asked = len(provider.asked)
+    monkeypatch.setattr(worker, "PAYMENT_LOOKUP_SECONDS", -1)
+    run_worker(h)
+    assert len(provider.asked) == asked

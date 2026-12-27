@@ -5073,6 +5073,8 @@ class InvoiceSettingsReply(Schema):
     provider: PaymentProviderView | None
     # Whether this server can store a key (its data key is set).
     key_storage: bool
+    # Whether this deployment takes a test key, whose payments are not real money.
+    test_keys: bool
 
 
 class CheckoutReply(Schema):

@@ -282,6 +282,7 @@ class BillingCheckout(Record, Base):
     amount_minor: Mapped[int] = mapped_column(BigInteger)
     currency: Mapped[str] = mapped_column(String(3))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    opened_by: Mapped[str] = mapped_column(ForeignKey("identities.id"))
     closed: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
 
 

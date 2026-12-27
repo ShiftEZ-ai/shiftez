@@ -3570,6 +3570,7 @@ export type InvoiceSettingsReply = {
   "settings": InvoiceSettings | null;
   "provider": PaymentProviderView | null;
   "key_storage": boolean;
+  "test_keys": boolean;
 };
 
 export type InvoiceTax = {

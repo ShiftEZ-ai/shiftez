@@ -239,10 +239,12 @@ def account_of(db, organisation):
 
 def settings_view(db, actor, settings):
     from .checkouts import provider_view
+    from .departments import is_test_deployment
     require_permission(actor, 'billing.plans')
     row = _settings(db)
     return {'settings': _values(row, s.InvoiceSettings) if row is not None else None,
-            'provider': provider_view(db), 'key_storage': bool(settings.fmuc_data_key)}
+            'provider': provider_view(db), 'key_storage': bool(settings.fmuc_data_key),
+            'test_keys': is_test_deployment(settings)}
 
 
 def _save(db, command, row, made, value):

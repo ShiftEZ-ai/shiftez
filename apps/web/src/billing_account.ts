@@ -85,10 +85,10 @@ export function invoiceSettingsForm(s:InvoiceSettings|null,saved:()=>Promise<voi
   },'Save settings');
 }
 
-export function onlinePaymentForm({provider:p,key_storage}:InvoiceSettingsReply,saved:()=>Promise<void>){
-  formDialog('Online payment',key_storage?'Cards are typed on the provider’s own page.':'This server cannot store a key yet: its FMUC_DATA_KEY is not set.',form=>{
+export function onlinePaymentForm({provider:p,key_storage,test_keys}:InvoiceSettingsReply,saved:()=>Promise<void>){
+  formDialog('Online payment',key_storage?`Cards are typed on the provider’s own page.${test_keys?' With a test key, payments are not real money but settle invoices here.':''}`:'This server cannot store a key yet: its FMUC_DATA_KEY is not set.',form=>{
     const provider=select('Provider',Object.entries(PAYMENT_PROVIDERS).map(([value,label])=>({value,label})),p?.provider||Object.keys(PAYMENT_PROVIDERS)[0]),
-      key=field('Secret key','password','',{required:!p,autocomplete:'off',placeholder:p?`Saved, ends in ${p.key_hint}`:'sk_live_… or sk_test_…',pattern:'sk_(test|live)_\\S+'}),
+      key=field('Secret key','password','',{required:!p,autocomplete:'off',placeholder:p?`Saved, ends in ${p.key_hint}`:test_keys?'sk_live_… or sk_test_…':'sk_live_…',pattern:test_keys?'sk_(test|live)_\\S+':'sk_live_\\S+'}),
       on=check('Organisations can pay online',p?.enabled??true),reason=area('Reason','',2);
     reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;
     form.append(provider.wrap,key.wrap,on.wrap,reason.wrap);

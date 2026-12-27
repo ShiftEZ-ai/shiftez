@@ -3,6 +3,9 @@
 Both tables are new and empty, so no earlier release reads them. The settings are platform data; a payment page belongs
 to one organisation and is row-secured from the start. No release edits or deletes an invoice or a payment, so refusing it
 in the database changes nothing for an earlier one.
+
+Two columns say whether an organisation pays for the days it is paused: the default, which is no, and the choice made for one
+pause. An earlier release reads neither and bills those days.
 """
 from alembic import op
 import sqlalchemy as sa
@@ -39,7 +42,10 @@ def upgrade():
         sa.Column('amount_minor', sa.BigInteger(), nullable=False),
         sa.Column('currency', sa.String(3), nullable=False),
         sa.Column('expires_at', sa.DateTime(timezone=True), nullable=False),
+        sa.Column('opened_by', sa.String(36), sa.ForeignKey('identities.id'), nullable=False),
         sa.Column('closed', sa.Boolean(), server_default=sa.false(), nullable=False))
+    op.add_column('invoice_settings', sa.Column('bill_paused', sa.Boolean(), server_default=sa.false(), nullable=False))
+    op.add_column('organisations', sa.Column('pause_billed', sa.Boolean(), nullable=True))
     bind = op.get_bind()
     if bind.dialect.name == 'sqlite':
         for table in KEPT:

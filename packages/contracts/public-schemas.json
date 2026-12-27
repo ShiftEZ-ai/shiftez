@@ -126441,12 +126441,17 @@
       "key_storage": {
         "title": "Key Storage",
         "type": "boolean"
+      },
+      "test_keys": {
+        "title": "Test Keys",
+        "type": "boolean"
       }
     },
     "required": [
       "settings",
       "provider",
-      "key_storage"
+      "key_storage",
+      "test_keys"
     ],
     "title": "InvoiceSettingsReply",
     "type": "object"

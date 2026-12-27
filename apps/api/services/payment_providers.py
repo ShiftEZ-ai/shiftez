@@ -52,7 +52,8 @@ class Moyasar:
     """https://docs.moyasar.com: hosted invoices, with amounts in the currency's smallest unit."""
     BASE = 'https://api.moyasar.com/v1'
     PAID = frozenset({'paid', 'captured'})
-    CLOSED = frozenset({'paid', 'failed', 'refunded', 'canceled', 'expired', 'voided'})
+    # Not 'failed': a refused card may be followed by another try on the same page.
+    CLOSED = frozenset({'paid', 'refunded', 'canceled', 'expired', 'voided'})
 
     def __init__(self, key):
         self._key = key
@@ -90,6 +91,8 @@ class Moyasar:
                              for row in data.get('payments') or [] if row['status'] in self.PAID)
         except (KeyError, TypeError, ValueError):
             raise unavailable() from None
+        if data.get('status') == 'paid' and not payments:  # not the whole answer yet: asked again later
+            raise unavailable()
         return Outcome(payments, data.get('status') in self.CLOSED)
 
 

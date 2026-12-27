@@ -105,6 +105,7 @@ def _(h, method, path):
         from datetime import timedelta
         with transaction(h.app.state.engine, write=True) as db:
             db.add(m.BillingCheckout(organisation_id=h.seed['organisation_id'], provider='moyasar', live=False, token='synthetic', url='',
+                                     opened_by=h.seed['identities']['billing'],
                                      reference='synthetic', amount_minor=1, currency='SAR', expires_at=m.now() + timedelta(hours=1)))
     return Send('billing', patches=patches)
 

@@ -3194,6 +3194,7 @@ def prepare_deferred_generation(engine, claim, settings, *, cancelled=lambda: Fa
 
 
 _invoices_issued = WeakKeyDictionary()
+PAYMENT_LOOKUP_SECONDS = 60
 
 
 def issue_invoices(engine, settings=None):
@@ -3208,8 +3209,10 @@ def issue_invoices(engine, settings=None):
             return 0
         organisations = list(db.scalars(select(m.Organisation.id).where(m.Organisation.paused_at.is_(None))
                                         .order_by(m.Organisation.id)))
-    issued = 0
+    # A slow provider holds the worker for this long at most; the pages not reached are asked about in the next pass.
+    issued, until = 0, time.monotonic() + PAYMENT_LOOKUP_SECONDS
     for organisation_id in organisations:
+        _touch_alive_file()
         try:
             issued += retry_write(organisation_engine(engine, organisation_id), lambda db, own=organisation_id: issue_for(db, own))
         except Exception as exc:  # one organisation's fault never stops the others' invoices
@@ -3217,7 +3220,7 @@ def issue_invoices(engine, settings=None):
                 raise
             log.warning("invoice_issue_failed", extra={"organisation_id": organisation_id, "error_code": type(exc).__name__})
         try:  # a notice that never arrived
-            sync(engine, organisation_id, settings or Settings.from_env())
+            sync(engine, organisation_id, settings or Settings.from_env(), until=until)
         except Exception as exc:
             if organisation_faults.database_fault(exc):
                 raise

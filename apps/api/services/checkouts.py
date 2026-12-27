@@ -7,6 +7,7 @@ and nothing twice.
 from dataclasses import dataclass
 from datetime import timedelta, timezone
 import secrets
+import time
 import uuid
 from zoneinfo import ZoneInfo
 
@@ -18,6 +19,7 @@ from apps.api.data_crypto import decrypt_secret, encrypt_secret
 from apps.api.db import bind_organisation, retry_write, transaction
 from apps.api.errors import Problem, require
 from packages.contracts import schemas as s
+from .departments import is_test_deployment
 from .invoices import _invoices, _settings, add_payment, balance
 from .payment_providers import PROVIDERS, Page, PageRequest
 
@@ -52,6 +54,19 @@ def _aware(value):
     return value if value.tzinfo else value.replace(tzinfo=timezone.utc)  # SQLite keeps no zone
 
 
+def _key(row, settings):
+    try:
+        return decrypt_secret(row.secret_ciphertext, SECRET_CONTEXT, settings)
+    except RuntimeError:
+        raise Problem(409, 'PAYMENT_PROVIDER_KEY', 'The saved provider key cannot be read on this server. '
+                      'Ask a Developer to enter it again.') from None
+
+
+def _usable(row, settings):
+    """A test key pays with test money, so it settles nothing outside a test deployment."""
+    return row is not None and (row.live or is_test_deployment(settings))
+
+
 def open_checkouts(db, organisation_id):
     """The pages the saved key can still be asked about: one opened with a test key is unknown to a live one."""
     provider = _provider(db)
@@ -73,6 +88,9 @@ def save_provider(db, actor, command, settings):
                 'The server needs FMUC_DATA_KEY before it can store a key', 409)
     require(value.secret_key or row is not None and row.provider == value.provider, 'PAYMENT_PROVIDER_KEY',
             "Enter the provider's secret key", 422)
+    live = value.secret_key.startswith('sk_live_') if value.secret_key else row.live
+    require(live or not value.enabled or is_test_deployment(settings), 'PAYMENT_PROVIDER_TEST_KEY',
+            'A test key takes no real money, so it can be used on a test deployment only. Enter the live key', 422)
     if row is None:
         row = m.PaymentProviderSettings()
         db.add(row)
@@ -81,7 +99,7 @@ def save_provider(db, actor, command, settings):
     row.provider, row.enabled = value.provider, value.enabled
     if value.secret_key:
         row.secret_ciphertext = encrypt_secret(value.secret_key, SECRET_CONTEXT, settings)
-        row.key_hint, row.live = value.secret_key[-4:], value.secret_key.startswith('sk_live_')
+        row.key_hint, row.live = value.secret_key[-4:], live
     db.flush()
     return {'record': provider_view(db)}
 
@@ -90,7 +108,7 @@ def prepare(db, actor, settings):
     """What to ask the provider for, or the address of a page that is still open for the same amount."""
     require_permission(actor, 'billing.manage')
     row, organisation_id = _provider(db), actor.organisation_id
-    require(row is not None and row.enabled, 'PAYMENT_PROVIDER_OFF', 'Online payment is not set up', 409)
+    require(_usable(row, settings) and row.enabled, 'PAYMENT_PROVIDER_OFF', 'Online payment is not set up', 409)
     owed = balance(db, organisation_id)
     require(owed > 0, 'NOTHING_TO_PAY', 'Nothing is owed', 409)
     currency, now = _invoices(db, organisation_id)[-1].currency, m.now()
@@ -100,7 +118,7 @@ def prepare(db, actor, settings):
     token, expires_at = secrets.token_urlsafe(32), now + PAGE_LIFE
     back = settings.public_origin + '/#configuration/plan-and-billing'
     seller = _settings(db)
-    return Prepared(organisation_id, row.provider, row.live, decrypt_secret(row.secret_ciphertext, SECRET_CONTEXT, settings), token,
+    return Prepared(organisation_id, row.provider, row.live, _key(row, settings), token,
         PageRequest(owed, currency, f'{seller.name}: balance of {db.get(m.Organisation, organisation_id).name}', back, back,
                     f'{settings.public_origin}/api/billing/notices/{organisation_id}/{token}',
                     expires_at.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')), expires_at)
@@ -115,23 +133,35 @@ def keep(db, actor, prepared, page):
     require(actor.organisation_id == prepared.organisation_id, 'FORBIDDEN', 'The signed-in department changed; try again', 403)
     db.add(m.BillingCheckout(organisation_id=prepared.organisation_id, provider=prepared.provider, live=prepared.live,
         token=prepared.token, reference=page.reference, url=page.url, amount_minor=prepared.page.amount_minor, currency=prepared.page.currency,
-        expires_at=prepared.expires_at))
+        expires_at=prepared.expires_at, opened_by=actor.identity_id))
     return page.url
 
 
-def sync(engine, organisation_id, settings, token=None):
+def _audit(db, page):
+    """In the name of the person who opened the page. Administrators read it, so it names no amount."""
+    department = db.scalar(select(m.Department).where(m.Department.organisation_id == page.organisation_id).order_by(
+        m.Department.created_at, m.Department.id).limit(1))
+    db.add(m.AuditEvent(department_id=department.id, actor_id=page.opened_by, action='organisation.payment.record',
+                        target_id=page.organisation_id, reason=f'Paid online with {s.PAYMENT_PROVIDERS[page.provider]}',
+                        detail={'provider': page.provider}, correlation_id=page.id))
+
+
+def sync(engine, organisation_id, settings, token=None, until=None):
     """Ask the provider about this organisation's open pages (or the one a notice names) and record what was paid. A page
-    the provider does not answer for keeps no other from being asked about; its problem is raised at the end."""
+    the provider does not answer for keeps no other from being asked about; its problem is raised at the end. `until`
+    (time.monotonic) leaves the pages not reached by then to the next pass."""
     with transaction(engine) as db:
         bind_organisation(db, organisation_id)
         row = _provider(db)
         pages = [(page.id, page.reference, page.currency) for page in open_checkouts(db, organisation_id)
                  if token is None or secrets.compare_digest(page.token, token)]
-        if not pages:
+        if not pages or not _usable(row, settings):
             return 0
-        name, key = row.provider, decrypt_secret(row.secret_ciphertext, SECRET_CONTEXT, settings)
+        name, key = row.provider, _key(row, settings)
     received, problem = 0, None
     for page_id, reference, currency in pages:
+        if until is not None and time.monotonic() > until:
+            break
         try:
             outcome = PROVIDERS[name](key).look_up(reference)
         except Problem as exc:
@@ -140,12 +170,15 @@ def sync(engine, organisation_id, settings, token=None):
 
         def record(db, page_id=page_id, currency=currency, outcome=outcome):
             bind_organisation(db, organisation_id)
-            zone, new = ZoneInfo(db.get(m.Organisation, organisation_id).timezone), 0
+            page, zone, new = (db.get(m.BillingCheckout, page_id),
+                               ZoneInfo(db.get(m.Organisation, organisation_id).timezone), 0)
             for paid in outcome.payments:
                 require(paid.currency == currency, 'PAYMENT_CURRENCY', 'The provider reported another currency', 409)
-                new += add_payment(db, organisation_id, name, paid.reference, paid.amount_minor, m.now().astimezone(zone).date())[1]
+                if add_payment(db, organisation_id, name, paid.reference, paid.amount_minor, m.now().astimezone(zone).date())[1]:
+                    new += 1
+                    _audit(db, page)
             if outcome.closed:
-                db.get(m.BillingCheckout, page_id).closed = True
+                page.closed = True
             return new
         if outcome.payments or outcome.closed:
             received += retry_write(engine, record)

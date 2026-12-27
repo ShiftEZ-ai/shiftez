@@ -22,7 +22,7 @@ from .draft_assignment_rules import defer_draft_assignment_rule
 from .recurrence import active_absence_closure_policies, counts_in_workload_targets, fixed_schedule_people, inactive
 from .participation import presence_intervals
 from .weekends import presence_weekends
-from .conditions import (LINES, NOTHING, PERSON, absolute_values, active_rules, bind_level_window, conditions_match, evaluate as matches_conditions,
+from .conditions import (LINES, NOTHING, PERSON, absolute_values, active_rules, bind_level_window, conditions_match, counts_beside, evaluate as matches_conditions,
                          freeze_key, has_session_lines, read_once, reported_rule_id, scope_tree, counting_key, counting_views, flat_scope_values,
                          personal_count_bucket, personal_scope_visible,
                          quota_target_scope, replaced_people, safety_scope_inputs, scope_matches_throughout, scope_has_duty_witness, ScopeContextLimit, SCOPE_CONTEXT_BUDGET)
@@ -1359,6 +1359,8 @@ def quota_contribution(data, policy, pid, shift, participant, members, a, b):
     # A night over a change counts whole for the number it begins under and for the one it ends under, as in `max_hours`.
     if not holds(scope) and not ('_counted_scope' in policy and any(
             overlaps(a, b, lo, hi) for lo, hi in _val()._hours_of(data, policy, pid, shift, start, end, rotation_at=start))):
+        return None
+    if '_other_numbers' in policy and not counts_beside(data, policy, pid, shift, start, end, *period, rotation_at=start):
         return None
     try:
         presence = presence_intervals(p)

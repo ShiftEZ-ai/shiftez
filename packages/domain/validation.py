@@ -22,7 +22,7 @@ from packages.contracts.schemas import (
     INTERNAL_CHECK_KEYS, TypeDefinition, WORKLOAD_COUNT_KINDS, requirement_key, safety_rule, validate_attributes,
 )
 from .input_manifest import digest
-from .conditions import (COUNTED, EvaluationSnapshot, INHERITED_LEVEL, OUTRANKED, PERSON_FACTS, PERSON_SCOPE_KEYS, SESSION_FIELDS, SESSION_SETUP_FIELDS, active_rules, asked_of_people, bound_fact_cache, change_points, conditions_match, freeze_key,
+from .conditions import (COUNTED, EvaluationSnapshot, INHERITED_LEVEL, OUTRANKED, PERSON_FACTS, PERSON_SCOPE_KEYS, SESSION_FIELDS, SESSION_SETUP_FIELDS, active_rules, asked_of_people, bound_fact_cache, change_points, conditions_match, counts_beside, freeze_key,
                          has_dated_person_lines, has_session_lines, is_universal_scope, necessary_person_values, own_hours, replacing_rules, scope_tree, selector_sources,
                          counting_key, counting_views, cover_trigger_ids, reported_rule_id, safety_scope_inputs, scope_applies,
                          scope_matches_throughout, unchanged_stretch, unreplaced, without_level)
@@ -1265,13 +1265,14 @@ def _policy_scope_key(policy):
 
 
 def _counting_scope_key(data, policy):
-    """Also the work a limit counts."""
+    """Also the work a limit counts, and the numbers it counts beside: those of this evaluation, by identity."""
     cache = data.get('_line_index_cache')
     known = cache.setdefault('counting_scope_keys', {}) if cache is not None else {}
     entry = known.get(id(policy))
     if entry is None or entry[0] is not policy:
         entry = known[id(policy)] = policy, (
-            *_policy_scope_key(policy), *([freeze_key(policy['_counted_scope'])] if '_counted_scope' in policy else []))
+            *_policy_scope_key(policy), *([freeze_key(policy['_counted_scope'])] if '_counted_scope' in policy else []),
+            *map(id, policy.get('_other_numbers', ())))
     return entry[1]
 
 
@@ -1917,7 +1918,8 @@ def workload_matches(data, policy, person_id, shift, a, b):
         entry = cache.get(id(policy))
         if entry is None or entry[0] is not policy:
             scope = counts()
-            universal = is_universal_scope(scope)
+            alone = '_other_numbers' not in policy
+            universal = alone and is_universal_scope(scope)
             if universal:
                 counted = counting_policy(policy)
                 zone = data['organisation']['timezone']
@@ -1926,7 +1928,7 @@ def workload_matches(data, policy, person_id, shift, a, b):
                 ends_dt = _midnight(counted['ends_on'], zone) if counted.get('ends_on') else None
                 entry = cache[id(policy)] = (policy, True, None, True, active_ok, starts_dt, ends_dt, zone)
             else:
-                entry = cache[id(policy)] = (policy, person_free(scope), {}, False, scope)
+                entry = cache[id(policy)] = (policy, alone and person_free(scope), {}, False, scope)
         if entry[3]:
             if not entry[4]:
                 return False
@@ -1952,6 +1954,9 @@ def workload_matches(data, policy, person_id, shift, a, b):
     hi = min(b, _midnight(counted['ends_on'], zone)) if counted.get('ends_on') else b
     scope = entry[4] if cache is not None and not entry[3] else counts()
     matched = within_dates(counted, a, b, zone) and lo < hi and scope_applies(data, scope, person_id, shift, lo, hi)
+    if matched and '_other_numbers' in policy:
+        windows = workload_windows(a, b, policy['definition']['rule'], zone, data['organisation']['week_start'])
+        matched = counts_beside(data, policy, person_id, shift, a, b, min(lo for lo, _ in windows), max(hi for _, hi in windows))
     if cache is not None and not entry[3]:
         entry[2][key] = (shift, matched)
     return matched

@@ -13,10 +13,13 @@ from .test_planner_why import why
 
 @pytest.mark.parametrize('mode', ['type', 'details', 'none'])
 def test_why_readers_share_fill_options_leave_disclosure_without_mutating_snapshot(h, mode):
-    away = h.seed['people'][0]
+    reader, away = h.seed['people'][:2]
     note = 'Private synthetic leave note'
     workspace = h.shift(h.workspace('Why leave readers'), people=[])['workspace']
     h.command('coordinator', 'availability.record', {'person_id': away, 'kind': 'recorded_leave',
+        'leave_type': 'Annual leave', 'start': '2026-10-03T00:00:00+02:00',
+        'end': '2026-10-06T00:00:00+02:00', 'private_reason': note})
+    h.command('coordinator', 'availability.record', {'person_id': reader, 'kind': 'recorded_leave',
         'leave_type': 'Annual leave', 'start': '2026-10-03T00:00:00+02:00',
         'end': '2026-10-06T00:00:00+02:00', 'private_reason': note})
     h.command('admin', 'role.grant', {'identity_id': h.seed['identities']['staff'], 'role': 'programme_lead',
@@ -44,6 +47,7 @@ def test_why_readers_share_fill_options_leave_disclosure_without_mutating_snapsh
 
     fill = options(h, workspace, shift_id)
     shared = disclosed(next(row for row in fill['candidates'] if row['person_id'] == away))
+    own_expected = {'type': 'Annual', 'starts_on': '2026-10-03', 'ends_on': '2026-10-05'}
     for person_id in (None, away):
         value = s.WhyInput(workspace_id=workspace['id'], expected_revision=workspace['revision'],
                            shift_ids=[shift_id], person_id=person_id)
@@ -54,5 +58,22 @@ def test_why_readers_share_fill_options_leave_disclosure_without_mutating_snapsh
                          person_id=person_id)
             row = next(row for row in result['sessions'][0]['rows'] if row['person_id'] == away)
             assert row['group'] == 'unavailable'
+            if role == 'programme_lead':
+                findings = [finding for finding in row['findings'] if finding['code'] == 'UNAVAILABLE']
+                assert findings and all('leave' not in finding for finding in findings)
+                assert 'Annual' not in json.dumps(row) and note not in json.dumps(row)
+            else:
+                assert disclosed(row) == shared
+    value = s.WhyInput(workspace_id=workspace['id'], expected_revision=workspace['revision'],
+                       shift_ids=[shift_id], person_id=reader)
+    staffing.why(source, {}, value)
+    for role in s.TEAM_READER_ROLES:
+        result = why(h, workspace, [shift_id], role='staff' if role == 'programme_lead' else role,
+                     person_id=reader)
+        row = next(row for row in result['sessions'][0]['rows'] if row['person_id'] == reader)
+        findings = [finding for finding in row['findings'] if finding['code'] == 'UNAVAILABLE']
+        if role == 'programme_lead':
+            assert findings and all(finding['leave'] == own_expected for finding in findings)
+        else:
             assert disclosed(row) == shared
     assert h.snapshot(workspace) == original

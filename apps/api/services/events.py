@@ -502,11 +502,12 @@ def _reconcile_department(db, department):
     near = list(db.scalars(select(m.EventOccurrence).where(m.EventOccurrence.department_id == department.id,
         m.EventOccurrence.cancelled.is_(False), m.EventOccurrence.end > local_midnight(day, timezone),
         m.EventOccurrence.start < local_midnight(day + timedelta(days=department.event_receipt_window_days), timezone))))
+    facts = audiences.recipient_facts(db, department.id) if near else None
     contexts = {}
     for occurrence in near:
         at = event_delivery.local_day(db, occurrence)
         if at not in contexts:
-            contexts[at] = audiences.recipient_context(db, department.id, at)
+            contexts[at] = audiences.recipient_context(db, department.id, at, facts=facts)
         event_delivery.sync_receipts(db, occurrence, context=contexts[at])
     department.events_checked_on = day
     return True
@@ -549,12 +550,15 @@ def counts(db, occurrences, targets):
 
 
 def occurrence_targets(db, actor, rows):
+    if not rows:
+        return {}
+    facts = audiences.recipient_facts(db, actor.department_id)
     contexts, targets = {}, {}
     timezone = ZoneInfo(zone(db, actor))
     for row in rows:
         day = aware(row.start).astimezone(timezone).date()
         if day not in contexts:
-            contexts[day] = audiences.recipient_context(db, actor.department_id, day)
+            contexts[day] = audiences.recipient_context(db, actor.department_id, day, facts=facts)
         targets[row.id] = audiences.recipients(db, actor.department_id, row.data['audience'], day, context=contexts[day])
     return targets
 

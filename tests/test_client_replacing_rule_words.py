@@ -73,11 +73,20 @@ def test_a_new_number_says_which_work_it_holds_for(client_modules):
     hours, days = {**WEEK, 'hours': 40}, {**DAYS, 'maximum': 5}
     person, lower, higher, run, kind = said(client_modules, 'ownNumberWords', ['Hours', hours, 'person', 12], ['Hours', hours, 'service', 12],
                                             ['Hours', hours, 'service', 48], ['Days', days, 'location', 7], ['Hours', {**MONTH, 'amount': 100}, 'type', 120])
-    assert person == 'On these dates, this number holds for all of this person’s work, instead of “Hours”.'
+    assert person == ('On these dates, this number holds for all of this person’s work, instead of “Hours”. '
+                      'It counts the whole week, not only these dates.')
     assert lower == 'On these dates, this number holds for work at this clinic. “Hours” still holds for all work together.'
     assert higher == 'On these dates, this number holds for a week with work only at this clinic. Otherwise “Hours” holds for all work together.'
     assert run == 'On these dates, this number holds when the last of them has work at this place. Otherwise “Days” holds.'
     assert kind == 'On these dates, this number holds for a month with work only of this duty type. Otherwise “Hours” holds for all work together.'
+
+
+def test_a_new_number_for_a_person_says_what_it_counts_all_of(client_modules):
+    block = {'kind': 'block_quota', 'comparison': 'maximum', 'starts_on': '2027-06-14', 'ends_on': '2027-06-28'}
+    rules = [block, MONTH, {**block, 'window_alignment': 'fixed', 'window_days': 14}, {**WEEK, 'window': 'rolling', 'window_days': 7},
+             {**WEEK, 'window': 'day'}, DAYS, {**block, 'comparison': 'minimum'}]
+    said_of = [words.partition(' It counts ')[2] for words in said(client_modules, 'ownNumberWords', *[['Limit', rule, 'person', 2] for rule in rules])]
+    assert said_of == [f'the whole {period}, not only these dates.' for period in ('block', 'month', '14-day block', '7 days')] + [''] * 3
 
 
 def test_whole_days_and_every_weekday_name_no_part_of_the_work(client_modules):

@@ -113,6 +113,28 @@ def test_replacement_words_follow_only_the_servers_listed_numbers(client_modules
     assert not any(level in words for level in ('Must', 'Prefer', 'mandatory', 'medium'))
 
 
+@pytest.mark.parametrize('period,said', [
+    ({'kind': 'block', 'starts_on': '2027-06-14', 'ends_on': '2027-06-28'}, 'block'), ({'kind': 'calendar_week'}, 'week'),
+    ({'kind': 'calendar_month'}, 'month'), ({'kind': 'fixed', 'days': 14}, '14-day block'), ({'kind': 'rolling', 'days': 7}, '7 days'), ({'kind': 'day'}, ''),
+], ids=lambda value: value['kind'] if isinstance(value, dict) else '')
+def test_a_number_with_dates_says_that_it_counts_the_whole_period(client_modules, period, said):
+    """Three duties from Thursday to Saturday in place of everyone's five count all work of the week, month or block, and the
+    page says so beside the dates. Not where the dates say everything: nobody else's number holds on the other days."""
+    dates = {'starts_on': '2027-06-17', 'ends_on': '2027-06-20'}
+    everyone, own = {**_maximum(5), 'period': period}, {**_maximum(3, who=_person()), 'period': period}
+    clinic = {'match': 'all', 'conditions': [{'field': 'service_ids', 'values': ['s1']}]}
+    later = {**own, 'id': 'later', 'starts_on': '2027-06-20', 'ends_on': '2027-06-26'}
+    whole = [[everyone, {**own, **dates}], [later, {**own, **dates}]]
+    silent = [[everyone, own], [{**everyone, **dates}, {**own, **dates}], [everyone, {**own, **dates, 'where': clinic}], [{**own, **dates}],
+              [{**later, 'who': _person('p2')}, {**own, **dates}], [{**everyone, 'numbers': {'min': {'value': 1, 'level': 'medium'}}}, {**own, **dates}],
+              [own, {**everyone, **dates}], [{**everyone, 'period': {'kind': 'rolling', 'days': 3}}, {**own, **dates}]]
+    if period['kind'] == 'block':  # a block of its own, or one that its dates cover
+        silent += [[everyone, {**own, **dates, 'period': {**period, **dates}}], [everyone, {**own, 'starts_on': '2027-06-01'}]]
+    words = _evaluate(client_modules,
+        "p.map(lines=>m.countsWhole(g.RULE_CATALOGUE_V2.find(e=>e.id==='workload_limit'),lines[lines.length-1],lines))", [*whole, *silent])
+    assert words == [said and f'counts the whole {said}'] * len(whole) + [''] * len(silent)
+
+
 def test_replacement_words_have_one_server_driven_producer():
     src = Path(__file__).parents[1] / 'apps/web/src'
     catalogue = (src / 'rule_catalogue.ts').read_text(encoding='utf-8')

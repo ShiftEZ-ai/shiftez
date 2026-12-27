@@ -1,6 +1,6 @@
 """The rule catalogue: rules in force moved into catalogue rules, with the proof."""
 from .workspace_access import shared_clause, shared_scope
-from packages.domain.conditions import effective_severity, scope_applies, scope_has_duty_witness
+from packages.domain.conditions import effective_severity, is_universal_scope, scope_applies, scope_has_duty_witness
 import json
 import copy
 import hashlib
@@ -342,7 +342,7 @@ def _reach(data, rows, a, b, *, include_held=True, strength_copies=None):
     data = {**data, 'policies': rows, '_person_rows': index_person_rows(data), '_person_dates_cache': {},
             '_line_index_cache': {}, '_quota_subject_context_budget': context_budget}
     zone, asked, would, held = data["organisation"]["timezone"], {}, {}, {}
-    questions, steps, cuts, lines_seen = [], [], {}, set()
+    questions, steps, cuts, lines_seen, sides = [], [], {}, set(), {}
 
     def ask(scope, dated):
         """Record one question; every side's date boundaries are known before any is answered."""
@@ -359,11 +359,20 @@ def _reach(data, rows, a, b, *, include_held=True, strength_copies=None):
             questions.append(None)
         return len(questions) - 1
 
+    def side(key, scope):
+        """What stays the same on every span: whom the scope can match, whether a duty must bear it out, whether it is for all."""
+        if key not in sides:
+            named = named_people(scope)
+            witness = any(_reach_scope_needs_duty_witness(item) for item in scope_and_sources(data, scope, rows))
+            sides[key] = set(data["people"]) if named is None else named & set(data["people"]), witness, not witness and is_universal_scope(scope)
+        return sides[key]
+
     def segment(key, scope, department_id, lo, hi):
         if (key, lo, hi) not in asked:
-            named = named_people(scope)
-            candidates = data["people"] if named is None else named & set(data["people"])
-            if any(_reach_scope_needs_duty_witness(item) for item in scope_and_sources(data, scope, rows)):
+            candidates, witness, everyone = side(key, scope)
+            if everyone:
+                asked[key, lo, hi] = candidates
+            elif witness:
                 asked[key, lo, hi] = {pid for pid in candidates
                                       if scope_has_duty_witness(data, scope, pid, lo, hi, department_id, budget=context_budget)}
             else:
@@ -914,36 +923,88 @@ def department_rules_explained(db, actor, day, *, workspace_id=None, baseline_id
             'person_exception_count': person_exception_count}
 
 
-def _on_every_day(db, actor, row, today):
+def _people_from_now_on(db, actor, first, near):
+    """`people_period` from this day without an end, and whether nothing in it is new beside `near`: the same read from the same
+    day up to an earlier end. Only dated records can be new then, so the rest is not read twice."""
+    from packages.domain.time import local_midnight
+    from .people import period_records
+    from .policies import people_period
+    far = date(9999, 1, 1)
+    if near is not None and near['first'] == first:
+        records = period_records(db, actor.department_id, first, far)
+        known = {row['person_id'] for row in near['data']['memberships']}
+        if all(row['person_id'] in known for row in records['memberships']):  # whoever joins later is not in `near`
+            return ({**near['data'], **records}, near['a'], local_midnight(far, near['data']['organisation']['timezone']),
+                    all(rows == near['data'][name] for name, rows in records.items()))
+    return *people_period(db, actor, first, far), False
+
+
+def _maybe_covered(row, near, winners, today):
+    """The lines that `without_effect` could say are covered: all but those the check's own answers rule out, so that the usual rule, a
+    line for everyone and one for each person with a number of their own, needs no second read of the people. Ruled out are a line that
+    takes a number from a broader one, and one that reaches somebody no other line on its days could ever match."""
+    from packages.domain.rule_lines import when
+    from packages.domain.time import local_midnight
+    from packages.domain.validation import named_people
+    rule = row['definition']['rule']
+    lines, wins = rule['lines'], {w for found in winners.values() for w in found}
+    left = [n for n in range(len(lines)) if n not in wins]
+    if not left:
+        return left
+    # As text, which orders dates as they are; a line without one is open on that side.
+    spans = [(str(start or ''), str(end or '9999-12-31')) for start, end in (when(rule, line) for line in lines)]
+    starts, ends = {start for start, _ in spans if start}, {end for _, end in spans if end != '9999-12-31'}
+    # Who is reached in the days already read is reached on every day too, while those days lie within them (`_on_every_day`).
+    last = near['a'] + timedelta(days=1)
+    if ends:
+        last = max(last, local_midnight(date.fromisoformat(max(ends)), near['data']['organisation']['timezone']))
+    if str(near['first']) != min([str(today), *starts]) or near['b'] > last:
+        return left
+    named = {}
+
+    def possible(n):
+        reached, (start, end) = set(near['would'].get(lines[n]['id'], ())), spans[n]
+        for k in [k for k, (first, last) in enumerate(spans) if first < end and start < last and k != n]:
+            if k not in named:
+                named[k] = named_people({'conditions': lines[k].get('who')})
+            if named[k] is None:
+                return True
+            reached -= named[k]
+        return not reached
+    return [n for n in left if possible(n)]
+
+
+def _on_every_day(db, actor, row, today, near=None):
     """For the hint that a line is covered, and for nothing else: (the people each line reaches on some day from today, or from
     its own first day before that, those whose groups stay the same all that time), with every change that is planned today. The
-    other checks read a day or the dates of the lines: a rank that ends next month is not in that."""
+    other checks read a day or the dates of the lines: a rank that ends next month is not in that.
+    `near`: what the check read and answered for this same row, {data, first, a, b, would}: not asked again where it is the same."""
     from packages.domain.conditions import ScopeContextLimit
     from packages.domain.rule_lines import when
     from packages.domain.rule_no_effect import last_change, settled
     from packages.domain.time import local_midnight
-    from .policies import people_period
     rule = row['definition']['rule']
     spans = [when(rule, line) for line in rule['lines']]
     first = min([today, *(date.fromisoformat(str(start)) for start, _ in spans if start)])
-    data, a, far = people_period(db, actor, first, date(9999, 1, 1))
+    data, a, far, same = _people_from_now_on(db, actor, first, near)
     data = {k: v for k, v in data.items() if k not in ('scheduling_facts', 'source_bindings', '_catalogue_v2_materialized')}
     ends, zone = [date.fromisoformat(str(end)) for _, end in spans if end], data['organisation']['timezone']
     b = max(last_change(data, a, far), *(local_midnight(day, zone) for day in (today, first, *ends))) + timedelta(days=1)
     if len(ends) == len(spans):  # after the last of them nothing holds
         b = min(b, max(local_midnight(max(ends), zone), a + timedelta(days=1)))
     try:
-        return _reach(data, [row], a, b, include_held=False)[0], settled(data, a, b)
+        would = near['would'] if same and b == near['b'] else _reach(data, [row], a, b, include_held=False)[0]
+        return would, settled(data, a, b)
     except ScopeContextLimit:
         return {}, set()  # who they reach cannot be told, so nothing is said to be covered
 
 
-def _winning(row, would, by_number=None):
+def _winning(row, would, by_number=None, *, today=None):
     """{line index: {winning line index: the people it takes a number from today}}, without a pair in which the narrower
     line's strength lets it win at another moment only."""
     from packages.domain.rule_lines import winning_today
     lines, out = row["definition"]["rule"].get("lines") or [], {}
-    for (n, _), winners in winning_today(row, would, by_number).items():
+    for (n, _), winners in (winning_today(row, would, by_number) if today is None else today).items():
         for w, people in winners.items():
             if people or not would.get(lines[n]["id"], set()) & would.get(lines[w]["id"], set()):
                 out.setdefault(n, {}).setdefault(w, set()).update(people)
@@ -967,11 +1028,11 @@ def _line_overlaps(row, would, *, outranked=None, both=None):
     return out
 
 
-def _line_replaces(row, would, *, by_number=None):
+def _line_replaces(row, would, *, by_number=None, today=None):
     """Per winning line: the broader lines and numeric slots replaced in the resolver's precedence partition."""
     from packages.domain.rule_lines import winning_today
     lines, replaced = row['definition']['rule'].get('lines') or [], {}
-    for (n, key), winners in winning_today(row, would, by_number).items():
+    for (n, key), winners in (winning_today(row, would, by_number) if today is None else today).items():
         for w, people in winners.items():
             if people:
                 replaced.setdefault(lines[w]['id'], {}).setdefault(lines[n]['id'], []).append(key)
@@ -2126,7 +2187,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
            strength_context=None):
     from pydantic import ValidationError
     from packages.domain.rule_conflicts import cannot_be_met
-    from packages.domain.rule_lines import contradictions, counting_attention, inherited, ending_facts, ends_after_block_year, outranking_by_number, tier, weaker_lines, when
+    from packages.domain.rule_lines import contradictions, counting_attention, inherited, ending_facts, ends_after_block_year, outranking_by_number, tier, weaker_lines, when, winning_today
     from packages.domain.solver_rules import definition_issues
     from . import independence
     catalogue_id = entry["id"]
@@ -2286,9 +2347,10 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
         once = row if not copies else {**row, 'definition': {**row['definition'], 'rule': {**rule, 'lines': [tagged[n] for n in compared]}}}
         # Read without the copies: one may be a must where its original is advice, and would lend that to a narrower line.
         by_number = outranking_by_number(once)
-        winning, both = _winning(once, would, by_number), _both(once, would, same=[] if rule == definition['rule'] else None)
+        taken = winning_today(once, would, by_number)
+        winning, both = _winning(once, would, today=taken), _both(once, would, same=[] if rule == definition['rule'] else None)
         line_overlaps = _line_overlaps(once, would, outranked=winning, both=both)
-        line_replaces = _line_replaces(once, would, by_number=by_number)
+        line_replaces = _line_replaces(once, would, today=taken)
         replaced = {}
         for at, k in by_number:
             replaced.setdefault(compared[at], set()).add(k)
@@ -2344,8 +2406,11 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
                                         f"safety lines all apply, so line {k + 1} still binds"})
         # A line that a must of the same rule always comes before, such as an exception that never helps.
         said = {(w['line'], w['other']) for w in warnings if w['kind'] == 'weaker'} | {pair for k, n, _ in both for pair in ((k, n), (n, k))}
-        for at, found in without_effect(once, lambda: _on_every_day(db, actor, once, today),
-                                        {ident: place.get('parent_id') for ident, place in (data.get('locations') or {}).items()}).items():
+        near = {'data': people_inputs, 'first': date.fromisoformat(str(first)), 'a': a, 'b': b, 'would': would}
+        maybe = _maybe_covered(once, near, by_number, today)
+        for at, found in (without_effect(once, lambda: _on_every_day(db, actor, once, today, near if once is row else None),
+                                         {ident: place.get('parent_id') for ident, place in (data.get('locations') or {}).items()},
+                                         only=set(maybe)) if maybe else {}).items():
             n, first = compared[at], {key: [compared[k] for k in ks] for key, ks in found.items()}
             behind = sorted({k for ks in first.values() for k in ks})
             if not any((n, k) in said for k in behind):

@@ -155,3 +155,25 @@ console.log(JSON.stringify({{bare,savedLink}}));process.exit(0);
         'bare': {'search': '', 'dirty': True},
         'savedLink': {'search': 'zq7', 'dirty': False},
     }
+
+
+def test_the_page_and_the_tab_never_differ_in_the_search(client_modules):
+    """A page that lost the search is given it back by the tab, never drawn whole under the word that was typed; an address
+    that clears it clears both, also when it is the same address again; and a group image stays free of it."""
+    script = f"""
+const {{pathToFileURL}}=await import('node:url');
+const mods={json.dumps(str(client_modules))};const mod=file=>import(pathToFileURL(mods+'/'+file).href);
+const {{PageView}}=await mod('wb_page.js');const V=await mod('wb_view.js');
+const full=x=>V.withDefaults(V.scheduleDefaults(),x);let view=full({{search:'zq7'}});const listeners=new Set();
+const store={{page:'schedule',get view(){{return view;}},meta:{{id:'week',name:'Week',locked:false,builtin:true,canEdit:true}},find:()=>'',
+  on(fn){{listeners.add(fn);return ()=>listeners.delete(fn);}},change(edit){{const next=structuredClone(view);edit(next);view=next;for(const fn of [...listeners])fn('view');return true;}}}};
+let state=V.toSaved('schedule',view).definition;const lose=()=>{{state={{...state,planner:{{...state.planner,search:''}}}};}},both=()=>[state.planner.search||'',view.search];
+const page=new PageView(store,{{read:()=>structuredClone(state),show:next=>{{state=structuredClone(next);}},opened:()=>{{}}}},()=>{{}});page.settle(true);
+const said={{}};lose();page.settle();said.lost=both();
+for(const n of ['cleared','cleared again']){{store.change(v=>{{v.search='zq7';}});page.settle();lose();page.settle(false,undefined,null,true);said[n]=both();}}
+store.change(v=>{{v.search='zq7';}});page.settle();page.lend();lose();page.settle();said.paper=page.view.search;page.giveBack();said.tab=view.search;
+console.log(JSON.stringify(said));process.exit(0);
+"""
+    result = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {'lost': ['zq7', 'zq7'], 'cleared': ['', ''], 'cleared again': ['', ''], 'paper': '', 'tab': 'zq7'}

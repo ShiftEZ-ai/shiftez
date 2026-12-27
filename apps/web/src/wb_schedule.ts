@@ -25,8 +25,8 @@ import type {Row} from './types.js';
 const INSIDE=' › ';
 /** What the grid is drawn from beside today's options: the open view, and how it names and colours things. */
 type Board={view:ScheduleView;dims:Dims;/** How many people are away on each day shown; null when the viewer may not read leave. */away?:()=>Promise<Map<string,number>>|null};
-let page:PageView|null=null,opening:Promise<PageView>|null=null,session=0,routeKey='';
-onSessionReset(()=>{page=opening=null;session++;routeKey='';});
+let page:PageView|null=null,opening:Promise<PageView>|null=null,session=0;
+onSessionReset(()=>{page=opening=null;session++;});
 export const openPage=()=>page;
 /** The page's own view, kept for the visit; `settled`: from here on its changes draw. Made out of reach of the draw that
  *  opens it: what the listener can see stays in memory as long as the view does. */
@@ -34,9 +34,8 @@ function firstView(store:ReturnType<typeof scheduleStore>,state:PageState,redraw
   return {mine:new PageView(store,state,()=>{if(!settling)redraw();}),settled:()=>{settling=false;}};}
 /** The open view, read once a visit: the address (`asked`) names it, or what was left open, or a default. */
 export async function openSchedule(o:{planner:boolean;asked:string;state:PageState;redraw:()=>void;/** What the address shows beside the view; `layout`: its own layout and period too. */address:(layout:boolean)=>void;
-  /** This draw has the open view, with what its address asks for. */visited:boolean;/** The address names what must be seen (PageView.settle). `session`: one session, shown in the link's own layout. */link:{reveal:boolean;session:boolean}|null;/** The route address, to distinguish navigation from an ordinary redraw. */routeKey:string}):Promise<PageView>{
-  const changed=o.routeKey!==routeKey;routeKey=o.routeKey;
-  if(page&&o.visited){page.settle(false,undefined,o.link,changed&&!o.asked);return page;}
+  /** This draw has the open view, with what its address asks for. */visited:boolean;/** The address names what must be seen (PageView.settle). `session`: one session, shown in the link's own layout. */link:{reveal:boolean;session:boolean}|null;/** The address cleared the search (PageView.settle). */cleared:boolean}):Promise<PageView>{
+  if(page&&o.visited){page.settle();return page;}
   const later=!!opening;
   opening??=(async()=>{const store=scheduleStore({planner:o.planner,asked:o.asked}),its=session;
     await store.ready;
@@ -49,7 +48,7 @@ export async function openSchedule(o:{planner:boolean;asked:string;state:PageSta
     if(its===session)page=mine;return mine;})().catch(e=>{opening=null;throw e;});
   const it=await opening;
   // A newer draw waited for the one that opened the view; what its own address asks for comes on top of what that chose.
-  if(later){if(o.asked)await it.visit(o.asked,()=>o.address(false),o.link);else{o.address(true);it.settle(false,undefined,o.link,changed);}}
+  if(later){if(o.asked)await it.visit(o.asked,()=>o.address(false),o.link);else{o.address(true);it.settle(false,undefined,o.link,o.cleared);}}
   return it;
 }
 /** A day with far fewer sessions than the busiest is half as wide, so the busy days have room for names. */

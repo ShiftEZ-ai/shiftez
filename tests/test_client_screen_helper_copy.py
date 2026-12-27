@@ -352,7 +352,7 @@ process.exit(0);
 def test_rules_propose_and_history_dialogs_have_no_subtitles_and_branding_says_what_saving_does(client_modules):
     branding_url = json.dumps((client_modules / 'branding_settings.js').as_uri())
     rc_url = json.dumps((client_modules / 'rule_catalogue.js').as_uri())
-    gen_url = json.dumps((client_modules / 'generated.js').as_uri())
+    gen_url = json.dumps((client_modules / 'generated_tables.js').as_uri())
     tree_src = (client_modules / 'rules_tree.js').read_text(encoding='utf-8')
     got = _run_node(BASE_DOM + f"""
 const gen = await import({gen_url});

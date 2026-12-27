@@ -1,17 +1,17 @@
 /** Coverage: places filled of places needed, one row for each duty, time and place inside the view's groups, one column
  *  for each day (or week, weekday …). A cell says what is wrong in words as well as colour, and opens its sessions. */
-import {el,button,withIcon,formatDate,formatTime,hoverCard,plural,popover,LEGEND_ORDER} from './dom.js';
+import {el,button,nameByShown,withIcon,formatDate,formatTime,hoverCard,plural,popover,LEGEND_ORDER} from './dom.js';
 import {columnSizing} from './table_menu.js';
 import {wbIcon} from './wb_icons.js';
 import {ABSENT_WORD,coverageRowsOf,coverageProjection,isWeekend,usualAbsenceWords,waitSays} from './planner_logic.js';
 import {markToday,markWeekend,uncountedNote} from './planner_week.js';
 import {dayCard,dayEntries,dressSessions,markAround,sessionsCard,withMenu} from './schedule_dress.js';
 import {dateMarks} from './date_sets.js';
-import {factsOf,troublesOn,lockOf,lockWords,waitOf,waitWords,fixCount,dayHead,dayHeadWords,dayNumbers,weekdayName,type LayoutBoard,type Shown} from './schedule_layout.js';
+import {factsOf,headed,troublesOn,lockOf,lockWords,waitOf,waitWords,fixCount,dayHead,dayHeadWords,nameDayHead,dayNumbers,weekdayName,type LayoutBoard,type Shown} from './schedule_layout.js';
 import type {SessionFacts} from './schedule_facts.js';
 import type {Row} from './types.js';
 
-export interface CoverColumn{key:string;/** A day column draws the day's own head. */day?:string;head:string;sub?:string;label:string}
+export interface CoverColumn{key:string;/** A day column draws the day's own head. */day?:string;/** The person it is, when it is one. */person?:string;head:string;sub?:string;label:string}
 export interface CoverageOptions{columns:readonly CoverColumn[];/** On paper: no widths to drag. */still?:boolean;/** The column a session is in ('' is none shown). */columnOf:(session:Row)=>string;
   /** Closed groups, and what a press on a group does. */shut?:(group:string)=>boolean;toggle?:(group:string)=>void;place:(session:Row)=>string;totals?:boolean;/** The view's own rows; unset, each duty at its time and place. */lines?:(sessions:readonly Row[])=>CoverLine[]}
 export type CoverTone='bad'|'short'|'over'|'ok'|'unchecked'|'closed'|'published';
@@ -77,10 +77,10 @@ export function coverageLayout(host:HTMLElement,b:LayoutBoard,o:CoverageOptions)
     if(!sessions?.length){td.append(el('span',{class:'sr-only'},'No session'));return td;}
     const sum=coverSum(b,sessions),title=`${row}, ${c.label}`,away=[...new Set(sessions.map(usualAbsenceWords).filter(Boolean))];
     const written=['closed','unchecked'].includes(sum.tone)?[]:sum.words.filter(w=>w!==READ_ONLY);
-    const btn=el('button',{type:'button',class:'wl-cell '+sum.tone,'data-session':sessions.map(s=>s.id).join(' '),'data-person':sessions.flatMap(s=>(s.participants as Row[]).map(p=>p.person_id)).join(' '),'aria-label':[`${title}: ${words(sum)}`,lockWords(b,sessions),...away].filter(Boolean).join(', ')},
+    const btn=el('button',{type:'button',class:'wl-cell '+sum.tone,'data-session':sessions.map(s=>s.id).join(' '),'data-person':sessions.flatMap(s=>(s.participants as Row[]).map(p=>p.person_id)).join(' ')},
       sum.tone==='bad'?wbIcon('triangle-alert',12):sum.tone==='short'?wbIcon('circle-alert',12):null,sum.tone==='closed'?el('span',{},'Closed'):el('b',{class:'wl-n'},number(sum)),
       written.length?el('small',{class:'wl-cell-word'},written.join(' · ')):null,lockOf(b,sessions),waitOf(b,sum.old));
-    counted(btn,sum,sessions);
+    counted(nameByShown(btn,[`${title}: ${words(sum)}`,lockWords(b,sessions),...away].filter(Boolean).join(', ')),sum,sessions);
     btn.addEventListener('click',()=>{if(sessions.length===1&&!(b.fill&&facts.of(sessions[0]).open))b.open('session',String(sessions[0].id));else list(btn,sessions,title);});
     hoverCard(btn,()=>[el('strong',{},title),el('p',{},words(sum)),...away.map(w=>el('p',{},w)),...sessions.flatMap(s=>{const f=facts.of(s);return f.trouble?[el('p',{class:f.state==='fix'?'err':''},troublesOn(b,f))]:[];})]);
     if(b.hooks){dressSessions(b,btn,sessions,{title});hoverCard(btn,()=>[...sessionsCard(b,sessions,title),...away.map(w=>el('p',{},w))]);}
@@ -99,16 +99,16 @@ export function coverageLayout(host:HTMLElement,b:LayoutBoard,o:CoverageOptions)
   table.append(el('thead',{},el('tr',{},el('th',{scope:'col',class:'wl-cover-first'},b.groupLabel||'Duty'),...o.columns.map(c=>{
     const th=el('th',{scope:'col',class:weak(c)?'weekend':''}),mine=inColumn.get(c.key)||[];
     if(c.day){const n=dayNumbers(b,mine),btn=el('button',{type:'button',class:'wl-dh','data-details':'day:'+c.day,'aria-label':dayHeadWords(b,c.day,n)},weekdayName(c.day));
-      heads.push(()=>btn.replaceChildren(...dayHead(b,c.day!,n,{narrow:true})));
+      heads.push(()=>{btn.replaceChildren(...dayHead(b,c.day!,n,{narrow:true}));nameDayHead(b,btn,c.day!,n);});
       markAround(b,th,c.day);btn.addEventListener('click',()=>b.open('day',c.day!,b.days));if(b.hooks){hoverCard(btn,()=>dayCard(b,c.day!,mine),400);withMenu(b,btn,'Actions for '+formatDate(c.day,b.zone),()=>dayEntries(b,c.day!,mine));}if(c.day===b.today)markToday(key,th);th.append(btn);heads.push(()=>{const marks=dateMarks(b.data.date_set_markers?.[c.day!]);if(marks)btn.after(marks);});}
-    else th.append(el('b',{},c.head),c.sub?el('small',{},' '+c.sub):null as never);
+    else th.append(headed(b,c,el('b',{},c.head)),...(c.sub?[el('small',{},' '+c.sub)]:[]));
     return th;}),o.totals?el('th',{scope:'col',class:'wl-cover-total'},'Total'):null)));
   const body=el('tbody',{});
   for(const {shown:g,sessions} of groups){
     const shut=!!o.shut?.(g.key),grouped=groups.length>1||!!b.groupLabel,byColumn=(list:readonly Row[])=>{const m=new Map<string,Row[]>();for(const s of list){const k=o.columnOf(s),l=m.get(k);if(l)l.push(s);else m.set(k,[s]);}return m;};
     if(grouped){
-      const sums=byColumn(sessions),name=el(o.toggle?'button':'span',{class:'wl-cover-group',...(o.toggle?{type:'button','aria-expanded':String(!shut)}:{})},o.toggle?wbIcon(shut?'chevron-right':'chevron-down',14):null,
-        g.icon()?el('span',{class:'wl-ico duty-'+g.hue,'aria-hidden':'true'},g.icon()):null,el('b',{},g.name),shut?fixCount(key,facts.toFix(sessions)):null,shut?waitOf(b,sessions):null);
+      const sums=byColumn(sessions),name=headed(b,g,el(o.toggle?'button':'span',{class:'wl-cover-group'+(o.toggle?' group-toggle':''),...(o.toggle?{type:'button','aria-expanded':String(!shut)}:{})},o.toggle?wbIcon(shut?'chevron-right':'chevron-down',14):null,
+        g.icon()?el('span',{class:'wl-ico duty-'+g.hue,'aria-hidden':'true'},g.icon()):null,el('b',{},g.name),shut?fixCount(key,facts.toFix(sessions)):null,shut?waitOf(b,sessions):null));
       name.addEventListener('click',()=>o.toggle?.(g.key));
       body.append(el('tr',{class:'wl-cover-head'},el('th',{scope:'rowgroup'},name),...o.columns.map(c=>total(sums.get(c.key),`${g.name}, ${c.label}`,weak(c)?'weekend':'')),o.totals?total(ofDraft(sessions),g.name):null));
     }

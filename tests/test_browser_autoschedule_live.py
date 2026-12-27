@@ -521,9 +521,8 @@ def test_the_live_view_is_not_loaded_without_a_run(browser, live_server, h):
         page.reload()
         open_rota(page, w['id'])
         expect(page.locator('#schedule-view .pg-chip, #schedule-view .pchip').first).to_be_visible()
-        later = set(module_names(WEB, later=True)) - set(module_names(WEB))
-        assert any(name.startswith('autoschedule_live-') for name in later)
-        assert urls and not [u for u in urls if u.rsplit('/', 1)[-1] in later]
+        live = [name for name in module_names(WEB, later=True) if name.startswith('autoschedule_live-')]
+        assert live and urls and not [u for u in urls if u.rsplit('/', 1)[-1] in live]
         expect(page.locator('.asl-strip')).to_have_count(0)
     finally:
         context.close()

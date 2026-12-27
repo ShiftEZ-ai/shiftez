@@ -104,12 +104,13 @@ export function viewTabs(store:ViewStore<any>,o:{planner?:boolean}={}):HTMLEleme
 export const unhide=(v:any)=>{v.search='';v.searchOptions=null;v.filter=null;v.hiddenGroups=[];if('status' in v){v.status=[];v.weekdays=v.window=null;v.layers.mine=false;}else v.quick=[];};
 export const showAll=(store:ViewStore<any>)=>store.change(unhide,{showing:true});
 
+const pendingSearch=new WeakMap<ViewStore<any>,string>();
 /** Search, Filter, Group, Sort and View settings, with Save and Undo changes while there are some. */
 export function viewTools(store:ViewStore<any>,host:ToolsHost):HTMLElement{
   const bar=el('div',{class:'wb-tools',role:'group','aria-label':'View'}),save=el('div',{class:'wb-save'});
   const input=panelSearch(host.search.label,host.search.placeholder||'Search');input.maxLength=120;input.dataset.focusKey='wb:search';
-  let wait=0;const send=()=>{clearTimeout(wait);wait=0;if(input.value.trim()!==store.view.search)store.change((v:any)=>{v.search=input.value.trim();});};
-  input.addEventListener('input',()=>{clearTimeout(wait);wait=window.setTimeout(send,250);});input.addEventListener('keydown',e=>{if(e.key==='Enter')send();});input.addEventListener('blur',()=>{if(wait)send();});
+  let wait=0;const send=()=>{clearTimeout(wait);wait=0;const value=pendingSearch.get(store)??input.value.trim();pendingSearch.delete(store);if(value!==store.view.search)store.change((v:any)=>{v.search=value;});};
+  input.addEventListener('input',()=>{pendingSearch.set(store,input.value.trim());clearTimeout(wait);wait=window.setTimeout(send,250);});input.addEventListener('keydown',e=>{if(e.key==='Enter')send();});input.addEventListener('blur',()=>{if(wait)send();});
   const options=host.search.options?searchOptionControls({...host.search.options,value:()=>store.view.searchOptions||undefined,set:next=>void store.change((v:any)=>{v.searchOptions=next||null;})},input,send,'wb-search-options'):null;
   const box=el('div',{class:'wb-search'},...(options?.nodes||[wbIcon('search')]),input);
   const tool=(page:string,label:string,glyph:WbIcon)=>{const words=el('span',{class:'truncate'}),b=el('button',{type:'button',class:'wb-ib wb-tool','data-page':page,'data-focus-key':'wb:tool:'+page},wbIcon(glyph),words);
@@ -118,8 +119,8 @@ export function viewTools(store:ViewStore<any>,host:ToolsHost):HTMLElement{
   const filter=tool('filter','Filter','filter'),group=tool('group','Group','layers'),sort=tool('sort','Sort','arrow-up-down'),main=tool('main','View settings','sliders-horizontal');
   // Staff have nothing to filter by.
   bar.append(save,box,...(store.page==='rules'||host.planner||host.fields().length?[filter.b]:[]),group.b,sort.b,main.b);
-  const sync=()=>{const v=store.view,off=host.search.off?.()||'',m=store.meta,schedule='status' in v;
-    if(document.activeElement!==input)input.value=v.search;input.disabled=!!off;input.placeholder=off||host.search.placeholder||'Search';box.classList.toggle('on',!!v.search);options?.sync();
+  const sync=()=>{const v=store.view,off=host.search.off?.()||'',m=store.meta,schedule='status' in v,search=pendingSearch.get(store)??v.search;
+    if(document.activeElement!==input)input.value=search;input.disabled=!!off;input.placeholder=off||host.search.placeholder||'Search';box.classList.toggle('on',!!search);options?.sync();
     const said=filterWords(store,host.fields(),host.groupWords);filter.say(said,!!said);
     const g=v.group==='none'?'':schedule?WB_DIMS.find(d=>d.key===v.group)?.label||'':rulesGroupName(v);
     group.say(g,false);sort.say(v.sort.length?sortName(v.sort[0].key):'',v.sort.length>0);main.say('',false);sort.b.hidden=!schedule&&v.mode!=='rules';  // what to settle has one order

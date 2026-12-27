@@ -81,6 +81,7 @@ const conversions = async () => ({{ records: [] }});
 const conversion = async () => ({{ record: {{ plan: {{ bindings: [], targets: [], scheduling_facts: [] }} }} }});
 const may = () => false;
 const mayDecide = () => false;
+const rulesCode = {{now: () => true}};
 const ruleReview = () => {{}};
 const refresh = async () => {{}};
 const name = () => '';

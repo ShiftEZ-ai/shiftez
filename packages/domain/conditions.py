@@ -33,7 +33,7 @@ _SNAPSHOT_FACT_KEYS = (
     'programme_memberships', 'eligibilities', 'availability', 'categories', 'capabilities',
     'programmes', 'cohorts', 'rotation_types',
     'locations', 'types', 'services', 'date_sets', 'tags', 'mentorships', 'policies',
-    '_duty_categories', '_duty_capabilities', '_current_safety_scope_inputs',
+    '_duty_categories', '_duty_capabilities', '_duty_programmes', '_duty_places', '_current_safety_scope_inputs',
     'generation_role_bindings', '_safety_person_tags', '_project_clinic_skills',
 )
 _FACT_KEY_SET = frozenset(_SNAPSHOT_FACT_KEYS)
@@ -125,7 +125,7 @@ def freeze_key(value):
     return ('other', str(value))
 
 
-COVER_DUTY_AUTHORITY_KEYS = ('_duty_categories', '_duty_capabilities')
+COVER_DUTY_AUTHORITY_KEYS = ('_duty_categories', '_duty_capabilities', '_duty_programmes')
 COVER_AUTHORITY_KEYS = (*COVER_DUTY_AUTHORITY_KEYS, '_current_safety_scope_inputs')
 
 
@@ -370,6 +370,8 @@ OWN_LINE = 'own_line_of'
 OUTRANKED = 'outranked_by'
 INHERITED_LEVEL = 'inherited_level'
 COUNT_BUCKET = 'count_bucket'
+# The part of a duty that one calendar week counts: (first day of that part, whole start, whole end). See `week_parts`.
+COUNTED = '_counted_part'
 INTERNAL = frozenset({OVERRIDDEN, OWN_LINE, OUTRANKED, INHERITED_LEVEL, COUNT_BUCKET})
 DATED_PERSON_FIELDS = (PERSON_FIELDS - {'person_ids', 'tags'}) | INTERNAL
 SCOPE_CONTEXT_BUDGET = 65536
@@ -387,7 +389,8 @@ SAFETY_SCOPE_DEFINITIONS = {
 FLAT_ONE = {'programme_ids': 'programme_id', 'rotation_type_ids': 'rotation_type_id',
             'assignment_type_ids': 'assignment_type_id', 'location_ids': 'location_id'}
 _LEGACY_SAFETY_SCOPE_FIELDS = {single: many for many, single in FLAT_ONE.items()} | {
-    'category_id': 'category_ids', 'trainee_category_ids': 'category_ids', 'overflow_category_ids': 'category_ids'}
+    'category_id': 'category_ids', 'trainee_category_ids': 'category_ids', 'overflow_category_ids': 'category_ids',
+    'from_location_id': 'location_ids', 'to_location_id': 'location_ids'}
 
 
 def safety_scope_uses_changes(definition, changes, *, tag_views=()):
@@ -455,11 +458,29 @@ def safety_scope_inputs(data, selector):
     view = {**data, **current, '_current_safety_scope_inputs': None, '_date_set_cache': None,
             **{key: {} for key in ('_categories_cache', '_capabilities_cache', '_scope_interval_cache',
                                    '_person_dates_cache', '_scope_matches_cache', '_bucket_keys_cache', '_cover_trigger_cache')}}
+    if days := current.get('_working_days'):
+        # A quota in a part of its period is sized by today's working days.
+        services = data.get('services') or {}
+        view.update(department={**(data.get('department') or {}), **days['department']},
+                    operating_calendars={**(data.get('operating_calendars') or {}), **days['department_calendar'], **days['clinic_calendars']},
+                    services={**services, **{ident: {**services[ident], 'calendar_id': calendar}
+                                             for ident, calendar in days['clinics'].items() if ident in services}})
+    if (lines := data.get('_line_index_cache')) is not None:
+        # Kept strengths are named by person, not by the lists they were read with: each set of lists keeps its own.
+        view['_line_index_cache'] = lines.setdefault(('today', id(current)), (current, {}))[1]
     if owned:
         view = data.safety_view = EvaluationSnapshot(view)  # Its own facts, so its own answers.
     elif cache is not None:
         cache['_current_safety_scope_view'] = data, view
     return view
+
+
+def published_places(data, places):
+    """Read a publication's duties in the places it was issued with, also where a limit reads today's lists."""
+    if places is None:
+        return {'locations': data.get('locations', {})}
+    current = data.get('_current_safety_scope_inputs')
+    return {'locations': places, **({'_current_safety_scope_inputs': {**current, 'locations': places}} if current else {})}
 
 
 def with_tags(data, *, explain=False):
@@ -495,7 +516,14 @@ def with_tags(data, *, explain=False):
         status = p.get('status', 'active')
         if status != 'proposed' and (status != 'active' or not p.get('active', True)):
             return p
-        binding = live if p.get('_current_safety_scope') and 'tags' in live else data
+        if p.get('_todays_lists') is True:
+            # Its mandatory limits name today's members, the rest of the rule the draft's.
+            today = tagged(p, live if 'tags' in live else data)
+            fields = ('definition', '_authored_scope', '_v2_source_lines', '_v2_base_variants')
+            return {**tagged(p, data), '_todays_lists': {key: today[key] for key in fields if key in today}}
+        return tagged(p, live if p.get('_current_safety_scope') and 'tags' in live else data)
+
+    def tagged(p, binding):
         tags = binding.get('tags') or {}
         d = p['definition']
         if (d.get('rule') or {}).get('kind') == 'catalogue':  # a catalogue rule names tags on its lines' who and where
@@ -520,7 +548,7 @@ def with_tags(data, *, explain=False):
 
 def _tagged_line(data, line, *, explain=False):
     """A catalogue line with the tags its who and where name read as their members. A who naming people by a tag is a
-    group (`who_group`), not a person: a person's own line is more specific than it."""
+    group (`_who_group`), not a person: a person's own line is more specific than it."""
     tags = data.get('tags') or {}
     out = dict(line)
     for side in ('who', 'where'):
@@ -536,7 +564,7 @@ def _tagged_line(data, line, *, explain=False):
     if line.get('source_default'):
         out['source_default'] = _tagged_line(data, line['source_default'], explain=explain)
     if any(v in tags for values in necessary_person_values(line.get('who')) for v in values):
-        out['who_group'] = True
+        out['_who_group'] = True
     return out
 
 
@@ -1195,7 +1223,8 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHI
                     and (level is None or all(_inherited_level(data, level, person_id, a, b, shift=shift, day=day, rotation_at=rotation_at if at_start else None)
                                               for day in _counted_from(data, c, level, shift)))}
         if field == INHERITED_LEVEL:
-            return {value for value in values if _inherited_level(data, value, person_id, a, b, shift=shift)}
+            return {value for value in values if _inherited_level(
+                data, value, person_id, a, b, shift=shift, day=shift[COUNTED][0] if shift and COUNTED in shift else None)}
         if field == OVERRIDDEN:
             lo, hi = held_a, held_b  # a maximum reads at the duty's start which of two limits has it
             return {value for value, o in replacers(data, values) if valid_dates(o, lo, hi, zone)
@@ -1548,6 +1577,8 @@ def _number_of(source, number):
 def _counted_from(data, line, level, shift):
     """The days that name the weeks a duty is counted in: its own (None) and, for hours, the first day of a week it runs on into.
     A narrower must replaces a broader one for that duty only as a must in both: otherwise its hours in one week would be missing."""
+    if shift and COUNTED in shift:
+        return (shift[COUNTED][0],)  # one week's part of it: asked for that week alone
     if not shift or not shift.get('end') or not line.get('inherit', {}).get(level_selector(level)[1], {}).get('hours'):
         return (None,)
     tz = zone_info(data['organisation']['timezone'])
@@ -2172,7 +2203,9 @@ def own_hours(data, policy, person_id, shift, a, b, *, rotation_at=None, exact=N
     named = sorted(v.scope_intervals(data, clock, person_id, a, b)) if exact and clock else [(a, b)]
     if not named:
         return []
-    parts = _in_force(data, policy, rest, person_id, shift, a, b, rotation_at) if exact or rotation_at is None else []
+    # One week's part of a duty: a limit that reads it whole asks for the whole duty and answers for the part.
+    first, last = shift[COUNTED][1:] if not exact and COUNTED in shift else (a, b)
+    parts = _in_force(data, policy, rest, person_id, shift, first, last, rotation_at) if exact or rotation_at is None else []
     if exact:
         hours = [(max(lo, x), min(hi, y)) for lo, hi in parts for x, y in named if x < hi and lo < y]
     elif rotation_at is None:
@@ -2213,6 +2246,7 @@ def _any_time(data, scope):
 def _in_force(data, policy, scope, person_id, shift, a, b, rotation_at):
     """The parts [from, to) of a duty in which this limit is in force for the person, whatever its days and hours (`_any_time`).
     A duty is cut only where that begins or ends: a change of the person that the limit does not ask for is no edge."""
+    data = safety_scope_inputs(data, scope)
     zone, parts = data['organisation']['timezone'], []
     points = sorted({*_condition_points(data, scope.get('conditions'), person_id, a, b),
                      *(day for field in ('starts_on', 'ends_on') if policy.get(field) and a < (day := local_midnight(str(policy[field]), zone)) < b)})
@@ -2360,7 +2394,8 @@ def scope_has_duty_witness(data, scope, person_id, a, b, department_id, *, limit
 
 
 def _scope_duty_contexts(data, scopes, person_id, a, b, department_id, *, limit=4096, budget=None):
-    from .validation import ancestor_ids, person_rows, within_dates
+    from .validation import ancestor_ids, duty_room, person_rows, within_dates
+    data = safety_scope_inputs(data, next((scope for scope in scopes if scope.get('_current_safety_scope')), {}))
     scopes = selector_scopes(data.get('policies', []), scopes, data.get('_line_index_cache'), person_id=person_id)
     named = {field: set() for field in ('capability_ids', 'service_ids', 'assignment_type_ids', 'location_ids')}
     date_selections, date_conditions, skill_presence = set(), [], False
@@ -2444,7 +2479,7 @@ def _scope_duty_contexts(data, scopes, person_id, a, b, department_id, *, limit=
         if location.get('department_id') != department_id:
             continue
         key = (tuple(sorted(named['location_ids'] & set(ancestor_ids(data, lid)))),
-               tuple(not kinds or location.get('location_type_id') in kinds for kinds in allowed))
+               tuple(not kinds or duty_room(data, lid)[0] in kinds for kinds in allowed))
         locations.setdefault(key, lid)
     if not types or not locations:
         raise ScopeContextLimit('Duty types and locations are required to resolve clinic-scoped quota subjects')
@@ -2454,7 +2489,7 @@ def _scope_duty_contexts(data, scopes, person_id, a, b, department_id, *, limit=
         for key, tid in types.items():
             _, purpose, shared, permitted = key
             for lid in locations.values():
-                if permitted and data['locations'][lid].get('location_type_id') not in permitted:
+                if permitted and duty_room(data, lid)[0] not in permitted:
                     continue
                 for size in range(0 if purpose != 'staffed' else 1, min(max_services if shared else 1, len(available_services)) + 1):
                     for clinics in combinations(available_services, size):
@@ -2569,12 +2604,13 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None):
                 replaced_by.setdefault(target, []).extend([p['id']] * (2 if _is_range(p['definition']['rule']) else 1))
     out, made = [], []
     versioned = multiple_versions(live)
-    for p in live:
+    split = any(p.get('_todays_lists') for p in live)
+    for p in _on_both_lists(live, versioned) if split else live:
         if context and (check := context.get('_check_budget')):
             check()
         # A catalogue rule's lines are its copies (packages/domain/rule_lines.py); nothing overrides it.
         if p['definition']['rule']['kind'] == 'catalogue':
-            made.append((p, None, expand(catalogue_source_policy(p, versioned))))
+            made.append((p, None, expand(p if '_catalogue_source_id' in p else catalogue_source_policy(p, versioned))))
             continue
         made.append((p, True, list(source_edits(_copies(p, replaced_by, line_field, line_rule)))))
     beside = _beside(live, made, replaced_by) if replaced_by else None
@@ -2590,7 +2626,8 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None):
             if severity != stored:
                 copy = {**copy, 'definition': {**definition, 'severity': severity, 'strength': 'medium'}}
             out.append(copy)
-    if not any(p.get('_current_safety_scope') or p.get('_skip_safety_scope') or p.get('_draft_exclusions') for p in live):
+    if not split and not any(p.get('_current_safety_scope') or p.get('_skip_safety_scope') or p.get('_draft_exclusions')
+                             for p in live):
         return out
     resolved = []
     for policy in out:
@@ -2603,14 +2640,37 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None):
                 continue
             policy = {k: v for k, v in policy.items() if k != '_draft_exclusions'}
         safety = safety_rule(definition) and not policy.get('_advisory_catalogue_slot')
-        if safety and policy.get('_skip_safety_scope'):
+        ordinary = not safety and definition['severity'] == 'mandatory'
+        # True marks the safety limits of a rule, 'mandatory' its other mandatory limits (`_on_both_lists`).
+        skipped, current = policy.get('_skip_safety_scope'), policy.get('_current_safety_scope')
+        if (safety and skipped in (True, 'all') or ordinary and skipped in ('mandatory', 'all')
+                or current == 'mandatory' and not ordinary):
             continue
-        if safety and policy.get('_current_safety_scope'):
+        if safety and current or ordinary and current == 'mandatory':
+            rule = definition['rule']
+            if '_counted_scope' in policy:
+                policy = {**policy, '_counted_scope': {**policy['_counted_scope'], '_current_safety_scope': True}}
             policy = {**policy, 'definition': {**definition,
                 'scope': {**definition['scope'], '_current_safety_scope': True},
-                'rule': {**definition['rule'], '_current_safety_scope': True}}}
+                # Every read checks a goal's fields and leaves one with an unknown field out.
+                'rule': rule if rule['kind'] == 'balance_goal' else {**rule, '_current_safety_scope': True}}}
         resolved.append(policy)
     return resolved
+
+
+def _on_both_lists(policies, versioned):
+    """A rule that names an entry changed since the draft was made, read twice under its one id: its ordinary mandatory
+    limits on today's lists, everything else on the draft's. Its lines keep apart what each reading finds."""
+    for p in policies:
+        if not (today := p.get('_todays_lists')):
+            yield p
+            continue
+        p = {key: value for key, value in p.items() if key != '_todays_lists'}
+        yield {**p, '_skip_safety_scope': 'all' if p.get('_skip_safety_scope') else 'mandatory'}
+        source = catalogue_source_policy(p, versioned).get('_catalogue_source_id', p['id'])
+        yield {**{key: value for key, value in p.items() if key != '_skip_safety_scope'},
+               **(today if isinstance(today, dict) else {}),
+               '_current_safety_scope': 'mandatory', '_catalogue_source_id': f'{source}:today'}
 
 
 REPLACED_COUNTS = frozenset({'max_hours', 'max_duties', 'max_consecutive_days', 'max_consecutive_weekends'})
@@ -2655,13 +2715,20 @@ def _beside(live, made, replaced_by):
     have numbers of their own, that is asked line by line: whose number it is decides which work a limit judges, never
     which hours it counts."""
     from .rule_map import session_side
+
+    def reading(p):  # a rule can be read twice under its id: on today's lists and on the draft's (`_on_both_lists`)
+        return p['id'], p.get('_current_safety_scope') == 'mandatory'
+
+    def as_read(ident, today):
+        """The same reading of another rule, or its only one."""
+        return next((key for key in ((ident, today), (ident, not today)) if maximums.get(key)), (ident, today))
     maximums, rules = {}, {}
     for p, limit, copies in made:
         if limit and (p['id'] in replaced_by or p['definition'].get('overrides')):
-            maximums[p['id']], rules[p['id']] = [c for c in copies if _counts_all(c['definition']['rule'])], p
+            maximums[reading(p)], rules[reading(p)] = [c for c in copies if _counts_all(c['definition']['rule'])], p
     measures = {id(c): _measure(c['definition']) for copies in maximums.values() for c in copies}
-    above = {i: [t for t in dict.fromkeys(p['definition'].get('overrides') or []) if maximums.get(t) and i in replaced_by.get(t, ())]
-             for i, p in rules.items()}
+    above = {i: [key for t in dict.fromkeys(p['definition'].get('overrides') or [])
+                 if maximums.get(key := as_read(t, i[1])) and i[0] in replaced_by.get(t, ())] for i, p in rules.items()}
 
     def inside(ident, target):
         return implies(rules[ident]['definition']['scope'], rules[target]['definition']['scope'])
@@ -2671,7 +2738,7 @@ def _beside(live, made, replaced_by):
         return a is not None and b is not None and a > b and measures[id(own)] is not None and measures[id(own)] == measures[id(limit)]
 
     def stands_in(own, limit):  # an advice only where that is all it says: with its own work beside it, it would weigh twice
-        return looser(own, limit) and (_is_must(own) or inside(own['id'], limit['id']))
+        return looser(own, limit) and (_is_must(own) or inside(reading(own), reading(limit)))
 
     def replaces(own, limit):
         return not session_side(own['definition']) or stands_in(own, limit)
@@ -2680,7 +2747,7 @@ def _beside(live, made, replaced_by):
         """The rules that replace this limit, each with only its `chosen` lines ("id#lines") where that is not all of it."""
         values = []
         for source in replaced_by.get(limit['id'], ()):
-            copies = maximums.get(source) or ()
+            copies = maximums.get(as_read(source, reading(limit)[1])) or ()
             others = {_line_of(c) for c in copies if not chosen(c)}
             lines = sorted({_line_of(c) for c in copies} - others)
             if lines or not copies:
@@ -2690,7 +2757,7 @@ def _beside(live, made, replaced_by):
     def people_with_as_much(own, limit):
         """The rules that give people a number of their own in place of this limit, and one that is not below `own`."""
         values = replacing(limit, lambda c: not session_side(c['definition']) and not looser(own, c))
-        return [value for value in values if maximums.get(value.partition('#')[0])]
+        return [value for value in values if maximums.get(as_read(value.partition('#')[0], reading(limit)[1]))]
 
     def counts_for(ident, target):
         """Whether the rule counts the work of a limit it replaces: a rule for people where it counts the same thing."""
@@ -2706,13 +2773,13 @@ def _beside(live, made, replaced_by):
         return {i: s for i, s in found.items() if not any(implies(s, t) and (not implies(t, s) or q < i) for q, t in found.items() if q != i)}
 
     def read(source):
-        ident, copy = source['id'], source
+        ident, copy = reading(source), source
         if ident not in maximums or not _counts_all(copy['definition']['rule']):
             return [copy]
         own = work_of(copy['definition']['scope'])
         if values := replacing(source, lambda c: replaces(c, source)):
             copy = {**_replaced_by_only(copy, values), '_counted_scope': own}
-        elif ident in replaced_by:
+        elif source['id'] in replaced_by:
             copy = {**copy, 'definition': {**copy['definition'], 'scope': without_level(copy['definition']['scope'], OVERRIDDEN)}}
         if not session_side(source['definition']):
             scopes = [scope for t in above[ident] if counts_for(ident, t) for scope in work(t).values()]

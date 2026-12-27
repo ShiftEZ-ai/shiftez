@@ -12,10 +12,10 @@ from ortools.sat.python import cp_model
 from .assignment_override import limit_excuse
 from .cp_sat import kept, runs
 
-from .conditions import counting_views, has_session_lines, scope_tree
+from .conditions import counting_views, has_session_lines, safety_scope_inputs, scope_tree
 from .draft_assignment_rules import LIMIT_CODES
 from .time import aware, local_midnight, overlaps
-from .validation import (ancestor_ids, exception_for, named_people, policy_applies,
+from .validation import (ancestor_ids, exception_for, named_people, policy_applies, week_parts,
                          begins_in, counted_scope, deciding, workload_matches, workload_windows, person_rows, workload_gap_blockers,
                          workload_day_groups, workload_weekend_groups, consecutive_day_count)
 
@@ -160,6 +160,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                 original_penalise(expression, {**policy, '_score_person': pid}, worst, bound)
             if named is not None and pid not in named:
                 continue  # the rule names other people (policy_applies would say no to every duty)
+            entries = week_parts(data, policy, entries)
             decide = deciding(data, policy, pid, entries, 1)
             if decide is None:
                 applies = {}  # regular and overtime forms of a duty share one answer
@@ -200,6 +201,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                     continue
                 selected.append(({'id': 'external:' + r['id'], 'location_id': None}, {'overtime': False}, a, b, model.new_constant(1)))
             if rule['kind'] == 'travel_buffer':
+                places = safety_scope_inputs(data, rule)
                 # Focus duties at identical times and place are one run (see cp_sat.runs): one pair per pair of slots.
                 applying = {(row[0]['id'], row[2], row[3], row[1]['overtime']) for row in focal}
                 ordered = runs(sorted(selected, key=lambda row: (row[2], row[3])), lambda row: (
@@ -217,8 +219,8 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                         if c < b:
                             continue  # overlapping work is exclusive already
                         known = s['location_id'] and t['location_id']
-                        if known and not (rule['from_location_id'] in ancestor_ids(data, s['location_id'])
-                                          and rule['to_location_id'] in ancestor_ids(data, t['location_id'])):
+                        if known and not (rule['from_location_id'] in ancestor_ids(places, s['location_id'])
+                                          and rule['to_location_id'] in ancestor_ids(places, t['location_id'])):
                             continue
                         if exception_for(data, policy, pid, min(b, c), max(b, c)):
                             continue

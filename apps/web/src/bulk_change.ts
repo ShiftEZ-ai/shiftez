@@ -7,10 +7,12 @@ import {dateInput,dateTimeInput,dateValue,lastDayIncluded,showDay,lastIncludedDa
 import {dataTable,openFiltered,tableFilters,tableSearch,type Column,type FilterState} from './table_view.js';
 import {conditionBuilder} from './conditions.js';
 import {CONDITION_FIELD_DEFINITIONS} from './generated.js';
-import {registry,nounOf,bulkContext,knownName,markRows,ruleHasDraft,markProposing,bulkWork,lineSelection,LAST_DAY,actingList,switchesOff,commandConfirmation,combineConfirmations,bulkChangeConfirmation,bulkBodyConfirmation,SWITCH_OFF_CONFIRMATION,type FieldSpec,type ActionSpec,type SelectionValue,type CommandConfirmation} from './bulk.js';
+import {keepRows,stagedRows,registry,nounOf,bulkContext,knownName,markRows,ruleHasDraft,markProposing,bulkWork,lineSelection,LAST_DAY,actingList,switchesOff,commandConfirmation,combineConfirmations,bulkChangeConfirmation,bulkBodyConfirmation,SWITCH_OFF_CONFIRMATION,type FieldSpec,type ActionSpec,type SelectionValue,type CommandConfirmation} from './bulk.js';
 import {recordText,isStructured} from './record_text.js';
-import {countingWindowEditor,settingWords} from './rule_catalogue.js';
-import {BULK_DEFAULTS,BULK_COLLECTIONS,REASON_LIMITS} from './generated.js';
+import {countingWindowEditor} from './counting_window.js';
+import {settingWords} from './rule_words.js';
+import {BULK_DEFAULTS,REASON_LIMITS} from './generated.js';
+import {BULK_COLLECTIONS} from './generated_tables.js';
 import {DEFAULT_LEGACY_CONTACT_LABELS,legacyContactLabel} from './contacts.js';
 import {stepper} from './dom.js';  // the one step rail (UX › controls S7)
 
@@ -198,18 +200,12 @@ const collectionOf=(body:BulkBody):string=>{
   const all=Object.keys(BULK_COLLECTIONS);
   return body.selection?.collection||(catalogue&&all.find(k=>registry(k)?.catalogue===catalogue))||
     (kind&&(all.find(k=>Object.values(registry(k)?.actions||{}).some(a=>a.kind===kind))))||'people';};
-/** A list's notice of its kept rows (changes held back to resolve, owner's own, until they expire): "Resolve N". */
-// Whether this person has kept rows: the session's own replies say so, and the signed-in summary (`stagedCount`) for
-// rows kept earlier; only then is the list of kept changes read (a list opens with no extra request otherwise).
-let keptHere=false;
-onSessionReset(()=>{limits=null;keptHere=false;});
+onSessionReset(()=>{limits=null;});
 // Department settings saved (or undone): the limits are read again on the next change.
 if(typeof window!=='undefined')window.addEventListener('rota-saved',e=>{if((e as CustomEvent).detail?.kind==='department.settings')limits=null;});
-export function stagedNotice(run:Omit<BulkRun,'body'>):HTMLElement{
-  const box=el('div',{class:'bulk-staged-note',role:'status',hidden:true}),ctx=bulkContext();
-  // One's own kept rows, or another's change sent for review that this person may review (a different qualified person).
-  const kept=keptHere||ctx.stagedCount?.(),review=ctx.reviewCount?.();
-  if(!kept&&!review)return box;
+/** Fills a list's notice of its kept rows (openers.ts stagedNotice): "Resolve N". */
+export function fillStagedNotice(box:HTMLElement,run:Omit<BulkRun,'body'>){
+  const ctx=bulkContext(),{kept,review}=stagedRows();
   const pending=kept?(review?'kept changes and pending reviews':'kept changes'):'pending reviews';
   const kinds=new Set((registry(run.collection) as {item_kinds?:string[]}|undefined)?.item_kinds||[]);
   type Staged={id:string;payload:BulkBody;expires_at:string;status?:string;owner_id?:string};
@@ -240,7 +236,6 @@ export function stagedNotice(run:Omit<BulkRun,'body'>):HTMLElement{
     }).catch(e=>{if(!sessionChanged(e))throw e;});
   }
   load();
-  return box;
 }
 const rowsOf=(p:Preview|null)=>(p?.items||[]).map(r=>r.result==='ready'&&r.issues?.length?{...r,result:'fixed' as const}:r);
 const counted=(rows:Row[])=>{const c={ready:0,unchanged:0,problem:0,waiting:0,fixed:0,skipped:0,changed:0,refused:0,staged:0} as Record<Outcome,number>;for(const r of rows)c[r.result]++;return c;};
@@ -275,7 +270,7 @@ function said(run:BulkRun,reply:Reply){
   const changed=reply.items.filter(r=>r.result==='changed'||r.result==='ready'||r.result==='fixed').length,waiting=reply.items.filter(r=>r.result==='waiting').length,kept=reply.staged_count||0;
   return [changed?run.message?typeof run.message==='function'?run.message(changed):run.message.replace('{n}',String(changed)):`${plural(changed,run.noun[0],run.noun[1])} changed`:'',waiting?`${waiting} waiting for approval`:'',kept?`${kept} kept to resolve`:''].filter(Boolean).join(' · ')||'Nothing needed changing.';
 }
-function markChanged(run:BulkRun,reply:Reply){if(reply.staged_count)keptHere=true;const table=run.table||actingList;if(table)markRows(table,changedIds(reply),(reply.undo?.payload?.items as unknown[]|undefined)?.length?reply.undo:undefined);}
+function markChanged(run:BulkRun,reply:Reply){if(reply.staged_count)keepRows();const table=run.table||actingList;if(table)markRows(table,changedIds(reply),(reply.undo?.payload?.items as unknown[]|undefined)?.length?reply.undo:undefined);}
 
 // ---- The panel ----
 const sameFilter=(a:string[]|undefined,b:string[])=>!!a&&a.length===b.length&&[...a].sort().join('\0')===[...b].sort().join('\0');
@@ -694,5 +689,6 @@ function widget(collection:string,key:string,f:FieldSpec,how:string,optional=fal
   const options=choicesOf(collection,key,f);
   if(options.length){const s=select(label,optional?[{value:'',label:'Not set'},...options]:options,optional?'':options[0].value,!optional);s.input.setAttribute('aria-label',label);return {node:s.input,read:async()=>s.input.value||(optional?undefined:s.input.value)};}
   const t=field(label,type==='integer'||type==='number'?'number':'text','',{required:!!f.required,...(f.schema?.maxLength?{maxLength:f.schema.maxLength}:{})});t.input.setAttribute('aria-label',label);
-  t.input.required=!optional&&!!f.required;return {node:t.input,read:async()=>t.input.value===''&&optional?undefined:type==='integer'||type==='number'?Number(t.input.value):t.input.value};
+  // A number has no empty value: left blank, it is asked for at the field, never sent as 0.
+  t.input.required=!optional&&(!!f.required||type==='integer'||type==='number');return {node:t.input,read:async()=>t.input.value===''&&optional?undefined:type==='integer'||type==='number'?Number(t.input.value):t.input.value};
 }

@@ -1,5 +1,6 @@
 import {el,plural,badge,button,needRow,needCount,needText,spanLabel,formatDay,formatTime,departmentTimeZone,legend,type Child} from './dom.js';
-import {causeRows,fixLevel,fixRow,mustWords,couldWords,type FixCause,type FixEvidence,type FixHooks} from './fix_list.js';
+import {causeRows,fixLevel,fixRow,type FixCause,type FixEvidence,type FixHooks} from './fix_list.js';
+import {mustWords,couldWords} from './fix_facts.js';
 import {onSessionReset} from './api.js';
 import {isCoverCode} from './planner_logic.js';
 import type {RunFacts} from './autoschedule_result.js';

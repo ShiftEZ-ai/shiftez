@@ -29,7 +29,7 @@ def _run_node(client_modules, body: str):
         "globalThis.matchMedia=()=>({matches:false,addEventListener(){}});\n"
         f"const cat=await import({json.dumps((client_modules / 'rule_catalogue.js').as_uri())});\n"
         f"const view=await import({json.dumps((client_modules / 'rule_view.js').as_uri())});\n"
-        f"const gen=await import({json.dumps((client_modules / 'generated.js').as_uri())});\n"
+        f"const gen=await import({json.dumps((client_modules / 'generated_tables.js').as_uri())});\n"
         f"const findings=await import({json.dumps((client_modules / 'findings.js').as_uri())});\n"
         f"const ui=await import({json.dumps((client_modules / 'dom.js').as_uri())});\n"
         "ui.setWeekStart(6);\n"

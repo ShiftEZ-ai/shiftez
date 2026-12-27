@@ -1,5 +1,6 @@
 """Real browser task coverage for saved layouts and coherent bulk impact previews."""
 import contextlib
+import json
 import re
 import pytest
 from playwright.sync_api import expect, Error as PlaywrightError
@@ -154,9 +155,13 @@ def test_saved_month_person_layout_and_bulk_impact_are_real_server_workflows(bro
         # Only per-viewer display preferences and the sign-in page's remembered account (with its expiry timestamp) may be
         # stored; never rota, people or session data. (The phone notice's "Continue anyway" pages are one:
         # tests/test_browser.py seeds it; sign-out removes it. The shared picker's recently chosen ids, rota.recent.*,
-        # are another: picker.ts, cleared at sign-out. rota.rotated is when the session's token pair was last rotated.)
+        # are another: picker.ts, cleared at sign-out. rota.rotated is when the session's token pair was last rotated.
+        # rota.first-reads is what the last starts asked for, api.ts endFirstReads: addresses only, no name in them.)
         stored=page.evaluate("({keys:Object.keys(localStorage),session:Object.keys(sessionStorage),prefs:JSON.parse(localStorage.getItem('rota.prefs')||'{}'),account:JSON.parse(localStorage.getItem('rota.account')||'{}')})")
-        assert set(stored['session'])<={'rota.phone-continue'} and {k for k in stored['keys'] if not k.startswith('rota.recent.')}<={'rota.prefs','rota.account','rota.rotated'}
+        assert set(stored['session'])<={'rota.phone-continue'} and {k for k in stored['keys'] if not k.startswith('rota.recent.')}<={'rota.prefs','rota.account','rota.rotated','rota.first-reads'}
+        first=json.loads(page.evaluate("localStorage.getItem('rota.first-reads')") or '{}')
+        assert set(first)<={'account','day','reads'} and all(re.fullmatch(r'/(api|auth)/[\w./?=&%:,-]*',path) and 'q=' not in path for paths in first.get('reads',{}).values() for path in paths)
+        assert not any(word in json.dumps(first) for word in ('Planner tools','(test)','%28test%29'))
         assert set(stored['account'])<={'identity','name','username','at'}
         assert set(stored['prefs'])<={'theme','navPinned','names','forms'}
         assert not errors

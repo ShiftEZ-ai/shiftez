@@ -13,7 +13,7 @@ from packages.domain.recurrence import (SeriesResourceUnknown, expand_dated, fix
                                         occurrence_participants, stored_series_definition, template_bookings,
                                         usable_occurrences, with_series_state)
 from packages.domain.generation import MANIFEST as GENERATION_LIMITS, assignment_fixed
-from packages.domain.time import (LocalTimeChoiceMismatch, aware, configured_duration_matches, local_midnight,
+from packages.domain.time import (LocalTimeChoiceMismatch, aware, configured_duration_matches, day_words, duration_refusal, local_midnight,
                                   local_stamp, within_duty_duration_limit)
 from packages.domain.participation import shifted_segments
 from packages.domain.validation import (INTERNAL_CHECK_KEYS, evaluate, attached_to, qualified_supervisor, trainee_intervals,
@@ -1997,6 +1997,17 @@ def zero_limit_trial_results(db, trials):
                            options=[[trial['focus_ids'][0], sorted(trial['quota_subjects'])] for trial in trials])
 
 
+def starts_in_rota(workspace, start, zone):
+    """A session belongs to the rota it starts in (schedule.py), so its last night may end after the last day. How long
+    it may run is its duty type's maximum."""
+    return local_midnight(workspace.starts_on, zone) <= aware(start) < local_midnight(workspace.ends_on, zone)
+
+
+def outside_rota(workspace):
+    first, last = (f'{day:%a} {day.day} {day:%b}' for day in (workspace.starts_on, workspace.ends_on - timedelta(days=1)))
+    return f'A session must start on a day of its rota: {first} to {last}'
+
+
 def require_session_setup(typ, definition, start, end, zone, service_ids, attributes):
     """What a duty type asks of each of its sessions, whoever works it. `definition`: the type's, validated."""
     require(configured_duration_matches(typ.definition, start, end, zone),
@@ -2004,15 +2015,16 @@ def require_session_setup(typ, definition, start, end, zone, service_ids, attrib
     require(definition.session_unit_basis == 'fixed', 'FIXED_SESSION_UNITS_REQUIRED',
             'Update this duty type to count session units per complete assignment')
     s.validate_attributes(definition, attributes)
-    require(within_duty_duration_limit(start, end, definition.maximum_duration_minutes),
-            "DURATION_LIMIT", "Duration exceeds the assignment type's maximum")
+    require(within_duty_duration_limit(start, end, definition.maximum_duration_minutes, zone),
+            "DURATION_LIMIT", duration_refusal(typ.name, start, end, definition.maximum_duration_minutes, zone))
     require(len(service_ids) <= 1 or definition.allow_shared_services, "UNSUPPORTED_SHARED_DUTY", "Type does not support a reviewed common duty")
     require(definition.purpose != "staffed" or bool(service_ids), "SERVICE_REQUIRED", "A staffed duty needs at least one service")
 
 
 def write_shift(db, actor, workspace, value, existing=None, series_id=None, batch=None, *,
                 source: s.AssignmentSourceKind = 'manual', preserve_source=False, inputs=None, override_refusal=None,
-                override_blockers=MANUAL_PLACEMENT_BLOCKERS, source_people=(), existing_service_ids=None):
+                override_blockers=MANUAL_PLACEMENT_BLOCKERS, source_people=(), existing_service_ids=None,
+                setup_checked=False):
     if existing:
         require(existing.workspace_id == workspace.id, "NOT_FOUND", "Session not found", 404)
         require(not existing.locked, "ASSIGNMENT_LOCKED", "Explicitly unlock the session before editing", 409)
@@ -2058,15 +2070,15 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
                 if participant.supervisor_person_id:
                     checked(m.Person, participant.supervisor_person_id)
     zone = known['organisation'].timezone
-    require(local_midnight(workspace.starts_on, zone) <= value.start and value.end <= local_midnight(workspace.ends_on, zone),
-            "OUTSIDE_WORKSPACE", "The full session, including its overnight end, must lie inside the workspace")
+    require(starts_in_rota(workspace, value.start, zone), "OUTSIDE_WORKSPACE", outside_rota(workspace))
     if ('definition', typ.id) not in known:
         known['definition', typ.id] = s.TypeDefinition.model_validate(typ.definition)
         known['snapshot', typ.id] = record(typ)
     definition = known['definition', typ.id]
     require(all(p.start == value.start and p.end == value.end for p in value.participants),
             'FULL_ASSIGNMENT_REQUIRED', 'Every person must book the complete assignment; configure a separate shorter duty when needed')
-    require_session_setup(typ, definition, value.start, value.end, zone, value.service_ids, value.attributes)
+    if not setup_checked:
+        require_session_setup(typ, definition, value.start, value.end, zone, value.service_ids, value.attributes)
     reason = getattr(value, 'override_reason', None)
     reason = reason.strip() if reason is not None else None
     overridden = (assignment_override_people(db, workspace, value,
@@ -2279,7 +2291,9 @@ def series_left_out(db, actor, series, definition, occurrences):
         code, message = 'VALUE_INVALID', safe_message(str(refusal))
     else:
         return None
-    return {'series_id': series.id, 'name': series.name, 'code': code, 'message': s.FINDING_MESSAGES.get(code, message)}
+    return {'series_id': series.id, 'name': series.name, 'code': code,
+            # This limit's own sentence says more: the length, the limit and a clock change. It concerns one date.
+            'message': f"{day_words(occurrence['occurrence_on'])}: {message}" if code == 'DURATION_LIMIT' else s.FINDING_MESSAGES.get(code, message)}
 
 
 def require_added(count, left_out):
@@ -2301,7 +2315,6 @@ def selected_series(db, actor, ids):
 def copy_snapshot_into(db, actor, workspace, source, preserve_ids=False, offset=timedelta(0), detach_series=False, session_map=None):
     assignment_map, batch = {}, {'shifts': [], 'links': []}
     zone = db.get(m.Organisation, actor.organisation_id).timezone
-    lo, hi = local_midnight(workspace.starts_on, zone), local_midnight(workspace.ends_on, zone)
     prime_shift_batch(db, actor, batch, (
         (m.Person, {pid for old in source['shifts'] for p in old['participants']
                     for pid in (p['person_id'], p.get('supervisor_person_id')) if pid}),
@@ -2328,7 +2341,7 @@ def copy_snapshot_into(db, actor, workspace, source, preserve_ids=False, offset=
                       template_skipped=old.get('template_skipped', []))
         if preserve_ids:
             row.created_at, row.revision = aware(old["created_at"]), old["revision"]
-        require(lo <= row.start and row.end <= hi, "OUTSIDE_WORKSPACE", "Copied session falls outside the workspace")
+        require(starts_in_rota(workspace, row.start, zone), "OUTSIDE_WORKSPACE", outside_rota(workspace))
         batch['shifts'].append(row)
         if session_map is not None:
             session_map[row.id] = old['id']
@@ -2439,7 +2452,7 @@ def create_workspace(db, actor, command, settings):
             finish = target + (b.date()-a.date())
             start = local_stamp(target, a.time().isoformat(), zone)
             end = local_stamp(finish, b.time().isoformat(), zone)
-            if target >= value.ends_on or end > local_midnight(value.ends_on, zone):
+            if target >= value.ends_on:
                 setup['skipped'] += 1
                 continue
             def aligned(stamp):
@@ -4040,7 +4053,9 @@ def series_occurrences(snapshot, series, definition, start, end, *, time_issues=
                                     occurrences, issues, invalid_dates)
         issues.sort(key=lambda issue: (issue['occurrence_on'], issue['field'] == 'end'))
         if time_issues is None:
-            require_series_times(issues, invalid_dates)
+            from .series_conflicts import duration_reasons
+            require_series_times(issues, invalid_dates, duration_reasons(
+                definition, snapshot['types'][series.assignment_type_id], timing, snapshot['organisation']['timezone']))
         return usable
     except SeriesResourceUnknown as error:
         require(False, 'RESOURCE_UNKNOWN', str(error), 422, {'resource_pool_id': error.pool_id})
@@ -4058,11 +4073,19 @@ def materialise_occurrence(db, actor, workspace, series, definition, occurrence,
         snapshot['_person_rows'] = index_person_rows(snapshot)
         snapshot['_template_bookings'] = template_bookings(snapshot)
     a, b = occurrence['start'], occurrence['end']
-    participants, skipped = occurrence_participants(definition, occurrence, snapshot, snapshot['_template_bookings'])
+    bookings = snapshot['_template_bookings']
+    if b > snapshot.get('_template_bookings_until', local_midnight(workspace.ends_on, snapshot['organisation']['timezone'])):
+        # A last night ends after the rota: whoever is booked by then counts too. What this batch booked stays.
+        for pid, rows in template_bookings(snapshot, until=b).items():
+            held = {row[0] for row in bookings.get(pid, ())}
+            bookings.setdefault(pid, []).extend(row for row in rows if row[0] not in held)
+        snapshot['_template_bookings_until'] = b
+    participants, skipped = occurrence_participants(definition, occurrence, snapshot, bookings)
     row = write_shift(db, actor, workspace, s.ShiftInput(assignment_type_id=series.assignment_type_id,
         location_id=series.location_id, service_ids=definition.service_ids, attributes=definition.attributes,
         participants=participants, start=a, end=b), series_id=series.id, batch=batch, source='recurring',
-        source_people=definition.default_person_ids)
+        source_people=definition.default_person_ids,
+        setup_checked=batch is not None)  # a batch has just asked series_left_out about every one of them
     row.template_skipped = skipped
     series_snapshots = batch.setdefault('series_snapshots', {}) if batch is not None else {}
     key = series.id, series.revision
@@ -4575,12 +4598,13 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         rule_changes = recorded(compare(db, workspace, checked=used_rules(acquired['policies'])))
         focus = set(acquired['focus_ids'])
         own = [row for row in acquired['shifts'] if row['id'] in focus]
-        from .published_changes import change_list, draft_changes, materialize_absences, on_published
+        from .carried_changes import waiting
+        from .published_changes import change_list, materialize_absences, on_published
         change_row = change_list(db, workspace.base_publication_id) if workspace.base_publication_id else None
         preparation = db.info.get('_planning_preparation')
         if preparation is not None and not preparation['replay']:
-            if not draft_changes(change_row):
-                # Unsent changes need successor checks later in this handler; ordinary publication has no more pure work.
+            if not waiting(change_row, workspace.id):
+                # Waiting changes need successor checks later in this handler; ordinary publication has no more pure work.
                 from .planning_preparation import RollbackPreparation
                 raise RollbackPreparation()
         workspace.validation = checked

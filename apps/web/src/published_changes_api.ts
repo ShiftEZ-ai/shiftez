@@ -30,6 +30,10 @@ export interface PublishedChange{id:string;kind:ChangeKind;shift_id:string;assig
   /** SW-06 (maintenance): a sent change an approver returned — who, when and why. Still `submitted` until the coordinator takes
    *  the set back (withdraw), which makes it editable and undoable again. */
   returned?:{by_name?:string|null;at:string;reason:string}|null;
+  /** Another change of this rota was published first: this one goes on, on the session as it is now (`session_changed`), had
+   *  been sent and must be sent again (`send_again`), or ended (`ended`: why, and its sessions as they are now). */
+  session_changed?:boolean;send_again?:boolean;
+  ended?:{code:string;message:string;at:string;dismissed?:boolean;sessions:{id:string;start:string;end:string;person_ids:string[]}[]};
   reach?:PublicationChangeReach}
 /** Whether an urgent approval route is configured (D5): Urgent is offered only when `active`. */
 export interface UrgentRoute{active:boolean;approver_count:number}
@@ -45,7 +49,7 @@ const at=(publication:string)=>`/api/publications/${encodeURIComponent(publicati
 /** Kept out of shared helpers: the hidden workspace's revision is the change list's (expected_revision). */
 const revisionOf=(set:{workspace?:Row|null})=>set.workspace?.revision as number|undefined;
 
-export const pendingChanges=(publication:string)=>get<ChangeSet>(at(publication)+'/pending-changes');
+export const pendingChanges=(publication:string)=>get<ChangeSet>(at(publication)+'/pending-changes',{fresh:true});
 /** One change; the server creates or reuses the publication's hidden draft (D12). The first change needs no revision. */
 export const makeChange=(publication:string,change:ChangeCommand,set?:{workspace?:Row|null})=>
   command<ChangeReply>('publication.change',{...change},publication,set?revisionOf(set):undefined);

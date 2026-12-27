@@ -819,7 +819,7 @@ def test_the_reach_of_a_web_file_comes_from_the_pages_and_imports_of_this_checko
 def test_every_static_import_of_the_client_is_counted():
     _, importers = ci_select_tests.web_structure(ROOT)
     found = {(path.name, name) for path in (ROOT / "apps/web/src").rglob("*.ts")
-             for name in re.findall(r"""\bfrom\s*['"]\./([\w-]+)\.js['"]""", path.read_text(encoding="utf-8"))}
+             for name in re.findall(r"""\b(?:from|import)\s*['"]\./([\w-]+)\.js['"]""", path.read_text(encoding="utf-8"))}
     assert found and found == {(Path(path).name, Path(target).stem) for target, paths in importers.items() for path in paths}
 
 
@@ -1660,7 +1660,7 @@ def test_static_checks_need_no_web_build_and_lose_no_check():
     written = re.findall(r'ROOT / "((?:apps|packages)/[^"]+\.(?:ts|json))"',
                          (ROOT / "scripts/generate_contracts.py").read_text(encoding="utf-8"))
     compared, = re.findall(r"git diff --exit-code (.+)", static)
-    assert len(written) == 3 and set(compared.split()) == set(written)
+    assert len(written) == 4 and set(compared.split()) == set(written)
 
 
 def test_every_web_shard_uses_the_one_client_that_the_web_build_job_built():

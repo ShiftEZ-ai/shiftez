@@ -126,7 +126,7 @@ def test_a_boundary_in_the_skipped_hour_is_the_moment_of_the_change():
 def test_generated_duties_over_the_skipped_hour_have_the_minimum_of_the_time_on_the_wall():
     """The statement is made without the rule: at each moment, the minimum that the wall shows on an ordinary night. A duty
     that is longer on the wall than its type allows keeps its stored minutes, which cover its real length."""
-    rng, by_the_wall, by_real_time, stored_was_lower = Random(4663), 0, 0, 0
+    rng, compared, kept_stored, old_rule_lower = Random(4663), 0, 0, 0
     for _ in range(2500):
         zone = rng.choice(list(SPRING))
         local = ZoneInfo(zone)
@@ -143,14 +143,14 @@ def test_generated_duties_over_the_skipped_hour_have_the_minimum_of_the_time_on_
         dated = duty_minutes(rows, start, end, zone, maximum)
         if wall > maximum:
             assert dated is rows and all(r['to_minute'] is None or r['to_minute'] <= maximum for r in rows)
-            by_real_time += 1
+            kept_stored += 1
             continue
         shown = [((start + i * MINUTE).astimezone(local).replace(tzinfo=None) - clock) // MINUTE for i in range(0, real, 5)]
         expected = [max((r['minimum'] for r in rows if r['from_minute'] <= m < (r['to_minute'] or 9999)), default=0) for m in shown]
         got = floors(dated, start, end)
         assert got == expected, (start, end, maximum, rows)
-        by_the_wall, stored_was_lower = by_the_wall + 1, stored_was_lower + any(a < b for a, b in zip(floors(rows, start, end), expected))
-    assert by_the_wall > 500 and by_real_time > 50 and stored_was_lower > 100
+        compared, old_rule_lower = compared + 1, old_rule_lower + any(a < b for a, b in zip(floors(rows, start, end), expected))
+    assert compared > 500 and kept_stored > 50 and old_rule_lower > 100
 
 
 def test_until_the_end_and_up_to_the_maximum_are_equal_so_that_change_is_no_reduction():

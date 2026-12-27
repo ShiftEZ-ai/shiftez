@@ -11,6 +11,7 @@ import {onPersonHover} from './person_label.js';
 import {listFacts,named,tagChips,whoChips,type MainFacts} from './person_chips.js';
 import type {Context} from './forms.js';
 import type {PersonCard,PersonCardDuty} from './generated.js';
+import type {Catalogues} from './types.js';
 import type {Row} from './types.js';
 
 /** From the card's answer: rank and programme for everyone; rotation and cohort for the person themself; all of them and
@@ -44,6 +45,16 @@ export const cardRead=(id:string,quiet=false):Promise<PersonCard>=>{const path=`
   return keptRead<PersonCard>(cardKey(id),()=>{forgetInflight(path);return get<PersonCard>(path,{quiet});},KEPT).p;};
 /** Whether this is still the answer kept for the person today: a change, a save or a new day has it read again. */
 export const cardCurrent=(id:string,card:PersonCard)=>keptAnswers(KEPT).get(cardKey(id))?.data===card;
+
+/** The signed-in person's private catalogue answer, shared by the profile's records and its live reader. */
+export type OwnProfile={person_id:string;catalogues:Catalogues};
+const PROFILE_KEPT:KeptReadOptions={keepScopes:['inbox','feedback'],cap:4,queueBehindInFlight:true};
+const profileKey=(id:string)=>`profile|${id}`;
+export const profileRead=(id:string,quiet=false):Promise<OwnProfile>=>{
+  const path='/api/me/profile';
+  return keptRead<OwnProfile>(profileKey(id),()=>{forgetInflight(path);return get<OwnProfile>(path,{quiet});},PROFILE_KEPT).p;
+};
+export const profileCurrent=(id:string,profile:OwnProfile)=>keptAnswers(PROFILE_KEPT).get(profileKey(id))?.data===profile;
 
 /** The hover card's content for a name: drawn at once, and again in place when the card's answer lands. */
 export function personHover(ctx:Context,target:HTMLElement,id:string,full:string):Node[]{

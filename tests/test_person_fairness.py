@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import event, insert
+from sqlalchemy import insert
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -20,6 +20,7 @@ from packages.domain.quotas import METRIC_VERSION
 from tests.governance_support import identity
 from tests.test_rule_catalogue_api import approve, propose
 from tests.test_rule_catalogue_guard import line
+from . import once_a_minute
 
 
 def endpoint(person, suffix=''):
@@ -530,13 +531,13 @@ def person_fairness_scale(scale_harness):
         if statement.lstrip().upper().startswith('SELECT'):
             queries.append(statement)
 
-    event.listen(h.app.state.engine, 'before_cursor_execute', count)
+    once_a_minute.listen(h.app.state.engine, count)
     started = time.process_time()
     try:
         result = h.get('coordinator', endpoint(people[0], '?workspace_id=' + w['id']
                        + '&starts_on=2025-09-01&ends_on=2026-10-01'))
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', count)
+        once_a_minute.remove(h.app.state.engine, count)
     elapsed = time.process_time() - started
     return result, queries, elapsed, goal
 
@@ -631,13 +632,13 @@ def test_history_batches_thousand_goals_and_preserves_scalar_weekend_pair_window
             if statement.lstrip().upper().startswith('SELECT'):
                 queries.append(statement)
 
-        event.listen(h.app.state.engine, 'before_cursor_execute', count)
+        once_a_minute.listen(h.app.state.engine, count)
         try:
             result = fairness.history(db, data, policies)
             assert fairness.history(db, data, [{**policy_base, 'id': 'no-history', 'definition': {
                 'scope': {}, 'rule': {'metric': 'duties', 'aim': 'equal_share', 'period': 'rota'}}}]) == {}
         finally:
-            event.remove(h.app.state.engine, 'before_cursor_execute', count)
+            once_a_minute.remove(h.app.state.engine, count)
     assert len(queries) <= 4, len(queries)
     assert set(result) == {policy['id'] for policy in policies}
     for policy in policies:

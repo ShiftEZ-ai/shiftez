@@ -2145,6 +2145,11 @@ export type DutyAlternation = {
   "priority_groups"?: Array<Conditions>;
 };
 
+export type DutyHandover = {
+  "team_lead_person_id"?: string | null;
+  "supervisors"?: Array<HandoverSupervisor>;
+};
+
 export type DutyRelativeDateNotice = {
   "rule_id": string;
   "name"?: string | null;
@@ -2783,6 +2788,7 @@ export type FillOptionsResult = {
   "slot": Record<string, unknown>;
   "source_fingerprint": string;
   "assignment_stamp"?: string | null;
+  "handover"?: Record<string, unknown> | null;
   "evaluated_at": string;
   "candidates": Array<Record<string, unknown>>;
   "basis": string;
@@ -3300,6 +3306,11 @@ export type HandoverOverlap = {
   "minutes": number;
 };
 
+export type HandoverSupervisor = {
+  "trainee_person_id": string;
+  "supervisor_person_id": string | null;
+};
+
 export type HomeExpiringCredentialGroup = {
   "kind": "clinic" | "skill";
   "item_id": string;
@@ -3800,6 +3811,7 @@ export type LivePulse = {
   "department_id": string;
   "changes": Array<LiveChange> | null;
   "generation_progress"?: number | null;
+  "cursor"?: string | null;
 };
 
 export type LocationInput = {
@@ -5233,7 +5245,7 @@ export type PublicationAudiencePreview = {
 
 export type PublicationChangeInput = {
   "reason": string;
-  "kind": "replace" | "absence" | "move" | "cancel" | "add" | "swap";
+  "kind": "replace" | "absence" | "move" | "cancel" | "add" | "swap" | "supervise";
   "shift_id": string;
   "assignment_id"?: string | null;
   "person_id"?: string | null;
@@ -5242,6 +5254,7 @@ export type PublicationChangeInput = {
   "supervisor_person_id"?: string | null;
   "supervisors"?: Record<string, string>;
   "absence_reason"?: string;
+  "handover"?: DutyHandover | null;
 };
 
 export type PublicationChangeReach = {
@@ -6833,6 +6846,7 @@ export type ScheduleExportInput = {
   "shift_ids"?: Array<string>;
   "person_id"?: string | null;
   "include_findings"?: boolean;
+  "filtered"?: string;
 };
 
 export type ScheduleExportPublished = {
@@ -9179,6 +9193,7 @@ export const CSV_IMPORT_LIMITS = {"characters": 1000000, "rows": 1000} as const;
 export const DATE_SET_IMPORT_CHARACTERS = 1048576 as const;
 export const SHIFT_COPY_LIMIT = 100 as const;
 export const SCHEDULE_EXPORT_MAX_ROWS = 25000 as const;
+export const SCHEDULE_EXPORT_FILTERED_MAX = 300 as const;
 export const FAIRNESS_SESSIONS_LIMIT = 500 as const;
 export const AUTH_ACTIVITY_RANGE_MAX_DAYS = 366 as const;
 export const SELF_APPROVED_RECENT_DAYS = 30 as const;

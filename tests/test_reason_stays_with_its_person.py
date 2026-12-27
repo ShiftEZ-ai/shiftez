@@ -343,6 +343,24 @@ def test_an_approved_change_with_an_absence_reason_goes_out_after_it_is_sent_aga
     assert told == [first]
 
 
+def test_an_approved_change_with_an_absence_comes_back_from_the_archive_and_goes_out(rota):
+    """Its absence was told at the approval; Restore neither tells it again nor is refused for it."""
+    h = rota
+    publication_id, one, _ = published(h)
+    first, _, new = h.seed['people']
+    candidate = send(h, publication_id, change(h, publication_id, one, 'replace', person=2, absence_reason='sick'))['workspace']
+    candidate = h.lifecycle(candidate, 'approve', 'approver')['workspace']
+    for step in ('archive', 'restore'):
+        candidate = h.command('coordinator', 'workspace.' + step, {'reason': 'Put aside for a moment'},
+                              candidate['id'], candidate['revision'])['workspace']
+    assert candidate['status'] == 'approved'
+    _, duty, _ = issued(h, h.lifecycle(candidate, 'publish')['publication_id'])
+    assert [p['person_id'] for p in duty['participants']] == [new]
+    with transaction(h.app.state.engine) as db:
+        told = [row.payload['person_id'] for row in db.scalars(select(m.Outbox).where(m.Outbox.kind == 'absence_approved'))]
+    assert told == [first]
+
+
 def publish_urgent(h, publication_id, urgent):
     sent = h.command('coordinator', 'publication.changes.submit', {'reason': 'Only the urgent one', 'urgency': 'urgent',
         'change_ids': [urgent['change']['id']]}, target=publication_id, revision=urgent['workspace']['revision'])['workspace']

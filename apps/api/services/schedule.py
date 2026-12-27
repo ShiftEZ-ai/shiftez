@@ -139,24 +139,27 @@ def counting(db, workspace):
         forget_archived(db)
 
 
-def _publications(db, department_ids, start, end, light, workspace_ids=None, *, archived=False, also=()):
-    """`archived`: False leaves archived rotas out, except the publications in `also`; True takes only them, None both."""
+def _publications(db, department_ids, start, end, light, workspace_ids=None, *, archived=False, also=(), beside=None):
+    """`archived`: False leaves archived rotas out, except the publications in `also`; True takes only them, None both.
+    `beside`: a condition for others to find as well; a second column then says whether a row is one of those asked for."""
     P, W = m.Publication, m.Workspace
     query = select(P).join(W, W.id == P.workspace_id).where(
         P.department_id.in_(list(department_ids)), P.current.is_(True))
+    asked = []
     if archived is not None:
         shown = W.archived_at.is_(None)
         if counted := _counted_archived.get():
             shown = or_(shown, W.id == counted)
         if also:
             shown = or_(shown, P.id.in_(list(also)))
-        query = query.where(not_(shown) if archived else shown)
+        asked.append(not_(shown) if archived else shown)
     if workspace_ids is not None:
-        query = query.where(P.workspace_id.in_(workspace_ids))
+        asked.append(P.workspace_id.in_(workspace_ids))
     if end:
-        query = query.where(P.starts_on < end)
+        asked.append(P.starts_on < end)
     if start:
-        query = query.where(func.coalesce(P.effective_until, P.ends_on) > start)
+        asked.append(func.coalesce(P.effective_until, P.ends_on) > start)
+    query = query.where(*asked) if beside is None else query.where(or_(and_(*asked), beside)).add_columns(and_(*asked))
     if light:
         query = query.options(defer(P.snapshot), defer(P.validation))
     return query.order_by(P.starts_on, P.sequence)
@@ -285,12 +288,24 @@ def worked_days(db, department_id):
             for pub in worked_publications(db, department_id)}
 
 
+def _just_archived(moment):
+    """An archived rota a duty of which can still run: a condition without the duties themselves, for every read asks it."""
+    return m.Workspace.archived_at > moment - MAX_DUTY_DURATION
+
+
+def any_just_archived(department_id):
+    """`_just_archived` as a column for a statement that is sent anyway."""
+    P, W = m.Publication, m.Workspace
+    return select(literal(1)).select_from(P, W).where(P.department_id == department_id, P.current.is_(True),
+                                                      W.id == P.workspace_id, _just_archived(m.now())).correlate(None).exists()
+
+
 def _running_archived(department_id, moment):
     """The assignments of archived publications that had begun before the archive and are not over at this moment. None of a
     rota that was not worked."""
     P, W, S, A = m.Publication, m.Workspace, m.Shift, m.Assignment
     return (P.department_id == department_id, P.current.is_(True), W.id == P.workspace_id, S.workspace_id == W.id,
-            A.shift_id == S.id, S.cancelled.is_(False), W.archived_at > moment - MAX_DUTY_DURATION, A.start < W.archived_at,
+            A.shift_id == S.id, S.cancelled.is_(False), _just_archived(moment), A.start < W.archived_at,
             A.end > moment, func.coalesce(W.archive_state['worked'].as_boolean(), true()))
 
 
@@ -336,12 +351,10 @@ def running_publications(db, department_id, start, end=None, *, zone, light=Fals
 
 
 def with_running_archived(db, department_id, start, end, *, light=False):
-    """(`current_publications`, whether an archived one has a duty running): asked in the statement that is sent anyway,
-    because there is hardly ever one. Where no rota is in force it is not known, so it is looked for."""
-    some = select(literal(1)).select_from(m.Assignment, m.Shift, m.Workspace, m.Publication).where(
-        *_running_archived(department_id, m.now())).correlate(None).exists()
-    rows = db.execute(_publications(db, [department_id], start, end, light).add_columns(some)).all()
-    return [pub for pub, _ in rows], rows[0][1] if rows else True
+    """(`current_publications`, whether one was archived so lately that a duty of it can still run): one statement, which
+    reads no duties. There is hardly ever one, and only then are its duties read (`running_archived`)."""
+    rows = db.execute(_publications(db, [department_id], start, end, light, beside=_just_archived(m.now()))).all()
+    return [pub for pub, asked in rows if asked], not all(asked for _, asked in rows)
 
 
 def is_current(db, publication):

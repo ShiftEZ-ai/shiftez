@@ -528,7 +528,7 @@ def test_back_after_a_minute_exactly_the_people_who_were_sent_the_withdrawal_hea
     from .clock_support import freeze_clock
     h = rotas
     a, b, w = two_people(h)
-    # C is on the rota too, with a duty that is running only: nothing of theirs is withdrawn.
+    # C is on the rota too, with a duty that is running only: nothing of theirs is withdrawn, so they hear that it goes on, and nothing of the return.
     c = next(p for p in h.seed['people'] if p not in (a, b))
     identity(h, 'staff_c', ['staff'], person=c)
     change = h.command('coordinator', 'workspace.create', {'name': 'October rota', 'starts_on': '2026-10-03', 'ends_on': '2026-10-10',
@@ -538,14 +538,17 @@ def test_back_after_a_minute_exactly_the_people_who_were_sent_the_withdrawal_hea
     known = {role: len(inbox(h, role)) for role in ('staff', 'staff_b', 'staff_c')}
     archived = archive(h, w)
     deliver(h)
-    assert {role: len(inbox(h, role)) - n for role, n in known.items()} == {'staff': 1, 'staff_b': 1, 'staff_c': 0}
+    assert {role: len(inbox(h, role)) - n for role, n in known.items()} == {'staff': 1, 'staff_b': 1, 'staff_c': 1}
+    goes_on = inbox(h, 'staff_c')
+    assert goes_on[0][0] == 'Your duty in October rota goes on' and 'Was:' not in goes_on[0][1]
     minute = m.now() + timedelta(minutes=1)
     freeze_clock(monkeypatch, lambda: minute)
     h.lifecycle(archived, 'restore')
     minute += timedelta(minutes=1)
     deliver(h)
     deliver(h)
-    assert {role: len(inbox(h, role)) - n for role, n in known.items()} == {'staff': 2, 'staff_b': 2, 'staff_c': 0}
+    assert {role: len(inbox(h, role)) - n for role, n in known.items()} == {'staff': 2, 'staff_b': 2, 'staff_c': 1}
+    assert inbox(h, 'staff_c') == goes_on
     for role, date in (('staff', '05 Oct'), ('staff_b', '06 Oct')):
         title, message = inbox(h, role)[0]
         assert title == 'Your duties in October rota changed' and message.startswith('Was: No duty') and date in message

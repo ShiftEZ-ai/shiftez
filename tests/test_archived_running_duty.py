@@ -6,6 +6,7 @@ from packages.domain.time import aware
 from .clock_support import freeze_clock
 from .test_archived_rota_counts import archive, published_in_parts, rota, rotas  # noqa: F401
 from .test_archived_rota_withdrawn import deliver, inbox, publication_of, two_people
+from .test_lane_r_read_speedups import _count_queries
 
 TODAY = 'start=2026-10-03&end=2026-10-04'
 RUNNING, TONIGHT = '10-03T06:00', '10-03T16:00'  # in UTC: 08:00 and 18:00 in the department
@@ -211,3 +212,22 @@ def test_a_duty_that_ended_before_the_message_went_out_is_no_news(rotas, monkeyp
     later(h, monkeypatch, 10)
     deliver(h)
     assert len(inbox(h)) == known
+
+
+def test_an_archived_rota_costs_a_read_nothing_once_no_duty_of_it_can_still_run(rotas, monkeypatch):  # noqa: F811
+    """The question whether one still runs goes along in a statement that is sent anyway, and reads no duties for it."""
+    h, person = rotas, me(rotas)
+    w = h.publish(rota(h, 'October rota', '10-01', '10-10', (3, '08:00', '10:00')))['workspace']
+    archive(h, w)
+    month, card = '/api/schedule/sessions?start=2026-10-01&end=2026-11-01', f'/api/people/{person}/card'
+
+    def reads_duties(path):
+        client = h.client('staff')
+        tag = client.get(path).headers['etag']
+        again, statements = _count_queries(h.app.state.engine, lambda: client.get(path, headers={'If-None-Match': tag}))
+        assert again.status_code == 304
+        return any('FROM shifts' in sql or 'JOIN shifts' in sql or ', shifts' in sql for sql in statements)
+
+    assert reads_duties(month) and reads_duties(card)  # one runs: they have to be read, and would be seen here
+    later(h, monkeypatch, 10, on=8)
+    assert not reads_duties(month) and not reads_duties(card)

@@ -335,9 +335,9 @@ def counting_conflict(rule, line):
 
 
 def counting_change(before_rule, before, after_rule, after):
-    """Why an edit of a saved line would quietly drop the work elsewhere that its limit counts (None: it does not).
+    """Why an edit of a saved line would drop the work elsewhere that its limit counts (None: it does not).
 
-    Another measure, an overtime-only count and the correction of an ambiguous line say what they change."""
+    Any change from a limit to a quota does, whatever the quota measures. Only an ambiguous line may be corrected so."""
     def maximum(rule, line):
         entry, numbers = catalogue_entry(rule.get('id'), rule.get('catalogue_version', 1)), line.get('numbers') or {}
         if not entry or 'max' not in entry['numbers'] or (numbers.get('max') or {}).get('value') is None:
@@ -348,14 +348,16 @@ def counting_change(before_rule, before, after_rule, after):
 
     was, _ = maximum(before_rule, before)
     now, quota = maximum(after_rule, after)
-    if (was not in LIMIT_MEASURES or now != 'block_quota' or quota.get('metric', LIMIT_MEASURES[was]) != LIMIT_MEASURES[was]
-            or quota.get('overtime') == 'only' or counting_conflict(before_rule, before)):
+    if was not in LIMIT_MEASURES or now != 'block_quota' or counting_conflict(before_rule, before):
         return None
-    return _elsewhere(after.get('numbers') or {})
+    return _elsewhere(after.get('numbers') or {}, quota.get('metric'), quota.get('overtime'))
 
 
-def _elsewhere(keys):
-    what = 'a minimum' if 'min' in keys else 'a target' if 'target' in keys else 'a different counting period'
+def _elsewhere(keys, metric=None, overtime=None):
+    what = ('a minimum' if 'min' in keys else 'a target' if 'target' in keys else
+            'an overtime-only count' if overtime == 'only' else
+            'a different measure' if metric is not None and metric not in LIMIT_MEASURES.values() else
+            'a different counting period')
     return COUNTS_ELSEWHERE.format(what=what)
 
 
@@ -852,7 +854,7 @@ def workload_settings(measure, period, settings, keys, bindings=None):
                 or period['kind'] not in ('day', 'calendar_week', 'rolling') or (period.get('days') or 0) > 31 else
                 'max_duties' if measure == 'duties' else 'max_hours' if measure == 'scheduled_hours' else 'block_quota')
         kinds = {kind}
-        limited = LIMIT_MEASURES.keys() & out.keys() if kind == 'block_quota' else ()
+        limited = LIMIT_MEASURES.keys() & out.keys() if kind == 'block_quota' and 'max' in keyset else ()
         # An editor changes the count fields; compatible options follow it, never a second operative count kind.
         for previous in ('max_duties', 'max_hours', 'block_quota'):
             if previous == kind or previous not in out:
@@ -875,8 +877,8 @@ def workload_settings(measure, period, settings, keys, bindings=None):
                 if name in chosen and chosen[name] != value:
                     raise ValueError('Measure/period conflict with the canonical workload settings')
                 chosen[name] = value
-        if any(LIMIT_MEASURES[previous] == measure for previous in limited):
-            raise ValueError('Workload limit: ' + _elsewhere(keyset))
+        if limited:
+            raise ValueError('Workload limit: ' + _elsewhere(keyset, measure, out['block_quota'].get('overtime')))
     for kind in sorted(kinds):
         if kind in ('max_duties', 'max_hours'):
             wanted = 'duties' if kind == 'max_duties' else 'scheduled_hours'

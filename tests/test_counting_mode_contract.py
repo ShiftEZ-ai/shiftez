@@ -294,7 +294,10 @@ def elsewhere(data, pid, day=REGULAR):
                                  'start': f'{day}T14:00:00+02:00', 'end': f'{day}T18:00:00+02:00'})
 
 
-@pytest.mark.parametrize('kind,measure,amount', [('max_duties', 'duties', 1), ('max_hours', 'scheduled_hours', 4)])
+@pytest.mark.parametrize('kind,measure,amount', [
+    ('max_duties', 'duties', 1), ('max_hours', 'scheduled_hours', 4),
+    # The other measure is no way around it: the quota counts this department's rota only, whatever it measures.
+    ('max_hours', 'duties', 4), ('max_duties', 'scheduled_hours', 1)])
 @pytest.mark.parametrize('typed', [
     pytest.param({'numbers': {'min': {'value': 1}}, 'period': {'kind': 'calendar_week'}}, id='minimum'),
     pytest.param({'numbers': {'target': {'value': 1, 'level': 'medium'}}, 'period': {'kind': 'calendar_week'}}, id='target'),
@@ -356,17 +359,27 @@ def approved(h, lines):
     return approve(h, propose(h, 'workload_limit', lines, catalogue_version=2)['record'])
 
 
-@pytest.mark.parametrize('change', [
-    pytest.param({'numbers': {'max': {'value': 5}, 'min': {'value': 2}}, **WEEKLY}, id='minimum'),
-    pytest.param({'numbers': {'max': {'value': 5}, 'target': {'value': 3, 'level': 'medium'}}, **WEEKLY}, id='target'),
-    pytest.param({'numbers': {'max': {'value': 5}}, 'measure': 'duties', 'period': {'kind': 'calendar_month'}}, id='month'),
+MOST = {'max': {'value': 5}}
+HOURLY, MONTH = {**WEEKLY, 'measure': 'scheduled_hours'}, {'period': {'kind': 'calendar_month'}}
+
+
+@pytest.mark.parametrize('was,change', [
+    pytest.param(WEEKLY, {'numbers': {**MOST, 'min': {'value': 2}}, **WEEKLY}, id='minimum'),
+    pytest.param(WEEKLY, {'numbers': {**MOST, 'target': {'value': 3, 'level': 'medium'}}, **WEEKLY}, id='target'),
+    pytest.param(WEEKLY, {'numbers': MOST, **WEEKLY, **MONTH}, id='month'),
+    pytest.param(WEEKLY, {'numbers': {**MOST, 'min': {'value': 2}}, **HOURLY}, id='duties-to-hours-minimum'),
+    pytest.param(WEEKLY, {'numbers': MOST, **HOURLY, **MONTH}, id='duties-to-hours-month'),
+    pytest.param(HOURLY, {'numbers': {**MOST, 'target': {'value': 3, 'level': 'medium'}}, **WEEKLY}, id='hours-to-duties-target'),
+    pytest.param(HOURLY, {'numbers': MOST, **WEEKLY, **MONTH}, id='hours-to-duties-month'),
+    pytest.param(WEEKLY, {'numbers': MOST, **WEEKLY, 'measure': 'session_units'}, id='session-units'),
+    pytest.param(WEEKLY, {'numbers': MOST, **WEEKLY, 'settings': {'block_quota': {'overtime': 'only'}}}, id='overtime-only'),
 ])
-def test_editing_a_saved_limit_is_refused_when_it_would_drop_work_elsewhere(h, change):
+def test_editing_a_saved_limit_is_refused_when_it_would_drop_work_elsewhere(h, was, change):
     from .test_rule_catalogue_api import propose
-    own = {'id': str(uuid.uuid4()), 'numbers': {'max': {'value': 5}}, **WEEKLY}
+    own = {'id': str(uuid.uuid4()), 'numbers': MOST, **was}
     current = approved(h, [own])
     stored = current['definition']['rule']['lines']
-    assert stored[0]['settings'] == {'max_duties': {'window': 'week'}}
+    assert stored[0]['settings'] == {'max_duties' if was is WEEKLY else 'max_hours': {'window': 'week'}}
     # The editor sends the changed count without the settings it replaces (rule_catalogue.ts wire).
     edited = {'id': own['id'], 'settings': {}, **change}
     [issue] = check(h, [edited])
@@ -383,11 +396,11 @@ def test_editing_a_saved_limit_is_refused_when_it_would_drop_work_elsewhere(h, c
     assert proposal['definition']['rule']['lines'][0] == stored[0]
 
 
-def test_a_saved_limit_can_still_change_its_number_window_and_measure(h):
+def test_a_saved_limit_can_still_change_to_another_limit(h):
     own = {'id': str(uuid.uuid4()), 'numbers': {'max': {'value': 5}}, **WEEKLY}
     approved(h, [own])
     for change in ({'numbers': {'max': {'value': 4}}}, {'period': {'kind': 'rolling', 'days': 14}},
-                   {'measure': 'scheduled_hours'}, {'measure': 'session_units'}):
+                   {'measure': 'scheduled_hours'}):
         assert check(h, [{**own, **change}]) == [], change
 
 
@@ -427,3 +440,35 @@ def test_a_persons_own_limit_is_not_turned_into_a_quota(h):
     value['line'].update(id=current['data']['line']['id'], period={'kind': 'calendar_month'})
     refused = h.command('coordinator', 'person.workload.propose', value, status=422)
     assert refused['error']['code'] == 'COUNTING_MODE_CHANGE' and 'work elsewhere' in refused['error']['message']
+
+
+def test_an_ambiguous_saved_personal_limit_is_shown_for_review_and_corrected(h):
+    from apps.api import models as m
+    from apps.api.db import transaction
+    from .test_scheduling_facts_api import decide, workload
+    current = decide(h, h.command('coordinator', 'person.workload.propose', workload(h, 0))['fact'])['fact']
+    both = {**LIMIT, 'block_quota': {'metric': 'duties', 'overtime': 'only', 'window_alignment': 'calendar_week'}}
+    with transaction(h.app.state.engine, write=True) as db:  # as an earlier release could have saved it
+        row = db.get(m.SchedulingFact, current['id'])
+        row.data = {**row.data, 'line': {**row.data['line'], 'settings': both}}
+        saved_line = copy.deepcopy(row.data['line'])
+        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+
+    def shown(ident, role='coordinator'):
+        facts = h.get(role, f"/api/people/{current['person_id']}/scheduling-facts")
+        [fact] = [x for x in facts['active'] if x['id'] == ident]
+        return fact, [x for x in fact['counting_attention'] if x['kind'] == 'ambiguous_count']
+
+    for role in ('coordinator', 'staff'):
+        _, found = shown(current['id'], role)
+        assert found == [{'kind': 'ambiguous_count', 'line': 0, 'line_id': saved_line['id']}]
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.SchedulingFact, current['id']).data['line'] == saved_line  # shown, not rewritten
+    value = workload(h, 0, replaces_id=current['id'], expected_revision=current['revision'])
+    value['line'].update(id=saved_line['id'], settings=both)
+    value['line'].pop('measure'), value['line'].pop('period')
+    refused = h.command('coordinator', 'person.workload.propose', value, status=422)
+    assert refused['error']['code'] == 'AMBIGUOUS_COUNT'
+    value['line']['settings'] = {'block_quota': both['block_quota']}
+    corrected = decide(h, h.command('coordinator', 'person.workload.propose', value)['fact'])['fact']
+    assert shown(corrected['id'])[1] == []

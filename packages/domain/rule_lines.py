@@ -2812,6 +2812,13 @@ def _ranked(fixes):
 ENDING_DAYS = 30
 
 
+def ambiguous_counts(policy):
+    """Saved maxima whose settings say more than one way to count them, for a rule's lines and a person's own limit."""
+    rule = policy['definition']['rule']
+    return [{'kind': 'ambiguous_count', 'line': n, 'line_id': line['id']}
+            for n, line in enumerate(rule.get('lines') or []) if counting_conflict(rule, line)]
+
+
 def ending_facts(line, day):
     """A line's last day, and the days from `day` until then: negative once it is over."""
     from datetime import date, timedelta
@@ -2868,9 +2875,7 @@ def attention(rows, would, today, findings=(), soon=ENDING_DAYS, planned=None, d
             none = {**line['numbers'], **{k: {'value': None, 'level': got[k].get('level', 'mandatory')} for k in bad}}
             out.append(issue('inherits', [n, *sorted({index[got[k]['from']] for k in bad})], {'line': ids[n], 'inherited': {k: got[k] for k in bad}},
                              count=len(people[n]), fixes=[_fix('none', True, [{'line_id': ids[n], 'numbers': none}], numbers=bad), _fix('acknowledge')]))
-        for n, line in enumerate(lines):
-            if counting_conflict(rule, line):
-                out.append(issue('ambiguous_count', [n], fixes=[_fix('acknowledge')]))
+        out.extend(issue('ambiguous_count', [found['line']], fixes=[_fix('acknowledge')]) for found in ambiguous_counts(row))
         outranked = winning_today(row, would, always=True)  # said, with an offer to remove the line, only where it holds on every date
         for n, line in enumerate(lines):
             keys = sorted(line.get('numbers') or {})

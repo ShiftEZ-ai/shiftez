@@ -95,8 +95,6 @@ def test_typed_workload_write_and_read_share_one_canonical_storage(measure, peri
 
 @pytest.mark.parametrize('measure, period, kind, options', [
     ('scheduled_hours', {'kind': 'calendar_week'}, 'max_hours', {'include_overtime': False, 'window': 'week'}),
-    ('session_units', {'kind': 'calendar_month'}, 'block_quota',
-     {'overtime': 'exclude', 'metric': 'session_units', 'window_alignment': 'calendar_month'}),
 ])
 def test_native_measure_or_period_edit_moves_options_to_one_count_kind(measure, period, kind, options):
     parsed = s.CatalogueRule.model_validate(rule(line(measure=measure, period=period,
@@ -107,11 +105,14 @@ def test_native_measure_or_period_edit_moves_options_to_one_count_kind(measure, 
     assert workload_fields(parsed, stored)['period'] == period
 
 
-@pytest.mark.parametrize('period', [{'kind': 'calendar_month'}, {'kind': 'rolling', 'days': 40}])
-def test_a_period_only_a_quota_can_count_is_not_a_silent_change_of_a_limit(period):
+@pytest.mark.parametrize('measure, period', [
+    ('duties', {'kind': 'calendar_month'}), ('duties', {'kind': 'rolling', 'days': 40}),
+    ('scheduled_hours', {'kind': 'calendar_month'}), ('session_units', {'kind': 'calendar_week'}),
+])
+def test_a_count_only_a_quota_can_hold_is_not_a_silent_change_of_a_limit(measure, period):
     """The quota would drop the work elsewhere that the named limit counts."""
     with pytest.raises(ValidationError, match='work elsewhere'):
-        s.CatalogueRule.model_validate(rule(line(measure='duties', period=period,
+        s.CatalogueRule.model_validate(rule(line(measure=measure, period=period,
             settings={'max_duties': {'include_overtime': False, 'group_by': 'all'}})))
 
 

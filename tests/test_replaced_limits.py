@@ -647,3 +647,26 @@ def test_a_shared_out_limit_for_a_rank_and_a_part_of_the_work_keeps_the_share_of
     first = 7 if late else 0  # 8 hours and 16, all as that rank: the share of 30 is 13, that of the rank's own days would be 6
     assert reported(month([first])) == [] and placed(month([first], placed=False)) == 1
     assert reported(month([first, first + 1])) == [('own', 16.0, 'error')] and placed(month([first, first + 1], placed=False)) == 1
+
+
+@pytest.mark.parametrize('period', [{'metric': 'duties'}, {'metric': 'duties', 'window_alignment': 'calendar_month'}], ids=['one block', 'a month'])
+def test_a_lower_number_without_work_on_its_days_leaves_everyones_number(period):
+    """Everyone 4 duties, one person 2 from 17 to 19 June by a rule that replaces it. With no work on those days the 2 say nothing,
+    and everyone's 4 stop the same days as without that rule. With work on one of them the 2 count all of the period."""
+    rule = {'kind': 'block_quota', 'comparison': 'maximum', 'starts_on': '2027-06-14', 'ends_on': '2027-07-01', **period}
+    limit = written(rule, 'amount', 4, 2, all_of(PEOPLE['a person']), starts_on='2027-06-17', ends_on='2027-06-20')
+
+    def on(days, policies, **more):
+        return rota([(day, 'day', 'elsewhere') for day in days], policies, **more)
+    for days in ([0, 1, 2], [0, 1, 2, 6], [0, 1, 2, 6, 7], [0, 1, 2, 6, 7, 8]):
+        assert cited(on(days, limit)) == cited(on(days, limit[:1])) == ({'general'} if len(days) > 4 else set())
+    assert placed(on([0, 1, 2, 6, 7], limit, placed=False)) == placed(on([0, 1, 2, 6, 7], limit[:1], placed=False)) == 4
+    assert cited(on([0, 1, 3], limit)) == {'own'}
+
+
+def test_a_lower_number_that_replaces_nothing_for_somebody_counts_the_whole_block():
+    """Everyone's number is for another person only: nothing else would hold for this one, so their 2 count the whole block."""
+    rule = {'kind': 'block_quota', 'comparison': 'maximum', 'metric': 'duties', 'starts_on': '2027-06-14', 'ends_on': '2027-07-01'}
+    limit = written(rule, 'amount', 4, 2, all_of(PEOPLE['a person']), starts_on='2027-06-17', ends_on='2027-06-20')
+    limit[0] = policy('general', {**rule, 'amount': 4}, all_of(one_of('person_ids', uid('p1'))))
+    assert cited(rota([(day, 'day', 'elsewhere') for day in (0, 1, 2)], limit)) == {'own'}

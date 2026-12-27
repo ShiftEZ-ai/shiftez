@@ -218,7 +218,7 @@ def test_push_failure_in_housekeeping_does_not_record_a_healthy_heartbeat(h, mon
 @pytest.mark.parametrize('kind', ['validation', 'merge_apply', 'generation'])
 def test_an_unknown_error_that_does_not_come_back_costs_nothing(h, monkeypatch, caplog, stack, kind):
     job_id = queue(h, kind, monkeypatch, stack)
-    storing = Storing(h, monkeypatch, caplog, job_id, FAULTS['unknown'][1], times=2)
+    storing = Storing(h, monkeypatch, caplog, job_id, FAULTS['unknown'][1], times=1)
     stack.callback(storing.end)
     works(h, job_id)
     ended = job(h, job_id)
@@ -228,6 +228,18 @@ def test_an_unknown_error_that_does_not_come_back_costs_nothing(h, monkeypatch, 
         with transaction(h.app.state.engine) as db:
             assert db.scalar(select(func.count()).select_from(m.AuditEvent).where(
                 m.AuditEvent.detail['job_id'].as_string() == job_id)) == 1
+
+
+@both
+def test_two_unknown_storage_failures_end_with_their_reason(h, monkeypatch, caplog, stack):
+    job_id = queue(h, 'validation', monkeypatch, stack)
+    storing = Storing(h, monkeypatch, caplog, job_id, FAULTS['unknown'][1], times=2)
+    stack.callback(storing.end)
+    works(h, job_id)
+    ended = job(h, job_id)
+    assert (ended['status'], ended['error_code'], ended['attempts']) == ('failed', 'RuntimeError', 1)
+    assert storing.tries == 2 and storing.receipts == 1
+
 
 
 @both

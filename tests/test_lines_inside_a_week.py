@@ -253,6 +253,19 @@ def test_the_rank_of_the_last_day_worked_has_the_week(kind, work, a, b):
 
 
 @pytest.mark.parametrize('kind', ['max_hours', 'max_duties'])
+def test_a_rolling_limit_takes_no_duty_that_the_check_allows(kind):
+    """Any three days, one duty with the first rank and three with the next, from Tuesday. Where numbers follow each other, the
+    limit of the days after one duty's start does not stand for that of the days before another's end (#4812)."""
+    field, one = ('hours', 8) if kind == 'max_hours' else ('maximum', 1)
+
+    def week(work, placed=True):
+        limit = catalogue({'kind': kind, 'window': 'rolling', 'window_days': 3}, field, ('A', one, all_of(A), {}), ('B', 3 * one, all_of(B), {}))
+        return ranked(rota([(day, 'day', 'elsewhere') for day in work], limit, placed=placed), (A, 0), (B, 1))
+    assert numbers(week(range(5))) == set()
+    assert placed(week(range(5), placed=False)) == 5
+
+
+@pytest.mark.parametrize('kind', ['max_hours', 'max_duties'])
 def test_a_rank_from_outside_the_seven_days_says_nothing_about_them(kind):
     """Any seven days, A until Wednesday and again from the next Monday, B between. Monday to Friday is worked: no seven days
     with work of the first A hold any of the second, so B has the forty hours and A its twenty-four."""

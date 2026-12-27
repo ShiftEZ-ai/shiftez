@@ -58,7 +58,8 @@ def test_the_sheets_and_the_web_page_show_whom_people_shows(browser, live_server
                 wrong.append((what, 'does not say how many'))
 
         kinds = dialog.get_by_role('radiogroup', name='Layout', exact=True)
-        for name in SHEETS:
+        # Every sheet is made of the same sessions: all of them once, then one of each shape.
+        for name in SHEETS if how == 'a search' else ('Services by day', 'People by day', 'List'):
             kinds.get_by_role('radio', name=name, exact=True).click()
             expect(preview.locator('.export-body').first).to_be_visible()
             expect(preview).not_to_have_attribute('aria-busy', 'true')

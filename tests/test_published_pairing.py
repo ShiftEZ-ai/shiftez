@@ -112,6 +112,8 @@ def test_another_trainee_in_the_place_keeps_the_named_supervisor(h):
 def test_ineligible_supervisor_is_flagged_and_cannot_submit(h):
     pub, shifts = paired_publication(h)
     person = h.configure('people', {'display_name': 'Unqualified replacement'})['record']
+    # Of the department, so they may be named; without the skill to supervise.
+    h.command('coordinator', 'membership.create', {'person_id': person['id'], 'category_id': h.seed['category'], 'starts_on': '2020-01-01'})
     result = change(h, pub, shifts[0], assignment_id=assignment(shifts[0], 'supervisor')['id'], person_id=person['id'],
                     **handing(shifts[0], person['id']))
     assert 'SUPERVISION_PAIRING' in {f['code'] for f in result['validation']['findings']}

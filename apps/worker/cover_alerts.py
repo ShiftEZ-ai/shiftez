@@ -1,5 +1,6 @@
 """Durable lead-time checks in the existing notification outbox."""
 from collections import defaultdict
+from dataclasses import replace
 from datetime import timedelta
 import logging
 from zoneinfo import ZoneInfo
@@ -10,10 +11,10 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import aliased
 
 from apps.api import models as m
-from apps.api.db import DatabaseWriteTimeout, is_transient_database_error
 from apps.api.services import published_cover_alerts as cover, schedule
 from packages.contracts.schemas import COVER_ALERT_LEAD_TIMES
 from packages.domain.time import aware, local_midnight
+from . import organisation_faults
 
 log = logging.getLogger('rota.worker')
 
@@ -155,7 +156,7 @@ def catch_up(db, organisation_id, now):
             with db.begin_nested():
                 found |= _collect(db, department_id, dropped, now)
         except Exception as exc:
-            if isinstance(exc, DatabaseWriteTimeout) or is_transient_database_error(exc):
+            if organisation_faults.everyones(exc):
                 raise  # it says nothing about these checks: none is marked, and all are looked at again
             log.warning('cover_alert_catch_up_failed', extra={'department_id': department_id,
                                                               'error_code': type(exc).__name__})
@@ -186,6 +187,14 @@ def _collect(db, department_id, dropped, now):
     return bool(ahead)
 
 
+def _named_before(db, event, problem):
+    """Whether another lead time of this duty names this problem of its room already. A duty without cover is named at each
+    lead time, a room that is closed or no longer suits it once, also when the room changes again."""
+    O, duty = m.Outbox, event.event_key.rpartition(':')[0]
+    return db.scalar(select(O.id).where(O.event_key.startswith(duty + ':', autoescape=True), O.id != event.id, O.kind == cover.KIND,
+                                        O.state.not_in(('failed', 'superseded')), O.payload['problem'].as_string() == problem).limit(1)) is not None
+
+
 def prepare(db, events):
     """Batch the live check by publication, including overlapping duties that share cover."""
     by_department = defaultdict(list)
@@ -214,12 +223,18 @@ def prepare(db, events):
     for event in events:
         found = sources.get(event.id, ())
         failed = [results[duty.workspace.id] for duty, _ in found if isinstance(results[duty.workspace.id], Exception)]
-        short = [] if failed else [(duty, ref) for duty, ref in found if duty.shift.id in results[duty.workspace.id]]
+        # A check from before rooms were looked at stands for cover only.
+        named = [] if failed else [(replace(duty, problem=problem), ref) for duty, ref in found
+                                   if (problem := results[duty.workspace.id].get(duty.shift.id))]
+        short = [pair for pair in named if pair[0].problem == cover.COVER
+                 or CAUGHT_UP not in event.payload and not _named_before(db, event, pair[0].problem)]
         if failed:
             ready[event.id] = failed[0]
         elif short:
             first, ref = min(short, key=lambda pair: (aware(pair[0].shift.start), pair[0].shift.id))
             ready[event.id] = first
+            if first.problem != event.payload.get('problem', cover.COVER):  # also for a retry that finds another problem
+                event.payload = {**event.payload, 'problem': first.problem}
             if CAUGHT_UP in event.payload:
                 # The notice, its link and the last check before a push or an email follow the first duty still short.
                 hours = next(row['lead_hours'] for row in event.payload[CAUGHT_UP] if cover.duty_reference(row) == ref)

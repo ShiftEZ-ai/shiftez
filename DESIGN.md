@@ -1550,7 +1550,8 @@ and a desktop window narrowed below it gets the same rule at once.
 - One *Print or export* dialog, a studio the size of the window: the sheets to choose from on the left, the page itself in the
   middle (white paper on `--sub`, one whole page in sight), the settings in labelled groups (Content, Page, Appearance,
   Include) under the Preset button on the right, and along the foot what to save it as, the summary ("2 pages · A4
-  landscape · 49 sessions") and the action. On a phone the page stays pinned above its controls and the foot below them.
+  landscape · 49 sessions") and the action. The summary shows only what the window above does not say (Excel and a web page:
+  nothing, unless something is left out); a screen reader is told all of it. On a phone the page stays pinned above its controls and the foot below them.
   Settings last for the session; closing never asks. A sheet for the wall is two clicks: a sheet, then Print or Save.
 - Formats: Print / PDF, Image (PNG), Web page (HTML), Data (CSV) and Excel. The preview is what is saved.
 - **What is off is nowhere in the file**: no text, tip, name for a screen reader, tab title, file name, ZIP or contents row, and

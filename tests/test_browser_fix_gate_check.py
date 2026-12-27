@@ -121,6 +121,7 @@ def test_waiting_and_running_checks_show_spinner_on_both_panel_and_page(h, brows
         context.close()
 
 
+@pytest.mark.both_looks
 def test_unstarted_check_shows_warning_without_spinner_and_rechecks_from_panel_and_page(h, browser, live_server):
     """An unstarted check shows a clear warning without a spinner and offers Check again on both
     the Schedule Fix panel and the full Fix list page; clicking Check again disables while running

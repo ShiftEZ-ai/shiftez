@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
+from . import once_a_minute
 from .governance_support import add_department_people, second_department
 from .test_bulk_single_commands import relationship
 
@@ -94,7 +95,7 @@ def test_bulk_people_updates_batch_contact_and_tag_reads(h):
         if session.info.get('bulk'):
             flushes.append(1)
 
-    event.listen(h.app.state.engine, 'before_cursor_execute', read)
+    once_a_minute.listen(h.app.state.engine, read)
     event.listen(Session, 'after_flush', flushed)
     try:
         checked = preview(h, 'admin', payload)
@@ -110,7 +111,7 @@ def test_bulk_people_updates_batch_contact_and_tag_reads(h):
         tables.clear()
 
         applied = h.command('admin', 'bulk.apply', payload)
-        assert len(flushes) == 2
+        assert len(flushes) == 1  # Written and checked once, without a separate trial.
         assert all(tables[table] <= 7 for table in ('contact_types', 'person_contacts', 'tags', 'tag_members')), tables
         assert applied['counts']['changed'] == len(items)
         assert applied['items'][1]['before']['work_phone'] == '5550102'
@@ -132,7 +133,7 @@ def test_bulk_people_updates_batch_contact_and_tag_reads(h):
         assert undone['counts']['changed'] == len(items)
     finally:
         event.remove(Session, 'after_flush', flushed)
-        event.remove(h.app.state.engine, 'before_cursor_execute', read)
+        once_a_minute.remove(h.app.state.engine, read)
     with transaction(h.app.state.engine) as db:
         restored = [db.get(m.Person, person_id) for person_id in ids]
         assert all(person.active and person.inactive_from is None for person in restored)

@@ -5,7 +5,8 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import delete, event, func, inspect, select
+from sqlalchemy import delete, func, inspect, select
+from . import once_a_minute
 from .clock_support import freeze_clock
 from apps.api import auth, models as m, session_activity
 from apps.api.db import transaction
@@ -421,7 +422,7 @@ def test_person_account_query_budget_at_department_scale(linked):
     def counted(conn, cursor, statement, parameters, context, executemany):
         statements.append(statement)
 
-    event.listen(linked.app.state.engine, "before_cursor_execute", counted)
+    once_a_minute.listen(linked.app.state.engine, counted)
     try:
         with transaction(linked.app.state.engine) as db:
             actor = auth.authenticate(db, linked.client("admin").cookies["rota_session"])
@@ -435,7 +436,7 @@ def test_person_account_query_budget_at_department_scale(linked):
             assert datetime.fromisoformat(by_id[current_mark_id]["last_active_at"]) == arrival
             assert by_id[older_mark_id]["last_active_at"] is None
     finally:
-        event.remove(linked.app.state.engine, "before_cursor_execute", counted)
+        once_a_minute.remove(linked.app.state.engine, counted)
 
 
 @pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
@@ -607,7 +608,7 @@ def test_auth_history_is_self_or_admin_for_every_role(linked, role):
     assert all("actor_display_name" not in row for row in data["events"])
     for suffix in ("", "?from=2026-09-01&to=2026-09-01"):
         linked.get(role, f"/api/people/{peer}/auth-activity{suffix}", status=200 if role == "admin" else 403)
-    linked.get(role, "/api/audit", status=200 if role in {"operator", "auditor"} else 403)
+    linked.get(role, "/api/audit", status=200 if role in s.PERMISSIONS["audit.read"] else 403)
     with transaction(linked.app.state.engine, write=True) as db:
         db.get(m.Identity, linked.seed["identities"][role]).person_id = None
     linked.get(role, f"/api/people/{own}/auth-activity", status=200 if role == "admin" else 403)

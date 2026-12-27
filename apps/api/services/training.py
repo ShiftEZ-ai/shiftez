@@ -272,15 +272,19 @@ def board(db, actor, start, end, programme_id=None):
     leave = []
     if people_ids:
         from . import leave_types
+        from .leave_disclosure import PLANNING_ROLES, leave_display_mode
         department = db.get(m.Department, dep)
-        typed = not team or (department.leave_reason_display != "none" and actor.permits(*BOARD_ROLES))
+        typed = not team or leave_display_mode(department, actor, None, own=False) != "none"
+        programme_lead_only = actor.permits("programme_lead") and not actor.permits(*PLANNING_ROLES)
         A = m.Availability
         rows = [dict(person_id=a.person_id, start=a.start, end=a.end, leave_type_id=a.leave_type_id, leave_type=a.leave_type, kind=a.kind)
                 for a in db.scalars(select(A).where(A.department_id == dep, A.person_id.in_(people_ids), A.retracted.is_(False),
                                                     A.kind.in_(leave_types.LEAVE_KINDS + ("protected_time",)), A.start < hi, A.end > lo,
                                                     span_scope(db, actor, A) if led is not None else true()))]
         for row in leave_types.names(db, dep, rows):
-            leave.append(_day_span(row, tz, "approved", row["leave_type_name"] if typed or row["kind"] == "protected_time" else "Leave"))
+            leave.append(_day_span(row, tz, "approved", row["leave_type_name"]
+                                   if typed or programme_lead_only and row["person_id"] == actor.person_id or row["kind"] == "protected_time"
+                                   else "Leave"))
         Q = m.RequestRecord
         for q in db.scalars(select(Q).where(Q.department_id == dep, Q.person_id.in_(people_ids), Q.kind == "leave",
                                             Q.status == "submitted", Q.start < hi, Q.end > lo,
@@ -315,7 +319,8 @@ def board(db, actor, start, end, programme_id=None):
                        for p in sorted(people.values(), key=lambda p: (p.display_name.casefold(), p.id))],
             "memberships": [record(x) for x in memberships], "rotations": [record(r) for r in rotations],
             "leave": sorted(leave, key=lambda x: (x["starts_on"], x["person_id"])), "changes": changes,
-            "can_plan": actor.permits("admin", "coordinator", "programme_lead"), "can_note": actor.permits("programme_lead"),
+            "can_plan": actor.permits("admin", "coordinator", "programme_lead"),
+            "can_enrol": actor.permits("admin", "coordinator"), "can_note": actor.permits("programme_lead"),
             "note_person_ids": sorted(note_person_ids), "reference_leave_conflicts": reference_conflicts}
 
 
@@ -500,7 +505,7 @@ def copy_forward(db, actor, command):
     require_role(actor, "admin", "coordinator", "programme_lead")
     value = s.RotationCopyInput.model_validate(command.payload)
     target = scoped(db, m.Cohort, value.cohort_id, actor) if value.cohort_id else None
-    from .catalogue import programme_access
+    from .catalogue import membership_covers, programme_access
     if target:
         programme_access(db, actor, target.programme_id)
     if value.programme_id:
@@ -548,7 +553,9 @@ def copy_forward(db, actor, command):
         except (ValueError, OverflowError):
             require(False, "ROTATION_DATES", "The copied rotations exceed the supported date range")
         cohort = target or cohorts[r.cohort_id]
+        programme_membership = context["memberships"].get((r.person_id, cohort.programme_id), ())
         why = ("month_end" if b <= a else "outside_cohort" if a < cohort.starts_on or b > cohort.ends_on
+               or not membership_covers(programme_membership, a, b)
                else "overlap" if any(range_overlaps(x, y, a, b) for x, y in taken.get(r.person_id, ())) else "")
         if why:
             skipped.append({"person_id": r.person_id, "starts_on": a.isoformat(), "ends_on": b.isoformat(), "why": why, "source_id": r.id})

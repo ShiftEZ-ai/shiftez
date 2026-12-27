@@ -24,14 +24,15 @@ from .test_home import identity
 pytestmark = pytest.mark.browser
 
 # Every pulse the event stream delivers (`came`), as the app receives it (`seen`); while `held`, it waits.
-PULSES = """(() => {const add = EventSource.prototype.addEventListener, live = window.live = {held: false, came: [], waiting: [], seen: [], app: null};
+PULSES = """(() => {const add = EventSource.prototype.addEventListener, live = window.live = {held: false, came: [], waiting: [], seen: [], app: null, streams: 0, heard: 0};
   EventSource.prototype.addEventListener = function (type, listener, options) {
     if (type !== 'pulse') return add.call(this, type, listener, options);
     live.app = data => {live.seen.push(JSON.parse(data)); listener({data});};
-    return add.call(this, type, e => {live.came.push(...(JSON.parse(e.data).changes || [])); if (live.held) live.waiting.push(e.data); else live.app(e.data);}, options);};
+    const stream = ++live.streams;  // `heard`: the newest one that has said something
+    return add.call(this, type, e => {live.heard = stream; live.came.push(...(JSON.parse(e.data).changes || [])); if (live.held) live.waiting.push(e.data); else live.app(e.data);}, options);};
   live.release = () => {live.held = false; live.waiting.splice(0).forEach(live.app);};})()"""
 # A command of the page's own, sent by the page's own code.
-SEND = """async args => (await import(document.querySelector('script[type=module]').src.replace(/app\\.js.*$/, 'api.js'))).command(...args)"""
+SEND = """async args => (await import(document.querySelector('script[type=module]').src.replace(/[^/]*$/, 'api.js'))).command(...args)"""
 CLOSE = SEND.replace('command(...args)', 'reconcileClosures(args[0], new URLSearchParams({expected_revision: args[1]}))')
 RULE, ABSENCE, DRAFT = 'a_rule_retired', 'an_absence', 'a_new_draft'
 
@@ -552,6 +553,7 @@ def test_ones_own_edits_read_no_more_than_the_draft(desk):
     assert not d.reads[drawn:]
 
 
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('screen', ['rules', 'people'])
 def test_ones_own_save_on_rules_or_people_is_read_once_more_at_most(browser, live_server, h, screen):
     """Such a save moves what the rules are judged by, and its pulse cannot say that nobody else moved it too."""

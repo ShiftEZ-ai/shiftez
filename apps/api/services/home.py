@@ -17,7 +17,7 @@ from apps.api.auth import can_read_rules, department_person, require_role
 from apps.api.serialization import record
 from apps.api.snapshots import collection_fresh_checks, inactive_series_shift_ids
 from packages.contracts.audit import NON_CHANGE_AUDIT_ACTIONS
-from packages.contracts.schemas import PERMISSIONS
+from packages.contracts.schemas import PERMISSIONS, SELF_APPROVED_RECENT_DAYS
 from packages.domain.time import aware
 from packages.domain.finding_causes import DUTIES_DURING_APPROVED_LEAVE
 from . import audit_log, availability, independence, reviews, schedule, scheduling_facts, published_operational
@@ -27,10 +27,35 @@ from .conditional_reads import EMPTY_ROW_REVISION_STAMP, row_revision_stamp
 from apps.api.settings import Settings
 from packages.domain.input_manifest import digest
 
+def _recent_change_groups(db, scope, limit):
+    """{newest event id: number of events} for the latest changes, reading back only until there are enough of them."""
+    E = m.AuditEvent
+    group = (func.coalesce(E.detail["batch_id"].as_string(), E.id), E.correlation_id, E.actor_id)
+    size = 500
+    while True:
+        rows = db.execute(select(E.id, E.detail["batch_id"].as_string(), *group).where(*scope)
+                          .order_by(E.created_at.desc(), E.seq.desc()).limit(size)).all()
+        found = {}
+        for ident, batch, *key in rows:
+            found.setdefault(tuple(key), (ident, batch))
+        if len(found) >= limit or len(rows) < size:
+            break
+        size *= 8
+    found = dict(list(found.items())[:limit])
+    batches = {key: ident for key, (ident, batch) in found.items() if batch is not None}
+    counts = {}
+    if batches:
+        # A batch can reach further back than the events read above, so its events are counted, not assumed.
+        columns = [set(values) for values in zip(*batches)]
+        counts = {tuple(key): count for *key, count in db.execute(select(*group, func.count()).where(
+            *scope, *(column.in_(values) for column, values in zip(group, columns))).group_by(*group))}
+    return {ident: counts.get(key, 1) for key, (ident, _) in found.items()}
+
+
 _HOME_CACHE: OrderedDict[tuple, dict] = OrderedDict()
 _HOME_CACHE_LOCK = Lock()
 _HOME_CACHE_LIMIT = 128
-_HOME_PROJECTION_VERSION = 25
+_HOME_PROJECTION_VERSION = 26
 
 
 def _pending_acknowledgements(actor, today):
@@ -95,7 +120,7 @@ def rota_strip(db, actor, start, end, limit, offset):
     rows = list(db.scalars(select(W).options(load_only(W.id, W.name, W.status, W.starts_on, W.ends_on,
         W.revision, W.content_revision, W.base_publication_id, W.department_id, W.accepted_issues,
         W.context_draft_id, W.submitted_fingerprint, W.archived_at)).where(
-        W.department_id == actor.department_id, W.archived_at.is_(None),
+        W.department_id == actor.department_id, W.archived_at.is_(None), schedule.own_rota(),
         W.status.in_((*schedule.LIVE, 'published')), W.starts_on < end, W.ends_on > start)
         .order_by(W.starts_on, W.id).offset(offset).limit(limit + 1)))
     workspaces = []
@@ -179,7 +204,7 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
             W.revision, W.content_revision, W.base_publication_id, W.submitted_fingerprint, W.submitted_at, W.review_snapshot,
             W.return_note, W.context_draft_id,
             W.archived_at, W.department_id, W.accepted_issues)).where(W.department_id == dept, W.archived_at.is_(None),
-            W.status.in_(schedule.LIVE), ~W.id.in_(select(m.PublicationChangeList.workspace_id)),
+            W.status.in_(schedule.LIVE), schedule.own_rota(),
             or_(W.status.in_(('submitted', 'approved')),
                                               and_(W.ends_on > near_since, W.starts_on < near_until)))
             .order_by(W.starts_on, W.id)))
@@ -233,7 +258,8 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
             inactive_ids = inactive_series_shift_ids(db, select(S.id).where(S.workspace_id.in_([w.id for w in drafts]), S.end > now))
             if inactive_ids:
                 conflicts = conflicts.where(S.id.not_in(inactive_ids))
-            n = db.scalar(conflicts.with_only_columns(func.count(A.id.distinct()))) or 0
+            n, archived = db.execute(conflicts.with_only_columns(func.count(A.id.distinct()), schedule.any_archived(dept))).one()
+            schedule.know_archived(db, dept, archived)
             add(15, "leave_conflicts", n, classification=DUTIES_DURING_APPROVED_LEAVE, sample=[{
                 "person": person, "person_id": person_id, "assignment_id": assignment_id,
                 "start": aware(start).isoformat(), "end": aware(end).isoformat(),
@@ -245,8 +271,11 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
             stale = [w for w in live if w.id in outdated]
             add(30, "resubmit", len(stale), **first(stale))
             flags = schedule.flags(db, dept, live)
-            overlapping = [w for w in live if (flags.get(w.id) or {}).get("drafts") or (flags.get(w.id) or {}).get("publications")]
+            overlapping = [w for w in live if any((flags.get(w.id) or {}).get(kind) for kind in ("drafts", "publications", "archived"))]
             add(35, "overlap", len(overlapping), **first(overlapping))
+            from .archive_effect import unanswered
+            archived = unanswered(db, actor)
+            add(67, "archived_worked", len(archived), sample=archived)
             ready = [w for w in drafts if checked[w.id][0] and not checked[w.id][1] and not checked[w.id][2] and checked[w.id][3]]
             add(70, "ready_to_submit", len(ready), **first(ready))
             unchecked = [w for w in drafts if not checked[w.id][0]]
@@ -369,16 +398,19 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
         AP = m.AvailabilityPattern
         add(45, "patterns", count(AP, AP.status == "proposed", availability.decision_scope(db, actor, AP)))
         S = m.SwapRequest
-        agreed = (S.status.in_(("accepted", "reviewing")), S.expires_at > now)
+        from . import swaps
+        agreed = (S.status.in_(swaps.AGREED_STATES), swaps.live_until_clause() > now,
+                  S.publication_id.in_(schedule.current_ids(db, dept)))
         if review_workspace_id:
             # The review row opens its first amendment. Other swaps still need their own entry.
             agreed += (or_(S.workspace_id.is_(None), S.workspace_id != review_workspace_id),)
         add(50, "swaps_to_apply", count(S, *agreed), sample=swap_sample(db, dept, agreed))
     if actor.person_id:
-        # shortcut: open, unexpired swaps by stored status; a swap made stale by a newer publication still counts until opened.
+        # shortcut: open, unexpired swaps by stored status; one whose colleague lost access still counts until opened.
         S = m.SwapRequest
-        for_me = (S.expires_at > now, or_(and_(S.status == "offered", S.recipient_person_id == actor.person_id),
-                                          and_(S.status == "counteroffered", S.proposer_person_id == actor.person_id)))
+        for_me = (S.expires_at > now, S.publication_id.in_(schedule.current_ids(db, dept)),
+                  or_(and_(S.status == "offered", S.recipient_person_id == actor.person_id),
+                      and_(S.status == "counteroffered", S.proposer_person_id == actor.person_id)))
         add(15, "my_swaps", count(S, *for_me), sample=swap_sample(db, dept, for_me))
 
     if has_pending_acknowledgements:
@@ -418,29 +450,24 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
     E = m.AuditEvent
     # Audit readers count the department's self-approved decisions; anyone else their own (what /api/audit lets them read).
     own = () if can(*PERMISSIONS["audit.read"]) else (E.actor_id == actor.identity_id,)
-    add(90, "self_approved", count(E, E.created_at > now - timedelta(days=30), E.detail["self_approved"].as_string().is_not(None), *own))
+    add(90, "self_approved", count(E, E.created_at > now - timedelta(days=SELF_APPROVED_RECENT_DAYS), E.detail["self_approved"].as_string().is_not(None), *own))
     if can(*PERMISSIONS["audit.read"]):
         # Each command is one change, even when a batch writes one event per request. Separate later Undos of the
         # same batch by correlation; single-record events keep their own row. Count before taking the latest 40.
-        group = (func.coalesce(E.detail["batch_id"].as_string(), E.id), E.correlation_id, E.actor_id)
-        grouped = select(E.id,
-            func.count().over(partition_by=group).label("count"),
-            func.row_number().over(partition_by=group, order_by=(E.created_at.desc(), E.seq.desc())).label("position"))\
-            .where(E.department_id == dept, E.action.not_in(NON_CHANGE_AUDIT_ACTIONS),
-                   audit_log.authentication_read_scope(actor),
-                   or_(E.detail["batch_id"].as_string().is_(None), E.detail["count"].as_integer().is_(None))).subquery()
+        newest = _recent_change_groups(db, (E.department_id == dept, E.action.not_in(NON_CHANGE_AUDIT_ACTIONS),
+            audit_log.authentication_read_scope(actor),
+            or_(E.detail["batch_id"].as_string().is_(None), E.detail["count"].as_integer().is_(None))), 40)
         actor_person = aliased(m.Person)
-        recent = [{**record(e, exclude=("detail", "reason")), "actor_display_name": name, "actor_person_id": pid, "count": count,
+        recent = [{**record(e, exclude=("detail", "reason")), "actor_display_name": name, "actor_person_id": pid, "count": newest[e.id],
                    "action": ('request.undo' if e.action.endswith('.undo') else 'request.decide')
-                             if e.detail.get('batch_id') else e.action} for e, name, pid, count in db.execute(
-            select(E, audit_log.actor_display_name(E, actor_person), audit_log.actor_person_id(E, actor_person), grouped.c.count)
-            .join(grouped, grouped.c.id == E.id)
+                             if e.detail.get('batch_id') else e.action} for e, name, pid in db.execute(
+            select(E, audit_log.actor_display_name(E, actor_person), audit_log.actor_person_id(E, actor_person))
             .outerjoin(m.Identity, m.Identity.id == E.actor_id)
             .outerjoin(actor_person, and_(
                 actor_person.id == m.Identity.person_id,
                 department_person(actor.organisation_id, actor.department_id, person=actor_person)))
-            .where(grouped.c.position == 1)
-            .order_by(E.created_at.desc(), E.seq.desc()).limit(40))]
+            .where(E.id.in_(newest))
+            .order_by(E.created_at.desc(), E.seq.desc()))]
 
     mine = []
     if actor.person_id and can("staff", "coordinator", "approver"):
@@ -524,7 +551,8 @@ def _compact_labels(labels, *, limit=2):
 
 def _proposed_rules_reach(db, actor, proposals, *, sample_limit=3):
     """Concise reach summary across waiting rule proposals (tenant-scoped, batched, zero N+1)."""
-    from packages.domain.rule_explainer import WHO_FIELDS, WHERE_FIELDS, _rank_text, _tree_values
+    from packages.domain.rank_words import rank_text
+    from packages.domain.rule_explainer import WHO_FIELDS, WHERE_FIELDS, _tree_values
     who_fields = WHO_FIELDS | {"eligible_service_ids"}
     where_fields = WHERE_FIELDS
     scope_aliases = {
@@ -630,7 +658,7 @@ def _proposed_rules_reach(db, actor, proposals, *, sample_limit=3):
             return {}
         where = (department_person(actor.organisation_id, dept, person=model),) if person_scoped else (model.department_id == dept,)
         if model is m.Category:
-            return {rid: _rank_text({"name": name, "short_code": code}) for rid, name, code in db.execute(
+            return {rid: rank_text({"name": name, "short_code": code}) for rid, name, code in db.execute(
                 select(model.id, model.name, model.short_code).where(*where, model.id.in_(wanted))
             ).all()}
         name_col = col or model.name

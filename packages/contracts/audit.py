@@ -1,6 +1,9 @@
 """Public audit wording and filter groups, shared by the API and generated client contracts."""
 AUDIT_GROUPS = {'rotas': 'Rotas & sessions', 'config': 'Configuration', 'rules': 'Rules',
-    'people': 'Requests & swaps', 'access': 'Access', 'system': 'System'}
+    'people': 'Requests & swaps', 'access': 'Access', 'organisation': 'Organisation-wide', 'system': 'System'}
+# Events of this group change the whole organisation, whichever department they were made from: every audit reader in
+# the organisation finds them (GET /api/audit?group=organisation). Every other event stays in its own department.
+ORGANISATION_AUDIT_GROUP = 'organisation'
 
 SYSTEM_ROLE_GRANT_LABELS = {'migration': 'The upgrade', 'setup': 'Installation setup', 'demo': 'Demo setup'}
 
@@ -9,7 +12,7 @@ AUDIT_TONES = frozenset({'ok', 'warn', 'err', 'info', 'draft', 'neutral'})
 
 # Prefix: singular, plural, group, colour (shared badge Tone), supported actions. Wording is independent of private payloads.
 _KINDS = {
-    'workspace': ('rota', 'rotas', 'rotas', 'draft', 'create submit approve publish validate undo redo reopen archive restore delete_draft archive_due designate merge.apply merge.preview baseline.capture baseline.refresh.preview baseline.refresh.apply share rule_adjust target_override resolve_overlap context reconcile_closures input.preview input.use_default input.keep input.use_all_defaults'),
+    'workspace': ('rota', 'rotas', 'rotas', 'draft', 'create submit approve publish validate undo redo reopen archive restore worked delete_draft archive_due designate merge.apply merge.preview baseline.capture baseline.refresh.preview baseline.refresh.apply share rule_adjust target_override resolve_overlap context reconcile_closures input.preview input.use_default input.keep input.use_all_defaults'),
     'shift': ('session', 'sessions', 'rotas', 'draft', 'create update action copy undo_batch'),
     'publication': ('publication', 'publications', 'rotas', 'draft', 'publish change change.undo changes.prepare changes.submit changes.withdraw'),
     'job': ('check', 'checks', 'rotas', 'draft', 'create cancel add_time continue stop_keep_best dismiss attach release'),
@@ -20,13 +23,21 @@ _KINDS = {
     'catalogue': ('setting', 'settings', 'config', 'warn', 'create update bulk_update undo_create'),
     'department': ('department setting', 'department settings', 'config', 'warn', 'create settings display display.restore bulk_settings sessions leave_balance_settings'),
     'score': ('score setting', 'score settings', 'config', 'warn', 'settings settings.rollback'),
-    'feature_flag': ('feature flag', 'feature flags', 'config', 'warn', 'update'),
-    'branding': ('application branding', 'application branding', 'config', 'warn', 'update undo image_upload'),
+    'organisation': ('organisation setting', 'organisation settings', 'organisation', 'warn', 'settings create pause reactivate'),
+    'feature_flag': ('feature flag', 'feature flags', 'organisation', 'warn', 'update'),
+    'feature_rollout': ('feature rollout', 'feature rollouts', 'system', 'neutral', 'update delete'),
+    'release_note': ('release note', 'release notes', 'system', 'neutral', 'update'),
+    'billing.plan': ('plan', 'plans', 'organisation', 'warn', 'save choose'),
+    'billing.settings': ('invoice setting', 'invoice settings', 'system', 'warn', 'save'),
+    'billing.details': ('billing detail', 'billing details', 'organisation', 'warn', 'save'),
+    'organisation.payment': ('payment', 'payments', 'organisation', 'warn', 'record'),
+    'billing.subscription': ('subscription', 'subscriptions', 'organisation', 'warn', 'end resume'),
+    'branding': ('application branding', 'application branding', 'organisation', 'warn', 'update undo image_upload'),
     'membership': ('rank', 'ranks', 'config', 'warn', 'create end update_dates undo_create bulk_create withdraw restore'),
     'programme_membership': ('programme membership', 'programme memberships', 'config', 'warn', 'withdraw restore'),
     'eligibility': ('eligibility', 'eligibilities', 'config', 'warn', 'create end extend update_dates undo_create bulk_create programme withdraw restore'),
     'grant': ('capability', 'capabilities', 'config', 'warn', 'create revoke restore update_dates undo_create bulk_create'),
-    'closure': ('closure', 'closures', 'config', 'warn', 'create'),
+    'closure': ('closure', 'closures', 'config', 'warn', 'create update remove'),
     'tag': ('tag', 'tags', 'config', 'warn', 'members member_add member_remove'),
     'date_set': ('date set', 'date sets', 'config', 'warn', 'adjust copy_next_year delete import entry.create entry.update entry.delete'),
     'staff_import': ('staff import', 'staff imports', 'config', 'warn', 'preview apply undo'),
@@ -100,9 +111,10 @@ _VERBS = {
     'unacknowledge': 'undid acknowledgement of', 'seen': 'read', 'remind': 'sent reminders for', 'expand': 'added sessions from',
     'reconcile': 'updated', 'reconcile_closures': 'reconciled automatic closures for', 'sign_in': 'signed in on', 'sign_out': 'signed out on', 'session_revoke': 'ended',
     'members': 'changed the members of', 'member_add': 'added a member to', 'member_remove': 'removed a member from',
-    'restore': 'restored', 'restore_proposal': 'restored the proposal for', 'reopen': 'reopened', 'archive': 'archived', 'delete_draft': 'deleted',
+    'restore': 'restored', 'restore_proposal': 'restored the proposal for', 'reopen': 'reopened', 'archive': 'archived', 'worked': 'said whether people worked', 'delete_draft': 'deleted',
     'retire_pending': 'approved a pending retirement of', 'restore_pending': 'approved a pending restoration of',
     'withdraw_approval': 'withdrew an approval to retire or restore',
+    'pause': 'paused', 'reactivate': 'reactivated',
     'reset': 'reset', 'image_upload': 'uploaded an image for',
     'context': 'changed the earlier draft for', 'resolve_overlap': 'resolved overlapping', 'copy': 'copied', 'copy_next_year': 'copied to next year',
     'adjust': 'adjusted', 'import': 'imported', 'preview': 'previewed', 'reference_preview': 'previewed', 'refresh': 'refreshed',
@@ -125,7 +137,7 @@ _VERBS = {
     'set_default': 'changed the default for', 'set_tabs': 'arranged the tabs of',
     'upload': 'uploaded', 'add_files': 'added files to', 'update_source': 'changed a file in',
     'remove_source': 'removed a file from', 'restore_source': 'restored a file in',
-    'time': 'changed time for', 'profile': 'changed the provider for', 'discard': 'discarded', 'save': 'saved',
+    'time': 'changed time for', 'profile': 'changed the provider for', 'discard': 'discarded', 'save': 'saved', 'choose': 'chose',
     'auto': 'started auto-scheduling for', 'benchmark': 'compared',
     'enabled': 'changed AI availability for', 'key': 'replaced the key for',
     'rollback': 'rolled back', 'share': 'shared', 'designate': 'designated', 'archive_due': 'archived',
@@ -150,6 +162,13 @@ AUDIT_ACTION_CATALOGUE['command.refused'] = {
     'noun': 'Refused changes', 'plural': 'Refused changes',
     'group': 'access', 'colour': 'err', 'verb': 'was refused a change',
 }
+# One action of a kind can reach further than the rest of it. Removing a person's sign-in stays with their department.
+for _action in ('department.create', 'auth.config.update', 'auth.config.undo', 'auth.config.reset'):
+    AUDIT_ACTION_CATALOGUE[_action]['group'] = ORGANISATION_AUDIT_GROUP
+# The plans on offer belong to the installation, not to the organisation whose log holds the entry.
+AUDIT_ACTION_CATALOGUE['billing.plan.save']['group'] = 'system'
+for _action in ('organisation.create', 'organisation.pause', 'organisation.reactivate'):
+    AUDIT_ACTION_CATALOGUE[_action] |= {'noun': 'organisation', 'plural': 'organisations'}
 _INVALID_AUDIT_TONES = {
     action: meta['colour'] for action, meta in AUDIT_ACTION_CATALOGUE.items() if meta['colour'] not in AUDIT_TONES
 }
@@ -169,6 +188,9 @@ NON_CHANGE_AUDIT_ACTIONS = tuple(sorted(
     {action for action, meta in AUDIT_ACTION_CATALOGUE.items() if meta['verb'] in NON_CHANGE_AUDIT_VERBS}
     | _EXTRA_NON_CHANGE_AUDIT_ACTIONS
 ))
+
+AUDIT_GROUP_ACTIONS = {group: tuple(sorted(action for action, meta in AUDIT_ACTION_CATALOGUE.items()
+                                           if meta['group'] == group)) for group in AUDIT_GROUPS}
 
 
 def audit_summary(action, count=1, subject=None):

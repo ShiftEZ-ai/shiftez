@@ -5,11 +5,12 @@ import uuid
 from datetime import date, datetime
 
 import pytest
-from sqlalchemy import event, insert
+from sqlalchemy import insert
 
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
+from . import once_a_minute
 from .governance_support import identity
 from .test_rule_catalogue_api import approve, line, propose
 from .test_scheduling_facts_api import decide, workload
@@ -139,12 +140,12 @@ def test_catalogue_history_is_sql_paged_beyond_generic_ceiling_with_provenance(a
     def capture(conn, cursor, statement, parameters, context, many):
         if 'FROM policies' in statement and 'ORDER BY' in statement:
             statements.append(statement)
-    event.listen(h.app.state.engine, 'before_cursor_execute', capture)
+    once_a_minute.listen(h.app.state.engine, capture)
     try:
         first = h.get('coordinator', url + '?limit=100')
         last = h.get('coordinator', url + '?page=41&limit=100')
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', capture)
+        once_a_minute.remove(h.app.state.engine, capture)
     assert first['page'] == 1 and first['limit'] == 100 and first['has_more']
     assert len(first['policies']) == 100 and not last['has_more'] and len(last['policies']) == 6
     assert {p['id'] for p in first['policies']} <= set(ids)

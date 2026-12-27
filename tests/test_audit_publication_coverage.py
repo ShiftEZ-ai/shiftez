@@ -16,7 +16,6 @@ from .governance_support import identity
 @pytest.mark.parametrize('snapshot_kind', ['complete', 'without_metadata', 'empty'])
 @pytest.mark.parametrize('replaced', [False, True])
 def test_coverage_accepts_sparse_snapshots_without_broadening_staff_access(database, request, snapshot_kind, replaced, monkeypatch):
-    from apps.api import main
     from packages.contracts import schemas
     h = request.getfixturevalue(database)
     own, other, outside = h.seed['people']
@@ -53,11 +52,12 @@ def test_coverage_accepts_sparse_snapshots_without_broadening_staff_access(datab
         'start': '2026-10-04T10:00:00+02:00', 'end': '2026-10-04T11:00:00+02:00',
         'kind': 'actual_absence', 'private_reason': 'Synthetic confidential reason'})
     path = f'/api/publications/{publication_id}/coverage'
-    original = main.evaluate
+    from apps.api.services import published_coverage
+    original = published_coverage.evaluate
     def check(*args, **kwargs):
         assert kwargs.get('_skip_rounds') is True
         return original(*args, **kwargs)
-    monkeypatch.setattr(main, 'evaluate', check)
+    monkeypatch.setattr(published_coverage, 'evaluate', check)
     from apps.api.services import read_projections
     cached = read_projections.cached
     def retained(db, workspaces, kind, *args, **kwargs):

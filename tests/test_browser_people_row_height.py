@@ -134,7 +134,7 @@ def one_line(all_roles):
                                      'ends_on': until})['record']
     kind = h.configure('rotation_types', {'name': 'Fictional one-line rotation', 'short_name': 'EM', 'starts_on': begins.isoformat()})['record']
     h.configure('programme_memberships', {'person_id': person, 'programme_id': p['id'], 'starts_on': begins.isoformat(), 'ends_on': until},
-                role='programme_lead')
+                role='coordinator')
     h.command('programme_lead', 'rotation.plan', {'cohort_id': cohort['id'], 'person_ids': [person], 'starts_on': begins.isoformat(),
                                                   'blocks': [{'rotation_type_id': kind['id'], 'length': 3, 'unit': 'months'}], 'reason': REASON})
     w = h.workspace('Fictional one-line rota', first.isoformat(), (first + timedelta(days=7)).isoformat())

@@ -3,7 +3,7 @@ import pytest
 from pydantic import ValidationError
 from apps.api import models as m
 from apps.api.db import transaction
-from packages.contracts.schemas import CatalogueRule, PolicyDefinition
+from packages.contracts.schemas import ALWAYS_MANDATORY_KINDS, CatalogueRule, PolicyDefinition
 from packages.contracts.rule_catalogue import RULE_CATALOGUE, RULE_CATALOGUE_V2, catalogue_entry, number_range_errors
 from packages.domain.rota_summary import rota_summary, fix_list_context
 from packages.domain.validation import evaluate
@@ -15,11 +15,16 @@ from .test_rule_catalogue_guard import catalogue
     for e in entries if 'min' in e['numbers'] and 'max' in e['numbers']])
 def test_every_catalogue_range_uses_the_same_contract(version, entry_id):
     entry = catalogue_entry(entry_id, version)
-    level = 'medium' if 'medium' in entry['levels'] else 'mandatory'
+
+    def level(key):
+        # A safety number at an advisory level is refused for its level, before its range is read.
+        safety = any(slot['kind'] in ALWAYS_MANDATORY_KINDS for slot in entry['numbers'][key])
+        return 'mandatory' if safety or 'medium' not in entry['levels'] else 'medium'
+
     with pytest.raises(ValidationError) as caught:
         CatalogueRule.model_validate({'kind': 'catalogue', 'id': entry_id, 'catalogue_version': version,
-            'lines': [line(numbers={'min': {'value': 4, 'level': level}, 'max': {'value': 1, 'level': level}})]})
-        assert any(e['type'] == 'invalid_number_range' and e['loc'] == ('lines', 0, 'numbers', 'max')
+            'lines': [line(numbers={'min': {'value': 4, 'level': level('min')}, 'max': {'value': 1, 'level': level('max')}})]})
+    assert any(e['type'] == 'invalid_number_range' and e['loc'] == ('lines', 0, 'numbers', 'max')
                for e in caught.value.errors())
 
 

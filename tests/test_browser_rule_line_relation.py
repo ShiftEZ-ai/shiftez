@@ -68,6 +68,7 @@ def relation(broad, overrides):
 NOW = now().isoformat()
 
 
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('width,theme', VIEWS, ids=IDS)
 def test_line_relation_effect_reach_and_inactive_clinics(browser, live_server, h, width, theme):
     rule, broad, mine, person, name, _, _ = world(h)
@@ -198,6 +199,7 @@ def test_relax_for_a_person_applies_to_this_rota_with_a_justification(browser, l
         expect(panel.locator('.rc-says')).to_contain_text(name)
         foot = panel.locator('.rc-lp-foot')
         expect(foot.get_by_role('button', name='Change the department rule…', exact=True)).to_be_visible()
+        expect(panel.get_by_role('button', name='No limit', exact=True)).to_have_count(0)  # this rota takes a number
         apply = foot.get_by_role('button', name='Apply to this rota', exact=True)
         with page.expect_response(lambda response: response.url.endswith('/adjustment-effect')
                                   and response.request.post_data_json.get('adjustment', {}).get('amount') == 7):
@@ -290,6 +292,7 @@ def test_relax_is_never_offered_for_a_safety_rule():
     assert "NEVER_OVERRIDDEN.includes(slot.kind)" in source
 
 
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('width,theme', VIEWS, ids=IDS)
 @pytest.mark.parametrize('job_status', ['queued', 'running'])
 def test_approver_sees_the_effect_and_approves_and_activates_in_one_step(browser, live_server, h, width, theme, job_status):

@@ -51,6 +51,27 @@ def checker_ids(h, day):
         return {p['id'] for p in active_rules(data) if within_dates(p, a, b, data['organisation']['timezone'])}
 
 
+def test_rules_catalogue_reads_a_legacy_undated_counting_line(h):
+    """Stored legacy rows with omitted block dates remain readable without rewriting the row."""
+    policy = add_policy(h, {'kind': 'catalogue', 'id': 'other_counts_per_period', 'lines': [{
+        'id': str(uuid.uuid4()), 'numbers': {'min': {'value': 2}},
+        'settings': {'block_quota': {'starts_on': '2026-10-01', 'ends_on': '2026-11-01',
+                                     'metric': 'session_units'}}}]}, name='Undated legacy count')
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Policy, policy['id'])
+        definition = copy.deepcopy(row.definition)
+        line = definition['rule']['lines'][0]
+        line.pop('starts_on', None)
+        line.pop('ends_on', None)
+        line['settings']['block_quota'].pop('starts_on', None)
+        line['settings']['block_quota'].pop('ends_on', None)
+        row.definition = definition
+        db.flush()
+
+    page = h.get('auditor', '/api/rules/catalogue?version=1')
+    assert any(entry['rule'] and entry['rule']['id'] == policy['id'] for entry in page['entries'])
+
+
 def test_counts_only_rules_in_force_matches_catalogue_and_role_scoping(h):
     future = add_policy(h, {'kind': 'catalogue', 'id': 'days_in_a_row', 'lines': [
         {'id': str(uuid.uuid4()), 'numbers': {'max': {'value': 5}}}]},

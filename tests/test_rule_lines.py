@@ -34,6 +34,16 @@ def internal(copy):
             for c in tree['conditions'] if 'conditions' not in c and c['field'] in (OUTRANKED, 'person_ids') and c['op'] == 'none']
 
 
+def test_legacy_undated_quota_lines_use_the_policy_start_when_reading():
+    stored = rule('other_counts_per_period', line(
+        numbers={'min': {'value': 2}}, settings={'block_quota': {'metric': 'session_units'}}))
+
+    copies = active_rules([stored])
+
+    assert copies[0]['definition']['rule']['starts_on'] == '2026-01-01'
+    assert copies[0]['definition']['rule']['ends_on'] == '2027-01-01'
+
+
 def test_seeded_lines_attach_only_to_their_exact_revision_and_are_idempotent():
     from copy import deepcopy
 

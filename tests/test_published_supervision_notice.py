@@ -8,6 +8,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.worker import email_delivery, push_delivery
 from packages.contracts import schemas as s
+from .clock_support import freeze_clock
 from .governance_support import identity
 from .test_governed_leadership import activate, line, proposal
 from .test_own_role_after_swap_and_move import LATER, Department
@@ -25,7 +26,7 @@ def test_supervision_changes_are_collected_for_each_person_and_not_told_for_a_du
     from datetime import datetime, timezone
     from apps.api.services import published_changes
     from apps.worker.main import roles_text
-    monkeypatch.setattr(published_changes.m, "now", lambda: datetime(2026, 10, 4, 12, 0, tzinfo=timezone.utc))
+    freeze_clock(monkeypatch, datetime(2026, 10, 4, 12, 0, tzinfo=timezone.utc))
     places = {"locations": {"room": {"name": "Room"}}, "services": {}}
 
     def rota(*sessions):
@@ -48,8 +49,8 @@ def test_supervision_changes_are_collected_for_each_person_and_not_told_for_a_du
     said = {person: roles_text(changes[person]["added"][0], changes[person]["removed"][0]) for person in "ABT"}
     assert said == {"A": " · you no longer supervise a trainee", "B": " · you supervise 1 trainee", "T": " · new supervisor"}
     # The duty of the 7th ends while the two versions are compared: still only X and Y changed on it.
-    ticks = iter(datetime(2026, 10, 7, hour, tzinfo=timezone.utc) for hour in range(11, 24))
-    monkeypatch.setattr(published_changes.m, "now", lambda: next(ticks))
+    ticks = iter(datetime(2026, 10, 7, hour, tzinfo=timezone.utc) for hour in range(10, 24))
+    freeze_clock(monkeypatch, lambda: next(ticks))  # reads it once itself
     assert set(published_changes.personal_shift_changes(before[3:], after[3:], places, places)) == {"X", "Y"}
 
 

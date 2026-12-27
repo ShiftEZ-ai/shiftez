@@ -20,6 +20,7 @@ from .test_browser_rule_catalogue import flag, rule_action
 from .test_browser_rule_catalogue_v2 import line, v2_rule
 from .test_duty_relative_dates import NEVER, cover, store, where  # noqa: F401
 from .test_home import identity
+from .test_session_edit_preview_currency import SHIFT_FIELDS
 
 pytestmark = pytest.mark.browser
 
@@ -551,6 +552,36 @@ def test_ones_own_edits_read_no_more_than_the_draft(desk):
     assert d.checks > checks  # the page asked for a pulse after them and had its answer: nothing is still to come
     print('READS two quick own edits', drawn, 'then their pulses, twice and out of order', len(d.reads) - drawn, sorted(d.reads[drawn:]))
     assert not d.reads[drawn:]
+
+
+def test_a_colleagues_edit_reads_only_the_sessions_it_changed(desk):
+    """An open week that nobody touched yet holds its days alone: a colleague's edit is one small read, and then the page
+    shows what a page opened now shows."""
+    d = desk()
+    [first, second, *_] = d.h.detail(d.id)['shifts']
+    def add(session, person):
+        seat = {'person_id': person, 'start': session['start'], 'end': session['end']}
+        d.colleague_saves('workspace', 'shift.update', {'workspace_id': d.id, 'shift_id': session['id'], **{key: session[key] for key in SHIFT_FIELDS},
+                                                        'participants': [seat]}, None, d.h.detail(d.id)['workspace']['revision'])
+    shown = lambda page: page.locator('#schedule-view').inner_text(), lambda page: page.locator('.app-footer .health-pill').all_inner_texts()
+    d.reads.clear()
+    add(second, d.h.seed['people'][1])
+    d.settle()
+    rota = [path for path in d.reads if path.startswith('/api/workspaces')]
+    print('READS a colleague\'s edit', sorted(d.reads))
+    assert rota == ['/api/workspaces/{rota}/parts']
+    d.hold()  # two in a row, heard together
+    add(first, d.h.seed['people'][1])
+    add(second, d.h.seed['people'][0])
+    d.reads.clear()
+    d.release()
+    d.settle()
+    assert [path for path in d.reads if path.startswith('/api/workspaces')] == ['/api/workspaces/{rota}/parts']
+    now = [read(d.page) for read in shown]
+    d.page.reload()
+    open_rota(d.page, d.id)
+    d.settle()
+    assert now == [read(d.page) for read in shown]
 
 
 @pytest.mark.todays_rules

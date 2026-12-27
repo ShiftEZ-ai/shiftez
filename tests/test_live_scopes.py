@@ -144,7 +144,7 @@ def test_workspace_edit_delta_reaches_the_pulse_history(history):
     asyncio.run(scenario())
 
 
-def test_oversized_workspace_edit_delta_keeps_a_bare_wakeup():
+def test_oversized_workspace_edit_delta_keeps_a_wakeup_without_it():
     workspace_id, result = _workspace_edit_result()
     result['delta']['shifts'] = [{'id': result['delta']['shifts'][0]['id'], 'payload': 'x' * 200} for _ in range(100)]
     calls = []
@@ -405,9 +405,10 @@ def test_history_limits_are_configurable(monkeypatch):
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_command_emission_and_pulse_compatibility(h, history, monkeypatch, request):
-    """A real seated save emits only the bare scoped invalidation at its command: its rows carry labels projected for
-    each reader, so no row, projection, check, job or person fact is queued, notified, woken into history or pulsed,
-    and only its own writer gets the key back. A real unseated save keeps its bounded, sanitised patch."""
+    """A real seated save names the rota and the sessions it changed: its rows carry labels projected for each reader,
+    so no row, projection, check, job or person fact is queued, notified, woken into history or pulsed. Only its own
+    writer gets the key back, and only a reader of the rota its sessions. A real unseated save keeps its bounded,
+    sanitised patch."""
     from starlette.requests import Request
     department, writer, seated_person = (h.seed['department_id'], h.seed['identities']['coordinator'],
                                          h.seed['people'][0])
@@ -484,9 +485,12 @@ def test_command_emission_and_pulse_compatibility(h, history, monkeypatch, reque
     workspace, seated = state['created'], state['seated']
     [key] = [change['command'] for _, change in emitted if change['scope'] == 'workspace']
     assert isinstance(key, str) and len(key) >= 16
-    bare = {'scope': 'workspace', 'id': workspace['id'], 'command': key, 'writer_id': writer}
-    # At the command: the bare scoped invalidation, and no change of this save carries any payload.
-    assert [change for _, change in emitted if change['scope'] == 'workspace'] == [bare]
+    [session] = h.detail(workspace)['shifts']
+    edit = {'edit': {'base_revision': workspace['revision'], 'revision': seated['workspace']['revision'], 'shift_ids': [session['id']]}}
+    named = {'scope': 'workspace', 'id': workspace['id'], **edit, 'command': key, 'writer_id': writer}
+    bare = {**named, 'shared': True}
+    # At the command: the rota and its changed sessions by ID, and no change of this save carries anything else.
+    assert [change for _, change in emitted if change['scope'] == 'workspace'] == [named]
     assert all(topic == department and set(change) <= set(bare) for topic, change in emitted)
     # The first queued (SQLite) or notified (PostgreSQL) department change is that same bare one; a job wake stays on
     # its private job topic.
@@ -503,7 +507,7 @@ def test_command_emission_and_pulse_compatibility(h, history, monkeypatch, reque
     for pulse in state['pulses'].values():
         s.LivePulse.model_validate(pulse)
     assert {role: pulse['changes'] for role, pulse in state['pulses'].items()} == {
-        'coordinator': [{**shown, 'command': key}], 'admin': [shown], 'staff': [shown]}
+        'coordinator': [{**shown, **edit, 'command': key}], 'admin': [{**shown, **edit}], 'staff': [shown]}
     reached = json.dumps([[change for _, change in emitted if change['scope'] == 'workspace'], queued,
                           state['notice'], state['history'], state['pulses']])
     for private in (seated_person, 'participants', 'wish_effects', 'rank', 'job_id', 'validation', 'health',

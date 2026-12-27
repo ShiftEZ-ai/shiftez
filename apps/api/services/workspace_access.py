@@ -5,7 +5,7 @@ from sqlalchemy import event, exists, or_, select
 from sqlalchemy.orm import Session, with_loader_criteria
 
 from apps.api import models as m
-from apps.api.errors import require
+from apps.api.errors import Problem, require
 
 
 @contextmanager
@@ -182,6 +182,32 @@ def open_to_planners(db, department_id, workspace_id):
     access = workspace.access_version
     return workspace.access_version_id is None or (
         access is not None and access.workspace_id == workspace.id and access.visibility == 'shared')
+
+
+def require_read(db, actor, workspace_id):
+    """The rota, for a person who may read it as a whole; refused otherwise. The rota's own reads and what the live stream
+    says of an edit ask here, so that both follow the same rights. Its stored check is left for the reads that want it."""
+    from sqlalchemy.orm import defer
+    from apps.api.auth import require_permission
+    from .common import scoped
+    require_permission(actor, 'planning.read')
+    return scoped(db, m.Workspace, workspace_id, actor,
+                  options=(defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
+
+
+def readable_changes(db, actor, changes, fields):
+    """`changes` with `fields` only where this person may read the rota now."""
+    readable = {}
+
+    def allowed(workspace_id):
+        if workspace_id not in readable:
+            try:
+                readable[workspace_id] = bool(require_read(db, actor, workspace_id))
+            except Problem:
+                readable[workspace_id] = False
+        return readable[workspace_id]
+    return [change if change.keys().isdisjoint(fields) or allowed(change.get('id')) else
+            {key: value for key, value in change.items() if key not in fields} for change in changes]
 
 
 def require_visible(db, actor, workspace):

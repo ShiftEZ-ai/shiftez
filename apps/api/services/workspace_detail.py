@@ -144,72 +144,120 @@ def compact(db, actor, workspace, *, current=None, review_progress=None):
         'approvals': [record(row) for row in db.scalars(select(m.Approval).where(m.Approval.workspace_id == workspace.id))]}
 
 
-def part(db, actor, workspace, query, settings):
+def _window(db, actor, workspace, query, settings):
+    """The rota's sessions in the days asked for: the query, its bounds and the department's time zone."""
     require(0 < (query.end - query.start).days <= settings.workspace_read_max_days,
             'WORKSPACE_READ_WINDOW', f'Choose 1 to {settings.workspace_read_max_days} days', 422)
+    org = db.get(m.Organisation, actor.organisation_id)
+    lo, hi = local_date_span(query.start, query.end, org.timezone)
+    return select(m.Shift).where(m.Shift.workspace_id == workspace.id, m.Shift.start < hi, m.Shift.end > lo), lo, hi, org.timezone
+
+
+def _sessions(db, workspace, shifts, lo, hi):
+    selected = list(db.scalars(shifts.order_by(m.Shift.start, m.Shift.id)))
+    focus = {row.id for row in selected}
+    peers = []
+    if selected:
+        first, last = min(aware(row.start) for row in selected), max(aware(row.end) for row in selected)
+        if first < lo or last > hi:
+            # Overnight tails can meet an own session outside the displayed day, just as external ones can.
+            peers = list(db.scalars(select(m.Shift).where(m.Shift.workspace_id == workspace.id,
+                m.Shift.start < last, m.Shift.end > first, or_(m.Shift.start >= hi, m.Shift.end <= lo))))
+    # Project all overlapping sessions before paging so a page edge cannot hide a conflict.
+    projected = project_series_shifts(db, workspace, shift_records(db, [*selected, *peers]), window=(lo, hi))
+    return [row for row in projected if row['id'] in focus]
+
+
+def _labelled(db, actor, workspace, rows, query, timezone):
+    """Sessions as this reader sees them, and the wishes of the days asked for."""
+    from .people import duty_ranks
+    from .series_conflicts import session_actions
+    from .wishes import planner_effects, snapshot_wishes
+    items = duty_ranks(db, actor.department_id, rows, timezone)
+    items = session_actions(db, actor, project_draft_type_labels(db, workspace, items))
+    rota_wishes = snapshot_wishes(db, [workspace.department_id], workspace)
+    if rota_wishes:
+        planner_effects({'workspace': {'starts_on': workspace.starts_on, 'ends_on': workspace.ends_on},
+                         'wishes': rota_wishes, 'shifts': items}, timezone, outcomes=False)
+    start, end = query.start.isoformat(), query.end.isoformat()
+    return items, [{k: v for k, v in row.items() if k != 'outcome_reasons'} for row in rota_wishes
+                   if row['first_day'] < end and row['last_day'] >= start]
+
+
+def _related(finding):
+    """The sessions each observation of a finding speaks of: (observation, their ids)."""
+    from packages.domain.validation import finding_observations
+    for row in finding_observations({'findings': [finding]}):
+        related = set((row.get('detail') or {}).get('affected_shift_ids') or [])
+        if row.get('shift_id'):
+            related.add(row['shift_id'])
+        yield row, related
+
+
+def _checks(db, workspace, shifts, lo, hi):
+    """The findings and cover rows of these days, and the ids of the rota's own sessions, as far as its check knows them."""
+    from .rota_summary import workspace_validation
+    ids = set(db.scalars(shifts.with_only_columns(m.Shift.id)))
+
+    def in_window(finding):
+        for row, related in _related(finding):
+            if related:
+                if related & ids:
+                    return True
+            elif not row.get('start') or not row.get('end') or (aware(row['start']) < hi and aware(row['end']) > lo):
+                return True  # Unlocated, rota-wide findings must never disappear.
+        return False
+
+    validation = published_check(db, workspace, workspace_validation(db, workspace) or {})
+    rows = [row for row in validation.get('findings', []) if in_window(row)]
+    coverage = [row for row in validation.get('coverage', []) if row['shift_id'] in ids
+        and (not row.get('start') or not row.get('end') or (aware(row['start']) < hi and aware(row['end']) > lo))]
+    return rows, coverage, {*ids, *(row['shift_id'] for row in validation.get('coverage') or ())}
+
+
+def _disclosed(db, actor, findings, own):
+    from .leave_disclosure import disclose_leave
+    from .series_conflicts import finding_actions
+    return disclose_leave(db, actor, finding_actions(db, actor, {'findings': findings}, own=own))['findings']
+
+
+def part(db, actor, workspace, query, settings):
+    shifts, lo, hi, timezone = _window(db, actor, workspace, query, settings)
     limit = query.limit or settings.workspace_read_page_size
     require(limit <= settings.workspace_read_page_size, 'WORKSPACE_READ_LIMIT',
             f'Read at most {settings.workspace_read_page_size} items at a time', 422)
-    org = db.get(m.Organisation, actor.organisation_id)
-    lo, hi = local_date_span(query.start, query.end, org.timezone)
-    shifts = select(m.Shift).where(m.Shift.workspace_id == workspace.id, m.Shift.start < hi, m.Shift.end > lo)
+    page = slice(query.offset, query.offset + limit)
     coverage, wishes = [], []
     if query.part == 'shifts':
-        from .series_conflicts import session_actions
-        selected = list(db.scalars(shifts.order_by(m.Shift.start, m.Shift.id)))
-        focus = {row.id for row in selected}
-        peers = []
-        if selected:
-            first, last = min(aware(row.start) for row in selected), max(aware(row.end) for row in selected)
-            if first < lo or last > hi:
-                # Overnight tails can meet an own session outside the displayed day, just as external ones can.
-                peers = list(db.scalars(select(m.Shift).where(m.Shift.workspace_id == workspace.id,
-                    m.Shift.start < last, m.Shift.end > first, or_(m.Shift.start >= hi, m.Shift.end <= lo))))
-        # Project all overlapping sessions before paging so a page edge cannot hide a conflict.
-        projected = project_series_shifts(db, workspace, shift_records(db, [*selected, *peers]), window=(lo, hi))
-        rows = [row for row in projected if row['id'] in focus]
-        total = len(rows)
-        from .people import duty_ranks
-        items = duty_ranks(db, actor.department_id, rows[query.offset:query.offset + limit], org.timezone)
-        items = session_actions(db, actor, project_draft_type_labels(db, workspace, items))
-        from .wishes import planner_effects, snapshot_wishes
-        rota_wishes = snapshot_wishes(db, [workspace.department_id], workspace)
-        if rota_wishes:
-            planner_effects({'workspace': {'starts_on': workspace.starts_on, 'ends_on': workspace.ends_on},
-                             'wishes': rota_wishes, 'shifts': items}, org.timezone, outcomes=False)
-            if not query.offset:
-                start, end = query.start.isoformat(), query.end.isoformat()
-                wishes = [{k: v for k, v in row.items() if k != 'outcome_reasons'} for row in rota_wishes
-                          if row['first_day'] < end and row['last_day'] >= start]
+        rows = _sessions(db, workspace, shifts, lo, hi)
+        items, wishes = _labelled(db, actor, workspace, rows[page], query, timezone)
+        wishes = [] if query.offset else wishes
     else:
-        from .rota_summary import workspace_validation
-        from .series_conflicts import finding_actions
-        from .leave_disclosure import disclose_leave
-        from packages.domain.validation import finding_observations
-        ids = set(db.scalars(shifts.with_only_columns(m.Shift.id)))
-
-        def in_window(finding):
-            for row in finding_observations({'findings': [finding]}):
-                related = set((row.get('detail') or {}).get('affected_shift_ids') or [])
-                if row.get('shift_id'):
-                    related.add(row['shift_id'])
-                if related:
-                    if related & ids:
-                        return True
-                elif not row.get('start') or not row.get('end') or (aware(row['start']) < hi and aware(row['end']) > lo):
-                    return True  # Unlocated, rota-wide findings must never disappear.
-            return False
-
-        validation = published_check(db, workspace, workspace_validation(db, workspace) or {})
-        rows = [row for row in validation.get('findings', []) if in_window(row)]
-        coverage = [row for row in validation.get('coverage', []) if row['shift_id'] in ids
-            and (not row.get('start') or not row.get('end') or (aware(row['start']) < hi and aware(row['end']) > lo))]
-        total = len(rows)
-        projected = finding_actions(db, actor, {'findings': rows[query.offset:query.offset + limit]},
-                                    own={*ids, *(row['shift_id'] for row in validation.get('coverage') or ())})
-        items = disclose_leave(db, actor, projected)['findings']
+        rows, coverage, own = _checks(db, workspace, shifts, lo, hi)
+        items = _disclosed(db, actor, rows[page], own)
+    total = len(rows)
     return {'workspace_id': workspace.id, 'revision': workspace.revision, 'part': query.part,
         'start': query.start, 'end': query.end, 'items': items, 'total': total, 'offset': query.offset,
         'limit': limit, 'has_more': query.offset + len(items) < total,
-        'coverage': coverage[query.offset:query.offset + limit], 'coverage_total': len(coverage),
+        'coverage': coverage[page], 'coverage_total': len(coverage),
         'coverage_has_more': query.offset + limit < len(coverage), 'wishes': wishes}
+
+
+def edited(db, actor, workspace, query, settings, shift_ids):
+    """What `part` and `compact` say of these days now, without the sessions, cover and findings that `shift_ids` leave
+    as they were: a page that holds the days replaces exactly what this names, and shows what a fresh read shows."""
+    require(bool(shift_ids), 'WORKSPACE_READ_SESSIONS', 'Name the sessions to read', 422)
+    shifts, lo, hi, timezone = _window(db, actor, workspace, query, settings)
+    rows, named = _sessions(db, workspace, shifts, lo, hi), set(shift_ids)
+    # A session these now overlap with shows it too, though nothing in it was edited.
+    named |= {conflict['other_shift_id'] for row in rows if row['id'] in named
+              for conflict in row.get('double_booking_conflicts', ()) if conflict.get('other_shift_id')}
+    items, wishes = _labelled(db, actor, workspace, [row for row in rows if row['id'] in named], query, timezone)
+    findings, coverage, own = _checks(db, workspace, shifts, lo, hi)
+    findings = [row for row in findings if any(not related or related & named for _, related in _related(row))]
+    coverage = [row for row in coverage if row['shift_id'] in named]
+    return {'workspace_id': workspace.id, 'revision': workspace.revision, 'part': query.part,
+        'start': query.start, 'end': query.end, 'items': items, 'total': len(items), 'offset': 0, 'limit': len(items),
+        'has_more': False, 'coverage': coverage, 'coverage_total': len(coverage), 'coverage_has_more': False,
+        'wishes': wishes, 'shift_ids': sorted(named), 'findings': _disclosed(db, actor, findings, own),
+        'detail': compact(db, actor, workspace)}

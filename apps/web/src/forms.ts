@@ -22,7 +22,7 @@ import {TERMS,onlyRotaCoordinator} from './terms.js';
 import {singularOf} from './config_kinds.js';
 import {emailChoice,type EmailChoiceValue} from './email_choice.js';
 import {dockPanel,rowMark} from './side_panel.js';
-import {attachEmptySetup,missingSetup,notifyAdded,type SetupOpeners} from './setup_guide.js';
+import {everOpen,attachEmptySetup,missingSetup,notifyAdded,type SetupOpeners} from './setup_guide.js';
 import type {Me,Catalogues,Row,WorkspaceData} from './types.js';
 import {peoplePickerScope} from './people_picker.js';
 import {untilLoaded} from './needed_read.js';
@@ -38,6 +38,7 @@ import {tagChoices,tagLabel} from './tags.js';
 import {conditionBuilder,conditionsText,lineMatches,treeMatches,scopeAsConditions,supervisorConditions,withoutFields,ownLines,RULE_FIELDS,SESSION_FIELDS,type ConditionField} from './conditions.js';
 import {goalBuilder,goalPreview,RANKED_OFF,RANKED_TURNS,rankedSentence,turnSettings,STRENGTHS} from './balance_goal.js';
 import {dateRange,dateList,dateValue,dayOf,lastDayIncluded,setDateValue,shiftDay,showDay,lastIncludedDate} from './date_picker.js';
+import {DUTY_RUN_HELP} from './counting_window.js';
 import {addDays,needsClinic,findingsNow,outOfDate,checkWords} from './planner_logic.js';
 import {dateSetEntries} from './date_sets.js';
 import {liveClashCheck} from './double_booking.js';
@@ -514,7 +515,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         const hoursDesc=el('small',{class:'sr-only',id:defaultEnd.input.id+'-help'},hoursTip);
         attachHelp(defaultEnd.wrap.querySelector('label'),helpButton('About Session ends',hoursTip,'field-help'));
         defaultEnd.wrap.append(hoursDesc);defaultEnd.input.setAttribute('aria-describedby',hoursDesc.id);
-        const allowedCategories=multi('Permitted ranks',rankOptions(ctx),d.allowed_category_ids||[],'Any eligible rank');
+        const allowedCategories=multi('Permitted ranks',rankOptions(ctx),d.allowed_category_ids||[],'Any eligible rank'),noRanks=missingSetup(ctx,'categories');if(noRanks)allowedCategories.wrap.append(noRanks);
         const allowedLocations=multi('Permitted location types',options(all(ctx,'location_types')),d.allowed_location_type_ids||[],'Any location type');
         const shared=check('Support several services as one reviewed common duty',d.allow_shared_services||false);
         const sharedReason=area('Common-duty explanation',d.shared_duty_reason||'',2);
@@ -670,6 +671,9 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
       :configurationImpact(form,one,{previous:row,series:clashes??undefined,finalize:c=>clashes?{...c,payload:{...c.payload,...clashes.ack()}}:c});
     return async()=>{
       if(people&&!people.values().length)throw new Error('Choose at least one person.');
+      // Hours that never open would close every clinic that uses them, without a word.
+      const hours=kind==='operating_calendars'?value():null;
+      if(hours&&hours.active!==false&&!everOpen(hours.definition as Parameters<typeof everOpen>[0]))throw new Error('Add opening hours on at least one day.');
       await clashes?.ready();
       const {count:n,staffingMessage}=await save();
       if(staffingMessage){notify(staffingMessage);await ctx.refresh();return;}
@@ -2249,7 +2253,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         const rest=value==='rest_after_duty_run';
         const days=field(rest?'Minimum days in the run':'Maximum days in a row','number',rest?given?.run_days:given?.maximum,
           {min:1,max:DUTY_RUN_MAX_DAYS,required:true,step:1});
-        config.append(types.wrap,days.wrap);
+        config.append(types.wrap,days.wrap,...(rest?[el('small',{class:'hint span-2'},DUTY_RUN_HELP)]:[]));
         if(rest){
           const hours=field('Minimum rest hours','number',given?.hours,{min:0,max:DUTY_RUN_MAX_REST_HOURS,required:true,step:'any'});
           config.append(hours.wrap);

@@ -29,7 +29,8 @@ def test_every_page_has_a_capture_and_two_captures_are_the_same(h, browser, requ
             (row,), _ = (studio.capture(found[name], viewport) for studio in (first, second))
             assert set(row["images"]) == set(THEMES) and not unknown(row), str(row)  # a string is never shortened
             for image in row["images"].values():
-                assert (first.out / image).read_bytes() == (second.out / image).read_bytes(), f"{image} differs"
+                same = (first.out / image).read_bytes() == (second.out / image).read_bytes()
+                assert same, f"{image} differs"  # a plain yes or no: pytest needs minutes to compare two pictures' bytes
             assert row["texts"] and not any("\n" in text for text in row["texts"]), row
             assert row["usable_ms"] and row["requests"] and row["bytes"], row
         # What opens by default is what is photographed: the new Rules page with its rules, and the new Schedule.

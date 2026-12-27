@@ -779,7 +779,6 @@ def department_check(supervision):
         start = monotonic()
         edit = evaluate_assignments(data, assignment_scope(data, [], changed))
         elapsed = monotonic() - start
-        assert elapsed < 5
         assert edit['scope'] == 'command_changes' and 'weekly_rounds' not in edit
         assert not timings
         start, cpu = monotonic(), process_time()
@@ -802,6 +801,7 @@ def test_weekly_department_cpu_budget(department_check):
 
 @pytest.mark.wall_benchmark
 def test_weekly_department_scale(department_check, record_property):
+    assert department_check['edit'] < 5
     for key, value in department_check.items():
         record_property(key + '_seconds', value)
     record_property('weekly_decision', 'proven')

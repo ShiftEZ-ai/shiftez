@@ -1,8 +1,8 @@
 """A number that changes for somebody, by a judge that knows only the duties and which number each day has (#4930, #5044):
 
 - a number holds in a week, or for a run, only with a day of its own on which they work: midnight divides;
-- a number of their own, with a date or by their rank, then counts all work of that week; one with a date also that of a run;
-- the number for everybody counts the work on its own days, and so does that of a rank in a run, or without one for everybody;
+- a number of their own with a date then counts all work of that week or run;
+- the number for everybody counts the work on its own days, and so does the number of a rank;
 - a duty over that midnight is work on both sides of it: it counts whole for each number that has some of it."""
 import random
 from datetime import date, timedelta
@@ -36,16 +36,16 @@ WEEKS_AS_QUOTA = ({'kind': 'block_quota', **SPAN, 'metric': 'scheduled_hours', '
 
 def judge(kind, work, number, own=(), ranks=()):
     """{(last day of the week or run, number broken)}. `number(day)`: the number of that day, None without one. `own`: the numbers
-    that count all the work once they hold. `ranks`: those of a rank; it ends a run with it, at that midnight, and counts its own."""
+    that count all the work once they hold. `ranks`: those of a rank; it ends a run with it, at that midnight."""
     duties = [(day * 24 + TIMES[time][0], day * 24 + TIMES[time][1]) for day, time, *_ in work]
     touched = {duty: range(duty[0] // 24, (duty[1] - 1) // 24 + 1) for duty in duties}
     broken = set()
     for n in {number(day) for days in touched.values() for day in days} - {None}:
-        def counted(first, last, whole):
-            return duties if n in whole else [duty for duty in duties if any(number(day) == n for day in touched[duty] if first <= day < last)]
+        def counted(first, last):  # noqa: B023 - used at once
+            return duties if n in own else [duty for duty in duties if any(number(day) == n for day in touched[duty] if first <= day < last)]
         if 'week' in kind and 'weekend' not in kind:
             for monday in range(-7, 28, 7):
-                inside, days = counted(monday, monday + 7, own), range(monday, monday + 7)
+                inside, days = counted(monday, monday + 7), range(monday, monday + 7)
                 if kind.startswith('hours'):
                     total = sum(max(0, min(b, (monday + 7) * 24) - max(a, monday * 24)) for a, b in inside)
                     holds = any(number(day) == n for duty in duties for day in touched[duty] if day in days)
@@ -54,7 +54,7 @@ def judge(kind, work, number, own=(), ranks=()):
                     holds = any(number(day) == n for duty in duties if duty[0] // 24 in days for day in touched[duty] if day in days)
                 broken |= {(monday + 6, n)} if holds and total > n else set()
             continue
-        worked = {day for duty in counted(-99, 99, set(own) - set(ranks)) for day in touched[duty]}
+        worked = {day for duty in counted(-99, 99) for day in touched[duty]}
         step, units = (1, worked) if 'days' in kind else (7, {day - (day - 4) % 7 for day in worked if day % 7 in (4, 5)})  # Friday and Saturday
         for last in units:
             run = [last]
@@ -102,7 +102,7 @@ def readings(how, first, second):
     if None in (first, second):
         return {'ranks': {first, second}}
     if how == 'a rank':
-        return {'own': {first}, 'ranks': {first}}
+        return {'ranks': {first}}
     return {'own': {first if how == 'lines with an end' else second}}
 
 

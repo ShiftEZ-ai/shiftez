@@ -11804,7 +11804,7 @@ function proposalSummary(data:WorkspaceData|null,job:Row,o:{editable:boolean;opt
     return issue;});
   // A problem People fixes (a skill, eligibility, a rank) gets that one fix, and the same hand-off when it is not yours.
   const PEOPLE_FIXES:Record<string,PlaceFix>={CAPABILITY_GAP:'skill',ELIGIBILITY_MISSING:'eligibility',NOT_ELIGIBLE:'eligibility',MEMBERSHIP_MISSING:'rank',RANK_NOT_ALLOWED:'rank',PROGRAMME_MISSING:'programme'};
-  const findingFix=(f:Row):PlaceFix=>f.code==='NOT_ELIGIBLE'&&Array.isArray((f.detail||{}).qualification_failures)&&((f.detail||{}).qualification_failures as string[]).includes('PROGRAMME_MISSING')?'programme':PEOPLE_FIXES[f.code]||'';
+  const findingFix=(f:Row):PlaceFix=>f.code==='NOT_ELIGIBLE'&&f.detail?.qualification_failures?.includes('PROGRAMME_MISSING')?'programme':PEOPLE_FIXES[f.code]||'';
   // Blocking problems as few cards (hundreds of findings read as their causes): the server's cause groups of this
   // proposal's check (rota_summary.cause_groups), then the rest one card per rule (or kind), each person and session
   // with its numbers behind Who. Nothing is dropped: every finding is in exactly one card, and the card says how many.

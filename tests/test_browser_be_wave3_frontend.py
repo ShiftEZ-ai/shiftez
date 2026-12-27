@@ -57,13 +57,13 @@ def test_fill_picker_shows_the_hard_refusal_before_clipped_advisories(browser, l
         }""", result)
         group = page.locator('#fill-reasons-fixture .wk-blocked-group').filter(has_text=name)
         row = group.locator('li').filter(has_text=name)
-        expect(group.locator('.wk-blocked-cause')).to_have_text('Scheduled participation exceeds the configured maximum')
+        expect(group.locator('.wk-blocked-cause')).to_have_text('Session is full: more people than it allows')
         # The others open from the button, with the keyboard too (#4645).
         more = row.get_by_role('button', name=re.compile(rf'^\d+ more reasons? for {re.escape(name)}: show all \d+$'))
         more.focus()
         page.keyboard.press('Enter')
         opened = page.get_by_role('dialog').filter(has_text='Reasons')
-        expect(opened.get_by_role('listitem').first).to_have_text('Scheduled participation exceeds the configured maximum')
+        expect(opened.get_by_role('listitem').first).to_have_text('Session is full: more people than it allows')
         expect(opened.get_by_role('listitem').nth(1)).to_contain_text(re.compile(r'· \d+ times$'))
         page.keyboard.press('Escape')
         expect(opened).to_have_count(0)
@@ -122,7 +122,7 @@ def test_person_unavailable_refusal_is_said_beside_the_reason(browser, live_serv
         go = row.locator('form').get_by_role('button', name='Break rule and assign', exact=True)
         go.click()
         row.locator('form button.armed').click()
-        expect(row.get_by_role('alert')).to_contain_text('Known unavailability overlaps')
+        expect(row.get_by_role('alert')).to_contain_text('Recorded leave or unavailability at this time')
         assert not h.detail(w)['shifts'][0]['participants']
     finally:
         context.close()

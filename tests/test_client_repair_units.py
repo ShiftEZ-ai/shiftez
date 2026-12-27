@@ -42,14 +42,17 @@ def test_a_cause_card_counts_sessions_and_people_never_breaches(client_modules):
     assert got == ['2 sessions', '2 people', '1 session · 1 person', '2 problems']
 
 
-def test_programme_blocker_uses_one_contract_sentence_in_panel_and_picker(client_modules):
-    finding = {'code': 'NOT_ELIGIBLE', 'message': 'Not in a programme this duty is for',
-               'detail': {'qualification_failures': ['MEMBERSHIP_MISSING', 'PROGRAMME_MISSING']}}
-    got = run(client_modules, "console.log(JSON.stringify([m.findingMessage(i),m.sayFinding({code:'PROGRAMME_MISSING'})]));", finding)
-    assert got == [
-        'This person has no current rank in the department — add one under People · Not in a programme this duty is for',
-        'Not in a programme this duty is for',
-    ]
+def test_the_panel_and_the_picker_say_the_same_reasons(client_modules):
+    """The check's one eligibility finding says each cause; an absence and a double booking have one sentence."""
+    panel = [{'code': 'NOT_ELIGIBLE', 'message': 'technical', 'detail': {'qualification_failures': ['RANK_NOT_ALLOWED', 'PROGRAMME_MISSING']}},
+             {'code': 'UNAVAILABLE', 'message': 'technical'}, {'code': 'TIME_OVERLAP', 'message': 'technical'},
+             {'code': 'MIN_REST', 'message': 'Rest 11 h'}]
+    picker = [{'code': code, 'message': 'Rest 11 h' if code == 'MIN_REST' else 'technical'}
+              for code in ('RANK_NOT_ALLOWED', 'PROGRAMME_MISSING', 'UNAVAILABLE', 'TIME_OVERLAP', 'MIN_REST')]
+    said, offered = run(client_modules, "console.log(JSON.stringify([i[0].map(m.findingMessage),i[1].map(m.sayFinding)]));", [panel, picker])
+    assert ' · '.join(said).split(' · ') == offered == [
+        "This person's rank is not allowed for this duty", 'Not in a programme this duty is for',
+        'Recorded leave or unavailability at this time.', 'Already working another duty at this time', 'Rest 11 h']
 
 
 def test_overlapping_causes_keep_all_references_and_count_unique_findings(client_modules):

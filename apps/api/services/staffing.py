@@ -818,16 +818,12 @@ def suggestions(db, actor, value: s.StaffingSuggestionsInput) -> dict:
 
 
 
-QUALIFICATION_TEXT = {'PERSON_INACTIVE': s.FINDING_MESSAGES['PERSON_INACTIVE'],
-                      'MEMBERSHIP_MISSING': s.FINDING_MESSAGES['MEMBERSHIP_MISSING'],
-                      'RANK_NOT_ALLOWED': s.FINDING_MESSAGES['RANK_NOT_ALLOWED'],
-                      'ELIGIBILITY_MISSING': s.FINDING_MESSAGES['ELIGIBILITY_MISSING'],
-                      # Keep candidate rows, save refusals and the session panel on the contract's one sentence.
-                      'PROGRAMME_MISSING': s.FINDING_MESSAGES['PROGRAMME_MISSING']}
+QUALIFICATION_TEXT = {code: s.FINDING_MESSAGES[code] for code in (
+    'PERSON_INACTIVE', 'MEMBERSHIP_MISSING', 'RANK_NOT_ALLOWED', 'ELIGIBILITY_MISSING', 'PROGRAMME_MISSING')}
 # One short, private-safe sentence per person blocker: candidate rows and the reason refusal both say it.
 BLOCKER_TEXT = {
     'EXTERNAL_ROTATION': 'Away on a rotation during this duty.',
-    'UNAVAILABLE': 'Known unavailability overlaps this duty.',
+    'UNAVAILABLE': 'Recorded leave or unavailability at this time.',
     'RESTRICTION': 'A protected scheduling restriction applies.',
     'TIME_OVERLAP': 'Already working another duty at this time.',
     'MIN_REST': 'Minimum rest would be breached.',
@@ -847,6 +843,27 @@ def blocker_text(code):
 def exclusion_text(code):
     """One sentence for any candidate exclusion: eligibility first, then the person blockers."""
     return QUALIFICATION_TEXT.get(code) or blocker_text(code)
+
+
+def reason_rows(findings):
+    """Why people can't take a duty, for the picker and a refused save: every reason once, with its own code and words.
+
+    The validator's one eligibility finding becomes its causes, each once for a person on a session."""
+    from packages.domain.validation import remediation_type_for
+    rows, said = [], set()
+    for row in findings:
+        causes = (row.get('detail') or {}).get('qualification_failures') if row['code'] == 'NOT_ELIGIBLE' else None
+        for code in causes or ():
+            key = code, row.get('person_id'), row.get('shift_id')
+            if key not in said:
+                said.add(key)
+                rows.append({**row, 'code': code, 'message': exclusion_text(code), 'detail': None,
+                             'remediation_type': remediation_type_for(code)})
+        if not causes:
+            code = row['code']
+            rows.append({**row, 'message': s.FINDING_MESSAGES.get(code) or blocker_text(code)} if code in {
+                'UNAVAILABLE', 'EXTERNAL_ROTATION', 'TIME_OVERLAP', 'MAXIMUM_PARTICIPANTS'} else row)
+    return rows
 
 
 def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancelled=None,
@@ -1462,7 +1479,6 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
     week_lo = (local - timedelta(days=(local.weekday() - source['organisation'].get('week_start', 0)) % 7)).replace(hour=0, minute=0, second=0, microsecond=0)
     week_hi = week_lo + timedelta(days=7)
     definition = effective_type_definition(source, shift)
-    services = source.get('services') or {}
     quota_lo = (start.astimezone(zone) - timedelta(days=1)).date().isoformat()
     quota_hi = (end.astimezone(zone) + timedelta(days=1)).date().isoformat()
     assigned = {p['person_id'] for p in kept} | ({replaced['person_id']} if replaced else set())
@@ -1481,15 +1497,6 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                 resolution_keys = {key for key, _, _, _ in evidence}
 
     named = sorted(set(candidates) - assigned, key=lambda pid: (source['people'][pid]['display_name'].casefold(), pid))
-    # A list response can use the cheap candidate trial and qualification rows. The opened
-    # candidate path has one person, so it can afford the covered pass that adds every
-    # independent leave, rest, limit, and skill finding.
-    collect_all_reasons = len(named) == 1
-    # Qualification findings stay complete so each missing record is visible, including
-    # programme, membership, rank, clinic eligibility, skill, and approval evidence.
-    def shown_qualification_failures(failures):
-        return list(failures or ())
-
     # Assignment-only evidence is keyed by each person's current duty signature;
     # keep it across replacement pairs while the index remains request-local.
     trial_cache = index.setdefault('replacement_trial_cache', {})
@@ -1568,7 +1575,6 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                 '_plain_findings': True}
 
     prepared_session_findings = None
-    session_full_cache = {}
 
     def with_person_baseline(checked, pid, mine, quota=()):
         """Existing findings on the candidate's other duties are not caused by this placement."""
@@ -1627,10 +1633,6 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         'block_quota', 'max_hours', 'max_duties', 'max_consecutive_days', 'max_consecutive_weekends'}
         and policy['definition'].get('severity', 'mandatory') == 'mandatory'
         for policy in index['fast']['policies'])
-    capacity_limits_present = any(r.get('maximum') is not None for r in definition.get('requirements', ())) or any(
-        policy['definition']['rule'].get('kind') == 'maximum_participants'
-        and policy['definition']['rule'].get('maximum') is not None
-        for policy in index['fast']['policies'])
     weekend_policies = [policy for policy in index['fast']['_counted_policies']
                         if policy['id'] in active_policy_ids and policy['definition']['rule']['kind'] == 'max_consecutive_weekends'
                         and policy['definition'].get('severity', 'mandatory') == 'mandatory'] if best else []
@@ -1639,13 +1641,11 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
     # before scoring or presenting the final opportunity.
     strict_session_safety = session_safety
 
-    def cheap_exclusion(pid, mine, qualification=None):
+    def cheap_exclusion(pid, mine):
         """Return an early blocker before a candidate reaches the full validator trial."""
-        failures = qualification if qualification is not None else qualification_failures(
-            index['fast'], pid, shift, definition, start, end)
-        failures = shown_qualification_failures(failures)
+        failures = qualification_failures(index['fast'], pid, shift, definition, start, end)
         if failures:
-            return None
+            return failures[0]
         if rotation_blocks(index['fast'], pid, start, end):
             return {'code': 'EXTERNAL_ROTATION'}
         if not available_for_coverage(index['fast'], pid, start, end):
@@ -1814,8 +1814,10 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
             seats = hand_over(seats, None, {ident: trial[ident] for ident in trainees})
         return seats, candidate, answer
 
-    def check(pid, mine, week, hours, qualification=None, exclusion=None, *, cover=False):
+    def check(pid, mine, week, hours, exclusion=None, *, cover=False):
         def explained(row, report=None):
+            if 'findings' in row:
+                row = {**row, 'findings': reason_rows(row['findings'])}
             if pid in unproven:
                 findings = [f for f in row['findings'] if f['code'] not in PAIRING_CODES or f.get('person_id') not in trainees]
                 row = {**row, 'findings': findings, 'status': candidate_status(findings)}
@@ -1844,34 +1846,6 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                      'supervisor_person_id': replaced.get('supervisor_person_id') if retain_assignment and replaced else None,
                      'team_lead': bool(holds and holds['team_lead'] or retain_assignment and replaced and replaced.get('team_lead')),
                      'id': 'candidate-' + pid + ('-in-place' if holds else ''), 'shift_id': shift['id']}
-        def session_full_finding():
-            # A replacement keeps the existing seat, so session capacity cannot be its reason for refusal.
-            if replaced is not None:
-                return None
-            # Policy applicability can vary by candidate, so cache the result per person.
-            if pid not in session_full_cache:
-                maximums = [r.get('maximum') for r in definition.get('requirements', ())
-                            if r.get('maximum') is not None]
-                maximums.extend(policy['definition']['rule'].get('maximum')
-                                for policy in index['fast']['policies']
-                                if policy['definition']['rule'].get('kind') == 'maximum_participants'
-                                and policy['definition']['rule'].get('maximum') is not None
-                                and policy_applies(index['fast'], policy, pid, shift, start, end))
-                if maximums:
-                    existing = finding_observations(safety_baseline())
-                    session_full_cache[pid] = not any(
-                        row.get('shift_id') == shift['id']
-                        and row.get('code') in {'MAXIMUM_PARTICIPANTS', 'SCOPED_PARTICIPANT_LIMIT'}
-                        for row in existing) and len(shift['participants']) >= min(maximums)
-                else:
-                    session_full_cache[pid] = False
-            if not session_full_cache[pid]:
-                return None
-            return {'code': 'SESSION_FULL', 'kind': 'RULE', 'severity': 'error', 'rule_id': None,
-                    'rule_version': None, 'remediation_type': 'schedule',
-                    'message': s.FINDING_MESSAGES['SESSION_FULL'],
-                    'start': shift['start'], 'end': shift['end'], 'shift_id': shift['id'],
-                    'person_id': pid}
         lead_failures = leadership.nomination_failures(lead_data, lead_duty, candidate, boundaries=lead_boundaries)
         candidate_participants = [{**p, 'supervisor_person_id': pid} if holds and p['id'] in holds['trainee_ids'] else p for p in kept] + [candidate]
         info = {'person_id': pid, 'display_name': person['display_name'], 'rota_hours': round(hours, 1), 'week_hours': round(week, 1),
@@ -1880,37 +1854,23 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                 'can_lead': not lead_failures}
         if finding is not None:
             info['resolves'] = None
-        failures = None if exclusion is not None else (qualification_failures(index['fast'], pid, shift, definition, start, end)
-                                                       if qualification is None else qualification)
-        exclusion_reasons = []
-        if exclusion is not None:
-            from packages.domain.validation import remediation_type_for
-            code = exclusion['code']
-            eligibility = {'PERSON_INACTIVE', 'MEMBERSHIP_MISSING', 'RANK_NOT_ALLOWED', 'ELIGIBILITY_MISSING', 'PROGRAMME_MISSING'}
-            message = ((QUALIFICATION_TEXT.get(code) or 'Not eligible for this duty.') if code in eligibility
-                       else blocker_text(code))
-            exclusion_finding = {'code': code, 'kind': 'NOT ELIGIBLE' if code in eligibility else REASON_KIND.get(code, 'RULE'),
-                                 'severity': 'error', 'rule_id': exclusion.get('rule_id'),
-                                 'rule_version': exclusion.get('rule_revision'),
-                                 'remediation_type': remediation_type_for(code, detail=exclusion.get('detail')),
-                                 'message': message,
-                                 'start': exclusion.get('start', shift['start']), 'end': exclusion.get('end', shift['end'])}
-            if exclusion.get('detail') is not None:
-                exclusion_finding['detail'] = exclusion['detail']
-            if prohibits_override is None or prohibits_override(pid, exclusion_finding):
-                exclusion_reasons.append(exclusion_finding)
-        qualification_reasons = []
-        if failures:
-            from packages.domain.validation import remediation_type_for
-            failures = shown_qualification_failures(failures)
-            qualification_words = ' · '.join(
-                s.FINDING_MESSAGES.get(f.get('code'), 'Not eligible for this duty.')
-                for f in failures)
-            qualification_reasons = [{'code': f['code'], 'kind': 'NOT ELIGIBLE', 'severity': 'error', 'rule_id': None,
-                        'rule_version': None, 'remediation_type': remediation_type_for(f['code']),
-                        'start': shift['start'], 'end': shift['end'],
-                        'message': qualification_words}
-                       for f in failures]
+        if exclusion is not None and (prohibits_override is None or prohibits_override(pid, {
+                'severity': 'error', 'kind': REASON_KIND.get(exclusion['code'], 'RULE'), **exclusion})):
+            # Can't come into question, so there is no full trial. Where a rule or a full session can add a reason, only this
+            # session and their own duties are checked; elsewhere their records say it all.
+            if index['fast']['policies'] or any(r.get('maximum') is not None and len(kept) >= r['maximum']
+                                                for r in definition['requirements']):
+                before, after = (pairing_check(index, index['fast'], shift, seats, {pid}) for seats in (kept, candidate_participants))
+                found = _new_candidate_findings(before, after)
+            else:
+                codes = [f['code'] for f in qualification_failures(index['fast'], pid, shift, definition, start, end)]
+                codes += [code for code, *_ in attendance_blockers(index['fast'], shift, definition, pid, start, end) if code != 'NOT_ELIGIBLE']
+                codes += ['TIME_OVERLAP'] if any(a < end and start < b for _, _, a, b in mine) else []
+                found = [{'code': code, 'severity': 'error', 'rule_id': None, 'message': exclusion_text(code), 'person_id': pid,
+                          'start': shift['start'], 'end': shift['end']} for code in dict.fromkeys(codes)]
+            own = REASON_KIND.get(exclusion['code'], 'RULE')  # their own reason leads
+            return explained({**info, 'status': 'blocked', 'fills': False,
+                              'findings': sorted(map(reason, found), key=lambda f: f['kind'] != own)})
         seats = kept
         if led or trainees:
             seats, candidate, handed = handing_over(candidate)
@@ -2002,12 +1962,9 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         supervision = definition.get('supervision') or {}
         trainee = bool(supervision) and is_trainee(index['fast'], supervision,
                                                {'person_id': pid, 'participation': 'staff'}, start, end)
-        # Recheck session/global safety with coverage enabled; reduced candidate checks
-        # intentionally skip this expensive path but cannot certify lead/cover safety.
-        can_offer_override = (status == 'blocked' and prohibits_override is not None
-                              and not any(prohibits_override(pid, f) for f in new))
-        if ((collect_all_reasons and (exclusion_reasons or qualification_reasons))
-                or capacity_limits_present or trainee or can_offer_override
+        # Recheck session/global safety with coverage enabled: whoever can't take the duty also reads what stops everybody
+        # (a full session). The best mode names no reasons, so it skips this expensive path for them.
+        if (trainee or not best and strict_session_safety
                 or status != 'blocked' and (not best or status == 'ok' or cover)):
             covered_baseline = with_person_baseline(safety_baseline(), pid, mine)
             full = {'policies': index['fast']['policies'], '_active_policies': index['fast']['policies'],
@@ -2031,33 +1988,6 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
             if resolution_keys is not None:
                 # Compare every line/bucket over the session: a deficit moving to another subinterval still remains.
                 info['resolves'] = _resolves_target(covered, resolution_keys)
-        existing_codes = {f.get('code') for f in new}
-        new.extend(f for f in exclusion_reasons if f.get('code') not in existing_codes)
-        existing_codes.update(f.get('code') for f in exclusion_reasons)
-        if qualification_reasons:
-            # The validator's aggregate NOT_ELIGIBLE row is replaced by its
-            # individual qualification records below.
-            qualification_codes = {f['code'] for f in failures or ()}
-            new = [f for f in new if f.get('code') not in qualification_codes
-                   and f.get('code') != 'NOT_ELIGIBLE']
-            existing_codes.difference_update(qualification_codes, {'NOT_ELIGIBLE'})
-        new.extend(f for f in qualification_reasons if f.get('code') not in existing_codes)
-        status = candidate_status(new)
-        if qualification_reasons:
-            # Covered evaluation can reintroduce a direct qualification observation.
-            # Keep only the canonical combined rows for this candidate.
-            qualification_codes = {f['code'] for f in failures or ()}
-            qualification_words = ' · '.join(
-                s.FINDING_MESSAGES.get(f.get('code'), 'Not eligible for this duty.')
-                for f in failures or ())
-            new = [f for f in new if f.get('code') not in qualification_codes
-                   and f.get('code') != 'NOT_ELIGIBLE']
-            new.extend({**f, 'message': qualification_words} for f in qualification_reasons)
-            status = candidate_status(new)
-        if status == 'blocked' and not any(f.get('code') in {
-                'SESSION_FULL', 'MAXIMUM_PARTICIPANTS', 'SCOPED_PARTICIPANT_LIMIT'} for f in new):
-            if full := session_full_finding():
-                new.append(full)
         return explained({**info, 'status': status, 'fills': fills,
                           'findings': [reason(f) for f in new]}, trial.get('quota_report'))
 
@@ -2101,7 +2031,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         from packages.domain.validation import trainee_intervals
         for pid in named:
             mine, week, hours = load(pid)
-            known[pid] = mine, week, hours, cheap_exclusion(pid, mine, qualification=None)
+            known[pid] = mine, week, hours, cheap_exclusion(pid, mine)
         planned = {pid for pid in named if definition.get('supervision')
                    and trainee_intervals(index['fast'], shift, {**slot, 'person_id': pid})}
         queue = sorted(named, key=lambda pid: (known[pid][3] is not None, pid in planned,
@@ -2113,7 +2043,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
             mine, week, hours, exclusion = known[pid]
         else:
             mine, week, hours = load(pid)
-            exclusion = cheap_exclusion(pid, mine, qualification=None)
+            exclusion = cheap_exclusion(pid, mine)
         # Keep an explicit supervision plan visible even when the trainee has
         # an independent live absence/restriction; the final trial still blocks
         # the placement on that factual finding.

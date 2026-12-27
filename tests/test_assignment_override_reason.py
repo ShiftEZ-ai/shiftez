@@ -162,7 +162,7 @@ def test_new_absent_assignment_requires_reason_and_keeps_blocking_findings(h, ki
         assert any(f['code'] == code and f['severity'] == 'error' and f['person_id'] == h.seed['people'][0]
                    for f in refused['error']['details']['findings'])
     if update and code == 'UNAVAILABLE':  # the fill panel has the reason field: say what blocks and ask for it there
-        assert refused['error']['message'] == ('Known unavailability overlaps this duty. '
+        assert refused['error']['message'] == ('Recorded leave or unavailability at this time. '
                                                'Enter a reason to assign them anyway; the conflict stays recorded as an audited warning')
     assert h.detail(workspace) == before and changes(h, workspace) == history
     whitespace = h.command('coordinator', command, {**value, 'override_reason': '   '},
@@ -279,7 +279,7 @@ def test_overlapping_admissible_record_never_admits_a_blocking_one(h, update):
                         payload(h, workspace, shift, override_reason=REASON),
                         revision=workspace['revision'], status=422)['error']
     assert refused['code'] == 'EDIT_INVALID', refused
-    assert refused['message'] == ('Known unavailability overlaps this duty. '
+    assert refused['message'] == ('Recorded leave or unavailability at this time. '
                                   'This edit introduces a conflict that a manual reason cannot override')
     assert h.detail(workspace)['shifts'] == before['shifts']
 

@@ -1,5 +1,6 @@
 """Fill options: every person checked for one open place, with only the problems adding them would create."""
 import copy
+import uuid
 import pytest
 from packages.domain.validation import evaluate, finding_observations
 from apps.api.services import staffing
@@ -304,7 +305,7 @@ def test_twenty_blocking_reasons_beside_a_refusal_are_all_sent(h):
     row = next(row for row in options(h, w, target)['candidates'] if row['person_id'] == candidate)
     blocking = [f for f in row['findings'] if f['severity'] == 'error']
     assert row['override_allowed'] is False
-    assert {f['code'] for f in blocking} == {'QUOTA_ABOVE_MAXIMUM'}
+    assert {f['code'] for f in blocking} == {'QUOTA_ABOVE_MAXIMUM', 'MAXIMUM_PARTICIPANTS'}  # the session is full too (#4705)
     assert len(blocking) > 20 and row['findings'][:len(blocking)] == blocking
     source = h.snapshot(w)
     [why] = staffing.why(source, source['department'].get('generation_defaults'), s.WhyInput(
@@ -1049,51 +1050,44 @@ def test_late_zero_duty_cap_appears_once_in_fill_options(h):
     assert (row['status'], finding['code'], finding['severity']) == ('blocked', 'MAX_DUTIES', 'error')
 
 
-def test_fill_options_keeps_independent_qualification_failures(h, monkeypatch):
-    from packages.domain import validation
+def test_picker_and_refused_save_give_every_reason_once_in_the_same_words(h):
+    """Another rank, no programme, leave, too little rest, too many hours and a full session, all at once."""
+    from apps.api.services.planning import refusal_details
 
-    session = _empty_shift(h)
-    source = h.snapshot(session['workspace'])
-    shift = source['shifts'][0]
-    candidate = h.seed['people'][0]
-    monkeypatch.setattr(validation, 'qualification_failures', lambda *args, **kwargs: [
-        {'code': 'CAPABILITY_GAP', 'person_id': candidate},
-        {'code': 'APPROVAL_MISSING', 'person_id': candidate},
-    ])
+    incumbent, person = h.seed['people'][:2]
+    rest = h.policy({'kind': 'min_rest', 'hours': 12})
+    hours = h.policy({'kind': 'max_hours', 'hours': 8, 'window': 'week', 'include_overtime': True})
+    w = fast_shift(h, fast_workspace(h), '2026-10-06T00:00:00+03:00', '2026-10-06T06:00:00+03:00', people=[person])['workspace']
+    added = fast_shift(h, w, '2026-10-06T08:00:00+03:00', '2026-10-06T16:00:00+03:00', people=[incumbent])
+    source = h.snapshot(added['workspace'])
+    shift = next(row for row in source['shifts'] if row['id'] == added['shift_id'])
+    definition = shift['type_snapshot']['definition']
+    definition.update(allowed_category_ids=[str(uuid.uuid4())], required_programme_ids=[str(uuid.uuid4())])
+    definition['requirements'] = [{'minimum': 1, 'maximum': 1, 'capabilities': []}]
+    source['types'][shift['assignment_type_id']]['definition'] = definition
+    source['availability'].append({'id': str(uuid.uuid4()), 'person_id': person, 'kind': 'approved_leave',
+                                   'start': '2026-10-06T07:00:00+03:00', 'end': '2026-10-06T18:00:00+03:00'})
 
-    [row], _ = staffing.check_people(source, shift, None, {candidate})
+    def reasons(findings):
+        return sorted((f['code'], f['message']) for f in findings if f['severity'] == 'error')
 
-    assert [finding['code'] for finding in row['findings']] == ['CAPABILITY_GAP', 'APPROVAL_MISSING']
+    def refused(before, after):
+        return reasons(refusal_details(staffing._new_candidate_findings(evaluate(before), evaluate(after)))['findings'])
 
-    monkeypatch.setattr(validation, 'qualification_failures', lambda *args, **kwargs: [
-        {'code': 'MEMBERSHIP_MISSING', 'person_id': candidate},
-        {'code': 'RANK_NOT_ALLOWED', 'person_id': candidate},
-        {'code': 'ELIGIBILITY_MISSING', 'person_id': candidate},
-        {'code': 'PROGRAMME_MISSING', 'person_id': candidate},
-        {'code': 'CAPABILITY_GAP', 'person_id': candidate},
-    ])
-    [row], _ = staffing.check_people(source, shift, None, {candidate})
-    assert [finding['code'] for finding in row['findings']] == [
-        'MEMBERSHIP_MISSING', 'RANK_NOT_ALLOWED', 'ELIGIBILITY_MISSING',
-        'PROGRAMME_MISSING', 'CAPABILITY_GAP',
-    ]
-
-
-def test_full_session_reason_is_only_for_additions(h):
-    incumbent, candidate = h.seed['people'][:2]
-    w = fast_shift(h, fast_workspace(h), people=[incumbent])['workspace']
-    h.policy({'kind': 'maximum_participants', 'maximum': 1})
-    shift = h.detail(w)['shifts'][0]
-
-    added = next(row for row in options(h, w, shift['id'])['candidates'] if row['person_id'] == candidate)
-    assert added['status'] == 'blocked'
-    assert any(finding['code'] == 'SCOPED_PARTICIPANT_LIMIT' for finding in added['findings'])
-    assert not any(finding['code'] == 'SESSION_FULL' for finding in added['findings'])
-
-    replaced = next(row for row in options(
-        h, w, shift['id'], replace_assignment_id=shift['participants'][0]['id'])['candidates']
-                    if row['person_id'] == candidate)
-    assert not any(finding['code'] == 'SESSION_FULL' for finding in replaced['findings'])
+    [row], slot = staffing.check_people(source, shift, None, {person})
+    trial = copy.deepcopy(source)
+    next(s for s in trial['shifts'] if s['id'] == shift['id'])['participants'].append(
+        {**slot, 'id': 'trial', 'shift_id': shift['id'], 'person_id': person})
+    assert row['status'] == 'blocked' and not row['fills']
+    assert reasons(row['findings']) == refused(source, trial)
+    assert {code: message for code, message in reasons(row['findings'])} == {
+        'RANK_NOT_ALLOWED': s.FINDING_MESSAGES['RANK_NOT_ALLOWED'], 'PROGRAMME_MISSING': s.FINDING_MESSAGES['PROGRAMME_MISSING'],
+        'UNAVAILABLE': 'Recorded leave or unavailability at this time.', 'MIN_REST': rest['name'], 'MAX_HOURS': hours['name'],
+        'MAXIMUM_PARTICIPANTS': s.FINDING_MESSAGES['MAXIMUM_PARTICIPANTS']}
+    assert len(reasons(row['findings'])) == 6
+    # Whoever takes the seat of the person there does not find the session full.
+    [row], _ = staffing.check_people(source, shift, shift['participants'][0], {person})
+    assert 'MAXIMUM_PARTICIPANTS' not in {f['code'] for f in row['findings']}
 
 
 def test_late_weekly_hours_cap_blocks_fill_and_save_and_checks_retained_duty(h):

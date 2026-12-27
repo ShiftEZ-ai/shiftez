@@ -111,7 +111,7 @@ const early={...events[0],id:'d0',label:'Duty 0',end:'2026-10-08T13:00:00+00:00'
 now='2026-10-08T14:00:00+00:00';events=[early];
 assert.equal(await said(),(mine?'Your':'Staff 01(test)’s')+' duty on these dates is already over: no cover is needed.');
 events=[early,events[0]&&{...early,id:'d1',label:'Duty A',start:'2026-10-08T13:30:00+00:00',end}];
-    assert.match(await said(),one);
+assert.match(await said(),one);
 """)
 
 

@@ -5294,7 +5294,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   lastScheduleLayer=layer;
   // Staff have no catalogues: names come with the window (only what it shows).
   const sctx=():Context=>({...ctx(),catalogues:{...catalogues,people:merged(rows('people'),layer?.people) as PersonRow[],locations:merged(rows('locations'),layer?.locations),services:merged(rows('services'),layer?.services)}});
-  // Live coverage of the published days (open places from leave recorded since): planners, and staff for their own duties.
+  // Coverage of the published days: planners read it as it stands now, staff read that of their own duties as published.
   // SW-15: only roles the server lets read it (publications.read_team, else a staff member's own duties), never a 403.
   const readsLive=!draftData&&!staffBrowsing&&(permits(CAPABILITY.PUBLICATIONS_READ_TEAM)||!team&&permits(CAPABILITY.STAFF))&&!!layer&&!source;
   // Paper is kept: it waits for today's cover, and says so where it has only the check from publication.

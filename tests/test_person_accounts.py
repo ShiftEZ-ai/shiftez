@@ -539,7 +539,10 @@ def test_end_other_sessions_keeps_current_and_other_identities_for_every_role(li
         fresh_id = db.scalar(select(m.Session.id).where(m.Session.token_hash == auth.digest(fresh["token"])))
     replay = linked.command(role, "account.end_other_sessions", {"reason": "End my other devices"}, identity_id, key=key)
     assert replay == result
-    assert linked.get(role, f"/api/commands/{key}")["result"] == result
+    if role == s.BILLING_ROLE:
+        linked.get(role, f"/api/commands/{key}", status=403)
+    else:
+        assert linked.get(role, f"/api/commands/{key}")["result"] == result
     with transaction(linked.app.state.engine) as db:
         assert not db.get(m.Session, fresh_id).revoked
         assert db.scalar(select(func.count()).select_from(m.AuditEvent).where(

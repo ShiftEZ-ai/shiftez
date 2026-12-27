@@ -1577,8 +1577,9 @@ def test_every_permitted_surface_loads_without_javascript_errors(browser,live_se
             surfaces.append('today')
         context,page=sign_in(browser,live_server,role)
         page.on("pageerror",lambda error:scripts.append(str(error)))
-        navigate(page,"home")
-        expect(page.get_by_role("heading",name="Needs you",exact=True)).to_be_visible()
+        if role!="billing":  # its first page is Plan & billing: it has no Home
+            navigate(page,"home")
+            expect(page.get_by_role("heading",name="Needs you",exact=True)).to_be_visible()
         for surface in surfaces:
             navigate(page,surface)
             reads_settled(page)

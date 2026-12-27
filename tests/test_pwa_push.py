@@ -193,10 +193,12 @@ def test_api_role_permissions_use_authoritative_catalogue(h, role):
     if login != role:
         with transaction(h.app.state.engine, write=True) as db:
             db.execute(update(m.RoleBinding).where(m.RoleBinding.identity_id == h.seed['identities'][login]).values(role=role))
-    # Every role reads the server-wide push switch: it explains silent desktop alerts and holds nothing personal.
-    assert h.get(login, '/api/me/push')['system_enabled'] is False
-    h.get(login, '/api/me/notification-preferences')
-    h.command(login, 'notification.preferences.update', {'department_id': h.seed['department_id'], 'reason': 'Choose own channels'}, revision=1)
+    # Every department role reads the server-wide push switch: it explains silent desktop alerts and holds nothing personal.
+    own = 403 if role == s.BILLING_ROLE else 200
+    push = h.get(login, '/api/me/push', status=own)
+    assert own == 403 or push['system_enabled'] is False
+    h.get(login, '/api/me/notification-preferences', status=own)
+    h.command(login, 'notification.preferences.update', {'department_id': h.seed['department_id'], 'reason': 'Choose own channels'}, revision=1, status=own)
     h.get(login, '/api/admin/notifications/policy', status=200 if role == 'admin' else 403)
     system = h.get(login, '/api/operator/pwa', status=200 if role == 'operator' else 403)
     changed = h.command(login, 'pwa.system.update', {'calendar_feeds_enabled': False, 'reason': 'Pause calendar feeds'},

@@ -981,7 +981,8 @@ const paths:Record<string,{title:string;/** Help that changes what someone does 
   insights:{title:'Insights',holds:()=>[[CAPABILITY.FAIRNESS_READ_TEAM],[CAPABILITY.PUBLICATIONS_READ_TEAM],[CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.AUDITOR]],phone:parts=>!may('fairness.read_team')&&tabsFor('insights').some(t=>t.phone&&(!parts[0]||t.key===parts[0])),roles:[CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.ADMIN,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD],live:['publication','workspace','people','rules','settings','availability','requests','access']},
   rules:{title:'Rules',holds:()=>[[CAPABILITY.RULES_READ]],roles:[CAPABILITY.RULES_PAGE],live:['rules','catalogue','people','workspace']},
   // Admins and coordinators, plus whoever holds a section's own permission (an operator's GitHub/AI provider): AO-001.
-  configuration:{title:'Configuration',holds:()=>[[CAPABILITY.ADMIN,CAPABILITY.COORDINATOR],...(SECTION_PERMISSION[routeParts[0]]?[[SECTION_PERMISSION[routeParts[0]]]]:[])],roles:[CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,...Object.values(SECTION_PERMISSION)],live:['catalogue','settings','people','rules','access']},
+  // On a phone only for an account whose one page this is: it never lands on the desktop notice.
+  configuration:{title:'Configuration',holds:()=>[[CAPABILITY.ADMIN,CAPABILITY.COORDINATOR],...(SECTION_PERMISSION[routeParts[0]]?[[SECTION_PERMISSION[routeParts[0]]]]:[])],roles:[CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,...Object.values(SECTION_PERMISSION)],phone:()=>billingOnly(),live:['catalogue','settings','people','rules','access']},
   // Review routes (deciding proposals) on a phone; People & roles and Role history stay on the desktop (PAGE_TABS `phone`).
   access:{title:'Access & approvals',holds:()=>[[CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.AUDITOR],[CAPABILITY.PROGRAMME_LEAD]],phone:parts=>tabsFor('access').some(t=>t.phone&&(!parts[0]||t.key===parts[0])),roles:[CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR,CAPABILITY.ACCESS_SYSTEM_ROLES,CAPABILITY.ACCESS_INSTALLATION_ADMIN],live:['access','people','rules','requests']},
   system:{title:'System',holds:()=>[[CAPABILITY.CATALOGUE_READ],[CAPABILITY.AUDIT_READ],[CAPABILITY.FEEDBACK_READ_ALL]],roles:[CAPABILITY.CATALOGUE_READ,CAPABILITY.SYSTEM_OPERATIONS,CAPABILITY.AUDIT_READ,CAPABILITY.FEEDBACK_READ_ALL],
@@ -998,6 +999,8 @@ const paths:Record<string,{title:string;/** Help that changes what someone does 
 const permits=(...keys:string[])=>Boolean(me&&keys.some(key=>hasAccess(me!.roles,key)));
 const billingAccount=(account:Me|null|undefined)=>!!account&&account.roles.length===1&&account.roles[0]==='billing';
 const billingOnly=()=>billingAccount(me);
+/** Where the logo, Go to Home and an address naming no page lead: an account for plans and billing alone has no Home. */
+const homeTarget=(account=me)=>billingAccount(account)?'configuration/billing':'home';
 const canBrowsePublishedDuties=()=>!!me?.person_id&&permits(CAPABILITY.STAFF)&&!may('schedule.read_team')&&!sourcePublication;
 const scheduleHasExplicitTarget=()=>!!sourcePublication||!!routeShift||routeShifts.length>0||!!routeQuery.get('replace')
   ||(!!onePerson()&&onePerson()!==me?.person_id)
@@ -1275,7 +1278,7 @@ const navGroups:[string,string[]][]=[['Work',['home','schedule','requests']],['T
 const tabsFor=(id:string)=>(PAGE_TABS[id]||[]).filter(t=>permits(...t.roles));
 /** The tabs this visit offers: on a phone (phone scope) only the page's phone tabs, so no tab leads into the desktop notice. */
 const shownTabs=(id:string)=>{const all=tabsFor(id),phone=phoneLite(id)?all.filter(t=>t.phone):[];return phone.length?phone:all;};
-const allowed=(id:string)=>!!paths[id]&&(PAGE_TABS[id]?tabsFor(id).length>0:!paths[id].roles.length||permits(...paths[id].roles)||id==='programmes'&&!!me?.trainee);
+const allowed=(id:string)=>!!paths[id]&&(!billingOnly()||id==='configuration')&&(PAGE_TABS[id]?tabsFor(id).length>0:!paths[id].roles.length||permits(...paths[id].roles)||id==='programmes'&&!!me?.trainee);
 /** In the sidebar: staff-only accounts keep four pages (Insights stays one link away on Home); a coordinator sees
  * Configuration only while the setup guide still has steps (it is the guide's home). */
 const inNav=(id:string)=>allowed(id)&&phoneNav(id)&&!(id==='insights'&&me!.roles.every(r=>hasAccess([r],CAPABILITY.STAFF)));
@@ -1322,14 +1325,14 @@ function accountMenu(anchor:HTMLElement){
         permits(CAPABILITY.COORDINATOR)&&animationSettings(me!.department as Row).mode!=='off'?(()=>{const b=menuItem('Animate auto-schedule','sparkle',()=>{setMotionStill(!motionStill());b.setAttribute('aria-checked',String(!motionStill()));},{role:'menuitemcheckbox','aria-checked':String(!motionStill())});
           b.append(el('span',{class:'switch-mark','aria-hidden':'true'}));return b;})():null,
         // Alerts, devices and lock-screen detail (P4); Install app only while this browser can install it (P1, D31).
-        menuItem('Notifications','bell',()=>{close();notificationsPanel(me!.department.id);}),
+        allowed('inbox')?menuItem('Notifications','bell',()=>{close();notificationsPanel(me!.department.id);}):null,
         installWay()?menuItem('Install app','download',()=>{close();void install();}):null,
         // A phone has no keyboard shortcuts to show.
         phoneQuery.matches?null:menuItem('Keyboard shortcuts','keyboard',()=>{close();shortcutsDialog();},{},'?'),
         // Feedback: captured before the menu's own page state changes (the menu closes first).
-        menuItem('Send feedback','message',()=>{close();openFeedback();},{},phoneQuery.matches?'':FEEDBACK_KEY),
-        menuItem('My feedback','inbox',()=>{close();navigate('feedback');}),
-        menuItem('What’s new','sparkle',()=>{close();navigate('releases');}),
+        ...(allowed('feedback')?[menuItem('Send feedback','message',()=>{close();openFeedback();},{},phoneQuery.matches?'':FEEDBACK_KEY),
+          menuItem('My feedback','inbox',()=>{close();navigate('feedback');})]:[]),
+        allowed('releases')?menuItem('What’s new','sparkle',()=>{close();navigate('releases');}):null,
         menuItem(`About ${brand().app_name}`,'help',()=>{close();aboutDialog();}),
         me!.account?menuItem('Change password','lock',()=>{close();changePasswordDialog(me!.account!.username);}):null,
         el('hr',{class:'menu-sep'}),
@@ -1401,7 +1404,7 @@ window.addEventListener('pageshow',e=>{if(!e.persisted)return;if(!me){location.r
   void askRestored(who,toSignIn);});
 function shortcutsDialog(){
   showDialog('Keyboard shortcuts','',body=>body.append(table(['Shortcut','Action'],[
-    [el('kbd',{},'Ctrl K'),'Search pages and actions'],[el('kbd',{},FEEDBACK_KEY),'Send feedback about this page'],[el('kbd',{},'?'),'Show this list'],[el('kbd',{},'Esc'),'Close a menu, panel or dialog'],
+    [el('kbd',{},'Ctrl K'),'Search pages and actions'],...(allowed('feedback')?[[el('kbd',{},FEEDBACK_KEY),'Send feedback about this page']]:[]),[el('kbd',{},'?'),'Show this list'],[el('kbd',{},'Esc'),'Close a menu, panel or dialog'],
     [el('kbd',{},'Ctrl Z'),'Undo the last change'],[el('kbd',{},MESSAGES_KEY),'Go to the newest message and its Undo (Esc goes back)'],[el('kbd',{},'Ctrl Shift Z'),'Redo what you just undid (also Ctrl Y)'],
     // Schedule keys, named as its views are.
     ...(allowed('schedule')?SCHED_VIEWS.map(v=>[el('kbd',{},v.letter),`Schedule: ${v.label} view`]):[]),
@@ -1524,9 +1527,9 @@ function commandItems(rotas:Row[]=[],people:Row[]=holdsLists(catalogues)?rows('p
   items.push({group:'Actions',label:isDark()?'Switch to light mode':'Switch to dark mode',icon:isDark()?'sun':'moon',keywords:'theme appearance dark light',run:()=>{setTheme(isDark()?'light':'dark');}});
   if(!phoneQuery.matches)items.push({group:'Actions',label:'Keyboard shortcuts',icon:'keyboard',run:shortcutsDialog});  // a phone has none
   // Ctrl K closes before this runs, so the picture shows the page, not the menu.
-  items.push({group:'Actions',label:'Send feedback',hint:phoneQuery.matches?'':FEEDBACK_KEY,icon:'message',keywords:'report problem bug suggestion idea question confusing help',run:()=>openFeedback()});
-  items.push({group:'Pages',label:'My feedback',hint:'Account',icon:'inbox',keywords:'feedback reports sent',run:()=>navigate('feedback')});
-  items.push({group:'Pages',label:'What’s new',hint:'Account',icon:'sparkle',keywords:'releases release notes changelog version features rollout',run:()=>navigate('releases')});
+  if(allowed('feedback'))items.push({group:'Actions',label:'Send feedback',hint:phoneQuery.matches?'':FEEDBACK_KEY,icon:'message',keywords:'report problem bug suggestion idea question confusing help',run:()=>openFeedback()});
+  if(allowed('feedback'))items.push({group:'Pages',label:'My feedback',hint:'Account',icon:'inbox',keywords:'feedback reports sent',run:()=>navigate('feedback')});
+  if(allowed('releases'))items.push({group:'Pages',label:'What’s new',hint:'Account',icon:'sparkle',keywords:'releases release notes changelog version features rollout',run:()=>navigate('releases')});
   items.push({group:'Actions',label:'Sign out',icon:'logout',run:()=>void signOut()});
   // Names are not identifiers: duplicates and shortened labels still open the exact permitted record.
   for(const p of inPalette('people')?people:[])items.push({group:'People',label:fullNameOf(p),hint:[holdsLists(catalogues)?shortCode(p):'',p.display_title||p.title||'',sectionLabel(p)].filter(Boolean).join(' · '),icon:'people',keywords:[holdsLists(catalogues)?shortCode(p):'',p.display_name||'',...(p.aliases||[]),p.title||'',p.directory_section||'',...((p.tags||[]) as string[])].join(' '),run:()=>navigate(routeHash('people',[],new URLSearchParams({open:p.id})))});
@@ -1682,7 +1685,7 @@ window.addEventListener('server-health',e=>{const now=(e as CustomEvent).detail;
   // An outage is declared only when the pulse fails too (LABEL-FE: one endpoint refusing is not the server down), and
   // after it only what failed is read again (a page that did not load or could not refresh), never in a loop.
   if(now==='ok'&&wasDown&&me){wasDown=pulseDown=false;if(showConnection(true)&&(refreshFailed||pageFailed)&&againBack())void readingAgain(refresh(true));return;}
-  if(now==='down'&&!wasDown&&!probing&&me){probing=true;background('/api/pulse').then(()=>{},e=>{wasDown=true;
+  if(now==='down'&&!wasDown&&!probing&&me){probing=true;background(billingOnly()?'/api/me':'/api/pulse').then(()=>{},e=>{wasDown=true;
     // Confirmed down: rows on screen say at once that they could not be refreshed (not only the footer), and are read again when it is back.
     if(!sessionChanged(e)){refreshFailed=true;showConnection(false,e);}}).finally(()=>{probing=false;});}
   paintConnection();});
@@ -1992,7 +1995,7 @@ function shell(){
   const sidebar=el('aside',{class:'sidebar','aria-label':'Navigation'},
     // The logo is the way home (a "+" read as a create button).
     // On a phone the drawer's head is the department and a close button (no pin: N-08).
-    el('div',{class:'brand'},el('a',{href:'#home',class:'brand-home','aria-label':'Home · '+brand().app_name,'data-brand-home':''},brandEmblem(),el('div',{class:'brand-text','aria-hidden':'true'},el('strong',{'data-brand-name':''},brand().app_name),el('small',{},me.department.name))),pin,
+    el('div',{class:'brand'},el('a',{href:'#'+homeTarget(),class:'brand-home','aria-label':'Home · '+brand().app_name,'data-brand-home':''},brandEmblem(),el('div',{class:'brand-text','aria-hidden':'true'},el('strong',{'data-brand-name':''},brand().app_name),el('small',{},me.department.name))),pin,
       iconButton('Close menu','close',()=>drawer(false,true),{class:'bare drawer-close'})),
     searchTrigger,nav,el('div',{class:'sidebar-bottom'},account));
   // Arm from pointer movement: replacing the shell under a stationary pointer fires mouseenter again after navigation.
@@ -2022,13 +2025,13 @@ function shell(){
   const mobileAccount=el('button',{type:'button',class:'account-button mobile-account','aria-haspopup':'dialog','aria-expanded':'false','aria-label':accountName},avatar(me.display_name));
   mobileAccount.addEventListener('click',()=>accountMenu(mobileAccount));
   const actions=fitted(el('div',{class:'page-actions'}));
-  const top=el('header',{class:'topbar'},menu,pageTitle(),actions,el('div',{class:'actions'},bell,mobileAccount));
+  const top=el('header',{class:'topbar'},menu,pageTitle(),actions,el('div',{class:'actions'},allowed('inbox')?bell:null,mobileAccount));
   const content=el('main',{id:'main',class:'page',tabindex:-1});top.append(topProgress());
   // Production vs test must be unmistakable: shared deploymentBadge uses warning emphasis for test and neutral for production.
   // An explicit landmark (live check): the status footer is "Status" (contentinfo) on every page, the Fix list page too,
   // whatever it ends up nested in.
   const footer=el('footer',{class:'app-footer',role:'contentinfo','aria-label':'Status'},updatingState(),el('div',{class:'page-status'}),
-    el('div',{class:'service-status'},feedbackButton(),saveState(),el('span',{id:'connection',role:'status'}),
+    el('div',{class:'service-status'},allowed('feedback')?feedbackButton():null,saveState(),el('span',{id:'connection',role:'status'}),
       deploymentBadge(me.deployment,`Release ${me.version}`)));
   const shellRoot=el('div',{class:'shell','data-nav':pinned?'pinned':'rail'},sidebar,scrim,el('div',{class:'workspace-shell'},top,content,footer));
   const refocus=keepDock(shellRoot);root.replaceChildren(shellRoot);refocus();
@@ -2115,8 +2118,8 @@ async function loadNavBadges(force=false,saved?:string[],scopes?:Set<LiveScope>|
     // When Requests itself is open, its own list read supplies counts.to_decide via setRequestsBadge (no duplicate read).
     if(view!=='requests'&&reads('requests')&&(permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)||(!!account.person_id&&permits(CAPABILITY.STAFF))))jobs.push(background<RequestListPage>('/api/requests/all?status=waiting&limit=1').then(r=>{const n=r.counts.to_decide;if(n)next.requests={text:n>99?'99+':String(n),label:`${n} waiting for you`};}).catch(keep('requests')));
     // The live pulse already carries the unread count; before the first pulse (or after marking read) the server's total.
-    const unreadNow=seenUnread!==null?Promise.resolve(seenUnread):background<NotificationList>('/api/notifications?limit=1').then(r=>r.unread_total??0);
-    jobs.push(unreadNow.then(n=>{if(n)next.inbox=unreadCount(n);}).catch(keep('inbox')));
+    if(allowed('inbox')){const unreadNow=seenUnread!==null?Promise.resolve(seenUnread):background<NotificationList>('/api/notifications?limit=1').then(r=>r.unread_total??0);
+    jobs.push(unreadNow.then(n=>{if(n)next.inbox=unreadCount(n);}).catch(keep('inbox')));}
     await Promise.all(jobs);
     // Setup progress on Configuration (admins; coordinators while it is their setup guide), after the rota count is read.
     if(setup){
@@ -2213,7 +2216,8 @@ function setRoute(target:string){
   routeShift='';shiftLink=null;routeShifts=[];routeTime='';shortFocusScrolled=false;  // a new address: no earlier link's session carries over
   const r=parseRoute(target,{today:departmentToday(),planner:permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.AUDITOR),publication:publicationId}),known=r.page in paths;
   if(!known&&r.page)unknownLink=true;
-  view=known?r.page:'home';routeParts=known?r.parts:[];routeQuery=known?r.query:new URLSearchParams();
+  const [home,...section]=homeTarget().split('/');
+  view=known?r.page:home;routeParts=known?r.parts:section;routeQuery=known?r.query:new URLSearchParams();
   retireManualPress();  // a press made on another page never speaks here, even when no draw comes in between
   noteVisit();
 }
@@ -2617,7 +2621,9 @@ async function boot(card?:HTMLElement|null,shown?:HTMLElement|null){
       await (await consentPages.load()).agentConsentPage(root,consent,{deployment:me.deployment,onBack:leaveConsentToApp});return;
     }
     const address=location.hash;beginFirstReads();
-    const leave=leaveTypesRead(account);rememberAccount(me.identity_id,me.display_name,me.account?.username);applyDisplay();readRoute(billingAccount(account)?'configuration/billing':'home');catalogues={people:[]};
+    const leave=leaveTypesRead(account);rememberAccount(me.identity_id,me.display_name,me.account?.username);applyDisplay();
+    if(billingAccount(account)&&location.hash==='#home')writeAddress('/#'+homeTarget());  // where a sign-in elsewhere returns to
+    readRoute(homeTarget());catalogues={people:[]};
     if(stepOf()===null)writeAddress(undefined,{state:{step:0}});else if(scheduleLinked)scheduleLinked='kept';shownStep=stepOf()!;
     shell();framed=true;const main=document.querySelector('#main')!;if(card)fadeOut(card);
     letEarlierGo();
@@ -2648,16 +2654,17 @@ async function boot(card?:HTMLElement|null,shown?:HTMLElement|null){
     if(stale())return;connected=!connectionInterrupted;booting=false;if(!stream)listen();forgetPushStatus();
     const rotaList=ahead?.list;
     // Opened from an alert (/n/{id}): the page address becomes the app's own, then the alert's item opens.
-    const alert=/^\/n\//.test(location.pathname)?await alertNotification(new URL(location.href)):undefined;
+    const alert=/^\/n\//.test(location.pathname)?allowed('inbox')?await alertNotification(new URL(location.href)):null:undefined;
     if(alert!==undefined)writeAddress('/'+location.hash);
     // The page asks first, then the sidebar's counts: a browser has few connections to an HTTP/1.1 server.
-    const drawn=renderPage();void loadNavBadges(true,undefined,undefined,rotaList);await drawn;if(!stale())endFirstReads(me,address);if(alert!==undefined){if(alert)openNoteTarget(alert as Row);else navigate('inbox');}
+    const drawn=renderPage();void loadNavBadges(true,undefined,undefined,rotaList);await drawn;if(!stale())endFirstReads(me,address);if(alert!==undefined&&allowed('inbox')){if(alert)openNoteTarget(alert as Row);else navigate('inbox');}
     if(history.state?.signinEntriesCleared===true){
       writeAddress(undefined,{state:{step:stepOf()}});
       notify('You signed in to a different account or department, so the unsaved entries were cleared.','info');
     }
     if(justUpdated())notify('Updated to the latest version.','success');  // the silent reload of maintenance landed
-    void reconcile();warmPages();}
+    if(allowed('inbox'))void reconcile();
+    warmPages();}
   catch(e){if(stale())return;booting=false;if(sessionChanged(e))return;if(e instanceof ApiError&&[401,403].includes(e.status)){clearOfflineDuties();root.replaceChildren(bootScreen());await showLogin(SIGNED_OUT[e.code]||'');}else startFailed(e,framed);}
   finally{if(!stale()){letEarlierGo();endEarlyReads();}}  // a newer start has its own
 }
@@ -2838,7 +2845,7 @@ const lookCode=(id:string)=>{const look=lookOf(id);return look?[look]:[];};
 function warmPages(){
   const phone=phoneLite();
   warm([...Object.keys(pageCode).filter(id=>allowed(id)&&(!phone||fitsPhone(id))).flatMap(id=>[pageCode[id],...lookCode(id)]),
-    ...(onDesk()?[forms,bulkChanges]:[]),feedbackAhead],()=>latestRender);
+    ...(onDesk()?[forms,bulkChanges]:[]),...(allowed('feedback')?[feedbackAhead]:[])],()=>latestRender);
 }
 /** `denied`: a read of this refresh was refused before its draw (refreshOnce); told as one refused in the draw. */
 function renderPage(live=false,readsBefore?:number,denied?:unknown){retireManualPress();noteVisit();return latestRender=drawPage(live,readsBefore,denied);}
@@ -2952,10 +2959,10 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
   main.classList.toggle('page-wide',['schedule','people','configuration','insights','console'].includes(view));
   if(refusal){
     if(refusal.kind==='unavailable'){
-      main.append(empty('Not available',refusal.reason,button('Go to Home',()=>navigate('home'),'secondary'),'lock'));
+      main.append(empty('Not available',refusal.reason,button('Go to Home',()=>navigate(homeTarget()),'secondary'),'lock'));
       main.setAttribute('data-loaded-view','unavailable');
     }else{
-      main.append(empty('Restricted page','This page needs another role. Your account does not have access to this page.',button('Go to Home',()=>navigate('home'),'secondary'),'lock'));
+      main.append(empty('Restricted page','This page needs another role. Your account does not have access to this page.',button('Go to Home',()=>navigate(homeTarget()),'secondary'),'lock'));
       main.setAttribute('data-loaded-view','restricted');
     }
     drawnGuard(serial,true);waitToolbar();waitDrafts();orient();return;
@@ -14384,7 +14391,7 @@ window.addEventListener('hashchange',()=>{if(location.hash==='#main'||location.h
   // Going to another page (Back, a link) closes windows left open on the previous one, before its address is read:
   // a window that put the page back as it was (Print or export) does so now, never over the next page.
   closeDialogs();
-  if(at===null)writeAddress(undefined,{state:{step:++shownStep}});else shownStep=at;readRoute('home');void openPage();}});
+  if(at===null)writeAddress(undefined,{state:{step:++shownStep}});else shownStep=at;readRoute(homeTarget());void openPage();}});
 // A new frontend was deployed while this tab stayed open: offer a reload (never forced, forms stay intact).
 let seenBuild='';
 const checkWorkerUpdate=newest(async()=>updateWorker().then(()=>true,()=>false));
@@ -14921,8 +14928,23 @@ function liveNeeds(c:LiveChange){
  *  this person may not see is never listed, and its edits must not redraw the open rota each time. */
 const heardRotas=new Set<string>();
 const newRota=(id:string)=>!heardRotas.has(id)&&!rotaRows.some(r=>r.id===id);
+/** An account for plans and billing alone reads no live updates: its own account, once a minute, says whether it may still
+ *  sign in and with which roles, and sooner after a lost connection, that the server is back. */
+let accountCheckedAt=Date.now();
+async function checkAccount(){
+  const lost=connectionInterrupted||wasDown||!connected;reconnectQueued=false;
+  if(!me||polling||!lost&&Date.now()-accountCheckedAt<60_000)return;
+  polling=true;accountCheckedAt=Date.now();const session=sessionKey(),drop=drops;
+  try{const account=await freshBackground<Me>('/api/me');
+    if(session!==sessionKey()||drop!==drops)return;
+    if(navigator.onLine)connectionInterrupted=false;
+    wasDown=pulseDown=false;const back=showConnection(true);
+    if(JSON.stringify(account.roles)!==JSON.stringify(me.roles)||back&&(refreshFailed||pageFailed)&&againBack())void readingAgain(refresh(true));
+  }catch(e){if(!sessionChanged(e)&&session===sessionKey()&&drop===drops){pulseDown=true;showConnection(false,e);}}
+  finally{polling=false;if(reconnectQueued)void onPulse();}
+}
 async function onPulse(given?:Row){
-  if(billingOnly())return;
+  if(billingOnly())return checkAccount();
   // One at a time: a pulse or read asked for meanwhile is kept and applied once this one finishes (finally), never
   // dropped. A kept pulse waits there already (deferredPulse: the 10 s check replays it).
   if(me&&polling){if(!given)pulseOwed=true;else if(given!==deferredPulse)burst=mergePulse(burst,given);return;}
@@ -15102,12 +15124,12 @@ build=>{noticeServerBuild(build);if(document.querySelector('.boot-failed'))updat
 // One-time invitation and password-reset links open their own page, without signing in.
 // Match any non-empty token segment so short or malformed links reach "This link cannot be used" instead of sign-in.
 const accountLink=/^\/(?:invite|reset)\/(.+)$/.exec(location.pathname);
-const leaveConsentToApp=()=>{clearAuthorizeRequest();writeAddress('/#home');void boot();};
+const leaveConsentToApp=()=>{clearAuthorizeRequest();writeAddress('/#'+homeTarget());void boot();};
 const preauth=capturePreauthFromLocation(location.href);
 if(preauth.captured&&preauth.nextUrl)writeAddress(preauth.nextUrl);
 const initialConsent=parseConsentHash(location.hash);
 // Send feedback from anywhere: the reporter on error messages, Ctrl Shift F, and what a report calls a page.
-installFeedback({me:()=>covered()?null:me,navigate,zone:()=>me?zone():'UTC',pageLabel:route=>{const r=parseRoute(route.replace(/^#?\/?/,'#'));const tab=PAGE_TABS[r.page]?.find(t=>t.key===r.parts[0]);
+installFeedback({me:()=>covered()||!allowed('feedback')?null:me,navigate,zone:()=>me?zone():'UTC',pageLabel:route=>{const r=parseRoute(route.replace(/^#?\/?/,'#'));const tab=PAGE_TABS[r.page]?.find(t=>t.key===r.parts[0]);
   return paths[r.page]?[paths[r.page].title,tab?.label].filter(Boolean).join(' › '):r.page||'Home';}});
 const linkPageFailed=(e:unknown)=>bootFailure(e,()=>location.reload());
 /** Starts the app at this address (start.ts, which draws the sign-in itself for a visitor who is signed out). `failed`: why

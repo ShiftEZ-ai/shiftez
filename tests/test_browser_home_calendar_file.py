@@ -27,7 +27,7 @@ def test_phone_home_calendar_file_per_role(browser, live_server, h, tmp_path):
     identity(h, 'home_file_unlinked', ['staff'])
     seen = {}
     for label, username in readers.items():
-        context, page = sign_in(browser, live_server, username, PHONE, route='home')
+        context, page = sign_in(browser, live_server, username, PHONE, route='configuration' if label == 'billing' else 'home')
         try:
             trigger = page.get_by_role('button', name='Download my calendar file')
             if label not in SHOWN:

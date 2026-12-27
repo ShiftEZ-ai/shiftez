@@ -25,6 +25,7 @@ from .services.common import scoped, expected, PROGRAMME_CATALOGUES, is_departme
 
 log = logging.getLogger(__name__)
 
+ACCOUNT_ROLES = list(s.ROLE_NAMES)  # every account ends its own sessions
 DEPARTMENT_ROLES = list(s.DEPARTMENT_MEMBER_ROLES)
 NON_SERIALIZED_COMMANDS = frozenset({"department_content.seen"})
 COMMAND_PERMISSIONS = {
@@ -134,8 +135,8 @@ def command_roles(command):
         if action in {'decline', 'restore_proposal'}:
             return ['approver', 'coordinator', 'admin']
         return ['approver']
-    if kind == "account.end_other_sessions":
-        return DEPARTMENT_ROLES
+    if kind in {"account.end_other_sessions", "session.revoke"}:
+        return ACCOUNT_ROLES
     if kind in {'organisation.settings', 'department.settings', 'department.display', 'department.display.restore',
                 'department.sessions'} or kind.startswith('account.'):
         return ['admin']
@@ -172,7 +173,7 @@ def command_roles(command):
         return ["admin", "coordinator"]
     if kind in {"request.create", "request.edit", "request.undo_edit"}:
         return ["staff", "coordinator"]
-    if kind in {"notification.ack", "notification.ack_all", "notification.unack", "notification.acknowledge", "session.logout", "session.revoke"} or kind.startswith("table_view.") or kind.startswith("calendar_feed."):
+    if kind in {"notification.ack", "notification.ack_all", "notification.unack", "notification.acknowledge", "session.logout"} or kind.startswith("table_view.") or kind.startswith("calendar_feed."):
         return DEPARTMENT_ROLES
     if kind == "outbox.retry":
         return ["operator"]

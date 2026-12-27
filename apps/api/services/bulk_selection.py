@@ -119,8 +119,7 @@ def _base_query(db, actor, collection):
     if collection == "events":
         from .events import require_definition_access
         require_definition_access(actor)
-    if collection not in {"availability_patterns", "feedback", "inbox"}:
-        require_role(actor, *collection_readers(collection))
+    require_role(actor, *collection_readers(collection))
     cls = MODELS[collection]
     query = select(cls)
     # Counts wrap these queries in a Core UNION; carry live predicates into it explicitly.

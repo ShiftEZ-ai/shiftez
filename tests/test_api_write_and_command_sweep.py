@@ -77,15 +77,16 @@ COMMAND_ROLE_EXPECTATIONS: dict[str, frozenset[str]] = {
         "self_approval.restore", "self_approval.revoke", "series.occurrence.cancel",
     ), ADMIN),
     **dict.fromkeys((
-        "account.end_other_sessions", "agent_grant.revoke",
+        "agent_grant.revoke",
         "calendar_feed.create", "calendar_feed.revoke", "calendar_feed.settings",
         "feedback.create", "notification.ack",
         "notification.ack_all", "notification.acknowledge", "notification.preferences.undo",
         "notification.preferences.update", "notification.unack", "person.contact.set",
         "push.rotate", "push.subscribe", "push.test", "push.unsubscribe",
-        "session.revoke", "table_view.create", "table_view.delete", "table_view.set_default",
+        "table_view.create", "table_view.delete", "table_view.set_default",
         "table_view.set_tabs", "table_view.update",
     ), ALL - {"billing"}),
+    **dict.fromkeys(("account.end_other_sessions", "session.revoke"), ALL),
     **dict.fromkeys(("bulk.apply", "bulk.staged.drop", "department_content.seen", "event.rsvp",
                      "notification.acknowledge", "request.undo"), ALL - {"billing"}),
     **dict.fromkeys((

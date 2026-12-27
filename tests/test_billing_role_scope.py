@@ -1,6 +1,10 @@
 """Billing role access boundaries and preservation of a second role."""
 from __future__ import annotations
 
+from contextlib import closing
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
 from sqlalchemy import event, select
 import pytest
 
@@ -8,7 +12,9 @@ from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
 from .api_security_support import enumerate_routes, seed_security_world
+from .conftest import TEST_PASSWORD
 from .test_organisation_isolation import tenants  # noqa: F401,F811
+from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped role harness)
 from .test_api_get_role_privacy_sweep import GET_EXPECTATIONS, _dynamic_params, _resolve_path
 from .test_api_route_signed_out_sweep import PUBLIC_ROUTES
 from .governance_support import identity
@@ -73,10 +79,77 @@ def test_billing_only_account_has_no_operational_stream_notice_or_push_access(te
     ):
         response = client.request(method, path, **kwargs)
         assert response.status_code == 403, (method, path, response.status_code, response.text)
-    for kind in ("push.subscribe", "notification.ack", "account.end_other_sessions"):
+    for kind in ("push.subscribe", "notification.ack"):
         response = client.post("/api/commands", headers={"idempotency-key": "billing-" + kind},
                                json={"kind": kind, "payload": {}})
         assert response.status_code == 403, (kind, response.status_code, response.text)
+
+
+def test_billing_manager_ends_only_their_own_sessions(tenants):
+    h, owner, *_ = tenants
+    name = "billing_devices"
+    own_id = identity(h, name, [s.BILLING_ROLE], person=h.seed["people"][1])
+    client = h.client(name)
+
+    def another_device():
+        device = TestClient(h.app, base_url=h.settings.public_origin, headers={"origin": h.settings.public_origin})
+        assert device.post("/auth/login", json={"username": name, "password": TEST_PASSWORD}).status_code == 200
+        assert device.get("/api/me").status_code == 200
+        return device
+
+    def sessions():
+        with transaction(owner) as db:
+            return {row.id: (row.identity_id, row.revoked, row.revision) for row in db.scalars(select(m.Session))}
+
+    def send(kind, status, payload=None, target=None, revision=None):
+        reply = client.post("/api/commands", headers={"idempotency-key": str(uuid4())}, json={
+            "kind": kind, "payload": {"reason": "Lost device", **(payload or {})}, "target_id": target, "expected_revision": revision})
+        assert reply.status_code == status, (kind, target, reply.status_code, reply.text)
+        return reply.json()
+
+    # Everybody else's sessions and accounts: refused, whatever part of the request names them, and nothing changes.
+    others = {role: h.seed["identities"][role] for role in ("staff", "coordinator", "admin")}
+    for role in others:
+        h.client(role)
+    with closing(another_device()) as device:
+        before = sessions()
+        for role, other in others.items():
+            theirs = next(key for key, (holder, revoked, _) in before.items() if holder == other and not revoked)
+            linked = h.get(role, "/api/me")["person_id"] is not None
+            send("session.revoke", 403 if linked else 404, target=theirs, revision=before[theirs][2])
+            send("account.end_other_sessions", 403, target=other)
+            send("account.end_sessions", 403, target=other)
+            send("account.end_other_sessions", 422, {"session_id": theirs})
+            send("session.revoke", 422, {"session_id": theirs}, target=theirs, revision=before[theirs][2])
+        assert sessions() == before
+        assert device.get("/api/me").status_code == 200
+
+        # Their own: the other device is signed out at once, this one stays.
+        ended = send("account.end_other_sessions", 200)
+        assert (ended["identity_id"], ended["ended"]) == (own_id, 1)
+        assert device.get("/api/me").status_code == 401 and client.get("/api/me").status_code == 200
+    with closing(another_device()) as device:
+        known = sessions()
+        mine, = [key for key, (holder, revoked, _) in known.items() if holder == own_id and not revoked and key not in before]
+        assert send("session.revoke", 200, target=mine, revision=known[mine][2])["session"]["revoked"] is True
+        assert device.get("/api/me").status_code == 401 and client.get("/api/me").status_code == 200
+        after = sessions()
+    assert {key: row for key, row in after.items() if row[0] != own_id} == {
+        key: row for key, row in before.items() if row[0] != own_id}
+
+
+def test_a_withdrawn_billing_role_or_session_is_refused_by_the_account_read(tenants):
+    h, owner, *_ = tenants
+    for name in ("billing_role_withdrawn", "billing_session_withdrawn"):
+        identity(h, name, [s.BILLING_ROLE])
+        assert h.get(name, "/api/me")["roles"] == [s.BILLING_ROLE]
+    with transaction(owner, write=True) as db:
+        for row in db.scalars(select(m.RoleBinding).where(m.RoleBinding.identity_id == h.seed["identities"]["billing_role_withdrawn"])):
+            db.delete(row)
+        for row in db.scalars(select(m.Session).where(m.Session.identity_id == h.seed["identities"]["billing_session_withdrawn"])):
+            row.revoked = True
+    h.get("billing_role_withdrawn", "/api/me", status=403)
+    h.get("billing_session_withdrawn", "/api/me", status=401)
 
 
 def test_billing_and_department_role_have_parity_on_department_reads(tenants):

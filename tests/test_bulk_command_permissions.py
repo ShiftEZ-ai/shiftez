@@ -543,7 +543,7 @@ def test_every_registered_command_keeps_its_head_roles_except_the_decided_except
              'generation.sequence.start': ('coordinator',),
              'identity.link_person': ('admin',),
              'account.test_classification': ('admin',),
-             'agent_grant.revoke': tuple(s.ROLE_NAMES),
+             'agent_grant.revoke': tuple(s.DEPARTMENT_MEMBER_ROLES),
              'billing.plan.save': s.PERMISSIONS['billing.plans'],
              **dict.fromkeys(('billing.plan.choose', 'billing.subscription.end', 'billing.subscription.resume'),
                              s.PERMISSIONS['billing.manage'])}
@@ -556,5 +556,7 @@ def test_every_registered_command_keeps_its_head_roles_except_the_decided_except
     previous_roles = set(s.ROLE_NAMES) - {s.INSTALLATION_ADMIN_ROLE, s.BILLING_ROLE}
     for kind, head_roles in expected.items():
         if set(head_roles) == previous_roles:
-            head_roles = (*head_roles, s.INSTALLATION_ADMIN_ROLE, s.BILLING_ROLE)
+            # Every account ends its own sessions; the rest of what every department role does is not the Billing manager's.
+            own_sign_in = kind in {'account.end_other_sessions', 'session.revoke'}
+            head_roles = (*head_roles, s.INSTALLATION_ADMIN_ROLE, *((s.BILLING_ROLE,) if own_sign_in else ()))
         assert tuple(command_roles(s.Command(kind=kind))) == role_changes.get(kind, head_roles), kind

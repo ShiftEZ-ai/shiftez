@@ -210,10 +210,12 @@ def test_beside_an_open_panel_a_line_with_dates_and_marks_is_two_rows(browser, l
         row = shown_line(page, lines[1])
         expect(row.locator('.wr-marks')).to_contain_text('Mandatory')
         expect(row.locator('.wr-marks')).to_contain_text('Starts later')
-        box = row.evaluate("""card => {const of = s => card.querySelector(s).getBoundingClientRect();
+        # Found and measured in one step: the rule check's answer, which comes a moment later, draws the lines anew.
+        box = page.evaluate("""id => {const card = document.querySelector(`#main .wr-lines [data-row="${id}"]`);
+            const of = s => card.querySelector(s).getBoundingClientRect();
             const [num, who, dates, marks, no] = ['.wr-num', '.wr-who', '.wr-says>small', '.wr-marks', '.wr-no'].map(of);
             return {first: Math.max(num.bottom, who.bottom, no.bottom), dates: [dates.top, dates.bottom, dates.right],
-                    marks: [marks.top, marks.bottom, marks.left], top: num.top, whoTop: who.top, whoBottom: who.bottom};}""")
+                    marks: [marks.top, marks.bottom, marks.left], top: num.top, whoTop: who.top, whoBottom: who.bottom};}""", lines[1]['id'])
         assert box['whoTop'] < box['top'] + 24 and box['top'] < box['whoBottom'], box  # who stands beside the number
         assert box['dates'][0] >= box['first'] - 1 and box['marks'][0] >= box['first'] - 1, box
         assert box['marks'][0] < box['dates'][1] and box['dates'][0] < box['marks'][1], box  # one row

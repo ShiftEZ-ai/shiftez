@@ -2262,6 +2262,8 @@ def why(source, options, value: s.WhyInput) -> dict:
     from packages.domain.score import placement_effects, schedule_score
     from packages.domain.validation import index_person_rows
     from packages.domain.solver_summary import WHY_GROUPS, why_group
+    from packages.domain.supervision_teams import shown_role
+    from packages.domain.validation import role_on_duty
     workspace = source['workspace']
     focus = set(source['focus_ids'])
     by_id = {row['id']: row for row in source['shifts'] if row['id'] in focus}
@@ -2295,7 +2297,8 @@ def why(source, options, value: s.WhyInput) -> dict:
             continue
         rows = [{'person_id': p['person_id'], 'display_name': source['people'][p['person_id']]['display_name'],
                  'group': 'assigned', 'assignment_id': p['id'], 'team_lead': bool(p.get('team_lead')),
-                 'participation': p.get('participation', 'staff'), 'supervisor_person_id': p.get('supervisor_person_id'), 'findings': []}
+                 # An issued rota is not read by today's ranks.
+                 'participation': shown_role(p) if workspace['status'] in ('published', 'superseded') else role_on_duty(source, shift, p), 'supervisor_person_id': p.get('supervisor_person_id'), 'findings': []}
                 for p in shift['participants'] if p['person_id'] in wanted and p['person_id'] in source['people']]
         checked, _ = check_people(source, shift, None, wanted, index=index)
         rows += [{**row, 'group': why_group(row)} for row in checked]

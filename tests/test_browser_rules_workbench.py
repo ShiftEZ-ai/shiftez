@@ -173,7 +173,7 @@ def test_a_wish_never_takes_people_out_of_a_must(browser, live_server, h):
         expect(card).to_contain_text('The mandatory number always counts.')
         expect(card).to_contain_text('Keep both, stricter counts')
         expect(card.get_by_role('button', name=re.compile('^This number wins'))).to_have_count(1)
-        card.get_by_role('button', name='This number wins: line 1', exact=True).click()
+        card.get_by_role('button', name=re.compile('^This number wins: line 1: ')).click()
         page.locator('.topbar').get_by_role('button', name='Propose 1 change').click()
         dialog = page.get_by_role('dialog')
         dialog.get_by_label('Reason', exact=True).fill('Synthetic reason')
@@ -237,7 +237,7 @@ def test_a_number_that_wins_at_several_clinics_leaves_out_the_line_that_has_move
         hold(False)
         expect(wins).to_have_count(2)
         expect(card).not_to_contain_text('2 clinics')
-        card.get_by_role('button', name='This number wins: line 2', exact=True).click()
+        card.get_by_role('button', name=re.compile('^This number wins: line 2: ')).click()
         page.locator('.topbar').get_by_role('button', name='Propose 2 changes').click()
         dialog = page.get_by_role('dialog')
         dialog.get_by_label('Reason', exact=True).fill('Synthetic reason')
@@ -342,7 +342,7 @@ def test_people_a_line_already_leaves_out_stay_left_out(browser, live_server, h)
     v2_rule(h, 'workload_limit', lines)
     context, page, errors = opened(browser, live_server, 'coordinator', 'rules/workload_limit')
     try:
-        page.locator('.wr-settle').get_by_role('button', name='This number wins: line 2', exact=True).click()
+        page.locator('.wr-settle').get_by_role('button', name=re.compile('^This number wins: line 2: ')).click()
         page.locator('.topbar').get_by_role('button', name='Propose 1 change').click()
         dialog = page.get_by_role('dialog')
         dialog.get_by_label('Reason', exact=True).fill('Synthetic reason')
@@ -372,6 +372,8 @@ def test_staffing_for_many_clinics_reads_as_a_table_moved_through_with_the_arrow
         expect(table.locator('.wr-cell:not(.wr-add)')).to_have_count(len(lines))
         # The table needs the width: the right side is a strip of icons until one is pressed.
         expect(page.locator('.wr-side')).to_have_class(re.compile('is-rail'))
+        # Only icons are left there: the open part keeps its name, for a reader and as a tip.
+        expect(page.locator('.wr-side').get_by_role('button', name='Which rule applies?', exact=True)).to_have_attribute('data-tip', 'Which rule applies?')
         cells = table.locator('tbody button[tabindex="0"]')
         expect(cells).to_have_count(1)
         cells.focus()
@@ -790,6 +792,52 @@ def test_a_line_that_an_exception_lifts_is_said_beside_the_rule_and_left_out_of_
         expect(block).to_have_accessible_name(re.compile('more than one number'))
         expect(block.locator('b')).to_have_count(0)
         expect(page.locator('.wr-week-grid')).to_contain_text('the rota check decides which one holds')
+        assert errors == []
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('step', ['another rule', 'another view', 'back', 'undo'])
+def test_an_open_popover_is_asked_about_before_a_step_on_the_page(browser, live_server, h, step):
+    """What waits in a popover for its own button (Numbers…, Settings) is never dropped by a step that stays on the page."""
+    flag(h, legacy=False)
+    workload(h)
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules/workload_limit')
+    off = page.locator('.wr-item.is-off')
+    try:
+        if step == 'undo':
+            page.get_by_label('Select Workload limit', exact=True).check(force=True)
+            page.locator('.selection-bar').get_by_role('button', name='Rule off', exact=True).click()
+            expect(off).to_have_count(1)
+        elif step == 'back':
+            view(page, 'Table')
+            page.locator('.rt-rule-link', has_text='Workload limit').press('Enter')
+        tab = page.get_by_role('tab', name=re.compile('^To settle'))
+        press = {'another rule': page.locator('.wr-nav .wr-item').filter(has_text='Days in a row'), 'another view': tab, 'back': page.get_by_role('button', name='All rules', exact=True),
+                 'undo': page.get_by_role('button', name='Undo your last change')}[step]
+        expect(press).to_be_visible()
+        before = page.url
+        page.evaluate("""async () => {
+          const {popover} = await import(new URL('dom.js', document.querySelector('script[src*="start.js"]').src).href);
+          const box = document.createElement('input'); box.setAttribute('aria-label', 'Waiting number');
+          popover(document.querySelector('.wr-rule button'), panel => panel.append(box), {label: 'Waiting', edits: true});}""")
+        waiting = page.get_by_role('dialog', name='Waiting', exact=True)
+        number = waiting.get_by_label('Waiting number')
+        number.fill('7')
+        press.click()
+        expect(waiting.locator('.unsaved-bar')).to_be_visible()
+        expect(number).to_have_value('7')
+        assert page.url == before and off.count() == (step == 'undo')  # nothing has moved behind the question
+        if step == 'another view':
+            expect(tab).to_have_attribute('aria-selected', 'false')
+        waiting.get_by_role('button', name='Discard changes', exact=True).click()
+        expect(waiting).to_have_count(0)
+        if step == 'undo':
+            expect(off).to_have_count(0)
+        elif step == 'another view':
+            expect(tab).to_have_attribute('aria-selected', 'true')
+        else:
+            expect(page).not_to_have_url(before)
         assert errors == []
     finally:
         context.close()

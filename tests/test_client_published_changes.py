@@ -45,6 +45,16 @@ def test_a_chosen_supervisor_goes_with_the_trainee_and_the_question_is_gone(clie
     assert run(client_modules, body) == ['warn', 'warn', 1]
 
 
+def test_no_gap_is_claimed_before_the_chosen_supervisor_was_checked(client_modules):
+    """The list judged the place while nobody was named, so its answer says nothing about the choice. Where the server does know
+    that a gap stays, it is still said."""
+    waiting = {'status': 'warn', 'fills': False, 'findings': [{'code': 'SUPERVISOR_CHOICE_REQUIRED'}], 'supervision': {
+        'choice_required': True, 'proposal': None, 'choices': [{'supervisor_person_id': 's', 'display_name': 'Sue', 'proposal': {'supervisor_person_id': 's'}}]}}
+    body = f"""(async()=>{{const t=await import({json.dumps((client_modules/'planner_teams.js').as_uri())}),c={json.dumps(waiting)};
+      const before=t.leavesGap(c);m.withSupervisor(c,'s');return [before,c.status,t.leavesGap(c),t.leavesGap({{fills:false}}),t.leavesGap({{fills:true}})];}})()"""
+    assert run(client_modules, 'await ' + body) == [False, 'ok', False, True, False]
+
+
 def staged(client_modules, row, d):
     return run(client_modules, f'm.stagedRow({json.dumps(row)},{d})')
 
@@ -281,6 +291,32 @@ const taken=words([seat('A'),seat('T','A')],[seat('A'),seat('X','A')]);
 assert.match(taken,/Staff T → Staff X/);
 assert.match(taken,/Staff X: supervised by Staff A/);
 assert.doesNotMatch(words([seat('A')],[seat('B')]),/supervised/);
+""")
+
+
+def test_the_approver_reads_who_supervises_somebody_who_stays(client_modules):
+    """A duty that goes to another supervisor changes two things: who has it, and whom the trainee is named to."""
+    from tests.test_client_read_recovery import run as run_with_dom
+    run_with_dom(client_modules, r"""
+const m=await mod('published_changes.js');
+const at={id:'sh-1',start:'2026-10-04T08:00:00Z',end:'2026-10-04T12:00:00Z',location_id:'lo',type_snapshot:{name:'Clinic'}};
+const seat=(person_id,supervisor_person_id=null)=>({person_id,supervisor_person_id});
+const words=(was,now)=>m.changedSessions({sessions:[{before:{...at,participants:was},after:{...at,participants:now}}]},
+  {zone:'UTC',name:id=>'Staff '+id,place:()=>'Room'}).querySelector('li').textContent;
+const both=words([seat('A'),seat('T','A')],[seat('B'),seat('T','B')]);
+assert.match(both,/Staff A → Staff B/);
+assert.match(both,/Staff T: supervised by Staff B, was Staff A/);
+const link=words([seat('A'),seat('B'),seat('T','A')],[seat('A'),seat('B'),seat('T','B')]);
+assert.match(link,/Supervision changed/);
+assert.match(link,/Staff T: supervised by Staff B, was Staff A/);
+assert.match(words([seat('A'),seat('T','A')],[seat('A'),seat('T')]),/Staff T: no named supervisor, was Staff A/);
+assert.doesNotMatch(words([seat('A'),seat('T','A')],[seat('B'),seat('T','A')]),/supervis/);
+// Who leads is part of it too.
+const lead=(id,team_lead)=>({person_id:id,supervisor_person_id:null,team_lead});
+assert.match(words([lead('A',true),lead('B',false)],[lead('C',false),lead('B',true)]),/Team lead: Staff B, was Staff A/);
+assert.match(words([lead('A',true),lead('B',false)],[lead('A',false),lead('B',true)]),/Team lead changed/);
+assert.match(words([lead('A',true),lead('B',false)],[lead('C',false),lead('B',false)]),/Team lead: nobody, was Staff A/);
+assert.doesNotMatch(words([lead('A',true)],[lead('A',true),lead('B',false)]),/lead/i);
 """)
 
 

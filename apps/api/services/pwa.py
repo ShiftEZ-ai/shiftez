@@ -832,8 +832,13 @@ def notification_reaches(db, note, *, viewer=None):
         return bool(occurrence and identity.id in event_delivery.targets(db, occurrence, current_only=True))
     from apps.worker.main import recipients_of
     from apps.api.auth import department_roles
+    from .archive_effect import withheld
+    from .last_word import in_its_place
     publication_id = source.payload.get('publication_id')
     publication = db.get(m.Publication, publication_id) if source.kind == 'publication' and publication_id is not None else None
-    if source.kind == 'publication' and (publication is None or not publication.current):
+    if source.kind == 'publication' and (publication is None or withheld(db, source)):
+        return False
+    # That duties are withdrawn stays true when an independent rota takes the days: only one made from this rota says more.
+    if publication is not None and not publication.current and (not source.payload.get('withdrawn') or in_its_place(db, publication)):
         return False
     return identity.id in recipients_of(db, source, publication, {identity.id: roles}, identities={identity.id: identity})

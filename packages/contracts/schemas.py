@@ -144,6 +144,7 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     "releases.manage": SYSTEM_ROLES,
     "department.create": SYSTEM_ROLES,
     "platform.organisations": SYSTEM_ROLES,
+    "support.decide": ("admin", INSTALLATION_ADMIN_ROLE),
     "branding.configure": (INSTALLATION_ADMIN_ROLE, *SYSTEM_ROLES),
     "billing.manage": (BILLING_ROLE,),
     "billing.plans": SYSTEM_ROLES,
@@ -253,7 +254,7 @@ APP_ROUTE_PARTS: tuple[str, ...] = (
     "access", "audit", "availability", "benchmark", "bulk", "calendar", "configuration", "console", "data", "delivery", "directory", "exports",
     "fairness", "feedback", "governance", "history", "home", "imports", "inbox", "insights", "issues",
     "operations", "organisations", "overview", "people", "planner", "programmes", "published", "related", "releases", "reports", "requests",
-    "routes", "rules", "schedule", "setup", "swaps", "system", "timeline", "today", "workload",
+    "routes", "rules", "schedule", "setup", "support", "swaps", "system", "timeline", "today", "workload",
 )
 Strength = Literal['low', 'medium', 'high', 'critical']
 # Numeric score inputs are bounded for solver arithmetic, rather than an administrative 100-point scale.
@@ -609,6 +610,11 @@ CANDIDATE_TIER_WRITES = False
 OVERTIME_LINE_LIMIT_WRITES = False
 
 
+class MeSupport(Schema):
+    """Set in a support session: read only, in the organisation that approved it, until this moment."""
+    expires_at: AwareDatetime
+
+
 class Me(Schema):
     """The signed-in identity and current department returned by GET /api/me."""
     supervision_writes: bool = False
@@ -632,6 +638,7 @@ class Me(Schema):
     trainee: bool = False
     self_approval: list[IndependentAction]
     account: MeAccount | None
+    support: MeSupport | None = None
     duty_types: list[MeDutyType]
     environment: str
     deployment: str
@@ -6628,7 +6635,33 @@ class RuleCatalogueInForceEntry(Schema):
         description='Live display levels by source line and number on the read day or the line’s effective start. Null means unresolved.')
 
 
-class RuleCatalogueCheckContext(Schema):
+class RuleReachGroup(Schema):
+    """People, or clinics or places, that the same filters of a line matched. `at`: their positions in `ids`."""
+    matched_paths: list[str]
+    count: Literal['each', 'together'] | None = Field(default=None, description='How clinics and places are counted. None for people.')
+    at: list[Annotated[int, Field(ge=0)]]
+
+
+class RuleReachLine(Schema):
+    line_id: ID
+    people: list[RuleReachGroup]
+    clinics: list[RuleReachGroup]
+    places: list[RuleReachGroup]
+
+
+class RuleCompactReach(Schema):
+    """Whom and where each checked line reaches: each line and each ID once, without the configured limits."""
+    ids: list[ID]
+    lines: list[RuleReachLine]
+
+
+class RuleReply(Schema):
+    """How much of whom a rule reaches a rule check sends back. `compact`: the catalogue check sends reach_details as
+    RuleCompactReach, and the check of one definition leaves them out."""
+    reply: Literal['full', 'compact'] = 'full'
+
+
+class RuleCatalogueCheckContext(RuleReply):
     day: date | None = None
 
 
@@ -7891,6 +7924,7 @@ class RuleProposalInput(Decision):
     settings: dict[str, dict[str, Any]] = Field(default_factory=dict, max_length=8, json_schema_extra={"bulk": True})
     lines: list[RuleLine] = Field(default_factory=list, max_length=2000, json_schema_extra={"bulk": True})
     acknowledged_overlaps: list[ID] = Field(default_factory=list, max_length=2000, description='Ignored legacy input; ordered overrides need no acknowledgement.', json_schema_extra={"writeOnly": True})
+    reply: Literal['full', 'compact'] = Field(default='full', description='`compact` leaves `check` out of the reply and its receipt, and works out the reach only where it can refuse a line. The same checks still decide whether the proposal is saved.', json_schema_extra={"writeOnly": True})
     consolidates: list[RevisionRef] = Field(default_factory=list, max_length=MAX_MERGED_RULES - 1, description='Rota-only or older rules of the same family this version takes over, as read from its conflicts. Approval retires them with the version before; retiring this version brings them all back. Omit lines to use the ones the conflicts read suggests.', json_schema_extra={"writeOnly": True})
 
 
@@ -8013,7 +8047,8 @@ class ExplainedPersonBinding(Schema):
 
 class ExplainedRule(Schema):
     """A rule grouped in the Rules explained view."""
-    rule_id: ID
+    # An event that blocks duties binds as a rule too, and its id names the event, the department and the part.
+    rule_id: str = Field(min_length=1, max_length=160)
     title: str
     question_group: str
     level: Literal['mandatory', 'advisory']
@@ -9137,6 +9172,48 @@ class PlatformOrganisationChanged(Schema):
     organisation: PlatformOrganisation
     # Returned once and never stored. A repeated request gets none: reissue the invitation instead.
     one_time_link: str | None = None
+
+
+# hours: the longest an organisation can be asked for; pending_days: an unanswered request lapses after this.
+SUPPORT_LIMITS = {'hours': 72, 'pending_days': 7, 'rows': 50}
+SUPPORT_HOURS = [1, 4, 8, 24, 72]  # what the request form offers
+# What support reads, and only while the organisation's approval lasts. Nothing it does there saves.
+SUPPORT_ROLES: tuple[RoleName, ...] = ('auditor',)
+
+
+class SupportRequest(Schema):
+    department_id: ID
+    hours: int = Field(ge=1, le=SUPPORT_LIMITS['hours'], strict=True)
+    reason: Reason
+
+
+class SupportGrantView(Schema):
+    id: ID
+    department: str
+    requested_by: str
+    # Asked for by the reader: only they can open it.
+    mine: bool
+    reason: str
+    hours: int
+    state: Literal['pending', 'lapsed', 'declined', 'active', 'expired', 'ended']
+    created_at: AwareDatetime
+    decided_by: str | None
+    decided_at: AwareDatetime | None
+    expires_at: AwareDatetime | None
+    ended_at: AwareDatetime | None
+
+
+class SupportGrantList(Schema):
+    grants: list[SupportGrantView]
+
+
+class SupportDepartment(Schema):
+    id: ID
+    name: str
+
+
+class PlatformSupport(SupportGrantList):
+    departments: list[SupportDepartment]
 
 
 class AccountTestClassification(Schema):
@@ -13701,6 +13778,8 @@ def _bulk_action_fields(key, name, action):
         cls = _BULK_ACTION_SCHEMAS.get(kind, Decision)
     # Selection supplies the selected parent; audit reasons and revision guards are outside the action form.
     exclude = {'reason', 'override_reason', 'expected_revision', 'expected_policy_id', 'fact_id', 'predecessor_revision'}
+    if key in {'policies', 'policy_lines'}:
+        exclude.add('reply')  # how much the answer holds is the caller's, never a value to choose
     if key == 'people':
         exclude.add('person_id')
     if key in {'sessions', 'issues'}:

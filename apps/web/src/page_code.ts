@@ -269,6 +269,9 @@ export const eventsCode=lazy(()=>import('./events.js'));
 export const closuresCode=lazy(()=>import('./closures.js'));
 export const emailCode=lazy(()=>import('./email_settings.js'));
 export const monitorCode=lazy(()=>import('./monitor_connection.js'));
+/** The bar over a support session's pages: only such a session waits for it (app.ts boot). */
+export const supportCode=lazy(()=>import('./support_access.js'));
+export const supportBar=supportCode.on('supportBar');
 const alerts=lazy(()=>import('./notifications.js'));
 export const notificationsPanel=alerts.opens('notificationsPanel');
 

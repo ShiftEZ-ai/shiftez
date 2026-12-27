@@ -108,8 +108,8 @@ def plan(source_id, base, fork, source, target, session_map, *, assignment_allow
         if reason:
             bundle.update(kind='protected_coupling', allowed_choices=['rota', 'not_merged'])
             bundle['facts'].setdefault('protection_reasons', []).append(reason)
-            elif bundle['kind'] != 'protected_coupling' and (
-                    conflict or rota != yours and (rota != before or (pid not in a and before is not None))):
+        elif bundle['kind'] != 'protected_coupling' and (
+                conflict or rota != yours and (rota != before or (pid not in a and before is not None))):
             bundle.update(kind='both_changed', allowed_choices=['rota', 'yours'])
     for sid in sorted(old.keys() | proposed.keys()):
         left, right = old.get(sid), proposed.get(sid)

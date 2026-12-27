@@ -835,14 +835,20 @@ def no_opening_hours(h):
 
 
 def sign_in(browser,origin,role,viewport=None,*,credentials=None,route=None,**options):
-    """A signed-in page for `role`: signs in through the real login endpoint (the cookies the form would get) and opens
-    the app (optionally directly on `#route`, avoiding an unused Home load). The form itself is exercised by
-    sign_in_with_form and the account and session tests."""
+    """Open a signed-in page, reusing proved seeded session state when available.
+
+    Explicit credentials still use the real login endpoint. The form itself is exercised by
+    ``sign_in_with_form`` and the account and session tests.
+    """
+    from tests.browser_seed import storage_state
+    harness = getattr(browser, 'harness', None)
+    cookies = getattr(harness, 'browser_auth', {}).get(role, {})
+    seeded_state = None if credentials is not None else storage_state(origin, cookies, harness=harness, role=role)
+    if seeded_state is not None:
+        options.setdefault('storage_state', seeded_state)
     context=new_context(browser,viewport,**options)
-    from tests.browser_seed import authenticated
     try:
-        cookies=getattr(getattr(browser,'harness',None),'browser_auth',{}).get(role,{})
-        if credentials is not None or not authenticated(context,origin,cookies):
+        if seeded_state is None:
             username,password=credentials if credentials is not None else (role,TEST_PASSWORD)
             reply=context.request.post(origin+"/auth/login",data={"username":username,"password":password},headers={"origin":origin})
             assert reply.ok,f"Sign-in failed (HTTP {reply.status})"

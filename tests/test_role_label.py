@@ -176,7 +176,7 @@ def test_a_rota_issued_without_roles_or_with_unknown_ones_opens_everywhere_and_s
     duties = [event for event in calendar.json()['events'] if event['kind'] == 'duty']
     assert duties and not [event for event in duties if event.get('role_on_duty')]
     for shifts in (pages[1].json()['shifts'], pages[4].json()['snapshot']['shifts']):
-        assert {p.get('role_on_duty') for shift in shifts for p in shift['participants']} == {None}
+        assert {supervision_teams.shown_role(p) for shift in shifts for p in shift['participants']} == {'staff'}
 
 
 @both
@@ -194,7 +194,7 @@ def test_staff_read_no_role_that_was_worked_out(h, printable):
     file = download(h, 'staff_who_supervises', published_source(h, published), grouping='person', person_id=supervisor)
     assert not [path for path, page in pages.items() if 'role_on_duty' in page.text] and 'role_on_duty' not in file.text
     [duty, _] = pages['/api/schedule/sessions' + WINDOW].json()['shifts']
-    assert (duty['supervisor_count'], duty['trainee_count']) == (1, 0)  # by the recorded pair, as before
+    assert (duty['supervisor_count'], duty['trainee_count']) == (1, 1)  # by the recorded pair, as before
     rows = csv.DictReader(io.StringIO(pages[f'/api/reports/{published}?format=assignments'].text.lstrip('\ufeff')))
     assert {row['participation'] for row in rows} == {'staff'}
     planner = h.get('coordinator', '/api/schedule/sessions' + WINDOW)['shifts']

@@ -531,7 +531,8 @@ def recipients_of(db, event, publication, roles, identities=None):
         from apps.api.services.notification_audience import named_audience, publication_audience
         only_named = event.payload.get('withdrawn') or event.payload.get('back')
         person_changes = (set(event.payload['person_changes'])
-                          if only_named or event.payload.get('supersedes_id') and 'person_changes' in event.payload else None)
+                          if only_named or (event.payload.get('supersedes_id') or event.payload.get('replaces_publication_id'))
+                          and 'person_changes' in event.payload else None)
         if only_named:
             return named_audience(db, publication, roles, person_changes, identities, event=event)
         # Whoever published it knows, unless they were sent since that it is gone.

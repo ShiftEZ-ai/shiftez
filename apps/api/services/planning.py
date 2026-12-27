@@ -300,13 +300,13 @@ def archive(db, actor, command):
         workspace.review_snapshot = state.get('review_snapshot')
         workspace.validation = state.get('validation')
         workspace.return_note = state.get('return_note')
-        if workspace.status in {'submitted', 'approved'}:
-            from .published_changes import on_reviewed
-            on_reviewed(db, actor, workspace, command.payload['reason'])
         workspace.archived_at = workspace.archived_by = workspace.archive_reason = workspace.archive_state = None
         workspace.revision += 1
         schedule.forget_archived(db)
         db.flush()
+        if workspace.status in {'submitted', 'approved'}:
+            from .published_changes import on_reviewed
+            on_reviewed(db, actor, workspace, command.payload['reason'])
         if restored is not None:
             # Later publications rebuilt while this rota was archived left it out of their goal receipts.
             from .fairness import restore_later_goals

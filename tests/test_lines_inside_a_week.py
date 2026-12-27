@@ -15,6 +15,9 @@ from tests.test_replaced_limits import CODES, DUTIES, KINDS, OTHER_RANK, PEOPLE,
 
 ENTRY = {'max_consecutive_days': 'days_in_a_row', 'max_consecutive_weekends': 'weekends_in_a_row'}
 THURSDAY = '2027-06-17'
+REPEATED = {'kind': 'block_quota', 'comparison': 'maximum', 'starts_on': '2027-06-01', 'repeat': True}  # as the rule editor writes it: with a first day on each line
+KINDS = {**KINDS, 'hours in every calendar week': ({**REPEATED, 'metric': 'scheduled_hours', 'window_alignment': 'calendar_week'}, 'amount', 40, 48, 24),
+         'duties in every month': ({**REPEATED, 'metric': 'duties', 'window_alignment': 'calendar_month'}, 'amount', 5, 6, 3)}
 SHORT = [kind for kind in KINDS if kind != 'weekends in a row']  # limits that a change inside one week can touch
 WEEK_QUOTA = {'kind': 'block_quota', 'comparison': 'maximum', 'metric': 'scheduled_hours', 'starts_on': '2027-06-01', 'ends_on': '2027-08-01',
               'window_alignment': 'calendar_week'}
@@ -22,9 +25,9 @@ WEEK_QUOTA = {'kind': 'block_quota', 'comparison': 'maximum', 'metric': 'schedul
 
 def catalogue(rule, field, *lines):
     """(name, number, who, more fields) for each line."""
-    kind, settings = rule['kind'], {k: v for k, v in rule.items() if k != 'kind'}
+    kind, settings = rule['kind'], {k: v for k, v in rule.items() if k != 'kind' and not (k == 'starts_on' and rule.get('repeat'))}
     rows = [{'id': uid(name), 'numbers': {'max': {'value': number, 'level': 'mandatory'}}, 'settings': {kind: settings},
-             **({'who': who['conditions']} if who else {}), **more} for name, number, who, more in lines]
+             **({'who': who['conditions']} if who else {}), **({'starts_on': rule['starts_on']} if rule.get('repeat') else {}), **more} for name, number, who, more in lines]
     definition = PolicyDefinition.model_validate({'rule': {
         'kind': 'catalogue', 'id': ENTRY.get(kind, 'workload_limit'), 'catalogue_version': 2, 'on': True, 'settings': {}, 'lines': rows,
     }}, context={'historical': True}).model_dump(mode='json')

@@ -1467,9 +1467,11 @@ def _lines_count_together(copies):
             counted, rule = copy.get('_counted_scope', d['scope']), d['rule']
             # Whole periods: a line with dates had only a part of them. Everyone's line keeps its part beside a person's own.
             if rule['kind'] == 'block_quota' and (people or not any(whose for _, whose, _ in near)):
-                spans = [(line['definition']['rule'].get('starts_on'), line['definition']['rule'].get('ends_on')) for line, _, _ in near]
-                first, last = copy.get('_quota_full_window') or (
-                    min(a for a, _ in spans) if all(a for a, _ in spans) else None, max(b for _, b in spans) if all(b for _, b in spans) else None)
+                # A limit that repeats without dates of its own (as the rule editor writes it) has each line's as its period.
+                spans = [line.get('_quota_full_window') or (line['definition']['rule'].get('starts_on'), line['definition']['rule'].get('ends_on'))
+                         for line, _, _ in near]
+                first = min(a for a, _ in spans) if all(a for a, _ in spans) else None
+                last = max(b for _, b in spans) if all(b for _, b in spans) else None
                 rule = {**rule, 'starts_on': first, 'ends_on': last}
             together[id(copy)] = {**copy, '_counted_scope': counted, '_lines_together': True, 'definition': {**d, 'rule': rule}}
     return [together.get(id(copy), copy) for copy in copies]

@@ -299,8 +299,10 @@ def applicable_policies(data):
         rule = policy['definition']['rule']
         repeat = rule.get('repeat', False)
         if repeat:
-            first = max(rule['starts_on'], policy.get('starts_on') or rule['starts_on'])
-            ends = [end for end in (rule.get('ends_on'), policy.get('ends_on')) if end]
+            # Its own dates end a limit's periods, unless it counts the work of others beside it: then they say whether it holds.
+            held = (None, None) if '_counted_scope' in policy else (policy.get('starts_on'), policy.get('ends_on'))
+            first = max(rule['starts_on'], held[0] or rule['starts_on'])
+            ends = [end for end in (rule.get('ends_on'), held[1]) if end]
             last = min(ends) if ends else None
             if last and (first >= last or last <= w['starts_on']):
                 continue

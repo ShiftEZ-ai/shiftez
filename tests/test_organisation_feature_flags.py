@@ -19,6 +19,7 @@ from .governance_support import identity
 from .test_mandatory_safety_rules import CASES, assert_hard_safety, rule_for, safety_workspace
 from .test_organisation_isolation import OTHER, tenants  # noqa: F401 (two organisations on SQLite and PostgreSQL)
 from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped role harness)
+from .unit_seed import SqliteScenarioPool
 
 pytestmark = pytest.mark.invariant(guards=(
     "tests/conftest.py", "requirements/", "pyproject.toml", "migrations/", "apps/api/db.py", "apps/api/models.py",
@@ -30,6 +31,34 @@ pytestmark = pytest.mark.invariant(guards=(
 PATH = "/api/organisation/feature-flags"
 FLAG = "pilot_planner"
 TARGETS = sorted(s.ALWAYS_MANDATORY_KINDS)
+
+
+def _preauth_roles(harness):
+    for role in ('admin', 'coordinator', 'staff', 'auditor', 'operator'):
+        harness.client(role)
+
+
+@pytest.fixture(scope='module')
+def _feature_flag_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(
+        tmp_path_factory.mktemp('organisation-feature-flags'),
+        template_path,
+        seed,
+        base_setup=_preauth_roles,
+    )
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(request):
+    if getattr(request, 'param', 'sqlite') == 'postgresql':
+        yield request.getfixturevalue('pg')
+        return
+    yield request.getfixturevalue('_feature_flag_sqlite_pool').prepare_test()
 
 
 @pytest.fixture
@@ -177,7 +206,7 @@ def test_an_installation_grant_reads_flags_only_in_its_own_organisation(tenants,
     h.client(role)  # sign in to the first organisation before a second department would ask for a choice
     grant(other["department_id"])
     me = h.get(role, "/api/me")
-    assert s.INSTALLATION_ADMIN_ROLE in me["roles"]  # the session does carry the other organisation's grant
+    assert s.INSTALLATION_ADMIN_ROLE not in me["roles"]  # the other organisation's grant counts there only
     assert "feature_flags.read" not in me["permissions"]
     refused = h.client(role).get(PATH)
     assert refused.status_code == 403 and FLAG not in refused.text and "Private pilot note" not in refused.text
@@ -208,13 +237,18 @@ def test_every_change_is_audited_with_its_before_and_after_state(organisation_ad
     actor, department, organisation = (h.seed["identities"]["admin"], h.seed["department_id"], h.seed["organisation_id"])
     scope = {"organisation_id": organisation, "flag_key": FLAG, "target_label": FLAG}
     pilot, fault = "First pilot group", "Fault seen in the pilot"
+    def changed(**fields):
+        return [{"field": key, "before": before, "after": after} for key, (before, after) in fields.items()]
     assert toggles(h.app.state.engine) == [
         (actor, department, ident, pilot,
-         {**scope, "previous_enabled": False, "enabled": True, "previous_note": None, "note": pilot}),
+         {**scope, "previous_enabled": False, "enabled": True, "previous_note": None, "note": pilot,
+          "changes": changed(enabled=(False, True), note=(None, pilot))}),
         (actor, department, ident, fault,
-         {**scope, "previous_enabled": True, "enabled": False, "previous_note": pilot, "note": fault}),
+         {**scope, "previous_enabled": True, "enabled": False, "previous_note": pilot, "note": fault,
+          "changes": changed(enabled=(True, False), note=(pilot, fault))}),
         (actor, department, ident, f"Turned off {FLAG}",
-         {**scope, "previous_enabled": False, "enabled": False, "previous_note": fault, "note": None})]
+         {**scope, "previous_enabled": False, "enabled": False, "previous_note": fault, "note": None,
+          "changes": changed(note=(fault, None))})]
     shown = [event for event in h.get("auditor", "/api/audit")["events"] if event["action"] == "feature_flag.update"]
     assert len(shown) == 3 and all(event["target_label"] == FLAG for event in shown)
 

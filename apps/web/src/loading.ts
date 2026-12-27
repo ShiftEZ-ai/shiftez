@@ -107,8 +107,8 @@ let live:HTMLElement|null=null;
  *  lands after the person moved on, maintenance); the same words twice in a row are said once. */
 export function say(text:string){
   if(!live||!live.isConnected){live=node('div','sr-only');live.id='loading-live';live.setAttribute('role','status');live.setAttribute('aria-live','polite');}
-  // An open window makes the rest of the page inert, so the region is in the top one (as dom.ts announce).
-  const windows=document.querySelectorAll('dialog:modal'),into=windows[windows.length-1]||document.body;if(live.parentElement!==into)into.append(live);
+  // An open window makes the rest of the page inert, so the region is in the top one (as dom.ts announce: never the sign-in).
+  const windows=[...document.querySelectorAll('dialog:modal')].filter(d=>!d.classList?.contains('login-resume')),into=windows[windows.length-1]||document.body;if(live.parentElement!==into)into.append(live);
   if(live.textContent!==text)live.textContent=text;
   // SW3-D-10: said, then cleared, so a screen reader reading the page later never finds "Loading …" after the load.
   const region=live;setTimeout(()=>{if(region.textContent===text)region.textContent='';},LIVE_CLEAR_MS);
@@ -143,7 +143,7 @@ export function flight(once:(stale:()=>boolean)=>Promise<void>,more:()=>boolean=
     // Cleared in the same step as the last run, so one asked for as it ends starts anew instead of joining it.
     const run=(async()=>{try{do{again=false;await once(stale);}while(again&&more()&&!stale());}finally{if(!stale())current=null;}})();
     return current=run;};
-  return {join():Promise<void>{if(current){again=true;return current;}return start();},
+  return {running:():Promise<void>|null=>current,join():Promise<void>{if(current){again=true;return current;}return start();},
     retry():Promise<void>{const at=now();if(!(retried&&current===retried.run&&at-retried.at<RETRY_AFTER))retried={run:start(),at};
       const left=RETRY_AFTER-(at-retried.at);return Promise.race([retried.run,new Promise<void>(done=>setTimeout(done,left))]);}};
 }

@@ -54,6 +54,90 @@ def _attach_cookies(harness, cookies_by_role):
             harness._clients[role] = client
 
 
+def _session_deadline(engine, client):
+    token = client.cookies.get("rota_session")
+    if not token:
+        return None
+    from apps.api.auth import digest
+    from apps.api.models import Session
+    from sqlalchemy import select
+    with engine.connect() as conn:
+        return conn.scalar(select(Session.expires_at).where(Session.token_hash == digest(token)))
+
+
+def _track_session_deadlines(harness):
+    """Record expiry for cookies restored from a scenario snapshot."""
+    harness._session_deadlines.clear()
+    if not harness._clients:
+        return
+    from apps.api.auth import digest
+    from apps.api.models import Session
+    from sqlalchemy import select
+    tokens = {
+        role: digest(token)
+        for role, client in harness._clients.items()
+        if (token := client.cookies.get("rota_session"))
+    }
+    if not tokens:
+        return
+    with harness._app.state.engine.connect() as conn:
+        rows = dict(conn.execute(
+            select(Session.token_hash, Session.expires_at).where(Session.token_hash.in_(tokens.values()))
+        ).all())
+    for role, token_hash in tokens.items():
+        if token_hash in rows:
+            harness._session_deadlines[role] = rows[token_hash]
+
+
+def _refresh_expired_client(harness, role):
+    existing = harness._clients.get(role)
+    if existing is None:
+        return
+    if role not in harness._session_deadlines:
+        harness._session_deadlines[role] = _session_deadline(harness._app.state.engine, existing)
+    deadline = harness._session_deadlines[role]
+    if deadline is None:
+        return
+    from apps.api.models import now
+    from packages.domain.time import aware
+    if aware(deadline) <= aware(now()):
+        existing.close()
+        harness._clients.pop(role, None)
+        harness._session_deadlines.pop(role, None)
+
+
+def _reauthenticate_expired_roles(harness, roles):
+    """Replace attached clients whose stored session has already expired at the active test clock."""
+    if not roles:
+        return
+    from apps.api.auth import digest
+    from apps.api.models import Session, now
+    from packages.domain.time import aware
+    from sqlalchemy import select
+    tokens = {
+        role: digest(token)
+        for role in roles
+        if (client := harness.clients.get(role)) is not None and (token := client.cookies.get("rota_session"))
+    }
+    if not tokens:
+        return
+    moment = aware(now())
+    with harness.app.state.engine.connect() as conn:
+        deadlines = dict(conn.execute(
+            select(Session.token_hash, Session.expires_at).where(Session.token_hash.in_(tokens.values()))
+        ).all())
+    expired = [
+        role for role, token_hash in tokens.items()
+        if (deadline := deadlines.get(token_hash)) is not None and aware(deadline) <= moment
+    ]
+    for role in expired:
+        client = harness.clients.pop(role, None)
+        if client is not None:
+            client.close()
+    for role in expired:
+        harness.client(role)
+
+
 def _close_harness(harness):
     try:
         for client in list(harness.clients.values()):
@@ -84,6 +168,7 @@ class PooledSqliteHarness(Harness):
 
     def __init__(self, url, seed, pool):
         self._pool = pool
+        self._session_deadlines = {}
         super().__init__(url, seed)
         self._pristine = True
         self._unit_seed_base_ready = pool.has_base_setup
@@ -95,6 +180,12 @@ class PooledSqliteHarness(Harness):
 
     @app.setter
     def app(self, value):
+        old = getattr(self, "_app", None)
+        if old is not None and old is not value:
+            for client in getattr(self, "_clients", {}).values():
+                client.close()
+            getattr(self, "_clients", {}).clear()
+            self._session_deadlines.clear()
         self._pristine = False
         self._app = value
 
@@ -114,22 +205,36 @@ class PooledSqliteHarness(Harness):
     @clients.setter
     def clients(self, value):
         self._clients = value
+        self._session_deadlines.clear()
 
     def client(self, role):
+        _refresh_expired_client(self, role)
+        created = role not in self._clients
         self._pristine = False
-        return super().client(role)
+        client = super().client(role)
+        if created:
+            self._session_deadlines[role] = _session_deadline(self._app.state.engine, client)
+        return client
 
-    def _replace_app(self):
+    def _replace_app(self, db_path=None, seed=None, cookies=None):
         """Start the next test on a new app and engine, as `LazyPgHarness` does.
 
         A rewound database repeats revisions the previous test already reached, so an app that outlived the rewind
-        could answer from what it cached for that test at the same revision."""
+        could answer from what it cached for that test at the same revision. When an entry is supplied, restore the
+        database before constructing the app. This avoids constructing an engine that is immediately disposed by the
+        subsequent reset."""
         from apps.api.main import create_app
         for client in self._clients.values():
             client.close()
         self._clients.clear()
+        self._session_deadlines.clear()
         self._app.state.engine.dispose()
+        if db_path is not None:
+            _backup_sqlite(db_path, self._pool.live_db)
+            self.seed = copy.deepcopy(seed)
         self._app = create_app(self._settings)
+        if cookies:
+            _attach_cookies(self, cookies)
 
     def _reset_to_entry(self, db_path, seed, cookies):
         for role in list(self._clients):
@@ -139,6 +244,7 @@ class PooledSqliteHarness(Harness):
         _backup_sqlite(db_path, self._pool.live_db)
         self.seed = copy.deepcopy(seed)
         _attach_cookies(self, cookies)
+        _track_session_deadlines(self)
 
 
 class SqliteScenarioPool:
@@ -152,11 +258,13 @@ class SqliteScenarioPool:
         _backup_sqlite(template_path, self.base_db)
         self.base_seed = copy.deepcopy(base_seed)
         self.base_cookies = {}
+        self.base_roles = ()
         if base_setup is not None:
             builder = Harness("sqlite:///" + str(self.base_db), self.base_seed)
             try:
                 base_setup(builder)
                 self.base_seed = copy.deepcopy(builder.seed)
+                self.base_roles = tuple(builder.clients)
                 self.base_cookies = {r: _snapshot_cookies(c) for r, c in builder.clients.items()}
             finally:
                 _close_harness(builder)
@@ -165,8 +273,7 @@ class SqliteScenarioPool:
         self._entries = {}
 
     def prepare_test(self):
-        self.harness._replace_app()
-        self.harness._reset_to_entry(self.base_db, self.base_seed, self.base_cookies)
+        self.harness._replace_app(self.base_db, self.base_seed, self.base_cookies)
         self.harness._pristine = True
         self.harness._unit_seed_base_ready = self.has_base_setup
         return self.harness
@@ -185,6 +292,7 @@ class SqliteScenarioPool:
                         _apply_cookies(client, saved_cookies)
                         temp.clients[role] = client
                 with (clock_context() if clock_context is not None else _null_ctx()):
+                    _reauthenticate_expired_roles(temp, self.base_roles)
                     result = builder(temp)
                 cookies = {r: _snapshot_cookies(c) for r, c in temp.clients.items()}
                 entry = _SqliteEntry(
@@ -220,6 +328,7 @@ class LazyPgHarness(Harness):
         self._app = None
         self._settings = None
         self._clients = {}
+        self._session_deadlines = {}
         self.seed = copy.deepcopy(pool.base_seed)
 
     def _materialize(self, db_name, seed, cookies):
@@ -235,6 +344,7 @@ class LazyPgHarness(Harness):
         self._clients = inner.clients
         self.seed = inner.seed
         _attach_cookies(self, cookies)
+        _track_session_deadlines(self)
         self._pristine = False
 
     def _ensure_blank(self):
@@ -250,6 +360,11 @@ class LazyPgHarness(Harness):
     @app.setter
     def app(self, value):
         self._ensure_blank()
+        if self._app is not value:
+            for client in self._clients.values():
+                client.close()
+            self._clients.clear()
+            self._session_deadlines.clear()
         self._pristine = False
         self._app = value
 
@@ -274,11 +389,17 @@ class LazyPgHarness(Harness):
         self._ensure_blank()
         self._pristine = False
         self._clients = value
+        self._session_deadlines.clear()
 
     def client(self, role):
         self._ensure_blank()
+        _refresh_expired_client(self, role)
+        created = role not in self._clients
         self._pristine = False
-        return super().client(role)
+        client = super().client(role)
+        if created:
+            self._session_deadlines[role] = _session_deadline(self._app.state.engine, client)
+        return client
 
     def restore_scenario(self, key, builder, *, clock_context=None):
         entry = self._pool.ensure(key, builder, clock_context=clock_context)
@@ -297,6 +418,7 @@ class PgTemplatePool:
         self.has_base_setup = base_setup is not None
         self.base_seed = copy.deepcopy(base_seed)
         self.base_cookies = {}
+        self.base_roles = ()
         self.base_db_name = parsed.database
         if base_setup is not None:
             try:
@@ -307,6 +429,7 @@ class PgTemplatePool:
                 try:
                     base_setup(builder)
                     self.base_seed = copy.deepcopy(builder.seed)
+                    self.base_roles = tuple(builder.clients)
                     self.base_cookies = {r: _snapshot_cookies(c) for r, c in builder.clients.items()}
                 finally:
                     _close_harness(builder)
@@ -332,6 +455,7 @@ class PgTemplatePool:
                     _apply_cookies(client, saved_cookies)
                     temp.clients[role] = client
             with (clock_context() if clock_context is not None else _null_ctx()):
+                _reauthenticate_expired_roles(temp, self.base_roles)
                 result = builder(temp)
             cookies = {r: _snapshot_cookies(c) for r, c in temp.clients.items()}
             entry = _PgEntry(

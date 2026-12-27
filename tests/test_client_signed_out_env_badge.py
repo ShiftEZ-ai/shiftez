@@ -123,8 +123,8 @@ const inspectBadge = root => {
 def test_all_signed_out_cards_render_consistent_environment_badge(
     client_modules, deployment, environment, expected_badge
 ):
-    app_source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    show_login_js = _cut(app_source, r'\n(async function showLogin\(.*?\n\})\n')
+    app_source = (client_modules / 'sign_in.js').read_text(encoding='utf-8')
+    show_login_js = _cut(app_source, r'\n(?:export )?(async function showLogin\(.*?\n\})\n')
     choose_dept_js = _cut(app_source, r'\n(async function chooseDepartment\(.*?\n\})\n')
     recovery_result_js = _cut(app_source, r'\n(function showProviderRecoveryResult\(.*?\n\})\n')
     wrong_origin_js = _cut(app_source, r'\n(function wrongOrigin\(.*?\n\})\n')
@@ -138,7 +138,7 @@ const loading = await import(LOADING_URL);
 const {{accountLinkPage}} = await import(ACCOUNTS_URL);
 const {{ApiError, get, identify, login, oidcDepartments, oidcChoose, oidcCancel, sessionKey}} = api;
 const {{el, field, check, select, button, iconButton, note, avatar, announce, readFailed, signedOutCard, deploymentBadge}} = dom;
-const {{busy}} = loading;
+const {{busy, working}} = loading;
 
 globalThis.HTMLAnchorElement = class extends Node {{}};
 globalThis.location = {{
@@ -158,7 +158,6 @@ document.body.append(root);
 let me = null;
 let signinChoice = '';
 const takeSigninError = () => '', takePasswordSet = () => false;
-const setTableAccount = () => {{}};
 const forgetSession = () => {{}};
 const documentTitle = () => {{}};
 const brand = () => ({{short_name: 'Test'}});
@@ -174,6 +173,7 @@ const showResumeDialog = () => {{ throw new Error('unexpected showResumeDialog')
 const providerRecoveryLink = () => '/';
 const providerRecoveryChannel = () => ({{close() {{}}}});
 const resumeAs = async () => {{}};
+const host = {{stopResuming() {{}}, deployment: () => null}};
 
 let configCalls = 0;
 globalThis.fetch = async (path) => {{
@@ -400,4 +400,4 @@ def test_signed_out_cards_use_single_source_helper():
         f'Build every signed-out card through dom.ts signedOutCard(), not inline .login-form: {login_card_builders}'
     )
     assert 'signedOutCard(' in (WEB_SRC / 'accounts.ts').read_text(encoding='utf-8')
-    assert 'signedOutCard(' in (WEB_SRC / 'app.ts').read_text(encoding='utf-8')
+    assert 'signedOutCard(' in (WEB_SRC / 'sign_in.ts').read_text(encoding='utf-8')

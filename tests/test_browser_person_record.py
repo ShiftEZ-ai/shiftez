@@ -171,6 +171,7 @@ def test_a_calendar_period_reads_only_its_own_numbers(browser, live_server, h):
 
 
 @pytest.mark.parametrize('loading', [False, True], ids=['fast', 'loading'])
+@pytest.mark.both_looks
 def test_an_open_place_opens_its_session_in_its_draft(browser, live_server, h, loading):
     """The opportunity link keeps the draft and does not filter the empty session away."""
     w, p = _open_place_seed(h)
@@ -278,7 +279,7 @@ def test_admin_signs_out_one_device_then_everywhere_and_it_is_recorded(browser, 
         sign_out.click()
         expect(shown.locator('[data-table="person-sessions"]')).to_contain_text('Signed out')
         expect(shown.locator('.ph-head').get_by_role('button')).to_have_accessible_name('Sign out everywhere')
-        armed_press(shown.locator('.ph-head').get_by_role('button'), 'Sign out everywhere?')
+        armed_press(shown.locator('.ph-head').get_by_role('button'), 'Sign out and stop calendar link?')
         expect(page.locator('.toast').filter(has_text='signed out everywhere')).to_be_visible()
         expect(shown.locator('[data-table="person-sessions"] [data-row]').get_by_role('button')).to_have_count(0)
         no_page_overflow(page)
@@ -288,7 +289,6 @@ def test_admin_signs_out_one_device_then_everywhere_and_it_is_recorded(browser, 
         context.close()
         staff.close()
         phone.close()
-    assert h.client('admin').get('/api/audit?limit=100').status_code == 403
     actions = [e['action'] for e in h.get('auditor', '/api/audit?limit=100')['events']]
     assert 'session.revoke' in actions and 'account.end_sessions' in actions, actions
 

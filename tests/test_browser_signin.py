@@ -105,7 +105,7 @@ def test_unknown_name_behaves_like_a_password_account(browser, live_server, view
 
 
 @pytest.mark.parametrize("code,message", [
-    ("UNPROVISIONED_IDENTITY", "Your identity needs an active departmental role binding"),
+    ("UNPROVISIONED_IDENTITY", "You don’t have access to a department yet. Ask your admin to give you a role."),
     ("FORBIDDEN", "No access to this department"),
 ])
 def test_password_access_refusal_leaves_the_password_field_valid(browser, live_server, code, message):
@@ -399,6 +399,21 @@ def test_token_rotation_is_stamped_only_when_it_succeeds(browser, live_server, h
         assert refreshed.value.ok
         expect(account).to_be_visible(timeout=20000)
         assert int(page.evaluate("localStorage.getItem('rota.rotated')")) > 1
+    finally:
+        context.close()
+
+
+def test_a_refused_token_rotation_opens_the_sign_in_with_its_reason(browser, live_server, h):
+    """The server refuses the key at the start: said at once, not at the first save."""
+    _role_ready(h, "staff")
+    context, page = sign_in(browser, live_server, "staff")
+    try:
+        page.evaluate("localStorage.setItem('rota.rotated', '1')")
+        page.route("**/auth/refresh", lambda route: route.fulfill(
+            status=403, json={"error": {"code": "CSRF_FAILED", "message": "Refresh your session before saving"}}))
+        page.reload()
+        expect(page.get_by_text("Your sign-in needs renewing.")).to_be_visible(timeout=20000)
+        expect(page.get_by_role("button", name=re.compile(r"^Account menu, "))).to_have_count(0)
     finally:
         context.close()
 

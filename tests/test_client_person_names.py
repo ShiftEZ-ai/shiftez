@@ -97,3 +97,20 @@ def test_paper_labels_strip_honorifics_and_expand_colliding_short_names(client_m
     ]
     assert got['fullPaper'] == ['Keiko Al Cooper', 'Kopofiku Al Cooper', 'Layla Haddad']
     assert got['solo'] == ['K. Al Cooper', 'L. Haddad']
+
+
+def test_the_programme_part_names_the_programmes_a_person_is_in_today(client_modules):
+    """From the lists the page already holds; a reader without them sees the rest of the label."""
+    expression = ("(()=>{let lists=input;m.useNames({rows:k=>lists[k]||[]});const label={parts:['short','programme','level']};"
+                  "const say=id=>m.personLabel({id,revision:1,display_name:'Dr Keiko Al Cooper'},label);"
+                  "const got=['p1','p2','p3'].map(say);lists={...lists,programmes:[{id:'a',name:'Renamed'}]};got.push(say('p1'));"
+                  "lists={};got.push(say('p1'));return got;})()")
+    member = {'starts_on': '2020-01-01', 'ends_on': None}
+    got = run(client_modules, 'person_label.js', expression, {
+        'programmes': [{'id': 'a', 'name': 'Programme A'}, {'id': 'b', 'name': 'Programme B'}],
+        'categories': [{'id': 'r', 'name': 'R4'}], 'memberships': [{'person_id': 'p1', 'category_id': 'r', **member}],
+        'programme_memberships': [{'person_id': 'p1', 'programme_id': 'a', **member},
+                                  {'person_id': 'p1', 'programme_id': 'b', **member, 'ends_on': '2021-01-01'},
+                                  {'person_id': 'p2', 'programme_id': 'a', **member}, {'person_id': 'p2', 'programme_id': 'b', **member}]})
+    assert got == ['Dr K. Al Cooper · Programme A · R4', 'Dr K. Al Cooper · Programme A, Programme B', 'Dr K. Al Cooper',
+                   'Dr K. Al Cooper · Renamed · R4', 'Dr K. Al Cooper']

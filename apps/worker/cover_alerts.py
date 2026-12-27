@@ -1,6 +1,7 @@
 """Durable lead-time checks in the existing notification outbox."""
 from collections import defaultdict
 from datetime import timedelta
+import logging
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, literal, select, update
@@ -9,8 +10,16 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import aliased
 
 from apps.api import models as m
+from apps.api.db import DatabaseWriteTimeout, is_transient_database_error
 from apps.api.services import published_cover_alerts as cover, schedule
+from packages.contracts.schemas import COVER_ALERT_LEAD_TIMES
 from packages.domain.time import aware, local_midnight
+
+log = logging.getLogger('rota.worker')
+
+# Set in each check this version queues or has looked at again. An earlier version could drop one without every rule.
+EVERY_RULE = 'every_rule'
+CAUGHT_UP = 'caught_up'  # in the one event that stands for several such checks: their duties
 
 
 def _first_issued(pub):
@@ -26,11 +35,12 @@ def _first_issued(pub):
     ).correlate(S).scalar_subquery()
 
 
-def due_checks(db, now, limit):
+def due_checks(db, organisation_id, now, limit):
+    """One organisation's due checks. Its rotas are read, so the transaction names it."""
     checks = []
     D, O, S = m.Department, m.Organisation, m.Shift
     departments = db.execute(select(D.id, D.cover_alert_lead_hours, O.timezone)
-        .join(O, O.id == D.organisation_id).order_by(D.id)).all()
+        .join(O, O.id == D.organisation_id).where(O.id == organisation_id, O.paused_at.is_(None)).order_by(D.id)).all()
     for department_id, lead_hours, zone in departments:
         tz = ZoneInfo(zone)
         first = now.astimezone(tz).date()
@@ -75,11 +85,15 @@ def enqueue(db, checks, *, kind=cover.KIND):
         db.execute(insert(table).on_conflict_do_nothing(index_elements=[table.c.event_key]), [{
             'department_id': department_id, 'kind': kind, 'event_key': check['event_key'],
             'next_attempt_at': check['next_attempt_at'],
+            # Every key is written out, here and in _collect, so each source of a message can be read from the code.
             'payload': {'publication_id': check['publication_id'], 'shift_id': check['shift_id'],
                         'duty_start': check['duty_start'], 'delivery_at_enqueue': switches[department_id],
-                        **({'lead_hours': check['lead_hours'], 'duty_date': check['duty_date']}
-                           if kind == cover.KIND else {'lead_minutes': check['lead_minutes'],
-                               'recipient_id': check['recipient_id'], 'person_id': check['person_id']})},
+                        'lead_hours': check['lead_hours'], 'duty_date': check['duty_date'], 'every_rule': True}
+                       if kind == cover.KIND else
+                       {'publication_id': check['publication_id'], 'shift_id': check['shift_id'],
+                        'duty_start': check['duty_start'], 'delivery_at_enqueue': switches[department_id],
+                        'lead_minutes': check['lead_minutes'], 'recipient_id': check['recipient_id'],
+                        'person_id': check['person_id']},
         }])
         if kind != cover.KIND:
             # A reminder suppressed before any Inbox row (lead change, restored assignment) may run again. The
@@ -98,20 +112,96 @@ def enqueue(db, checks, *, kind=cover.KIND):
                 .execution_options(synchronize_session=False))
 
 
+def _listed(duty, hours):
+    return {**duty.link(), 'lead_hours': hours, 'duty_start': aware(duty.shift.start).isoformat()}
+
+
+def _dropped(now):
+    # No duty of an older check still lies ahead. This can read the whole table, so main.catch_up_dropped_alerts asks rarely.
+    O = m.Outbox
+    return (O.state == 'superseded', O.next_attempt_at > now - timedelta(hours=COVER_ALERT_LEAD_TIMES['max_hours']),
+            O.kind == cover.KIND, O.payload[EVERY_RULE].as_string().is_(None))
+
+
+def organisations_with_dropped(db, now):
+    return list(db.scalars(select(m.Department.organisation_id).join(m.Outbox, m.Outbox.department_id == m.Department.id)
+                           .where(*_dropped(now)).distinct().order_by(m.Department.organisation_id)))
+
+
+def _readable(payload):
+    return (isinstance(payload, dict) and type(payload.get('lead_hours')) is int
+            and all(isinstance(payload.get(key), str) for key in ('publication_id', 'shift_id')))
+
+
+def catch_up(db, organisation_id, now):
+    """Look once more at the checks of one organisation that an earlier version dropped, as one event for each department.
+    The transaction names the organisation: otherwise no duty would be found, and every check still marked.
+    Returns whether there is one, and the ids of the checks that cannot be read.
+
+    Every check is marked in the transaction that adds its event, so neither another worker, a later pass nor a later
+    update finds it again. A check that reached an Inbox was never dropped. One that cannot be read is marked alone."""
+    O, by_department, found, unreadable = m.Outbox, defaultdict(list), False, []
+    for event in db.scalars(select(O).where(*_dropped(now), O.department_id.in_(
+            select(m.Department.id).where(m.Department.organisation_id == organisation_id))).order_by(O.department_id, O.id)
+                            .with_for_update(skip_locked=True)):
+        if _readable(event.payload):
+            by_department[event.department_id].append(event)
+        else:
+            unreadable.append(event.id)
+            event.payload = {**(event.payload if isinstance(event.payload, dict) else {'unreadable': event.payload}),
+                             EVERY_RULE: True}
+    for department_id, dropped in by_department.items():
+        try:
+            with db.begin_nested():
+                found |= _collect(db, department_id, dropped, now)
+        except Exception as exc:
+            if isinstance(exc, DatabaseWriteTimeout) or is_transient_database_error(exc):
+                raise  # it says nothing about these checks: none is marked, and all are looked at again
+            log.warning('cover_alert_catch_up_failed', extra={'department_id': department_id,
+                                                              'error_code': type(exc).__name__})
+    return found, unreadable
+
+
+def _collect(db, department_id, dropped, now):
+    """Only duties still ahead, and only the latest lead time due for each: a shorter one has a check of its own."""
+    leads = db.get(m.Department, department_id).cover_alert_lead_hours
+    duties = cover.current_duties(db, department_id, {cover.duty_reference(event.payload) for event in dropped})
+    ahead = {}
+    for event in dropped:
+        hours, duty = event.payload['lead_hours'], duties.get(cover.duty_reference(event.payload))
+        event.payload = {**event.payload, EVERY_RULE: True}
+        if duty is None or hours not in leads:
+            continue
+        left = aware(duty.shift.start) - now
+        if timedelta(hours=max((other for other in leads if other < hours), default=0)) < left <= timedelta(hours=hours):
+            ahead[duty.shift.id] = _listed(duty, hours)
+    if ahead:
+        listed = sorted(ahead.values(), key=lambda row: (row['duty_start'], row['shift_id']))
+        first = listed[0]
+        db.add(m.Outbox(department_id=department_id, kind=cover.KIND, next_attempt_at=now,
+                        event_key=f'{cover.KIND}:{CAUGHT_UP}:{dropped[0].id}',
+                        payload={'publication_id': first['publication_id'], 'shift_id': first['shift_id'],
+                                 'duty_date': first['duty_date'], 'lead_hours': first['lead_hours'],
+                                 'duty_start': first['duty_start'], 'every_rule': True, 'caught_up': listed}))
+    return bool(ahead)
+
+
 def prepare(db, events):
     """Batch the live check by publication, including overlapping duties that share cover."""
     by_department = defaultdict(list)
     for event in events:
-        if event.kind == cover.KIND and cover.enabled(db, event):
+        if event.kind == cover.KIND and CAUGHT_UP in event.payload:
+            by_department[event.department_id] += [(event.id, cover.duty_reference(row)) for row in event.payload[CAUGHT_UP]]
+        elif event.kind == cover.KIND and cover.enabled(db, event):
             by_department[event.department_id].append((event.id, cover.duty_reference(event.payload)))
     by_workspace = defaultdict(dict)
-    sources = {}
+    sources = defaultdict(list)
     for department_id, pending in by_department.items():
         duties = cover.current_duties(db, department_id, {ref for _, ref in pending})
         for event_id, ref in pending:
             if (duty := duties.get(ref)) is not None:
                 by_workspace[duty.workspace.id][duty.shift.id] = duty.shift
-                sources[event_id] = duty
+                sources[event_id].append((duty, ref))
     results = {}
     for workspace_id, duties in by_workspace.items():
         try:
@@ -121,10 +211,17 @@ def prepare(db, events):
             # Let the existing per-event retry path record failures without holding other inbox work back.
             results[workspace_id] = exc
     ready = {}
-    for event_id, duty in sources.items():
-        result = results[duty.workspace.id]
-        if isinstance(result, Exception):
-            ready[event_id] = result
-        elif duty.shift.id in result:
-            ready[event_id] = duty
+    for event in events:
+        found = sources.get(event.id, ())
+        failed = [results[duty.workspace.id] for duty, _ in found if isinstance(results[duty.workspace.id], Exception)]
+        short = [] if failed else [(duty, ref) for duty, ref in found if duty.shift.id in results[duty.workspace.id]]
+        if failed:
+            ready[event.id] = failed[0]
+        elif short:
+            first, ref = min(short, key=lambda pair: (aware(pair[0].shift.start), pair[0].shift.id))
+            ready[event.id] = first
+            if CAUGHT_UP in event.payload:
+                # The notice, its link and the last check before a push or an email follow the first duty still short.
+                hours = next(row['lead_hours'] for row in event.payload[CAUGHT_UP] if cover.duty_reference(row) == ref)
+                event.payload = {**event.payload, **_listed(first, hours), 'duties': len(short)}
     return ready

@@ -5,7 +5,7 @@ import {brand} from './brand.js';
 import {cssToken} from './theme.js';
 import {working} from './loading.js';
 import {pageListFailed,el,icon,button,iconButton,showDialog,formInto,area,check,note,notify,empty,sectionHead,statusBadge,badge,plural,
-  formatDate,formatTime,select,field,holders,setProblemReporter,phoneQuery,reportError,type Child,type IconName,emptyLine} from './dom.js';
+  formatDate,formatTime,select,field,holders,phoneQuery,reportError,type Child,type IconName,emptyLine} from './dom.js';
 import {ApiError,readOutcome,request,get,command,newest} from './api.js';
 import {dataTable,renderMorePager,openTableState,tableState,openFiltered,tableSearch,tableSearchOptions,type Column} from './table_view.js';
 import {searchParam,type SearchOptions} from './search.js';
@@ -18,14 +18,12 @@ import {WEB_COMMIT} from './build.js';
 import {theme} from './theme.js';
 import {parseRoute} from './routes.js';
 import {personName,personRef} from './person_label.js';
-import type {Me} from './types.js';
 import {segmented,formButton} from './dom.js';  // the one segmented choice (UX › controls S6)
+import {host,installFeedback,SHORTCUT} from './feedback_open.js';
+export {installFeedback,SHORTCUT};
 import {alive,readFailed,unavailableNote} from './dom.js';  // a failed read (DL-045)
 
 type Kind=typeof FEEDBACK_KINDS[number];type Status=typeof FEEDBACK_STATUSES[number];
-/** The shell's side of feedback: who is signed in and how to move around (set once by app.ts). */
-export interface FeedbackHost{me:()=>Me|null;navigate:(target:string)=>void;zone:()=>string;pageLabel:(route:string)=>string}
-let host:FeedbackHost|null=null;
 
 /** Each kind: its name, icon, what the message box asks, and its hint. */
 export const KINDS:Record<Kind,{label:string;icon:IconName;ask:string;hint:string}>={
@@ -40,19 +38,8 @@ const kindBadge=(k:string)=>{const d=KINDS[k as Kind];return el('span',{class:'f
 // Stored routes are canonical ("/access/people"); older reports kept the hash ("#access/people"): the app's own address either way.
 const ADDRESS=(route:string)=>route.replace(/^#?\/?/,''),PATH=(route:string)=>ADDRESS(route).split('?')[0];
 
-/** Sets up every way in: the error reporter on toasts and notices, and the keyboard shortcut. */
-export function installFeedback(h:FeedbackHost){
-  host=h;
-  setProblemReporter({available:()=>!!host?.me()&&!document.querySelector('.fb-dialog'),report:error=>openFeedback({kind:'problem',error})});
-  // The stylesheet and fonts the picture needs are read while the browser is idle (the browser tests await __fbWarm).
-  const warm=()=>{(window as unknown as {__fbWarm?:Promise<boolean>}).__fbWarm=warmCapture();};
-  if('requestIdleCallback' in window)requestIdleCallback(warm,{timeout:4000});else setTimeout(warm,2000);
-  document.addEventListener('keydown',e=>{
-    if(!host?.me()||!(e.ctrlKey||e.metaKey)||!e.shiftKey||e.altKey||e.key.toLowerCase()!=='f')return;
-    e.preventDefault();openFeedback();
-  });
-}
-export const SHORTCUT='Ctrl Shift F';
+/** Reads the stylesheet and fonts the picture needs, ahead of the first press (the browser tests await __fbWarm). */
+export const warmPicture=()=>(window as unknown as {__fbWarm?:Promise<boolean>}).__fbWarm=warmCapture();
 /** Empty-state guidance for My feedback: phones show "No feedback yet" only because the Send feedback button is already on the page (no footer control or shortcut). */
 export function myFeedbackEmptyCopy(phone=phoneQuery.matches):string{
   return phone?'':`Send feedback from any page: the account menu, the footer, or ${SHORTCUT}.`;
@@ -134,11 +121,11 @@ type Box={kind:'mark'|'hide';x:number;y:number;w:number;h:number};type Area=Box&
 const MIN_SIDE=0.02;
 /** Opens Send feedback. The dialog opens at once; the page (with the error message still on it, the dialog left out) is
  *  copied on the next frame, so the key press or click that opened it is never held up by a copy of a long page. */
-export function openFeedback(o:{kind?:Kind;error?:string}={}){
+export function openFeedback(o:{kind?:Kind;error?:string;/** The page as it was at the press (feedback_open.ts). */shot?:Snapshot}={}){
   if(!host?.me()||document.querySelector('.fb-dialog'))return;
-  let shot:Snapshot|null=null,shotError='';
+  let shot:Snapshot|null=o.shot||null,shotError='';
   // Report this problem (a click on an error message, which then goes) copies the page now, while the message is on it.
-  if(o.error){try{shot=snapshot();}catch(e){shotError=(e as Error).message;}}
+  if(o.error&&!shot){try{shot=snapshot();}catch(e){shotError=(e as Error).message;}}
   const context=contextNow(o.error);
   // One key per dialog: sending again after a lost connection cannot file the report twice.
   const key=crypto.randomUUID();
@@ -469,7 +456,7 @@ function screenshotView(r:FeedbackRow){
   if(r.mark){const m=el('span',{class:'fb-area mark static','aria-hidden':'true'});for(const [k,v] of [['left',r.mark.x],['top',r.mark.y],['width',r.mark.w],['height',r.mark.h]] as const)m.style.setProperty(k,`${v*100}%`);frame.append(m);}
   const open=el('button',{type:'button',class:'fb-shot-open','aria-label':'Show the screenshot full size'},frame);
   open.addEventListener('click',()=>{const d=showDialog('Screenshot','',body=>body.append(frame.cloneNode(true)));d.dialog.classList.add('fb-full');});
-  img.addEventListener('error',()=>open.replaceWith(el('p',{class:'muted fb-no-shot'},'The screenshot is no longer kept (screenshots are deleted after 180 days).')));
+  img.addEventListener('error',()=>open.replaceWith(el('p',{class:'muted fb-no-shot'},`The screenshot is no longer kept (screenshots are deleted after ${FEEDBACK_LIMITS.screenshot_days} days).`)));
   return el('figure',{class:'fb-shot'},open,r.mark?el('figcaption',{class:'hint'},'The box shows the spot the reporter marked.'):null);
 }
 

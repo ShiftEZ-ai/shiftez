@@ -271,7 +271,7 @@ def test_elapsed_time_privacy_target_and_duplicate_suppression(ready, monkeypatc
     assert not notes(h, 'coordinator')
     destination = f'/api/notifications/{note["id"]}/destination'
     current = read(h, 'staff', destination)['notification']
-    assert current['tab_alert'] == s.NotificationPolicy().generic_message and current['reminder_due'] is True
+    assert current['reminder_due'] is True
     link = dict(current['link'])
     assert aware(link.pop('duty_start')) == aware(start)
     assert link == {'publication_id': pub, 'shift_id': shift, 'duty_date': start[:10]}
@@ -286,6 +286,7 @@ def test_elapsed_time_privacy_target_and_duplicate_suppression(ready, monkeypatc
     assert payload['url'] == '/n/' + note['id']
     assert (payload['title'] == 'Duty reminder') == (detail != 'generic')
     assert (start[:10] in payload['body']) == (detail == 'event_date')
+    assert (current['tab_alert_title'], current['tab_alert']) == (payload['title'], payload['body'])
     assert note['message'] not in str(payload)
     # A predecessor worker badges what its tab lists; a current worker also counts this reminder.
     assert payload['unread_current'] == payload['unread']['count'] + 1

@@ -200,6 +200,7 @@ def test_queue_age_ignores_finished_and_disabled_jobs_and_clamps_future_dates(h,
         job = db.get(m.Job, job_id)
         db.get(m.Workspace, job.workspace_id).origin = 'auto'
         db.get(m.Department, job.department_id).score_check_enabled = False
+    worker._BENCHMARK_JOBS.clear()  # a real one is a benchmark from the start
     assert worker.oldest_queued_job(engine) == {'job_id': None, 'queued_seconds': 0}
 
 

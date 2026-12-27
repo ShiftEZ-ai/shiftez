@@ -9,10 +9,20 @@ from apps.api import models as m
 from apps.api.db import transaction
 from packages.domain.reports import assignments_csv
 from .conftest import TEST_ZONE
+from .governance_support import identity
+from .test_schedule_export import download, published_source
 from .test_todays_lists_stored import WEEKS
 
 both = pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 WINDOW = '?start=2026-10-04&end=2026-10-18'
+
+
+@pytest.fixture
+def printable(monkeypatch, tmp_path):
+    """The print view names its style file by the built web client; these tests need no build."""
+    from apps.api import main
+    (tmp_path / 'index.html').write_text('<script type="module" src="/assets/' + 'a' * 64 + '/app.js"></script>', encoding='utf-8')
+    monkeypatch.setattr(main, 'WEB', tmp_path)
 
 
 def filled(h, **seat):
@@ -127,6 +137,70 @@ def test_the_same_publish_sent_twice_has_one_answer_after_a_rank_ended(h):
     assert shown(schedule(h)) == [roles, roles]
 
 
+# What release 0.1.0 wrote for each place of a published rota: its columns, the rank label, and no role label.
+PLACE_0_1_0 = ('id', 'revision', 'created_at', 'shift_id', 'person_id', 'start', 'end', 'participation', 'overtime', 'fixed', 'source', 'source_run_id',
+               'source_actor_id', 'source_at', 'override_reason', 'supervisor_person_id', 'team_lead', 'segments', 'rank')
+
+
+@both
+@pytest.mark.parametrize('stored', [None, {}, {'participation': None}, {'participation': 'observer'}, {'participation': 'observer', 'role_on_duty': 'observer'}],
+                         ids=['release 0.1.0', 'none', 'empty', 'unknown', 'unknown label'])
+def test_a_rota_issued_without_roles_or_with_unknown_ones_opens_everywhere_and_shows_none(h, printable, monkeypatch, stored):
+    """What was issued is never rewritten: its places can lack what this version writes.
+
+    No release stored an unknown role (the database refuses it). The working hours refuse such a rota, as they did before."""
+    from packages.domain import supervision_teams
+    rota, roles, _ = filled(h)
+    label = supervision_teams.with_duty_ranks
+    with monkeypatch.context() as earlier:
+        earlier.setattr(supervision_teams, 'with_duty_ranks', lambda *args, **options: [
+            {**shift, 'participants': [
+                {key: p[key] for key in PLACE_0_1_0 if key in p} if stored is None else
+                {**{key: value for key, value in p.items() if key not in ('role_on_duty', 'participation')}, **stored}
+                for p in shift['participants']]} for shift in label(*args, **options)])
+        published = h.publish(rota)['publication_id']
+    with transaction(h.app.state.engine) as db:
+        seats = [p for shift in db.get(m.Publication, published).snapshot['shifts'] for p in shift['participants']]
+        assert len(seats) == 6 and all({key: p[key] for key in ('role_on_duty', 'participation') if key in p} == (
+            {'participation': 'staff'} if stored is None else stored) for p in seats)
+    read = h.client('coordinator')
+    calendar = read.get('/api/calendar' + WINDOW)
+    pages = [calendar, *(read.get(path) for path in ('/api/schedule/sessions' + WINDOW, f"/api/workspaces/{rota['id']}",
+        f"/api/workspaces/{rota['id']}/parts{WINDOW}&part=shifts", '/api/publications/' + published,
+        f'/api/reports/{published}?format=print'))]
+    if (stored or {}).get('participation') != 'observer':
+        pages += [read.get(f'/api/reports/{published}?format={kind}') for kind in ('json', 'assignments', 'csv', 'ics&person_id=' + next(iter(roles)))]
+    source = published_source(h, published)
+    pages += [download(h, 'coordinator', source, format=kind, grouping=grouping) for kind, grouping in (('csv', 'person'), ('xlsx', None))]
+    assert [(page.request.url.path, page.status_code, page.text[:200]) for page in pages if page.status_code != 200] == []
+    duties = [event for event in calendar.json()['events'] if event['kind'] == 'duty']
+    assert duties and not [event for event in duties if event.get('role_on_duty')]
+    for shifts in (pages[1].json()['shifts'], pages[4].json()['snapshot']['shifts']):
+        assert {p.get('role_on_duty') for shift in shifts for p in shift['participants']} == {None}
+
+
+@both
+def test_staff_read_no_role_that_was_worked_out(h, printable):
+    """A role by skill tells more about a person than their colleagues are told, and their own files stay as they were."""
+    rota, roles, _ = filled(h)
+    supervisor, colleague, _ = roles
+    published = h.publish(rota)['publication_id']
+    identity(h, 'staff_who_supervises', ['staff'], supervisor)
+    read = h.client('staff_who_supervises')
+    pages = {path: read.get(path) for path in ('/api/schedule/sessions' + WINDOW, '/api/schedule/sessions' + WINDOW + '&include_colleagues=true',
+             '/api/calendar' + WINDOW, '/api/publications/' + published, f'/api/people/{colleague}/card',
+             *(f'/api/reports/{published}?format={kind}' for kind in ('json', 'print', 'assignments', 'ics', 'csv')))}
+    assert {path: page.status_code for path, page in pages.items() if page.status_code != 200} == {}
+    file = download(h, 'staff_who_supervises', published_source(h, published), grouping='person', person_id=supervisor)
+    assert not [path for path, page in pages.items() if 'role_on_duty' in page.text] and 'role_on_duty' not in file.text
+    [duty, _] = pages['/api/schedule/sessions' + WINDOW].json()['shifts']
+    assert (duty['supervisor_count'], duty['trainee_count']) == (1, 0)  # by the recorded pair, as before
+    rows = csv.DictReader(io.StringIO(pages[f'/api/reports/{published}?format=assignments'].text.lstrip('\ufeff')))
+    assert {row['participation'] for row in rows} == {'staff'}
+    planner = h.get('coordinator', '/api/schedule/sessions' + WINDOW)['shifts']
+    assert shown(planner) == [roles, roles]
+
+
 def test_the_label_cannot_be_sent_back(h):
     rota, roles, _ = filled(h)
     now = h.detail(rota)
@@ -165,7 +239,7 @@ def test_the_skills_are_one_more_read_for_the_whole_rota(h):
 
 def test_a_label_worked_out_once_for_several_duties_is_the_one_of_each_duty():
     """Ranks and skills change on some days, also in the night: every duty gets what it would get alone."""
-    from packages.domain.supervision_teams import with_duty_ranks
+    from packages.domain.supervision_teams import shown_role, with_duty_ranks
     from packages.domain.validation import role_on_duty
 
     def dated(ident, first, last, **row):
@@ -185,6 +259,6 @@ def test_a_label_worked_out_once_for_several_duties_is_the_one_of_each_duty():
                   ('night', f'2026-10-{day:02}T20:00:00+02:00', f'2026-10-{day + 1:02}T08:00:00+02:00'))
               for n, rule in enumerate(rules) for service in ('s', 'u')]
     together = [shift['participants'][0] for shift in with_duty_ranks(data, shifts)]
-    assert [p['role_on_duty'] for p in together] == [role_on_duty(data, shift, shift['participants'][0]) for shift in shifts]
+    assert [shown_role(p) for p in together] == [role_on_duty(data, shift, shift['participants'][0]) for shift in shifts]
     assert [p['rank'] for p in together] == [with_duty_ranks(data, [shift])[0]['participants'][0]['rank'] for shift in shifts]
-    assert {p['role_on_duty'] for p in together} == {'staff', 'trainee', 'supervisor'}
+    assert {p.get('role_on_duty') for p in together} == {None, 'trainee', 'supervisor'}  # sent only where it adds something

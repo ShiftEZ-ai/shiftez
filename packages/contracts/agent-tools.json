@@ -234,13 +234,21 @@
               "type": "string"
             },
             "role_on_duty": {
-              "enum": [
-                "staff",
-                "trainee",
-                "supervisor"
+              "anyOf": [
+                {
+                  "enum": [
+                    "staff",
+                    "trainee",
+                    "supervisor"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
               ],
-              "title": "Role On Duty",
-              "type": "string"
+              "default": null,
+              "title": "Role On Duty"
             },
             "trainee_ids": {
               "items": {
@@ -314,7 +322,6 @@
             "participation",
             "supervisor_person_id",
             "rank",
-            "role_on_duty",
             "trainee_ids",
             "supervisor_not_on_session",
             "pair_ranks",

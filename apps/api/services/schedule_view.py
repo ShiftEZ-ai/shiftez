@@ -27,7 +27,7 @@ from packages.domain.time import aware, local_midnight
 from packages.domain.whereabouts import short_label
 from packages.domain.recurrence import inactive
 from packages.domain.reports import shift_session_units
-from packages.domain.supervision_teams import own_and_paired, session_supervision_summary
+from packages.domain.supervision_teams import own_and_paired, session_supervision_summary, without_roles
 from packages.domain.overlap import evaluate_overlaps, overlap_dates, per_session_overlaps
 from apps.api.services.common import NAMED_PER_READ, rota_names
 
@@ -739,7 +739,7 @@ def published_shifts(db, pubs, zone, start, end, before=None, person_id=None, *,
 
 def staff_shift(shift, person_id):
     """Project one published session through the same staff privacy boundary for every reader."""
-    participants = own_and_paired(shift['participants'], person_id)
+    participants = own_and_paired(without_roles([shift])[0]['participants'], person_id)
     definition = shift['type_snapshot']['definition']
     fields = [field for field in definition.get('fields', []) if field['visibility'] == 'staff']
     allowed = {field['key'] for field in fields}
@@ -760,8 +760,7 @@ def staff_shift(shift, person_id):
     return result
 
 
-STAFF_COLLEAGUE_FIELDS = ('id', 'person_id', 'start', 'end', 'segments', 'participation', 'team_lead', 'overtime', 'rank',
-                          'role_on_duty')
+STAFF_COLLEAGUE_FIELDS = ('id', 'person_id', 'start', 'end', 'segments', 'participation', 'team_lead', 'overtime', 'rank')
 
 
 def staff_colleague(participant):
@@ -1187,7 +1186,7 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
                 staff_participant_counts[shift['id']] = len(shift['participants'])
                 shift['participants'] = shift['participants'] + colleagues
     from .people import duty_ranks
-    shifts = duty_ranks(db, actor.department_id, shifts, zone, issued=True)
+    shifts = duty_ranks(db, actor.department_id, shifts, zone, issued=True, roles=planner)
     if planner:
         ids = {s["id"] for s in shifts}
         for check in former_staff.publication_checks(db, {s["publication_id"] for s in shifts}).values():

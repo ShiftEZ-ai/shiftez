@@ -12,8 +12,8 @@ export const assignedOn=(s:Row)=>s.participants||s.colleagues?new Set([...((s.pa
 /** How a person takes part in a session (participation), in words. */
 export const PARTICIPATION: Record<string, string> = {staff: 'Staff member', trainee: 'Trainee', supervisor: 'Supervisor'};
 
-/** The role a duty is shown with: the server's label (by rank and skill, unless a planner chose one). A rota published before
- *  there was one, and a place not saved yet, have only the role stored with it. */
+/** The role a duty is shown with: the server's label (by rank and skill, unless a planner chose one). It is sent only where it
+ *  is not the role stored with the duty, and never to who does not plan the rota. */
 export const dutyRole=(p:Readonly<Record<string,unknown>>|null|undefined):string=>String(p?.role_on_duty||p?.participation||'staff');
 
 /** SW3-A-10: what a coordinator who is not the period rota's Rota Coordinator cannot do to its sessions, one phrase per

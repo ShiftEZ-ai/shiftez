@@ -576,8 +576,10 @@ def test_queued_generation_survives_a_planner_view_change_and_applies(queued_gen
 
 
 @pytest.mark.wall_benchmark
-def test_queued_generation_view_change_cpu_budget(queued_generation_view_change):
+@pytest.mark.both_looks
+def test_queued_generation_view_change_cpu_budget(queued_generation_view_change, record_property):
     *_, elapsed = queued_generation_view_change
+    record_property('queued_seconds', round(elapsed, 2))
     assert elapsed < 8  # The empty panel's idle poll takes 10 seconds.
 
 

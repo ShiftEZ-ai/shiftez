@@ -27,9 +27,9 @@ def approval_receipt(backend):
     return checked_approval(backend)
 
 
-def checked_approval(h, **fields):
+def checked_approval(h, level=None, **fields):
     workspace = h.shift(h.workspace(), people=[])['workspace']
-    policy = propose(h, 'duties_per_week', [line(numbers={'max': {'value': 5}}, **fields)])['record']
+    policy = propose(h, 'duties_per_week', [line(numbers={'max': {'value': 5, **({'level': level} if level else {})}}, **fields)])['record']
     use_checked_activation(h)
     job = h.command('approver', 'job.create', {'workspace_id': workspace['id'], 'kind': 'feasibility',
         'rule_changes': [{'policy_id': policy['id'], 'expected_revision': policy['revision']}]},

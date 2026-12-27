@@ -1536,7 +1536,9 @@ and a desktop window narrowed below it gets the same rule at once.
 - Every change goes into one hidden change list per publication: the top bar shows "N changes · not sent" (amber
   while waiting); it opens "Changes to <month>", a docked list with one row per change (kind chip, what, when and
   where, state badge, its one fix such as "Find someone", Undo). "Send N changes for approval" stays disabled while a
-  Must fix remains, the footer saying why; an urgent change may go alone. On the grid the person leaving is struck
+  Must fix remains, the footer saying why; an urgent change may go alone. Undo is final: a reopened draft that still
+  holds the change cannot be sent, approved or published, nor can a later list that it came back into; the message names
+  the one way that works in that state. On the grid the person leaving is struck
   through and the person joining has a dashed ring until it is published.
 - When another change of the rota is published first, a waiting change goes on as what it changes (who goes, who comes),
   on the session as it is now: its row says "Session changed since", for the planner and for the approver. One that was sent is sent again, said once above the
@@ -1548,7 +1550,8 @@ and a desktop window narrowed below it gets the same rule at once.
 - One *Print or export* dialog, a studio the size of the window: the sheets to choose from on the left, the page itself in the
   middle (white paper on `--sub`, one whole page in sight), the settings in labelled groups (Content, Page, Appearance,
   Include) under the Preset button on the right, and along the foot what to save it as, the summary ("2 pages · A4
-  landscape · 49 sessions") and the action. On a phone the page stays pinned above its controls and the foot below them.
+  landscape · 49 sessions") and the action. The summary shows only what the window above does not say (Excel and a web page:
+  nothing, unless something is left out); a screen reader is told all of it. On a phone the page stays pinned above its controls and the foot below them.
   Settings last for the session; closing never asks. A sheet for the wall is two clicks: a sheet, then Print or Save.
 - Formats: Print / PDF, Image (PNG), Web page (HTML), Data (CSV) and Excel. The preview is what is saved.
 - **What is off is nowhere in the file**: no text, tip, name for a screen reader, tab title, file name, ZIP or contents row, and

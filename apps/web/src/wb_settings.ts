@@ -134,7 +134,7 @@ export function settingsPanel(store:ViewStore<any>,host:SettingsHost):HTMLElemen
   const label=()=>S().label||host.label?.now()||{parts:['short'],separator:'dot',honorific:'dr'} as PersonLabel;
   const nameParts=(Object.entries(LABEL_PART_DEFINITIONS) as [LabelPart,{label:string;role:string}][]).filter(([,d])=>d.role==='name');
   const headCount=()=>[...Object.values(S().head),...Object.values(S().rowHead)].filter(Boolean).length;
-  const filterPart=(get:()=>Conditions|null,set:(v:any,next:Conditions|null)=>void)=>{const b=conditionBuilder(host.fields(),get(),{context:'filter',startEmpty:true,...host.builder});b.root.classList.add('wb-filter');
+  const filterPart=(keep:string,get:()=>Conditions|null,set:(v:any,next:Conditions|null)=>void)=>{const b=conditionBuilder(host.fields(),get(),{context:'filter',startEmpty:true,...host.builder,keep:`wb-${store.page}-${keep}`});b.root.classList.add('wb-filter');
     b.root.addEventListener('change',()=>quietly(v=>set(v,b.read())));return b.root;};
   const reorder=(keys:string[])=>store.change((v:any)=>{v.ownOrder=keys;if('groupOrder' in v)v.groupOrder='own';});
   const groupRows=()=>{const v=store.view,d=host.dims?.(),sessions=host.sessions?.()||[],counts=new Map<string,number>();
@@ -182,7 +182,7 @@ export function settingsPanel(store:ViewStore<any>,host:SettingsHost):HTMLElemen
     filter(b){const v=S();
       if(host.planner)b.append(el('div',{class:'wb-chips'},...STATUS_FILTERS.map(s=>chipToggle(s.name,v.status.includes(s.key),on=>setS(x=>{x.status=on?[...x.status,s.key]:x.status.filter(k=>k!==s.key);if(x.status.length<2)x.statusMatch='any';}),{icon:s.icon,lead:null}))),
         ...(v.status.length>1?[segmentRow<'any'|'all'>('Match',[['any','Any of these'],['all','All of these']],v.statusMatch,k=>setS(x=>{x.statusMatch=k;}))]:[]));
-      b.append(filterPart(()=>S().filter,(x,next)=>{x.filter=next;}));
+      b.append(filterPart('filter',()=>S().filter,(x,next)=>{x.filter=next;}));
       if(personPicked(v))b.append(groupHead('Show'),segmentRow<ScheduleView['personDisplay']>('Show',Object.entries(PLANNER_PERSON_DISPLAYS) as [ScheduleView['personDisplay'],string][],v.personDisplay,k=>setS(x=>{x.personDisplay=k;})));
       b.append(result());},
     sort(b){sortPage(b,(people()?['name','rank','code','duties','hours']:['time','service','type','location','code','hours',...(S().layout==='list'?['people']:[]),...(host.planner?['trouble','filled']:[])]) as SortField[]);},
@@ -210,7 +210,7 @@ export function settingsPanel(store:ViewStore<any>,host:SettingsHost):HTMLElemen
       if(v.colour!=='none')b.append(settingsRow('Icons and colours','palette',wbDim(v.colour==='rank'||v.colour==='part'||v.colour==='service'||v.colour==='type'?v.colour:'type').label,()=>go('icons')));
       if(v.colour==='tag')tagOrder(b);
       b.append(groupHead('Colour when'),...v.colourRules.map((r,i)=>el('div',{class:'wb-rule'},el('div',{class:'wb-inline'},colourPicker(`Colour ${i+1}`,r.hue,h=>setS(x=>{x.colourRules[i].hue=h;})),wbIconButton('Remove this colour rule','x',()=>setS(x=>{x.colourRules.splice(i,1);}),{size:14,cls:'small'})),
-          filterPart(()=>S().colourRules[i]?.when||null,(x,next)=>{if(x.colourRules[i])x.colourRules[i].when=next||{match:'all',conditions:[]};}))),
+          filterPart(`colour-${i}`,()=>S().colourRules[i]?.when||null,(x,next)=>{if(x.colourRules[i])x.colourRules[i].when=next||{match:'all',conditions:[]};}))),
         wbButton('Add a colour rule','plus',()=>setS(x=>{x.colourRules.push({hue:'violet',when:{match:'all',conditions:[]}});}),{kind:'link'}),el('p',{class:'wb-note'},'The first rule that fits colours a duty. Coral is kept for problems.'));},
     icons(b){const v=S(),d=host.dims?.();if(!d)return;const dims=(['type','service','location','rank','part'] as WbDim[]).filter(k=>host.planner||k!=='rank');if(!dims.includes(iconsFor))iconsFor=dims[0];
       b.append(selectRow('Icons and colours for',dims.map(k=>({value:k,label:wbDim(k).many})),iconsFor,k=>{iconsFor=k as WbDim;picking='';draw();}));
@@ -264,7 +264,7 @@ export function settingsPanel(store:ViewStore<any>,host:SettingsHost):HTMLElemen
       settingsRow('Filter','filter',filterWords(store,host.fields(),host.groupWords),()=>go('filter')),settingsRow('Group','layers',rulesGroupName(v)||'None',()=>go('group')),...(v.mode!=='rules'?[]:[settingsRow('Sort','arrow-up-down',v.sort.map(s=>sortName(s.key)).join(', '),()=>go('sort'))]),el('hr',{}),
       settingsRow('Details','eye',`${Object.values(v.show).filter(Boolean).length} shown`,()=>go('details')),...(v.layout==='ladder'?[settingsRow('Side list','list','',()=>go('nav'))]:[]),...(v.layout==='table'&&host.columns?[settingsRow('Columns','columns-3',v.columnsShown.hidden.length?`${v.columnsShown.hidden.length} hidden`:'',()=>go('columns'))]:[]),
       ...(v.layout==='week'?[]:[toggleRow('Which rule applies?','user-check',v.side.on,on=>setR(x=>{x.side.on=on;}))]));},
-    filter(b){const v=R();b.append(el('div',{class:'wb-chips'},...QUICK_RULES.map(q=>chipToggle(q.name,v.quick.includes(q.key),on=>setR(x=>{x.quick=on?[...x.quick,q.key]:x.quick.filter(k=>k!==q.key);}),{icon:q.icon}))),filterPart(()=>R().filter,(x,next)=>{x.filter=next;}),result());},
+    filter(b){const v=R();b.append(el('div',{class:'wb-chips'},...QUICK_RULES.map(q=>chipToggle(q.name,v.quick.includes(q.key),on=>setR(x=>{x.quick=on?[...x.quick,q.key]:x.quick.filter(k=>k!==q.key);}),{icon:q.icon}))),filterPart('filter',()=>R().filter,(x,next)=>{x.filter=next;}),result());},
     group(b){const settle=R().mode!=='rules';b.append(settle?chipChoice<string>('Group by',[['issue','Issue'],['none','None']],R().group==='none'?'none':'issue',k=>setR(x=>{x.group=k==='none'?'none':'topic';x.ownOrder=[];x.hiddenGroups=[];x.shut=[];})):chipChoice<RulesView['group']>('Group by',[['topic','Topic'],['family','Family'],['strength','Strength'],['state','State'],['none','None']],R().group,k=>setR(x=>{x.group=k;x.ownOrder=[];x.hiddenGroups=[];x.shut=[];})),...(R().group==='none'?[]:groupRows()));},
     sort(b){sortPage(b,host.sorts||['name','lines','reach','attention']);},
     details(b){const v=R();for(const [k,name,i] of [['reach','People reached','users'],['strength','Strength','shield-check'],['when','Days and dates','calendar'],['where','Clinics and places','map-pin'],['replaces','Number it replaces','undo-2'],['note','Note','pencil'],['question','The question it answers','info']] as [keyof RulesView['show'],string,WbIcon][])b.append(toggleRow(name,i,v.show[k],on=>setR(x=>{x.show[k]=on;})));},

@@ -25,7 +25,7 @@ CLASSES = [s.DisplaySettingsRestore, s.PersonPropertiesInput, s.ContactTypeInput
            s.BaselineRefreshPreview, s.GenerationBaselineDependencyCounts, s.GenerationBaselineManifestSummary,
            s.GenerationManifestSummary, s.WorkspaceInputPreview,
            s.ReviewRouteInput, s.ReviewDelegationInput, s.ReviewDecisionInput, s.AuthorityRestoreInput,
-           s.SwapEligibility, s.SwapOfferInput, s.SwapCounterofferInput, s.SwapPrepareInput, s.PersonInput, s.TagInput, s.TagMembersInput, s.TagMemberChange, s.TagMemberPreviewInput, s.ServiceInput, s.DepartmentContentInput, s.DepartmentContentSeen, s.LeaveInput, s.StaffWishInput, s.RequestRotaLink, s.SelfApprovalInput,
+           s.SwapEligibility, s.SwapOfferInput, s.SwapCounterofferInput, s.SwapPrepareInput, s.PersonInput, s.TagInput, s.TagMembersInput, s.TagMemberChange, s.TagMemberPreviewInput, s.ServiceInput, s.DepartmentContentInput, s.ClosureInput, s.EmailSettings, s.EmailSettingsStatus, s.EmailOptions, s.EmailPreview, s.DepartmentContentSeen, s.LeaveInput, s.StaffWishInput, s.RequestRotaLink, s.SelfApprovalInput,
            s.WishOverrideInput, s.AuthConfig, s.IdentifierInput, s.IdentifierResponse, s.AuthSettings, s.AuthConfigInput, s.AuthConfigChange, s.AuthConfigStatus, s.AuthConnectionTest, s.AuthConnectionResult, s.LoginInput, s.LoginResponse, s.OIDCContinuation, s.OIDCDepartmentChoice, s.OIDCDepartment, s.OIDCDepartmentChoices, s.OIDCDepartmentSession, s.AccountInvite, s.SessionSettingsInput, s.PasswordSet, s.PasswordChange, s.RuleProposalInput, s.RuleMapProposal, s.RuleMigrationInput, s.RuleMigrationBlocker, s.RuleAcknowledgementInput,
            s.RulesExplainedResponse, s.DepartmentRulesExplainedResponse, s.ExplainedRule, s.RuleExplainedSentence,
             s.SchedulingFactInput, s.FactDecisionInput, s.SchedulingFactApproval, s.CatalogueConversionDecision, s.CatalogueProofPreview, s.CatalogueUpdating, s.RuleGroupProblem, s.JobErrorDetail,
@@ -86,7 +86,9 @@ CLASSES += [s.CalendarResponse, s.ScheduleWindow, s.ScheduleExportInput, s.Depar
             s.RequestListDetail, s.DirectoryResponse]
 CLASSES += [s.AgentConsentDetails, s.AgentConsentDecision, s.AgentConsentResult, s.AgentGrantList, s.AgentCallRow, s.AgentCallList]
 CLASSES += [s.OrganisationSettings, s.OrganisationSettingsInput, s.OrganisationOverview, s.OrganisationMembers]
-CLASSES += [s.FeatureFlagUpdate, s.FeatureFlagEntry, s.FeatureFlagList]
+CLASSES += [s.FeatureFlagUpdate, s.FeatureFlagEntry, s.OfferedFeature, s.FeatureFlagList]
+CLASSES += [s.ReleaseItem, s.ReleaseNoteInput, s.ReleaseNoteEntry, s.ReleaseList,
+            s.FeatureRolloutInput, s.FeatureRolloutEntry, s.RolloutOrganisation, s.FeatureRolloutList]
 CLASSES += [s.BillingPlanInput, s.BillingPlan, s.BillingPlanList, s.PlanChoiceInput, s.BillingOverview]
 CLASSES += [s.PlatformOrganisationCreate, s.PlatformOrganisationList, s.PlatformOrganisationDetail,
             s.PlatformOrganisationChanged]
@@ -237,7 +239,7 @@ def render():
                  'FIX_ACTION_LABELS', 'FIX_ACTION_GROUPS', 'FIX_GROUP_LABELS', 'DIAGNOSTICS_EXPORT_FORMATS', 'DUTY_RUN_MAX_DAYS', 'DUTY_RUN_MAX_REST_HOURS',
                  'STAFFING_COMBINATION_KIND', 'STAFFING_COMBINATION_LIMITS', 'WEEKEND_START_DEFAULT', 'WEEKEND_DAYS_DEFAULT',
                  'PASSWORD_LIMITS', 'CSV_IMPORT_LIMITS', 'DATE_SET_IMPORT_CHARACTERS', 'SHIFT_COPY_LIMIT',
-                 'SCHEDULE_EXPORT_MAX_ROWS', 'FAIRNESS_SESSIONS_LIMIT', 'AUTH_ACTIVITY_RANGE_MAX_DAYS',
+                 'SCHEDULE_EXPORT_MAX_ROWS', 'SCHEDULE_EXPORT_FILTERED_MAX', 'FAIRNESS_SESSIONS_LIMIT', 'AUTH_ACTIVITY_RANGE_MAX_DAYS',
                  'SELF_APPROVED_RECENT_DAYS', 'TIGHT_TURNAROUND_DEFAULT_HOURS'):
         content += "export const " + name + " = " + json.dumps(getattr(s, name)) + " as const;\n"
     content += "export const ROTATION_BLOCK_UNITS = " + json.dumps(list(s.ROTATION_BLOCK_UNITS)) + " as const;\n"
@@ -312,6 +314,10 @@ def render():
     content += "export const SWAP_LIMITS = " + json.dumps(s.SWAP_LIMITS) + " as const;\n"
     content += "export const ACCOUNT_ONBOARDING_LIMITS = " + json.dumps(s.ACCOUNT_ONBOARDING_LIMITS) + " as const;\n"
     content += "export const FEATURE_FLAG_KEY_PATTERN = " + json.dumps(s.FEATURE_FLAG_KEY_PATTERN) + " as const;\n"
+    content += "export const RELEASE_LIMITS = " + json.dumps(s.RELEASE_LIMITS) + " as const;\n"
+    content += "export const RELEASE_VERSION_PATTERN = " + json.dumps(s.RELEASE_VERSION_PATTERN) + " as const;\n"
+    content += "export const RELEASE_ITEM_KINDS = " + json.dumps(s.RELEASE_ITEM_KINDS) + " as const;\n"
+    content += "export const ROLLOUT_STAGES = " + json.dumps(s.ROLLOUT_STAGES) + " as const;\n"
     content += "export const FEATURE_FLAG_LIMITS = " + json.dumps(s.FEATURE_FLAG_LIMITS) + " as const;\n"
     content += "export const MONITOR_LIMITS = " + json.dumps(s.MONITOR_LIMITS) + " as const;\n"
     content += "export const MAX_COUNT_BUCKETS = " + str(s.MAX_COUNT_BUCKETS) + ";\n"
@@ -399,6 +405,11 @@ def render():
     # What a saved Schedule view can draw on a card and in a person's label, in their default order.
     content += "export const VIEW_PROPERTIES = " + json.dumps(list(s.VIEW_PROPERTIES)) + " as const;\n"
     content += "export const VIEW_PROPERTIES_HIDDEN_BY_DEFAULT = " + json.dumps(list(s.VIEW_PROPERTIES_HIDDEN_BY_DEFAULT)) + " as const;\n"
+    email = s.EmailSettings.model_json_schema()['properties']
+    content += "export const EMAIL_SETTINGS_DEFAULTS = " + json.dumps(s.EmailSettings().model_dump(mode='json')) + " as const;\n"
+    content += "export const EMAIL_SETTINGS_LIMITS = " + json.dumps({key: {
+        **({'min': field['minimum']} if 'minimum' in field else {}), **({'max': field['maximum']} if 'maximum' in field else {})}
+        for key, field in email.items() if field.get('type') == 'integer'}) + " as const;\n"
     content += "export const LABEL_PARTS = " + json.dumps(list(s.LABEL_PARTS)) + " as const;\n"
     for name in ('PLANNER_DIMENSIONS', 'PLANNER_TIME_AXES', 'VIEW_SORT_DIRECTIONS', 'PLANNER_SORT_LABELS',
                  'PLANNER_PEOPLE_SORT_LABELS', 'PLANNER_COLOUR_LABELS', 'PLANNER_PERSON_DISPLAYS',

@@ -12,7 +12,7 @@ AUDIT_TONES = frozenset({'ok', 'warn', 'err', 'info', 'draft', 'neutral'})
 
 # Prefix: singular, plural, group, colour (shared badge Tone), supported actions. Wording is independent of private payloads.
 _KINDS = {
-    'workspace': ('rota', 'rotas', 'rotas', 'draft', 'create submit approve publish validate undo redo reopen archive restore delete_draft archive_due designate merge.apply merge.preview baseline.capture baseline.refresh.preview baseline.refresh.apply share rule_adjust target_override resolve_overlap context reconcile_closures input.preview input.use_default input.keep input.use_all_defaults'),
+    'workspace': ('rota', 'rotas', 'rotas', 'draft', 'create submit approve publish validate undo redo reopen archive restore worked delete_draft archive_due designate merge.apply merge.preview baseline.capture baseline.refresh.preview baseline.refresh.apply share rule_adjust target_override resolve_overlap context reconcile_closures input.preview input.use_default input.keep input.use_all_defaults'),
     'shift': ('session', 'sessions', 'rotas', 'draft', 'create update action copy undo_batch'),
     'publication': ('publication', 'publications', 'rotas', 'draft', 'publish change change.undo changes.prepare changes.submit changes.withdraw'),
     'job': ('check', 'checks', 'rotas', 'draft', 'create cancel add_time continue stop_keep_best dismiss attach release'),
@@ -25,6 +25,8 @@ _KINDS = {
     'score': ('score setting', 'score settings', 'config', 'warn', 'settings settings.rollback'),
     'organisation': ('organisation setting', 'organisation settings', 'organisation', 'warn', 'settings create pause reactivate'),
     'feature_flag': ('feature flag', 'feature flags', 'organisation', 'warn', 'update'),
+    'feature_rollout': ('feature rollout', 'feature rollouts', 'system', 'neutral', 'update delete'),
+    'release_note': ('release note', 'release notes', 'system', 'neutral', 'update'),
     'billing.plan': ('plan', 'plans', 'organisation', 'warn', 'save choose'),
     'billing.subscription': ('subscription', 'subscriptions', 'organisation', 'warn', 'end resume'),
     'branding': ('application branding', 'application branding', 'organisation', 'warn', 'update undo image_upload'),
@@ -32,7 +34,7 @@ _KINDS = {
     'programme_membership': ('programme membership', 'programme memberships', 'config', 'warn', 'withdraw restore'),
     'eligibility': ('eligibility', 'eligibilities', 'config', 'warn', 'create end extend update_dates undo_create bulk_create programme withdraw restore'),
     'grant': ('capability', 'capabilities', 'config', 'warn', 'create revoke restore update_dates undo_create bulk_create'),
-    'closure': ('closure', 'closures', 'config', 'warn', 'create'),
+    'closure': ('closure', 'closures', 'config', 'warn', 'create update remove'),
     'tag': ('tag', 'tags', 'config', 'warn', 'members member_add member_remove'),
     'date_set': ('date set', 'date sets', 'config', 'warn', 'adjust copy_next_year delete import entry.create entry.update entry.delete'),
     'staff_import': ('staff import', 'staff imports', 'config', 'warn', 'preview apply undo'),
@@ -106,7 +108,7 @@ _VERBS = {
     'unacknowledge': 'undid acknowledgement of', 'seen': 'read', 'remind': 'sent reminders for', 'expand': 'added sessions from',
     'reconcile': 'updated', 'reconcile_closures': 'reconciled automatic closures for', 'sign_in': 'signed in on', 'sign_out': 'signed out on', 'session_revoke': 'ended',
     'members': 'changed the members of', 'member_add': 'added a member to', 'member_remove': 'removed a member from',
-    'restore': 'restored', 'restore_proposal': 'restored the proposal for', 'reopen': 'reopened', 'archive': 'archived', 'delete_draft': 'deleted',
+    'restore': 'restored', 'restore_proposal': 'restored the proposal for', 'reopen': 'reopened', 'archive': 'archived', 'worked': 'said whether people worked', 'delete_draft': 'deleted',
     'retire_pending': 'approved a pending retirement of', 'restore_pending': 'approved a pending restoration of',
     'withdraw_approval': 'withdrew an approval to retire or restore',
     'pause': 'paused', 'reactivate': 'reactivated',

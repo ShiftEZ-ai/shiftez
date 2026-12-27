@@ -3,10 +3,10 @@
   "check": "check_mandatory_order",
   "revision": 5,
   "title": "Mandatory order resets by week and place",
-  "intent": "Within a week and room, fill available earlier places before later places above their minimum.",
+  "intent": "Within a week and room, fill available earlier places before later places above their minimum. A person's own line that only advises does not release them from this order; one that is mandatory and earlier does.",
   "pressure": "The only eligible person is already reserved on a duty overlapping the earlier place, and can fill both the required and optional later duties.",
   "covers": {
-    "kind.allocation_preference.session_priority": ["validator", "counterfactual", "required_cover", "unqualified_earlier", "fixed_cover", "overlapping_cover", "seed_robustness"],
+    "kind.allocation_preference.session_priority": ["validator", "counterfactual", "required_cover", "unqualified_earlier", "fixed_cover", "overlapping_cover", "seed_robustness", "own_must"],
     "kind.allocation_preference.order_scope": ["cross_location_scope"]
   },
   "commands": [
@@ -106,9 +106,12 @@
     "validator": {"earlier": "early", "later": "late", "code": "ALLOCATION_ORDER"},
     "counterfactual": {
       "strict": ["required_later", "other_room", "other_week"],
-      "with_exception": ["late", "required_later", "other_room", "other_week"],
+      "with_exception": ["required_later", "other_room", "other_week"],
+      "own_must": ["late", "required_later", "other_room", "other_week"],
+      "order_off": ["late", "required_later", "other_room", "other_week"],
       "no_available_earlier": ["late", "required_later", "other_room", "other_week"]
     },
+    "own_must": {"place": 30, "filled": "late"},
     "required_cover": {"duty": "required_later", "people": ["person", "second"]},
     "unqualified_earlier": {"empty": "early", "filled": "late"},
     "fixed_cover": {"duty": "required_later", "fixed": "second", "added": "person"},

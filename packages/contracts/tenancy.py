@@ -149,6 +149,7 @@ TABLES = {
     "event_types": Table(DEPARTMENT, "default_audience default_tag_ids"),
     "events": Table(DEPARTMENT, "organiser_ids presenter_ids audience repeat occurrence_data"),
     "fairness_ledger": Table(DEPARTMENT),
+    "feature_rollouts": Table(platform("Rollout stage of optional features; names organisations by id only"), "organisation_ids"),
     "feedback_reports": Table(DEPARTMENT,
         "recent_routes view_state role_names viewport recent_errors request_ids mark screenshot"),
     "identities": Table(platform("Sign-in identities")),
@@ -211,6 +212,7 @@ TABLES = {
     "record_insertions": Table(platform("Global insertion ordinals")),
     "recurring_series": Table(DEPARTMENT, "definition"),
     "reference_imports": Table(DEPARTMENT, "manifest"),
+    "release_notes": Table(platform("Product release notes, the same for every organisation"), "items"),
     "requests": Table(DEPARTMENT, "overtime details"),
     "resource_pools": Table(DEPARTMENT),
     "review_decisions": Table(WORKSPACE),
@@ -338,6 +340,8 @@ def _names(namespace: str, names: str, owner: Owner) -> dict[str, Owner]:
 CACHES = {
     "session:identity_test_flags": platform("Sign-in classifications"),
     "session:person_test_flags": scoped("people"),
+    "session:_archived_publications": scoped("publications"),
+    "session:swap_steps": scoped("outbox"),
     "session:plan_growth": scoped("people"),
     **_names("projection", """
         direct_checks fairness_eligible fairness_goals feasibility_fingerprint fingerprint generation_defaults home
@@ -368,7 +372,8 @@ CACHES = {
     "web/public/assets/sw:SHELL": platform("Public application shell"),
     "api/oidc:_JWKS_CACHE": platform("Sign-in verification keys"),
     "api/main:list_cache": scoped("departments"),
-    **_names("api/live", "_events _waiters _versions _changes", scoped("departments")),
+    **_names("api/live", "_events _waiters _versions _changes _evicted _organisations", scoped("departments")),
+    "api/live:_held": scoped("organisations"),
     "api/services/bulk_selection:_ROWS_CACHE": scoped("departments"),
     "api/services/common:_PUBLICATION_LABELS": scoped("publications"),
     "api/services/duty_reminders:_positions": scoped("departments"),
@@ -384,7 +389,7 @@ CACHES = {
     "api/services/workspace_reads:_SHARED_INPUTS_CACHE": scoped("departments"),
     **_names("api/services/staffing", "_STAFFING_INDEX_CACHE _WHY_SOURCE_CACHE _WHY_RESULT_CACHE", scoped("workspaces")),
     **_names("worker/main", "_beat _app_beat _cover_checked _pruned _feedback_pruned _bulk_staged_pruned _generation_pruned "
-             "_refused_offers_resumed _refused_offers_waiting "
+             "_refused_offers_resumed _refused_offers_waiting _agreed_swaps_watched _ended_earlier_due "
              "_supersessions_filled _supersessions_retry_after _supersessions_failures _dropped_alerts_looked",
              platform("Worker timers")),
     "worker/main:_CLAIM_FAIRNESS": platform("Worker lane claim fairness state"),
@@ -413,6 +418,6 @@ CACHES = {
     "domain/rule_lines:_defaults": platform("Rule schema defaults"),
     "domain/rule_conflicts:_answer": scoped("policies"),
     "domain/rule_damage:_judged": scoped("policies"),
-    **_names("domain/time", "_parsed local_midnight _local_stamp local_clock zone_info parse_date", platform("Calendar arithmetic")),
+    **_names("domain/time", "_parsed _clock_change local_midnight _local_stamp local_clock zone_info parse_date", platform("Calendar arithmetic")),
     **_names("domain/validation", "_authority_intervals _workload_windows", platform("Calendar arithmetic")),
 }

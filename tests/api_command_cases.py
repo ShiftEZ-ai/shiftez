@@ -200,6 +200,12 @@ def _(h, kind):
     return on_rota(h.workspace())
 
 
+@case('workspace.worked')
+def _(h, kind):
+    published = h.publish(draft(h)[0])['workspace']
+    return on_rota(h.lifecycle(h.detail(published)['workspace'], 'archive')['workspace'], worked=False)
+
+
 def series(h):
     from .test_series_overlap_api import candidate, reviewed
     return reviewed(h, candidate(h))
@@ -985,6 +991,13 @@ def _(h, kind):
 @case('closure.create')
 def _(h, kind):
     return Change('coordinator', {'location_id': h.seed['locations'][0], 'start': at(6), 'end': at(6, '12:00'), 'reason': REASON})
+
+
+@case('closure.update', 'closure.remove')
+def _(h, kind):
+    value = {'location_id': h.seed['locations'][0], 'start': at(6), 'end': at(6, '12:00'), 'reason': REASON}
+    row = h.command('coordinator', 'closure.create', value)['record']
+    return Change('coordinator', {'reason': REASON} if kind.endswith('remove') else {**value, 'end': at(6, '13:00')}, row)
 
 
 @case('staff_import.preview')

@@ -3788,6 +3788,13 @@
         "title": "Can Edit Organisation Settings",
         "type": "boolean"
       },
+      "features": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Features",
+        "type": "array"
+      },
       "clear_leaver_absence_notes": {
         "anyOf": [
           {
@@ -3927,6 +3934,7 @@
       "department",
       "organisation",
       "can_edit_organisation_settings",
+      "features",
       "catalogue_version",
       "roles",
       "permissions",
@@ -10052,7 +10060,7 @@
       },
       "DutyRelativeDateNotice": {
         "additionalProperties": false,
-        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory\nlimit without a number, one that the app ends, one with nothing but advice, or a damaged one. It never blocks a rota by itself.",
+        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory\nlimit without a number, one that the app ends, one with nothing but advice, or a damaged one. Only a damaged one that is `mandatory`\nstops a rota: it is not submitted, approved or published beside it.",
         "properties": {
           "rule_id": {
             "title": "Rule Id",
@@ -16671,6 +16679,19 @@
         ],
         "default": null,
         "title": "Assignment Stamp"
+      },
+      "handover": {
+        "anyOf": [
+          {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Handover"
       },
       "evaluated_at": {
         "format": "date-time",
@@ -26167,6 +26188,18 @@
         ],
         "default": null,
         "title": "Generation Progress"
+      },
+      "cursor": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Cursor"
       }
     },
     "required": [
@@ -29588,7 +29621,7 @@
     "$defs": {
       "DutyRelativeDateNotice": {
         "additionalProperties": false,
-        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory\nlimit without a number, one that the app ends, one with nothing but advice, or a damaged one. It never blocks a rota by itself.",
+        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory\nlimit without a number, one that the app ends, one with nothing but advice, or a damaged one. Only a damaged one that is `mandatory`\nstops a rota: it is not submitted, approved or published beside it.",
         "properties": {
           "rule_id": {
             "title": "Rule Id",
@@ -38592,6 +38625,764 @@
       "name"
     ],
     "title": "DepartmentContentInput",
+    "type": "object"
+  },
+  "ClosureInput": {
+    "additionalProperties": false,
+    "properties": {
+      "start": {
+        "bulk": true,
+        "format": "date-time",
+        "title": "Start",
+        "type": "string"
+      },
+      "end": {
+        "bulk": true,
+        "format": "date-time",
+        "title": "End",
+        "type": "string"
+      },
+      "location_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Location Id",
+        "type": "string"
+      },
+      "reason": {
+        "maxLength": 500,
+        "minLength": 3,
+        "title": "Reason",
+        "type": "string"
+      }
+    },
+    "required": [
+      "start",
+      "end",
+      "location_id",
+      "reason"
+    ],
+    "title": "ClosureInput",
+    "type": "object"
+  },
+  "EmailSettings": {
+    "additionalProperties": false,
+    "properties": {
+      "smtp_enabled": {
+        "default": false,
+        "title": "Smtp Enabled",
+        "type": "boolean"
+      },
+      "smtp_host": {
+        "default": "",
+        "maxLength": 253,
+        "title": "Smtp Host",
+        "type": "string"
+      },
+      "smtp_port": {
+        "default": 587,
+        "maximum": 65535,
+        "minimum": 1,
+        "title": "Smtp Port",
+        "type": "integer"
+      },
+      "smtp_starttls": {
+        "default": true,
+        "title": "Smtp Starttls",
+        "type": "boolean"
+      },
+      "smtp_username": {
+        "default": "",
+        "maxLength": 254,
+        "title": "Smtp Username",
+        "type": "string"
+      },
+      "sender_name": {
+        "default": "",
+        "maxLength": 160,
+        "title": "Sender Name",
+        "type": "string"
+      },
+      "sender_address": {
+        "anyOf": [
+          {
+            "maxLength": 254,
+            "pattern": "^[^@\\s\\\"]+@[^@\\s\\\"]+\\.[^@\\s\\\"]+$",
+            "type": "string"
+          },
+          {
+            "const": "",
+            "type": "string"
+          }
+        ],
+        "default": "",
+        "title": "Sender Address"
+      },
+      "reply_to": {
+        "anyOf": [
+          {
+            "maxLength": 254,
+            "pattern": "^[^@\\s\\\"]+@[^@\\s\\\"]+\\.[^@\\s\\\"]+$",
+            "type": "string"
+          },
+          {
+            "const": "",
+            "type": "string"
+          }
+        ],
+        "default": "",
+        "title": "Reply To"
+      },
+      "m365_enabled": {
+        "default": false,
+        "title": "M365 Enabled",
+        "type": "boolean"
+      },
+      "m365_tenant_id": {
+        "default": "",
+        "pattern": "^[A-Za-z0-9.-]*$",
+        "title": "M365 Tenant Id",
+        "type": "string"
+      },
+      "m365_client_id": {
+        "default": "",
+        "pattern": "^[A-Za-z0-9-]*$",
+        "title": "M365 Client Id",
+        "type": "string"
+      },
+      "m365_cloud": {
+        "default": "global",
+        "enum": [
+          "global",
+          "us_gov",
+          "china"
+        ],
+        "title": "M365 Cloud",
+        "type": "string"
+      },
+      "default_sender": {
+        "default": "smtp",
+        "enum": [
+          "smtp",
+          "microsoft"
+        ],
+        "title": "Default Sender",
+        "type": "string"
+      },
+      "announcement_default": {
+        "default": false,
+        "title": "Announcement Default",
+        "type": "boolean"
+      },
+      "recipient_header": {
+        "default": "Bcc",
+        "enum": [
+          "Bcc",
+          "To"
+        ],
+        "title": "Recipient Header",
+        "type": "string"
+      },
+      "event_invites": {
+        "default": "without_calendar_link",
+        "enum": [
+          "everyone",
+          "without_calendar_link"
+        ],
+        "title": "Event Invites",
+        "type": "string"
+      },
+      "max_attempts": {
+        "default": 5,
+        "minimum": 1,
+        "title": "Max Attempts",
+        "type": "integer"
+      },
+      "retry_base_seconds": {
+        "default": 30,
+        "minimum": 1,
+        "title": "Retry Base Seconds",
+        "type": "integer"
+      },
+      "retry_max_seconds": {
+        "default": 3600,
+        "minimum": 1,
+        "title": "Retry Max Seconds",
+        "type": "integer"
+      },
+      "timeout_seconds": {
+        "default": 30,
+        "maximum": 60,
+        "minimum": 1,
+        "title": "Timeout Seconds",
+        "type": "integer"
+      },
+      "send_interval_seconds": {
+        "default": 0,
+        "minimum": 0,
+        "title": "Send Interval Seconds",
+        "type": "integer"
+      },
+      "batch_size": {
+        "default": 50,
+        "minimum": 1,
+        "title": "Batch Size",
+        "type": "integer"
+      },
+      "oauth_flow_minutes": {
+        "default": 10,
+        "minimum": 1,
+        "title": "Oauth Flow Minutes",
+        "type": "integer"
+      }
+    },
+    "title": "EmailSettings",
+    "type": "object"
+  },
+  "EmailSettingsStatus": {
+    "$defs": {
+      "EmailSettings": {
+        "additionalProperties": false,
+        "properties": {
+          "smtp_enabled": {
+            "default": false,
+            "title": "Smtp Enabled",
+            "type": "boolean"
+          },
+          "smtp_host": {
+            "default": "",
+            "maxLength": 253,
+            "title": "Smtp Host",
+            "type": "string"
+          },
+          "smtp_port": {
+            "default": 587,
+            "maximum": 65535,
+            "minimum": 1,
+            "title": "Smtp Port",
+            "type": "integer"
+          },
+          "smtp_starttls": {
+            "default": true,
+            "title": "Smtp Starttls",
+            "type": "boolean"
+          },
+          "smtp_username": {
+            "default": "",
+            "maxLength": 254,
+            "title": "Smtp Username",
+            "type": "string"
+          },
+          "sender_name": {
+            "default": "",
+            "maxLength": 160,
+            "title": "Sender Name",
+            "type": "string"
+          },
+          "sender_address": {
+            "anyOf": [
+              {
+                "maxLength": 254,
+                "pattern": "^[^@\\s\\\"]+@[^@\\s\\\"]+\\.[^@\\s\\\"]+$",
+                "type": "string"
+              },
+              {
+                "const": "",
+                "type": "string"
+              }
+            ],
+            "default": "",
+            "title": "Sender Address"
+          },
+          "reply_to": {
+            "anyOf": [
+              {
+                "maxLength": 254,
+                "pattern": "^[^@\\s\\\"]+@[^@\\s\\\"]+\\.[^@\\s\\\"]+$",
+                "type": "string"
+              },
+              {
+                "const": "",
+                "type": "string"
+              }
+            ],
+            "default": "",
+            "title": "Reply To"
+          },
+          "m365_enabled": {
+            "default": false,
+            "title": "M365 Enabled",
+            "type": "boolean"
+          },
+          "m365_tenant_id": {
+            "default": "",
+            "pattern": "^[A-Za-z0-9.-]*$",
+            "title": "M365 Tenant Id",
+            "type": "string"
+          },
+          "m365_client_id": {
+            "default": "",
+            "pattern": "^[A-Za-z0-9-]*$",
+            "title": "M365 Client Id",
+            "type": "string"
+          },
+          "m365_cloud": {
+            "default": "global",
+            "enum": [
+              "global",
+              "us_gov",
+              "china"
+            ],
+            "title": "M365 Cloud",
+            "type": "string"
+          },
+          "default_sender": {
+            "default": "smtp",
+            "enum": [
+              "smtp",
+              "microsoft"
+            ],
+            "title": "Default Sender",
+            "type": "string"
+          },
+          "announcement_default": {
+            "default": false,
+            "title": "Announcement Default",
+            "type": "boolean"
+          },
+          "recipient_header": {
+            "default": "Bcc",
+            "enum": [
+              "Bcc",
+              "To"
+            ],
+            "title": "Recipient Header",
+            "type": "string"
+          },
+          "event_invites": {
+            "default": "without_calendar_link",
+            "enum": [
+              "everyone",
+              "without_calendar_link"
+            ],
+            "title": "Event Invites",
+            "type": "string"
+          },
+          "max_attempts": {
+            "default": 5,
+            "minimum": 1,
+            "title": "Max Attempts",
+            "type": "integer"
+          },
+          "retry_base_seconds": {
+            "default": 30,
+            "minimum": 1,
+            "title": "Retry Base Seconds",
+            "type": "integer"
+          },
+          "retry_max_seconds": {
+            "default": 3600,
+            "minimum": 1,
+            "title": "Retry Max Seconds",
+            "type": "integer"
+          },
+          "timeout_seconds": {
+            "default": 30,
+            "maximum": 60,
+            "minimum": 1,
+            "title": "Timeout Seconds",
+            "type": "integer"
+          },
+          "send_interval_seconds": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Send Interval Seconds",
+            "type": "integer"
+          },
+          "batch_size": {
+            "default": 50,
+            "minimum": 1,
+            "title": "Batch Size",
+            "type": "integer"
+          },
+          "oauth_flow_minutes": {
+            "default": 10,
+            "minimum": 1,
+            "title": "Oauth Flow Minutes",
+            "type": "integer"
+          }
+        },
+        "title": "EmailSettings",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "value": {
+        "$ref": "#/$defs/EmailSettings"
+      },
+      "revision": {
+        "title": "Revision",
+        "type": "integer"
+      },
+      "smtp_password_configured": {
+        "title": "Smtp Password Configured",
+        "type": "boolean"
+      },
+      "m365_client_secret_configured": {
+        "title": "M365 Client Secret Configured",
+        "type": "boolean"
+      },
+      "data_key_configured": {
+        "title": "Data Key Configured",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "value",
+      "revision",
+      "smtp_password_configured",
+      "m365_client_secret_configured",
+      "data_key_configured"
+    ],
+    "title": "EmailSettingsStatus",
+    "type": "object"
+  },
+  "EmailOptions": {
+    "additionalProperties": false,
+    "properties": {
+      "senders": {
+        "items": {
+          "enum": [
+            "smtp",
+            "microsoft"
+          ],
+          "type": "string"
+        },
+        "title": "Senders",
+        "type": "array"
+      },
+      "default_sender": {
+        "enum": [
+          "smtp",
+          "microsoft"
+        ],
+        "title": "Default Sender",
+        "type": "string"
+      },
+      "announcement_default": {
+        "title": "Announcement Default",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "senders",
+      "default_sender",
+      "announcement_default"
+    ],
+    "title": "EmailOptions",
+    "type": "object"
+  },
+  "EmailPreview": {
+    "$defs": {
+      "EmailContact": {
+        "additionalProperties": false,
+        "properties": {
+          "identity_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Identity Id"
+          },
+          "person_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Person Id"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Address"
+          }
+        },
+        "required": [
+          "identity_id",
+          "person_id",
+          "display_name"
+        ],
+        "title": "EmailContact",
+        "type": "object"
+      },
+      "EmailDeliveryRow": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "department_id": {
+            "title": "Department Id",
+            "type": "string"
+          },
+          "outbox_id": {
+            "title": "Outbox Id",
+            "type": "string"
+          },
+          "source_outbox_id": {
+            "title": "Source Outbox Id",
+            "type": "string"
+          },
+          "receipt_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Receipt Id"
+          },
+          "identity_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Identity Id"
+          },
+          "person_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Person Id"
+          },
+          "event_occurrence_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Event Occurrence Id"
+          },
+          "sender_identity_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sender Identity Id"
+          },
+          "sender_mode": {
+            "enum": [
+              "smtp",
+              "microsoft"
+            ],
+            "title": "Sender Mode",
+            "type": "string"
+          },
+          "address": {
+            "title": "Address",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "queued",
+              "sent",
+              "failed",
+              "draft"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "sent_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sent At"
+          },
+          "channel": {
+            "const": "email",
+            "title": "Channel",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "created_at",
+          "department_id",
+          "outbox_id",
+          "source_outbox_id",
+          "receipt_id",
+          "identity_id",
+          "person_id",
+          "event_occurrence_id",
+          "sender_identity_id",
+          "sender_mode",
+          "address",
+          "state",
+          "error_code",
+          "sent_at",
+          "channel"
+        ],
+        "title": "EmailDeliveryRow",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "addresses": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Addresses",
+        "type": "array"
+      },
+      "recipients": {
+        "items": {
+          "$ref": "#/$defs/EmailContact"
+        },
+        "title": "Recipients",
+        "type": "array"
+      },
+      "missing_addresses": {
+        "items": {
+          "$ref": "#/$defs/EmailContact"
+        },
+        "title": "Missing Addresses",
+        "type": "array"
+      },
+      "recipient_header": {
+        "enum": [
+          "Bcc",
+          "To"
+        ],
+        "title": "Recipient Header",
+        "type": "string"
+      },
+      "sender_mode": {
+        "enum": [
+          "smtp",
+          "microsoft"
+        ],
+        "title": "Sender Mode",
+        "type": "string"
+      },
+      "sender_identity_id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Sender Identity Id"
+      },
+      "draft_url": {
+        "title": "Draft Url",
+        "type": "string"
+      },
+      "message": {
+        "title": "Message",
+        "type": "string"
+      },
+      "email_deliveries": {
+        "items": {
+          "$ref": "#/$defs/EmailDeliveryRow"
+        },
+        "title": "Email Deliveries",
+        "type": "array"
+      },
+      "delivery_page": {
+        "title": "Delivery Page",
+        "type": "integer"
+      },
+      "delivery_page_size": {
+        "title": "Delivery Page Size",
+        "type": "integer"
+      },
+      "delivery_total": {
+        "title": "Delivery Total",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "addresses",
+      "recipients",
+      "missing_addresses",
+      "recipient_header",
+      "sender_mode",
+      "sender_identity_id",
+      "draft_url",
+      "message",
+      "email_deliveries",
+      "delivery_page",
+      "delivery_page_size",
+      "delivery_total"
+    ],
+    "title": "EmailPreview",
     "type": "object"
   },
   "DepartmentContentSeen": {
@@ -54115,6 +54906,11 @@
         "minLength": 3,
         "title": "Reason",
         "type": "string"
+      },
+      "overridden": {
+        "default": true,
+        "title": "Overridden",
+        "type": "boolean"
       }
     },
     "required": [
@@ -54253,6 +55049,18 @@
       "cancelled": {
         "title": "Cancelled",
         "type": "boolean"
+      },
+      "location_name": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Location Name"
       },
       "event_type": {
         "anyOf": [
@@ -54410,6 +55218,18 @@
           "cancelled": {
             "title": "Cancelled",
             "type": "boolean"
+          },
+          "location_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Location Name"
           },
           "event_type": {
             "anyOf": [
@@ -87939,6 +88759,13 @@
         "title": "Invalid Duration Dates",
         "type": "array"
       },
+      "invalid_duration_reasons": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "title": "Invalid Duration Reasons",
+        "type": "object"
+      },
       "conflict_check_incomplete": {
         "default": false,
         "title": "Conflict Check Incomplete",
@@ -88311,6 +89138,13 @@
             },
             "title": "Invalid Duration Dates",
             "type": "array"
+          },
+          "invalid_duration_reasons": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Invalid Duration Reasons",
+            "type": "object"
           },
           "conflict_check_incomplete": {
             "default": false,
@@ -95117,7 +95951,7 @@
     "$defs": {
       "DutyRelativeDateNotice": {
         "additionalProperties": false,
-        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory\nlimit without a number, one that the app ends, one with nothing but advice, or a damaged one. It never blocks a rota by itself.",
+        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory\nlimit without a number, one that the app ends, one with nothing but advice, or a damaged one. Only a damaged one that is `mandatory`\nstops a rota: it is not submitted, approved or published beside it.",
         "properties": {
           "rule_id": {
             "title": "Rule Id",
@@ -96177,7 +97011,7 @@
     "$defs": {
       "DutyRelativeDateNotice": {
         "additionalProperties": false,
-        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory\nlimit without a number, one that the app ends, one with nothing but advice, or a damaged one. It never blocks a rota by itself.",
+        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory\nlimit without a number, one that the app ends, one with nothing but advice, or a damaged one. Only a damaged one that is `mandatory`\nstops a rota: it is not submitted, approved or published beside it.",
         "properties": {
           "rule_id": {
             "title": "Rule Id",
@@ -112507,6 +113341,65 @@
     "type": "object"
   },
   "PublicationChangeInput": {
+    "$defs": {
+      "DutyHandover": {
+        "additionalProperties": false,
+        "description": "Who leads, and who supervises each trainee of the person who leaves, among those on the duty afterwards.",
+        "properties": {
+          "team_lead_person_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Team Lead Person Id"
+          },
+          "supervisors": {
+            "items": {
+              "$ref": "#/$defs/HandoverSupervisor"
+            },
+            "maxItems": 100,
+            "title": "Supervisors",
+            "type": "array"
+          }
+        },
+        "title": "DutyHandover",
+        "type": "object"
+      },
+      "HandoverSupervisor": {
+        "additionalProperties": false,
+        "properties": {
+          "trainee_person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Trainee Person Id",
+            "type": "string"
+          },
+          "supervisor_person_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supervisor Person Id"
+          }
+        },
+        "required": [
+          "trainee_person_id",
+          "supervisor_person_id"
+        ],
+        "title": "HandoverSupervisor",
+        "type": "object"
+      }
+    },
     "additionalProperties": false,
     "properties": {
       "reason": {
@@ -112522,7 +113415,8 @@
           "move",
           "cancel",
           "add",
-          "swap"
+          "swap",
+          "supervise"
         ],
         "title": "Kind",
         "type": "string"
@@ -112597,11 +113491,33 @@
         "default": null,
         "title": "Supervisor Person Id"
       },
+      "supervisors": {
+        "maxProperties": 2,
+        "patternProperties": {
+          "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          }
+        },
+        "title": "Supervisors",
+        "type": "object"
+      },
       "absence_reason": {
         "default": "",
         "maxLength": 500,
         "title": "Absence Reason",
         "type": "string"
+      },
+      "handover": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/DutyHandover"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
       }
     },
     "required": [
@@ -117630,6 +118546,12 @@
         "default": false,
         "title": "Include Findings",
         "type": "boolean"
+      },
+      "filtered": {
+        "default": "",
+        "maxLength": 300,
+        "title": "Filtered",
+        "type": "string"
       }
     },
     "required": [
@@ -119756,6 +120678,13 @@
               }
             ],
             "default": null
+          },
+          "supervision": {
+            "items": {
+              "$ref": "#/$defs/SwapSupervision"
+            },
+            "title": "Supervision",
+            "type": "array"
           }
         },
         "required": [
@@ -119784,6 +120713,36 @@
           "audience_pending"
         ],
         "title": "SwapRequestItem",
+        "type": "object"
+      },
+      "SwapSupervision": {
+        "additionalProperties": false,
+        "description": "Who comes to a duty as a trainee by a prepared swap, and who supervises them there.",
+        "properties": {
+          "person_id": {
+            "title": "Person Id",
+            "type": "string"
+          },
+          "person": {
+            "title": "Person",
+            "type": "string"
+          },
+          "supervisor_person_id": {
+            "title": "Supervisor Person Id",
+            "type": "string"
+          },
+          "supervisor": {
+            "title": "Supervisor",
+            "type": "string"
+          }
+        },
+        "required": [
+          "person_id",
+          "person",
+          "supervisor_person_id",
+          "supervisor"
+        ],
+        "title": "SwapSupervision",
         "type": "object"
       },
       "WeeklyRequestItem": {
@@ -122073,6 +123032,13 @@
               }
             ],
             "default": null
+          },
+          "supervision": {
+            "items": {
+              "$ref": "#/$defs/SwapSupervision"
+            },
+            "title": "Supervision",
+            "type": "array"
           }
         },
         "required": [
@@ -122101,6 +123067,36 @@
           "audience_pending"
         ],
         "title": "SwapRequestItem",
+        "type": "object"
+      },
+      "SwapSupervision": {
+        "additionalProperties": false,
+        "description": "Who comes to a duty as a trainee by a prepared swap, and who supervises them there.",
+        "properties": {
+          "person_id": {
+            "title": "Person Id",
+            "type": "string"
+          },
+          "person": {
+            "title": "Person",
+            "type": "string"
+          },
+          "supervisor_person_id": {
+            "title": "Supervisor Person Id",
+            "type": "string"
+          },
+          "supervisor": {
+            "title": "Supervisor",
+            "type": "string"
+          }
+        },
+        "required": [
+          "person_id",
+          "person",
+          "supervisor_person_id",
+          "supervisor"
+        ],
+        "title": "SwapSupervision",
         "type": "object"
       },
       "WeeklyRequestItem": {
@@ -123707,6 +124703,36 @@
     "title": "FeatureFlagEntry",
     "type": "object"
   },
+  "OfferedFeature": {
+    "additionalProperties": false,
+    "description": "A feature whose rollout has reached this organisation, and whether the organisation uses it.",
+    "properties": {
+      "flag_key": {
+        "title": "Flag Key",
+        "type": "string"
+      },
+      "name": {
+        "title": "Name",
+        "type": "string"
+      },
+      "description": {
+        "title": "Description",
+        "type": "string"
+      },
+      "enabled": {
+        "title": "Enabled",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "flag_key",
+      "name",
+      "description",
+      "enabled"
+    ],
+    "title": "OfferedFeature",
+    "type": "object"
+  },
   "FeatureFlagList": {
     "$defs": {
       "FeatureFlagEntry": {
@@ -123770,6 +124796,36 @@
         ],
         "title": "FeatureFlagEntry",
         "type": "object"
+      },
+      "OfferedFeature": {
+        "additionalProperties": false,
+        "description": "A feature whose rollout has reached this organisation, and whether the organisation uses it.",
+        "properties": {
+          "flag_key": {
+            "title": "Flag Key",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "flag_key",
+          "name",
+          "description",
+          "enabled"
+        ],
+        "title": "OfferedFeature",
+        "type": "object"
       }
     },
     "additionalProperties": false,
@@ -123780,12 +124836,611 @@
         },
         "title": "Flags",
         "type": "array"
+      },
+      "offered": {
+        "items": {
+          "$ref": "#/$defs/OfferedFeature"
+        },
+        "title": "Offered",
+        "type": "array"
       }
     },
     "required": [
-      "flags"
+      "flags",
+      "offered"
     ],
     "title": "FeatureFlagList",
+    "type": "object"
+  },
+  "ReleaseItem": {
+    "additionalProperties": false,
+    "properties": {
+      "kind": {
+        "enum": [
+          "new",
+          "improved",
+          "fixed",
+          "security"
+        ],
+        "title": "Kind",
+        "type": "string"
+      },
+      "text": {
+        "maxLength": 500,
+        "minLength": 1,
+        "title": "Text",
+        "type": "string"
+      }
+    },
+    "required": [
+      "kind",
+      "text"
+    ],
+    "title": "ReleaseItem",
+    "type": "object"
+  },
+  "ReleaseNoteInput": {
+    "$defs": {
+      "ReleaseItem": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "new",
+              "improved",
+              "fixed",
+              "security"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "text"
+        ],
+        "title": "ReleaseItem",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "expected_revision": {
+        "anyOf": [
+          {
+            "minimum": 1,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Expected Revision"
+      },
+      "title": {
+        "maxLength": 120,
+        "minLength": 1,
+        "title": "Title",
+        "type": "string"
+      },
+      "summary": {
+        "default": "",
+        "maxLength": 1000,
+        "title": "Summary",
+        "type": "string"
+      },
+      "items": {
+        "items": {
+          "$ref": "#/$defs/ReleaseItem"
+        },
+        "maxItems": 50,
+        "title": "Items",
+        "type": "array"
+      },
+      "published": {
+        "title": "Published",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "title",
+      "published"
+    ],
+    "title": "ReleaseNoteInput",
+    "type": "object"
+  },
+  "ReleaseNoteEntry": {
+    "$defs": {
+      "ReleaseItem": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "new",
+              "improved",
+              "fixed",
+              "security"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "text"
+        ],
+        "title": "ReleaseItem",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Id",
+        "type": "string"
+      },
+      "revision": {
+        "title": "Revision",
+        "type": "integer"
+      },
+      "version": {
+        "title": "Version",
+        "type": "string"
+      },
+      "title": {
+        "title": "Title",
+        "type": "string"
+      },
+      "summary": {
+        "title": "Summary",
+        "type": "string"
+      },
+      "items": {
+        "items": {
+          "$ref": "#/$defs/ReleaseItem"
+        },
+        "title": "Items",
+        "type": "array"
+      },
+      "published_at": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Published At"
+      },
+      "updated_at": {
+        "format": "date-time",
+        "title": "Updated At",
+        "type": "string"
+      },
+      "upcoming": {
+        "title": "Upcoming",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "id",
+      "revision",
+      "version",
+      "title",
+      "summary",
+      "items",
+      "published_at",
+      "updated_at",
+      "upcoming"
+    ],
+    "title": "ReleaseNoteEntry",
+    "type": "object"
+  },
+  "ReleaseList": {
+    "$defs": {
+      "ReleaseItem": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "new",
+              "improved",
+              "fixed",
+              "security"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "text"
+        ],
+        "title": "ReleaseItem",
+        "type": "object"
+      },
+      "ReleaseNoteEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/$defs/ReleaseItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "published_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Published At"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "upcoming": {
+            "title": "Upcoming",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "version",
+          "title",
+          "summary",
+          "items",
+          "published_at",
+          "updated_at",
+          "upcoming"
+        ],
+        "title": "ReleaseNoteEntry",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "version": {
+        "title": "Version",
+        "type": "string"
+      },
+      "can_manage": {
+        "title": "Can Manage",
+        "type": "boolean"
+      },
+      "releases": {
+        "items": {
+          "$ref": "#/$defs/ReleaseNoteEntry"
+        },
+        "title": "Releases",
+        "type": "array"
+      }
+    },
+    "required": [
+      "version",
+      "can_manage",
+      "releases"
+    ],
+    "title": "ReleaseList",
+    "type": "object"
+  },
+  "FeatureRolloutInput": {
+    "additionalProperties": false,
+    "properties": {
+      "expected_revision": {
+        "anyOf": [
+          {
+            "minimum": 1,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Expected Revision"
+      },
+      "name": {
+        "maxLength": 80,
+        "minLength": 1,
+        "title": "Name",
+        "type": "string"
+      },
+      "description": {
+        "default": "",
+        "maxLength": 300,
+        "title": "Description",
+        "type": "string"
+      },
+      "stage": {
+        "enum": [
+          "off",
+          "gradual",
+          "everyone"
+        ],
+        "title": "Stage",
+        "type": "string"
+      },
+      "percent": {
+        "default": 0,
+        "maximum": 100,
+        "minimum": 0,
+        "title": "Percent",
+        "type": "integer"
+      },
+      "organisation_ids": {
+        "items": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "maxItems": 1000,
+        "title": "Organisation Ids",
+        "type": "array"
+      }
+    },
+    "required": [
+      "name",
+      "stage"
+    ],
+    "title": "FeatureRolloutInput",
+    "type": "object"
+  },
+  "FeatureRolloutEntry": {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Id",
+        "type": "string"
+      },
+      "revision": {
+        "title": "Revision",
+        "type": "integer"
+      },
+      "flag_key": {
+        "title": "Flag Key",
+        "type": "string"
+      },
+      "name": {
+        "title": "Name",
+        "type": "string"
+      },
+      "description": {
+        "title": "Description",
+        "type": "string"
+      },
+      "stage": {
+        "enum": [
+          "off",
+          "gradual",
+          "everyone"
+        ],
+        "title": "Stage",
+        "type": "string"
+      },
+      "percent": {
+        "title": "Percent",
+        "type": "integer"
+      },
+      "organisation_ids": {
+        "items": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "title": "Organisation Ids",
+        "type": "array"
+      },
+      "reached": {
+        "title": "Reached",
+        "type": "integer"
+      },
+      "updated_at": {
+        "format": "date-time",
+        "title": "Updated At",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "revision",
+      "flag_key",
+      "name",
+      "description",
+      "stage",
+      "percent",
+      "organisation_ids",
+      "reached",
+      "updated_at"
+    ],
+    "title": "FeatureRolloutEntry",
+    "type": "object"
+  },
+  "RolloutOrganisation": {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Id",
+        "type": "string"
+      },
+      "name": {
+        "title": "Name",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "name"
+    ],
+    "title": "RolloutOrganisation",
+    "type": "object"
+  },
+  "FeatureRolloutList": {
+    "$defs": {
+      "FeatureRolloutEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "flag_key": {
+            "title": "Flag Key",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "stage": {
+            "enum": [
+              "off",
+              "gradual",
+              "everyone"
+            ],
+            "title": "Stage",
+            "type": "string"
+          },
+          "percent": {
+            "title": "Percent",
+            "type": "integer"
+          },
+          "organisation_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Organisation Ids",
+            "type": "array"
+          },
+          "reached": {
+            "title": "Reached",
+            "type": "integer"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "flag_key",
+          "name",
+          "description",
+          "stage",
+          "percent",
+          "organisation_ids",
+          "reached",
+          "updated_at"
+        ],
+        "title": "FeatureRolloutEntry",
+        "type": "object"
+      },
+      "RolloutOrganisation": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "RolloutOrganisation",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "rollouts": {
+        "items": {
+          "$ref": "#/$defs/FeatureRolloutEntry"
+        },
+        "title": "Rollouts",
+        "type": "array"
+      },
+      "organisations": {
+        "items": {
+          "$ref": "#/$defs/RolloutOrganisation"
+        },
+        "title": "Organisations",
+        "type": "array"
+      }
+    },
+    "required": [
+      "rollouts",
+      "organisations"
+    ],
+    "title": "FeatureRolloutList",
     "type": "object"
   },
   "BillingPlanInput": {

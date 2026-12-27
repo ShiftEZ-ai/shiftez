@@ -88,6 +88,7 @@ GRID = """async ([unit, seed, steps, stay, watch]) => {
       if (i % 3 === 0) {const names = root.querySelectorAll('.wk-cell button.pchip:not([hidden])'); names[random(names.length)]?.focus(); focused++;}
       const next = draw(true); (window.__oldGrids ||= []).push(new WeakRef(root.querySelector('.wk-grid'))); root.replaceWith(next); root = next; const stop = stops(root); await tick();
       const cells = [...root.querySelectorAll('.wk-cell>*')], old = cells.filter(n => seen.has(n)).length; kept += old; all += cells.length;
+      if (!old && ['added', 'removed'].includes(name)) wrong = {step: i, edit: name, kept: 'nothing: one session more or less drew every cell'};
       const plain = draw(false); document.body.append(plain); const wanted = stops(plain); await tick(); const a = words(root), b = words(plain); plain.remove();
       const at = a.findIndex((l, k) => l !== b[k]); if (at >= 0 || a.length !== b.length) wrong = {step: i, edit: name, screen: a.slice(at - 2, at + 3), scratch: b.slice(at - 2, at + 3), lines: [a.length, b.length]};
       if (!wrong && (stop !== wanted || !/^\\d+$/.test(stop))) wrong = {step: i, edit: name, tab_stop: stop, scratch: wanted};

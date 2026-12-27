@@ -967,8 +967,8 @@ def counting_views(data, policies):
             own = _with_choice(tree, where[key]) if where else tree
             selector = {'field': COUNT_BUCKET, 'op': 'any', 'values': [json.dumps([own, key], sort_keys=True)]}
             bound = {**scope, 'conditions': {'match': 'all', 'conditions': [selector]}}
-            out.append({**policy, 'count_bucket': key, '_count_scope': scope,
-                        **({'_counted_scope': without_level(bound, OVERRIDDEN)} if '_counted_scope' in policy else {}),
+            out.append({**{field: value for field, value in policy.items() if field not in ('_read_as', '_hours_by')}, 'count_bucket': key, '_count_scope': scope,
+                        **{field: without_level(bound, OVERRIDDEN) for field in ('_counted_scope', '_own_scope') if field in policy},
                         'definition': {**policy['definition'], 'scope': bound}})
     return out
 
@@ -1431,15 +1431,17 @@ def replaced_people(data, scope):
     return {**scope, 'conditions': tree(scope['conditions'])} if scope.get('conditions') else scope
 
 
-def _lines_count_together(copies, changes):
+def _lines_count_together(copies, changes, by_rank=None):
     """Maximums of one rule over the same work whose dates differ (`_changes_on_a_date`): where two of them can hold for one person
     inside a period, each says something only where some of the work is its own (`own_hours`). A line with dates counts all that
     person's work of the period, the line it takes the place of the work on its own days: the same as two rules of which one
-    replaces the other (`_beside`). A line for a clinic, a duty type or some days counts that work beside the others."""
+    replaces the other (`_beside`). A line for a clinic, a duty type or some days counts that work beside the others.
+    `by_rank`: the same for people whose rank, skill or programme changes, and lines for one of these (`_whole_period`). It
+    says whether each of them is always somebody whom one of some lists of conditions means."""
     groups, rows = {}, {}
     for copy in copies:
         d = copy['definition']
-        if not _counts_all(d['rule']) or _whole_runs(copy) or copy.get('_live_zero') or (
+        if '_by_rank' in copy or not _counts_all(d['rule']) or _whole_runs(copy) or copy.get('_live_zero') or (
                 '_counted_scope' in copy and copy['_counted_scope'] != work_of(d['scope'])):
             continue  # no maximum, or it stands in for a limit of another rule and counts the work of that one
         people, work = [], []
@@ -1458,7 +1460,9 @@ def _lines_count_together(copies, changes):
             near = [line for line in lines if _may_share(people, line[1])]
             # Everyone's number in an older rule gives way to a person's own row whatever work that row names.
             beside = rows[copy['id'], copy.get('_current_safety_scope') == 'mandatory'] if has_session_lines(copy['definition']['scope'].get('conditions'), {OWN_LINE}) else near
-            if not any(when != dates and changes(copy, line) for line, _, when in beside):
+            if not any((whose, when) != (people, dates) and changes(copy, line) for line, whose, when in beside):
+                if by_rank and _changes(people):  # alone: only the night over the change is read for the days after it as well
+                    together[id(copy)] = [{'_counted_scope': work_of(copy['definition']['scope']), **copy, '_lines_together': True}]
                 continue
             d = copy['definition']
             counted, rule = copy.get('_counted_scope', d['scope']), d['rule']
@@ -1471,35 +1475,103 @@ def _lines_count_together(copies, changes):
                 first = min(a for a, _ in spans) if all(a for a, _ in spans) else None
                 last = max(b for _, b in spans) if all(b for _, b in spans) else None
                 rule = {**rule, 'starts_on': first, 'ends_on': last}
-            together[id(copy)] = {**copy, '_counted_scope': counted, '_lines_together': True, 'definition': {**d, 'rule': rule}}
-    return [together.get(id(copy), copy) for copy in copies]
+            joined = {**copy, '_counted_scope': counted, '_lines_together': True, 'definition': {**d, 'rule': rule}}
+            if not by_rank or not _changes_with_rank(copy):
+                together[id(copy)] = [joined]
+                continue
+            # Without everyone's number, work done with a rank that has none is nobody's.
+            # That can only be somebody who is without any of these for a time.
+            who = [whose for n, (_, whose, _) in enumerate(near) if whose not in [seen for _, seen, _ in near[:n]]]
+            named = _any_of(who) if all(who) and not by_rank(who) else []
+            if d['severity'] != 'mandatory':
+                named = [*named, *(line for line in _requirements(d['scope']) if line.get('field') == INHERITED_LEVEL)]
+            whole = {**{key: value for key, value in d['scope'].items() if key in _CLOCK_KEYS},
+                     'conditions': {'match': 'all', 'conditions': [*work, *named]} if work or named else None}
+            together[id(copy)] = _whole_period(joined, [whole], [other for other, whose, _ in near if whose and whose != people])
+    return [read for copy in copies for read in together.get(id(copy), (copy,))]
+
+
+def _any_of(people):
+    """Conditions that hold for whom one of these lists holds: one line where each is the same question, as two ranks are."""
+    first = people[0][0]
+    if all(len(whose) == 1 and whose[0].keys() == {'field', 'op', 'values'} and whose[0]['op'] == 'any' and whose[0]['field'] == first['field'] for whose in people):
+        return [{**first, 'values': [*dict.fromkeys(value for whose in people for value in whose[0]['values'])]}]
+    return people[0] if len(people) == 1 else [{'match': 'any', 'conditions': [{'match': 'all', 'conditions': whose} for whose in people]}]
+
+
+def _whole_period(copy, scopes, others):
+    """A rank's number counts all work of a period in which it holds, as a number with a date does. Of two ranks one after
+    the other only the one of the last work there does, and the earlier one counts its own (`_own_scope`): somebody promoted
+    from 40 to 48 hours does not break the 40 with work of the days after. That is asked period by period (`counted_in`).
+    Two dated numbers of one person both count all of it, on purpose: so they always did."""
+    beside = {'_own_scope': copy['_counted_scope'], '_others': others} if others else {}
+    return [{**copy, '_counted_scope': scope, **beside} for n, scope in enumerate(scopes) if scope not in scopes[:n]]
+
+
+def both_readings(policies):
+    """For a scheduler: a number that counts its own work or all of it is two limits. Its own work never passes it, and all
+    of it does not where the last work is its own. The first is needed only where work of a number `_beside` it can come later."""
+    for policy in policies:
+        if policy and '_others' in policy:
+            yield {**{key: value for key, value in policy.items() if key not in ('_others', '_own_scope')}, '_counted_scope': policy['_own_scope'], '_beside': policy['_others']}
+        yield policy
+
+
+def _people_of(copy):
+    return [line for line in _requirements(copy['definition']['scope']) if line.get('field') not in _LINE_INTERNAL and _of_people(line)]
+
+
+def _changes_with_rank(copy):
+    """A number of a period, not of a run, for people who can begin or stop to be meant: by rank, skill or programme."""
+    return copy['definition']['rule']['kind'] not in RUNS and _changes(_people_of(copy))
+
+
+def _work_days(context, own=True):
+    """The first and the last day of the work and of the rota in these inputs, or of the day a page asks about, or None.
+    Without its `own` duties a rota is its dates and the week after them, in which its last duties can end: an edit changes
+    nothing then."""
+    rota = context.get('workspace') or {}
+    fixed = not own and rota.get('starts_on') and rota.get('ends_on')
+    rows = [*(row for row in context.get('shifts') or () if not fixed or row.get('workspace_id') != rota.get('id')), *(row for row in context.get('availability') or () if row['kind'] == 'external_commitment')]
+    days = [str(row[edge])[:10] for row in rows for edge in ('start', 'end')]
+    days += [str(day) for key in ('starts_on', 'ends_on') if (day := rota.get(key))]
+    days += [str(date.fromisoformat(str(rota['ends_on'])) + timedelta(days=7))] if fixed else []
+    days += map(str, context.get('_asked_days') or ())
+    return (date.fromisoformat(min(days)), date.fromisoformat(max(days))) if days else None
+
+
+def _near(work, rules):
+    """The first and the last day that can share a period of these rules with some of the work (`_work_days`)."""
+    around = timedelta(days=max(rule.get('window_days') or 31 for rule in rules))
+    blocks = [rule for rule in rules if _one_block(rule)]
+    return (min([str(work[0] - around), *(str(rule['starts_on']) for rule in blocks if rule.get('starts_on'))]),
+            max([str(work[1] + around), *(str(rule['ends_on']) for rule in blocks if rule.get('ends_on'))]))
+
+
+def _people_who_change(context, near):
+    """Who begins or stops to have a rank, a skill or a programme between these days."""
+    first, last = near
+    found = set()
+    for name, field, kinds in (('memberships', 'category_id', 'categories'), ('programme_memberships', 'programme_id', 'programmes'),
+                               ('grants', 'capability_id', 'capabilities')):
+        dated = {key for key, row in (context.get(kinds) or {}).items() if any(row.get(edge) and first <= str(row[edge]) <= last for edge in ('starts_on', 'ends_on'))}
+        found.update(row['person_id'] for row in context.get(name) or () if row.get(field) in dated or any(
+            row.get(edge) and first <= str(row[edge]) <= last for edge in ('starts_on', 'ends_on')))
+    return found
 
 
 def _changes_on_a_date(context):
     """Whether one limit takes the place of another on a date near the work of these inputs: inside it, or in a period that meets it.
     A rule that began long before is no different from one without dates, and a rank or a programme that changes is no date.
     Without any work to look at, every date counts."""
-    context = context or {}
-
-    @lru_cache(maxsize=None)
-    def work():
-        rows = [*(context.get('shifts') or ()), *(row for row in context.get('availability') or () if row['kind'] == 'external_commitment')]
-        days = [str(row[edge])[:10] for row in rows for edge in ('start', 'end')]
-        days += [str(day) for key in ('starts_on', 'ends_on') if (day := (context.get('workspace') or {}).get(key))]
-        return (date.fromisoformat(min(days)), date.fromisoformat(max(days))) if days else None
+    work = lru_cache(maxsize=None)(lambda: _work_days(context or {}))
 
     def changes(one, other):
         days = {str(day) for key in ('starts_on', 'ends_on') if str(one.get(key)) != str(other.get(key)) for day in (one.get(key), other.get(key)) if day}
         if not days or work() is None:
             return bool(days)
-        for rule in (one['definition']['rule'], other['definition']['rule']):
-            around = timedelta(days=rule.get('window_days') or 31)
-            first, last = (str(day) for day in (work()[0] - around, work()[1] + around))
-            if _one_block(rule):
-                first, last = min(first, str(rule.get('starts_on') or first)), max(last, str(rule.get('ends_on') or last))
-            if any(first <= day <= last for day in days):
-                return True
-        return False
+        first, last = _near(work(), [limit['definition']['rule'] for limit in (one, other)])
+        return any(first <= day <= last for day in days)
     return changes
 
 
@@ -2352,7 +2424,7 @@ def _in_force(data, policy, scope, person_id, shift, a, b, rotation_at):
     data = safety_scope_inputs(data, scope)
     zone, parts, kept = data['organisation']['timezone'], [], _kept_answers(data, policy, scope, person_id, shift)
     if kept is not None:
-        of_person, of_duty, edges, answers = kept
+        of_person, of_duty, edges, answers, asked = kept
         changes = _all_change_points(data, person_id) if of_person else ()
         inside = {*changes[bisect_right(changes, a):bisect_left(changes, b)], *edges[bisect_right(edges, a):bisect_left(edges, b)]}
         points = [a, *sorted(inside)] if inside else [a]
@@ -2363,12 +2435,18 @@ def _in_force(data, policy, scope, person_id, shift, a, b, rotation_at):
     for lo, hi in zip(points, [*points[1:], b]):
         key = (*who, bisect_right(changes, lo), bisect_right(edges, lo)) if kept is not None else None
         holds = answers.get(key) if kept is not None else None
+        if holds is None and kept is not None and asked:
+            # Two people of whom the same is recorded, as far as the limit asks, have one answer.
+            held = *(PERSON_FACTS[line['field']](data, person_id, line, lo, hi) for line in asked), *key[1:2], key[3]
+            holds = answers[key] = answers.get(held)
         if holds is None:
             holds = _val().within_dates(policy, lo, hi, zone) and (
                 scope_applies(data, scope, person_id, shift, lo, hi) if rotation_at is None
                 else scope_matches_throughout(data, scope, person_id, shift, lo, hi, rotation_at=rotation_at))
             if kept is not None:
                 answers[key] = holds
+                if asked:
+                    answers[held] = holds
         if holds:
             if parts and parts[-1][1] == lo:
                 lo = parts.pop()[0]
@@ -2377,8 +2455,8 @@ def _in_force(data, policy, scope, person_id, shift, a, b, rotation_at):
 
 
 def _kept_answers(data, policy, scope, person_id, shift):
-    """(whether the limit asks who somebody is, whether it asks the kind of duty, the dates of its rules, the answers kept),
-    or None. Such a limit has one answer between two changes of the person and two of those dates (`_in_force`)."""
+    """(whether the limit asks who somebody is, whether it asks the kind of duty, the dates of its rules, the answers kept, its
+    conditions on people), or None. Such a limit has one answer between two changes of the person and two of those dates (`_in_force`)."""
     cache = data.get('_line_index_cache')
     if cache is None or person_id is None or shift is None or shift.get('_date_projection') or data.get('_person_dates_cache') is None:
         return None
@@ -2388,7 +2466,8 @@ def _kept_answers(data, policy, scope, person_id, shift):
         asks = _asks_only(data, scope)
         if asks is not None:
             zone, rules = data['organisation']['timezone'], [policy, *selector_sources(policies, scope.get('conditions'), cache)]
-            asks = *asks, sorted({local_midnight(str(rule[field]), zone) for rule in rules for field in ('starts_on', 'ends_on') if rule.get(field)}), {}
+            asks = *asks, sorted({local_midnight(str(rule[field]), zone) for rule in rules for field in ('starts_on', 'ends_on') if rule.get(field)}), {}, (
+                asked_of_people(data, {'definition': {'scope': scope}}) if asks[0] else None)
         entry = known[id(policy)] = policy, policies, scope, asks
     return entry[3]
 
@@ -2796,14 +2875,15 @@ def obligation_slot(policy):
     return f"{line.get('id', line.get('line', ''))}:{rule['kind']}:{line.get('slot', rule.get('comparison', ''))}"
 
 
-def active_rules(policies, overrides=True, context=None, *, read_quality=None):
+def active_rules(policies, overrides=True, context=None, *, read_quality=None, counting=True):
     """Active rules as every check reads them (the validator, the solver, quotas, the "Why?" panel).
 
     A rule with lines becomes one copy per line (that person or programme, its clinics, duty types, days, hours and
     dates, its number) plus the rule's own number for everyone else it matches — unless the rule is for its lines only;
     a nonsafety rule another active rule overrides stops applying to that rule's people while it is in force.
     Safety rules keep every matching default and person-line obligation, and cannot be overridden. Every copy keeps
-    the rule's id. Idempotent: the copies carry no lines or overrides of their own."""
+    the rule's id. Idempotent: the copies carry no lines or overrides of their own.
+    Not `counting`: for whom each limit is, without how it counts the work of people whose rank changes."""
     from packages.contracts.schemas import line_field, line_rule, safety_rule
     from .rule_lines import bound_policies, expand, read_quality_for, source_edits
     if isinstance(policies, dict):
@@ -2833,21 +2913,23 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None):
             made.append((p, None, expand(p if '_catalogue_source_id' in p else catalogue_source_policy(p, versioned))))
             continue
         made.append((p, True, list(source_edits(_copies(p, replaced_by, line_field, line_rule)))))
+    def read(changes, by_rank=None):
+        beside, out = _beside(made, replaced_by, changes, by_rank) if replaced_by else None, []
+        for _, limit, copies in made:
+            if limit is None:
+                out.extend(copies)
+                continue
+            for copy in copies if beside is None else (read for c in copies for read in beside(c)):
+                definition = copy['definition']
+                stored = definition.get('severity', 'mandatory')
+                severity = effective_severity(definition['rule']['kind'], stored,
+                                              advisory_slot=copy.get('_advisory_catalogue_slot', False))
+                if severity != stored:
+                    copy = {**copy, 'definition': {**definition, 'severity': severity, 'strength': 'medium'}}
+                out.append(copy)
+        return _lines_count_together(out, changes, by_rank)
     changes = _changes_on_a_date(context)
-    beside = _beside(made, replaced_by, changes) if replaced_by else None
-    for p, limit, copies in made:
-        if limit is None:
-            out.extend(copies)
-            continue
-        for copy in copies if beside is None else (read for c in copies for read in beside(c)):
-            definition = copy['definition']
-            stored = definition.get('severity', 'mandatory')
-            severity = effective_severity(definition['rule']['kind'], stored,
-                                          advisory_slot=copy.get('_advisory_catalogue_slot', False))
-            if severity != stored:
-                copy = {**copy, 'definition': {**definition, 'severity': severity, 'strength': 'medium'}}
-            out.append(copy)
-    out = _lines_count_together(out, changes)
+    out = _for_people_who_change(read, changes, made, context) if counting else read(changes)
     if not split and not any(p.get('_current_safety_scope') or p.get('_skip_safety_scope') or p.get('_draft_exclusions')
                              for p in live):
         return out
@@ -2869,15 +2951,81 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None):
                 or current == 'mandatory' and not ordinary):
             continue
         if safety and current or ordinary and current == 'mandatory':
-            rule = definition['rule']
-            if '_counted_scope' in policy:
-                policy = {**policy, '_counted_scope': {**policy['_counted_scope'], '_current_safety_scope': True}}
-            policy = {**policy, 'definition': {**definition,
-                'scope': {**definition['scope'], '_current_safety_scope': True},
-                # Every read checks a goal's fields and leaves one with an unknown field out.
-                'rule': rule if rule['kind'] == 'balance_goal' else {**rule, '_current_safety_scope': True}}}
+            policy = _on_todays_lists(policy)
         resolved.append(policy)
     return resolved
+
+
+def _on_todays_lists(policy):
+    """The same limit read on today's lists, with every copy of it and of the numbers beside it that it carries."""
+    definition = policy['definition']
+    rule = definition['rule']
+    policy = {**policy, **{field: {**(policy[field] or {}), '_current_safety_scope': True} for field in ('_counted_scope', '_own_scope') if field in policy},
+              'definition': {**definition, 'scope': {**definition['scope'], '_current_safety_scope': True},
+                             # Every read checks a goal's fields and leaves one with an unknown field out.
+                             'rule': rule if rule['kind'] == 'balance_goal' else {**rule, '_current_safety_scope': True}}}
+    if '_read_as' in policy:
+        policy['_read_as'] = _on_todays_lists(policy['_read_as'][0]), policy['_read_as'][1]
+    if '_hours_by' in policy:
+        policy['_hours_by'] = _on_todays_lists(policy['_hours_by'])
+    if '_others' in policy:
+        policy['_others'] = [_on_todays_lists(other) for other in policy['_others']]
+    return policy
+
+
+def _for_people_who_change(read, changes, made, context):
+    """Every copy, and where a rank, skill or programme changes near the work, the copies its people have instead: for them
+    a limit for one of these begins and ends with it, as one with dates does. Nobody else is read differently."""
+    out = read(changes)
+    ranked = [copy['definition']['rule'] for _, _, copies in made for copy in copies
+              if '_by_rank' not in copy and _counts_all(copy['definition']['rule']) and _changes(_people_of(copy))]
+    if not ranked or not context or not (work := _work_days(context, own=False)):
+        return out
+    near, today = _near(work, ranked), context.get('_current_safety_scope_inputs')
+    lists = [context, *([{**context, **today}] if today else [])]  # some limits of a draft are read on today's (`safety_scope_inputs`)
+    people = sorted({person for facts in lists for person in _people_who_change(facts, near)})
+    if not people:
+        return out
+    known, facts = {}, [{**read, '_person_rows': _val().index_person_rows(read)} for read in lists]
+
+    def always(who):
+        """Whether each of these people is meant by one of these lists of conditions on every day near the work."""
+        key = freeze_key(who)
+        if key not in known:
+            spans = [local_midnight(day, context['organisation']['timezone']) for day in near]
+            meant = {'conditions': {'match': 'all', 'conditions': _any_of(who)}}
+            known[key] = all(matched for read in facts for person in people for *_, matched in scope_segments(read, meant, person, None, *spans))
+        return known[key]
+
+    def rules(copies):
+        found = {}
+        for copy in copies:
+            found.setdefault((copy['id'], copy.get('_current_safety_scope')), []).append(copy)
+        return found
+
+    def only(copy, op):
+        scope = and_scope_conditions(copy['definition']['scope'], [{'field': 'person_ids', 'op': op, 'values': people}])
+        return {**copy, '_by_rank': op, '_read_as': (copy, people), 'definition': {**copy['definition'], 'scope': scope}}
+    theirs = rules(read(lambda one, other: changes(one, other) or _changes(_people_of(one)) or _changes(_people_of(other)), always))
+    for copies in theirs.values():
+        # Whose hours are whose is worked out once, by a copy of each number that names no others (`_hours_of`).
+        hours = {id(copy['definition']['scope']): {key: value for key, value in copy.items() if key not in ('_others', '_own_scope')} for copy in copies}
+        for copy in copies:
+            if '_others' in copy:
+                copy['_hours_by'] = hours[id(copy['definition']['scope'])]
+                copy['_others'] = [hours.get(id(other['definition']['scope'])) or {
+                    '_counted_scope': other['definition']['scope'], **other, '_lines_together': True} for other in copy['_others']]
+    return [copy for key, copies in rules(out).items() for copy in (
+        copies if copies == theirs[key] else [only(copy, op) for op, those in (('none', copies), ('any', theirs[key])) for copy in those])]
+
+
+def read_for(policy):
+    """A limit without the line that parts the people whose rank changes from the others, and whom it takes: asked person by
+    person, the others then cost what they do without any rank (`_for_people_who_change`)."""
+    if '_read_as' not in policy:
+        return policy, lambda person: True
+    copy, people = policy['_read_as'][0], frozenset(policy['_read_as'][1])
+    return copy, people.__contains__ if policy['_by_rank'] == 'any' else lambda person: person not in people
 
 
 def _on_both_lists(policies, versioned):
@@ -2902,9 +3050,7 @@ REPLACED_COUNTS = frozenset({'max_hours', 'max_duties', 'max_consecutive_days', 
 def _whole_runs(copy):
     """A number of days or weekends in a row is asked of every run that has a day of its own, also after its last date. Only
     a rank or a programme ends the run with it, at that midnight."""
-    d = copy['definition']
-    return d['rule']['kind'] in RUNS and (bool(copy.get('ends_on')) or not _changes(
-        [line for line in _requirements(d['scope']) if line.get('field') not in _LINE_INTERNAL and _of_people(line)]))
+    return copy['definition']['rule']['kind'] in RUNS and (bool(copy.get('ends_on')) or not _changes(_people_of(copy)))
 
 
 def _counts_all(rule):
@@ -2935,9 +3081,11 @@ def _measure(definition):
     return measure
 
 
-def _beside(made, replaced_by, changes):
+def _beside(made, replaced_by, changes, by_rank=None):
     """What becomes of the copies of maximums that replace one another (#4930), as a reader of one copy.
 
+    `by_rank`: as it is for people whose rank, skill or programme changes: also a rule for one of these then begins and ends
+    inside a week or a month, and counts all of it where the last work there is its own (`_whole_period`).
     A rule for people replaces the limit for all their work. Where it begins or ends inside a week or a month, a limit
     counts the work on its own days and says nothing without any; dates only decide whether a number holds, so one with
     dates counts the whole period. A night over the change counts whole for the number it begins under and for the one it
@@ -3030,9 +3178,15 @@ def _beside(made, replaced_by, changes):
         elif source['id'] in replaced_by:
             copy = {**copy, 'definition': {**copy['definition'], 'scope': without_level(copy['definition']['scope'], OVERRIDDEN)}}
         if not session_side(source['definition']):
-            return [copy if _whole_runs(source) or not any(
-                counts_for(ident, t) and any(changes(source, limit) for limit in maximums[t]) for t in above[ident]) else
-                    {'_counted_scope': copy['definition']['scope'], **copy, '_lines_together': True}]
+            targets = [t for t in above[ident] if counts_for(ident, t) and any(changes(source, limit) for limit in maximums[t])]
+            if _whole_runs(source) or not targets:
+                return [copy]
+            copy = {'_counted_scope': copy['definition']['scope'], **copy, '_lines_together': True}
+            if not by_rank or not _changes_with_rank(source):
+                return [copy]
+            others = [c for t in targets for i in dict.fromkeys(as_read(i, ident[1]) for i in replaced_by[t[0]]) for c in maximums.get(i, ())
+                      if not session_side(c['definition']) and (i != ident or _line_of(c) != _line_of(source))]
+            return _whole_period(copy, [scope for t in targets for scope in work(t).values()], others)
         standing, whole, others = [], False, []
         for t in above[ident]:
             limits = [(limit, people_with_as_much(source, limit)) for limit in maximums[t] if stands_in(source, limit)]

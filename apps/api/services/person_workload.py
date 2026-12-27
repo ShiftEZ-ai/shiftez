@@ -20,7 +20,7 @@ from packages.domain.reports import workload
 from packages.domain.time import aware, duration_hours, local_midnight, now, overlaps, union_hours
 from packages.domain.weekends import participant_weekends
 from packages.domain.validation import (
-    _policy_scope_key, ancestor_ids, deciding, evaluate, exception_for, gives_number, index_person_rows, person_scope_ids,
+    _counting_scope_key, ancestor_ids, counted_in, deciding, evaluate, exception_for, gives_number, index_person_rows, person_scope_ids,
     within_dates, workload_day_runs, workload_predecessors, workload_selected, workload_windows,
 )
 from .common import local_date_span, scoped
@@ -243,13 +243,14 @@ def _limit_usage(data, policy, person_id, entries, a, b):
         if (not _applies_during(data, policy, person_id, start, end)
                 or not gives_number(rule, decide, start, end) and any(overlaps(start, end, c, d) for _, _, c, d in selected)):
             continue
+        counted = counted_in(rule, decide, selected, start, end)
         if rule['kind'] == 'max_hours':
-            yield start, end, None, union_hours([(max(start, c), min(end, d)) for _, _, c, d in selected
+            yield start, end, None, union_hours([(max(start, c), min(end, d)) for _, _, c, d in counted
                                                  if overlaps(start, end, c, d)])
         else:
             groups = defaultdict(set)
             group_by = rule.get('group_by', 'all')
-            for shift, participant, c, _ in selected:
+            for shift, participant, c, _ in counted:
                 if start <= c < end:
                     key = (participant.get('supervisor_person_id') if group_by == 'supervisor' else
                            c.astimezone(ZoneInfo(zone)).weekday() if group_by == 'weekday' else None)
@@ -276,7 +277,7 @@ def _limits(data, person_id, first, last):
         people = person_scope_ids(policy['definition']['scope'])
         if people and person_id not in people:
             continue
-        key = (_policy_scope_key(policy), rule['kind'], rule.get('window'), rule.get('window_days'),
+        key = (_counting_scope_key(data, policy), rule['kind'], rule.get('window'), rule.get('window_days'),
                rule.get('group_by', 'all'), rule.get('include_overtime', True))
         if key not in usage:
             usage[key] = list(_limit_usage(data, policy, person_id, entries, a, b))

@@ -404,6 +404,29 @@ def kept(choices):
     return any(x == 1 if isinstance(x, int) else x.domain.min() == 1 for x in choices)
 
 
+def last_worked(model, own, others):
+    """For (x, end) of a number's own work and of the work of the numbers beside it: literals of which one is true exactly
+    where the last work done is its own (`gives_number`)."""
+    def any_of(xs):
+        xs = [model.new_constant(x) if isinstance(x, int) else x for x in xs]
+        flag = model.new_bool_var('worked_after')
+        model.add_max_equality(flag, xs)
+        return flag
+    # Own duties with the same later duties of others share their literals: a change of rank needs a few, not some for each duty.
+    until = sorted((end for _, end in others), reverse=True)
+    later = [other for other, _ in sorted(others, key=lambda row: row[1], reverse=True)]
+    alike = {}
+    for x, end in own:
+        alike.setdefault(sum(other > end for other in until), []).append(x)
+    found = alike.pop(0, [])
+    for n, xs in alike.items():
+        if not kept(later[:n]):
+            flag = model.new_bool_var('last_own_work')
+            model.add_min_equality(flag, [any_of(xs), any_of(later[:n]).Not()])
+            found.append(flag)
+    return found
+
+
 def runs(rows, key):
     """Merge equivalent rows in each time slot into a choice equal to their sum.
 

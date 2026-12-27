@@ -4,6 +4,8 @@ A line with dates, or for a rank, skill or programme that somebody has for a tim
 while it holds. It counts all the work of each week or month in which it holds on a day of work; the line for everyone
 counts its own days only. Of two ranks one after the other only the last counts all of it. Runs of days are judged as
 two rules of which one replaces the other judge them, and so is everything else."""
+from datetime import date, datetime, timedelta
+
 import pytest
 
 from packages.contracts.schemas import PolicyDefinition
@@ -116,6 +118,7 @@ HELD = {'rank': PEOPLE['a rank'], 'skill': one_of('capability_ids', uid('skill')
 
 
 PERIODS = [kind for kind in KINDS if 'in a row' not in kind]
+FIXED = [kind for kind in PERIODS if 'any' not in kind]  # the others also have seven days that end in the middle of a week
 
 
 @pytest.mark.parametrize('late', [True, False], ids=['from Thursday', 'until Wednesday'])
@@ -194,15 +197,17 @@ def ranked(data, *stretches):
 
 
 @pytest.mark.parametrize('form', ['lines', 'rules'])
-@pytest.mark.parametrize('kind', PERIODS)
+@pytest.mark.parametrize('kind', FIXED)
 @pytest.mark.parametrize('stretches,count,a,b', [
-    # A again at the end of the week: its number counts all of it, the days of B in between too. B's counts until its own end.
-    ([(A, 0), (B, 2), (A, 5)], 7, 7, 5),
+    # A again at the end of the week: its number counts all of it, the days of B in between too. B's counts its three days.
+    ([(A, 0), (B, 2), (A, 5)], 7, 7, 3),
     # No work with C: B is the last one held at work, and has the whole week.
     ([(A, 0), (B, 3), (C, 6)], 6, 3, 6),
-], ids=['A, B, A', 'A, B, C without work in C'])
+    ([(A, 0), (B, 3)], 6, 3, 6),
+], ids=['A, B, A', 'A, B, C without work in C', 'A, B'])
 def test_three_stretches_of_ranks_in_one_week(kind, form, stretches, count, a, b):
-    """`a` and `b`: how many of the duties each number counts, so it allows exactly as many."""
+    """`a` and `b`: how many of the duties each number counts, so it allows exactly as many. The basic scheduler
+    gives out the days in order: with A, B, A it stops where B would be the last one."""
     rule, field, *_ = KINDS[kind]
     one = 8 if 'hours' in kind else 1
 
@@ -213,14 +218,17 @@ def test_three_stretches_of_ranks_in_one_week(kind, form, stretches, count, a, b
             return catalogue(rule, field, general, *rows)
         return [written(rule, field, 20 * one, 1)[0], *(
             {**written(rule, field, 1, number, who)[1], 'id': uid(name), 'name': name} for name, number, who, _ in rows)]
+
+    def most(rules):
+        return len(cp_sat(ranked(rota(days(count), rules, placed=False), *stretches), 6, deterministic=True)['additions'])
     assert numbers(ranked(rota(days(count), limit(a, b)), *stretches)) == set()
     assert numbers(ranked(rota(days(count), limit(a - 1, b)), *stretches)) == {(a - 1) * one}
     assert numbers(ranked(rota(days(count), limit(a, b - 1)), *stretches)) == {(b - 1) * one}
-    assert placed(ranked(rota(days(count), limit(a, b), placed=False), *stretches)) == count
-    assert placed(ranked(rota(days(count), limit(a - 1, b), placed=False), *stretches)) == count - 1
+    assert most(limit(a, b)) == count
+    assert most(limit(a - 1, b)) == count - 1
 
 
-@pytest.mark.parametrize('kind', PERIODS)
+@pytest.mark.parametrize('kind', FIXED)
 @pytest.mark.parametrize('work,a,b', [
     # Nothing is worked after B: whoever holds A again at the weekend has not worked with it. B has the week, A its three days.
     ((0, 1, 2, 3, 4), 3, 5),
@@ -238,7 +246,8 @@ def test_the_rank_of_the_last_day_worked_has_the_week(kind, work, a, b):
     assert numbers(week(a, b)) == set()
     assert numbers(week(a - 1, b)) == {(a - 1) * one}
     assert numbers(week(a, b - 1)) == {(b - 1) * one}
-    assert placed(week(a, b, placed=False)) == len(work)
+    # Before Sunday is given out, Thursday is B's and all four duties count for it. The basic scheduler never goes back to it.
+    assert [len(engine(week(a, b, placed=False), 6, deterministic=True)['additions']) for engine in (basic, cp_sat)] == [len(work) - (b == 1), len(work)]
 
 
 @pytest.mark.parametrize('kind', ['max_hours', 'max_duties'])
@@ -256,7 +265,7 @@ def test_a_rank_from_outside_the_seven_days_says_nothing_about_them(kind):
     assert placed(week(3, 5, placed=False)) == 5
 
 
-@pytest.mark.parametrize('kind', PERIODS)
+@pytest.mark.parametrize('kind', FIXED)
 def test_a_number_of_their_own_after_a_rank_has_the_week(kind):
     """Everyone eight, B two from Wednesday, one person five from Saturday: B counts its two days, the five all of the week."""
     rule, field, *_ = KINDS[kind]
@@ -368,3 +377,49 @@ def test_a_persons_own_stricter_number_counts_the_whole_period(kind):
     limit['definition']['per_person'] = [{'person_id': uid('p0'), 'amount': less, 'starts_on': THURSDAY}]
     assert less in numbers(rota(days(less // 8 + 2 if 'hours' in kind else less + 2), [limit]))
     assert numbers(rota(days(less // 8 if 'hours' in kind else less), [limit])) == set()
+
+
+def test_the_limits_do_not_hang_on_the_duties_of_the_rota():
+    """An edit keeps what the last check said of other people, limit by limit in their order. So a duty that ends later than the
+    others must not change for whom a rank begins near the rota."""
+    limit = catalogue(WEEK_QUOTA, 'amount', ('a', 40, all_of(A), {}), ('b', 24, all_of(B), {}))
+    def read(day, longer):
+        data = held(rota(days(3), limit), 'rank', True, day)
+        last = data['shifts'][-1]
+        last['end'] = (datetime.fromisoformat(data['workspace']['ends_on'] + 'T08:00:00+00:00') + timedelta(days=longer)).isoformat()
+        return [(copy['id'], copy.get('_by_rank')) for copy in active_rules(data['policies'], context=data)]
+    ends = date.fromisoformat(rota(days(3), limit)['workspace']['ends_on'])
+    found = []
+    for after in range(25, 45):
+        day = (ends + timedelta(days=after)).isoformat()
+        assert read(day, 0) == read(day, 3), day
+        found.append(len(read(day, 0)))
+    assert (found[0], found[-1]) == (4, 2)
+
+
+@pytest.mark.parametrize('kind', ['hours a week', 'duties a week', 'hours in every calendar week'])
+def test_a_draft_reads_its_mandatory_numbers_on_todays_lists(kind):
+    """A draft made while a rank had ended: its mandatory numbers read that the rank is there today, as they do without a change of rank."""
+    rule, field, *_ = KINDS[kind]
+    one = 8 if 'hours' in kind else 1
+    limit = [{**policy, '_current_safety_scope': 'mandatory'} for policy in catalogue(rule, field, ('a', 7 * one, all_of(A), {}), ('b', 3 * one, all_of(B), {}))]
+    data = ranked(rota(days(5), limit), (A, 0), (B, 3))
+    today = data['categories']
+    data['categories'] = {**today, OTHER_RANK: {**today[OTHER_RANK], 'ends_on': '2026-01-01'}}
+    data['_current_safety_scope_inputs'] = {'categories': today}
+    assert numbers(data) == {3 * one}
+
+
+@pytest.mark.parametrize('kind', ['hours a week', 'duties a week', 'hours in every calendar week', 'duties in every month'])
+def test_an_advice_for_two_ranks_is_over_once(kind):
+    """A three, B four from Thursday: the check names B's number alone, for all six duties. An advice stops neither scheduler."""
+    rule, field, *_ = KINDS[kind]
+    one = 8 if 'hours' in kind else 1
+    limit = catalogue(rule, field, ('a', 3 * one, all_of(A), {'numbers': {'max': {'value': 3 * one, 'level': 'high'}}}),
+                      ('b', 4 * one, all_of(B), {'numbers': {'max': {'value': 4 * one, 'level': 'high'}}}))
+    data = ranked(rota(days(6), limit), (A, 0), (B, 3))
+    over = [next(row['detail'][key] for key in ('amount', 'maximum') if key in row['detail']) for row in evaluate(data)['findings'] if row['code'] in CODES]
+    assert over == [4 * one]
+    for stretches in (((A, 0), (B, 3)), ((B, 0), (A, 3)), ((A, 0), (B, 2), (A, 5))):
+        for engine in (basic, cp_sat):
+            assert len(engine(ranked(rota(days(6), limit, placed=False), *stretches), 6, deterministic=True)['additions']) == 6

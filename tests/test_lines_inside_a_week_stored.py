@@ -1,9 +1,13 @@
 """What an earlier build stored while a maximum was lost in the week in which somebody's own number begins (#5044): an open draft
 says the breach when it is checked again, a published rota stays as issued, and the pages say what the check says."""
 from contextlib import contextmanager
+from datetime import date
 
 import pytest
+from sqlalchemy import select
 
+from apps.api import models as m
+from apps.api.db import transaction
 from packages.domain import conditions
 from tests.test_blank_strength_stored import breaches, finished_run, numbered, refused_at_apply, rota, stored
 from tests.test_dated_person_quota_stored import WEEKS, steps
@@ -81,6 +85,36 @@ def test_which_rule_applies_names_the_other_number_of_the_week(h, limit):  # noq
     assert said(0, '2026-10-06') == (5, True) and said(0, WEDNESDAY) == (2, True)
     assert said(0, '2026-10-01') == (5, False) and said(0, '2026-10-12') == (2, False)
     assert said(1, WEDNESDAY) == (5, False)
+
+
+def test_the_pages_say_which_of_two_ranks_has_the_week(h):  # noqa: F811
+    """Promoted on Wednesday, from two duties a week to five: the later rank has the week in which both were worked, the earlier one its own days."""
+    first, junior = h.seed['people'][0], h.seed['category']
+    with transaction(h.app.state.engine, write=True) as db:
+        [held] = db.scalars(select(m.Membership).where(m.Membership.person_id == first))
+        rank = m.Category(department_id=held.department_id, name='Synthetic senior', starts_on=held.starts_on)
+        db.add(rank)
+        db.flush()
+        senior, held.ends_on = rank.id, date.fromisoformat(WEDNESDAY)
+        db.add(m.Membership(department_id=held.department_id, person_id=first, category_id=senior, starts_on=held.ends_on))
+    week = {'block_quota': WEEKS}
+    rows = [line(who={'conditions': [{'field': 'category_ids', 'values': [rank]}]}, settings=week, numbers={'max': {'value': value, 'level': 'mandatory'}})
+            for rank, value in ((junior, 2), (senior, 5))]
+    limit = add_policy(h, {'kind': 'catalogue', 'id': 'workload_limit', 'catalogue_version': 2, 'lines': rows}, name='Synthetic weekly duties',
+                       approved_by=h.seed['identities']['approver'])
+    draft = rota(h, [first])
+    checked = h.lifecycle(draft, 'validate')['validation']
+    assert not breaches(checked['findings'], limit)
+    report = h.get('coordinator', f"/api/workspaces/{draft['id']}/quotas?format=json&person_id={first}")
+    assert {(row['actual'], row['amount'], row['status']) for row in report['rows'] if row['actual']} == {(2, 2, 'met'), (3, 5, 'met')}
+
+    def said(who, day):
+        [row] = [row for row in h.get('coordinator', f"/api/policies/applies?person_id={h.seed['people'][who]}&day={day}")['rules']
+                 if row['policy_id'] == limit['id']]
+        assert not row['scope'].get('person_ids') and not row['scope']['conditions']  # as written
+        return row['rule']['amount'], 'the one of the last day they work counts all the work' in row['why']
+    assert said(0, '2026-10-06') == (2, True) and said(0, WEDNESDAY) == (5, True)
+    assert said(0, '2026-09-23') == (2, False) and said(1, WEDNESDAY) == (2, False)
 
 
 def test_a_finished_result_of_the_earlier_build_is_never_applied(h, limit, monkeypatch, cp_sat_engine):  # noqa: F811

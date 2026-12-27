@@ -279,7 +279,7 @@ def _binding_values(data, a, b, zone):
                         catalogue_slots[policy['id'], ident, line.get('_source_index', i), key] = (rule['id'], slot['field'])
 
         numbers, zeroes = {}, set()
-        for copy in active_rules(policies, context=data):
+        for copy in active_rules(policies, context=data, counting=False):
             if not within_dates(copy, a, b, zone):
                 continue
             definition, template = copy['definition'], copy.get('template_line') or {}
@@ -474,6 +474,10 @@ def line_check_scope(before, after, previous, policy_id):
     personal = {'min_rest', 'forbidden_transition', 'travel_buffer', 'max_hours',
                 'max_duties', 'max_consecutive_days', 'max_consecutive_weekends'}
     metadata = {'_catalogue_sources', 'seq', 'created_at', 'created_by', 'approved_by', 'owner', 'source'}
+    def bare(policy):
+        # `_read_as` and `_hours_by` say again what the copy itself says; `_others` are numbers beside it.
+        kept = {k: v for k, v in policy.items() if k not in metadata and k not in ('_read_as', '_hours_by')}
+        return {**kept, '_others': [bare(other) for other in kept['_others']]} if '_others' in kept else kept
     focus = set(before['focus_ids'])
     duties = [s for s in before['shifts'] if s['id'] in focus and not inactive(s)]
     compiled = []
@@ -488,7 +492,7 @@ def line_check_scope(before, after, previous, policy_id):
             sources = selector_sources(active, scope.get('conditions'), context['_line_index_cache'])
             # The trial has no audit metadata, and every copy carries the whole source directory.
             # Only sources read by this copy's predicates affect its stored checks.
-            signature = {k: v for k, v in policy.items() if k not in metadata}, sources
+            signature = bare(policy), sources
             groups[key].append((str(i), policy, signature))
         compiled.append((context, groups))
 
@@ -642,7 +646,7 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
             for line in (policy.get('definition', {}).get('rule') or {}).get('lines') or ():
                 lines.setdefault(line['id'], line)
         display_lines[catalogue_id] = list(lines.values())
-    copies = [c for c in active_rules(raw, context=data) if within_dates(c, A, B, zone)]
+    copies = [c for c in active_rules(raw, context=data, counting=False) if within_dates(c, A, B, zone)]
     live = {c['id'] for c in copies}
     policies = [p for p in raw if p['id'] in live and not (
         p['id'] in mapped_source_ids and p['definition']['rule']['kind'] != 'catalogue')]
@@ -898,7 +902,7 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
     for p in policies:
         for target in p['definition'].get('overrides') or []:
             replaced_by.setdefault(target, []).append(p['id'])
-    unreplaced = [c for c in active_rules(raw, overrides=False, context=data) if within_dates(c, A, B, zone)]
+    unreplaced = [c for c in active_rules(raw, overrides=False, context=data, counting=False) if within_dates(c, A, B, zone)]
     pools[id(unreplaced)] = 'unreplaced'
     plain = mapped(unreplaced, set(replaced_by) & live)
     sources = {p['id']: p for p in raw} | originals
@@ -1099,7 +1103,7 @@ def reach(data, policies, a, b, *, details=False, policy_id=None, line_id=None):
     zone = data['organisation']['timezone']
     live = [p for p in policies if p['status'] == 'active' and p.get('active', True)]
     known = {p['id'] for p in live}
-    copies = active_rules(live, context=data)
+    copies = active_rules(live, context=data, counting=details)
     for p in policies:
         if p['id'] not in known:
             copies += active_rules([{**p, 'status': 'active', 'active': True}], overrides=False)
@@ -1151,7 +1155,7 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
     """
     from .conditions import SESSION_FIELDS, _requirements, _scope_duty_contexts, bucket_keys, counting_key, counting_views, path_reader, rule_holds
     from .quotas import evaluate_quotas
-    from .validation import deciding, exception_for, gives_number, workload_actual, workload_selected, workload_windows
+    from .validation import counted_in, deciding, exception_for, gives_number, workload_actual, workload_selected, workload_windows
     from .time import overlaps
     zone = data['organisation']['timezone']
     loaded = 'workspace' in data and 'shifts' in data
@@ -1319,7 +1323,7 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
                     if not worked:
                         windows = workload_windows(a, b, rule, zone, data['organisation'].get('week_start', 0))
                     for lo, hi in sorted(windows):
-                        for group, actual in workload_actual(rule, selected, lo, hi, zone):
+                        for group, actual in workload_actual(rule, counted_in(rule, decide, selected, lo, hi), lo, hi, zone):
                             counts.append({'starts_on': lo.isoformat(), 'ends_on': hi.isoformat(), 'actual': round(actual, 4),
                                            'limit': rule['hours'] if rule['kind'] == 'max_hours' else rule['maximum'],
                                            'comparison': 'maximum', **({rule['group_by']: group} if rule.get('group_by') else {})})

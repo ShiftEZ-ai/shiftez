@@ -24,7 +24,7 @@ from .participation import presence_intervals
 from .weekends import presence_weekends
 from .conditions import (LINES, NOTHING, PERSON, absolute_values, active_rules, bind_level_window, conditions_match, evaluate as matches_conditions,
                          freeze_key, has_session_lines, read_once, reported_rule_id, scope_tree, counting_key, counting_views, flat_scope_values,
-                         personal_count_bucket, personal_scope_visible,
+                         personal_count_bucket, personal_scope_visible, read_for,
                          quota_target_scope, replaced_people, safety_scope_inputs, scope_matches_throughout, scope_has_duty_witness, ScopeContextLimit, SCOPE_CONTEXT_BUDGET)
 from .input_manifest import digest
 from .time import aware, local_midnight, local_stamp, overlaps, union_hours, duration_hours, zone_info
@@ -129,8 +129,8 @@ def dated(policy, **window):
             'scope': bind_level_window(policy['definition']['scope'], rule['starts_on'], rule['ends_on'])},
             **({'_count_scope': bind_level_window(policy['_count_scope'], rule['starts_on'], rule['ends_on'])}
                if '_count_scope' in policy else {}),
-            **({'_counted_scope': bind_level_window(policy['_counted_scope'], rule['starts_on'], rule['ends_on'])}
-               if '_counted_scope' in policy else {})}
+            **{field: bind_level_window(policy[field], rule['starts_on'], rule['ends_on']) for field in ('_counted_scope', '_own_scope') if field in policy},
+            **({'_read_as': (dated(policy['_read_as'][0], **window), policy['_read_as'][1])} if '_read_as' in policy else {})}
 
 
 def quota_loss_terms(comparison, difference):
@@ -1387,7 +1387,52 @@ def quota_contribution(data, policy, pid, shift, participant, members, a, b):
         return bool(presence_weekends(own, data['organisation']['timezone'], rule) if rule['metric'] == 'weekends' else own)
     return {'duty': duty, 'session_units': units, 'intervals': intervals,
             'presence': windows, 'credits': credits, 'weekends': weekends,
-            'decides': '_counted_scope' not in policy or decides()}
+            'decides': decides}
+
+
+def _whose_period(data, policy, pid, pairs, a, b):
+    """(whether a rank's number holds in this period, the work that counts for it): all of it where the last work is its own,
+    else its own."""
+    limits, mine, last, others = _there(data, policy, pid, a, b), set(), None, None
+    if not limits[0]:
+        return False, pairs
+    for end, pair in sorted(((aware(pair[1]['end']), pair) for pair in pairs), key=lambda row: row[0], reverse=True):
+        if last is not None and end <= last and (others is None or last >= others):
+            break  # no earlier duty ends later
+        own, other = _ends(data, policy, limits, pid, *pair, a, b)
+        if own is not None:
+            mine.add(id(pair))
+            last = max(own, last or own)
+        if other is not None:
+            others = max(other, others or other)
+    return last is not None, pairs if last is None or others is None or last >= others else [pair for pair in pairs if id(pair) in mine]
+
+
+def quota_ends(data, policy, pid, shift, participant, a, b):
+    """When the work of a rank's number and that of the numbers beside it end in this duty and period, or None (`gives_number`).
+    A duty that counts as one ends for both when it ends: a night over the change is the last work of both."""
+    return _ends(data, policy, _there(data, policy, pid, a, b), pid, shift, participant, a, b)
+
+
+def _there(data, policy, pid, a, b):
+    """This number and those beside it, as far as they can hold for the person in this period."""
+    v, zone = _val(), data['organisation']['timezone']
+    return [[limit for limit in limits if v.within_dates(limit, a, b, zone) and (
+        (names := v.named_people(limit['definition']['scope'])) is None or pid in names)] for limits in ([policy], policy.get('_others') or policy['_beside'])]
+
+
+def _ends(data, policy, limits, pid, shift, participant, a, b):
+    v, metric, zone = _val(), policy['definition']['rule']['metric'], data['organisation']['timezone']
+    start, end = aware(participant['start']), aware(participant['end'])
+    if metric in {'duties', 'lead_turns', 'session_units'} and not a <= start < b:
+        return None, None
+
+    def ends(limit):
+        spans = [(max(a, lo), min(b, hi)) for lo, hi in v._hours_of(data, limit, pid, shift, start, end, rotation_at=start) if overlaps(a, b, lo, hi)]
+        if not spans or metric == 'weekends' and not presence_weekends(spans, zone, policy['definition']['rule']):
+            return None
+        return max(hi for _, hi in spans) if metric in {'reserved_hours', 'scheduled_hours', 'workload_credit', 'training_credit'} else end
+    return [max((found for limit in those if (found := ends(limit))), default=None) for those in limits]
 
 
 def _applies_flat(data, policy, shift):
@@ -1402,7 +1447,9 @@ def _contributions(data, policy, pid, pairs, members, a, b):
     intervals, credits, duties, invalid = [], 0.0, set(), False
     session_units, weekends = {}, set()
     attributions = []
-    decided = '_counted_scope' not in policy
+    decided, asked = '_counted_scope' not in policy, '_others' in policy
+    if asked:
+        decided, pairs = _whose_period(data, policy, pid, pairs, a, b)
     for shift, p in pairs:
         try:
             contribution = quota_contribution(data, policy, pid, shift, p, members, a, b)
@@ -1411,7 +1458,7 @@ def _contributions(data, policy, pid, pairs, members, a, b):
             continue
         if contribution is None:
             continue
-        decided = decided or contribution['decides']
+        decided = decided or not asked and contribution['decides']()
         if contribution['duty']:
             duties.add((shift['id'], p['id']))
         session_units[(shift['id'], p['id'])] = contribution['session_units']
@@ -1573,7 +1620,7 @@ def _invalid_exact_pairs(policies):
     groups = defaultdict(list)
     for policy in policies:
         rule = policy['definition']['rule']
-        groups[policy['id'], _quota_line_identity(policy), counting_key(policy),
+        groups[policy['id'], _quota_line_identity(policy), counting_key(policy), policy.get('_by_rank'),
                rule['starts_on'], rule['ends_on']].append(policy)
     invalid = set()
     for group in groups.values():
@@ -1704,6 +1751,8 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
         data.get('_check_budget', lambda: None)()
         source_kind, reported_id = _quota_source_identity(policy)
         policy_id = policy["id"] if data.get('_quota_evaluation_ids') else reported_id
+        unequal = id(policy) in invalid_pairs
+        policy, takes = read_for(policy)
         rule, scope = policy["definition"]["rule"], policy["definition"]["scope"]
         quality = policy.get('_apply_quality') if measure_quality else None
         quality_key = _quality_key(quality, rule['metric']) if quality is not None else None
@@ -1721,7 +1770,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
         competing = explicit_proration(rule) and (
             rule.get('prorate_department_days') or rule.get('target_calculation') is not None
             or policy.get('target_calculation') is not None)
-        if competing or id(policy) in invalid_pairs:
+        if competing or unequal:
             line = policy.get('template_line') or {}
             unresolved('QUOTA_PRORATION_UNRESOLVED',
                        'The quota bound conflicts with a separate target calculation' if competing else
@@ -1753,7 +1802,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
             eligible = {m["person_id"] for m in members if named is None or m["person_id"] in named}
             witnesses = {}
             proration_cache[cache_key] = (scope, members, eligible, witnesses)
-        audience = eligible if requested is None else eligible & requested
+        audience = set(filter(takes, eligible if requested is None else eligible & requested))
         if rule.get('exclude_fixed_schedule'):
             if fixed_people is None:
                 fixed_people = fixed_schedule_people(data)

@@ -402,6 +402,35 @@ def test_submitter_is_excluded_even_when_self_approval_is_allowed(h):
     assert h.seed["identities"]["approver"] in notes
 
 
+def test_submitter_is_excluded_from_later_step_by_person(h):
+    submitter = identity(h, "later_self_reviewer", ["coordinator", "approver"], h.seed["people"][2])
+    second_sign_in = identity(h, "later_self_reviewer_other_login", ["approver"], h.seed["people"][2])
+    identity(h, "programme", ["programme_lead"])
+    h.command("admin", "self_approval.grant", {
+        "role": "approver", "actions": ["rota.approve"], "starts_on": "2026-01-01",
+        "ends_on": "2027-01-01", "reason": "Synthetic self approval coverage"})
+    route(h, [{"key": "programme", "label": "Programme review", "role": "programme_lead"},
+              {"key": "clinical", "label": "Clinical review", "role": "approver"}])
+    w = h.command("later_self_reviewer", "workspace.create", {
+        "name": "Later step self approval rota", "starts_on": "2026-10-04", "ends_on": "2026-10-11"})["workspace"]
+    w = h.shift(w, people=[h.seed["people"][2]], role="later_self_reviewer")["workspace"]
+    w = h.command("later_self_reviewer", "workspace.submit", {"reason": "Ready for review"},
+                  w["id"], w["revision"])["workspace"]
+    w = h.lifecycle(w, "approve", "programme")["workspace"]
+    with transaction(h.app.state.engine, write=True) as db:
+        event_row = db.scalar(select(m.Outbox).where(
+            m.Outbox.event_key.like(f"review:{w['id']}:%"),
+            m.Outbox.payload["step_key"].as_string() == "clinical",
+            m.Outbox.state.in_(("queued", "retry", "available_in_app"))))
+        assert event_row is not None
+        deliver_notifications(db, event_row)
+        notes = {note.identity_id for note in db.scalars(
+            select(m.Notification).where(m.Notification.outbox_id == event_row.id))}
+    assert submitter not in notes
+    assert second_sign_in not in notes
+    assert h.seed["identities"]["approver"] in notes
+
+
 @pytest.mark.parametrize("action", ["returned", "reopened", "archived", "approved"])
 def test_review_notice_is_settled_by_every_review_end(h, action):
     w = submitted(h)

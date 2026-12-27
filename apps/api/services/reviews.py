@@ -618,6 +618,14 @@ def next_review_audience(db, workspace):
         used = validate_existing(db, workspace, contributors_keys=contributor_keys) if workspace.review_snapshot else set()
     except Problem:
         return set()
+    # A submitter never receives a review-seat notice for this rota.  The worker
+    # drops only the actor that queued a notice, which is insufficient when a
+    # later step is opened by a different approver.  Compare person keys so a
+    # second sign-in cannot receive the submitter's notice either.  This is an
+    # audience rule, so a self-approval grant may still be enforced by the
+    # approval command when someone is acting on a rota they submitted.
+    submitter_keys = {person_key(db, identity_id) for identity_id in db.scalars(
+        _submission_events(workspace).with_only_columns(m.AuditEvent.actor_id).distinct()) if identity_id}
     shared_permissions = independence.active_permissions(db, workspace.department_id)
     swap = db.scalar(select(m.SwapRequest).where(m.SwapRequest.workspace_id == workspace.id))
     swap_keys = ({person_key(db, swap.proposer_id), person_key(db, swap.recipient_id),
@@ -633,6 +641,8 @@ def next_review_audience(db, workspace):
         select(m.Identity).where(m.Identity.id.in_(candidates), m.Identity.disabled.is_(False)))}
     audience = set()
     for identity_id in candidates:
+        if person_key(db, identity_id) in submitter_keys:
+            continue
         identity = identities.get(identity_id)
         if identity is None:
             continue

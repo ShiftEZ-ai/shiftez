@@ -64,7 +64,7 @@ def test_an_export_from_any_tab_has_the_days_and_filters_shown_and_leaves_the_ta
         dialog, preview = open_export(page)
         expect(preview.locator('.export-title').first).to_have_text('Needs cover')
         dialog.get_by_label('Active filters', exact=True).check()
-        expect(preview.locator('.export-filters').first).to_have_text('Filtered: Open places or Breaks a rule · 1 of 2 sessions')
+        expect(preview.locator('.export-filters').first).to_have_text('Filtered: Quick filter: Open places or Breaks a rule · 1 of 2 sessions')
         text = as_data(dialog, 'As in the list')
         expect(text).to_contain_text('15 Oct')
         week = text.inner_text()

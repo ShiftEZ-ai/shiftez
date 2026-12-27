@@ -1356,7 +1356,12 @@ def quota_contribution(data, policy, pid, shift, participant, members, a, b):
 
     def holds(scope):
         return any(scope_matches_throughout(data, scope, pid, shift, start, end, rotation_at=start, at_start=reading) for reading in readings)
-    if not holds(scope):
+
+    def begins():
+        """Also a night over the midnight at which one number follows another is the work of the number it starts under."""
+        return any(lo <= start < hi for lo, hi in _val()._hours_of(data, policy, pid, shift, start, end, True, rotation_at=start))
+    # A night into the days of another rule is not left out: it counts for the number it starts under.
+    if not holds(scope) and ('_counted_scope' not in policy or policy.get('_throughout') or not begins()):
         return None
     try:
         presence = presence_intervals(p)
@@ -1381,8 +1386,7 @@ def quota_contribution(data, policy, pid, shift, participant, members, a, b):
         begun = {'duties': duty, 'lead_turns': duty, 'session_units': units, 'weekends': weekends}.get(rule['metric'], True)
         if not begun or not _applies_flat(data, policy, shift) or not _val().within_dates(policy, *period, data['organisation']['timezone']):
             return False
-        # Also a night over the midnight at which one number follows another is the work of the one it starts under.
-        return any(lo <= start < hi for lo, hi in _val()._hours_of(data, policy, pid, shift, start, end, True, rotation_at=start))
+        return begins()
     return {'duty': duty, 'session_units': units, 'intervals': intervals,
             'presence': windows, 'credits': credits, 'weekends': weekends,
             'decides': '_counted_scope' not in policy or decides()}

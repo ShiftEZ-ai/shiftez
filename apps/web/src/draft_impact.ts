@@ -447,10 +447,11 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
       paint(refusalNote(error),...(missing?[missing]:[]),...leftOutOf(error),...saveWithout(error),...(touching.length?[previewFindings(ctx,touching,['draft.swap','draft.move'].includes(JSON.parse(body).kind))]:[]));
     }finally{if(activePreviewSignal===stopSignal)activePreviewSignal=null;}
   }
-  // Recurring sessions that can't be added: beside what a preview adds, or as the refusal when nothing else is left.
+  // Sessions that can't be added or copied: beside what a preview adds, or as the refusal when nothing else is left.
   const leftOut=(from:unknown):HTMLElement[]=>{const rows=(from as {left_out?:LeftOut[]}|undefined)?.left_out;return rows?.length?[leftOutList(ctx,rows)]:[];};
   const leftOutOf=(error:unknown)=>error instanceof ApiError?leftOut(error.details):[];
-  const refusalNote=(error:unknown)=>note(leftOutOf(error).length?'No sessions can be added.':(error as Error).message,'error',error);
+  const refusalNote=(error:unknown)=>{const rows=error instanceof ApiError?(error.details as {left_out?:LeftOut[]}|undefined)?.left_out:undefined;
+    return note(rows?.length?`No sessions can be ${rows.some(r=>r.series_id)?'added':'copied'}.`:(error as Error).message,'error',error);};
   // RUL-E04: PERSON_UNAVAILABLE names who only the fill panel's reason can admit (details.people, in the server's order);
   // this form has no reason, so it offers to save without them.
   const saveWithout=(error:unknown)=>{const ids=without&&error instanceof ApiError&&error.code==='PERSON_UNAVAILABLE'?((error.details as {people?:string[]}|undefined)?.people||[]):[];

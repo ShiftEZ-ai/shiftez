@@ -10,11 +10,11 @@ from packages.contracts import schemas as s
 from packages.domain.fairness import OVERTIME_LOOKBACK, local_day, overtime_service_sets
 from packages.domain.generation import overtime_duties, overtime_scope_choices
 from packages.domain.rule_lines import overtime_offer_context, resolved_overtime_offers
-from packages.domain.time import aware, local_midnight, local_stamp
+from packages.domain.time import LocalTimeUnresolved, aware, local_midnight, local_stamp
 from packages.domain.validation import person_active_for_interval
 from apps.api import models as m
 from apps.api.auth import person_access, require_role
-from apps.api.errors import require
+from apps.api.errors import Problem, require
 from apps.api.serialization import json_array_rows, record
 from .common import history_many
 
@@ -113,7 +113,23 @@ def draft_observations_unchanged(db, workspace, before):
 
 
 def _clock(day, clock, zone):
+    """00:00 and 24:00 are where the local day begins and ends, whatever the clocks do; any other hour must exist, once."""
+    if clock in {"00:00", "24:00"}:
+        return local_midnight(day + timedelta(days=clock == "24:00"), zone)
     return local_stamp(day, clock, zone)
+
+
+def _offered_hours(day, value, zone):
+    try:
+        return _clock(day, value.start_time, zone), _clock(day, value.end_time, zone)
+    except LocalTimeUnresolved as error:
+        raise Problem(422, "VALUE_INVALID", error.words(), error.details()) from error
+
+
+def _clock_words(start, end, zone):
+    """A window's local hours. A whole day reads 00:00 to 24:00, also where the clocks skip its midnight."""
+    first = "00:00" if aware(start) == local_midnight(start.date(), zone) else start.strftime("%H:%M")
+    return first, "24:00" if end.date() > start.date() else end.strftime("%H:%M")
 
 
 def _narrow_where(where, value):
@@ -164,10 +180,10 @@ def offers(db, actor, value, *, validate=True, cache=None, allowed=None):
     first = requested_days[0]
     prepared = data["_overtime_resolved"]
     initial = resolved_overtime_offers(data, value.person_id,
-        _clock(first, value.start_time, zone), _clock(first, value.end_time, zone), prepared=prepared)
+        *_offered_hours(first, value, zone), prepared=prepared)
     choices = data.setdefault("_overtime_scope_choices", {})
     for day in requested_days:
-        a, b = _clock(day, value.start_time, zone), _clock(day, value.end_time, zone)
+        a, b = _offered_hours(day, value, zone)
         candidates = []
         if person_active_for_interval(data, value.person_id, a, b):
             candidates = initial if day == first else resolved_overtime_offers(data, value.person_id, a, b, prepared=prepared)
@@ -200,13 +216,14 @@ def eligibility(db, actor, starts_on, ends_on, person_id=None):
     cache = {}
     matches = offers(db, actor, value, validate=False, cache=cache, allowed=allowed)
     data = cache[person_id, starts_on, ends_on]
+    zone = data["organisation"]["timezone"]
     choices = {key: sorted(
         ({"id": id_, "name": data[key][id_]["name"]} for id_ in ids), key=lambda row: (row["name"], row["id"]))
         for key, ids in allowed.items()}
     return {"person_id": person_id, "eligible": bool(matches), "choices": choices, "offers": [
         {"policy_id": policy["id"], "line_id": policy.get("template_line", {}).get("id"),
          "starts_on": a.date().isoformat(), "ends_on": (a.date() + timedelta(days=1)).isoformat(),
-         "start_time": a.strftime("%H:%M"), "end_time": "24:00" if b.date() > a.date() else b.strftime("%H:%M"),
+         **dict(zip(("start_time", "end_time"), _clock_words(a, b, zone))),
          "where": policy["_overtime_line"].get("where"),
          "volunteer_required": policy["definition"]["rule"].get("volunteer_required", False),
          "required_policy_ids": policy["definition"]["rule"].get("required_policy_ids", [])}
@@ -243,12 +260,13 @@ def offer_labels(db, department_id, items):
 
 def approve(db, actor, row, reason, *, cache=None):
     value = _value(row)
+    zone = db.get(m.Organisation, actor.organisation_id).timezone
     facts = []
     groups = {}
     for policy, start, end in offers(db, actor, value, cache=cache):
         source = {"policy_id": policy["id"], "line_id": policy.get("template_line", {}).get("id"),
                   "line_index": policy.get("template_line", {}).get("line")}
-        clocks = start.strftime("%H:%M"), "24:00" if end.date() > start.date() else end.strftime("%H:%M")
+        clocks = _clock_words(start, end, zone)
         key = (*source.values(), *clocks)
         if key not in groups:
             groups[key] = (policy, source, clocks, set())

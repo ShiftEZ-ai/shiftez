@@ -373,7 +373,7 @@ def preview_reply(source_fingerprint, before, after, validation, counts, left_ou
     return json_value({"preview": True, "committed": False, "source_revision": before["workspace"]["revision"],
         "source_fingerprint": source_fingerprint, "validation": validation,
         "impact": difference(before["shifts"], after), "counts": counts,
-        # Recurring sessions that would not be added (planning.series_left_out): said before the save, not only after it.
+        # What would not be added or copied (planning.series_left_out, copy_left_out): said before the save, not only after it.
         **({} if left_out is None else {"left_out": left_out}),
         "message": "Nothing has been saved. Apply with the same revision and source fingerprint to revalidate atomically."},
         copy_containers=False)

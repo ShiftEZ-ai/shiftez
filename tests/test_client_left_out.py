@@ -68,3 +68,25 @@ change(duty,'Clinic duty');assert.equal(problem(),'Choose at least one clinic');
 change(duty,'Teaching');assert.equal(problem(),'');
 change(duty,'Clinic duty');box.checked=true;box.dispatchEvent(new Event('change',{bubbles:true}));assert.equal(problem(),'');
 """)
+
+
+def test_sessions_that_cannot_be_copied_are_named_without_a_recurring_session_to_repair(client_modules):
+    run(client_modules, ROWS + r"""
+const {draftImpact}=await mod('draft_impact.js'),{notifyAdded}=await mod('setup_guide.js');
+const rows=[{shift_id:'s1',name:'Night, Sun 7 Mar 02:15',code:'LOCAL_TIME_INVALID',message:'Its times do not fit the new day, because the clocks change'}];
+globalThis.fetch=async()=>new Response(JSON.stringify({error:{code:'LOCAL_TIME_INVALID',details:{left_out:rows},message:'No sessions were added.'}}),
+  {status:422,headers:{'content-type':'application/json'}});
+const form=document.createElement('form');main.append(form);form.checkValidity=form.reportValidity=()=>true;
+draftImpact(form,as(true),()=>({kind:'shift.copy',expected_revision:4,payload:{workspace_id:'w1',shift_ids:['s1'],offset_days:7}}));
+form.querySelector('button').click();await until(()=>form.querySelector('.left-out'));
+assert.equal(form.querySelector('[role=alert]').textContent,'No sessions can be copied.');
+const said=form.querySelector('.left-out');
+assert.match(said.textContent,/^1 session can’t be copied/);assert.match(said.textContent,/Night, Sun 7 Mar 02:15 · Its times do not fit/);
+assert.equal(said.querySelector('button'),null);
+notifyAdded(as(false),'2 sessions copied.',rows);
+const toast=document.querySelector('.toast');
+assert.match(toast.textContent,/2 sessions copied\. Not copied: Night, Sun 7 Mar 02:15\./);
+toast.querySelectorAll('button').find(b=>b.textContent==='See why').click();await settle();
+const panel=document.querySelector('.dock-panel').textContent;
+assert.match(panel,/1 session can’t be copied/);assert.ok(!panel.includes(WHO));
+""")

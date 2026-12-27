@@ -19,6 +19,8 @@ from apps.api.auth import department_person, require_role
 from apps.api.errors import VALUE_INVALID_MESSAGE, Problem, integrity_problem, require, safe_message, validation_issues
 from apps.api.serialization import json_value, record
 from apps.api.snapshots import shift_record, snapshot_hash
+from packages.domain.time import LocalTimeUnresolved, aware, local_stamp, same_clock, zone_info
+from packages.domain.participation import on_another_day
 from . import common
 from .common import CATALOGUES, PROGRAMME_CATALOGUES, is_department_content_write, scoped
 from .audit_log import NO_BULK_CHANGES_REASON, event_action, subject_detail, withdrawal_inverse
@@ -864,7 +866,27 @@ def _policy_undo_approval(db, actor, source_id, settings):
         minimum=trial["required"], excluded=trial["excluded"])
 
 
-def _apply_value(current, change):
+def _days_moved(changes):
+    """How many days a whole interval moves by; 0 when its two ends do not move together."""
+    days = {"start": 0, "end": 0}
+    for change in changes:
+        if change.get("how") != "move_by":
+            return 0
+        value = change.get("value")
+        days[change["field"]] += value.get("days") if isinstance(value, dict) else value
+    return days["start"] if days["start"] == days["end"] else 0
+
+
+def _require_hours_on(start, days, zone):
+    """Name the clock change when the clocks skip every hour of what was moved."""
+    local = aware(start).astimezone(zone_info(zone))
+    try:
+        local_stamp(local.date() + timedelta(days=days), local.time().isoformat(), zone)
+    except LocalTimeUnresolved as error:
+        raise Problem(422, "BULK_DATE_OFFSET", error.words(), error.details()) from error
+
+
+def _apply_value(current, change, moved_instant=None):
     how, value = change.get("how", "set"), change.get("value")
     if how in {"set", "give"}:
         return value
@@ -888,6 +910,8 @@ def _apply_value(current, change):
         days = value.get("days") if isinstance(value, dict) else value
         require(isinstance(days, int) and not isinstance(days, bool), "BULK_DATE_OFFSET", "Move dates by a whole number of days")
         try:
+            if moved_instant and isinstance(parsed, datetime):
+                return moved_instant(parsed, days).isoformat()
             return (parsed + timedelta(days=days)).isoformat()
         except (ValueError, OverflowError) as error:
             raise Problem(422, "BULK_DATE_OFFSET", "The moved date must be within the supported calendar") from error
@@ -928,6 +952,7 @@ def _expand(db, actor, item, value):
     changes = [c for c in changes if c.get("field") not in item.get("resolved_fields", [])]
     fields = [c for c in changes if c.get("field") and not c.get("item_kind")]
     actions = [c for c in changes if c not in fields]
+    moved_days = 0
     require(not fields or kind is not None, "BULK_KIND_REQUIRED", "Choose a command for the fields being changed")
     if fields and kind == "rule.propose" and source is not None and source.kind == "catalogue":
         from .bulk_rule_lines import proposal_payload
@@ -956,6 +981,12 @@ def _expand(db, actor, item, value):
                 # The weekend is left out, so that `wishes.save` keeps or chooses it for the kind this change ends with.
                 destination = {k: before[k] for k in s.StaffWishInput.model_fields
                                if k in before and k not in {"weekend_start", "weekend_days"}} | payload
+        interval = {key: destination.get(key, before.get(key)) for key in ("start", "end")}
+        instants = [change for change in fields if change["field"] in interval and all(interval.values())]
+        moves = {}  # the clock rule for each end of an interval that moves by days
+        if any(change.get("how") == "move_by" for change in instants):
+            zone = db.get(m.Organisation, actor.organisation_id).timezone
+            moves = {"start": partial(same_clock, zone=zone), "end": partial(same_clock, zone=zone)}
         for change in fields:
             field = change["field"]
             require(field not in PRIVATE | {"id", "revision", "department_id", "organisation_id"},
@@ -963,16 +994,21 @@ def _expand(db, actor, item, value):
             spec = s.BULK_COLLECTIONS[catalogue]["fields"].get(field, {}) if kind == "catalogue.update" else {}
             target_fields = destination.setdefault(spec["path"], {}) if spec.get("path") else destination
             require(isinstance(target_fields, dict), "SCHEMA_INVALID", "Enter a valid recurring session definition")
-            target_fields[field] = _apply_value(target_fields.get(field, before.get(field)), change)
+            target_fields[field] = _apply_value(target_fields.get(field, before.get(field)), change, moves.get(field))
+        moved_days = _days_moved(instants)
+        if moved_days and aware(interval["start"]) < aware(interval["end"]) and aware(destination["start"]) >= aware(destination["end"]):
+            _require_hours_on(interval["start"], moved_days, zone)
         payload = {**payload, "value": destination} if kind == "catalogue.update" else destination
     payload = _bound_payload(source, kind, payload, workspace_source, item.get("target_id"))
     if workspace_source and kind == "shift.update" and not participants_supplied and not any(
             change.get("field") == "participants" for change in fields):
-        from packages.domain.time import aware
         from packages.domain.participation import shifted_segments
         interval = s.InstantInterval.model_validate({key: payload[key] for key in ("start", "end")})
         offset = interval.start - aware(original["start"])
-        if offset or interval.end != aware(original["end"]):
+        if moved_days:
+            payload["participants"] = on_another_day(
+                {**original, "participants": payload["participants"]}, moved_days, zone)["participants"]
+        elif offset or interval.end != aware(original["end"]):
             payload["participants"] = [{**person,
                 "start": (aware(person["start"]) + offset).isoformat(),
                 "end": (aware(person["end"]) + offset).isoformat(),

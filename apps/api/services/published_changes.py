@@ -1268,10 +1268,18 @@ def worked_before(db, publication):
     return min(kept, aware(held.archived_at))  # Duties later that day had not begun: they were withdrawn too.
 
 
-def on_published(db, actor, workspace, publication, row, reason):
+def on_published(db, actor, workspace, publication, row, reason, *, previous_effective_until=None):
     amended = workspace.base_publication_id
     # In place of an archived rota its people are found when the notice is sent (last_word).
-    person_changes = personal_changes(db, db.get(m.Publication, amended), publication) if amended else {}
+    previous = db.get(m.Publication, amended) if amended else None
+    if previous is not None:
+        person_changes = personal_changes(db, previous, publication)
+    elif workspace.replaces_publication_id:
+        previous = db.get(m.Publication, workspace.replaces_publication_id)
+        person_changes = replacement_changes(db, previous, publication, workspace.starts_on,
+                                             effective_until=previous_effective_until)
+    else:
+        person_changes = {}
     if row:
         row.changes = [{**c, 'status': 'published'} if c['workspace_id'] == workspace.id else c for c in row.changes]
         row.revision += 1
@@ -1298,6 +1306,24 @@ def personal_changes(db, previous, publication):
     """Own before/after duties, prepared once per publication for bounded notification delivery."""
     before, after = (schedule.in_force_snapshot(db, pub)['shifts'] for pub in (previous, publication))
     return personal_shift_changes(before, after, previous.snapshot, publication.snapshot)
+
+
+def replacement_changes(db, previous, publication, starts_on, *, effective_until=None):
+    """Compare only predecessor duties that remain in force from the takeover onward."""
+    if previous is None:
+        return {}
+    before_snapshot = previous.snapshot
+    zone = before_snapshot.get('timezone') or schedule.zone_of(db, publication.department_id)
+    start = local_midnight(starts_on, zone)
+    cutoff = local_midnight(effective_until, zone) if effective_until else None
+    before = [shift for shift in before_snapshot.get('shifts', [])
+              if aware(shift['start']) >= start and (cutoff is None or aware(shift['start']) < cutoff)]
+    changes = personal_shift_changes(before, publication.snapshot.get('shifts', []),
+                                    before_snapshot, publication.snapshot)
+    # A person joining the replacement is part of the audience, while their first
+    # duty is a publication for them rather than a changed-duty alert.
+    return {person_id: ({} if not change['removed'] else change)
+            for person_id, change in changes.items()}
 
 
 DUTY_ROLES = ('team_lead', 'supervisor_person_id', 'trainee_person_ids')

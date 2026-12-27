@@ -4,7 +4,7 @@ from sqlalchemy import select
 from packages.contracts import schemas as s
 from packages.domain.time import aware
 from apps.api import models as m
-from apps.api.auth import current_roles, require_role
+from apps.api.auth import Actor, current_roles, department_roles, require_role
 from apps.api.errors import Problem, require
 from apps.api.serialization import record
 from apps.api.snapshots import fingerprints, snapshot_hash
@@ -350,9 +350,8 @@ def withdraw(db, actor, workspace, reason, *, return_note=None):
     workspace.content_revision += 1
     from .generation_resume import clear_generation_resume
     clear_generation_resume(db, workspace_id=workspace.id)
-    if workspace.base_publication_id:
-        from .published_changes import on_reviewed
-        on_reviewed(db, actor, workspace, reason)
+    from .published_changes import on_reviewed
+    on_reviewed(db, actor, workspace, reason)
     bump_inputs(db, actor)
 
 
@@ -576,9 +575,17 @@ def approve_step(db, actor, workspace, value, *, record_decision=True):
         workspace.review_snapshot, workspace.submitted_at = resolve_route(db, workspace), m.now()
     assert_route_current(db, workspace)
     used = validate_existing(db, workspace)
-    pending = progress(db, workspace, stale_inputs=False)["pending_step"]
+    review_state = progress(db, workspace, stale_inputs=False)
+    pending = review_state["pending_step"]
     require(pending is not None, "REVIEW_COMPLETE", "All review steps are already complete", 409)
     authority_id, role, delegation_id = actor.identity_id, pending["role"], value.delegation_id
+    access = decision_access(db, actor, workspace, review_state)
+    if delegation_id:
+        require(delegation_id in access["delegation_ids"], "DELEGATION_INVALID",
+                "This delegation cannot decide the current review step", 403)
+    else:
+        require(access["can_decide_as_self"], access["decision_reason"] or "REVIEW_STEP_ROLE",
+                "Your current role or independence does not permit this review step", 403)
     if delegation_id:
         delegation = validate_delegation(db, workspace, pending, delegation_id, actor.identity_id)
         authority_id = delegation.delegator_id
@@ -647,7 +654,7 @@ def next_review_audience(db, workspace):
         if workspace.review_snapshot:
             assert_route_current(db, workspace)
         contributor_keys = contributors(db, workspace)
-        used = validate_existing(db, workspace, contributors_keys=contributor_keys) if workspace.review_snapshot else set()
+        used = validate_existing(db, workspace) if workspace.review_snapshot else set()
     except Problem:
         return set()
     # A submitter never receives a review-seat notice for this rota.  The worker

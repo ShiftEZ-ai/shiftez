@@ -4751,6 +4751,10 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         result['gap_acknowledgements'] = acknowledged_gaps.audit_rows(workspace)
         result['review_items'] = acknowledged_gaps.review_items(workspace)
         result['review_item_decisions'] = (workspace.validation or {}).get('review_item_decisions', [])
+        replacement_effective_until = None
+        if workspace.replaces_publication_id:
+            predecessor = db.get(m.Publication, workspace.replaces_publication_id)
+            replacement_effective_until = predecessor.effective_until if predecessor else None
         swaps.watch_before_publication(db, workspace.department_id)
         freed = schedule.free_archived_days(db, workspace)
         superseded, trimmed, effective_until = schedule.make_room(db, workspace)
@@ -4803,7 +4807,8 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
                                                              or trimmed or freed or effective_until) else None
         on_publish(db, publication, trimmed, own_shifts=own, data=ledger_data, shared_inputs=shared_inputs)
         swaps.published(db, actor, swap_request, publication.id, value.reason)
-        person_changes = on_published(db, actor, workspace, publication, change_row, value.reason)
+        person_changes = on_published(db, actor, workspace, publication, change_row, value.reason,
+                                      previous_effective_until=replacement_effective_until)
         if trimmed:
             from .published_changes import continue_swaps
             continue_swaps(db, actor, trimmed, publication)
@@ -4811,7 +4816,6 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         db.flush()
         db.info.pop('_isolated_publication', None)
         from .common import neutral_rota_name
-        outbox(db, actor, "publication:" + publication.id, "publication",
         outbox(db, actor, "publication:" + publication.id, "publication",
                {"publication_id": publication.id, "sequence": sequence, "workspace_name": neutral_rota_name(workspace.name),
                 "supersedes_id": workspace.base_publication_id or publication.supersedes_id,

@@ -1920,9 +1920,9 @@ def automatic_lifecycle(db, actor, row, action, *, notify=True):
               "publish": "Approved. Published automatically."}.get(action, f"Swap agreed by both colleagues: automatic {action}.")
     result = planning.lifecycle(db, actor, s.Command(kind="workspace." + action, target_id=workspace.id,
                                 expected_revision=workspace.revision, payload={"reason": reason}))
-    if notify and action == "submit" and workspace.review_snapshot["route_id"]:
-        outbox(db, actor, f"review:{workspace.id}:{workspace.content_revision}:submitted", "review",
-               {"workspace_id": workspace.id, "action": "submitted"})
+    if action == "submit" and not notify:
+        supersede_outbox(db, actor, [], prefixes=(f"review:{workspace.id}:",),
+                         states=("queued", "retry", "available_in_app"))
     db.add(m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id,
                        action="workspace." + action, target_id=workspace.id, reason=reason,
                        detail={"swap_id": row.id, "automatic": True},

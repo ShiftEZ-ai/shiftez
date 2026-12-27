@@ -53,12 +53,13 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
   const people=(list:readonly Row[])=>{const seen=new Set<string>();
     return list.flatMap(s=>[...drawnPeople(s).shown].sort((x,y)=>Number(String(y.person_id)===me)-Number(String(x.person_id)===me)||Number(!!y.team_lead)-Number(!!x.team_lead))).map(p=>String(p.person_id)).filter(p=>!seen.has(p)&&!!seen.add(p));};
   const times=(s:Row)=>`${formatTime(s.start,b.zone)}–${formatTime(s.end,b.zone)}`;
-  interface Said{tip:string;go:()=>void;/** What the line stands for. */sessions:readonly Row[];person?:string;bad?:boolean;cls?:string;/** Kept on the card when it is full. */wanting?:boolean;/** Open places its words do not name, and closed sessions it stands for beside the others. */open?:number;closed?:number;marks?:readonly (HTMLElement|null)[]}
+  interface Said{tip:string;go:()=>void;/** What the line stands for. */sessions:readonly Row[];person?:string;bad?:boolean;cls?:string;/** Kept on the card when it is full. */wanting?:boolean;/** Open places its words do not name, and closed sessions it stands for beside the others. */open?:number;closed?:number;marks?:readonly (HTMLElement|null)[];
+    /** When the reader's own duties here run: never cut, whatever else gives way; and what is wrong with them, in full under it. */times?:readonly string[];notice?:string}
   // A pointer finds every line; the keyboard has one stop per day, then the lines of that day with Tab.
   const line=(shown:Shown|null,words:string,more:string,x:Said):Line=>{
     const locks=lockWords(b,x.sessions),waits=waitWords(b,x.sessions);if(locks)x={...x,tip:`${x.tip} · ${locks}`};if(waits)x={...x,tip:`${x.tip} · ${waits}`,wanting:true};
-    const n=el('button',{type:'button',class:`wl-line ${x.bad?'bad':''} ${x.cls||''}`.trim(),tabindex:-1,...(b.hooks?{'data-ctip':words}:{'data-tip':x.tip})},
-      shown?.icon()?el('span',{class:`wl-ico duty-${shown.hue}`,'aria-hidden':'true'},shown.icon()):null,el('b',{class:'truncate'},words),more?el('span',{class:/^\+/.test(more)?'wl-more':'wl-more truncate'},more):null,...(x.marks||[]),x.closed?el('span',{class:'wl-more'},`${x.closed} closed`):null,x.open&&shows('open')?openMark(b,x.open):null,lockOf(b,x.sessions),waitOf(b,x.sessions));
+    const n=el('button',{type:'button',class:`wl-line ${x.bad?'bad':''} ${x.cls||''}`.trim(),tabindex:-1,...(b.hooks?{'data-ctip':words||x.times?.join(', ')}:{'data-tip':x.tip})},
+      shown?.icon()?el('span',{class:`wl-ico duty-${shown.hue}`,'aria-hidden':'true'},shown.icon()):null,words?el('b',{class:'truncate'},words):null,x.times?.length?el('span',{class:'wl-at'},...x.times.map(t=>el('span',{},t))):null,more?el('span',{class:/^\+/.test(more)?'wl-more':'wl-more truncate'},more):null,...(x.marks||[]),x.closed?el('span',{class:'wl-more'},`${x.closed} closed`):null,x.open&&shows('open')?openMark(b,x.open):null,lockOf(b,x.sessions),waitOf(b,x.sessions),x.notice?el('span',{class:'wl-notice'},x.notice):null);
     n.addEventListener('click',e=>{e.stopPropagation();x.go();});
     dressSessions(b,n,x.sessions,{person:x.person,title:shown?.name});
     // The day says its Could improve once; a view that chose its own properties has them on every line too.
@@ -74,9 +75,11 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
   const namesLine=(day:string,shown:Shown,live:Row[],who:string[],tip:string,go:()=>void,closed:number,out:number):Line=>{
     const first=who[0],on=live.filter(s=>(s.participants as Row[]).some(p=>String(p.person_id)===first)),p=on.flatMap(s=>s.participants as Row[]).find(x=>String(x.person_id)===first),you=!!me&&first===me;
     const star=p?wishStar(b,p):null,rest=who.length>1?`+${who.length-1}`:'',said=[p?.team_lead?'team lead':'',p?.overtime?'overtime':'',star?.words||''].filter(Boolean);
-    // Your own duty says when and where, as it does everywhere else.
-    const own=you?on.map(s=>[ownDutyNotice(s,me,!!s.context||b.data.workspace.status==='published'),times(s),shiftPlace(b.ctx,s)].filter(Boolean).join(' · ')).join(', '):'';
-    const l=line(shown,first?b.name(first):'No one yet',[own||(live.length===1?written(live[0],first||''):''),rest].filter(Boolean).join(' · '),{tip:[tip,own,...said].filter(Boolean).join(' · '),go,sessions:live,closed,person:live.length===1&&who.length===1?first:undefined,
+    // Your own duty says when and where, as it does everywhere else; beside colleagues their number stands instead of the
+    // place. Its ring says "You", so your name is in the tip and on paper only: the times need the room.
+    const noticeOf=(s:Row)=>ownDutyNotice(s,me,!!s.context||b.data.workspace.status==='published'),unique=(all:string[])=>[...new Set(all.filter(Boolean))].join(' · ');
+    const own=you?on.map(s=>[noticeOf(s),times(s),shiftPlace(b.ctx,s)].filter(Boolean).join(' · ')).join(', '):'';
+    const l=line(shown,you&&!o.whole?'':first?b.name(first):'No one yet',[you?rest&&!o.whole?'':unique(on.map(s=>shiftPlace(b.ctx,s))):(live.length===1?written(live[0],first||''):''),rest].filter(Boolean).join(' · '),{tip:[tip,own,...said].filter(Boolean).join(' · '),go,sessions:live,closed,person:live.length===1&&who.length===1?first:undefined,...(you?{times:on.map(times),notice:unique(on.map(noticeOf))}:{}),
       marks:[p?.team_lead&&shows('lead')&&(props||live.length===1)?key.tag('lead'):null,p?.overtime&&shows('overtime')?key.tag('ot'):null,star?.mark||null,out?uncountedNote(key,out):null]});
     if(you)markYou(key,l.node.matches('.wl-line')?l.node:l.node.querySelector<HTMLElement>('.wl-line')!);
     return l;};

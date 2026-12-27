@@ -55,6 +55,41 @@ def test_search_finds_people_by_name_code_or_tag_with_codes_and_with_duties(brow
         context.close()
 
 
+def test_search_typed_while_a_tab_read_is_held_stays_and_filters(browser, live_server, h):
+    """A search typed immediately after a tab switch survives that tab's delayed read."""
+    from .test_browser_schedule import october
+    _, draft = october(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        page.add_init_script("""(() => {
+          const fetch0 = window.fetch;
+          window.__holdNextScheduleRead = false;
+          window.__heldScheduleRead = false;
+          window.fetch = async (...args) => {
+            const answer = await fetch0(...args);
+            if (window.__holdNextScheduleRead) {
+              window.__holdNextScheduleRead = false;
+              window.__heldScheduleRead = true;
+              await new Promise(resolve => setTimeout(resolve, 1000));
+            }
+            return answer;
+          };
+        })();""")
+        show_new(page, f"schedule/week/2026-10-14?edit={draft['id']}&look=new")
+        tab(page, 'People by rank')
+        expect(page.get_by_role('searchbox', name='Search people')).to_be_visible()
+        page.evaluate('window.__holdNextScheduleRead = true')
+        tab(page, 'Supervision')
+        box = page.get_by_role('searchbox', name='Search people')
+        expect(box).to_be_visible()
+        box.fill('zq7')
+        page.wait_for_function('window.__heldScheduleRead === true', timeout=5000)
+        expect(box).to_have_value('zq7', timeout=5000)
+        expect(page.locator('.wb-strip')).to_contain_text('Search: zq7', timeout=15000)
+    finally:
+        context.close()
+
+
 def test_codes_show_rotations_protected_time_and_the_academic_calendar(browser, live_server, placed):  # noqa: F811
     w, person, day, other = placed
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})

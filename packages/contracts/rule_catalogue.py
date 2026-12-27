@@ -280,6 +280,10 @@ COUNTS_ELSEWHERE = ('the maximum is a limit, which also counts work elsewhere (o
                     'With {what} on the same line it would count this department’s rota only. Keep the limit as it is '
                     'and put {what} on a separate line')
 
+UNCOUNTED_ELSEWHERE = ('its maximum is higher than the limit on line {line}, which also counts work elsewhere (other '
+                       'departments and external work). It would replace that limit and count this department’s rota only. '
+                       'Set this maximum on a line of its own, as a limit per week, and the rest on a separate line')
+
 
 def _limit_reading(kind, settings):
     """What a limit counts, in a quota's own settings."""

@@ -2130,7 +2130,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
     from packages.domain.solver_rules import definition_issues
     from . import independence
     catalogue_id = entry["id"]
-    from packages.domain.rule_lines import default_line_strengths, line_relations
+    from packages.domain.rule_lines import default_line_strengths, line_relations, uncounted_elsewhere
     today = independence.today(db, actor.department_id)
     strength_day = (strength_context.day or today) if strength_context is not None else None
     # Only new omitted levels acquire defaults; sparse historical lines keep their stored meaning.
@@ -2158,10 +2158,17 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
     from packages.domain.rule_no_effect import covered_words, without_effect
     issues = ended + definition_issues(value, stored_quota=stored)
     if not stored:
-        from packages.contracts.rule_catalogue import counting_change
+        from packages.contracts.rule_catalogue import UNCOUNTED_ELSEWHERE, counting_change
         issues += [{'field': f'definition.rule.lines.{n}.numbers.max', 'code': 'COUNTING_MODE_CHANGE',
                     'message': f'Line {n + 1}: {issue}'} for n, line in enumerate(lines) if line['id'] in previous
                    and (issue := counting_change(current.definition['rule'], previous[line['id']], definition['rule'], line))]
+    if not stored and not issues:
+        # A pair already in force is listed for review instead (rule_lines.attention), so other lines can still be edited.
+        saved = current.definition['rule'].get('lines') or [] if current else []
+        kept = {(saved[n]['id'], saved[k]['id']) for n, k in uncounted_elsewhere(record(current))} if saved else set()
+        issues += [{'field': f'definition.rule.lines.{n}.numbers.max', 'code': 'COUNTING_MODE_CHANGE',
+                    'message': f'Line {n + 1}: {UNCOUNTED_ELSEWHERE.format(line=k + 1)}'}
+                   for n, k in uncounted_elsewhere({'definition': definition}) if (lines[n]['id'], lines[k]['id']) not in kept]
     duplicate_pairs = same_lines(definition['rule']) if not issues else []
     duplicates = [{"lines": [k, n], "line_ids": [lines[k]["id"], lines[n]["id"]],
                    "message": f"Lines {k + 1} and {n + 1} are the same line (what they count, who, where, days and dates overlap)"}

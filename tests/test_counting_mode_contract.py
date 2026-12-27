@@ -5,6 +5,7 @@ reading it always had and is shown for review. An edit never turns a limit into 
 """
 import copy
 import uuid
+from datetime import datetime, timedelta
 
 import pytest
 from pydantic import ValidationError
@@ -14,7 +15,7 @@ from packages.domain.conditions import active_rules
 from packages.domain.cp_sat import generate as cp_sat_generate
 from packages.domain.generation import generate as greedy_generate
 from packages.domain.quota_capacity import DutyCapacity
-from packages.domain.rule_lines import attention
+from packages.domain.rule_lines import attention, line_relations, outranking_by_number, uncounted_elsewhere
 from packages.domain.validation import evaluate, finding_observations
 from .test_exact_workload_proration import duty
 from .test_finding_causes import cause_data, cause_snapshot, uid
@@ -332,6 +333,69 @@ def test_work_elsewhere_still_counts_beside_a_separate_minimum_and_month(two_kin
     assert len(chosen(lost, pid)) == 1
 
 
+@pytest.mark.parametrize('kind,measure,limit,own,least,outside', [
+    pytest.param('max_hours', 'scheduled_hours', 48, 48, 4, 44, id='hours-same'),
+    pytest.param('max_hours', 'scheduled_hours', 48, 40, 4, 44, id='hours-lower'),
+    pytest.param('max_duties', 'duties', 2, 2, 1, 4, id='duties'),
+])
+def test_a_persons_minimum_and_maximum_never_drop_the_limit_that_counts_work_elsewhere(
+        two_kinds, kind, measure, limit, own, least, outside):
+    """Everyone's weekly limit stays beside a person's own minimum and maximum, which count this department's rota only."""
+    data, pid, regular, extra = two_kinds
+    mine = line(own, {'block_quota': {'metric': measure, 'window_alignment': 'calendar_week', **WEEK}}, who=person(pid))
+    mine['numbers']['min'] = {'value': least}
+    saved(data, line(limit, {kind: {'window': 'week'}}), mine)
+    for generate in (cp_sat_generate, greedy_generate):
+        assert chosen(data, pid, generate) == {regular['id']: False, extra['id']: True}  # nothing elsewhere: both fit
+    start = datetime.fromisoformat('2026-09-30T14:00:00+02:00')
+    data['availability'].append({'id': uid('elsewhere-long'), 'person_id': pid, 'kind': 'external_commitment',
+                                 'start': start.isoformat(), 'end': (start + timedelta(hours=outside)).isoformat()})
+    for generate in (cp_sat_generate, greedy_generate):
+        assert chosen(data, pid, generate) == {regular['id']: False}
+    duty(data, pid, REGULAR)
+    assert codes(data, pid) == set()
+    duty(data, pid, OVERTIME)
+    assert {f['severity'] for f in finding_observations(evaluate(data))
+            if f['code'] == kind.upper() and f.get('person_id') == pid} == {'error'}
+    assert codes(data, pid) == {kind.upper()}
+
+
+HOURS_LIMIT, HOURS_QUOTA = {'max_hours': {'window': 'week'}}, {'block_quota': {
+    'metric': 'scheduled_hours', 'window_alignment': 'calendar_week', **WEEK}}
+
+
+@pytest.mark.parametrize('broad,own,level,replaced,uncounted', [
+    pytest.param((48, HOURS_LIMIT), (48, HOURS_QUOTA), 'mandatory', False, False, id='same'),
+    pytest.param((48, HOURS_LIMIT), (40, HOURS_QUOTA), 'mandatory', False, False, id='lower'),
+    # Master ruling 19 Nov: a higher number is the person's approved exception. It replaces the limit and is listed.
+    pytest.param((48, HOURS_LIMIT), (60, HOURS_QUOTA), 'mandatory', True, True, id='higher'),
+    pytest.param((48, HOURS_LIMIT), (None, HOURS_QUOTA), 'mandatory', True, False, id='no-limit'),
+    pytest.param((48, HOURS_LIMIT), (60, HOURS_LIMIT), 'mandatory', True, False, id='higher-limit'),
+    pytest.param((48, HOURS_LIMIT), (40, HOURS_LIMIT), 'mandatory', True, False, id='lower-limit'),
+    pytest.param((48, HOURS_QUOTA), (40, HOURS_LIMIT), 'mandatory', True, False, id='limit-for-quota'),
+    pytest.param((48, HOURS_QUOTA), (40, HOURS_QUOTA), 'mandatory', True, False, id='quota-for-quota'),
+    pytest.param((48, HOURS_LIMIT), (40, HOURS_QUOTA), 'high', True, False, id='advice'),
+])
+def test_only_a_quota_within_a_broader_limit_leaves_it_in_force(working_data, broad, own, level, replaced, uncounted):
+    data, pid = working_data
+    lines = [line(*broad), line(*own, who=person(pid))]
+    for row in lines:
+        row['numbers']['max']['level'] = level
+    stored = saved(data, *lines)
+    before = copy.deepcopy(stored)
+    assert outranking_by_number(stored) == ({(0, 'max'): [1]} if replaced else {})
+    assert uncounted_elsewhere(stored) == ([(1, 0)] if uncounted else [])
+    everyone, mine = stored['definition']['rule']['lines']
+    relation = line_relations(stored)[mine['id']]
+    assert (relation['overrides'], relation['both_apply']) == (replaced, not replaced)
+    if not replaced:
+        assert (relation['reason'], relation['effective_numbers']) == ('settings_differ', {'max': own[0]})
+    found = [x for x in attention([stored], {everyone['id']: {pid}, mine['id']: {pid}}, '2026-09-27')
+             if x['kind'] == 'uncounted_elsewhere']
+    assert [(x['line_ids'], x['people']) for x in found] == ([([mine['id'], everyone['id']], 1)] if uncounted else [])
+    assert stored == before
+
+
 def test_capacity_reads_the_same_ceiling_as_the_check_and_the_solver(two_kinds):
     data, pid, regular, extra = two_kinds
     saved(data, line(0, ONLY))
@@ -524,3 +588,34 @@ def test_an_approved_count_reads_the_same_after_reload_and_refresh(h, case):
     check()
     draft = h.refresh_draft_baseline(h.detail(draft)['workspace'])
     check()
+
+
+def test_a_higher_personal_maximum_is_written_as_a_limit_and_a_saved_one_is_listed(h):
+    from apps.api import models as m
+    from apps.api.db import transaction
+    from .test_rule_catalogue_api import propose
+    pid = h.seed['people'][0]
+    everyone = {'id': str(uuid.uuid4()), 'numbers': {'max': {'value': 48}}, **HOURLY}
+    own = {'id': str(uuid.uuid4()), 'numbers': {'min': {'value': 20}, 'max': {'value': 40}}, 'who': person(pid), **HOURLY}
+    assert check(h, [everyone, own]) == []
+    raised = {**own, 'numbers': {'min': {'value': 20}, 'max': {'value': 60}}}
+    [issue] = check(h, [everyone, raised])
+    assert issue['field'] == 'definition.rule.lines.1.numbers.max' and 'work elsewhere' in issue['message']
+    refused = propose(h, 'workload_limit', [everyone, raised], catalogue_version=2, status=422)
+    assert refused['error']['code'] == 'SOLVER_RULE_INCOMPATIBLE'
+    # As the message says: the maximum on a line of its own is a limit, so it raises the broader one whole.
+    limit = {**own, 'numbers': {'max': {'value': 60}}}
+    least = {**own, 'id': str(uuid.uuid4()), 'numbers': {'min': {'value': 20}}}
+    assert check(h, [everyone, limit, least]) == []
+
+    current = approved(h, [everyone, own])
+    with transaction(h.app.state.engine, write=True) as db:  # as an earlier release could have saved it
+        row = db.get(m.Policy, current['id'])
+        first, second = copy.deepcopy(row.definition['rule']['lines'])
+        second['numbers']['max']['value'] = 60
+        row.definition = {**row.definition, 'rule': {**row.definition['rule'], 'lines': [first, second]}}
+        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+    page = h.get('coordinator', '/api/rules/catalogue?version=2')
+    assert [x['line_ids'] for x in page['attention'] if x['kind'] == 'uncounted_elsewhere'] == [[second['id'], first['id']]]
+    lower = {**first, 'numbers': {'max': {'value': 46}}}
+    assert check(h, [lower, second]) == []  # the pair in force does not block another edit

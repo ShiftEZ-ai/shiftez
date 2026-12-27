@@ -20,7 +20,7 @@ from functools import lru_cache
 from pydantic import ValidationError
 from pydantic_core import to_jsonable_python
 
-from packages.contracts.rule_catalogue import _MODELS, CATALOGUE_BY_ID, NUMBER_ORDER, catalogue_entry, counting_conflict, slot_for_number as _slot
+from packages.contracts.rule_catalogue import _MODELS, CATALOGUE_BY_ID, LIMIT_MEASURES, NUMBER_ORDER, catalogue_entry, counting_conflict, slot_for_number as _slot
 from packages.contracts.schemas import DEFAULT_QUOTA_PRORATION_BASIS, BlockQuota, NEVER_OVERRIDDEN, QUOTA_PRORATION_FIELDS, SAFETY_STRICTNESS, PolicyDefinition, RANKED_TURNS, RuleLine, _canonical_tree, safety_rule
 from .conditions import FLAT_ONE, INHERITED_LEVEL, OUTRANKED, OWN_LINE, absolute_values, active_rules, and_scope_conditions, covers_throughout
 
@@ -2050,12 +2050,39 @@ def _strength_takes_over(policy, entry, by_number=None):
     return takes_over
 
 
+def _drops_work_elsewhere(rule, broader, line):
+    """Whether a line's maximum counts this department's rota only (a quota) where a broader mandatory maximum is a limit,
+    which counts work elsewhere too. An explicit None is no quota: it removes the limit on purpose."""
+    limit, own = broader['numbers']['max'], line['numbers']['max']
+    if limit.get('value') is None or own.get('value') is None or strength_of(limit) not in ('mandatory', None):
+        return False
+    entry = _entry(rule)
+    return (_slot(entry, 'max', rule, broader, list(broader['numbers']))['kind'] in LIMIT_MEASURES
+            and _slot(entry, 'max', rule, line, list(line['numbers']))['kind'] == 'block_quota')
+
+
+def _limit_stays(rule, broader, line):
+    """A quota that allows no more than a broader limit is no exception to it: both bind, so work elsewhere still counts.
+    A higher one is the approved exception and replaces the limit (`uncounted_elsewhere` lists those)."""
+    limit, own = broader['numbers']['max'].get('value'), line['numbers']['max'].get('value')
+    return limit is not None and own is not None and own <= limit and _drops_work_elsewhere(rule, broader, line)
+
+
+def uncounted_elsewhere(policy, by_number=None):
+    """[(line index, broader line index)]: a maximum that replaces a broader limit but no longer counts work elsewhere."""
+    rule = policy['definition']['rule']
+    lines = rule.get('lines') or []
+    return [(w, n) for (n, key), winners in (outranking_by_number(policy) if by_number is None else by_number).items()
+            if key == 'max' for w in winners if _drops_work_elsewhere(rule, lines[n], lines[w])]
+
+
 def outranking_by_number(policy):
     """{(line index, number): [winning line indexes]} — blank inherits reviewed: a more specific line
     replaces a broader line's number only when it sets that number itself (a value, or None to remove it), with the same
     where, days, hours and measure on overlapping dates and a strength that lets it (`_strength_takes_over`); a number it
     leaves blank stays the broader line's, from the nearest tier that sets it. A strength that differs from person to
-    person is decided at the moment (`_expand`). Safety entries: none (every line applies, the strictest binds)."""
+    person is decided at the moment (`_expand`). Safety entries: none (every line applies, the strictest binds). A limit stays
+    beside a quota that allows no more (`_limit_stays`)."""
     rule = policy['definition']['rule']
     entry = _entry(rule)
     lines = rule.get('lines') or []
@@ -2074,6 +2101,8 @@ def outranking_by_number(policy):
                 continue
             if tiers[n] > tiers[w]:
                 n, w = w, n
+            if k == 'max' and _limit_stays(rule, lines[n], lines[w]):
+                continue
             if entry['id'] == 'allocation_order' and k == 'session_priority' or takes_over(k, n, w):
                 out.setdefault((n, k), []).append(w)
     return {key: sorted(winners) for key, winners in sorted(out.items())}
@@ -2159,7 +2188,8 @@ def line_relations(policy, would=None):
                 and sorted(line.get('weekdays') or range(7)) == sorted(other.get('weekdays') or range(7))
                 and line.get('start_time', '00:00') == other.get('start_time', '00:00')
                 and line.get('end_time', '24:00') == other.get('end_time', '24:00'))
-            same_settings = all(group(n, key) == group(k, key) for key in shared)
+            same_settings = (all(group(n, key) == group(k, key) for key in shared)
+                             and not ('max' in shared and _limit_stays(rule, other, line)))
             strength = {key: other['numbers'][key].get('level', 'mandatory') for key in shared}
             same_strength = all(takes_over(key, k, n) for key in shared)
             safety = any(_slot(_entry(rule), key, rule, line, list(line['numbers']))['kind'] in NEVER_OVERRIDDEN for key in shared)
@@ -2779,7 +2809,7 @@ def resolved_overtime_offers(data, person_id, start, end, shift=None, *, prepare
 
 # Needs attention: what the checks above find in the rules in force, with fixes. ------
 
-ATTENTION = ('impossible', 'inherits', 'ambiguous_count', 'shadowed', 'both', 'weaker', 'duplicate', 'ending', 'counting_ends', 'calendar_day', 'nobody', 'blocks')
+ATTENTION = ('impossible', 'inherits', 'ambiguous_count', 'uncounted_elsewhere', 'shadowed', 'both', 'weaker', 'duplicate', 'ending', 'counting_ends', 'calendar_day', 'nobody', 'blocks')
 
 
 def counting_attention(policy):
@@ -2838,6 +2868,7 @@ def attention(rows, would, today, findings=(), soon=ENDING_DAYS, planned=None, d
     planned outlasts: `planned`, the day after the last of them), calendar_day (a mandatory maximum of hours or duties
     in one day beside a minimum or target: it counts from midnight to midnight, not any 24 hours), nobody (valid today, holds for no one: keep, as dated memberships may change),
     ambiguous_count (a saved maximum whose settings say more than one way to count it: a person decides, nothing is rewritten),
+    uncounted_elsewhere (a maximum that replaces a broader limit, but unlike it counts this department's rota only),
     blocks (mandatory lines have errors in rotas being planned, one issue per set of lines with
     the drafts inside: `findings` carry `workspace_id`, `workspace` and the validator's `rule_id`, `detail.line`).
     Words are the client's: an issue carries facts and line ids only."""
@@ -2876,7 +2907,12 @@ def attention(rows, would, today, findings=(), soon=ENDING_DAYS, planned=None, d
             out.append(issue('inherits', [n, *sorted({index[got[k]['from']] for k in bad})], {'line': ids[n], 'inherited': {k: got[k] for k in bad}},
                              count=len(people[n]), fixes=[_fix('none', True, [{'line_id': ids[n], 'numbers': none}], numbers=bad), _fix('acknowledge')]))
         out.extend(issue('ambiguous_count', [found['line']], fixes=[_fix('acknowledge')]) for found in ambiguous_counts(row))
-        outranked = winning_today(row, would, always=True)  # said, with an offer to remove the line, only where it holds on every date
+        beaten = outranking_by_number(row)
+        if uncounted := uncounted_elsewhere(row, beaten):
+            taken = winning_today(row, would, beaten)
+            out.extend(issue('uncounted_elsewhere', [n, k], count=len(found), fixes=[_fix('acknowledge')])
+                       for n, k in uncounted if (found := taken[(k, 'max')][n]))
+        outranked = winning_today(row, would, beaten, always=True)  # said, with an offer to remove the line, only where it holds on every date
         for n, line in enumerate(lines):
             keys = sorted(line.get('numbers') or {})
             if active[n] and people[n] and keys and all(

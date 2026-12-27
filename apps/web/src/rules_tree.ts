@@ -102,6 +102,7 @@ export const KINDS:Record<string,{label:string;tone:BadgeTone;about:string;level
   impossible:{label:'Cannot be met',tone:'err',level:'must',about:'one line needs more people in a session than another allows'},
   inherits:{label:'Inherits a conflict',tone:'err',level:'must',about:'a blank number taken from a broader line contradicts the line’s own'},
   ambiguous_count:{label:'Counts two ways',tone:'err',level:'must',about:AMBIGUOUS_COUNT},
+  uncounted_elsewhere:{label:'Misses work elsewhere',tone:'err',level:'must',about:'a maximum replaces a broader limit, but no longer counts work elsewhere'},
   shadowed:{label:'Applies to no one',tone:'warn',level:'could',about:'more specific lines replace every number it sets, for all its people today'},
   both:{label:'Both apply',tone:'warn',level:'could',about:'equally specific lines both count; the stricter number binds'},
   weaker:{label:'Weaker than another line',tone:'warn',level:'could',about:'a broader safety line allows less, for all or some of its people; the stricter one holds there'},
@@ -970,6 +971,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     if(x.kind==='counting_ends')return countingEndText(f as unknown as {counting_end:string;validity_end:string|null});
     if(x.kind==='calendar_day')return `${cap(L(x.line_ids[0]))}: at most ${f.max} counts per calendar day${f.metric==='scheduled_hours'?', and a night counts on both days':''}. Did you mean any 24 hours?`;
     if(x.kind==='ambiguous_count')return ambiguousCountText(cap(L(x.line_ids[0])));
+    if(x.kind==='uncounted_elsewhere')return `${cap(L(x.line_ids[0]))} replaces the limit of ${L(x.line_ids[1])} for ${p}, but no longer counts work elsewhere`;
     if(x.kind==='nobody')return 'No active person matches this scope today';
     // Every number it sets is replaced, for all its people today, by more specific lines: it holds for no one.
     if(x.kind==='shadowed'){const w=(f.winners as string[]|undefined)||[],ks=(f.numbers as string[]|undefined)||[];

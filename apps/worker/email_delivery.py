@@ -27,13 +27,15 @@ from apps.api.settings import env_alias, int_env_alias, secret_from_env_alias
 from packages.contracts import schemas as s
 from packages.contracts.notification_audiences import TIMED_DUTY_UNCONFIRMED
 from packages.domain.time import aware
+from . import organisation_faults, unsent
 
 log = logging.getLogger("rota.worker.email")
 
 
 class DeliveryError(Exception):
-    def __init__(self, code, *, retry=False, retry_after=0, draft=False):
+    def __init__(self, code, *, retry=False, retry_after=0, draft=False, asked=True):
         super().__init__(code)
+        self.asked = asked  # whether the provider may have been asked to send
         self.code, self.retry, self.retry_after, self.draft = code, retry, retry_after, draft
 
 
@@ -353,7 +355,9 @@ def retry_after(value):
 def send_microsoft(db, delivery, message, config, settings):
     try:
         token = mailboxes.access_token(db, delivery.sender_identity_id, delivery.department_id, settings)
-    except Exception:
+    except Exception as exc:
+        if organisation_faults.everyones(exc):  # it says nothing about the mailbox
+            raise DeliveryError("EMAIL_DELIVERY_ERROR", retry=True, asked=False) from None
         raise DeliveryError("MAILBOX_UNAVAILABLE", draft=True) from None
     try:
         # MIME preserves the shared calendar attachment; sendMail saves to the signed-in mailbox's Sent Items.
@@ -456,6 +460,17 @@ def _pending_children(department_id):
 
 def dispatch_one(engine, settings, department_id):
     """Commit the timed alert send fence before SMTP or Graph can accept a message."""
+    fence, asked = [], []
+    try:
+        return _dispatch_one(engine, settings, department_id, fence, asked)
+    except Exception:
+        if fence and not asked:
+            organisation_id, event_id, revision = fence
+            unsent.remember(engine, 'email', organisation_id, lambda db: _lift_fence(db, event_id, revision))
+        raise
+
+
+def _dispatch_one(engine, settings, department_id, fence, asked):
     with transaction(engine) as db:
         child = db.scalar(_pending_children(department_id).limit(1).with_for_update(skip_locked=True))
         if child is None:
@@ -465,24 +480,49 @@ def dispatch_one(engine, settings, department_id):
         delivery = db.scalar(select(m.EmailDelivery).where(m.EmailDelivery.outbox_id == child.id))
         if delivery is None:
             return dispatch(db, settings, children=[child])
-        event_id = db.scalar(update(m.Outbox).where(m.Outbox.id == child.id, m.Outbox.state.in_(('queued', 'retry')))
+        organisation_id = db.get(m.Department, child.department_id).organisation_id
+        fenced = db.execute(update(m.Outbox).where(m.Outbox.id == child.id, m.Outbox.state.in_(('queued', 'retry')))
             .values(state='failed', last_error=TIMED_DUTY_UNCONFIRMED[child.payload['event_id']],
-                    revision=m.Outbox.revision + 1).returning(m.Outbox.id))
-        if event_id is None:
+                    revision=m.Outbox.revision + 1).returning(m.Outbox.id, m.Outbox.revision)).one_or_none()
+        if fenced is None:
             return set()
         delivery.state, delivery.error_code = 'failed', TIMED_DUTY_UNCONFIRMED[child.payload['event_id']]
         delivery.revision += 1
+        fence += organisation_id, *fenced
     with transaction(engine) as db:
-        child = db.scalar(select(m.Outbox).where(m.Outbox.id == event_id).with_for_update())
-        delivery = db.scalar(select(m.EmailDelivery).where(m.EmailDelivery.outbox_id == event_id))
+        child = db.scalar(select(m.Outbox).where(m.Outbox.id == fenced.id).with_for_update())
+        delivery = db.scalar(select(m.EmailDelivery).where(m.EmailDelivery.outbox_id == fenced.id))
         # These updates commit only with the result. A crash or ambiguous database write preserves the fence.
         child.state, child.last_error = 'queued', None
         delivery.state, delivery.error_code = 'queued', None
-        return dispatch(db, settings, children=[child])
+        return dispatch(db, settings, children=[child], asked=asked)
 
 
-def dispatch(db, settings, limit=200, department_id=None, *, children=None):
-    """Lock due children so concurrent workers cannot send the same pending recipient."""
+def _lift_fence(db, event_id, revision):
+    """Nothing was sent behind this fence. The try counts, so that an alert which always fails here comes to an end."""
+    child = db.scalar(select(m.Outbox).where(m.Outbox.id == event_id, m.Outbox.revision == revision,
+                                             m.Outbox.state == 'failed').with_for_update())
+    if child is None:
+        return
+    delivery = db.scalar(select(m.EmailDelivery).where(m.EmailDelivery.outbox_id == event_id))
+    config = s.EmailSettings.model_validate(db.get(m.Department, child.department_id).email_settings)
+    child.attempts += 1
+    child.next_attempt_at = m.now() + timedelta(seconds=_retry_delay(config, child.attempts))
+    if child.attempts < config.max_attempts:
+        child.state, delivery.state = 'retry', 'queued'
+    child.last_error = delivery.error_code = 'EMAIL_DELIVERY_ERROR'
+    child.revision += 1
+    delivery.revision += 1
+
+
+def _retry_delay(config, attempts):
+    return min(config.retry_max_seconds, config.retry_base_seconds * 2 ** max(0, attempts - 1))
+
+
+def dispatch(db, settings, limit=200, department_id=None, *, children=None, asked=None):
+    """Lock due children so concurrent workers cannot send the same pending recipient. `asked` receives the id of each one
+    just before its provider is asked to send it."""
+    asked = [] if asked is None else asked
     if children is None:
         query = _pending_children(department_id).where(
             *(m.Outbox.payload['event_id'].as_string().is_distinct_from(kind) for kind in TIMED_DUTY_UNCONFIRMED))
@@ -559,22 +599,25 @@ def dispatch(db, settings, limit=200, department_id=None, *, children=None):
                 draft=False, occurrence_id=receipt.event_occurrence_id if receipt else delivery.event_occurrence_id,
                 sender_mode=delivery.sender_mode, sender_id=delivery.sender_identity_id,
                 person_id=identity.person_id if identity.id is None else None)
+            asked.append(child.id)
             send(db, delivery, message, config, settings)
             child.state, child.last_error = "sent", None
             delivery.state, delivery.error_code, delivery.sent_at = "sent", None, m.now()
         except Exception as exc:
             if isinstance(exc, DeliveryError):
                 error = exc
+                if not error.asked:
+                    asked.remove(child.id)
             elif isinstance(exc, Problem) and exc.code == "EMAIL_ORGANISER_ADDRESS_MISSING":
                 error = DeliveryError(exc.code, draft=True)
             else:
                 error = DeliveryError("EMAIL_DELIVERY_ERROR", retry=True)
             retry = error.retry and (child.payload.get('event_id') not in TIMED_DUTY_UNCONFIRMED
-                                     or not attempted or error.code in {'GRAPH_THROTTLED', 'SMTP_RECIPIENT_REJECTED'})
+                                     or child.id not in asked or error.code in {'GRAPH_THROTTLED', 'SMTP_RECIPIENT_REJECTED'})
             if retry and not attempted:
                 child.attempts += 1
             if retry:
-                delay = min(config.retry_max_seconds, config.retry_base_seconds * 2 ** max(0, child.attempts - 1))
+                delay = _retry_delay(config, child.attempts)
                 child.next_attempt_at = m.now() + timedelta(seconds=max(delay, error.retry_after))
             if retry and child.attempts < config.max_attempts:
                 child.state, delivery.state = "retry", "queued"

@@ -71,6 +71,12 @@ class EvaluationSnapshot(dict):
         return view
 
 
+def beside_facts(data, private):
+    """These inputs with other private keys: a view where one evaluation owns them, so what it knows is not worked out again."""
+    owned = type(data) is EvaluationSnapshot and _FACT_KEY_SET.isdisjoint(private)
+    return data.view(**private) if owned else {**data, **private}
+
+
 def bound_fact_cache(cache, data):
     """Return *cache* only when bound to *data*'s immutable facts; never reuse across modified copies."""
     if cache is None:
@@ -1639,7 +1645,7 @@ def _lines_by_people(lines):
     for a long list of names."""
     named, others, known = {}, [], {}
     for i, (_, people, _) in enumerate(lines):
-        who = _named(people, 'any')
+        who = _people_named(people, 'any')
         for person in who or ():
             named.setdefault(person, []).append(i)
         if who is None:
@@ -1648,7 +1654,7 @@ def _lines_by_people(lines):
     def near(people):
         key = freeze_key(people)
         if key not in known:
-            who = _named(people, 'any')
+            who = _people_named(people, 'any')
             found = range(len(lines)) if who is None else sorted({*others, *(i for person in who for i in named.get(person, ()))})
             mine = [lines[i] for i in found if _may_share(people, lines[i][1])]
             quotas = [line for line, _, _ in mine if line['definition']['rule']['kind'] == 'block_quota' and not _one_block(line['definition']['rule'])]
@@ -1716,7 +1722,7 @@ def _changes(people):
     return any(_changes(line['conditions']) if 'conditions' in line else line['field'] in DATED_PERSON_FIELDS for line in people)
 
 
-def _named(lines, op):
+def _people_named(lines, op):
     """The people that all these conditions name (`any`), or that one of them leaves out (`none`); None: they name nobody."""
     found = [set(absolute_values(line) or ()) for line in lines if line.get('field') == 'person_ids' and line.get('op', 'any') == op]
     return (set.intersection(*found) if op == 'any' else set.union(*found)) if found else None
@@ -1724,9 +1730,9 @@ def _named(lines, op):
 
 def _may_share(one, other):
     """Whether two lines can be for the same person, by the people they name or leave out."""
-    a, b = _named(one, 'any'), _named(other, 'any')
+    a, b = _people_named(one, 'any'), _people_named(other, 'any')
     both = a & b if a is not None and b is not None else a if a is not None else b
-    return both is None or bool(both - (_named(one, 'none') or set()) - (_named(other, 'none') or set()))
+    return both is None or bool(both - (_people_named(one, 'none') or set()) - (_people_named(other, 'none') or set()))
 
 
 def without_level(scope, field=None):

@@ -22,7 +22,7 @@ from .draft_assignment_rules import defer_draft_assignment_rule
 from .recurrence import active_absence_closure_policies, counts_in_workload_targets, fixed_schedule_people, inactive
 from .participation import presence_intervals
 from .weekends import presence_weekends
-from .conditions import (LINES, NOTHING, PERSON, absolute_values, active_rules, bind_level_window, conditions_match, evaluate as matches_conditions,
+from .conditions import (LINES, NOTHING, PERSON, absolute_values, active_rules, beside_facts, bind_level_window, conditions_match, evaluate as matches_conditions,
                          freeze_key, has_session_lines, read_once, reported_rule_id, scope_tree, counting_key, counting_views, numbers_beside, flat_scope_values,
                          personal_count_bucket, personal_scope_visible, read_for,
                          quota_target_scope, replaced_people, safety_scope_inputs, scope_matches_throughout, scope_has_duty_witness, ScopeContextLimit, SCOPE_CONTEXT_BUDGET)
@@ -1745,7 +1745,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
     requested = None if requested is None else set(requested)
     dept = data["workspace"]["department_id"]
     subject_context_budget = [MAX_SUBJECT_CONTEXTS]
-    data = {**data, '_quota_subject_context_budget': subject_context_budget, '_quota_witness_cache': {}}
+    data = beside_facts(data, {'_quota_subject_context_budget': subject_context_budget, '_quota_witness_cache': {}})
     proration_cache = data.get('_quota_cache', {})
     if person_shifts is None:
         person_shifts = data.get('_quota_person_shifts')

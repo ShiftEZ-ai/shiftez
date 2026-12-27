@@ -22,7 +22,7 @@ from packages.contracts.schemas import (
     INTERNAL_CHECK_KEYS, TypeDefinition, WORKLOAD_COUNT_KINDS, requirement_key, safety_rule, validate_attributes,
 )
 from .input_manifest import digest
-from .conditions import (COUNTED, EvaluationSnapshot, INHERITED_LEVEL, OUTRANKED, PERSON_FACTS, PERSON_SCOPE_KEYS, SESSION_FIELDS, SESSION_SETUP_FIELDS, active_rules, asked_of_people, bound_fact_cache, change_points, conditions_match, freeze_key,
+from .conditions import (COUNTED, EvaluationSnapshot, INHERITED_LEVEL, OUTRANKED, PERSON_FACTS, PERSON_SCOPE_KEYS, SESSION_FIELDS, SESSION_SETUP_FIELDS, active_rules, asked_of_people, beside_facts, bound_fact_cache, change_points, conditions_match, freeze_key,
                          has_dated_person_lines, has_session_lines, is_universal_scope, necessary_person_values, own_hours, replacing_rules, scope_tree, selector_sources,
                          counting_key, counting_views, numbers_beside, cover_trigger_ids, reported_rule_id, safety_scope_inputs, read_for, scope_applies,
                          scope_matches_throughout, unchanged_stretch, unreplaced, without_level)
@@ -4775,7 +4775,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                                may_reserve=lambda shift: type_may_reserve(data, shift), replay=resource_replay)
         subjects = partial["people"] if data.get("quota_subjects") is None else partial["people"] & set(data["quota_subjects"])
         # Own-duty prechecks request no quotas; department reports cannot decide their overlap/rest/limit errors.
-        quota_report = evaluate_quotas({**data, "quota_subjects": subjects, "_overlap_pairs": overlap_pairs}, add, ancestor_ids, exception_for,
+        quota_report = evaluate_quotas(beside_facts(data, {"quota_subjects": subjects, "_overlap_pairs": overlap_pairs}), add, ancestor_ids, exception_for,
                                        explain=causes.quota if causes else None, contribution_cache=contribution_cache,
                                        draft_assignment_save=draft_assignment_save,
                                        **({'person_shifts': person_shifts} if person_shifts is not None else {})) if subjects else None
@@ -4920,7 +4920,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         def quota_capture(*args, **kwargs):
             new_q_calls.append((args, kwargs))
         partial_qr = evaluate_quotas(
-            {**data, '_quota_policies': catalogue, 'quota_subjects': inc_people, '_overlap_pairs': overlap_pairs},
+            beside_facts(data, {'_quota_policies': catalogue, 'quota_subjects': inc_people, '_overlap_pairs': overlap_pairs}),
             quota_capture, ancestor_ids, exception_for,
             explain=causes.quota if causes else None,
             contribution_cache=contribution_cache)
@@ -4950,7 +4950,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     else:
         used_inc_quotas, quota_report = _incremental_quotas()
         if not used_inc_quotas:
-            quota_report = evaluate_quotas({**data, **(quota_source or {}), '_overlap_pairs': overlap_pairs},
+            quota_report = evaluate_quotas(beside_facts(data, {**(quota_source or {}), '_overlap_pairs': overlap_pairs}),
                                            add, ancestor_ids, exception_for,
                                            explain=causes.quota if causes else None,
                                            contribution_cache=contribution_cache)

@@ -1287,21 +1287,35 @@ def _merge_edit_deltas(rows):
 
 
 def _bulk_workspace_patch(rows):
-    """Return the merged schedule patch and its authoritative child reply.
+    """Return the single authoritative child schedule patch, or decline to merge.
 
-    A bulk save may contain several child checks for one draft. A merged
-    scoped delta is safe only when every child contributes a compatible patch.
-    When that proof is absent, the caller must retain the saved workspace
-    identity and ask the client to read the stored check afresh.
+    Each child edit delta is scoped to that single edit's touched rows against
+    the check immediately before it. A single distinct child delta is safe to
+    surface directly; merging multiple sequential child deltas can retain
+    findings resolved by later edits or diverge from the stored workspace
+    check, so multi-edit batches return (None, None) and let the client read
+    the authoritative workspace projection.
     """
-    candidates = [reply for row in rows for reply in row.get('results', []) if reply.get('workspace')]
-    workspace_reply = candidates[-1] if candidates else None
-    # Child edit deltas are scoped to each edit's touched rows. Even when the
-    # revisions chain, their union is not an authoritative replacement for the
-    # complete stored check after a bulk schedule save. Force the existing
-    # client reread path whenever a schedule workspace is present.
-    return ((None, workspace_reply, True) if workspace_reply is not None
-            else (_merge_edit_deltas(rows), None, False))
+    entries = []
+    workspace_ids = set()
+    workspace_reply = None
+    for row in rows:
+        for reply in row.get('results', []):
+            delta = reply.get('delta')
+            workspace = reply.get('workspace') or {}
+            if delta is None:
+                return None, None
+            if workspace.get('id'):
+                workspace_ids.add(workspace['id'])
+                workspace_reply = reply
+            entries.append(delta)
+    if not entries or len(workspace_ids) != 1 or workspace_reply is None:
+        return None, None
+    unique_markers = {json.dumps(delta, sort_keys=True, separators=(',', ':')) for delta in entries}
+    if len(unique_markers) != 1:
+        return None, None
+    delta = _merge_edit_deltas(rows)
+    return (delta, workspace_reply) if delta is not None else (None, None)
 
 
 def _public_row(reply):
@@ -3138,7 +3152,7 @@ def _apply_prepared(db, actor, value, items, settings, *, only, undo_source, sta
                     'reason': _undo_reason(value['reason'])}
     if undo:
         undo_payload.update(_series_undo_acknowledgement(db, actor, undo_payload))
-    delta, workspace_reply, reread_required = _bulk_workspace_patch(rows)
+    delta, workspace_reply = _bulk_workspace_patch(rows)
     return project_result(db, actor, value, {"batch_id": batch_id, "count": applied_count, "item_kinds": sorted(item_kinds),
             "items": rows, "rows": [] if creation_only else rows, "counts": counts, "groups": groups, **undo_summary,
             "warnings": warnings, "impacts": impacts,
@@ -3148,7 +3162,6 @@ def _apply_prepared(db, actor, value, items, settings, *, only, undo_source, sta
             "authorization_commands": executed,
             **({"delta": delta, "workspace": workspace_reply['workspace'],
                 "validation": workspace_reply.get('validation'), "health": workspace_reply.get('health'),
-                "fix_list_delta": workspace_reply.get('fix_list_delta'),
-                **({"workspace_reread_required": True} if reread_required else {})}
+                "fix_list_delta": workspace_reply.get('fix_list_delta')}
                 if workspace_reply is not None else {"delta": None}),
             "message": f"{applied_count} records processed."})

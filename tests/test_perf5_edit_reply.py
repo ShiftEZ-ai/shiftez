@@ -97,19 +97,28 @@ def test_bulk_schedule_save_declines_scoped_patch_for_authoritative_check_reread
                           'removed_shift_ids': [], 'assignments': [], 'removed_assignment_ids': [],
                           'findings': {'shift_ids': [shift_id], 'person_ids': [], 'items': findings},
                           'coverage': {'shift_ids': [shift_id], 'person_ids': [], 'items': []},
-                          'summary_counts': {'sessions': 1}, 'current_fingerprint': 'f' * 64}}
+                          'summary_counts': {'sessions': 1}, 'current_fingerprint': 'f' * 64,
+                          'current_input_revision': 1, 'current_availability_revision': 1}}
 
     first_finding = {'code': 'SUPERVISOR_REQUIRED', 'shift_id': first_shift}
     second_finding = {'code': 'CONSECUTIVE_DAYS', 'shift_id': second_shift}
     first = child(7, 8, first_shift, [first_finding])
     second = child(8, 9, second_shift, [second_finding])
-    second['validation']['findings'] = [first_finding, second_finding]
-    delta, authoritative, reread_required = _bulk_workspace_patch([{'results': [first, second]}])
+    second['validation']['findings'] = [second_finding]
 
-    assert delta is None
-    assert reread_required is True
-    assert authoritative['workspace']['id'] == workspace_id
-    assert authoritative['validation']['findings'] == [first_finding, second_finding]
+    # Multiple sequential child deltas are not merged into a top-level patch; the client reads the stored check afresh.
+    delta, authoritative = _bulk_workspace_patch([{'results': [first, second]}])
+    assert delta is None and authoritative is None
+
+    # A single distinct child delta is safe to surface directly without forcing a reread.
+    single_delta, single_reply = _bulk_workspace_patch([{'results': [first]}])
+    assert single_delta == first['delta']
+    assert single_reply is first
+
+    # A child without a delta (e.g. accept or multi-create trailing item) also declines top-level patching.
+    no_delta = {'workspace': {'id': workspace_id, 'revision': 9}, 'delta': None}
+    assert _bulk_workspace_patch([{'results': [no_delta]}]) == (None, None)
+    assert _bulk_workspace_patch([{'results': [first, no_delta]}]) == (None, None)
 
 
 def test_published_policy_versions_keep_as_of_order_lineage_and_bounded_hydration(backend, monkeypatch):

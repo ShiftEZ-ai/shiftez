@@ -1841,8 +1841,10 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         if qualification_reasons:
             # The validator's aggregate NOT_ELIGIBLE row is replaced by its
             # individual qualification records below.
-            new = [f for f in new if f.get('code') != 'NOT_ELIGIBLE']
-            existing_codes.discard('NOT_ELIGIBLE')
+            qualification_codes = {f['code'] for f in failures or ()}
+            new = [f for f in new if f.get('code') not in qualification_codes
+                   and f.get('code') != 'NOT_ELIGIBLE']
+            existing_codes.difference_update(qualification_codes, {'NOT_ELIGIBLE'})
         new.extend(f for f in qualification_reasons if f.get('code') not in existing_codes)
         status = candidate_status(new)
         if status == 'blocked' and not any(f.get('code') in {

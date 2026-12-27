@@ -293,6 +293,7 @@ def test_coordinator_records_leave_in_one_place_with_a_type_and_dates_that_follo
         navigate(page, 'requests')
         page.get_by_role('button', name='New request', exact=True).click()
         dialog = page.get_by_role('dialog', name='New request')
+        expect(dialog.get_by_role('radio', name=re.compile('^Record leave or absence'))).to_be_visible()
         expect(dialog.get_by_role('radio', name=re.compile('^Leave An approver'))).to_have_count(0)  # one way in
         dialog.get_by_role('radio', name=re.compile('^Record leave or absence')).check()
         dialog.get_by_label('Staff 01(test)', exact=True).check()
@@ -334,6 +335,7 @@ def test_own_request_says_someone_else_decides(browser, live_server, h):
 
 
 # In the earlier look only until the new Month says "Leave approved" too (#5040).
+@pytest.mark.both_looks
 def test_staff_see_approved_leave_on_their_published_duty(browser, live_server, h):
     person, peer = h.seed['people'][:2]
     workspace = h.workspace('Published with leave')

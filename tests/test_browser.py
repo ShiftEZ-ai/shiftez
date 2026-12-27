@@ -1221,11 +1221,15 @@ def new_look(panel):
 def expect_schedule_view(page, name, drafts=None, seconds=45):
     """The Schedule shows this view: today's View settings button names it, on the new page its tab is the open one.
     `drafts` is how a second draft is shown ("Off", "Side by side", "Overlay"), None where the test asks nothing of it."""
-    today = page.locator(".planner-toolbar:not(.wb-bar)").get_by_role("button", name=re.compile(r"^View settings"))
-    shown = today.or_(page.locator(".wb-bar").get_by_role("tab", selected=True))
+    today = page.locator('.planner-toolbar:not(.wb-bar) button.dt-tool[aria-label^="View settings"]')
+    shown = page.locator(".wb-bar").get_by_role("tab", selected=True)
     mode = {None: "", "Off": "$"}.get(drafts, rf" · {drafts}$")
-    expect(shown).to_have_accessible_name(re.compile(rf"^(View settings: {re.escape(name)}{mode}|{re.escape(NEW_LOOK_TABS.get(name, name))}( ?,|$))"),
-                                          timeout=seconds * 1000)
+    expect(today.or_(shown).first).to_be_attached(timeout=seconds * 1000)
+    said = re.compile(rf"^(View settings: {re.escape(name)}{mode}|{re.escape(NEW_LOOK_TABS.get(name, name))}( ?,|$))")
+    if today.count():  # a phone folds it with its other tools: its words are read, not looked at
+        expect(today).to_have_attribute("aria-label", said, timeout=seconds * 1000)
+    else:
+        expect(shown).to_have_accessible_name(said, timeout=seconds * 1000)
     if drafts and page.locator(".wb-bar").count():
         panel = view_settings(page.locator(".planner-toolbar"), "Layers")
         expect(panel.get_by_role("radiogroup", name="Second draft").get_by_role("radio", name=drafts, exact=True)).to_be_checked()
@@ -1450,6 +1454,13 @@ def press_escape(page):
     page.keyboard.press("Escape")
 
 
+def unfold(page):
+    """A phone's Schedule keeps Search and its tools behind one button: open it (nothing to do elsewhere)."""
+    fold = page.locator('#main .dt-toolbar.folds > .dt-fold')
+    if fold.count() and fold.get_attribute('aria-expanded') == 'false':
+        fold.click()
+
+
 def toolbar(scope, name):
     """Open a collection toolbar popover (Filter, Group, Sort, View, Saved views) and return it; an open one is reused."""
     page = getattr(scope, "page", scope)
@@ -1457,6 +1468,10 @@ def toolbar(scope, name):
     # The new Schedule's tools open pages of one panel, and its saved views are among All views.
     button = button.or_(scope.locator(".wb-tabs").get_by_role("button", name="All views", exact=True) if name == "Saved views" else
                         scope.locator("button.wb-tool").and_(scope.get_by_role("button", name=re.compile(rf"^{re.escape(name)}($|[:,])"))))
+    fold = scope.locator('.dt-fold[aria-expanded="false"]')  # a phone's Schedule: its tools open first, as a person does
+    expect(button.or_(fold).first).to_be_visible()
+    if not button.count():
+        fold.click()
     workbench = "wb-ib" in button.get_attribute("class").split()
     if button.get_attribute("aria-expanded") != "true":
         if workbench:
@@ -1630,6 +1645,18 @@ def planner_tool(page, item):
     page.get_by_role("menu", name=name, exact=True).get_by_role("menuitem", name=re.compile(rf"^{re.escape(item)}( |$)")).first.click()
 
 
+def bar_step(page, name):
+    """Press a step of the rota's top bar (Auto-schedule, How to read this schedule, Submit for review…): a phone's bar
+    keeps the name, the state, Undo and Add, and has the rest in Rota tools."""
+    step = page.locator(".planner-bar").get_by_role("button", name=name, exact=True, include_hidden=True)
+    expect(step).to_be_attached()
+    if step.is_visible() or not page.evaluate("matchMedia('(max-width:720px)').matches"):
+        page.get_by_role("button", name=name, exact=True).click()
+    else:  # a held step says why in the menu and waits: open it once the step can go on, as a person would again
+        expect(step).not_to_have_attribute("aria-disabled", "true")
+        planner_tool(page, name)
+
+
 def show_names(page, value):
     """How the schedule names people: View settings › Properties › Person label (the shared editor, view_settings.ts
     labelBody) with only this name format and nothing added but the title (Staff number: no name, the number alone)."""
@@ -1710,10 +1737,15 @@ def open_scheduling(page):
     """The auto-schedule panel opens from the planner header and stays open while the page re-renders. It also opens by
     itself when the page finds a run going: with the pointer there before the state is read, as a person's is, the press
     still opens it (app.ts pressAuto, issue 4451)."""
-    button=page.get_by_role("button",name=re.compile(r"^Auto-schedule(?: · proposal ready)?$"))
-    button.hover()
-    if button.get_attribute("aria-expanded")!="true":
-        button.click()
+    button=page.locator(".planner-bar .auto-button")
+    expect(button).to_be_attached()
+    if not button.is_visible():  # a phone keeps it in Rota tools
+        if button.get_attribute("aria-expanded")!="true":
+            planner_tool(page,"Auto-schedule")
+    else:
+        button.hover()
+        if button.get_attribute("aria-expanded")!="true":
+            button.click()
     expect(page.locator("#auto-panel")).to_be_visible()
 
 
@@ -1818,7 +1850,8 @@ def decide(page,label):
     confirm). Both have an optional audit reason."""
     if label in {"Submit for review","Publish rota"}:
         submit=label=="Submit for review"
-        page.get_by_role("button",name="Submit for review…" if submit else "Publish…",exact=True).click()
+        if submit:bar_step(page,"Submit for review…")
+        else:page.get_by_role("button",name="Publish…",exact=True).click()
         dialog=page.get_by_role("dialog",name=re.compile("^Submit .* for review$" if submit else "^Publish "))
         # ME-25: the optional note (shown to the approver when submitting).
         dialog.get_by_label("Note for the approver (optional)" if submit else "Note (optional)",exact=True).fill("Independent UI acceptance review")

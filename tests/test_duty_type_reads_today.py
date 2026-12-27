@@ -197,12 +197,12 @@ def errors_everywhere(h, made):
 
 
 def alerted(h, made):
-    """Whether the coordinators would be told that a duty of the published rota needs cover."""
+    """What the coordinators would be told about the duties of the published rota: that one needs cover, or no longer fits its room."""
     from apps.api import models as m
     from apps.api.db import transaction
     from apps.api.services.published_cover_alerts import short_duties
     with transaction(h.app.state.engine) as db:
-        return bool(short_duties(db, db.get(m.Workspace, made['id']), db.query(m.Shift).filter_by(workspace_id=made['id']).all()))
+        return set(short_duties(db, db.get(m.Workspace, made['id']), db.query(m.Shift).filter_by(workspace_id=made['id']).all()).values())
 
 
 @both
@@ -226,6 +226,7 @@ def test_a_published_rota_answers_alike_whenever_its_draft_was_made(h, need, mad
     after = errors_everywhere(h, h.detail(made)['workspace'])
     speaking = {True, 'coverage page'} if need in PROGRAMMES else {False, True, 'coverage page', 'fix list'}
     assert {name for name, found in after.items() if found} == speaking and all(SAYS[need] in after[name] for name in speaking), after
+    assert alerted(h, made) == (set() if need == 'supervision.programme_required' else {'cover'} if need in PROGRAMMES else {'room'})
     assert publication(h, made) == before
 
 
@@ -241,7 +242,7 @@ def test_the_live_coverage_speaks_for_a_programme_as_for_a_rank(h, need):
     after = errors_everywhere(h, h.detail(made)['workspace'])
     assert {name for name, found in after.items() if found} == {True, 'coverage page'}, after
     assert after[True] == after['coverage page'] and 'NOT_ELIGIBLE' in after[True]
-    assert alerted(h, made) == ('COVERAGE_GAP' in after[True]) == (not need.startswith('supervision.'))
+    assert alerted(h, made) == (set() if need.startswith('supervision.') else {'cover'}) and ('COVERAGE_GAP' in after[True]) == bool(alerted(h, made))
     assert publication(h, made) == before
 
 

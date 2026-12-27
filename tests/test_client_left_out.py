@@ -106,7 +106,7 @@ notifyAdded(as(false),'3 sessions copied.',[],twice);
 const toast=document.querySelector('.toast');
 assert.ok(toast.textContent.includes('3 sessions copied. '+SAID+'; open one to choose the second.'),toast.textContent);
 toast.querySelectorAll('button').find(b=>b.textContent==='Show').click();await settle();
-assert.deepEqual(document.querySelector('.dock-panel').querySelectorAll('.left-out a').map(a=>[a.textContent,a.getAttribute('href')]),[
+assert.deepEqual(document.querySelector('.dock-panel').querySelector('.left-out').querySelectorAll('a').map(a=>[a.textContent,a.getAttribute('href')]),[
   ['Night · Sun 7 Nov 01:30','#schedule/week/2027-11-06?edit=w1&shift=s1&panel=session'],
   ['Late · Sun 7 Nov 01:30','#schedule/week/2027-11-06?edit=w1&shift=s2&panel=session']]);
 // One sentence for each time; a leave record's form has no second to choose.

@@ -43,7 +43,7 @@ export function ruleLines(desk:RulesDesk,r:RuleLines,table:()=>LinesView):OpenLi
   function rowsShown(){
     const matched=everyLine.has(e.id)?null:desk.matched(e),affected=r.affected();
     const wanted=r.rows.filter(x=>affected?r.issues(x.line.id).length>0:!matched||matched.has(x.line.id)||r.changedLine(x.line)||r.proposed(x.line.id));
-    const ended=wanted.filter(x=>isEnded(x.line,r.day)&&!hasRunOut(x.line)&&!matched?.has(x.line.id)),rows=endedShown.has(e.id)?wanted:wanted.filter(x=>!ended.includes(x)),order=desk.order(e);
+    const ended=wanted.filter(x=>isEnded(x.line,r.day)&&!hasRunOut(x.line)&&!matched?.has(x.line.id)),endedSet=ended.length?new Set(ended):null,rows=endedShown.has(e.id)||!endedSet?wanted:wanted.filter(x=>!endedSet.has(x)),order=desk.order(e);
     if(order){const at=(x:{line:RuleLine})=>order.get(x.line.id)??Infinity;rows.sort((a,b)=>at(a)===at(b)?0:at(a)-at(b));}
     return {rows:rows.map(x=>x.line),ended:ended.length,hidden:affected?0:r.rows.length-wanted.length};
   }
@@ -55,11 +55,11 @@ export function ruleLines(desk:RulesDesk,r:RuleLines,table:()=>LinesView):OpenLi
     drawn=[];held.clear();
     const cells=rows.filter(cellOf),order=e.id==='preferences'?rows.filter(orderCell):[];
     if(order.length>=ORDER_FROM){
-      out.push(preferenceTable(r,order));drawn.push(...order.map(l=>l.id));const rest=rows.filter(l=>!order.includes(l));
+      out.push(preferenceTable(r,order));drawn.push(...order.map(l=>l.id));const orderSet=new Set(order),rest=rows.filter(l=>!orderSet.has(l));
       if(rest.length)out.push(el('h3',{class:'wr-also-head'},'Also applies'),list(rest));
     }else if(cells.length>=SHEET_FROM){
       out.push(staffingTable(r,cells));drawn.push(...cells.map(l=>l.id));
-      const rest=rows.filter(l=>!cells.includes(l));
+      const cellSet=new Set(cells),rest=rows.filter(l=>!cellSet.has(l));
       if(rest.length)out.push(el('h3',{class:'wr-also-head'},'Also applies'),list(rest));
     }else{
       const places=new Map<string,RuleLine[]>();for(const l of rows){const k=placeKey(l);places.set(k,[...(places.get(k)||[]),l]);}
@@ -92,7 +92,7 @@ export function ruleLines(desk:RulesDesk,r:RuleLines,table:()=>LinesView):OpenLi
     drawn=all.flatMap(([,ls])=>{const x=levels(ls);return [...[1,2,3].flatMap(t=>x.counted.filter(l=>tier(l)===t)),...x.always];}).map(l=>l.id);
     return out;
   }
-  const levels=(ls:RuleLine[])=>{const always=e.mixed_safety?ls.filter(l=>setsSafety(e,l)):[];return {always,counted:ls.filter(l=>!always.includes(l))};};
+  const levels=(ls:RuleLine[])=>{const always=e.mixed_safety?ls.filter(l=>setsSafety(e,l)):[];if(!always.length)return {always,counted:ls};const alwaysSet=new Set(always);return {always,counted:ls.filter(l=>!alwaysSet.has(l))};};
   /** `where`: the one place this rule names has no tab, so its lines say it. */
   function step([name,glyph,about]:readonly [string,WbIcon,string],ls:RuleLine[],t:number,where:boolean):HTMLElement{
     const safe=e.safety&&!e.mixed_safety;

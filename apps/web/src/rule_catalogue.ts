@@ -797,12 +797,12 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     if(blocked||refusedWhy)disabledWhy(proposeBtn,blocked||refusedWhy,openIt());else disabledWhy(proposeBtn,n?'':TERMS.nothingToPropose);
     status.textContent=[n?`${plural(n,'change')} not yet proposed`:''].filter(Boolean).join(' · ');};
   /** After any change: the draft is kept (it counts on the Rules page too), the table, the check and the panel follow. */
-  const changed=(keep=true)=>{draftEdits++;
+  const changed=(keep=true,notifyBench=true)=>{draftEdits++;
     // The first line of a rule never in force turns it on (switch it off to keep it off); its last line removed turns
     // it back off, so an empty draft proposes nothing. The Rules list's New line opens its line here too.
     const had=lineCount>0,has=draft.lines.length>0;lineCount=draft.lines.length;
     if(!e.rule&&had!==has&&draft.on!==has){draft.on=has;showOn();}
-    if(keep&&editable)keepDraft(e,draft);found=null;recheck();rows.splice(0,rows.length,...draft.lines.map((line,n)=>({entry:e,line,n})),...proposedRows);table.refresh();paint();summary();panel.sync();o.bench?.changed();};
+    if(keep&&editable)keepDraft(e,draft);found=null;recheck();rows.splice(0,rows.length,...draft.lines.map((line,n)=>({entry:e,line,n})),...proposedRows);table.refresh();paint();summary();panel.sync();if(notifyBench)o.bench?.changed();};
   // B5: lines a waiting proposal adds sit in the table as "Proposed" (clock: waiting for someone); they open its decision.
   const proposedAll=(e.proposed?.definition?.rule?.lines||[]) as RuleLine[],proposedIds=new Set(proposedAll.filter(l=>!saved.some(x=>x.id===l.id)).map(l=>l.id));
   const proposedRows:LineRow[]=proposedAll.flatMap((line,n)=>proposedIds.has(line.id)?[{entry:e,line,n}]:[]);
@@ -981,7 +981,7 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     live&&o.inDraft?o.inDraft(live):'',
     o.bench?'':footerStatus(status));
   function decideProposal(){proposalPanel(ctx,e,names,refresh);}
-  changed(false);
+  changed(false,false);
   // The line's panel tells this draw's bar and table what it changed, so it opens only once this draw is the page on screen.
   // A draw held back while someone is using the page, or overtaken by the next one, leaves the panel to the draw it belongs
   // to. A line opened from its row has no address: it too is opened anew.

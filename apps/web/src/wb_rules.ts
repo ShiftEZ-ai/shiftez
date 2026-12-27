@@ -176,7 +176,7 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     // everybody in it, is drawn again only for another rule, and the open rule only when other lines of it match.
     const was=entry,rest=canonical({...v,search:''}),typed=v.search!==searched&&rest===drawnFor;searched=v.search;drawnFor=rest;
     drawMain(typed);drawNav();if(!typed||was!==entry)drawSide();counts();record();
-    if(was&&!entry)list.paint();  // what held the closed rule's changes back no longer shows
+    if(was&&was!==entry)list.paint();  // what held the closed rule's changes back no longer shows
     if(sideBtn){sideBtn.setAttribute('aria-pressed',String(v.side.on));sideBtn.hidden=v.layout==='week'||list.captured;}
   }
   function counts(){

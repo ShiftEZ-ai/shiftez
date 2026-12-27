@@ -248,3 +248,111 @@ def test_switching_rules_cancels_pending_and_aborts_inflight_check(client_module
     assert got['abortedAfterOne'] is False, got
     assert got['abortedAfterBoth'] is True, got
     assert got['codes'] == ['PAGE_LEFT', 'PAGE_LEFT'], got
+
+
+def test_staffing_table_renders_in_linear_work_and_single_nav_draw_at_xl_scale(client_modules):
+    """#5474: XL staffingTable (480 cells) pre-indexes cells in O(N) with 1 pass of per-line metadata,
+    never calls r.reach(), and opening/switching rules draws .wr-nav once (not twice)."""
+    got = _run_node(
+        client_modules,
+        r"""
+        const tmpl=gen.RULE_CATALOGUE_V2.find(e=>e.id==='people_per_session');
+        const clinics=Array.from({length:24},(_,i)=>`clinic-${i+1}`);
+        const duties=Array.from({length:4},(_,i)=>`duty-${i+1}`);
+        const cells=[];
+        for(const c of clinics){
+          for(const d of duties){
+            for(let w=0;w<5;w++){
+              const id=`l-${c}-${d}-${w}`;
+              cells.push({
+                id,
+                who:null,
+                where:{match:'all',conditions:[{field:'service_ids',op:'any',values:[c]},{field:'assignment_type_ids',op:'any',values:[d]}]},
+                numbers:{min:{value:c==='clinic-1'&&w===0?3:2,level:'mandatory'}},
+                weekdays:[w],
+                settings:{},
+              });
+            }
+          }
+        }
+        const counts={proposed:0,changedLine:0,issues:0,inherited:0,applied:0,reach:0};
+        const r={
+          ctx:{me:{organisation:{timezone:'UTC',week_start:0}},catalogues:{services:[],locations:[],assignment_types:[],people:[],categories:[],tags:[],memberships:[]}},
+          entry:{...tmpl,catalogue_version:2},
+          draft:{on:true,lines:cells,settings:{},balance:true,base:1,baseId:'pol-1',seen:cells.map(l=>l.id)},
+          rows:cells.map((line,n)=>({entry:tmpl,line,n})),
+          day:'2026-11-20',
+          editable:true,
+          names:{label:(_f,id)=>id,tag:()=>undefined},
+          marks:rc.ruleViewKey(),
+          proposed:()=>{counts.proposed++;return false;},
+          changedLine:()=>{counts.changedLine++;return false;},
+          reach:()=>{counts.reach++;return 10;},
+          inherited:()=>{counts.inherited++;return undefined;},
+          applied:()=>{counts.applied++;return {min:['mandatory']};},
+          replaces:()=>undefined,
+          checked:()=>false,
+          unsettled:()=>'',
+          issues:()=>{counts.issues++;return [];},
+          pointed:()=>null,
+          check:()=>'',
+          open(){},decide(){},openTag(){},edit(){},add(){},start(){},affected:()=>false,
+        };
+        const t0=performance.now();
+        const wrap=sheet.staffingTable(r,cells);
+        const renderMs=performance.now()-t0;
+        const buttons=wrap.querySelectorAll('button.wr-cell[data-line]').length;
+        const otherCells=wrap.querySelectorAll('td.is-other').length;
+
+        // Also verify single nav draw on rule switch (no duplicate initial draw from changed(false)).
+        const ids=['workload_limit','people_per_session'];
+        const entries=ids.map((id,i)=>{
+          const t=gen.RULE_CATALOGUE_V2.find(e=>e.id===id);
+          const lineId=`line-${id}`;
+          const numKey=id==='workload_limit'?'max':'min';
+          return {
+            ...t,catalogue_version:2,
+            rule:{id:`pol-${i+1}`,revision:1,status:'active',definition:{rule:{kind:'catalogue',id,catalogue_version:2,on:true,settings:{},lines:[
+              {id:lineId,who:null,where:null,numbers:{[numKey]:{value:2,level:'mandatory'}},weekdays:[0,1,2,3,4,5,6],settings:{}},
+            ]}}},
+            proposed:null,applied_strengths:{[lineId]:{[numKey]:['mandatory']}},
+            line_specificity:{[lineId]:1},line_validity:{[lineId]:{effective:'active',starts_on:null,ends_on:null}},
+            reach:{[lineId]:4},people:4,overlaps:0,line_overlaps:{},line_replaces:{},inherited:{},warnings:[],
+          };
+        });
+        globalThis.fetch=async(path)=>{
+          const p=String(path);
+          if(p.startsWith('/api/rules/catalogue?'))return new Response(JSON.stringify({
+            families:[...new Map(entries.map(e=>[e.family,{id:e.family,name:e.family}])).values()],
+            entries,day:'2026-11-20',catalogue_version:2,attention:[],rule_notices:[],
+          }),{status:200,headers:{'Content-Type':'application/json'}});
+          if(p.startsWith('/api/rules-explained'))return new Response(JSON.stringify({at:'2026-11-20',groups:[],rules:[],conflicts:[]}),{status:200});
+          if(p.startsWith('/api/table-views'))return new Response(JSON.stringify({views:[]}),{status:200});
+          if(p.startsWith('/api/rules/catalogue/conversions'))return new Response(JSON.stringify({records:[]}),{status:200});
+          if(p.startsWith('/api/policies/capabilities'))return new Response(JSON.stringify({definition_schema:{properties:{rule:{discriminator:{mapping:{}}}}},$defs:{}}),{status:200});
+          if(p.startsWith('/api/catalogues'))return new Response(JSON.stringify({services:[],locations:[],assignment_types:[]}),{status:200});
+          return new Response(JSON.stringify({}),{status:200});
+        };
+        const ctx={
+          me:{identity_id:'id-1',roles:['coordinator'],catalogue_version:2,
+            organisation:{id:'org-1',week_start:0,timezone:'UTC'},
+            department:{id:'dept-1',display_settings:{rule_catalogue:true}}},
+          catalogues:{people:[],policies:[],exceptions:[],services:[],locations:[],assignment_types:[],categories:[],tags:[],memberships:[]},
+          permits:(...k)=>k.some(x=>dom.hasAccess(['coordinator'],x)),
+          refresh:async()=>{},navigate(){},ready:async()=>{},
+        };
+        const target=document.createElement('div');body.replaceChildren(target);
+        await wb.rulesPage(ctx,target,{parts:['workload_limit'],openTag(){},navigate(){}});
+        const nav=target.querySelector('.wr-nav');
+        let navDraws=0;
+        const origReplace=nav.replaceChildren.bind(nav);
+        nav.replaceChildren=(...a)=>{navDraws++;return origReplace(...a);};
+        target.querySelector('.wr-item[data-rule="people_per_session"]').dispatchEvent(new Event('click'));
+
+        console.log(JSON.stringify({cellCount:cells.length,buttons,otherCells,counts,renderMs:Math.round(renderMs),navDraws}));
+        """,
+    )
+    assert got['cellCount'] == 480 and got['buttons'] == 480, got
+    assert got['otherCells'] == 4, got  # clinic-1 differs on day 0 across 4 duties
+    assert got['counts'] == {'proposed': 480, 'changedLine': 480, 'issues': 480, 'inherited': 480, 'applied': 480, 'reach': 0}, got
+    assert got['navDraws'] == 1, f"Expected 1 nav draw on rule switch (no duplicate draw), got {got['navDraws']}"

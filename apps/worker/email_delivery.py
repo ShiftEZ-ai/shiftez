@@ -455,8 +455,11 @@ def _pending_children(department_id):
 
 
 def dispatch_one(engine, settings, department_id):
-    """Commit the timed alert send fence before SMTP or Graph can accept a message."""
-    with transaction(engine) as db:
+    """Claim one child before sending, using SQLite's writer lock and PostgreSQL row locks."""
+    # SQLite omits FOR UPDATE/SKIP LOCKED, so a read transaction could let two workers select the same child
+    # before either state update commits. A write transaction begins with BEGIN IMMEDIATE on SQLite. PostgreSQL
+    # keeps its existing FOR UPDATE/SKIP LOCKED claim because serialize=False only skips the advisory writer lock.
+    with transaction(engine, write=True, serialize=False) as db:
         child = db.scalar(_pending_children(department_id).limit(1).with_for_update(skip_locked=True))
         if child is None:
             return set()

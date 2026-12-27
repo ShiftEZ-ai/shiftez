@@ -23,7 +23,7 @@ from .recurrence import active_absence_closure_policies, counts_in_workload_targ
 from .participation import presence_intervals
 from .weekends import presence_weekends
 from .conditions import (LINES, NOTHING, PERSON, absolute_values, active_rules, bind_level_window, conditions_match, evaluate as matches_conditions,
-                         freeze_key, has_session_lines, own_hours, read_once, reported_rule_id, scope_tree, counting_key, counting_views, flat_scope_values,
+                         freeze_key, has_session_lines, read_once, reported_rule_id, scope_tree, counting_key, counting_views, flat_scope_values,
                          personal_count_bucket, personal_scope_visible,
                          quota_target_scope, replaced_people, safety_scope_inputs, scope_matches_throughout, scope_has_duty_witness, ScopeContextLimit, SCOPE_CONTEXT_BUDGET)
 from .input_manifest import digest
@@ -1379,7 +1379,7 @@ def quota_contribution(data, policy, pid, shift, participant, members, a, b):
         begun = {'duties': duty, 'lead_turns': duty, 'session_units': units, 'weekends': weekends}.get(rule['metric'], True)
         if not begun or not _applies_flat(data, policy, shift) or not _val().within_dates(policy, *period, data['organisation']['timezone']):
             return False
-        own = [(max(a, lo), min(b, hi)) for lo, hi in own_hours(data, policy, pid, shift, start, end, rotation_at=start) if overlaps(a, b, lo, hi)]
+        own = [(max(a, lo), min(b, hi)) for lo, hi in _val()._hours_of(data, policy, pid, shift, start, end, rotation_at=start) if overlaps(a, b, lo, hi)]
         return bool(presence_weekends(own, data['organisation']['timezone'], rule) if rule['metric'] == 'weekends' else own)
     return {'duty': duty, 'session_units': units, 'intervals': intervals,
             'presence': windows, 'credits': credits, 'weekends': weekends,

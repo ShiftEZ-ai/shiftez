@@ -929,6 +929,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         result['issues'] = list({issue_key(f): f for f in displayed}.values())
     control.stage('preparing')
     data['_policy_applies_cache'] = {}  # model building only; the final validation below runs without it
+    data['_policy_applies_kinds'] = True  # nobody's facts change meanwhile: `own_hours` answers once for all of whom the same is recorded
     data['_allocation_match_cache'] = {}
     data['_workload_matches_cache'] = {}  # regular and overtime choices share the same dated scope facts
     has_overtime = any(p['definition']['rule']['kind'] == 'allocation_overtime' for p in data['policies'])

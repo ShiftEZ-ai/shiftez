@@ -2336,6 +2336,57 @@ def _in_force(data, policy, scope, person_id, shift, a, b, rotation_at):
     return parts
 
 
+def _asked_for(line, held, fold=str):
+    """What of the values held can answer this condition: those it lists, or all of them for any other question (`_line_values`)."""
+    held = frozenset(map(fold, held))
+    return held.intersection(map(fold, absolute_values(line))) if line.get('op', 'any') in {'any', 'all', 'none', 'is', 'is_not'} else held
+
+
+def _held(name, key):
+    return lambda data, person_id, line, a, b: _asked_for(line, (
+        r.get(key) for r in _val().person_rows(data, name, person_id) if _val().valid_dates(r, a, b, data['organisation']['timezone'])))
+
+
+# All that `rule_holds` reads of a person for a condition on this field, for [a, b) in which nothing of the person changes
+# (`unchanged_stretch`). A field that is not here is asked person by person.
+PERSON_FACTS = {
+    'category_ids': _held('memberships', 'category_id'),
+    'programme_ids': _held('programme_memberships', 'programme_id'),
+    'tags': lambda data, person_id, line, a, b: _asked_for(
+        line, data.get('_safety_person_tags', data['people']).get(person_id, {}).get('tags') or (), lambda tag: str(tag).lower()),
+    'person_ids': lambda data, person_id, line, a, b: _asked_for(line, (person_id,)),
+    # The dates of a person's own number are none of the person's: all of them count.
+    OWN_LINE: lambda data, person_id, line, a, b: frozenset(
+        (o['id'], str(o.get('starts_on')), str(o.get('ends_on')), o.get('active', True))
+        for o in selector_policies(data, absolute_values(line), person_id=person_id)),
+}
+
+
+def asked_of_people(data, policy):
+    """The conditions on people that `own_hours` reads for this limit and those that replace it. None: one has no `PERSON_FACTS`."""
+    asked, seen, copies = [], set(), [policy]
+    while copies:
+        copy = copies.pop()
+        scope = copy['definition']['scope']
+        if id(copy) in seen:
+            continue
+        seen.add(id(copy))
+        if scope.get('_current_safety_scope'):
+            return None
+        lines = _requirements(scope)
+        while lines:
+            line = lines.pop()
+            if 'conditions' in line:
+                lines.extend(line['conditions'])
+            elif line['field'] == OVERRIDDEN:
+                copies.extend(other for _, other in replacers(data, absolute_values(line) or ()))
+            elif line['field'] in PERSON_FACTS and absolute_values(line) is not None:
+                asked.append(line)
+            elif line['field'] not in SESSION_FIELDS:
+                return None
+    return asked
+
+
 def unreplaced(scope):
     """The scope without what names the rules that replace its limit (`replacing_rules`). A group of conditions stays whole."""
     tree = scope.get('conditions')
@@ -2358,15 +2409,25 @@ def change_points(data, person_id, a, b):
 
     `data['_person_dates_cache']` (opt-in): complete boundaries once per person in an immutable check/run,
     including staffing checks carrying each person's complete dated records. Interval results are fresh lists."""
-    cache = data.get('_person_dates_cache')
-    if cache is not None:
-        key = ('points', person_id)
-        if key not in cache:
-            cache[key] = _change_points(data, person_id)
-        points = cache[key]
-    else:
-        points = _change_points(data, person_id)
+    points = _all_change_points(data, person_id)
     return [a, *points[bisect_right(points, a):bisect_left(points, b)]]
+
+
+def unchanged_stretch(data, person_id, a, b):
+    """The number of the stretch between two changes of this person in which [a, b) lies, or None when something changes inside."""
+    points = _all_change_points(data, person_id)
+    n = bisect_right(points, a)
+    return n if bisect_left(points, b) <= n else None
+
+
+def _all_change_points(data, person_id):
+    cache = data.get('_person_dates_cache')
+    if cache is None:
+        return _change_points(data, person_id)
+    key = ('points', person_id)
+    if key not in cache:
+        cache[key] = _change_points(data, person_id)
+    return cache[key]
 
 
 def _change_points(data, person_id):

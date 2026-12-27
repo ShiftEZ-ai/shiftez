@@ -75,15 +75,22 @@ def shown_role(participant):
     return next((role for role in (participant.get('role_on_duty'), participant.get('participation')) if role in ROLES), 'staff')
 
 
-def without_roles(shifts):
-    """The duties as those read them who do not plan the rota: a role by skill is more than they are told of a colleague."""
-    return [{**shift, 'participants': [{key: value for key, value in p.items() if key != 'role_on_duty'} for p in shift['participants']]}
+def staff_place(participant):
+    """The place as those read it who do not plan the rota: with the label only where it says "trainee" and the rank stands
+    beside it. A role by skill is more than they are told of a colleague, so no other label is sent or hinted at."""
+    if 'role_on_duty' not in participant or participant['role_on_duty'] == 'trainee' and 'rank' in participant:
+        return participant
+    return {key: value for key, value in participant.items() if key != 'role_on_duty'}
+
+
+def staff_places(shifts):
+    return [{**shift, 'participants': [staff_place(p) for p in shift['participants']]}
             if any('role_on_duty' in p for p in shift['participants']) else shift for shift in shifts]
 
 
-def with_duty_ranks(data, shifts, *, issued=None, roles=True):
+def with_duty_ranks(data, shifts, *, issued=None):
     """Resolve only missing labels: the rank on the session's local day, and the role on the duty where it is not the stored
-    one, for the readers who may have it (`roles`).
+    one.
     Labels of an issued rota stay as they were frozen. `issued`: {publication id, or workspace id of a duty that
     names no publication: {assignment id: role}} of the duties here that are issued; none of them gets a role from today's ranks."""
     context = {**data, '_person_rows': index_person_rows(data)}
@@ -109,7 +116,7 @@ def with_duty_ranks(data, shifts, *, issued=None, roles=True):
         day, since = stretch(aware(shift['start']))
         # A duty given without its type's definition has a rank and no role.
         frozen = issued.get(shift.get('publication_id') or shift.get('workspace_id'),
-                            {} if (shift.get('type_snapshot') or {}).get('definition') is None else None) if roles else {}
+                            {} if (shift.get('type_snapshot') or {}).get('definition') is None else None)
         if frozen is None:
             rule = shift['type_snapshot']['definition'].get('supervision') or {}
             # What the role depends on beside the person and the days.

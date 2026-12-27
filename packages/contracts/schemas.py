@@ -7007,7 +7007,7 @@ class AssignmentSource(Schema):
 
 class ParticipantRecord(ParticipantInput, AssignmentSource):
     # Read-only schedule labels; assignments never store them. `role_on_duty` is the role by rank and skill, or the one a
-    # planner chose. It is sent to who plans the rota, and only where it is not `participation`.
+    # planner chose, sent only where it is not `participation`; who does not plan the rota gets it only where it says "trainee".
     rank: str = ''
     role_on_duty: ParticipationKind | None = None
     id: ID

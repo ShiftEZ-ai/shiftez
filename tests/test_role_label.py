@@ -1,6 +1,7 @@
 """The role a duty is shown with comes from rank and skill, whoever placed the person; an issued rota keeps its own (#5418)."""
 import csv
 import io
+import re
 
 import pytest
 from sqlalchemy import event, func, select
@@ -176,29 +177,60 @@ def test_a_rota_issued_without_roles_or_with_unknown_ones_opens_everywhere_and_s
     duties = [event for event in calendar.json()['events'] if event['kind'] == 'duty']
     assert duties and not [event for event in duties if event.get('role_on_duty')]
     for shifts in (pages[1].json()['shifts'], pages[4].json()['snapshot']['shifts']):
-        assert {p.get('role_on_duty') for shift in shifts for p in shift['participants']} == {None}
+        assert {supervision_teams.shown_role(p) for shift in shifts for p in shift['participants']} == {'staff'}
 
 
 @both
-def test_staff_read_no_role_that_was_worked_out(h, printable):
-    """A role by skill tells more about a person than their colleagues are told, and their own files stay as they were."""
+def test_staff_read_trainee_beside_the_rank_and_no_other_role_that_was_worked_out(h, printable):
+    """Staff see each rank, so "trainee" says little more. A role by skill does, so nothing in an answer tells it."""
     rota, roles, _ = filled(h)
-    supervisor, colleague, _ = roles
+    supervisor, colleague, trainee = roles
     published = h.publish(rota)['publication_id']
     identity(h, 'staff_who_supervises', ['staff'], supervisor)
     read = h.client('staff_who_supervises')
-    pages = {path: read.get(path) for path in ('/api/schedule/sessions' + WINDOW, '/api/schedule/sessions' + WINDOW + '&include_colleagues=true',
+    everybody = '/api/schedule/sessions' + WINDOW + '&include_colleagues=true'
+    pages = {path: read.get(path) for path in ('/api/schedule/sessions' + WINDOW, everybody,
              '/api/calendar' + WINDOW, '/api/publications/' + published, f'/api/people/{colleague}/card',
              *(f'/api/reports/{published}?format={kind}' for kind in ('json', 'print', 'assignments', 'ics', 'csv')))}
     assert {path: page.status_code for path, page in pages.items() if page.status_code != 200} == {}
     file = download(h, 'staff_who_supervises', published_source(h, published), grouping='person', person_id=supervisor)
-    assert not [path for path, page in pages.items() if 'role_on_duty' in page.text] and 'role_on_duty' not in file.text
-    [duty, _] = pages['/api/schedule/sessions' + WINDOW].json()['shifts']
-    assert (duty['supervisor_count'], duty['trainee_count']) == (1, 0)  # by the recorded pair, as before
+    for text in (*(page.text for page in pages.values()), file.text):
+        assert set(re.findall(r'"role_on_duty": ?("[a-z]*"|null)', text)) <= {'"trainee"'}
+    for shift in pages[everybody].json()['shifts']:
+        rows = {p['person_id']: p for p in (*shift['participants'], *shift.get('colleagues', ()))}
+        assert (rows[trainee]['participation'], rows[trainee]['role_on_duty'], rows[trainee]['rank']) == ('staff', 'trainee', 'Synthetic trainee rank')
+        # Who supervises by skill and who does not look the same.
+        assert {key: rows[supervisor].get(key) for key in ('participation', 'role_on_duty')} == {
+            key: rows[colleague].get(key) for key in ('participation', 'role_on_duty')} == {'participation': 'staff', 'role_on_duty': None}
+        assert 'role_on_duty' not in rows[supervisor] and 'role_on_duty' not in rows[colleague]
     rows = csv.DictReader(io.StringIO(pages[f'/api/reports/{published}?format=assignments'].text.lstrip('\ufeff')))
     assert {row['participation'] for row in rows} == {'staff'}
-    planner = h.get('coordinator', '/api/schedule/sessions' + WINDOW)['shifts']
-    assert shown(planner) == [roles, roles]
+    assert shown(h.get('coordinator', '/api/schedule/sessions' + WINDOW)['shifts']) == [roles, roles]
+
+
+def test_staff_read_trainee_only_where_they_read_the_rank(monkeypatch):
+    """A duty that shows no rank tells no role by rank either; the stored role stays, as it always did."""
+    from types import SimpleNamespace
+    from apps.api.services import former_staff, swaps
+    from packages.domain.reports import personal_calendar_description
+    from packages.domain.supervision_teams import staff_place
+    place = {'id': 'a', 'person_id': 'p', 'participation': 'staff', 'start': WEEKS[0][0], 'end': WEEKS[0][1], 'overtime': False}
+    without = dict(place)
+    monkeypatch.setattr(former_staff, 'of_publication', lambda *args: {'p': 'Synthetic person'})
+    monkeypatch.setattr(swaps, 'object_session', lambda publication: None)
+
+    def offer(row):
+        shift = {'participants': [row], 'type_snapshot': {'name': 'Synthetic duty'}, 'location_id': 'l'}
+        return swaps.summary(SimpleNamespace(id='x', sequence=1, snapshot={'shifts': [shift], 'people': {}, 'locations': {'l': {'name': 'Synthetic place'}}}), 'a')
+    for label, rank, told in (('trainee', {'rank': 'R'}, 'trainee'), ('trainee', {}, 'staff'), ('supervisor', {'rank': 'R'}, 'staff'),
+                              ('staff', {'rank': 'R'}, 'staff'), ('observer', {'rank': 'R'}, 'staff')):
+        row = {**place, **rank, 'role_on_duty': label}
+        assert staff_place(row) == (row if told == 'trainee' else {**without, **rank}), (label, rank)
+        assert offer(row)['participation'] == told
+        assert personal_calendar_description({}, row, 'Role: ') == f'Role: {told}.'
+    # Stored as a trainee and no longer one by rank: staff read on what is stored, for whichever reason it is not so.
+    assert staff_place({**place, 'participation': 'trainee', 'rank': 'R', 'role_on_duty': 'supervisor'}) == {
+        **place, 'participation': 'trainee', 'rank': 'R'} == staff_place({**place, 'participation': 'trainee', 'rank': 'R', 'role_on_duty': 'staff'})
 
 
 def test_the_label_cannot_be_sent_back(h):

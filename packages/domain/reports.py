@@ -1,7 +1,7 @@
 """Scheduled metrics only. No attendance or completed-overtime inference."""
 
 from .recurrence import inactive
-from .supervision_teams import own_and_paired, session_supervision_summary, shown_role, team_order
+from .supervision_teams import own_and_paired, session_supervision_summary, shown_role, staff_place, team_order
 from .time import now as clock_now
 from collections import Counter, defaultdict
 import csv
@@ -216,8 +216,8 @@ def participation_label(snapshot, participant, *, include_supervisor=True):
 
 
 def personal_calendar_description(snapshot, participant, prefix, *, date_label=None, note=None):
-    """Build an ICS description without disclosing paired participants. It names the stored role: the file is the person's own."""
-    description = prefix + participation_label(snapshot, {**participant, 'role_on_duty': None}, include_supervisor=False) + '.'
+    """Build an ICS description without disclosing paired participants. It names the role that staff read."""
+    description = prefix + participation_label(snapshot, staff_place(participant), include_supervisor=False) + '.'
     if note:
         description += ' ' + note
     if date_label:

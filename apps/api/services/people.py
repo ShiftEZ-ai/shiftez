@@ -284,16 +284,14 @@ def issued_roles(db, publication_ids):
 def duty_ranks(db, department_id, shifts, zone, *, issued=False, roles=True):
     """Expose dated rank labels and roles on authorised duties without disclosing membership/contact rows. `issued`: all of
     these duties are of an issued rota, as one with a `publication_id` is; its roles are those it was issued with.
-    `roles`: false for a reader who does not plan the rota; they get none, also not one kept at publishing."""
+    `roles`: false for a reader who does not plan the rota; of the roles they get "trainee" only (`staff_place`)."""
     from datetime import timedelta
     from packages.domain.time import aware
-    from packages.domain.supervision_teams import with_duty_ranks, without_roles
+    from packages.domain.supervision_teams import staff_places, with_duty_ranks
 
-    if not roles:
-        shifts = without_roles(shifts)
     pending = [s for s in shifts if any('rank' not in p for p in s['participants'])]
     if not pending:
-        return shifts
+        return shifts if roles else staff_places(shifts)
     people = {p['person_id'] for s in pending for p in s['participants'] if 'rank' not in p}
     first = min(aware(s['start']) for s in pending).astimezone(ZoneInfo(zone)).date()
     end = max(aware(s.get('end') or s['start']) for s in pending).astimezone(ZoneInfo(zone)).date() + timedelta(days=1)
@@ -304,7 +302,7 @@ def duty_ranks(db, department_id, shifts, zone, *, issued=False, roles=True):
         C.id.in_({r['category_id'] for r in memberships})))} if memberships else {}
     def source(s):
         return s.get('publication_id') or s.get('workspace_id')
-    kept = {source(s): s.get('publication_id') for s in pending if roles and (issued or s.get('publication_id'))}
+    kept = {source(s): s.get('publication_id') for s in pending if issued or s.get('publication_id')}
     if None in kept.values():  # the rota's own page names no publication on its duties
         P = m.Publication
         kept.update(db.execute(select(P.workspace_id, P.id).where(
@@ -315,8 +313,9 @@ def duty_ranks(db, department_id, shifts, zone, *, issued=False, roles=True):
     grants = list(db.execute(select(G, K).join(K, K.id == G.capability_id).where(
         G.department_id == department_id, G.person_id.in_(people), G.capability_id.in_(skills), G.revoked.is_(False),
         G.starts_on < end, G.ends_on.is_(None) | (G.ends_on > first)))) if skills else []
-    return with_duty_ranks({
+    labelled = with_duty_ranks({
         'organisation': {'timezone': zone}, 'memberships': memberships, 'categories': categories,
         'types': {s.get('assignment_type_id'): {'department_id': department_id} for s in pending},
         'grants': [record(grant) for grant, _ in grants], 'capabilities': {skill.id: record(skill) for _, skill in grants},
-    }, shifts, issued={ident: given.get(publication, {}) for ident, publication in kept.items()}, roles=roles)
+    }, shifts, issued={ident: given.get(publication, {}) for ident, publication in kept.items()})
+    return labelled if roles else staff_places(labelled)

@@ -27,7 +27,7 @@ from packages.domain.time import aware, local_midnight
 from packages.domain.whereabouts import short_label
 from packages.domain.recurrence import inactive
 from packages.domain.reports import shift_session_units
-from packages.domain.supervision_teams import own_and_paired, session_supervision_summary, without_roles
+from packages.domain.supervision_teams import own_and_paired, session_supervision_summary, staff_places
 from packages.domain.overlap import evaluate_overlaps, overlap_dates, per_session_overlaps
 from apps.api.services.common import NAMED_PER_READ, rota_names
 
@@ -39,7 +39,7 @@ _schedule_etags: OrderedDict = OrderedDict()
 _operational_cache: OrderedDict = OrderedDict()
 _SCHEDULE_CACHE_LOCK = Lock()
 _DAYS_ETAG_VERSION = "days-v6"  # v6: a published day says who is away since
-_SESSIONS_ETAG_VERSION = "v8"  # v8: every place says its role on the duty
+_SESSIONS_ETAG_VERSION = "v9"  # v9: every place says its role on the duty, to staff only "trainee"
 
 
 def _sessions_representation(planner: bool) -> str:
@@ -739,7 +739,7 @@ def published_shifts(db, pubs, zone, start, end, before=None, person_id=None, *,
 
 def staff_shift(shift, person_id):
     """Project one published session through the same staff privacy boundary for every reader."""
-    participants = own_and_paired(without_roles([shift])[0]['participants'], person_id)
+    participants = own_and_paired(staff_places([shift])[0]['participants'], person_id)
     definition = shift['type_snapshot']['definition']
     fields = [field for field in definition.get('fields', []) if field['visibility'] == 'staff']
     allowed = {field['key'] for field in fields}

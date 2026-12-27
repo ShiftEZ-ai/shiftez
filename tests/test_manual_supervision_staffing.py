@@ -13,7 +13,7 @@ from apps.api.services import staffing, issues
 from packages.contracts import schemas as s
 from packages.domain.conditions import active_rules
 from packages.domain.validation import evaluate, index_person_rows
-from packages.domain.supervision_teams import without_roles
+from packages.domain.supervision_teams import staff_places
 from packages.domain.time import aware
 from . import once_a_minute
 from .test_fill_options import options
@@ -338,7 +338,7 @@ def test_dated_grant_change_rejects_preview_and_old_client_never_bypasses_check(
         db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
     original = h.detail(w)
     # The role shown follows the skill, which is gone; nothing stored has changed.
-    assert without_roles(original['shifts']) == without_roles(original_shifts)
+    assert staff_places(original['shifts']) == staff_places(original_shifts)
     assert {p['person_id']: p.get('role_on_duty') for p in original['shifts'][0]['participants']}.get(supervisor) is None
     stale = h.client('coordinator').post('/api/commands', headers={'idempotency-key': str(uuid.uuid4())},
         json={**command, 'expected_fingerprint': preview.json()['source_fingerprint']})

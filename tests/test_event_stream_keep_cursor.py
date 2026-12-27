@@ -10,6 +10,7 @@ Verifies all six invariants on the real /api/events and /api/pulse routes:
 """
 import asyncio
 import json
+import threading
 from datetime import date
 
 import pytest
@@ -363,6 +364,31 @@ def test_a_listener_reconnect_is_never_hidden_by_the_next_named_event():
             live.detach(asyncio.get_running_loop())
 
     asyncio.run(scenario())
+
+
+def test_stopping_a_listener_closes_its_connection_before_join(monkeypatch):
+    class Connection:
+        closed = False
+
+        def close(self):
+            self.closed = True
+
+    class Listener:
+        def __init__(self):
+            self.joined = None
+
+        def join(self, timeout):
+            self.joined = timeout
+
+    connection, listener = Connection(), Listener()
+    monkeypatch.setattr(live, "_stop", threading.Event())
+    monkeypatch.setattr(live, "_listener_connection", connection)
+    monkeypatch.setattr(live, "_listener_thread", listener)
+
+    live._stop_listener()
+
+    assert connection.closed and listener.joined == 1
+    assert live._listener_connection is None and live._listener_thread is None
 
 
 def test_kept_job_stream_enforces_tenant_scoping_deleted_workspace_retry_and_pulse_fallback(h, monkeypatch):

@@ -28,18 +28,18 @@ def earlier_build(patch):
 
 
 def lines(h):  # noqa: F811
-    """Everyone at most two duties a week, one person five from Wednesday."""
+    """Everyone at most five duties a week, one person two from Wednesday."""
     week = {'block_quota': WEEKS}
-    rows = [line(settings=week, numbers={'max': {'value': 2, 'level': 'mandatory'}}),
-            line(who=person(h.seed['people'][0]), settings=week, numbers={'max': {'value': 5, 'level': 'mandatory'}}, starts_on=WEDNESDAY)]
+    rows = [line(settings=week, numbers={'max': {'value': 5, 'level': 'mandatory'}}),
+            line(who=person(h.seed['people'][0]), settings=week, numbers={'max': {'value': 2, 'level': 'mandatory'}}, starts_on=WEDNESDAY)]
     return add_policy(h, {'kind': 'catalogue', 'id': 'workload_limit', 'catalogue_version': 2, 'lines': rows}, name='Synthetic weekly duties',
                       approved_by=h.seed['identities']['approver'])
 
 
 def older(h):  # noqa: F811
-    return add_policy(h, {'kind': 'block_quota', 'comparison': 'maximum', 'amount': 2, **WEEKS}, name='Synthetic weekly duties',
+    return add_policy(h, {'kind': 'block_quota', 'comparison': 'maximum', 'amount': 5, **WEEKS}, name='Synthetic weekly duties',
                       approved_by=h.seed['identities']['approver'],
-                      definition={'per_person': [{'person_id': h.seed['people'][0], 'amount': 5, 'starts_on': WEDNESDAY}]})
+                      definition={'per_person': [{'person_id': h.seed['people'][0], 'amount': 2, 'starts_on': WEDNESDAY}]})
 
 
 @pytest.fixture(params=[lines, older], ids=['lines', 'older format'])
@@ -70,7 +70,7 @@ def test_a_draft_is_checked_again_and_the_pages_say_the_same(h, limit, monkeypat
     checked = h.lifecycle(draft, 'validate')['validation']
     assert not checked['valid'] and breaches(checked['findings'], limit) == {'QUOTA_ABOVE_MAXIMUM'}
     report = h.get('coordinator', f"/api/workspaces/{draft['id']}/quotas?format=json&person_id={first}")
-    assert {(row['actual'], row['amount'], row['status']) for row in report['rows'] if row['actual']} == {(3, 2, 'above_maximum'), (3, 5, 'met')}
+    assert {(row['actual'], row['amount'], row['status']) for row in report['rows'] if row['actual']} == {(3, 2, 'above_maximum'), (2, 5, 'met')}
 
 
 def test_which_rule_applies_names_the_other_number_of_the_week(h, limit):  # noqa: F811
@@ -78,9 +78,9 @@ def test_which_rule_applies_names_the_other_number_of_the_week(h, limit):  # noq
         [row] = [row for row in h.get('coordinator', f"/api/policies/applies?person_id={h.seed['people'][who]}&day={day}")['rules']
                  if row['policy_id'] == limit['id']]
         return row['rule']['amount'], 'On other days of this week' in row['why']
-    assert said(0, '2026-10-06') == (2, True) and said(0, WEDNESDAY) == (5, True)
-    assert said(0, '2026-10-01') == (2, False) and said(0, '2026-10-12') == (5, False)
-    assert said(1, WEDNESDAY) == (2, False)
+    assert said(0, '2026-10-06') == (5, True) and said(0, WEDNESDAY) == (2, True)
+    assert said(0, '2026-10-01') == (5, False) and said(0, '2026-10-12') == (2, False)
+    assert said(1, WEDNESDAY) == (5, False)
 
 
 def test_a_finished_result_of_the_earlier_build_is_never_applied(h, limit, monkeypatch, cp_sat_engine):  # noqa: F811

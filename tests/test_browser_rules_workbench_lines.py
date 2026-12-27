@@ -230,3 +230,35 @@ def test_a_press_survives_the_answer_of_the_check(browser, live_server, h, what)
         assert errors == []
     finally:
         context.close()
+
+
+def test_help_opened_by_a_key_stays_while_the_check_answers(browser, live_server, h):
+    """"About …" pressed with Enter as the check's answer comes in: its words open, stay while the lines are drawn anew, and
+    open again after Escape, with the focus where it was. Once, on a busy runner, Enter opened nothing (issue 5410)."""
+    flag(h, legacy=False)
+    workload(h)
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules/workload_limit')
+    try:
+        hold = checks(page)
+        hold(True)
+        page.reload()
+        lines, about, tip = page.locator('.wr-lines-in'), page.get_by_role('button', name='About Workload limit', exact=True), page.get_by_role('tooltip')
+        expect(lines.locator('.wr-card')).to_have_count(3)
+        lines.evaluate("n => n.dataset.drawn = 'before'")
+        about.focus()
+        page.keyboard.press('Escape')  # the words its focus alone may open
+        expect(tip).to_have_count(0)
+        hold(False)
+        page.keyboard.press('Enter')
+        expect(tip).to_have_count(1)
+        expect(lines).not_to_have_attribute('data-drawn', 'before')
+        expect(tip).to_have_count(1)
+        for key in ('Enter', 'Space'):
+            page.keyboard.press('Escape')
+            expect(tip).to_have_count(0)
+            expect(about).to_be_focused()
+            page.keyboard.press(key)
+            expect(tip).to_have_count(1)
+        assert errors == []
+    finally:
+        context.close()

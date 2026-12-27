@@ -27,8 +27,9 @@ def held(browser, live_server):
         contexts.append(context)
         waiting = []
         page.add_init_script(SAVING)
-        page.route(file(name), lambda route: waiting.append(route))
+        # Held only from here on: the page before may be loading the same file ahead, and what it asked for ends with it.
         page.reload()
+        page.route(file(name), lambda route: waiting.append(route))
         navigate(page, route)
         reads_settled(page, waiting)  # a panel of the page itself asks for its code at once
 
@@ -211,3 +212,35 @@ def test_a_panel_whose_code_is_late_stands_there_and_says_that_it_loads(held):
     expect(panel.locator('.loading')).to_have_count(0)
     moved = below.bounding_box()['y'] - before
     assert moved < panel.bounding_box()['height'] / 2, moved
+
+
+ANIMATION = 'configuration/auto_schedule?tab=animation'
+
+
+def test_the_animation_preview_says_that_it_loads_and_keeps_its_place(held):
+    page, come = held('admin', ANIMATION, 'autoschedule_live')
+    stage = page.locator('.asl-preview-stage')
+    expect(stage.locator('.loading')).to_contain_text('Loading the preview…')
+    before = stage.bounding_box()['height']
+    come()
+    expect(stage.locator('.asl-preview-grid')).to_be_visible()
+    expect(stage.locator('.loading')).to_have_count(0)
+    after = stage.bounding_box()['height']
+    assert abs(after - before) <= 4, (before, after)
+
+
+def test_an_animation_preview_that_cannot_load_says_so_and_offers_to_try_again(browser, live_server):
+    context, page = sign_in(browser, live_server, 'admin')
+    try:
+        page.add_init_script(SAVING)
+        page.route(file('autoschedule_live'), lambda route: route.abort('failed'))
+        page.reload()
+        page.evaluate("address => { location.hash = address; }", ANIMATION)  # navigate() expects a page without an alert
+        stage = page.locator('.asl-preview-stage')
+        expect(stage).to_contain_text('Couldn’t load the preview.')
+        page.unroute(file('autoschedule_live'))
+        stage.get_by_role('button', name='Retry').click()
+        expect(stage.locator('.asl-preview-grid')).to_be_visible()
+        expect(stage).not_to_contain_text('Couldn’t load')
+    finally:
+        context.close()

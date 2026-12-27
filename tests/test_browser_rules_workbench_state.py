@@ -152,7 +152,7 @@ def test_a_group_s_tick_leaves_out_rules_without_lines(browser, live_server, h):
         group = page.get_by_label('Select Not in force', exact=True)
         expect(group).to_be_disabled()
         for box in page.locator('.wr-nav .wr-tick:has(.wr-group) input:enabled').all():
-            box.check(force=True)
+            box.check()  # without `force`: a box the list draws once more is found again in it
         bar = page.locator('.selection-bar')
         expect(bar).to_contain_text(re.compile('^.*[1-9] rules · [1-9][0-9]* lines'))
         bar.get_by_role('button', name='Rule on', exact=True).click()

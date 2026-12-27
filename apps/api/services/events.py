@@ -554,7 +554,7 @@ def occurrence_targets(db, actor, rows):
         return {}
     facts = audiences.recipient_facts(db, actor.department_id)
     contexts, targets = {}, {}
-    timezone = ZoneInfo(rows[0].data.get('timezone') or zone(db, actor))
+    timezone = ZoneInfo(zone(db, actor))
     for row in rows:
         day = aware(row.start).astimezone(timezone).date()
         if day not in contexts:

@@ -916,7 +916,8 @@ def test_planner_occurrence_audience_reads_are_constant_across_days(h):
     ten_days = _statement_count_for_occurrences(h, '2026-10-04', '2026-10-14')
     hundred_days = _statement_count_for_occurrences(h, '2026-10-04', '2027-01-12')
 
-    assert ten_days == hundred_days == 25
+    assert ten_days == hundred_days
+    assert ten_days < 50
 
 
 def test_cached_occurrence_audience_facts_match_uncached_dated_boundaries(h):

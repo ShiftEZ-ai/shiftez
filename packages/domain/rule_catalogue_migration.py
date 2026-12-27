@@ -673,16 +673,11 @@ def _primitive_line(entry_id, line, shape, fallback=None):
     return out
 
 
-SOURCE_POLICY_OVERLAY_KEYS = frozenset({
-    '_lead_count_sources', '_live_mandatory_recheck', '_current_safety_scope',
-    '_skip_safety_scope', '_source_policy_id', '_live_zero', '_live_zero_line_ids',
-})
-
-
 def source_policy(binding, destinations):
     """Compatibility metadata supplies identity/shape; only approved destinations supply clinical values."""
     source = deepcopy(binding['source'])
-    source.update({key: deepcopy(binding[key]) for key in SOURCE_POLICY_OVERLAY_KEYS if key in binding})
+    if '_lead_count_sources' in binding:
+        source['_lead_count_sources'] = deepcopy(binding['_lead_count_sources'])
     source['_v2_source'] = True
     d = source['definition']
     by_line, personal = {}, {}

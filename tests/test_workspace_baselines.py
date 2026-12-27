@@ -172,7 +172,7 @@ def _converted_team_leads(h, *, minimum=1, maximum=2):
     return original, active
 
 
-def _team_lead_people(h, count, day="04"):
+def _team_lead_people(h, count, day="05"):
     return [{"person_id": person, "start": f"2026-10-{day}T08:00:00+02:00", "end": f"2026-10-{day}T12:00:00+02:00",
              "team_lead": True} for person in h.seed["people"][:count]]
 
@@ -182,6 +182,7 @@ def _team_lead_people(h, count, day="04"):
     ("raise_max", 2, 3),
     ("lower_min", 2, 1),
 ], ids=["empty-maximum", "higher-maximum", "lower-minimum"])
+@pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)
 def test_converted_team_lead_source_bindings_keep_the_captured_bound(h, edit, allowed, rejected):
     _, active = _converted_team_leads(h, minimum=2 if edit == "lower_min" else 1)
     draft = fast_workspace(h, "Converted team lead source bindings")
@@ -200,11 +201,13 @@ def test_converted_team_lead_source_bindings_keep_the_captured_bound(h, edit, al
     h.command("approver", "policy.activate", {"reason": "Independent catalogue review"},
               proposal["id"], proposal["revision"])
     assert h.detail(draft)["workspace"]["id"] == draft["id"]
-    draft = h.shift(draft, people=_team_lead_people(h, allowed))["workspace"]
+    draft = h.shift(draft, start="2026-10-05T08:00:00+02:00", end="2026-10-05T12:00:00+02:00",
+                    people=_team_lead_people(h, allowed))["workspace"]
     assert not any(finding["code"] == "LEAD_GAP"
                    for finding in draft.get("validation", {}).get("findings", []))
     if edit == "lower_min":
-        rejected_draft = h.shift(draft, people=_team_lead_people(h, rejected))["workspace"]
+        rejected_draft = h.shift(draft, start="2026-10-05T08:00:00+02:00", end="2026-10-05T12:00:00+02:00",
+                                 people=_team_lead_people(h, rejected))["workspace"]
         assert any(finding["code"] == "LEAD_GAP"
                    for finding in rejected_draft.get("validation", {}).get("findings", []))
         refusal = h.lifecycle(rejected_draft, "submit", status=422)["error"]
@@ -212,13 +215,15 @@ def test_converted_team_lead_source_bindings_keep_the_captured_bound(h, edit, al
         assert any(finding["code"] == "LEAD_GAP"
                    for finding in refusal["details"]["findings"])
     else:
-        h.shift(draft, people=_team_lead_people(h, rejected), status=422)
+        h.shift(draft, start="2026-10-05T08:00:00+02:00", end="2026-10-05T12:00:00+02:00",
+                people=_team_lead_people(h, rejected), status=422)
 
 
 @pytest.mark.parametrize("captured_min,captured_max,live_min,live_max,people", [
     (2, 3, 1, 1, 1),
     (1, 1, 2, 3, 1),
 ], ids=["captured-2-3-live-1", "captured-1-live-2-3"])
+@pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)
 def test_converted_team_lead_crossing_bounds_keep_count_conflict(h, captured_min, captured_max,
                                                                   live_min, live_max, people):
     _, active = _converted_team_leads(h, minimum=captured_min, maximum=captured_max)
@@ -233,13 +238,31 @@ def test_converted_team_lead_crossing_bounds_keep_count_conflict(h, captured_min
     })["record"]
     h.command("approver", "policy.activate", {"reason": "Independent catalogue review"},
               proposal["id"], proposal["revision"])
-    draft = h.shift(draft, people=_team_lead_people(h, people))["workspace"]
+    draft = h.shift(draft, start="2026-10-05T08:00:00+02:00", end="2026-10-05T12:00:00+02:00",
+                    people=_team_lead_people(h, people))["workspace"]
     findings = draft.get("validation", {}).get("findings", [])
     assert any(finding["code"] == "LEAD_COUNT_CONFLICT" for finding in findings)
     refusal = h.lifecycle(draft, "submit", status=422)["error"]
     assert refusal["code"] == "VALIDATION_FAILED"
     assert any(finding["code"] == "LEAD_COUNT_CONFLICT"
                for finding in refusal["details"]["findings"])
+
+
+@pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)
+def test_converted_team_lead_healthy_rule_has_zero_findings(h):
+    _, active = _converted_team_leads(h, minimum=1, maximum=2)
+    draft = fast_workspace(h, "Healthy converted team lead rule")
+    line = deepcopy(active["definition"]["rule"]["lines"][0])
+    proposal = h.command("coordinator", "rule.propose", {
+        "catalogue_id": "team_leads", "catalogue_version": 2, "lines": [line],
+        "expected_policy_id": active["id"], "expected_revision": active["revision"],
+        "reason": "Independent catalogue review",
+    })["record"]
+    h.command("approver", "policy.activate", {"reason": "Independent catalogue review"},
+              proposal["id"], proposal["revision"])
+    draft = h.shift(draft, start="2026-10-05T08:00:00+02:00", end="2026-10-05T12:00:00+02:00",
+                    people=_team_lead_people(h, 1))["workspace"]
+    assert draft.get("validation", {}).get("findings", []) == []
 
 
 @pytest.mark.parametrize("initial_max,updated_max", [(2, None), (None, 2)],

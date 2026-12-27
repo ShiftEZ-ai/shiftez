@@ -6371,7 +6371,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     ?liveCoverageFooterPill(publishedChecks):rulesNote&&noDraft&&!scope.hidePlanningBadges
     ?el('span',{class:'health-pill warn',role:'status','data-ctip':rulesNote},icon('alert'),el('span',{class:'label'},'Some rules not known')):'';
   // Last in the footer: where the room ends the count stays, and this goes behind "+1". An agenda has a staffing number
-  // only for an open place, and is not drawn again for an answer that brings none (liveShownAlready).
+  // only for an open place; in a covered week the note would come with the answer and change the footer for nothing.
   const staffingShown=!viewPanel.querySelector('.ag')||!!viewPanel.querySelector('.ag-open:not(.lg-mark)');
   const asPublished=!liveFooter&&noDraft&&!publishedChecks&&liveCheck?.coverage.length&&schedView!=='year'&&staffingShown
     ?el('span',{class:'health-pill','data-ctip':'Open and covered places as they were when the schedule was published'},icon('history'),el('span',{class:'label'},'At publication')):'';

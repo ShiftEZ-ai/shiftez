@@ -60,7 +60,8 @@ def test_staff_read_the_published_places_in_every_view(browser, live_server, h, 
 
 @pytest.mark.parametrize('places', [2, 3])
 def test_the_footer_of_a_staff_agenda_is_the_same_however_fast_the_staffing_is(browser, live_server, h, places):
-    """The staffing comes after the week is drawn, or is there before it (the way back from another week). `At publication`
+    """The staffing comes after the week is drawn, or is there before it (the way back from another week). Its answer adds
+    nothing to the footer of a covered week. `At publication`
     stands in the footer where the agenda shows an open place, and not in a week whose every duty is covered."""
     own, peer = h.seed['people'][:2]
     rota = h.shift(h.workspace('Synthetic duties', end='2026-10-18'), *at(5), people=[own, peer], typ=duty_for(h, 2))['workspace']
@@ -73,7 +74,7 @@ def test_the_footer_of_a_staff_agenda_is_the_same_however_fast_the_staffing_is(b
 
         def footer(day):
             expect(agenda.locator('.ag-open:not(.lg-mark)')).to_have_count(open_places[day])
-            reads_settled(page)
+            reads_settled(page, held)
             return foot.evaluate("n => [n.textContent, ...[...n.querySelectorAll('button')].map(b => b.ariaLabel)]")
         open_places = {'05': 0, '12': places - 2}
         for day, other in (('05', '12'), ('12', '05')):
@@ -83,10 +84,12 @@ def test_the_footer_of_a_staff_agenda_is_the_same_however_fast_the_staffing_is(b
             wait_held(page, held)
             expect(agenda.locator('.ag-list li')).to_have_count(1)
             reads_settled(page, held)  # the staffing comes last: any other answer after it would draw the page again
+            before = None if open_places[day] else footer(day)
             while held:
                 held.pop().continue_()
             page.unroute(staffing)
             late = footer(day)  # as it was drawn: opened again, the page would draw it with the staffing it has by then
+            assert before in (None, late), day  # an answer without an open place changes no button of the footer
             show(page, week(other))
             footer(other)
             show(page, week(day))

@@ -195,8 +195,10 @@ def test_an_absence_withdrawn_after_the_publication_gives_the_trainee_to_nobody(
     _, duty = publish(h, publication_id, back)
     assert pairs(duty['participants']) == {**alone, supervisor: None}
     # What the page calls "Unpaired" for the coordinator (test_client_team_view.py): a trainee who names nobody beside a supervisor.
-    assert {p['person_id']: p['participation'] for p in duty['participants']} == {
+    assert {p['person_id']: p['role_on_duty'] for p in duty['participants']} == {
         supervisor: 'supervisor', here: 'supervisor', trainee: 'trainee'}
+    # Nobody chose a role for who came back, so none is stored.
+    assert {p['person_id']: p['participation'] for p in duty['participants']}[supervisor] == 'staff'
 
 
 def test_a_trainee_hears_it_once_from_a_draft_of_the_published_rota_too(rota):  # noqa: F811

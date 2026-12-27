@@ -141,6 +141,15 @@ def _(h, method, path):
     return Send('operator', {'reason': REASON}, path={'organisation_id': made['id']})
 
 
+@route('POST /api/platform/organisations/{organisation_id}/payments')
+def _(h, method, path):
+    from .test_billing_invoices import payment, set_up
+    from .test_billing_plans import choose, save_plan
+    set_up(h)
+    choose(h, save_plan(h))
+    return Send('operator', payment(h, 57500), path={'organisation_id': h.seed['organisation_id']})
+
+
 @route('PUT /api/system/monitor-integration')
 def _(h, method, path):
     object.__setattr__(h.settings, DATA_KEY_ATTR, '17' * 32)

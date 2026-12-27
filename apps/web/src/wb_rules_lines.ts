@@ -59,7 +59,7 @@ export function ruleLines(desk:RulesDesk,r:RuleLines,table:()=>LinesView):OpenLi
       if(rest.length)out.push(el('h3',{class:'wr-also-head'},'Also applies'),list(rest));
     }else if(cells.length>=SHEET_FROM){
       out.push(staffingTable(r,cells));drawn.push(...cells.map(l=>l.id));
-      const cellSet=new Set(cells),rest=rows.filter(l=>!cellSet.has(l));
+      const inTable=new Set(cells),rest=rows.filter(l=>!inTable.has(l));
       if(rest.length)out.push(el('h3',{class:'wr-also-head'},'Also applies'),list(rest));
     }else{
       const places=new Map<string,RuleLine[]>();for(const l of rows){const k=placeKey(l);places.set(k,[...(places.get(k)||[]),l]);}

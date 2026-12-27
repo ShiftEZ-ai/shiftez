@@ -3,7 +3,7 @@
 import {canonical,extraOf,fromSaved,ownLayout,toSaved,type ScheduleView} from './wb_view.js';
 import {collapsed} from './planner_week.js';
 import type {ViewStore} from './wb_store.js';
-import {unhide} from './wb_tabs.js';
+import {flushViewSearch,unhide} from './wb_tabs.js';
 import type {TableViewDefinition} from './generated.js';
 
 type Definition=Partial<TableViewDefinition>;
@@ -71,7 +71,7 @@ export class PageView{
   /** Opens the view an address names, with what else the address asks for; what the page held for the address before is
    *  no change to either view. */
   async visit(id:string,address:()=>void,link:{reveal:boolean}|null){
-    this.#busy=true;try{await this.#store.reach(id);}finally{this.#busy=false;}
+    this.#busy=true;try{flushViewSearch(this.#store);await this.#store.reach(id);}finally{this.#busy=false;}
     this.settle(true,address,link);
   }
   /** A change the page has kept and drawn itself (a dragged width, a List column): the view has it at once. A locked view
@@ -87,7 +87,7 @@ export class PageView{
     const has=(v:ScheduleView)=>v.layout===next.layout,tab=has(this.view)?'':this.#store.find(has,true)||this.#store.find(has);
     if(tab){this.#busy=true;
       // What the link shows beside the layout (a comparison with another draft, only one's own duties) comes along.
-      try{this.#store.open(tab);const view=carry(this.view,{...before,layout:after.layout},after);
+      try{flushViewSearch(this.#store);this.#store.open(tab);const view=carry(this.view,{...before,layout:after.layout},after);
         this.#store.change(v=>{if(!has(v))ownLayout(v,this.#store.saved);v.layers=view.layers;if(link)v.filter=after.filter;},{showing:true});}finally{this.#busy=false;}
       this.#show(false);return;}
     // A group opened or closed by hand changes nothing the view decides: a locked one allows it.

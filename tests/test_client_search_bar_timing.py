@@ -45,3 +45,69 @@ process.exit(0);
         'schedule': {'input': 'code-17', 'search': 'code-17'},
         'rules': {'input': 'code-17', 'search': 'code-17'},
     }
+
+
+def test_search_letters_follow_the_tab_seen_when_its_read_replaces_the_toolbar(client_modules):
+    script = PICKER_DOM + f"""
+const MODS={json.dumps(str(client_modules))};
+const {{pathToFileURL}}=await import('node:url');
+const mod=file=>import(pathToFileURL(MODS+'/'+file).href);
+const {{viewTools}}=await mod('wb_tabs.js');
+const delayed=[];window.setTimeout=fn=>{{delayed.push(fn);return delayed.length;}};window.clearTimeout=()=>{{}};
+const page=document.createElement('main');document.body.append(page);
+const views={{week:{{search:'',searchOptions:null,status:[],hiddenGroups:[],weekdays:null,window:null,layers:{{mine:false}},group:'none',sort:[]}},
+  people:{{search:'',searchOptions:null,status:[],hiddenGroups:[],weekdays:null,window:null,layers:{{mine:false}},group:'rank',sort:[]}}}};
+let current='week';const listeners=new Set();
+const store={{page:'schedule',get view(){{return views[current];}},get meta(){{return {{id:current,name:current,locked:false,scope:'department',builtin:true,canEdit:true}};}},dirty:false,
+  on(fn){{listeners.add(fn);return ()=>listeners.delete(fn);}},
+  open(id){{current=id;for(const fn of [...listeners])fn('view');}},
+  change(edit){{edit(views[current]);for(const fn of [...listeners])fn('view');return true;}},
+  isDirty(){{return false;}},tabs:[],hiddenTabs:[],tabStyle:'both',canShare:false}};
+const host={{planner:true,search:{{label:'Search people',placeholder:'Search people'}},fields:()=>[],counts:()=>({{shown:0,of:0,noun:['person','people']}})}};
+let bar=viewTools(store,host);page.append(bar);const oldInput=bar.querySelector('input');oldInput.focus();
+oldInput.value='zq7';oldInput.dispatchEvent(new Event('input',{{bubbles:true}}));oldInput.dispatchEvent(new Event('blur'));
+store.open('people');
+bar.remove();bar=viewTools(store,host);page.append(bar);const newInput=bar.querySelector('input');
+delayed.splice(0).forEach(fn=>fn());
+console.log(JSON.stringify({{input:newInput.value,current,week:views.week.search,people:views.people.search}}));
+process.exit(0);
+"""
+    result = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {'input': '', 'current': 'people', 'week': 'zq7', 'people': ''}
+
+
+def test_search_letters_survive_a_held_page_draw_after_switching_tabs(client_modules):
+    script = PICKER_DOM + f"""
+const MODS={json.dumps(str(client_modules))};
+const {{pathToFileURL}}=await import('node:url');
+const mod=file=>import(pathToFileURL(MODS+'/'+file).href);
+const {{viewTools}}=await mod('wb_tabs.js');
+const {{PageView}}=await mod('wb_page.js');
+const V=await mod('wb_view.js'),full=x=>V.withDefaults(V.scheduleDefaults(),x);
+const delayed=[];window.setTimeout=fn=>{{delayed.push(fn);return delayed.length;}};window.clearTimeout=()=>{{}};
+const page=document.createElement('main');document.body.append(page);
+const views={{week:full({{layout:'grid',search:'',searchOptions:null,status:[],hiddenGroups:[],weekdays:null,window:null,layers:{{mine:false}},group:'none',sort:[]}}),
+  people:full({{layout:'grid',search:'',searchOptions:null,status:[],hiddenGroups:[],weekdays:null,window:null,layers:{{mine:false}},group:'rank',sort:[]}})}};
+let current='week';const listeners=new Set();
+const store={{page:'schedule',get view(){{return views[current];}},get meta(){{return {{id:current,name:current,locked:false,scope:'department',builtin:true,canEdit:true}};}},dirty:false,
+  on(fn){{listeners.add(fn);return ()=>listeners.delete(fn);}},
+  open(id){{current=id;for(const fn of [...listeners])fn('view');}},
+  change(edit){{edit(views[current]);for(const fn of [...listeners])fn('view');return true;}},
+  isDirty(){{return false;}},tabs:[],hiddenTabs:[],tabStyle:'both',canShare:false}};
+const host={{planner:true,search:{{label:'Search people',placeholder:'Search people'}},fields:()=>[],counts:()=>({{shown:0,of:0,noun:['person','people']}})}};
+let held=true,bar=viewTools(store,host);page.append(bar);let state=structuredClone(views.week);
+const pageView=new PageView(store,{{read:()=>structuredClone(state),show:next=>{{state=structuredClone(next);}},opened:()=>{{}}}},()=>{{if(!held){{bar.remove();bar=viewTools(store,host);page.append(bar);}}}});
+pageView.settle(true);store.open('people');
+const oldInput=bar.querySelector('input');oldInput.focus();oldInput.value='zq7';oldInput.dispatchEvent(new Event('input',{{bubbles:true}}));
+await new Promise(resolve=>setTimeout(resolve,0));
+held=false;pageView.settle();delayed.splice(0).forEach(fn=>fn());
+// A later page read must not overwrite the query that the debounce already took.
+views.people.search='';for(const fn of [...listeners])fn('view');
+bar.remove();bar=viewTools(store,host);page.append(bar);
+console.log(JSON.stringify({{input:bar.querySelector('input').value,current,week:views.week.search,people:views.people.search}}));
+process.exit(0);
+"""
+    result = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {'input': 'zq7', 'current': 'people', 'week': '', 'people': 'zq7'}

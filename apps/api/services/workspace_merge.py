@@ -136,7 +136,7 @@ def prepare(db, actor, source, target):
     settled = []
     bundles = plan(source.id, fork.base_content, fork.fork_content, source_content, content,
                    fork.session_map, assignment_allowed=allowed, adjustment_allowed=adjustment_allowed, settled=settled,
-                   coordinator=is_coordinator)
+                   coordinator=is_coordinator, organisation=data['organisation'])
     for bundle in bundles:
         adjustment = bundle.get('yours') or bundle.get('before') or {}
         person = data['people'].get(bundle.get('person_id') or adjustment.get('person_id'), {})

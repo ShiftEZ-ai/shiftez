@@ -1536,7 +1536,9 @@ and a desktop window narrowed below it gets the same rule at once.
 - Every change goes into one hidden change list per publication: the top bar shows "N changes · not sent" (amber
   while waiting); it opens "Changes to <month>", a docked list with one row per change (kind chip, what, when and
   where, state badge, its one fix such as "Find someone", Undo). "Send N changes for approval" stays disabled while a
-  Must fix remains, the footer saying why; an urgent change may go alone. On the grid the person leaving is struck
+  Must fix remains, the footer saying why; an urgent change may go alone. Undo is final: a reopened draft that still
+  holds the change cannot be sent, approved or published, nor can a later list that it came back into; the message names
+  the one way that works in that state. On the grid the person leaving is struck
   through and the person joining has a dashed ring until it is published.
 - When another change of the rota is published first, a waiting change goes on as what it changes (who goes, who comes),
   on the session as it is now: its row says "Session changed since", for the planner and for the approver. One that was sent is sent again, said once above the

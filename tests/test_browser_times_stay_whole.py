@@ -60,7 +60,7 @@ def test_month_shows_the_whole_times_of_ones_own_duties(browser, live_server, h)
         show_new(page, 'schedule/month/2026-10-04?look=new')
         mine = page.locator('.wl-month .wl-line.wl-you')
         expect(mine.first).to_be_visible()
-        for width in WIDTHS:
+        for width in (*WIDTHS, 1024):
             page.set_viewport_size({'width': width, 'height': 900})
             found = drawn(page, '.wl-month .wl-line.wl-you', TIME)
             assert sorted(t for t, _ in found) == ['08:00–12:00', '08:00–12:00', '13:00–17:00'], (width, found)

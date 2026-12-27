@@ -90,8 +90,8 @@ def test_search_typed_while_a_tab_read_is_held_stays_and_filters(browser, live_s
         box = page.get_by_role('searchbox', name='Search people')
         expect(box).to_be_visible()
         box.fill('zq7')
-        page.wait_for_function("!document.querySelector('.wb-tools[data-before-redraw]')", timeout=15000)
-        page.wait_for_function('window.__held === 1', timeout=15000)  # typed before the answer came
+        page.wait_for_function("() => !document.querySelector('.wb-tools[data-before-redraw]')", timeout=15000)
+        page.wait_for_function('() => window.__held === 1', timeout=15000)  # typed before the answer came
         expect(box).to_have_value('zq7')
         expect(page.locator('.wb-strip')).to_contain_text('Search: zq7')
         rows = page.locator('#schedule-view .people-grid [data-row-person]')

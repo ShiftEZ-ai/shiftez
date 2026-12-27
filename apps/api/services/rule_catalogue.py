@@ -4,6 +4,7 @@ from packages.domain.conditions import effective_severity, is_universal_scope, s
 import json
 import copy
 import hashlib
+from bisect import bisect_left
 from collections import OrderedDict
 from contextlib import contextmanager, nullcontext
 from datetime import date, timedelta
@@ -939,6 +940,20 @@ def _people_from_now_on(db, actor, first, near):
     return *people_period(db, actor, first, far), False
 
 
+def _meeting(rows):
+    """meets(n, start, end): whether any of `rows` [(first, last, line)] but line n itself has dates that meet these."""
+    rows = sorted(rows)
+    firsts, latest, best = [first for first, _, _ in rows], [], []
+    for _, last, k in rows:  # the two that end last of those begun so far: one of them is not line n
+        best = sorted([*best, (last, k)], reverse=True)[:2]
+        latest.append(best)
+
+    def meets(n, start, end):
+        begun = bisect_left(firsts, end)
+        return begun > 0 and any(k != n and last > start for last, k in latest[begun - 1])
+    return meets
+
+
 def _maybe_covered(row, near, winners, today):
     """The lines that `without_effect` could say are covered: all but those the check's own answers rule out, so that the usual rule, a
     line for everyone and one for each person with a number of their own, needs no second read of the people. Ruled out are a line that
@@ -960,17 +975,15 @@ def _maybe_covered(row, near, winners, today):
         last = max(last, local_midnight(date.fromisoformat(max(ends)), near['data']['organisation']['timezone']))
     if str(near['first']) != min([str(today), *starts]) or near['b'] > last:
         return left
-    named = {}
+    anybody, by_person = [], {}
+    for k, line in enumerate(lines):
+        named = named_people({'conditions': line.get('who')})
+        for rows in [anybody] if named is None else [by_person.setdefault(person, []) for person in named]:
+            rows.append((*spans[k], k))
+    anybody, by_person = _meeting(anybody), {person: _meeting(rows) for person, rows in by_person.items()}
 
     def possible(n):
-        reached, (start, end) = set(near['would'].get(lines[n]['id'], ())), spans[n]
-        for k in [k for k, (first, last) in enumerate(spans) if first < end and start < last and k != n]:
-            if k not in named:
-                named[k] = named_people({'conditions': lines[k].get('who')})
-            if named[k] is None:
-                return True
-            reached -= named[k]
-        return not reached
+        return anybody(n, *spans[n]) or all(person in by_person and by_person[person](n, *spans[n]) for person in near['would'].get(lines[n]['id'], ()))
     return [n for n in left if possible(n)]
 
 

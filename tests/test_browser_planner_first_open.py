@@ -111,7 +111,7 @@ def test_the_new_schedule_home_to_draft_week_does_not_drop_kept_list_reads(brows
     try:
         # Home is read at the moment the page's date stands still at. A list kept for over WEB_KEPT_READS.fresh_ms is
         # asked for again beside the week, as it should be, and a slow machine takes longer than that to get here.
-        page.clock.set_fixed_time(page.evaluate('Date.now()'))
+        page.clock.set_fixed_time(page.evaluate("new Date().toISOString()"))
         page.reload()
         reads_settled(page)
         page.on('request', lambda request: asked.append(request.url) if list_url(request.url)

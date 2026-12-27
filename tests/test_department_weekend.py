@@ -12,7 +12,7 @@ from apps.api.db import transaction
 from packages.contracts import schemas as s
 from packages.domain.weekends import weekend_shape
 from tests.test_bulk_wish_dev_merge import apply_checked, preview
-from tests.test_client_toast_save import FAKE_DOM
+from tests.test_client_shared_form_controls import HARNESS
 from tests.test_fairness_archived_reports import PERIOD, session
 from tests.test_staff_wishes import department_settings, wish
 
@@ -21,13 +21,14 @@ DEFAULT = {'weekend_start': s.WEEKEND_START_DEFAULT, 'weekend_days': s.WEEKEND_D
 
 
 def run_node(client_modules, body, payload=None):
-    script = (FAKE_DOM + f"const d=await import({json.dumps((client_modules / 'dom.js').as_uri())});"
+    script = (HARNESS + f"const d=await import({json.dumps((client_modules / 'dom.js').as_uri())});"
               f"const rc=await import({json.dumps((client_modules / 'rule_catalogue.js').as_uri())});"
-              f"const p=JSON.parse(process.argv[1]);console.log(JSON.stringify({body}));")
+              f"const g=await import({json.dumps((client_modules / 'generated_tables.js').as_uri())});"
+              f"const p=JSON.parse(process.argv[1]);console.log(JSON.stringify({body}));process.exit(0);")
     out = subprocess.run(['node', '--input-type=module', '-e', script, json.dumps(payload)],
                          capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
-    return json.loads(out.stdout)
+    return json.loads(out.stdout.strip().splitlines()[-1])
 
 
 @pytest.mark.parametrize(('days', 'minimum', 'expected'), [
@@ -55,6 +56,55 @@ def test_a_new_catalogue_rule_starts_from_the_department_weekend_and_a_saved_one
                    [entry, saved, waiting, other])
     assert got[0] == [{}, {}, {}, other['default_settings']]
     assert got[1] == [{'max_consecutive_weekends': {'weekend_start': 5, 'weekend_days': 2}}, {}, {}, other['default_settings']]
+
+
+COUNTS = r"""(()=>{d.setWeekend(p.days);const entry=g.RULE_CATALOGUE_V2.find(e=>e.id==='workload_limit');
+  return p.lines.map(({line,rule,then})=>{const read=[],root=rc.countFields(entry,line,true,read,undefined,null,undefined,rule||{}),
+    measure=root.querySelectorAll('select')[0],seen=[];
+    for(const m of then){measure.value=m;for(const r of read)r();seen.push(line.settings||{});}return seen;});})()"""
+
+
+def test_a_workload_line_that_starts_counting_weekends_takes_the_departments(client_modules):
+    line = {'id': 'l1', 'numbers': {'max': {'value': 2}}, 'measure': 'duties', 'period': {'kind': 'calendar_month'}}
+    counting = {**line, 'measure': 'weekends'}
+    named = {'block_quota': {'weekend_start': 6, 'weekend_days': 1}}
+    lines = [{'line': line, 'then': ['duties', 'weekends', 'weekends', 'duties']},
+             {'line': {**line, 'settings': {'block_quota': {'overtime': 'exclude'}}}, 'then': ['weekends', 'duties']},
+             {'line': {**line, 'settings': named}, 'then': ['weekends', 'duties']},
+             {'line': line, 'rule': named, 'then': ['weekends']},
+             {'line': counting, 'then': ['weekends', 'duties', 'weekends']}]
+    own, kept = {'weekend_start': 5, 'weekend_days': 2}, {'overtime': 'exclude'}
+    assert run_node(client_modules, COUNTS, {'days': [5, 6], 'lines': lines}) == [
+        [{}, {'block_quota': own}, {'block_quota': own}, {}],
+        [{'block_quota': {**kept, **own}}, {'block_quota': kept}],
+        [named, named], [{}], [{}, {}, {}]]
+    assert run_node(client_modules, COUNTS, {'days': [4, 5], 'lines': lines[:1]}) == [[{}, {}, {}, {}]]  # the contract's own
+
+
+SETTINGS = r"""(await (async()=>{d.setWeekend([5,6]);
+  globalThis.fetch=async()=>Response.json({definition_schema:p.schema});
+  const entry=g.RULE_CATALOGUE_V2.find(e=>e.id==='fair_share'),out=[];
+  const ctx={permits:()=>true,me:{organisation:{week_start:0}},catalogues:{people:[],services:[],assignment_types:[],categories:[],locations:[],tags:[],capabilities:[]}};
+  for(const {current,line,rule,metric} of p.opened){
+    const anchor=d.button('Settings',()=>{});document.body.append(anchor);let kept=null;
+    await rc.settingsPopover(ctx,entry,anchor,current,true,v=>{kept=v;},0,undefined,undefined,!!line,rule||{});
+    const pop=document.body.querySelectorAll('.rc-settings').at(-1),select=pop.querySelectorAll('select').find(x=>x.querySelectorAll('option').some(o=>o.value==='pair_exposure'));
+    if(metric){if(line)select.closest('.rc-line-setting').querySelectorAll('[role=radio]').at(-1).click();
+      select.value=metric;select.dispatchEvent(new Event('change',{bubbles:true}));await new Promise(r=>setTimeout(r,20));}
+    pop.querySelectorAll('button').find(x=>x.textContent==='Keep').click();await new Promise(r=>setTimeout(r,20));
+    const {weekend_start,weekend_days}=kept.balance_goal||{};out.push([weekend_start??null,weekend_days??null]);}
+  return out;})())"""
+
+
+def test_a_fair_share_that_starts_counting_weekends_takes_the_departments(client_modules):
+    duties, weekends = {'balance_goal': {'metric': 'duties'}}, {'balance_goal': {'metric': 'weekends'}}
+    named = {'balance_goal': {'metric': 'duties', 'weekend_start': 6, 'weekend_days': 1}}
+    opened = [{'current': duties, 'metric': 'weekends'}, {'current': duties}, {'current': named, 'metric': 'weekends'},
+              {'current': weekends}, {'current': {}, 'line': True, 'rule': duties, 'metric': 'weekends'},
+              {'current': {}, 'line': True, 'rule': weekends}, {'current': {}, 'line': True, 'rule': named, 'metric': 'weekends'}]
+    got = run_node(client_modules, SETTINGS, {'schema': s.PolicyDefinition.model_json_schema(), 'opened': opened})
+    # A rule saved without a weekend keeps the contract's, which is what it already means.
+    assert got == [[5, 2], [None, None], [6, 1], [s.WEEKEND_START_DEFAULT, None], [5, 2], [None, None], [None, None]]
 
 
 @pytest.mark.parametrize(('given', 'expected'), [({}, (5, 2)), ({'weekend_start': 6, 'weekend_days': 3}, (6, 3))])

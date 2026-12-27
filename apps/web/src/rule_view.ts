@@ -216,8 +216,8 @@ function scopeWords(scope:Row|undefined,name:Name,short=false):{who:(n:unknown)=
   if(!tree)return {who:person,where:''};
   const of=(f:string)=>names(name,f,parts?.get(f)||[]);
   if(!parts){
-    const full=conditionsText(tree,(f,v)=>valueName(name,f,v));
-    return {who:person,where:full?`(${full})`:''};
+    const full=(short?conditionsSummary:conditionsText)(tree,(f,v)=>valueName(name,f,v));
+    return {who:n=>person(n)+(full?` (${full})`:''),where:''};
   }
   // Conditions too complex for one place phrase are told whole; else only those about people.
   const about=tree.conditions.filter(c=>'conditions' in c||PERSON(c.field));
@@ -356,7 +356,13 @@ export function whoWhen(scope:Row,rule:Row,name:Name,listedOnly=false):HTMLEleme
   const days=daysWords(scope?.weekdays),hours=(scope?.start_time||'00:00')!=='00:00'||(scope?.end_time||'24:00')!=='24:00'?`${scope.start_time||'00:00'}–${scope.end_time||'24:00'}`:'all day';
   const counts=['minimum_cover','maximum_participants'].includes(rule.kind);
   if(!parts){
-    p.append('Applies where these conditions hold: ',el('b',{},conditionsText(scopeAsConditions(scope),(f,v)=>valueName(name,f,v))),`, on ${days}, ${hours}.`);
+    const text=conditionsText(scopeAsConditions(scope),(f,v)=>valueName(name,f,v));
+    if(!text){
+      if(listedOnly){p.append('Applies only to the people and programmes listed below.');return p;}
+      p.append('All sessions, on ',el('b',{},days),`, ${hours}.`);
+      return p;
+    }
+    p.append('Applies where these conditions hold: ',el('b',{},text),`, on ${days}, ${hours}.`);
     return p;
   }
   const of=(f:string)=>names(name,f,parts.get(f)||[]);

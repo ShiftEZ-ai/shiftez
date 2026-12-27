@@ -6,10 +6,10 @@ import math
 
 import pytest
 
-from packages.contracts.schemas import QuotaProration
+from packages.contracts.schemas import DateSetInput, QuotaProration
 from packages.domain.quotas import planned_amount, window_proration
 from packages.domain.validation import evaluate
-from .test_exact_workload_proration import duty
+from .test_exact_workload_proration import csv_records, duty
 from .test_finding_causes import cause_data, cause_snapshot, uid
 from .test_quota_working_day_proration import add_quota, checked_row, working_data
 
@@ -57,6 +57,48 @@ def test_leave_on_another_weekday_keeps_the_whole_monday_amount(working_data):
     add_quota(data, pid, amount=6, scope={'weekdays': [0]})
     _, row = checked_row(data)
     assert row['amount'] == 6 and not row.get('proration')
+
+
+def date_scope(data, kind, day):
+    """A rule for one date, named directly or through a date set."""
+    if kind == 'date':
+        line = {'field': 'date', 'op': 'is', 'value': day}
+    else:
+        ident = uid('counted-dates')
+        data['date_sets'][ident] = {'id': ident, **DateSetInput(name='Synthetic counted dates', entries=[
+            {'id': uid('counted-date'), 'name': 'Synthetic date', 'first_day': day, 'last_day': day}]).model_dump(mode='json')}
+        line = {'field': 'date_set_ids', 'op': 'any', 'values': [ident]}
+    return {'conditions': {'match': 'all', 'conditions': [line]}}
+
+
+@pytest.mark.parametrize('comparison,settings', [('minimum', {}), ('target', {}),
+                                                 ('minimum', {'proration_bounds': 'minimum'})],
+                         ids=['minimum', 'target', 'explicit'])
+@pytest.mark.parametrize('kind', ['date', 'date_set'])
+@pytest.mark.parametrize('day,amount', [('2026-10-20', 0), ('2026-09-28', 6)], ids=['outside', 'inside'])
+def test_a_full_week_without_a_matching_date_asks_for_nothing(working_data, comparison, settings, kind, day, amount):
+    data, pid = working_data
+    quota = add_quota(data, pid, amount=6, comparison=comparison, scope=date_scope(data, kind, day), **settings)
+    quota['_quota_full_window'] = WEEK
+    effective, proration = window_proration(data, quota, pid, 6, {}, [10_000])
+    assert effective == amount
+    if not amount:
+        assert (proration['working_days'], proration['full_working_days'], proration['amount']) == (0, 0, 0)
+        QuotaProration.model_validate(proration)
+    checked = evaluate(data)
+    assert checked['quota_report']['complete'], checked['findings']
+    short = [f for f in checked['findings'] if f['code'].startswith('QUOTA_BELOW')]
+    # The inside date is a Monday without any session: missing sessions never lower a full week.
+    assert [f['detail']['amount'] for f in short] == ([6] if amount else [])
+
+
+def test_a_full_week_away_on_the_only_monday_asks_for_nothing(working_data):
+    data, pid = working_data
+    data['availability'] = [{'id': uid('monday-leave'), 'person_id': pid, 'kind': 'approved_leave',
+                             'start': '2026-09-28T00:00:00+02:00', 'end': '2026-09-29T00:00:00+02:00'}]
+    add_quota(data, pid, amount=6, scope={'weekdays': [0]})
+    _, row = checked_row(data)
+    assert (row['amount'], row['status'], row['proration']['working_days']) == (0, 'met', 0)
 
 
 @pytest.mark.parametrize('first,last,amount', [('2026-09-27', '2026-10-02', 0), ('2026-10-02', '2026-10-04', 3),
@@ -135,8 +177,10 @@ def test_only_a_known_neighbour_carries_a_share(working_data):
     # No earlier rota is known, so nothing says who holds the first day's share.
     assert row['amount'] == 4 and 'earlier_days' not in row['proration']
     data['quota_context']['planned_publication_intervals'] = [('2026-09-27', '2026-09-28')]
-    _, row = checked_row(data)
+    checked, row = checked_row(data)
     assert row['amount'] == 3
+    [record] = csv_records(checked)
+    assert (record['amount'], record['proration_earlier_days'], record['proration_earlier_amount']) == ('3', '1', '2')
     assert row['display'] == '0 of 3 (prorated: 3 of 4 days on selected weekdays, after 1 earlier with 2)'
 
 
@@ -177,3 +221,23 @@ def test_planned_amount_rounds_the_running_total():
     assert planned_amount(5, 1, 4, math.ceil) == (Fraction(5, 4), 2, 0)
     assert planned_amount(5, 3, 4, math.ceil, earlier=1) == (Fraction(15, 4), 3, 2)
     assert planned_amount(2.5, 3, 4, math.ceil, earlier=1)[1:] == (1.5, 1)
+
+
+@pytest.mark.parametrize('arguments,parts', [
+    ((5, 3, 0), {'expected': (0, 0, 0)}),
+    ((5, 3, -2), {'expected': (0, 0, 0)}),
+    ((5, 3, 4), {'horizon': (2, 0), 'expected': (0, 0, 0)}),
+    ((5, -3, 4), {'expected': (0, 0, 0)}),
+    ((-5, 3, 4), {'expected': (0, 0, 0)}),
+    ((5, 3, 4), {'earlier': -1, 'expected': (Fraction(15, 4), 4, 0)}),
+    ((5, 9, 4), {'expected': (5, 5, 0)}),
+    ((5, 3, 4), {'earlier': 3, 'expected': (Fraction(5, 4), 1, 4)}),
+    ((5, 3, 4), {'earlier': 9, 'expected': (0, 0, 5)}),
+    ((5, 4, 4), {'horizon': (9, 7), 'expected': (5, 5, 0)}),
+    ((5, 4, 4), {'horizon': (-1, 7), 'expected': (0, 0, 0)}),
+])
+def test_planned_amount_stays_between_nothing_and_the_configured_amount(arguments, parts):
+    expected = parts['expected']
+    result = planned_amount(*arguments, math.ceil, **{k: v for k, v in parts.items() if k != 'expected'})
+    assert result == expected
+    assert result[1] + result[2] <= max(arguments[0], 0)

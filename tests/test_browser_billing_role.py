@@ -1,5 +1,6 @@
 """An account for plans and billing alone in the real app: it stays on its page when a read fails, asks for nothing it may not
 read, and is signed out only when its session or role really ended. Beside another role nothing changes."""
+import json
 import re
 from urllib.parse import urlsplit
 
@@ -12,7 +13,8 @@ from apps.api.db import transaction
 from packages.contracts import schemas as s
 from .governance_support import identity
 from .test_api_route_signed_out_sweep import PUBLIC_ROUTES
-from .test_browser import browser, expect_loaded, live_server, reads_settled, sign_in  # noqa: F401
+from .test_browser import browser, expect_loaded, live_server, navigate, reads_settled, sign_in  # noqa: F401
+from .test_browser_access_pages import RELOADED, Reader
 
 pytestmark = pytest.mark.browser
 ALLOWED = {path for method, path in {*s.BILLING_ROUTE_ALLOWLIST, *PUBLIC_ROUTES} if method == 'GET'}
@@ -57,7 +59,7 @@ def test_a_billing_only_account_reads_only_what_it_may_and_sees_only_its_page(br
         expect_loaded(page, 'configuration/plan-and-billing')
         reads_settled(page)
         reads = {path for method, path in seen if method == 'GET' and path.startswith('/api/')}
-        assert {'/api/me', '/api/billing'} <= reads <= ALLOWED, reads - ALLOWED
+        assert {'/api/me', '/api/billing', '/api/billing/account'} <= reads <= ALLOWED, reads - ALLOWED
         assert not refused, refused
         expect(page.locator('#department-nav [data-route]')).to_have_count(1)
         expect(page.locator('#department-nav [data-route=configuration]')).to_have_count(1)
@@ -156,3 +158,48 @@ def test_a_withdrawn_billing_only_account_is_signed_out_by_the_next_check(browse
         assert '/api/pulse' not in {path for _, path in seen}
     finally:
         context.close()
+
+
+def remembered(page):
+    """The start-up reads this browser keeps, as (roles, paths)."""
+    kept = page.evaluate("JSON.parse(localStorage.getItem('rota.first-reads') || 'null')")
+    return kept and (json.loads(kept['account'])[2], {urlsplit(read).path for reads in kept['reads'].values() for read in reads})
+
+
+@pytest.mark.parametrize('address', ['home', 'configuration/billing', 'schedule'])
+def test_plan_and_billing_opens_alone_once_it_is_the_only_page_left(browser, live_server, h, address):
+    """A window, a panel and what the browser remembers belong to the access before: none of them outlives it."""
+    reader = Reader(browser, live_server, h, 'staff', 'billing')
+    page = reader.page
+    try:
+        navigate(page, address)
+        reads_settled(page)
+        if address == 'home':
+            page.locator('.app-footer').get_by_role('button', name='Send feedback', exact=True).click()
+            expect(page.get_by_role('dialog', name='Send feedback')).to_be_visible()
+        elif address == 'schedule':
+            page.reload()
+            expect_loaded(page, 'schedule')
+            reads_settled(page)
+            roles, paths = remembered(page)
+            assert set(roles) == {'staff', 'billing'} and paths - ALLOWED
+        else:
+            account_menu(page).get_by_role('menuitem', name=re.compile('^Notifications')).click()
+            expect(page.locator('.dock-panel.np-panel')).to_be_visible()
+        reader.lose('staff')
+        expect(page.locator('.topbar .bell')).to_have_count(0, timeout=RELOADED)
+        expect_loaded(page, 'configuration/billing')
+        assert urlsplit(page.url).fragment == 'configuration/billing'
+        expect(page.locator('.config-pane')).to_have_attribute('data-kind', 'billing')
+        expect(page.locator('dialog[open], .dock-panel')).to_have_count(0)
+        expect(page.get_by_role('heading', name='Restricted page', exact=True)).to_have_count(0)
+        reads_settled(page)
+        roles, paths = remembered(page) or (['billing'], set())
+        assert roles == ['billing'] and paths <= ALLOWED, (roles, paths - ALLOWED)
+        seen = asked(page)
+        page.reload()
+        expect_loaded(page, 'configuration/billing')
+        reads_settled(page)
+        assert '/api/pulse' not in {path for _, path in seen}
+    finally:
+        reader.context.close()

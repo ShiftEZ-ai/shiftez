@@ -24,6 +24,7 @@ def access_rule(client_modules):
     return (f"const {{CAPABILITY,hasAccess,PUBLICATION_READERS}}=await import('{url}/dom.js'),{{PAGE_TABS,withoutPrototype}}=await import('{url}/routes.js'),"
             f"{{TERMS}}=await import('{url}/terms.js'),{{holdsChanges}}=await import('{url}/published_changes.js');"
             + cut(source, r'\n(const SECTION_PERMISSION = .*?;)\n') + '\n' + cut(source, r'\n(const paths = .*?\n\}\);)\n') + '\n'
+            + cut(source, r'\n(const billingAccount = [^\n]*;)\n') + '\n' + cut(source, r'\n(const homeTarget = [^\n]*;)\n') + '\n'
             + cut(source, r'\n(const PANEL_HOLDS = .*?;)\n') + '\n' + cut(source, r"\n(const NO_ROTA_ACCESS = .*?;)\n") + '\n'
             + cut(source, r'\n(function followAccess\(now\) \{.*?\n\})\n') + '\n')
 
@@ -39,6 +40,7 @@ def test_every_page_says_what_lets_a_reader_see_other_people(client_modules):
 
 AGAIN, CLOSE, DRAW, STAY = 'again', 'close', 'draw', 'stay'  # DRAW: drawn for the roles left, what is open stays
 C, A, L, U, D, K, S = 'coordinator', 'approver', 'programme_lead', 'auditor', 'admin', 'credentialer', 'staff'
+B, O, PLAN = 'billing', 'operator', 'configuration/billing'
 CASES = [
     # The published rota stays for every role that reads the team's; a draft needs its own.
     ('schedule/week', [S, C], [S], AGAIN), ('schedule/week', [C], [U], CLOSE), ('schedule/week', [C], [D], CLOSE),
@@ -56,6 +58,12 @@ CASES = [
     ('access/people', [D, U], [U], AGAIN), ('access/routes', [C], [U], CLOSE), ('access/routes', [S, C], [S], AGAIN),
     ('system/audit', [S, U], [S], AGAIN), ('system/bulk', [S, C], [S], AGAIN), ('system/imports', [C, U], [U], AGAIN), ('system/audit', [C, U], [U], CLOSE),
     ('inbox', [S, C], [S], CLOSE), ('feedback', [S, C], [S], CLOSE), ('releases', [S, D], [S], CLOSE), ('people', [S], [S, C], STAY), ('people', [C], [C], STAY),
+    # Whoever is left with plans and billing alone goes to that page from any other; on it, what is open closes.
+    *((page, [S, B], [B], AGAIN) for page in ('home', 'schedule/week', 'schedule/draft', 'requests', 'people', 'inbox', 'feedback', 'releases')),
+    ('home', [S], [B], AGAIN), ('configuration/branding', [O, B], [B], AGAIN), (PLAN, [D, B], [B], AGAIN), (PLAN, [S, B], [B], CLOSE),
+    # An account that already was: nothing moves, whichever address it opens. Beside another role the page's own rule decides.
+    ('people', [B], [B], STAY), ('schedule/week', [B], [B], STAY), (PLAN, [B], [B], STAY), (PLAN, [B], [S, B], STAY), ('home', [S], [S, C], STAY),
+    ('home', [S, B], [S], DRAW), (PLAN, [S, B], [S], AGAIN), ('home', [S, C, B], [S, B], AGAIN), ('home', [S, C, B], [C, B], DRAW), (PLAN, [S, C, B], [C, B], DRAW),
 ]
 
 
@@ -76,7 +84,8 @@ console.log(JSON.stringify(out));process.exit(0);""")
     assert [(*c[:3], r) for c, r in zip(CASES, got)] == CASES
     assert got[len(CASES):] == [[True, 'another'], [True, 'another'], False, [
         # Who cannot plan leaves the address of a draft or its Fix list for the published schedule; an auditor stays on it.
-        'schedule draft staff coordinator published 2026-10-06', 'schedule issues staff coordinator published 2026-10-06']]
+        'schedule draft staff coordinator published 2026-10-06', 'schedule issues staff coordinator published 2026-10-06',
+        *(f'{" ".join([*page.split("/"), *had])} #configuration/billing' for page, had, has, did in CASES if has == [B] != had and did == AGAIN)]]
 
 
 @pytest.mark.parametrize('end', ['clearSessionState()', 'endRotaVisit()'])

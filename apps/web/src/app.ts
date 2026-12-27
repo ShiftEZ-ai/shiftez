@@ -14620,17 +14620,21 @@ function followAccess(now:Row|Me):boolean{
   if(!Array.isArray(now.roles))return false;
   const had=me.roles,has=now.roles as string[],lost=(groups:readonly (readonly string[])[])=>
     groups.some(g=>g.some(k=>hasAccess(had,k))&&!g.some(k=>hasAccess(has,k)));
-  const page=paths[view]||paths.home,tab=PAGE_TABS[view]?.find(t=>t.key===routeParts[0]);
-  if(lost([...page.holds(),page.roles,tab?.roles||[]])){
+  const page=paths[view]||paths.home,tab=PAGE_TABS[view]?.find(t=>t.key===routeParts[0]),fewer=!had.every(r=>has.includes(r));
+  // An account left with plans and billing alone has one page: any other one goes, whatever that page itself needs.
+  const left={...me,roles:has},planOnly=fewer&&billingAccount(left);
+  if(planOnly&&view!=='configuration'||lost([...page.holds(),page.roles,tab?.roles||[]])){
+    if(planOnly)writeAddress('#'+homeTarget(left));
     // The address of a draft or its Fix list is refused to who cannot plan: they get the published schedule of its days.
-    if(view==='schedule'&&!hasAccess(has,'planning.read')&&((routeQuery.get('edit')||'none')!=='none'||schedSubPage()))writeAddress(publishedHash(planDay||departmentToday()));
+    else if(view==='schedule'&&!hasAccess(has,'planning.read')&&((routeQuery.get('edit')||'none')!=='none'||schedSubPage()))writeAddress(publishedHash(planDay||departmentToday()));
     startAgain(view==='schedule'&&lost([['schedule.read_team']])?NO_ROTA_ACCESS:ACCESS_CHANGED);
     return true;
   }
-  if(had.every(r=>has.includes(r)))return false;  // a new role waits for whoever is typing or has a window open (onPulse)
-  if(has.length===1&&has[0]==='billing'){stream?.close();stream=null;streamJobs=new Set();}
+  if(!fewer)return false;  // a new role waits for whoever is typing or has a window open (onPulse)
+  if(planOnly){stream?.close();stream=null;streamJobs=new Set();}
   // Home's groups are its cards (one set per role): losing one of two roles that read the same closes no window.
-  drawForRoles(has,lost([['planning.draft'],...Object.values(paths).flatMap(p=>p===paths.home?[]:[...p.holds()])])?key=>!!PANEL_HOLDS[key]&&hasAccess(has,PANEL_HOLDS[key]):undefined);
+  // An account left with plans and billing alone keeps none: what is open may be anyone's page.
+  drawForRoles(has,planOnly||lost([['planning.draft'],...Object.values(paths).flatMap(p=>p===paths.home?[]:[...p.holds()])])?key=>!!PANEL_HOLDS[key]&&hasAccess(has,PANEL_HOLDS[key]):undefined);
   return true;
 }
 /** The page stays but a role is gone: it is drawn again at once, whatever is under way (a save, a press, an open menu,
@@ -14716,6 +14720,7 @@ function startAgain(said:string){
     ...(last&&(totalOf(last.ends)>last.told||Date.now()-last.at<2000)?last.ends.flatMap((n,i)=>Array<string>(n).fill(FROM_BEST[i])):[])];  // a start just before this one
   dropHoverCard();closePopover();closeDialogs();closeDock();clearOfflineDuties();
   forgetSession();clearSessionState();manualAccessRead();
+  try{globalThis.localStorage?.removeItem('rota.first-reads');}catch{/* storage is optional */}  // asked for with the access before
   root.replaceChildren(el('main',{id:'main',class:'page',tabindex:-1},note(said,'warning')));
   const started=boot().then(()=>{if(me?.identity_id!==who)return;  // for the same account
     if(said===NO_ROTA_ACCESS&&me.person_id&&allowed('schedule'))said+=' Your own schedule is still here.';

@@ -72,7 +72,8 @@ def test_frozen_future_clock_refreshes_expired_pooled_sessions(pool, monkeypatch
     future = datetime(2026, 10, 15, tzinfo=timezone.utc)
     h = pool.prepare_test()
     freeze_clock(monkeypatch, future)
-    assert h.get('admin', '/api/me')['identity']['username'] == 'admin'
+    me = h.get('admin', '/api/me')
+    assert me['identity_id'] == h.seed['identities']['admin'] and 'admin' in me['roles']
 
     @contextmanager
     def _pin():
@@ -84,7 +85,8 @@ def test_frozen_future_clock_refreshes_expired_pooled_sessions(pool, monkeypatch
             m.clock_now = previous
 
     h2 = pool.prepare_test()
-    assert restore_scenario(h2, 'future-clock', lambda target: target.get('admin', '/api/me')['identity']['username'],
-                            clock_context=_pin) == 'admin'
+    assert restore_scenario(h2, 'future-clock', lambda target: target.get('admin', '/api/me')['identity_id'],
+                            clock_context=_pin) == h2.seed['identities']['admin']
     freeze_clock(monkeypatch, future)
-    assert h2.get('admin', '/api/me')['identity']['username'] == 'admin'
+    restored = h2.get('admin', '/api/me')
+    assert restored['identity_id'] == h2.seed['identities']['admin'] and 'admin' in restored['roles']

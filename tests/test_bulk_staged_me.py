@@ -2,11 +2,12 @@
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import event, func, select
+from sqlalchemy import func, select
 
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
+from . import once_a_minute
 from .test_bulk_staged import staged_change
 
 
@@ -65,7 +66,7 @@ def test_me_uses_one_indexed_count_without_expiring_rows_or_adding_queries_to_li
             statements.append((statement, parameters))
 
     engine = h.app.state.engine
-    event.listen(engine, "before_cursor_execute", capture)
+    once_a_minute.listen(engine, capture)
     try:
         assert h.get("coordinator", "/api/me")["bulk_staged_count"] == 0
         assert len(statements) == 2
@@ -78,7 +79,7 @@ def test_me_uses_one_indexed_count_without_expiring_rows_or_adding_queries_to_li
         h.get("coordinator", "/api/workspaces")
         assert statements == []
     finally:
-        event.remove(engine, "before_cursor_execute", capture)
+        once_a_minute.remove(engine, capture)
 
     index = next(index for index in m.BulkStaged.__table__.indexes if index.name == "ix_bulk_staged_owner_status")
     assert [column.name for column in index.columns] == ["department_id", "owner_id", "status", "expires_at"]
@@ -178,7 +179,7 @@ def test_me_review_count_preserves_independence_with_batched_queries_as_backlog_
         if normalized.startswith("select") and "pg_advisory" not in normalized and "pg_try_advisory" not in normalized:
             queries.append(normalized)
 
-    event.listen(h.app.state.engine, "before_cursor_execute", capture)
+    once_a_minute.listen(h.app.state.engine, capture)
     try:
         small = h.get("linked_reviewer", "/api/me")
         small_queries = list(queries)
@@ -193,7 +194,7 @@ def test_me_review_count_preserves_independence_with_batched_queries_as_backlog_
         large = h.get("linked_reviewer", "/api/me")
         large_queries = list(queries)
     finally:
-        event.remove(h.app.state.engine, "before_cursor_execute", capture)
+        once_a_minute.remove(h.app.state.engine, capture)
     assert small["bulk_review_count"] == 1
     assert large["bulk_review_count"] == 31
     assert len(small_queries) == len(large_queries), large_queries

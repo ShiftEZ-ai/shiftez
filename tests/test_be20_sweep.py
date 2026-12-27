@@ -307,6 +307,7 @@ def test_concurrent_replacements_need_choice_and_apply_one_checked_candidate(h, 
     refused=apply(h,w,proposal,bundle_ids=[bundle['id']],choices={bundle['id']:'yours'},status=409)
     assert refused['error']['code']=='MERGE_STALE'
     assert h.detail(w)['shifts'][0]['participants']==before_refused['shifts'][0]['participants']
+    assert len(h.detail(w)['shifts'][0]['participants'])==1
     calls=[];original=validation.evaluate
     def counted(data,**options):
         if data.get('_partial'):

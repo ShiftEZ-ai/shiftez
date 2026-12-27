@@ -11,7 +11,7 @@ from apps.api.errors import require
 from packages.contracts import schemas as s
 from packages.domain.time import aware, local_midnight
 from .independence import today
-from .leave_disclosure import leave_wording
+from .leave_disclosure import leave_display_mode
 
 
 BALANCE_LEAVE_KINDS = ('approved_leave', 'recorded_leave')
@@ -208,8 +208,8 @@ def balances(db, actor, person_id, *, request=None, policy=None):
     for key, name in db.execute(select(m.LeaveType.id, m.LeaveType.name).where(
             m.LeaveType.department_id == actor.department_id, m.LeaveType.id.in_(by_type)).order_by(m.LeaveType.sort_order, m.LeaveType.name)):
         lines, intervals = by_type[key], usage[key]
-        visible_type = (leave_wording(department, actor, request, name).get('leave_type_id')
-                        if request is not None else key)
+        visible_type = (key if request is None or leave_display_mode(
+            department, actor, request.person_id, deciding=True) != 'none' else None)
         for starts in years:
             amount = _allowance(lines, starts)
             if amount is None:

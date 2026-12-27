@@ -5,11 +5,12 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.worker import main as worker
+from . import once_a_minute
 
 
 @pytest.fixture
@@ -77,14 +78,14 @@ def test_heartbeat_upserts_at_the_same_cadence_without_a_global_lock_event(h, mo
         if 'worker_heartbeats' in statement:
             statements.append(statement.split()[0])
 
-    event.listen(engine, 'before_cursor_execute', observe)
+    once_a_minute.listen(engine, observe)
     try:
         with caplog.at_level(logging.INFO, logger='rota.db'):
             for seconds in (0.0, 9.0, 10.0):
                 moment[0] = seconds
                 worker.heartbeat(engine)
     finally:
-        event.remove(engine, 'before_cursor_execute', observe)
+        once_a_minute.remove(engine, observe)
 
     assert statements == ['INSERT', 'INSERT']
     assert not any(record.message == 'write_lock_acquired' for record in caplog.records)

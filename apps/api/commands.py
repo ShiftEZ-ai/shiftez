@@ -5,9 +5,10 @@ import logging
 import re
 import time
 from copy import deepcopy
-from sqlalchemy import select, text
+from sqlalchemy import event, inspect, select, text
 from types import SimpleNamespace
 from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.orm import Session as DatabaseSession
 from packages.contracts import schemas as s
 from . import models as m
 from .auth import authenticate, person_access, require_permission, require_role
@@ -21,6 +22,7 @@ from .services import table_views, availability_patterns, request_batches
 from .services import duty_staffing, former_staff, staff_import
 from .services import billing, planner_tools, catalogue, planning, policies, availability, access, imports, jobs, reviews, swaps, rule_catalogue
 from .services.common import scoped, expected, PROGRAMME_CATALOGUES, is_department_content_write
+from .services.duty_relative import damaged_safety_rules
 
 
 log = logging.getLogger(__name__)
@@ -31,7 +33,8 @@ COMMAND_PERMISSIONS = {
     "department.create": "department.create",
     "branding.update": "branding.configure",
     "branding.undo": "branding.configure",
-    "billing.plan.save": "billing.plans",
+    **dict.fromkeys(("billing.plan.save", "billing.settings.save"), "billing.plans"),
+    "billing.details.save": "billing.manage",
     **dict.fromkeys(("billing.plan.choose", "billing.subscription.end", "billing.subscription.resume"), "billing.manage"),
     **{kind: kind for kind in s.BULK_ITEM_KINDS},
     **dict.fromkeys(('workspace.archive', 'workspace.restore', 'workspace.delete_draft', 'workspace.worked'), 'workspace.archive'),
@@ -810,6 +813,31 @@ def _authorize_request_results(db, actor, results):
 ROLE_CHANGES = {'role.grant', 'role.restore', 'role.revoke'}
 
 
+@event.listens_for(DatabaseSession, 'before_flush')
+def _note_rights(db, _context, _instances):
+    """Whose roles, sign-in or linked person this command changes."""
+    if not db.info.get('_track_input_changes'):
+        return
+    for row in (*db.new, *db.dirty):
+        if isinstance(row, m.RoleBinding):
+            db.info.setdefault('_rights_changed', set()).add(row.identity_id)
+        elif isinstance(row, m.Identity) and row in db.dirty and any(
+                inspect(row).attrs[key].history.has_changes() for key in ('disabled', 'person_id')):
+            db.info.setdefault('_rights_changed', set()).add(row.id)
+
+
+def announce_rights(db, actor, changes):
+    """Open pages refresh after an access change: it is announced in each department the person has a place in."""
+    db.flush()
+    if not (identities := db.info.pop('_rights_changed', None)):
+        return
+    places = set(db.scalars(select(m.RoleBinding.department_id).where(m.RoleBinding.identity_id.in_(identities)).distinct()))
+    if any(change['scope'] == 'access' for change in changes or ()):
+        places.discard(actor.department_id)
+    for department_id in sorted(places):
+        live.signal(db, department_id, scope='access')
+
+
 def _authorize_result(db, actor, kind, result, *, catalogue_kind=None):
     """Single and nested receipts keep the command's current sensitive-object authority checks."""
     if kind in {'branding.update', 'branding.undo'}:
@@ -1024,10 +1052,12 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                     # Before the check is computed; an approval may reject items instead, which its writer tells apart.
                     if command.kind != 'workspace.approve':
                         planning.schedule.require_free_days(db, actor, workspace)
-                # Pending drafts go directly to lifecycle so authority and state checks keep their usual order.
+                # Pending drafts go directly to lifecycle so authority and state checks keep their usual order; so do rotas
+                # beside a damaged safety rule, which it refuses and which this check may not be able to read.
                 # Publish keeps the cheap preconditions; only its final writer acquires inputs.
                 if command.kind != 'workspace.publish' and (command.kind == 'workspace.validate'
-                                                            or not planning.assignment_check_pending(workspace)):
+                                                            or not planning.assignment_check_pending(workspace)
+                                                            and not damaged_safety_rules(db, workspace)):
                     since = m.now()
                     if command.kind == 'workspace.submit':
                         checked, data = planning.review_gate_check(db, workspace, reuse=True)
@@ -1338,8 +1368,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         # recovery path, while no writer emits an unscoped invalidation.
         for change in changes or ():
             live.signal(db, actor.department_id, **change, command=idempotency_key, writer_id=actor.identity_id)
-            if command.kind in ROLE_CHANGES and result['record']['department_id'] != actor.department_id:
-                live.signal(db, result['record']['department_id'], **change, writer_id=actor.identity_id)
+        announce_rights(db, actor, changes)
         changed_department.append((actor.department_id, changes))
         result["receipt_id"] = receipt_id
         if generation_step is not None:

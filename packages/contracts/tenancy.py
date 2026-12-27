@@ -121,6 +121,9 @@ TABLES = {
     "availability": Table(DEPARTMENT),
     "availability_patterns": Table(DEPARTMENT, "weekdays"),
     "benchmark_results": Table(DEPARTMENT, "workspace_ids report"),
+    "billing_details": Table(DIRECT),
+    "billing_invoices": Table(DIRECT, "lines taxes seller buyer"),
+    "billing_payments": Table(DIRECT),
     "billing_plans": Table(platform("Plans every organisation can choose from"), "limits"),
     "branding_icon_artifacts": Table(platform("Installation icons"), "content"),
     "branding_images": Table(platform("Installation artwork"), "content"),
@@ -158,6 +161,7 @@ TABLES = {
     "integration_credentials": Table(DEPARTMENT, "token_ciphertext"),
     "job_candidate_evidence": Table(via("job_id", "jobs"), "payload"),
     "job_feasibility_results": Table(via("job_id", "jobs"), "payload"),
+    "invoice_settings": Table(platform("The seller, tax and numbering of every invoice")),
     "jobs": Table(DEPARTMENT,
         "input_snapshot resume_state resume_checkpoint search_control result read_metadata "
         "result_summary progress supersedes"),
@@ -388,7 +392,7 @@ CACHES = {
     "api/services/schedule_view:_revision_stamp_query": platform("Query structure"),
     "api/services/workspace_reads:_SHARED_INPUTS_CACHE": scoped("departments"),
     **_names("api/services/staffing", "_STAFFING_INDEX_CACHE _WHY_SOURCE_CACHE _WHY_RESULT_CACHE", scoped("workspaces")),
-    **_names("worker/main", "_beat _app_beat _cover_checked _pruned _feedback_pruned _bulk_staged_pruned _generation_pruned "
+    **_names("worker/main", "_beat _app_beat _cover_checked _pruned _feedback_pruned _bulk_staged_pruned _generation_pruned _invoices_issued "
              "_refused_offers_resumed _refused_offers_waiting _agreed_swaps_watched _ended_earlier_due "
              "_supersessions_filled _supersessions_retry_after _supersessions_failures _dropped_alerts_looked",
              platform("Worker timers")),
@@ -396,7 +400,8 @@ CACHES = {
     **_names("worker/main", "_RECOVERY_RETRIES _LEASES_TO_END _REFUSED_OFFER_RETRIES", platform("Worker retry times by job id")),
     "worker/main:_BENCHMARK_JOBS": scoped("jobs"),
     "worker/organisation_faults:_RESTING": platform("Worker retry times by organisation"),
-    "worker/organisation_faults:_DATABASE_FAULTS": platform("Operational fault state"),
+    "worker/organisation_faults:_FULL": platform("Worker retry times by organisation"),
+    **_names("worker/organisation_faults", "_DATABASE_FAULTS _LOGGED", platform("Operational fault state")),
     "worker/main:_cover_look_ended": platform("Worker turn among organisations"),
     "api/services/read_projection_warming:_last_warmed": platform("Worker turn among organisations"),
     **_names("api/db", "_live_relationship_options live_mentorship_clause", platform("Query structure")),
@@ -418,6 +423,6 @@ CACHES = {
     "domain/rule_lines:_defaults": platform("Rule schema defaults"),
     "domain/rule_conflicts:_answer": scoped("policies"),
     "domain/rule_damage:_judged": scoped("policies"),
-    **_names("domain/time", "_parsed _repeated_time local_midnight _local_stamp local_clock zone_info parse_date", platform("Calendar arithmetic")),
+    **_names("domain/time", "_parsed _clock_change local_midnight _local_stamp local_clock zone_info parse_date", platform("Calendar arithmetic")),
     **_names("domain/validation", "_authority_intervals _workload_windows", platform("Calendar arithmetic")),
 }

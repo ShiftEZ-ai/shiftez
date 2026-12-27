@@ -6573,6 +6573,7 @@ export type RuleAttentionCounts = {
 };
 
 export type RuleCatalogueCheckContext = {
+  "reply"?: "full" | "compact";
   "day"?: string | null;
 };
 
@@ -6607,6 +6608,11 @@ export type RuleCheckComparison = {
   "comparison_complete": boolean;
   "no_new_problems": boolean;
   "recited"?: Array<FindingRecitation>;
+};
+
+export type RuleCompactReach = {
+  "ids": Array<string>;
+  "lines": Array<RuleReachLine>;
 };
 
 export type RuleDays = {
@@ -6813,7 +6819,21 @@ export type RuleProposalInput = {
   "settings"?: Record<string, Record<string, unknown>>;
   "lines"?: Array<RuleLine>;
   "acknowledged_overlaps"?: Array<string>;
+  "reply"?: "full" | "compact";
   "consolidates"?: Array<RevisionRef>;
+};
+
+export type RuleReachGroup = {
+  "matched_paths": Array<string>;
+  "count"?: "each" | "together" | null;
+  "at": Array<number>;
+};
+
+export type RuleReachLine = {
+  "line_id": string;
+  "people": Array<RuleReachGroup>;
+  "clinics": Array<RuleReachGroup>;
+  "places": Array<RuleReachGroup>;
 };
 
 export type RuleRelation = {

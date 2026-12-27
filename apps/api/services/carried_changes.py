@@ -36,6 +36,9 @@ ENDINGS = {
     'together': 'Another change to the same session ended',
 }
 
+# Why a sent draft was archived when none of its changes goes on, as the archived rota says it.
+NOTHING_KEPT = 'Every change in this draft was taken back before'
+
 
 def waiting(row, published_workspace_id):
     """Changes that another publication of their rota overtakes: not sent, returned, in review or approved."""
@@ -90,6 +93,18 @@ def edited_since_sent(changes, issued, draft):
         result[kept[0]['id']] = ([*before, *(first[ident] for ident in others if ident in first)],
                                     [*after, *(left(first.get(ident) or now[ident]) for ident in others)])
     return result
+
+
+def sent_with(db, row, draft_id):
+    """The changes that a draft was sent with, for `edited_since_sent`. One of them that was sent again without the others, or
+    taken back into the list first, names another draft now, but this one still holds it: like one that was undone, it is no
+    edit."""
+    from .published_changes import list_history
+    listed = [c for c in row.changes if not c.get('ended')]
+    held = {c['id'] for c in listed if c['workspace_id'] == draft_id}
+    if any(c['workspace_id'] != draft_id and c.get('submitted_session_ids') for c in listed):
+        held |= {c['id'] for c in list_history(db, row) if c['workspace_id'] == draft_id}
+    return [c if c['workspace_id'] == draft_id else {**c, 'status': 'withdrawn'} for c in listed if c['id'] in held]
 
 
 def _leaves(change):
@@ -315,6 +330,24 @@ def set_aside(db, actor, workspace, reason):
     workspace.revision += 1
 
 
+def leave_taken_back(db, actor, row, published):
+    """What Undo took back is off the list before the others are carried, also where an older version sent it again with its
+    reopened draft. A sent draft with nothing else in it is archived and says so: nobody has to approve it any more."""
+    from . import published_changes
+    changes, undone = waiting(row, published.id), published_changes.taken_back(db, row)
+    sent = sorted({c['workspace_id'] for c in changes} - {row.workspace_id})
+    for ident in sent:
+        undone = undone | published_changes.taken_back(db, row, db.get(m.Workspace, ident))
+    gone = {c['id'] for c in changes if c['id'] in undone
+            and (undone[c['id']] == row.id or not published_changes.rested_on(changes, c['id'], undone))}
+    if gone:
+        row.changes = [{**c, 'status': 'withdrawn', 'return_note': None} if c['id'] in gone else c for c in row.changes]
+        going = {c['workspace_id'] for c in changes if c['id'] not in gone}
+        for ident in sent:
+            if ident not in going:
+                set_aside(db, actor, db.get(m.Workspace, ident), NOTHING_KEPT)
+
+
 def continue_waiting(db, actor, workspace, publication, row, reason):
     """Carry the waiting changes of the superseded publication to `publication`, in the same transaction."""
     from . import planning, published_changes
@@ -328,8 +361,7 @@ def continue_waiting(db, actor, workspace, publication, row, reason):
         sent = {c['id'] for c in changes if c['workspace_id'] in candidates}
         edited, editors = {}, {}
         for ident in candidates:
-            own = edited_since_sent([c for c in row.changes if c['workspace_id'] == ident and not c.get('ended')],
-                                    schedule.in_force_snapshot(db, previous)['shifts'], workspace_shifts(db, ident))
+            own = edited_since_sent(sent_with(db, row, ident), schedule.in_force_snapshot(db, previous)['shifts'], workspace_shifts(db, ident))
             edited.update(own)
             editors.update(dict.fromkeys(own, db.get(m.Workspace, ident).last_edited_by))
         # The list shows an edited change as its planner left it.
@@ -346,8 +378,8 @@ def continue_waiting(db, actor, workspace, publication, row, reason):
         latest = {sh['id']: sh for change in going for sh in change['after']}
         published_changes.restore_rows(db, actor, successor, list(latest.values()))
         origin = {'workspace_id': successor.id, 'urgency': None, 'submitted_at': None, 'return_note': None}
-        going, over = ([{key: value for key, value in {**c, **origin}.items() if key != 'submitted_session_ids'}
-                        for c in rows] for rows in (going, over))
+        # `submitted_session_ids` stays: it tells `taken_back` that the change was sent, here or in an earlier list.
+        going, over = ([{**c, **origin} for c in rows] for rows in (going, over))
         carried = {c['id']: c for c in [*going, *over]}
         listed = m.PublicationChangeList(id=command_id(db), department_id=actor.department_id, publication_id=publication.id,
                                          workspace_id=successor.id, changes=[carried[c['id']] for c in changes])

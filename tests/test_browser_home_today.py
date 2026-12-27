@@ -660,6 +660,7 @@ def test_a_phones_duty_keeps_its_actions_beside_the_time_and_its_clinic_across_t
                 # The clinic across the row under the time, on two lines at most.
                 assert r['clinic']['y'] >= r['time']['bottom'] and r['clinic']['x'] <= r['day']['x'] + 1 and r['clinic']['right'] >= r['more']['right'] - 1, (width, r)
                 assert r['clinic']['h'] < 3 * r['time']['h'], (width, r)
+                assert r['clinic']['y'] >= r['more']['bottom'] - .5, (width, r)  # the whole ⋯ can be pressed
             assert all(a['more']['bottom'] <= b['more']['y'] for a, b in zip(found, found[1:])), (width, found)
             assert page.evaluate(CUT) == [], width
         # My requests: its count and All stay on the heading's line.

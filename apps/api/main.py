@@ -1325,9 +1325,10 @@ def create_app(settings: Settings | None = None, engine=None):
                 for pid in (base_publication_id, replaces_publication_id):
                     if pid:
                         scoped(db, m.Publication, pid, actor)
-                target = schedule.candidate(starts_on, ends_on, base_publication_id, replaces_publication_id)
+                target = schedule.candidate(actor.department_id, starts_on, ends_on, base_publication_id, replaces_publication_id)
             from packages.domain.rota_summary import suggested_rota_name
             return {**schedule.overlaps(db, actor.department_id, target),
+                    'archived': schedule.archived_holds(db, actor, target), 'takes': schedule.archived_taken(db, target),
                     'suggested_name': suggested_rota_name(target.starts_on, target.ends_on)}
 
     @app.get("/api/schedule/days")
@@ -2609,7 +2610,8 @@ def create_app(settings: Settings | None = None, engine=None):
                 query = query.where(m.Workspace.ends_on > start)
             if end:
                 query = query.where(m.Workspace.starts_on < end)
-            total = db.scalar(select(func.count()).select_from(query.subquery()))
+            total, archived = db.execute(select(func.count(), schedule.any_archived(actor.department_id)).select_from(query.subquery())).one()
+            schedule.know_archived(db, actor.department_id, archived)
             rows = list(db.scalars(query.order_by(
                 case((and_(m.Workspace.starts_on <= today, m.Workspace.ends_on > today), 0),
                      (and_(m.Workspace.starts_on >= today, m.Workspace.starts_on < near_until), 1),
@@ -2687,7 +2689,8 @@ def create_app(settings: Settings | None = None, engine=None):
                                     "publication_id": publications.get(r.id), "overlap": overlap.get(r.id),
                                     "suggested_name": suggested_rota_name(r.starts_on, r.ends_on),
                                     "coverage_gaps": [g for g in gaps if r.id in (g['before_workspace_id'], g['after_workspace_id'])]}
-                                   for r in rows], "total": total, "coverage_gaps": gaps, "previous_workspace_id": previous,
+                                   for r in rows], "total": total, "coverage_gaps": gaps,
+                    "archived_days": schedule.archived_days(db, actor.department_id, today), "previous_workspace_id": previous,
                     "limit": limit, "offset": offset, "has_more": offset + len(rows) < total}
 
     @app.get("/api/people-picker", response_model=s.PeoplePickerPage, response_model_exclude_none=True)
@@ -2968,6 +2971,31 @@ def create_app(settings: Settings | None = None, engine=None):
                       for p in shift["participants"]]
             return {"fresh": fresh, "checked": bool(validation), "people": people, "active_rules": len({p["id"] for p in policies}),
                     "rules_note": data.get("_rules_note")}
+
+    @app.get("/api/workspaces/{workspace_id}/archive-effect")
+    def archive_effect(workspace_id: str, request: Request):
+        """What archiving this published rota does: duties worked and still to come, and the rotas whose checks read them."""
+        from .services import archive_effect as effect
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_role(actor, "coordinator", "admin")
+            workspace = scoped(db, m.Workspace, workspace_id, actor, options=(
+                defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
+            return {**effect.extent(db, actor, workspace), **effect.readers(db, actor, workspace)}
+
+    @app.get("/api/workspaces/{workspace_id}/restore-effect")
+    def restore_effect(workspace_id: str, request: Request):
+        """What comes into conflict when this archived published rota is restored, before anybody presses Restore."""
+        from .services import restore_check
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_role(actor, "coordinator", "admin")
+            workspace = scoped(db, m.Workspace, workspace_id, actor)
+            publication = db.scalar(select(m.Publication).where(m.Publication.workspace_id == workspace.id,
+                                                                m.Publication.current.is_(True)))
+            if publication is None or workspace.archived_at is None:
+                return {"unchanged": True, "conflicts": [], "advice": [], "drafts": [], "alone": False, "taken": None}
+            return restore_check.effect(db, actor, workspace, publication)
 
     @app.get("/api/workspaces/{workspace_id}/closure-proposal")
     def closure_proposal(workspace_id: str, request: Request, starts_on: s.date | None = None, ends_on: s.date | None = None):
@@ -3476,19 +3504,20 @@ def create_app(settings: Settings | None = None, engine=None):
             actor = actor_for(request, db)
             require_role(actor, "staff", *s.PERMISSIONS['publications.read_team'])
             # Staff see the ones they are on, found through the publication_people index rather than by reading every snapshot.
-            query = select(m.Publication).where(
+            query = select(m.Publication, m.Workspace.archived_at.is_not(None)).join(
+                m.Workspace, m.Workspace.id == m.Publication.workspace_id).where(
                 m.Publication.department_id == actor.department_id).options(
                 defer(m.Publication.snapshot), defer(m.Publication.validation)).order_by(m.Publication.sequence.desc()).limit(100)
             if not actor.permits(*s.PERMISSIONS['publications.read_team']):
-                query = query.join(m.Workspace, m.Workspace.id == m.Publication.workspace_id).where(
+                query = query.where(
                     m.Workspace.archived_at.is_(None), m.Publication.id.in_(select(m.PublicationPerson.publication_id).where(
                     m.PublicationPerson.person_id == (actor.person_id or ""))))
-            rows = list(db.scalars(query))
+            rows = list(db.execute(query))
             from .services.common import publication_labels, rota_names
-            labels = publication_labels(db, actor.department_id, [p.id for p in rows])
-            names = rota_names(db, actor.roles, actor.person_id, {p.workspace_id: labels[p.id][0] for p in rows})
+            labels = publication_labels(db, actor.department_id, [p.id for p, _ in rows])
+            names = rota_names(db, actor.roles, actor.person_id, {p.workspace_id: labels[p.id][0] for p, _ in rows})
             return {"publications": [{**record(p, exclude=("snapshot", "validation",)), "name": names[p.workspace_id],
-                                      "has_quota_report": labels[p.id][1]} for p in rows]}
+                                      "has_quota_report": labels[p.id][1], "archived": archived} for p, archived in rows]}
 
     def public_projection(actor, publication, db):
         owner_workspace = db.get(m.Workspace, publication.workspace_id)
@@ -3574,8 +3603,11 @@ def create_app(settings: Settings | None = None, engine=None):
                 zone, pub.starts_on, pub.effective_until or pub.ends_on, flagged=True)[pub.id]
             from packages.domain.rota_summary import rota_summary
             from .services.former_staff import checked
+            owner_workspace = db.get(m.Workspace, pub.workspace_id)
             body = {"current_input_revision": organisation.input_revision, "current_availability_revision": organisation.availability_revision,
-                    "operational": operational, "publication": record(pub, exclude=("snapshot", "validation")), "snapshot": data,
+                    "operational": operational, "snapshot": data,
+                    "publication": {**record(pub, exclude=("snapshot", "validation")),
+                                    "archived": bool(owner_workspace and owner_workspace.archived_at is not None)},
                     **({'summary': rota_summary(pub.validation)['issued_counts']}
                        if actor.permits(*s.PERMISSIONS['publications.read_team']) else {}),
                     "original_validation": with_leave_wording(db, actor, checked(db, without_round_evidence(pub.validation), pub.snapshot.get('people'))) if actor.permits(*s.PERMISSIONS['publications.read_team']) else {"valid_at_publication": pub.validation["valid"]}}

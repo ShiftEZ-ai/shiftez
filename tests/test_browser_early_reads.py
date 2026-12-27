@@ -1,11 +1,12 @@
 """The reads a start asks for before the app's code is here (startup.ts) are used only while nothing can have changed since."""
+from contextlib import suppress
 from datetime import timedelta
 import re
 
 import pytest
-from playwright.sync_api import expect
+from playwright.sync_api import Error as PlaywrightError, expect
 
-from .test_browser import browser, bundle_file, expect_loaded, live_server, new_context, reads_settled, sign_in, wait_held, wait_until  # noqa: F401
+from .test_browser import PAGE_LOAD_MS, browser, bundle_file, expect_loaded, live_server, new_context, reads_settled, route_fetch, sign_in, wait_held, wait_until  # noqa: F401
 from .test_browser_access_pages import Reader
 from .test_browser_published_changes import local_today, published
 from .test_browser_others_changes import SEND
@@ -58,9 +59,13 @@ def test_retry_after_a_failed_start_asks_again(browser, live_server, h):
         context.close()
 
 
-def slow_fairness(page):
-    """Fairness starting with its reports answered early, its first drawing held at the list of published rotas."""
+def slow_fairness(page, also=()):
+    """Fairness starting with its reports answered early, its first drawing held at the list of published rotas. `also`:
+    addresses that are read ahead too. The page itself remembers those of its later reads only after a slow drawing."""
     opened_before(page, '#insights/fairness', 'insights')
+    page.evaluate("""paths => { const known = JSON.parse(localStorage.getItem('rota.first-reads'));
+        known.reads[location.hash] = [...new Set([...known.reads[location.hash], ...paths])];
+        localStorage.setItem('rota.first-reads', JSON.stringify(known)); }""", list(also))
     scripts, held, asked, live = [], [], [], []
     page.route(PUBLICATIONS, lambda route: held.append(route))
     page.route(bundle_file('app.js'), lambda route: scripts.append(route))
@@ -75,6 +80,18 @@ def slow_fairness(page):
     assert early <= set(page.evaluate(LEFT))
     asked.clear()
     return early, held, asked
+
+
+OLD = 4321
+# Whether a figure marked by marked_as_old stands in `selector`; the page writes 4,321.
+OLD_SHOWN = "selector => (document.querySelector(selector)?.textContent || '').replaceAll(',', '').includes('4321')"
+
+
+def marked_as_old(value):
+    """The answer with every person's figure set to OLD, so that it can be told on the page."""
+    if isinstance(value, dict):
+        return {key: OLD if key in ('actual', 'value') and 'person_id' in value else marked_as_old(part) for key, part in value.items()}
+    return [marked_as_old(part) for part in value] if isinstance(value, list) else value
 
 
 def goals_answers(page):
@@ -160,6 +177,129 @@ def test_fairness_built_twice_shows_its_figures_whichever_build_is_drawn_last(br
         page.unroute(re.compile(r'/api/fairness/'))  # lets the held ones through
         sections_drawn(page)
         expect(page.locator('.fx-page')).to_have_attribute('data-ready', 'true')
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
+@pytest.mark.parametrize('since', ['another rota', 'a later rota', 'nothing'])
+def test_a_goals_early_figure_is_never_shown_after_a_publication(browser, live_server, h, since):
+    """The goal's figure is asked for last, once the goals are there. Its early answer is marked here. After a
+    publication the page says that it is loading, first without the goals and then without the figure, asks for the figure
+    of the rota the goals name now, also when that is the same one, and shows only that. Without a publication every answer
+    is marked, and the page shows it."""
+    w = h.workspace('Later rota', '2026-10-18', '2026-10-25')
+    at = {'start': '2026-10-20T13:00:00+02:00', 'end': '2026-10-20T16:00:00+02:00'}
+    h.publish(h.shift(w, **at, people=[{'person_id': h.seed['people'][0], **at}])['workspace'])
+    context, page = sign_in(browser, live_server, 'coordinator')
+    figure, answers, seen = page.locator('.fx-page [data-section=distribution]'), goals_answers(page), []
+    page.on('request', lambda r: seen.append(r.url.removeprefix(live_server)) if GOAL.search(r.url) else None)
+
+    def marked(route):
+        response = route_fetch(route)
+        body = marked_as_old(response.json())
+        assert OLD in {person.get('actual') for person in body['people']}, body
+        route.fulfill(response=response, json=body)
+    try:
+        opened_before(page, '#insights/fairness', 'insights')
+        sections_drawn(page)
+        page.route(GOAL, marked)
+        early, held, asked = slow_fairness(page, also=seen[-1:])
+        before, = filter(GOAL.search, early)
+        goals, figures, waiting, later, let_go = [], [], [], [], []
+        page.on('request', lambda r: later.append(r.url.removeprefix(live_server)[:150]) if '/api/' in r.url else None)
+        if since != 'nothing':
+            page.unroute(GOAL, marked)
+            def hold(route, held):
+                if held is goals and let_go:
+                    return route.continue_()
+                held.append(route)
+                waiting.append(route)
+            page.route(GOALS, lambda route: hold(route, goals))
+            page.route(GOAL, lambda route: hold(route, figures))
+            with page.expect_response(re.compile(r'/api/(me|catalogues)'), timeout=60000):
+                if since == 'another rota':
+                    published(h)
+                else:
+                    h.publish(h.shift(h.workspace('November rota', '2026-11-08', '2026-11-15'), start='2026-11-09T13:00:00+02:00',
+                                      end='2026-11-09T16:00:00+02:00')['workspace'])
+        for route in held:
+            route.continue_()
+        page.unroute(PUBLICATIONS)
+        page.unroute(bundle_file('app.js'))
+        expect_loaded(page, 'insights')
+        if since == 'nothing':
+            sections_drawn(page)
+            page.wait_for_function(OLD_SHOWN, arg='.fx-page [data-section=distribution]')
+            return
+        for waits in (goals, figures):
+            wait_until(page, lambda: waits, lambda: f"{'goals' if waits is goals else 'figure'} never asked for: {later}")
+            reads_settled(page, waiting)
+            expect(figure).to_have_attribute('aria-busy', 'true')
+            assert not page.evaluate(OLD_SHOWN, '#main')
+            if waits is goals:
+                let_go.extend(goals)
+                for route in goals:
+                    route.continue_()
+        now, = {route.request.url.removeprefix(live_server) for route in figures}
+        assert now == of_the_rota_followed(before, answers)
+        assert (now == before) == (since == 'a later rota'), (before, now)  # so is a change to the same rota: it is published under a new id
+        for route in figures:
+            route.continue_()
+        page.unroute(GOAL)
+        page.unroute(GOALS)
+        sections_drawn(page)
+        expect(figure).to_contain_text('Staff 01')
+        assert not page.evaluate(OLD_SHOWN, '#main')
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
+@pytest.mark.parametrize('opened,kept', [('from another page', 'every figure'), ('anew', "the goal's figure")])
+def test_an_answer_from_before_a_publication_that_comes_last_is_never_shown(browser, live_server, h, opened, kept):
+    """The worst order: a figure is asked for, a rota is published, the page asks again and shows the new answer, and only
+    then the first one arrives."""
+    w = h.workspace('Later rota', '2026-10-18', '2026-10-25')
+    at = {'start': '2026-10-20T13:00:00+02:00', 'end': '2026-10-20T16:00:00+02:00'}
+    h.publish(h.shift(w, **at, people=[{'person_id': h.seed['people'][0], **at}])['workspace'])
+    context, page = sign_in(browser, live_server, 'coordinator')
+    held, answers, fresh = [], [], []
+    wanted = re.compile(r'/api/fairness/') if kept == 'every figure' else GOAL
+
+    def hold(route):
+        if fresh:
+            return route.continue_()
+        response = route_fetch(route)
+        body = marked_as_old(response.json())
+        held.append(route)
+        answers.append(lambda: route.fulfill(response=response, json=body))
+    try:
+        if opened == 'anew':
+            opened_before(page, '#insights/fairness', 'insights')
+            sections_drawn(page)
+        page.route(wanted, hold)
+        page.reload(wait_until='commit') if opened == 'anew' else page.evaluate("() => {location.hash = '#insights/fairness';}")
+        wait_until(page, lambda: len(held) >= (4 if kept == 'every figure' else 1), lambda: str([r.request.url for r in held]))
+        reads_settled(page, held)
+        expect(page.locator('.fx-page [aria-busy=true]')).not_to_have_count(0)
+        page.evaluate("""() => { const said = window.oldFigures = [], look = () => { const old = document.querySelector('#main').textContent.replaceAll(',', '').includes('4321');
+            if (old !== (said.at(-1) ?? false)) said.push(old); requestAnimationFrame(look); }; look(); }""")
+        with page.expect_response(re.compile(r'/api/(me|catalogues)'), timeout=60000):
+            fresh.append(True)
+            h.publish(h.shift(h.workspace('November rota', '2026-11-08', '2026-11-15'), start='2026-11-09T13:00:00+02:00',
+                              end='2026-11-09T16:00:00+02:00')['workspace'])
+        expect(page.locator('.fx-page')).to_have_attribute('data-ready', 'true', timeout=PAGE_LOAD_MS)
+        reads_settled(page, held)
+        for answer in answers:
+            with suppress(PlaywrightError):  # the page may have let go of it
+                answer()
+        reads_settled(page)
+        page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+        shown, now = page.evaluate('window.oldFigures'), page.evaluate(OLD_SHOWN, '#main')
+        assert not shown and not now, (shown, now)
+        expect(page.locator('.fx-page')).to_have_attribute('data-ready', 'true')
+        expect(page.locator('.fx-page [data-section=distribution]')).to_contain_text('Staff 01')
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()

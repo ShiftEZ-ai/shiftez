@@ -37,6 +37,7 @@ from tests.unit_seed import (
     fast_workspace,
     restore_scenario,
 )
+from . import once_a_minute
 
 
 def _preauth_roles(harness):
@@ -1290,11 +1291,11 @@ def test_a_finished_run_whose_early_save_never_got_through_is_stored_by_the_fini
     monkeypatch.setattr(database, 'time', clock)
     monkeypatch.setattr(worker, 'heartbeat_job', beat)
     monkeypatch.setattr(worker, 'persist_generation_candidate', busy)
-    event.listen(engine, 'before_cursor_execute', written)
+    once_a_minute.listen(engine, written)
     try:
         assert worker.process_one(engine)
     finally:
-        event.remove(engine, 'before_cursor_execute', written)
+        once_a_minute.remove(engine, written)
     assert len(tries) == 3 and len(set(tries)) == 1  # renewals never prolong the tries
     assert len(stored) == 1
     with transaction(engine) as db:
@@ -1528,12 +1529,12 @@ def test_incumbent_checkpoint_does_not_read_or_rewrite_immutable_preparation(h):
     def capture(conn, cursor, statement, parameters, context, executemany):
         statements.append(statement.lower())
 
-    event.listen(engine, 'before_cursor_execute', capture)
+    once_a_minute.listen(engine, capture)
     improved = {**state, 'hint': [1]}
     try:
         assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, improved))
     finally:
-        event.remove(engine, 'before_cursor_execute', capture)
+        once_a_minute.remove(engine, capture)
     updates = [statement for statement in statements if statement.startswith('update jobs')]
     assert updates and all('resume_checkpoint' in statement and 'resume_state' not in statement for statement in updates)
     assert not any('resume_state' in statement or 'input_snapshot' in statement for statement in statements)
@@ -2368,8 +2369,8 @@ def test_housekeeping_throttle_follows_live_engines_not_recycled_ids(h, monkeypa
     def capture(conn, cursor, statement, parameters, context, executemany):
         statements.append(statement)
 
-    event.listen(first, 'before_cursor_execute', capture)
-    event.listen(second, 'before_cursor_execute', capture)
+    once_a_minute.listen(first, capture)
+    once_a_minute.listen(second, capture)
     try:
         sweep(first, **kwargs)
         assert statements
@@ -2383,8 +2384,8 @@ def test_housekeeping_throttle_follows_live_engines_not_recycled_ids(h, monkeypa
         sweep(first, **kwargs)
         assert statements, 'The same engine must resume sweeping after ten minutes'
     finally:
-        event.remove(first, 'before_cursor_execute', capture)
-        event.remove(second, 'before_cursor_execute', capture)
+        once_a_minute.remove(first, capture)
+        once_a_minute.remove(second, capture)
         second.dispose()
     released = ref(second)
     del second

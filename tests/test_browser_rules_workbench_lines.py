@@ -219,7 +219,7 @@ def test_a_press_survives_the_answer_of_the_check(browser, live_server, h, what)
         with page.expect_response(lambda reply: reply.url.endswith('/check')) as answer:
             hold(False)
         answer.value.finished()
-        page.wait_for_timeout(250)  # long enough to draw: nothing on the page says that it waits
+        page.evaluate('() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))')  # it would be drawn by now
         page.mouse.up()
         if pressed is box:
             expect(box).to_be_checked()

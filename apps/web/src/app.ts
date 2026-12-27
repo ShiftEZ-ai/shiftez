@@ -8294,7 +8294,7 @@ function findingCard(f:Row,s:Row|undefined,actions:Issue['actions']):Issue{
   // Leave: "Dr A: On leave or away · 5–9 Oct" with its type as a pill and its note (as far as the department shows them).
   const leave=f.code==='UNAVAILABLE'?f.leave:undefined;
   return {...findingItem(f),words:(f.person_id?name('people',f.person_id)+': ':'')+(leave?`${leaveLabel()} · ${leaveDates(leave)}`:f.message),pill:leave,
-    session:s?[s.type_snapshot.name,(s.service_ids as string[]).map(x=>name('services',x)).join(' + '),formatDay(s.start,zone(),true),`${formatTime(s.start,zone())}–${formatTime(s.end,zone())}`].filter(Boolean).join(' · '):f.start?formatDate(f.start,zone()):undefined,
+    session:s?[s.type_snapshot.name,(s.service_ids as string[]).map(x=>name('services',x)).join(' + '),formatDay(s.start,zone(),true),`${formatTime(s.start,zone())}–${formatTime(s.end,zone())}`].filter(Boolean).join(' · '):f.start?f.end?spanLabel(f.start,f.end,zone()):formatDate(f.start,zone()):undefined,
     // A rule's own finding is usually worded as the rule's name: then the title already says it.
     rule:rule&&rule!==f.message?{name:rule,mandatory:f.severity==='error'}:undefined,reason:causeText(f)||undefined,cause:f.cause?.code,
     detail:leave?[leave.note,alsoShort(f)].filter(Boolean).join(' · ')||undefined:[findingNumbers(f),rule&&rule===f.message?(f.severity==='error'?'Mandatory rule':'Advisory rule'):''].filter(Boolean).join(' · ')||undefined,actions};

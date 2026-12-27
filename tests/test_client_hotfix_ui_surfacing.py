@@ -268,3 +268,18 @@ assert.doesNotMatch(list.textContent,/\bData\b|\bOverride\b|\bv[25]\b/);
 assert.equal(list.querySelectorAll('.wk-blocked-cause').length,1);
 assert.equal(list.querySelector('.wk-blocked-cause').textContent,'Recorded leave or unavailability at this time.');
 """)
+
+
+def test_a_count_over_a_week_shows_the_whole_week_and_its_limit(client_modules):
+    """An exception has to cover the whole week the limit counts: the Fix list says which days those are, the hours and the limit."""
+    run_dom(client_modules, r"""
+const fl=await mod('fix_list.js');
+const found=(code,detail)=>({code,person_name:'Synthetic person',rule_name:'Weekly hours',start:'2027-06-14T00:00:00Z',end:'2027-06-21T00:00:00Z',detail});
+const row=fl.fixRow({
+  id:'c1',level:'must',sentence:'One person is over a limit',detail_line:'1 person',safety:false,new:false,
+  action:{kind:'open_line',scope:{}},rule_lines:[],who:[],
+  evidence:[found('QUOTA_ABOVE_MAXIMUM',{actual:40,amount:24,display:'40 of 24'}),found('MAX_HOURS',{actual:40,maximum:24})],
+},{});
+const cells=[...row.querySelectorAll('tbody tr')].map(r=>[...r.querySelectorAll('td')].map(c=>c.textContent)).filter(c=>c.length);
+assert.deepEqual(cells.map(c=>[c[1],c[3]]),[['14–20 Jun 2027','40 of 24'],['14–20 Jun 2027','maximum 24 · actual 40']]);
+""")

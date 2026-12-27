@@ -2270,6 +2270,7 @@ def test_pre_deploy_backup_survives_later_backups_for_keep_all_days(tmp_path):
 # Evidence (publications, audit_events, review_decisions, definition_history, command_receipts, swap_events, source
 # evidence) is additionally protected by database triggers (migrations 0002/0004/0005/0019) and never deleted in code.
 ALLOWED_BULK = {'Assignment', 'ShiftService', 'Shift', 'PublicationChangeList', 'RateLimit', 'OIDCFlow',  # draft-workspace rows (triggers block published), expired counters and expired one-time sign-in flows
+                'JobFeasibilityResult',  # discard only the failed attempt's staged proof; another attempt or job remains
                 'WishLedger',  # derived wish points per publication, rebuilt when an amendment supersedes it (wishes and outcomes stay)
                 'FairnessLedger',  # derived fairness counts, rebuilt from the immutable publications they are computed from
                 'MailboxConnection', 'MailboxOAuthFlow',  # owner-approved M4: revoke encrypted mailbox credentials; expire single-use consent flows, never email or receipt evidence

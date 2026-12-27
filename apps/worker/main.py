@@ -754,6 +754,7 @@ def dispatch_due(engine):
                 if organisation_faults.database_fault(exc):
                     raise
                 return departments
+            log.warning('outbox_pass_failed', extra={'error_code': failure_code(exc)})
         if time.monotonic() - started >= DISPATCH_SECONDS:
             break
     organisation_faults.passed(engine, 'notices')
@@ -3266,6 +3267,8 @@ def sent_or_later(message, send, *, failed=None, **fields):
         log.warning(message, extra={**fields, 'error_code': failure_code(exc), **job_exception_fields(exc)})
         if failed is not None:
             failed.append(message)
+        if message == 'outbox_pass_failed':
+            raise
         return set()
 
 
@@ -3282,6 +3285,7 @@ def departments_with_email(engine):
 
 
 def housekeeping(engine, settings):
+    healthy = True
     try:
         prune_security_state(engine, settings=settings)
     except DatabaseWriteDeferred:
@@ -3328,8 +3332,9 @@ def housekeeping(engine, settings):
         from . import push_delivery
         departments |= push_delivery.dispatch_pending(engine, settings)
     except Exception as exc:
+        healthy = False
         log.warning("push_dispatch_failed", extra={"error_code": type(exc).__name__})
-    return departments
+    return departments, healthy
 
 
 def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, recover_owned=False, kinds=None,
@@ -3356,9 +3361,10 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
     early = not (claim_first or recover_owned) and check_admitted(engine)
     claim = claim_pending(engine, kinds=CHECK_KINDS) if early else None
     check_first = claim is not None
-    departments = set()
+    departments, healthy = set(), True
     if not check_first:
-        departments = set() if claim_first else housekeeping(engine, settings)
+        if not claim_first:
+            departments, healthy = housekeeping(engine, settings)
         claim_engine = engine.execution_options(rota_defer_busy_writer=False) if claim_first else engine
         claim = claim_pending(claim_engine, recovering_worker=WORKER_ID if recover_owned else None, kinds=kinds)
     held = (stop.hold(claim['id'], claim['attempt'], organisation_id=claim['organisation_id'], brief=claim['kind'] != 'generation')
@@ -4305,11 +4311,16 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         engine = pass_writer  # what follows serves every organisation again
     if claim_first or check_first:
         # Maintenance cannot consume the newly claimed job's lease before its heartbeat starts.
-        departments |= housekeeping(pass_engine, settings)
+        maintenance, maintenance_healthy = housekeeping(pass_engine, settings)
+        departments |= maintenance
+        healthy &= maintenance_healthy
     if not claim:
         from apps.api.services.read_projection_warming import warm_one
         warm_one(engine, settings=settings)
-    heartbeat(engine)
+    if healthy:
+        heartbeat(engine)
+    else:
+        _touch_alive_file()
     from . import email_delivery
     from packages.contracts.schemas import EmailSettings
     started, dispatched, email_departments = time.monotonic(), 0, set()
@@ -4325,7 +4336,10 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 engine, settings, department_id), department_id=department_id)
             dispatched += 1
             email_departments |= changed
-            heartbeat(engine)
+            if healthy:
+                heartbeat(engine)
+            else:
+                _touch_alive_file()
             if not changed:
                 break
     departments |= email_departments

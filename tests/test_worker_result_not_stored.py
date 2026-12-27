@@ -205,7 +205,7 @@ def test_a_job_whose_result_cannot_be_stored_ends_with_its_reason(h, monkeypatch
 @pytest.mark.parametrize('kind', ['validation', 'merge_apply', 'generation'])
 def test_an_unknown_error_that_does_not_come_back_costs_nothing(h, monkeypatch, caplog, stack, kind):
     job_id = queue(h, kind, monkeypatch, stack)
-    storing = Storing(h, monkeypatch, caplog, job_id, FAULTS['unknown'][1], times=1)
+    storing = Storing(h, monkeypatch, caplog, job_id, FAULTS['unknown'][1], times=2)
     stack.callback(storing.end)
     works(h, job_id)
     ended = job(h, job_id)
@@ -248,7 +248,7 @@ def test_a_database_that_is_away_while_storing_is_nobodys_fault(h, monkeypatch, 
             raise gone()
         return _write(*args, **kwargs)
 
-    def sleep(seconds):
+    def advance(seconds):
         waits.append(seconds)
         offset[0] += seconds if back else 200
         if back and len(waits) == 3:
@@ -256,7 +256,7 @@ def test_a_database_that_is_away_while_storing_is_nobodys_fault(h, monkeypatch, 
 
     monkeypatch.setattr(worker, 'transaction', transact)
     monkeypatch.setattr(worker, 'retry_write', write)
-    monkeypatch.setattr(worker, 'time', SimpleNamespace(monotonic=lambda: time.monotonic() + offset[0], sleep=sleep))
+    monkeypatch.setattr(worker, 'time', SimpleNamespace(monotonic=lambda: time.monotonic() + offset[0], sleep=advance))
     assert worker.process_one(h.app.state.engine, scheduler=solve, settings=h.settings)
     if back:
         assert waits == [.1, .2, .4]
@@ -273,6 +273,18 @@ def test_a_database_that_is_away_while_storing_is_nobodys_fault(h, monkeypatch, 
 
 def loses_the_connection():
     return OperationalError('COMMIT', None, Exception('connection reset'))
+
+
+@both
+def test_abandoned_feasibility_cleanup_only_removes_its_own_staged_result(h, monkeypatch, caplog, stack):
+    job_id = queue(h, 'feasibility', monkeypatch, stack)
+    other_id = queue(h, 'feasibility', monkeypatch, stack)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Job, job_id).status = 'failed'
+        db.add(m.JobFeasibilityResult(job_id=other_id, attempt=1, payload={'job': 'other'}))
+        worker.prune_abandoned_feasibility_results(db, limit=10)
+        assert db.get(m.JobFeasibilityResult, (job_id, 1)) is None
+        assert db.get(m.JobFeasibilityResult, (other_id, 1)).payload == {'job': 'other'}
 
 
 @pytest.fixture
@@ -516,6 +528,7 @@ def test_an_error_while_queued_messages_are_sent_waits_for_the_next_pass(h, monk
         return done
 
     monkeypatch.setattr(worker, 'dispatch_batch', halfway)
+    monkeypatch.setattr(worker.organisation_faults, 'REST_SECONDS', 0)
     assert worker.process_one(h.app.state.engine)
     assert worker.process_push_one(h.app.state.engine, h.settings, record_worker_heartbeat=False) is False
     assert notes() == 0 and job(h, job_id)['status'] == 'succeeded'

@@ -10,7 +10,7 @@ from apps.api.db import transaction
 from apps.api.main import create_app
 from apps.api.services import published_changes
 from apps.api.services.read_projection_warming import warm_all, warm_process
-from apps.worker import main as worker, score_check
+from apps.worker import email_delivery, main as worker, score_check
 from apps.worker.orderly_stop import OrderlyStop
 from packages.contracts.tenancy import JOB_PAYLOADS
 from packages.domain import cp_sat
@@ -24,6 +24,7 @@ from .test_current_label_in_answers import start_job
 from .test_postgres_roles import runtime  # noqa: F401 (the worker's own connection)
 from .test_open_offer_continuation import change_published_by_a_person, give
 from .test_staff_swaps import _build_source_pair
+from .test_email_delivery import configuration, queued, source
 
 
 def test_every_background_reader_is_listed():
@@ -173,6 +174,27 @@ def test_starting_up_names_an_organisation_first(h, runtime):  # noqa: F811
         warm_process(runtime.worker_engine)
         assert warm_all(runtime.worker_engine, settings=h.settings) == 1
     seen.check('start')
+
+
+@pytest.mark.postgres
+def test_email_recovery_names_its_organisation_first(h, runtime, monkeypatch):  # noqa: F811
+    """Email recovery and the result-store probe run under the worker's organisation-bound login."""
+    configuration(h)
+    _, parent = source(h)
+    assert queued(h, parent) == 1
+    with transaction(h.app.state.engine) as db:
+        outbox_id = db.scalar(select(m.EmailDelivery.outbox_id).where(m.EmailDelivery.department_id == h.seed['department_id']))
+    monkeypatch.setattr(email_delivery, 'dispatch', lambda *args, **kwargs: set())
+    with watched(runtime.worker_engine) as seen:
+        assert worker.database_answers(runtime.worker_engine)
+        assert worker.departments_with_email(runtime.worker_engine)
+        email_delivery._after_fault(runtime.worker_engine, outbox_id, RuntimeError('synthetic'))
+        with transaction(h.app.state.engine, write=True) as db:
+            db.get(m.Outbox, outbox_id).next_attempt_at = m.now()
+        taken = []
+        email_delivery._dispatch_one(runtime.worker_engine, h.settings, h.seed['department_id'], taken)
+    seen.check('email recovery')
+    assert taken == [(outbox_id, h.seed['organisation_id'])]
 
 
 def agreed_give_away(h, monkeypatch):

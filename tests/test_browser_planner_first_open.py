@@ -109,6 +109,10 @@ def test_the_new_schedule_home_to_draft_week_does_not_drop_kept_list_reads(brows
     parts = []
     list_url = lambda url: urlsplit(url).path == '/api/workspaces' and urlsplit(url).query == 'limit=50&offset=0'
     try:
+        # Home is read at the moment the page's date stands still at. A list kept for over WEB_KEPT_READS.fresh_ms is
+        # asked for again beside the week, as it should be, and a slow machine takes longer than that to get here.
+        page.clock.set_fixed_time(page.evaluate('Date.now()'))
+        page.reload()
         reads_settled(page)
         page.on('request', lambda request: asked.append(request.url) if list_url(request.url)
                 else parts.append(request.url) if urlsplit(request.url).path.endswith('/parts') else None)
@@ -126,6 +130,16 @@ def test_the_new_schedule_home_to_draft_week_does_not_drop_kept_list_reads(brows
         pop = planner_filter(page)
         condition(pop, 'Duty type', ['Scale clinic'], op='none')
         expect(rows).to_have_count(0, timeout=PAGE_LOAD_MS)
+        # Each tick filters at once, and the redraw makes the settings anew: the list being ticked stays open over it.
+        pop.locator('.cond-line').last.locator('.pick-button').click()
+        picker = pop.locator('.picker')
+        page.evaluate("() => { window.panelBefore = document.querySelector('.wb-panel'); }")
+        picker.get_by_role('option', checked=False).first.click()
+        page.wait_for_function('''() => document.querySelector('.wb-panel') !== window.panelBefore
+            && document.querySelector('#main').dataset.loadedView === 'schedule' ''')
+        expect(picker).to_be_visible()
+        expect(picker.get_by_role('option', checked=True)).to_have_count(2)
+        expect(picker.locator('.picker-search')).to_be_focused()
         close_popover(page)
         assert not held, 'post-open view and filter redraws must not wait behind a duplicate rota list'
     finally:
@@ -152,7 +166,7 @@ def test_the_new_schedule_draws_a_non_empty_week_when_saved_views_are_slow_or_fa
         else:
             page.route(views_url, lambda route: route.fulfill(status=500, json={'detail': 'saved views unavailable'}))
         started = time.monotonic()
-        page.evaluate('key => { location.hash = key; }', f'schedule/week/2026-10-11?edit={w["id"]}')
+        page.evaluate('key => { location.hash = key; }', f'schedule/week/2026-10-04?edit={w["id"]}')  # the session's own week
         if saved_views == 'slow-empty':
             wait_held(page, held)
             for route in held:

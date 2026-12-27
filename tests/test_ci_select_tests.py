@@ -1168,7 +1168,8 @@ def test_backend_only_critical_selection_includes_static_importers_and_test_help
                                     | schedule_users | unrecorded_browser)
 
 
-def test_backend_only_critical_selection_includes_unrecorded_browser_test(repository):
+def test_backend_only_critical_selection_includes_unrecorded_browser_test():
+    repository = Repository()
     new_browser = "tests/test_browser_unrecorded.py"
     add(repository, {new_browser: ""})
     known = history({"packages/domain/fairness.py": ["tests/test_browser_fairness.py"]},

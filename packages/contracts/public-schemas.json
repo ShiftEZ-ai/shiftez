@@ -26188,6 +26188,18 @@
         ],
         "default": null,
         "title": "Generation Progress"
+      },
+      "cursor": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Cursor"
       }
     },
     "required": [
@@ -118595,6 +118607,12 @@
         "default": false,
         "title": "Include Findings",
         "type": "boolean"
+      },
+      "filtered": {
+        "default": "",
+        "maxLength": 300,
+        "title": "Filtered",
+        "type": "string"
       }
     },
     "required": [

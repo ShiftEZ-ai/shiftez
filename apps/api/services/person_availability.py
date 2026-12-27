@@ -1,5 +1,6 @@
 """A person's leave and weekly availability, under the existing absence-reading permissions."""
 from types import SimpleNamespace
+from datetime import date, timedelta
 
 from sqlalchemy import or_, select
 
@@ -37,8 +38,19 @@ def list_availability(db, actor, person_id, start, end):
     team = actor.permits("coordinator", "approver")
     names = {row['id']: row['leave_type_name'] for row in leave_types.names(db, actor.department_id,
              [record(row) for row in rows[:2000] + requests[:2000]])}
+    pattern_points = []
+    pattern_days = {}
+    first, last = date.fromisoformat(start) if isinstance(start, str) else start, date.fromisoformat(end) if isinstance(end, str) else end
+    for pattern in patterns[:2000]:
+        day = max(first, pattern.starts_on)
+        stop = min(last, pattern.ends_on) if pattern.ends_on else last
+        while day < stop:
+            if day.weekday() in pattern.weekdays:
+                pattern_points.append((pattern.person_id, day, day + timedelta(days=1)))
+                pattern_days.setdefault(pattern.id, day)
+            day += timedelta(days=1)
     leave_scope = disclosure_scope(db, actor, [(row.person_id, row.start, row.end) for row in rows[:2000] + requests[:2000]]
-                                   + [(row.person_id, row.starts_on) for row in patterns[:2000]])
+                                   + pattern_points)
     return {"person_id": person_id, "start": start.isoformat(), "end": end.isoformat(),
             "leave_reason_display": department.leave_reason_display,
             "availability": [{**record(row, exclude=("private_reason", "leave_type")),
@@ -52,7 +64,7 @@ def list_availability(db, actor, person_id, start, end):
                          for row in requests[:2000]],
             "patterns": [{**record(row, exclude=("note",)), **leave_wording(department, actor, SimpleNamespace(
                 person_id=row.person_id, kind="weekly_unavailable", leave_type="", private_reason=row.note),
-                scope=leave_scope, on=row.starts_on)}
+                scope=leave_scope, on=pattern_days.get(row.id, row.starts_on))}
                          for row in patterns[:2000]],
             "availability_partial": len(rows) > 2000, "requests_partial": len(requests) > 2000,
             "patterns_partial": len(patterns) > 2000, "balances_supported": False}

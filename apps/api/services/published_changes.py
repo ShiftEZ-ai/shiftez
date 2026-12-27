@@ -454,9 +454,14 @@ def urgent_route(db, workspace):
 
 
 def _change_scope_points(changes):
-    return [(absence.get('person_id'), absence.get('start'), absence.get('end'))
-            for change in changes for absence in (change.get('absences') or ())
-            if absence.get('person_id') and absence.get('start')]
+    points = []
+    for change in changes:
+        absences = change.get('absences') or ()
+        points.extend((absence.get('person_id'), absence.get('start'), absence.get('end'))
+                      for absence in absences if absence.get('person_id') and absence.get('start'))
+        if not absences and change.get('person_id') and change.get('start'):
+            points.append((change['person_id'], change['start'], change.get('end')))
+    return points
 
 
 def _disclosed_change(change, db, actor, *, scope=None):
@@ -466,8 +471,10 @@ def _disclosed_change(change, db, actor, *, scope=None):
         return {key: value for key, value in change.items() if key not in {'absence_reason', 'reason'}}
     department = current_request_parent(db, m.Department, actor.department_id)
     absence = next(iter(change.get('absences') or ()), {})
+    start = absence.get('start') or change.get('start')
+    end = absence.get('end') or change.get('end')
     row = SimpleNamespace(kind='absence_report', person_id=absence.get('person_id') or change.get('person_id'),
-                          private_reason=change.get('absence_reason'), start=absence.get('start'), end=absence.get('end'),
+                          private_reason=change.get('absence_reason'), start=start, end=end,
                           details={'reporter_category': change.get('absence_reason')})
     scope = scope or disclosure_scope(db, actor, _change_scope_points([change]))
     wording = leave_wording(department, actor, row, own=False, scope=scope, on=row.start, until=row.end)

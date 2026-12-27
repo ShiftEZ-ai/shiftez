@@ -89,6 +89,22 @@ def test_programme_lead_reads_a_spanning_absence_on_a_post_join_duty(h):
     assert result[0]['leave']['type'] == 'Annual leave'
 
 
+@pytest.mark.parametrize('h', [pytest.param('pg', marks=pytest.mark.postgres)], indirect=True)
+def test_programme_lead_dated_scope_postgres(h):
+    identity_row, colleague = _programme_scope_fixture(h)
+    setting(h, 'type')
+    body = [
+        {'code': 'UNAVAILABLE', 'person_id': colleague, 'start': '2026-10-06T08:00:00+00:00',
+         'end': '2026-10-06T12:00:00+00:00'},
+        {'code': 'UNAVAILABLE', 'person_id': colleague, 'start': '2026-10-09T08:00:00+00:00',
+         'end': '2026-10-09T12:00:00+00:00'},
+    ]
+    with transaction(h.app.state.engine) as db:
+        result = disclose_leave(db, _programme_actor(h, identity_row), body)
+    assert result[0].get('leave', {}).get('type') == 'Annual leave'
+    assert 'leave' not in result[1]
+
+
 def test_bulk_overlap_labels_leaves_unlisted_findings_byte_identical_for_wide_reader(h):
     identity_row, _ = _programme_scope_fixture(h)
     body = {'findings': [{'code': 'UNAVAILABLE', 'person_id': h.seed['people'][1],
@@ -139,6 +155,20 @@ def test_programme_lead_scope_is_loaded_once_for_a_response(h):
             event.remove(h.app.state.engine, 'before_cursor_execute', capture)
     membership_reads = [sql for sql in statements if 'select programme_memberships.person_id' in sql.lower()]
     assert len(membership_reads) == 1
+
+
+def test_programme_lead_scope_neutralizes_leave_fact_on_quota(h):
+    identity_row, colleague = _programme_scope_fixture(h)
+    setting(h, 'details')
+    body = {'code': 'QUOTA', 'person_id': colleague, 'start': '2026-10-09T08:00:00+00:00',
+            'end': '2026-10-09T12:00:00+00:00', 'message': 'Sick leave',
+            'classification': 'duties_during_approved_leave', 'leave_shift_ids': ['shift'],
+            'reason': 'Duties during approved leave'}
+    with transaction(h.app.state.engine) as db:
+        result = with_leave_wording(db, _programme_actor(h, identity_row), body)
+    assert result['message'] == 'Duties while on leave or away'
+    assert result['reason'] == 'Duties while on leave or away'
+    assert 'classification' not in result and 'leave_shift_ids' not in result
 
 
 def test_multi_role_programme_lead_keeps_department_wide_leave_details(h):

@@ -24,6 +24,7 @@ from . import audit_log, availability, independence, reviews, schedule, scheduli
 from .independence import person_key, my_actions, active_permissions
 from .common import neutral_rota_name, rota_names
 from .conditional_reads import EMPTY_ROW_REVISION_STAMP, row_revision_stamp
+from .leave_disclosure import disclosure_scope
 from apps.api.settings import Settings
 from packages.domain.input_manifest import digest
 
@@ -313,10 +314,11 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
             # ME-28: an amendment says what it is (its changes and their reasons), read from its one change list.
             amendment = {}
             if mine and mine[0].base_publication_id:
-                from .published_changes import _disclosed_change, change_list
+                from .published_changes import _change_scope_points, _disclosed_change, change_list
                 lst = change_list(db, mine[0].base_publication_id)
                 sent = [c for c in (lst.changes if lst else []) if c.get('workspace_id') == mine[0].id and c['status'] != 'withdrawn']
-                reasons = {_disclosed_change(c, db, actor).get('absence_reason') for c in sent}
+                disclosure = disclosure_scope(db, actor, _change_scope_points(sent))
+                reasons = {_disclosed_change(c, db, actor, scope=disclosure).get('absence_reason') for c in sent}
                 amendment = {'amendment': {'changes': len(sent), 'reasons': sorted(reason for reason in reasons if reason)}}
             add(20, "reviews", len(mine), rota_ids=[w.id for w in mine], **first(mine), **amendment)
         if can("coordinator", "approver"):

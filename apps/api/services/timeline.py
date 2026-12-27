@@ -556,8 +556,15 @@ def list_data(db, actor, start, end, person_ids=None, q=None, group_by="none", s
                        if source == "programme_memberships" else {}),
                     **({"service_id": row.get("service_id")} if source == "grants" else {})})
     lo, hi = local_midnight(start, str(zone)), local_midnight(end, str(zone))
-    leave_scope = disclosure_scope(db, actor, [(row["person_id"], row.get("start"), row.get("end")) for row in data["availability"]
-                                    if row.get("person_id") and row.get("start")])
+    request_rows = list(db.scalars(select(m.RequestRecord).where(
+        m.RequestRecord.department_id == dep, training.change_person_scope(ids), m.RequestRecord.status == "submitted",
+        m.RequestRecord.start < hi, m.RequestRecord.end > lo,
+        training.request_scope(db, actor) if led is not None else True))) if "pending" in layers else []
+    requests = [record(row, exclude=("private_reason", "decision_reason")) for row in request_rows]
+    leave_scope = disclosure_scope(db, actor, [
+        (row.get("person_id"), row.get("start"), row.get("end"))
+        for row in [*data["availability"], *requests]
+        if row.get("person_id") and row.get("start")])
     if {"leave", "time_away", "protected_time"} & layers:
         availability = [row for row in data["availability"] if not row.get("pattern_id")]
         typed = leave_types.names(db, dep, availability)
@@ -636,11 +643,6 @@ def list_data(db, actor, start, end, person_ids=None, q=None, group_by="none", s
                 row = {**fact, **interval, "person_id": pid}
                 if in_scope(row):
                     append(row, "protected_time", "events", fact["name"], details={"event_occurrence_id": fact["event_occurrence_id"]})
-    request_rows = list(db.scalars(select(m.RequestRecord).where(
-        m.RequestRecord.department_id == dep, training.change_person_scope(ids), m.RequestRecord.status == "submitted",
-        m.RequestRecord.start < hi, m.RequestRecord.end > lo,
-        training.request_scope(db, actor) if led is not None else True))) if "pending" in layers else []
-    requests = [record(row, exclude=("private_reason", "decision_reason")) for row in request_rows]
     from .availability import _decidable
     decidable = _decidable(db, actor, [("request", row) for row in request_rows])
     visible_rotation_ids = {r["id"] for r in rotations}

@@ -8,7 +8,7 @@ ShiftEZ (`ShiftEZ-ai/shiftez`) is an open-source, multi-tenant shift & rota plan
 
 - **Backend & worker:** FastAPI (`apps/api`), background worker (`apps/worker`), CP-SAT scheduling & domain logic (`packages/domain`), shared contracts (`packages/contracts`), SQLAlchemy + Alembic (`migrations/`).
 - **Frontend:** Vanilla TypeScript (`apps/web`) compiled with `tsc`, then bundled and minified with `esbuild` into a few Brotli and gzip files (`scripts/bundle_web.mjs`, `apps/web/dist`), strict CSP (no inline styles; see [DESIGN.md](DESIGN.md)).
-- **Scope:** Phone view covers daily essentials only (schedule, duties/colleagues, inbox/announcements, requests/swaps, calendar sync); configuration, rules authoring and auto-scheduling are desktop-only.
+- **Scope:** Phone view covers daily essentials only (schedule, duties/colleagues, inbox/announcements, requests/swaps, calendar sync); configuration, rules authoring and auto-scheduling are desktop-only (billing-only accounts may open Plan & billing on a phone).
 - **Dynamic, row-driven configuration:** Prefer structured, row-driven records and in-app configuration over hardcoded branches or static special cases. Rules and settings evaluate dynamically at duty time across dimensions including person, rank, skill, programme, rotation type, cohort, tag, clinic, location (+ descendants), duty type, weekday, and time. Operator settings are edited in-app (with defaults, validation, Undo, and audit); deployment values live in environment/config only.
 
 ## Single Sources

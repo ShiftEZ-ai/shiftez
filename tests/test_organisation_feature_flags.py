@@ -148,7 +148,7 @@ def test_only_an_organisation_administrator_may_change_a_flag(h, role):
     assert h.client(role).get(PATH).status_code == (200 if role in {"admin", s.INSTALLATION_ADMIN_ROLE} else 403)
     # A department's admin alone cannot switch a feature for every department, as for other organisation settings.
     refused = put(h, role, True, status=403)
-    assert refused["error"]["code"] == "ORGANISATION_ADMIN_REQUIRED"
+    assert refused["error"]["code"] == ("FORBIDDEN" if role == s.BILLING_ROLE else "ORGANISATION_ADMIN_REQUIRED")
     assert flags(h) == {} and toggles(h.app.state.engine) == []
 
 

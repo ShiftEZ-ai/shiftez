@@ -14957,6 +14957,13 @@ async function onPulse(given?:Row){
   let answered=!!given;
   try{let pulse:Row=given||await (reconnecting?freshBackground:background)<Row>('/api/pulse');
     answered=true;
+    // api.ts rechecks /api/me when a pulse is refused.  Apply that account snapshot as a role update and stop this
+    // pulse cycle before its non-pulse fields are interpreted.
+    const refreshed=(pulse as Row).__account_refresh as Me|undefined;
+    if(refreshed){
+      followAccess(refreshed);
+      return;
+    }
     // The server, the network or the live stream is back. (The stream beside a try on its way: that try's end says what is owed.)
     const streamNow=streamBack&&!again.trying();streamBack=false;
     if((onlineWake||streamNow&&!document.hidden||!given&&pulseDown)&&(reconnecting||!connected||staleAfterOutage()))againBack();if(!given)pulseDown=false;

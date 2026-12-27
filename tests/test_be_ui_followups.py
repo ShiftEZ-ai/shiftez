@@ -87,7 +87,7 @@ def undo(h, reply, *, role='staff', status=200, key=None):
     return h.command(role, command['kind'], command['payload'], status=status, key=key)
 
 
-@pytest.mark.parametrize('role', s.ROLE_NAMES)
+@pytest.mark.parametrize('role', s.DEPARTMENT_MEMBER_ROLES)
 def test_mark_all_undo_round_trip_is_own_only_and_audited_for_every_role(h, role):
     if role not in h.seed['identities']:
         identity(h, role, [role])

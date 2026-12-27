@@ -9,7 +9,7 @@ from sqlalchemy import delete, event, select
 
 from apps.api import models as m
 from apps.api.db import transaction
-from packages.contracts.schemas import CalendarResponse, ParticipantInput, ROLE_NAMES, ScheduleWindow
+from packages.contracts.schemas import CalendarResponse, DEPARTMENT_MEMBER_ROLES, ParticipantInput, ScheduleWindow
 from packages.domain.time import pin_clock, now, aware
 from packages.domain.validation import finding_observations
 from .governance_support import identity
@@ -1530,7 +1530,7 @@ def test_schedule_source_warnings_reuse_the_visible_duty_overlap_evaluation(h, m
 def test_all_roles_only_receive_authorized_warnings_and_actions(h):
     _, pub, _ = issue(h)
     absence(h, 'leave')
-    for role in ROLE_NAMES:
+    for role in DEPARTMENT_MEMBER_ROLES:
         user = 'operational-' + role
         identity(h, user, [role], person=h.seed['people'][0] if role == 'staff' else None)
         items = attention(h, user)

@@ -52,8 +52,11 @@ def test_only_planning_readers_get_draft_sessions_and_issues_from_any_endpoint(p
                 assert reply.json()["error"]["code"] == "FORBIDDEN", (role, path)
                 private = (name, finding, workspace["id"], created["shift_id"])
                 assert not [text for text in private if text in reply.text], (role, path)
-        visible = set(client.get("/api/bulk/collections").json()["collections"])
-        assert visible & {"sessions", "issues"} == ({"sessions", "issues"} if status == 200 else set()), role
+        collections = client.get("/api/bulk/collections")
+        assert collections.status_code == status, role
+        if status == 200:
+            visible = set(collections.json()["collections"])
+            assert visible & {"sessions", "issues"} == {"sessions", "issues"}, role
 
 
 def test_issue_pages_reflect_new_and_disappearing_findings_without_workspace_revision(planner_harness):

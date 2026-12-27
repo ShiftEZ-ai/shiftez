@@ -8,7 +8,7 @@ from sqlalchemy import event, select
 from apps.api import db as database, main, models as m
 from apps.api.db import transaction
 from apps.api.services import availability, read_projections, workspace_access
-from packages.contracts.schemas import BILLING_ROLE, INSTALLATION_ADMIN_ROLE, ROLE_NAMES
+from packages.contracts.schemas import BILLING_ROLE, INSTALLATION_ADMIN_ROLE, DEPARTMENT_MEMBER_ROLES
 from .clock_support import freeze_clock
 from .governance_support import identity
 from .test_planning_groups_drafts import private
@@ -128,7 +128,7 @@ def test_home_and_requests_keep_role_response_bytes(request, backend, monkeypatc
         request_row.workspace_id = draft['id']
     if 'programme_lead' not in h.seed['identities']:
         identity(h, 'programme_lead', ['programme_lead'])
-    clients = {role: h.client(role) for role in ROLE_NAMES}
+    clients = {role: h.client(role) for role in DEPARTMENT_MEMBER_ROLES}
     # Freeze the refusal correlation ID and force full projections for both reads.
     monkeypatch.setattr(main, 'secrets', SimpleNamespace(token_hex=lambda _size: 'a' * 24))
     monkeypatch.setattr(read_projections, 'cached_department', lambda _db, _actor, _kind, _stamp, build, **_: build())

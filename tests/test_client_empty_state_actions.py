@@ -12,6 +12,7 @@ WEB = ROOT / 'apps/web/src'
 
 # Extend PICKER_DOM with Element, matchMedia, and minimal search/dialog helpers for requestsPage and dataTable.
 EMPTY_STATE_DOM = PICKER_DOM + r"""
+const billingOnly=()=>false,billingAccount=()=>false,allowed=()=>true;
 globalThis.Element=N;
 let _phoneMatches=false;
 const _mqlListeners=new Set();

@@ -13,7 +13,7 @@ from apps.api.db import transaction
 from apps.api.identity_store import IdentityStoreError
 from apps.api.serialization import record
 from apps.api.services import access, leavers
-from packages.contracts.schemas import DEFAULT_CONTACT_TYPES, INSTALLATION_ADMIN_ROLE, PersonInput, ROLE_NAMES
+from packages.contracts.schemas import DEFAULT_CONTACT_TYPES, DEPARTMENT_MEMBER_ROLES, INSTALLATION_ADMIN_ROLE, PersonInput
 from tests.governance_support import identity, second_department
 from tests.test_accounts import PASSWORD, accepted, invite, sign_in, users_file, with_users_file
 from tests.test_bulk import preview
@@ -82,7 +82,7 @@ def set_contact(h, person_id, legacy_field, value):
 
 
 @pytest.mark.parametrize("backend", ["h", pytest.param("pg", marks=pytest.mark.postgres)])
-@pytest.mark.parametrize("role", tuple(role for role in ROLE_NAMES if role != "admin"))
+@pytest.mark.parametrize("role", tuple(role for role in DEPARTMENT_MEMBER_ROLES if role != "admin"))
 def test_anonymised_leaver_is_absent_from_other_directory_and_people_reads(request, role, backend):
     h = request.getfixturevalue(backend)
     if role not in h.seed["identities"]:

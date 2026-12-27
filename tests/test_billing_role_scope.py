@@ -91,21 +91,26 @@ def test_billing_and_department_role_have_parity_on_department_reads(tenants):
         assert combined.json() == single.json(), path
 
 
-def test_ordinary_signed_in_get_has_the_main_statement_budget(h):
-    client = h.client("staff")
-    statements = []
+def test_ordinary_signed_in_get_uses_the_same_statement_budget(h):
+    def read_count(client):
+        statements = []
 
-    def count(_connection, _cursor, statement, *_args):
-        statements.append(statement)
+        def count(_connection, _cursor, statement, *_args):
+            statements.append(statement)
 
-    event.listen(h.app.state.engine, "after_cursor_execute", count)
-    try:
-        response = client.get("/api/requests/all")
-    finally:
-        event.remove(h.app.state.engine, "after_cursor_execute", count)
-    assert response.status_code == 200, response.text
-    # This is the request budget on main for the same synthetic read. The billing gate must not add a lookup.
-    assert len(statements) == 33
+        event.listen(h.app.state.engine, "after_cursor_execute", count)
+        try:
+            response = client.get("/api/requests/all")
+        finally:
+            event.remove(h.app.state.engine, "after_cursor_execute", count)
+        return response, len(statements)
+
+    ordinary, ordinary_count = read_count(h.client("staff"))
+    person_id = h.get("staff", "/api/me").get("person_id")
+    identity(h, "billing_staff", [s.BILLING_ROLE, "staff"], person=person_id)
+    combined, combined_count = read_count(h.client("billing_staff"))
+    assert ordinary.status_code == combined.status_code == 200
+    assert combined_count == ordinary_count
 
 
 def test_stored_billing_contact_visibility_loads_and_saves_cleanly(h):

@@ -51,6 +51,12 @@ import {lookup} from './leave_forms.js';
 export {leaveTypePicker,availabilityEditForm,availabilityForm,availabilityFields,overlappingPublishedDuties,calendarWindows} from './leave_forms.js';
 export {programmePeople,REQUEST_FORM_KINDS,SETTING_LABELS,placesOf,staffNeeded,allowsException,safetyRule,catalogueEntryOf,quotaNumberLabel,quotaLimits,LEAVE_RECORD_KINDS,unrestrictedEdits,sessionsHeld,colourSwatches,peopleChoices,activeOn,storedOrder,displayOrder,ruleConditionFields,lineHasNumber,lineSetting,MODE_LABELS,settingOptions,settingLabel,isOrder,lineWho,lineLabel,RULE_NUMBER_FIELD,lineField,ruleTopic,RULE_TOPICS,RULE_KINDS} from './form_facts.js';  // the one search box in a panel (UX › controls S10)
 
+const preserveStoredRoleChoices=(choices:Choice[],values:unknown):Choice[]=>{
+  const known=new Set(choices.map(choice=>choice.value));
+  const stored=Array.isArray(values)?values.map(String).filter(value=>value&&!known.has(value)):[];
+  return [...choices,...stored.map(value=>({value,label:roleLabel(value),hint:'Stored value'}))];
+};
+
 /** `ready` resolves once the deferred catalogue lists are loaded (app.ts ensureCatalogues): await it before reading them. */
 export interface Context {me:Me;catalogues:Catalogues;ready:()=>Promise<void>;refresh:()=>Promise<void>;navigate:(view:string)=>void;setWorkspace:(id:string)=>void;permits:(...keys:string[])=>boolean;
   /** Where setup steps are done (missingSetup): absent where no setup can be offered. */
@@ -391,7 +397,8 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
     }else if(kind==='contact_types'){
       // D68: what each contact is, who sees it, who edits it and how it dials; the card reads only these rows.
       const mode=select('Who can see it',Object.entries(CONTACT_VISIBILITY).map(([value,label])=>({value,label})),row?.visibility?.mode||'self_and_admins');
-      const roles=multi('Roles that see it',DEPARTMENT_MEMBER_ROLES.map(r=>({value:r,label:roleLabel(r)})),row?.visibility?.mode==='roles'?row.visibility.roles||[]:[]);
+      const storedRoles=row?.visibility?.mode==='roles'?row.visibility.roles||[]:[];
+      const roles=multi('Roles that see it',preserveStoredRoleChoices(DEPARTMENT_MEMBER_ROLES.map(r=>({value:r,label:roleLabel(r)})),storedRoles),storedRoles);
       const type=select('Kind',Object.entries(CONTACT_KINDS).map(([value,label])=>({value,label})),row?.kind||'phone');
       const order=field('Order on the card','number',row?.sort_order??Math.max(-1,...all(ctx,'contact_types').map(t=>Number(t.sort_order)||0))+10,{required:true,min:0,max:100000,step:1});
       const oneTap=check('One-tap call',!!row?.one_tap,'Call and Message dial it in one tap. Pagers and extensions also need the switchboard line.');
@@ -2395,10 +2402,20 @@ function exceptionsForm(ctx:Context,items:{policy_id:string;person_id:string;day
  *  joined by and / or, with groups). Older notices saved in the flat form open as the same conditions. */
 export function audienceFields(ctx:Context,given?:Row){
   const a:Record<string,any>=given||{everyone:true};
+  const storedRoles=new Set<string>();
+  const collectStoredRoles=(node:unknown):void=>{
+    if(!node||typeof node!=='object')return;
+    const value=node as Record<string,unknown>;
+    if(Array.isArray(value.conditions))value.conditions.forEach(collectStoredRoles);
+    else if(value.field==='roles'&&Array.isArray(value.values))value.values.forEach(item=>storedRoles.add(String(item)));
+  };
+  collectStoredRoles(a.where);
+  if(Array.isArray(a.roles))a.roles.forEach((item:unknown)=>storedRoles.add(String(item)));
   const who=select('For',[{value:'everyone',label:'Everyone in the department'},{value:'some',label:'People matching conditions'}],a.everyone?'everyone':'some');
+  const roleChoices=preserveStoredRoleChoices(DEPARTMENT_MEMBER_ROLES.map(r=>({value:r,label:roleLabel(r)})),[...storedRoles]);
   const fields:ConditionField[]=[
     {key:'category_ids',label:'Rank',choices:rankOptions(ctx)},
-    {key:'roles',label:'Role',choices:DEPARTMENT_MEMBER_ROLES.map(r=>({value:r,label:roleLabel(r)}))},
+    {key:'roles',label:'Role',choices:roleChoices},
     {key:'service_ids',label:'Clinic they can work',choices:[...options(all(ctx,'services')),...tagChoices(ctx,'service_ids')]},
     {key:'programme_ids',label:'Programme',choices:[...options(all(ctx,'programmes')),...tagChoices(ctx,'programme_ids')]},
     {key:'capability_ids',label:'Skill',choices:options(all(ctx,'capabilities'))},

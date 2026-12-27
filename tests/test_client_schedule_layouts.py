@@ -55,6 +55,7 @@ def test_schedule_layouts_keep_own_notice_private_and_planner_counts(client_modu
     }
     payload = json.dumps(data)
     body = FAKE_DOM + CLICKS + f"""
+      Object.defineProperty(N.prototype,'childNodes',{{get(){{return [...this.kids];}},configurable:true}});document.createTextNode=t=>{{const n=new N('#text');n._t=String(t);return n;}};  // as a page has them: a control is named by what is written on it (dom.ts nameByShown)
       N.prototype.style={{setProperty(){{}},removeProperty(){{}}}};document.createElementNS=(_,t)=>new N(t);globalThis.requestAnimationFrame=f=>f();globalThis.MutationObserver=class{{observe(){{}}}};
       const matrix=await import({json.dumps((client_modules/'schedule_matrix.js').as_uri())});
       const input={payload}, people=[{{id:'p1',person_id:'p1'}},{{id:'p2',person_id:'p2'}}];

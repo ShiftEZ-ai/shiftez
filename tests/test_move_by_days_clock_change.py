@@ -39,6 +39,10 @@ def instants(pairs):
     return [(aware(start), aware(end)) for start, end in pairs]
 
 
+def checked_apply(h, body):
+    return apply(h, body, preview(h, 'coordinator', body)['fingerprint'])
+
+
 def move(collection, ids, days, fields=('start', 'end')):
     return {'item_kind': {'availability': 'availability.update', 'sessions': 'shift.update'}[collection],
             'selection': {'collection': collection, 'include_ids': ids},
@@ -107,7 +111,7 @@ def test_leave_of_several_people_keeps_its_times_and_undo_restores_it(h, zone, d
 def test_leave_that_only_ends_later_ends_at_midnight(h):
     in_zone(h, NEW_YORK)
     ids = leave(h, ('2027-03-08T00:00-05:00', '2027-03-10T00:00-05:00'))
-    apply(h, move('availability', ids, 7, ('end',)))
+    checked_apply(h, move('availability', ids, 7, ('end',)))
     assert spans(h, ids) == instants([('2027-03-08T00:00-05:00', '2027-03-17T00:00-04:00')])
 
 
@@ -121,7 +125,7 @@ def test_leave_inside_the_skipped_hour_is_named_and_the_whole_change_is_refused(
     assert problem['target_id'] == ids[0]
     assert [(issue['code'], issue['message']) for issue in problem['issues']] == [('BULK_DATE_OFFSET',
         'Clocks go forward on Sun 14 Mar 2027, so 02:15 doesn’t exist. Enter 03:00 or another time.')]
-    assert apply(h, move('availability', ids, 7), checked['fingerprint'], status=409)['error']['code'] == 'BULK_DATE_OFFSET'
+    assert apply(h, move('availability', ids, 7), checked['fingerprint'], status=422)['error']['code'] == 'BULK_DATE_OFFSET'
     assert spans(h, ids) == before
 
 
@@ -135,14 +139,14 @@ def test_a_session_moves_with_all_its_people_and_undo_restores_it(h, zone, first
     in_zone(h, zone)
     last = str((aware(first + 'T00:00+00:00') + timedelta(days=14)).date())
     draft = h.shift(h.workspace(start=first, end=last), *session, people=h.seed['people'][:2])['workspace']
-    day = aware(session[0]) + timedelta(hours=18)  # an ordinary daytime session moves in the same change
-    draft = h.shift(draft, day.isoformat(), (day + timedelta(hours=2)).isoformat(), people=[])['workspace']
+    day = aware(session[0]) + timedelta(hours=18)  # an ordinary daytime session, with its cover, moves in the same change
+    draft = h.shift(draft, day.isoformat(), (day + timedelta(hours=2)).isoformat())['workspace']
     before = rows(h, draft)
     ids = [row['id'] for row in before]
     checked = preview(h, 'coordinator', move('sessions', ids, 7))
     assert checked['counts']['ready'] == 2, [item['issues'] for item in checked['items']]
     applied = apply(h, move('sessions', ids, 7), checked['fingerprint'])
-    night = next(row for row in rows(h, draft) if row['participants'])
+    night = next(row for row in rows(h, draft) if len(row['participants']) == 2)
     wanted = instants([moved])
     assert instants([(night['start'], night['end'])]) == wanted
     assert instants((person['start'], person['end']) for person in night['participants']) == wanted * 2
@@ -172,7 +176,7 @@ def test_copy_and_move_put_the_same_session_at_the_same_moments(h, zone, start, 
 
     copy_sessions(h, moving, 7, [source_row])
     copied = next(row for row in rows(h, moving) if row['id'] != source_row['id'] and row['id'] != moving_row['id'])
-    apply(h, move('sessions', [moving_row['id']], 7))
+    checked_apply(h, move('sessions', [moving_row['id']], 7))
     moved = next(row for row in rows(h, moving) if row['id'] == moving_row['id'])
 
     assert instants([(copied['start'], copied['end'])]) == instants([(moved['start'], moved['end'])])
@@ -185,7 +189,9 @@ def test_planned_presence_inside_a_night_keeps_its_times(h):
         {'start': start, 'end': '2027-10-31T01:20-04:00'}, {'start': '2027-10-31T01:40-04:00', 'end': end}]}
     draft = h.shift(h.workspace(start='2027-10-30', end='2027-11-13'), start, '2027-10-31T03:00-04:00', people=[person])['workspace']
     row, = rows(h, draft)
-    apply(h, move('sessions', [row['id']], 7))
+    applied = checked_apply(h, move('sessions', [row['id']], 7))
+    # Both ends of the break come twice on that night.
+    assert [(told['part'], told['time']) for told in applied['repeated_times']] == [('break', '01:20'), ('break', '01:40')]
     row, = rows(h, draft)
     assert instants((part['start'], part['end']) for part in row['participants'][0]['segments']) == instants([
         ('2027-11-06T23:00-04:00', '2027-11-07T01:20-04:00'), ('2027-11-07T01:40-04:00', '2027-11-07T03:00-05:00')])

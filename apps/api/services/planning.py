@@ -2393,10 +2393,14 @@ def copied_session(old, days, definition, zone):
 
 
 def session_repeats(ident, workspace_id, row, zone, fields=('start', 'end')):
-    """The start or end of a copied or moved session on a time that comes twice, with what a link to the session needs."""
-    day = aware(row['start']).astimezone(ZoneInfo(zone)).date().isoformat()
-    return [{'shift_id': ident, 'workspace_id': workspace_id, 'name': row['type_snapshot']['name'], 'starts_on': day, **at}
-            for at in repeated_ends(zone, *(row[field] for field in fields))]
+    """The start or end of a copied or moved session, or of a break in it, on a time that comes twice, with what a link to
+    the session needs."""
+    link = {'shift_id': ident, 'workspace_id': workspace_id, 'name': row['type_snapshot']['name'],
+            'starts_on': aware(row['start']).astimezone(ZoneInfo(zone)).date().isoformat()}
+    breaks = {aware(part[key]) for person in row['participants'] for part in person.get('segments') or () for key in ('start', 'end')}
+    breaks -= {aware(row['start']), aware(row['end'])}
+    return [{**link, **at} for at in repeated_ends(zone, *(row[field] for field in fields))] + [
+        {**link, 'part': 'break', **at} for at in repeated_ends(zone, *sorted(breaks))]
 
 
 def require_added(count, left_out):

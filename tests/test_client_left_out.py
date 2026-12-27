@@ -113,6 +113,7 @@ assert.deepEqual(document.querySelector('.dock-panel').querySelector('.left-out'
 assert.equal(repeatedWords([twice[0],{...twice[1],time:'01:45'}]),
   '01:30 comes twice on Sun 7 Nov. The first is used for 1 session; open it to choose the second. 01:45 comes twice on Sun 7 Nov. The first is used for 1 session; open it to choose the second.');
 assert.equal(repeatedWords([{availability_id:'a1',name:'Person One',date:at.date,time:at.time}]),'01:30 comes twice on Sun 7 Nov. The first is used for 1 leave record.');
+assert.equal(repeatedWords([...twice,{...twice[0],part:'break'}]),SAID+'; open one to choose the second. 01:30 comes twice on Sun 7 Nov. The first is used for a break in 1 session.');
 assert.deepEqual(repeatedNote([]),[]);
 // Before the save there is nothing to open yet; without such a time nothing is said.
 for(const rows of [twice,undefined]){

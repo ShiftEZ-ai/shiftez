@@ -290,6 +290,8 @@ def test_a_break_in_the_repeated_hour_stays_a_break(h, way):
     assert [(aware(part['start']), aware(part['end'])) for part in person['segments']] == [
         (aware('2027-11-07T00:00:00-04:00'), aware('2027-11-07T01:00:00-04:00')),
         (aware('2027-11-07T01:30:00-04:00'), aware('2027-11-07T05:00:00-05:00'))]
+    assert [(row['shift_id'], row.get('part'), row['time']) for row in saved['repeated_times']] == [
+        (night['id'], 'break', '01:00'), (night['id'], 'break', '01:30')]
 
 
 @pytest.mark.parametrize('way', ['sessions', 'rota'])

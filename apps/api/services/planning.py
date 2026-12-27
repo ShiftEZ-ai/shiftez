@@ -4754,6 +4754,8 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
                     'details': approval_error.details}}
             raise
         if approval_error is not None:
+            from .published_changes import out_of_date
+            approval_error.message = out_of_date(db, workspace, workspace.validation, checked) or approval_error.message
             raise approval_error
         from .approved_rules import compare, recorded, used_rules
         rule_changes = recorded(compare(db, workspace, checked=used_rules(acquired['policies'])))

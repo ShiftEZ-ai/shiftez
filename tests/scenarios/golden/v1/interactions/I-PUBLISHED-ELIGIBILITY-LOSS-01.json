@@ -1,9 +1,9 @@
 {
   "id": "I-PUBLISHED-ELIGIBILITY-LOSS-01",
   "check": "check_published_amendment_eligibility",
-  "revision": 1,
+  "revision": 2,
   "title": "Expired eligibility rechecks an unchanged published duty",
-  "intent": "An amendment shows the open place and publication refuses it after an assigned person's eligibility ends.",
+  "intent": "An amendment shows the open place and publication refuses it after an assigned person's eligibility ends. With the setting for older problems on, the check refuses it. With it off the approval was given for another picture and is asked for once more, and the place stays open in the published rota.",
   "pressure": "The amendment was approved with both places filled. One authorisation then ends before the duty without any session edit.",
   "covers": {"kind.minimum_cover": ["publication"]},
   "commands": [

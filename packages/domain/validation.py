@@ -445,7 +445,7 @@ def prepare_draft_type_safety(data, shifts):
                   if source.get("supervision")}
         effective = current if operational else issued
         for source in ([issued] if operational else []) + sources:
-            effective = effective_issued_definition(effective, source, draft=True, published=amendment)
+            effective = effective_issued_definition(effective, source, draft=True, amended=amendment)
         prepared[draft_type_safety_key(shift)] = [effective, len(scopes) > 1 and not amendment]  # a list, as it is read back
     return prepared
 
@@ -520,11 +520,11 @@ def published_supervision(issued, current):
     return {**result, **{key: issued[key] for key in ('programme_required',) if key in issued}}
 
 
-def effective_issued_definition(issued, current, *, draft=False, published=None):
+def effective_issued_definition(issued, current, *, draft=False, amended=False):
     """Keep issued type fields frozen while tightening its safety requirements from today.
 
-    `published`: the session was issued, also when a draft amendment now holds it."""
-    published = not draft if published is None else published
+    `amended`: for the check of a change to a published rota. Who only reads the rota sees the skill and the trainees it was
+    issued with."""
     effective = deepcopy(issued or {})
     current = current or {}
     effective['requirements'] = list(effective.get('requirements') or [])
@@ -559,10 +559,10 @@ def effective_issued_definition(issued, current, *, draft=False, published=None)
     current_supervision = current.get('supervision')
     if issued_supervision is None and current_supervision is not None:
         effective['supervision'] = deepcopy(current_supervision)
-    elif issued_supervision is not None and current_supervision is not None and published:
+    elif issued_supervision is not None and current_supervision is not None and amended:
         effective['supervision'] = published_supervision(issued_supervision, current_supervision)
     elif (issued_supervision is not None and current_supervision is not None
-          and supervision_scope(issued_supervision) == supervision_scope(current_supervision)):
+          and (not draft or supervision_scope(issued_supervision) == supervision_scope(current_supervision))):
         caps = [cap for cap in (issued_supervision.get('trainees_per_supervisor', 20),
                                 current_supervision.get('trainees_per_supervisor', 20)) if cap is not None]
         issued_supervision['trainees_per_supervisor'] = min(caps, default=None)  # no cap only when neither has one
@@ -3387,7 +3387,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         if data.get('operational') and type_id not in tightened_types:
             return False
         issued = shift['type_snapshot']['definition']
-        effective = effective_issued_definition(issued, data['types'][type_id]['definition'])
+        amended = not data.get('operational')
+        effective = effective_issued_definition(issued, data['types'][type_id]['definition'], amended=amended)
         start = aware(shift['start'])
         requirements = [row for row in staffing_rows(data, shift, issued)
                         if start + timedelta(minutes=row.get('from_minute', 0)) <= a
@@ -3422,7 +3423,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             return new is not None and new < (old if old is not None else float('inf')) and detail.get('scheduled', 0) <= (old if old is not None else detail.get('scheduled', 0))
         issued_supervision = issued.get('supervision') or {}
         effective_supervision = effective.get('supervision') or {}
-        if code in {'SUPERVISION_GAP', 'SUPERVISION_PAIRING'} and effective_supervision and (
+        if amended and code in {'SUPERVISION_GAP', 'SUPERVISION_PAIRING'} and effective_supervision and (
                 not issued_supervision or supervision_scope(issued_supervision) != supervision_scope(effective_supervision)):
             return True
         if code in {'SUPERVISOR_CAPACITY', 'SUPERVISION_GAP'}:
@@ -3486,7 +3487,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 'SUPERVISION_PAIRING', 'SUPERVISOR_CAPACITY', 'MAXIMUM_PARTICIPANTS'}
                 and tightening_caused(shift, code, extra or {}, a, b)):
             message = f"Today's requirement: {message}"
-            extra = {**(extra or {}), 'todays_requirement': True}
+            if not data.get('operational'):
+                extra = {**(extra or {}), 'todays_requirement': True}
         if causes and code in COVERAGE_CODES and shift and a is not None and b is not None and 'maximum' not in (extra or {}):
             explanation = causes.coverage(code, shift, a, b, extra or {}, policy)
         elif causes and earlier_place:

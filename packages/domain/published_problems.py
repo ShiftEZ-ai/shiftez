@@ -1,11 +1,22 @@
 """Which mandatory problems of a changed published rota were there before the change (#4952).
 
-The same check runs twice, with today's rules and today's people: once with the change, and once with the published
-duties in its place. What the change neither causes nor makes worse is marked `already_published`. Whether such a
-problem still stops the change is the department's setting; nothing here lowers a rule."""
+A problem is new unless it is shown to be older. The same check, with today's rules and today's people, runs with the change
+and again with what it is measured by, and an older problem is no worse than in any of them:
+
+* the published duties;
+* the published duties as they were planned: whoever the change takes off, or takes a role from, is not away there;
+* what the change leaves as it was: without everybody who comes new or gets a new role, lead or supervisor, and without every
+  duty that gets another type, place or time.
+
+What a person's own duties add up to, and the time between them, is measured by the first alone. What is no worse is marked
+`already_published`. Whether such a problem still stops the change is the department's
+setting; nothing here lowers a rule."""
 import json
 from collections import Counter
+from datetime import date, timedelta
+from zoneinfo import ZoneInfo
 
+from .conditions import cover_trigger_ids, reported_rule_id
 from .feasibility import compare_findings
 from .finding_identity import finding_key
 from .recurrence import inactive, with_series_state
@@ -21,10 +32,12 @@ WINDOWS = frozenset({'MAX_HOURS', 'MAX_DUTIES'})
 RUNS = {'CONSECUTIVE_DAYS': 'days', 'CONSECUTIVE_WEEKENDS': 'weekends', 'CONSECUTIVE_DUTY_DAYS': 'actual_days'}
 AFTER_RUN = 'REST_AFTER_DUTY_RUN'
 COUNTS = WINDOWS | RUNS.keys() | {AFTER_RUN}
+# What a person's own duties and nothing else decide: which role they have there, and who supervises them, is no part of it.
+OWN_TIME = COUNTS | BETWEEN.keys() | {'TIME_OVERLAP'}
 # The check files an open place under a person of that session who may not work it (rota_summary.grouped_findings).
 BLOCKERS = frozenset({'UNAVAILABLE', 'NOT_ELIGIBLE', 'EXTERNAL_ROTATION', 'RESTRICTION'})
-# Problems of a session, about nobody, that its people or sessions are counted for: the count says whether one is worse. With any
-# other one of a session (it is closed that day, say) whoever newly comes gets a duty that may not be.
+# Problems of a session that its people or sessions are counted for: the count says whether one is worse, also without whoever
+# comes new. With any other one of a session (it is closed that day, say) whoever newly comes gets a duty that may not be.
 COUNTED_IN_SESSION = frozenset({
     'COVERAGE_GAP', 'SCOPED_COVERAGE_GAP', 'CAPABILITY_GAP', 'DISTINCT_PERSON_GAP', 'LEAD_GAP', 'HANDOVER_OVERLAP', 'SUPERVISION_GAP',
     'SUPERVISION_PAIRING', 'SUPERVISOR_CAPACITY', 'SUPERVISOR_SCOPED_CAPACITY', 'MAXIMUM_PARTICIPANTS', 'SCOPED_PARTICIPANT_LIMIT',
@@ -59,6 +72,64 @@ def only_shorter(now, was):
     return was is not None and now[:3] == was[:3] and was[3] <= now[3] and now[4] <= was[4]
 
 
+def own_time(finding):
+    return finding['code'] in OWN_TIME or finding['code'].startswith(('QUOTA_', 'BALANCE_'))
+
+
+def new_places(now, was):
+    """Who has a place here that they did not have: they are new to the duty, or have another role, lead or supervisor there, or
+    other times or breaks than a part of the old ones, or overtime. Whoever only loses the lead or the supervisor has nothing new."""
+    def fresh(key, facts):
+        if key not in was:
+            return True
+        old = json.loads(was[key])
+        return (facts[7:9] != old[7:9] or facts[10] != old[10] or facts[9] not in (None, old[9]) or facts[11] and not old[11]
+                or not all(only_shorter(*([*row[:3], *map(aware, row[at:at + 2])] for row in (facts, old))) for at in (3, 5)))
+    return {key for key, seat in now.items() if was.get(key) != seat and fresh(key, json.loads(seat))}
+
+
+def left_as_it_was(shifts, published):
+    """The changed duties without everybody and every duty that is new in them; None where nobody and nothing is."""
+    issued, fresh = {row['id']: session_facts(row) for row in published}, new_places(seats(shifts), seats(published))
+    kept = [{**row, 'participants': [p for p in row['participants'] if (p['person_id'], row['id']) not in fresh]}
+            if any((p['person_id'], row['id']) in fresh for p in row['participants']) else row
+            for row in shifts if only_shorter(session_facts(row), issued.get(row['id']))]
+    return kept if fresh or len(kept) < len(shifts) else None
+
+
+def as_planned(data, shifts, published):
+    """{what is recorded of people: the rows} without the absences of whoever the change takes off a duty, or takes a role or the
+    lead from, during that duty: it lacks nobody because of them. None where nobody of them was away."""
+    zone, now, taken = ZoneInfo(data['organisation']['timezone']), seats(shifts), {}
+    going_on = {row['id'] for row in shifts if not row.get('cancelled') and not inactive(row)}
+    times = {row['id']: (aware(row['start']), aware(row['end'])) for row in published}
+    for (person, shift_id), seat in seats(published).items():
+        facts, stays = json.loads(seat), json.loads(now.get((person, shift_id), 'null'))
+        if shift_id in going_on and (stays is None or stays[10] != facts[10] or facts[11] and not stays[11]):
+            taken.setdefault(person, []).append(times[shift_id])
+    if not taken:
+        return None
+
+    def without(row, start, end, first='start', last='end', read=aware, middle=None):
+        """The parts of this row outside that time, and `middle` for the time itself."""
+        if row.get(first) and end <= read(row[first]) or row.get(last) and read(row[last]) <= start:
+            return [row]
+        return [*([{**row, last: start.isoformat()}] if not row.get(first) or read(row[first]) < start else []),
+                *([{**row, **middle, first: start.isoformat(), last: end.isoformat()}] if middle else []),
+                *([{**row, first: end.isoformat()}] if not row.get(last) or end < read(row[last]) else [])]
+    away, rotations = data.get('availability') or [], data.get('rotations') or []
+    for person, spans in taken.items():
+        for start, end in spans:
+            away = [part for row in away for part in (without(row, start, end) if row['person_id'] == person else [row])]
+            days = start.astimezone(zone).date(), (end - timedelta(microseconds=1)).astimezone(zone).date() + timedelta(days=1)
+            rotations = [part for row in rotations for part in (
+                without(row, *days, 'starts_on', 'ends_on', lambda day: date.fromisoformat(str(day)), {'department_available': True})
+                if row['person_id'] == person and not row.get('department_available', True) else [row])]
+    if away == (data.get('availability') or []) and rotations == (data.get('rotations') or []):
+        return None
+    return {'availability': away, 'rotations': rotations}
+
+
 def limit_key(finding):
     """One line of one rule for one person."""
     detail = finding.get('detail') or {}
@@ -84,10 +155,12 @@ def windows_to_count(findings):
 
 
 def no_shorter(now, was):
-    """Whether a rest between the same two duties is as long as it was. One that had no measured length excuses none that has."""
+    """Whether a rest between the same two duties is as long as it was, and no more is asked than before. One that had no measured
+    length excuses none that has."""
     if now.get('actual_hours') is None or was.get('actual_hours') is None:
         return now.get('actual_hours') is was.get('actual_hours')
-    return was['actual_hours'] <= now['actual_hours'] + TOLERANCE
+    return was['actual_hours'] <= now['actual_hours'] + TOLERANCE and (
+        now.get('required_hours') is was.get('required_hours') or now['required_hours'] <= was['required_hours'] + TOLERANCE)
 
 
 def rest_after(finding, places):
@@ -99,10 +172,17 @@ def rest_after(finding, places):
             if start < last and abs(duration_hours(ended, start) - finding['detail']['actual_hours']) <= TOLERANCE]
 
 
+# Two numbers of a problem under the names that every comparison knows them by.
+MEASURES = {'minimum_minutes': 'required', 'observed_minutes': 'available', 'required_units': 'scheduled_sessions'}
+
+
 def as_compared(finding):
-    """How many of the sessions in a room that is too full were not read themselves says how the check was made, not how full it is."""
+    """The problem as it is compared. How many of the sessions in a room that is too full were not read themselves says how the
+    check was made, not how full it is."""
     detail = finding.get('detail') or {}
-    return {**finding, 'detail': {k: v for k, v in detail.items() if k != 'published_sessions'}} if 'published_sessions' in detail else finding
+    if not detail.keys() & {'published_sessions', *MEASURES}:
+        return finding
+    return {**finding, 'detail': {MEASURES.get(k, k): v for k, v in detail.items() if k != 'published_sessions'}}
 
 
 def problem_key(finding):
@@ -111,17 +191,20 @@ def problem_key(finding):
                                             if key not in {'change', 'candidates', 'already_published', 'from_absence'}})
 
 
-def in_part_of(finding, was):
-    """The very same problem in a part of the time it had before."""
-    if not all(row.get('start') and row.get('end') for row in (finding, was)):
-        return False
+def in_the_time_of(finding, same, found):
+    """Whether the very same problem was there all of this time: in one row before or in several, one after the other. Those `found`
+    already are answered for by as many of them."""
     def without_time(row):
         detail = row.get('detail')
         if overlap := (detail or {}).get('overlap'):  # two duties at once: which two, not from when to when
             detail = {**detail, 'overlap': [overlap.get(key) for key in ('person_id', 'shift_id', 'other_shift_id')]}
-        return {**row, 'start': None, 'end': None, 'message': None, 'detail': detail}
-    start, end = span(finding)
-    return span(was)[0] <= start and end <= span(was)[1] and problem_key(without_time(finding)) == problem_key(without_time(was))
+        return problem_key({**row, 'start': None, 'end': None, 'message': None, 'detail': detail})
+    if not (finding.get('start') and finding.get('end')):
+        return False
+    key, (start, end) = without_time(finding), span(finding)
+    was, now = ([span(row) for row in rows if row.get('start') and row.get('end') and without_time(row) == key] for rows in (same, found))
+    points = sorted({start, end, *(at for row in was + now for at in row if start < at < end)})
+    return start < end and all(sum(a <= lo and hi <= b for a, b in was) > sum(a <= lo and hi <= b for a, b in now) for lo, hi in zip(points, points[1:]))
 
 
 def less_of_a_shared_lead(finding, same):
@@ -144,18 +227,14 @@ def duties_of(finding):
             | {sid for row in named for key in row if key.endswith('shift_ids') for sid in row[key] or ()})
 
 
-def mark_already_published(findings, before, shifts, published):
-    """The findings of the changed rota; those it provably had already, no smaller, carry `already_published`.
+def known_problems(errors, old, counted, shifts, published):
+    """How many of each of these problems the `published` duties had already, no smaller: `old` are theirs.
 
-    `before` is the check of `published`, the same sessions as they were issued, with the same session ids. Its
-    `counted_windows` answer `windows_to_count`. A finding is older if the published rota had one by the same line of the
-    same rule, about the same person and duties, no duty of it was given to somebody or got another type, place or time (a part
-    of the old time is not another, and what a session lacks at one moment is compared by the clock), and it is no worse; each older one answers for one. Whatever cannot be shown to be older is new, so a kind of problem that
-    nobody thought of here stops a change. What counts duties over a time is measured by its count instead."""
-    errors, old = ([as_compared(f) for f in finding_observations({'findings': rows}) if f['severity'] == 'error']
-                   for rows in (findings, before['findings']))
-    if not errors or not old:
-        return findings
+    A problem is older if they had one by the same line of the same rule, about the same person and duties, no duty of it was
+    given to somebody or got another type, place or time (a part of the old time is not another, and what a session lacks at one
+    moment is compared by the clock), and it is no worse; each older one answers for one. Whatever cannot be shown to be older is
+    new, so a kind of problem that nobody thought of here stops a change. What counts duties over a time is measured by its count
+    instead, and a rest between the same two duties, of which only the time changed, by its length."""
     was, now = seats(published), seats(shifts)
     touched = {person for (person, _), _ in was.items() ^ now.items()}
     held, moved, other = {key: json.loads(seat)[:8] for key, seat in was.items()}, {}, set()
@@ -166,22 +245,29 @@ def mark_already_published(findings, before, shifts, published):
             if (person, shift_id) not in held or held[person, shift_id][7] != facts[7] or not all(only_shorter(
                     *([*row[:3], *map(aware, row[at:at + 2])] for row in (facts, held[person, shift_id]))) for at in (3, 5)):
                 other.add((person, shift_id))  # given to them, or another type, place or time; not just who leads or supervises
+    fresh = new_places(now, was)
     issued = {row['id']: session_facts(row) for row in published}
     altered = {row['id'] for row in shifts if not only_shorter(session_facts(row), issued.get(row['id']))}
-    # For what is counted at each moment, only another type, place or service makes a session another one; the clock compares the rest.
     elsewhere = {row['id'] for row in shifts if session_facts(row)[:3] != issued.get(row['id'], ())[:3]}
-    joined = {shift_id for person, shift_id in now.keys() - was.keys()}
-    counted, left = before.get('counted_windows') or {}, {}
+    named = {(p['person_id'], row['id']): p.get('supervisor_person_id') for row in published for p in row['participants']}
+    left = {}
     for finding in old:
         left.setdefault((finding['code'], limit_key(finding)), []).append(finding)
 
     def of_another_duty(finding):
-        person, changed = finding.get('person_id'), altered
-        if person is None and finding['code'] not in COUNTED_IN_SESSION:
-            changed = altered | joined
-        elif person is None and finding['code'] != 'HANDOVER_OVERLAP' and finding.get('start') and finding.get('end'):
-            changed = elsewhere
-        return any(sid in changed or (person, sid) in other for sid in duties_of(finding))
+        person, duties = finding.get('person_id'), duties_of(finding)
+        given = other if own_time(finding) else fresh
+        if person is None:
+            given = {sid for _, sid in fresh} if finding['code'] not in COUNTED_IN_SESSION else ()
+            return any(sid in altered or sid in given for sid in duties)
+        return any(sid in altered or (person, sid) in given for sid in duties)
+
+    def supervisor_taken(finding):
+        """Whether the change takes away who supervised this trainee here, also somebody who was not available any more."""
+        seat = finding.get('person_id'), finding.get('shift_id')
+        supervisor = named.get(seat), seat[1]
+        return finding['code'] in {'SUPERVISION_PAIRING', 'ATTACHMENT_PAIRING', 'SUPERVISION_RANK'} and supervisor in was and (
+            supervisor not in now or supervisor in fresh or seat in now and not json.loads(now[seat])[9])
 
     def new_duty_in(finding):
         start, end = span(finding)
@@ -220,7 +306,8 @@ def mark_already_published(findings, before, shifts, published):
         same = left.get(limit, [])
         if (not any(finding.get(field) for field in ('shift_id', 'start', 'rule_id'))  # it cannot be placed
                 or unchecked(finding) and (finding['code'] not in UNCHECKED_OF_ONE
-                                           or finding.get('person_id') is None or finding['person_id'] in touched)):
+                                           or finding.get('person_id') is None or finding['person_id'] in touched)
+                or supervisor_taken(finding)):
             continue
         if unchecked(finding):
             older[key] += take(same, lambda f: problem_key(f) == key)
@@ -228,9 +315,10 @@ def mark_already_published(findings, before, shifts, published):
             older[key] += counts(finding, same)
         elif finding['code'] in BETWEEN and any(field in detail for field in BETWEEN[finding['code']]):
             pair = [detail.get(field) for field in BETWEEN[finding['code']]]
-            given = any((finding['person_id'], sid) not in was for sid in pair if sid)
-            measured = detail.get('actual_hours') is not None and all(pair)  # so much rest between these two, wherever they are now
-            older[key] += not given and (measured or not of_another_duty(finding)) and take(same, lambda f: (
+            # So much rest between these two, whenever they are now: both were theirs, and of the same type and place.
+            measured = detail.get('actual_hours') is not None and all(pair) and not any(
+                sid in elsewhere or (finding['person_id'], sid) in now and (finding['person_id'], sid) not in was for sid in pair)
+            older[key] += (measured or not of_another_duty(finding)) and take(same, lambda f: (
                 problem_key(f) == key or all(pair) and pair == [(f.get('detail') or {}).get(field) for field in BETWEEN[finding['code']]]
                 and no_shorter(detail, f['detail'])))
         elif finding['code'].startswith(('QUOTA_', 'BALANCE_')) or not of_another_duty(finding):
@@ -239,14 +327,64 @@ def mark_already_published(findings, before, shifts, published):
             else:
                 compared.setdefault(limit, []).append(finding)
     for limit, rows in compared.items():
-        same = left.get(limit, [])
+        same, found = left.get(limit, []), []
         worse = Counter(problem_key(f) for f in compare_findings({'findings': same}, {'findings': rows})['new_or_worse_findings'])
         for finding in rows:
             key = problem_key(finding)
-            if worse[key] and not less_of_a_shared_lead(finding, same) and not take(same, lambda f: in_part_of(finding, f)):
-                worse[key] -= 1
-            else:
+            if not worse[key] or less_of_a_shared_lead(finding, same):
                 older[key] += 1
+            elif in_the_time_of(finding, same, found):
+                older[key] += 1
+                found.append(finding)
+            else:
+                worse[key] -= 1
+    return older
+
+
+def asked_for_newly(finding, data, shifts, fresh):
+    """Whether somebody new in a duty is one of those because of whom this rule asks for others beside them there."""
+    detail = finding.get('detail') or {}
+    here = {(person, sid) for person, sid in fresh if sid in duties_of(finding)}
+    if finding['code'] != 'SCOPED_COVERAGE_GAP' or not here:
+        return False
+    if any(person in (detail.get('supervisor_shortfalls') or ()) for person, _ in here):
+        return True
+    rules = [policy['definition']['rule'] for policy in data['policies'] if reported_rule_id(policy) == finding.get('rule_id')
+             and (policy.get('template_line') or {}).get('line') == detail.get('line')]
+    return any(cover_trigger_ids(data, rule, row, [person for person, sid in here if sid == row['id']])
+               for rule in rules for row in shifts if row['id'] in {sid for _, sid in here})
+
+
+def mandatory(findings):
+    return [as_compared(f) for f in finding_observations({'findings': findings}) if f['severity'] == 'error']
+
+
+def mark_already_published(findings, before, shifts, published, data=None, check=None):
+    """The findings of the changed rota; those that it had already, as this module says, carry `already_published`.
+
+    `before` is the check of `published`, the same sessions as they were issued, with the same session ids. Its
+    `counted_windows` answer `windows_to_count`. `check(sessions, rows)` gives the findings of these sessions of the changed rota
+    or, with `rows`, of the published ones with these records of people. It is asked only while a problem can still be older."""
+    errors, old = mandatory(findings), mandatory(before['findings'])
+    if not errors or not old:
+        return findings
+    older = known_problems(errors, old, before.get('counted_windows') or {}, shifts, published)
+
+    def also(rows, sessions, apart):
+        """Older only as far as in these too, but for the kinds that are measured by the published duties `apart`."""
+        there = known_problems(errors, mandatory(rows), {}, shifts, sessions)
+        for finding in errors:
+            if not apart(finding):
+                older[problem_key(finding)] = min(older[problem_key(finding)], there[problem_key(finding)])
+    if check and any(older[problem_key(f)] and not own_time(f) for f in errors):
+        if planned := as_planned(data, shifts, published):
+            also(check(published, planned), published, lambda f: own_time(f) or f['code'] in BLOCKERS)
+        if (rest := left_as_it_was(shifts, published)) is not None:
+            also(check(rest, None), rest, own_time)
+        fresh = new_places(seats(shifts), seats(published))
+        for finding in errors:
+            if older[problem_key(finding)] and asked_for_newly(finding, data, shifts, fresh):
+                older[problem_key(finding)] = 0
 
     def marked(finding):
         # Problems shown as one were there before only if every one of them was.
@@ -306,24 +444,33 @@ def compare_with_published(data, result):
     if published is None or not any(f['severity'] == 'error' for f in result['findings']):
         return result
     workspace_id, ids = data['workspace']['id'], {row['id'] for row in published}
-    own = [row for row in data['shifts'] if row.get('workspace_id') == workspace_id]
-    gone = ids - {row['id'] for row in own}
+    own, others = ([row for row in data['shifts'] if (row.get('workspace_id') == workspace_id) == mine] for mine in (True, False))
+    gone, todays = ids - {row['id'] for row in own}, set(data.get('_todays_supervision', ()))
     kept = {k: v for k, v in data.items() if k not in {
-        '_published_sessions', '_staged_absences', '_person_rows', '_coverage_availability_cache', '_supervision_commitments', '_todays_supervision', '_distribution_cache',
+        '_published_sessions', '_staged_absences', '_person_rows', '_coverage_availability_cache', '_supervision_commitments', '_distribution_cache',
         '_workload_normalization_cache', '_workload_matches_cache', '_scope_interval_cache', '_policy_applies_cache',
         '_allocation_match_cache', '_overlap_witness', '_partial', '_series_state_cache'}}
+
+    def check(sessions, **values):
+        rota = {**kept, 'shifts': sessions + others, **values}
+        rota['_person_rows'] = index_person_rows(rota)
+        rota = with_series_state(rota)
+        if sessions is published:
+            rota.pop('_todays_supervision', None)
+            rota['_draft_type_safety'] = {**(data.get('_draft_type_safety') or {}), **prepare_draft_type_safety(rota, published)}
+            if waiting := [row for row in with_other_supervision_today(rota, published) if row['id'] in todays]:
+                check_by_todays_supervision(rota, waiting)
+        rota['_supervision_commitments'] = supervision_commitments(rota)
+        return evaluate(rota, explain_findings=False, _skip_rounds=True)
     staged = data.get('_staged_absences', ())
-    kept['availability'] = [row for row in data['availability'] if row.get('id') not in staged]
-    kept['_person_rows'] = index_person_rows(kept)
-    before = with_series_state({**kept, 'shifts': published + [row for row in data['shifts'] if row.get('workspace_id') != workspace_id],
-        'focus_ids': sorted({*data['focus_ids'], *gone}), '_issued_type_versions': ids,
-        '_published_session_checks': {*data['_published_session_checks'], *gone},
-        '_windows_to_count': windows_to_count(finding_observations(result))})
-    before['_draft_type_safety'] = {**(data.get('_draft_type_safety') or {}), **prepare_draft_type_safety(before, published)}
-    todays = set(data.get('_todays_supervision', ()))
-    if waiting := [row for row in with_other_supervision_today(before, published) if row['id'] in todays]:
-        check_by_todays_supervision(before, waiting)
-    before['_supervision_commitments'] = supervision_commitments(before)
-    check = evaluate(before, explain_findings=False, _skip_rounds=True)
-    findings = mark_already_published(result['findings'], check, own, published)
-    return {**result, 'findings': findings}
+    issued = {'availability': [row for row in data['availability'] if row.get('id') not in staged],
+              'focus_ids': sorted({*data['focus_ids'], *gone}), '_issued_type_versions': ids,
+              '_published_session_checks': {*data['_published_session_checks'], *gone}}
+
+    def again(sessions, rows):
+        if rows is not None:
+            return check(sessions, **{**issued, **rows})['findings']
+        there = {row['id'] for row in sessions}
+        return check(sessions, focus_ids=[sid for sid in data['focus_ids'] if sid in there or sid not in {row['id'] for row in own}])['findings']
+    before = check(published, **issued, _windows_to_count=windows_to_count(finding_observations(result)))
+    return {**result, 'findings': mark_already_published(result['findings'], before, own, published, {**data, **issued}, again)}

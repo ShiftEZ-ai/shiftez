@@ -30,7 +30,7 @@ def require_accepted(workspace, result, *, reviewed=False, changed_rules=()):
     message = ('A department rule changed since this draft was created. Refresh the draft baseline to review the change.'
                if refresh else 'Fix safety findings and acknowledge each remaining mandatory cause with a reason')
     open_causes = [cause for cause in must if not cause['acknowledgement']]
-    if open_causes and not refresh and not any(cause['acknowledgeable'] for cause in open_causes):
+    if result.get('scope') == 'published_changes' and open_causes and not refresh and not any(cause['acknowledgeable'] for cause in open_causes):
         # Nothing here can be accepted with a reason, so never offer it: say what is open, also where it was not changed.
         message = ' '.join(['Fix this first.', *dict.fromkeys(cause['sentence'] for cause in open_causes[:3]),
                             *([f'And {len(open_causes) - 3} more in the Fix list.'] if len(open_causes) > 3 else [])])

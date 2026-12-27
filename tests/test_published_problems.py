@@ -71,7 +71,7 @@ ROWS = {
     'minimum_cover': ({'kind': 'minimum_cover', 'minimum': 2}, FOUR_DAYS[:1], [(0, 0)],
                       'SCOPED_COVERAGE_GAP', [[(0, 1)]], [[]]),
     'maximum_participants': ({'kind': 'maximum_participants', 'maximum': 1}, FOUR_DAYS[:1], [(0, 0), (0, 1)],
-                             'SCOPED_PARTICIPANT_LIMIT', [[(0, 0), (0, 2)]], [[(0, 0), (0, 1), (0, 2)]]),
+                             'SCOPED_PARTICIPANT_LIMIT', [[(0, 0), (0, 1), (1, 2)]], [[(0, 0), (0, 1), (0, 2)], [(0, 0), (0, 2)]]),
 }
 # Problems that hang on a person or a session, without a rule somebody wrote.
 FACTS = {
@@ -254,9 +254,9 @@ def with_another_room(data):
 
 @pytest.mark.parametrize('changed,older', [
     (move('08:00', '16:00'), True), (move('08:30', '16:30'), True), (move('08:00', '17:00'), True), (named, True),
-    (move('08:00', '16:00', location_id=ELSEWHERE_ROOM), True), (move('07:59', '16:00'), False)],
-    ids=['unchanged', 'longer rest', 'only the end', 'a lead is named', 'another place', 'one minute shorter'])
-def test_a_short_rest_between_the_same_two_duties_is_new_only_if_it_gets_shorter(changed, older):
+    (move('08:30', '16:30', location_id=ELSEWHERE_ROOM), False), (move('07:59', '16:00'), False)],
+    ids=['unchanged', 'longer rest', 'only the end', 'a lead is named', 'another place, though longer', 'one minute shorter'])
+def test_a_short_rest_between_the_same_two_duties_stays_older_while_only_their_time_changes_and_it_gets_no_shorter(changed, older):
     rule = {'kind': 'min_rest', 'hours': 12}
     data = with_another_room(rota(rule, [[0, LATE], [1, DAY]], rule))
     assert errors(data, [(0, 0), (1, 0)], [(0, 0), (1, 0)], changed=changed) == [('MIN_REST', older)]
@@ -272,10 +272,10 @@ def test_a_duty_that_becomes_one_the_rest_rule_counts_is_a_new_problem():
 
 
 @pytest.mark.parametrize('changed,older', [
-    (named, True), (move('08:30', '15:30'), True), (move('08:30', '16:30'), False), (move('08:00', '16:00', location_id=ELSEWHERE_ROOM), False)],
-    ids=['a lead is named', 'cut shorter', 'another time', 'another place'])
+    (named, False), (move('08:30', '15:30'), True), (move('08:30', '16:30'), False), (move('08:00', '16:00', location_id=ELSEWHERE_ROOM), False)],
+    ids=['they become the lead', 'cut shorter', 'another time', 'another place'])
 @pytest.mark.parametrize('kind', ['restriction', 'unavailable', 'not eligible'])
-def test_a_duty_a_person_may_not_work_is_new_once_its_time_or_place_changes(kind, changed, older):
+def test_a_duty_a_person_may_not_work_is_new_once_its_time_or_place_or_their_role_changes(kind, changed, older):
     """These rules are about one duty. The one they had stays theirs; the one the change makes of it is its own problem."""
     rule = {'restriction': {'kind': 'restriction', 'weekdays': [1]}}.get(kind)
     data = with_another_room(rota({'unavailable': {'leave': [[0, 1]]}, 'not eligible': {'eligible': [1]}}.get(kind), FOUR_DAYS[:2], rule))
@@ -306,9 +306,9 @@ def paired(sessions):
 
 
 @pytest.mark.parametrize('places,older', [
-    ([(0, 0), (0, 1), (0, 2)], True), ([(0, 0), (0, 1), (0, 2), (1, 0)], True), ([(0, 0), (0, 1), (0, 3)], True),
+    ([(0, 0), (0, 1), (0, 2)], True), ([(0, 0), (0, 1), (0, 2), (1, 0)], True), ([(0, 0), (0, 1), (0, 3)], False),
     ([(0, 0), (0, 1), (0, 2), (0, 3)], False)], ids=['unchanged', 'another day', 'one trainee for another', 'one trainee more'])
-def test_a_supervisor_over_their_limit_is_older_until_one_trainee_more(places, older):
+def test_a_supervisor_over_their_limit_is_older_until_a_trainee_comes_new(places, older):
     assert errors(supervised(1), [(0, 0), (0, 1), (0, 2)], places, issued=paired) == [('SUPERVISOR_SCOPED_CAPACITY', older)]
 
 
@@ -329,13 +329,14 @@ def test_a_handover_without_two_people_is_older_until_the_change_causes_it(publi
     assert errors(data, published, places) == ([] if older is None else [('HANDOVER_OVERLAP', older)])
 
 
-def test_a_place_the_reported_absence_opens_was_not_open_before():
-    """The absence arrives with the change; one that was recorded earlier is in both checks."""
+def test_a_place_an_absence_opens_is_new_once_the_change_takes_that_person_off():
+    """Whether the absence arrives with the change or was recorded earlier: nobody was missing in the rota as it was planned."""
     data = rota({'minimum': 1}, FOUR_DAYS[:1])
     away = {**snapshot({**WEEK, 'duties': FOUR_DAYS[:1], 'cover': {DAY: [1, None]}, 'leave': [[0, 0]]})['availability'][0], 'id': uid('reported')}
     data['availability'] = [away]
     assert problems(data, at((0, 0)), at(), staged={away['id']}) == {('COVERAGE_GAP', None): False}
-    assert problems(data, at((0, 0)), at()) == {('COVERAGE_GAP', None): True}
+    assert problems(data, at((0, 0)), at()) == {('COVERAGE_GAP', None): False}
+    assert problems(data, at((0, 0)), at((0, 0))) == {('UNAVAILABLE', uid('p0')): True}, 'they stay on it, and it is as it was'
 
 
 def test_a_gap_the_change_opens_is_not_filed_under_an_older_absence():
@@ -427,15 +428,16 @@ GAPS = {'COVERAGE_GAP', 'CAPABILITY_GAP'}
 SKILL = uid('skill')
 
 
-def open_places(data, places, skilled):
-    """{(session, hour, role): places open}, counted here from the people alone: who is placed and not away in that hour."""
+def open_places(data, places, skilled, taken=()):
+    """{(session, hour, role): places open}, counted here from the people alone: who is placed and not away in that hour. Whoever
+    of them is `taken` off a session counts there as planned."""
     away = [(row['person_id'], aware(row['start']), aware(row['end'])) for row in data['availability']]
     result = {}
     for shift in data['shifts']:
         asked = data['types'][shift['assignment_type_id']]['definition']['requirements'][0]
         hour, end = aware(shift['start']), aware(shift['end'])
         while hour < end:
-            there = {pid for sid, pid in places if sid == shift['id'] and not any(p == pid and a <= hour < b for p, a, b in away)}
+            there = {pid for sid, pid in places if sid == shift['id'] and ((sid, pid) in taken or not any(p == pid and a <= hour < b for p, a, b in away))}
             result[shift['id'], hour, 'anybody'] = max(0, asked['minimum'] - len(there))
             result[shift['id'], hour, 'skilled'] = max(0, sum(c['minimum'] for c in asked['capabilities']) - len(there & skilled))
             hour += timedelta(hours=1)
@@ -461,7 +463,9 @@ def test_an_open_place_is_older_only_up_to_the_number_that_was_open_before():
         published = places_of(data)
         places = published ^ draw.draw(st.sets(st.sampled_from(seats), min_size=1, max_size=2))
         before, after = (open_places(data, rows, skilled) for rows in (published, places))
-        more = {key[0] for key, number in after.items() if number > before[key]}
+        planned = open_places(data, published, skilled, published - places)
+        more = {key[0] for key, number in after.items() if number > min(before[key], planned[key])}
+        seen['only as planned it was filled'] += bool(more) and all(number <= before[key] for key, number in after.items())
         checked = check(data, published, places)
         listed = rota_summary({**checked, 'scope': 'published_changes', 'older_problems_stop': False})['fix_list']['causes']
         stopped = {sid for cause in listed if cause['level'] == 'must' and GAPS & {row['code'] for row in cause['evidence']} for sid in cause['shift_ids']}
@@ -474,7 +478,7 @@ def test_an_open_place_is_older_only_up_to_the_number_that_was_open_before():
 
     run()
     print('OPEN PLACES', dict(seen), flush=True)
-    assert seen['rotas'] >= 100 and seen['a place opens'] and seen['wrong by session alone']
+    assert seen['rotas'] >= 100 and seen['a place opens'] and seen['wrong by session alone'] and seen['only as planned it was filled']
 
 
 TOO_MANY = {'code': 'QUOTA_SCOPE_LIMIT', 'severity': 'error', 'message': 'This limit could not be checked', 'shift_id': None, 'person_id': None,
@@ -592,7 +596,7 @@ def with_first_hour(data, **needs):
 
 
 @pytest.mark.parametrize('needs', [{'minimum': 2}, {'capabilities': [{'capability_id': SKILL, 'minimum': 1}]}], ids=['people', 'a skill'])
-@pytest.mark.parametrize('hours,older', [(('08:00', '12:00'), True), (('09:00', '16:00'), False), (('08:30', '16:00'), False), (('08:00', '18:00'), True), (('07:00', '16:00'), False)],
+@pytest.mark.parametrize('hours,older', [(('08:00', '12:00'), True), (('09:00', '16:00'), False), (('08:30', '16:00'), False), (('08:00', '18:00'), False), (('07:00', '16:00'), False)],
                          ids=['ends earlier', 'begins an hour later', 'begins half an hour later', 'ends later', 'begins earlier'])
 def test_what_a_part_of_a_duty_lacks_is_compared_by_the_clock(needs, hours, older):
     """The part begins with the duty: once the duty begins later, that part lacks somebody at a time when nobody was missing."""

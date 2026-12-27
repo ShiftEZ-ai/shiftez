@@ -242,7 +242,8 @@ def test_a_change_beside_an_older_problem_can_be_sent_from_the_dialog_and_from_t
         panel.get_by_role('button', name='Assign Staff 03(test)').click()
         send = panel.get_by_role('button', name='Send for approval')
         expect(send).to_be_enabled()
-        expect(panel.locator('.pc-check')).to_contain_text(re.compile('rest', re.I))
+        # The rule's own name says nothing here: how long the rest is says what is wrong, beside who and when.
+        expect(panel.locator('.pc-check')).to_contain_text(re.compile(r'Synthetic rule .* · Staff 01\(test\) · 9 h rest \(needs 10 h\) · '))
         expect(panel.get_by_text(re.compile('fix these findings before sending'))).to_have_count(0)
         panel.get_by_role('button', name='Discard').click()
         expect(panel.get_by_role('button', name='Change Staff 01(test) on this session')).to_be_visible()

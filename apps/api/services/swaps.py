@@ -11,9 +11,9 @@ from packages.contracts import schemas as s
 from packages.domain.duty_runs import CAP, CODES as DUTY_RUN_CODES, ONE_DAY, REST
 from packages.domain.recurrence import inactive
 from packages.domain.time import aware, overlaps
-from packages.domain.validation import (coverage_boundary_inputs, evaluate, joined_participants, participation_start_day,
-                                        person_active_on, qualified_supervisor, resource_sessions, trainee_intervals,
-                                        workload_predecessors, workload_selected)
+from packages.domain.validation import (coverage_boundary_inputs, evaluate, index_person_rows, joined_participants, participation_start_day,
+                                        person_active_on, qualified_supervisor, resource_sessions, supervision_commitments,
+                                        trainee_intervals, workload_predecessors, workload_selected)
 from apps.api import models as m
 from apps.api.db import bind_organisation
 from apps.api.auth import Actor, _local_today, current_roles, department_roles, require_role
@@ -700,11 +700,21 @@ class Eligibility:
         """These mandatory problems, those the same duties had as published marked as such."""
         from packages.domain.published_problems import mark_already_published, windows_to_count
         published = [self.shifts[shift['id']] for shift in shifts]
-        before = evaluate({**trial, 'shifts': published, 'focus_ids': focus, '_participation_cache': {}, '_series_candidate_cache': {},
-            '_supervision_commitments': self.data['_supervision_commitments'], '_windows_to_count': windows_to_count(errors),
-            '_partial': {'shifts': sessions, 'people': trial['_partial']['people'], 'include_resources': True}}, explain_findings=False)
-        before['findings'] = before['session_findings'] + before['person_findings']
-        return mark_already_published(errors, before, shifts, published)
+
+        def check(rota, rows=None, **more):
+            data = {**trial, 'shifts': rota, 'focus_ids': focus, '_participation_cache': {}, '_series_candidate_cache': {},
+                    '_supervision_commitments': self.data['_supervision_commitments'],
+                    '_partial': {'shifts': sessions, 'people': trial['_partial']['people'], 'include_resources': True}, **more}
+            if rows:
+                data.update(rows)
+                data['_person_rows'] = index_person_rows(data)
+                data['_trial_boundary_inputs'] = coverage_boundary_inputs(data)
+            if rota is not published:
+                data['_supervision_commitments'] = supervision_commitments(data)
+            found = evaluate(data, explain_findings=False)
+            return {**found, 'findings': found['session_findings'] + found['person_findings']}
+        return mark_already_published(errors, check(published, _windows_to_count=windows_to_count(errors)), shifts, published,
+                                      trial, lambda rota, rows: check(rota, rows)['findings'])
 
     def pair(self, first_id, second_id, expires_at=None, recipient_id=None, *, public_only=False):
         self.offered_blocked = False  # early refusals (e.g. expiry) never evaluate the offered duty
@@ -765,8 +775,9 @@ class Eligibility:
         # The recipient cannot take the offered duty whatever they give back (see `recipient`).
         self.offered_blocked = any(f["code"] in RECIPIENT_DUTY_CODES and f.get("shift_id") == one["id"]
                                    and f.get("person_id") == recipient_id for f in errors)
+        waits = [f for f in errors if self.of_the_rota(f, people)] + waits
         findings = [({"code": f["code"], "message": self.explain(f, {one["id"]} if public_only else changed)}, f.get("person_id"))
-                    for f in staff_overlap_labels(errors)]
+                    for f in staff_overlap_labels([f for f in errors if not self.of_the_rota(f, people)])]
         # The rota's own problem, about neither of the two. Only a reader of the whole rota gets these words (see `staff_refusal`).
         findings += [({"code": SWAP_WAITS, "message": self.older(f)}, None) for f in waits]
         self.concerned = findings  # each with the person it is about, who is never part of the answer
@@ -813,9 +824,9 @@ class Eligibility:
         def mandatory(result, focus, sessions):
             """What the exchange causes or makes worse; and what the published rota had already, where that stops a swap."""
             errors = [f for f in result["session_findings"] + result["person_findings"] if f["severity"] == "error"]
-            # Most colleagues are out at once: a duty they get and may not have. Only for the others is the published rota asked.
-            if not errors or any(f["code"] in RECIPIENT_DUTY_CODES and f.get("shift_id") in changed and f.get("person_id") in people
-                                 for f in errors):
+            # Most colleagues are out at once: a duty they get and may not have, and nothing else. Only beside another problem is
+            # the published rota asked, so that a refusal names nothing it had already.
+            if all(f["code"] in RECIPIENT_DUTY_CODES and f.get("shift_id") in changed and f.get("person_id") in people for f in errors):
                 return errors, []
             errors = self.marked(errors, trial, shifts, sorted(focus), sessions)
             return ([f for f in errors if not f.get('already_published')],
@@ -829,6 +840,10 @@ class Eligibility:
             errors, waits = mandatory(result, peers, adjacent)
         # Staff receive the validator's messages, never private input rows or unrelated duty/person identifiers.
         return errors, waits
+
+    def of_the_rota(self, finding, people):
+        """Whether this is about the time or the place of somebody who is not in the swap: never a reason about the two."""
+        return finding['code'] in RECIPIENT_DUTY_CODES and finding.get('person_id') not in people
 
     def older(self, finding):
         """The rota's own problem for whoever repairs it: who, which duty, what."""
@@ -1835,11 +1850,13 @@ def expected_content(db, publication, row, data=None):
     from .schedule import in_force_snapshot
     data = data or domain_snapshot(db, db.get(m.Workspace, row.workspace_id), include_fairness=False, include_objectives=False, include_manifest=False)
     shifts = copy.deepcopy(in_force_snapshot(db, publication)["shifts"])
+    # By the id of the copy that the change holds: today's supervision is prepared for that one only.
+    copies = {session_of(shift): shift['id'] for shift in data['shifts'] if row.workspace_id and shift['workspace_id'] == row.workspace_id}
     replacements = {row.first_assignment_id: row.recipient_person_id}
     if row.kind == 'exchange':
         replacements[row.second_assignment_id] = row.proposer_person_id
     for shift in shifts:
-        shift['participants'] = joined_participants(data, shift, replacements)
+        shift['participants'] = joined_participants(data, {**shift, 'id': copies.get(session_of(shift), shift['id'])}, replacements)
     return agreed_content(db, publication, row, shifts)
 
 

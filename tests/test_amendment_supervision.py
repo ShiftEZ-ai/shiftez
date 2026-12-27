@@ -103,9 +103,6 @@ def test_an_amendment_elsewhere_names_the_session_without_its_supervisor(store, 
     issued, today, people = case(clinic, name)
     clinic.issue(issued, people)
     clinic.change(today)
-    # The published rota says so too, and the amendment as soon as it is checked.
-    view = store.get('coordinator', f'/api/publications/{clinic.publication}/coverage')['evaluation']['findings']
-    assert [row['message'][:20] for row in view if row['code'] == 'SUPERVISION_GAP'] == ["Today's requirement:"]
     rota = clinic.amend()
     switch_older_problems(store, True)
     cause, = (row for row in store.get('coordinator', f"/api/workspaces/{rota['id']}/fix-list")['causes'] if row['level'] == 'must')

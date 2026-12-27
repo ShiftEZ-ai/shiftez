@@ -94,7 +94,7 @@ def test_a_new_problem_stops_the_change_beside_an_older_one(store):
     assert {f['person_id'] for f in refused['details']['findings'] if f['severity'] == 'error' and not f.get('already_published')} == {rota.other}
 
 
-def test_a_place_the_reported_absence_leaves_open_is_not_older(store):
+def test_a_place_that_the_change_opens_is_not_older(store):
     rota = Rota(store, minimum=1)
     refused = rota.send(('absence', 3, {'absence_reason': 'Sick'}))['error']
     assert refused['code'] == 'VALIDATION_FAILED'
@@ -338,7 +338,7 @@ def test_the_coordinator_reads_how_many_problems_stop_the_change(store):
     assert pending['workspace']['validation']['stopping_count'] == 1 and read(pending['changes'][-1]) == (['MIN_REST'], [('MIN_REST', 'must')])
 
 
-def test_with_the_setting_on_a_place_that_an_absence_leaves_open_still_stops_it(store):
+def test_with_the_setting_on_an_open_place_still_stops_it(store):
     rota = Rota(store, minimum=1)
     rota.stricter()
     rota.older_problems_stop(True)
@@ -641,3 +641,48 @@ def test_the_comparison_sees_nothing_of_the_changed_rota(store, monkeypatch):
     assert ('changed', {rota.third}, {rota.tired}) in seen and ('published', {rota.tired}, set()) in seen
     assert {row[1:] for row in map(lambda row: (row[0], frozenset(row[1]), frozenset(row[2])), seen) if row[0] == 'published'} == {
         (frozenset({rota.tired}), frozenset())}
+
+
+@pytest.mark.parametrize('older_stops', [False, True])
+def test_a_fact_recorded_after_approval_asks_for_one_new_approval(store, older_stops):
+    """An eligibility ends after the approval, for a duty the amendment leaves as it is."""
+    rota = Rota(store, minimum=1)
+    rota.older_problems_stop(older_stops)
+    amendment = store.workspace('Amendment', base=rota.publication)
+    approved = store.lifecycle(store.lifecycle(amendment, 'submit')['workspace'], 'approve', 'approver')['workspace']
+    eligibility, = [row for row in store.snapshot(approved)['eligibilities']
+                    if row['person_id'] == rota.other and row['service_id'] == store.seed['services'][0]]
+    store.command('credentialer', 'eligibility.end', {'ends_on': TUE, 'reason': 'Synthetic end'}, eligibility['id'], eligibility['revision'])
+    refused = store.lifecycle(approved, 'publish', status=OK)['error']
+    assert refused['code'] == ('VALIDATION_FAILED' if older_stops else 'STALE_INPUTS')
+    if not older_stops:
+        again = store.lifecycle(store.lifecycle(store.detail(approved)['workspace'], 'reopen')['workspace'], 'submit')['workspace']
+        older = [cause for cause in rota.causes(again) if cause.get('already_published')]
+        assert older and all(cause['level'] == 'could' for cause in older)
+        assert published(store, {'workspace': again})
+
+
+@pytest.mark.parametrize('listed', [True, False], ids=['list of changes', 'amendment'])
+def test_an_absence_after_the_approval_is_named_and_the_change_goes_out_once_it_is_approved_again(store, listed):
+    """The absence is of somebody the change leaves alone: the approver saw another picture, and older problems do not stop it."""
+    rota = Rota(store)
+    if listed:
+        sent = rota.send(('replace', 0, {'person_id': rota.third}))
+    else:
+        sent = store.lifecycle(store.workspace('Amendment', base=rota.publication), 'submit')
+    approved = store.lifecycle(sent['workspace'], 'approve', 'approver')['workspace']
+    store.command('coordinator', 'availability.record', {'person_id': rota.other, 'kind': 'actual_absence', 'private_reason': 'PRIVATE REASON',
+                                                         'start': f'{WED}T00:00:00+02:00', 'end': f'{WED}T23:00:00+02:00'})
+    refused = store.lifecycle(approved, 'publish', status=409)['error']
+    assert refused['code'] == 'STALE_INPUTS' and 'PRIVATE' not in str(refused)
+    name = store.get('coordinator', '/api/publications/' + rota.publication)['snapshot']['people'][rota.other]['display_name']
+    way = 'Withdraw the changes, check them and send them' if listed else 'Reopen the change, check it and send it'
+    assert refused['message'] == f'New since the approval: {name} · unavailable · Wed 7 Oct. {way} for approval again.'
+    if listed:
+        back = store.command('coordinator', 'publication.changes.withdraw', {'reason': 'Look at it again'}, target=rota.publication,
+                             revision=store.detail(approved)['workspace']['revision'])['workspace']
+        again = store.command('coordinator', 'publication.changes.submit', {'reason': 'Review it'}, target=rota.publication, revision=back['revision'])
+    else:
+        again = store.lifecycle(store.lifecycle(store.detail(approved)['workspace'], 'reopen')['workspace'], 'submit')
+    assert [cause['level'] for cause in rota.causes(again['workspace']) if cause.get('already_published')] == ['could']
+    assert published(store, again)

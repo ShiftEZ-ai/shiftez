@@ -3,6 +3,7 @@
  *  change joins the publication's one hidden change list, checked for the changed sessions only, and is sent for approval
  *  alone (urgent) or with the others (routine). The contract is mapped once, in published_changes_api.ts. */
 import {issueList,allRows} from './issue_marker.js';
+import {findingNumbers} from './findings.js';
 import {bidi,type Child,keepSections,el,icon,button,iconButton,withIcon,note,unavailableNote,notify,badge,statusBadge,armed,plural,formatDay,formatTime,formatDutySpan,toLocal,reportError,needText,emptyLine,alive,departmentToday} from './dom.js';
 import {ApiError,onSessionReset,ownChange,readOutcome,outcomeData,sessionChanged} from './api.js';
 import {openPicker} from './picker.js';
@@ -614,8 +615,9 @@ const failure=(e:unknown,lead:string)=>note(`${lead} ${(e as Error).message||''}
 function findingGroups(found:Row[],hooks:PublishedHooks):HTMLElement[]{
   // The one issue list (issue_marker.ts): maintenance findings carry their level, person, day and rule names; older replies
   // only severity and ids. The same words on several people or days are one item with them as chips.
+  // A rule's finding is called by the rule's name alone: its numbers, or what the rule is about, say what is wrong.
   return found.length?[issueList(found.map(f=>({severity:(f.level?f.level==='must':f.severity==='error')?'error':'warning',
-    words:String(f.message||f.rule_name||''),where:[f.person_name||(f.person_id?hooks.name(String(f.person_id)):''),f.level==='must'&&f.rule_id&&f.rule_name!==f.message?f.rule_name:'',f.starts_on?formatDay(String(f.starts_on),hooks.zone):''].filter(Boolean).join(' · '),
+    words:String(f.message||f.rule_name||''),where:[f.person_name||(f.person_id?hooks.name(String(f.person_id)):''),findingNumbers(f)||(f.rule_id&&f.rule_name===f.message&&f.rule_about!==f.message?f.rule_about:''),f.level==='must'&&f.rule_id&&f.rule_name!==f.message?f.rule_name:'',f.starts_on?formatDay(String(f.starts_on),hooks.zone):''].filter(Boolean).join(' · '),
     ...(f.shift_id?{shift:String(f.shift_id)}:{})})),{limit:12})]:[];
 }
 /** Sends changes; the reply is the review candidate, so the hidden list (its revision binds the next change) is read again. */

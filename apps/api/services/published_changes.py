@@ -2,7 +2,7 @@
 import copy
 import json
 from collections import defaultdict
-from datetime import timedelta
+from datetime import date, timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
@@ -25,7 +25,7 @@ from packages.domain.participation import depends_on, hand_over, without
 from packages.domain.assignment_override import assignment_override_allowed
 from packages.domain.candidate_evidence import candidate_evidence
 from packages.domain.published_problems import stops_change
-from packages.domain.validation import STAFFING_RULE_KINDS
+from packages.domain.validation import STAFFING_RULE_KINDS, finding_observations
 from .common import bump_inputs, expected, history, outbox, scoped
 from .workspace_access import access_record
 from . import former_staff, notification_audience, planning, pwa, reviews, schedule, swaps, wishes
@@ -751,7 +751,8 @@ def joined(change):
 
 
 def described(validation, finding, session):
-    """A finding of a changed rota as its page says it: who, on which day, by which rule, and whether it stops the change."""
+    """A finding of a changed rota as its page says it: who, on which day, by which rule and what that is about, and whether it stops the change."""
+    from packages.contracts.rule_catalogue import V2_CATALOGUE_BY_ID
     context, detail = validation.get('fix_list_context') or {}, finding.get('detail') or {}
     zone, workspace = ZoneInfo(context.get('timezone', DEFAULT_TIME_ZONE)), context.get('workspace', {})
     source = context.get('sources', {}).get(json.dumps([finding.get('rule_id'), detail.get('line'), detail.get('slot')]), {})
@@ -759,7 +760,30 @@ def described(validation, finding, session):
     return {**finding, 'person_name': context.get('people', {}).get(finding.get('person_id')),
             'starts_on': aware(start).astimezone(zone).date().isoformat() if start else workspace.get('starts_on'),
             'ends_on': aware(end).astimezone(zone).date().isoformat() if end else workspace.get('ends_on'),
-            'level': 'must' if stops_change(validation, finding) else 'could', 'rule_name': source.get('name') or finding.get('message')}
+            'level': 'must' if stops_change(validation, finding) else 'could', 'rule_name': source.get('name') or finding.get('message'),
+            'rule_about': (V2_CATALOGUE_BY_ID.get(source.get('catalogue_id')) or {}).get('name')}
+
+
+def out_of_date(db, workspace, approved, now):
+    """In one sentence what the approver of a change did not see yet, and in one the way on; None for a rota that changes no
+    published one. `approved` is the check the change was approved with, `now` the one at publication."""
+    if now.get('scope') != 'published_changes':
+        return None
+    from packages.domain.published_problems import problem_key
+    from packages.domain.solver_summary import FINDING_NAMES, NOT_USABLE
+    names = {**FINDING_NAMES, **NOT_USABLE, 'NOT_ELIGIBLE': 'not eligible for this duty'}
+    seen = {problem_key(f) for f in finding_observations(approved or {})}
+
+    def words(finding):
+        row = described(now, finding, {})
+        day = date.fromisoformat(row['starts_on']) if row['starts_on'] else None
+        return ' · '.join(filter(None, (row['person_name'], names.get(row['code'], row['message']), day and f'{day:%a} {day.day} {day:%b}')))
+    new = list(dict.fromkeys(words(f) for f in finding_observations(now) if f['severity'] == 'error' and problem_key(f) not in seen))
+    what = (f"New since the approval: {new[0]}{f' and {len(new) - 1} more' if new[1:] else ''}." if new
+            else 'The people, duties or rules that this change was approved with are different now.')
+    row = change_list(db, workspace.base_publication_id)
+    listed = row and any(change['workspace_id'] == workspace.id for change in row.changes)
+    return f"{what} {'Withdraw the changes, check them and send them' if listed else 'Reopen the change, check it and send it'} for approval again."
 
 
 def stopping(db, workspace, check):

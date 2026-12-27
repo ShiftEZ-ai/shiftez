@@ -13,21 +13,22 @@ DAY = '2026-10-05T{}:00:00+02:00'.format
 
 
 class Beside:
-    """Monday 8 to 12 is offered. A third person works 9 to 13 elsewhere and got leave after publication."""
+    """Monday 8 to 12 is offered. A third person works 9 to 13 elsewhere, or `together` on it, and got leave after publication."""
 
-    def __init__(self, h):
+    def __init__(self, h, together=False):
         self.h = h
         self.mine, self.colleague, self.third = h.seed['people']
         duty = h.configure('assignment_types', {'name': 'Clinic', 'starts_on': '2020-01-01', 'definition': {
             'purpose': 'staffed', 'requirements': [{'minimum': 0}]}})['record']['id']
-        rota = h.shift(h.workspace('Synthetic rota'), DAY('08'), DAY('12'), people=[self.mine], typ=duty)['workspace']
-        rota = h.shift(rota, DAY('09'), DAY('13'), people=[self.third], typ=duty, location=1)['workspace']
+        rota = h.shift(h.workspace('Synthetic rota'), DAY('08'), DAY('12'), people=[self.mine, *([self.third] if together else [])], typ=duty)['workspace']
+        if not together:
+            rota = h.shift(rota, DAY('09'), DAY('13'), people=[self.third], typ=duty, location=1)['workspace']
         rota = h.shift(rota, '2026-10-08T08:00:00+02:00', '2026-10-08T12:00:00+02:00', people=[self.colleague], typ=duty)['workspace']
         swap_automation(h, prepare=False, publish=False)
         identity(h, 'colleague', ['staff'], self.colleague)
         self.publication = h.publish(rota)['publication_id']
         rows = sorted(h.get('coordinator', '/api/publications/' + self.publication)['snapshot']['shifts'], key=lambda row: row['start'])
-        self.offered, _, self.given_back = (row['participants'][0]['id'] for row in rows)
+        self.offered, self.given_back = (next(p['id'] for row in rows for p in row['participants'] if p['person_id'] == person) for person in (self.mine, self.colleague))
 
     def leave(self, person):
         self.h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'recorded_leave', 'start': DAY('00'),

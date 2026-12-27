@@ -1,10 +1,12 @@
 """What somebody is on a duty is read by rank and skill on its day, whoever placed them, unless a planner chose (#5418)."""
+from contextlib import contextmanager
 from functools import partial
 
 import pytest
 
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.worker import main as worker
 from apps.worker.main import process_one
 from packages.domain import supervision_teams, validation
 from packages.domain.cp_sat import generate
@@ -273,20 +275,60 @@ def test_a_rank_that_begins_ends_or_becomes_another_is_read_on_the_day_whoever_p
     assert role_on_duty(data, night, seat) == says
 
 
-def test_an_open_draft_checked_before_the_update_needs_a_new_check_which_says_the_rank_that_ended(h, monkeypatch):
-    rota, person, member = staffed(h, 'basic', RULES['supervised every week'][0])
-    ends(h, member)
-    with numbered(monkeypatch, 'manual-core-earlier', 'cp-sat-earlier', 'bounded-greedy-earlier') as earlier:
-        for module in (validation, supervision_teams):  # the stored role was the answer
+@contextmanager
+def before_the_update(patch, check_number=99):
+    """The last builds that took the stored role as the answer, with their own numbers."""
+    with numbered(patch, f'manual-core-{check_number}', f'cp-sat-{check_number - 1}', f'bounded-greedy-{check_number - 21}') as earlier:
+        for module in (validation, supervision_teams):
             earlier.setattr(module, 'chosen_role', lambda p: None if p['participation'] == 'staff' else p['participation'])
+        yield
+
+
+@pytest.mark.parametrize('check_number', [98, 99])
+@pytest.mark.parametrize('rule', ['supervised every week', 'two duties as trainee'])
+def test_an_open_draft_checked_before_the_update_needs_a_new_check_which_says_the_rank_that_ended(h, monkeypatch, rule, check_number):
+    definition, code = RULES[rule]
+    rota, person, member = staffed(h, 'basic', definition)
+    ends(h, member)
+    with before_the_update(monkeypatch, check_number):
         assert not errors(check(h, rota))
         assert h.detail(rota)['workspace']['validation_current'] is True
     now = h.detail(rota)['workspace']
     assert now['validation_current'] is False
     refused = h.lifecycle(now, 'submit', status=422)['error']
-    assert refused['code'] == 'VALIDATION_FAILED' and 'SUPERVISION_CONTINUITY' in errors(refused['details'])
-    assert 'SUPERVISION_CONTINUITY' in errors(check(h, rota))
+    assert refused['code'] == 'VALIDATION_FAILED' and code in errors(refused['details'])
+    assert code in errors(check(h, rota))
     assert h.detail(rota)['workspace']['validation_current'] is True
+
+
+@pytest.mark.parametrize('check_number', [98, 99])
+@pytest.mark.parametrize('state', ['finished', 'running'])
+def test_a_proposal_and_a_run_of_before_the_update_are_refused_where_only_a_limit_reads_differently(h, monkeypatch, state, check_number):
+    rota, person, member = staffed(h, 'hand', RULES['two duties as trainee'][0])
+    use_cp_sat(h)
+    open_day = [stamp.replace('2026-10-05', '2026-10-07') for stamp in WEEKS[0]]
+    rota = h.shift(rota, *open_day, typ=h.detail(rota)['shifts'][0]['assignment_type_id'], people=[])['workspace']
+    ends(h, member)
+    before = [p['id'] for shift in h.detail(rota)['shifts'] for p in shift['participants']]
+    with before_the_update(monkeypatch, check_number):
+        job = h.command('coordinator', 'job.create', {'workspace_id': rota['id'], 'kind': 'generation'}, revision=rota['revision'])['job']
+        if state == 'running':
+            claim = worker.retry_write(h.app.state.engine, worker.claim_job)
+            worker.prepare_deferred_generation(h.app.state.engine, claim, h.settings)
+        while state == 'finished' and h.get('coordinator', '/api/jobs/' + job['id'])['job']['status'] in ('queued', 'running'):
+            assert process_one(h.app.state.engine, settings=h.settings, scheduler=partial(generate, time_budget_seconds=5))
+    if state == 'running':  # its worker stops for the update, and its lease runs out
+        with transaction(h.app.state.engine, write=True) as db:
+            db.get(m.Job, job['id']).heartbeat_at = m.now().replace(year=2020)
+        process_one(h.app.state.engine, settings=h.settings)
+    job = h.get('coordinator', '/api/jobs/' + job['id'])['job']
+    assert job['result_stale'] is True
+    if state == 'running':
+        assert (job['status'], job['error_code'], job.get('result')) == ('failed', 'STALE_SCHEDULER', None)
+    else:
+        assert job['status'] == 'succeeded', job.get('error_code')
+        assert apply(h, rota, job, status=409)['error']['code'] == 'STALE_SCHEDULER'
+    assert [p['id'] for shift in h.detail(rota)['shifts'] for p in shift['participants']] == before
 
 
 def test_who_chose_a_role():

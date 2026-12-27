@@ -72,7 +72,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 96: an open draft holds every mandatory limit on today's lists, and continuity counts today's trainees (#4592).
 # 97: duties worked before a rota was archived go on counting beside it (#4840).
 # 98: in Allocation order an advice never replaces a mandatory place (#4760).
-ENGINE_VERSION = "manual-core-98"
+# 100: a role on a duty is read by rank and skill on its day, unless a planner chose it (#5418).
+ENGINE_VERSION = "manual-core-100"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}

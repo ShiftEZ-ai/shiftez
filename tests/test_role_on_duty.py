@@ -135,7 +135,8 @@ def test_a_role_that_differs_from_the_rank_stays_chosen_through_save_copy_and_un
     save(h, rota, shift, person, overtime=True)
     assert [chosen_role(p) for _, p in places(h, rota, person)] == ['trainee', 'trainee']
     now = h.detail(rota)['workspace']
-    copy = h.command('coordinator', 'workspace.clone', {'name': 'Synthetic copy'}, now['id'], now['revision'])['workspace']
+    copy = h.command('coordinator', 'workspace.create', {'name': 'Synthetic copy', 'starts_on': '2026-10-18', 'ends_on': '2026-11-01',
+        'source_workspace_id': now['id'], 'source_revision': now['revision'], 'copy_people': True})['workspace']
     assert [chosen_role(p) for _, p in places(h, copy, person)] == ['trainee', 'trainee']
     save(h, rota, places(h, rota, person)[0][0], person, participation='staff')
     assert [chosen_role(p) for _, p in places(h, rota, person)] == [None, 'trainee']

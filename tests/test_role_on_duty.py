@@ -305,7 +305,10 @@ def test_an_open_draft_checked_before_the_update_needs_a_new_check_which_says_th
 @pytest.mark.parametrize('state', ['finished', 'running'])
 def test_a_proposal_and_a_run_of_before_the_update_are_refused_where_only_a_limit_reads_differently(h, monkeypatch, state, check_number):
     use_cp_sat(h)
-    rota, person, member = staffed(h, 'hand', RULES['two duties as trainee'][0])
+    rota, person, member = staffed(h, 'hand', RULES['two duties as trainee'][0], participation='trainee')
+    with transaction(h.app.state.engine, write=True) as db:  # as Auto-schedule stored them: the limit held
+        for place in db.query(m.Assignment).filter(m.Assignment.person_id == person):
+            place.source = 'auto_schedule'
     open_day = [stamp.replace('2026-10-05', '2026-10-07') for stamp in WEEKS[0]]
     rota = h.shift(rota, *open_day, typ=h.detail(rota)['shifts'][0]['assignment_type_id'], people=[])['workspace']
     ends(h, member)

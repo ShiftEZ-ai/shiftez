@@ -386,7 +386,7 @@ def test_replacement_does_not_report_a_duty_that_started_before_the_takeover(h):
                                                              m.Notification.identity_id == h.seed["identities"]["staff"]))
 
 
-def test_replacement_chain_only_reports_the_current_predecessor_once(h):
+def test_replacement_chain_notifies_only_current_predecessor_once(h):
     first = published_rota(h)
     second = h.publish(replacement(h, first))["publication_id"]
     third_workspace = replacement(h, second, start="2026-10-09", end="2026-10-16",

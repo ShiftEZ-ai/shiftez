@@ -639,12 +639,14 @@ def next_review_audience(db, workspace):
         m.ReviewDelegation.revoked.is_(False)))) if workspace.review_snapshot else ()
     identities = {identity.id: identity for identity in db.scalars(
         select(m.Identity).where(m.Identity.id.in_(candidates), m.Identity.disabled.is_(False)))}
+    candidate_keys = {identity_id: ('person:' + identity.person_id if identity.person_id else 'identity:' + identity_id)
+                      for identity_id, identity in identities.items()}
     audience = set()
     for identity_id in candidates:
-        if person_key(db, identity_id) in submitter_keys:
-            continue
         identity = identities.get(identity_id)
         if identity is None:
+            continue
+        if candidate_keys[identity_id] in submitter_keys:
             continue
         actor = Actor(identity.id, workspace.department_id, department.organisation_id,
                       identity.display_name, roles.get(identity.id, frozenset()), identity.person_id, "worker")

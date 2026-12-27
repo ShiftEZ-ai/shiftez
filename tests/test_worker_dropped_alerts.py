@@ -237,6 +237,24 @@ def ordinary(h):
     return delivered
 
 
+@pytest.mark.parametrize("extra", [{}, {"action": "submitted"}], ids=["step", "swap"])
+def test_legacy_review_row_with_workspace_id_but_no_step_key_uses_main_audience(h, extra):
+    from .governance_support import identity
+    lead = identity(h, "lead", ["programme_lead"])
+    disabled = identity(h, "disabled", ["approver"])
+    seed = h.seed["identities"]
+    workspace = h.workspace()
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Identity, disabled).disabled = True
+        row = m.Outbox(department_id=h.seed["department_id"], event_key=f"review:{workspace['id']}:legacy",
+                       kind="review", payload={"workspace_id": workspace["id"], "actor_id": seed["admin"], **extra})
+        db.add(row)
+        db.flush()
+        worker.deliver_notifications(db, row)
+        recipients = set(db.scalars(select(m.Notification.identity_id).where(m.Notification.outbox_id == row.id)))
+    assert recipients == {seed["coordinator"], seed["approver"], lead}
+
+
 def looks(engine, monkeypatch):
     """The number of looks so far, from here on."""
     count, look = [], cover_alerts.organisations_with_dropped

@@ -284,7 +284,7 @@ def archive(db, actor, command):
         workspace.review_snapshot = state.get('review_snapshot')
         workspace.validation = state.get('validation')
         workspace.return_note = state.get('return_note')
-        if workspace.base_publication_id and workspace.status in {'submitted', 'approved'}:
+        if workspace.status in {'submitted', 'approved'}:
             from .published_changes import on_reviewed
             on_reviewed(db, actor, workspace, command.payload['reason'])
         workspace.archived_at = workspace.archived_by = workspace.archive_reason = workspace.archive_state = None
@@ -4663,10 +4663,11 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         db.flush()
         db.info.pop('_isolated_publication', None)
         from .common import neutral_rota_name
-        from .notification_audience import publication_event_payload
         outbox(db, actor, "publication:" + publication.id, "publication",
-               {**publication_event_payload(publication, person_changes=person_changes,
-                                             replaces_publication_id=workspace.replaces_publication_id),
+               {"publication_id": publication.id,
+                "supersedes_id": workspace.base_publication_id,
+                "replaces_publication_id": workspace.replaces_publication_id,
+                "person_changes": person_changes,
                 "sequence": sequence, "workspace_name": neutral_rota_name(workspace.name)})
         # Other rotas planned for these days are now out of date: they overlap a published rota without a decision.
         outdated = schedule.overlaps(db, workspace.department_id, workspace)["drafts"]

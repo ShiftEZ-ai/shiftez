@@ -150,8 +150,11 @@ def test_default_automation_submits_as_system_and_publishes_after_review(request
         assert not db.scalar(select(m.RoleBinding).where(m.RoleBinding.identity_id == actor.id))
         submitted = db.scalar(select(m.AuditEvent).where(m.AuditEvent.action == "workspace.submit", m.AuditEvent.actor_id == actor.id))
         assert submitted.detail["automatic"] and submitted.reason == "Both colleagues agreed. Sent for approval automatically."
-        # Nobody wrote it, so it is sent to nobody: no notice carries it.
         assert not [row.id for row in db.scalars(select(m.Outbox)) if submitted.reason in str(row.payload)]
+        review_rows = list(db.scalars(select(m.Outbox).where(
+            m.Outbox.kind == "review", m.Outbox.payload["workspace_id"].as_string() == workspace["id"])))
+        assert len(review_rows) == 1
+        assert review_rows[0].payload["step_key"] == "independent_review"
     # The approver reads it as what happened, in plain words.
     assert h.get("approver", "/api/workspaces/" + workspace["id"])["review_progress"]["submission"]["note"] == submitted.reason
     approved = h.lifecycle(workspace, "approve", "approver")
@@ -411,6 +414,9 @@ def test_selected_route_is_swap_only_and_waits_for_all_distinct_reviewers(h):
     result, _ = agree(h)
     w = h.detail(result["swap"]["workspace_id"])["workspace"]
     assert w["review_snapshot"]["route_id"] == dedicated["id"]
+    with transaction(h.app.state.engine) as db:
+        assert list(db.scalars(select(m.Outbox.payload["step_key"].as_string()).where(
+            m.Outbox.kind == "review", m.Outbox.payload["workspace_id"].as_string() == w["id"]))) == ["clinical"]
     w = h.lifecycle(w, "approve", "approver")["workspace"]
     assert w["status"] == "submitted"
     w = h.lifecycle(w, "approve", "lead_one")["workspace"]

@@ -24,6 +24,7 @@ OUTBOX_SOURCES = {
     "job_id": (m.Job, "requested_by", None),
     "publication_id": (m.Publication, "published_by", None),
     "supersedes_id": (m.Publication, "published_by", None),
+    "replaces_publication_id": (m.Publication, "published_by", None),
     "policy_id": (m.Policy, "created_by", None),
     "pattern_id": (m.AvailabilityPattern, "created_by", None),
     "availability_id": (m.Availability, "recorded_by", None),
@@ -195,24 +196,6 @@ def _publication_ids(db, event):
     return ids
 
 
-def publication_event_payload(publication, *, person_changes=None, replaces_publication_id=None):
-    """Build the publication identity envelope shared by preview and delivery."""
-    payload = {}
-    if getattr(publication, "id", None):
-        payload["publication_id"] = publication.id
-    for key in ("supersedes_id", "replaces_publication_id"):
-        # Keep both identity fields in every publication envelope.  Older
-        # outbox rows and preview consumers index these keys directly, so a
-        # first publication must carry an explicit null as well.
-        payload[key] = getattr(publication, key, None)
-    replacement = replaces_publication_id or getattr(publication, "replaces_publication_id", None)
-    if replaces_publication_id is not None:
-        payload["replaces_publication_id"] = replacement
-    if person_changes is not None:
-        payload["person_changes"] = person_changes
-    return payload
-
-
 def _test_cause(db, event, live_publication_id=None):
     payload = event.payload or {}
     actor_id = payload.get("actor_id")
@@ -314,7 +297,10 @@ def preview(db, actor, publication, *, person_changes=None):
     roles = department_roles(db, publication.department_id)
     event = SimpleNamespace(department_id=publication.department_id,
                             payload={'actor_id': actor.identity_id,
-                                     **publication_event_payload(publication, person_changes=person_changes)})
+                                     'publication_id': getattr(publication, 'id', None),
+                                     'supersedes_id': getattr(publication, 'supersedes_id', None),
+                                     'replaces_publication_id': getattr(publication, 'replaces_publication_id', None),
+                                     'person_changes': person_changes})
     audience = publication_audience(db, publication, roles, event=event, exclude_identity_id=actor.identity_id,
                                    person_changes=person_changes, audit=False)
     from .people import visible_identity_names

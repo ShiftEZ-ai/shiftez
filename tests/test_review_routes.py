@@ -431,6 +431,37 @@ def test_submitter_is_excluded_from_later_step_by_person(h):
     assert h.seed["identities"]["approver"] in notes
 
 
+@pytest.mark.parametrize("role", ["approver", "coordinator"])
+def test_resubmission_after_delivered_notice_opens_one_new_notice(h, role):
+    w = submitted(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        first = db.scalar(select(m.Outbox).where(m.Outbox.event_key.like(f"review:{w['id']}:%")))
+        deliver_notifications(db, first)
+        first.state = "available_in_app"
+    w = h.lifecycle(w, "reopen", role)["workspace"]
+    w = h.lifecycle(w, "submit")["workspace"]
+    with transaction(h.app.state.engine) as db:
+        active = list(db.scalars(select(m.Outbox).where(
+            m.Outbox.event_key.like(f"review:{w['id']}:%"),
+            m.Outbox.state.in_(("queued", "retry")))))
+        assert len(active) == 1 and active[0].id != first.id
+        assert db.get(m.Outbox, first.id).state == "superseded"
+
+
+def test_restore_of_standalone_submitted_rota_opens_one_notice(h):
+    w = submitted(h)
+    w = h.command("coordinator", "workspace.archive", {"reason": "Archive submitted rota"},
+                  w["id"], w["revision"])["workspace"]
+    w = h.command("coordinator", "workspace.restore", {"reason": "Restore submitted rota"},
+                  w["id"], w["revision"])["workspace"]
+    with transaction(h.app.state.engine) as db:
+        active = list(db.scalars(select(m.Outbox).where(
+            m.Outbox.event_key.like(f"review:{w['id']}:%"),
+            m.Outbox.state.in_(("queued", "retry", "available_in_app")))))
+        assert len(active) == 1
+        assert active[0].state == "queued" and active[0].payload["step_key"] == "independent_review"
+
+
 @pytest.mark.parametrize("action", ["returned", "reopened", "archived", "approved"])
 def test_review_notice_is_settled_by_every_review_end(h, action):
     w = submitted(h)

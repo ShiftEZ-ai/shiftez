@@ -9,6 +9,7 @@ from sqlalchemy.orm import defer
 
 from packages.contracts import schemas as s
 from packages.domain.time import UTC, aware
+from packages.domain.validation import said_role
 
 from .. import models as m
 from ..snapshots import workspace_shifts
@@ -26,7 +27,7 @@ def view(shift):
     return {"start": shift["start"], "end": shift["end"], "cancelled": bool(shift.get("cancelled")), "locked": bool(shift.get("locked")),
             "location_id": shift.get("location_id"), "people": {p["person_id"]: {
                 "start": p.get("start", shift["start"]), "end": p.get("end", shift["end"]),
-                "participation": p.get("participation", "staff"), "fixed": bool(p.get("fixed")),
+                "participation": said_role(p), "fixed": bool(p.get("fixed")),
                 "overtime": bool(p.get("overtime")), "team_lead": bool(p.get("team_lead")),
                 "supervisor_person_id": p.get("supervisor_person_id"), "segments": p.get("segments") or []}
                 for p in shift.get("participants", [])}}

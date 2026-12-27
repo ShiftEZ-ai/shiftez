@@ -386,6 +386,12 @@ def chosen_role(participant):
     return None if role == 'staff' or participant.get('source') in DERIVED_ROLE_SOURCES else role
 
 
+def said_role(participant):
+    """The role as two versions of a duty compare it: 'staff' where nobody chose, so that whose name stands behind a place, or
+    a rank that changed, is never told as a new role."""
+    return chosen_role(participant) or 'staff'
+
+
 def stored_role(participation, source, prior=None):
     """The role to write with a new `source`. One that came from rank and skill, and that nobody changed, stays unchosen:
     `prior` is the place it is taken over from."""

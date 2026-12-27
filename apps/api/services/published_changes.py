@@ -1284,12 +1284,13 @@ def only_changed(change):
 def duty_entries(shifts, snapshot, now):
     """(person, session, the duty as a notice names it) for everybody in the sessions that take place. Who leads or
     supervises a duty that is over (`now`: one moment for all that is compared) is no news, so it is not in it."""
+    from packages.domain.validation import said_role
     for shift in shifts:
         if shift.get('cancelled') or shift.get('closed'):
             continue
         service_ids = sorted(shift['service_ids'])
         for person in shift['participants']:
-            entry = {k: person[k] for k in ('start', 'end', 'participation', 'overtime')}
+            entry = {'start': person['start'], 'end': person['end'], 'participation': said_role(person), 'overtime': person['overtime']}
             if aware(person['end']) > now:
                 entry.update(roles_of(shift, person))
             entry.update(type=shift['type_snapshot']['name'], location=snapshot['locations'][shift['location_id']]['name'],

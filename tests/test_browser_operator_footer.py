@@ -5,7 +5,7 @@ import time
 
 import pytest
 from playwright.sync_api import expect
-from .test_browser import route_fetch, browser, live_server, sign_in, navigate, pick_view, open_rota, wait_held  # noqa: F401
+from .test_browser import route_fetch, bar_step, browser, live_server, sign_in, navigate, pick_view, open_rota, wait_held  # noqa: F401
 
 pytestmark = pytest.mark.browser
 VIEWPORTS = [{"width": 1440, "height": 1000}, {"width": 390, "height": 844}]
@@ -67,7 +67,7 @@ def test_planner_rota_health_and_score_live_only_in_the_footer(browser, live_ser
         general_status(page)
         footer_fits(page)
         # Submit for review… cannot submit while causes must be fixed, and lists them as Fix list rows (read only).
-        page.get_by_role('button', name='Submit for review…', exact=True).click()
+        bar_step(page, 'Submit for review…')
         publish = page.get_by_role('dialog', name='Submit Footer with a long session list for review')
         expect(publish.locator('.fix-gate')).to_contain_text(re.compile(rf"{must} causes? must be fixed first"))
         expect(publish.locator('.fix-row')).to_have_count(must)

@@ -199,7 +199,7 @@ button.wl-month-week:hover{background:var(--hover);color:var(--ink)}
 /* Two weeks and their total fit a 1440 px window: the names give some width. Where the days still do not fit, they scroll
    under the total, as long as the window leaves room for them. */
 @media(max-width:1520px){.wl-cover{min-width:calc(16rem + 5.25rem*(var(--cols) + 1))}.wl-cover :is(th,td):first-child{width:16rem}}
-@media(min-width:1200px){.wl-cover-scroll .wl-cover:has(.wl-cover-total) :is(th,td):last-child{position:sticky;inset-inline-end:0;z-index:1;background:var(--surface)}.wl-cover-scroll .wl-cover:has(.wl-cover-total) .wl-cover-head>:last-child{background:var(--sub)}}
+@media(min-width:1200px){.wl-cover-scroll .with-total :is(th,td):last-child{position:sticky;inset-inline-end:0;z-index:1;background:var(--surface)}.wl-cover-scroll .with-total .wl-cover-head>:last-child{background:var(--sub)}}
 .wl-cover thead th:first-child{vertical-align:middle;color:var(--muted)}
 .wl-cover :is(th,td).weekend{background:var(--wkend)}
 .wl-cover tbody th.in{padding-inline-start:var(--space-9)}

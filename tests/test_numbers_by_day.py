@@ -12,9 +12,12 @@ from packages.contracts.schemas import PolicyDefinition
 from packages.domain.cp_sat import generate as cp_sat
 from packages.domain.generation import generate as basic
 from packages.domain.rota_summary import fix_list_context, rota_summary
+from packages.domain.rule_map import adjusted_rules
 from packages.domain.validation import evaluate, finding_observations
 from tests.rota_strategies import DEPARTMENT, RANK, policy, uid
 from tests.test_changes_inside_a_duty import TIMES, scheduled, world
+from tests.test_client_shared_quota_period import own_rule
+from tests.test_dated_person_quota import P, on, rota
 from tests.test_lines_inside_a_week import catalogue
 from tests.test_replaced_limits import CODES, DUTIES, OTHER_RANK, all_of, one_of
 
@@ -257,3 +260,18 @@ def test_accepting_one_broken_number_of_a_week_never_lets_the_other_through(gene
     assert all(cause['acknowledgement'] for cause in causes(week(5), accepted))
     [after] = causes(week(6), accepted)
     assert not after['acknowledgement'] and {row['detail']['amount'] for row in after['evidence']} == {usual, lower}
+
+
+@pytest.mark.parametrize('changed', [1, 3, 6])
+def test_a_number_changed_for_two_days_has_its_own_row(changed):
+    """Two duties a week for everyone and five for one person from Wednesday, changed for Thursday and Friday of this rota:
+    each number counts the week once and says so, and none is listed for a week in which it holds on no day."""
+    limits = own_rule('duties', 'week', 2, 5, [(2, None)])
+    entry = {'id': uid('change'), 'policy_id': limits['id'], 'line_id': uid('own0'), 'number': 'max', 'mode': 'set', 'amount': changed, 'person_id': None,
+             'starts_on': on(3), 'ends_on': on(5)}
+    result = evaluate({**rota(None, [0, 2, 3, 4]), 'policies': [adjusted_rules(limits, [entry])]})
+    rows = [row for row in result['quota_report']['rows'] if row['person_id'] == P]
+    assert {(row['starts_on'], row['amount'], row['actual']) for row in rows if row['actual']} == {(on(0), number, 4) for number in (2, 5, changed)}
+    assert sorted(row['starts_on'] for row in rows if row['amount'] == changed) == [on(0)]
+    broken = {row['detail']['amount'] for row in finding_observations(result) if row['code'] == 'QUOTA_ABOVE_MAXIMUM' and row['person_id'] == P}
+    assert broken == {row['amount'] for row in rows if row['status'] == 'above_maximum'} == {number for number in (2, 5, changed) if number < 4}

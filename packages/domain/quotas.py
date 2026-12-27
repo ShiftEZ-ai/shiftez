@@ -1712,6 +1712,8 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
         if context_start > needed_start or context_end < needed_end:
             unresolved("QUOTA_CONTEXT_MISSING", "The complete configured quota interval was not loaded", policy)
             continue
+        if '_counted_scope' in policy and not _val().within_dates(policy, a, b, report['timezone']):
+            continue  # a line with dates holds on no day of this period
         competing = explicit_proration(rule) and (
             rule.get('prorate_department_days') or rule.get('target_calculation') is not None
             or policy.get('target_calculation') is not None)
@@ -2001,7 +2003,9 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
     if quality_measurements:
         report['_allocation_quality_measurements'] = list(quality_measurements.values())
     if not include_evaluation_policy:  # Auto-schedule limits each reading of a rule: which one binds depends on its choices
-        report['rows'] = read_once(policies, report['rows'], lambda row: (quota_identity(row), row['person_id']))
+        # A line changed for some days of a rota has one identity and two numbers: two limits, not one read twice.
+        report['rows'] = read_once(policies, report['rows'], lambda row: (
+            quota_identity(row), row['person_id'], (row.get('proration') or {}).get('configured_amount', row['amount'])))
     return report
 
 

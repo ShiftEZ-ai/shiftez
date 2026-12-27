@@ -124,7 +124,7 @@ def test_another_persons_edit_reaches_the_watcher_from_its_pulse(browser, live_s
     """PERF remote-watcher (1f08c8059): someone else's edit of a session with nobody on it carries its delta on the
     workspace pulse; the watcher, holding the draft at that delta's base revision, draws it from memory (the same path as
     an edit's own reply), with no GET /api/workspaces/{id}. An Assign never does (#3906): its rows carry labels projected
-    for each reader, so its pulse is the bare invalidation and the watcher reads the rota under its own access.
+    for each reader, so its pulse only names the session, and a watcher that holds the whole draft reads it under its own access.
     A save from another tab: sent through the live server, not this page's own command()."""
     from .test_browser import PAGE_LOAD_MS, route_fetch, wait_held
     from .test_browser_draft_window import whole_read
@@ -194,7 +194,8 @@ def test_another_persons_edit_reaches_the_watcher_from_its_pulse(browser, live_s
             .flatMap(p => p.changes || []).find(c => c.scope === 'workspace' && c.id === id && c.command === key)""",
             arg=[pulses, w['id'], request.headers['idempotency-key']], timeout=15000).json_value()
         if seated:
-            assert change == {'scope': 'workspace', 'id': w['id'], 'command': request.headers['idempotency-key']}
+            assert change == {'scope': 'workspace', 'id': w['id'], 'command': request.headers['idempotency-key'],
+                              'edit': {'base_revision': base, 'revision': base + 1, 'shift_ids': [shift_id]}}
             assigned, = next(row['participants'] for row in saved.value.json()['delta']['shifts'] if row['id'] == shift_id)
             assert assigned['person_id'] == person
             expect(chips).to_have_count(1)

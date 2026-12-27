@@ -1,9 +1,13 @@
 """Who leads a published duty, or who supervises whom there, changed: who is told, and what. Taken from #4833 (f6ed09505), where swaps use it."""
+import json
+
 import pytest
 from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.worker import email_delivery, push_delivery
+from packages.contracts import schemas as s
 from .governance_support import identity
 from .test_governed_leadership import activate, line, proposal
 from .test_own_role_after_swap_and_move import LATER, Department
@@ -12,6 +16,7 @@ from .test_reason_stays_with_its_person import FIRST, SECOND, issued, rota, send
 from .test_archived_rota_counts import archive, archived_at, day, rotas  # noqa: F401
 from .test_archived_rota_withdrawn import deliver, inbox
 from .test_planning_groups_drafts import edit
+from .test_pwa_push import ready, subscribe  # noqa: F401
 from .unit_seed import fast_publish, fast_shift, fast_workspace
 
 
@@ -40,7 +45,7 @@ def test_supervision_changes_are_collected_for_each_person_and_not_told_for_a_du
     assert set(changes) == {"A", "B", "T", "X", "Y"}
     for person in "ABT":
         assert [d["start"][:10] for d in changes[person]["added"]] == ["2026-10-05", "2026-10-06"]
-    said = {person: roles_text(changes[person]["added"][0], changes[person]["removed"]) for person in "ABT"}
+    said = {person: roles_text(changes[person]["added"][0], changes[person]["removed"][0]) for person in "ABT"}
     assert said == {"A": " · you no longer supervise a trainee", "B": " · you supervise 1 trainee", "T": " · new supervisor"}
     # The duty of the 7th ends while the two versions are compared: still only X and Y changed on it.
     ticks = iter(datetime(2026, 10, 7, hour, tzinfo=timezone.utc) for hour in range(11, 24))
@@ -278,6 +283,45 @@ def test_the_words_name_the_role_only_where_it_changed():
     assert duty_changes_text({"removed": [], "added": [duty]}, "UTC") == ("No duty", at)
 
 
+LED, STAFF = {"participation": "staff", "team_lead": True}, {"participation": "staff"}
+TEACHES = {"participation": "supervisor", "trainee_person_ids": ["t"]}
+
+
+@pytest.mark.parametrize("was,now,said", [
+    ({"supervisor_person_id": "a"}, {"supervisor_person_id": "b", "overtime": True}, " · as trainee, overtime · new supervisor"),
+    ({"supervisor_person_id": "a"}, {"overtime": True}, " · as trainee, overtime · no supervisor yet"),
+    (LED, {**STAFF, "overtime": True}, " · as staff, overtime · you no longer lead this duty"),
+    (TEACHES, {"participation": "supervisor", "overtime": True}, " · as supervisor, overtime · you no longer supervise a trainee"),
+    (LED, {**LED, "overtime": True}, " · as staff, overtime"),
+    (TEACHES, {**TEACHES, "overtime": True}, " · as supervisor, overtime"),
+    (STAFF, {"supervisor_person_id": "a"}, " · as trainee · new supervisor"),
+    ({"supervisor_person_id": "a"}, TEACHES, " · as supervisor · you supervise 1 trainee"),
+    ({**LED, "overtime": True, "service_ids": ["x"]}, {**LED, "overtime": True, "service_ids": ["y"]}, ""),
+    ({**LED, "segments": [{"start": "a"}]}, LED, ""),
+], ids=["another supervisor", "supervisor gone", "no longer lead", "no trainee left", "still lead", "same trainee", "becomes a trainee",
+        "becomes a supervisor", "only the clinic", "only a part"])
+def test_the_words_say_who_leads_and_supervises_also_where_more_of_the_duty_changed(was, now, said):
+    """The duty before is found by its own words, so what stays the same is never told as new and what changed is never left out."""
+    from apps.worker.main import duty_changes_text
+    duty = {"type": "Clinic", "location": "Room", "location_id": "r", "start": "2026-10-05T08:00:00+00:00", "end": "2026-10-05T12:00:00+00:00",
+            "participation": "trainee", "overtime": False, "segments": []}
+    assert duty_changes_text({"removed": [{**duty, **was}], "added": [{**duty, **now}]}, "UTC")[1] == "Clinic · Room · Mon 05 Oct 2026 08:00–12:00" + said
+
+
+def test_a_duty_before_is_compared_with_one_duty_only():
+    """Two duties in the same words: each is compared with its own, and one that nothing was there for is new."""
+    from apps.worker.main import duty_changes_text
+    duty = {"type": "Clinic", "location": "Room", "location_id": "r", "start": "2026-10-05T08:00:00+00:00", "end": "2026-10-05T12:00:00+00:00",
+            "participation": "staff", "overtime": False, "segments": []}
+    now = lambda removed, added: duty_changes_text({"removed": removed, "added": added}, "UTC")[1].replace("Clinic · Room · Mon 05 Oct 2026 08:00–12:00", "duty")
+    led, more = {**duty, "team_lead": True}, {"overtime": True}
+    for added in ([{**led, **more}, {**duty, **more}], [{**duty, **more}, {**led, **more}]):
+        assert now([led, duty], added) == "duty · as staff, overtime; duty · as staff, overtime"
+    assert now([led], [{**led, **more}, led]) == "duty · you lead this duty; duty"  # the second is the very same one
+    assert now([led], [{**led, **more}, {**led, "service_ids": ["y"]}]) == "duty · as staff, overtime; duty · you lead this duty"
+    assert now([{**led, "location_id": "other"}], [led]) == "duty · you lead this duty"
+
+
 def beside_a_trainee(h):
     """The staff member is a trainee on 5 October, with two who may supervise them and a colleague. Returns the published rota,
     who the two are and what gives the people of the duty with one of the two as the supervisor."""
@@ -341,3 +385,37 @@ def test_the_same_duty_in_a_new_rota_with_another_supervisor_is_told_as_changed(
     deliver(h)
     deliver(h)
     assert len([message for message in heard(h, before)['staff'] if 'new supervisor' in message]) == int(changed)
+
+
+def test_overtime_and_another_supervisor_are_told_together_and_push_and_email_only_point_there(ready):  # noqa: F811
+    """One publication changes both. The Inbox has the words and the duty; a push and an e-mail say only that something changed."""
+    h = ready
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Department, h.seed['department_id']).email_settings = s.EmailSettings(
+            smtp_enabled=True, sender_address='rota@example.org', smtp_host='relay.example.org').model_dump(mode='json')
+        db.get(m.Person, db.get(m.Identity, h.seed['identities']['staff']).person_id).work_email = 'staff@example.org'
+    h.command('admin', 'notification.policy.update', {'department_id': h.seed['department_id'], 'push_enabled': True,
+              'event_defaults': {'duty_changed': {'email': 'on'}}, 'reason': 'All channels'}, revision=2)
+    subscribe(h, 'staff')
+    published, _, new, team, _ = beside_a_trainee(h)
+    before = len(inbox(h))
+    draft = h.workspace('Running rota', '2026-09-28', '2026-10-14', base=published['publication_id'])
+    [duty] = h.detail(draft)['shifts']
+    h.publish(edit(h, draft, duty, [{**p, 'overtime': p.get('participation') == 'trainee'} for p in team(new)])['workspace'])
+    deliver(h)
+    deliver(h)
+    [(_, message)] = inbox(h)[:len(inbox(h)) - before]
+    assert '08:00–12:00 · as trainee, overtime · new supervisor' in message.split('Now: ')[1]
+    note = h.get('staff', '/api/notifications')['notifications'][0]
+    [was], [now] = note['duty_changes']['removed'], note['duty_changes']['added']
+    assert (was['overtime'], now['overtime'], now['supervisor']) == (False, True, name_of(h, new))
+    with transaction(h.app.state.engine) as db:
+        [push] = db.scalars(select(m.PushDelivery).where(m.PushDelivery.notification_id == note['id']))
+        [mail] = db.scalars(select(m.EmailDelivery).where(m.EmailDelivery.source_outbox_id == note['outbox_id'],
+                                                          m.EmailDelivery.identity_id == h.seed['identities']['staff']))
+        config = s.EmailSettings.model_validate(db.get(m.Department, h.seed['department_id']).email_settings)
+        words = json.loads(push_delivery.payload(db, push))
+        letter = email_delivery._notification_message(db, db.get(m.Outbox, mail.outbox_id), db.get(m.Identity, mail.identity_id), config, h.settings)
+        for text in (words['title'] + words['body'], str(letter.get_body(('plain',)).get_content())):
+            assert 'supervis' not in text and 'overtime' not in text and 'lead' not in text
+        assert words['url'] == '/n/' + note['id'] and '/n/' + note['id'] in str(letter.get_body(('plain',)).get_content())

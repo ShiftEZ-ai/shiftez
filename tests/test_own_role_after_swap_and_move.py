@@ -63,14 +63,17 @@ class Department:
         return next(p['id'] for p in duty['participants'] if p['person_id'] == self.ids[name])
 
     def stored(self, workspace):
-        """Who is on each duty, with the role that the coordinator reads, and the supervisor and overtime as stored."""
-        roles = {p['id']: shown_role(p) for duty in self.h.detail(workspace)['shifts'] for p in duty['participants']}
         with transaction(self.h.app.state.engine) as db:
             rows = {}
             for start, p in db.execute(select(m.Shift.start, m.Assignment).join(m.Assignment, m.Assignment.shift_id == m.Shift.id)
                                        .where(m.Shift.workspace_id == workspace['id']).order_by(m.Shift.start)):
-                rows.setdefault(start, {})[self.names[p.person_id]] = (roles[p.id], self.names[p.supervisor_person_id], p.overtime)
+                rows.setdefault(start, {})[self.names[p.person_id]] = (p.participation, self.names[p.supervisor_person_id], p.overtime)
             return list(rows.values())
+
+    def shown(self, workspace):
+        """The same with the role that the coordinator reads: where nobody chose one, "staff" is stored."""
+        return [{self.names[p['person_id']]: (shown_role(p), self.names[p['supervisor_person_id']], p['overtime'])
+                 for p in duty['participants']} for duty in sorted(self.h.detail(workspace)['shifts'], key=lambda duty: duty['start'])]
 
     # The three ways to swap; each returns the workspace that holds it and its check.
     def in_the_list(self, gives='T', takes='P', status=200, revision=None, **more):
@@ -146,7 +149,7 @@ def test_after_a_move_in_the_list_they_have_their_own_role(rota, second):  # noq
     reply = rota.command('coordinator', 'publication.change', {
         'kind': 'move', 'shift_id': one['id'], 'assignment_id': department.place(one, 'T'), 'target_shift_id': two['id'],
         'reason': 'Needed on the other day'}, target=department.publication)
-    assert department.stored(reply['workspace'])[1]['T'] == (TRAINEE if second == 'paired' else STAFF)
+    assert department.shown(reply['workspace'])[1]['T'] == (TRAINEE if second == 'paired' else STAFF)
 
 
 @pytest.mark.parametrize('second', ['paired', 'ordinary'])
@@ -159,7 +162,7 @@ def test_after_a_move_in_a_draft_they_have_their_own_role_and_no_lead(rota, seco
         'workspace_id': department.draft['id'], 'assignment_id': department.place(one, 'T'), 'target_shift_id': two['id'],
         'reason': 'Needed on the other day', **({'supervisor_person_id': department.ids['S']} if second == 'paired' else {})},
         revision=department.draft['revision'])
-    assert department.stored(reply['workspace'])[1]['T'] == (TRAINEE if second == 'paired' else STAFF)
+    assert department.shown(reply['workspace'])[1]['T'] == (TRAINEE if second == 'paired' else STAFF)
     with transaction(rota.app.state.engine) as db:
         assert not db.get(m.Assignment, department.place(one, 'T')).team_lead
 
@@ -228,7 +231,7 @@ def test_a_supervisor_who_moves_away_leaves_their_trainee_without_one(rota, seco
     reply = rota.command('coordinator', 'publication.change', {
         'kind': 'move', 'shift_id': one['id'], 'assignment_id': department.place(one, 'S'), 'target_shift_id': two['id'],
         'reason': 'Needed on the other day'}, target=department.publication)
-    assert department.stored(reply['workspace']) == [
+    assert department.shown(reply['workspace']) == [
         {'T': ('trainee', None, True)}, {'P': STAFF, 'S': SUPERVISOR if second == 'paired' else STAFF}]
     assert 'SUPERVISION_PAIRING' in codes(reply)
     assert send(rota, department.publication, reply, status=422)['error']['code'] == 'VALIDATION_FAILED'

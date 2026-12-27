@@ -201,14 +201,14 @@ def _named_supervisor(change, matched):
     return holds if holds != had else change.get('supervisor_person_id')
 
 
-def _names(db, actor, workspace, rows):
+def _names(db, actor, workspace, rows, facts):
     """Who supervises the trainees that a carried swap or move brings, or a trainee who stays and gets another supervisor,
     as a new change names them on the successor's `rows`.
 
     Whom the planner chose stays while they may do it, else the change ends. Where nobody was chosen, the only one who may is
     named; where several may, nobody is, and the planner chooses before it is sent. No question and no refusal here ever
     stops the publication that the change is carried by."""
-    from packages.domain.supervision_teams import shown_role
+    from packages.domain.validation import role_on_duty
     from .supervisor_options import name_supervisors
 
     def name(change, before, after, current):
@@ -219,13 +219,17 @@ def _names(db, actor, workspace, rows):
         try:
             return name_supervisors(db, actor, workspace, {'shifts': [now.get(row['id'], row) for row in rows]}, came, chosen, ask=False)
         except Problem:
+            shifts = {row['id']: row for row in after}
             duties = {row['id']: {p['person_id']: p for p in row['participants']} for row in after}
+
+            def trainee(ident, person):  # by the rank of that day too, whether or not a label came with the place
+                return role_on_duty(facts(), shifts[ident], duties[ident][person]) == 'trainee'
             for ident, person in came:
-                if person in chosen and shown_role(duties[ident][person]) != 'trainee':
+                if person in chosen and not trainee(ident, person):
                     return 'role_changed'
                 if person in chosen and chosen[person] not in duties[ident]:
                     return 'supervisor_left'
-            return 'supervisor_unable' if chosen else [person for ident, person in came if shown_role(duties[ident][person]) == 'trainee'
+            return 'supervisor_unable' if chosen else [person for ident, person in came if trainee(ident, person)
                                                        and not duties[ident][person]['supervisor_person_id']]
     return name
 
@@ -367,8 +371,9 @@ def continue_waiting(db, actor, workspace, publication, row, reason):
         # The list shows an edited change as its planner left it.
         changes = [{**c, **dict(zip(('before', 'after'), edited.get(c['id'], ())))} for c in changes]
         rows = workspace_shifts(db, successor.id)
+        facts = cache(lambda: domain_snapshot(db, successor))
         going, over = carry(db, changes, previous.snapshot['shifts'], publication.snapshot['shifts'],
-                            rows, cache(lambda: domain_snapshot(db, successor)), _names(db, actor, successor, rows),
+                            rows, facts, _names(db, actor, successor, rows, facts),
                             sent=sent, edited=edited.keys())
         today = {_lineage(row): row for row in publication.snapshot['shifts']}
         for change in over:

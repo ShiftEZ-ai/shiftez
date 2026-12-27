@@ -164,7 +164,9 @@ def test_auto_schedule_fills_a_rota_that_holds_a_role_kept_by_hand(h):
     ends(h, member)
     assert len(by_hand(check(h, rota))) == 1
     start, end = '2026-10-15T08:00:00+02:00', '2026-10-15T12:00:00+02:00'
-    rota = h.shift(h.detail(rota)['workspace'], start, end)['workspace']
+    duty, supervisor = places(h, rota, person)[0][0]['assignment_type_id'], h.seed['people'][1]
+    rota = h.shift(h.detail(rota)['workspace'], start, end, typ=duty, people=[
+        {'person_id': supervisor, 'start': start, 'end': end}])['workspace']
     rota = filled(h, rota, person, 1)
     assert [chosen_role(p) for _, p in places(h, rota, person)] == ['trainee', 'trainee', None]
     assert len(by_hand(check(h, rota))) == 1

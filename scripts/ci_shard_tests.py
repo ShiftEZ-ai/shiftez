@@ -78,7 +78,8 @@ def durations(history):
             if is_browser(path) != browser:
                 continue
             cases = record.get("cases", {})
-            count = sum(cases.values()) or len(record.get("items", {}))
+            items = record.get("items", {})
+            count = sum(cases.get(name, 1) for name in (set(items) | set(cases)))
             if count:
                 rates.append(record.get("seconds", defaults[browser]) / count)
         per_case[browser] = percentile_75(rates, defaults[browser])
@@ -129,7 +130,7 @@ def _parametrize_cases(node, constants):
         node = constants.get(node.id)
     if isinstance(node, (ast.List, ast.Tuple, ast.Set, ast.Dict)):
         values = node.elts if not isinstance(node, ast.Dict) else node.keys
-        return len(values) if all(value is not None for value in values) else 1
+        return max(1, len(values)) if all(value is not None for value in values) else 1
     return 1
 
 

@@ -15,7 +15,7 @@ import yaml
 
 from scripts import ci_shard_tests, ci_test_history
 from scripts.ci_shard_tests import (
-    MATRIX_LIMIT, NO_TESTS_COLLECTED, STACK_DUMP_SECONDS, STARTUP_SECONDS, TEST_TIMEOUT_SECONDS, allocate, commands, is_browser,
+    MATRIX_LIMIT, NO_TESTS_COLLECTED, STACK_DUMP_SECONDS, STARTUP_SECONDS, TEST_TIMEOUT_SECONDS, allocate, commands, durations, is_browser,
     estimate_unrecorded, item_names, matrix, pack, plan_shards, pytest_collection_modifyitems, run_order, run_shard, shard_bucket, split_file,
 )
 
@@ -110,23 +110,55 @@ class TestGroup:
 """
     path = "tests/test_new.py"
     shards = plan({path: "full"}, {}, sources={path: source}, target=5, cores=1)
-    arguments = [argument for shard in shards["tests"] for argument in shard["full"]]
-    slices = {}
-    for argument in arguments:
-        name, _, part = argument.partition("@")
-        if part:
-            number, count = map(int, part.split("/"))
-            slices.setdefault(name, [count, []])[1].append(number)
+    assert len(shards["tests"]) > 1
     collected = [
-        SimpleNamespace(nodeid=f"{path}::test_module[{number}]" ) for number in range(1, 4)
+        SimpleNamespace(nodeid=f"{path}::test_module[{number}]") for number in range(1, 4)
     ] + [
-        SimpleNamespace(nodeid=f"{path}::TestGroup::test_method[{number}]" ) for number in range(1, 3)
+        SimpleNamespace(nodeid=f"{path}::TestGroup::test_method[{number}]") for number in range(1, 3)
     ]
-    kept = list(collected)
-    monkeypatch.setenv("CI_TEST_SLICES", json.dumps(slices))
     config = SimpleNamespace(hook=SimpleNamespace(pytest_deselected=lambda items: None))
-    pytest_collection_modifyitems(config, kept)
-    assert [item.nodeid for item in kept] == [item.nodeid for item in collected]
+    per_shard = []
+    for shard in shards["tests"]:
+        shard_kept = []
+        for arguments, slices, _ in commands(shard, "tests"):
+            targets = [arg for arg in arguments if arg.startswith(path)]
+            kept = [item for item in collected
+                    if any(item.nodeid == target or item.nodeid.startswith((f"{target}[", f"{target}::")) for target in targets)]
+            monkeypatch.setenv("CI_TEST_SLICES", json.dumps(slices))
+            pytest_collection_modifyitems(config, kept)
+            shard_kept.extend(item.nodeid for item in kept)
+        per_shard.append(set(shard_kept))
+    for index, left in enumerate(per_shard):
+        for right in per_shard[index + 1:]:
+            assert left.isdisjoint(right)
+    assert set().union(*per_shard) == {item.nodeid for item in collected}
+
+
+def test_empty_parametrize_does_not_divide_by_zero_when_splitting():
+    source = """import pytest
+CASES = []
+@pytest.mark.parametrize('x', [])
+def test_empty_literal(x): pass
+@pytest.mark.parametrize('x', CASES)
+def test_empty_constant(x): pass
+@pytest.mark.parametrize('x', [1, 2, 3, 4])
+def test_normal(x): pass
+"""
+    path = "tests/test_empty_params.py"
+    result = plan({path: "full"}, {}, sources={path: source}, target=10, cores=1)
+    arguments = [argument for shard in result["tests"] for argument in shard["full"]]
+    assert len(result["tests"]) > 1
+    assert f"{path}::test_empty_literal" in arguments
+    assert f"{path}::test_empty_constant" in arguments
+    assert any(argument.startswith(f"{path}::test_normal") for argument in arguments)
+
+
+def test_per_case_duration_counts_non_parametrized_items_in_mixed_files():
+    items = {f"test_single_{index}": 2.0 for index in range(10)}
+    items["test_param"] = 4.0
+    history = {"files": {"tests/test_mixed.py": {"seconds": 24.0, "items": items, "cases": {"test_param": 2}}}}
+    # 10 single-instance tests + 2 parametrized cases = 12 total cases -> 24.0 / 12 = 2.0s/case (not 24.0 / 2 = 12.0s/case).
+    assert durations(history).case_seconds("tests/test_mixed.py") == pytest.approx(2.0)
 
 
 def test_unrecorded_unsafe_file_stays_whole_even_when_estimate_is_large():

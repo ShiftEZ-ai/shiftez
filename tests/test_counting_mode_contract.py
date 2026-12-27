@@ -333,6 +333,27 @@ def test_work_elsewhere_still_counts_beside_a_separate_minimum_and_month(two_kin
     assert len(chosen(lost, pid)) == 1
 
 
+@pytest.mark.parametrize('kind,measure', [('max_duties', 'duties'), ('max_hours', 'scheduled_hours'), ('max_hours', 'duties')])
+@pytest.mark.parametrize('typed', [
+    pytest.param({'numbers': {}, 'period': {'kind': 'calendar_month'}}, id='month'),
+    pytest.param({'numbers': {}, 'period': {'kind': 'rolling', 'days': 40}}, id='forty-days'),
+    pytest.param({'numbers': {'min': {'value': 1}}, 'period': {'kind': 'calendar_week'}}, id='minimum'),
+    pytest.param({'numbers': {'target': {'value': 1, 'level': 'medium'}}, 'period': {'kind': 'calendar_week'}}, id='target'),
+])
+def test_no_limit_leaves_no_maximum_to_keep_beside_a_quota(kind, measure, typed):
+    """An explicit "No limit" may keep the options of the limit it had: there is no work elsewhere left to count."""
+    row = line(None, {kind: {'include_overtime': False}}, measure=measure, period=typed['period'])
+    row['numbers'].update(typed['numbers'])
+    [parsed] = CatalogueRule.model_validate(body(row)).model_dump(mode='json')['lines']
+    assert parsed['numbers']['max']['value'] is None
+    assert set(parsed['settings']) == {'block_quota'}
+    assert (parsed['settings']['block_quota']['metric'], parsed['settings']['block_quota']['overtime']) == (measure, 'exclude')
+    author(row)
+    row['numbers']['max'] = {'value': 0}  # a prohibition is a maximum
+    with pytest.raises(ValidationError, match='work elsewhere'):
+        CatalogueRule.model_validate(body(row))
+
+
 @pytest.mark.parametrize('kind,measure,limit,own,least,outside', [
     pytest.param('max_hours', 'scheduled_hours', 48, 48, 4, 44, id='hours-same'),
     pytest.param('max_hours', 'scheduled_hours', 48, 40, 4, 44, id='hours-lower'),
@@ -460,11 +481,13 @@ def test_editing_a_saved_limit_is_refused_when_it_would_drop_work_elsewhere(h, w
     assert proposal['definition']['rule']['lines'][0] == stored[0]
 
 
-def test_a_saved_limit_can_still_change_to_another_limit(h):
+def test_a_saved_limit_can_still_change_to_another_limit_or_none(h):
     own = {'id': str(uuid.uuid4()), 'numbers': {'max': {'value': 5}}, **WEEKLY}
     approved(h, [own])
     for change in ({'numbers': {'max': {'value': 4}}}, {'period': {'kind': 'rolling', 'days': 14}},
-                   {'measure': 'scheduled_hours'}):
+                   {'measure': 'scheduled_hours'},
+                   # "No limit" takes the maximum away on purpose, also where only a quota could count it.
+                   {'numbers': {'max': {'value': None}}, **MONTH, 'settings': {'max_duties': {'include_overtime': True}}}):
         assert check(h, [{**own, **change}]) == [], change
 
 

@@ -858,7 +858,9 @@ def workload_settings(measure, period, settings, keys, bindings=None):
                 or period['kind'] not in ('day', 'calendar_week', 'rolling') or (period.get('days') or 0) > 31 else
                 'max_duties' if measure == 'duties' else 'max_hours' if measure == 'scheduled_hours' else 'block_quota')
         kinds = {kind}
-        limited = LIMIT_MEASURES.keys() & out.keys() if kind == 'block_quota' and 'max' in keyset else ()
+        maximum = keys.get('max') if isinstance(keys, dict) else None  # An explicit "No limit" has nothing left to keep.
+        value = maximum.get('value') if isinstance(maximum, dict) else getattr(maximum, 'value', None)
+        limited = LIMIT_MEASURES.keys() & out.keys() if kind == 'block_quota' and value is not None else ()
         # An editor changes the count fields; compatible options follow it, never a second operative count kind.
         for previous in ('max_duties', 'max_hours', 'block_quota'):
             if previous == kind or previous not in out:

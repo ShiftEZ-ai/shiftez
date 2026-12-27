@@ -277,6 +277,11 @@
 
 /* A panel docked beside the page (the line editor, details) takes the place of the right side. */
 .shell:has(>.dock-panel) .wr-side,.shell:has(>.dock-panel) .wr-split.is-side{display:none}
+/* The approver's panel is open: the waiting change is decided there, and its card rests. */
+.shell:has(>.dock-panel .rc-decide-foot) .wr .rc-waiting-head>.button{display:none}
+.shell:has(>.dock-panel .rc-decide-foot) .wr .rc-waiting.is-whole{padding-block:var(--space-1-5);background:transparent;border-color:var(--line-2);color:var(--ink-2)}
+.shell:has(>.dock-panel .rc-decide-foot) .wr .rc-waiting.is-whole>.rc-waiting-more{display:none}
+.shell:has(>.dock-panel .rc-decide-foot) .wr .rc-waiting-beside{display:inline}
 .shell:has(>.dock-panel) .wr-cols:not(:has(>.wr-nav[hidden])){grid-template-columns:var(--wr-nav,224px) var(--space-3) minmax(0,1fr)}
 .shell:has(>.dock-panel) .wr-cols:has(>.wr-nav[hidden]){grid-template-columns:minmax(0,1fr)}
 .shell:has(>.dock-panel) .wr-week{grid-template-columns:minmax(0,1fr)}

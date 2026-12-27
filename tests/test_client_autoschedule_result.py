@@ -83,6 +83,12 @@ def test_recent_runs_distinguishes_a_manual_stop_from_a_timeout(client_modules):
         assert 'Stop and keep best' not in why
 
 
+def test_conflict_does_not_claim_that_every_open_place_is_unfillable(client_modules):
+    result = {'status': 'requirements_conflict', 'summary': {'open_places_count': 400, 'proven_open_places': 1}}
+    got = run(client_modules, "console.log(JSON.stringify(m.nothingWhy(a)));", result)
+    assert got == 'The mandatory rules cannot all be met together, so nothing else was changed. Review the run to see who and why.'
+
+
 def test_solver_receipt_says_only_what_the_run_row_knows(client_modules):
     """A run that placed something but whose row carries no score or stop reason drops those clauses (#2270): never
     "no score: nothing placed" for a run that changed the rota, never "Stop reason: unknown"."""

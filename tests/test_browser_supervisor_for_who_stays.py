@@ -13,8 +13,8 @@ from .test_published_replace_hands_over import colleague, told
 pytestmark = pytest.mark.browser
 
 
-@pytest.mark.parametrize('size', ['desktop', 'phone'])
-def test_the_trainee_of_an_absent_supervisor_gets_the_one_chosen_and_both_read_it(browser, live_server, h, size):  # noqa: F811
+def supervised_duty(h):
+    """A published duty in two days: a trainee under somebody, with two more people there who may supervise."""
     absent, stays = h.seed['people'][:2]  # both may supervise
     chosen = colleague(h, 'Fictional Colleague')
     trainee = h.configure('people', {'display_name': 'Fictional Trainee'})['record']['id']
@@ -32,6 +32,12 @@ def test_the_trainee_of_an_absent_supervisor_gets_the_one_chosen_and_both_read_i
     w = h.shift(w, start=start, end=end, typ=typ, people=[{'person_id': p, 'start': start, 'end': end, **more} for p, more in (
         (absent, {}), (stays, {}), (chosen, {}), (trainee, {'participation': 'trainee', 'supervisor_person_id': absent}))])['workspace']
     publication = h.publish(w)['publication_id']
+    return absent, stays, chosen, trainee, day, publication
+
+
+@pytest.mark.parametrize('size', ['desktop', 'phone'])
+def test_the_trainee_of_an_absent_supervisor_gets_the_one_chosen_and_both_read_it(browser, live_server, h, size):  # noqa: F811
+    absent, stays, chosen, trainee, day, publication = supervised_duty(h)
     viewport, phone = (PHONE, True) if size == 'phone' else (DESKTOP, False)
 
     def fits(page):
@@ -100,3 +106,67 @@ def test_the_trainee_of_an_absent_supervisor_gets_the_one_chosen_and_both_read_i
             fits(page)
         finally:
             context.close()
+
+
+# Answers wait inside the page's own `fetch`: a route of the test tool would be passed by, or held back, by the service worker.
+HOLD = """(() => {
+  const real = window.fetch, held = window.heldAnswers = {};
+  window.fetch = async (input, init) => {
+    const url = String(input.url ?? input);
+    const kind = /\\/publications\\/[^/]+\\/coverage/.test(url) ? 'coverage' : String(init?.body ?? '').includes('"supervise"') ? 'supervise' : '';
+    const answer = await real(input, init);
+    if (kind && held[kind]) await new Promise(go => held[kind].push(go));
+    return answer;
+  };
+})()"""
+
+
+def test_the_question_who_supervises_opens_while_the_coverage_is_still_read(browser, live_server, h):  # noqa: F811
+    """A change made on the page starts a new coverage read, and the page is drawn again when it is in: here between the press and the
+    server's question."""
+    absent, stays, chosen, trainee, day, publication = supervised_duty(h)
+    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
+    page.add_init_script(HOLD)
+    panel = page.locator('.dock-panel')
+
+    def hold(*kinds):
+        page.evaluate('kinds => kinds.forEach(kind => { window.heldAnswers[kind] = []; })', kinds)
+
+    def let_go(kind):
+        page.wait_for_function('kind => window.heldAnswers[kind].length', arg=kind)
+        page.evaluate('kind => { const waiting = window.heldAnswers[kind]; window.heldAnswers[kind] = null; waiting.forEach(go => go()); }', kind)
+
+    def asked(button):
+        button.click()
+        page.wait_for_function('() => window.heldAnswers.supervise.length')
+        let_go('coverage')
+        page.wait_for_timeout(700)  # drawn again
+        let_go('supervise')
+        who = panel.get_by_label('Who supervises Fictional Trainee', exact=True)
+        expect(who).to_be_visible()
+        assert set(who.locator('option').evaluate_all('rows => rows.map(o => o.value).filter(Boolean)')) == {stays, chosen}
+        return who
+    try:
+        page.reload()
+        show(page, f'schedule/week/{day.isoformat()}')
+        page.locator(f'#schedule-view [data-person~="{absent}"]:visible').first.click()
+        panel.get_by_role('button', name='Change Staff 01(test) on this session').click()
+        page.get_by_role('menuitem', name='Mark absent · Sick').click()
+        hold('coverage', 'supervise')
+        panel.get_by_role('button', name='Mark absent', exact=True).click()  # nobody is named
+        page.locator('.pc-chip').click()
+        page.locator('.dock-panel.pc-panel').get_by_role('button', name='Choose supervisor').click()
+        asked(panel.get_by_role('button', name='Choose who supervises Fictional Trainee…'))
+        panel.get_by_role('button', name='Cancel', exact=True).click()
+
+        hold('coverage', 'supervise')
+        panel.get_by_role('button', name='Undo: Staff 01(test) · absent').click()
+        expect(page.locator('.toast').filter(has_text='Change undone.')).to_be_visible()
+        panel.get_by_role('button', name='Change Fictional Trainee on this session').click()
+        asked(page.get_by_role('menuitem', name='Change supervisor…')).select_option(chosen)
+        panel.get_by_role('button', name='Supervisor', exact=True).click()
+        expect(page.locator('.toast').filter(has_text='Supervisor added to the changes')).to_be_visible()
+    finally:
+        context.close()
+    made = h.get('coordinator', f'/api/publications/{publication}/pending-changes')['changes']
+    assert [(c['kind'], c.get('supervisor_person_id')) for c in made if c['status'] == 'draft'] == [('supervise', chosen)]

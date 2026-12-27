@@ -85,11 +85,11 @@ globalThis.window?.addEventListener?.('live-changes',e=>{
 /** The server refused a step because the list moved on since it was read. */
 const movedOn=(e:unknown):e is ApiError=>e instanceof ApiError&&(e.code==='STALE_REVISION'||e.code==='REVISION_REQUIRED');
 /** One step of the change list. When it is refused the list is read again first, so the person sees what a colleague did
- *  and decides: nothing is sent again by itself. */
+ *  and decides: nothing is sent again by itself. A question (who supervises) is no news: the list stands as it was read. */
 async function step<T>(pub:string,hooks:PublishedHooks,run:()=>Promise<T>):Promise<T>{
   try{return await run();}
   catch(e){
-    if(!(e instanceof ApiError)||e.status!==409&&e.status!==428)throw e;
+    if(!(e instanceof ApiError)||e.status!==409&&e.status!==428||supervisorQuestions(e).length)throw e;
     await reread(pub).catch(()=>{});
     if(listPanel?.pub===pub)listPanel.draw();
     hooks.redraw();
@@ -345,7 +345,7 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
     const menu=(p:Row)=>{if(inReview||closing||changed.has(p.id))return null;const who=hooks.name(p.person_id),isAway=away.has(String(p.person_id));
       const b:HTMLButtonElement=opens(iconButton(`Change ${who} on this session`,'dots',()=>openMenu(b,`Change ${who}`,[
         {label:'Replace…',icon:'people',run:()=>pick(p)},{label:'Swap with another duty…',icon:'swap',run:()=>swap(p,b)},
-        ...(p.participation==='trainee'?[{label:'Change supervisor…',icon:'people' as const,run:()=>supervise(String(p.person_id))}]:[]),
+        ...(p.participation==='trainee'?[{label:'Change supervisor…',icon:'people' as const,run:()=>supervise(String(p.person_id),`Change ${who} on this session`)}]:[]),
         // SW3-A-28: why they are absent is asked once, here (one press each, acting at once with Undo), never again on Replace.
         ...(isAway?[]:REASONS.map(r=>({label:`Mark absent · ${absenceCategoryWord(r)}`,icon:'leave' as const,run:()=>void absent(p,r)}))),{label:'Move to another session…',icon:'route',run:()=>move(p,b)}],{placement:'below-end'}),{class:'bare'}),'menu');
       return b;};
@@ -370,7 +370,7 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
       :[...awayP.map(p=>withIcon(button(`Replace ${hooks.name(p.person_id)}…`,()=>pick(p),'primary small'),'people')),
         ...absentP.map(p=>withIcon(button(`Replace ${hooks.name(p.person_id)}…`,()=>pick(undefined,true,p),'primary small'),'people')),
         // A trainee who stays and has lost their supervisor: named here, beside the problem it solves (#5095).
-        ...unsupervised.map(id=>withIcon(button(`Choose who supervises ${hooks.name(id)}…`,()=>supervise(id),'primary small'),'people')),
+        ...unsupervised.map(id=>withIcon(button(`Choose who supervises ${hooks.name(id)}…`,()=>supervise(id,`Choose who supervises ${hooks.name(id)}…`),'primary small'),'people')),
         withIcon(button('Add a person',()=>pick(),'secondary small'),'plus'),el('span',{class:'grow'}),button('Close the session…',()=>cancel(),'ghost danger small')])));
   }
   const wasNow=(c:PublishedChange)=>{const old=personOf(s,c.assignment_id);
@@ -506,9 +506,14 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
       (box.querySelector<HTMLElement>('select')||go).focus();
     }).catch(e=>{box.replaceChildren(note((e as Error).message,'error',e),...(movedOn(e)?news(base):[]),button('Try again',()=>takeOver(p,why),'secondary small'));});
   }
-  /** A trainee who stays gets another supervisor from the duty. The only one who may is named at once; several are asked. */
-  const supervise=(person:string)=>{void press({kind:'supervise',shift_id:s.id,person_id:person,reason:`Another supervisor for ${hooks.name(person)}`},
-    r=>{session();notify('Supervisor added to the changes. It is not sent yet.','success',{label:'Undo',run:()=>undo(r.change.id)});});};
+  /** A trainee who stays gets another supervisor from the duty. The only one who may is named at once; several are asked.
+   *  A step stands in the panel until the server answers, so that no other read replaces it and the question finds it. Refused
+   *  for another reason, the session is back, with the button to press again (`from`: its words). */
+  const supervise=(person:string,from:string)=>{const reason=`Another supervisor for ${hooks.name(person)}`;
+    setHead(reason,stepSub,null);show(el('div',{class:'pc-step'},working('Checking who may supervise…')));
+    void press({kind:'supervise',shift_id:s.id,person_id:person,reason},
+      r=>{session();notify('Supervisor added to the changes. It is not sent yet.','success',{label:'Undo',run:()=>undo(r.change.id)});},
+      e=>{session();reportError(e);[...body.querySelectorAll<HTMLElement>('button')].find(b=>(b.getAttribute('aria-label')||b.textContent)===from)?.focus();});};
 
   /** Swap and Move pick their other side with the shared picker, from this publication's future sessions in view. */
   const others=()=>hooks.sessions().filter(x=>x.id!==s.id&&changeable(x)&&(x.publication_id||pub)===(s.publication_id||pub));

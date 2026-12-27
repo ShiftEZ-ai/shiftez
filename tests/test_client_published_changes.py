@@ -401,6 +401,57 @@ assert.deepEqual(sent[0].handover,{team_lead_person_id:null,supervisors:[{traine
 """)
 
 
+def test_the_question_who_supervises_opens_also_when_the_page_is_drawn_again_meanwhile(client_modules):
+    """The page replaces an open session panel at each redraw, but never one with a step in it. The question is no news of the list,
+    so nothing is read again for it; refused for another reason, the panel is back with its button."""
+    from tests.test_client_read_recovery import run as run_with_dom
+    run_with_dom(client_modules, SOMEBODY_STAYS + r"""
+let answer,reads=0,draws=0,root;const sent=[];
+const list={workspace:{id:'hidden',revision:2},changes:[{id:'c1',kind:'absence',status:'draft',shift_id:'sh-1',assignment_id:'as-A',
+  must_fix:[{code:'SUPERVISION_PAIRING',severity:'error',shift_id:'sh-1',person_id:'T',message:'A supervisor is needed'}]}],urgent_route:{active:false,approver_count:0}};
+const reply=(status,body)=>new Response(JSON.stringify(body),{status,headers:{'content-type':'application/json'}});
+globalThis.fetch=async(url,init)=>{if(!String(url).includes('/api/commands')){reads++;return reply(200,list);}
+  sent.push(JSON.parse(init.body).payload);answer=hold();return answer.promise;};
+const draw=()=>{const panel=document.createElement('section');root=document.createElement('div');panel.append(root);main.replaceChildren(panel);
+  m.publishedSession({panel,body:root,close(){},tryClose(){},setHead(){},clean(){}},duty,'pub-1',{...hooks,redraw},person=>{
+    const list=document.createElement('div');for(const p of duty.participants){const b=person?.(p);if(b)list.append(b);}return list;});};
+const redraw=()=>{draws++;if(!root.querySelector('.pc-step'))draw();};
+const open=async()=>{draw();await settle();};
+const word=b=>b.getAttribute('aria-label')||b.textContent,find=words=>root.querySelectorAll('button').find(b=>word(b)===words);
+m.loadChanges(['pub-1'],()=>{});await settle();
+const question=()=>reply(409,{error:{code:'SUPERVISOR_CHOICE_REQUIRED',message:'Several people may supervise here.',
+  details:{choices:[{shift_id:'copy',person_id:'T',supervisor_person_ids:['B','C']}]}}});
+const ways={'Choose who supervises Staff T…':async()=>find('Choose who supervises Staff T…').click(),
+  'Change Staff T on this session':async()=>{find('Change Staff T on this session').click();await settle();
+    document.body.querySelectorAll('[role="menuitem"]').find(n=>n.textContent.includes('Change supervisor…')).click();}};
+for(const [from,press] of Object.entries(ways)){
+  await open();let asked=sent.length;await press();await until(()=>sent.length>asked);
+  redraw();const before=[reads,draws];answer.send(question());
+  await until(()=>root.querySelector('select'));
+  assert.deepEqual(root.querySelectorAll('option').map(o=>o.value).filter(Boolean),['B','C']);
+  assert.deepEqual([reads,draws],before,from+': the list did not move on');
+  // Refused because of a rule: the session is back, and the button to press again has the focus.
+  await open();asked=sent.length;await press();await until(()=>sent.length>asked);
+  answer.send(reply(422,{error:{code:'SUPERVISOR_SELECTION_INVALID',message:'Nobody else on this duty may supervise this person'}}));
+  await until(()=>find(from));
+  assert.equal(word(document.activeElement),from);
+  assert.match(document.body.textContent,/Nobody else on this duty may supervise this person/);
+  // Any other conflict is news: the list is read again.
+  await open();asked=sent.length;const held=reads;await press();await until(()=>sent.length>asked);
+  answer.send(reply(409,{error:{code:'CHANGE_IN_REVIEW',message:'Withdraw the submitted change before editing its sessions'}}));
+  await until(()=>reads>held);await until(()=>find(from));
+}
+// Right after Undo the page is still reading: its answer comes between the press and the question.
+const first=list.changes;list.changes=[...first,{id:'c2',kind:'supervise',status:'draft',shift_id:'sh-1',person_id:'T',supervisor_person_id:'B'}];
+m.forgetChanges('pub-1');m.loadChanges(['pub-1'],()=>{});await settle();await open();
+let asked=sent.length;find('Undo: Staff T · supervised by Staff B').click();await until(()=>sent.length>asked);
+list.changes=first;answer.send(reply(200,{...list,validation:{},issues:{}}));
+await until(()=>find('Choose who supervises Staff T…')&&!find('Undo: Staff T · supervised by Staff B'));
+asked=sent.length;await ways['Choose who supervises Staff T…']();await until(()=>sent.length>asked);
+redraw();answer.send(question());await until(()=>root.querySelector('select'));
+""")
+
+
 def test_an_ended_change_of_the_supervisor_says_what_it_was_for(client_modules):
     from tests.test_client_read_recovery import run as run_with_dom
     run_with_dom(client_modules, SOMEBODY_STAYS + r"""

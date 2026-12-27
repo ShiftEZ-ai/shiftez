@@ -402,7 +402,7 @@ def _people_shown(rows):
     return {row.person_key[1]: row.cells[COLUMNS.index("Person")] for row in rows if row.person_key[1]}
 
 
-def finding_summary_rows(findings, people=None):
+def finding_summary_rows(findings, people):
     """Structured canonical finding summary rows for the schedule files. `people`: the names their reader sees there."""
     from .validation import remediation_type_for
     from .finding_identity import public_finding_key
@@ -422,7 +422,7 @@ def finding_summary_rows(findings, people=None):
             str(finding.get("rule_id") or ""),
             version_cell,
             remediation,
-            (people or {}).get(finding.get("person_id"), ""),
+            people.get(finding.get("person_id"), ""),
             str(finding.get("start") or ""),
             str(finding.get("end") or ""),
             message,
@@ -430,11 +430,6 @@ def finding_summary_rows(findings, people=None):
             str(finding.get("shift_id") or ""),
         ))
     return rows
-
-
-def findings_csv(findings):
-    """Standalone canonical validation findings CSV with remediation type and rule version."""
-    return csv_text(chain((FINDING_COLUMNS,), finding_summary_rows(findings))).encode()
 
 
 def schedule_csv(rows, grouping: ScheduleExportGrouping, *, findings=None, note="", dated=True):

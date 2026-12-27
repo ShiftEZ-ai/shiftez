@@ -1577,11 +1577,12 @@ def _repair_trainee_places(snapshot, placements, first, deadline, cancelled, det
 
 def _generate_with_redistribution(snapshot: dict, time_budget_seconds: float, *, cancelled=None) -> dict:
     deadline = time.monotonic() + time_budget_seconds
-    first = _generate(snapshot, time_budget_seconds, cancelled=cancelled)
+    wish_time = [time_budget_seconds / 3]  # one share for all passes: a later one only gets what is left of it
+    first = _generate(snapshot, time_budget_seconds, cancelled=cancelled, wish_time=wish_time)
     protection = first.pop('_try_transition_protection', False)
     remaining = deadline - time.monotonic()
     if protection and remaining > 0 and not (cancelled and cancelled()):
-        preferred = _generate(snapshot, remaining, cancelled=cancelled, protect_transitions=True)
+        preferred = _generate(snapshot, remaining, cancelled=cancelled, protect_transitions=True, wish_time=wish_time)
         pairs = preferred.pop('_protected_transition_pairs', {})
         # The preference may change a greedy choice only when the whole result is feasible
         # and it meets at least as much demand as the existing order.
@@ -1604,7 +1605,7 @@ def _generate_with_redistribution(snapshot: dict, time_budget_seconds: float, *,
         return first
     # shortcut: one alternative order, not an optimizer; extend only if measured gaps justify it.
     # Rebuild from the immutable input so only this run's suggestions can be redistributed.
-    second = _generate(snapshot, remaining, gaps, cancelled=cancelled)
+    second = _generate(snapshot, remaining, gaps, cancelled=cancelled, wish_time=wish_time)
     second.pop('_try_transition_protection', None)
     better = (second.get('validation') and
               deficit_score(second['validation']) < deficit_score(first['validation']))
@@ -1804,7 +1805,8 @@ def pair_attached(data, shifts, added, removals, period):
                 added.append({'shift_id': shift['id'], 'participant': paired, **duty_labels(data, shift)})
 
 
-def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *, cancelled=None, protect_transitions=False) -> dict:
+def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *, cancelled=None, protect_transitions=False,
+              wish_time=None) -> dict:
     deadline = time.monotonic() + time_budget_seconds
     def interrupted():
         return time.monotonic() >= deadline or bool(cancelled and cancelled())
@@ -2037,10 +2039,11 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
     must_order = [p for p in order_rules if p['definition']['severity'] == 'mandatory']
     wishes_beside = 0 < len(must_order) < len(order_rules)
     # Those wishes get a third of the time: a slow run gives up wishes, not the places the musts fill.
-    wishing, wish_seconds, wish_since = defaultdict(set), 0.0, None
+    wishing, wish_since = defaultdict(set), None
+    wish_time = [time_budget_seconds / 3] if wish_time is None else wish_time  # seconds left, shared with the caller
 
     def wishes_over():
-        return wish_seconds + time.monotonic() - wish_since >= time_budget_seconds / 3
+        return time.monotonic() - wish_since >= wish_time[0]
 
     stage_people = defaultdict(list)
     round_people = defaultdict(set)
@@ -2396,7 +2399,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
             timed_out = True
             break
         if wish_since is not None:
-            wish_seconds += time.monotonic() - wish_since
+            wish_time[0] -= time.monotonic() - wish_since
         wishers = wishing.get((stage, shift['id']), ()) if (round_place or 1) == 1 else ()
         wish_since = time.monotonic() if wishers else None
         if shift["locked"]:
@@ -2804,6 +2807,9 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
             hours[pid] += duration_hours(aware(participant["start"]), aware(participant["end"]))
         if timed_out:
             break
+    if wish_since is not None:
+        wish_time[0] -= time.monotonic() - wish_since
+        wish_since = None
     if not timed_out:
         name_leads()
         pair_attached(data, shifts, added, removals, period)

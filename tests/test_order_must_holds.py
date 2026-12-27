@@ -4,6 +4,7 @@ Two people of one rank with one duty a week, two open sessions in North and two 
 import copy
 import random
 from datetime import date
+from types import SimpleNamespace
 
 import pytest
 
@@ -161,24 +162,63 @@ def test_wishes_leave_no_place_open_that_the_musts_alone_fill(name):
     assert [row for row in evaluate({**rota, 'policies': musts})['findings'] if row['severity'] == 'error'] == []
 
 
-def test_a_slow_run_gives_up_a_wish_and_fills_the_places(monkeypatch):
-    """The clock moves only with a check of the rota. The rank wishes South first, which nobody may have yet, then North."""
-    clock, trial = [0], generation.Recheck.trial
+@pytest.fixture
+def checks(monkeypatch):
+    """The clock moves only with a check of the rota. `early` holds, for each pass, its tries of South while North is open."""
+    seen, trial, one_pass = SimpleNamespace(clock=0, early=[]), generation.Recheck.trial, generation._generate
 
-    def timed(self, *changes):
-        clock[0] += 1
-        return trial(self, *changes)
+    def timed(self, changed, people):
+        seen.clock += 1
+        north_open = not any(s['participants'] for s in self.active.values() if s['service_ids'] == [NORTH])
+        seen.early[-1] += changed[0]['service_ids'] == [SOUTH] and north_open
+        return trial(self, changed, people)
+
+    def counted(*args, **kwargs):
+        seen.early.append(0)
+        return one_pass(*args, **kwargs)
     monkeypatch.setattr(generation.Recheck, 'trial', timed)
-    monkeypatch.setattr(generation.time, 'monotonic', lambda: clock[0])
+    monkeypatch.setattr(generation, '_generate', counted)
+    monkeypatch.setattr(generation.time, 'monotonic', lambda: seen.clock)
+
+    def run(data, limit):
+        seen.clock, seen.early = 0, []
+        return greedy(copy.deepcopy(data), limit, deterministic=True), seen.early
+    return run
+
+
+def test_a_slow_run_gives_up_a_wish_and_fills_the_places(checks):
+    """The rank wishes South first, which nobody may have yet, then North."""
     ranked = {uid('p3'), uid('p4'), uid('p5')}
     data = {**department(6, {3, 4, 5}, [NORTH, SOUTH, SOUTH]), 'policies': [WEEKLY, order([*EVERYONE, (OF_RANK, SOUTH, 30, ADVICE), (OF_RANK, NORTH, 25, ADVICE)])]}
 
-    def run(checks):
-        clock[0] = 0
-        result = greedy(copy.deepcopy(data), checks, deterministic=True)
+    def rank_in_north(limit):
+        result, _ = checks(data, limit)
         assert result['status'] == 'candidate_feasible' and len(result['additions']) == 3
         return next(row['participant']['person_id'] in ranked for row in result['additions'] if row['shift_id'] == data['shifts'][0]['id'])
-    assert (run(1000), run(6)) == (True, False)  # somebody of the rank in North; then somebody else, and no place open
+    assert (rank_in_north(1000), rank_in_north(6)) == (True, False)  # with little time somebody else, and no place open
+
+
+@pytest.mark.parametrize('later_pass,limit', [('open places first', 7), ('the protected duty', 12)])
+def test_all_passes_of_a_run_share_one_third_of_its_time_for_wishes(checks, later_pass, limit):
+    rules = [WEEKLY, order([*EVERYONE, (OF_RANK, SOUTH, 30, ADVICE)])]
+    if later_pass == 'open places first':  # every duty is required, and nobody may take the one in West
+        data = department(4, {0, 1, 2, 3}, [NORTH, SOUTH, SOUTH, WEST])
+        for shift in data['shifts']:
+            shift['type_snapshot']['definition']['requirements'][0]['minimum'] = 1
+        data['eligibilities'] = [row for row in data['eligibilities'] if row['service_id'] != WEST]
+    else:  # somebody stands on two days in a row, which is forbidden, and the later one is to stay
+        data = department(4, {1, 2, 3}, [NORTH, SOUTH, SOUTH, WEST, WEST])
+        data = with_places(data, {(data['shifts'][n]['id'], uid('p0')) for n in (3, 4)})
+        data['generation_options'] = {**(data.get('generation_options') or {}), 'mode': 'rebalance'}
+        day = [data['shifts'][3]['assignment_type_id']]
+        rules.append(policy('two days', {'kind': 'forbidden_transition', 'from_type_ids': day, 'to_type_ids': day, 'protected_side': 'later'}))
+    data['policies'] = rules
+    result, early = checks(data, 1000)
+    assert len(early) == 2 and early[0] == early[1] >= 2  # with ample time the second pass tries every wish again
+    placed = len(result['additions'])
+    result, early = checks(data, limit)
+    assert len(early) == 2 and 0 < sum(early) <= limit / 3 + 1  # a third, and the check that was running
+    assert len(result['additions']) == placed and not [key for key in result if key.startswith('_')]
 
 
 def test_a_narrower_must_replaces_a_broader_advice():

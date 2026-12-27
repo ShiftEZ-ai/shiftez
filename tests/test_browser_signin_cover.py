@@ -574,9 +574,11 @@ def test_a_form_waits_for_its_account(browser, live_server, h, who, covered):
         page.evaluate("""() => { const real = window.setTimeout; window.setTimeout = run => { window.__retry = run; return 0; };
             window.__stream.dispatchEvent(new MessageEvent('error', {data: '{"retry": true}'})); window.setTimeout = real; }""")
         end_sessions(h, page)
-        same = who == 'changing-reader'
+        same, held = who == 'changing-reader', []
         if same:
             reader.lose('coordinator')
+            if not covered:  # the live stream answers before the page knows that its session ended
+                page.route('**/auth/session', lambda route: held.append(route))
         assert context.request.post(live_server + '/auth/login', headers={'origin': live_server},
                                     data={'username': who, 'password': TEST_PASSWORD}).ok
         second = context.new_page()
@@ -590,11 +592,15 @@ def test_a_form_waits_for_its_account(browser, live_server, h, who, covered):
         if same:
             if covered:
                 page.evaluate("() => { window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus')); }")
-            else:  # the sign-in page
-                expect(page.locator('#main.login-layout')).to_be_visible(timeout=20_000)
+            else:
+                wait_until(page, lambda: not page.evaluate(SHOWN, TYPED), 'the form still stands')
+                for route in held:
+                    route.continue_()
+                page.unroute('**/auth/session')
+                name = page.get_by_label('Username or email', exact=True)
                 other = page.get_by_role('button', name='Use another account', exact=True)
-                expect(page.get_by_label('Username or email', exact=True).or_(other).first).to_be_visible()
-                if other.is_visible():
+                expect(name.or_(other).first).to_be_visible(timeout=20_000)
+                if not name.is_visible():
                     other.click()
                 fill_sign_in(page, who)
             given = page.get_by_role('dialog', name='What you typed')

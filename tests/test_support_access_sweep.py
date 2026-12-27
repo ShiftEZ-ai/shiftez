@@ -10,6 +10,8 @@ from .api_refusal_sweep import ATTEMPT_RECORDS, RECEIPTS, changed, headers, prep
 from .api_route_cases import ROUTES
 from .api_security_support import END, LOCAL_LEAVE_REASON, PEER_LEAVE_REASON, START, enumerate_routes, seed_security_world, text_body
 from .test_api_get_role_privacy_sweep import GET_EXPECTATIONS, PUBLIC_ROUTES, _dynamic_params, _resolve_path
+from .test_billing_invoices import payment, platform_path, set_up
+from .test_billing_plans import save_plan
 from .test_events import definition, event, event_type, input_of, occurrences, value
 from .test_organisation_isolation import OTHER, tenants  # noqa: F401
 from .test_postgres_roles import runtime  # noqa: F401
@@ -21,6 +23,9 @@ TYPED = "SYNTHETIC_TYPED_WHY_AWAY_"  # what somebody types while they decide, ch
 # What the approval does not offer: the organisation's billing, and a way into its online events.
 CHOSEN, REFUSED, JOIN = "SYNTHETIC_PLAN_CHOICE_81p", "PLAN_LIMIT_REACHED", "https://meet.example.test/synthetic-join-55q"
 EVENT_TYPE_LISTS = {"/api/event-types", "/api/catalogues", "/api/bulk/collections"}
+# What the organisation told the biller, and why it was done: the audit log of the department keeps the reasons.
+BILLED = {"name": "SYNTHETIC_BUYER_62c", "tax_number": "SYNTHETIC_TAX_62c", "reference": "SYNTHETIC_BANK_62c"}
+BILLED_WHY = {name: f"SYNTHETIC_WHY_{name.upper()}_62c" for name in ("details", "plan", "payment")}
 # An event for one person, such as a meeting after sick leave.
 PRIVATE = {name: f"SYNTHETIC_PRIVATE_EVENT_{name.upper()}_29w" for name in ("heading", "description", "place")}
 PRIVATE_TYPE = "SYNTHETIC_PRIVATE_EVENT_TYPE_29w"
@@ -130,6 +135,16 @@ def type_reasons(h, owner, person):
     return typed
 
 
+def billed(h):
+    """A plan, billing details, an invoice and a payment, each with its typed reason."""
+    set_up(h)
+    plan = save_plan(h)
+    h.command("billing", "billing.details.save", {"name": BILLED["name"], "tax_number": BILLED["tax_number"], "reason": BILLED_WHY["details"]})
+    h.command("billing", "billing.plan.choose", {"trial": False, "subscription_revision": None, "reason": BILLED_WHY["plan"]}, plan["id"], plan["revision"])
+    paid = h.client("operator").post(platform_path(h) + "/payments", json={**payment(h, 57500, BILLED["reference"]), "reason": BILLED_WHY["payment"]})
+    assert paid.status_code == 200 and paid.json()["invoices"], paid.text
+
+
 @pytest.mark.timeout(300)
 def test_no_read_tells_support_what_the_approval_leaves_out(tenants):  # noqa: F811
     """The department shows reasons in full, and an auditor there has just read them, so anything kept is warm."""
@@ -143,6 +158,7 @@ def test_no_read_tells_support_what_the_approval_leaves_out(tenants):  # noqa: F
                             detail={"absence_category": CATEGORY}))
         for action, reason, detail in (("billing.plan.choose", CHOSEN, {}),
                                        ("command.refused", "Command refused", {"command_kind": "people.create", "error_code": REFUSED}),
+                                       ("command.refused", "Command refused", {"command_kind": "billing.details.save", "error_code": CHOSEN}),
                                        ("command.refused", "Command refused", {"command_kind": "billing.subscription.end", "error_code": CHOSEN})):
             db.add(m.AuditEvent(department_id=h.seed["department_id"], actor_id=h.seed["identities"]["admin"], action=action,
                                 target_id=m.uid(), reason=reason, correlation_id="synthetic", detail=detail))
@@ -153,20 +169,23 @@ def test_no_read_tells_support_what_the_approval_leaves_out(tenants):  # noqa: F
     # On a duty of that person, so that every check names it.
     event(h, event_type(h, name=PRIVATE_TYPE, rsvp=True, blocks_duties=True), **PRIVATE, audience={"person_ids": [h.seed["people"][0]]})
     typed = type_reasons(h, owner, h.seed["people"][1])
+    billed(h)
     auditor, support = h.client("auditor"), h.client(OPERATOR)
     into_support(owner, h.seed)
     assert support.get("/api/me").json()["department"]["leave_reason_display"] == "none"
     listed = {row["data"]["heading"]: row for row in support.get("/api/events/occurrences", params={"starts_on": START, "ends_on": END}).json()["occurrences"]}
     hidden = listed["Private event"]
     assert set(listed) == {"Private event", "Synthetic meeting"} and hidden["start"] and hidden["end"] and hidden["audience_summary"] != "Everyone"
-    problems, told = [f"{path} opens to support" for path in ("/api/billing", "/api/billing/plans")
-                      if support.get(path).status_code != 403], set()
+    bills = {path.format(organisation_id=h.seed["organisation_id"]) for method, path, _ in enumerate_routes(h.app)
+             if method == "GET" and "billing" in path}
+    assert bills >= {"/api/billing", "/api/billing/account", "/api/billing/plans", "/api/billing/settings", platform_path(h) + "/billing"}
+    problems, told = [f"{path} opens to support" for path in sorted(bills) if support.get(path).status_code != 403], set()
     for path in sorted(path for method, path, _ in enumerate_routes(h.app) if method == "GET" and ("GET", path) not in PUBLIC_ROUTES):
         spec = GET_EXPECTATIONS[path]
         if spec.expected_status("auditor") != 200:
             continue
         address, params = _resolve_path(path, world, spec), {**spec.params, **_dynamic_params(world, path)}
-        secrets = (LOCAL_LEAVE_REASON, PEER_LEAVE_REASON, f'"absence_category":"{CATEGORY}"', *typed.values(), CHOSEN, REFUSED, JOIN, *PRIVATE_DETAILS,
+        secrets = (LOCAL_LEAVE_REASON, PEER_LEAVE_REASON, f'"absence_category":"{CATEGORY}"', *typed.values(), CHOSEN, REFUSED, JOIN, *PRIVATE_DETAILS, *BILLED.values(), *BILLED_WHY.values(),
                    *(() if path in EVENT_TYPE_LISTS else (PRIVATE_TYPE,)), *(() if path in LEAVE_TYPE_LISTS else (LEAVE_TYPE, type_id)))
         shown = text_body(auditor.get(address, params=params))
         secrets += () if path in TITLE_READS else (PRIVATE["heading"],)
@@ -175,6 +194,11 @@ def test_no_read_tells_support_what_the_approval_leaves_out(tenants):  # noqa: F
         if reply.status_code != 200:
             problems.append(f"{path}: {reply.status_code} {reply.text[:120]}")
         problems += [f"{path} tells support {secret}" for secret in secrets if secret in text_body(reply)]
+    # A payment is noted in the organisation's first department, which every department reads among the organisation's own changes.
+    everywhere = {"group": "organisation", "limit": 100}
+    noted, shown = (text_body(client.get("/api/audit", params=everywhere)) for client in (auditor, support))
+    told |= {reason for reason in BILLED_WHY.values() if reason in noted}
+    problems += [f"the organisation's changes tell support {secret}" for secret in (*BILLED.values(), *BILLED_WHY.values(), CHOSEN) if secret in shown]
     for path, search in (("/api/audit", {"limit": 100}), ("/api/audit", {"fold": True}), ("/api/audit.csv", {}), ("/api/audit.jsonl", {})):
         nothing = support.get(path, params={**search, "q": "nothing holds these words"})  # once: exports are limited per minute
         assert nothing.status_code == 200, nothing.text
@@ -185,5 +209,5 @@ def test_no_read_tells_support_what_the_approval_leaves_out(tenants):  # noqa: F
             if hidden != text_body(nothing):
                 problems.append(f"{path} {search}: a search tells support that the words of {command} are there")
     assert PRIVATE["heading"] in text_body(support.get("/api/timeline", params={**GET_EXPECTATIONS["/api/timeline"].params, **_dynamic_params(world, "/api/timeline")}))
-    assert told >= {LEAVE_TYPE, PEER_LEAVE_REASON, *typed.values(), CHOSEN, REFUSED, JOIN, *PRIVATE_DETAILS, PRIVATE_TYPE, PRIVATE["heading"]}, "the auditor reads them, so this test can fail"
+    assert told >= {*BILLED_WHY.values(), LEAVE_TYPE, PEER_LEAVE_REASON, *typed.values(), CHOSEN, REFUSED, JOIN, *PRIVATE_DETAILS, PRIVATE_TYPE, PRIVATE["heading"]}, "the auditor reads them, so this test can fail"
     assert not problems, "\n".join(problems)

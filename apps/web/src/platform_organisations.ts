@@ -1,18 +1,19 @@
 /** Console › Organisations (#console/organisations): the platform operator sets up, pauses and reactivates the
- *  organisations on this deployment. The server sends each one's settings and counts, never its rotas or people beyond
+ *  organisations on this deployment, and records what they paid. The server sends each one's settings and counts, never its rotas or people beyond
  *  the administrator invited here (apps/api/services/platform_organisations.py). */
 import {
   alive,badge,button,confirmAction,el,emptyLine,field,formatDate,formatTime,formButton,formDialog,area,CAPABILITY,note,notify,select,roleLabel,
   roleForCapability,timeZoneChoices,unavailableNote,weekdayOptions,WEEKDAYS,type Child,
 } from './dom.js';
 import {command,get,request,sessionChanged} from './api.js';
+import {accountParts,recordPayment} from './billing_account.js';
 import {linkDialog,signInNameField} from './accounts.js';
 import {platformSupport} from './support_access.js';
 import {skeleton} from './loading.js';
 import {dockPanel,rowMark,type PanelPosition} from './side_panel.js';
 import {dataTable,type Column} from './table_view.js';
 import {
-  AUDIT_ACTION_CATALOGUE,type DepartmentCreatePreview,type PlatformDepartmentAdmin,type PlatformOrganisation,type PlatformOrganisationChanged,
+  AUDIT_ACTION_CATALOGUE,type BillingAccount,type DepartmentCreatePreview,type PlatformDepartmentAdmin,type PlatformOrganisation,type PlatformOrganisationChanged,
   type PlatformOrganisationCreate,type PlatformOrganisationDetail,type PlatformOrganisationList,
 } from './generated.js';
 
@@ -73,6 +74,12 @@ function newDepartment(people:readonly PlatformDepartmentAdmin[],o:PlatformHooks
 
 function organisationPanel(row:PlatformOrganisation,o:PlatformHooks,position?:PanelPosition){
   dockPanel({key:'platform-organisation',title:row.name,position,mark:rowMark(row.id),build:d=>{
+    const bills=el('div',{class:'billing'}),billing=`${PATH}/${encodeURIComponent(row.id)}`;
+    const drawBills=(a:BillingAccount)=>bills.replaceChildren(...accountParts(a),
+      ...a.invoices.length?[el('div',{class:'form-footer'},formButton('Record payment',()=>recordPayment(a,billing+'/payments',drawBills),'secondary'))]:[]);
+    const loadBills=async()=>{
+      try{const account=await get<BillingAccount>(billing+'/billing');if(alive(d.body))drawBills(account);}
+      catch(e){if(!sessionChanged(e)&&alive(d.body))bills.replaceChildren(unavailableNote('its invoices',e,{what:'the invoices',retry:()=>void loadBills()}));}};
     const draw=(detail:PlatformOrganisationDetail,support:HTMLElement|null)=>{
       const x=detail.organisation,admin=x.first_admin,path='/'+encodeURIComponent(x.id);
       const change=async(step:string,reason:string)=>{const changed=await post(path+step,{reason});await o.refresh();await load();return changed;};
@@ -91,7 +98,7 @@ function organisationPanel(row:PlatformOrganisation,o:PlatformHooks,position?:Pa
           :admin.invite_expires_at?[Date.parse(admin.invite_expires_at)>Date.now()?'Open until ':'Expired ',day(admin.invite_expires_at,o.zone)]:'No open link']] as [string,Child][]:[])];
       d.body.replaceChildren(el('dl',{class:'request-facts'},...facts.flatMap(([label,value])=>[el('dt',{},label),el('dd',{},value)])),
         ...(actions.length?[el('div',{class:'form-footer'},...actions)]:[]),
-        ...(support?[support]:[]),el('h3',{},'History'),detail.events.length?el('ul',{class:'history-list'},...detail.events.map(e=>el('li',{},el('strong',{},did(e.action)),
+        bills,...(support?[support]:[]),el('h3',{},'History'),detail.events.length?el('ul',{class:'history-list'},...detail.events.map(e=>el('li',{},el('strong',{},did(e.action)),
           el('span',{},e.reason),el('small',{},e.actor,' · ',stamp(e.created_at,o.zone))))):emptyLine('Nothing was changed here.'));
     };
     const load=async()=>{
@@ -100,7 +107,7 @@ function organisationPanel(row:PlatformOrganisation,o:PlatformHooks,position?:Pa
         const support=detail.organisation.own||detail.organisation.paused_at?null:await platformSupport(detail.organisation,o.zone,o.moved);
         if(alive(d.body))draw(detail,support);}
       catch(e){if(!sessionChanged(e)&&alive(d.body))d.body.replaceChildren(unavailableNote('this organisation',e,{what:'the organisation',retry:()=>void load()}));}};
-    d.body.replaceChildren(skeleton('line','Loading the organisation…'));void load();}});
+    d.body.replaceChildren(skeleton('line','Loading the organisation…'));void load();void loadBills();}});
 }
 
 export async function platformOrganisationsPage(target:HTMLElement,o:PlatformHooks){

@@ -23,7 +23,8 @@ from . import leave_types
 from .common import NAMED_PER_READ
 from .leave_types import KIND_LABELS
 
-PLANNING_ROLES = TEAM_READER_ROLES
+# A programme lead without a wider role reads that somebody is away; the leave requests they decide on keep the kind.
+PLANNING_ROLES = tuple(role for role in TEAM_READER_ROLES if role != 'programme_lead')
 # They record leave or decide on it, so their answers keep the kind of absence in every setting.
 LEAVE_DECIDERS = ('coordinator', 'approver')
 LEAVE_CODES = {'UNAVAILABLE', 'EXTERNAL_ROTATION', 'TIME_OVERLAP'}
@@ -147,6 +148,9 @@ def _add_leave(db, actor, body, *, category_only=False, own_only=False, opaque_f
         mode = 'none' if mode == 'none' else 'type'
     team = not own_only and actor.permits(*PLANNING_ROLES)
     own_person = actor.person_id if own_only else None
+    if (not own_only and not team and not category_only and actor is not None
+            and actor.permits(*TEAM_READER_ROLES) and getattr(actor, 'person_id', None)):
+        own_person = actor.person_id
     sanitize_leave_details(body, mode, bool(team and mode != 'none'), opaque_fields=opaque_fields)
     if not category_only and not team and not own_person:
         return body
@@ -232,7 +236,9 @@ def _add_leave(db, actor, body, *, category_only=False, own_only=False, opaque_f
                          if wording.get('absence_reason') else None)
                 with_leave(node, shown)
             else:
-                with_leave(node, display(mode, kind, start, end, note, zone))
+                own = person == own_person and not team
+                shown_mode = leave_display_mode(department, actor, person, own=own)
+                with_leave(node, display(shown_mode, kind, start, end, note, zone))
     return body
 
 
@@ -286,12 +292,13 @@ def overlap_labels(db, actor, body, *, disclose=True, own_only=False, opaque_fie
     return result
 
 
-def leave_display_mode(department, actor, person_id, *, own=None, absence_report=False):
+def leave_display_mode(department, actor, person_id, *, own=None, absence_report=False, deciding=False):
     if own is None:
         own = actor is not None and person_id == actor.person_id
     if own:
         return 'details' if absence_report else 'type'
-    return leave_setting(department, actor) if actor and actor.permits(*PLANNING_ROLES) else 'none'
+    roles = TEAM_READER_ROLES if deciding else PLANNING_ROLES
+    return leave_setting(department, actor) if actor and actor.permits(*roles) else 'none'
 
 
 def bulk_overlap_labels(db, actor, body):

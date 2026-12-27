@@ -212,12 +212,13 @@ _OVERTIME_WITHDRAWAL_FIELDS = {'withdrawn_from', 'withdrawn_facts', 'previous_de
 
 def authentication_read_scope(actor):
     """An operator without an admin or auditor role reads only its own sign-in activity. Support access reads no billing:
-    not which plan was chosen or ended, and not that a plan's limit refused a change."""
+    not which plan was chosen or ended, no billing details, not that a payment arrived, and not that a plan's limit refused a change."""
     if actor.support_grant_id is not None:
         e = m.AuditEvent
         said = [func.coalesce(value, '') for value in (e.detail['command_kind'].as_string(), e.detail['item_kinds'].as_string(),
                                                         e.detail['error_code'].as_string())]
-        return and_(~e.action.startswith('billing.', autoescape=True), ~said[0].startswith('billing.', autoescape=True),
+        return and_(~e.action.startswith('billing.', autoescape=True), ~e.action.startswith('organisation.payment.', autoescape=True),
+                    ~said[0].startswith('billing.', autoescape=True),
                     ~said[1].contains('"billing.', autoescape=True), ~said[2].startswith('PLAN_', autoescape=True))
     if actor.permits('operator') and not actor.permits('admin', 'auditor'):
         e = m.AuditEvent

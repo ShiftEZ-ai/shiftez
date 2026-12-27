@@ -944,10 +944,24 @@ def test_absence_report_serializer_uses_planning_roles_and_legacy_other_fallback
                           details={'note': 'Legacy note'})
     department = SimpleNamespace(leave_reason_display='details')
     operator = SimpleNamespace(person_id='other', support_grant_id=None, permits=lambda *roles: 'operator' in roles)
-    assert set(PLANNING_ROLES) == {'admin', 'coordinator', 'approver', 'programme_lead', 'auditor'}
-    assert leave_wording(department, operator, row) == {}
+    assert set(PLANNING_ROLES) == {'admin', 'coordinator', 'approver', 'auditor'}
+    lead = SimpleNamespace(person_id='reader', support_grant_id=None, permits=lambda *roles: 'programme_lead' in roles)
+    assert leave_wording(department, lead, row) == {}
     coordinator = SimpleNamespace(person_id='other', support_grant_id=None, permits=lambda *roles: 'coordinator' in roles)
     assert leave_wording(department, coordinator, row) == {'absence_reason': 'Legacy private reason', 'note': 'Legacy note'}
+
+
+@pytest.mark.parametrize('mode', ['none', 'type', 'details'])
+def test_pending_changes_follow_the_departments_wording(h, mode):
+    pub, shifts = issued(h)
+    identity(h, 'pending_programme_lead', ['programme_lead'], h.seed['people'][0])
+    leave_display(h, mode)
+    change(h, pub, shifts[0], absence_reason='Own private absence')
+    change(h, pub, shifts[1], absence_reason='Colleague private absence')
+    pending = h.get('pending_programme_lead', f'/api/publications/{pub}/pending-changes')
+    assert len(pending['changes']) == 2
+    assert all('absence_reason' not in row for row in pending['changes'])
+    assert 'Own private absence' not in str(pending) and 'Colleague private absence' not in str(pending)
 
 
 @pytest.mark.parametrize('mode', ['none', 'type', 'details'])

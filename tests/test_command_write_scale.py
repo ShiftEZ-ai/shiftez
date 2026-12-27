@@ -14,6 +14,7 @@ from sqlalchemy import event, insert, text
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.snapshots import fingerprint
+from . import once_a_minute
 from .test_backend_scale import measure, post, scale_department
 from .test_rule_map import rule
 from .test_rule_templates import propose
@@ -65,7 +66,7 @@ def command_write_measurement(h, sample):
                 statement_times.append(time.perf_counter() - context.scale_started)
 
         engine = h.app.state.engine
-        event.listen(engine, 'before_cursor_execute', before)
+        once_a_minute.listen(engine, before)
         event.listen(engine, 'after_cursor_execute', after)
         logger, captured = logging.getLogger('rota.db'), BufferingHandler(10000)
         previous_level = logger.level
@@ -76,7 +77,7 @@ def command_write_measurement(h, sample):
         finally:
             logger.removeHandler(captured)
             logger.setLevel(previous_level)
-            event.remove(engine, 'before_cursor_execute', before)
+            once_a_minute.remove(engine, before)
             event.remove(engine, 'after_cursor_execute', after)
         # The request rate limit also commits a counter write, outside the serialized command.
         completed = [record for record in captured.buffer

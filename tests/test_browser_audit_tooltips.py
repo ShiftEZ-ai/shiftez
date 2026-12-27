@@ -358,11 +358,12 @@ def test_explanation_only_help_opens_by_touch_enter_and_space(browser, live_serv
         try:
             for method, activate in [('Tap', trigger.tap), ('Enter', lambda: trigger.press('Enter')),
                                      ('Space', lambda: trigger.press('Space'))]:
-                if method == 'Space':
-                    # Chromium can release the tap's :active state between Space down and up, swallowing the click.
-                    expect(trigger.and_(page.locator(':active'))).to_have_count(0)
                 activate()
                 expect(tip, f'{method} should open the explanation').to_have_text(text)
+                if method == 'Tap':
+                    # Chromium keeps a tapped button :active for 150 ms and then releases it: between Space down and up that
+                    # takes the click away. Seen here, before Enter, whose own click ends :active while that timer still runs.
+                    expect(trigger.and_(page.locator(':active'))).to_have_count(0)
                 expect(trigger).to_be_focused()
                 assert tip.get_attribute('id') in trigger.get_attribute('aria-describedby').split()
                 page.keyboard.press('Escape')

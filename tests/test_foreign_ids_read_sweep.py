@@ -144,6 +144,8 @@ UNPROBED = {
     ("/api/admin/branding/history", "before"): "A version of the installation's own branding, which no organisation owns",
     ("/api/audit.jsonl", "cursor"): "Signed for its organisation and department; test_audit_siem_dev_portal.py",
     ("/api/department/display/versions", "cursor"): "A revision number of the reader's own department",
+    ("/api/events", "since"): "A place in the live messages, sealed for its person, department and roles. Any other, a future, broken "
+                              "or too old one reads like none: test_event_stream_continues.py::test_without_proof_a_new_stream_names_nothing",
     ("/api/fairness/distribution", "goal_id"): "Derived from a rule's content and only looked up in the rota named beside it",
     ("/api/fairness/sessions", "goal_id"): "As above",
 }

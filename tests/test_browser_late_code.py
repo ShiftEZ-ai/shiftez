@@ -27,8 +27,9 @@ def held(browser, live_server):
         contexts.append(context)
         waiting = []
         page.add_init_script(SAVING)
-        page.route(file(name), lambda route: waiting.append(route))
+        # Held only from here on: the page before may be loading the same file ahead, and what it asked for ends with it.
         page.reload()
+        page.route(file(name), lambda route: waiting.append(route))
         navigate(page, route)
         reads_settled(page, waiting)  # a panel of the page itself asks for its code at once
 

@@ -3811,6 +3811,7 @@ export type LivePulse = {
   "department_id": string;
   "changes": Array<LiveChange> | null;
   "generation_progress"?: number | null;
+  "cursor"?: string | null;
 };
 
 export type LocationInput = {
@@ -6845,6 +6846,7 @@ export type ScheduleExportInput = {
   "shift_ids"?: Array<string>;
   "person_id"?: string | null;
   "include_findings"?: boolean;
+  "filtered"?: string;
 };
 
 export type ScheduleExportPublished = {
@@ -9191,6 +9193,7 @@ export const CSV_IMPORT_LIMITS = {"characters": 1000000, "rows": 1000} as const;
 export const DATE_SET_IMPORT_CHARACTERS = 1048576 as const;
 export const SHIFT_COPY_LIMIT = 100 as const;
 export const SCHEDULE_EXPORT_MAX_ROWS = 25000 as const;
+export const SCHEDULE_EXPORT_FILTERED_MAX = 300 as const;
 export const FAIRNESS_SESSIONS_LIMIT = 500 as const;
 export const AUTH_ACTIVITY_RANGE_MAX_DAYS = 366 as const;
 export const SELF_APPROVED_RECENT_DAYS = 30 as const;

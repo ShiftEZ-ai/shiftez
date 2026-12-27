@@ -47,7 +47,7 @@ export const SETTINGS={
     operating_calendar_id:{label:'Working days for prorated targets',group:'Time and week',words:'prorate part period rotation minimum target opening hours',
       line:'For rotas that cover part of a period.',more:'When only part of a rule’s period is in a rota, its minimum or target is prorated by the working days of these opening hours, holidays included. Days a person is away are not working days for them.'},
     leave_reason_display:{label:'Leave on planning issues',group:'Who sees what',words:'privacy absence reason sick hide leave type note',fallback:START.leave_reason_display,
-      line:'Staff never see others’ leave reasons.',more:'For coordinators, approvers, programme leads and auditors. Staff never see others’ leave reasons.'},
+      line:'Staff never see others’ leave reasons.',more:'For coordinators, approvers and auditors. Programme leads see only that someone is away. Staff never see others’ leave reasons.'},
     print_min_scale:{label:'Minimum print scale',unit:'%',group:'Print and phones',words:'printing paper pdf fit one page small text size',fallback:Math.round(PRINT_MIN_SCALE_DEFAULT*100),
       more:'The smallest a schedule shrinks to fit one page. A larger one splits across pages.'},
     offline_duties_ttl_hours:{label:'Offline duties copy',unit:'hours',group:'Print and phones',words:'phone no internet signal connection mobile',fallback:OFFLINE_DUTIES_TTL_HOURS_DEFAULT,

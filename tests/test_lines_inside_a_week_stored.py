@@ -23,7 +23,7 @@ def h(request):
 @contextmanager
 def earlier_build(patch):
     with numbered(patch, 'manual-core-90', 'cp-sat-90', 'bounded-greedy-70') as past:
-        past.setattr(conditions, '_lines_count_together', lambda copies: copies, raising=False)
+        past.setattr(conditions, '_lines_count_together', lambda copies, *_: copies, raising=False)
         yield
 
 

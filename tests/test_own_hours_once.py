@@ -86,6 +86,7 @@ def test_the_solver_asks_once_for_people_of_whom_the_same_is_recorded(monkeypatc
     rule, field, number, looser = LIMITS['hours a week']
     general = policy('general', {**rule, field: number}, {'weekdays': [0, 1, 2, 3, 4]})
     data = world(SUNDAY, [general, policy('group', {**rule, field: looser}, all_of(OTHERS['rank']), overrides=[general['id']])])
+    data['policies'][1]['starts_on'] = '2027-06-20'  # a date near the work: which hours are whose is asked at all
     copied(data, [uid('p0')] * 6)
     real, facts = validation.own_hours, validation.asked_of_people
     for shift in data['shifts']:

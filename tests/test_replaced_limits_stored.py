@@ -23,7 +23,7 @@ def earlier_build(patch):
     """v0.1.5: its engine numbers, and its reading, in which a rule for a clinic answered for the whole person."""
     with numbered(patch, 'manual-core-80', 'cp-sat-80', 'bounded-greedy-58') as past:
         past.setattr(quotas, 'replaced_people', lambda data, scope: scope, raising=False)
-        past.setattr(conditions, '_beside', lambda live, made, replaced_by: None)
+        past.setattr(conditions, '_beside', lambda *_: None)
         yield
 
 

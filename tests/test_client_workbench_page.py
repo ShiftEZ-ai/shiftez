@@ -3,6 +3,10 @@ page's controls reaches the view alone, and never takes along an option the page
 import json
 import subprocess
 
+import pytest
+
+from .test_client_saves_take_turns import store
+
 
 def carry(client_modules, view, before, after):
     script = (f"const v=await import({json.dumps((client_modules / 'wb_view.js').as_uri())});"
@@ -57,3 +61,20 @@ def test_only_a_shape_todays_grids_cannot_draw_leaves_them(client_modules):
     out = subprocess.run(['node', '--input-type=module', '-e', script, json.dumps(shapes)],
                          capture_output=True, text=True, check=True, timeout=15)
     assert json.loads(out.stdout) == ['names by service', 'names by weekday', 'by status', 'counts by time of day']
+
+
+@pytest.mark.parametrize('views', ['read', 'failed'])
+def test_opening_the_view_asks_for_no_second_draw(client_modules, views):
+    """Issue 5333: the views' first read said "the view changed" while the page was still opening it. The page then drew a
+    second time beside the first, without what Home had read, and could wait for the list of rotas. What opens is part of
+    the draw that opens it; only a later change asks for another."""
+    page = json.dumps((client_modules / 'wb_schedule.js').as_uri())
+    got = store(client_modules, f"const w=await import({page}),v=await import({json.dumps((client_modules / 'wb_view.js').as_uri())});" + r"""
+let draws=0,shown=v.toSaved('schedule',v.scheduleDefaults()).definition;
+// A view the link names and the list has not: it is asked for again, and that read may fail.
+""" + ("const answer=globalThis.fetch;globalThis.fetch=async(url,o)=>String(url).includes('/api/table-views')?reply(500,{error:{code:'INTERNAL_ERROR',message:'No'}}):answer(url,o);" if views == 'failed' else '') + r"""
+const view=await w.openSchedule({planner:true,asked:'not-listed',state:{read:()=>shown,show:d=>{shown=d;},opened(){}},redraw:()=>{draws++;},address(){},visited:false,link:null});
+await new Promise(go=>setTimeout(go,50));const opening=draws;
+view.store.change(x=>{x.group='rank';});
+console.log(JSON.stringify({opening,failed:!!view.store.error,change:draws-opening,group:view.view.group}));""")
+    assert got == {'opening': 0, 'failed': views == 'failed', 'change': 1, 'group': 'rank'}

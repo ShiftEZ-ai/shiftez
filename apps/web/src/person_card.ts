@@ -41,16 +41,20 @@ const unitNum=(n:number)=>String(Math.round(n*100)/100);
  *  answer: once that is forgotten (a live change, a save) or the department's day turns, it reads again in place; a burst
  *  is one read. When the session changes it is emptied at once, and reads again only for the same account in the same
  *  department (a sign-in over the page); anybody else's page starts afresh without it. */
-type Mounted={check:()=>void;clear:()=>void};
-const mounted=new Set<Mounted>(),TOGETHER=300;
+export type PersonReadWatcher={check:()=>void;clear:()=>void};
+const mounted=new Set<PersonReadWatcher>(),TOGETHER=300;
 let due=0,clock=0,day='';
 const checkSoon=()=>{if(!due&&mounted.size)due=window.setTimeout(()=>{due=0;for(const m of [...mounted])m.check();
   if(!mounted.size){window.clearInterval(clock);clock=0;}},TOGETHER);};
 if(typeof window!=='undefined')for(const change of ['reads-forgotten','rota-saved'])window.addEventListener(change,checkSoon);
 if(typeof window!=='undefined')window.addEventListener('rota-session-changed',()=>{for(const m of mounted)m.clear();checkSoon();});
-function mount(m:Mounted){
+function mount(m:PersonReadWatcher){
   mounted.add(m);day||=departmentToday();
   clock||=window.setInterval(()=>{const now=departmentToday();if(now!==day){day=now;checkSoon();}},15_000);
+}
+/** Register a person-page reader with the same live-change batching as the open person card. */
+export function watchPersonRead(m:PersonReadWatcher){
+  mount(m);return ()=>{mounted.delete(m);if(!mounted.size&&clock){window.clearInterval(clock);clock=0;}};
 }
 
 export function personCard(ctx:Context,p:Row,hooks:CardHooks={}):HTMLElement{
@@ -76,12 +80,12 @@ export function personCard(ctx:Context,p:Row,hooks:CardHooks={}):HTMLElement{
       drawn='';
     }finally{reading=false;if(again||over()||shown&&!cardCurrent(p.id,shown)&&!box.querySelector(':scope>.pc-failed'))checkSoon();}  // changed while it was read
   };
-  const m:Mounted={check:()=>{if(!box.isConnected||who()!==owner){mounted.delete(m);return;}
+  const m:PersonReadWatcher={check:()=>{if(!box.isConnected||who()!==owner){mounted.delete(m);return;}
     if(document.querySelector('dialog.login-resume')){checkSoon();return;}  // whoever signs in over the page is not known yet
     if(reading){again=true;return;}
     if(!shown||!cardCurrent(p.id,shown))void load();},
     clear:()=>{shown=null;drawn='';box.replaceChildren();}};
-  mount(m);void load();return box;
+  watchPersonRead(m);void load();return box;
 }
 /** Swaps part of an open panel: the control in use keeps the focus; when it is gone with the change, the focus goes to the
  *  panel's open tab (without tabs: its first control), never to the page behind. */
@@ -92,7 +96,7 @@ export function swapInPanel(part:HTMLElement,swap:()=>void){
   if(next)focusQuietly(next);
 }
 /** The new card in the old one's place: keyboard focus and the panel's scroll place stay. */
-function swapCard(box:HTMLElement,next:(Node|string)[]){
+export function swapCard(box:HTMLElement,next:(Node|string)[]){
   const scroller=box.closest<HTMLElement>('.dock-body'),at=scroller?.scrollTop;
   swapInPanel(box,()=>box.replaceChildren(...next));
   if(scroller&&at)scroller.scrollTop=at;

@@ -2,10 +2,11 @@
 from datetime import date, timedelta
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
+from . import once_a_minute
 from .governance_support import transition
 from .test_staff_swaps import source_pair
 
@@ -211,11 +212,11 @@ def test_requests_swap_history_bounds_offer_and_wish_budget_snapshot_reads(reque
     for role in ['staff_two', 'coordinator']:
         h.client(role)
         snapshots.clear()
-        event.listen(h.app.state.engine, 'before_cursor_execute', query)
+        once_a_minute.listen(h.app.state.engine, query)
         try:
             page = h.get(role, '/api/requests/all?type=swap')
         finally:
-            event.remove(h.app.state.engine, 'before_cursor_execute', query)
+            once_a_minute.remove(h.app.state.engine, query)
         indexed = {item['id']: item for item in page['items']}
         assert set(indexed) == {*history, public['id'], own['id']}
         if role == 'staff_two':

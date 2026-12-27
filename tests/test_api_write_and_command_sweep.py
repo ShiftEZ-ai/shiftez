@@ -29,7 +29,7 @@ from .test_postgres_roles import runtime  # noqa: F401
 COMMAND_ROLE_EXPECTATIONS: dict[str, frozenset[str]] = {
     **dict.fromkeys((
         "availability.undo_update", "availability.update", "availability_pattern.decide",
-        "availability_pattern.undo", "calendar.protection.propose", "closure.create",
+        "availability_pattern.undo", "calendar.protection.propose", "closure.create", "closure.remove", "closure.update",
         "department_content.remind", "draft.move", "draft.swap", "email.microsoft.connect",
         "email.microsoft.disconnect", "event.occurrence.update", "exception.create",
         "exception.create_many", "generation.apply", "generation.sequence.start",
@@ -58,7 +58,7 @@ COMMAND_ROLE_EXPECTATIONS: dict[str, frozenset[str]] = {
         "workspace.merge.apply", "workspace.merge.preview", "workspace.reconcile_closures",
         "workspace.redo", "workspace.resolve_overlap", "workspace.restore",
         "workspace.rule_adjust", "workspace.share", "workspace.submit",
-        "workspace.target_override", "workspace.undo", "workspace.validate",
+        "workspace.target_override", "workspace.undo", "workspace.validate", "workspace.worked",
     ), COORD),
     **dict.fromkeys((
         "absence_report.settings", "account.end_sessions", "account.invite", "account.resend",
@@ -140,7 +140,8 @@ COMMAND_ROLE_EXPECTATIONS: dict[str, frozenset[str]] = {
     **dict.fromkeys(("request.decide", "request.decide_many", "workspace.reopen"), roles("coordinator", "approver", "programme_lead")),
     **dict.fromkeys(("staff_import.apply", "staff_import.preview", "staff_import.undo"), roles("coordinator", "credentialer")),
     **dict.fromkeys(("rotation.request_change", "rotation.swap", "timeline.rotation"), roles("staff", "coordinator", "programme_lead")),
-    "billing.plan.save": OPERATOR,
+    **dict.fromkeys(("billing.plan.save", "billing.settings.save"), OPERATOR),
+    "billing.details.save": BILLING,
     **dict.fromkeys(("billing.plan.choose", "billing.subscription.end", "billing.subscription.resume"), BILLING),
     **dict.fromkeys(("branding.undo", "branding.update"), INST_ADMIN),
     "job.cancel": roles("coordinator", "operator"),
@@ -203,9 +204,12 @@ WRITE_ROUTE_EXPECTATIONS: dict[tuple[str, str], WriteRouteSpec] = {
     ("POST", "/api/score-imports"): WriteRouteSpec(COORD, csrf=True, mutates=True),
     ("POST", "/api/score-imports/{import_id}/sources"): WriteRouteSpec(COORD, csrf=True, mutates=True, path_id_map={"import_id": "score_import_id"}),
     ("POST", "/api/series/preview"): WriteRouteSpec(roles("admin", "coordinator", "approver"), csrf=False, mutates=False),
+    ("DELETE", "/api/feature-rollouts/{flag_key}"): WriteRouteSpec(OPERATOR, csrf=True, mutates=True),
+    ("PUT", "/api/feature-rollouts/{flag_key}"): WriteRouteSpec(OPERATOR, csrf=True, mutates=True),
+    ("PUT", "/api/releases/{version}"): WriteRouteSpec(OPERATOR, csrf=True, mutates=True),
     ("PUT", "/api/organisation/feature-flags/{flag_key}"): WriteRouteSpec(ADMIN | {"installation_admin"}, csrf=True, mutates=True),
     **dict.fromkeys((("POST", "/api/platform/organisations"), *(("POST", "/api/platform/organisations/{organisation_id}/" + step)
-                      for step in ("pause", "reactivate", "invitation"))), WriteRouteSpec(OPERATOR, csrf=True, mutates=True)),
+                      for step in ("pause", "reactivate", "invitation", "payments"))), WriteRouteSpec(OPERATOR, csrf=True, mutates=True)),
     ("PUT", "/api/system/monitor-integration"): WriteRouteSpec(OPERATOR, csrf=True, mutates=True),
     ("POST", "/api/tags/{tag_id}/preview"): WriteRouteSpec(COORD, csrf=False, mutates=False),
     ("POST", "/api/time/resolve"): WriteRouteSpec(ALL, csrf=True, mutates=False),

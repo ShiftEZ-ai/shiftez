@@ -68,7 +68,7 @@ export function viewTabs(store:ViewStore<any>,o:{planner?:boolean}={}):HTMLEleme
     panel.append(el('h2',{class:'wb-pop-title'},'New view'),el('div',{class:'wb-name'},name),tiles('Layout',layoutsFor(store.page,!!o.planner).map(l=>({key:l.key as string,label:l.label,icon:l.icon,tip:l.tip})),null,k=>{
       const l=layoutsFor(store.page,!!o.planner).find(x=>x.key===k)!;let part:Record<string,unknown>={layout:k};
       if(store.page==='schedule'){const v=scheduleDefaults();setLayout(v,k as ScheduleView['layout']);v.axes={};part=v as unknown as Record<string,unknown>;}
-      const said=name.value.trim()||l.label;close();attempt(()=>store.add(said,l.icon,part));},{action:true}));},{label:'New view'});}
+      const said=name.value.trim()||l.label;close();attempt(()=>store.add(said,l.icon,part));},{action:true}));},{label:'New view',edits:true});}
 
   function viewMenu(anchor:HTMLElement){popover(anchor,(panel,close)=>{panel.classList.add('wb-pop','wb-view-menu');
     let picking=false;

@@ -16,14 +16,14 @@ import {editRoles,type BulkAction} from './bulk.js';
 import {type Context} from './forms.js';
 import {availabilityFields,availabilityEditForm} from './leave_forms.js';
 import {peopleChoices,REQUEST_FORM_KINDS} from './form_facts.js';
-import {wishData,wishFields,wishesPanel,periodName,oneOffWish} from './wishes.js';
+import {wishData,wishFields,wishesPanel,periodName,rotaWish,wishForRota,ROTA_WISH} from './wishes.js';
 import {turnaroundNode,turnaroundWords} from './agenda.js';
 import {swapActions,swapNext,swapOptions,offerFields,type SwapHistoryEvent} from './governance.js';
 import {swapDeclinedBy} from './review_facts.js';
 import {addDays} from './planner_logic.js';
 import {personRef,fullName,fullNameOf} from './person_label.js';
 import {REQUEST_TYPES,TERMS,UNLINKED_STAFF,unlinkedCollectionBlocked,isAbsenceReport,requestTypeWord,requestKindWord,type RequestStage,type RequestType} from './terms.js';
-import {REQUEST_SORT_FIELDS,MAX_REQUEST_DECISIONS,type RequestListPage as Page,type RequestListDetail,type RequestWishPoints as WishPoints} from './generated.js';
+import {REQUEST_SORT_FIELDS,MAX_REQUEST_DECISIONS,type RequestListPage as Page,type RequestListDetail,type SwapSupervision,type RequestWishPoints as WishPoints} from './generated.js';
 import {leaveTypeName} from './findings.js';
 import {approveWithBalance,loadLeaveBalances} from './leave_balances.js';
 import type {Row} from './types.js';
@@ -647,10 +647,12 @@ export {title as requestTitle,panelSub as requestPanelSub,when as requestWhen,fi
 // sort_by=when reads a fact's starts_on too, undated last); Proposed is its own property.
 const proposedAt=(r:Row)=>String(r.proposed_at||r.created_at||'');
 const sortKey=(r:Row)=>String(r.start||r.first_day||r.starts_on||r.offered_assignment?.start||'');
+/** Whoever comes to a duty as a trainee by a prepared swap, with the supervisor named for them: nobody was asked, so both read it. */
+const supervisedParts=<T>(r:Row,named:(name:string)=>T):(T|string)[]=>((r.supervision||[]) as SwapSupervision[]).flatMap(x=>[' · ',named(x.person),' supervised by ',named(x.supervisor)]);
 /** The duties a swap names, in reading order; `named` draws a duty's name (on its own, so its letters never move the date). */
 function swapParts<T>(r:Row,zone:string,named:(name:string)=>T):(T|string)[]{
   const duty=(a:Row|null)=>a?[named(String(a.type)),` ${formatDate(a.start,zone)}`]:['a duty in return'];
-  return [...duty(r.offered_assignment),...(r.kind==='give'?[' given away']:[' for ',...duty(r.counteroffered_assignment)]),...(r.reason?[' · ',named(r.reason)]:[])];
+  return [...duty(r.offered_assignment),...(r.kind==='give'?[' given away']:[' for ',...duty(r.counteroffered_assignment)]),...supervisedParts(r,named),...(r.reason?[' · ',named(r.reason)]:[])];
 }
 function detail(r:Row,zone:string,ctx?:Context){
   if(isOvertime(r))return overtimeWords(r);
@@ -803,8 +805,9 @@ function actions(ctx:Context,r:Row,hooks:RequestHooks,contextual=false):{buttons
     buttons.push(button('Manage protection',()=>calendarProtectionPanel(ctx,ctx.catalogues.programme_calendar_entries?.find(e=>e.id===r.calendar_entry_id)||{id:r.calendar_entry_id,name:r.calendar_entry_name} as Row),'secondary small'));
   if(r.source==='swap'){const s=swapActions(ctx,r);buttons.push(...s.buttons);menu.push(...s.menu);}
   const editableWish=r.source==='wish'&&r.stage==='open'&&!r.locked&&(coordinator||r.person_id===ctx.me.person_id);
+  if(r.source==='wish'&&r.stage==='open'&&rotaWish(ctx,r))menu.push({label:ROTA_WISH,icon:'calendar',form:true,run:()=>wishForRota(ctx,r,ctx.refresh)});
   if(editableWish){
-    if(oneOffWish(r))buttons.push(button('Change',async()=>{const data=await wishData(r.first_day,r.person_id);
+    buttons.push(button('Change',async()=>{const data=await wishData(r.first_day,r.person_id);
       formDialog('Change wish',`Wish points: ${data.budget_points} per ${data.period}.`,form=>wishFields(ctx,form,data,r.person_id,false,r.first_day,r,ctx.refresh),'Save wish');},'ghost small'));
     menu.push({label:'Withdraw wish',icon:'close',danger:true,run:async()=>{await command('wish.withdraw',{reason:'Withdrawn'},r.id,r.revision);notify('Wish withdrawn. Its points are free again.');await ctx.refresh();}});
   }
@@ -900,8 +903,8 @@ export function requestHistoryActorNode(e:{actor?:string|null;actor_person_id?:s
 }
 const EVENTS:Record<string,string>={'request.link_rota':'Rota linked','request.create':'Submitted','request.edit':'Changed','request.undo_edit':'Change undone','request.withdraw':'Withdrawn','wish.create':'Added',
   'availability.record':'Recorded','availability.update':'Changed','availability.restore':'Restored','availability.undo_create':'Removed','availability_pattern.propose':'Proposed','availability_pattern.restore':'Restored','availability.retract':'Retracted','availability_pattern.end':'Ended','wish.update':'Changed','wish.withdraw':'Withdrawn','wish.restore':'Restored',
-  'swap.offered':'Offered','swap.accept':'Accepted','swap.counteroffer':'Offered a duty in return','swap.confirm':'Confirmed','swap.prepare':'Rota change prepared',
-  'swap.prepare_refused':'Not prepared automatically · needs a coordinator','swap.publish_refused':'Not published automatically · needs a coordinator','swap.published':'Published',
+  'swap.offered':'Offered','swap.accept':'Accepted','swap.counteroffer':'Offered a duty in return','swap.confirm':'Confirmed','swap.prepare':'Rota change prepared','swap.supervisor':'Supervisor changed','swap.prepare_again':'Rota change prepared again','swap.still_waits':'Waits for approval',
+  'swap.prepare_refused':'Not prepared automatically · needs a coordinator','swap.publish_refused':'Not published automatically · needs a coordinator','swap.published':'Published','swap.ended':'Ended','swap.expired':'Ended',
   'swap.withdraw':'Withdrawn','swap.withdrawn':'Withdrawn','swap.reject':'Declined','swap.rejected':'Declined',
   'request.undo':'Decision undone','request.restore':'Restored','availability_pattern.undo':'Decision undone','swap.undo':'Step undone','swap.reopened':'Open again'};
 /** A decision's own word comes from where the request now stands; once a decision was undone, that is no longer known. */

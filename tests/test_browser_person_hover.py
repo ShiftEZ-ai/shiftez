@@ -24,7 +24,7 @@ def reads_whole(page, name, full):
     """Pointing at a name says it in full, however much of it its column shows."""
     name.hover()
     expect(page.locator('.hovercard.who-card .who-name')).to_have_text(full)
-    page.mouse.move(1, 1)
+    page.mouse.move(page.viewport_size['width'] - 1, 1)  # not over the sidebar: folded, it opens over the names
     expect(page.locator('.hovercard')).to_have_count(0)
 
 

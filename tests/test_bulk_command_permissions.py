@@ -80,6 +80,8 @@ HEAD_ROLES = {
     'catalogue.undo_create': ('admin',),
     'catalogue.update': ('admin',),
     'closure.create': ('admin', 'coordinator'),
+    'closure.remove': ('admin', 'coordinator'),
+    'closure.update': ('admin', 'coordinator'),
     'date_set.adjust': ('admin',),
     'date_set.copy_next_year': ('admin',),
     'date_set.delete': ('admin',),
@@ -286,6 +288,7 @@ HEAD_ROLES = {
     'workspace.approve': ('approver', 'programme_lead'),
     'workspace.archive': ('admin', 'coordinator'),
     'workspace.archive_due': ('coordinator',),
+    'workspace.worked': ('admin', 'coordinator'),
     'workspace.baseline.capture': ('coordinator',),
     'workspace.baseline.refresh.apply': ('coordinator',),
     'workspace.baseline.refresh.preview': ('coordinator',),
@@ -541,8 +544,8 @@ def test_every_registered_command_keeps_its_head_roles_except_the_decided_except
              'identity.link_person': ('admin',),
              'account.test_classification': ('admin',),
              'agent_grant.revoke': tuple(s.ROLE_NAMES),
-             'billing.plan.save': s.PERMISSIONS['billing.plans'],
-             **dict.fromkeys(('billing.plan.choose', 'billing.subscription.end', 'billing.subscription.resume'),
+             **dict.fromkeys(('billing.plan.save', 'billing.settings.save'), s.PERMISSIONS['billing.plans']),
+             **dict.fromkeys(('billing.plan.choose', 'billing.details.save', 'billing.subscription.end', 'billing.subscription.resume'),
                              s.PERMISSIONS['billing.manage'])}
     expected = HEAD_ROLES | added
     assert registered == set(expected), sorted(registered ^ set(expected))

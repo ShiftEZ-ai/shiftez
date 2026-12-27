@@ -402,9 +402,10 @@ def occurrence_update(db, actor, command):
     require(value.start >= m.now(), 'EVENT_HISTORY', 'An occurrence edit cannot move into recorded history', 409)
     require(not row.cancelled or value.cancelled, 'EVENT_SERIES_CANCELLED', 'Restore the event before reopening an occurrence', 409)
     previous = {k: v for k, v in occurrence.data.items() if k in s.EventInput.model_fields}
-    before_blocks = occurrence.data['type']['blocks_duties']
-    occurrence.start, occurrence.end, occurrence.data = value.start, value.end, data
-    occurrence.overridden, occurrence.cancelled = True, value.cancelled
+    was_overridden, before_blocks = occurrence.overridden, occurrence.data['type']['blocks_duties']
+    occurrence.start, occurrence.end = value.start, value.end
+    occurrence.data = {**data, 'start': value.start.isoformat(), 'end': value.end.isoformat()}  # as materialise writes them
+    occurrence.overridden, occurrence.cancelled = payload.overridden, value.cancelled
     occurrence.revision += 1
     row.revision += 1
     history(db, actor, 'event_occurrence', occurrence, payload.reason)
@@ -413,7 +414,7 @@ def occurrence_update(db, actor, command):
     db.get(m.Department, actor.department_id).events_checked_on = None
     if before_blocks or data['type']['blocks_duties']:
         bump_inputs(db, actor, availability=True)
-    return {'occurrence': record(occurrence), 'previous_value': previous}
+    return {'occurrence': record(occurrence), 'previous_value': previous, 'previous_overridden': was_overridden}
 
 
 def rsvp(db, actor, command):
@@ -501,11 +502,12 @@ def _reconcile_department(db, department):
     near = list(db.scalars(select(m.EventOccurrence).where(m.EventOccurrence.department_id == department.id,
         m.EventOccurrence.cancelled.is_(False), m.EventOccurrence.end > local_midnight(day, timezone),
         m.EventOccurrence.start < local_midnight(day + timedelta(days=department.event_receipt_window_days), timezone))))
+    facts = audiences.recipient_facts(db, department.id) if near else None
     contexts = {}
     for occurrence in near:
         at = event_delivery.local_day(db, occurrence)
         if at not in contexts:
-            contexts[at] = audiences.recipient_context(db, department.id, at)
+            contexts[at] = audiences.recipient_context(db, department.id, at, facts=facts)
         event_delivery.sync_receipts(db, occurrence, context=contexts[at])
     department.events_checked_on = day
     return True
@@ -548,12 +550,15 @@ def counts(db, occurrences, targets):
 
 
 def occurrence_targets(db, actor, rows):
+    if not rows:
+        return {}
+    facts = audiences.recipient_facts(db, actor.department_id)
     contexts, targets = {}, {}
     timezone = ZoneInfo(zone(db, actor))
     for row in rows:
         day = aware(row.start).astimezone(timezone).date()
         if day not in contexts:
-            contexts[day] = audiences.recipient_context(db, actor.department_id, day)
+            contexts[day] = audiences.recipient_context(db, actor.department_id, day, facts=facts)
         targets[row.id] = audiences.recipients(db, actor.department_id, row.data['audience'], day, context=contexts[day])
     return targets
 
@@ -608,10 +613,11 @@ def has_blocking_audience_inputs(db, department_ids):
     return bool(db.scalar(select(occurrence | event)))
 
 
-def occurrences(db, actor, starts_on, ends_on):
+def occurrences(db, actor, starts_on, ends_on, *, mine=False):
+    """`mine`: only events this person is in the audience of, without the editor's counts (Home)."""
     require(0 < (ends_on - starts_on).days <= s.EVENT_OCCURRENCE_RANGE_MAX_DAYS, 'EVENT_RANGE',
             f'Use a date range of 1 to {s.EVENT_OCCURRENCE_RANGE_MAX_DAYS} days')
-    planner = actor.permits(*s.TEAM_READER_ROLES)
+    planner = not mine and actor.permits(*s.TEAM_READER_ROLES)
     rows = [row for row, in_audience in viewer_occurrence_audiences(db, actor, starts_on, ends_on)
             if planner or in_audience]
     editor = actor.permits('admin', 'coordinator')
@@ -622,7 +628,9 @@ def occurrences(db, actor, starts_on, ends_on):
             m.TagMember.department_id == actor.department_id, m.TagMember.kind == 'events',
             m.TagMember.member_id.in_({r.event_id for r in rows}))):
         labels.setdefault(event_id, []).append(tag_id)
-    totals = counts(db, rows, occurrence_targets(db, actor, rows)) if editor else {}
+    places = dict(db.execute(select(m.Location.id, m.Location.name).where(m.Location.department_id == actor.department_id,
+        m.Location.id.in_({lid for r in rows if (lid := r.data.get('location_id'))}))).all())
+    totals = counts(db, rows, occurrence_targets(db, actor, rows)) if editor and not mine else {}
     result = []
     for row in rows:
         data, typ = {**row.data, 'tag_ids': labels.get(row.event_id, [])}, row.data['type']
@@ -633,6 +641,7 @@ def occurrences(db, actor, starts_on, ends_on):
             typ = {key: typ[key] for key in ('id', 'name', 'colour', 'attendance', 'blocks_duties',
                 'calendar', 'rsvp') if key in typ}
         result.append({**record(row), 'data': {**data, 'type': typ}, 'event_type': typ,
+            'location_name': places.get(row.data.get('location_id')),
             'audience_summary': 'Everyone' if row.data['audience'].get('everyone') else 'Configured audience',
             'receipt': receipts.get(row.id), **({'counts': totals[row.id]} if row.id in totals else {})})
     return {'occurrences': result}

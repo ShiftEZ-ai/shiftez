@@ -6,9 +6,12 @@ import pytest
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.worker.main import process_one
+from packages.domain import supervision_teams, validation
 from packages.domain.cp_sat import generate
 from packages.domain.input_manifest import shift_input
 from packages.domain.validation import chosen_role, participation_for, role_on_duty, stored_role
+from .conftest import TEST_ZONE
+from .test_blank_strength_stored import numbered
 from .test_generation_superseded_apply import apply
 from .test_template_scheduler_audit import use_cp_sat
 from .test_todays_lists_stored import WEEKS
@@ -248,6 +251,42 @@ def test_a_rank_that_changes_in_the_night_counts_only_when_it_holds_for_the_whol
         view = {key: value for key, value in data.items() if key == '_duty_categories' or not key.startswith('_')}
         return role_on_duty({**view, 'memberships': rows}, night, seat)
     assert ending('2026-10-07') == 'trainee' and ending('2026-10-06') != 'trainee' and ending('2026-10-05') != 'trainee'
+
+
+@pytest.mark.parametrize('ranks,says', [
+    ([('first', '2020-01-01', '2026-10-06')], 'staff'), ([('first', '2026-10-06', None)], 'staff'), ([('first', '2026-10-05', None)], 'trainee'),
+    ([('first', '2020-01-01', '2026-10-06'), ('second', '2026-10-06', None)], 'trainee'),
+    ([('first', '2020-01-01', '2026-10-06'), ('other', '2026-10-06', None)], 'staff')],
+    ids=['ends in the night', 'begins in the night', 'begins before', 'another trainee rank', 'another rank'])
+@pytest.mark.parametrize('source', ['auto_schedule', 'manual'])
+def test_a_rank_that_begins_ends_or_becomes_another_is_read_on_the_day_whoever_placed_the_person(ranks, says, source):
+    start, end = '2026-10-05T20:00:00+02:00', '2026-10-06T08:00:00+02:00'
+    data = {'organisation': {'timezone': TEST_ZONE}, 'types': {'t': {'department_id': 'd'}}, 'grants': [],
+            'categories': {key: {'id': key, 'starts_on': '2020-01-01', 'ends_on': None} for key in ('first', 'second', 'other')},
+            'capabilities': {'skill': {'id': 'skill', 'starts_on': '2020-01-01', 'ends_on': None}},
+            'memberships': [{'id': key, 'person_id': 'p', 'department_id': 'd', 'category_id': key, 'starts_on': first, 'ends_on': last}
+                            for key, first, last in ranks]}
+    seat = {'id': 'x', 'person_id': 'p', 'start': start, 'end': end, 'source': source,
+            'participation': 'trainee' if source == 'auto_schedule' and says == 'staff' else 'staff'}  # what the scheduler once stored
+    night = {'id': 'n', 'assignment_type_id': 't', 'service_ids': ['s'], 'start': start, 'end': end, 'participants': [seat],
+             'type_snapshot': {'definition': {'supervision': {'trainee_category_ids': ['first', 'second'], 'capability_id': 'skill'}}}}
+    assert role_on_duty(data, night, seat) == says
+
+
+def test_an_open_draft_checked_before_the_update_needs_a_new_check_which_says_the_rank_that_ended(h, monkeypatch):
+    rota, person, member = staffed(h, 'basic', RULES['supervised every week'][0])
+    ends(h, member)
+    with numbered(monkeypatch, 'manual-core-earlier', 'cp-sat-earlier', 'bounded-greedy-earlier') as earlier:
+        for module in (validation, supervision_teams):  # the stored role was the answer
+            earlier.setattr(module, 'chosen_role', lambda p: None if p['participation'] == 'staff' else p['participation'])
+        assert not errors(check(h, rota))
+        assert h.detail(rota)['workspace']['validation_current'] is True
+    now = h.detail(rota)['workspace']
+    assert now['validation_current'] is False
+    refused = h.lifecycle(now, 'submit', status=422)['error']
+    assert refused['code'] == 'VALIDATION_FAILED' and 'SUPERVISION_CONTINUITY' in errors(refused['details'])
+    assert 'SUPERVISION_CONTINUITY' in errors(check(h, rota))
+    assert h.detail(rota)['workspace']['validation_current'] is True
 
 
 def test_who_chose_a_role():

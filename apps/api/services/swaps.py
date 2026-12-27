@@ -1211,18 +1211,19 @@ def can_offer(db, row, person_id):
         return False
     A, S, P, W = m.Assignment, m.Shift, m.Publication, m.Workspace
     session = db.get(S, duty.shift_id)
-    found = db.execute(select(P, A.id).join(S, S.id == A.shift_id).join(P, P.workspace_id == S.workspace_id).join(W, W.id == P.workspace_id).where(
+    for publication, now in db.execute(select(P, A.id).join(S, S.id == A.shift_id).join(P, P.workspace_id == S.workspace_id).join(W, W.id == P.workspace_id).where(
         P.department_id == row.department_id, P.current.is_(True), W.archived_at.is_(None), A.person_id == person_id,
-        A.start == duty.start, A.end == duty.end, S.assignment_type_id == session.assignment_type_id)).first()
-    if found is None:
-        return False
-    try:
-        assignment(db, found[0], found[1], person_id)
-    except Problem:
+        A.start == duty.start, A.end == duty.end, S.assignment_type_id == session.assignment_type_id)).all():
+        try:
+            assignment(db, publication, now, person_id)
+            break
+        except Problem:
+            continue  # a closed session can stand beside the duty, with the same person on it
+    else:
         return False
     R = m.SwapRequest
     return db.scalar(select(R.id).where(R.department_id == row.department_id, R.status.in_(AGREED_STATES), live_until_clause() > m.now(),
-                                        or_(R.first_assignment_id == found[1], R.second_assignment_id == found[1])).limit(1)) is None
+                                        or_(R.first_assignment_id == now, R.second_assignment_id == now)).limit(1)) is None
 
 
 def ending(db, row, reason):

@@ -1,5 +1,6 @@
 """Which hours a limit decides is worked out once for all people of whom the same is recorded, as far as the limit and those that
-replace it ask (`_hours_of`). Every answer kept is the one worked out afresh."""
+replace it ask (`_hours_of`), and when it is in force once for all duties of a kind between two changes (`_kept_answers`).
+Every answer kept is the one worked out afresh."""
 import copy
 import random
 
@@ -45,7 +46,7 @@ def copied(data, sources, whole=lambda n: True):
 def asked(data):
     """{(limit, reading, person, duty): (the answer kept, the answer afresh)}, everybody asked for every duty."""
     data = {**data, 'policies': active_rules(data['policies'], context=data), '_line_index_cache': {}, '_person_dates_cache': {}}
-    keeping = {**data, '_policy_applies_cache': {}, '_policy_applies_kinds': True}
+    keeping, afresh = {**data, '_policy_applies_cache': {}, '_policy_applies_kinds': True}, {**data, '_person_dates_cache': None}
     out = {}
     for n, limit in enumerate(data['policies']):
         for shift in data['shifts']:
@@ -53,7 +54,7 @@ def asked(data):
             for person in data['people']:
                 for how in ({}, {'whole': True}, {'rotation_at': a}) if '_counted_scope' in limit else ():
                     kept = validation._hours_of(keeping, limit, person, shift, a, b, **how)
-                    out[n, tuple(how), person, shift['id']] = kept, conditions.own_hours(data, limit, person, shift, a, b, **how)
+                    out[n, tuple(how), person, shift['id']] = kept, conditions.own_hours(afresh, limit, person, shift, a, b, **how)
     return out
 
 
@@ -70,6 +71,14 @@ def test_a_fact_left_out_of_the_key_is_noticed(field, monkeypatch):
     monkeypatch.setitem(conditions.PERSON_FACTS, field, lambda data, person, line, a, b: None)
     who = {'category_ids': 'rank', 'programme_ids': 'programme', 'tags': 'tag', 'person_ids': 'a person'}.get(field, 'rank')
     assert any(kept != afresh for seed in range(8) for kept, afresh in asked(department(seed, who)).values())
+
+
+@pytest.mark.parametrize('part', [0, 1], ids=['the person', 'the kind of duty'])
+def test_what_a_limit_asks_left_out_is_noticed_too(part, monkeypatch):
+    real = conditions._asks_only
+    monkeypatch.setattr(conditions, '_asks_only', lambda data, scope: (asks := real(data, scope)) and tuple(
+        False if n == part else value for n, value in enumerate(asks)))
+    assert any(kept != afresh for seed in range(8) for kept, afresh in asked(department(seed, 'rank')).values())
 
 
 def test_the_solver_asks_once_for_people_of_whom_the_same_is_recorded(monkeypatch):

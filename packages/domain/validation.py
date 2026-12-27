@@ -1261,7 +1261,18 @@ def person_free(scope):
 def _policy_scope_key(policy):
     return (policy['status'], policy.get('active', True), policy['department_id'],
             policy.get('starts_on'), policy.get('ends_on'),
-            freeze_key(policy['definition']['scope']), *([freeze_key(policy['_counted_scope'])] if '_counted_scope' in policy else []))
+            freeze_key(policy['definition']['scope']))
+
+
+def _counting_scope_key(data, policy):
+    """Also the work a limit counts."""
+    cache = data.get('_line_index_cache')
+    known = cache.setdefault('counting_scope_keys', {}) if cache is not None else {}
+    entry = known.get(id(policy))
+    if entry is None or entry[0] is not policy:
+        entry = known[id(policy)] = policy, (
+            *_policy_scope_key(policy), *([freeze_key(policy['_counted_scope'])] if '_counted_scope' in policy else []))
+    return entry[1]
 
 
 def week_parts(data, policy, entries):
@@ -1897,13 +1908,15 @@ def workload_matches(data, policy, person_id, shift, a, b):
     if shift is not None and COUNTED in shift:
         _, a, b = shift[COUNTED]
     cache = data.get('_workload_matches_cache')
-    # A must counts all work of its line in the window or run it is in force for, also where its strength has changed.
-    scope = counted_scope(policy)
-    if policy['definition'].get('severity') == 'mandatory':
-        scope = without_level(scope)
+
+    def counts():
+        # A must counts all work of its line in the window or run it is in force for, also where its strength has changed.
+        scope = counted_scope(policy)
+        return without_level(scope) if policy['definition'].get('severity') == 'mandatory' else scope
     if cache is not None:
         entry = cache.get(id(policy))
         if entry is None or entry[0] is not policy:
+            scope = counts()
             universal = is_universal_scope(scope)
             if universal:
                 counted = counting_policy(policy)
@@ -1913,7 +1926,7 @@ def workload_matches(data, policy, person_id, shift, a, b):
                 ends_dt = _midnight(counted['ends_on'], zone) if counted.get('ends_on') else None
                 entry = cache[id(policy)] = (policy, True, None, True, active_ok, starts_dt, ends_dt, zone)
             else:
-                entry = cache[id(policy)] = (policy, person_free(scope), {}, False)
+                entry = cache[id(policy)] = (policy, person_free(scope), {}, False, scope)
         if entry[3]:
             if not entry[4]:
                 return False
@@ -1937,6 +1950,7 @@ def workload_matches(data, policy, person_id, shift, a, b):
     zone = data['organisation']['timezone']
     lo = max(a, _midnight(counted['starts_on'], zone)) if counted.get('starts_on') else a
     hi = min(b, _midnight(counted['ends_on'], zone)) if counted.get('ends_on') else b
+    scope = entry[4] if cache is not None and not entry[3] else counts()
     matched = within_dates(counted, a, b, zone) and lo < hi and scope_applies(data, scope, person_id, shift, lo, hi)
     if cache is not None and not entry[3]:
         entry[2][key] = (shift, matched)
@@ -4438,7 +4452,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             # while each policy still applies its own threshold, exceptions and finding identity.
             counting = json.dumps({key: value for key, value in rule.items() if key != 'hours'}, sort_keys=True,
                                   default=str)
-            hours_by_person = maximum_hours.setdefault((_policy_scope_key(policy), counting), {})
+            hours_by_person = maximum_hours.setdefault((_counting_scope_key(data, policy), counting), {})
 
         def check_person(pid, entries, add):
             if kind in DUTY_RUN_CODES:

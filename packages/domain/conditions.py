@@ -2319,17 +2319,73 @@ def _in_force(data, policy, scope, person_id, shift, a, b, rotation_at):
     """The parts [from, to) of a duty in which this limit is in force for the person, whatever its days and hours (`_any_time`).
     A duty is cut only where that begins or ends: a change of the person that the limit does not ask for is no edge."""
     data = safety_scope_inputs(data, scope)
-    zone, parts = data['organisation']['timezone'], []
-    points = sorted({*_condition_points(data, scope.get('conditions'), person_id, a, b),
-                     *(day for field in ('starts_on', 'ends_on') if policy.get(field) and a < (day := local_midnight(str(policy[field]), zone)) < b)})
+    zone, parts, kept = data['organisation']['timezone'], [], _kept_answers(data, policy, scope, person_id, shift)
+    if kept is not None:
+        of_person, of_duty, edges, answers = kept
+        changes = _all_change_points(data, person_id) if of_person else ()
+        inside = {*changes[bisect_right(changes, a):bisect_left(changes, b)], *edges[bisect_right(edges, a):bisect_left(edges, b)]}
+        points = [a, *sorted(inside)] if inside else [a]
+        who = person_id if of_person else None, (shift['assignment_type_id'], tuple(shift['service_ids']), shift.get('location_id')) if of_duty else None
+    else:
+        points = sorted({*_condition_points(data, scope.get('conditions'), person_id, a, b),
+                         *(day for field in ('starts_on', 'ends_on') if policy.get(field) and a < (day := local_midnight(str(policy[field]), zone)) < b)})
     for lo, hi in zip(points, [*points[1:], b]):
-        if _val().within_dates(policy, lo, hi, zone) and (
+        key = (*who, bisect_right(changes, lo), bisect_right(edges, lo)) if kept is not None else None
+        holds = answers.get(key) if kept is not None else None
+        if holds is None:
+            holds = _val().within_dates(policy, lo, hi, zone) and (
                 scope_applies(data, scope, person_id, shift, lo, hi) if rotation_at is None
-                else scope_matches_throughout(data, scope, person_id, shift, lo, hi, rotation_at=rotation_at)):
+                else scope_matches_throughout(data, scope, person_id, shift, lo, hi, rotation_at=rotation_at))
+            if kept is not None:
+                answers[key] = holds
+        if holds:
             if parts and parts[-1][1] == lo:
                 lo = parts.pop()[0]
             parts.append((lo, hi))
     return parts
+
+
+def _kept_answers(data, policy, scope, person_id, shift):
+    """(whether the limit asks who somebody is, whether it asks the kind of duty, the dates of its rules, the answers kept),
+    or None. Such a limit has one answer between two changes of the person and two of those dates (`_in_force`)."""
+    cache = data.get('_line_index_cache')
+    if cache is None or person_id is None or shift is None or shift.get('_date_projection') or data.get('_person_dates_cache') is None:
+        return None
+    known, policies = cache.setdefault('in_force', {}), data.get('policies', [])
+    entry = known.get(id(policy))
+    if entry is None or entry[0] is not policy or entry[1] is not policies or entry[2] is not scope:
+        asks = _asks_only(data, scope)
+        if asks is not None:
+            zone, rules = data['organisation']['timezone'], [policy, *selector_sources(policies, scope.get('conditions'), cache)]
+            asks = *asks, sorted({local_midnight(str(rule[field]), zone) for rule in rules for field in ('starts_on', 'ends_on') if rule.get(field)}), {}
+        entry = known[id(policy)] = policy, policies, scope, asks
+    return entry[3]
+
+
+def _asks_only(data, scope):
+    """(whether a scope reads who somebody is, whether it reads the kind of duty), also in the lines that go before it.
+    None: it reads something else too, such as a skill, a clock or the strength of another line."""
+    if scope.get('_current_safety_scope') or not _val().every_day_all_day({key: value for key, value in scope.items() if value is not None}):
+        return None
+    fields, lines = set(), _requirements(scope)
+    while lines:
+        line = lines.pop()
+        if 'conditions' in line:
+            if line.get('count') == 'each':
+                return None
+            lines.extend(line['conditions'])
+        elif line['field'] == OUTRANKED:
+            values = absolute_values(line) or ()
+            by_person, others = _winners(data, values)
+            before = [_asks_only(data, copy['definition']['scope']) for _, copy, _ in (*others, *(row for rows in by_person.values() for row in rows))]
+            if None in before or any('#' in value for value in values):
+                return None
+            fields.update({'person_ids'} if by_person or any(who for who, _ in before) else (), {'service_ids'} if any(duty for _, duty in before) else ())
+        elif line['field'] in PERSON_FACTS or line['field'] in SESSION_SETUP_FIELDS and not _has_relative(line.get('value')):
+            fields.add(line['field'])
+        else:
+            return None
+    return bool(fields - SESSION_SETUP_FIELDS), bool(fields & SESSION_SETUP_FIELDS)
 
 
 def _asked_for(line, held, fold=str):

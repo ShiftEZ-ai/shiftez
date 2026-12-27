@@ -7,7 +7,7 @@ import {fillOptions,assignFingerprint,askRegistry} from './candidates.js';
 import {handoverFields,handoverOpen} from './handover.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import {markOpen as markDocked,sidePanel,claimSlot,panelHead,panelResizeButton,type Leave} from './side_panel.js';
-import {type Child,select,plural,bidi,phoneQuery,rankColour,legend,LEGEND_ORDER,legendMark,markOrder,markTag,reasoned,pairWords,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar,departmentToday} from './dom.js';
+import {nameByShown,type Child,select,plural,bidi,phoneQuery,rankColour,legend,LEGEND_ORDER,legendMark,markOrder,markTag,reasoned,pairWords,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar,departmentToday} from './dom.js';
 import {get,command,knownRevision,nameSaved,onSessionReset,ownErrors,rotaWhole,ApiError,serverChecking,sessionRefusal} from './api.js';
 import {canonicalJson,changedFields,isStaleDraftError,keep,readDuties,sendOnceMore} from './duty_now.js';
 import type {Context} from './forms.js';
@@ -1073,7 +1073,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     xs.sort((a,b)=>Number(b.severity==='error')-Number(a.severity==='error'));
     const mark=issueMarker(xs,{title,act:fixList,all:fixList,key});
     // The new look counts sessions to fix, as its other layouts do; its card still lists every finding.
-    if(mark&&fix&&weekView.look&&!weekView.forPrint){mark.querySelector('.iss-n')?.remove();mark.append(el('span',{class:'iss-n','aria-hidden':'true'},String(fix)));}
+    if(mark&&fix&&weekView.look&&!weekView.forPrint){mark.querySelector('.iss-n')?.remove();mark.append(el('span',{class:'iss-n','aria-hidden':'true'},String(fix)));nameByShown(mark,mark.getAttribute('aria-label')!);}
     return mark;
   }
   const unit=period.unit||'week',days=period.days,inWeek=visible.filter(s=>days.includes(dayOf(s))&&(waitsForCheck(w,s)||(!weekView.onlyOpen||!!cover.get(s.id)?.gap)&&(!weekView.onlyIssues||errorsFor(s.id).length>0)));
@@ -1617,7 +1617,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
       // Each is the one person pill, given the person: the same short forms in a narrow cell, tip and name as a draft chip,
       // and the same data-person mark (a person's highlight and a published change's leaving mark reach it too).
       const grey=(label:string,name:string,id?:string)=>{const pill=ctxMark(personPill({base:el('button',{type:'button',class:'sd-greychip','data-open':'view','data-shift':s.id,...(id?{'data-person':id}:{}),'aria-label':name}),
-        label,full:id?fullNameOf(people.get(id)):undefined,person:id}));return id?describePerson(pill,id,fullNameOf(people.get(id))):pill;};
+        label,full:id?fullNameOf(people.get(id)):undefined,person:id}));if(weekView.look&&!weekView.forPrint)nameByShown(pill,name);return id?describePerson(pill,id,fullNameOf(people.get(id))):pill;};
       if(isClosed(s))return [grey('Closed',`${s.type_snapshot.name} closed, published`)];
       const others=hiddenChip(s);
       return s.participants.length?[...teamGroups(drawnPeople(s).shown,s.participants as Row[]).flatMap(team=>drawnMarks(()=>teamBox(s,team,team.map(({p})=>{const person=people.get(p.person_id);
@@ -2526,7 +2526,7 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
     const others=(c:Row)=>c.status==='warn'?reasonLines(c).length-1+reasonsCut(c):0;
     const card=(c:Row,tone:'ok'|'warn',primary=false)=>{
       // Several qualified supervisors on the session: one is chosen here, then this person is checked again with them.
-      const plan=c.supervision as StaffingSupervisionPlan|null|undefined,choose=!!plan&&!plan.proposal&&plan.choices.length>0,paired=supervisedBy(c),roles=handoverFields(c,render);
+      const plan=c.supervision as StaffingSupervisionPlan|null|undefined,choose=!!plan&&!plan.proposal&&plan.choices.length>0,open=choose||!!plan?.choice_required,paired=open?'':supervisedBy(c),roles=handoverFields(c,render);
       // "Add with a warning": an advisory finding only; breaking a mandatory rule is a different, armed button (SR-13).
       const assign=choose||handoverOpen(c)?null:button(tone==='ok'?'Assign':'Assign with warning',()=>o.assign(c),tone==='ok'?primary?'primary small':'secondary small':'secondary small warn',
         {'aria-label':tone==='ok'?`Assign ${nameOf(c)}`:`Assign ${nameOf(c)} with a warning`,...(o.brief?{'data-busy':'Saving…'}:{})});
@@ -2534,7 +2534,7 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
       return el('div',{class:'wk-cand '+tone},el('div',{class:'wk-cand-top'},avatar(nameOf(c),'duty'),el('strong',{},nameOf(c)),assign),
         reason?el('div',{class:'wk-reason-row'},el('p',{class:'wk-reason'+(tone==='warn'?' warn':''),'data-ctip':reason},reason),others(c)?moreReasons(c,1,nameOf(c),['warning','warnings']):null):tone==='ok'?el('ul',{class:'wk-facts'},...(paired?[el('li',{},'With '+paired)]:[]),...facts(c).map((t,i)=>el('li',{class:i===0&&shortRest(c)?'warn':'','data-tip':i===0&&shortRest(c)?SHORT_REST:undefined},t)),resolves(c),leavesGap(c)?el('li',{class:'warn'},NOT_ALONE):null):
         el('p',{class:'wk-why'},paired?el('span',{},'With '+paired):'',resolvesText(c)?el('span',{},resolvesText(c)):'',...warningLines(c,nameOf(c),({finding:f,text})=>el('span',{},el('strong',{},'! '+(f.kind==='RULE'?text:f.kind.toLowerCase())),f.kind==='RULE'?'':' — '+text))),
-        choose?supervisorPick(c,plan!):'',roles||'');
+        open?supervisorPick(c,plan!):'',roles||'');
     };
     const limit=whole?Infinity:search.value?50:o.limit||8,shownBlocked=whole?Infinity:q?100:60;
     list.replaceChildren(

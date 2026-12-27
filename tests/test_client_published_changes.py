@@ -320,6 +320,154 @@ assert.doesNotMatch(words([lead('A',true)],[lead('A',true),lead('B',false)]),/le
 """)
 
 
+SOMEBODY_STAYS = r"""
+const m=await mod('published_changes.js');
+const seat=(id,more={})=>({id:'as-'+id,person_id:id,participation:'staff',supervisor_person_id:null,team_lead:false,start:'2026-10-12T08:00:00Z',end:'2026-10-12T12:00:00Z',...more});
+const duty={id:'sh-1',publication_id:'pub-1',start:'2026-10-12T08:00:00Z',end:'2026-10-12T12:00:00Z',location_id:'lo',service_ids:[],
+  type_snapshot:{name:'Clinic',definition:{requirements:[]}},participants:[seat('A'),seat('B'),seat('T',{participation:'trainee',supervisor_person_id:'A'})]};
+const hooks={zone:'UTC',name:id=>'Staff '+id,place:()=>'Room',sessions:()=>[duty],sources:()=>[],redraw:()=>{},open:()=>{}};
+"""
+
+
+def test_a_change_says_who_supervises_somebody_who_stays(client_modules):
+    from tests.test_client_read_recovery import run as run_with_dom
+    run_with_dom(client_modules, SOMEBODY_STAYS + r"""
+const flat=nodes=>nodes.map(n=>typeof n==='string'?n:n.textContent).join('');
+const words=c=>{const {shown,said}=m.changeWhat({id:'c1',shift_id:'sh-1',status:'draft',...c},hooks,new Map([['sh-1',duty]]));
+  assert.equal(flat(shown),said);  // drawn as said, and each name in its own <bdi>
+  assert.deepEqual(shown.filter(n=>typeof n!=='string').map(n=>[n.tagName,n.textContent]),said.match(/Staff [A-Z]/g).map(name=>['BDI',name]));
+  return said;};
+const handed=id=>({team_lead_person_id:null,supervisors:[{trainee_person_id:'T',supervisor_person_id:id}]});
+assert.equal(words({kind:'supervise',person_id:'T',supervisor_person_id:'B'}),'Staff T · supervised by Staff B');
+assert.match(words({kind:'absence',assignment_id:'as-A',handover:handed('B')}),/^Staff A · absent.* · Staff T: supervised by Staff B$/);
+assert.match(words({kind:'absence',assignment_id:'as-A',handover:handed(null)}),/Staff T: no named supervisor$/);
+assert.doesNotMatch(words({kind:'absence',assignment_id:'as-B'}),/supervis|lead/i);
+""")
+
+
+def test_the_choice_of_a_supervisor_stands_at_the_trainee_and_beside_the_open_point(client_modules):
+    from tests.test_client_read_recovery import run as run_with_dom
+    run_with_dom(client_modules, SOMEBODY_STAYS + r"""
+let changes=[];const sent=[];
+globalThis.fetch=async(url,init)=>{
+  if(String(url).includes('/api/commands')){const asked=JSON.parse(init.body);sent.push(asked.payload);
+    changes=[...changes,{id:'c2',status:'draft',...asked.payload,supervisor_person_id:'B'}];
+    return new Response(JSON.stringify({change:changes.at(-1),changes,workspace:{id:'hidden',revision:3},validation:{},issues:{}}),{status:200,headers:{'content-type':'application/json'}});}
+  return new Response(JSON.stringify({workspace:{id:'hidden',revision:2},changes,urgent_route:{active:false,approver_count:0}}),{status:200,headers:{'content-type':'application/json'}});};
+const open=async()=>{m.forgetChanges('pub-1');m.loadChanges(['pub-1'],()=>{});await settle();
+  const panel=document.createElement('section'),root=document.createElement('div');panel.append(root);main.replaceChildren(panel);
+  m.publishedSession({panel,body:root,close(){},tryClose(){},setHead(){},clean(){}},duty,'pub-1',hooks,person=>{
+    const list=document.createElement('div');for(const p of duty.participants){const b=person?.(p);if(b)list.append(b);}return list;});
+  await settle();return root;};
+const names=root=>root.querySelectorAll('button').map(b=>b.getAttribute('aria-label')||b.textContent);
+const items=async(root,who)=>{root.querySelectorAll('button').find(b=>b.getAttribute('aria-label')===`Change Staff ${who} on this session`).click();await settle();
+  const found=document.body.querySelectorAll('[role="menuitem"]').map(n=>n.textContent);dom.closeMenu?.();document.body.querySelectorAll('[role="menu"]').forEach(n=>n.remove());return found;};
+let root=await open();
+assert.ok(!names(root).some(n=>/Choose who supervises/.test(n)),'nothing is open: '+names(root));
+assert.ok((await items(root,'T')).some(n=>n.includes('Change supervisor…')));
+assert.ok(!(await items(root,'B')).some(n=>n.includes('Change supervisor…')),'only a trainee has a supervisor');
+changes=[{id:'c1',kind:'absence',status:'draft',shift_id:'sh-1',assignment_id:'as-A',
+  must_fix:[{code:'SUPERVISION_PAIRING',severity:'error',shift_id:'sh-1',person_id:'T',message:'A supervisor is needed'}]}];
+root=await open();
+const choose=root.querySelectorAll('button').find(b=>b.textContent.includes('Choose who supervises Staff T…'));
+assert.ok(choose,names(root).join(' | '));
+choose.click();await until(()=>sent.length);
+assert.deepEqual([sent[0].kind,sent[0].person_id,sent[0].shift_id],['supervise','T','sh-1']);
+""")
+
+
+def test_the_names_stay_on_offer_until_the_absence_is_made(client_modules):
+    """Two trainees, one place each: a choice fills in the other one, and both lists keep every name (#5095)."""
+    from tests.test_client_read_recovery import run as run_with_dom
+    run_with_dom(client_modules, SOMEBODY_STAYS + r"""
+const both=['B','C'].map(id=>({person_id:id,display_name:'Staff '+id})),sent=[];
+const trainee=id=>seat(id,{participation:'trainee',supervisor_person_id:'A'});
+const two={...duty,participants:[seat('A'),seat('B'),seat('C'),trainee('T'),trainee('U')]};
+const handover={supervision:['T','U'].map(id=>({person_id:id,display_name:'Staff '+id,choices:both,supervisor_person_id:null})),pairs:[['B','C'],['C','B']]};
+const reply=body=>new Response(JSON.stringify(body),{status:200,headers:{'content-type':'application/json'}});
+globalThis.fetch=async(url,init)=>{
+  if(String(url).includes('/api/commands')){const asked=JSON.parse(init.body);
+    if(asked.kind==='publication.changes.prepare')return reply({workspace:{id:'hidden',revision:2},changes:[],shifts:[two]});
+    sent.push(asked.payload);return reply({change:{id:'c1',status:'draft',...asked.payload,sessions:[]},changes:[],workspace:{id:'hidden',revision:3},validation:{},issues:{}});}
+  if(String(url).includes('fill-options'))return reply({handover,candidates:[],slot:{}});
+  return reply({workspace:null,changes:[],urgent_route:{active:false,approver_count:0}});};
+const panel=document.createElement('section'),root=document.createElement('div');panel.append(root);main.replaceChildren(panel);
+m.publishedSession({panel,body:root,close(){},tryClose(){},setHead(){},clean(){}},two,'pub-1',hooks,person=>{
+  const list=document.createElement('div');for(const p of two.participants){const b=person?.(p);if(b)list.append(b);}return list;});
+await settle();
+root.querySelectorAll('button').find(b=>b.getAttribute('aria-label')==='Change Staff A on this session').click();await settle();
+document.body.querySelectorAll('[role="menuitem"]').find(n=>n.textContent.includes('Mark absent · Sick')).click();
+await until(()=>root.querySelectorAll('select').length===2);
+const offered=()=>root.querySelectorAll('select').map(s=>s.querySelectorAll('option').map(o=>o.value).filter(Boolean));
+const chosen=()=>root.querySelectorAll('select').map(s=>s.value);
+const choose=(at,id)=>{const s=root.querySelectorAll('select')[at];s.value=id;s.dispatchEvent(new Event('change',{bubbles:true}));};
+assert.deepEqual(offered(),[['B','C'],['B','C']]);
+choose(0,'B');assert.deepEqual([offered(),chosen()],[[['B','C'],['B','C']],['B','C']]);
+choose(1,'B');assert.deepEqual([offered(),chosen()],[[['B','C'],['B','C']],['C','B']]);
+assert.ok(root.querySelectorAll('.wk-pick').length===2&&root.querySelectorAll('.wk-pick').every(n=>n.dataset.lookup===''),'choosing is no edit');
+assert.equal(sent.length,0);
+root.querySelectorAll('button').find(b=>b.textContent==='Mark absent').click();await until(()=>sent.length);
+assert.deepEqual(sent[0].handover,{team_lead_person_id:null,supervisors:[{trainee_person_id:'T',supervisor_person_id:'C'},{trainee_person_id:'U',supervisor_person_id:'B'}]});
+""")
+
+
+def test_an_ended_change_of_the_supervisor_says_what_it_was_for(client_modules):
+    from tests.test_client_read_recovery import run as run_with_dom
+    run_with_dom(client_modules, SOMEBODY_STAYS + r"""
+const box=m.endedChanges([{id:'c1',kind:'supervise',status:'withdrawn',shift_id:'sh-1',person_id:'T',supervisor_person_id:'B',
+  sessions:[{id:'sh-1',start:duty.start,end:duty.end,before_person_ids:['A','B','T'],after_person_ids:['A','B','T']}],
+  ended:{code:'supervisor_left',message:'Who was to supervise the trainee is no longer on this session',sessions:[]}}],hooks,()=>{});
+assert.match(box.textContent,/Yours *Staff T · supervised by Staff B/);
+assert.equal(box.querySelector('button').getAttribute('aria-label'),'Take this ended change off the list: Staff T · supervised by Staff B');
+""")
+
+
+def test_the_list_says_when_only_a_supervisor_is_missing(client_modules):
+    from tests.test_client_read_recovery import run as run_with_dom
+    run_with_dom(client_modules, SOMEBODY_STAYS + r"""
+Object.defineProperty(navigator,'onLine',{value:true,configurable:true});
+let changes=[];const opened=[];
+globalThis.fetch=async()=>new Response(JSON.stringify({workspace:{id:'hidden',revision:2},changes,urgent_route:{active:false,approver_count:0}}),{status:200,headers:{'content-type':'application/json'}});
+const problem=code=>({code,severity:'error',shift_id:'sh-1',person_id:'T',message:'Something is missing'});
+const absence=(...codes)=>({id:'c1',kind:'absence',status:'draft',shift_id:'sh-1',assignment_id:'as-A',must_fix:codes.map(problem)});
+const list=async(...now)=>{changes=now;m.forgetChanges('pub-1');m.openChanges('pub-1',{...hooks,open:s=>opened.push(s.id)});await settle();
+  return document.querySelector('.pc-panel');};
+const button=(root,word)=>root.querySelectorAll('button').find(b=>b.textContent.includes(word));
+let shown=await list(absence('SUPERVISION_PAIRING'));
+assert.match(shown.textContent,/Choose a supervisor to send/);
+assert.ok(!button(shown,'Find someone'));
+button(shown,'Choose supervisor').click();assert.deepEqual(opened,['sh-1']);
+shown=await list(absence('SUPERVISION_PAIRING','COVERAGE_GAP'));
+assert.match(shown.textContent,/Fill the open place to send/);assert.ok(button(shown,'Find someone'));
+shown=await list({id:'c2',kind:'supervise',status:'draft',shift_id:'sh-1',person_id:'T',supervisor_person_id:'B'});
+assert.match(shown.textContent,/Supervisor.*Staff T · supervised by Staff B/);
+""")
+
+
+def test_the_approver_of_an_outdated_swap_reads_that_it_is_being_prepared_again(client_modules):
+    """The same words beside the review and as the server's answer: never the advice to decline what comes back by itself."""
+    from apps.api.services.swaps import BEING_PREPARED
+    from tests.test_client_read_recovery import run as run_with_dom
+    run_with_dom(client_modules, r"""
+const m=await mod('governance.js');
+assert.equal(m.SWAP_BEING_PREPARED,%s);
+""" % __import__('json').dumps(BEING_PREPARED))
+
+
+def test_an_ended_swap_shows_the_reason_it_was_recorded_with(client_modules):
+    """Also one that ended because its first duty began: why nobody could approve it, if there is a reason."""
+    from apps.api.services.swaps import NOT_READY, PERSON_UNAVAILABLE
+    from tests.test_client_read_recovery import run as run_with_dom
+    run_with_dom(client_modules, r"""
+const m=await mod('governance.js');
+const next=(effective_status,action,reason)=>m.swapNext({kind:'exchange',confirmed_at:'2026-10-01T08:00:00Z',effective_status},undefined,
+  [{action:'swap.offered',actor:'Staff A'},{action,reason}]);
+assert.equal(next('expired','swap.expired',%s),%s);
+assert.equal(next('withdrawn','swap.ended',%s),%s);
+assert.match(m.swapNext({kind:'exchange',confirmed_at:'2026-10-01T08:00:00Z',effective_status:'expired'}),/Not approved before the first duty began/);
+""" % tuple(__import__('json').dumps(words) for words in (NOT_READY, NOT_READY, PERSON_UNAVAILABLE, PERSON_UNAVAILABLE)))
+
+
 def test_a_change_that_ended_shows_why_and_yours_beside_now(client_modules):
     """Another change was published first: the reason, what was prepared and who is on the session now."""
     from tests.test_client_set_password import SET_PASSWORD_DOM

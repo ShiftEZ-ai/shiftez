@@ -18,7 +18,7 @@ export {closureProposalPanel} from './closure_proposal.js';
 export {checkIssues,checkSection,checkAge} from './check_issues.js';
 export {draftConfigPanel} from './draft_config_panel.js';
 export {newPrivateDraft,shareDraft,designateDraft,rotaCoordinators,mergePanel} from './drafts.js';
-export {lifecycleItem,lifecycleItems,lifecycleOf,archivedLine,archivedRotas,restoreRota} from './rota_lifecycle.js';
+export {lifecycleItem,lifecycleItems,lifecycleOf,archivedLine,archivedRotas,archivedHolds,archivedTaken,restoreRefused,saidWithRestore,askWorked,restoreRota} from './rota_lifecycle.js';
 export {exportDialog} from './schedule_export.js';
 export {layoutOfView} from './export_layout.js';
 export {samePrint} from './print_presets.js';

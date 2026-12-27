@@ -37,7 +37,7 @@ def test_the_coordinator_names_who_leads_and_who_supervises_and_the_approver_rea
         return [row for row in rows if row['status'] != 'withdrawn']
     context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
 
-    def replace():
+    def choose():
         show(page, f'schedule/week/{day.isoformat()}')
         page.locator(f'#schedule-view .pchip[data-shift="{duty["id"]}"][data-person="{leaves}"]:visible').first.click()
         panel = page.locator('.dock-panel')
@@ -50,6 +50,10 @@ def test_the_coordinator_names_who_leads_and_who_supervises_and_the_approver_rea
         card.get_by_label('Team lead', exact=True).select_option(anna)
         expect(press).to_have_count(0)
         card.get_by_label('Who supervises Fictional Trainee', exact=True).select_option(ben)
+        return panel, press
+
+    def assign():
+        panel, press = choose()
         press.click()
         expect(panel.get_by_text('Passes every check')).to_be_visible()
         expect(panel.locator('.change-summary')).to_contain_text('Team lead: Fictional Anna')
@@ -57,7 +61,13 @@ def test_the_coordinator_names_who_leads_and_who_supervises_and_the_approver_rea
         expect(panel.locator('.pc-told')).to_have_text(
             f'Fictional Newcomer, {name}, Fictional Anna, Fictional Trainee and Fictional Ben are told once it is approved.')
     try:
-        replace()
+        # Chosen, and the panel closed: only Assign makes the change, so nothing is unsaved.
+        panel, _ = choose()
+        page.keyboard.press('Escape')
+        expect(panel).to_have_count(0)
+        expect(page.locator('.unsaved-bar')).to_have_count(0)
+        assert not pending()
+        assign()
         # The change is in the list: going there asks nothing about unsaved work.
         page.locator('.pc-chip').click()
         rows = page.locator('.dock-panel.pc-panel .pc-changes li')
@@ -66,7 +76,7 @@ def test_the_coordinator_names_who_leads_and_who_supervises_and_the_approver_rea
         rows.first.get_by_role('button', name=re.compile('^Undo this change')).click()
         expect(rows).to_have_count(0)
         assert not pending()
-        replace()
+        assign()
         page.locator('.dock-panel').get_by_role('button', name='Send for approval').click()
         expect(page.get_by_text(re.compile('^Sent for approval'))).to_be_visible()
         [change] = pending()

@@ -1609,6 +1609,10 @@ and a desktop window narrowed below it gets the same rule at once.
   Hidden hours and weekdays count only what is then on no part of the file and shown by nothing on it: "2 sessions outside 07:00–19:00", or in a
   List and the CSV, which have no day headings, "3 sessions on Sat, Sun". Closed sessions a chosen layout leaves out are counted
   the same way: "2 closed sessions left out".
+  From People (or a Grid of people's own groups) the chosen sheets and the web page name whom the page shows: whoever a search or a
+  hidden group leaves out is only counted on a session they share, "+1 other", and never pointed at as a supervisor; a session none of the shown is on is
+  left out (`whomShown`). Places filled stay the session's, so the line ends "places count everybody".
+  Excel and the server's CSV have whole sessions: *Shown here* adds "with everybody on it" while somebody on them is not shown.
   Excel and the server's CSV of what is shown name hidden weekdays, "Without Sat, Sun": the page has not read those days, so it cannot count them.
 - **Every page stands alone.** A later page, and each part of a web page, has one slim line at its top: title and period on the
   left as far as they are on, what is left out, the draft mark at the right as large as on the first page; with nothing to say there is none. It

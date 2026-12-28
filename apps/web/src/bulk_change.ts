@@ -1,6 +1,7 @@
 import {disabledWhy,missingProblem,aOrAn,holdAfterPress,holdOnRefusal,unavailableNote,el,icon,button,notify,armed,note,select,field,area,multiPick,badge,statusBadge,menu,opens,phoneQuery,plural,routineReason,departmentDateTime,EMPTY_DASH,type Choice,type Child,type Tone} from './dom.js';
 import {coverLines,type Impacts} from './configuration_impact.js';
 import {working} from './loading.js';
+import {repeatedNote,sayRepeated,type RepeatedTime} from './repeated_times.js';
 import {maybeSavedKind,savedAfterAll,SAVED_AFTER_ALL,STILL_UNCONFIRMED,bulkSessionOutcomes,unavailableSessionGroup,UnavailableChange,sessionRefusal,readOutcome,request,command,instant,applyUndone,sessionChanged,sessionKey,ApiError,onSessionReset} from './api.js';
 import {dockPanel,setPanelWidth} from './side_panel.js';
 import {dateInput,dateTimeInput,dateValue,lastDayIncluded,showDay,lastIncludedDate} from './date_picker.js';
@@ -30,8 +31,8 @@ type Issue={code:string;message:string;fixable_here:boolean;group_key:string;han
 // refused / waiting / unchanged / staged (kept to resolve, shown as Skipped).
 type Outcome='ready'|'unchanged'|'problem'|'waiting'|'fixed'|'skipped'|'changed'|'refused'|'staged';
 type Row={index:number;target_id?:string|null;item_kind?:string|null;result:Outcome;before?:Record<string,unknown>;after?:Record<string,unknown>;issues?:Issue[];record?:Record<string,any>};
-type Preview=Impacts & {source_fingerprint:string;counts:Record<string,number>;items?:Row[];undoable?:boolean;cover_partial?:boolean};
-type Reply={batch_id:string;count:number;items:Row[];counts:Record<string,number>;undo?:{kind:string;payload:Record<string,unknown>};staged?:{id:string;expires_at:string}|null;staged_count:number;message?:string};
+type Preview=Impacts & {source_fingerprint:string;counts:Record<string,number>;items?:Row[];undoable?:boolean;cover_partial?:boolean;repeated_times?:RepeatedTime[]};
+type Reply={batch_id:string;count:number;items:Row[];counts:Record<string,number>;undo?:{kind:string;payload:Record<string,unknown>};staged?:{id:string;expires_at:string}|null;staged_count:number;message?:string;repeated_times?:RepeatedTime[]};
 
 export const previewBulk=(body:BulkBody)=>request<Preview>('/api/commands/preview',{method:'POST',question:true,body:JSON.stringify({kind:'bulk.apply',payload:body})})
   .then(result=>bulkSessionOutcomes(result,body,true),error=>{throw sessionRefusal(error,'bulk.apply',body,true);});
@@ -262,7 +263,7 @@ function freezeRules(run:BulkRun,body:BulkBody){
 async function applyNow(run:BulkRun,body:BulkBody,p:Preview){
   const hold=freezeRules(run,body);
   try{const reply=await applyBulk(body,p.source_fingerprint);hold.settled();
-    markChanged(run,reply);notify(said(run,reply));await run.onDone?.(reply);return reply;}
+    markChanged(run,reply);sayRepeated(said(run,reply),reply.repeated_times);await run.onDone?.(reply);return reply;}
   finally{hold.thaw();}
 }
 const changedIds=(reply:Reply)=>reply.items.filter(r=>r.result==='changed'||r.result==='ready'||r.result==='fixed').map(r=>String(r.target_id||r.record?.id||'')).filter(Boolean);
@@ -451,6 +452,7 @@ function openFlow(run:BulkRun,s:State){
           :s.preview?.published_impact?coverLines(s.preview):[]),
         ...(!c.problem&&total?[el('p',{class:'bulk-clear'},icon('check'),'All clear — nothing to resolve')]:[]),
         ...(s.preview?.undoable===false?[note('undo_partial' in s.preview&&s.preview.undo_partial?'Undo will not restore removed records or erased personal details. Other changes can be undone.':'This change cannot be undone once applied.','warning')]:[]),
+        ...repeatedNote(s.preview?.repeated_times,false),
         ...(s.stale?[el('div',{class:'bulk-stale'},note('Things changed since the preview.','warning'),button('Preview again',()=>again(),'secondary small'))]:[]),
         ...(s.error?[note(s.error,'error',s.cause)]:[]),
         ...(run.back?[el('p',{class:'muted bulk-keep'},`Editing the ${run.back.label.replace(/^Back to /i,'')} re-checks this preview.`)]:[]),
@@ -475,7 +477,9 @@ function openFlow(run:BulkRun,s:State){
         if(e instanceof ApiError&&(e.code==='STALE_PREVIEW'||e.code.startsWith('STALE_')))s.stale=true;else{s.error=(e as Error).message;s.cause=e;}
         if(d.body.isConnected)draw();else notify((e as Error).message,'error',undefined,e);return;}
       s.busy=false;s.reply=reply;markChanged(run,reply);committed();
-      hold.settled();notify(said(run,reply));try{await run.onDone?.(reply);}finally{hold.thaw();}
+      hold.settled();
+      sayRepeated(said(run,reply),d.body.isConnected?[]:reply.repeated_times);  // an open panel says it on Results
+      try{await run.onDone?.(reply);}finally{hold.thaw();}
       // A reviewed change always ends on Results (with its Undo), however clean: the panel never closes by itself.
       // The dock reuses its aside for another bulk-change review (d.panel stays connected): only our own body says we are still shown.
       if(!d.body.isConnected)return;
@@ -518,6 +522,7 @@ function openFlow(run:BulkRun,s:State){
         const r=await command('bulk.apply',reply.undo!.payload);await applyUndone([{kind:'bulk.apply',result:r}]);notify('Undone. The previous values are back.');if(d.body.isConnected)d.close();},'secondary')):null;
       return [el('h3',{tabindex:-1},run.governed?'Proposed · waiting for approval':'Results'),
         tileRow,
+        ...repeatedNote(reply.repeated_times),
         ...(resolve?[el('div',{class:'bulk-staged-note'},icon('alert'),el('span',{},`${plural(reply.staged_count,'row')} kept to resolve.`),resolve)]:[]),
         table.root,
         el('div',{class:'bulk-foot'},undo,el('a',{href:'#system/audit',class:'link-button'},'Audit entry'),el('span',{class:'grow'}),button('Close',()=>d.close(),'primary'))];

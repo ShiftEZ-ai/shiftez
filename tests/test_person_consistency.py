@@ -8,7 +8,7 @@ from apps.api.serialization import record
 from apps.api.services.audiences import profiles
 from packages.contracts.schemas import CategoryInput
 from packages.domain.people import current_people
-from packages.domain.quotas import departmental_days
+from packages.domain.quotas import departmental_dates
 from packages.domain.validation import person_in_scope
 
 
@@ -69,7 +69,7 @@ def test_expired_rotation_authority_stops_flat_and_condition_rules(expired):
 @pytest.mark.parametrize('scope', [{'programme_id': 'prog'}, {'rotation_type_id': 'type'},
     {'conditions': {'match': 'all', 'conditions': [{'field': 'cohort_ids', 'op': 'any', 'values': ['cohort']}]}}])
 def test_quota_departmental_days_stop_at_parent_programme_end(scope):
-    assert departmental_days(facts(), 'p', scope, '2026-09-29', '2026-10-06') == 4
+    assert len(departmental_dates(facts(), 'p', scope, '2026-09-29', '2026-10-06')) == 4
 
 
 def test_rank_codes_are_unique_on_create_update_and_bulk_with_422(h):

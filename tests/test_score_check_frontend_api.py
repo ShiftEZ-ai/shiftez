@@ -193,6 +193,27 @@ def test_frontend_import_writes_and_reads_require_coordinator(h):
         change(h, value, 'discard', role=role, status=403)
 
 
+def test_score_imports_answer_the_same_way_for_roles_that_may_not_open_them(h):
+    value = upload(h)
+    different = []
+    for role in s.ROLE_NAMES:
+        if role in {'coordinator', 'admin'}:
+            continue
+        if role not in h.seed['identities']:
+            identity(h, role, [role])
+        for suffix in ('', '/check', '/matches'):
+            answers = []
+            for import_id in (value['id'], str(uuid.uuid4())):
+                response = h.client(role).get('/api/score-imports/' + import_id + suffix)
+                answers.append((response.status_code, response.json()['error']))
+            if answers[0] != answers[1] or answers[0][0] != 403 or answers[0][1]['code'] != 'FORBIDDEN':
+                different.append((role, suffix, answers))
+    assert different == []
+    for suffix in ('', '/check', '/matches'):
+        h.get('coordinator', '/api/score-imports/' + value['id'] + suffix)
+        h.get('coordinator', '/api/score-imports/' + str(uuid.uuid4()) + suffix, status=404)
+
+
 def test_frontend_add_files_is_revision_checked_and_upload_replays_one_receipt(h):
     key = str(uuid.uuid4())
     value = upload(h, key=key)

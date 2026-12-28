@@ -25,7 +25,9 @@ def cell(row, label):
 @pytest.mark.parametrize('width,scheme', [(1440, 'light'), (390, 'dark')])
 def test_lines_are_edited_in_a_draft_and_proposed_together(browser, live_server, h, width, scheme):
     flag(h)
-    weekly(h)
+    weekly(h, extra_lines=[line({'min': {'value': 1, 'level': 'mandatory'}, 'max': {'value': 3, 'level': 'mandatory'}},
+                                who={'conditions': [{'field': 'person_ids', 'values': [h.seed['people'][1]]}]},
+                                note='Weekly quota')])
     second_department(h)
     outside = f"{ROLE_LABELS['staff']} 04(test)"
     h.command('separate-admin', 'catalogue.create', {'catalogue': 'people',
@@ -41,6 +43,7 @@ def test_lines_are_edited_in_a_draft_and_proposed_together(browser, live_server,
         navigate(page, 'rules/duties_per_week')
         main, footer = page.locator('#main'), page.locator('.app-footer')
         everyone = main.locator('tr').filter(has_text='Department default')
+        quota_row = main.locator('tr').filter(has_text='Weekly quota')
         # A number: the anchored editor, Enter saves into the draft (nothing is sent).
         cell(everyone, 'Max').click()
         editor = page.get_by_role('dialog', name='Edit Max')
@@ -55,11 +58,31 @@ def test_lines_are_edited_in_a_draft_and_proposed_together(browser, live_server,
         page.get_by_role('dialog', name='Edit Max').get_by_role('radio', name='Advisory').click()  # segmented(): a radio group
         page.get_by_role('dialog', name='Edit Max').get_by_role('button', name='Save').click()
         expect(cell(everyone, 'Max')).to_have_text('4 Advisory · medium')
-        # Tab keeps the edit and opens the next cell (Shift+Tab the one before). Each edit's check answer redraws the table
-        # under the open editor (issue 2513): the editor moves to the new cell, named open, and one Escape still closes it.
+        # #4535: adding a Target on a saved weekly limit keeps the typed number, flags the refusal at that line with
+        # what to do instead and blocks Propose; clearing the Target lets Propose work again.
+        cell(everyone, 'Target').click()
+        page.get_by_role('dialog', name='Edit Target').get_by_label('Target', exact=True).fill('2')
+        page.get_by_role('dialog', name='Edit Target').get_by_role('button', name='Save').click()
+        expect(cell(everyone, 'Target')).to_have_text('2 Advisory · medium')
+        refused = everyone.locator('[data-rule-mark="refused"]')
+        expect(refused).to_be_visible()
+        refused.click()
+        refused_dialog = page.get_by_role('dialog', name='This line is refused')
+        expect(refused_dialog).to_contain_text('counts work elsewhere')
+        expect(refused_dialog).to_contain_text('Keep the limit as it is and put a target on a separate line')
+        page.keyboard.press('Escape')
+        expect(page.locator('.topbar').get_by_role('button', name=re.compile(r'^Propose \d+ changes?$'))).to_be_disabled()
+        cell(everyone, 'Target').click()
+        page.get_by_role('dialog', name='Edit Target').get_by_label('Target', exact=True).fill('')
+        page.get_by_role('dialog', name='Edit Target').get_by_role('button', name='Save').click()
+        expect(everyone.locator('[data-rule-mark="refused"]')).to_have_count(0)
+        expect(page.locator('.topbar').get_by_role('button', name=re.compile(r'^Propose \d+ changes?$'))).to_be_enabled()
+        # Tab keeps the edit and opens the next cell (Shift+Tab the one before) on a line that is already a quota.
+        # Each edit's check answer redraws the table under the open editor (issue 2513): the editor moves to the new
+        # cell, named open, and one Escape still closes it.
         check = '**/rules/catalogue/duties_per_week/check'
-        line_id = everyone.get_attribute('data-row')
-        cell(everyone, 'Max').click()
+        line_id = quota_row.get_attribute('data-row')
+        cell(quota_row, 'Max').click()
         with holding(page) as held:
             def wait_for_check(number, value):
                 wait_until(page, lambda: any(
@@ -69,25 +92,25 @@ def test_lines_are_edited_in_a_draft_and_proposed_together(browser, live_server,
 
             held.hold(check)
             maximum = page.get_by_role('dialog', name='Edit Max').get_by_label('Max', exact=True)
-            maximum.fill('6')
+            maximum.fill('4')
             maximum.press('Tab')
             expect(page.get_by_role('dialog', name='Edit Target')).to_be_visible()
-            wait_for_check('max', 6)
-            drawn = cell(everyone, 'Target').element_handle()
+            wait_for_check('max', 4)
+            drawn = cell(quota_row, 'Target').element_handle()
             held.release(check)
             page.wait_for_function('td => !td.isConnected', arg=drawn)  # the Tab edit's check landed and redrew the table
-            expect(cell(everyone, 'Target')).to_have_attribute('aria-expanded', 'true')
+            expect(cell(quota_row, 'Target')).to_have_attribute('aria-expanded', 'true')
             held.hold(check)
             target = page.get_by_role('dialog', name='Edit Target').get_by_label('Target', exact=True)
             target.fill('2')
             target.press('Shift+Tab')
             expect(page.get_by_role('dialog', name='Edit Max')).to_be_visible()
             wait_for_check('target', 2)
-            drawn = cell(everyone, 'Max').element_handle()
-            expect(cell(everyone, 'Max')).to_have_attribute('aria-expanded', 'true')
+            drawn = cell(quota_row, 'Max').element_handle()
+            expect(cell(quota_row, 'Max')).to_have_attribute('aria-expanded', 'true')
             held.release(check)
             page.wait_for_function('td => !td.isConnected', arg=drawn)
-        expect(cell(everyone, 'Max')).to_have_attribute('aria-expanded', 'true')
+        expect(cell(quota_row, 'Max')).to_have_attribute('aria-expanded', 'true')
         expect(page.get_by_role('dialog', name='Edit Max')).to_be_visible()
         page.keyboard.press('Escape')
         expect(page.get_by_role('dialog', name='Edit Max')).to_have_count(0)
@@ -117,14 +140,14 @@ def test_lines_are_edited_in_a_draft_and_proposed_together(browser, live_server,
         page.get_by_role('option', name=re.compile('^Continuity clinic')).first.click()
         expect(panel.get_by_role('heading', level=2)).to_contain_text('Continuity clinic')
         panel.get_by_role('button', name='Close panel', exact=True).click()
-        expect(main.locator('tr[data-row]')).to_have_count(3)  # three lines: nothing was added
+        expect(main.locator('tr[data-row]')).to_have_count(4)  # four lines: nothing was added
         # Select the lines (Shift ticks the range) and switch their strength together. Staff 01(test)'s line goes Advisory
         # too: a more specific line outranks a broader one only at the same strength, else both apply (maintenance, 21e096a0d),
         # so the line for everyone gives way to it again.
         boxes = main.locator('tbody tr[data-row] input.bulk-check')
         boxes.nth(0).click()
-        boxes.nth(2).click(modifiers=['Shift'])
-        expect(main.locator('tbody tr[data-row] input.bulk-check:checked')).to_have_count(3)
+        boxes.nth(3).click(modifiers=['Shift'])
+        expect(main.locator('tbody tr[data-row] input.bulk-check:checked')).to_have_count(4)
         set_numbers(page, level='Advisory')
         expect(main.locator('tbody tr[data-row] input.bulk-check:checked')).to_have_count(0)
         shot(page, f'rule-page-{width}-{scheme}')
@@ -156,7 +179,7 @@ def test_lines_are_edited_in_a_draft_and_proposed_together(browser, live_server,
     assert not errors
     entry = next(e for e in h.get('approver', '/api/rules/catalogue')['entries'] if e['id'] == 'duties_per_week')
     lines = entry['proposed']['definition']['rule']['lines']
-    assert len(lines) == 3 and any(line['where'] for line in lines)
+    assert len(lines) == 4 and any(line['where'] for line in lines)
     assert entry['proposed']['diff']['added'] and entry['proposed']['diff']['changed']
 
 

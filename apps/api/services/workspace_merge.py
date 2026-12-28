@@ -251,7 +251,7 @@ def apply(db, actor, command):
                 p['start'], p['end'] = aware(p['start']), aware(p['end'])
                 planned = planned_assignments[c['shift_id'], c['person_id']]
                 rows.append({'id': planned['id'], 'created_at': command_time(db), 'revision': planned['revision'],
-                    'shift_id': c['shift_id'], **p, **assignment_source(actor, 'manual')})
+                    'shift_id': c['shift_id'], **p, **assignment_source(actor, planned['source'])})
     for batch in chunks(rows):
         db.execute(insert(m.Assignment), batch)
     for row in shifts.values():

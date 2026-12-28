@@ -126,8 +126,9 @@ def test_absence_report_settings_behaviour_and_tenant_isolation(tenants):
         resp = anon.get(path)
         assert resp.status_code == 401 and resp.json()["error"]["code"] == "AUTH_REQUIRED"
 
-    # Default value across every role in ROLE_NAMES.
-    for role in s.ROLE_NAMES:
+    # Default value across every department role; the Billing manager is refused.
+    h.get(s.BILLING_ROLE, path, status=403)
+    for role in s.DEPARTMENT_MEMBER_ROLES:
         body = h.get(role, path)
         assert body == {"document_required": False, "revision": 1}, role
 

@@ -3755,6 +3755,8 @@ details>summary{padding:var(--space-1-5) 0}
 .ag-none{margin:0;padding:var(--space-2) var(--space-3);font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
 .ag-gap{display:flex;align-items:baseline;justify-content:space-between;gap:var(--space-2);width:100%;padding:var(--space-2-5) var(--space-3);border:1px dashed var(--control-line);border-radius:var(--r-lg);background:transparent;color:var(--ink-2);font:inherit;font-size:calc((var(--text-xs) + var(--text-sm)) / 2);text-align:left;cursor:pointer}
 .ag-gap:hover{background:var(--hover)}
+.ag-gap.ag-earlier{align-items:center;justify-content:flex-start}.ag-earlier>:first-child{flex:1}
+.ag>[data-linked]{scroll-margin-top:calc(var(--sticky-top,var(--top-h)) + var(--planner-toolbar-height,0px) + var(--space-2))}
 /* Planner on phones: open places on the session, and adding a session to that day from its header */
 .ag-what{flex:1}
 .ag-open{flex:none;align-self:center;padding:var(--space-px) calc(var(--space-2) - var(--space-px));border:1px dashed var(--warn);border-radius:var(--radius-full);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);font-weight:600;color:var(--warn-text);background:var(--warn-soft)}
@@ -5679,9 +5681,13 @@ tr:is(.is-explained,.is-pointed)>td{background:var(--accent-soft)}
   [data-table=rule-line-db] .dt-table .dt-check+th:not(.dt-sized){z-index:2}
   [data-table=rule-line-db] .dt-table :is(td,th):first-child:not(.dt-check,.dt-sized,[colspan]){position:sticky;left:0;z-index:1}
   [data-table=rule-line-db] .dt-table th:first-child:not(.dt-check,.dt-sized){z-index:2}
-  /* Under 960px the table scrolls anyway: its words get room to stay whole instead of a row twelve lines tall. */
+  /* Under 960px the table scrolls anyway: its words get room to stay whole instead of a row twelve lines tall. Columns that
+     tell no line from another (Column.gives) make that room; a person's name takes two lines, whole in its title. */
   @container collection (max-width:960px){
-    [data-table=rule-line-db] .dt-table td:is([data-col=who],[data-col=where]):not(.dt-sized){min-width:104px}
+    [data-table=rule-line-db] .dt-table .dt-gives{display:none}
+    [data-table=rule-line-db] .dt-table td[data-col=who]:not(.dt-sized){min-width:204px}
+    [data-table=rule-line-db] .dt-table td[data-col=who] .pill-list>.pill-item>.rp.person{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2}
+    [data-table=rule-line-db] .dt-table td[data-col=where]:not(.dt-sized){min-width:104px}
     [data-table=rule-line-db] .dt-table td[data-col=note]:not(.dt-sized){min-width:200px}}}
 [data-table=rule-line-db] .dt-table .dt-column-label{white-space:normal;overflow-wrap:normal}
 [data-table=rule-line-db] .dt-table .dt-group-toggle{max-width:100%;min-width:0;text-align:left}

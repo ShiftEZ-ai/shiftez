@@ -909,6 +909,9 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     {key:'overlaps',label:'Overlaps',hidden:true,cell:()=>'',facet:r=>(found?issuesOf(r.line.id).some(x=>x.kind==='both'):(e.line_overlaps?.[r.line.id]||[]).some(o=>o.winner==null&&o.people>0&&!isPureSafetyBoth(r.line.id,o.line_id)))?'Overlaps':'No overlap'},
     ...(editable?[{key:'check',label:'Check',class:'rc-col-narrow',cell:(r:LineRow)=>marks.stamp(checkCell(r.line))}]:[]),
   ];
+  // Beside an open line the table is narrow: a number no line has, and a place, day or date all of them share, leave their
+  // room to the names; the open line's panel says both.
+  for(const c of columns)if(c.key.startsWith('n_'))c.gives='—';else if(['where','mode','measure','days','valid'].includes(c.key))c.gives='same';
   /** R6c: a line that gives way, or wins, shows ⚠; its popover says who is covered twice, which line wins and the fixes. */
   function checkCell(line:RuleLine):Child{
     const own=issuesOf(line.id);

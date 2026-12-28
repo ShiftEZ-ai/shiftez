@@ -245,10 +245,15 @@ def test_a_stored_line_with_part_of_its_dates_is_left_as_it_was(h, today, case):
 
 
 def test_a_weekly_limit_changed_to_one_block_begins_today(h, today):
-    """It had no dates because it needed none; as a block it is newly written."""
+    """Changing a saved weekly limit in place to a block drops external work (#4535), so it is refused; a new block line begins today."""
     rule = in_force(h)
     [weekly] = rule['definition']['rule']['lines']
     today('2027-03-01')
     block = {**limit(5), 'id': weekly['id']}
-    saved = propose(h, 'workload_limit', [block], 200, rule['revision'], policy_id=rule['id'], catalogue_version=2)['record']
-    assert tuple(checked(h, [block])['dated'][weekly['id']]) == dates(saved, weekly['id']) == ('2027-03-01', '2028-02-29')
+    error = propose(h, 'workload_limit', [block], 422, rule['revision'], policy_id=rule['id'], catalogue_version=2)['error']
+    assert error['code'] == 'SOLVER_RULE_INCOMPATIBLE'
+    assert any(d['code'] == 'COUNTING_MODE_CHANGE' for d in error['details'])
+    assert any(issue['code'] == 'COUNTING_MODE_CHANGE' for issue in checked(h, [block])['issues'])
+    fresh = limit(5, who=person(h))
+    saved = propose(h, 'workload_limit', [weekly, fresh], 200, rule['revision'], policy_id=rule['id'], catalogue_version=2)['record']
+    assert tuple(checked(h, [weekly, fresh])['dated'][fresh['id']]) == dates(saved, fresh['id']) == ('2027-03-01', '2028-02-29')

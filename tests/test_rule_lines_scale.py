@@ -2,6 +2,7 @@
 compare lines only within their buckets (same measure, where, days and hours; tiers; people) with a sweep by date, so
 1,000 lines in one where stay fast â€” and say exactly what the pairwise reading below says (random line sets)."""
 import random
+import sys
 import time
 
 import pytest
@@ -18,9 +19,9 @@ def L(i):
     return f'00000000-0000-4000-8000-{i:012d}'
 
 
-def made(entry, lines):
+def made(entry, lines, settings=None):
     return {'id': 'rule', 'name': entry, 'kind': 'catalogue', 'status': 'active', 'active': True, 'department_id': 'd', 'revision': 1,
-            'starts_on': '2026-01-01', 'ends_on': None, 'definition': {'rule': {'kind': 'catalogue', 'id': entry, 'settings': {}, 'lines': lines}}}
+            'starts_on': '2026-01-01', 'ends_on': None, 'definition': {'rule': {'kind': 'catalogue', 'id': entry, 'settings': settings or {}, 'lines': lines}}}
 
 
 # The pairwise reading (before buckets): every line against every other. ------------------------------------------------
@@ -60,9 +61,17 @@ def pairwise_outranking_by_number(policy):
         if lines[n]['numbers'][k].get('level', 'mandatory') is None or lines[w]['numbers'][k].get('level', 'mandatory') is None:
             return not (broad == {True} and narrow == {False})
         return broad == narrow
+    def limit_stays(n, w, k):
+        # In a weekly rule a maximum alone is a limit, which counts work elsewhere; beside a minimum it is a quota, which does
+        # not. A limit that can be a must stays beside a quota that allows no more.
+        broad, narrow = lines[n]['numbers'], lines[w]['numbers']
+        return (rule['id'] == 'duties_per_week' and k == 'max' and 'min' not in broad and 'min' in narrow
+                and has_value(lines[n], k) and has_value(lines[w], k) and narrow[k]['value'] <= broad[k]['value']
+                and broad[k].get('level', 'mandatory') in ('mandatory', None))
     for (k, _), group in _by_number(rule).items():
         for n in group:
-            if wins := [w for w in group if tiers[w] > tiers[n] and _overlap(dates[n], dates[w]) and takes_over(n, w, k, group)]:
+            if wins := [w for w in group if tiers[w] > tiers[n] and _overlap(dates[n], dates[w]) and takes_over(n, w, k, group)
+                        and not limit_stays(n, w, k)]:
                 out[(n, k)] = wins
     return dict(sorted(out.items()))
 
@@ -174,6 +183,52 @@ def test_pairwise_specificity_never_crosses_date_where_safety_or_tier(difference
     policy = made('rest_between_duties' if difference == 'safety' else 'duties_per_week', lines)
     assert pairwise_outranking_by_number(policy) == {}
     assert R.outranking_by_number(policy) == {}
+
+
+def weekly_rule(shape, size):
+    """Weekly limits that count work elsewhere beside personal quotas that do not: `size` people under one limit, or `size`
+    clinics that each have a limit and one person's quota. Every third quota is higher and replaces the limit."""
+    def limit(i, where=None):
+        return {'id': L(i), 'numbers': {'max': {'value': 5, 'level': 'mandatory'}}, **({'where': where} if where else {})}
+
+    def quota(i, person, where=None):
+        return {'id': L(i), 'who': {'conditions': [{'field': 'person_ids', 'values': [PEOPLE[person]]}]}, **({'where': where} if where else {}),
+                'numbers': {'min': {'value': 1, 'level': 'mandatory'}, 'max': {'value': 7 if person % 3 == 0 else 4, 'level': 'mandatory'}}}
+    if shape == 'people':
+        lines = [limit(0), *(quota(1 + i, i) for i in range(size))]
+    else:
+        clinics = [{'conditions': [{'field': 'service_ids', 'values': [f'00000000-0000-4000-6000-{i:012d}']}]} for i in range(size)]
+        lines = [line for i, clinic in enumerate(clinics) for line in (limit(2 * i, clinic), quota(2 * i + 1, i, clinic))]
+    would = {line['id']: {line['who']['conditions'][0]['values'][0]} if 'who' in line else set(PEOPLE[:size]) for line in lines}
+    return made('duties_per_week', lines, {'max_duties': {}, 'block_quota': {'window_alignment': 'calendar_week'}}), would
+
+
+def calls_of(run):
+    """Python calls inside the rule readers, a count that is the same on any machine."""
+    count = [0]
+
+    def seen(frame, event, _):
+        count[0] += event == 'call' and frame.f_code.co_filename.endswith(('/rule_lines.py', '/rule_catalogue.py'))
+    before = sys.getprofile()
+    sys.setprofile(seen)
+    try:
+        run()
+    finally:
+        sys.setprofile(before)
+    return count[0]
+
+
+@pytest.mark.parametrize('shape', ['people', 'clinics'])
+def test_work_grows_with_the_lines_where_limits_stand_beside_quotas(shape):
+    readers = {'conflicts': lambda p, w: R.ambiguous_counts(p), 'outranking': lambda p, w: R.outranking_by_number(p),
+               'uncounted': lambda p, w: R.uncounted_elsewhere(p), 'attention': lambda p, w: R.attention([p], w, '2026-10-04')}
+    rules = {size: weekly_rule(shape, size) for size in (100, 200, 400)}
+    for policy, would in rules.values():
+        higher = len([n for n in range(len(would)) if policy['definition']['rule']['lines'][n]['numbers']['max']['value'] == 7])
+        assert len(R.uncounted_elsewhere(policy)) == higher > 0
+    for name, read in readers.items():
+        counts = {size: calls_of(lambda: read(*rules[size])) for size in rules}
+        assert counts[400] <= 4.2 * counts[100] and counts[200] <= 2.1 * counts[100], (name, counts)
 
 
 def department_rule(people=899):

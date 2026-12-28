@@ -2211,11 +2211,17 @@ def test_every_web_shard_uses_the_one_client_that_the_web_build_job_built():
     steps = jobs["web-build"]["steps"]
     # Nothing else runs here, because every shard waits for it. The build needs no Python package, so none is installed.
     assert [step.get("name") or step["uses"].partition("@")[0] for step in steps] == [
-        "actions/checkout", "actions/setup-python", "actions/setup-node", "Build the web client", "actions/upload-artifact"]
+        "actions/checkout", "actions/setup-python", "actions/setup-node", "actions/cache/restore",
+        "Build the web client", "actions/upload-artifact"]
     assert not [step for step in steps if {"if", "continue-on-error"} & step.keys()]
-    checkout, python, node, build, upload = steps
+    checkout, python, node, npm_cache, build, upload = steps
     assert checkout["with"] == {"persist-credentials": False} and "cache" not in python["with"]
-    assert node["with"]["cache"] == "npm"
+    assert "cache" not in node["with"]
+    assert npm_cache["with"] == {
+        "path": "~/.npm",
+        "key": "npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}",
+        "restore-keys": "npm-${{ runner.os }}-",
+    }
     # The stamp is written straight after the build it describes, and checked before the upload.
     assert build["run"].splitlines() == [
         "npm ci --ignore-scripts", "python scripts/build_web.py --skip-contracts",

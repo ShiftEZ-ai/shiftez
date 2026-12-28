@@ -177,7 +177,15 @@ jobs:
           commit_sha="$(git rev-parse HEAD)"
           [[ "${commit_sha}" =~ ^[0-9a-f]{40}$ ]] || { echo "Unexpected commit SHA: ${commit_sha}" >&2; exit 1; }
           expected_sha="${EXPECTED_CI_HEAD_SHA:-${GITHUB_SHA}}"
-          verified_branch="${VERIFIED_BRANCH:-${GITHUB_REF_NAME:-}}"
+          verified_branch="${VERIFIED_BRANCH:-}"
+          # workflow_call can inherit the called workflow's GITHUB_REF_NAME while
+          # GITHUB_REF still identifies the release branch that triggered the call.
+          if [[ -z "${verified_branch}" && "${GITHUB_REF:-}" == refs/heads/release/* ]]; then
+            verified_branch="${GITHUB_REF#refs/heads/}"
+          fi
+          if [[ -z "${verified_branch}" ]]; then
+            verified_branch="${GITHUB_REF_NAME:-}"
+          fi
           if [[ -z "${verified_branch}" && "${GITHUB_REF:-}" == refs/heads/* ]]; then
             verified_branch="${GITHUB_REF#refs/heads/}"
           fi

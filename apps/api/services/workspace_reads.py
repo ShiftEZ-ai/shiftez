@@ -239,7 +239,7 @@ def rule_map_etag(db, actor, workspace):
         .where(m.Workspace.id == workspace.id)
     ).one()
     saved, *inputs = row
-    return revision_etag("workspace-rule-map-v5", workspace.id, actor.identity_id, actor.person_id,
+    return revision_etag("workspace-rule-map-v6", workspace.id, actor.identity_id, actor.person_id,
                          sorted(actor.roles), saved or check_stamp(db, workspace), inputs,
                          fingerprint_environment(db, actor, workspace), display_contract(),
                          workspace.rule_adjustments or [], *draft_policy_hint(workspace).values(),
@@ -268,7 +268,7 @@ def rule_map_content_stamp(db, actor, workspace):
         .join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
         .where(m.Workspace.id == workspace.id)
     ).one()
-    return digest(['rule-map-content-v2', workspace.id, *(str(value) for value in row),
+    return digest(['rule-map-content-v3', workspace.id, *(str(value) for value in row),
                    workspace.rule_adjustments or [], workspace.target_overrides or [],
                    fingerprint_environment(db, actor, workspace),
                    *draft_policy_hint(workspace).values(), *context_draft_hint(db, workspace).values(),

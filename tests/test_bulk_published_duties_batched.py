@@ -220,9 +220,19 @@ def both(scenes, monkeypatch, *, checks=1, change=None):
     for index, (mine, theirs) in enumerate(zip(new.preview.get('rows', ()), old.preview.get('rows', ()))):
         assert mine == theirs, f'preview of duty {index}'
     assert new.preview == old.preview
-    for index, (mine, theirs) in enumerate(zip(new.applied.get('rows', ()), old.applied.get('rows', ()))):
-        assert mine == theirs, f'duty {index}'
-    assert new.applied == old.applied
+    # Sequential child replies carry each scoped delta. A one-rota batch carries the
+    # authoritative whole-rota delta at the top level, and may group peer shifts in
+    # child evidence. Compare shared per-duty output while retaining raw replies.
+    for index, (mine, theirs) in enumerate(zip(new.applied.get('rows', ()), old.applied.get('rows', ()) )):
+        assert {key: value for key, value in mine.items() if key != 'results'} == {
+            key: value for key, value in theirs.items() if key != 'results'}, f'duty {index}'
+    compared_new = {key: value for key, value in new.applied.items() if key not in {'delta', 'workspace', 'validation', 'health'}}
+    compared_old = {key: value for key, value in old.applied.items() if key not in {'delta', 'workspace', 'validation', 'health'}}
+    compared_new['rows'] = [{key: value for key, value in row.items() if key != 'results'}
+                            for row in compared_new.get('rows', ())]
+    compared_old['rows'] = [{key: value for key, value in row.items() if key != 'results'}
+                            for row in compared_old.get('rows', ())]
+    assert compared_new == compared_old
     for table in old.saved[0]:
         assert new.saved[0][table] == old.saved[0][table], table
     if checks is not None:
@@ -413,6 +423,9 @@ def test_an_overlap_the_batch_leaves_is_previewed_and_stored_for_the_same_duties
         shown.append(pairs(preview['warnings']))
     old, new = both(scenes, monkeypatch)
     assert old.raw[0] == new.raw[0] == 200
+    assert old.raw[1].get('delta') is None
+    assert new.raw[1].get('delta', {}).get('base_revision') == scenes[1].workspace['revision']
+    assert {'workspace', 'validation', 'health'} <= new.raw[1].keys()
     edited = sorted(item['payload']['shift_id'] for item in scenes[1].payload['items'])
     assert shown[0] == shown[1] == [(scenes[1].h.seed['people'][0], *edited)]
     for scene in scenes:
@@ -620,6 +633,28 @@ def test_only_edits_of_different_duties_by_an_editor_of_the_whole_rota_share_a_c
     monkeypatch.setattr('apps.api.services.workspace_access.require_edit', lambda *_: {'purpose': 'integrated'})
     assert bulk.session_edit_batch(SimpleNamespace(info={}), None, None) is None
 
+
+def test_action_form_duplicate_shift_id_falls_back_to_sequential_and_replaces_participants(h):
+    a, b, c = h.seed['people'][:3]
+    workspace, rows = issued(h, lambda w: [duty(h, w, 0, [a]), duty(h, w, 1, [a])], days=7)
+    first = edit(workspace, rows[0], people=[b])
+    second_payload = edit(workspace, rows[0], people=[c])['payload']
+    action_form = {'target_id': workspace['id'], 'expected_revision': workspace['revision'],
+                   'changes': [{'item_kind': 'shift.update', 'payload': second_payload}]}
+    payload = sent(workspace, [first, action_form])
+    assert not bulk._session_edits(payload, payload['items'])
+    checked = post(h, '/api/commands/preview', {'payload': payload})
+    assert checked[0] == 200 and checked[1]['counts']['ready'] == 2, checked
+    applied = post(h, '/api/commands', {'payload': payload, 'expected_fingerprint': checked[1]['fingerprint']})
+    assert applied[0] == 200, applied
+    after = sessions(h, workspace)
+    edited = next(row for row in after if row['id'] == rows[0]['id'])
+    assert [person['person_id'] for person in edited['participants']] == [c]
+
+
+def test_session_edits_rejects_empty_string_target_id():
+    value = {'reason': REASON, 'item_kind': 'shift.update'}
+    assert not bulk._session_edits(value, [{'target_id': '', 'payload': {'shift_id': ''}}])
 
 def test_session_edits_rejects_a_change_that_retargets_another_duty():
     value = {'reason': REASON, 'item_kind': 'shift.update'}

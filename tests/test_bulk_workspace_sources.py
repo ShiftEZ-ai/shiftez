@@ -83,7 +83,7 @@ def test_bulk_schedule_save_declines_scoped_delta_and_keeps_authoritative_check(
     assert last_child["validation"]["warning_count"] == stored_check["warning_count"]
     assert any(f["code"] == "CONSECUTIVE_DAYS" for f in stored_check["findings"])
     fix_list = h.get("coordinator", f"/api/workspaces/{workspace['id']}/fix-list")
-    assert fix_list["summary"]["must"] == sum(f["severity"] == "mandatory" for f in stored_check["findings"])
+    assert fix_list["summary"]["must"] == sum(f["severity"] == "error" for f in stored_check["findings"])
 
     # A single-item schedule edit produces one authoritative child delta and surfaces it directly.
     single_row = authoritative["shifts"][0]

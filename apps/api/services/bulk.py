@@ -1472,9 +1472,11 @@ def _bulk_workspace_patch(rows):
             entries.append(delta)
     if not entries or len(workspace_ids) != 1 or workspace_reply is None:
         return None, None
-    if len(entries) != 1:
+    unique_markers = {json.dumps(delta, sort_keys=True, separators=(',', ':')) for delta in entries}
+    if len(unique_markers) != 1:
         return None, None
-    return entries[0], workspace_reply
+    delta = _merge_edit_deltas(rows)
+    return (delta, workspace_reply) if delta is not None else (None, None)
 
 
 def _public_row(reply):
@@ -2570,9 +2572,9 @@ def _session_edits(value, items):
         _, payload, changes = _commands(item, value)
         if any(change.get('field') in {'shift_id', 'workspace_id'} for change in changes):
             return False
-        duties.extend(payload.get('shift_id') or item.get('target_id')
-                      for _ in _intended_commands(item, value))
-    return all(isinstance(duty, str) for duty in duties) and len(duties) == len(items) == len(set(duties))
+        duties.extend(part.get('shift_id') or item.get('target_id')
+                      for _, part in _intended_commands(item, value))
+    return all(isinstance(duty, str) and bool(duty) for duty in duties) and len(duties) == len(items) == len(set(duties))
 
 
 def _checks_each_duty(db, actor, value, items):
@@ -3364,7 +3366,7 @@ def _apply_prepared(db, actor, value, items, settings, *, only, undo_source, sta
     if edits:
         child_deltas = [reply for row in rows for reply in row.get('results', []) if 'delta' in reply]
         batched_edits = _session_edits(value, items) and not db.info.get('bulk_checks_each_duty')
-        delta = edits[0]["delta"] if batched_edits and len(edits) == 1 and len(edits[0]["replies"]) == 1 else None
+        delta = edits[0]["delta"] if batched_edits and len(edits) == 1 else None
         candidates = [reply for reply in child_deltas if reply.get('workspace')]
         workspace_reply = candidates[-1] if delta is not None and candidates else None
     else:

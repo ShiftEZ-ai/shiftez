@@ -44,7 +44,7 @@ def card_etag(db, actor, person, upcoming=3, *, partial=False):
 
 
 def read(db, actor, person_id, upcoming=3, *, person=None, partial=False):
-    person = person if person is not None else require_person(db, actor, person_id, s.ROLE_NAMES)
+    person = person if person is not None else require_person(db, actor, person_id, s.DEPARTMENT_MEMBER_ROLES)
     zone = db.get(m.Organisation, actor.organisation_id).timezone
     day = m.now().astimezone(ZoneInfo(zone)).date()
     first, tomorrow, end = day, day + timedelta(days=1), day + timedelta(days=366)

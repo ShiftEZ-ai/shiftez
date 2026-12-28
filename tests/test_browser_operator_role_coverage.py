@@ -36,12 +36,12 @@ ROLE_PAGES = {
     'staff': set('home schedule requests people insights inbox'.split()),
     'operator': set('home inbox configuration access system console'.split()),
     'installation_admin': set('home inbox configuration access'.split()),
-    'billing': set('home inbox configuration'.split()),
+    'billing': set('configuration'.split()),
     # Auditors and programme leads read pending person facts in Requests (read-only; maintenance).
     'auditor': set('home schedule requests people insights access system inbox'.split()),
     'programme_lead': set('home schedule requests people programmes insights access system inbox'.split()),  # System › Bulk editor
 }
-ROLE_PAGES = {role: pages | {'feedback', 'releases'} for role, pages in ROLE_PAGES.items()}
+ROLE_PAGES = {role: pages | (set() if role == 'billing' else {'feedback', 'releases'}) for role, pages in ROLE_PAGES.items()}
 # Staff keep four pages in the sidebar (Insights is a link on Home); a coordinator's Configuration holds only the setup
 # guide and leaves the sidebar once setup is complete. My feedback and What's new are on the account menu for every role.
 NAV_HIDDEN = {('staff', 'insights'), ('coordinator', 'configuration')} | {(role, page) for role in ROLE_NAMES for page in ('feedback', 'releases')}
@@ -91,14 +91,14 @@ def test_all_role_routes_forbidden_controls_and_common_help(browser, live_server
         for key, label in PAGES.items():
             nav = page.get_by_role('navigation', name='Department pages')
             control = nav.get_by_role('button', name=label, exact=True)
-            if key == 'inbox':
-                # Every role reaches its inbox from the bell in the top bar, not the sidebar.
+            if key == 'inbox' and key in ROLE_PAGES[role]:
+                # Every department role reaches its inbox from the bell in the top bar, not the sidebar.
                 expect(control).to_have_count(0)
                 page.locator('.topbar .bell').click()
                 page.get_by_role('dialog', name='Inbox').get_by_role('button', name='Open inbox', exact=True).click()
                 expect(page.locator('#main')).to_have_attribute('data-loaded-view', key, timeout=20000)
                 continue
-            if (role, key) in NAV_HIDDEN:
+            if (role, key) in NAV_HIDDEN and key in ROLE_PAGES[role]:
                 navigate(page, key)
                 expect(page.get_by_role('heading', name='Restricted page', exact=True)).to_have_count(0)
                 continue
@@ -142,12 +142,25 @@ def test_all_role_routes_forbidden_controls_and_common_help(browser, live_server
                 expect(page.get_by_role('heading', name='Restricted page', exact=True)).to_be_visible()
                 expect(page.locator('#main')).not_to_have_attribute('data-loaded-view', key)
 
-        navigate(page,'home')
+        if 'home' in ROLE_PAGES[role]:
+            navigate(page,'home')
+        else:
+            # The way out of a page the account may not open, and the logo, lead to its own page.
+            page.get_by_role('button', name='Go to Home', exact=True).click()
+            expect_loaded(page, 'configuration')
+            expect(page.locator('.config-pane')).to_have_attribute('data-kind', 'billing')
+            expect(page.locator('[data-brand-home]')).to_have_attribute('href', '#configuration/billing')
+        expect(page.locator('.topbar .bell')).to_have_count(1 if 'inbox' in ROLE_PAGES[role] else 0)
+        reports = 1 if 'feedback' in ROLE_PAGES[role] else 0
+        expect(page.locator('.app-footer').get_by_role('button', name='Send feedback', exact=True)).to_have_count(reports)
         page.get_by_role('button', name=re.compile(r'^Account menu, ')).click()
         # The account menu holds only account things, each once: no second shortcuts entry, no Inbox or search copies.
         menu = page.get_by_role('dialog', name='Account')
         expect(menu.get_by_role('menuitem', name=re.compile(r'Keyboard shortcuts'))).to_have_count(1)
         expect(menu.get_by_role('menuitem', name=re.compile(r'^(Help|Inbox|Search)'))).to_have_count(0)
+        for label in ('Notifications', 'Send feedback', 'My feedback', 'What’s new'):
+            expect(menu.get_by_role('menuitem', name=re.compile('^' + label))).to_have_count(reports)
+        expect(menu.get_by_role('menuitem', name='Sign out', exact=True)).to_have_count(1)
         menu.get_by_role('menuitem', name=re.compile(r'Keyboard shortcuts')).click()
         expect(page.get_by_role('dialog', name='Keyboard shortcuts')).to_be_visible()
         expect(page.get_by_role('dialog').get_by_role('table')).to_be_visible()
@@ -184,6 +197,20 @@ def test_every_role_acknowledges_own_inbox_item_and_reload_preserves_it(browser,
         foreign = unread_item(db, h, h.seed['identities'][other], 'Other account private item')
     context, page = sign_in(browser, live_server, role)
     try:
+        if 'inbox' not in ROLE_PAGES[role]:
+            # No inbox: the page, the read and the command are all refused, and the item stays as it was.
+            page.evaluate("location.hash='inbox'")
+            expect(page.get_by_role('heading', name='Restricted page', exact=True)).to_be_visible()
+            expect(page.get_by_text('Own role coverage item', exact=True)).to_have_count(0)
+            expect(page.get_by_text('Other account private item', exact=True)).to_have_count(0)
+            h.get(role, '/api/notifications', status=403)
+            for item in (own, foreign):
+                h.command(role, 'notification.ack', {'reason': 'Refused acknowledgement'}, item, 1, status=403)
+            with transaction(h.app.state.engine) as db:
+                for item in (own, foreign):
+                    kept = db.get(m.Notification, item)
+                    assert kept.read_at is None and kept.acknowledged_at is None and kept.revision == 1
+            return
         navigate(page, 'inbox')
         expect(page.get_by_text('Other account private item', exact=True)).to_have_count(0)
         with page.expect_response(lambda response: response.url.endswith('/api/commands')

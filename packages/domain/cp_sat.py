@@ -28,22 +28,22 @@ from .validation import (answers_for_rest, effective_type_definition, forbidden_
 from .participation import presence_intervals
 from .generation import (COVERAGE_CODES, allocation_index, allocation_overtime_allowed, duty_labels, assignment_fixed,
                          keep_assignment,
-                         replacement_summary, citation_finding_key, coverage_findings, can_promote_usual_assignee,
+                         replacement_summary, citation_finding_key, coverage_findings,
                          companion_pairing_required, companion_selectors, recorded_pair_fixed,
                          lead_options, generation_protection, has_supervisor_preference, repair_minima)
 from .time import DEFAULT_TIME_ZONE, aware, duration_hours, overlaps
-from .conditions import (EvaluationSnapshot, active_rules, counting_views, cover_trigger_ids, policy_rule_ids, reads_count_buckets, reported_rule_id,
+from .conditions import (EvaluationSnapshot, counting_views, cover_trigger_ids, policy_rule_ids, reads_count_buckets, reported_rule_id,
                          safety_scope_inputs, scope_matches_throughout, scope_tree)
 from .validation import attached_to, evaluate, finding_observations, capabilities_for, categories_for, exception_for, named_people, policy_applies, applicable_restriction_intervals, scope_intervals, session_matches, session_scope, within_dates, qualified_supervisor, lead_qualified, rule_coverage_people
-from .validation import validate_session_setup, capabilities_during, index_person_rows, person_rows, workload_gap_blockers, staffing_credit, companion_population
-from .validation import coverage_boundaries, coverage_boundary_inputs
+from .validation import validate_session_setup, index_person_rows, person_rows, workload_gap_blockers, staffing_credit, companion_population
+from .validation import coverage_boundaries, coverage_boundary_inputs, duty_requirements
 from .validation import participation_for, trainee_intervals, is_trainee, supervision_commitments, trainee_cap, weekly_spread, supervision_opportunity, qualified
 from .supervision_levelling import session_spread_groups, spread_gap
 from .weekly_rounds import compile_rounds, matching_groups, rank_for, strict_rules
 from .fairness import goal_applies, ranked_turns
 from packages.contracts.schemas import safety_rule
 
-from .solver_rules import COMPILER_VERSION, SUPPORTED_RULES, compatibility_issues, PLANNING_LIMITS, session_span_days
+from .solver_rules import COMPILER_VERSION, compatibility_issues, PLANNING_LIMITS, session_span_days
 from .solver_control import SolverControl, Cancelled, TimeLimit, StopGraceExpired
 from .solver_progress import precheck_issues
 from .solver_provenance import policy_name
@@ -426,6 +426,16 @@ def runs(rows, key):
     return [group[0] if len(group) == 1 else (*group[0][:4], sum(row[4] for row in group)) for group in merged]
 
 
+def reads_supervisor(policy, generating):
+    """A cap counted per supervisor, or a preference that depends on which supervisor a trainee has."""
+    rule = policy['definition']['rule']
+    if rule['kind'] == 'max_duties':
+        return rule.get('group_by') == 'supervisor'
+    return rule['kind'] == 'allocation_preference' and bool(
+        has_supervisor_preference(rule) or rule.get('balance_by') in {'supervisor', 'supervisor_group'}
+        or generating and (rule.get('first_trainee_places') or rule.get('trainee_place')))
+
+
 def session_reach(data):
     """A cheap first test before asking a rule about each person: whether it can apply to anybody on this duty and time.
 
@@ -798,7 +808,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             publish_issues([{'code': row['code'], 'person_id': row['person_ids'][0],
                              'failure_class': row.get('failure_class', 'configuration'),
                              'remediation_type': 'configuration',
-                             'rule_id': None if row['rule_ids'][0] in fact_ids else row['rule_ids'][0]}
+                             'rule_id': None if row['rule_ids'][0] in fact_ids else row['rule_ids'][0],
+                             'maximum_rule_id': (row.get('maximum') or {}).get('rule_id')}
                             for row in shortfalls], 'unresolved' if diagnostic_proposal or _diagnostic_continuation
                             else 'blocking')
             result['precheck_issues'] = control.context['precheck_issues']
@@ -1366,10 +1377,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             return [pid for pid in by_shift[sid] if any(lo <= a and b <= hi
                     for lo, hi in presence(sid, pid))]
         shift = shift_lookup[sid]
-        # New choices already passed canonical whole-duty evidence. Kept work covers exactly when the check says so,
-        # also during leave with a stored reason.
+        # New choices already passed canonical whole-duty evidence. Kept work uses the duty type that holds for the draft now,
+        # matching the rota check rather than the stale issued definition.
         covering = {p['person_id'] for p in rule_coverage_people(
-            data, shift, a, b, definition=shift['type_snapshot']['definition'], overlap_pairs=data['_kept_overlap_pairs'])}
+            data, shift, a, b, definition=None, overlap_pairs=data['_kept_overlap_pairs'])}
         return [pid for pid in present_people(sid, a, b, False) if (sid, pid) in decisions or pid in covering]
 
     def distinct(terms):
@@ -1658,13 +1669,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     # `named_without_order` leaves out the ranked lines: which duties would name pairs without them. The order itself
     # always names them: it must know whose trainees a replaced supervisor had.
     named_without_order = bool(round_rules) or any(
-        p['definition']['rule']['kind'] == 'max_duties' and p['definition']['rule'].get('group_by') == 'supervisor'
-        or p['definition']['rule']['kind'] == 'allocation_preference' and (
-            has_supervisor_preference(p['definition']['rule'])
-            or generating and (p['definition']['rule'].get('first_trainee_places')
-                               or p['definition']['rule'].get('trainee_place'))
-            or p['definition']['rule'].get('balance_by') in {'supervisor', 'supervisor_group'})
-        or supervised_goal(p) and not ranked_turns(p)
+        reads_supervisor(p, generating) or supervised_goal(p) and not ranked_turns(p)
         for p in data['policies'])
     from .ranked_turns import (KEPT_LINKS, VOLUME_PREFIX, add_links, compile_ranked, held_places, level_terms, ranked_goals,
                                replaceable, total_links)
@@ -1845,9 +1850,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         if sid not in editable:
             if sid in focus:
                 for a, b in duty_intervals:
-                    interval_requirements = [r for r in definition['requirements']
-                        if start + timedelta(minutes=r['from_minute']) <= a and b <= (
-                            start + timedelta(minutes=r['to_minute']) if r.get('to_minute') is not None else end)]
+                    interval_requirements = duty_requirements(definition, start, end, a, b)
                     append_coverage_score_row(sum(choices[sid, pid] for pid in present_at(shift, a, b, True)),
                         interval_requirements, (b - a) // timedelta(microseconds=1))
             continue
@@ -1873,13 +1876,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     if groups:
                         round_members[pid] = groups
         pair_readers = lambda policies: supervision and (round_members or companion_pairing or bool(attachments_on(shift)) or supervision.get('require_pairing') or any(
-            (p['definition']['rule']['kind'] in {'supervision_limit', 'spread_evenly', 'supervision_continuity'} or
-            p['definition']['rule']['kind'] == 'max_duties' and p['definition']['rule'].get('group_by') == 'supervisor'
-            or p['definition']['rule']['kind'] == 'allocation_preference' and (
-                has_supervisor_preference(p['definition']['rule'])
-                or generating and (p['definition']['rule'].get('first_trainee_places')
-                                   or p['definition']['rule'].get('trainee_place'))
-                or p['definition']['rule'].get('balance_by') in {'supervisor', 'supervisor_group'}) or supervised_goal(p))
+            (p['definition']['rule']['kind'] in {'supervision_limit', 'spread_evenly', 'supervision_continuity'}
+             or reads_supervisor(p, generating) or supervised_goal(p))
             and reaches(p, shift, start, end) and any(policy_applies(data, p, pid, shift, a, b)
                     for pid in by_shift[sid] for a, b in duty_intervals)
             for p in policies))
@@ -2614,7 +2612,6 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         # Normalize exact goal weights; the complete component is inactive until focused work exists.
         fairness_numerator = fairness_denominator = 0
         from fractions import Fraction
-        from math import gcd, lcm
         from functools import reduce
         fractions = [Fraction(str(w)) for w, _ in goals]
         weight_unit = lcm(*(weight.denominator for weight in fractions))

@@ -31,6 +31,7 @@ from apps.api.services import last_word
 from apps.api.services.archive_effect import on_final, withheld
 from apps.api.services.common import may_name_swap
 from apps.api.services.hand_over import entry_of as handed_over_entry, handed_over_since, noted as with_hand_over
+from apps.api.services.notifications import answer_due, asks_answer
 from apps.api.services.organisation_pause import not_paused
 from apps.api.services.recovery_wait import KEY as RECOVERY_WAIT, recovery_wait
 from apps.api import live
@@ -264,6 +265,14 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
         open_step = event.payload.get("open_offer_step")
         if open_step:
             label = "give-away" if row and row.kind == "give" else "swap"
+            if open_step == "taken" and asks_answer(event.payload, getattr(identity, "id", None)):
+                from apps.api.services.notification_names import OPEN_ANSWER
+                zone = db.get(m.Organisation, db.get(m.Department, event.department_id).organisation_id).timezone
+                by = aware(event.payload["answer_by"]).astimezone(ZoneInfo(zone))
+                duties = zip(("Your duty: ", "In return: "), (duty_text(duty, zone) for duty in event.payload["duties"]))
+                return "Your open offer has an answer", notification_summary(
+                    OPEN_ANSWER.format(_name(db, row.recipient_person_id)), list(duties),
+                    f" You need to confirm by {by:%a %d %b %Y %H:%M}.")
             if open_step == "taken":
                 return f"Open {label} offer taken", "A colleague responded first. Confirmation from the proposer is still needed."
             response = ("accept without offering a duty in return" if label == "give-away" else
@@ -400,7 +409,7 @@ def earlier_duties(changes, zone):
     def people(row):
         return words(row), [row.get(key) for key in DUTY_ROLES]
     def rest(row):
-        return {key: value for key, value in row.items() if key not in DUTY_ROLES}
+        return {key: value for key, value in row.items() if key not in (*DUTY_ROLES, 'role_on_duty')}
     left, found = list(changes['removed']), [None] * len(changes['added'])
     for same in (rest, people, words):
         for at, duty in enumerate(changes['added']):
@@ -414,6 +423,11 @@ def duty_role(duty):
     return duty.get('participation') or 'staff', bool(duty.get('overtime'))
 
 
+def named_role(duty):
+    """What the person is on this duty, in words: by rank and skill where nobody chose (`duty_role` says what was chosen)."""
+    return duty.get('role_on_duty') or duty_role(duty)[0]
+
+
 def roles_text(duty, was):
     """What a publication changed in who leads this duty and who supervises whom, for everybody it is about; `was`: the same
     duty before, if there was one. The stored text names nobody: the Inbox adds who it is now (notifications.with_pairs)."""
@@ -425,7 +439,7 @@ def roles_text(duty, was):
     if was is not None and was.get('supervisor_person_id') != supervisor:
         if supervisor:
             said.append('new supervisor')
-        elif duty_role(duty)[0] in ('trainee', duty_role(was)[0]):  # whoever has another role now needs none
+        elif named_role(duty) in ('trainee', named_role(was)):  # whoever has another role now needs none
             said.append('no supervisor yet')
     if (was or {}).get('trainee_person_ids') != trainees:
         said.append(f"you supervise {len(trainees)} trainee{'s' if len(trainees) > 1 else ''}" if trainees
@@ -437,8 +451,8 @@ def duty_changes_text(changes, zone):
     """(what was, what is now). Where the role or the overtime of a duty changed and nothing else in its words, that is said;
     then who leads it and who supervises whom (roles_text)."""
     def text(duty, other):
-        role, overtime = duty_role(duty)
-        return duty_text(duty, zone) + (f" · as {role}{', overtime' if overtime else ''}" if other and duty_role(other) != (role, overtime) else '')
+        return duty_text(duty, zone) + (f" · as {named_role(duty)}{', overtime' if duty.get('overtime') else ''}"
+                                        if other and duty_role(other) != duty_role(duty) else '')
     before = earlier_duties(changes, zone)
     now = [text(duty, was) + roles_text(duty, was) for duty, was in zip(changes['added'], before)]
     later = [next((duty for duty, was in zip(changes['added'], before) if was is row), None) for row in changes['removed']]
@@ -554,11 +568,13 @@ def recipients_of(db, event, publication, roles, identities=None):
         staff_cache = {m.Identity: identities, m.Department: {department.id: department}, "roles": roles,
                        "today": _local_today(db, department.id),
                        m.Person: {p.id: p for p in db.scalars(select(m.Person).where(m.Person.id.in_(people)))}}
-    return {iid for iid, identity in identities.items() if roles[iid] & {"coordinator", "approver"}
+    planners = set() if event.kind == "swap" and event.payload.get("people_only") else {"coordinator", "approver"}
+    return {iid for iid, identity in identities.items() if roles[iid] & planners
             or ((event.kind == "review" or event.payload.get("review_route")) and "programme_lead" in roles[iid])
             or (event.kind == "self_approval" and "auditor" in roles[iid])
             or ("staff" in roles[iid] and identity.person_id in people and (staff_cache is None or
-                staff_identity(db, iid, identity.person_id, event.department_id, staff_cache)))}
+                staff_identity(db, iid, identity.person_id, event.department_id, staff_cache)))
+            } - {iid for iid in identities if not answer_due(db, event, iid)}
 
 
 def publication_labels(db, publication):

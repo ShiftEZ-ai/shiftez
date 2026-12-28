@@ -19,9 +19,9 @@ from functools import lru_cache, reduce
 from .conditions import (_month_shift, _source_points, change_points, conditions_match, counting_key, counting_views,
                          freeze_key, published_places, safety_scope_inputs, scope_tree, selector_sources, scope_matches_throughout)
 from . import leadership
-from .time import aware, duration_hours, local_midnight, local_stamp, parse_date, zone_info
+from .time import aware, dated_span, duration_hours, local_midnight, local_stamp, parse_date, zone_info
 from .score_normalization import goal_cost, share_satisfaction
-from .recurrence import active_absence_closure_policies, counts_in_workload_targets, inactive
+from .recurrence import active_absence_closure_policies, counts_in_workload_targets
 from .weekends import participant_days, participant_weekends, weekend_of  # noqa: F401 weekend_of is read as f.weekend_of
 from packages.contracts.schemas import RANKED_TURNS
 
@@ -375,9 +375,7 @@ def _available_offers(data, first, last, people, duty_filter=None):
             successors[fact['replaces_id']].append(fact)
 
     def bounds(record):
-        lo = max(start, local_midnight(date.fromisoformat(str(record['starts_on'])), zone)) if record.get('starts_on') else start
-        hi = min(end, local_midnight(date.fromisoformat(str(record['ends_on'])), zone)) if record.get('ends_on') else end
-        return lo, hi
+        return dated_span(record, start, end, zone)
 
     def windows(policy, pid, *, historical=False):
         discover = overtime_requirement_windows if historical else overtime_offer_windows
@@ -788,7 +786,7 @@ def supervisable_partners(data, policy, shift, supervisor, participants, *, trai
     The report and compiler share the same dated clinical qualification and presence predicates;
     the compiler supplies candidate attendance, the report supplies assigned attendance.
     """
-    from .validation import effective_type_definition, trainee_intervals, presence_intervals, qualified_supervisor
+    from .validation import chosen_role, effective_type_definition, trainee_intervals, presence_intervals, qualified_supervisor
     pid = supervisor['person_id']
     if trainee_attendance is None:
         trainee_attendance = {}
@@ -797,7 +795,7 @@ def supervisable_partners(data, policy, shift, supervisor, participants, *, trai
             continue
         if index not in trainee_attendance:
             intervals = trainee_intervals(data, shift, trainee)
-            if not intervals and not effective_type_definition(data, shift).get('supervision') and trainee['participation'] == 'trainee':
+            if not intervals and not effective_type_definition(data, shift).get('supervision') and chosen_role(trainee) == 'trainee':
                 intervals = presence_intervals(trainee)
             trainee_attendance[index] = intervals
         intervals = trainee_attendance[index]
@@ -1251,8 +1249,20 @@ def workload_report(data, policy, planned_values=None):
             **{key: (policy.get('template_line') or {}).get(key) for key in ('line', 'slot')}}
 
 
+def open_weekends(data, policy):
+    """Return each person's boundary weekend already counted in fairness history."""
+    history = data.get('fairness_history')
+    if not history or policy['definition']['rule']['metric'] != 'weekends':
+        return {}
+    people = history.get(goal_identity(policy), {}).get('people', {})
+    return {pid: date.fromisoformat(row['open_weekend']) for pid, row in people.items() if row.get('open_weekend')}
+
+
 def planned(data, policy, who=None, partners=None):
-    """This rota's counts per person (and per pair) for a goal, from the rota's own sessions."""
+    """This rota's counts per person (and per pair) for a goal, from the rota's own sessions.
+
+    A weekend already counted by the goal history is excluded so the combined total counts it once.
+    """
     rule, zone = policy['definition']['rule'], data['organisation']['timezone']
     tz = zone_info(zone)
     who = set(who if who is not None else goal_people(data, policy)['who'])
@@ -1295,8 +1305,9 @@ def planned(data, policy, who=None, partners=None):
                         pairs[pid, q] += 1
             else:
                 values[pid] += contribution(metric, shift, p)
+    counted = open_weekends(data, policy)
     for pid, weekends in days.items():
-        values[pid] = len(weekends)
+        values[pid] = len(weekends - {counted.get(pid)})
     return values, pairs
 
 

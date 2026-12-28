@@ -307,6 +307,10 @@ def create_app(settings: Settings | None = None, engine=None):
             from .db import bind_organisation
             bind_organisation(db, actor.organisation_id)  # row security and fail-closed tenant reads, as in authenticate
             db.info['workspace_actor'] = actor
+        route = request.scope.get("route")
+        route_template = getattr(route, "path", request.url.path)
+        if set(actor.roles) == {s.BILLING_ROLE} and (request.method, route_template) not in s.BILLING_ROUTE_ALLOWLIST:
+            raise Problem(403, "FORBIDDEN", "Your current role does not permit this action")
         db.info['workspace_shared_only'] = request.url.path == '/api/home' or request.url.path.startswith('/api/home/')
         request.state.identity_id, request.state.department_id = actor.identity_id, actor.department_id
         request.state.session_authenticated = True
@@ -1187,7 +1191,7 @@ def create_app(settings: Settings | None = None, engine=None):
             unread = db.scalar(select(func.count()).select_from(m.Notification).where(
                 m.Notification.identity_id == actor.identity_id, m.Notification.read_at.is_(None),
                 m.Notification.outbox_id.in_(select(m.Outbox.id).where(m.Outbox.department_id == actor.department_id,
-                                                                       *notification_service.shown())))) or 0
+                                                                       *notification_service.shown(db, actor))))) or 0
             return {"input_revision": org.input_revision, "availability_revision": org.availability_revision, "activity": int(activity),
                     "roles": sorted(actor.roles), "unread": int(unread), "as_of": m.now().isoformat(), "build": build,
                     "push_enabled": pwa.system(db)[0].enabled and pwa.policy(db, actor.department_id)[0]['push_enabled'],
@@ -2066,7 +2070,7 @@ def create_app(settings: Settings | None = None, engine=None):
         """Active people, with the same field visibility as the people catalogue."""
         with transaction(engine) as db:
             actor = actor_for(request, db)
-            require_role(actor, *s.ROLE_NAMES)
+            require_role(actor, *s.DEPARTMENT_MEMBER_ROLES)
             from .services.independence import today
             from .services.people import active_people_on, current_people, visible_people
             day = today(db, actor.department_id)
@@ -2112,7 +2116,7 @@ def create_app(settings: Settings | None = None, engine=None):
         from .services.person_record import require_person
         with transaction(engine) as db:
             actor = actor_for(request, db)
-            person = require_person(db, actor, person_id, s.ROLE_NAMES)
+            person = require_person(db, actor, person_id, s.DEPARTMENT_MEMBER_ROLES)
             headers = conditional_response(request, card_etag(db, actor, person, upcoming, partial=partial))
             if isinstance(headers, Response):
                 return headers
@@ -3300,7 +3304,7 @@ def create_app(settings: Settings | None = None, engine=None):
             require_role(actor, 'coordinator', 'approver', 'programme_lead', 'auditor')
             workspace = scoped(db, m.Workspace, workspace_id, actor, options=(
                 defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
-            tag = revision_etag("workspace-part", fast_etag(db, actor, workspace), query.model_dump(mode="json"))
+            tag = revision_etag("workspace-part-2", fast_etag(db, actor, workspace), query.model_dump(mode="json"))
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 return cached
@@ -3520,7 +3524,8 @@ def create_app(settings: Settings | None = None, engine=None):
                               if workspace.status == 'draft' else wishes)
             data["shifts"] = project_draft_type_labels(db, workspace, projected)
             from .services.people import duty_ranks
-            data['shifts'] = duty_ranks(db, actor.department_id, data['shifts'], org.timezone)
+            data['shifts'] = duty_ranks(db, actor.department_id, data['shifts'], org.timezone,
+                                        issued=workspace.status in ('published', 'superseded'))
             data['shifts'] = session_actions(db, actor, data['shifts'])
             data['workspace']['validation'] = finding_actions(db, actor, data['workspace'].get('validation'),
                                                               own={row['id'] for row in own_shifts if row['workspace_id'] == workspace.id})
@@ -3620,7 +3625,8 @@ def create_app(settings: Settings | None = None, engine=None):
             data["locations"] = {key: row for key, row in data["locations"].items() if key in visible_locations}
             data["services"] = {key: row for key, row in data["services"].items() if key in visible_services}
         from .services.people import duty_ranks
-        data['shifts'] = duty_ranks(db, actor.department_id, data['shifts'], data['timezone'])
+        data['shifts'] = duty_ranks(db, actor.department_id, data['shifts'], data['timezone'], issued=True,
+                                    roles=actor.permits(*s.PERMISSIONS['publications.read_team']))
         return data
 
     @contextmanager
@@ -5035,6 +5041,7 @@ def create_app(settings: Settings | None = None, engine=None):
         from .services import score_check_api
         with transaction(engine) as db:
             actor = score_actor_for(request, db)
+            require_role(actor, 'coordinator')
             return score_check_api.view_import(db, actor, scoped(db, m.ScoreCheckImportBatch, import_id, actor))
 
     @app.get("/api/score-imports/{import_id}/check")
@@ -5044,6 +5051,7 @@ def create_app(settings: Settings | None = None, engine=None):
         # Refreshing the check writes gaps and inferred dates. Queue behind other writers before reading the import.
         with transaction(engine, write=True) as db:
             actor = score_actor_for(request, db)
+            require_role(actor, 'coordinator')
             return score_check_api.view_check(db, actor, scoped(db, m.ScoreCheckImportBatch, import_id, actor), settings)
 
     @app.get("/api/score-imports/{import_id}/matches", response_model=s.ImportMatches)
@@ -5443,8 +5451,21 @@ def create_app(settings: Settings | None = None, engine=None):
     def leave_support(request: Request):
         from .services import support_access
         request.state.database.write_intent = True
-        return moved_session(retry_write(engine, lambda db: support_access.leave(
-            db, actor_for(request, db, write=True, support_too=True), settings, request.state.correlation_id)))
+        ended = {}
+
+        def operation(db):
+            actor = actor_for(request, db, write=True, support_too=True)
+            ended["session_id"] = actor.session_id
+            return support_access.leave(db, actor, settings, request.state.correlation_id)
+
+        try:
+            values = retry_write(engine, operation)
+        except Problem as refused:
+            if refused.code == "SUPPORT_ENDED" and (session_id := ended.get("session_id")):
+                retry_write(engine, lambda db: revoke_session(
+                    db.scalar(select(m.Session).where(m.Session.id == session_id).with_for_update()), cleanup=False))
+            raise
+        return moved_session(values)
 
     @app.get("/api/support-access", response_model=s.SupportGrantList)
     def support_requests(request: Request):

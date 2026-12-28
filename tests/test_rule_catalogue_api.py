@@ -7,12 +7,12 @@ from copy import deepcopy
 from datetime import date, timedelta
 
 import pytest
-from sqlalchemy import event
 from sqlalchemy.exc import IntegrityError
 
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.domain.validation import evaluate
+from . import once_a_minute
 from .test_rule_catalogue_guard import world
 
 
@@ -119,13 +119,13 @@ def test_catalogue_read_reuses_revision_projection_and_invalidates_after_policy_
     monkeypatch.setattr(rule_catalogue, '_catalogue_uncached', counted)
     statements = []
     listener = lambda _connection, _cursor, statement, _parameters, _context, _executemany: statements.append(statement)
-    event.listen(h.app.state.engine, 'before_cursor_execute', listener)
+    once_a_minute.listen(h.app.state.engine, listener)
     try:
         began = time.perf_counter()
         cached = h.get('auditor', '/api/rules/catalogue')
         elapsed = time.perf_counter() - began
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', listener)
+        once_a_minute.remove(h.app.state.engine, listener)
     assert cached == first and not calls
     # The source picker now performs one bounded latest-baseline read on cache hits.
     assert len(statements) <= 13, statements

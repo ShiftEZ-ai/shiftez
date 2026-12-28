@@ -15,8 +15,9 @@ import yaml
 
 from scripts import ci_shard_tests, ci_test_history
 from scripts.ci_shard_tests import (
-    MATRIX_LIMIT, NO_TESTS_COLLECTED, STACK_DUMP_SECONDS, STARTUP_SECONDS, TEST_TIMEOUT_SECONDS, allocate, commands, is_browser,
-    browser_needs_postgres, item_names, matrix, pack, plan_shards, run_order, run_shard, shard_bucket, split_file,
+    MATRIX_LIMIT, NO_TESTS_COLLECTED, STACK_DUMP_SECONDS, STARTUP_SECONDS, TEST_TIMEOUT_SECONDS, allocate,
+    browser_needs_postgres, commands, durations, estimate_unrecorded, is_browser, item_names, matrix, pack,
+    plan_shards, pytest_collection_modifyitems, run_order, run_shard, shard_bucket, split_file,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -72,6 +73,121 @@ def test_a_new_file_gets_a_cautious_weight_and_a_shard():
     result = plan(dict.fromkeys([*files, "tests/test_new.py"], "full"), files, max_workers=2)
     assert sorted(argument for shard in result["tests"] for argument in shard["full"]) == sorted([*files, "tests/test_new.py"])
     assert sum(loads(result["tests"])) == 1 + 2 + 3 + 4 + 3
+
+
+def test_small_unrecorded_file_gets_a_function_estimate_without_splitting():
+    source = "def test_one(): pass\ndef test_two(): pass\n"
+    result = plan({"tests/test_new.py": "full"}, {}, sources={"tests/test_new.py": source}, target=20, cores=1)
+    assert result["tests"][0]["full"] == ["tests/test_new.py"]
+    assert loads(result["tests"]) == [10]
+
+
+def test_large_unrecorded_file_counts_stacked_params_and_module_constants():
+    source = """import pytest
+CASES = [(1, 'a'), (2, 'b'), (3, 'c')]
+@pytest.mark.parametrize('x', CASES)
+@pytest.mark.parametrize('y', ['a', 'b'])
+def test_many(x, y): pass
+class TestGroup:
+    @pytest.mark.parametrize('x', [1, 2])
+    def test_method(self, x): pass
+def test_plain(): pass
+"""
+    result = plan({"tests/test_new.py": "full"}, {}, sources={"tests/test_new.py": source}, target=10, cores=1)
+    arguments = [argument for shard in result["tests"] for argument in shard["full"]]
+    assert len(result["tests"]) > 1
+    assert any("test_many@" in argument for argument in arguments)
+    assert any("tests/test_new.py::TestGroup@" in argument for argument in arguments)
+    assert sum(loads(result["tests"])) == 45
+
+
+def test_collection_slices_module_and_class_cases_exactly_once(monkeypatch):
+    source = """import pytest
+@pytest.mark.parametrize('x', [1, 2, 3])
+def test_module(x): pass
+class TestGroup:
+    @pytest.mark.parametrize('x', [1, 2])
+    def test_method(self, x): pass
+"""
+    path = "tests/test_new.py"
+    shards = plan({path: "full"}, {}, sources={path: source}, target=5, cores=1)
+    assert len(shards["tests"]) > 1
+    collected = [
+        SimpleNamespace(nodeid=f"{path}::test_module[{number}]") for number in range(1, 4)
+    ] + [
+        SimpleNamespace(nodeid=f"{path}::TestGroup::test_method[{number}]") for number in range(1, 3)
+    ]
+    config = SimpleNamespace(hook=SimpleNamespace(pytest_deselected=lambda items: None))
+    per_shard = []
+    for shard in shards["tests"]:
+        shard_kept = []
+        for arguments, slices, _ in commands(shard, "tests"):
+            targets = [arg for arg in arguments if arg.startswith(path)]
+            kept = [item for item in collected
+                    if any(item.nodeid == target or item.nodeid.startswith((f"{target}[", f"{target}::")) for target in targets)]
+            monkeypatch.setenv("CI_TEST_SLICES", json.dumps(slices))
+            pytest_collection_modifyitems(config, kept)
+            shard_kept.extend(item.nodeid for item in kept)
+        per_shard.append(set(shard_kept))
+    for index, left in enumerate(per_shard):
+        for right in per_shard[index + 1:]:
+            assert left.isdisjoint(right)
+    assert set().union(*per_shard) == {item.nodeid for item in collected}
+
+
+def test_empty_parametrize_does_not_divide_by_zero_when_splitting():
+    source = """import pytest
+CASES = []
+@pytest.mark.parametrize('x', [])
+def test_empty_literal(x): pass
+@pytest.mark.parametrize('x', CASES)
+def test_empty_constant(x): pass
+@pytest.mark.parametrize('x', [1, 2, 3, 4])
+def test_normal(x): pass
+"""
+    path = "tests/test_empty_params.py"
+    result = plan({path: "full"}, {}, sources={path: source}, target=10, cores=1)
+    arguments = [argument for shard in result["tests"] for argument in shard["full"]]
+    assert len(result["tests"]) > 1
+    assert f"{path}::test_empty_literal" in arguments
+    assert f"{path}::test_empty_constant" in arguments
+    assert any(argument.startswith(f"{path}::test_normal") for argument in arguments)
+
+
+def test_per_case_duration_counts_non_parametrized_items_in_mixed_files():
+    items = {f"test_single_{index}": 2.0 for index in range(10)}
+    items["test_param"] = 4.0
+    history = {"files": {"tests/test_mixed.py": {"seconds": 24.0, "items": items, "cases": {"test_param": 2}}}}
+    # 10 single-instance tests + 2 parametrized cases = 12 total cases -> 24.0 / 12 = 2.0s/case (not 24.0 / 2 = 12.0s/case).
+    assert durations(history).case_seconds("tests/test_mixed.py") == pytest.approx(2.0)
+
+
+def test_unrecorded_unsafe_file_stays_whole_even_when_estimate_is_large():
+    source = "from tests.test_other import test_shared\n" + "\n".join(f"def test_{n}(): pass" for n in range(100))
+    path = "tests/test_new.py"
+    result = plan({path: "full"}, {}, sources={path: source}, target=10, cores=1)
+    assert [shard["full"] for shard in result["tests"]] == [[path]]
+
+@pytest.mark.parametrize("source", ["@pytest.mark.parametrize('x', CASES)\ndef test_a(): pass\n", "def test_a(:\n"])
+def test_unreadable_parametrize_or_syntax_falls_back_cleanly(source):
+    estimate = estimate_unrecorded(source, 7)
+    assert estimate is None or estimate["seconds"] == 7
+    result = plan({"tests/test_new.py": "full"}, {}, sources={"tests/test_new.py": source}, target=10, cores=1)
+    assert result["tests"] and result["tests"][0]["full"] == ["tests/test_new.py"]
+
+
+def test_unreadable_file_uses_the_existing_default():
+    result = plan_shards({"tests/test_missing.py": "full"}, {"files": {}, "sources": {}}, lambda _: (False, False),
+                         max_workers=1, target=10, cores=1, read=lambda _: (_ for _ in ()).throw(OSError("missing")))
+    assert result["tests"][0]["full"] == ["tests/test_missing.py"]
+    assert loads(result["tests"]) == [5]
+
+
+def test_recorded_file_does_not_use_ast_estimate():
+    source = "def test_one(): pass\ndef test_two(): pass\n"
+    result = plan({"tests/test_known.py": "full"}, {"tests/test_known.py": {"seconds": 7}},
+                  sources={"tests/test_known.py": source}, target=10, cores=1)
+    assert loads(result["tests"]) == [7]
 
 
 def test_longest_first_packing_is_balanced_and_repeatable():
@@ -339,21 +455,26 @@ def test_a_stalled_test_shows_its_stack_and_still_passes(tmp_path, monkeypatch, 
     result = subprocess.run([sys.executable, *arguments, *parallel, "--rootdir", str(tmp_path), "-p", "no:cacheprovider"],
                             cwd=tmp_path, capture_output=True, text=True, env={"PYTHONPATH": str(ROOT)}, timeout=100)
     assert result.returncode == 0 and "2 passed" in result.stdout, result.stdout + result.stderr
-    assert result.stderr.count("Timeout (") == 1 and "in test_stalls" in result.stderr
+    assert result.stderr.count("Still running after 1 seconds: ") == 1 and "in test_stalls" in result.stderr
 
 
 @pytest.mark.parametrize("bucket", ["tests", "browser"])
 def test_every_shard_run_dumps_stacks_before_its_test_timeout(bucket):
     shard = {"full": ["tests/test_a.py"], "unit": ["tests/test_b.py"], "full_seconds": 60, "unit_seconds": 3, "postgres": False}
     for arguments, _, _ in commands(shard, bucket):
-        assert arguments[arguments.index("-o") + 1] == f"faulthandler_timeout={STACK_DUMP_SECONDS}"
+        assert arguments[arguments.index("-o") + 1] == f"stack_dump_seconds={STACK_DUMP_SECONDS}"
+        assert not any("faulthandler_timeout" in argument for argument in arguments)  # It can crash the tests it reports.
     assert 0 < STACK_DUMP_SECONDS < TEST_TIMEOUT_SECONDS[bucket]
 
 
 def living(*pids):
     """Those of these processes that still run. A zombie has ended."""
-    states = {pid: Path(f"/proc/{pid}/stat") for pid in pids}
-    return [pid for pid, stat in states.items() if stat.exists() and stat.read_text().rpartition(")")[2].split()[0] != "Z"]
+    def runs(pid):
+        try:
+            return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] != "Z"
+        except (FileNotFoundError, ProcessLookupError):  # Gone, before the file was opened or while it was read.
+            return False
+    return [pid for pid in pids if runs(pid)]
 
 
 # Prints its process id and ignores SIGTERM.
@@ -384,7 +505,7 @@ def test_a_shard_at_its_limit_names_the_stuck_test_and_leaves_nothing_running(tm
     output, errors = capfd.readouterr()
     # The directory before the file name depends on where pytest finds its root.
     assert re.search(r"Still running: (\S+/)?test_stuck\.py::test_stuck\[native\]\n$", output), output
-    assert "Timeout (" in errors and "in test_stuck" in errors  # After STACK_DUMP_SECONDS.
+    assert "Still running after" not in errors  # A test that keeps the interpreter lock is only named at the limit.
     assert output.count("in test_stuck") == 1  # At the limit.
     assert output.count("tests shard 1/1") == 1  # Nothing starts after the limit.
     worker, detached = map(int, pids.read_text(encoding="utf-8").split())

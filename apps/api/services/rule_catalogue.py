@@ -336,7 +336,7 @@ def _reach(data, rows, a, b, *, include_held=True, strength_copies=None):
     from packages.domain.quotas import MAX_SUBJECT_CONTEXTS
     from packages.domain.rule_lines import _earlier, _later, bound_policies, expand, scope_of
     from packages.domain.rule_map import scope_and_sources
-    from packages.domain.time import local_midnight
+    from packages.domain.time import dated_span
     from packages.domain.validation import index_person_rows, named_people
     rows = bound_policies(rows, {**data, '_catalogue_v2_materialized': True})
     context_budget = [MAX_SUBJECT_CONTEXTS]
@@ -347,8 +347,7 @@ def _reach(data, rows, a, b, *, include_held=True, strength_copies=None):
 
     def ask(scope, dated):
         """Record one question; every side's date boundaries are known before any is answered."""
-        lo = max(a, local_midnight(date.fromisoformat(str(dated['starts_on'])), zone)) if dated.get('starts_on') else a
-        hi = min(b, local_midnight(date.fromisoformat(str(dated['ends_on'])), zone)) if dated.get('ends_on') else b
+        lo, hi = dated_span(dated, a, b, zone)
         # ``scope_of`` is the canonical who/where representation.  The cache
         # belongs to this read only: a later rules change must recompute from
         # its new stamp, never reuse a process-wide answer.
@@ -2417,7 +2416,7 @@ def _companion_supervision_warnings(db, actor, data, row, lines, a, b):
     from apps.api.snapshots import generation_role_bindings
     from packages.domain.conditions import companion_supervision_preview, has_session_lines
     from packages.domain.rule_lines import expand
-    from packages.domain.time import local_midnight
+    from packages.domain.time import dated_span
     zone = data['organisation']['timezone']
     position = {line['id']: n for n, line in enumerate(lines)}
     found, seen = [], set()
@@ -2427,8 +2426,7 @@ def _companion_supervision_warnings(db, actor, data, row, lines, a, b):
             continue
         seen.add(line_id)
         # The line's own dates, clipped to the checked period, as the reach preview reads them.
-        lo = max(a, local_midnight(date.fromisoformat(str(copy['starts_on'])), zone)) if copy.get('starts_on') else a
-        hi = min(b, local_midnight(date.fromisoformat(str(copy['ends_on'])), zone)) if copy.get('ends_on') else b
+        lo, hi = dated_span(copy, a, b, zone)
         if not copy.get('active', True) or lo >= hi:
             continue
         inputs = data
@@ -2545,7 +2543,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_re
     from packages.domain.solver_rules import definition_issues
     from . import independence
     catalogue_id = entry["id"]
-    from packages.domain.rule_lines import default_line_strengths, line_relations
+    from packages.domain.rule_lines import default_line_strengths, line_relations, uncounted_elsewhere
     today = independence.today(db, actor.department_id)
     strength_day = (strength_context.day or today) if strength_context is not None else None
     # Only new omitted levels acquire defaults; sparse historical lines keep their stored meaning.
@@ -2572,6 +2570,20 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_re
     from packages.domain.rule_lines import duplicates as same_lines
     from packages.domain.rule_no_effect import covered_words, without_effect
     issues = ended + definition_issues(value, stored_quota=stored)
+    if not stored:
+        from packages.contracts.rule_catalogue import UNCOUNTED_ELSEWHERE, counting_change
+        issues += [{'field': f'definition.rule.lines.{n}.numbers.max', 'code': 'COUNTING_MODE_CHANGE',
+                    'message': f'Line {n + 1}: {issue}'} for n, line in enumerate(lines) if line['id'] in previous
+                   and (issue := counting_change(current.definition['rule'], previous[line['id']], definition['rule'], line))]
+    if not stored and not issues:
+        # A pair already in force is listed for review instead (rule_lines.attention), so other lines can still be edited.
+        saved = current.definition['rule'].get('lines') or [] if current else []
+        kept = {(saved[n]['id'], saved[k]['id']) for n, k in uncounted_elsewhere(record(current))} if saved else set()
+        issues += [{'field': f'definition.rule.lines.{n}.numbers.max', 'code': 'COUNTING_MODE_CHANGE',
+                    'message': f'Line {n + 1}: {UNCOUNTED_ELSEWHERE.format(line=k + 1)}'}
+                   for n, k in uncounted_elsewhere({'id': current.id if current else '00000000-0000-4000-9000-000000000000',
+                                                    'definition': definition})
+                   if (lines[n]['id'], lines[k]['id']) not in kept]
     duplicate_pairs = same_lines(definition['rule']) if not issues else []
     duplicates = [{"lines": [k, n], "line_ids": [lines[k]["id"], lines[n]["id"]],
                    "message": f"Lines {k + 1} and {n + 1} are the same line (what they count, who, where, days and dates overlap)"}

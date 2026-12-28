@@ -56,6 +56,9 @@ export interface Column<T>{
   hidden?:boolean;
   /** Drawn only while a loaded row has a value here: an empty column never keeps its label. */
   whenAny?:(row:T)=>boolean;
+  /** In a narrow table this column leaves its room to the others while every loaded row has this text ('same': while two
+   *  or more rows all have the same one). */
+  gives?:string;
   /** What its text is to the search's "Search in" (search.ts): the row's own details, or the records it references or
    *  belongs to (a rank, clinic, programme, tag, person). Columns with `ids` are related unless marked 'self'. */
   search?:'self'|'related';
@@ -1777,7 +1780,7 @@ export function dataTable<T>(spec:TableSpec<T>){
   let viewChange=false;
   const redraw=(resetScroll=false)=>{viewChange=true;draw(resetScroll);};
   // All a row's look depends on besides its record: its columns, and the day and settings its cells read.
-  const rowSignature=(cols:Column<T>[],groupKey:string,then:string)=>JSON.stringify([cols.map(c=>[c.key,v.wrap.includes(c.key),v.widths?.[c.key]]),groupKey,then,v.as_of,menuSlot,v.preset||'',[...recentlyChanged(spec.id)||[]]]);
+  const rowSignature=(cols:Column<T>[],groupKey:string,then:string)=>JSON.stringify([cols.map(c=>[c.key,v.wrap.includes(c.key),v.widths?.[c.key],giving.has(c.key)]),groupKey,then,v.as_of,menuSlot,v.preset||'',[...recentlyChanged(spec.id)||[]]]);
   /** `want` in order inside `tbody`: rows already in place are not touched. */
   function arrange(tbody:HTMLElement,want:HTMLElement[]){
     const stay=new Set<Element>(want);for(const n of [...tbody.children])if(!stay.has(n))n.remove();
@@ -1815,11 +1818,16 @@ export function dataTable<T>(spec:TableSpec<T>){
     const keys=orderedCols().slice(1).map(x=>x.key),from=keys.indexOf(c.key),at=keys.indexOf(to.dataset.col!);
     if(from<0||at<0)return;keys.splice(from,1);keys.splice(at,0,c.key);v.order=keys;draw();
     body.querySelector<HTMLElement>(`thead th[data-col="${CSS.escape(c.key)}"] .dt-sort`)?.focus({preventScroll:true});});}
+  // The columns that tell no row from another at this draw (Column.gives; app.css .dt-gives).
+  let giving=new Set<string>();
+  const saysNothing=(c:Column<T>)=>{if(!c.gives||!c.text||!spec.rows.length)return false;
+    const first=c.text(spec.rows[0]);return (c.gives==='same'?spec.rows.length>1:first===c.gives)&&spec.rows.every(r=>c.text!(r)===first);};
+  const colClass=(c:Column<T>)=>[c.num?'num':'',c.class||'',v.wrap.includes(c.key)?'dt-wrap':'',giving.has(c.key)?'dt-gives':''].filter(Boolean).join(' ');
   function tableOf(items:T[],groupKey:string,keep=false){
     const then=v.then&&v.then!==groupKey?v.then:'';
-    const cols=colsOf(items,groupKey,then);
+    const cols=colsOf(items,groupKey,then);giving=new Set(cols.filter(saysNothing).map(c=>c.key));
     const head=el('tr',{},...(bulk?[el('th',{class:'dt-check'},bulk.head||checkTarget(bulk.all))]:[]),...cols.map((c,i)=>{
-      const cls=[c.num?'num':'',c.class||'',v.wrap.includes(c.key)?'dt-wrap':''].join(' ').trim();
+      const cls=colClass(c);
       const on=v.sort?.[0]===c.key,dir=on?v.sort![1]:null;
       // One menu per column header (table_menu.ts): sort, filter, group, wrap, hide, move; saved with the view.
       const others=cols.slice(1),at=others.indexOf(c);
@@ -1873,7 +1881,7 @@ export function dataTable<T>(spec:TableSpec<T>){
   function cellOf(r:T,c:Column<T>,inGroup=false){
     // Plain text stays on one line (a long job title must not make the row five lines tall); the whole text is the tooltip.
     const raw=c.cell(r),value=inGroup&&repeatsGroup(c,r,raw)?'':raw;
-    const td=el('td',{class:[c.num?'num':'',c.class||'',v.wrap.includes(c.key)?'dt-wrap':''].join(' ').trim(),'data-col':c.key},typeof value==='string'&&value?el('span',{class:'dt-clip',title:value},value):value);
+    const td=el('td',{class:colClass(c),'data-col':c.key},typeof value==='string'&&value?el('span',{class:'dt-clip',title:value},value):value);
     sized(td,v.widths?.[c.key]);
     if(!c.edit)return td;
     td.classList.add('dt-edit');td.tabIndex=0;td.setAttribute('aria-label',`${c.label}: ${c.text?.(r)||''}. Press Enter to edit`);

@@ -2150,9 +2150,11 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
                if p['department_id'] == workspace.department_id
                and (p.get('definition') or {}).get('workspace_id') in (None, workspace.id)}
         policies, found = without_unresolved_lines(policies)
-        unresolved.update(((ref['rule_id'], ref['line_id']), ref) for ref in found
-                          if (policy := own.get(ref['rule_id'])) is not None
-                          and adjusted_rules(policy, switched_off) is not None)
+        unresolved.update(
+            ((ref['rule_id'], ref['line_id']), {**ref, 'department_id': workspace.department_id})
+            for ref in found
+            if (policy := own.get(ref['rule_id'])) is not None
+            and adjusted_rules(policy, switched_off) is not None)
         return policies, {ref['rule_id'] for ref in found}
 
     def resolve(policies, quality, context=result):

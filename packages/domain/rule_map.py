@@ -574,16 +574,9 @@ def _readable(data):
     """The department's rules with the lines a check can read, and a reference to each other line."""
     from .rule_lines import without_unresolved_lines
     department = data['workspace']['department_id']
-    own_ids = {key for group in (data['policies'], *(data.get('_rule_map_policies') or ()))
-               for p in group if p['department_id'] == department
-               for key in (p['id'], p.get('_source_policy_id')) if key is not None}
-    for raw_binding in data.get('source_bindings') or ():
-        binding = raw_binding.get('data', raw_binding)
-        if (raw_binding.get('department_id') or (binding.get('source') or {}).get('department_id')) == department:
-            own_ids.update(destination['id'] for destination in binding.get('destinations') or ()
-                           if destination.get('kind') == 'policy' and destination.get('id'))
-    named = {(ref['rule_id'], ref['line_id']): ref for ref in data.get('_unresolved_lines') or ()
-             if ref['rule_id'] in own_ids}
+    named = {(ref['rule_id'], ref['line_id']): {key: value for key, value in ref.items() if key != 'department_id'}
+             for ref in data.get('_unresolved_lines') or ()
+             if ref.get('department_id') == department}
 
     def readable(policies):
         kept, found = without_unresolved_lines(p for p in policies if p['department_id'] == department)

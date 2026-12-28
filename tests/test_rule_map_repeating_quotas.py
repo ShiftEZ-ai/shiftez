@@ -343,21 +343,32 @@ def test_a_rule_switched_off_for_this_rota_is_not_named(h):
 def test_the_rule_map_names_only_this_departments_lines_in_snapshot():
     """The rule map names only this department's lines."""
     healthy = counting('days_in_a_row', 1, limit(6))
+    own_id, own_line_id, own_name = str(uuid4()), str(uuid4()), 'This department synthetic limit'
+    missing_id, missing_line_id, missing_name = str(uuid4()), str(uuid4()), 'Unscoped synthetic limit'
     bad = limit(3, settings=block(window_alignment='rolling'))
     other_name = 'Second department synthetic limit'
     other = counting('duties_per_month', 1, bad, department_id='other', name=other_name)
     data = rota(healthy, other)
-    data['_unresolved_lines'] = [{'rule_id': other['id'], 'rule_name': other_name, 'line_id': bad['id'],
-                                  'line': 0, 'field': 'window_days', 'mandatory': True}]
+    data['_unresolved_lines'] = [
+        {'rule_id': own_id, 'rule_name': own_name, 'line_id': own_line_id,
+         'line': 1, 'field': 'window_days', 'mandatory': True, 'department_id': 'd'},
+        {'rule_id': other['id'], 'rule_name': other_name, 'line_id': bad['id'],
+         'line': 0, 'field': 'window_days', 'mandatory': True, 'department_id': 'other'},
+        {'rule_id': missing_id, 'rule_name': missing_name, 'line_id': missing_line_id,
+         'line': 0, 'field': 'window_days', 'mandatory': True},
+    ]
     before = deepcopy(data)
 
     result = rule_map(data)
 
     assert [row['id'] for row in result['rules']] == [healthy['id']]
-    assert 'unresolved_lines' not in result
-    assert not [mark for mark in result['markers'] if mark['kind'] == 'unresolved_line']
+    assert result['unresolved_lines'] == [{'rule_id': own_id, 'rule_name': own_name, 'line_id': own_line_id,
+                                           'line': 1, 'field': 'window_days', 'mandatory': True}]
+    [mark] = [mark for mark in result['markers'] if mark['kind'] == 'unresolved_line']
+    assert mark['rule_id'] == own_id and mark['rule_name'] == own_name and mark['global']
     said = json.dumps(result)
-    assert all(token not in said for token in (other['id'], bad['id'], other_name))
+    assert all(token not in said for token in (other['id'], bad['id'], other_name,
+                                               missing_id, missing_line_id, missing_name))
     assert data == before
 
 
@@ -387,3 +398,128 @@ def test_the_rule_map_names_only_this_departments_lines(h):
         assert not [mark for mark in result['markers'] if mark['kind'] == 'unresolved_line'], role
         said = json.dumps(result)
         assert all(token not in said for token in (other_id, other_line['id'], other_name)), role
+
+
+def test_a_replaced_converted_rule_with_an_invalid_line_is_named(h):
+    """The rule map names only this department's lines."""
+    from .test_rule_catalogue_api import approve
+    from .test_rule_catalogue_v2_source_guards import CATALOGUE, convert, propose, workload_policy
+
+    h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 5,
+              'starts_on': '2026-10-01', 'ends_on': '2026-11-01'})
+    h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 3,
+              'starts_on': '2026-10-01', 'ends_on': '2026-11-01'},
+             scope={'service_ids': [h.seed['services'][0]]})
+    convert(h)
+    converted = workload_policy(h.get('coordinator', CATALOGUE))
+    lines = deepcopy(converted['definition']['rule']['lines'])
+    assert len(lines) == 2
+
+    check = h.client('coordinator').post('/api/rules/catalogue/workload_limit/check', json={
+        'catalogue_version': 2, 'lines': lines})
+    assert check.status_code == 200, check.text
+    overlaps = [row['line_id'] for row in check.json().get('overlaps') or ()]
+    successor = approve(h, propose(h, lines, current=converted, acknowledged_overlaps=overlaps)['record'])
+    assert successor['id'] != converted['id']
+
+    draft = h.shift(h.workspace())['workspace']
+    url = f"/api/workspaces/{draft['id']}/rule-map"
+    assert 'unresolved_lines' not in h.get('coordinator', url)
+
+    damaged = deepcopy(successor['definition'])
+    broken_line = damaged['rule']['lines'][1]
+    broken_line.pop('period', None)
+    broken_line['settings'] = block(window_alignment='rolling')
+    change(h, successor['id'], damaged, revision=successor['revision'] + 1)
+
+    for role in ('coordinator', 'approver', 'auditor'):
+        result = h.get(role, url)
+        assert [(ref['rule_id'], ref['line_id'], ref['line'], ref['field'], ref['mandatory'])
+                for ref in result.get('unresolved_lines') or ()] == [
+                    (successor['id'], broken_line['id'], 1, 'window_days', True)], role
+        marks = [mark for mark in result['markers'] if mark['kind'] == 'unresolved_line']
+        assert len(marks) == 1 and marks[0]['rule_id'] == successor['id'], role
+
+    error = h.lifecycle(draft, 'validate', status=422)['error']
+    assert error['code'] == 'SCHEMA_INVALID'
+
+
+def test_a_switched_off_rule_keeps_the_panel_clear_after_a_new_revision(h):
+    """The rule map names only this department's lines."""
+    from apps.api.workspace_baselines import latest as latest_baseline
+
+    draft, healthy, counted, url = department(h)
+    other = h.shift(h.workspace(name='Active rule draft'))['workspace']
+    draft = h.command('coordinator', 'workspace.rule_adjust', {'policy_id': counted['id'], 'mode': 'off',
+        'reason': 'Not used for this rota'}, draft['id'], draft['revision'])['workspace']
+    _, line_id = damage(h, counted)
+
+    with transaction(h.app.state.engine) as db:
+        baseline = latest_baseline(db, draft['id'], include_payload=True)
+        captured = next(row for row in baseline.canonical_payload['policies'] if row['id'] == counted['id'])
+        assert captured['revision'] == counted['revision']
+        assert db.get(m.Policy, counted['id']).revision == counted['revision'] + 1
+
+    for role in ('coordinator', 'approver', 'auditor'):
+        result = h.get(role, url)
+        assert shown(result, healthy), role
+        assert 'unresolved_lines' not in result, role
+        assert not [mark for mark in result['markers'] if mark['kind'] == 'unresolved_line'], role
+    assert h.lifecycle(draft, 'validate')['validation']
+
+    seen = h.get('coordinator', f"/api/workspaces/{other['id']}/rule-map")
+    assert [(ref['rule_id'], ref['line_id'], ref['field']) for ref in seen.get('unresolved_lines') or ()] == [
+        (counted['id'], line_id, 'window_days')]
+
+
+def test_another_departments_converted_rule_is_not_named(h):
+    """The rule map names only this department's lines."""
+    from .test_organisation_isolation import create_sibling_department
+
+    draft, healthy, _, url = department(h)
+    sibling = create_sibling_department(h)
+    other_name = 'Second department synthetic converted limit'
+    source_a, source_b, converted_id = str(uuid4()), str(uuid4()), str(uuid4())
+    good_line = limit(5, starts_on='2026-10-01', settings=block(window_alignment='calendar_month'),
+                      source_bindings={'max': {'policy_id': source_a, 'revision': 1, 'line_id': str(uuid4()),
+                                               'slot': 'max', 'number_key': 'max', 'primitive_kind': 'block_quota',
+                                               'precedence_partition': source_a, 'source_order': 0,
+                                               'exception_allowed': False}})
+    bad_line = limit(3, starts_on='2026-10-01', settings=block(window_alignment='rolling'),
+                     source_bindings={'max': {'policy_id': source_b, 'revision': 1, 'line_id': str(uuid4()),
+                                              'slot': 'max', 'number_key': 'max', 'primitive_kind': 'block_quota',
+                                              'precedence_partition': source_b, 'source_order': 1,
+                                              'exception_allowed': False}})
+    with transaction(h.app.state.engine, write=True) as db:
+        for sid, amount in ((source_a, 5), (source_b, 3)):
+            db.add(m.Policy(
+                id=sid, department_id=sibling['id'], name=f'{other_name} source {amount}', kind='block_quota',
+                definition={'scope': {}, 'severity': 'mandatory',
+                            'rule': {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum',
+                                     'amount': amount, 'starts_on': '2026-10-01', 'ends_on': '2026-11-01'}},
+                status='retired', active=False, starts_on=date(2020, 1, 1), owner='Synthetic owner',
+                source='Synthetic source', created_by=h.seed['identities']['coordinator'],
+                approved_by=h.seed['identities']['approver']))
+        db.add(m.Policy(
+            id=converted_id, department_id=sibling['id'], name=other_name, kind='catalogue',
+            definition={'scope': {}, 'severity': 'mandatory',
+                        'rule': {'kind': 'catalogue', 'id': 'workload_limit',
+                                 'catalogue_version': 2, 'on': True, 'lines': [good_line, bad_line]}},
+            status='active', active=True, starts_on=date(2020, 1, 1), owner='Synthetic owner',
+            source='Synthetic source', created_by=h.seed['identities']['coordinator'],
+            approved_by=h.seed['identities']['approver']))
+        db.flush()
+        for sid in (source_a, source_b):
+            db.add(m.RuleSourceBinding(
+                department_id=sibling['id'], source_policy_id=sid, source_revision=1,
+                data={'source_policy_id': sid, 'source': {'id': sid, 'department_id': sibling['id']},
+                      'destinations': [{'kind': 'policy', 'id': converted_id}]}))
+        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+
+    for role in ('coordinator', 'approver', 'auditor'):
+        result = h.get(role, url)
+        assert shown(result, healthy), role
+        assert 'unresolved_lines' not in result, role
+        assert not [mark for mark in result['markers'] if mark['kind'] == 'unresolved_line'], role
+        said = json.dumps(result)
+        assert all(token not in said for token in (converted_id, bad_line['id'], other_name, source_a, source_b)), role

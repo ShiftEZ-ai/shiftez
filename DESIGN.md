@@ -197,7 +197,7 @@ The question for every screen: **can a planner tell in ten seconds what to do ne
   belongs to two rotas: worked days stay with the archived rota, its other days are free for a new one. Archiving
   a published rota says what stops counting: duties to come are withdrawn and their people told, worked ones go on counting
   unless the coordinator says that the rota was not worked.
-- Geist / Geist Mono type (system fallback), 13–14px dense UI, mono for times.
+- Geist / Geist Mono type (until they load, "Geist Fallback" and "Geist Mono Fallback" stand in: a font of the device at the same widths and line height, so nothing moves), 13–14px dense UI, mono for times.
 - Fine borders, 6–12px radii, shadows only on floating layers (menus, dialogs, cards on hover).
 - Floating layers take their stacking from one scale in `app.css` `:root` (`--z-bottom-bar`, `--z-popover`), never a
   number of their own. Bottom bars share one stack: the selection bar sits at the bottom, and another bottom bar (the rule
@@ -1144,6 +1144,12 @@ and a desktop window narrowed below it gets the same rule at once.
   rows near the viewport are drawn (150 people × a year). Phones: an agenda (a person's own: Now with progress, then by
   month; many people: away now, elsewhere now, starting in two weeks, with Show the timeline). Programmes › Rotation
   board is its first user; what blocks duties is in the page's help (?), not a banner.
+  On the Rotation board a name is never cut: a bar says it whole where it fits, else the rotation's short code
+  (`whereabouts.short_code`, `Bar.brief`), which the key lists with the full name, else its colour alone; the tip and the
+  accessible name keep the full name. A waiting change says "Proposed" where that fits, else shows its clock, never a
+  code. A year's twelve months stay in view, each as narrow as its codes allow (40 px at
+  least), before the board scrolls. The today line runs behind the bars. The year stands in the quarters' row, and goes
+  only from a quarter too narrow for it.
   People › Timeline is the People list's Timeline layout (`timeline` in `dataTable`; `person_timeline.ts`): offered only
   when `GET /api/timeline` answers; the layers, their words and counts are the server's (`TimelineLayer.style_key` picks
   the drawing), rows, groups, Filter and Sort are the list's, and its shown properties are the name column's second line.

@@ -6454,6 +6454,7 @@ export type RotationBoard = {
   "start": string;
   "end": string;
   "names": Partial<Record<"programmes" | "cohorts" | "rotation_types" | "services", Record<string, string>>>;
+  "codes"?: Partial<Record<"rotation_types" | "services", Record<string, string>>>;
   "choices": RotationBoardChoices;
   "people": Array<Record<string, unknown>>;
   "memberships": Array<Record<string, unknown>>;

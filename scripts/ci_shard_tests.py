@@ -896,7 +896,10 @@ def plan_shards(selection, history, needs, *, max_workers, target, cores, read=N
                 )
         elif depth == "full" and not postgres:
             source_for_flags = pg_cache["read"](path)
-            if source_for_flags:
+            if source_for_flags is None:
+                # A non-browser source that cannot be audited must receive the PostgreSQL environment.
+                postgres = True
+            elif source_for_flags:
                 # Self-heal a stale or poisoned history record ("postgres": False) when the file's AST needs PG.
                 postgres = source_needs_postgres(
                     source_for_flags, path=path, read=read, _cache=pg_cache, _fast=True,

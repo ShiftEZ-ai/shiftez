@@ -416,6 +416,25 @@ def test_plan_shards_self_heals_poisoned_postgres_false_for_non_browser_tests(mo
                 assert seen_urls == [True]
 
 
+@pytest.mark.parametrize("error", [OSError("unreadable"), UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid")])
+def test_plan_shards_fails_closed_to_postgres_when_non_browser_source_unreadable(error):
+    path = "tests/test_unreadable_pg.py"
+    history = {
+        "files": {path: {"seconds": 10.0, "postgres": False, "web": False}},
+        "sources": {},
+    }
+
+    def bad_read(_path):
+        raise error
+
+    planned = plan_shards(
+        {path: "full"}, history, lambda _path: (False, False),
+        max_workers=2, target=60, cores=4, read=bad_read,
+    )
+    assert planned["tests"]
+    assert all(shard["postgres"] is True for shard in planned["tests"])
+
+
 def test_non_browser_source_audit_ignores_comments_strings_and_non_backend_params():
     sources = {
         "tests/test_plain_comments.py": (

@@ -22,6 +22,46 @@ def decisions(result):
     return findings, rows
 
 
+def _recheck_fixture(monkeypatch, *, unkeyed=True):
+    """Small in-memory Recheck harness for session findings without a database fixture."""
+    shift = {'id': 's1', 'participants': [], 'start': '2026-10-04T08:00:00+00:00',
+             'end': '2026-10-04T12:00:00+00:00'}
+    data = {'shifts': [shift], 'focus_ids': ['s1'], 'people': {'p1': {}}, 'policies': []}
+    finding = {'code': 'ROTATION_LEAVE_NEEDS_APPROVAL', 'severity': 'warning', 'shift_id': None,
+               'person_id': 'p1', 'start': '2026-10-04T00:00:00+00:00', 'end': '2026-10-05T00:00:00+00:00',
+               'rule_id': None, 'detail': {}}
+
+    monkeypatch.setattr(generation, 'prepare_assignment_trials', lambda value: dict(value))
+    monkeypatch.setattr('packages.domain.quotas.applicable_policies', lambda value: [])
+    monkeypatch.setattr(generation, 'coverage_boundary_inputs', lambda value: {})
+    monkeypatch.setattr(generation, 'mandatory_order_groups', lambda *args: [])
+    monkeypatch.setattr(generation, 'inactive', lambda value: False)
+
+    def fake_evaluate(value, **kwargs):
+        current = [finding] if unkeyed and value.get('unkeyed_present', True) else []
+        return {'session_findings': current, 'person_findings': [], 'quota_report': {'rows': []}}
+
+    monkeypatch.setattr(generation, 'evaluate', fake_evaluate)
+    return data, finding
+
+
+def test_recheck_preserves_unkeyed_session_findings(monkeypatch):
+    data, finding = _recheck_fixture(monkeypatch)
+    recheck = generation.Recheck(data)
+    assert recheck.result()['findings'] == [finding]
+
+
+@pytest.mark.parametrize('present', [True, False])
+def test_recheck_incremental_unkeyed_findings_match_full_check(monkeypatch, present):
+    data, _ = _recheck_fixture(monkeypatch)
+    recheck = generation.Recheck(data)
+    recheck.prepared['unkeyed_present'] = present
+    incremental = recheck.result(recheck._check({'s1'}, set(), {'s1'}))
+    expected = generation.evaluate({**recheck.prepared, 'unkeyed_present': present})
+    assert sorted((f['code'], f['shift_id']) for f in incremental['findings']) == sorted(
+        (f['code'], f['shift_id']) for f in expected['session_findings'] + expected['person_findings'])
+
+
 def test_decision_comparison_ignores_explanations_but_keeps_every_constraint():
     finding = {'code': 'COVERAGE_GAP', 'severity': 'error', 'shift_id': 's', 'person_id': None,
                'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00', 'rule_id': None,

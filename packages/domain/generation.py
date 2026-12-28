@@ -1705,9 +1705,13 @@ class Recheck:
         r = evaluate({**self.prepared, '_partial': {'shifts': shift_ids, 'people': people,
                      'setup_cache': self.setup_cache, 'person_shifts': person_shifts,
                      'mandatory_order_groups': self.order_groups}}, explain_findings=False)
-        sessions, persons, rows = {i: [] for i in shift_ids}, {i: [] for i in [*people, None]}, {i: [] for i in people}
+        # Session findings can be rota-wide and intentionally have no shift id
+        # (for example, leave during a rotation). Keep an explicit unkeyed
+        # bucket so partial rechecks preserve those findings just like keyed
+        # session findings.
+        sessions, persons, rows = {i: [] for i in [*shift_ids, None]}, {i: [] for i in [*people, None]}, {i: [] for i in people}
         for f in r['session_findings']:
-            sessions[f['shift_id']].append(f)
+            sessions.setdefault(f.get('shift_id'), []).append(f)
         for f in r['person_findings']:
             persons.setdefault(f['person_id'], []).append(f)
         for row in (r['quota_report'] or {}).get('rows', []):

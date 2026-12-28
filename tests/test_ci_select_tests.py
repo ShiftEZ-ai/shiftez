@@ -362,8 +362,8 @@ def test_widely_imported_test_module_auto_escalates_to_full_run(planned, reposit
     target = "tests/test_events.py"
     importers = repository.test_importers([target])
     cost = durations(seed)
-    importer_seconds = sum(cost(path, "full") for path in importers)
-    assert len(importers) > 500 and importer_seconds > BUDGET
+    forced_work = sum(cost(path, "full") for path in importers)
+    assert len(importers) > 500 and forced_work > BUDGET
 
     # Direct select() with an ordinary positive budget escalates to every test file in full mode.
     chosen = select([target], repository, seed, budget=BUDGET)
@@ -395,7 +395,7 @@ def test_widely_imported_test_module_auto_escalates_to_full_run(planned, reposit
     assert escalation["reason"] == "reverse_importers_budget"
     assert escalation["files"] == [target]
     assert escalation["reverse_importers"] == len(importers)
-    assert escalation["importer_seconds"] > escalation["budget_seconds"] == BUDGET
+    assert escalation["importer_seconds"] == round(forced_work, 1) and escalation["budget_seconds"] == BUDGET
     assert escalation["note"] in printed and escalation["note"] in summary.read_text(encoding="utf-8")
 
     # Draft PRs stay capped at <= 16 shards and never overflow with 1,300+ forced importers.

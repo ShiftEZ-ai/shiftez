@@ -4420,8 +4420,11 @@ const drawnDrafts=new Map<number,WorkspaceData>();
 /** Whether a live update waiting for an open form names newer scheduling inputs than the copy on screen. */
 const inputsMoved=(shown:WorkspaceData|undefined)=>!!shown&&!!deferredPulse&&(Number(deferredPulse.input_revision)>Number(shown.current_input_revision)
   ||Number(deferredPulse.availability_revision)>Number(shown.current_availability_revision));
-/** The update that this rota's check has ended waits behind the draw going on (queuePulse): it reads the rota again. */
-const checkEndWaits=(id:string)=>!!(burst?.changes as LiveChange[]|null|undefined)?.some(c=>c.scope==='workspace'&&c.id===id&&!!c.job_id)&&!readerBusy();
+/** The end of a check this page follows itself: its result is put in with it, so the update that names it reads nothing again. */
+const followedEnd=(c:LiveChange)=>c.scope==='workspace'&&c.id===checkViewDraft()&&!!c.job_id&&(checkSettled.has(c.job_id)||autoChecking&&checkJob?.id===c.job_id);
+/** The update that this rota's check has ended waits behind the draw going on (queuePulse) and will read the rota again:
+ *  not one this page follows itself, nor during the pause after a failed read, which this very draw may end (againRead). */
+const checkEndWaits=(id:string)=>!again.paused()&&!readerBusy()&&!!(burst?.changes as LiveChange[]|null|undefined)?.some(c=>c.scope==='workspace'&&c.id===id&&!!c.job_id&&!followedEnd(c));
 /** `existing`: a check already queued or running (Check the whole rota, another tab, a reload): D76 makes it this same
  *  footer item, with its elapsed time and Cancel, instead of the Auto-schedule panel's. */
 function autoCheck(data:WorkspaceData,existing?:Row){
@@ -15053,8 +15056,7 @@ async function onPulse(given?:Row){
     // The waiting check consumes that job's compact delta; do not spend a full
     // workspace refresh before the settle path applies it.
     const awaitingCheck=rawChanges?.some(c=>c.scope==='workspace'&&c.id===checkViewDraft()&&!!c.job_id&&!checkSettled.has(c.job_id)&&autoChecking&&checkJob?.id===c.job_id);
-    const {changes:others,skip:checkOnly}=withoutOwnCheck(rawChanges,c=>c.scope==='workspace'&&c.id===checkViewDraft()&&!!c.job_id&&
-      (checkSettled.has(c.job_id)||autoChecking&&checkJob?.id===c.job_id),moved);
+    const {changes:others,skip:checkOnly}=withoutOwnCheck(rawChanges,followedEnd,moved);
     // Another person's edit that carries its delta is drawn from memory (no read) when the held draft is at its base; a
     // reader busy with a form or popover keeps the whole pulse for later, as before (readerBusy, below).
     let drawn=false;

@@ -19,7 +19,7 @@ def cut(source, pattern):
 def live_state(source):
     """What onPulse and refreshOnce remember between runs, as compiled: a harness that cuts either starts from it."""
     names = ('const ownActivities', 'const inputSaves', 'const NO_INPUTS', 'const heardRotas', 'let refreshHeard',
-             'let heldUntold', 'let streamBack', 'let seenAt')
+             'let heldUntold', 'let streamBack', 'let seenAt', 'const followedEnd')
     return AGAIN + '\n'.join([*(cut(source, rf'\n({name} = [^\n]*;)\n') for name in names), read_again(source)]) + '\n'
 
 

@@ -4,6 +4,8 @@ import json
 import re
 import subprocess
 
+import pytest
+
 from tests.test_client_toast_save import FAKE_DOM
 
 GATE_DOM = FAKE_DOM + r"""
@@ -1593,9 +1595,10 @@ def test_auto_check_never_repeats_a_request_on_its_way_nor_replaces_another_draf
     from tests.test_client_app_fragments import cut, node
 
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    auto_check = cut(source, r'\n(const checkEndWaits = .*?;)\n') + '\n' + cut(source, r'\n(function autoCheck\([^\n]*\{.*?\n\})\n')
+    auto_check = '\n'.join(cut(source, part) for part in (
+        r'\n(const followedEnd = .*?;)\n', r'\n(const checkEndWaits = .*?;)\n', r'\n(function autoCheck\([^\n]*\{.*?\n\})\n'))
     got = node(r"""
-let burst=null,busy=false;const readerBusy=()=>busy;
+let burst=null,busy=false;const readerBusy=()=>busy,again={paused:()=>false};
 let me={id:'u1'},autoCheckKey='',autoChecking=false,checkExplicit=false,checkStarted=0,checkStop=null,checkCancelled='',
   checkUnstarted='',checkSync=false,checkJob=null,checkDueTimer=0,checkSettleTimer=0,renderSerial=1,renderedSerial=1,
   redrawOwed=false,refreshFailed=false,heldRenderSerial=0,drawFailure=null,checkLost='',plannerMemo=null;
@@ -1652,6 +1655,53 @@ console.log(JSON.stringify(out));
     assert got['endWaitsWorker'] == got['requestedWorker'], got
     for name in ('endWaitsOwnEdit', 'endWaitsBusy', 'otherRotaEnds', 'editWaits', 'unnamedWaits'):
         assert got[name] == asked, (name, got)
+
+
+@pytest.mark.parametrize('before, asked, read', [
+    ('', 0, 1),                                                # the update reads the checked rota: no question
+    ('again.failed();', 1, 0),                                 # a read failed shortly before; this draw ends the pause
+    ('again.failed();seenActivity=6;', 1, 0),                  # the same, and the page knows that activity already
+    ("checkSettled.set('jb',Date.now());", 1, 0),              # the result was put in, then an edit made the rota wait again
+    ("autoChecking=true;autoCheckKey='b:3:pending';checkJob={id:'jb',key:autoCheckKey};", 1, 1),  # still followed
+], ids=['healthy', 'pause', 'pause-known-activity', 'settled', 'followed'])
+def test_a_rota_that_waits_for_its_check_is_asked_about_or_read_again(client_modules, before, asked, read):
+    """The end of a check waits while the page draws a copy read before it. Either that update reads the rota again or the
+    page asks for a check: with neither the page stays on "Waiting to check" and Submit is held."""
+    from tests.test_client_app_fragments import cut, live_state, node
+
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    parts = live_state(source) + '\n'.join(cut(source, part) for part in (
+        r'\n(function mergePulse\(older, newer\) \{.*?\n\})\n', r'\n(const deferPulse = \(pulse\) => \{.*?\};)\n',
+        r'\n(const checkEndWaits = .*?;)\n', r'\n(function autoCheck\([^\n]*\{.*?\n\})\n',
+        r'\n(async function onPulse\(given\) \{.*?\n\})\n'))
+    got = node(f"const {{withoutOwnCheck,hasListChange}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
+let me={identity_id:'i',roles:['coordinator'],organisation:{input_revision:1,availability_revision:1}};
+let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=false,pulseOwed=false,refreshFailed=false,
+  drawFailure=null,deferredPulse=null,seenActivity=5,catalogueDirty=0,inboxPulseKey='',inboxPending=null,burst=null,burstTimer=0,plannerMemo=null,
+  autoCheckKey='',autoChecking=false,checkExplicit=false,checkStarted=0,checkStop=null,checkCancelled='',checkUnstarted='',checkSync=false,
+  checkJob=null,checkDueTimer=0,checkSettleTimer=0,renderSerial=1,renderedSerial=1,heldRenderSerial=0,checkLost='',booting=false;
+const LIST_SCOPES=['catalogue','people','rules','access'],BADGE_SOURCES={},view='schedule',routeParts=[],opsBusy=false,connected=true,refreshSkipped=false,
+  manualRequests=new Map(),checksEnded=new Map(),checkGone='',checkTaken=new Set(),checkOwed=new Map(),checkSettled=new Map(),
+  fixCache=new Map(),saveCheckClock={since:()=>0,clear(){}},scheduleCache={drafts:new Map()},paths={schedule:{live:['workspace']},home:{live:[]}};
+const nothing=()=>{},no=()=>false,savingNow=no,ownSavingNow=no,editingNow=no,readerBusy=no,ownChange=no,heldAlready=no,resuming=no,checkBusy=no,
+  sessionChanged=no,inputsMoved=no,sessionKey=()=>1,checkViewDraft=()=>'b',liveNeeds=c=>c.scope==='workspace',
+  serverChecking=v=>v?.scope==='command_changes',workersKnown=()=>true,staleAfterOutage=no,
+  probeWorkers=nothing,remoteEdit=nothing,applyRemoteEdit=nothing,forgetSchedule=nothing,forgetReads=nothing,forgetDayNumbers=nothing,
+  loadNavBadges=nothing,showConnection=(on,e)=>{if(!on)throw e;},redraw=nothing,applyDriftInputs=nothing,noteDriftInputs=nothing,sayLiveChanges=nothing,
+  noticeNewVersion=nothing,notifyChangedWhileEditing=nothing,flushPulse=nothing;
+const document={visibilityState:'visible',hidden:false,querySelector:()=>null};
+globalThis.window={clearTimeout(){},setTimeout(){return 0;}};
+let asked=0,read=0;
+const runCheck=()=>{asked++;return new Promise(()=>{});},refresh=async()=>{read++;};
+const pulse={activity:6,input_revision:1,availability_revision:1,roles:['coordinator']},background=async()=>({...pulse,changes:null});
+""" + parts + r"""
+burst={...pulse,changes:[{scope:'workspace',id:'b',job_id:'jb'}]};
+""" + before + r"""
+autoCheck({workspace:{id:'b',revision:4,status:'draft',validation:{scope:'command_changes'}},current_fingerprint:'fp'});  // the page draws its copy
+const kept=burst;burst=null;await onPulse(kept);againRead();   // the update is applied, and the draw has gone well
+console.log(JSON.stringify([asked,read]));
+""")
+    assert got == [asked, read]
 
 
 def live_lookup(client_modules):

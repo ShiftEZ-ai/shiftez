@@ -1223,6 +1223,12 @@ def _context_first(groups):
     return ordered
 
 
+def _written_rotas(db, groups, write):
+    """Write every held rota before checking them in context order."""
+    for group in groups.values():
+        write(db, group)
+    return _context_first(groups)
+
 def _finish_session_creation(db, actor, groups):
     from . import planning
     from apps.api.serialization import compact_reply

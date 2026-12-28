@@ -70,7 +70,9 @@ from .rule_serialization import stored_definition
 # 103: counted supervision uses the duty role for hand-placed participants, keeping fixed/protected seats exact (#5576).
 # 104: Allocation-order fill credits are aggregated per eligible tier where source credit is whole and unambiguous (#4828).
 # 105: identical interval shortfalls and trainee-presence terms are shared without changing score weights (#4830).
-COMPILER_VERSION = 'cp-sat-105'
+# 105: a missing supervisor counts as worse only with more trainees or fewer supervisors, in the shared comparison (#4952).
+# 106: compiler version advances after merging the shared interval and supervision updates.
+COMPILER_VERSION = 'cp-sat-106'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

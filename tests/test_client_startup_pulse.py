@@ -165,4 +165,3 @@ const choices=preserveStoredRoleChoices([{value:'staff',label:'Staff'}],['billin
 const selected=['billing'];console.log(JSON.stringify({values:choices.map(c=>c.value),saved:selected}));process.exit(0);
 """)
     assert got == {"values": ["staff", "billing"], "saved": ["billing"]}
-

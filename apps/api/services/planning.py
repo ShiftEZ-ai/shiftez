@@ -2196,7 +2196,7 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
                       if f['person_id'] in overridden - allowed and not assignment_reason_allowed(known['assignment_inputs'], f)),
                      None)
         require(False, 'EDIT_INVALID',
-                (exclusion_text(first['code']) + ' ' if first else '')
+                (exclusion_text(first['code']).rstrip('.') + '. ' if first else '')
                 + 'This edit introduces a conflict that a manual reason cannot override', 422,
                 {'findings': known.get('override_findings', [])})
     needs_reason = overridden - known.get('existing_allowed_people', set())
@@ -3942,10 +3942,11 @@ def never_allowed_text(data, findings, people):
 
 def refusal_details(findings):
     """The planner needs the clash, never the whole score, coverage or diagnostic graph."""
+    from .staffing import reason_rows
     return {'findings': [{key: row[key] for key in (
         'code', 'message', 'severity', 'person_id', 'shift_id', 'start', 'end',
         'record_id', 'availability_id', 'rotation_id', 'rule_id') if key in row}
-        for row in findings if row.get('severity') == 'error']}
+        for row in reason_rows((row for row in findings if row.get('severity') == 'error'), cause_codes=False)]}
 
 
 def swap(db, actor, command, *, pick=False, named=None):

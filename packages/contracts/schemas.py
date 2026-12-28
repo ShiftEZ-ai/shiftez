@@ -10968,12 +10968,23 @@ class RotationDecision(DecisionSession):
     skipped: list[DecisionSkippedPerson]
 
 
+class WorkLimitReach(Schema):
+    """Who a mandatory rest, hours or days-in-a-row limit holds for (packages/domain/work_limits.py). `people` is 0 where
+    the rules alone answer it: none is mandatory, or one holds for everybody, every day."""
+    mandatory: bool
+    advised: bool
+    people: int = Field(ge=0)
+    without: int = Field(ge=0)
+    partly: int = Field(ge=0)
+
+
 class GenerationSummary(BaseModel):
     """A run's placement rationale; the summary's other counts and lists are retained as the engine wrote them."""
     model_config = ConfigDict(extra='allow')
     skipped_priority_services: list[SkippedPriorityService] = Field(default_factory=list)
     lead_decisions: list[LeadDecision] = Field(default_factory=list)
     rotation_decisions: list[RotationDecision] = Field(default_factory=list)
+    work_limits: WorkLimitReach | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class JobResult(BaseModel):
@@ -14639,12 +14650,12 @@ FINDING_MESSAGES = {
     'QUOTA_STRUCTURAL_SHORTFALL': 'Workload minimum exceeds available work',
     'COVERAGE_GAP': 'Fewer people than the minimum — this session still needs someone',
     'COVERAGE_TARGET': 'Fewer people than the preferred number (advisory)',
-    'TIME_OVERLAP': 'This person is already working at this time',
+    'TIME_OVERLAP': 'Already working another duty at this time',
     'EXTERNAL_ROTATION': 'This person is away on another rotation',
     'NOT_ELIGIBLE': 'This person is not eligible for this clinic on this date — check their rank, membership and clinic eligibility under People',
     'MEMBERSHIP_MISSING': 'This person has no current rank in the department — add one under People',
     'ELIGIBILITY_MISSING': 'This person is not eligible for this clinic — add clinic eligibility under People',
-    'PROGRAMME_MISSING': 'This person has no active required programme membership on this date — update programme membership under People',
+    'PROGRAMME_MISSING': 'Not in a programme this duty is for',
     'PERSON_INACTIVE': 'This person is marked inactive',
     'RANK_NOT_ALLOWED': "This person's rank is not allowed for this duty",
     'TYPE_INACTIVE': 'This duty type is not active on this date — check its dates in Configuration › Duty types',
@@ -14663,7 +14674,7 @@ FINDING_MESSAGES = {
     'OPEN_EXTRA_COVER': 'Extra cover still open — nobody allowed overtime has taken it yet',
     'EXTRA_COVER_NOT_OVERTIME': 'This extra-cover duty is overtime only — mark this person as overtime or pick someone allowed overtime',
     'DURATION_LIMIT': 'The session is longer than this duty type allows',
-    'MAXIMUM_PARTICIPANTS': 'More people are scheduled than allowed',
+    'MAXIMUM_PARTICIPANTS': 'Session is full: more people than it allows',
     'SURPLUS_COVER': 'More people are scheduled than the configured cover places need',
     'ROLE_SET_BY_HAND': 'The role set by hand is not the one this person has by rank and skill — open the session and choose Staff member to go by rank again',
     'SUPERVISION_GAP': 'Not enough supervisors for the trainees on this session',

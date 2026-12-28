@@ -403,7 +403,7 @@ def test_a_team_reader_who_is_also_staff_sees_the_day_headers_must_fix_in_the_du
     identity(h, username, roles, person=pair[0])
     context, page = sign_in(browser, live_server, username, PHONE)
     try:
-        words = FINDING_MESSAGES['NOT_ELIGIBLE']
+        words = FINDING_MESSAGES['ELIGIBILITY_MISSING']
         show(page, f'schedule/week/{tomorrow.isoformat()}')
         # The day's heading first (the phone sheet then covers the day): both findings, Must fix.
         day = page.locator('#schedule-view h3').get_by_role('button', name=re.compile(r'\. 2 issues\. Must fix: ' + re.escape(words)))

@@ -585,7 +585,18 @@ and a desktop window narrowed below it gets the same rule at once.
   most services keep are said there too ("Usual hours: …"); a row names only hours that differ. A repeated type is a group heading. The
   columns behind the line stay in Properties, Filter, Group and Sort; Switch off is in the row's menu.
 - **Setup guide** leads with the next step, then what is left, then what is optional; done steps are a short list last.
-- Opening hours in force open on at least one day; the list names the open days.
+  Until the first opening hours exist, that step asks for the weekend (a week strip with the weekend shaded, Change): a new department
+  starts with Friday and Saturday, whoever it is. **Rules is ticked only with a mandatory rest, hours or days-in-a-row
+  limit**, never with Fair share alone; otherwise it says, in one calm line, "No rest or hours limit yet" or "Rest and
+  hours limits are advice only". That blocks nothing: with only this left the department is ready, the limit is said under
+  **Worth adding**, and no count, badge or Home card asks for it, nor does any page but the guide read it. The auto-schedule result says the same line beside its
+  outcome. A limit for one rank, or from a later date, is not a limit for everybody: the server counts **people**
+  (`packages/domain/work_limits.py`), each day from today and each duty type, and the line gives the number ("12 of 44
+  people have no rest or hours limit"). Beside a result it is the rota's own people and days. An approved exception, a
+  limit nobody can reach (24 hours a day) and limits somebody escapes by changing duty types cover nobody for sure. A
+  count that failed, or a result without one, is said, never taken for covered; it never stops a run or a page.
+- The opening hours form shades the weekend. Its copy button names the days it fills, from the first day that is not
+  weekend. Hours in force open on at least one day; the list names the open days.
 - The Setup guide orders its steps so that what a form chooses from comes first (hours before services, ranks before duty
   types). A list it opens filtered is filtered for that visit only (`openOnce`); a filter someone sets stays theirs.
 - An action that needs a choice asks for it ("Choose…"), never takes the first of several.

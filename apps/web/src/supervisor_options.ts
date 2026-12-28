@@ -293,6 +293,10 @@ export function supervisorChoice(form:HTMLFormElement,ctx:Context,field:Field<HT
     refused='';confirmation='';
     form.dispatchEvent(new Event('supervisor-edited'));
   };
+  const settleController=()=>{
+    const previous=controller;
+    if(previous)settlePlannerRules(form,previous);
+  };
   // The shared picker sends input before change. Check the choice before the form refreshes its options.
   for(const event of ['input','change'])input.addEventListener(event,()=>{
     if(!reads.valid())return;
@@ -400,6 +404,7 @@ export function supervisorChoice(form:HTMLFormElement,ctx:Context,field:Field<HT
     const previous=managed,hidden=wrap.hidden&&!input.value;
     managed=active(!!refused);
     if(!managed){
+      settleController();
       if(refused){refuseLegacy();return;}
       if(replaced()){
         mask();input.disabled=true;wrap.hidden=false;
@@ -416,6 +421,7 @@ export function supervisorChoice(form:HTMLFormElement,ctx:Context,field:Field<HT
       return;
     }
     const refocus=!!document.activeElement&&details.contains(document.activeElement);
+    settleController();
     const held=mask();
     if(refocus){input.disabled=false;input.focus();}
     wrap.hidden=previous&&hidden;
@@ -572,5 +578,5 @@ export function supervisorChoice(form:HTMLFormElement,ctx:Context,field:Field<HT
     }
   };
   return {refresh,ready,check,inspect,available:()=>managed,canReuse:()=>!parked&&!needsChoice()&&reads.current(),
-    dispose:()=>{release();controller?.abort();form.removeEventListener('supervisors-stale',stale);}};
+    dispose:()=>{release();settleController();controller?.abort();form.removeEventListener('supervisors-stale',stale);}};
 }

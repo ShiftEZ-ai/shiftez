@@ -1245,13 +1245,12 @@ export function mountRules(ctx:Context,data:WorkspaceData,bodyWrap:HTMLElement,m
   // Closures here share one scope with load(), whose callback waits on the network: naming mainCol in any of them would
   // keep this render's view (and everything its listeners reach) alive until a slow rule-map answer arrives.
   const need=(e:Event)=>{
-    const at=(e.currentTarget as HTMLElement)||mainCol;
+    const at=e.currentTarget as HTMLElement;
     // A redraw under a click fires pointerover even though the hover card stays closed.
     // Keep listening for movement within the same cell as well as a new hover or keyboard focus.
     if(e instanceof PointerEvent&&e.pointerType==='mouse'&&restingHover(e)){at.addEventListener('pointermove',need);return;}
     at.removeEventListener('pointerover',need);at.removeEventListener('pointermove',need);at.removeEventListener('focusin',need);
-    loadSentences(undefined,true);
-    void load(true);
+    void load();
   };
   if(pendingPanel?.rota===data.workspace.id){const p=pendingPanel;pendingPanel=null;openRotaRules('rules',p.rule);}
   if(lock||pending||pinned||ready())void load();

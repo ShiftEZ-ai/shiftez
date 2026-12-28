@@ -100,7 +100,6 @@ await settle();assert.equal(maps(),1);
 def test_explicit_rules_focus_bypasses_the_editor_hold(client_modules):
     run(client_modules, RULES + r"""
 order.holdPlannerRules(form,check);await mount(rota(4));assert.equal(maps(),0);
-globalThis.PointerEvent=Event;
-currentCol.dispatchEvent(new Event('focusin'));await settle();
-assert.equal(maps(),1);assert.equal(asked.filter(p=>p.includes('/rules-explained')).length,1);
+rules.openRotaRules('rules');await settle();
+assert.equal(maps(),1);assert.equal(asked.filter(p=>p.includes('/rules-explained')).length,0);
 """)

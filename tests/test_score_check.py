@@ -629,7 +629,7 @@ def test_overnight_import_refusal_becomes_an_actionable_cell_finding(h):
     typ = next(t for t in h.get('coordinator', '/api/catalogues')['assignment_types']
                if t['id'] == h.seed['type'])
     batch = csv_upload(h, [
-        ['Staff 01(test)', '2026-10-04', typ['name'], 'Continuity clinic', '20:00', '20:00'],
+        ['Staff 01(test)', '2026-10-04', typ['name'], 'Continuity clinic', '20:00', '13:00'],
         ['Staff 02(ttest)', '2026-10-04', typ['name'], 'Continuity clinic', '08:00', '12:00'],
     ], starts_on='2026-10-04', ends_on='2026-10-05')['batch']
     checked = decide(h, batch, gap_for(batch, 'Continuity clinic'), 'match',
@@ -637,7 +637,8 @@ def test_overnight_import_refusal_becomes_an_actionable_cell_finding(h):
     findings = [g for g in checked['gaps'] if g['kind'] == 'unreadable' and g['entity_kind'] == 'cell']
     assert len(findings) == 1
     finding = findings[0]
-    assert finding['cell_refs'] and finding['reason']
+    assert finding['cell_refs'] and finding['reason'] == (
+        f'This session lasts 17 hours. The duty type {typ["name"]} allows 16 (Configuration › Duty types).')
     assert checked['counts']['unreadable'] >= 1
 
 

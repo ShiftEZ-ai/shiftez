@@ -613,6 +613,19 @@ def undo(db, actor, command, settings):
     return view(db, actor, batch)
 
 
+def _apply_import_chunk(db, planner, workspace, batch, fieldnames, chunk_rows, suffix, reason):
+    out = io.StringIO()
+    writer = csv.DictWriter(out, fieldnames=fieldnames)
+    writer.writeheader()
+    writer.writerows(row for row, _, _ in chunk_rows)
+    preview = imports.preview_import(db, planner, s.Command(kind='import.preview', expected_revision=workspace.revision,
+        payload={'workspace_id': workspace.id, 'source_name': f'{batch.name[:120]} {suffix}', 'csv_text': out.getvalue()}))
+    imports.apply_import(db, planner, s.Command(kind='import.apply', expected_revision=workspace.revision,
+        payload={'workspace_id': workspace.id, 'batch_id': preview['batch']['id'],
+            'mappings': [{**mapping, 'row_number': number + 2} for number, (_, mapping, _) in enumerate(chunk_rows)],
+            'reason': reason}))
+
+
 def _materialize(db, actor, batch, settings, *, name=None, reason='Saved checked department rota', refusal_sink=None, trial=False):
     decisions = _decisions(db, batch)
     planner = _planner(actor)
@@ -685,34 +698,53 @@ def _materialize(db, actor, batch, settings, *, name=None, reason='Saved checked
         require(not any(old_mapping['person_id'] == mapping['person_id'] for _, old_mapping, _ in group),
                 'IMPORT_DUPLICATE_ASSIGNMENT', 'A person is listed twice for one session; resolve the overlapping files')
         group.append((row, mapping, row_item))
-    if refusal_sink is not None:
-        # A coverage trial must isolate each session so one writer refusal names only its own rows.
-        chunks = list(groups.values())
-    else:
-        chunks = [[]]
-        for group in groups.values():
-            require(len(group) <= 100, 'IMPORT_SESSION_LIMIT', 'One session supports at most 100 people')
-            if len(chunks[-1]) + len(group) > 1000:
-                chunks.append([])
-            chunks[-1].extend(group)
+    chunks, chunk_size = [[]], 0
+    for group in groups.values():
+        require(len(group) <= 100, 'IMPORT_SESSION_LIMIT', 'One session supports at most 100 people')
+        if chunk_size + len(group) > 1000:
+            chunks.append([])
+            chunk_size = 0
+        chunks[-1].append(group)
+        chunk_size += len(group)
+    fieldnames = list(rows[0])
     for index, chunk in enumerate(chunks):
-        require(len(chunk) <= 100, 'IMPORT_SESSION_LIMIT', 'One session supports at most 100 people')
-        out = io.StringIO()
-        writer = csv.DictWriter(out, fieldnames=list(rows[0]))
-        writer.writeheader()
-        writer.writerows(row for row, _, _ in chunk)
+        chunk_rows = [entry for group in chunk for entry in group]
+        if refusal_sink is None:
+            _apply_import_chunk(db, planner, workspace, batch, fieldnames, chunk_rows, f'{index + 1}', reason)
+            continue
+        chunk_nested = db.begin_nested()
         try:
-            preview = imports.preview_import(db, planner, s.Command(kind='import.preview', expected_revision=workspace.revision,
-                payload={'workspace_id': workspace.id, 'source_name': f'{batch.name[:120]} {index + 1}', 'csv_text': out.getvalue()}))
-            imports.apply_import(db, planner, s.Command(kind='import.apply', expected_revision=workspace.revision,
-                payload={'workspace_id': workspace.id, 'batch_id': preview['batch']['id'],
-                    'mappings': [{**row, 'row_number': number + 2} for number, (_, row, _) in enumerate(chunk)],
-                    'reason': reason}))
+            _apply_import_chunk(db, planner, workspace, batch, fieldnames, chunk_rows, f'{index + 1}', reason)
         except Problem as error:
-            if error.code not in _ROW_REFUSAL_CODES or refusal_sink is None:
+            chunk_nested.rollback()
+            if error.code not in _ROW_REFUSAL_CODES:
                 raise
-            refusal_sink.extend((source.id, copy.deepcopy(item), error.message)
-                                for _, _, (source, item) in chunk)
+            if len(chunk) == 1:
+                refusal_sink.extend((source.id, copy.deepcopy(item), error.message)
+                                    for _, _, (source, item) in chunk[0])
+                continue
+            # Isolate only a failing chunk by session so unaffected rows stay materialized without slowing large imports.
+            for group_index, group in enumerate(chunk):
+                group_nested = db.begin_nested()
+                try:
+                    _apply_import_chunk(db, planner, workspace, batch, fieldnames, group,
+                                        f'{index + 1}.{group_index + 1}', reason)
+                except Problem as group_error:
+                    group_nested.rollback()
+                    if group_error.code not in _ROW_REFUSAL_CODES:
+                        raise
+                    refusal_sink.extend((source.id, copy.deepcopy(item), group_error.message)
+                                        for _, _, (source, item) in group)
+                except BaseException:
+                    group_nested.rollback()
+                    raise
+                else:
+                    group_nested.commit()
+        except BaseException:
+            chunk_nested.rollback()
+            raise
+        else:
+            chunk_nested.commit()
     return workspace
 
 

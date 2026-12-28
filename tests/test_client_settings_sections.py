@@ -120,7 +120,7 @@ UNTOUCHED = {
     'cover_alert_lead_hours': [24, 2], 'policy_retire_approvals_required': 1}
 # Sent only when changed, as before.
 WHEN_CHANGED = {'operating_calendar_id', 'swap_review_route_id', 'share_people_between_departments', 'print_min_scale',
-                'offline_duties_ttl_hours', 'bulk_settings'}
+                'offline_duties_ttl_hours', 'bulk_settings', 'older_problems_stop'}
 
 
 def run_section(client_modules, kind, body, *, organisation=True, may=True, department=None, sessions=None):
@@ -224,6 +224,7 @@ out.untouched = defs.settingsPayload(saved, saved, 7, 'x');
     ('swaps', 'swap_offer_window_days', 10, {'swap_offer_window_days': 10}),
     ('swaps', 'swap_auto_publish', False, {'swap_auto_publish': False}),
     ('changes', 'policy_retire_approvals_required', 2, {'policy_retire_approvals_required': 2}),
+    ('changes', 'older_problems_stop', True, {'older_problems_stop': True}),
     ('changes', 'bulk_direct_max', 12, {'bulk_settings': {**BULK, 'bulk_direct_max': 12}}),
     ('reminders', 'announcement_send_time', '06:30', {'announcement_send_time': '06:30'}),
     ('reminders', 'announcement_auto_reminder_days', 3, {'announcement_auto_reminder_days': 3}),

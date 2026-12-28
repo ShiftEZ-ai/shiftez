@@ -23,7 +23,7 @@ const [api,dom,tabs,settings,views]=await Promise.all(FILES.map(f=>import(f)));
 const {el,buildingPage}=dom,heard=new Set();let synced=0;
 const view=KIND==='rules'?views.rulesDefaults():views.scheduleDefaults(),meta={id:'own',name:'Own view',icon:'list',scope:'personal',builtin:true,canEdit:true};
 const store={page:KIND,view,meta,tabs:[meta],hiddenTabs:[],tabStyle:'both',dirty:false,error:null,isDirty:()=>false,isDefault:()=>false,
-  on(f){heard.add(f);return ()=>void heard.delete(f);}};
+  on(f){heard.add(f);return ()=>void heard.delete(f);},leaving(f){heard.add(f);return ()=>void heard.delete(f);}};
 const host={planner:true,fields:()=>[],counts:()=>({shown:1,of:1,noun:['session','sessions']}),search:{label:'Search',off:()=>{synced++;return '';}}};
 const parts=()=>[tabs.viewTabs(store,{planner:true}),tabs.viewTools(store,host),settings.settingsPanel(store,host)];
 const later=()=>new Promise(done=>setImmediate(done)),build=()=>{const page=el('div',{});buildingPage(page);page.append(...parts());return page;};
@@ -38,7 +38,7 @@ def left(client_modules, kind, body):
     return node(DOM_GLOBALS + f'const FILES={json.dumps(files)},KIND={json.dumps(kind)};' + SETUP + body)
 
 
-ONE, NONE = [3, 1], [0, 0]  # the tabs, the tools and the settings of one drawing
+ONE, NONE = [4, 1], [0, 0]  # the tabs, the tools (also before another view opens) and the settings of one drawing
 
 
 @pytest.mark.parametrize('kind', ['schedule', 'rules'])
@@ -67,6 +67,6 @@ show(build());out.back=await hears();
 api.clearSessionState();out.signedOut=await hears();
 console.log(JSON.stringify(out));
 """)
-    assert got == {'refreshed': ONE, 'givenUp': ONE, 'putBack': ONE, 'inPlace': ONE, 'bothHear': [6, 2],
+    assert got == {'refreshed': ONE, 'givenUp': ONE, 'putBack': ONE, 'inPlace': ONE, 'bothHear': [8, 2],
                    'shownAfter': ONE, 'overtaken': ONE, 'leaving': ONE, 'otherPage': NONE,
                    'back': ONE, 'signedOut': NONE}

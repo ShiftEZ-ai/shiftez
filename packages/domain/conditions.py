@@ -6,13 +6,14 @@ tags; session fields (clinic, place with everything inside it, duty type, frozen
 """
 from bisect import bisect_left, bisect_right
 from calendar import month_abbr, month_name, monthrange
+from copy import copy
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 import json
 import math
 import re
 from functools import lru_cache
-from itertools import combinations, product
+from itertools import combinations, product, tee
 from urllib.parse import quote, unquote
 from weakref import ref
 
@@ -1391,6 +1392,48 @@ def _choice_scope(where):
     return {'conditions': json.loads(unquote(where))}
 
 
+def _setup_asked(node):
+    """Clinics, duty types and places of which a duty must have one for this tree to hold: ((field, values), ...)."""
+    if 'conditions' in node:
+        children = node['conditions']
+        return () if node.get('match', 'all') != 'all' and len(children) != 1 else tuple(
+            asked for child in children for asked in _setup_asked(child))
+    values = absolute_values(node)
+    if values is None or node.get('op', 'any') not in {'any', 'is'}:
+        return ()
+    if node['field'] == COUNT_BUCKET:
+        return _setup_asked(_bound_bucket_tree(*_bucket_descriptor(values[0]))) if len(values) == 1 else ()
+    return ((node['field'], frozenset(map(str, values))),) if node['field'] in _CHOICE_SETUP else ()
+
+
+def _setup_excludes(data, asked, shift):
+    """Whether the clinics, type or place of this duty alone prove that a tree asking for `_setup_asked` cannot hold."""
+    def held(field):
+        if field == 'service_ids':
+            return shift['service_ids']
+        if field == 'assignment_type_ids':
+            return (shift['assignment_type_id'],)
+        return _val().ancestor_ids(data, shift['location_id']) if shift.get('location_id') else ()
+    return not shift.get('_date_projection') and any(values.isdisjoint(map(str, held(field))) for field, values in asked)
+
+
+def _strength_reads(scope):
+    """What a scope asks through internal selectors, the same for every choice of "Count: Each"."""
+    found = set()
+
+    def visit(node):
+        if 'conditions' in node:
+            for child in node['conditions']:
+                visit(child)
+        elif node['field'] == COUNT_BUCKET:
+            for value in absolute_values(node) or []:
+                visit(_bucket_descriptor(value)[0])
+        elif node['field'] in INTERNAL:
+            found.update((node['field'], str(value).partition(_CHOICE)[0]) for value in absolute_values(node) or [])
+    visit(scope.get('conditions') or {'conditions': []})
+    return freeze_key({k: v for k, v in scope.items() if k != 'conditions'}), frozenset(found)
+
+
 @lru_cache(maxsize=2048)
 def _choice_tokens(where):
     """How one choice of 'Count: Each' tells duty types, locations and clinics apart: value -> predicate tokens."""
@@ -1530,12 +1573,13 @@ def _find_setup_witness(node, get_t, get_l, get_s, default_t, default_l, default
     return None
 
 
-def _choice_matches_part(data, choice, person, start, end, duty, classes, *, budget=None):
+def _choice_matches_part(data, choice, person, start, end, duty, classes, *, budget=None, asked=None):
     """Whether any concrete duty represented by `(duty, classes)` belongs to this choice of 'Count: Each'."""
     scope = _choice_scope(choice)
     if duty is None or duty.get('_date_projection'):
         return scope_applies(data, scope, person, {'_date_projection': True, 'start': start, 'end': end}, start, end)
-    if scope_applies(data, scope, person, duty, start, end):
+    asked = _setup_asked(scope['conditions']) if asked is None else asked
+    if not _setup_excludes(data, asked, duty) and scope_applies(data, scope, person, duty, start, end):
         return True
     if classes is None:
         return False
@@ -1909,8 +1953,10 @@ def _inherited_level(data, value, person, a, b, *, shift=None, day=None, rotatio
                        key=LEVELS.index, default=setting['fallback'])
         timeline[1][interval] = resolved
         return resolved
+    asked = _setup_asked(_choice_scope(choice)['conditions']) if choice else ()
+
     def chosen(start, end, duty=None, classes=None, budget=None):  # Whether the choice asked for counts such a duty on this part of the window.
-        return not choice or _choice_matches_part(data, choice, person, start, end, duty, classes, budget=budget)
+        return not choice or _choice_matches_part(data, choice, person, start, end, duty, classes, budget=budget, asked=asked)
 
     # A changing level does not create extra quota budgets: one obligation per person, window and choice, at the strongest
     # resolved level encountered while its original subject scope applies. Its contribution scope is unchanged.
@@ -2598,13 +2644,28 @@ def _find_duty_witness(data, scope, person_id, a, b, department_id, *, limit, bu
     setup = session_scope(scope)
     calendar_possible = not has_session_lines(scope_tree(setup), {'date', 'date_set_ids'})
     opportunity = False
+    # The choices of "Count: Each" walk the same duties, and nearly all are of another clinic, type or place. Such a duty is
+    # judged once: the strengths it asks for are then known and take nothing more from the budget. The walk itself is charged
+    # as ever. The first duty of each stretch is always judged: it alone tells what depends on the dates.
+    shared, judged, asked, stretch = data.get('_quota_witness_cache'), None, (), None
+    if shared is not None and data.get('_line_index_cache') is not None:
+        asked = _setup_asked(scope.get('conditions') or {'conditions': []})
+        judged = shared.setdefault(('judged', person_id, _strength_reads(scope)), set()) if asked else None
+    facts = view if judged is None else safety_scope_inputs(view, scope)
     for lo, hi, shift in _scope_duty_contexts(view, [scope], person_id, a, b, department_id, limit=limit, budget=budget):
         if shift is None:
             return scope_applies(view, scope, person_id, None, lo, hi)
+        if (judged is not None and stretch == (lo, hi) and id(shift) in judged
+                and _setup_excludes(facts, asked, shift)):
+            continue
+        stretch = lo, hi
         calendar_possible = calendar_possible or scope_applies(
             view, setup, None, {**shift, '_date_projection': True}, lo, hi)
         opportunity = opportunity or bool(shift.get('_date_projection')) or session_matches(view, setup, shift)
-        if scope_applies(view, scope, person_id, shift, lo, hi):
+        applies = scope_applies(view, scope, person_id, shift, lo, hi)
+        if judged is not None and not shift.get('_date_projection'):
+            judged.add(id(shift))  # `shared` keeps this duty, so its id stays its own
+        if applies:
             return True
     if not opportunity and calendar_possible:
         raise ScopeContextLimit('Duty setup does not resolve these clinic-scoped quotas; reconcile their clinics, types and places')
@@ -2830,7 +2891,7 @@ def _scope_duty_contexts(data, scopes, person_id, a, b, department_id, *, limit=
     # Clinics without a skill of this person differ only by the lines that name them.
     plain_groups = {lines: [sid for sid in ids if sid not in at] for lines, ids in alike.items()}
     plain = [ids[0] for ids in plain_groups.values() if ids]
-    examined = 0
+    stretches = []
     for lo, hi in zip(points, points[1:] + [b]):
         # Every date of a grant is one of the points, so a skill is held for all of [lo, hi) or for none of it. Clinics
         # with the same lines and skills give the same answer, and a second one adds nothing to a shared duty.
@@ -2840,36 +2901,68 @@ def _scope_duty_contexts(data, scopes, person_id, a, b, department_id, *, limit=
                 groups.setdefault((clinics[sid], frozenset(g['capability_id'] for g in held if valid_dates(g, lo, hi, zone))), []).append(sid)
             kinds = {key: ids[0] for key, ids in groups.items()}
             clinic_classes = {ids[0]: tuple(ids) for ids in groups.values()}
+            available_services = tuple(sorted(kinds.values()))
+            stretches.append((lo, hi, available_services, tuple((s, clinic_classes[s]) for s in available_services)))
         else:
             kinds = {(clinics[sid], frozenset()): sid for sid in plain}
             for sid, held in sorted(at.items()):
                 kinds.setdefault((clinics[sid], frozenset(g['capability_id'] for g in held if valid_dates(g, lo, hi, zone))), sid)
-            clinic_classes = None
-        available_services = sorted(kinds.values())
-        for key, tid in types.items():
-            _, purpose, shared, permitted = key
+            stretches.append((lo, hi, tuple(sorted(kinds.values())), None))
+    stretches = tuple(stretches)
+    shared = data.get('_quota_witness_cache')
+    classes_key = (tuple((tid, type_classes[tid]) for tid in types.values()),
+                   tuple((lid, location_classes[lid]) for lid in locations)) if with_classes else None
+    key = ('duties', stretches, tuple(types.items()), tuple(locations), classes_key)
+    duties = shared.get(key) if shared is not None else None
+    if duties is None:
+        duties = _duty_contexts_iter(data, stretches, types, locations, max_services,
+                                     type_classes if with_classes else None,
+                                     location_classes if with_classes else None,
+                                     shared)
+        if shared is not None:
+            [duties] = tee(duties, 1)
+            shared[key] = duties
+    examined = 0
+    for duty in duties if shared is None else copy(duties):  # a copy starts at the first duty and works out only new ones
+        examined += 1
+        spent = budget is not None and budget[0] <= 0
+        if examined > limit or spent:
+            error = SubjectContextBudgetExhausted if spent else ScopeContextLimit
+            raise error('These clinic-scoped quota conditions need a narrower scope or separate reconciliation')
+        if budget is not None:
+            budget[0] -= 1
+        yield duty
+    if not examined:
+        raise ScopeContextLimit('No supported duty context is available to resolve clinic-scoped quota subjects')
+
+
+def _duty_contexts_iter(data, stretches, types, locations, max_services, type_classes=None, location_classes=None, shared=None):
+    from .validation import duty_room
+    for lo, hi, available_services, clinic_classes_items in stretches:
+        clinic_classes = dict(clinic_classes_items) if clinic_classes_items is not None else None
+        for (_, purpose, shared_type, permitted), tid in types.items():
             for lid in locations:
                 if permitted and duty_room(data, lid)[0] not in permitted:
                     continue
-                for size in range(0 if purpose != 'staffed' else 1, min(max_services if shared else 1, len(available_services)) + 1):
+                for size in range(0 if purpose != 'staffed' else 1, min(max_services if shared_type else 1, len(available_services)) + 1):
                     for chosen_clinics in combinations(available_services, size):
-                        examined += 1
-                        spent = budget is not None and budget[0] <= 0
-                        if examined > limit or spent:
-                            error = SubjectContextBudgetExhausted if spent else ScopeContextLimit
-                            raise error('These clinic-scoped quota conditions need a narrower scope or separate reconciliation')
-                        if budget is not None:
-                            budget[0] -= 1
                         # A future quota duty has no frozen usual providers yet.
-                        shift = {'id': 'quota-subject-context', '_quota_subject_context': True, 'assignment_type_id': tid,
-                                 'location_id': lid, 'service_ids': chosen_clinics, 'start': lo, 'end': hi}
-                        if with_classes:
+                        if shared is not None:
+                            duty_key = ('duty', lo, hi, tid, lid, chosen_clinics)
+                            shift = shared.get(duty_key)
+                            if shift is None:
+                                shift = shared[duty_key] = {
+                                    'id': 'quota-subject-context', '_quota_subject_context': True,
+                                    'assignment_type_id': tid, 'location_id': lid,
+                                    'service_ids': chosen_clinics, 'start': lo, 'end': hi}
+                        else:
+                            shift = {'id': 'quota-subject-context', '_quota_subject_context': True, 'assignment_type_id': tid,
+                                     'location_id': lid, 'service_ids': chosen_clinics, 'start': lo, 'end': hi}
+                        if clinic_classes is not None:
                             yield lo, hi, shift, (type_classes[tid], location_classes[lid],
-                                                  tuple(clinic_classes[s] for s in chosen_clinics), shared, max_services)
+                                                  tuple(clinic_classes[s] for s in chosen_clinics), shared_type, max_services)
                         else:
                             yield lo, hi, shift
-    if not examined:
-        raise ScopeContextLimit('No supported duty context is available to resolve clinic-scoped quota subjects')
 
 
 def and_scope_conditions(scope, lines):

@@ -2157,39 +2157,40 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 limited = []  # supervisors with a supervision limit: their trainees need a named pairing
                 limits_by_supervisor = defaultdict(list)
                 limits_here = [policy for policy in supervision_limits if reaches(policy, shift, a, b)]
-                for supervisor in supervisors:
-                    paired = {pid: pairings.get((sid, pid, supervisor), int(
-                        participants[sid, pid].get('supervisor_person_id') == supervisor)) for pid in trainees}
-                    used = sum(paired.values())
-                    if not isinstance(used, int) or used > cap:
-                        model.add(used <= cap + (allowance(len(trainees)) if 'SUPERVISOR_CAPACITY' in breaches else 0))
-                    for policy in limits_here:
-                        rule = policy['definition']['rule']
-                        if rule['kind'] != 'supervision_limit' or not policy_applies(data, policy, supervisor, shift, a, b):
-                            continue
-                        limited.append(choices[sid, supervisor])
-                        limits_by_supervisor[supervisor].append(policy)
-                        ranks = set(rule['trainee_category_ids'])
-                        scope_data = safety_scope_inputs(data, rule)
-                        if rule['mode'] == 'allowed_ranks':
-                            for pid, pair in sorted(paired.items()):
-                                if not ranks & categories_for(scope_data, pid, a, b) and (
-                                        not isinstance(pair, int) or pair):  # a kept pairing of 0 forbids nothing
-                                    model.add(pair == 0).with_name(policy_name(policy, data=data, person_ids=[supervisor, pid], session_ids=[sid], start=a, end=b))
-                        else:
-                            counted = {pid: pair for pid, pair in sorted(paired.items())
-                                if not ranks or ranks & categories_for(scope_data, pid, a, b)}
-                            extra = 0
-                            if rule.get('overflow_maximum', 0):
-                                extra = model.new_int_var(0, rule['overflow_maximum'], 'supervision_overflow')
-                                model.add(extra <= sum(pair for pid, pair in sorted(counted.items())
-                                    if set(rule.get('overflow_category_ids', [])) & categories_for(scope_data, pid, a, b)))
-                            used = sum(counted.values())
-                            if not isinstance(used, int) or used > rule['maximum']:  # kept pairings within the limit: nothing to add
-                                if 'SUPERVISOR_SCOPED_CAPACITY' in breaches:
-                                    extra += allowance(len(counted))
-                                model.add(used <= rule['maximum'] + extra).with_name(policy_name(
-                                    policy, data=data, person_ids=[supervisor, *counted], session_ids=[sid], start=a, end=b))
+                if sid not in counted_shifts:
+                    for supervisor in supervisors:
+                        paired = {pid: pairings.get((sid, pid, supervisor), int(
+                            participants[sid, pid].get('supervisor_person_id') == supervisor)) for pid in trainees}
+                        used = sum(paired.values())
+                        if not isinstance(used, int) or used > cap:
+                            model.add(used <= cap + (allowance(len(trainees)) if 'SUPERVISOR_CAPACITY' in breaches else 0))
+                        for policy in limits_here:
+                            rule = policy['definition']['rule']
+                            if rule['kind'] != 'supervision_limit' or not policy_applies(data, policy, supervisor, shift, a, b):
+                                continue
+                            limited.append(choices[sid, supervisor])
+                            limits_by_supervisor[supervisor].append(policy)
+                            ranks = set(rule['trainee_category_ids'])
+                            scope_data = safety_scope_inputs(data, rule)
+                            if rule['mode'] == 'allowed_ranks':
+                                for pid, pair in sorted(paired.items()):
+                                    if not ranks & categories_for(scope_data, pid, a, b) and (
+                                            not isinstance(pair, int) or pair):  # a kept pairing of 0 forbids nothing
+                                        model.add(pair == 0).with_name(policy_name(policy, data=data, person_ids=[supervisor, pid], session_ids=[sid], start=a, end=b))
+                            else:
+                                counted = {pid: pair for pid, pair in sorted(paired.items())
+                                    if not ranks or ranks & categories_for(scope_data, pid, a, b)}
+                                extra = 0
+                                if rule.get('overflow_maximum', 0):
+                                    extra = model.new_int_var(0, rule['overflow_maximum'], 'supervision_overflow')
+                                    model.add(extra <= sum(pair for pid, pair in sorted(counted.items())
+                                        if set(rule.get('overflow_category_ids', [])) & categories_for(scope_data, pid, a, b)))
+                                used = sum(counted.values())
+                                if not isinstance(used, int) or used > rule['maximum']:  # kept pairings within the limit: nothing to add
+                                    if 'SUPERVISOR_SCOPED_CAPACITY' in breaches:
+                                        extra += allowance(len(counted))
+                                    model.add(used <= rule['maximum'] + extra).with_name(policy_name(
+                                        policy, data=data, person_ids=[supervisor, *counted], session_ids=[sid], start=a, end=b))
                 def _session_spread_bounds(target_members, target_loads, active_supervisors):
                     """Compute active-peer min/max trainee loads for session spread or tie-breaking."""
                     upper = len(target_members)

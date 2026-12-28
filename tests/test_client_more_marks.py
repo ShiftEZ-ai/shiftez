@@ -111,7 +111,7 @@ CLINIC_DAY = """
   Object.assign(v.coverage[1],{status:'uncovered',required:4,places_needed:4,places_open:2});shut.cancelled=true;
   const month=(list,more)=>{const root=look({...s,shifts:list},{layout:'month',range:'month',group:'location',...more});
     return [...root.querySelectorAll('.wl-day:not(.wl-out) :is(.wl-line,.wl-mark)')].map(n=>({text:n.textContent,said:n.getAttribute('aria-label')||'',must:n.querySelectorAll('.iss-mark.error').length,
-      count:n.querySelectorAll('.iss-n').map(x=>x.textContent).join(),gap:n.querySelectorAll('.wl-gap').map(x=>x.textContent).join(),bad:n.classList.contains('bad'),short:n.classList.contains('short')}));};
+      count:n.querySelectorAll('.iss-n').map(x=>x.textContent).join(),gap:n.querySelectorAll('.wl-gap').map(x=>x.textContent).join(),away:n.querySelectorAll('.wl-count.away').length,bad:n.classList.contains('bad'),short:n.classList.contains('short')}));};
   return {lines:month(s.shifts,{}),marks:month(s.shifts,{monthShow:'marks'}),shut:month([shut,open],{})};
 """
 
@@ -123,7 +123,8 @@ def test_a_clinic_day_names_or_counts_everything_wrong(client_modules):
         assert re.search(r'Example0 away.*Rest is 3 h short.*2 open.*1 closed', line['said']), got
         assert line['bad'], got
     [line], [mark] = got['lines'], got['marks']
-    assert 'away' in line['text'] and line['count'] == '2' and line['gap'] == '3' and '1 closed' in line['text'], got
+    # The key's sign for somebody away stands before the name, which keeps its room; the word is in the tip.
+    assert 'Example0' in line['text'] and line['away'] == 1 and line['count'] == '2' and line['gap'] == '3' and '1 closed' in line['text'], got
     assert mark['count'] == '4', got  # an absence, the place it leaves open, a broken rule, the other session's open places
     [line] = got['shut']  # a closed session never hides the open place beside it
     assert line['short'] and '2 open' in line['text'] and '1 closed' in line['text'] and '1 closed' in line['said'], got

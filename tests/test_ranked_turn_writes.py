@@ -141,3 +141,48 @@ def test_a_pending_order_changes_the_saved_checks_stamp():
     stamps = [_validation_stamp_summary({**check, **mark})
               for mark in ({}, {'_rounds_pending': True}, {'_ranked_pending': True})]
     assert all(a != b for n, a in enumerate(stamps) for b in stamps[:n])
+
+
+def test_one_quick_pass_never_misses_a_format_the_exact_checks_refuse():
+    from apps.api import errors
+    from apps.api.errors import Problem, require_compatible_overtime_lines, require_compatible_supervision
+    ordinary = {'shifts': [{'participants': [{'segments': ()}]}] * 3, 'generation_options': {'mode': 'fill_gaps'},
+                'policies': [{'status': 'active', 'definition': {'rule': {'kind': 'balance_goal', 'aim': 'even', 'within': 'week',
+                              'per_person': [{'settings': {'mode': 'spread', 'required_policy_ids': None}}]}}}],
+                'phases': [{'name': 'stability', 'proven_optimal': True}], 'ranked_turns': None, '_ranked_pending': False}
+    supervision = [*({key: None} for key in ('strict_weekly_group', 'strict_weekly_rounds', 'weekly_rounds', 'rejected_rounds',
+                                             '_rounds_pending')),
+                   {'name': 'weekly_staffing', 'proven_optimal': False},
+                   *({'settings': value} for value in ({'holder': None}, {'within': 1}, {'mode': 'levelled'}, {'mode': 'maximum_gap'}))]
+    ranked = [{'kind': 'balance_goal', 'aim': RANKED_TURNS}, {'balance_goal': {'aim': RANKED_TURNS}},
+              {'ranked_turns': {'decision': 'x', 'pools': []}}, {'rejected_turns': {'decision': 'x', 'pools': []}},
+              {'_ranked_pending': True, 'engine_version': '1', 'findings': []}]
+    overtime = [{'overtime_pins': [1]}, {'per_person': [{'settings': {'required_policy_ids': []}}]}]
+    for wrap in (lambda value: value, lambda value: {**ordinary, 'nested': [({'deep': value},)]}):
+        assert not errors.may_hold_new_format(wrap({}))
+        for rows, exact in ((supervision, errors.incompatible_supervision), (ranked, errors.ranked_turn_format),
+                            (overtime, errors.incompatible_overtime_lines)):
+            for row in rows:
+                assert exact(wrap(row)) and errors.may_hold_new_format(wrap(row)), row
+    for row in [*supervision, *ranked]:
+        with pytest.raises(Problem):
+            require_compatible_supervision([ordinary, row])
+    for row in overtime:
+        with pytest.raises(Problem):
+            require_compatible_overtime_lines([ordinary, row])
+    # A retired rule matches the quick pass; the exact check still lets its department leave the format.
+    retired = {'status': 'retired', 'definition': {'rule': ranked[0]}}
+    assert errors.may_hold_new_format(retired) and not errors.ranked_turn_format(retired)
+    require_compatible_supervision(retired)
+
+
+def test_an_ordinary_run_is_walked_once_for_each_guard(monkeypatch):
+    from apps.api import errors
+
+    def never(_value):
+        raise AssertionError('an ordinary run reached an exact check')
+    for name in ('incompatible_supervision', 'ranked_turn_format', 'incompatible_overtime_lines'):
+        monkeypatch.setattr(errors, name, never)
+    run = {'policies': [{'definition': {'rule': {'aim': 'even', 'per_person': [{'settings': {'maximum': 2}}]}}}] * 20}
+    errors.require_compatible_supervision(run)
+    errors.require_compatible_overtime_lines(run)

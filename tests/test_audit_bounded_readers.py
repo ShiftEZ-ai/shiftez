@@ -183,6 +183,72 @@ def test_audit_jsonl_oversized_empty_changes_always_emits_bounded_line(h, monkey
     assert rows
 
 
+def test_audit_jsonl_empty_changes_envelope_boundary_sweep(h, monkeypatch):
+    freeze_clock(monkeypatch, datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc))
+    sizes = list(range(64_890, 64_916)) + [64_904]
+    event_ids = []
+    with transaction(h.app.state.engine, write=True) as db:
+        for size in sizes:
+            event = m.AuditEvent(
+                department_id=h.seed["department_id"], actor_id=h.seed["identities"]["admin"],
+                action="bulk.apply", reason=f"Synthetic SIEM empty boundary {size}",
+                detail={"input_changes": [], "other": "x" * size},
+                correlation_id=f"corr-siem-empty-boundary-{size}",
+            )
+            db.add(event)
+            db.flush()
+            event_ids.append(event.id)
+    response = h.client("auditor").get("/api/audit.jsonl", params={"q": "Synthetic SIEM empty boundary"})
+    assert response.status_code == 200, response.text
+    lines = response.content.splitlines(keepends=True)
+    assert all(len(line) <= audit_log.AUDIT_SIEM_LINE_MAX_BYTES for line in lines)
+    rows = [json.loads(line) for line in lines]
+    assert {row["id"] for row in rows} == set(event_ids)
+
+
+def test_audit_jsonl_nonempty_changes_boundary_sweep_is_lossless(h, monkeypatch):
+    freeze_clock(monkeypatch, datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc))
+    cases = [("one", 1, list(range(64_880, 64_921))), ("many", 12, list(range(64_880, 64_921)))]
+    expected = {}
+    with transaction(h.app.state.engine, write=True) as db:
+        for kind, item_count, sizes in cases:
+            changes = [
+                {"kind": "text", "value": f"synthetic-{index}-" + "y" * 480}
+                for index in range(item_count)
+            ]
+            for size in sizes:
+                reason = f"Synthetic SIEM nonempty boundary {kind} {size}"
+                event = m.AuditEvent(
+                    department_id=h.seed["department_id"], actor_id=h.seed["identities"]["admin"],
+                    action="bulk.apply", reason=reason,
+                    detail={"input_changes": changes, "other": "x" * size},
+                    correlation_id=f"corr-siem-nonempty-boundary-{kind}-{size}",
+                )
+                db.add(event)
+                db.flush()
+                expected[event.id] = changes
+    response = h.client("auditor").get("/api/audit.jsonl", params={"q": "Synthetic SIEM nonempty boundary"})
+    assert response.status_code == 200, response.text
+    lines = response.content.splitlines(keepends=True)
+    assert all(len(line) <= audit_log.AUDIT_SIEM_LINE_MAX_BYTES for line in lines)
+    grouped = {}
+    for line in lines:
+        row = json.loads(line)
+        grouped.setdefault(row["id"], []).append(row)
+    assert set(grouped) == set(expected)
+    for event_id, rows in grouped.items():
+        rows.sort(key=lambda row: row.get("part", 1))
+        if "input_changes" in rows[0].get("detail", {}):
+            rebuilt = [item for row in rows for item in row["detail"]["input_changes"]]
+        else:
+            fragments = {}
+            for row in rows:
+                fragments.setdefault(row["input_changes_item_index"], []).append(
+                    row["input_changes_item_fragment"])
+            rebuilt = [json.loads("".join(fragments[index])) for index in sorted(fragments)]
+        assert rebuilt == expected[event_id]
+
+
 @pytest.mark.parametrize("value", ["ש" * 20_000 + "🎉" * 10_000, '"' * 35_000], ids=["utf8", "quotes"])
 def test_audit_jsonl_large_item_is_lossless_and_byte_bounded(h, monkeypatch, value):
     freeze_clock(monkeypatch, datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc))

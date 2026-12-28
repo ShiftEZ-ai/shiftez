@@ -1672,18 +1672,29 @@ def _siem_fragment_lines(payload, changes):
 
     fragment_detail = {key: value for key, value in detail.items() if key != 'input_changes'}
 
+    def truncated_detail():
+        summary = {
+            'siem_detail_truncated': True,
+            'siem_detail_summary': 'Oversized audit detail omitted from SIEM fragment envelope',
+        }
+        if changes:
+            summary.update(input_changes_truncated=True, input_changes_total=len(changes))
+        return summary
+
     def split(width):
         nonlocal fragment_detail
         marker = 10 ** width - 1
+        item_index_marker = max(0, len(raw_items) - 1)
         base = {**payload, 'receipt_id': receipt_id, 'part': marker, 'parts': marker,
                 'detail': fragment_detail,
-                'input_changes_item_index': 0, 'input_changes_item_fragment': '',
-                'input_changes_item_fragment_index': 0, 'input_changes_item_fragments': 1}
-        if len(json.dumps(base, separators=(',', ':'), ensure_ascii=False).encode('utf-8')) > AUDIT_SIEM_LINE_MAX_BYTES:
+                'input_changes_item_index': item_index_marker, 'input_changes_item_fragment': '',
+                'input_changes_item_fragment_index': marker, 'input_changes_item_fragments': marker}
+        fixed = len(json.dumps(base, separators=(',', ':'), ensure_ascii=False).encode('utf-8')) + 1
+        if fixed > AUDIT_SIEM_LINE_MAX_BYTES or AUDIT_SIEM_LINE_MAX_BYTES - fixed < (16 if changes else 0):
             # Preserve the event as bounded fragment records even when its non-input envelope is itself oversized.
-            fragment_detail = {}
+            fragment_detail = truncated_detail()
             base['detail'] = fragment_detail
-        fixed = len(json.dumps(base, separators=(',', ':'), ensure_ascii=False).encode('utf-8')) - 1
+            fixed = len(json.dumps(base, separators=(',', ':'), ensure_ascii=False).encode('utf-8')) + 1
         capacity = AUDIT_SIEM_LINE_MAX_BYTES - fixed
         out = []
         for item_index, raw in enumerate(raw_items):

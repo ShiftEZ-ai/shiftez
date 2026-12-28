@@ -167,7 +167,7 @@ import {guardedDirty} from './dom.js';  // unsaved changes in a dialog, popover 
 import {type PlanningContext,type GroupState} from './groups_view.js';
 import {DRAFT_GROUPS,draftGroup,draftGlyph,draftHint,editableDraft,sandboxPill,rotaFor} from './draft_kinds.js';
 import {CONFIG_KINDS,CONFIG_GROUPS,kindLabel,singularOf,purposeOf,effectOf,emptyLineOf,helpOf,createLabel,addressOf,kindAt,isSettings,configSectionShape} from './config_kinds.js';
-import {TERMS,PARTICIPATION,onlyRotaCoordinator,removeDetailsText,unlinkedCollectionBlocked,APPLY_NOT_CONFIRMED,DRAFT_CONFIG_TITLE,EXPORTS_UNLINKED_LINE,NO_ROTA_COORDINATORS,SAFETY_RETIREMENT_NOTICE} from './terms.js';
+import {TERMS,PARTICIPATION,dutyRole,onlyRotaCoordinator,removeDetailsText,unlinkedCollectionBlocked,APPLY_NOT_CONFIRMED,DRAFT_CONFIG_TITLE,EXPORTS_UNLINKED_LINE,NO_ROTA_COORDINATORS,SAFETY_RETIREMENT_NOTICE} from './terms.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {type CheckHooks,type CheckSource} from './check_issues.js';
 import {tagLabel,tagRefs,tagsFor,tagEditor} from './tags.js';
@@ -220,7 +220,7 @@ const DAYS_DEFAULT={weekdays:null as number[]|null,week_start:null as number|nul
 let viewDays={...DAYS_DEFAULT};
 /** Print or export's chosen dates (first and last day): no day outside them is read or drawn while it is set. */
 let exportSpan:[string,string]|null=null;
-let schedView:SchedView='week',planDay='',planDayFromRoute=false,pickedDay='',layerMode:LayerMode=LAYER_DEFAULTS.mode,compareId='',mineOnly=LAYER_DEFAULTS.mine,draftNone=false,
+let schedView:SchedView='week',planDay='',planDayFromRoute=false,/** The day a link names, until the person moves to another; `linkedShown`: a phone's day list went there. */linkedDay='',linkedShown=false,pickedDay='',layerMode:LayerMode=LAYER_DEFAULTS.mode,compareId='',mineOnly=LAYER_DEFAULTS.mine,draftNone=false,
   /** The Draft layer as chosen (Layers › No draft, or a saved view), not a link or a day without drafts. */draftsShown=LAYER_DEFAULTS.draft,jumpToDraft=false,sourcePublication='',routeShift='',routeShifts:string[]=[],routeTime='',shortFocusScrolled=false;
 let lastScheduleLayer:ScheduleLayer|null=null;
 /** D25 (maintenance, SX-02): the rota an approver opened for review from Home (?approve=); on a phone it opens as on a desktop. */
@@ -2401,6 +2401,8 @@ function applyScheduleRoute(){
   weekView.onlyOpen=false;weekView.onlyIssues=false;peopleView.find='';viewDays={...DAYS_DEFAULT};
   if(SCHED_VIEWS.some(v=>v.key===a)){schedView=a as SchedView;const r=q.get('range');viewRange=RANGE_NAMES.some(x=>x[0]===r)&&r!==VIEW_RANGE[schedView]?r as SchedRange:'';}
   planDayFromRoute=dated;if(dated)planDay=b;
+  // The address this page wrote itself (a reload, Back) only says which days were shown; a link names its day.
+  linkedDay=dated&&history.state?.shownDay!==b?b:'';linkedShown=false;
   // SX-12: ?approve=<rota> opens that rota as ?edit= does, on its own days (not today's week).
   const approve=q.get('approve');
   if(approve)phoneReview=approve;
@@ -2447,7 +2449,7 @@ function writeRoute(){
   // between would otherwise put the old view back, whichever page or view was asked for. Nor over a Schedule sub-page
   // (the Fix list, All checks, Score check): a planner draw still reading when one opened would put its week back.
   if(view!=='schedule'||schedSubPage()||location.hash!==routeSeen||location.hash===route)return;
-  writeAddress(route);
+  writeAddress(route,{state:{...history.state,shownDay:linkedDay===planDay?undefined:planDay}});
 }
 // A refresh asked for while one runs (e.g. Undo right after a save) runs once more afterwards, so the newest server
 // state always lands; callers awaiting it wait for that last run.
@@ -3178,6 +3180,7 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
       if(view==='schedule')drawCauseFocus(main);else causeFocus=null;  // left with the page
       if(view==='schedule'&&!schedSubPage()&&!causeFocus&&routeShifts.length)drawShortFocus(main);
       if(view==='schedule'&&!schedSubPage()&&fixPanelRota)latestFixPanel=drawFixPanel();
+      if(view==='schedule'&&!schedSubPage())goToLinkedDay(main);
       // A linked session is marked only after mounting; explicit detail links open the session panel (draft or published).
       if(view==='schedule'&&!schedSubPage()&&routeShift){const id=routeShift;requestAnimationFrame(()=>{
         if(serial===renderSerial&&routeShift===id){routeShift='';
@@ -5207,7 +5210,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   if(!routeShift&&shiftLink&&draftData&&!partial(draftData)&&String(draftData.workspace.id)===shiftLink.rota){const s=draftData.shifts.find(x=>String(x.id)===shiftLink!.id);
     if(!s||toLocal(s.start,zoneNow).slice(0,10)!==shiftLink.day)routeShift=shiftLink.id;}
   if(routeShift&&draftData){const s=draftData.shifts.find(x=>String(x.id)===routeShift);
-    if(s){const day=toLocal(s.start,zoneNow).slice(0,10);if(linkMoved(planDay,day,ws,routeQuery.get('panel')!=='session'))notify(SESSION_MOVED(formatDay(s.start,zoneNow)),'info');planDay=day;}
+    if(s){const day=toLocal(s.start,zoneNow).slice(0,10);if(linkMoved(planDay,day,ws,routeQuery.get('panel')!=='session'))notify(SESSION_MOVED(formatDay(s.start,zoneNow)),'info');planDay=linkedDay=day;}
     else{notify(SESSION_REMOVED,'warning');routeShift='';shiftLink=null;routeQuery.delete('shift');routeQuery.delete('panel');}}
   // F4 (maintenance): an amendment opens on the week of its first change (review_week_start), not on its first day.
   const changedWeek=String((draftData as {change_diff?:{review_week_start?:string|null}|null}|null)?.change_diff?.review_week_start||'');
@@ -5266,7 +5269,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     return {name:'',starts_on:first,ends_on:month?addDays(first,31).slice(0,7)+'-01':addDays(period.days.at(-1)!,1),fromView:true as const};};
   // The view stays on screen while the next one loads, marked busy (dimmed after 300 ms by CSS).
   // The selection is kept across periods (SI-15; cleared when the rota changes): the bar counts the ones out of view.
-  const go=(anchor:string)=>{if(anchor!==planDay&&routeShifts.length){routeShifts=[];routeTime='';shortFocusScrolled=false;routeQuery.delete('shifts');routeQuery.delete('time');}planDay=anchor;document.querySelector('#schedule-view')?.setAttribute('aria-busy','true');void redraw();};
+  const go=(anchor:string)=>{if(anchor!==planDay&&routeShifts.length){routeShifts=[];routeTime='';shortFocusScrolled=false;routeQuery.delete('shifts');routeQuery.delete('time');}planDay=anchor;linkedDay='';document.querySelector('#schedule-view')?.setAttribute('aria-busy','true');void redraw();};
   const sideBySide=layerMode==='side'&&!!w;
   // The published layer for the days in view (Year and Month read day summaries instead).
   const windowed=schedView!=='year'&&!sideBySide&&!source;
@@ -5975,7 +5978,10 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const byText=schedView!=='people'&&!seeksPeople&&!about.length&&searchText?fieldMatcher(searchText,normalSearch(schedSearch)):null;
   weekView.matchPeople=schedView==='people'?[]:about.length?about:byText?rows('people').filter(p=>byText(fullNameOf(p))).map(p=>String(p.id)):[];
   // An empty view tells the filters hiding everything (Show all) from a period with nothing in it (S-01).
-  weekHooks.unfiltered=unfiltered;weekHooks.rota=rota;weekHooks.personOnly=about.length===1;weekHooks.windowOnly=partial(draftData);weekHooks.checking=checkingDraft(w)&&draft&&!fresh&&!checkStalled();
+  weekHooks.unfiltered=unfiltered;weekHooks.rota=rota;weekHooks.personOnly=about.length===1;
+  // The first day of a week or month stands for all of it, unless the link names a session there.
+  weekHooks.linkedDay=linkedDay===period.days[0]&&!routeShift&&!shiftLink&&!routeShifts.length?'':linkedDay;
+  weekHooks.windowOnly=partial(draftData);weekHooks.checking=checkingDraft(w)&&draft&&!fresh&&!checkStalled();
   const asksCheck=schedView!=='year'&&!scope.hidePlanningBadges&&neverChecked(shown.workspace)&&(weekView.onlyOpen||weekView.onlyIssues||!!board?.dims.asksCheck);
   weekHooks.checkRota=asksCheck&&draft?b=>runManualCheck(w!,b):undefined;
   // The check behind the latest edit has ended without a result (failed, not started, cancelled) or nobody runs it.
@@ -7999,6 +8005,11 @@ function drawCauseFocus(main:HTMLElement){
     iconButton('Leave focus (Esc)','close',()=>{causeFocus=null;drawCauseFocus(main);},{class:'bare'}));
   (main.querySelector('.planner-main')||main).prepend(bar);main.classList.add('cause-focus');
   for(const id of causeShifts(c))for(const n of main.querySelectorAll(`[data-session~="${CSS.escape(id)}"]`))n.classList.add('cause-ring');
+}
+/** A link to a day opens a phone's day list there, once: a later redraw leaves the page where the person has it. */
+function goToLinkedDay(main:HTMLElement){
+  const row=linkedDay&&!linkedShown?main.querySelector<HTMLElement>('.ag>[data-linked]'):null;if(!row)return;
+  linkedShown=true;requestAnimationFrame(()=>{if(row.isConnected)scrollPlannerTo(row,{block:'start'});});
 }
 function clearShortFocus(){
   routeShifts=[];routeTime='';shortFocusScrolled=false;
@@ -11100,7 +11111,7 @@ async function reportDuties(person:Row,current:unknown){
       if(!duties.length){body.append(empty('No duties','Nothing in this version for this period.',null,'calendar'));return;}
       body.append(el('section',{class:'fx-drill'},table(['Day','Time','Duty'],duties.map(({s,p}:{s:Row;p:Row})=>[
         el('span',{class:'nowrap'},formatDay(p.start,tz)),el('span',{class:'mono nowrap'},`${formatTime(p.start,tz)}–${formatTime(p.end,tz)}`),
-        el('span',{class:'fx-duty'},el('span',{},s.type_snapshot.name,p.participation==='trainee'?markTag('tr'):p.participation==='supervisor'?markTag('sup'):''),
+        el('span',{class:'fx-duty'},el('span',{},s.type_snapshot.name,dutyRole(p)==='trainee'?markTag('tr'):dutyRole(p)==='supervisor'?markTag('sup'):''),
           el('small',{class:'muted'},[s.service_ids.map((id:string)=>snapshot.services[id]?.name).filter(Boolean).join(', '),snapshot.locations[s.location_id]?.name].filter(Boolean).join(' · ')||'—'))]))));
     }});
 }
@@ -13908,41 +13919,43 @@ function jobsInState(state:string,count:number):HTMLElement{
       e=>{if(!sessionChanged(e))list.replaceChildren(el('li',{},note((e as Error).message,'error',e)));});},{label:`${state} jobs`,placement:'below'}));
   return b;}
 async function operationsPage(target:HTMLElement){
+  const readMonitors=(offset:number)=>readOutcome(()=>get<MonitorEventList>(`/api/system/monitor-events?offset=${offset}`),r=>r.incidents.length===0);
   const data=await get(outboxQuery()),m=data.metrics;
   opsBusy=m.job_states.queued+m.job_states.running+m.outbox_states.queued+m.outbox_states.retry>0;
-  // Health at a glance: tiles coloured by state, one queue grid, and the measurement notes on demand.
-  const age=(v:number|null)=>v===null?'None':duration(v);
-  const tile=(label:string,value:string,tone:'ok'|'warn'|'err'|'na',sub='')=>el('div',{class:'ov-stat ops-tile '+tone},el('span',{class:'ov-stat-label'},el('span',{class:'ops-dot','aria-hidden':'true'}),label),el('strong',{class:/^[\d.]+( \w+)?$/.test(value)?'':'text'},value.replace(/^./,c=>c.toUpperCase())),sub?el('small',{},sub):null);
-  const slots=m.worker_slots as WorkerSlotUsage|undefined;
-  const slotTile=(s:WorkerSlotUsage)=>{
-    const inUse=s.department_interactive_in_use+s.department_long_solve_in_use;
-    const limit=s.interactive_limit+s.long_solve_limit;
-    const full=(s.interactive_limit>0&&s.department_interactive_in_use>=s.interactive_limit)||(s.long_solve_limit>0&&s.department_long_solve_in_use>=s.long_solve_limit);
-    return tile('Worker slots',`${inUse}/${limit} in use`,full?'warn':'ok',`Short ${s.department_interactive_in_use}/${s.interactive_limit} · Long ${s.department_long_solve_in_use}/${s.long_solve_limit} · CPU cap ${s.cpu_cap}`);
-  };
-  target.append(el('div',{class:'ov-stats ops-stats'},
-    tile('Service',me?.deployment==='production'?'Production':'Test','ok',`Database ${data.database_backend} · notifications ${String(data.notification_channel).replaceAll('_',' ')}`),
-    tile('Worker',({running:'Running',not_responding:'Not responding',never_seen:'Never started'} as Record<string,string>)[m.worker_liveness]||String(m.worker_liveness),m.worker_liveness==='running'?'ok':'warn',m.worker_liveness==='running'?plural(m.workers_running,'worker')+' checked in within a minute':m.worker_last_seen_age_seconds!=null?`Last seen ${Math.round(m.worker_last_seen_age_seconds/60)} min ago — notifications paused`:'No worker yet — notifications paused'),
-    ...(slots?[slotTile(slots)]:[]),
-    tile('Notifications due',String(m.outbox_due_count),m.outbox_due_count?'warn':'ok',m.outbox_oldest_due_age_seconds===null?'Nothing waiting':`Oldest waiting ${age(m.outbox_oldest_due_age_seconds)}`),
-    tile('Background jobs',m.oldest_queued_job_age_seconds===null?'Nothing queued':age(m.oldest_queued_job_age_seconds),m.expired_running_job_leases||m.running_jobs_without_lease_start?'err':'ok',m.expired_running_job_leases||m.running_jobs_without_lease_start?`${m.expired_running_job_leases} expired · ${m.running_jobs_without_lease_start} not started`:'No stuck jobs'),
-    tile('Imports',m.latest_import_received_age_seconds===null?'No imports yet':age(m.latest_import_received_age_seconds)+' ago',m.source_completeness==='unqualified'?'na':'ok',m.source_completeness==='unqualified'?'Source not yet verified':`Source ${String(m.source_completeness).replaceAll('_',' ')}`)));
-  const queues:[string,string][]=[['outbox_states','Notifications'],['job_states','Scheduling jobs'],['import_states','Imports']];
-  const bad=new Set(['failed','retry','cancelled']);
+  // The answer first: is anything wrong now, and what. Then one card for each part, each fact once.
+  const bad=new Set(['failed','retry','cancelled']),slots=m.worker_slots as WorkerSlotUsage|undefined,running=m.worker_liveness==='running';
+  const stuck=m.expired_running_job_leases+m.running_jobs_without_lease_start,lost=Number(m.jobs_waiting_for_recovery||0),failed=Number(m.outbox_states.failed||0);
+  // Finished jobs are counted for good: a run that failed last month stands in its card, never here.
+  const own=[running?'':(m.worker_last_seen_age_seconds!=null?`No worker for ${duration(m.worker_last_seen_age_seconds)}`:'No worker has started')+': checks, auto-schedule and notifications wait',
+    stuck?`${plural(stuck,'background job')} stuck`:'',lost?`${plural(lost,'lost job')} not recovered yet`:'',failed?`${plural(failed,'notification')} failed: retry below`:''].filter(Boolean);
+  const mark=el('span',{'aria-hidden':'true'}),verdict=el('div');
+  /** What the monitors say is part of the answer: until it is read the page never says that all is well. */
+  const judge=(said?:ReadOutcome<MonitorEventList>)=>{
+    const monitors=new Map<string,string>();  // newest first: a monitor's first line is what it says now
+    if(said&&said.status!=='unavailable')for(const x of said.data.incidents)if(!monitors.has(x.source))monitors.set(x.source,x.state);
+    const wrong=[...own,...[...monitors].filter(([,state])=>state==='down').map(([source])=>`${source} is down`),...(said?.status==='unavailable'?['Monitor incidents could not be read']:[])],waits=!said&&!wrong.length;
+    mark.className='ops-verdict '+(wrong.length?'warn':waits?'na':'ok');mark.replaceChildren(icon(wrong.length?'alert':waits?'clock':'check'));
+    verdict.replaceChildren(el('h2',{},waits?'Checking the monitors…':!wrong.length?'Everything is running':wrong.length===1?wrong[0]:`${wrong.length} things need attention`),
+      wrong.length>1?el('ul',{class:'ops-wrong'},...wrong.map(x=>el('li',{},x))):'',
+      el('small',{class:'muted ops-facts'},[me?.deployment==='production'?'Production':'Test',`${data.database_backend} database`,`notifications ${String(data.notification_channel).replaceAll('_',' ')}`,`${formatDate(m.observed_at,zone())} ${formatTime(m.observed_at,zone())}`].join(' · ')));};
+  judge();
   const measurements:HTMLButtonElement=opens(iconButton('How these are measured','help',()=>popover(measurements,panel=>panel.append(
     el('div',{class:'popover-section'},el('p',{},'Counts are read from the database when the page loads; each queue is read separately, so they can differ by a few seconds. Worker slot counts show live job leases in this department against the shared worker limits.'))),{label:'How these are measured'}),{class:'bare'}),'dialog');
-  // Only the states that hold something; a queue with nothing in it says so once.
-  target.append(el('section',{class:'panel'},sectionHead('Queue observations',`Observed ${formatDate(m.observed_at,zone())} ${formatTime(m.observed_at,zone())}`,measurements),
-    el('div',{class:'ops-queues'},...queues.map(([key,label])=>{const held=Object.entries(m[key] as Record<string,number>).filter(([,count])=>count>0);
-      return el('div',{class:'ops-queue'},el('h3',{},label),el('div',{class:'ops-states'},...(held.length?held.map(([state,count])=>
-        key==='job_states'&&bad.has(state)&&permits(CAPABILITY.OPERATOR,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)?jobsInState(state,count)
-          :el('span',{class:'ops-state'+(bad.has(state)?' err':' busy')},el('b',{},String(count)),state.replaceAll('_',' '))):[el('span',{class:'muted'},'Nothing queued')]),
-        ...(key==='job_states'&&m.jobs_waiting_for_recovery?[jobsWaiting(m.jobs_waiting_for_recovery,data.recovery_waits as Row[])]:[])));}))));
-  const limits:WorkerSlotUsage|undefined=m.worker_slots;
-  if(limits)target.append(el('section',{class:'panel'},sectionHead('Deployment-wide worker limits','These settings apply across all departments.'),
-    el('dl',{class:'request-facts'},el('dt',{},'Interactive job slots'),el('dd',{},String(limits.interactive_limit)),
-      el('dt',{},'Long solve slots'),el('dd',{},String(limits.long_solve_limit)),
-      el('dt',{},'Worker CPU cap'),el('dd',{},String(limits.cpu_cap)))));
+  // Only the states that hold something.
+  const statesOf=(key:string)=>{const held=Object.entries(m[key] as Record<string,number>).filter(([,count])=>count>0),more=key==='job_states'&&lost?[jobsWaiting(lost,data.recovery_waits as Row[])]:[];
+    return held.length||more.length?el('div',{class:'ops-states'},...held.map(([state,count])=>key==='job_states'&&bad.has(state)&&permits(CAPABILITY.OPERATOR,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)?jobsInState(state,count)
+      :el('span',{class:'ops-state'+(bad.has(state)?' err':' busy')},el('b',{},String(count)),state.replaceAll('_',' '))),...more):null;};
+  const card=(label:string,value:string,tone:'ok'|'warn'|'err'|'na',small='',...more:Child[])=>el('div',{class:'ops-queue ops-tile '+tone},el('h3',{},el('span',{class:'ops-dot','aria-hidden':'true'}),label),el('strong',{},value),small?el('small',{},small):null,...more);
+  const slotsFull=!!slots&&(slots.interactive_limit>0&&slots.department_interactive_in_use>=slots.interactive_limit||slots.long_solve_limit>0&&slots.department_long_solve_in_use>=slots.long_solve_limit);
+  target.append(el('section',{class:'panel ops-now'},
+    el('div',{class:'ops-head'},mark,verdict,measurements),
+    el('div',{class:'ops-queues'},
+      card('Worker',({running:'Running',not_responding:'Not responding',never_seen:'Never started'} as Record<string,string>)[m.worker_liveness]||String(m.worker_liveness),running&&!slotsFull?'ok':'warn',
+        [running&&m.workers_running>1?plural(m.workers_running,'worker'):'',...(slots?[`Short jobs ${slots.department_interactive_in_use}/${slots.interactive_limit}`,`Long ${slots.department_long_solve_in_use}/${slots.long_solve_limit}`,`CPU cap ${slots.cpu_cap}`]:[])].filter(Boolean).join(' · ')),
+      card('Notifications',m.outbox_due_count?`${m.outbox_due_count} due`:'Nothing waiting',failed?'err':m.outbox_due_count?'warn':'ok',m.outbox_oldest_due_age_seconds===null?'':`Oldest waits ${duration(m.outbox_oldest_due_age_seconds)}`,statesOf('outbox_states')),
+      card('Scheduling jobs',m.oldest_queued_job_age_seconds===null?'Nothing queued':`Oldest waits ${duration(m.oldest_queued_job_age_seconds)}`,stuck||lost?'err':'ok',stuck?`${m.expired_running_job_leases} expired · ${m.running_jobs_without_lease_start} not started`:'',statesOf('job_states')),
+      card('Imports',m.latest_import_received_age_seconds===null?'No imports yet':`Last ${duration(m.latest_import_received_age_seconds)} ago`,m.source_completeness==='unqualified'?'na':'ok',
+        m.latest_import_received_age_seconds===null?'':m.source_completeness==='unqualified'?'Source not yet verified':`Source ${String(m.source_completeness).replaceAll('_',' ')}`,statesOf('import_states')))));
 
   // The panels below fill themselves. An answer may come before the page is on screen (a loading placeholder that showed
   // stays 400 ms), so none is dropped for a panel that is not connected yet: nothing would ask for it again. One for a
@@ -13952,11 +13965,13 @@ async function operationsPage(target:HTMLElement){
   monitorPanel.append(sectionHead('External monitor incidents',''),monitorBody);
   let monitorOffset=0;
   const loadMonitors=async()=>{
+    const latest=monitorOffset===0;
     monitorBody.replaceChildren(skeleton('table','Loading external monitor incidents…'));
     monitorPager.replaceChildren();
     monitorPager.remove();
-    const outcome=await readOutcome(()=>get<MonitorEventList>(`/api/system/monitor-events?offset=${monitorOffset}`),r=>r.incidents.length===0);
+    const outcome=await readMonitors(monitorOffset);
     if(!alive(monitorPanel))return;
+    if(latest)judge(outcome);
     if(outcome.status==='unavailable'){
       monitorBody.replaceChildren(unavailableNote('external monitor incidents',outcome.error,{retry:()=>void loadMonitors(),what:'external monitor incidents'}));
       return;

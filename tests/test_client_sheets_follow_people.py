@@ -30,12 +30,12 @@ SHEETS = """
 NEEDS = {'buildPrintData': 'schedule_print', 'whomShown': 'planner_people', 'filteredWords': 'export_filtered'}
 
 
-def sheets(client_modules, find='', hidden=None):
+def sheets(client_modules, find='', hidden=None, rota=ROTA):
     return run(client_modules, SHEETS + """
         const all = Object.fromEntries(input.keys.map(k => { const l = layout(k), m = x.buildLayout(data, l);
             return [k, [said(r.renderLayout(m).root), x.layoutRows(x.buildLayout(data, x.csvForm(l)), r.markWords).map(z => z.join(' | ')).join('\\n'), filteredWords([{filters: [], left, schedule: data, layout: l}], [])]]; }));
-        return {all, sessions: data.sessions.map(s => [s.id, s.participants.map(p => p.person_id), s.hidden_count, s.participants.map(p => p.supervisor_person_id)])};""",
-               {'names': NAMES, 'rota': ROTA, 'check': CHECK, 'find': find, 'hidden': hidden, 'keys': LAYOUTS}, **NEEDS)
+        return {all, sessions: data.sessions.map(s => [s.id, s.participants.map(p => p.person_id), s.hidden_count, s.participants.map(p => p.supervisor_person_id)]), roles: data.sessions[0].participants.map(p => p.participation)};""",
+               {'names': NAMES, 'rota': rota, 'check': CHECK, 'find': find, 'hidden': hidden, 'keys': LAYOUTS}, **NEEDS)
 
 
 def test_a_sheet_names_whom_the_search_in_people_finds_and_counts_the_others(client_modules):
@@ -54,6 +54,19 @@ def test_a_sheet_names_whom_the_search_in_people_finds_and_counts_the_others(cli
             # Places are the session's: the line says so where the sheet has them.
             assert line == 'by search · 1 of 4 people · places count everybody', (key, line)
     assert '+1' in got['all']['list'][0] and '+1' in got['all']['services'][0]
+
+
+def test_a_sheet_says_the_role_on_the_duty_beside_the_supervisor_the_view_shows(client_modules):
+    """The role by rank comes as a label beside the stored one, a chosen role is the stored one: a sheet says both alike."""
+    def rota(alpha, beta):
+        return [duty('s1', 5, '08', '16', {'a': {'supervisor_person_id': 'b', **alpha}, 'b': beta}), *ROTA[1:]]
+    chosen, plain = sheets(client_modules), sheets(client_modules, rota=rota({}, {}))
+    for alpha in ({'participation': 'staff', 'role_on_duty': 'trainee'}, {'participation': 'trainee'}):
+        got = sheets(client_modules, rota=rota(alpha, {'participation': 'staff', 'role_on_duty': 'supervisor'}))
+        assert (got['roles'], got['sessions'][0]) == (['trainee', 'supervisor'], ['s1', ['a', 'b'], 0, ['b', None]])
+        assert got['all'] == chosen['all'] != plain['all']  # so a sheet that lost the role would differ
+        found = sheets(client_modules, 'alpha', rota=rota(alpha, {'participation': 'staff', 'role_on_duty': 'supervisor'}))
+        assert (found['roles'], found['sessions'][0]) == (['trainee'], ['s1', ['a'], 1, [None]])  # still a trainee, whose supervisor is not named
 
 
 def test_a_view_hides_whoever_is_only_in_groups_it_hides(client_modules):

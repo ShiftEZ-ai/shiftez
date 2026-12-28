@@ -294,6 +294,46 @@ def test_workspace_copy_reuses_prepared_summary_source_content_and_baseline(h, m
         assert row.validation['fix_list_state'] == fresh_check['fix_list_state']
         assert row.validation['fix_list_delta'] == fresh_check['fix_list_delta']
 
+    # Exact field-by-field/type parity of the persisted WorkspaceBaseline & manifest against a fresh capture.
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Workspace, copied['workspace']['id'])
+        baseline = workspace_baselines.latest(db, row.id)
+        assert baseline is not None
+        assert isinstance(baseline.dependency_closure, dict)
+        fresh = workspace_baselines.capture(
+            db, row, h.seed['identities']['coordinator'],
+            workspace_revision=row.revision + 1,
+            reason='Captured draft baseline on creation',
+        )
+        for column in (
+            'department_id', 'workspace_id', 'schema_version', 'scope_mode',
+            'requested_sources', 'included_sources', 'omitted_sources',
+            'dependency_closure', 'source_revisions', 'followed',
+            'safety_receipts', 'canonical_payload', 'payload_hash', 'actor_id',
+        ):
+            saved_val = getattr(baseline, column)
+            fresh_val = getattr(fresh, column)
+            assert type(saved_val) is type(fresh_val), (column, type(saved_val), type(fresh_val))
+            assert saved_val == fresh_val, column
+        assert type(baseline.provenance) is type(fresh.provenance) is dict
+        assert {k: v for k, v in baseline.provenance.items() if k != 'captured_at'} == {
+            k: v for k, v in fresh.provenance.items() if k != 'captured_at'
+        }
+        saved_manifest, saved_evidence = baseline_manifest.require_intact_manifest(db, baseline.id)
+        fresh_manifest, fresh_evidence = baseline_manifest.require_intact_manifest(db, fresh.id)
+        for column in ('department_id', 'workspace_id', 'schema_version', 'dependency_count',
+                       'source_counts', 'manifest_hash', 'completeness'):
+            saved_val = getattr(saved_manifest, column)
+            fresh_val = getattr(fresh_manifest, column)
+            assert type(saved_val) is type(fresh_val), (column, type(saved_val), type(fresh_val))
+            assert saved_val == fresh_val, column
+        assert saved_evidence == fresh_evidence
+        db.rollback()
+
+    preview = h.client('coordinator').get(f"/api/workspaces/{copied['workspace']['id']}/baseline/refresh-preview")
+    assert preview.status_code == 200, preview.text
+    assert isinstance(preview.json()['baseline']['dependency_closure'], dict)
+
 
 def test_workspace_copy_replay_fails_closed_when_baseline_inputs_change_between_prepare_and_replay(h, monkeypatch):
     """If a department input changes between prepare and replay, replay recomputes the baseline fresh and never commits stale inputs."""

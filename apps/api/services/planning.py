@@ -2566,6 +2566,7 @@ def create_workspace(db, actor, command, settings, *, trial=False):
             actor.organisation_id, actor.department_id, fork_source.id,
             fork_source.revision, fork_source.content_revision,
             fork_source.status, fork_source.archived_at,
+            fork_source.access_version_id,
         )
         cached_fork = (preparation['inputs'].get('fork_base_content')
                        if preparation is not None and preparation['replay'] and db.autoflush else None)

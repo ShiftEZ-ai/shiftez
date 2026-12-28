@@ -1218,7 +1218,8 @@ def pairing_check(index, data, shift, participants, people):
         '_reuse_supervision_commitments': True, 'quota_subjects': (),
         '_partial': {'shifts': {shift['id']}, 'people': set(people),
                      'setup_cache': index.setdefault('supervision_setup_cache', {})}},
-        explain_findings=False, trial_cache=index.setdefault('supervision_trial_cache', {}))
+        explain_findings=False, trial_cache=index.setdefault('supervision_trial_cache', {}),
+        workload_hours_cache=index.setdefault('hours_cache', {}))
     return {'findings': [*checked['session_findings'], *checked['person_findings']]}
 
 
@@ -1893,11 +1894,12 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
             if mandatory_rules or any(r.get('maximum') is not None and len(kept) >= r['maximum']
                                                 for r in definition['requirements']):
                 nonlocal without_anyone
+                view = {**index['fast'], 'focus_ids': [shift['id']]}  # their limits count in this session's periods only
                 if without_anyone is None:
-                    without_anyone = pairing_check(index, index['fast'], shift, kept, named)
+                    without_anyone = pairing_check(index, view, shift, kept, ())
                 own = near | {shift['id'], *(row['id'] for row, _, _, _ in mine)}
                 found = _new_candidate_findings(without_anyone, pairing_check(
-                    index, {**index['fast'], 'shifts': [row for row in live if row['id'] in own]}, shift, candidate_participants, {pid}))
+                    index, {**view, 'shifts': [row for row in live if row['id'] in own]}, shift, candidate_participants, {pid}))
             else:
                 codes = [f['code'] for f in qualification_failures(index['fast'], pid, shift, definition, start, end)]
                 codes += [code for code, *_ in attendance_blockers(index['fast'], shift, definition, pid, start, end) if code != 'NOT_ELIGIBLE']

@@ -127,7 +127,8 @@ def as_planned(data, shifts, published, seats=seats):
                 if row['person_id'] == person and not row.get('department_available', True) else [row])]
     if away == (data.get('availability') or []) and rotations == (data.get('rotations') or []):
         return None
-    return {'availability': away, 'rotations': rotations}
+    # Dates remembered of these people belong to their other rows.
+    return {'availability': away, 'rotations': rotations, '_person_dates_cache': {}}
 
 
 def limit_key(finding):

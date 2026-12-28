@@ -32,13 +32,14 @@ def test_coverage_availability_still_means_only_rotation_or_overlapping_person_r
 
 @pytest.mark.parametrize('blocker', ['leave', 'rotation'])
 def test_empty_pools_reuse_person_interval_availability_for_every_peer(blocker, monkeypatch):
-    people = ['p0', 'p1', 'p2']
+    people = {'p0': {}, 'p1': {}, 'p2': {}}
     shifts = [{'id': f's{n}', 'assignment_type_id': 't', 'service_ids': [], 'location_id': 'l',
         'start': f'2026-10-{4 + (n == 7):02d}T08:00:00+00:00',
         'end': f'2026-10-{4 + (n == 7):02d}T12:00:00+00:00',
         'type_snapshot': {'definition': {'requirements': [{'from_minute': 0, 'maximum': 2}]}},
         'participants': []} for n in range(8)]
-    data = {'people': people, 'shifts': shifts, 'policies': [], 'organisation': {'timezone': 'UTC'},
+    data = {'people': people, 'types': {'t': {'department_id': 'd'}},
+            'shifts': shifts, 'policies': [], 'organisation': {'timezone': 'UTC'},
             'workspace': {'department_id': 'd'}, 'availability': [], 'rotations': []}
     if blocker == 'leave':
         data['availability'] = [{'id': 'leave-' + p, 'person_id': p, 'start': '2026-10-04T00:00:00Z',
@@ -72,12 +73,13 @@ def test_empty_pools_reuse_person_interval_availability_for_every_peer(blocker, 
 def test_batch_availability_cache_is_scoped_to_each_snapshot(monkeypatch):
     from packages.domain import validation
 
-    people = ['p0', 'p1']
+    people = {'p0': {}, 'p1': {}}
     shift = {'id': 's', 'assignment_type_id': 't', 'service_ids': [], 'location_id': 'l',
              'start': '2026-10-04T08:00:00+00:00', 'end': '2026-10-04T12:00:00+00:00',
              'type_snapshot': {'definition': {'requirements': [{'from_minute': 0, 'minimum': 1, 'maximum': 2}]}},
              'participants': []}
-    data = {'fingerprint': 'snapshot-a', 'people': people, 'shifts': [shift], 'policies': [],
+    data = {'fingerprint': 'snapshot-a', 'people': people, 'types': {'t': {'department_id': 'd'}},
+            'shifts': [shift], 'policies': [],
             'organisation': {'timezone': 'UTC'}, 'workspace': {'department_id': 'd'},
             'availability': [], 'rotations': [{'person_id': pid, 'department_available': False,
                 'starts_on': '2026-10-01', 'ends_on': '2026-10-05'} for pid in people]}
@@ -101,7 +103,8 @@ def test_batch_availability_cache_without_fingerprint_fails_closed(monkeypatch):
              'start': '2026-10-04T08:00:00+00:00', 'end': '2026-10-04T12:00:00+00:00',
              'type_snapshot': {'definition': {'requirements': [{'from_minute': 0, 'minimum': 1, 'maximum': 2}]}},
              'participants': []}
-    data = {'people': ['p'], 'shifts': [shift], 'policies': [],
+    data = {'people': {'p': {}}, 'types': {'t': {'department_id': 'd'}},
+            'shifts': [shift], 'policies': [],
             'organisation': {'timezone': 'UTC'}, 'workspace': {'department_id': 'd'},
             'availability': [], 'rotations': [{'person_id': 'p', 'department_available': False,
                 'starts_on': '2026-10-01', 'ends_on': '2026-10-05'}]}

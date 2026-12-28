@@ -1,18 +1,21 @@
 """A cover alert that an earlier version dropped is looked at once more: one notice for all duties still ahead."""
 from collections import Counter
+import contextlib
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import event, insert, select
-from sqlalchemy.exc import OperationalError
+from sqlalchemy import event, insert, select, text
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from apps.api import models as m
 from apps.api.db import make_engine, transaction
 from apps.api.services import pwa_transport
-from apps.worker import cover_alerts, email_delivery, main as worker, push_delivery
+from apps.worker import cover_alerts, email_delivery, main as worker, push_delivery, unsent
+from packages.contracts import schemas as s
 from packages.domain.time import aware
 from .background_readers import guard_published_rotas, watched
 from .test_cover_lead_alerts import enable_channels, record_absence, reopen
@@ -383,3 +386,167 @@ def test_each_organisations_dropped_alerts_are_looked_up_in_its_own_name(pg, run
         worker.dispatch_pending(runtime.worker_engine)
     seen.check('dropped alerts')
     assert pg.seed['identities']['b_coordinator'] in told_once(pg, '3 duties need cover')
+
+
+@BOTH
+@pytest.mark.parametrize('channel', ['email', 'push'])
+@pytest.mark.parametrize('asked', [False, True], ids=['before the provider is asked', 'after it accepted'])
+def test_a_database_fault_loses_no_alert_and_sends_none_twice(ready, clock, monkeypatch, channel, asked):  # noqa: F811
+    h, engine, sent = ready, ready.app.state.engine, []
+    enable_channels(h)
+    dropped(h, clock, monkeypatch)
+    clock.now = before((START,), hours=10)
+    worker.dispatch_pending(engine)
+    told_once(h)
+
+    def cut(db):
+        if engine.dialect.name == 'postgresql':
+            db.execute(text('SELECT pg_terminate_backend(pg_backend_pid())'))
+        fault = Exception('server closed the connection')
+        fault.sqlstate = '57P01'
+        raise OperationalError('SELECT 1', {}, fault)
+
+    def turn():
+        try:
+            if channel == 'push':
+                push_delivery.dispatch_pending(engine, h.settings)
+            else:
+                worker.process_one(engine, settings=h.settings)
+        except SQLAlchemyError:
+            return True
+
+    def stored():
+        with transaction(engine) as db:
+            return db.execute(select(m.Outbox.state, m.Outbox.attempts).where(m.Outbox.kind == channel)).one()
+
+    monkeypatch.setattr(email_delivery, 'send', lambda *args: sent.append('email'))
+    monkeypatch.setattr(pwa_transport, 'post', lambda *args: (sent.append('push') or 201, None))
+    with monkeypatch.context() as trouble:
+        if not asked and channel == 'email':
+            trouble.setattr(email_delivery, '_notification_message', lambda db, *args: cut(db))
+        elif not asked:
+            trouble.setattr(push_delivery, 'payload', lambda db, *args: cut(db))
+        elif channel == 'email':
+            trouble.setattr(email_delivery, 'send', lambda db, *args: sent.append('email') or cut(db))
+        else:
+            trouble.setattr(push_delivery, 'finish', lambda db, *args, **values: cut(db))
+        turn()
+        with trouble.context() as still_down:
+            still_down.setattr(unsent, 'retry_write', lambda *args: cut(SimpleNamespace(execute=lambda *_: None)))
+            turn()
+    for _ in range(3):
+        turn()
+        clock.now += timedelta(minutes=5)
+    assert [name for name in sent if name == channel] == [channel]  # the main loop sends the push too
+    assert stored() == (('failed', 1 if channel == 'push' or engine.dialect.name == 'sqlite' else 0) if asked else ('sent', 2))
+
+
+def test_an_alert_is_not_put_back_after_a_later_try(ready, clock, monkeypatch):  # noqa: F811
+    """The reply to the first time it was put back can be lost, and the alert sent meanwhile without a clear answer."""
+    h, engine, department = ready, ready.app.state.engine, ready.seed['department_id']
+    enable_channels(h)
+    dropped(h, clock, monkeypatch)
+    clock.now = before((START,), hours=10)
+    worker.dispatch_pending(engine)
+
+    def fails(*args, **values):
+        raise RuntimeError('Synthetic fault')
+
+    with monkeypatch.context() as trouble, pytest.raises(RuntimeError):
+        trouble.setattr(email_delivery, 'dispatch', fails)
+        email_delivery.dispatch_one(engine, h.settings, department)
+    waiting = list(unsent._WAITING[engine.pool]['email'])
+    unsent.put_back(engine, 'email')
+    clock.now += timedelta(minutes=30)
+    monkeypatch.setattr(email_delivery, 'send', fails)
+    email_delivery.dispatch_one(engine, h.settings, department)
+    unsent._WAITING[engine.pool]['email'] = waiting
+    unsent.put_back(engine, 'email')
+    with transaction(engine) as db:
+        assert db.scalar(select(m.Outbox.state).where(m.Outbox.kind == 'email')) == 'failed'
+
+
+@BOTH
+def test_a_fence_that_was_never_stored_lifts_no_later_one(ready, clock, monkeypatch):  # noqa: F811
+    h, engine, department, sent = ready, ready.app.state.engine, ready.seed['department_id'], []
+    enable_channels(h)
+    dropped(h, clock, monkeypatch)
+    clock.now = before((START,), hours=10)
+    worker.dispatch_pending(engine)
+    monkeypatch.setattr(email_delivery, 'send', lambda *args: sent.append('email'))
+
+    def gone(*args):
+        fault = Exception('server closed the connection')
+        fault.sqlstate = '57P01'
+        raise OperationalError('COMMIT', {}, fault)
+
+    def turn(commit_lost=None):
+        """One try, in which the commit of that transaction is not applied."""
+        begun = []
+
+        @contextlib.contextmanager
+        def failing(*args, **values):
+            begun.append(1)
+            with transaction(*args, **values) as db:
+                yield db
+                if len(begun) == commit_lost:
+                    db.flush()
+                    gone()
+
+        with monkeypatch.context() as trouble, contextlib.suppress(OperationalError):
+            trouble.setattr(email_delivery, 'transaction', failing)
+            email_delivery.dispatch_one(engine, h.settings, department)
+
+    turn(commit_lost=1)  # the fence itself
+    with monkeypatch.context() as still_down:
+        still_down.setattr(unsent, 'retry_write', gone)
+        unsent.put_back(engine, 'email')
+    turn(commit_lost=2)  # fenced again and sent, but the result is lost
+    assert sent == ['email']
+    for _ in range(3):
+        clock.now += timedelta(minutes=5)
+        unsent.put_back(engine, 'email')
+        turn()
+    assert sent == ['email']
+
+
+def test_an_alert_that_always_fails_before_it_is_sent_comes_to_an_end(ready, clock, monkeypatch):  # noqa: F811
+    h, engine, tries = ready, ready.app.state.engine, []
+    enable_channels(h)
+    dropped(h, clock, monkeypatch)
+    clock.now = before((START,), hours=10)
+    worker.dispatch_pending(engine)
+
+    def fails(*args, **values):
+        tries.append(1)
+        raise RuntimeError('Synthetic fault')
+
+    monkeypatch.setattr(email_delivery, 'dispatch', fails)
+    for _ in range(12):
+        with contextlib.suppress(RuntimeError):
+            email_delivery.dispatch_one(engine, h.settings, h.seed['department_id'])
+        unsent.put_back(engine, 'email')
+        clock.now += timedelta(minutes=30)
+    with transaction(engine) as db:
+        child = db.scalar(select(m.Outbox).where(m.Outbox.kind == 'email'))
+        limit = s.EmailSettings.model_validate(db.get(m.Department, child.department_id).email_settings).max_attempts
+        assert (child.state, child.last_error, child.attempts, len(tries)) == ('failed', 'EMAIL_DELIVERY_ERROR', limit, limit)
+
+
+@pytest.mark.parametrize('fault,expected', [(True, ('retry', 'EMAIL_DELIVERY_ERROR')), (False, ('failed', 'MAILBOX_UNAVAILABLE'))],
+                         ids=['database', 'mailbox'])
+def test_a_database_fault_while_opening_the_mailbox_says_nothing_about_it(ready, clock, monkeypatch, fault, expected):  # noqa: F811
+    h, engine = ready, ready.app.state.engine
+    enable_channels(h)
+    dropped(h, clock, monkeypatch)
+    clock.now = before((START,), hours=10)
+    worker.dispatch_pending(engine)
+
+    def access_token(*args):
+        raise OperationalError('SELECT 1', {}, Exception('database is locked')) if fault else RuntimeError('Synthetic refusal')
+
+    monkeypatch.setattr(email_delivery.mailboxes, 'access_token', access_token)
+    monkeypatch.setattr(email_delivery, 'send', email_delivery.send_microsoft)
+    email_delivery.dispatch_one(engine, h.settings, h.seed['department_id'])
+    with transaction(engine) as db:
+        assert db.execute(select(m.Outbox.state, m.Outbox.last_error).where(m.Outbox.kind == 'email')).one() == expected

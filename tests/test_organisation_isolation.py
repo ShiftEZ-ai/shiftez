@@ -16,7 +16,7 @@ from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.auth import PASSWORDS
-from apps.api.db import transaction
+from apps.api.db import organisation_engine, transaction
 from apps.api.services.contacts import seed as seed_contacts
 from apps.api.services.event_defaults import seed_department
 from apps.api.services.leave_types import seed as seed_leave_types
@@ -38,8 +38,8 @@ pytestmark = pytest.mark.invariant(guards=(
 
 # What these checks do not cover yet; each line leaves when a check for it lands.
 KNOWN_GAPS = (
-    "Isolation rests on query filters alone: published-rota row policies (0170) stay inert until activation, and "
-    "other tables have none (test_organisation_row_security.py).",
+    "Published rotas and the tables with a policy of their own are guarded by the database too "
+    "(test_organisation_row_security.py). For the others, isolation rests on query filters alone.",
     "An identity bound in both organisations, live streams beyond one pulse, push, email and imports other than leave are not probed.",
 )
 ROLES = ("admin", "coordinator", "approver", "staff", "auditor", "operator")
@@ -547,7 +547,7 @@ def test_service_free_overtime_observations_stay_in_their_department(tenants):
               "location_id": h.seed["locations"][0], "service_ids": [], "start": "2026-10-05T08:00:00+02:00",
               "end": "2026-10-05T12:00:00+02:00", "participants": []}, revision=draft["revision"])
     # No service identifier can distinguish the tenants for this duty.
-    with transaction(h.app.state.engine) as db:
+    with transaction(organisation_engine(h.app.state.engine, h.seed['organisation_id'])) as db:
         def observed(department, workspace_id=None):
             return overtime_observations(db, department, {"organisation": {"timezone": "UTC"}, "services": {}},
                                          date(2026, 10, 5), date(2026, 10, 6), workspace_id=workspace_id)

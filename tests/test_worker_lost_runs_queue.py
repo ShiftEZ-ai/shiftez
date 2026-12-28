@@ -11,7 +11,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 
 from apps.api import db as database, models as m
-from apps.api.db import DatabaseWriteDeferred, DatabaseWriteTimeout, make_engine, retry_write, transaction
+from apps.api.db import DatabaseWriteDeferred, DatabaseWriteTimeout, make_engine, organisation_engine, retry_write, transaction
 from apps.api.errors import Problem
 from apps.api.main import create_app
 from apps.worker import main as worker
@@ -49,7 +49,8 @@ def lost(tenants, monkeypatch):  # noqa: F811
         'participants': [], 'attributes': {}, 'override_reason': 'Synthetic duty'}, revision=second['revision'])['workspace']
     jobs = [start('coordinator', first), start(OTHER + 'coordinator', second)]
     for _ in jobs:
-        worker.prepare_deferred_generation(engine, worker.claim_pending(engine), h.settings)
+        claim = worker.claim_pending(engine)
+        worker.prepare_deferred_generation(organisation_engine(engine, claim['organisation_id']), claim, h.settings)
     waiting = start('coordinator', h.shift(h.workspace('Synthetic rota, waiting'), people=[])['workspace'])
 
     def leave(*, fresh=False):
@@ -350,7 +351,7 @@ def test_the_database_knows_the_organisation_before_a_run_is_prepared_or_finishe
     claim = worker.claim_pending(lost.engine)
     if path == 'preparation':
         watch('current_roles')
-    worker.prepare_deferred_generation(lost.engine, claim, lost.h.settings)
+    worker.prepare_deferred_generation(organisation_engine(lost.engine, claim["organisation_id"]), claim, lost.h.settings)
     if path != 'preparation':
         watch('prepare_generation_result')
         with transaction(lost.owner) as db:

@@ -33,12 +33,14 @@ def maintenance_identity(db, m, select):
 def apply(db, identity, department, commands, correlation_id, settings):
     """Apply product commands and their receipts/audit within the caller's write transaction."""
     from apps.api import models as m, live
+    from apps.api.db import bind_organisation
     from apps.api.auth import Actor
     from apps.api.commands import dispatch, command_roles
     from apps.api.serialization import json_value
     from apps.api.snapshots import snapshot_hash
     from packages.contracts import schemas as s
 
+    bind_organisation(db, department.organisation_id)  # without it the database shows no rota, so no check would find one
     results = []
     for raw in commands:
         command = s.Command.model_validate(raw)
@@ -71,7 +73,7 @@ def run(commands, correlation_id, before=None):
     """Apply commands atomically. `before(db, actor_identity, department)` may run extra checks in the same transaction."""
     from sqlalchemy import select
     from apps.api import models as m
-    from apps.api.db import make_engine, retry_write
+    from apps.api.db import bind_organisation, make_engine, retry_write
     from apps.api.schema import require_current_schema
     from apps.api.settings import Settings
 
@@ -83,6 +85,7 @@ def run(commands, correlation_id, before=None):
         identity = maintenance_identity(db, m, select)
         department = db.scalars(select(m.Department)).one()  # shortcut: single-department install; add --department when a second exists
         if before:
+            bind_organisation(db, department.organisation_id)
             before(db, identity, department)
         return apply(db, identity, department, commands, correlation_id, settings)
     external = any(command["kind"].startswith("integration.github.") or (

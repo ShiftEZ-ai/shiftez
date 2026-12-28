@@ -521,12 +521,6 @@ def _seed_two_organisations(source_url: str) -> dict:
                 db, db.get(m.Person, other["people"][0]), True, organisation_id=other["organisation_id"]
             )
 
-        # Enable and force RLS on the published-rota slice as well, so pg_dump/pg_restore must preserve it.
-        with h.app.state.engine.begin() as db:
-            for table in RLS_SLICE.TABLES:
-                db.exec_driver_sql(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
-                db.exec_driver_sql(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY")
-
         # Keep an active staff session cookie from before the backup to verify restore revokes it.
         pre_backup_staff_cookies = dict(h.client("staff").cookies)
         return {
@@ -907,7 +901,7 @@ def test_real_postgres_backup_restore_roundtrip_and_refusals(tmp_path, monkeypat
             restored_catalog = _catalog_snapshot(restored_engine)
 
             assert source_catalog["rls_flags"]["person_test_classifications"] == (True, True)
-            for table in RLS_SLICE.TABLES:
+            for table in (*RLS_SLICE.TABLES, "shift_services"):
                 assert source_catalog["rls_flags"][table] == (True, True)
             assert restored_catalog["rls_flags"] == source_catalog["rls_flags"]
 

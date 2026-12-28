@@ -10,11 +10,11 @@ import pytest
 from sqlalchemy import delete, event, func, select
 
 from apps.api import models as m
-from apps.api.db import bind_organisation, transaction
+from apps.api.db import bind_organisation, organisation_engine, transaction
 from apps.api.services import swaps
 from apps.worker import main as worker
 from packages.domain.time import aware
-from .background_readers import guard_published_rotas, watched
+from .background_readers import watched
 from .clock_support import freeze_clock
 from .governance_support import identity
 from .test_organisation_isolation import OTHER, runtime, tenants  # noqa: F401
@@ -419,7 +419,6 @@ def test_taking_up_offers_reads_guarded_rows_only_once_named(two):
         return  # only its tables are guarded
     first.offers(1)
     second.offers(1, dead=True)
-    guard_published_rotas(first.owner)
     with watched(engine) as seen:
         assert worker.resume_refused_offers(engine) == 1
     seen.check('refused offers')
@@ -460,6 +459,6 @@ def test_the_search_for_colleagues_uses_the_rule_as_published_for_both_logins(tw
         'expires_at': (m.now() + timedelta(days=1)).isoformat(), 'reason': 'Synthetic offer'})['swap']
     found = []
     for login in (h.app.state.engine, engine):
-        with transaction(login) as db:
+        with transaction(organisation_engine(login, h.seed['organisation_id'])) as db:
             found.append(swaps.compute_audience(db, {'swap_id': offer['id']})['person_ids'])
     assert found == [[second], [second]], 'the third colleague may not work that weekday since the edit'

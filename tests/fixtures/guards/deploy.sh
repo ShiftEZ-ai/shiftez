@@ -66,7 +66,7 @@ if [ "$pending" != 0 ]; then
   phase fairness-rebuild
   log "rebuilding the fairness ledger from current publications"
   dc run --rm migrate python scripts/manage.py rebuild-fairness ||
-    { log "FAIRNESS REBUILD FAILED (rolled back, no data changed); api/worker stay stopped. Fix, run: docker compose run --rm migrate python scripts/manage.py rebuild-fairness, then: docker compose up -d api worker"; exit 1; }
+    { log "FAIRNESS REBUILD FAILED (the department it stopped at is unchanged, earlier ones are rebuilt; safe to repeat); api/worker stay stopped. Fix, run: docker compose run --rm migrate python scripts/manage.py rebuild-fairness, then: docker compose up -d api worker"; exit 1; }
 fi
 
 phase production-preflight

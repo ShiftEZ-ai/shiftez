@@ -1261,7 +1261,10 @@ def _merge_edit_deltas(rows):
         expected_revision = merged['revision']
         merged['summary_counts'] = delta.get('summary_counts', {})
         merged['current_fingerprint'] = delta.get('current_fingerprint', '')
-        merged['check'] = delta.get('check')
+        if 'check' in delta:
+            merged['check'] = delta['check']
+        else:
+            merged.pop('check', None)
         merged['current_input_revision'] = delta.get('current_input_revision')
         merged['current_availability_revision'] = delta.get('current_availability_revision')
 

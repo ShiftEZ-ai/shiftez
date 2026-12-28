@@ -44,9 +44,14 @@ class Drafts:
         data['quota_context']['planned_publication_intervals'] = [(first, cut)]
         self.proposals = {'earlier': {'additions': [], 'removals': []}, 'later': {'additions': [], 'removals': []}}
 
-    def session(self, day, saved=()):
+    def session(self, day, saved=(), *, assignment_type_id=None):
         row = {**copy.deepcopy(self.template), 'id': uid('joint-session-' + day), 'start': f'{day}T08:00:00+02:00',
                'end': f'{day}T12:00:00+02:00'}
+        if assignment_type_id is not None:
+            typ = self.data['types'][assignment_type_id]
+            row['assignment_type_id'] = assignment_type_id
+            row['type_snapshot'] = {**copy.deepcopy(row['type_snapshot']), 'id': assignment_type_id,
+                                    'definition': copy.deepcopy(typ['definition'])}
         row['participants'] = [{**booking(row, person, **extra), 'id': uid(f'saved-{day}-{person}'),
                                 'shift_id': row['id'], 'participation': extra.get('participation', 'staff'),
                                 'overtime': extra.get('overtime', False), 'team_lead': False, 'revision': 1}
@@ -58,9 +63,9 @@ class Drafts:
         self.data['shifts'].append(row)
         return row
 
-    def propose(self, day, person, *, replaces=None, **extra):
+    def propose(self, day, person, *, replaces=None, assignment_type_id=None, **extra):
         """Suggest a person for one session, superseding a saved booking when `replaces` names its person."""
-        row = self.session(day, saved=[(replaces, extra)] if replaces else [])
+        row = self.session(day, saved=[(replaces, extra)] if replaces else [], assignment_type_id=assignment_type_id)
         proposal = self.proposals['earlier' if day < self.cut else 'later']
         proposal['additions'].append({'shift_id': row['id'], 'participant': booking(row, person, **extra)})
         for old in row['participants']:
@@ -192,9 +197,18 @@ def test_a_weekend_across_the_boundary_counts_once_in_every_rolling_window(worki
 def test_trainee_duties_follow_the_anchor_of_the_configured_block(working_data, anchor, window, actual, status):
     data, pid = working_data
     drafts = Drafts(data, '2026-10-18')
+    held = next(m['category_id'] for m in data['memberships']
+                if m['person_id'] == pid and m['department_id'] == data['workspace']['department_id'])
+    skill = uid('joint-supervisor-skill')
+    data['capabilities'][skill] = {'id': skill, 'name': 'Synthetic supervisor skill', 'starts_on': '2020-01-01', 'ends_on': None}
+    supervised_type = uid('joint-supervised-type')
+    base_type = data['types'][drafts.template['assignment_type_id']]
+    supervised_def = {**copy.deepcopy(base_type['definition']), 'supervision': {
+        'trainee_category_ids': [held], 'capability_id': skill, 'trainees_per_supervisor': None}}
+    data['types'][supervised_type] = {**copy.deepcopy(base_type), 'id': supervised_type, 'definition': supervised_def}
     trainee = limit(data, 'trainee-block', {'person_id': pid}, participation=['trainee'], window_anchor_on=anchor)
     for day in ('2026-10-12', '2026-10-13', '2026-10-19', '2026-10-20'):
-        drafts.propose(day, pid, participation='trainee')
+        drafts.propose(day, pid, assignment_type_id=supervised_type, participation='trainee')
     drafts.propose('2026-10-21', pid)  # A staff duty is not a trainee duty.
     [row] = rows(drafts.joint(), trainee, pid)
     assert (row['starts_on'], row['ends_on']) == window

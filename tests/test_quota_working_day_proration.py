@@ -1012,3 +1012,60 @@ def test_opening_at_a_skipped_time_keeps_the_month_unresolved(working_data):
     assert checked['valid'] is False and checked['quota_report']['complete'] is False
     [finding] = [f for f in checked['findings'] if f['code'] == 'QUOTA_PRORATION_UNRESOLVED']
     assert (finding['rule_id'], finding['person_id']) == (quota['id'], pid)
+
+
+def test_nominal_staff_quota_selector_is_not_poisoned_by_a_trainee_subject(working_data):
+    from packages.domain.quotas import period_bounds, quota_opportunity
+
+    data, _ = working_data
+    dept = data['workspace']['department_id']
+    members = sorted({m['person_id'] for m in data['memberships'] if m['department_id'] == dept})
+    # Put the trainee first in sorted order so they populate the shared countable_session_days cache first.
+    trainee, staff = members[0], members[1]
+    rank = uid('nominal-trainee-rank')
+    skill = uid('nominal-supervisor-skill')
+    data['categories'][rank] = {'id': rank, 'name': 'Synthetic trainee rank', 'starts_on': '2020-01-01', 'ends_on': None}
+    data['capabilities'][skill] = {'id': skill, 'name': 'Synthetic supervisor skill', 'starts_on': '2020-01-01', 'ends_on': None}
+    data['memberships'].append({
+        'id': uid('nominal-trainee-membership'), 'person_id': trainee, 'department_id': dept,
+        'category_id': rank, 'starts_on': '2020-01-01', 'ends_on': None})
+    type_definition(data, supervision={'trainee_category_ids': [rank], 'capability_id': skill, 'trainees_per_supervisor': None})
+    policy = add_quota(data, None, scope={}, ends_on='2026-10-18', window_alignment='rolling',
+                       participation=['staff'], proration_basis='countable_session_days')
+    a, b = period_bounds(policy, data['organisation']['timezone'])
+    shift = data['shifts'][0]
+    # Nominal session selection (pid=None) must not read the first subject's trainee rank.
+    assert quota_opportunity(data, policy, None, shift, a, b, subject=trainee, nominal=True) is not None
+    rows = {row['person_id']: row for row in evaluate(data)['quota_report']['rows']}
+    assert rows[staff]['proration']['working_days'] == 1 and rows[staff]['proration']['full_working_days'] == 1
+
+
+def test_shared_offers_cache_reads_todays_role_on_duty_without_cross_person_poisoning(working_data):
+    from packages.domain.quotas import period_bounds, quota_opportunity
+
+    data, bob = working_data
+    alice = next(person for person in data['people'] if person != bob)
+    rank = uid('today-trainee-rank')
+    skill = uid('today-supervisor-skill')
+    data['categories'][rank] = {'id': rank, 'name': 'Synthetic trainee rank', 'starts_on': '2020-01-01', 'ends_on': None}
+    data['capabilities'][skill] = {'id': skill, 'name': 'Synthetic supervisor skill', 'starts_on': '2020-01-01', 'ends_on': None}
+    type_definition(data, supervision={'trainee_category_ids': [rank], 'capability_id': skill, 'trainees_per_supervisor': None})
+    # In frozen draft lists Alice is staff (no trainee rank); in today's safety lists Alice is a trainee and Bob is staff.
+    today_memberships = [*data['memberships'], {
+        'id': uid('today-alice-trainee'), 'person_id': alice, 'department_id': data['workspace']['department_id'],
+        'category_id': rank, 'starts_on': '2020-01-01', 'ends_on': None}]
+    data['_current_safety_scope_inputs'] = {'memberships': today_memberships}
+    policy = add_quota(data, None, scope={}, participation=['staff'])
+    policy['definition']['scope']['_current_safety_scope'] = True
+    a, b = period_bounds(policy, data['organisation']['timezone'])
+    shift = data['shifts'][0]
+    offers = {}
+    assert quota_opportunity(data, policy, alice, shift, a, b, subject=alice, offers=offers) is None
+    assert quota_opportunity(data, policy, bob, shift, a, b, subject=bob, offers=offers) is not None
+    # Reverse: Alice was trainee in frozen lists, became staff in today's lists — must earn staff credit under offers and direct path.
+    data2 = copy.deepcopy(data)
+    data2['memberships'] = today_memberships
+    data2['_current_safety_scope_inputs'] = {'memberships': data['memberships']}
+    policy2 = data2['policies'][-1]
+    assert quota_opportunity(data2, policy2, alice, data2['shifts'][0], a, b, subject=alice, offers={}) is not None
+    assert quota_opportunity(data2, policy2, alice, data2['shifts'][0], a, b, subject=alice) is not None

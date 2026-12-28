@@ -1359,10 +1359,11 @@ def _gen():
 def quota_opportunity(data, policy, pid, shift, a, b, *, subject, nominal=False, original=None, can_lead=None, offers=None):
     """`offers`: one evaluation's table of what a whole new duty earns, shared by the people with the same part in it."""
     v, rule = _val(), policy['definition']['rule']
+    role_data = safety_scope_inputs(data, policy['definition']['scope'])
 
     def participant(role):
         return {'id': 'opportunity', 'person_id': pid or subject, 'start': shift['start'], 'end': shift['end'],
-                'participation': role,
+                'participation': role, 'source': 'auto_schedule',
                 'overtime': rule['overtime'] == 'only' or (
                     not nominal and v._effective_type_definition_view(data, shift).get('extra_cover', False)),
                 'team_lead': rule['metric'] == 'lead_turns'}
@@ -1370,22 +1371,27 @@ def quota_opportunity(data, policy, pid, shift, a, b, *, subject, nominal=False,
     if offers is not None and not (original and original.get('segments')):  # A booking with breaks is this person's own.
         key = id(policy), id(shift), a, b
         if key not in offers:  # Holds the rule and the duty, so their ids cannot be reused meanwhile.
-            offers[key] = policy, shift, v.shared_participation(data, shift), {}
+            offers[key] = policy, shift, v.shared_participation(role_data, shift), {}
         _, _, role, earned = offers[key]
-        role = role or v.participation_for(data, pid, shift, aware(shift['start']), aware(shift['end']))
+        role = role or v.participation_for(role_data, pid, shift, aware(shift['start']), aware(shift['end']))
         if role not in earned:
             new = participant(role)
-            counted = _counted_window(data, policy, shift, new, a, b)
+            counted = _counted_window(data, policy, shift, new, a, b, role=role)
             earned[role] = new, counted, _quota_credit(data, policy, shift, new, *counted) if counted else None
         new, counted, credit = earned[role]
         if not credit or not _scope_counts(data, policy, pid, shift, *counted[2:]):
             return None
         return _permitted_offer(data, pid, shift, {**new, 'person_id': pid}, credit, can_lead) if new['overtime'] else credit
-    new = participant(v.participation_for(data, pid, shift, aware(shift['start']), aware(shift['end']))
-                      if pid is not None else (rule['participation'] or ['staff'])[0])
+    role = (rule['participation'] or ['staff'])[0] if pid is None else None
+    new = participant(role or 'staff')
     if original and original.get('segments'):
         new.update({k: original[k] for k in ('start', 'end', 'segments')})
-    credit = quota_contribution(data, policy, pid, shift, new, [], a, b)
+    if pid is not None:
+        role = v.participation_for(role_data, pid, shift, aware(new['start']), aware(new['end']))
+        new['participation'] = role
+    counted = _counted_window(data, policy, shift, new, a, b, role=role)
+    credit = (_quota_credit(data, policy, shift, new, *counted)
+              if counted is not None and _scope_counts(data, policy, pid, shift, *counted[2:]) else None)
     # Nominal calendar demand and session selectors are independent of a person's current offers.
     return credit if nominal or pid is None else _permitted_offer(data, pid, shift, new, credit, can_lead)
 
@@ -1417,8 +1423,8 @@ def quota_contribution(data, policy, pid, shift, participant, members, a, b):
     return _quota_credit(data, policy, shift, participant, *counted)
 
 
-def _counted_window(data, policy, shift, participant, a, b):
-    """The part of the window this duty can count in and the duty's own start and end, or None. Never asks who works it."""
+def _counted_window(data, policy, shift, participant, a, b, *, role=None):
+    """The part of the window this duty can count in and the duty's own start and end, or None. Never asks who works it when `role` is given."""
     ancestor_ids = _val().ancestor_ids
     rule, scope = policy['definition']['rule'], policy['definition']['scope']
     # An explicit per-bound policy counts every bound like a legacy minimum: this rota's days, plus published work and
@@ -1440,7 +1446,7 @@ def _counted_window(data, policy, shift, participant, a, b):
             return None
     p = participant
     if (rule['assignment_type_ids'] and shift['assignment_type_id'] not in rule['assignment_type_ids']
-            or rule['participation'] and _val().role_on_duty(safety_scope_inputs(data, scope), shift, p) not in rule['participation']
+            or rule['participation'] and (role or _val().role_on_duty(safety_scope_inputs(data, scope), shift, p)) not in rule['participation']
             or rule['overtime'] == 'exclude' and p.get('overtime', False)
             or rule['overtime'] == 'only' and not p.get('overtime', False)
             or rule['metric'] == 'lead_turns' and not p.get('team_lead')
@@ -1986,7 +1992,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                 issued = [pair for pair in outside if pair[0]['workspace_id'] != context_id]
                 if len(issued) < len(outside):
                     # Work in the context draft can still change; issued work cannot.
-                    settled = _contributions(data, policy, pid, issued, members, a, b)
+                    settled = _contributions(data, counted, pid, issued, members, a, b)
                     tentative = commitments - _measured(metric, settled[2], settled[5], settled[4], settled[1], settled[0])
                     if round(tentative, 4) > 0:
                         proration['tentative_commitments'] = round(tentative, 4)

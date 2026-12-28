@@ -284,7 +284,7 @@ class OpposingMaximum:
 
     def _counts_everything(self, policy, pid, a, b, limit):
         """Whether all work the minimum could ever count is counted by this maximum too."""
-        from .conditions import scope_applies
+        from .conditions import safety_scope_inputs, scope_applies
         from .time import local_midnight
         maximum = limit[0][0]
         rule, cap = policy['definition']['rule'], maximum['definition']['rule']
@@ -295,6 +295,10 @@ class OpposingMaximum:
         for field in ('assignment_type_ids', 'participation'):
             if cap.get(field) and not (rule[field] and set(rule[field]) <= set(cap[field])):
                 return False
+        if cap.get('participation') and (
+                safety_scope_inputs(self.data, maximum['definition']['scope'])
+                is not safety_scope_inputs(self.data, policy['definition']['scope'])):
+            return False
         key = id(policy), id(maximum), pid, a, b
         if key not in self.applies:
             scope = maximum['definition']['scope']

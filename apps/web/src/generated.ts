@@ -7213,6 +7213,7 @@ export type ScheduleWindow = {
   "locations": Record<string, SchedulePlace>;
   "services": Record<string, SchedulePlace>;
   "date_set_markers": Record<string, Array<DateSetMarker>>;
+  "tight_turnaround_hours"?: number | null;
 };
 
 export type SchedulingFactApproval = {

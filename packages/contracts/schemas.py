@@ -14891,6 +14891,8 @@ class ScheduleWindow(ReadProjection):
     locations: dict[str, SchedulePlace]
     services: dict[str, SchedulePlace]
     date_set_markers: dict[str, list[DateSetMarker]]
+    tight_turnaround_hours: float | None = Field(default=None,
+        description="Rest up to this reads as tight on the viewer's own duties; absent for a viewer who is not on the rota.")
 
 
 SCHEDULE_EXPORT_PATH = "/api/schedule/export"

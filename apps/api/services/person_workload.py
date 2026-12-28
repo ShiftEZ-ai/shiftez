@@ -59,6 +59,11 @@ def department_min_rest_hours(db, department_id: str) -> float | None:
     return max(hours) if hours else None
 
 
+def department_tight_turnaround(db, department_id: str) -> float:
+    """The rest, in hours, up to which every screen calls this department's turnaround tight."""
+    return tight_turnaround_threshold(department_min_rest_hours(db, department_id))
+
+
 def own_published_duties(db, department_id: str, person_id: str, start: date, end: date, zone: str) -> list[dict]:
     """One person's own published duties that count (`schedule.counted_publications`) and overlap [start, end) in this
     department: withdrawn ones and those of a rota nobody worked are no rest before or after another duty."""

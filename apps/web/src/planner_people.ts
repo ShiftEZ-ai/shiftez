@@ -26,6 +26,11 @@ export {PEOPLE_SORTS,PEOPLE_GROUPS,peopleView} from './people_state.js';
 /** Whether the People search finds a person (`q` trimmed, lower case): their name, code or one of their tags. Print or
  *  export reads the same when it lists a People view's sessions as data. */
 export const findsPerson=(p:Row,q:string,code:(p:Row)=>string)=>fullNameOf(p).toLowerCase().includes(q)||code(p).toLowerCase().includes(q)||((p.tags||[]) as string[]).some(t=>t.toLowerCase().includes(q));
+/** Whom a view shows of the people on a session, for a file made from it: those its search finds (`find`; '' where it searches
+ *  sessions), less those `hides` tells of; null: everybody. */
+export function whomShown(find:string,people:readonly Row[],code:(p:Row)=>string,hides:((s:Row,p:Row)=>boolean)|null):((s:Row,p:Row)=>boolean)|null{
+  const q=find.trim().toLowerCase(),found=q?new Set(people.filter(p=>findsPerson(p,q,code)).map(p=>String(p.id))):null;
+  return found||hides?(s,p)=>(!found||found.has(String(p.person_id)))&&!hides?.(s,p):null;}
 /** A person's first two tags. A tag chip's words are its whole meaning (its hue only repeats the tag): no key entry of its own. */
 export const tagChips=(p:Row)=>((p.tags||[]) as string[]).slice(0,2).map(t=>{const c=tagChip(t);c.dataset.lgSelf='';return c;});
 /** Each person's must-fix findings on a session, by "person:session". */

@@ -7213,8 +7213,10 @@ class AssignmentSource(Schema):
 
 
 class ParticipantRecord(ParticipantInput, AssignmentSource):
-    # Dated rank is a read-only schedule label; assignments never store it.
+    # Read-only schedule labels; assignments never store them. `role_on_duty` is the role by rank and skill, or the one a
+    # planner chose, sent only where it is not `participation`; who does not plan the rota gets it only where it says "trainee".
     rank: str = ''
+    role_on_duty: ParticipationKind | None = None
     id: ID
     shift_id: ID
     revision: int
@@ -14555,6 +14557,7 @@ FINDING_MESSAGES = {
     'DURATION_LIMIT': 'The session is longer than this duty type allows',
     'MAXIMUM_PARTICIPANTS': 'More people are scheduled than allowed',
     'SURPLUS_COVER': 'More people are scheduled than the configured cover places need',
+    'ROLE_SET_BY_HAND': 'The role set by hand is not the one this person has by rank and skill — open the session and choose Staff member to go by rank again',
     'SUPERVISION_GAP': 'Not enough supervisors for the trainees on this session',
     'SUPERVISION_LEVEL': 'Selected members are not spread evenly across the session supervisors',
     'SUPERVISION_CONTINUITY': 'Trainee did not meet recurring supervision continuity across the continuing rotation',
@@ -14722,6 +14725,7 @@ class CalendarDuty(CalendarEvent):
     participation: str
     supervisor_person_id: str | None
     rank: str
+    role_on_duty: ParticipationKind | None = None
     trainee_ids: list[str]
     supervisor_not_on_session: bool
     pair_ranks: dict[str, str]
@@ -14827,6 +14831,7 @@ class PublishedScheduleParticipant(ReadRecord):
     team_lead: bool
     segments: list[ScheduleReadSegment]
     rank: str
+    role_on_duty: ParticipationKind | None = None
 
 
 class PublishedScheduleStaffing(ReadProjection):
@@ -14844,6 +14849,7 @@ class PublishedScheduleColleague(ReadProjection):
     team_lead: bool
     overtime: bool
     rank: str
+    role_on_duty: ParticipationKind | None = None
 
 
 class PublishedScheduleShift(ReadRecord):

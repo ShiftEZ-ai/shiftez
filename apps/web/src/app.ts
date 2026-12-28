@@ -167,7 +167,7 @@ import {guardedDirty} from './dom.js';  // unsaved changes in a dialog, popover 
 import {type PlanningContext,type GroupState} from './groups_view.js';
 import {DRAFT_GROUPS,draftGroup,draftGlyph,draftHint,editableDraft,sandboxPill,rotaFor} from './draft_kinds.js';
 import {CONFIG_KINDS,CONFIG_GROUPS,kindLabel,singularOf,purposeOf,effectOf,emptyLineOf,helpOf,createLabel,addressOf,kindAt,isSettings,configSectionShape} from './config_kinds.js';
-import {TERMS,PARTICIPATION,onlyRotaCoordinator,removeDetailsText,unlinkedCollectionBlocked,APPLY_NOT_CONFIRMED,DRAFT_CONFIG_TITLE,EXPORTS_UNLINKED_LINE,NO_ROTA_COORDINATORS,SAFETY_RETIREMENT_NOTICE} from './terms.js';
+import {TERMS,PARTICIPATION,dutyRole,onlyRotaCoordinator,removeDetailsText,unlinkedCollectionBlocked,APPLY_NOT_CONFIRMED,DRAFT_CONFIG_TITLE,EXPORTS_UNLINKED_LINE,NO_ROTA_COORDINATORS,SAFETY_RETIREMENT_NOTICE} from './terms.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {type CheckHooks,type CheckSource} from './check_issues.js';
 import {tagLabel,tagRefs,tagsFor,tagEditor} from './tags.js';
@@ -11109,7 +11109,7 @@ async function reportDuties(person:Row,current:unknown){
       if(!duties.length){body.append(empty('No duties','Nothing in this version for this period.',null,'calendar'));return;}
       body.append(el('section',{class:'fx-drill'},table(['Day','Time','Duty'],duties.map(({s,p}:{s:Row;p:Row})=>[
         el('span',{class:'nowrap'},formatDay(p.start,tz)),el('span',{class:'mono nowrap'},`${formatTime(p.start,tz)}–${formatTime(p.end,tz)}`),
-        el('span',{class:'fx-duty'},el('span',{},s.type_snapshot.name,p.participation==='trainee'?markTag('tr'):p.participation==='supervisor'?markTag('sup'):''),
+        el('span',{class:'fx-duty'},el('span',{},s.type_snapshot.name,dutyRole(p)==='trainee'?markTag('tr'):dutyRole(p)==='supervisor'?markTag('sup'):''),
           el('small',{class:'muted'},[s.service_ids.map((id:string)=>snapshot.services[id]?.name).filter(Boolean).join(', '),snapshot.locations[s.location_id]?.name].filter(Boolean).join(' · ')||'—'))]))));
     }});
 }
@@ -13917,41 +13917,43 @@ function jobsInState(state:string,count:number):HTMLElement{
       e=>{if(!sessionChanged(e))list.replaceChildren(el('li',{},note((e as Error).message,'error',e)));});},{label:`${state} jobs`,placement:'below'}));
   return b;}
 async function operationsPage(target:HTMLElement){
+  const readMonitors=(offset:number)=>readOutcome(()=>get<MonitorEventList>(`/api/system/monitor-events?offset=${offset}`),r=>r.incidents.length===0);
   const data=await get(outboxQuery()),m=data.metrics;
   opsBusy=m.job_states.queued+m.job_states.running+m.outbox_states.queued+m.outbox_states.retry>0;
-  // Health at a glance: tiles coloured by state, one queue grid, and the measurement notes on demand.
-  const age=(v:number|null)=>v===null?'None':duration(v);
-  const tile=(label:string,value:string,tone:'ok'|'warn'|'err'|'na',sub='')=>el('div',{class:'ov-stat ops-tile '+tone},el('span',{class:'ov-stat-label'},el('span',{class:'ops-dot','aria-hidden':'true'}),label),el('strong',{class:/^[\d.]+( \w+)?$/.test(value)?'':'text'},value.replace(/^./,c=>c.toUpperCase())),sub?el('small',{},sub):null);
-  const slots=m.worker_slots as WorkerSlotUsage|undefined;
-  const slotTile=(s:WorkerSlotUsage)=>{
-    const inUse=s.department_interactive_in_use+s.department_long_solve_in_use;
-    const limit=s.interactive_limit+s.long_solve_limit;
-    const full=(s.interactive_limit>0&&s.department_interactive_in_use>=s.interactive_limit)||(s.long_solve_limit>0&&s.department_long_solve_in_use>=s.long_solve_limit);
-    return tile('Worker slots',`${inUse}/${limit} in use`,full?'warn':'ok',`Short ${s.department_interactive_in_use}/${s.interactive_limit} · Long ${s.department_long_solve_in_use}/${s.long_solve_limit} · CPU cap ${s.cpu_cap}`);
-  };
-  target.append(el('div',{class:'ov-stats ops-stats'},
-    tile('Service',me?.deployment==='production'?'Production':'Test','ok',`Database ${data.database_backend} · notifications ${String(data.notification_channel).replaceAll('_',' ')}`),
-    tile('Worker',({running:'Running',not_responding:'Not responding',never_seen:'Never started'} as Record<string,string>)[m.worker_liveness]||String(m.worker_liveness),m.worker_liveness==='running'?'ok':'warn',m.worker_liveness==='running'?plural(m.workers_running,'worker')+' checked in within a minute':m.worker_last_seen_age_seconds!=null?`Last seen ${Math.round(m.worker_last_seen_age_seconds/60)} min ago — notifications paused`:'No worker yet — notifications paused'),
-    ...(slots?[slotTile(slots)]:[]),
-    tile('Notifications due',String(m.outbox_due_count),m.outbox_due_count?'warn':'ok',m.outbox_oldest_due_age_seconds===null?'Nothing waiting':`Oldest waiting ${age(m.outbox_oldest_due_age_seconds)}`),
-    tile('Background jobs',m.oldest_queued_job_age_seconds===null?'Nothing queued':age(m.oldest_queued_job_age_seconds),m.expired_running_job_leases||m.running_jobs_without_lease_start?'err':'ok',m.expired_running_job_leases||m.running_jobs_without_lease_start?`${m.expired_running_job_leases} expired · ${m.running_jobs_without_lease_start} not started`:'No stuck jobs'),
-    tile('Imports',m.latest_import_received_age_seconds===null?'No imports yet':age(m.latest_import_received_age_seconds)+' ago',m.source_completeness==='unqualified'?'na':'ok',m.source_completeness==='unqualified'?'Source not yet verified':`Source ${String(m.source_completeness).replaceAll('_',' ')}`)));
-  const queues:[string,string][]=[['outbox_states','Notifications'],['job_states','Scheduling jobs'],['import_states','Imports']];
-  const bad=new Set(['failed','retry','cancelled']);
+  // The answer first: is anything wrong now, and what. Then one card for each part, each fact once.
+  const bad=new Set(['failed','retry','cancelled']),slots=m.worker_slots as WorkerSlotUsage|undefined,running=m.worker_liveness==='running';
+  const stuck=m.expired_running_job_leases+m.running_jobs_without_lease_start,lost=Number(m.jobs_waiting_for_recovery||0),failed=Number(m.outbox_states.failed||0);
+  // Finished jobs are counted for good: a run that failed last month stands in its card, never here.
+  const own=[running?'':(m.worker_last_seen_age_seconds!=null?`No worker for ${duration(m.worker_last_seen_age_seconds)}`:'No worker has started')+': checks, auto-schedule and notifications wait',
+    stuck?`${plural(stuck,'background job')} stuck`:'',lost?`${plural(lost,'lost job')} not recovered yet`:'',failed?`${plural(failed,'notification')} failed: retry below`:''].filter(Boolean);
+  const mark=el('span',{'aria-hidden':'true'}),verdict=el('div');
+  /** What the monitors say is part of the answer: until it is read the page never says that all is well. */
+  const judge=(said?:ReadOutcome<MonitorEventList>)=>{
+    const monitors=new Map<string,string>();  // newest first: a monitor's first line is what it says now
+    if(said&&said.status!=='unavailable')for(const x of said.data.incidents)if(!monitors.has(x.source))monitors.set(x.source,x.state);
+    const wrong=[...own,...[...monitors].filter(([,state])=>state==='down').map(([source])=>`${source} is down`),...(said?.status==='unavailable'?['Monitor incidents could not be read']:[])],waits=!said&&!wrong.length;
+    mark.className='ops-verdict '+(wrong.length?'warn':waits?'na':'ok');mark.replaceChildren(icon(wrong.length?'alert':waits?'clock':'check'));
+    verdict.replaceChildren(el('h2',{},waits?'Checking the monitors…':!wrong.length?'Everything is running':wrong.length===1?wrong[0]:`${wrong.length} things need attention`),
+      wrong.length>1?el('ul',{class:'ops-wrong'},...wrong.map(x=>el('li',{},x))):'',
+      el('small',{class:'muted ops-facts'},[me?.deployment==='production'?'Production':'Test',`${data.database_backend} database`,`notifications ${String(data.notification_channel).replaceAll('_',' ')}`,`${formatDate(m.observed_at,zone())} ${formatTime(m.observed_at,zone())}`].join(' · ')));};
+  judge();
   const measurements:HTMLButtonElement=opens(iconButton('How these are measured','help',()=>popover(measurements,panel=>panel.append(
     el('div',{class:'popover-section'},el('p',{},'Counts are read from the database when the page loads; each queue is read separately, so they can differ by a few seconds. Worker slot counts show live job leases in this department against the shared worker limits.'))),{label:'How these are measured'}),{class:'bare'}),'dialog');
-  // Only the states that hold something; a queue with nothing in it says so once.
-  target.append(el('section',{class:'panel'},sectionHead('Queue observations',`Observed ${formatDate(m.observed_at,zone())} ${formatTime(m.observed_at,zone())}`,measurements),
-    el('div',{class:'ops-queues'},...queues.map(([key,label])=>{const held=Object.entries(m[key] as Record<string,number>).filter(([,count])=>count>0);
-      return el('div',{class:'ops-queue'},el('h3',{},label),el('div',{class:'ops-states'},...(held.length?held.map(([state,count])=>
-        key==='job_states'&&bad.has(state)&&permits(CAPABILITY.OPERATOR,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)?jobsInState(state,count)
-          :el('span',{class:'ops-state'+(bad.has(state)?' err':' busy')},el('b',{},String(count)),state.replaceAll('_',' '))):[el('span',{class:'muted'},'Nothing queued')]),
-        ...(key==='job_states'&&m.jobs_waiting_for_recovery?[jobsWaiting(m.jobs_waiting_for_recovery,data.recovery_waits as Row[])]:[])));}))));
-  const limits:WorkerSlotUsage|undefined=m.worker_slots;
-  if(limits)target.append(el('section',{class:'panel'},sectionHead('Deployment-wide worker limits','These settings apply across all departments.'),
-    el('dl',{class:'request-facts'},el('dt',{},'Interactive job slots'),el('dd',{},String(limits.interactive_limit)),
-      el('dt',{},'Long solve slots'),el('dd',{},String(limits.long_solve_limit)),
-      el('dt',{},'Worker CPU cap'),el('dd',{},String(limits.cpu_cap)))));
+  // Only the states that hold something.
+  const statesOf=(key:string)=>{const held=Object.entries(m[key] as Record<string,number>).filter(([,count])=>count>0),more=key==='job_states'&&lost?[jobsWaiting(lost,data.recovery_waits as Row[])]:[];
+    return held.length||more.length?el('div',{class:'ops-states'},...held.map(([state,count])=>key==='job_states'&&bad.has(state)&&permits(CAPABILITY.OPERATOR,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)?jobsInState(state,count)
+      :el('span',{class:'ops-state'+(bad.has(state)?' err':' busy')},el('b',{},String(count)),state.replaceAll('_',' '))),...more):null;};
+  const card=(label:string,value:string,tone:'ok'|'warn'|'err'|'na',small='',...more:Child[])=>el('div',{class:'ops-queue ops-tile '+tone},el('h3',{},el('span',{class:'ops-dot','aria-hidden':'true'}),label),el('strong',{},value),small?el('small',{},small):null,...more);
+  const slotsFull=!!slots&&(slots.interactive_limit>0&&slots.department_interactive_in_use>=slots.interactive_limit||slots.long_solve_limit>0&&slots.department_long_solve_in_use>=slots.long_solve_limit);
+  target.append(el('section',{class:'panel ops-now'},
+    el('div',{class:'ops-head'},mark,verdict,measurements),
+    el('div',{class:'ops-queues'},
+      card('Worker',({running:'Running',not_responding:'Not responding',never_seen:'Never started'} as Record<string,string>)[m.worker_liveness]||String(m.worker_liveness),running&&!slotsFull?'ok':'warn',
+        [running&&m.workers_running>1?plural(m.workers_running,'worker'):'',...(slots?[`Short jobs ${slots.department_interactive_in_use}/${slots.interactive_limit}`,`Long ${slots.department_long_solve_in_use}/${slots.long_solve_limit}`,`CPU cap ${slots.cpu_cap}`]:[])].filter(Boolean).join(' · ')),
+      card('Notifications',m.outbox_due_count?`${m.outbox_due_count} due`:'Nothing waiting',failed?'err':m.outbox_due_count?'warn':'ok',m.outbox_oldest_due_age_seconds===null?'':`Oldest waits ${duration(m.outbox_oldest_due_age_seconds)}`,statesOf('outbox_states')),
+      card('Scheduling jobs',m.oldest_queued_job_age_seconds===null?'Nothing queued':`Oldest waits ${duration(m.oldest_queued_job_age_seconds)}`,stuck||lost?'err':'ok',stuck?`${m.expired_running_job_leases} expired · ${m.running_jobs_without_lease_start} not started`:'',statesOf('job_states')),
+      card('Imports',m.latest_import_received_age_seconds===null?'No imports yet':`Last ${duration(m.latest_import_received_age_seconds)} ago`,m.source_completeness==='unqualified'?'na':'ok',
+        m.latest_import_received_age_seconds===null?'':m.source_completeness==='unqualified'?'Source not yet verified':`Source ${String(m.source_completeness).replaceAll('_',' ')}`,statesOf('import_states')))));
 
   // The panels below fill themselves. An answer may come before the page is on screen (a loading placeholder that showed
   // stays 400 ms), so none is dropped for a panel that is not connected yet: nothing would ask for it again. One for a
@@ -13961,11 +13963,13 @@ async function operationsPage(target:HTMLElement){
   monitorPanel.append(sectionHead('External monitor incidents',''),monitorBody);
   let monitorOffset=0;
   const loadMonitors=async()=>{
+    const latest=monitorOffset===0;
     monitorBody.replaceChildren(skeleton('table','Loading external monitor incidents…'));
     monitorPager.replaceChildren();
     monitorPager.remove();
-    const outcome=await readOutcome(()=>get<MonitorEventList>(`/api/system/monitor-events?offset=${monitorOffset}`),r=>r.incidents.length===0);
+    const outcome=await readMonitors(monitorOffset);
     if(!alive(monitorPanel))return;
+    if(latest)judge(outcome);
     if(outcome.status==='unavailable'){
       monitorBody.replaceChildren(unavailableNote('external monitor incidents',outcome.error,{retry:()=>void loadMonitors(),what:'external monitor incidents'}));
       return;

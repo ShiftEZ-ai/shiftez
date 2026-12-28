@@ -99,7 +99,7 @@ def fast_etag(db, actor, workspace, *, include_check_state=False, include_job_st
         m.WorkspaceForkBase, m.Workspace.id == m.WorkspaceForkBase.source_workspace_id).where(
             m.WorkspaceForkBase.workspace_id == workspace.id)).first() if has_fork else None)
     stamp.append(tuple(parent) if parent is not None else None)
-    return revision_etag("workspace-detail-v2", workspace.id, actor.organisation_id, actor.department_id,
+    return revision_etag("workspace-detail-v3", workspace.id, actor.organisation_id, actor.department_id,
                         actor.identity_id, actor.person_id, sorted(actor.roles), actor.is_test, stamp)
 
 

@@ -812,6 +812,10 @@ class Eligibility:
         # The rota's own problem, about neither of the two. Only a reader of the whole rota gets these words (see `staff_refusal`).
         findings += [({"code": SWAP_WAITS, "message": self.older(f)}, None) for f in waits]
         self.concerned = findings  # each with the person it is about, who is never part of the answer
+        # Whoever is not free is just that, whatever the kind: what follows for the duty from some kinds only would tell which.
+        if any(f["code"] in NOT_FREE_CODES and pid in people for f, pid in findings):
+            findings = sorted(((f, pid) for f, pid in findings if pid in people and f["code"] not in SUPERVISION_CODES),
+                              key=lambda one: one[0]["code"] not in NOT_FREE_CODES)
         findings = list({(f["code"], f["message"]): f for f, _ in findings}.values())  # Two gaps can read the same.
         return s.SwapEligibility(eligible=not findings, message=findings[0]["message"] if findings else None,
                                  findings=findings).model_dump()
@@ -1579,7 +1583,8 @@ def check_agreed(db, swap_id):
     for code, words, pid in found:
         if pid in people and (code == COLLEAGUE_NOT_FREE or (code, words, pid) in stands):
             own.setdefault(pid, words)
-        elif pid is None and (code == SWAP_WAITS or code in SUPERVISION_CODES and (code, words, pid) in stands):
+        elif pid is None and words not in {said for _, said, who in found if who} and (
+                code == SWAP_WAITS or code in SUPERVISION_CODES and (code, words, pid) in stands):
             for person in people:
                 own.setdefault(person, words)
     return {"refusal": refusal, "about": about, "own": {pid: words for pid, words in own.items() if pid not in about}}

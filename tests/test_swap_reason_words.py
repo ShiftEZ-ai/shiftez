@@ -7,6 +7,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import swaps
 from .governance_support import add_department_people, identity, swap_automation, transition
+from .test_assignment_override_reason import event_row, resident
 from .test_agreed_swap_continuation import ended_notices, newest, notices, watched
 from .test_give_away_with_trainee import DAY, LATER, may_no_longer_supervise
 from .test_open_swaps import audience_ready
@@ -135,3 +136,49 @@ def test_a_reason_about_the_two_reads_the_same(_w2a_swaps_sqlite_pool, h, away, 
     more, _ = ended(_w2a_swaps_sqlite_pool, "a supervisor", "C not qualified", away)
     assert {name: plain[name] for name in same} == {name: more[name] for name in same}
     assert swaps.NO_SUPERVISOR in str(plain["S"])
+
+
+def hinder(h, person, kind):  # noqa: F811
+    """`person` cannot take the duty of that day, for one of the reasons that nobody else may tell apart."""
+    if kind == "leave":
+        h.command("coordinator", "availability.record", {"person_id": person, "kind": "recorded_leave", "start": DAY[0], "end": DAY[1],
+                                                         "private_reason": "Synthetic private cause"})
+    elif kind == "protected time":
+        h.policy({"kind": "restriction", "weekdays": [6], "start_time": "08:00", "end_time": "12:00"}, {"person_id": person})
+    elif kind == "an event":
+        event_row(h, settings={"blocks_duties": True}, audience={"person_ids": [person]})
+    else:
+        _, value, _ = resident(h, "allowed", create=False)
+        with transaction(h.app.state.engine, write=True) as db:
+            db.add(m.Rotation(department_id=h.seed["department_id"], **{**value, "person_id": person,
+                "starts_on": date(2026, 10, 4), "ends_on": date(2026, 10, 5)}, department_available=False))
+            db.get(m.Organisation, h.seed["organisation_id"]).input_revision += 1
+
+
+@pytest.mark.parametrize("step", ["offer", "answer", "confirm", "prepare"])
+@pytest.mark.parametrize("kind", ["leave", "an event", "another programme"])
+def test_every_hindrance_of_the_colleague_reads_the_same(_w2a_swaps_sqlite_pool, h, kind, step):  # noqa: F811
+    """At each step, and in the list of colleagues: as protected time does, which is one of them."""
+    def said(kind):
+        clinic = Clinic(_w2a_swaps_sqlite_pool.prepare_test(), "a supervisor")
+        seat = next(p["id"] for p in clinic.shifts[0]["participants"] if p["person_id"] == clinic.ids["S"])
+        offer = {"kind": "give", "publication_id": clinic.publication, "assignment_id": seat, "recipient_person_id": clinic.ids["C"],
+                 "expires_at": (m.now() + timedelta(days=1)).isoformat(), "reason": ""}
+        row = None
+        for at, send in (("offer", lambda status: clinic.h.command("staff", "swap.offer", offer, status=status)),
+                         ("answer", lambda status: transition(clinic.h, row, "accept", "staff_taker", status=status)),
+                         ("confirm", lambda status: transition(clinic.h, row, "confirm", status=status)),
+                         ("prepare", lambda status: transition(clinic.h, row, "prepare", "coordinator", status=status))):
+            if at == step:
+                hinder(clinic.h, clinic.ids["C"], kind)
+                break
+            row = send(200)["swap"]
+        refused = send(422)["error"]
+        listed = clinic.h.get("staff", f"/api/swaps/options?kind=give&assignment_id={seat}")["recipients"] if at == "offer" else []
+        return (refused["code"], refused["message"], None if at == "prepare" else refused["details"],
+                [{key: value for key, value in choice.items() if key not in ("id", "display_name")} for choice in listed if choice["id"] == clinic.ids["C"]])
+    code, message, details, listed = said(kind)
+    assert (code, message, details, listed) == said("protected time")
+    if step != "prepare":
+        assert message == swaps.COLLEAGUE_NOT_FREE_MESSAGE and [f["message"] for f in details["findings"]] == [message]
+        assert all(choice["message"] == message for choice in listed) and bool(listed) == (step == "offer")

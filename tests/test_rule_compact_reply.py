@@ -173,8 +173,9 @@ assert.deepEqual(compact,full);
 """)
 
 
-def test_both_forms_refuse_a_line_whose_reach_cannot_be_worked_out(h):
-    """A skill held at one clinic, at any of 15 clinics a duty may share: too many possible duties to try them all."""
+def test_both_forms_resolve_identical_clinics_by_equivalence_class(h):
+    """A skill held at one clinic, at any of 15 clinics a duty may share: 14 identical clinics collapse to one class (#4634)
+    and both forms return 200 with the exact same people reached as the direct 2-clinic rule."""
     with transaction(h.app.state.engine, write=True) as db:
         base = db.get(m.Service, h.seed['services'][0])
         kept = {c.key: getattr(base, c.key) for c in m.Service.__table__.columns if c.key not in ('id', 'seq')}
@@ -183,9 +184,56 @@ def test_both_forms_refuse_a_line_whose_reach_cannot_be_worked_out(h):
         services = [*h.seed['services'], *(clinic.id for clinic in clinics)]
         for kind in db.scalars(select(m.AssignmentType)):
             kind.definition = {**kind.definition, 'allow_shared_services': True}
-        for grant in db.scalars(select(m.CapabilityGrant).where(m.CapabilityGrant.capability_id == h.seed['capability'])):
+        grants = list(db.scalars(select(m.CapabilityGrant).where(m.CapabilityGrant.capability_id == h.seed['capability'])))
+        holders = {grant.person_id for grant in grants}
+        for grant in grants:
             grant.service_id = h.seed['services'][0]
-    who, where = condition('capability_ids', h.seed['capability']), condition('service_ids', *services)
+    who = condition('capability_ids', h.seed['capability'])
+    many_where, direct_where = condition('service_ids', *services), condition('service_ids', *services[:2])
+    many_lines = [line(who=tree(who), where=tree(many_where), numbers={'max': {'value': 5}})]
+    direct_lines = [{**many_lines[0], 'where': tree(direct_where)}]
+    direct = answered(h, CHECK, lines=direct_lines, reply='full')
+    expected_people = union(direct['reach_details']['lines'], 'people', 'person_id')
+    assert set(expected_people[many_lines[0]['id']]) == holders
+    full_check = answered(h, CHECK, lines=many_lines, reply='full')
+    compact_check = answered(h, CHECK, lines=many_lines, reply='compact')
+    assert {k: v for k, v in full_check.items() if k != 'reach_details'} == {
+        k: v for k, v in compact_check.items() if k != 'reach_details'}
+    assert union(full_check['reach_details']['lines'], 'people', 'person_id') == expected_people
+    assert union(opened(compact_check['reach_details']), 'people', 'person_id') == expected_people
+    assert set(union(full_check['reach_details']['lines'], 'clinics', 'service_id')[many_lines[0]['id']]) == set(services)
+    many_def = {'rule': {'kind': 'max_duties', 'maximum': 5}, 'scope': {'conditions': tree(who, many_where)}}
+    direct_def = {'rule': {'kind': 'max_duties', 'maximum': 5}, 'scope': {'conditions': tree(who, direct_where)}}
+    full_policy = answered(h, '/api/policies/check', definition=many_def, reply='full')
+    compact_policy = answered(h, '/api/policies/check', definition=many_def, reply='compact')
+    assert full_policy['people_now'] == answered(h, '/api/policies/check', definition=direct_def, reply='full')['people_now'] == len(holders)
+    assert compact_policy == {k: v for k, v in full_policy.items() if k != 'reach_details'}
+
+
+def test_both_forms_refuse_a_line_whose_reach_cannot_be_worked_out(h):
+    """15 clinics each holding a distinct referenced skill on a shared duty: none can collapse, so both forms refuse with 422."""
+    with transaction(h.app.state.engine, write=True) as db:
+        base = db.get(m.Service, h.seed['services'][0])
+        kept = {c.key: getattr(base, c.key) for c in m.Service.__table__.columns if c.key not in ('id', 'seq')}
+        clinics = [m.Service(id=str(uuid4()), **{**kept, 'name': f'Synthetic clinic {n}'}) for n in range(13)]
+        db.add_all(clinics)
+        services = [*h.seed['services'], *(clinic.id for clinic in clinics)]
+        for kind in db.scalars(select(m.AssignmentType)):
+            kind.definition = {**kind.definition, 'allow_shared_services': True}
+        base_cap = db.get(m.Capability, h.seed['capability'])
+        cap_kept = {c.key: getattr(base_cap, c.key) for c in m.Capability.__table__.columns if c.key not in ('id', 'seq')}
+        extra_caps = [m.Capability(id=str(uuid4()), **{**cap_kept, 'name': f'Synthetic skill {n}'}) for n in range(1, len(services))]
+        db.add_all(extra_caps)
+        skills = [h.seed['capability'], *(cap.id for cap in extra_caps)]
+        grants = list(db.scalars(select(m.CapabilityGrant).where(m.CapabilityGrant.capability_id == h.seed['capability'])))
+        assert grants
+        for grant in grants:
+            grant.service_id = services[0]
+        holder = grants[0]
+        grant_kept = {c.key: getattr(holder, c.key) for c in m.CapabilityGrant.__table__.columns if c.key not in ('id', 'seq')}
+        for skill_id, service_id in zip(skills[1:], services[1:]):
+            db.add(m.CapabilityGrant(id=str(uuid4()), **{**grant_kept, 'capability_id': skill_id, 'service_id': service_id}))
+    who, where = condition('capability_ids', *skills), condition('service_ids', *services)
     lines = [line(who=tree(who), where=tree(where), numbers={'max': {'value': 5}})]
     definition = {'rule': {'kind': 'max_duties', 'maximum': 5}, 'scope': {'conditions': tree(who, where)}}
     for path, body in ((CHECK, {'lines': lines}), ('/api/policies/check', {'definition': definition})):

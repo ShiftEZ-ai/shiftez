@@ -75,7 +75,7 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 99: on the night the clocks go forward, staffing, rooms and equipment keep their times on the wall (#4663).
 # 100: a remembered eligibility answer is shared only by duties that need the same programmes of the same ranks (#4718).
 # 101: a role on a duty is read by rank and skill on its day, unless a planner chose it (#5418).
-ENGINE_VERSION = "manual-core-101"
+ENGINE_VERSION = "manual-core-102"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -482,6 +482,11 @@ def prepare_draft_type_safety(data, shifts):
         effective = current if operational else issued
         for source in ([issued] if operational else []) + sources:
             effective = effective_issued_definition(effective, source, draft=True)
+        if supervision := effective.get("supervision"):
+            # A programme limit on trainees has no stricter half to keep: today's answer holds, set or taken away.
+            supervision.pop("programme_required", None)
+            if ((live or captured).get("supervision") or {}).get("programme_required"):
+                supervision["programme_required"] = True
         prepared[draft_type_safety_key(shift)] = [effective, len(scopes) > 1]  # a list, as it is read back
     return prepared
 
@@ -891,7 +896,7 @@ _CONFIGURATION_REMEDIATION_CODES = frozenset({
     'QUOTA_STRUCTURAL_SHORTFALL', 'QUOTA_PRORATION_UNRESOLVED', 'QUOTA_SCOPE_LIMIT',
     'QUOTA_TIME_AMBIGUOUS', 'TARGET_OVERRIDE_STALE', 'CONFLICTING_REQUIREMENTS',
     'SCORE_PRECISION_UNSUPPORTED', 'UNSUPPORTED_RULE', 'RECURRING_SESSIONS_ENDED',
-    'PERSON_MINIMUM_SHORTFALL', 'SUPERVISED_MINIMUM_SHORTFALL',
+    'PERSON_MINIMUM_SHORTFALL', 'SUPERVISED_MINIMUM_SHORTFALL', 'MINIMUM_ABOVE_MAXIMUM',
 })
 _SCHEDULE_ONLY_CODES = frozenset({
     'COVERAGE_GAP', 'COVERAGE_TARGET', 'OPEN_EXTRA_COVER', 'SCOPED_COVERAGE_GAP',

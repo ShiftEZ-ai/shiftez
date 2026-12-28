@@ -309,6 +309,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                     if identity[2] == 'capacity_short' else 'autoschedule_scoped')) if family == 'coverage' else
                   'rebalance' if family == 'fairness' else 'choose_cover' if family == 'leave_conflict' else 'add_sessions' if 'add_sessions' in repairs
                   else 'open_eligibility' if 'open_eligibility' in repairs
+                  else 'open_line' if 'open_rule' in repairs
                   else 'adjust_rota' if can_adjust_rota
                   else 'open_line' if level == 'must' and not safe and family != 'coverage'
                   else 'autoschedule_scoped' if family == 'quota' else 'open_line')
@@ -391,12 +392,19 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                         late_rules.add(source.get('name') or observation['message'])
                 if rid:
                     targets = detail.get('rule_lines') if observation['code'] == 'LEAD_COUNT_CONFLICT' else None
-                    for target in targets or [{'policy_id': rid, 'line_index': line,
-                                               'line_id': detail.get('line_id') or source.get('line_id'), 'slot': slot}]:
+                    targets = targets or [{'policy_id': rid, 'line_index': line,
+                                           'line_id': detail.get('line_id') or source.get('line_id'), 'slot': slot}]
+                    targets = [(target, source) for target in targets]
+                    against = (observation.get('cause') or {}).get('maximum') or {}
+                    if against.get('rule_id'):
+                        place = [against['rule_id'], against['line'], against['slot']]
+                        targets.append(({'policy_id': place[0], 'line_index': place[1], 'line_id': against['line_id'],
+                                         'slot': place[2]}, {'name': against['rule_name'], **sources.get(json.dumps(place), {}), 'comparison': 'maximum'}))
+                    for target, owner in targets:
                         rule_id, number, bound = target['policy_id'], target['line_index'], target['slot']
                         target_line_id = target.get('line_id')
-                        source_kind = source.get('source_kind') or detail.get('source_kind') or 'policy'
-                        person_ref = source.get('person_id') or (observation.get('person_id') if source_kind == 'fact' else None)
+                        source_kind = owner.get('source_kind') or detail.get('source_kind') or 'policy'
+                        person_ref = owner.get('person_id') or (observation.get('person_id') if source_kind == 'fact' else None)
                         query = {'source': rule_id,
                                  **({'line_id': target_line_id} if target_line_id and (source_kind == 'fact' or number is None) else {}),
                                  **({'line': number} if number is not None else {}),
@@ -404,14 +412,14 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                         lines[rule_id, str(number), bound] = {
                             'rule_id': rule_id, 'line': number, 'line_id': target_line_id, 'slot': bound,
                             'source_kind': source_kind,
-                            **({'policy_revision': source.get('policy_revision') or detail.get('policy_revision')}
-                               if (source.get('policy_revision') or detail.get('policy_revision')) is not None else {}),
-                            **({'comparison': source.get('comparison') or detail.get('comparison')}
-                               if (source.get('comparison') or detail.get('comparison')) is not None else {}),
-                            **({'catalogue_id': source.get('catalogue_id')} if source.get('catalogue_id') is not None else {}),
-                            **({'adjustable': source.get('adjustable')} if 'adjustable' in source else {}),
-                            **({'exception_allowed': source.get('exception_allowed')} if 'exception_allowed' in source else {}),
-                            **({'name': source.get('name')} if source.get('name') else {}),
+                            **({'policy_revision': owner.get('policy_revision') or detail.get('policy_revision')}
+                               if (owner.get('policy_revision') or detail.get('policy_revision')) is not None else {}),
+                            **({'comparison': owner.get('comparison') or detail.get('comparison')}
+                               if (owner.get('comparison') or detail.get('comparison')) is not None else {}),
+                            **({'catalogue_id': owner.get('catalogue_id')} if owner.get('catalogue_id') is not None else {}),
+                            **({'adjustable': owner.get('adjustable')} if 'adjustable' in owner else {}),
+                            **({'exception_allowed': owner.get('exception_allowed')} if 'exception_allowed' in owner else {}),
+                            **({'name': owner.get('name')} if owner.get('name') else {}),
                             **({'person_id': person_ref} if person_ref else {}),
                             'href': '#rules?' + urlencode(query)}
                 if observation.get('person_id'):
@@ -621,7 +629,10 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
             people_subject=people_subject, need=need, have=have, quota_phrase=quota_phrase,
             sessions_subject=sessions_subject, coverage_sentence=coverage_sentence)
         cause_sentence = contract_cause_sentence(codes, family, fallback_sentence)
-        if codes in ({'LEAD_COUNT_CONFLICT'}, {'HANDOVER_AMBIGUOUS'}):
+        against = {((row.get('cause') or {}).get('maximum') or {}).get('text') for row in evidence}
+        if against and None not in against:
+            cause_sentence = next(iter(against)) if len(against) == 1 else f'{len(against)} minimums are above a maximum.'
+        elif codes in ({'LEAD_COUNT_CONFLICT'}, {'HANDOVER_AMBIGUOUS'}):
             cause_sentence = evidence[0]['message']
         elif codes == {'BALANCE_GOAL'} and level == 'must':
             cause_sentence = (evidence[0]['message'] if len(evidence) == 1

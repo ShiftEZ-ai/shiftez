@@ -162,6 +162,16 @@ def test_catalogue_number_strengths_remain_readable_in_line_panel(browser, live_
             expect(page.get_by_role('menu', name='Target strength').get_by_role('menuitemradio', name='Mandatory')).to_have_count(0)
             page.keyboard.press('Escape')
             panel.get_by_role('button', name='Keep change', exact=True).click()
+            # #4535: adding a target to a saved weekly limit keeps the typed number, shows the refusal at this line with
+            # what to do instead, and clearing the target lets Propose work again.
+            expect(numbers.get_by_label('Target', exact=True)).to_have_value('3')
+            alert = panel.get_by_role('alert')
+            expect(alert).to_contain_text('counts work elsewhere')
+            expect(alert).to_contain_text('Keep the limit as it is and put a target on a separate line')
+            expect(numbers.get_by_role('button', name='Maximum: advisory · high', exact=True)).to_be_visible()
+            numbers.get_by_label('Target', exact=True).fill('')
+            panel.get_by_role('button', name='Keep change', exact=True).click()
+            expect(panel.get_by_role('alert')).to_have_count(0)
             expect(numbers.get_by_role('button', name='Maximum: advisory · high', exact=True)).to_be_visible()
         else:
             expect(none).to_have_count(0)

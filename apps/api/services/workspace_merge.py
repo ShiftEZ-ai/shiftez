@@ -325,6 +325,8 @@ def preview(db, actor, command):
 
 
 def apply(db, actor, command):
+    from packages.domain.validation import stored_role
+    from packages.domain.validation import stored_role
     from .planning import changed, chunks, remove_participants, selected_shifts, assignment_source
     value = s.WorkspaceMergeApplyInput.model_validate(command.payload)
     if value.background:
@@ -417,7 +419,9 @@ def apply(db, actor, command):
                                       or c.get('source', {}).get('source_actor_id') or actor.identity_id,
                                       source_at=aware(reason_at) if reason_at else provenance['source_at'])
                 rows.append({'id': planned['id'], 'created_at': command_time(db), 'revision': planned['revision'],
-                    'shift_id': c['shift_id'], **p, **provenance, 'override_reason': reason})
+                    'shift_id': c['shift_id'], **p, **provenance,
+                    'participation': stored_role(p['participation'], 'manual', {**c['yours'], **c.get('source', {})}),
+                    'override_reason': reason})
     for batch in chunks(rows):
         db.execute(insert(m.Assignment), batch)
     if blockers := reasoned_blockers(check['comparison']['new_or_worse_findings'], rows):

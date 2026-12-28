@@ -1,5 +1,6 @@
 import {bidi,el,formatDate,formatDay,formatTime,icon,labelOf,plural,type Child} from './dom.js';
 import {canonicalJson} from './duty_now.js';
+import {dutyRole} from './terms.js';
 import {fullNameOf} from './person_label.js';
 import {findingNumbers,issueKey} from './findings.js';
 import {issueGlyph,LEVEL_WORDS} from './issue_marker.js';
@@ -96,7 +97,7 @@ export function changeLines(ctx:Context,changes:Row[],links:boolean):HTMLElement
   // Presence in parts of a session. A change of it is said whole, old beside new: "whole session" is never left to guess.
   const parts=(p:Row)=>p.segments?.length?p.segments.map((x:Row)=>formatTime(x.start,zone)+'–'+formatTime(x.end,zone)).join(', '):'whole session';
   const presence=(old:Row,p:Row)=>parts(old)===parts(p)?'':(p.segments?.length?'':' · whole session')+` · was ${parts(old)}`;
-  const seat=(p:Row):Child[]=>{const role=links&&p.participation==='trainee'?' · Trainee':links&&p.participation==='supervisor'?' · Supervisor':'';
+  const seat=(p:Row):Child[]=>{const role=links&&dutyRole(p)==='trainee'?' · Trainee':links&&dutyRole(p)==='supervisor'?' · Supervisor':'';
     const hours=p.segments?.length?' · '+parts(p):'';
     return [bidi(name(p.person_id)),role,...(links&&p.supervisor_person_id?[' · supervised by ',bidi(name(p.supervisor_person_id))]:[]),hours];};
   const seats=(r:Row|null)=>new Map(((r?.participants||[]) as Row[]).map(p=>[String(p.person_id),p]));

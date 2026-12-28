@@ -47,6 +47,7 @@ def fast_etag(db, actor, workspace, *, include_check_state=False, include_job_st
         .where(department.id == workspace.department_id)).one()
     # What is said of a rule can change with the department's day (duty_relative.rota_notices).
     validation_stamp, *parent_revisions, timezone = parent_inputs
+    parent_revisions.append(actor.support_grant_id is not None)  # it reads leave in other words
     parent_revisions.append(str(m.now().astimezone(ZoneInfo(timezone)).date()))
     if validation_stamp is None:
         # Legacy rows may lack the projection; use the writer's full validation stamp.
@@ -98,7 +99,7 @@ def fast_etag(db, actor, workspace, *, include_check_state=False, include_job_st
         m.WorkspaceForkBase, m.Workspace.id == m.WorkspaceForkBase.source_workspace_id).where(
             m.WorkspaceForkBase.workspace_id == workspace.id)).first() if has_fork else None)
     stamp.append(tuple(parent) if parent is not None else None)
-    return revision_etag("workspace-detail-v2", workspace.id, actor.organisation_id, actor.department_id,
+    return revision_etag("workspace-detail-v3", workspace.id, actor.organisation_id, actor.department_id,
                         actor.identity_id, actor.person_id, sorted(actor.roles), actor.is_test, stamp)
 
 
@@ -238,7 +239,7 @@ def rule_map_etag(db, actor, workspace):
         .where(m.Workspace.id == workspace.id)
     ).one()
     saved, *inputs = row
-    return revision_etag("workspace-rule-map-v5", workspace.id, actor.identity_id, actor.person_id,
+    return revision_etag("workspace-rule-map-v6", workspace.id, actor.identity_id, actor.person_id,
                          sorted(actor.roles), saved or check_stamp(db, workspace), inputs,
                          fingerprint_environment(db, actor, workspace), display_contract(),
                          workspace.rule_adjustments or [], *draft_policy_hint(workspace).values(),
@@ -267,7 +268,7 @@ def rule_map_content_stamp(db, actor, workspace):
         .join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
         .where(m.Workspace.id == workspace.id)
     ).one()
-    return digest(['rule-map-content-v2', workspace.id, *(str(value) for value in row),
+    return digest(['rule-map-content-v3', workspace.id, *(str(value) for value in row),
                    workspace.rule_adjustments or [], workspace.target_overrides or [],
                    fingerprint_environment(db, actor, workspace),
                    *draft_policy_hint(workspace).values(), *context_draft_hint(db, workspace).values(),
@@ -277,7 +278,7 @@ def rule_map_content_stamp(db, actor, workspace):
 def publication_coverage_etag(db, actor, publication, workspace, organisation, department):
     """Revision validator for publication coverage before loading its snapshot."""
     from apps.api.publication_rules import SUPPORTED
-    return revision_etag("publication-coverage-v7", SUPPORTED, publication.id, actor.identity_id, actor.person_id,
+    return revision_etag("publication-coverage-v8", SUPPORTED, publication.id, actor.identity_id, actor.person_id,
                          sorted(actor.roles), publication.revision, publication.effective_until,
                          workspace.revision, workspace.content_revision, department.revision,
                          department.catalogue_revision, organisation.revision,

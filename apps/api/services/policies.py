@@ -18,10 +18,10 @@ from packages.domain.rule_map import numeric_limit
 from packages.domain.rule_lines import mandatory_safety_copies, trainee_place_editor_definition, weakens_safety_rules
 from packages.domain.rule_serialization import stored_definition
 from apps.api import models as m
-from apps.api.auth import department_person, require_catalogue_read, require_permission, require_role, person_access, current_roles
+from apps.api.auth import department_person, require_catalogue_read, require_role, person_access, current_roles
 from apps.api.errors import require
 from apps.api.serialization import CHECK_SUMMARY, record, records_many, json_value
-from apps.api.snapshots import (DomainSnapshot, domain_snapshot, fingerprint, feasibility_fingerprints,
+from apps.api.snapshots import (DomainSnapshot, domain_snapshot, feasibility_fingerprints,
                                 snapshot_hash, snapshot_inputs, tag_data)
 from .common import scoped, expected, bump_inputs, history, history_many, history_version
 from .date_sets import check_policy_references
@@ -751,7 +751,8 @@ def policy_reach(db, actor, day, workspace_id=None, starts_on=None, ends_on=None
             'workspace_id': workspace_id}
 
 
-def check_policy(db, actor, definition, *, preview=True, stored_quota=False):
+def check_policy(db, actor, definition, *, preview=True, stored_quota=False, reach_details=True):
+    """`reach_details`: False leaves out whom the rule reaches, which only the full reply shows; both refuse the same."""
     require_catalogue_read(actor, 'policies')
     require_role(actor, "coordinator", "admin", "approver")
     issues = _activation_phase(db, 'compile', definition_issues, definition, stored_quota=stored_quota)
@@ -767,17 +768,19 @@ def check_policy(db, actor, definition, *, preview=True, stored_quota=False):
                 # Activation needs the admission checks; reach details belong to the operator's preview.
                 check_definition_count_budget({'tags': tag_data(db, [actor.department_id])}, value.model_dump(mode='json'))
                 return result
-            from packages.domain.rule_map import reach
             people = people_data(db, actor, independence.today(db, actor.department_id))
             data, a, b = people
             result["people_now"] = people_now(db, actor, value.scope.model_dump(mode="json"), people)
+            check_definition_count_budget(data, value.model_dump(mode='json'))
+            from packages.domain.rule_map import reach
             preview_record = {'id': 'preview', 'department_id': actor.department_id, 'status': 'active', 'active': True,
                               'starts_on': None, 'ends_on': None, 'definition': value.model_dump(mode='json')}
-            check_definition_count_budget(data, preview_record['definition'])
             data['policies'] = [preview_record]
             # This preview contains only the proposed rule, without other rules' source bindings.
             data['_catalogue_v2_materialized'] = True
-            result['reach_details'] = reach(data, with_tags(data)['policies'], a, b, details=True)['details'].get('preview', {'lines': []})
+            found = reach(data, with_tags(data)['policies'], a, b, details=True, refusals=not reach_details)['details']
+            if reach_details:
+                result['reach_details'] = found.get('preview', {'lines': []})
             return result
         result = _activation_phase(db, 'validation', validate)
     return result
@@ -2291,10 +2294,6 @@ def _require_state_before_retirement(db, policy, state):
 def before_retirement(db, actor, policy):
     """The history row of `policy` in force just before its retirement (refused when that state is unavailable)."""
     return states_before_retirement(db, actor, [policy])[policy.id]
-
-
-def approved_active_before_retirement(db, actor, policy):
-    return before_retirement(db, actor, policy).snapshot["active"]
 
 
 def restore_receipt_reply(db, actor, result):

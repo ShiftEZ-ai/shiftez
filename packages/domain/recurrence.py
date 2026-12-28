@@ -331,7 +331,7 @@ def _cover_index(data, policies, start, end):
 def _proposal_requirements(data, shift, start, end, rules, overlapping_shifts, cuts_for, presence):
     from . import leadership
     from .conditions import reported_rule_id
-    from .validation import (duty_requirements, effective_type_definition, is_open_extra_cover, is_trainee,
+    from .validation import (chosen_role, duty_requirements, effective_type_definition, is_open_extra_cover, is_trainee,
                              required_supervisors, rule_coverage_people, staffing_applies, staffing_counts,
                              staffing_peers, trainee_cap)
 
@@ -367,7 +367,7 @@ def _proposal_requirements(data, shift, start, end, rules, overlapping_shifts, c
                            rule_coverage_people(data, shift, a, b, presence=presence, definition=definition))
             capacity = trainee_cap(supervision['trainees_per_supervisor'], trainees)
             add('supervision', 'Qualified supervision', required_supervisors(trainees, capacity))
-        elif any((p['participation'] == 'trainee' or p.get('supervisor_person_id'))
+        elif any((chosen_role(p) == 'trainee' or p.get('supervisor_person_id'))
                  and any(lo <= a and b <= hi for lo, hi in presence[shift['id'], p['person_id']])
                  for p in shift['participants']):
             add('supervision', 'Qualified supervision', 1)
@@ -396,7 +396,7 @@ def _proposal_requirements(data, shift, start, end, rules, overlapping_shifts, c
 def closure_proposal(data, start, end):
     """Offer editable sessions whose usual people are away for the entire duty."""
     from . import leadership
-    from .conditions import COVER_AUTHORITY_KEYS, active_rules
+    from .conditions import DRAFT_PROOF_AUTHORITY_KEYS, active_rules
     from .date_sets import prepare_date_sets
     from .validation import (TrialPresence, coverage_boundaries, coverage_boundary_inputs, effective_type_definition,
                              index_person_rows, supervision_commitments)
@@ -409,7 +409,7 @@ def closure_proposal(data, start, end):
         return []
     # Prepared callers may carry mutable evaluation caches. This read owns its own.
     context = {key: value for key, value in data.items() if not key.startswith('_')
-               or key in (*COVER_AUTHORITY_KEYS, '_draft_type_safety', '_catalogue_v2_materialized')}
+               or key in (*DRAFT_PROOF_AUTHORITY_KEYS, '_catalogue_v2_materialized')}
     finish = max(aware(row['end']) for row in candidates)
     zone = ZoneInfo(context['organisation']['timezone'])
     days = start.astimezone(zone).date(), (finish - timedelta(microseconds=1)).astimezone(zone).date()

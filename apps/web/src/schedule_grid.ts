@@ -20,6 +20,7 @@ import {describePerson,distinctNames,fullNameOf,paperLabels} from './person_labe
 import type {Context} from './forms.js';
 import type {Row,WorkspaceData} from './types.js';
 import {clashTag} from './double_booking.js';
+import {dutyRole} from './terms.js';
 import type {LiveHost} from './autoschedule_live.js';
 import {groupToggle,empty} from './dom.js';  // a group's header is its toggle (UX › controls S5)
 import {overflowMore} from './dom.js';  // the one "+N" (DESIGN D8)
@@ -32,6 +33,10 @@ const BATCH=40;
 /** One unit of the grid: a session, or one person's duty on it when any axis is a person's (rows, columns or groups). */
 type Unit={s:Row;pid:string;day:string};
 type Line={key:string;name:string;colour?:string;pid?:string;units:Unit[]};
+
+/** The group folded or opened last: the grid drawn in its place gives the focus back to that head, now or with a later batch. */
+let refocus='';
+const focusFold=(t:HTMLElement)=>{refocus='';const at=document.activeElement;if(!at||at===document.body)t.focus({preventScroll:true});};
 
 export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:string[],axes:Axes,weekStart:number,hooks:WeekHooks,window?:{start:string;end:string}|null):HTMLElement{
   const zone=ctx.me.organisation.timezone,key=legend('Key'),cover=coverOf(data),checked=weekView.forPrint?paperCounts(data.workspace,hooks.fresh):hasCheck(data.workspace),colours=colourRule(ctx,days,key);
@@ -153,7 +158,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   // The new look's duties say what People × Days says of them: a must-fix rule, and a trainee's supervisor.
   const pairs=!!table&&showPairs('chip'),issues=table?dutyIssues(data.workspace):null;
   const issuesOf=(list:Unit[])=>list.flatMap(u=>[...(issues?.get(u.pid+':'+u.s.id)||[]).map(f=>findingIssue(f)),...awayProblems(issues,u.s,u.pid)]);
-  const pairOf=(u:Unit)=>{const p=table&&u.pid?(u.s.participants as Row[]).find(x=>x.person_id===u.pid):undefined,lead=p?supervisorOn(u.s,p):'';return {lead:lead?people.get(lead):undefined,alone:p?.participation==='trainee'&&!lead};};
+  const pairOf=(u:Unit)=>{const p=table&&u.pid?(u.s.participants as Row[]).find(x=>x.person_id===u.pid):undefined,lead=p?supervisorOn(u.s,p):'';return {lead:lead?people.get(lead):undefined,alone:!!p&&dutyRole(p)==='trainee'&&!lead};};
   // What stands for several duties ("+N", "2×M") carries what is wrong with every one, a double booking too: no tag of theirs is drawn.
   const heldIssues=(list:Unit[])=>list.flatMap(u=>dutyProblems(issues,u.s,u.pid));
   const markIssues=(n:HTMLElement,list:Unit[],found:Issue[])=>{const clock=waiting(list.map(u=>u.s),key);
@@ -254,7 +259,8 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   const jobs:(()=>void)[]=[],add=(job:()=>void)=>{if(table)jobs.push(job);else job();};
   // The later rows go in together: the grid is laid out twice, not once a batch.
   let at=0,mounted=false;const rows:HTMLElement[]=[],addRow=(row:HTMLElement)=>{if(table)rows.push(row);else grid.append(row);};
-  const drawNext=(n:number)=>{const first=!at;for(const to=Math.min(jobs.length,at+n);at<to;)jobs[at++]();if(first||at===jobs.length)grid.append(...rows.splice(0));};
+  const drawNext=(n:number)=>{const first=!at;for(const to=Math.min(jobs.length,at+n);at<to;)jobs[at++]();if(first||at===jobs.length)grid.append(...rows.splice(0));
+    const fold=refocus?grid.querySelector<HTMLElement>(`[data-group="${CSS.escape(refocus)}"] .group-toggle`):null;if(fold?.isConnected)focusFold(fold);};  // a later batch drew the group just folded
   const later=()=>{if(at<jobs.length)setTimeout(()=>{if(root.isConnected)mounted=true;else if(mounted)return;drawNext(BATCH);later();});};
   // A group's heading by its id, with the rows it counts (the live auto-schedule view adds a person's row to them).
   const heads=new Map<string,{keys:Set<string>;count:HTMLElement;/** What its people work, when the rows end in hours. */hours?:{at:HTMLElement;sum:number}}>();
@@ -262,7 +268,8 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   const head=(name:string,id:string,keys:Set<string>,level:number,by:Dim,held:Map<string,Map<string,Line>>)=>{
     const shut=collapsed.has(id),sum=totals?.some(x=>x.key==='hours')?sumHours([...held.values()].flatMap(m=>[...m.values()].flatMap(l=>l.units))):null,hours=sum===null?undefined:{at:el('span',{class:'wk-count'},hoursWords(sum)),sum};
     const t=groupToggle(el('strong',{class:'clamp-2',title:name},name),plural(keys.size,rowsWord.one,rowsWord.many),!shut,
-      ()=>{shut?collapsed.delete(id):collapsed.add(id);look?.folded?.();root.replaceWith(scheduleGrid(ctx,data,visible,days,axes,weekStart,hooks,window));},
+      ()=>{shut?collapsed.delete(id):collapsed.add(id);look?.folded?.();
+        refocus=id;const next=scheduleGrid(ctx,data,visible,days,axes,weekStart,hooks,window),again=next.querySelector<HTMLElement>(`[data-group="${CSS.escape(id)}"] .group-toggle`);root.replaceWith(next);if(again)focusFold(again);},
       // A Then-by head says which group it is in: a grid's row heading has no level of its own to carry it.
       {cls:'wk-toggle',extra:[...(hours?[hours.at]:[]),...(level?[el('span',{class:'sr-only'},'in '+id.slice(0,-(name.length+3)))]:[])]});
     look?.heading(t,by,!shut,sessionsOf([...held.values()].flatMap(m=>[...m.values()].flatMap(l=>l.units))));

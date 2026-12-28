@@ -56,6 +56,9 @@ export interface Column<T>{
   hidden?:boolean;
   /** Drawn only while a loaded row has a value here: an empty column never keeps its label. */
   whenAny?:(row:T)=>boolean;
+  /** In a narrow table this column leaves its room to the others while every loaded row has this text ('same': while two
+   *  or more rows all have the same one). */
+  gives?:string;
   /** What its text is to the search's "Search in" (search.ts): the row's own details, or the records it references or
    *  belongs to (a rank, clinic, programme, tag, person). Columns with `ids` are related unless marked 'self'. */
   search?:'self'|'related';
@@ -689,6 +692,9 @@ export interface ToolbarSpec{
   label:string;
   /** Screens that redraw everything on a change (the planner) give a key, so an open popover stays open across redraws. */
   key?:string;
+  /** On a phone the search and the tools fold behind one button beside the period: what the page is about comes first, and they
+   *  open only when asked for (kept open across redraws; the search also while something is typed). */
+  folds?:boolean;
   /** Period/date navigation controls (‹ period ›, Today, Period, custom Dates, Effective on). Rendered right after Saved view. */
   period?:Child|Child[];
   /** Collection context controls (Measure, Report breakdown, Record type, parent chip, link chips). Rendered after period, before Search. */
@@ -888,6 +894,8 @@ export function searchOptionControls(o:SearchOptionsSpec,input:HTMLInputElement,
   sync();
   return {nodes:[btn,token],sync};
 }
+/** The folded tools a person opened on a phone, by toolbar (`<key>:tools`): a redraw keeps them. */
+const foldsOpen=new Set<string>();
 /** The shared collection toolbar. Its caller says after each draw what it shows (`shown`: the count, what the view
  *  holds before the search and filters, or undefined when the server applied them, and the noun): the toolbar then
  *  says what they hide, none left included ("Filtered: 9 of 43 people shown · Show all"), so no list filtered to
@@ -1000,7 +1008,7 @@ export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;strip:HTML
       const w=savedBtn.querySelector('.dt-view-warn')!;w.replaceChildren(...(warn?[icon('alert'),el('span',{class:'dt-view-warn-words'},warn)]:[]));
       savedBtn.classList.toggle('on',!!name);savedBtn.classList.toggle('is-unavailable',!!unavail);
       savedBtn.dataset.tip=`Saved views: ${view}${warn?', '+warn:''}${dirty?' (changed)':''}`;savedBtn.setAttribute('aria-label',savedBtn.dataset.tip);syncSaved?.();}
-    paintStrip();
+    paintStrip();paintFolds();
   };
   if(filterBtn){const f=spec.filter!;pop(filterBtn,'Filter',(panel,close)=>{
     // The popover starts with what is active: "Active · 9 of 43 people" and Clear all. Rules of the builder below are
@@ -1169,7 +1177,27 @@ export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;strip:HTML
     actions:slotChildren('actions',spec.actions),
   };
   strip.setAttribute('data-toolbar-slot','filtered');
-  const root=el('div',{class:'dt-toolbar',role:'group','aria-label':spec.label},...TOOLBAR_SLOTS.flatMap(slot=>slots[slot]),strip);
+  const folded=!!spec.folds&&phoneQuery.matches;
+  let paintFolds=()=>{},parts:Child[]=TOOLBAR_SLOTS.flatMap(slot=>slots[slot]);
+  if(folded){
+    // The keyboard goes as the eye does: the period, the one button, then the rows it opened.
+    const name=searchWrap?'Search, view and filters':'View and filters',at=`${spec.key}:tools`;
+    const tools=el('button',{type:'button',class:'icon-button dt-fold','aria-label':name,'aria-expanded':'false','data-toolbar-slot':'actions'},icon('sliders'),el('span',{class:'dt-tool-count'}));
+    if(spec.key)tools.dataset.focusKey=`${spec.key}:${name}`;
+    tools.addEventListener('click',()=>{if(!foldsOpen.delete(at))foldsOpen.add(at);paintFolds();});
+    paintFolds=()=>{
+      const open=foldsOpen.has(at);
+      // A search in use keeps its box in sight: a list is never narrowed by something out of view.
+      root.classList.toggle('find-open',open||searching());root.classList.toggle('tools-open',open);
+      tools.setAttribute('aria-expanded',String(open));
+      const n=spec.filter?.count()||0,changed=[groupBtn,sortBtn,viewBtn,savedBtn].some(b=>b?.classList.contains('on'));
+      // What failed behind the button shows on it; it comes before the count.
+      const failed=!!savedBtn?.classList.contains('is-unavailable');
+      tools.classList.toggle('on',n>0||changed);tools.classList.toggle('is-unavailable',failed);tools.querySelector('.dt-tool-count')!.textContent=failed?'!':n?String(n):'';
+      tools.setAttribute('aria-label',name+(n?` (${n} active)`:changed?' (changed)':'')+(failed?', Saved views unavailable':''));};
+    parts=[...slots.period,...slots.context,tools,...slots.search,...slots.saved,...slots.filter,...slots.group,...slots.sort,...slots.view,...slots.actions];
+  }
+  const root=el('div',{class:'dt-toolbar'+(folded?' folds':''),role:'group','aria-label':spec.label},...parts,strip);
   sync();
   return {root,strip,sync,search,searchPending:()=>!!timer,shown:(count,of,noun)=>{drawn=[count,of,noun];paintStrip();}};
 }
@@ -1752,7 +1780,7 @@ export function dataTable<T>(spec:TableSpec<T>){
   let viewChange=false;
   const redraw=(resetScroll=false)=>{viewChange=true;draw(resetScroll);};
   // All a row's look depends on besides its record: its columns, and the day and settings its cells read.
-  const rowSignature=(cols:Column<T>[],groupKey:string,then:string)=>JSON.stringify([cols.map(c=>[c.key,v.wrap.includes(c.key),v.widths?.[c.key]]),groupKey,then,v.as_of,menuSlot,v.preset||'',[...recentlyChanged(spec.id)||[]]]);
+  const rowSignature=(cols:Column<T>[],groupKey:string,then:string)=>JSON.stringify([cols.map(c=>[c.key,v.wrap.includes(c.key),v.widths?.[c.key],giving.has(c.key)]),groupKey,then,v.as_of,menuSlot,v.preset||'',[...recentlyChanged(spec.id)||[]]]);
   /** `want` in order inside `tbody`: rows already in place are not touched. */
   function arrange(tbody:HTMLElement,want:HTMLElement[]){
     const stay=new Set<Element>(want);for(const n of [...tbody.children])if(!stay.has(n))n.remove();
@@ -1790,11 +1818,16 @@ export function dataTable<T>(spec:TableSpec<T>){
     const keys=orderedCols().slice(1).map(x=>x.key),from=keys.indexOf(c.key),at=keys.indexOf(to.dataset.col!);
     if(from<0||at<0)return;keys.splice(from,1);keys.splice(at,0,c.key);v.order=keys;draw();
     body.querySelector<HTMLElement>(`thead th[data-col="${CSS.escape(c.key)}"] .dt-sort`)?.focus({preventScroll:true});});}
+  // The columns that tell no row from another at this draw (Column.gives; app.css .dt-gives).
+  let giving=new Set<string>();
+  const saysNothing=(c:Column<T>)=>{if(!c.gives||!c.text||!spec.rows.length)return false;
+    const first=c.text(spec.rows[0]);return (c.gives==='same'?spec.rows.length>1:first===c.gives)&&spec.rows.every(r=>c.text!(r)===first);};
+  const colClass=(c:Column<T>)=>[c.num?'num':'',c.class||'',v.wrap.includes(c.key)?'dt-wrap':'',giving.has(c.key)?'dt-gives':''].filter(Boolean).join(' ');
   function tableOf(items:T[],groupKey:string,keep=false){
     const then=v.then&&v.then!==groupKey?v.then:'';
-    const cols=colsOf(items,groupKey,then);
+    const cols=colsOf(items,groupKey,then);giving=new Set(cols.filter(saysNothing).map(c=>c.key));
     const head=el('tr',{},...(bulk?[el('th',{class:'dt-check'},bulk.head||checkTarget(bulk.all))]:[]),...cols.map((c,i)=>{
-      const cls=[c.num?'num':'',c.class||'',v.wrap.includes(c.key)?'dt-wrap':''].join(' ').trim();
+      const cls=colClass(c);
       const on=v.sort?.[0]===c.key,dir=on?v.sort![1]:null;
       // One menu per column header (table_menu.ts): sort, filter, group, wrap, hide, move; saved with the view.
       const others=cols.slice(1),at=others.indexOf(c);
@@ -1848,7 +1881,7 @@ export function dataTable<T>(spec:TableSpec<T>){
   function cellOf(r:T,c:Column<T>,inGroup=false){
     // Plain text stays on one line (a long job title must not make the row five lines tall); the whole text is the tooltip.
     const raw=c.cell(r),value=inGroup&&repeatsGroup(c,r,raw)?'':raw;
-    const td=el('td',{class:[c.num?'num':'',c.class||'',v.wrap.includes(c.key)?'dt-wrap':''].join(' ').trim(),'data-col':c.key},typeof value==='string'&&value?el('span',{class:'dt-clip',title:value},value):value);
+    const td=el('td',{class:colClass(c),'data-col':c.key},typeof value==='string'&&value?el('span',{class:'dt-clip',title:value},value):value);
     sized(td,v.widths?.[c.key]);
     if(!c.edit)return td;
     td.classList.add('dt-edit');td.tabIndex=0;td.setAttribute('aria-label',`${c.label}: ${c.text?.(r)||''}. Press Enter to edit`);

@@ -110,7 +110,10 @@ def replaced_bookings(shift, removed):
 
 
 def overlay(data, result, additions, removals, *, transient=False):
-    value = copy.deepcopy(data)
+    # Only sessions and the rota row change: the tables stay shared, and working caches never pass between the two rotas.
+    value = {key: copy.deepcopy(part) if key.startswith('_') else part for key, part in data.items()}
+    value['workspace'] = {**data['workspace']}
+    value['shifts'] = [{**row, 'participants': [{**p} for p in row['participants']]} for row in data['shifts']]
     removed = {result['removals'][i]['assignment_id'] for i in removals}
     changes = defaultdict(list)
     for i in additions:
@@ -127,7 +130,7 @@ def overlay(data, result, additions, removals, *, transient=False):
             # Apply stores this too: a replaced booking keeps its reason only for the same person and times.
             p['override_reason'] = retained_override_reason(replaced, p['person_id'], p['start'], p['end'])
         proposed = [{**previous[p['id']], **p, 'revision': previous[p['id']]['revision'] + int(not transient)}
-                    if p['id'] in removed and p['id'] in previous else p for p in changes[row['id']]]
+                    if p['id'] in removed and p['id'] in previous else {**p, 'source': 'auto_schedule'} for p in changes[row['id']]]
         row['participants'] = [p for p in row['participants'] if p['id'] not in removed] + proposed
         if not transient:
             row['revision'] += 1

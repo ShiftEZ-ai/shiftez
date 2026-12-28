@@ -502,11 +502,12 @@ def _reconcile_department(db, department):
     near = list(db.scalars(select(m.EventOccurrence).where(m.EventOccurrence.department_id == department.id,
         m.EventOccurrence.cancelled.is_(False), m.EventOccurrence.end > local_midnight(day, timezone),
         m.EventOccurrence.start < local_midnight(day + timedelta(days=department.event_receipt_window_days), timezone))))
+    facts = audiences.recipient_facts(db, department.id) if near else None
     contexts = {}
     for occurrence in near:
         at = event_delivery.local_day(db, occurrence)
         if at not in contexts:
-            contexts[at] = audiences.recipient_context(db, department.id, at)
+            contexts[at] = audiences.recipient_context(db, department.id, at, facts=facts)
         event_delivery.sync_receipts(db, occurrence, context=contexts[at])
     department.events_checked_on = day
     return True
@@ -549,12 +550,15 @@ def counts(db, occurrences, targets):
 
 
 def occurrence_targets(db, actor, rows):
+    if not rows:
+        return {}
+    facts = audiences.recipient_facts(db, actor.department_id)
     contexts, targets = {}, {}
     timezone = ZoneInfo(zone(db, actor))
     for row in rows:
         day = aware(row.start).astimezone(timezone).date()
         if day not in contexts:
-            contexts[day] = audiences.recipient_context(db, actor.department_id, day)
+            contexts[day] = audiences.recipient_context(db, actor.department_id, day, facts=facts)
         targets[row.id] = audiences.recipients(db, actor.department_id, row.data['audience'], day, context=contexts[day])
     return targets
 
@@ -590,14 +594,28 @@ def viewer_occurrences(db, viewer, starts_on, ends_on):
     return [row for row, in_audience in viewer_occurrence_audiences(db, viewer, starts_on, ends_on) if in_audience]
 
 
+def shown_data(actor, data):
+    """An event's data as this reader sees it. Support access gets no link to join an online event, and of an event
+    that is not for everyone only that it takes place: its words, its type and who leads it can say why somebody is away."""
+    if actor.support_grant_id is None:
+        return data
+    data = {**data, 'url': ''}
+    if (data.get('audience') or {'everyone': True}).get('everyone'):
+        return data
+    return {**data, 'heading': 'Private event', 'description': '', 'format': 'in_person', 'location_id': None, 'place': '',
+            'organiser_ids': [], 'presenter_ids': [], 'tag_ids': [], 'max_attendees': None, 'event_type_id': '',
+            'type': {'id': '', 'name': 'Private event', 'attendance': 'optional'}}
+
+
 def schedule_occurrences(db, actor, starts_on, ends_on):
     """Planners see department events; staff see their audience, without duties or recipient evidence."""
     planner = actor.permits(*s.TEAM_READER_ROLES)
     return [s.ScheduleEventRow(id=row.id, revision=row.revision, event_id=row.event_id,
         start=aware(row.start), end=aware(row.end), cancelled=row.cancelled, in_audience=in_audience,
-        attendance=row.data['type']['attendance'], **{key: row.data[key] for key in (
+        attendance=data['type']['attendance'], **{key: data[key] for key in (
             'event_type_id', 'heading', 'description', 'format', 'location_id', 'place', 'url')}).model_dump(mode='json')
-        for row, in_audience in viewer_occurrence_audiences(db, actor, starts_on, ends_on) if planner or in_audience]
+        for row, in_audience in viewer_occurrence_audiences(db, actor, starts_on, ends_on) if planner or in_audience
+        for data in (shown_data(actor, row.data),)]
 
 
 def has_blocking_audience_inputs(db, department_ids):
@@ -629,7 +647,8 @@ def occurrences(db, actor, starts_on, ends_on, *, mine=False):
     totals = counts(db, rows, occurrence_targets(db, actor, rows)) if editor and not mine else {}
     result = []
     for row in rows:
-        data, typ = {**row.data, 'tag_ids': labels.get(row.event_id, [])}, row.data['type']
+        data = shown_data(actor, {**row.data, 'tag_ids': labels.get(row.event_id, [])})
+        typ = data['type']
         if not editor:
             data = {key: data[key] for key in ('event_type_id', 'heading', 'description', 'start', 'end',
                 'format', 'location_id', 'place', 'url', 'organiser_ids', 'presenter_ids', 'tag_ids',
@@ -637,7 +656,7 @@ def occurrences(db, actor, starts_on, ends_on, *, mine=False):
             typ = {key: typ[key] for key in ('id', 'name', 'colour', 'attendance', 'blocks_duties',
                 'calendar', 'rsvp') if key in typ}
         result.append({**record(row), 'data': {**data, 'type': typ}, 'event_type': typ,
-            'location_name': places.get(row.data.get('location_id')),
+            'location_name': places.get(data.get('location_id')),
             'audience_summary': 'Everyone' if row.data['audience'].get('everyone') else 'Configured audience',
             'receipt': receipts.get(row.id), **({'counts': totals[row.id]} if row.id in totals else {})})
     return {'occurrences': result}

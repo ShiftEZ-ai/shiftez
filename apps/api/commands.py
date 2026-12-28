@@ -33,7 +33,8 @@ COMMAND_PERMISSIONS = {
     "department.create": "department.create",
     "branding.update": "branding.configure",
     "branding.undo": "branding.configure",
-    "billing.plan.save": "billing.plans",
+    **dict.fromkeys(("billing.plan.save", "billing.settings.save", "billing.provider.save"), "billing.plans"),
+    "billing.details.save": "billing.manage",
     **dict.fromkeys(("billing.plan.choose", "billing.subscription.end", "billing.subscription.resume"), "billing.manage"),
     **{kind: kind for kind in s.BULK_ITEM_KINDS},
     **dict.fromkeys(('workspace.archive', 'workspace.restore', 'workspace.delete_draft', 'workspace.worked'), 'workspace.archive'),
@@ -363,7 +364,7 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
         from .services import branding
         return branding.change(db, actor, command)
     if kind.startswith('billing.'):
-        return billing.command(db, actor, command)
+        return billing.command(db, actor, command, settings)
     if kind in {'department.display', 'department.display.restore'}:
         return access.display_settings(db, actor, command)
     if kind == 'department.sessions':
@@ -1470,7 +1471,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             event = command_event(db, command.kind, result, department_id=where,
                                 actor_id=actor.identity_id, target_id=target_id, reason=reason,
                                 detail={"receipt_id": receipt_id, 'input_changes': list(db.info.get('_input_changes', {}).values()), "payload_fields": sorted(
-                                    key for key in command.payload if key != "token" or command.kind != "integration.github.connect"),
+                                    key for key in command.payload if key != "secret_key" and (key != "token" or command.kind != "integration.github.connect")),
                                                        **({'absence_category': command.payload['category']}
                                                           if command.kind == 'request.create'
                                                           and command.payload.get('kind') == 'absence_report'

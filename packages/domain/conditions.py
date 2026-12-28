@@ -15,6 +15,9 @@ from functools import lru_cache
 from itertools import combinations, product
 from urllib.parse import quote, unquote
 from weakref import ref
+
+from pydantic import ValidationError
+
 from packages.contracts.condition_limits import check_count_bucket_budget
 from packages.contracts.rule_catalogue import PRIMITIVE_CONDITION_FIELDS
 from packages.contracts.schemas import (ALWAYS_MANDATORY_KINDS, CONDITION_FIELD_DEFINITIONS, GENERATION_SCOPE_FIELDS,
@@ -127,6 +130,7 @@ def freeze_key(value):
 
 COVER_DUTY_AUTHORITY_KEYS = ('_duty_categories', '_duty_capabilities', '_duty_programmes')
 COVER_AUTHORITY_KEYS = (*COVER_DUTY_AUTHORITY_KEYS, '_current_safety_scope_inputs')
+DRAFT_PROOF_AUTHORITY_KEYS = (*COVER_AUTHORITY_KEYS, '_draft_type_safety')
 
 
 @dataclass
@@ -457,7 +461,8 @@ def safety_scope_inputs(data, selector):
             return held[1]
     view = {**data, **current, '_current_safety_scope_inputs': None, '_date_set_cache': None,
             **{key: {} for key in ('_categories_cache', '_capabilities_cache', '_scope_interval_cache',
-                                   '_person_dates_cache', '_scope_matches_cache', '_bucket_keys_cache', '_cover_trigger_cache')}}
+                                   '_person_dates_cache', '_scope_matches_cache', '_bucket_keys_cache', '_cover_trigger_cache',
+                                   '_participation_cache')}}
     if days := current.get('_working_days'):
         # A quota in a part of its period is sized by today's working days.
         services = data.get('services') or {}
@@ -1130,6 +1135,11 @@ def absolute_values(line):
         return [] if value is None else [value]
 
     return literals(operand)
+
+
+def reads_count_buckets(tree):
+    return bool(tree) and any(reads_count_buckets(c) if 'conditions' in c else c['field'] == COUNT_BUCKET
+                              for c in tree.get('conditions') or ())
 
 
 def has_dated_person_lines(tree):
@@ -2003,7 +2013,7 @@ def _session_answer(data, scope, shift, a, b):
     """What a scope says about part of a session and no person: True, False, or None when only the full check knows.
 
     Dates, date sets and usual people come from the session itself, so only a clock makes the answer differ between
-    parts of one session. The rest of a clock scope is still asked once: when that fails, no part can match.
+    parts of one session. The rest of a clock scope is asked once, and its clock for each part.
     Scopes that read setup alone share one answer between sessions with the same setup.
     """
     entry = data.scope_answers.get(id(scope))
@@ -2029,7 +2039,29 @@ def _session_answer(data, scope, shift, a, b):
     answer = answers.get(key)
     if answer is None:
         answer = answers[key] = all(matched for _, _, matched in scope_segments(data, any_time, None, shift, a, b))
-    return None if answer and timed else answer
+    # The clock is all that is left to ask: a scope with no programme or rotation reads its windows from the time alone.
+    return bool(_val().scope_intervals(data, scope, None, a, b)) if answer and timed else answer
+
+
+def setup_excludes(data, policy, shift):
+    """Whether the duty's clinics, place and type alone rule this rule out: then every duty with the same setup is out,
+    at any time and for anyone. False also means unknown, so callers still ask the complete question."""
+    if type(data) is not EvaluationSnapshot or shift.get('_date_projection'):
+        return False
+    v = _val()
+    scope = v.policy_session_scope(data, policy)  # Without the people it names, who would each need their own answer.
+    type_id = scope.get('assignment_type_id')
+    if type_id and type_id != shift['assignment_type_id'] or not v.service_scope_matches(scope, shift):
+        return True
+    entry, kind = data.scope_answers.get(id(scope)), data.session_kinds.get(id(shift))
+    if entry is None or kind is None or entry[4] and kind[1] not in entry[5]:
+        if is_universal_scope(scope) or not shift.get('start') or not shift.get('end'):
+            return False
+        a, b = aware(shift['start']), aware(shift['end'])
+        if a >= b or _session_answer(data, scope, shift, a, b) is not False:
+            return False
+        entry, kind = data.scope_answers[id(scope)], data.session_kinds[id(shift)]
+    return entry[4] and entry[5].get(kind[1]) is False  # Not a clock that misses this duty's own time.
 
 
 def scope_matches_throughout(data, scope, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHING):
@@ -2458,7 +2490,7 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None):
     Safety rules keep every matching default and person-line obligation, and cannot be overridden. Every copy keeps
     the rule's id. Idempotent: the copies carry no lines or overrides of their own."""
     from packages.contracts.schemas import line_field, line_rule, safety_rule
-    from .rule_lines import bound_policies, expand, read_quality_for, source_edits
+    from .rule_lines import bound_policies, expand, named_refusal, read_quality_for, source_edits
     if isinstance(policies, dict):
         context, policies = policies, policies.get('policies') or []
     read_quality = read_quality if read_quality is not None else read_quality_for(context)
@@ -2482,7 +2514,11 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None):
             check()
         # A catalogue rule's lines are its copies (packages/domain/rule_lines.py); nothing overrides it.
         if p['definition']['rule']['kind'] == 'catalogue':
-            out.extend(expand(p if '_catalogue_source_id' in p else catalogue_source_policy(p, versioned)))
+            try:
+                source = p if '_catalogue_source_id' in p else catalogue_source_policy(p, versioned)
+                out.extend(expand(source))
+            except ValidationError as error:
+                raise named_refusal(p, error) from error
             continue
         for copy in source_edits(_copies(p, replaced_by, line_field, line_rule)):
             definition = copy['definition']

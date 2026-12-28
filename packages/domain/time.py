@@ -74,6 +74,13 @@ def local_midnight(day: date | str, zone: str) -> datetime:
     return datetime.combine(day, time(), zone_info(zone)).astimezone(UTC)
 
 
+def dated_span(record, start: datetime, end: datetime, zone: str) -> tuple[datetime, datetime]:
+    """[start, end) clipped to a record's own whole-day dates (`ends_on` exclusive; a missing date does not clip)."""
+    first, last = record.get('starts_on'), record.get('ends_on')
+    return (max(start, local_midnight(str(first), zone)) if first else start,
+            min(end, local_midnight(str(last), zone)) if last else end)
+
+
 def _local_candidates(local: datetime, zone: ZoneInfo) -> list[datetime]:
     first = local.replace(tzinfo=zone)
     second = first.replace(fold=1)
@@ -231,17 +238,21 @@ def configured_wall_duration(definition: dict) -> timedelta | None:
     return timedelta(minutes=(b - a) % 1440 or 1440)
 
 
-def repeated_time(start: datetime, end: datetime, zone: str) -> timedelta:
-    """How much longer a duty really lasts than its times on the wall say: the hour that comes twice when the clocks go
-    back during it, else nothing."""
+def clock_change(start: datetime, end: datetime, zone: str) -> timedelta:
+    """How much longer a duty really lasts than its times on the wall say. Less than nothing when the clocks go forward."""
     # Two folds with the same ZoneInfo compare equal in Python. Key the cache by instant.
-    return _repeated_time(aware(start), aware(end), zone)
+    return _clock_change(aware(start), aware(end), zone)
 
 
 @lru_cache(maxsize=16384)
-def _repeated_time(start: datetime, end: datetime, zone: str) -> timedelta:
+def _clock_change(start: datetime, end: datetime, zone: str) -> timedelta:
     local = zone_info(zone)
-    return max(timedelta(0), start.astimezone(local).utcoffset() - end.astimezone(local).utcoffset())
+    return start.astimezone(local).utcoffset() - end.astimezone(local).utcoffset()
+
+
+def repeated_time(start: datetime, end: datetime, zone: str) -> timedelta:
+    """The hour that comes twice when the clocks go back during a duty, else nothing."""
+    return max(timedelta(0), clock_change(start, end, zone))
 
 
 def for_the_whole_duty(rows) -> bool:
@@ -250,39 +261,51 @@ def for_the_whole_duty(rows) -> bool:
 
 
 def duty_minutes(rows: list[dict], start: datetime, end: datetime, zone: str, maximum_minutes: int) -> list[dict]:
-    """Staffing and reserved rooms or equipment count minutes from the start of the duty. When the clocks go back during
+    """Staffing and reserved rooms or equipment count minutes from the start of the duty. When the clocks change during
     it, those minutes are times on the wall: a row that reaches the end on the wall lasts until the end, and later
-    boundaries move with the clock. A time that comes twice means the first of its two moments, for the end of one row and
-    the start of the next alike. Returns the rows with real minutes; any other duty gets its own rows back. Apply it once.
+    boundaries move with the clock. A time that comes twice means the first of its two moments, a time that is skipped
+    means the moment of the change, for the end of one row and the start of the next alike; a row within the skipped hour
+    has no time and is left out. Returns the rows with real minutes; any other duty gets its own rows back. Apply it once.
     `maximum_minutes` is the maximum of the definition that holds these rows."""
     if for_the_whole_duty(rows):
         return rows
     if not zone:
         raise ValueError('Minutes of a duty need the time zone they are read in')
-    repeated = repeated_time(start, end, zone)
-    if not repeated:
+    change = clock_change(start, end, zone)
+    if not change:
         return rows
     minute, local, start, end = timedelta(minutes=1), zone_info(zone), aware(start), aware(end)
     first, last = start.astimezone(local), end.astimezone(local)
     clock, real = first.replace(tzinfo=None), (end - start) // minute
-    wall = real - repeated // minute
+    wall = real - change // minute
     # Two kinds keep their stored minutes, but only while the maximum covers the real length, so that rows can reach the
     # real end: a duty that begins and ends inside the hour that comes twice, where the wall says nothing useful, and rows
     # of which one begins after the end on the wall, so written for the real length.
-    if real <= maximum_minutes and (
+    if change > timedelta(0) and real <= maximum_minutes and (
             all(t.replace(fold=0).utcoffset() != t.replace(fold=1).utcoffset() for t in (first, last))
             or any(row.get('from_minute', 0) >= wall for row in rows)):
         return rows
+    # When the clocks go forward, a duty can be longer on the wall than its type allows. No row can reach that end, so the
+    # stored minutes stay: they cover the real length.
+    if change < timedelta(0) and wall > maximum_minutes:
+        return rows
+
+    def skipped(value):
+        at = (clock + value * minute).replace(tzinfo=local)
+        return at.replace(fold=0).utcoffset() < at.replace(fold=1).utcoffset()
 
     def moment(value):
+        while skipped(value) and skipped(value - 1):  # back to the first skipped time, which is the moment of the change
+            value -= 1
         return ((clock + value * minute).replace(tzinfo=local, fold=0).astimezone(UTC) - start) // minute
 
     def begin(value):  # from the end on the wall onwards it is outside the session, as on any other date
         return 0 if not value else real if value >= wall else moment(value)
 
     def last(value):  # beyond the real end it stays, so that the check reports it as outside the session
-        return value if value is None or value > real else None if value >= wall else moment(value)
-    return [{**row, 'from_minute': begin(row.get('from_minute', 0)), 'to_minute': last(row.get('to_minute'))} for row in rows]
+        return value if value is None or value > max(real, wall) else None if value >= wall else moment(value)
+    dated = [{**row, 'from_minute': begin(row.get('from_minute', 0)), 'to_minute': last(row.get('to_minute'))} for row in rows]
+    return [row for row in dated if row['to_minute'] is None or row['from_minute'] < row['to_minute']]
 
 
 def within_duty_duration_limit(start: datetime, end: datetime, maximum_minutes: int, zone: str) -> bool:

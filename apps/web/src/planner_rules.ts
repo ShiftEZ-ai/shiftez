@@ -17,7 +17,7 @@ import type {RuleMapProposal} from './generated.js';
 import {dateInput,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {causeText} from './findings.js';
 import {recordMatcher,type SearchOptions} from './search.js';
-import {staffingTally,findingsNow} from './planner_logic.js';
+import {addDays,staffingTally,findingsNow} from './planner_logic.js';
 import {bindsNote,both,numText,numOne,bindsNow,ROTA_TARGETS} from './rota_rule_words.js';
 export {bindsNote,ROTA_TARGETS,dayTitle} from './rota_rule_words.js';
 
@@ -300,23 +300,18 @@ function markersAt(t:Target):Marker[]{
   return xs.map(x=>x.m);
 }
 
-export const ruleNumber=(n:Num|null)=>numText(n);
 /** A number a revised mandatory rule now binds stricter than the draft captured (the rule map's binding_value): both. */
 export const numBoth=(n:Num|null,binds?:number|null)=>{const v=bindsNow(n,binds);return v!=null?'captured '+both(n!,v):numText(n);};
 /** The binding value for the number shown: a person's own line's, else the rule's. */
 const bindsOf=(r:MapRule,own?:Row)=>(own?own.binding_value:r.binding_value)??null;
 const STATE:Record<string,[string,string,string]>={breach:['err','!','Broken'],warning:['warn','!','Warning'],met:['ok','✓','Met'],unchecked:['na','–','Not checked yet'],off:['na','–','Switched off for this rota'],replaced:['na','↷','Replaced here']};
-const markerWhat:Record<string,string>={template_line:'Own number',override:'Replaced here',exception:'Person exception',rota_adjustment:'Changed for this rota',target_override:'Target changed for this rota'};
+const markerWhat:Record<string,string>={template_line:'Own number',override:'Replaced here',exception:'Person exception',rota_adjustment:'Changed for this rota',target_override:'Target changed for this rota',unresolved_line:'Line not readable'};
 /** Who made a change: "You", the server's name for them, or nothing (an identity id is never shown). */
 const byWho=(by:unknown,name?:unknown)=>by&&by===ctxNow?.me.identity_id?'you':name?String(name):'';
 const markerWho=(m:Marker&{by_name?:string|null})=>{const who=byWho(m.by,m.by_name);return who||m.at?`${['rota_adjustment','target_override'].includes(m.kind)?'Changed':'Approved'}${who?' by '+who:''}${m.at?' · '+formatDate(m.at.slice(0,10)):''}`:'';};
 const subjectWord:Record<string,string>={person:'this person',assignment:'this person',service:'this clinic',location:'this place',type:'this duty',row:'this duty',day:'this day',session:'this clinic'};
 function targetWords(t:Target){return ({rota:'this rota',day:'this day',service:'this clinic',location:'this place',type:'this duty',row:'this duty',person:'this person',session:'this session',assignment:'this person here'} as Record<string,string>)[t.kind];}
 
-/** Hover-card lines for what deviates here (exceptions, own numbers, rota-only changes) and who approved it. */
-export function markerLines(t:Target):HTMLElement[]{
-  return markersAt(t).slice(0,3).map(m=>el('li',{class:'rk-hc-line mark'},el('span',{class:'rk-dot','aria-hidden':'true'},icon('fork')),el('span',{class:'rk-hc-name'},el('strong',{},markerWhat[m.kind]||'Exception'),m.text,m.by?el('small',{},markerWho(m)):'')));
-}
 // ---- Hover summary ----------------------------------------------------------------------------------------------
 /** Lines for a hover card: the rules here (worst first, strictest marked) and anything that deviates. Summary only. */
 export function ruleSummary(t:Target):Node[]{
@@ -330,7 +325,7 @@ export function ruleSummary(t:Target):Node[]{
   const named=items.filter(i=>i.why==='named').length;
   const head=el('div',{class:'rk-hc-head'},el('strong',{},items.length===1?'1 rule applies':items.length?`${items.length} rules apply`:'No rules apply'),
     named&&t.kind!=='rota'?el('span',{class:'muted'},` · ${named} specific to ${targetWords(t)}`):'');
-  const lines=items.slice(0,4).map(i=>{const [tone,glyph]=STATE[i.state];
+  const lines=items.slice(0,4).map(i=>{const [tone]=STATE[i.state];
     return el('li',{class:'rk-hc-line '+tone},stateMark(i),el('span',{class:'rk-hc-name truncate'},i.rule.name),
       i.number?el('span',{class:'rk-num'},numBoth(i.number,bindsOf(i.rule,i.own))):'',i.binding?el('span',{class:'rk-win'},'strictest'):'');});
   const more=items.length>4?[el('li',{class:'hc-more'},overflowMore(items.length-4,['rule','rules'],{as:'span',cls:''}))]:[];
@@ -1143,9 +1138,8 @@ function exceptionAct(r:MapRule,t:Target,policy:Row|undefined):HTMLElement{
   }
   if(!(waiver?h.canRequestException||h.canPropose:h.canPropose))return disabledAct(title.textContent!,'Coordinators and admins request exceptions; an approver decides them.');
   const w=dataNow!.workspace,day=t.day||(t.shift?shiftDay(t.shift):'');
-  const next=(d:string)=>{const x=new Date(d+'T12:00:00Z');x.setUTCDate(x.getUTCDate()+1);return x.toISOString().slice(0,10);};
   const clip=(a:string,b:string)=>[a<(policy.starts_on||a)?policy.starts_on:a,policy.ends_on&&policy.ends_on<b?policy.ends_on:b];
-  const [from0,to0]=t.kind==='day'?[day,next(day)]:clip(String(w.starts_on).slice(0,10),String(w.ends_on).slice(0,10));
+  const [from0,to0]=t.kind==='day'?[day,addDays(day,1)]:clip(String(w.starts_on).slice(0,10),String(w.ends_on).slice(0,10));
   const form=el('form',{class:'rk-inline','aria-label':title.textContent!});
   // One segmented choice (dom.ts segmented): a new number or a waiver, when the rule allows both.
   let kind:'own'|'waive'='own';

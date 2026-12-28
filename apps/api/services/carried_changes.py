@@ -14,7 +14,7 @@ from packages.domain.time import aware
 from . import schedule, swaps
 from .common import history, outbox
 from .planning_preparation import command_id
-from .published_changes import _duty_changed, changed_sessions, comers, slot
+from .published_changes import _duty_changed, came_as, changed_sessions, comers, slot
 
 WAITING = frozenset({'draft', 'submitted', 'approved'})
 # Why a change ended, as the list and the notice say it.
@@ -35,6 +35,9 @@ ENDINGS = {
     'edited': 'It was edited after it was reopened. The edited draft is under Archived rotas',
     'together': 'Another change to the same session ended',
 }
+
+# Why a sent draft was archived when none of its changes goes on, as the archived rota says it.
+NOTHING_KEPT = 'Every change in this draft was taken back before'
 
 
 def waiting(row, published_workspace_id):
@@ -90,6 +93,18 @@ def edited_since_sent(changes, issued, draft):
         result[kept[0]['id']] = ([*before, *(first[ident] for ident in others if ident in first)],
                                     [*after, *(left(first.get(ident) or now[ident]) for ident in others)])
     return result
+
+
+def sent_with(db, row, draft_id):
+    """The changes that a draft was sent with, for `edited_since_sent`. One of them that was sent again without the others, or
+    taken back into the list first, names another draft now, but this one still holds it: like one that was undone, it is no
+    edit."""
+    from .published_changes import list_history
+    listed = [c for c in row.changes if not c.get('ended')]
+    held = {c['id'] for c in listed if c['workspace_id'] == draft_id}
+    if any(c['workspace_id'] != draft_id and c.get('submitted_session_ids') for c in listed):
+        held |= {c['id'] for c in list_history(db, row) if c['workspace_id'] == draft_id}
+    return [c if c['workspace_id'] == draft_id else {**c, 'status': 'withdrawn'} for c in listed if c['id'] in held]
 
 
 def _leaves(change):
@@ -186,13 +201,14 @@ def _named_supervisor(change, matched):
     return holds if holds != had else change.get('supervisor_person_id')
 
 
-def _names(db, actor, workspace, rows):
+def _names(db, actor, workspace, rows, facts):
     """Who supervises the trainees that a carried swap or move brings, or a trainee who stays and gets another supervisor,
     as a new change names them on the successor's `rows`.
 
     Whom the planner chose stays while they may do it, else the change ends. Where nobody was chosen, the only one who may is
     named; where several may, nobody is, and the planner chooses before it is sent. No question and no refusal here ever
     stops the publication that the change is carried by."""
+    from packages.domain.validation import role_on_duty
     from .supervisor_options import name_supervisors
 
     def name(change, before, after, current):
@@ -203,13 +219,17 @@ def _names(db, actor, workspace, rows):
         try:
             return name_supervisors(db, actor, workspace, {'shifts': [now.get(row['id'], row) for row in rows]}, came, chosen, ask=False)
         except Problem:
+            shifts = {row['id']: row for row in after}
             duties = {row['id']: {p['person_id']: p for p in row['participants']} for row in after}
+
+            def trainee(ident, person):  # by the rank of that day too, whether or not a label came with the place
+                return role_on_duty(facts(), shifts[ident], duties[ident][person]) == 'trainee'
             for ident, person in came:
-                if person in chosen and duties[ident][person]['participation'] != 'trainee':
+                if person in chosen and not trainee(ident, person):
                     return 'role_changed'
                 if person in chosen and chosen[person] not in duties[ident]:
                     return 'supervisor_left'
-            return 'supervisor_unable' if chosen else [person for ident, person in came if duties[ident][person]['participation'] == 'trainee'
+            return 'supervisor_unable' if chosen else [person for ident, person in came if trainee(ident, person)
                                                        and not duties[ident][person]['supervisor_person_id']]
     return name
 
@@ -296,6 +316,7 @@ def carry(db, changes, previous, published, rows, facts, name=None, *, sent=froz
             rebound[key] = next(p['id'] for p in new['participants'] if p['person_id'] == person)
         before, after, unnamed = applied[change['id']]
         going.append({**change, **rebound, 'status': 'draft', 'before': before, 'after': after, 'supervisors_open': unnamed,
+                      'roles': came_as(after),
                       'session_changed': bool(change.get('session_changed')) or any(_duty_changed(*pair) for pair in pairs_of),
                       'send_again': bool(change.get('send_again')) or change['id'] in sent})
     return going, over
@@ -313,6 +334,24 @@ def set_aside(db, actor, workspace, reason):
     workspace.revision += 1
 
 
+def leave_taken_back(db, actor, row, published):
+    """What Undo took back is off the list before the others are carried, also where an older version sent it again with its
+    reopened draft. A sent draft with nothing else in it is archived and says so: nobody has to approve it any more."""
+    from . import published_changes
+    changes, undone = waiting(row, published.id), published_changes.taken_back(db, row)
+    sent = sorted({c['workspace_id'] for c in changes} - {row.workspace_id})
+    for ident in sent:
+        undone = undone | published_changes.taken_back(db, row, db.get(m.Workspace, ident))
+    gone = {c['id'] for c in changes if c['id'] in undone
+            and (undone[c['id']] == row.id or not published_changes.rested_on(changes, c['id'], undone))}
+    if gone:
+        row.changes = [{**c, 'status': 'withdrawn', 'return_note': None} if c['id'] in gone else c for c in row.changes]
+        going = {c['workspace_id'] for c in changes if c['id'] not in gone}
+        for ident in sent:
+            if ident not in going:
+                set_aside(db, actor, db.get(m.Workspace, ident), NOTHING_KEPT)
+
+
 def continue_waiting(db, actor, workspace, publication, row, reason):
     """Carry the waiting changes of the superseded publication to `publication`, in the same transaction."""
     from . import planning, published_changes
@@ -326,15 +365,15 @@ def continue_waiting(db, actor, workspace, publication, row, reason):
         sent = {c['id'] for c in changes if c['workspace_id'] in candidates}
         edited, editors = {}, {}
         for ident in candidates:
-            own = edited_since_sent([c for c in row.changes if c['workspace_id'] == ident and not c.get('ended')],
-                                    schedule.in_force_snapshot(db, previous)['shifts'], workspace_shifts(db, ident))
+            own = edited_since_sent(sent_with(db, row, ident), schedule.in_force_snapshot(db, previous)['shifts'], workspace_shifts(db, ident))
             edited.update(own)
             editors.update(dict.fromkeys(own, db.get(m.Workspace, ident).last_edited_by))
         # The list shows an edited change as its planner left it.
         changes = [{**c, **dict(zip(('before', 'after'), edited.get(c['id'], ())))} for c in changes]
         rows = workspace_shifts(db, successor.id)
+        facts = cache(lambda: domain_snapshot(db, successor))
         going, over = carry(db, changes, previous.snapshot['shifts'], publication.snapshot['shifts'],
-                            rows, cache(lambda: domain_snapshot(db, successor)), _names(db, actor, successor, rows),
+                            rows, facts, _names(db, actor, successor, rows, facts),
                             sent=sent, edited=edited.keys())
         today = {_lineage(row): row for row in publication.snapshot['shifts']}
         for change in over:
@@ -344,8 +383,8 @@ def continue_waiting(db, actor, workspace, publication, row, reason):
         latest = {sh['id']: sh for change in going for sh in change['after']}
         published_changes.restore_rows(db, actor, successor, list(latest.values()))
         origin = {'workspace_id': successor.id, 'urgency': None, 'submitted_at': None, 'return_note': None}
-        going, over = ([{key: value for key, value in {**c, **origin}.items() if key != 'submitted_session_ids'}
-                        for c in rows] for rows in (going, over))
+        # `submitted_session_ids` stays: it tells `taken_back` that the change was sent, here or in an earlier list.
+        going, over = ([{**c, **origin} for c in rows] for rows in (going, over))
         carried = {c['id']: c for c in [*going, *over]}
         listed = m.PublicationChangeList(id=command_id(db), department_id=actor.department_id, publication_id=publication.id,
                                          workspace_id=successor.id, changes=[carried[c['id']] for c in changes])

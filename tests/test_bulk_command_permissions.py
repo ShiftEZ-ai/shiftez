@@ -544,7 +544,7 @@ def test_every_registered_command_keeps_its_head_roles_except_the_decided_except
              'identity.link_person': ('admin',),
              'account.test_classification': ('admin',),
              'agent_grant.revoke': tuple(s.ROLE_NAMES),
-             **dict.fromkeys(('billing.plan.save', 'billing.settings.save'), s.PERMISSIONS['billing.plans']),
+             **dict.fromkeys(('billing.plan.save', 'billing.settings.save', 'billing.provider.save'), s.PERMISSIONS['billing.plans']),
              **dict.fromkeys(('billing.plan.choose', 'billing.details.save', 'billing.subscription.end', 'billing.subscription.resume'),
                              s.PERMISSIONS['billing.manage'])}
     expected = HEAD_ROLES | added

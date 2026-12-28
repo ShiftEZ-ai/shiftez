@@ -925,3 +925,25 @@ def test_duties_share_a_completeness_answer_only_when_every_record_it_reads_is_t
                  lambda _, definition: definition['supervision'].update(programme_required=False),
                  lambda _, definition: definition['supervision'].update(trainee_category_ids=['two'])):
         assert groups(edit) == 2
+
+
+def test_a_programme_that_ends_only_in_todays_list_separates_the_duties_around_its_end(h):
+    """A rota with a saved baseline reads programme dates from today's list, not from the list it was saved with."""
+    from packages.domain import validation
+    from tests.scheduler_departments import department
+    data, _ = department(h, 0, people=4, days=7, rules='none')
+    programme = {'id': 'one', 'name': 'one', 'active': True, 'ends_on': None}
+    data['programmes'], data['_duty_programmes'] = {'one': programme}, {'one': {**programme, 'ends_on': '2026-10-08'}}
+    data['programme_memberships'] = [{'id': f'{pid}-one', 'person_id': pid, 'programme_id': 'one', 'department_id': None}
+                                     for pid in data['people']]
+    data.pop('_person_rows', None)
+    before = data['shifts'][0]
+    before['required_programme_ids'] = ['one']
+    before.update(start='2026-10-07T08:00:00+02:00', end='2026-10-07T12:00:00+02:00')
+    after = {**deepcopy(before), 'id': 'after', 'start': '2026-10-10T08:00:00+02:00', 'end': '2026-10-10T12:00:00+02:00'}
+
+    def codes(shifts):
+        return {row['code'] for row in validation.record_completeness_issues(data, shifts)}
+
+    assert 'PROGRAMME_MISSING' not in codes([before])
+    assert 'PROGRAMME_MISSING' in codes([after]) and 'PROGRAMME_MISSING' in codes([before, after])

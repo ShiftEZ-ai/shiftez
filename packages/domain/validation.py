@@ -1039,7 +1039,7 @@ def _completeness_peers(data, shifts):
     """
     zone = data['organisation']['timezone']
     people = data.get('people') or {}
-    dated = [row for name in ('categories', '_duty_categories', 'programmes') for row in (data.get(name) or {}).values()]
+    dated = [row for name in ('categories', '_duty_categories', 'programmes', '_duty_programmes') for row in (data.get(name) or {}).values()]
     dated += [row for name in ('memberships', 'eligibilities', 'programme_memberships')
               for pid in people for row in person_rows(data, name, pid)]
     days = {row[field] for row in dated for field in ('starts_on', 'ends_on') if row.get(field)}

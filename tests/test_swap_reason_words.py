@@ -2,12 +2,13 @@
 from datetime import date, timedelta
 
 import pytest
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import planning, swaps
 from packages.domain.time import aware
+from .legacy_lead import historical_type
 from .governance_support import add_department_people, identity, swap_automation, transition
 from .test_assignment_override_reason import event_row, resident
 from .test_agreed_swap_continuation import ended_notices, newest, notices, watched
@@ -26,7 +27,7 @@ class Clinic:
 
     def __init__(self, h, gives, kind="give", more=False, skills=0):  # noqa: F811
         """`more`: C also works the next evening, and H has a duty elsewhere at the time of the supervised one. `skills`: so many
-        on that duty need the skill that S, R and C have."""
+        on that duty need the skill that S, R, T and C have."""
         self.h, self.ids, self.kind = h, dict(zip("SCT", h.seed["people"])), kind
         with transaction(h.app.state.engine, write=True) as db:
             for name, rank in (("R", "category"), ("P", "trainee_category"), ("N", "trainee_category"), ("H", "category")):
@@ -298,18 +299,18 @@ def test_a_duty_of_another_department_at_that_time_reads_as_not_free(_w2a_swaps_
 @pytest.mark.parametrize("absence", ABSENCES)
 @pytest.mark.parametrize("step", ["offer and answer", "ended"])
 def test_a_skill_that_the_swap_takes_from_the_duty_concerns_the_two(_w2a_swaps_sqlite_pool, h, without_it, step, absence):  # noqa: F811
-    """Two there need the skill. C has it no more: that is said, whatever else is the case with R, who has it too."""
+    """Three there need the skill. C has it no more: that is said, whatever else is the case with R, who has it too."""
     key = ("skill", step)
     if key not in without_it:
-        without_it[key] = told(_w2a_swaps_sqlite_pool, "give", step, "C not qualified", skills=2)
-    both = told(_w2a_swaps_sqlite_pool, "give", step, "C not qualified", ("R", absence), skills=2)
+        without_it[key] = told(_w2a_swaps_sqlite_pool, "give", step, "C not qualified", skills=3)
+    both = told(_w2a_swaps_sqlite_pool, "give", step, "C not qualified", ("R", absence), skills=3)
     assert both == without_it[key] and WAITS not in str(both)
     assert step == "ended" or "This swap would leave a duty without the required skills." in str(both)
 
 
 @pytest.mark.parametrize("step", ["offer and answer", "ended"])
 def test_a_skill_that_only_somebody_else_does_not_bring_that_day_is_no_reason_of_the_two(_w2a_swaps_sqlite_pool, h, step):  # noqa: F811
-    read = told(_w2a_swaps_sqlite_pool, "give", step, ("R", "leave"), skills=2)
+    read = told(_w2a_swaps_sqlite_pool, "give", step, ("R", "leave"), skills=3)
     assert WAITS in str(read) and "required skills" not in str(read)
 
 
@@ -353,19 +354,74 @@ def test_of_several_duties_to_give_back_the_reasons_never_follow_the_ids(_w2a_sw
     assert read[0]["message"] == read[0]["findings"][0]["message"] and all(other == read for other in again)
 
 
+MADE, THERE = "made by the swap", "there before it"
+
+
+@pytest.mark.parametrize("code,when", [
+    # One person comes for one: somebody who counts as the other did leaves no head count short, and who does not is refused for that.
+    ("COVERAGE_GAP", THERE), *((code, when) for code in ("SCOPED_COVERAGE_GAP", "DISTINCT_PERSON_GAP", "LEAD_GAP") for when in (MADE, THERE))])
+def test_what_a_duty_lacks_concerns_the_two_only_where_the_swap_makes_it(h, code, when):  # noqa: F811
+    """S gives C a duty that T is on too. Made by the swap: C does not count as S did. There before it: T is away."""
+    s, c, t = h.seed["people"]
+    skill, other = h.seed["supervisor_capability"], h.seed["capability"]
+    clauses = [{"capability_id": each, "minimum": 1} for each in (skill, other)] if code == "DISTINCT_PERSON_GAP" else []
+    typ = historical_type(h, {"name": "Synthetic clinic", "starts_on": "2020-01-01", "definition": {
+        "requirements": [{"from_minute": 0, "to_minute": None, "minimum": 2 if code == "COVERAGE_GAP" else 1, "target": None, "maximum": 6,
+                          "distinct_capability_seats": bool(clauses), "capabilities": clauses}],
+        **({"lead": {"minimum": 1, "maximum": None, "capability_ids": [skill], "category_ids": []}} if code == "LEAD_GAP" else {})}})
+    w = fast_shift(h, fast_workspace(h), *DAY, typ=typ["id"], people=[s, t])["workspace"]
+    pid = fast_publish(h, w)["publication_id"]
+    identity(h, "staff_taker", ["staff"], c)
+    counts_no_more = {(MADE, "LEAD_GAP"): (c, t), (THERE, "LEAD_GAP"): (s, c), (MADE, "DISTINCT_PERSON_GAP"): (c,)}.get((when, code), ())
+    with transaction(h.app.state.engine, write=True) as db:
+        for person in counts_no_more:
+            for grant in db.scalars(select(m.CapabilityGrant).where(m.CapabilityGrant.person_id == person)):
+                grant.revoked = True
+        if (code, when) == ("SCOPED_COVERAGE_GAP", MADE):
+            db.scalar(select(m.Membership).where(m.Membership.person_id == c)).category_id = h.seed["trainee_category"]
+        db.get(m.Organisation, h.seed["organisation_id"]).input_revision += 1
+    if code == "SCOPED_COVERAGE_GAP":
+        h.policy({"kind": "minimum_cover", "minimum": 2}, {"category_ids": [h.seed["category"]]})
+    if when == THERE:
+        hinder(h, t, "leave")
+    seat = next(p["id"] for row in h.get("coordinator", "/api/publications/" + pid)["snapshot"]["shifts"] for p in row["participants"] if p["person_id"] == s)
+    reads_a_gap(h, {"publication_id": pid, "assignment_id": seat}, "staff", c, code, when)
+
+
+def reads_a_gap(h, offer, role, taker, code, when):  # noqa: F811
+    listed = next(choice for choice in h.get(role, f"/api/swaps/options?kind=give&assignment_id={offer['assignment_id']}")["recipients"] if choice["id"] == taker)
+    refused = h.command(role, "swap.offer", {**offer, "kind": "give", "recipient_person_id": taker, "reason": "",
+                                             "expires_at": (m.now() + timedelta(hours=1)).isoformat()}, status=422)["error"]
+    expected = {"code": code, "message": "This swap fails a required scheduling check. Ask the coordinator to arrange cover."} if when == MADE else \
+        {"code": swaps.SWAP_WAITS, "message": swaps.SWAP_WAITS_MESSAGE}
+    assert (listed["findings"], listed["message"]) == ([expected], expected["message"])
+    assert refused["details"]["findings"] == [expected]
+
+
+@pytest.mark.parametrize("when", [MADE, THERE])
+def test_an_uneven_spread_of_trainees_concerns_the_two_only_where_the_swap_makes_it(h, when):  # noqa: F811
+    """S and R have one trainee each. Made by the swap: T gives the duty to N, who is no trainee any more. There before it: P is away."""
+    clinic = Clinic(h, "a trainee" if when == MADE else "a supervisor")
+    if when == MADE:
+        with transaction(h.app.state.engine, write=True) as db:
+            db.scalar(select(m.Membership).where(m.Membership.person_id == clinic.ids["N"])).category_id = h.seed["category"]
+            db.get(m.Organisation, h.seed["organisation_id"]).input_revision += 1
+    h.policy({"kind": "spread_evenly", "holder": "supervisors", "within": "session", "mode": "levelled", "maximum_gap": 0})
+    if when == THERE:
+        hinder(h, clinic.ids["P"], "leave")
+    reads_a_gap(h, {"publication_id": clinic.publication, "assignment_id": clinic.seat(clinic.giver)}, clinic.sign_in[clinic.giver],
+                clinic.ids[clinic.taker], "SUPERVISION_LEVEL", when)
+
+
 def test_every_code_is_on_one_side():
-    """About one of the two, about somebody else, or about the duty itself; a head count that names nobody reads like any other."""
+    """About one of the two, about somebody else, or about the duty itself. The gaps are tried on real duties."""
     preview = object.__new__(swaps.Eligibility)
-    seats = [{"person_id": who, "id": who, "participation": role} for who, role in (("GIVER", "supervisor"), ("THIRD", "supervisor"))]
-    preview.shifts, preview.data, preview.handed = {"duty": {"id": "duty", "participants": seats}}, {}, {("duty", "HANDED")}
-    preview.after = {"duty": {"id": "duty", "participants": [{**seats[0], "person_id": "TAKER"}, seats[1]]}}
-    people, counted = {"GIVER", "TAKER"}, {"SUPERVISION_GAP", "CAPABILITY_GAP"}  # tried on real duties above
+    preview.shifts = {"duty": {"participants": [{"person_id": who, "participation": "supervisor"} for who in ("GIVER", "THIRD")]}}
+    preview.handed, preview.changed, people = {("duty", "HANDED")}, {"duty"}, {"GIVER", "TAKER"}
 
     def of_the_rota(code, person):
         return preview.of_the_rota({"code": code, "person_id": person, "shift_id": "duty"}, people)
-    for code in set(swaps.AUDIENCE_WORDS) - counted - {swaps.SWAP_WAITS}:
+    for code in set(swaps.AUDIENCE_WORDS) - swaps.GAPS - {swaps.SWAP_WAITS}:
         assert of_the_rota(code, "THIRD") and not of_the_rota(code, "HANDED"), code
         assert of_the_rota(code, "TAKER") == (code == "SUPERVISION_PAIRING"), code  # they come as a trainee, and THIRD cannot take them
         assert not of_the_rota(code, None), code
-    says = {preview.explain({"code": code, "shift_id": None}, set()) for code in swaps.OF_THE_CREW}
-    assert says == {"This swap fails a required scheduling check. Ask the coordinator to arrange cover."}

@@ -11,8 +11,8 @@ from packages.contracts import schemas as s
 from packages.domain.duty_runs import CAP, CODES as DUTY_RUN_CODES, ONE_DAY, REST
 from packages.domain.recurrence import inactive
 from packages.domain.time import aware, overlaps
-from packages.domain.validation import (capabilities_for, coverage_boundary_inputs, effective_type_definition, evaluate, joined_participants, participation_start_day,
-                                        person_active_on, qualified_supervisor, resource_sessions, trainee_cap, trainee_intervals, type_department,
+from packages.domain.validation import (coverage_boundary_inputs, evaluate, joined_participants, participation_start_day,
+                                        person_active_on, qualified_supervisor, resource_sessions, trainee_intervals, type_department,
                                         workload_predecessors, workload_selected)
 from apps.api import models as m
 from apps.api.db import bind_organisation
@@ -176,8 +176,8 @@ SAFE_AUDIENCE_REASONS = frozenset(AUDIENCE_WORDS.values()) | {NO_OTHER_STAFF, UN
 NOT_FREE_CODES = frozenset(code for code, words in AUDIENCE_WORDS.items() if words == _AUDIENCE_NOT_FREE)
 # Whoever would get the duty cannot have it: not free, not allowed, or on another duty then.
 HINDRANCES = RECIPIENT_DUTY_CODES | NOT_FREE_CODES | {"TIME_OVERLAP"}
-# Head counts of a whole session. They name nobody and read alike (explain), whoever is missing.
-OF_THE_CREW = {"COVERAGE_GAP", "SCOPED_COVERAGE_GAP", "DISTINCT_PERSON_GAP", "LEAD_GAP", "SUPERVISION_LEVEL"}
+# What a whole session lacks. They name nobody: a reason about the two only where the swap itself makes it (made_by_the_swap).
+GAPS = {"COVERAGE_GAP", "SCOPED_COVERAGE_GAP", "DISTINCT_PERSON_GAP", "LEAD_GAP", "SUPERVISION_LEVEL", "SUPERVISION_GAP", "CAPABILITY_GAP"}
 OPTIONAL_NOTE_COMMANDS = {"swap.offer", "swap.accept", "swap.counteroffer", "swap.confirm", "swap.withdraw"}
 
 
@@ -724,6 +724,8 @@ class Eligibility:
         from .staffing import people_index
         self.index = people_index(self.data)
         self.audience = audience
+        self.without_absences = None if absences else self
+        self.source = db, publication
         self.data = {**self.index['fast'], '_person_dates_cache': self.index['dates'], '_assignment_presence_cache': {},
                      '_fixed_schedule_people': fixed_people}
         from packages.domain.quotas import applicable_policies
@@ -785,8 +787,7 @@ class Eligibility:
         # The trainees named to whoever goes: what is about them is about who takes them over.
         self.handed = {(sid, p["person_id"]) for sid in changed for p in self.shifts[sid]["participants"]
                        if p.get("supervisor_person_id") in {q["person_id"] for q in self.shifts[sid]["participants"] if q["id"] in replacements}}
-        # Where the swap itself leaves too few to supervise: counted by their part in the duty, never by who is there that day.
-        self.after = {shift["id"]: shift for shift in shifts if shift["id"] in changed}
+        self.changed, before = changed, [self.shifts[shift["id"]] for shift in shifts]
         # Patch the department's reservation index for the exchanged duties only. The context holds every duty that
         # overlaps a checked session, so the other reservations a supervisor check reads are the same.
         from .staffing import _trial_supervision_commitments
@@ -799,34 +800,29 @@ class Eligibility:
         zone = ZoneInfo(self.data["organisation"]["timezone"])
         focus = touched | neighbours
         present = frozenset(people | {p["person_id"] for shift in shifts for p in shift["participants"]})
-        if present not in self.row_contexts:
-            rows = {name: [r for pid in sorted(present) for r in by_person.get(pid, ())]
-                    for name, by_person in self.index["rows_of"].items() if name in self.data}
-            # Coverage windows split at these people's dated memberships and authority: prepare them once.
-            self.row_contexts[present] = {**rows, '_trial_boundary_inputs': coverage_boundary_inputs({**self.data, **rows})}
-        errors = None
+        errors, where = None, (focus, touched, neighbours, adjacent, people, changed)
         for shifts in self.supervised(shifts, changed, replacements, commitments):
-            found = [*self.pair_errors(shifts, focus, touched, neighbours, adjacent, people, changed, commitments, present, zone), *unsupervised]
-            errors = found if errors is None or not found else errors
+            found = [*self.pair_errors(shifts, *where, commitments, present, zone), *unsupervised]
+            if errors is None or not found:
+                errors, after = found, shifts
             if not found:
                 break
+        self.made, self.sides = None, ((before, *where, self.data['_supervision_commitments'], present, zone), (after, *where, commitments, present, zone))
         # The recipient cannot take the offered duty whatever they give back (see `recipient`).
         self.offered_blocked = any(f["code"] in RECIPIENT_DUTY_CODES and f.get("shift_id") == one["id"]
                                    and f.get("person_id") == recipient_id for f in errors)
         # One filter for whatever the two are told, at every step: as soon as something is about the two, only that is said. What
-        # the session would lack, or what is wrong with somebody else on it, says something about the others.
+        # the session lacked before it, or what is wrong with somebody else on it, says something about the others.
         errors = [{**f, "code": "UNAVAILABLE"} if self.elsewhere(f) else f for f in errors]
-        two = [f for f in errors if f["code"] not in OF_THE_CREW and not self.of_the_rota(f, people)]
+        two = [f for f in errors if not self.of_the_rota(f, people)]
         if any(f["code"] in HINDRANCES and f.get("person_id") in people for f in two):
             # Whoever cannot have the duty then is refused for that: what follows from some kinds only would tell which it is.
             two = sorted((f for f in two if f.get("person_id") in people and f["code"] not in SUPERVISION_CODES),
                          key=lambda f: f["code"] not in HINDRANCES)
-        errors = two or errors
-        waits = [f for f in errors if self.of_the_rota(f, people)]
         findings = [({"code": f["code"], "message": self.explain(f, {one["id"]} if public_only else changed)}, f.get("person_id"))
-                    for f in staff_overlap_labels([f for f in errors if not self.of_the_rota(f, people)])]
+                    for f in staff_overlap_labels(two)]
         # The rota's own problem, about neither of the two. Only a reader of the whole rota gets these words (see `staff_refusal`).
-        findings = findings or [({"code": SWAP_WAITS, "message": self.older(f)}, None) for f in waits]
+        findings = findings or [({"code": SWAP_WAITS, "message": self.older(f)}, None) for f in errors]
         self.concerned = findings  # each with the person it is about, who is never part of the answer
         findings = list({(f["code"], f["message"]): f for f, _ in findings}.values())  # Two gaps can read the same.
         return s.SwapEligibility(eligible=not findings, message=findings[0]["message"] if findings else None,
@@ -851,6 +847,11 @@ class Eligibility:
 
     def pair_errors(self, shifts, focus, touched, neighbours, adjacent, people, changed, commitments, present, zone):
         """What the shared check has against these sessions as the swap would leave them."""
+        if present not in self.row_contexts:
+            rows = {name: [r for pid in sorted(present) for r in by_person.get(pid, ())]
+                    for name, by_person in self.index["rows_of"].items() if name in self.data}
+            # Coverage windows split at these people's dated memberships and authority: prepare them once.
+            self.row_contexts[present] = {**rows, '_trial_boundary_inputs': coverage_boundary_inputs({**self.data, **rows})}
         trial = {**self.data, "shifts": shifts, "focus_ids": sorted(focus),
             '_staffing_selection_source': self.index['fast'], '_participation_cache': {}, '_series_candidate_cache': {},
             '_categories_cache': {}, '_capabilities_cache': {},
@@ -880,34 +881,30 @@ class Eligibility:
     def of_the_rota(self, finding, people):
         """Whether this is about somebody who is not in the swap, or about something the duty lacked before it: never a reason
         about the two, and the same answer whether that person is away, has no room or may not do it. What is about the duty
-        itself (its clinic, its room, its setup) concerns the two; a head count that names nobody is on neither side (OF_THE_CREW)."""
+        itself (its clinic, its room, its setup) concerns the two."""
         code, pid, sid = finding['code'], finding.get('person_id'), finding.get('shift_id')
-        if code in {'SUPERVISION_GAP', 'CAPABILITY_GAP'}:
-            return not self.lost_by_the_swap(finding, people)
+        if code in GAPS:
+            return not self.made_by_the_swap(finding) and (code != 'SUPERVISION_GAP' or self.led_by_others(sid, people))
         if code == 'SUPERVISION_PAIRING' and pid in people:
             return self.led_by_others(sid, people)  # a trainee who comes, and nobody there can take them
         if pid is not None:
             return pid not in people and (sid, pid) not in self.handed
-        return sid is not None and sid not in self.after and code not in OF_THE_CREW
+        return sid is not None and sid not in self.changed
 
     def led_by_others(self, sid, people):
         return any(p['participation'] == 'supervisor' and p['person_id'] not in people for p in self.shifts[sid]['participants'])
 
-    def lost_by_the_swap(self, finding, people):
-        """Whether the swap itself leaves the duty without: counted by who holds the skill or supervises there, never by who is
-        there that day."""
-        before, after = (rows.get(finding.get('shift_id')) for rows in (self.shifts, self.after))
-        if after is None:
-            return False
-        if finding['code'] == 'SUPERVISION_GAP':
-            was, now = (sum(p['participation'] == 'supervisor' for p in shift['participants']) for shift in (before, after))
-            trainees = sum(p['participation'] == 'trainee' for p in after['participants'])
-            cap = trainee_cap(effective_type_definition(self.data, after)['supervision']['trainees_per_supervisor'], trainees)
-            return not self.led_by_others(before['id'], people) or now < was and trainees > now * cap
-        detail = finding.get('detail') or {}
-        was, now = (sum(detail.get('capability_id') in capabilities_for(self.data, p['person_id'], shift, aware(finding['start']), aware(finding['end']))
-                        for p in shift['participants']) for shift in (before, after))
-        return now < min(was, detail.get('required', 0))
+    def made_by_the_swap(self, finding):
+        """Whether the swap itself makes this gap or makes it larger: the shared check of the duties before it and after it, as
+        if nobody were away, compared as for any other change of the staff."""
+        def of(f):
+            return f['code'], f.get('shift_id'), f.get('rule_id'), (f.get('detail') or {}).get('capability_id')
+        if self.made is None:
+            from .staffing import _new_candidate_findings
+            self.without_absences = self.without_absences or Eligibility(*self.source, audience=self.audience, absences=False)
+            before, after = ({'findings': self.without_absences.pair_errors(*side)} for side in self.sides)
+            self.made = {of(f) for f in _new_candidate_findings(before, after)}
+        return of(finding) in self.made
 
     def elsewhere(self, finding):
         """A double booking with a duty of another department: staff here cannot see that duty, so it is no reason to name."""

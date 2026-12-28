@@ -895,8 +895,11 @@ class Eligibility:
         return sid is not None and sid not in self.changed
 
     def led_by_others(self, sid, people):
+        """Whether somebody else supervises there, or is named to a trainee there and may no longer do it: that is about them."""
         shift = self.shifts[sid]
-        return any(p['person_id'] not in people and role_on_duty(self.data, shift, p) == 'supervisor' for p in shift['participants'])
+        named = {p.get('supervisor_person_id') for p in shift['participants']}
+        return any(p['person_id'] not in people and (p['person_id'] in named or role_on_duty(self.data, shift, p) == 'supervisor')
+                   for p in shift['participants'])
 
     def made_by_the_swap(self, finding):
         """Whether the swap itself makes this gap or makes it larger: the shared check of the duties before it and after it, as

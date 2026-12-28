@@ -1672,10 +1672,15 @@ def _siem_fragment_lines(payload, changes):
 
     def split(width):
         marker = 10 ** width - 1
+        fragment_detail = {key: value for key, value in detail.items() if key != 'input_changes'}
         base = {**payload, 'receipt_id': receipt_id, 'part': marker, 'parts': marker,
-                'detail': {key: value for key, value in detail.items() if key != 'input_changes'},
+                'detail': fragment_detail,
                 'input_changes_item_index': 0, 'input_changes_item_fragment': '',
                 'input_changes_item_fragment_index': 0, 'input_changes_item_fragments': 1}
+        if len(json.dumps(base, separators=(',', ':'), ensure_ascii=False).encode('utf-8')) > AUDIT_SIEM_LINE_MAX_BYTES:
+            # Preserve the event as bounded fragment records even when its non-input envelope is itself oversized.
+            fragment_detail = {}
+            base['detail'] = fragment_detail
         fixed = len(json.dumps(base, separators=(',', ':'), ensure_ascii=False).encode('utf-8')) - 1
         capacity = AUDIT_SIEM_LINE_MAX_BYTES - fixed
         out = []
@@ -1704,7 +1709,7 @@ def _siem_fragment_lines(payload, changes):
     for part_index, (item_index, fragment) in enumerate(fragments, 1):
         seen[item_index] += 1
         part = {**payload, 'receipt_id': receipt_id, 'part': part_index, 'parts': parts,
-                'detail': {key: value for key, value in detail.items() if key != 'input_changes'},
+                'detail': fragment_detail,
                 'input_changes_item_index': item_index,
                 'input_changes_item_fragment_index': seen[item_index],
                 'input_changes_item_fragment': fragment,

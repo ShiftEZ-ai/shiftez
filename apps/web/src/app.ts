@@ -21,7 +21,7 @@ import {endRotaVisit} from './rota_visit.js';
 import {quotaPanel,quotaUnits,type QuotaRow} from './quotas.js';
 import {sendOnceMore} from './duty_now.js';
 import {coverLines,type Impacts} from './configuration_impact.js';
-import {onSaveDrawn,expectRoom,restackToasts,helpHeading,aOrAn,shownName,holdOnRefusal,FOCUS_CONTROLS,returnFocus,openerOf,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,brandShort,deploymentBadge,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,viewOnlyBadge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton,collator,keepPresses,holdPress,focusRedrawnMain,passArmed,pressLostWords,popoverWouldClose,pressing,pressEnds,whenPressEnds,redrawAfterPress,behind,setBehind,endPresses,orHeld,keptListFailed,pageListFailed} from './dom.js';
+import {onSaveDrawn,expectRoom,restackToasts,helpHeading,aOrAn,shownName,holdOnRefusal,FOCUS_CONTROLS,returnFocus,openerOf,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,brandShort,deploymentBadge,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,alive,buildingPage,whenPageMounts,syncContainedLayout,toggleClass,reportError,dropHoverCard,keepHover,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,viewOnlyBadge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton,collator,keepPresses,holdPress,focusRedrawnMain,passArmed,pressLostWords,popoverWouldClose,pressing,pressEnds,whenPressEnds,redrawAfterPress,behind,setBehind,endPresses,orHeld,keptListFailed,pageListFailed} from './dom.js';
 import {pillList,trackWidths} from './table_menu.js';
 import {teamOrder,teamGroups} from './planner_teams.js';
 import {teamView,teamProblem,rankOn} from './team_view.js';
@@ -86,7 +86,7 @@ import {type BulkChange} from './bulk_change.js';
 import {SHOW_AFTER,SLOW_AFTER,READ_TIMEOUT,busyLabel,joinRun,dropRun,WAIT_WORDS,flight,skeleton,stillLoading,working,settle,reveal,track,busy,fadeOut,topProgress,swap,delayed,elapsed,clock,observeSize,say,type Shape} from './loading.js';
 import {checkRuntimeMs,stoppedWords,causeOf,causeWords} from './job_state_api.js';
 import {jobStop,jobStopWords,checkStopWords,offersReport,stopCode} from './job_stops.js';
-import {selectionBar} from './selection_bar.js';
+import {selectionBar,syncSelectionBars} from './selection_bar.js';
 import {openDetails,parseDetails,provideDetails,refreshDetails,setDetailsSource,detailsSource,type DetailsKind,type DetailsOptions} from './details.js';
 import {otherDays,sameOnOtherDays} from './session_tabs.js';
 import type {DetailsHost} from './details_records.js';
@@ -1341,6 +1341,7 @@ function accountMenu(anchor:HTMLElement){
     document.addEventListener('keydown',fold,true);
     // Appearance is three menuitemradio items in the one menu (N-16): arrows move focus, Enter or Space chooses.
     const choice=(value:Theme,label:string,name:IconName)=>{const b=el('button',{type:'button',role:'menuitemradio','aria-checked':String(theme()===value)},icon(name),label);b.addEventListener('click',()=>{setTheme(value);panel.querySelectorAll('[role=menuitemradio]').forEach(n=>n.setAttribute('aria-checked',String(n===b)));});return b;};
+    if(!anchor.classList?.contains?.('mobile-account'))panel.classList?.add?.('from-sidebar');
     panel.append(
       el('div',{class:'popover-head'},avatar(me!.display_name),el('div',{class:'truncate'},el('strong',{},me!.display_name),el('small',{class:'account-roles'},me!.roles.map(roleLabel).join(' · ')))),
       // Only what belongs to the account: the bell opens the inbox, the sidebar and Ctrl K search, Setup has its own page.
@@ -2778,15 +2779,47 @@ function openPlannerDrafts(anchor:HTMLElement,cfg:Omit<PickerConfig,'key'|'label
   // The header outlives the bar, so swapping buttons leaves the open panel and its focused control connected.
   return openPicker(anchor,anchor.closest<HTMLElement>('.topbar')||anchor.parentElement||document.body,{...cfg,key:PLANNER_DRAFTS,label:'Drafts'});
 }
+/** Sync `.has-empty-primary` on `.planner-bar` so CSS needs no `body:has(#schedule-view .empty-state .button.primary)`. */
+function syncScheduleEmptyAction(scope:ParentNode=document){
+  if(typeof document==='undefined'||typeof document.querySelector!=='function')return;
+  const bar=document.querySelector<HTMLElement>('.topbar .planner-bar');
+  if(!bar)return;
+  toggleClass(bar,'has-empty-primary',typeof scope?.querySelector==='function'&&!!scope.querySelector('#schedule-view .empty-state .button.primary'));
+}
+/** Set `aria-busy` on `#schedule-view` and mark non-fixed descendants with `.busy-dim` for phone greyscale without `:has()`. */
+function setScheduleBusy(panel:Element|null,busy:boolean){
+  if(!panel)return;
+  if(typeof panel.querySelectorAll==='function')for(const n of panel.querySelectorAll('.busy-dim'))n.classList?.remove?.('busy-dim');
+  if(!busy){panel.removeAttribute?.('aria-busy');return;}
+  panel.setAttribute?.('aria-busy','true');
+  const keep=new Set<Element>();
+  if(typeof panel.querySelectorAll==='function'){
+    for(const fixed of panel.querySelectorAll('.side-panel,.view-legend')){
+      let cur:Element|null=fixed;
+      while(cur&&cur!==panel){keep.add(cur);cur=cur.parentElement;}
+    }
+  }
+  const mark=(parent:Element)=>{
+    if(!parent?.children)return;
+    for(const child of parent.children){
+      if(typeof child.matches==='function'&&child.matches('.side-panel,.view-legend'))continue;
+      if(keep.has(child))mark(child);
+      else child.classList?.add?.('busy-dim');
+    }
+  };
+  mark(panel);
+}
 /** The planner bar takes the top bar's title, or the bar an overlapping refresh already put there, so there is only ever
  *  one. Kept outside schedulePage on purpose: a closure there holding the bar it replaced chained every older render
  *  (and its whole grid) to the live page (perf audit SC-01). */
 function swapPlannerBar(bar:HTMLElement,fallback:HTMLElement,w?:Row|null){
+  toggleClass(bar,'has-rota-switcher',typeof bar.querySelector==='function'&&!!bar.querySelector('.rota-switcher'));
   const slot=document.querySelector('.topbar .department-title, .topbar .planner-bar');
   // A press belongs to the rota and the stage it was made for; one that acts at once (no dialog), to its revision too.
   keepPresses(bar,b=>w?[w.id,w.status,...(b.matches('[data-undo-edit],[data-shortcut=redo],[data-at-once]')?[w.revision]:[])].join(':'):'no-rota');
   settleRefusal(w);if(w){leaveSteps();for(const b of bar.querySelectorAll<HTMLButtonElement>('[data-rota-step],[data-step]'))holdStep(b,w);}
   if(slot){keepFocus(slot,()=>slot.replaceWith(bar));bar.closest('.topbar')?.classList.add('has-planner');}else fallback.append(bar);
+  syncScheduleEmptyAction();
   adoptPicker(PLANNER_DRAFTS,bar.querySelector<HTMLElement>('.rota-switcher'));holdBehind();
 }
 /** A click on a draft answers at once, before anything is read: its name in the heading, the skeleton in the grid's place.
@@ -2800,7 +2833,7 @@ function showOpening(name:string){
   const body=document.querySelector<HTMLElement>('#main .planner-body');if(!body)return held;
   document.querySelector('#main')!.removeAttribute('data-loaded-view');document.querySelector('.app-footer .page-status')?.replaceChildren();
   const wait=skeleton(scheduleSkeleton(schedView),`Loading ${name}…`,{fill:true});wait.classList.remove('sk-wait');
-  body.replaceChildren(el('planner-scroll-box',{class:'planner-main',inert:''},wait));return held;
+  body.replaceChildren(el('planner-scroll-box',{class:'planner-main',inert:''},wait));syncScheduleEmptyAction();return held;
 }
 /** Runs `run` once the browser has shown what was just changed; a hidden tab shows nothing and does not wait for it. */
 function afterPaint(run:()=>void){let ran=false;const once=()=>{if(!ran){ran=true;run();}};requestAnimationFrame(()=>setTimeout(once));setTimeout(once,100);}
@@ -2817,6 +2850,7 @@ function swapStaleScheduleBody(serial:number,target:HTMLElement,nextKey:string,t
   if(!stale||target.contains(stale)||staleKey===undefined||staleKey===nextKey)return false;
   const held=document.activeElement as HTMLElement|null;if(held&&stale.contains(held)&&held.matches(FOCUS_CONTROLS))lostFocus=controlKey(held);
   stale.replaceChildren(skeleton(shape,`Loading ${title}…`,{fill:true}));
+  syncScheduleEmptyAction();
   return true;
 }
 /** A Schedule redraw that found its grid off screen (another redraw's or the load's skeleton) rebuilds the frame, which
@@ -2988,7 +3022,8 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
   const waitDrafts=!keep&&!changedPage&&view==='schedule'?awaitPickerAdoption(PLANNER_DRAFTS):()=>{};
   dragWorkspace=null;dragSource=null;if(!keep&&!homeNow){dropHoverCard();if(!changedPage&&view==='schedule'&&active&&active.closest('.topbar,#main')){if(active.matches(FOCUS_CONTROLS))lostFocus=controlKey(active);lostCause=active.closest<HTMLElement>('[data-cause]')?.getAttribute('data-cause')||null;}shell();}const main=document.querySelector<HTMLElement>('#main')!;
   main.classList.toggle('page-planner',view==='schedule'&&!schedSubPage());  // the Fix list is a list: the window scrolls it
-  if(main.classList.contains('page-contained')!==(view==='rules')){main.classList.toggle('page-contained');restackToasts();}  // a message still shown gives this page its room
+  if(main.classList.contains('page-contained')!==(view==='rules')){toggleClass(main,'page-contained',view==='rules');syncContainedLayout(main);restackToasts();}  // a message still shown gives this page its room
+  syncSelectionBars();
   main.classList.toggle('page-wide',['schedule','people','configuration','insights','console'].includes(view));
   if(refusal){
     if(refusal.kind==='unavailable'){
@@ -3024,18 +3059,20 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
       staleShown(main).inert=false;
       if(focused&&focused!==document.body&&focused.isConnected&&document.activeElement===document.body){focused.focus({preventScroll:true});if(caret&&caret[0]!==null&&caret[1]!==null&&(focused instanceof HTMLInputElement||focused instanceof HTMLTextAreaElement))try{focused.setSelectionRange(caret[0],caret[1]);}catch{/* a type without a caret */}}
       restoreTableScroll(main);restoreRulesScroll(main);revealConfigNav(main,true);
+      syncContainedLayout(main);syncSelectionBars();
     }
     const keptView=main.querySelector('#schedule-view');
-    if(keptView&&!keptView.hasAttribute('data-whole-loading'))keptView.removeAttribute('aria-busy');
+    if(keptView&&!keptView.hasAttribute('data-whole-loading'))setScheduleBusy(keptView,false);
+    syncScheduleEmptyAction(main);
     main.setAttribute('data-loaded-view',view);main.setAttribute('data-loaded-tab',routeParts[0]||'');
   };
   if(keep){main.removeAttribute('data-loaded-view');if(waited)stillLoading(main,()=>serial===renderSerial&&!main.hasAttribute('data-loaded-view'));}
   else if(!homeNow){if(keptBanner)main.prepend(keptBanner);if(keptFailed)main.prepend(keptFailed);main.append(body);if(previous.length){body.append(...previous.filter(n=>n!==keptBanner&&n!==keptFailed));
     // (#main only now: focusing it while empty lays the page out short, and the reader's place is lost.)
-    if(document.activeElement===document.body){if(active?.isConnected)active.focus({preventScroll:true});else if(pageHeld)focusRedrawnMain(main);}staleShown(body).inert=waited;restoreTableScroll(main);restoreRulesScroll(main);revealConfigNav(main,true);
-    if(waited)stillLoading(body,()=>serial===renderSerial&&body.isConnected&&previous.some(n=>n.parentNode===body));}else body.append(sk!);}
+    if(document.activeElement===document.body){if(active?.isConnected)active.focus({preventScroll:true});else if(pageHeld)focusRedrawnMain(main);}staleShown(body).inert=waited;syncContainedLayout(main);restoreTableScroll(main);restoreRulesScroll(main);revealConfigNav(main,true);
+    if(waited)stillLoading(body,()=>serial===renderSerial&&body.isConnected&&previous.some(n=>n.parentNode===body));}else{body.append(sk!);syncContainedLayout(main);}}
   // maintenance: a read meeting rules being rebuilt (api.ts projectionReady): the old content gives way to the page's skeleton.
-  let waiting=sk;const updating=()=>{if(serial!==renderSerial||waiting||keep||homeNow)return;waiting=pageSkeleton();body.inert=false;body.replaceChildren(waiting);};
+  let waiting=sk;const updating=()=>{if(serial!==renderSerial||waiting||keep||homeNow)return;waiting=pageSkeleton();body.inert=false;body.replaceChildren(waiting);syncContainedLayout(main);};
   window.addEventListener('projection-updating',updating);
   // The page's code comes beside its lists.
   const code=pageCode[view]?.now()?null:pageCode[view]?.load();code?.catch(()=>undefined);
@@ -3156,6 +3193,7 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
       if(shown&&view!=='configuration')reveal(content);  // Configuration's menu is already on screen: a fade would blank it
       expectRoom(view==='schedule'?`${view}/${schedView}`:view);
       if(keep){keepFocus(main,()=>main.replaceChildren(body));scroll!();panelScroll!();fixScroll!();}passArmed();
+      syncContainedLayout(main);syncSelectionBars();syncScheduleEmptyAction(main);
       const feedSlot=view==='insights'?content.querySelector('[data-calendar-subscription]'):null;
       if(view==='home'||feedSlot&&me.person_id){
         const visit=calendarVisit();
@@ -5161,8 +5199,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
         wholeDisplaced?.();
         const prev=wholeRelease;wholeRelease=null;void prev?.();
         wholeNext=replay;wholeWrite=write;wholeDisplaced=onDisplaced;
-        if(pressed&&!wholeBusied.has(pressed)){wholeRelease=busyButton(pressed);if(wholePanelBusy){panel?.removeAttribute('aria-busy');wholePanelBusy=false;}}
-        else if(!pressed){panel?.setAttribute('aria-busy','true');wholePanelBusy=true;}
+        if(pressed&&!wholeBusied.has(pressed)){wholeRelease=busyButton(pressed);if(wholePanelBusy){setScheduleBusy(panel,false);wholePanelBusy=false;}}
+        else if(!pressed){setScheduleBusy(panel,true);wholePanelBusy=true;}
       }else{
         onDisplaced?.();
         if(pressed&&!wholeBusied.has(pressed))wholeWaits.push(busyButton(pressed));
@@ -5178,7 +5216,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     const next=()=>{const f=wholeNext;wholeNext=undefined;return f;};
     const here=()=>workspaceId===id&&view==='schedule'&&!schedSubPage();
     wholeRelease=pressed&&!wholeBusied.has(pressed)?busyButton(pressed):null;
-    panel?.setAttribute('data-whole-loading','');if(!pressed){panel?.setAttribute('aria-busy','true');wholePanelBusy=true;}say(WHOLE_LOADING);
+    panel?.setAttribute('data-whole-loading','');if(!pressed){setScheduleBusy(panel,true);wholePanelBusy=true;}say(WHOLE_LOADING);
     try{const kept=held(id);if(kept)wholeSeen.add(id);await (kept||wholeRota(id,true));
       if(!here())return false;
       // A refresh meanwhile (a check landing, a live change) forgot that read: read it once more at the new epoch.
@@ -5209,7 +5247,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       // and says so (on this rota's schedule only), so that choice is pressed again on the page drawn now, never dropped in silence.
       if(here()&&!sessionChanged(e))notify(couldntLoad('the whole rota'),'error',replay?{label:'Retry',run:()=>{if(mySerial===renderSerial)return loadWhole(null,replay,retryWrite);
         if(here())notify('The schedule was refreshed · press again.','info');return redraw();}}:undefined,e);return false;}
-    finally{next();panel?.removeAttribute('data-whole-loading');if(wholePanelBusy){panel?.removeAttribute('aria-busy');wholePanelBusy=false;}
+    finally{next();panel?.removeAttribute('data-whole-loading');if(wholePanelBusy){setScheduleBusy(panel,false);wholePanelBusy=false;}
       const r=wholeRelease;wholeRelease=null;void r?.();for(const rel of wholeWaits.splice(0))void rel();}};
   // Runs `f` on the page drawn whole: now, or once loadWhole has drawn it.
   const onWhole=(f:()=>unknown)=>()=>windowDraft?stepWait()||loadWhole(null,f):f();
@@ -5279,7 +5317,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     return {name:'',starts_on:first,ends_on:month?addDays(first,31).slice(0,7)+'-01':addDays(period.days.at(-1)!,1),fromView:true as const};};
   // The view stays on screen while the next one loads, marked busy (dimmed after 300 ms by CSS).
   // The selection is kept across periods (SI-15; cleared when the rota changes): the bar counts the ones out of view.
-  const go=(anchor:string)=>{if(anchor!==planDay&&routeShifts.length){routeShifts=[];routeTime='';shortFocusScrolled=false;routeQuery.delete('shifts');routeQuery.delete('time');}planDay=anchor;linkedDay='';document.querySelector('#schedule-view')?.setAttribute('aria-busy','true');void redraw();};
+  const go=(anchor:string)=>{if(anchor!==planDay&&routeShifts.length){routeShifts=[];routeTime='';shortFocusScrolled=false;routeQuery.delete('shifts');routeQuery.delete('time');}planDay=anchor;linkedDay='';setScheduleBusy(document.querySelector('#schedule-view'),true);void redraw();};
   const sideBySide=layerMode==='side'&&!!w;
   // The published layer for the days in view (Year and Month read day summaries instead).
   const windowed=schedView!=='year'&&!sideBySide&&!source;
@@ -6178,14 +6216,14 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     then:{value:()=>gridSubgroup==='none'?'':gridSubgroup,set:k=>{gridSubgroup=(k||'none') as Dim|'none';void redraw();}},
     ...(schedView==='people'?{}:{order:groupOrder,collapse:groupFolds,
       levels:(keys:string[],order:SortKey[])=>{weekView.groupBy=(keys[0]||'none') as Dim|'none';gridSubgroup=(keys[1]||'none') as Dim|'none';weekView.groupSort=order;void redraw();}})};
-  const group:ToolbarSpec['group']=schedView==='list'?listParts.group:grid?gridGroup:schedView==='people'?{options:PEOPLE_GROUPS,value:()=>peopleView.group==='none'?'':peopleView.group,set:k=>{peopleView.group=(k||'none') as typeof peopleView.group;refreshPeople();},active:()=>peopleView.group!=='rank'}
+  const group:ToolbarSpec['group']=schedView==='list'?listParts.group:grid?gridGroup:schedView==='people'?{options:PEOPLE_GROUPS,value:()=>peopleView.group==='none'?'':peopleView.group,set:k=>{peopleView.group=(k||'none') as typeof peopleView.group;refreshPeople();syncScheduleEmptyAction();},active:()=>peopleView.group!=='rank'}
     :calendarGrid?{options:SESSION_GROUPS.map(k=>opt(k,dimOf(k).label)),value:()=>weekView.groupBy==='none'?'':weekView.groupBy,defaultKey:'service',
       set:k=>{weekView.groupBy=(k||'none') as typeof weekView.groupBy;if(!k||k===gridSubgroup)gridSubgroup='none';void redraw();},active:()=>weekView.groupBy!=='service'||schedView==='week'&&isSessionGroup(gridSubgroup),
       // Then by (one nested level of session dimensions) on the Week's session cards; Month and Day keep one level.
       ...(schedView==='week'?{then:{value:()=>isSessionGroup(gridSubgroup)?gridSubgroup:'',set:(k:string)=>{gridSubgroup=(k||'none') as Dim|'none';void redraw();}},collapse:groupFolds}:{}),
       levels:(keys:string[],order:SortKey[])=>{weekView.groupBy=(keys[0]||'none') as Dim|'none';if(schedView==='week')gridSubgroup=(keys[1]||'none') as Dim|'none';else if(keys[0]===gridSubgroup)gridSubgroup='none';weekView.groupSort=order;void redraw();},
       order:groupOrder}:undefined;
-  const sort:ToolbarSpec['sort']=schedView==='list'?listParts.sort:schedView==='people'&&!grid?{options:PEOPLE_SORTS,value:()=>peopleView.sort.startsWith('name')?['name',peopleView.sort==='name-desc'?'desc':'asc']:['hours',peopleView.sort==='hours-asc'?'asc':'desc'],set:v=>{peopleView.sort=!v?'hours-desc':v[0]==='name'?(v[1]==='desc'?'name-desc':'name'):v[1]==='asc'?'hours-asc':'hours-desc';refreshPeople();},active:()=>peopleView.sort!=='hours-desc'}
+  const sort:ToolbarSpec['sort']=schedView==='list'?listParts.sort:schedView==='people'&&!grid?{options:PEOPLE_SORTS,value:()=>peopleView.sort.startsWith('name')?['name',peopleView.sort==='name-desc'?'desc':'asc']:['hours',peopleView.sort==='hours-asc'?'asc':'desc'],set:v=>{peopleView.sort=!v?'hours-desc':v[0]==='name'?(v[1]==='desc'?'name-desc':'name'):v[1]==='asc'?'hours-asc':'hours-desc';refreshPeople();syncScheduleEmptyAction();},active:()=>peopleView.sort!=='hours-desc'}
     :grid&&rowsNow()==='person'?{options:[opt('hours','Hours, most first'),opt('code','Short code')],defaultLabel:'Name',value:()=>['hours','code'].includes(weekView.sortBy)?[weekView.sortBy,'asc']:null,set:v=>{weekView.sortBy=(v?.[0]||'time') as typeof weekView.sortBy;void redraw();},directions:false}
     :['week','month'].includes(schedView)&&calendarGrid?{options:[opt('type','Duty type'),opt('place','Place')],value:()=>['type','place'].includes(weekView.sortBy)?[weekView.sortBy,'asc']:null,set:v=>{weekView.sortBy=(v?.[0]||'time') as typeof weekView.sortBy;void redraw();},directions:false}:undefined;
   const refilter=()=>{void redraw();};
@@ -6349,7 +6387,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const tbar=collectionToolbar({label:'Schedule',key:'schedule',folds:true,period:[nav],
     // One box, named by what it finds in this view (SR-07): people in People, sessions elsewhere; Year has none (SR-10).
     search:{value:schedView==='year'?'':schedView==='people'?peopleView.find:searchText,label:schedView==='people'?'Search people':'Search sessions',placeholder:schedView==='year'?'Not in Year':schedView==='people'?'Person or code':'Search',wait:schedView==='people'?150:300,
-      onInput:q=>{if(schedView==='people')peopleView.find=q;else searchText=q;},apply:()=>{if(schedView==='people')refreshPeople();else refilter();},
+      onInput:q=>{if(schedView==='people')peopleView.find=q;else searchText=q;},apply:()=>{if(schedView==='people'){refreshPeople();syncScheduleEmptyAction();}else refilter();},
       // Sessions only (People finds a person by name or code): records others can pick by name are for planners, who may read them.
       options:schedView==='people'?undefined:{value:()=>schedSearch,set:o=>{schedSearch=o;},can:{...serverCapability('sessions')!,...(planner?{}:{kinds:[]})},
         // A picked person: show them alone, with their recorded supervision team, or everyone on their duties.

@@ -962,7 +962,7 @@ html:has(>body>dialog:modal:not(.login-resume)){background:var(--bg-dimmed)}
 .quota-head{display:inline-block;margin-right:var(--space-0-5);vertical-align:middle}.quota-head+.icon-button{vertical-align:middle}
 /* An answer and its "?" (Insights): the words wrap beside the button, which never goes onto a line of its own, where the pull
    below would lay it over the words above; a badge goes under them. The line is as high as the button, less the gaps around it. */
-:is(.fx-verdict-words,.fx-answer):has(>[data-help])>strong{max-width:calc(100% - 22px - max(26px,var(--target,0px)) - 2*var(--space-2))}
+:is(.fx-verdict-words,.fx-answer)>strong:has(~[data-help]),:is(.fx-verdict-words,.fx-answer)>[data-help]~strong{max-width:calc(100% - 22px - max(26px,var(--target,0px)) - 2*var(--space-2))}
 :is(.fx-verdict-words,.fx-answer)>.icon-button[data-help]{flex:none;align-self:center;margin-block:calc(-1 * var(--space-1))}
 .fx-verdict-words>.badge{order:1}
 /* A help button inside running text keeps its full target but adds no height to its line. */
@@ -1033,8 +1033,7 @@ button.health-pill:hover{filter:brightness(.97)}
    there each part without them turns grey by itself, so neither moves while the view waits */
 @media(max-width:720px){
   .schedule-view[aria-busy="true"]{filter:none}
-  .schedule-view[aria-busy="true"]>:not(:has(.side-panel,.view-legend)),
-  .schedule-view[aria-busy="true"] :has(.side-panel,.view-legend)>:not(:has(.side-panel,.view-legend)){filter:grayscale(1);transition:filter .15s ease .3s}
+  .schedule-view[aria-busy="true"] .busy-dim{filter:grayscale(1);transition:filter .15s ease .3s}
 }
 .schedule-view[data-reading] .iss-mark{filter:grayscale(1)}  /* D59: the last check's marks, kept (grey) until the whole rota is in */
 /* Every collection the same: rows of the last answer while a filter, view or search is read (table_view.ts) */
@@ -1402,7 +1401,7 @@ button.cov-cell:is(.short,.advisory):hover{border-color:var(--warn-text)}
    Sort become icons (named for screen readers and in their tooltips), then the saved view's name;
    if it still does not fit it wraps to a second row while keeping DOM/Tab order. Nothing is clipped. */
 /* SX-14 / S-19: an empty Schedule view offers its one next step (New rota or Add session) in its empty state, so the header's copy goes on every view (Week, Month, Day, Coverage, Grid). */
-body:has(#schedule-view .empty-state .button.primary) .planner-bar .add-session{display:none}
+.planner-bar.has-empty-primary .add-session{display:none}
 @container (min-width:681px){
   .dt-toolbar.planner-toolbar>[data-toolbar-slot="search"]{margin-left:auto}
 }
@@ -1438,7 +1437,7 @@ body:has(#schedule-view .empty-state .button.primary) .planner-bar .add-session{
 .wk-content{flex:1;min-width:0;align-self:stretch}
 .wk-scroller{flex:1;min-width:0;overflow-x:auto;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);isolation:isolate}  /* its sticky day header and corner stack inside the grid, never over the sticky toolbar a phone page scrolls under */
 .wk-grid{--days:7;--wk-head:var(--sched-head,208px);--wk-col:var(--sched-date,112px);display:grid;grid-template-columns:var(--wk-head) repeat(var(--days),minmax(var(--wk-col),1fr));min-width:calc(var(--wk-head) + var(--days) * var(--wk-col))}
-.wk-layout:has(>.wk-panel) .wk-grid:not(.mo):not(.long),.shell:has(>.dock-panel) .wk-grid:not(.mo):not(.long){--wk-head:var(--sched-head,168px);--wk-col:var(--sched-date,108px)}
+.wk-layout.has-wk-panel .wk-grid:not(.mo):not(.long),.shell.has-dock-panel .wk-grid:not(.mo):not(.long){--wk-head:var(--sched-head,168px);--wk-col:var(--sched-date,108px)}
 .wk-row{display:contents}
 .wk-row>*{border-bottom:1px solid var(--line-soft);min-width:0}
 .wk-row>*+*{border-left:1px solid var(--line-soft)}
@@ -2283,28 +2282,26 @@ fieldset.multi-field.set-chips{border:0;padding:0;margin:0}.set-chips .check-gri
    Keep the page selector weak enough for shared selection-bar spacing to override its bottom padding. */
 @media screen{
   .page.page-contained:has(.page-sk){overflow:hidden;scrollbar-gutter:auto;padding-bottom:var(--space-4)}
-  .page.page-contained:where(:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice))):has(.rt,>div>div>[data-table=rule-line-db]>.dt-body>.table-scroll)){display:flex;flex-direction:column;overflow:hidden;scrollbar-gutter:auto;max-width:none;padding-bottom:var(--space-4)}
+  .page.page-contained:where(:not(.has-contained-extra):is(.has-rt,.has-lines-scroll)){display:flex;flex-direction:column;overflow:hidden;scrollbar-gutter:auto;max-width:none;padding-bottom:var(--space-4)}
   /* A background redraw keeps the list on screen one wrapper deeper (app.ts renderPage): it keeps the same height, so
      its restored native position is not clamped to the top. */
-  .page-contained :is(div:has(>.rt),div:has(>div>.rt),.rt,.rt-body),.page-contained>div:has(>div>div>.rt),
-  .page-contained>div:has(>div>[data-table=rule-line-db]>.dt-body>.table-scroll):not(:has(>div>:is(.rc-waiting,.rl-sec,.notice))),
-  .page-contained>div>div:has(>[data-table=rule-line-db]>.dt-body>.table-scroll):not(:has(>:is(.rc-waiting,.rl-sec,.notice))){display:flex;flex-direction:column;flex:1;min-height:0}
+  .page-contained :is(.wraps-rt,.wraps-lines,.rt,.rt-body){display:flex;flex-direction:column;flex:1;min-height:0}
   .page-contained .rt>.dt-toolbar{flex:none}
   /* Rules restores native coordinates after redraw; browser anchoring must not adjust them again. */
   .page-contained .rt-body>.rt-scroll{min-height:0;max-height:none;overflow-anchor:none;padding-bottom:var(--toast-clearance,var(--space-0));scroll-padding-bottom:var(--toast-clearance,var(--space-0))}
   /* Shrink a long line table around its summary, checks and actions; short lists keep their natural height.
      Pages with waiting proposals, notices or draft sections keep page scrolling for their full content. Cards, grids and embedded tables keep their host layout. */
-  .page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div>div>[data-table=rule-line-db]:has(>.dt-body>.table-scroll),
-  .page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div>div>[data-table=rule-line-db]>.dt-body:has(>.table-scroll){display:flex;flex-direction:column;flex:0 1 auto;min-height:0}
-  #main.page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div>div>[data-table=rule-line-db]>.dt-body>.table-scroll{min-height:0;max-height:none;padding-bottom:var(--toast-clearance,var(--space-0));scroll-padding-bottom:var(--toast-clearance,var(--space-0))}
+  .page-contained.has-lines-scroll:not(.has-contained-extra)>div>div>[data-table=rule-line-db].has-table-scroll,
+  .page-contained.has-lines-scroll:not(.has-contained-extra)>div>div>[data-table=rule-line-db]>.dt-body.has-table-scroll{display:flex;flex-direction:column;flex:0 1 auto;min-height:0}
+  #main.page-contained.has-lines-scroll:not(.has-contained-extra)>div>div>[data-table=rule-line-db]>.dt-body>.table-scroll{min-height:0;max-height:none;padding-bottom:var(--toast-clearance,var(--space-0));scroll-padding-bottom:var(--toast-clearance,var(--space-0))}
   /* On a phone and in a low window what stands above and below the table left it no height at all (#5118): there the page
      scrolls, and only a long list still scrolls in itself. */
   @media (max-width:720px),(max-height:700px){
-    .page.page-contained:where(:has(>div>div>[data-table=rule-line-db]>.dt-body>.table-scroll)){overflow-y:auto}
-    #main.page-contained>div:has(>div>[data-table=rule-line-db]>.dt-body>.table-scroll),#main.page-contained>div>div:has(>[data-table=rule-line-db]>.dt-body>.table-scroll){flex:1 0 auto}
-    #main.page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div>div>[data-table=rule-line-db]:has(>.dt-body>.table-scroll){max-height:max(320px,55dvh)}
+    .page.page-contained:where(.has-lines-scroll){overflow-y:auto}
+    #main.page-contained>div.wraps-lines-any,#main.page-contained>div>div.wraps-lines-any{flex:1 0 auto}
+    #main.page-contained.has-lines-scroll:not(.has-contained-extra)>div>div>[data-table=rule-line-db].has-table-scroll{max-height:max(320px,55dvh)}
   }
-  .page.page-contained:where(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice))):where(:has(.rt,[data-table=rule-line-db])){padding-bottom:calc(var(--space-10) + var(--toast-clearance,var(--space-0)))}
+  .page.page-contained:where(.has-contained-extra):where(.has-rt,.has-lines){padding-bottom:calc(var(--space-10) + var(--toast-clearance,var(--space-0)))}
 }
 /* A dialog's own scroll never chains to the page behind it; a sheet too short to scroll does not move it either. */
 .dialog{overscroll-behavior:contain}
@@ -2778,7 +2775,7 @@ th .bulk-check,td>.bulk-check,.dt-check-hit>.bulk-check{margin:0}
   .topbar .planner-bar.tightest>.auto-button{padding:0 calc(var(--space-2-5) - var(--space-px))}
   /* No draft open (staff, auditors, the published rota): nothing for row 2, so the tools stay on row 1 by the title. */
   .topbar.has-planner:not(:has(.rota-switcher,.rota-status))::after{display:none}
-  .topbar .planner-bar:not(:has(.rota-switcher))>.icon-button{order:2}
+  .topbar .planner-bar:not(.has-rota-switcher)>.icon-button{order:2}
 }
 @container work (max-width:480px){
   /* Phone top bar with Add session in .actions: tighten outer padding and gaps so row 2 stays one compact row at 390px. */
@@ -2984,7 +2981,6 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .dt-wrap .rule-scope{min-inline-size:240px}
 .which-rule td.dt-wrap:nth-child(n+5){min-inline-size:240px}
 .which-rule .notice{margin-top:var(--space-2)}
-.plain-table tr:has(.dt-wrap .rule-scope)>td{vertical-align:top}
 .dt-column-cell.dt-wrap :is(.truncate,.badge,.rp){white-space:normal;overflow-wrap:break-word;height:auto}
 .dt-column-cell:not(.dt-wrap) :is(.truncate,.badge,.rp){white-space:nowrap}
 .dt-table td{padding:var(--space-2) var(--space-3);border-bottom:1px solid var(--line-soft);font-size:var(--text-sm)}
@@ -3467,24 +3463,24 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .section-head{container:head/inline-size}
 /* A lone button never shrinks: there is room for its words. */
 @container head (max-width:760px){
-  .section-head .actions:has(>.button~.button) .button:not(.primary):has(>.icon)>.label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-  .section-head .actions:has(>.button~.button) .button:not(.primary):has(>.icon){padding:0 var(--space-2-5)}
+  .section-head .actions.has-2-buttons .button:not(.primary)>.icon~.label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+  .section-head .actions.has-2-buttons .button:not(.primary):has(>.icon){padding:0 var(--space-2-5)}
 }
 /* The main action keeps its words while it is one of two or fewer buttons (the row wraps under the title on a phone). */
 @container head (max-width:460px){
-  .section-head .actions:has(>.button~.button~.button) .button:has(>.icon)>.label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-  .section-head .actions:has(>.button~.button~.button) .button:has(>.icon){padding:0 var(--space-2-5)}
+  .section-head .actions.has-3-buttons .button>.icon~.label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+  .section-head .actions.has-3-buttons .button:has(>.icon){padding:0 var(--space-2-5)}
 }
 /* Planner bar (dom.ts fitRow): only when it would not fit, first the pill words go (counts stay), then secondary
    actions shrink to icons, then the main action. */
 .planner-bar.tight .health-pill>.label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}.planner-bar.tight .pill-extra{display:none}
 .planner-bar.tight .health-pill{padding:0 calc(var(--space-2-5) - var(--space-px))}
-.planner-bar.tighter>.actions .button:not(.primary,.keep-label):has(>.icon)>.label,.planner-bar.tighter .resolve-button>.label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.planner-bar.tighter>.actions .button:not(.primary,.keep-label)>.icon~.label,.planner-bar.tighter .resolve-button>.label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .planner-bar.tighter>.actions .button:not(.primary,.keep-label):has(>.icon){padding:0 calc(var(--space-2-5) - var(--space-px))}
-.planner-bar.tightest>.actions .button:not(.keep-label):has(>.icon)>.label,.planner-bar.tightest>.auto-button>.label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.planner-bar.tightest>.actions .button:not(.keep-label)>.icon~.label,.planner-bar.tightest>.auto-button>.label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .planner-bar.tightest>.actions .button:not(.keep-label):has(>.icon),.planner-bar.tightest>.auto-button{padding:0 calc(var(--space-2-5) - var(--space-px))}
 /* SW3-B-10: the reviewer's decision keeps its words on a phone (it was a bare ✓ beside a labelled Return). */
-.page-actions.tight .button:not(.primary):has(>.icon)>.label,.page-actions.tighter .button:has(>.icon)>.label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.page-actions.tight .button:not(.primary)>.icon~.label,.page-actions.tighter .button>.icon~.label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .page-actions.tight .button:not(.primary):has(>.icon),.page-actions.tighter .button:has(>.icon){padding:0 calc(var(--space-2-5) - var(--space-px))}
 .page-actions:is(.tight,.tighter){overflow:visible}
 .page-actions.tighter{flex-shrink:0}  /* icons only: the title gives way (it ends in an ellipsis), the buttons never spill */
@@ -4100,14 +4096,14 @@ th>.rk-mark,.ag-head>.rk-mark,.pg-day>.rk-mark{margin-left:var(--space-1-5)}
 .rk-spot{position:fixed;top:auto;bottom:48px;left:50%;translate:-50%;z-index:var(--z-bottom-bar);width:max-content;max-width:min(860px,calc(100vw - 32px));margin:0;box-shadow:var(--sh-lg)}
 /* One bottom stack (live 235391b: the selection bar covered the locked highlight): while a selection bar shows, the
    highlight bar rises above it, never under it. */
-html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-height,0px) + 10px + var(--selection-bar-h) + var(--bottom-bar-gap))}
+html.has-selection-bar .rk-spot{bottom:calc(var(--status-footer-height,0px) + 10px + var(--selection-bar-h) + var(--bottom-bar-gap))}
 .rk-count{color:var(--muted)}
 .rk-act{padding:0}
 .rk-act>.rk-off,.rk-act>.rk-inline,.rk-act>button.button,.rk-act>small{margin:var(--space-2) var(--space-2-5)}
 .rk-act>form.rk-inline{padding-top:0}
 @media(max-width:720px){.rk-spot{bottom:12px}}
 /* Beside a pinned rules panel, the bar centres on what is left of the screen instead of running under the panel. */
-@media(min-width:721px){.planner-body:has(>.rk-panel) .rk-spot{left:calc(50% - 196px);max-width:min(860px,calc(100vw - 424px))}}
+@media(min-width:721px){.planner-body.has-rk-panel .rk-spot{left:calc(50% - 196px);max-width:min(860px,calc(100vw - 424px))}}
 .rk-num.loose{color:var(--muted)}
 /* Rules in this rota: safety lock, rota changes, lines */
 .rk-safety{display:inline-flex;align-items:center;gap:calc(var(--space-1) - var(--space-px));padding:0 var(--space-1-5);border-radius:var(--pill-r);font-size:var(--text-2xs);font-weight:500;white-space:nowrap;background:var(--sub);color:var(--ink-2)}
@@ -4519,9 +4515,9 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .workspace-shell>.page:has(.selection-bar:not([hidden])){padding-bottom:calc(var(--bottom-actions-height,var(--space-0)) + var(--space-4))}
 /* A table with rows selected keeps its last row and pager clear of the floating selection bar (P-06). */
 .dt:has(>.selection-bar:not([hidden])){padding-bottom:var(--space-16)}
-.page-planner:has(.selection-bar:not([hidden])) .planner-main{padding-bottom:calc(var(--bottom-actions-height,var(--space-0)) + var(--space-2));scroll-padding-bottom:calc(var(--bottom-actions-height,0px) + 8px)}
+.page-planner.has-selection-bar .planner-main{padding-bottom:calc(var(--bottom-actions-height,var(--space-0)) + var(--space-2));scroll-padding-bottom:calc(var(--bottom-actions-height,0px) + 8px)}
 /* The sticky key sits on the scroll box's bottom edge, not above its padding: no strip of rows shows beneath it. */
-.page-planner:has(.selection-bar:not([hidden])) .view-legend{bottom:calc(-8px - var(--bottom-actions-height,0px))}
+.page-planner.has-selection-bar .view-legend{bottom:calc(-8px - var(--bottom-actions-height,0px))}
 /* Desktop planner fills the space between the top bar and the footer; its panes scroll inside. */
 @media(min-width:1101px){.page.page-planner{height:calc(100dvh - var(--top-h) - var(--status-footer-height,37px))}}
 /* Phones: one compact row. Screen status keeps icons and numbers; general status keeps its icons. */
@@ -4783,7 +4779,7 @@ button.hw-item{cursor:pointer}button.hw-item:hover{border-color:var(--accent-hov
 /* Eight short tabs fit one row at the 1024 panel width (557px): a little less padding than the shared tab row. */
 .person-panel .page-tabs [role=tab]{padding-inline:calc(var(--space-2) - var(--space-px))}
 /* Nine tabs (a developer also has Access) stay on one row beside a 1024px page. */
-.person-panel .page-tabs:has([role=tab]:nth-of-type(9)) [role=tab]{padding-inline:calc(var(--space-1) + var(--space-px))}
+.person-panel .page-tabs.is-crowded [role=tab]{padding-inline:calc(var(--space-1) + var(--space-px))}
 .person-panel .rule-facts a{color:var(--accent-text)}
 .person-panel .which-rule .form-grid{grid-template-columns:minmax(0,1fr)}
 .ph{display:flex;flex-direction:column;gap:var(--space-4);min-width:0;container:ph/inline-size}
@@ -4911,12 +4907,12 @@ button.hw-item{cursor:pointer}button.hw-item:hover{border-color:var(--accent-hov
 /* Keep the Wish calendar group on the toolbar's main row at desktop widths instead of stranding it alone on a second row. */
 @container work (min-width:901px){.dt-toolbar>.request-wishes{flex-wrap:nowrap}.dt-toolbar>.request-wishes>.request-wish-summary:not([hidden]){flex:0 1 auto;flex-wrap:nowrap}.dt-toolbar>.request-wishes .request-wish-words{flex:0 1 auto}}
 @container work (max-width:1120px){
-  .dt-toolbar:has(>.request-wishes) .dt-tool:not(.dt-saved) .dt-tool-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-  .dt-toolbar:has(>.request-wishes) .dt-tool:not(.dt-saved){padding:0 var(--space-2)}
+  .dt-toolbar.has-request-wishes .dt-tool:not(.dt-saved) .dt-tool-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+  .dt-toolbar.has-request-wishes .dt-tool:not(.dt-saved){padding:0 var(--space-2)}
 }
 @container work (max-width:1320px){
-  .dt-toolbar:has(>.request-wishes>.request-wish-summary:not([hidden])) .dt-tool:not(.dt-saved) .dt-tool-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-  .dt-toolbar:has(>.request-wishes>.request-wish-summary:not([hidden])) .dt-tool:not(.dt-saved){padding:0 var(--space-2)}
+  .dt-toolbar.has-wish-summary .dt-tool:not(.dt-saved) .dt-tool-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+  .dt-toolbar.has-wish-summary .dt-tool:not(.dt-saved){padding:0 var(--space-2)}
   .dt-toolbar>.request-wishes meter{width:96px}
 }
 /* On phones, Wish points and Wish calendar stay in their actions slot after View settings (matching DOM/Tab order, no CSS
@@ -5153,7 +5149,7 @@ label.sd-layer:hover{background:var(--accent-soft);outline:2px solid var(--accen
 /* Scrolled into view (focus, find, a link to a session) stops above the pinned key, never under it. */
 .page-planner .planner-main{scroll-padding-bottom:calc(var(--sticky-key-height,0px) + 8px)}
 /* Up to 1100 views without an inner scroller scroll with the page: their key rests on the status footer, never under it. */
-@media(max-width:1100px){.page-planner:not(:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl))) .view-legend,.page-planner:not(:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl))):has(.selection-bar:not([hidden])) .view-legend{bottom:var(--status-footer-height,0px)}}
+@media(max-width:1100px){.page-planner:not(:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl))) .view-legend,.page-planner.has-selection-bar:not(:has(.wk-scroller,.wk-content .table-scroll,:is(.wk,.wk-content)>:is(.tl,.ppl))) .view-legend{bottom:var(--status-footer-height,0px)}}
 /* Only the Schedule's key is pinned: a docked panel's key ends its tab and scrolls with it (pinned in the panel's padded
    scroller it left a gap that showed the rules list under it; test_browser_sticky [session]). */
 .page-planner .side-panel .view-legend{position:static}
@@ -5410,15 +5406,15 @@ button.rc-overlap:focus-visible{outline:2px solid var(--accent);outline-offset:2
   .rk-spot{bottom:calc(var(--status-footer-height,0px) + 8px)}
   /* A short view's sticky key can sit higher than the footer, behind the sheet. Dock it below the sheet and
      keep its space in the view so opening or closing the sheet does not shorten the page. */
-  .planner-body:has(.side-panel:not([hidden],.slot-covered)) #schedule-view{padding-bottom:var(--sticky-key-height,var(--space-0))}
-  .planner-body:has(.side-panel:not([hidden],.slot-covered)) #schedule-view .view-legend:not(.side-panel *){
+  .planner-body.has-side-panel #schedule-view{padding-bottom:var(--sticky-key-height,var(--space-0))}
+  .planner-body.has-side-panel #schedule-view .view-legend:not(.side-panel *){
     position:fixed;inset-inline:var(--px);bottom:var(--status-footer-height,0px)
   }
-  .planner-body:has(.side-panel:not([hidden],.slot-covered)) .rk-spot{display:none}
+  .planner-body.has-side-panel .rk-spot{display:none}
   /* ...and the page's day heads stop sticking: the sheet holds the lower part of the screen, so a head pinned above it
      would sit under the sheet's title; they scroll with their days instead. */
-  .planner-body:has(.side-panel:not([hidden],.slot-covered)) .ag-head:not(.side-panel *){position:static}
-  .planner-body:has(.side-panel:not([hidden],.slot-covered)) .pg-head>[role=columnheader]{top:auto}  /* People and Timeline too; the names still stick sideways */
+  .planner-body.has-side-panel .ag-head:not(.side-panel *){position:static}
+  .planner-body.has-side-panel .pg-head>[role=columnheader]{top:auto}  /* People and Timeline too; the names still stick sideways */
   .side-panel .step-rail{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(min-content,1fr)}
   .side-panel .step-link{width:100%;height:auto;min-height:44px;max-width:none;line-height:1.2;text-align:left}
   .side-panel .step-link>.truncate{white-space:normal;overflow-wrap:normal}
@@ -5474,7 +5470,7 @@ button.det-chip.plain:hover{border-color:transparent;text-decoration:underline}
 @media print{.dock-panel,.panel-resize-btn{display:none!important}}
 @media(max-width:900px){
   .shell>.dock-panel{position:fixed;inset:0;width:auto;height:auto;border-left:0;z-index:850}
-  .shell:has(>.dock-panel)>.workspace-shell{visibility:hidden}
+  .shell.has-dock-panel>.workspace-shell{visibility:hidden}
 }
 /* Tablets keep the navigation rail (or the pinned navigation) on screen: the panel starts beside it, not under it. */
 @media(min-width:721px) and (max-width:900px){.shell>.dock-panel{left:var(--rail-w)}.shell[data-nav=pinned]>.dock-panel{left:var(--nav-w)}}
@@ -6972,9 +6968,9 @@ button.tl-ag-item{cursor:pointer}
 @media (max-width:720px){
   /* Platform-required: overrides inline left/top/max-width/max-height set by placeNear() when docking as a phone sheet. */
   /* When narrowing hides the desktop Account button, dock its open menu on the same sheet and hide the detached arrow. */
-  body:has(.sidebar-bottom .account-button[aria-expanded=true])>.popover[aria-label=Account],
+  .popover.from-sidebar[aria-label=Account],
   .popover:is(.dt-pop,.rc-combination-pop){left:0!important;right:0;top:auto!important;bottom:var(--status-footer-height,0px);width:auto;min-width:0;max-width:none!important;max-height:calc(85dvh - var(--status-footer-height,0px))!important;border-radius:var(--r-lg) var(--r-lg) 0 0}
-  body:has(.sidebar-bottom .account-button[aria-expanded=true])>.popover[aria-label=Account]+.pop-arrow{display:none}
+  .popover.from-sidebar[aria-label=Account]+.pop-arrow{display:none}
   .dt-filter-builder{min-width:0}
 }
 /* Rows a bulk change just changed: a "Changed" badge (text) and a quiet tint. */
@@ -7051,8 +7047,8 @@ tr.dt-changed>td,article.dt-changed{background:var(--ok-soft)}
 .cellbar .button[aria-pressed=true]{background:var(--accent-soft);color:var(--accent-text);border-color:var(--accent)}
 .sheet-grid th.rel,.sheet-grid td.rel{color:var(--muted);background:var(--subtle)}
 .sheet-grid td.cell{position:relative;cursor:cell;user-select:none;white-space:nowrap;outline:none}
-.sheet-grid tbody tr:has(+.sheet-group-cont)>td:first-child{border-bottom-color:transparent}
-.sheet-grid tbody tr:has(+.sheet-group-start)>td{border-bottom-color:var(--line-2)}
+.sheet-grid tbody tr.sheet-before-cont>td:first-child{border-bottom-color:transparent}
+.sheet-grid tbody tr.sheet-before-start>td{border-bottom-color:var(--line-2)}
 .sheet-grid td.cell.sel-range{background:var(--accent-soft)}
 .sheet-grid td.cell.sel{box-shadow:inset 0 0 0 2px var(--accent)}
 .sheet-grid td.cell:focus-visible{box-shadow:inset 0 0 0 2px var(--accent),0 0 0 2px var(--accent-ring)}

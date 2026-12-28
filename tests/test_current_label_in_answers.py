@@ -123,6 +123,7 @@ READ_ELSEWHERE = {
     'operation': 'test_a_job_in_the_reply_to_a_command', 'receipt_result': 'test_a_job_in_the_reply_to_a_command',
     'pending': 'test_changes_that_are_no_longer_open',
     'download': 'test_former_staff_label.test_published_answers_and_downloads_show_the_current_label',
+    '_stored_findings': 'test_publication_validation_narrow_reads.test_timeline_stored_findings_relabels_removed_staff',
 }
 # Rotas that are still being planned have a rule of their own (former_staff.published_check).
 NOT_PUBLISHED = {('/api/workspaces/{workspace_id}', state) for state in ('draft', 'submitted')} | {

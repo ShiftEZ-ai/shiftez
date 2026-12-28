@@ -728,6 +728,7 @@ def test_quiet_live_redraw_never_clobbers_live_planner_bar_or_body_skeleton(clie
 let quietRenderSerial = 0, deferredPlannerBar = null;
 const calls = [], replaced = [];
 const skeleton = (shape, label) => ({shape, label});
+const syncScheduleEmptyAction = () => {};
 const viewEl = {dataset: {viewKey: 'w1||list|edit'}};
 const staleBody = {
   querySelector: s => s === '#schedule-view' ? viewEl : null,

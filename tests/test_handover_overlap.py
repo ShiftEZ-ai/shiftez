@@ -571,7 +571,7 @@ def test_previous_handover_checks_and_proposals_are_stale():
     cp = {'generation_engine': 'cp_sat', 'compiler_version': current['compiler']}
     assert application_recheckable(cp, {'algorithm_version': current['compiler']})
     for compiler in ('cp-sat-56', 'cp-sat-57', 'cp-sat-58', 'cp-sat-59', 'cp-sat-60', 'cp-sat-61', 'cp-sat-62', 'cp-sat-63', 'cp-sat-64',
-                     'cp-sat-69', 'cp-sat-73', 'cp-sat-74', 'cp-sat-90', 'cp-sat-91', 'cp-sat-92', 'cp-sat-93', 'cp-sat-94', 'cp-sat-95', 'cp-sat-96', 'cp-sat-97', 'cp-sat-98', 'cp-sat-99', 'cp-sat-100', 'cp-sat-101'):
+                     'cp-sat-69', 'cp-sat-73', 'cp-sat-74', 'cp-sat-90', 'cp-sat-91', 'cp-sat-92', 'cp-sat-93', 'cp-sat-94', 'cp-sat-95', 'cp-sat-96', 'cp-sat-97', 'cp-sat-98', 'cp-sat-99', 'cp-sat-100', 'cp-sat-101', 'cp-sat-102'):
         assert not application_recheckable({'generation_engine': 'cp_sat', 'compiler_version': compiler},
                                            {'algorithm_version': compiler})
         assert not application_recheckable({**cp, 'compiler_version': compiler}, {'algorithm_version': current['compiler']})

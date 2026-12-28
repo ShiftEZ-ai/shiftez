@@ -381,3 +381,59 @@ def test_capacity_limit_binds_a_duty_type_without_trainee_cap_in_draft_check_and
     else:
         assert result['solver_status'] in {'FEASIBLE', 'OPTIMAL'}, result
     assert data == original
+
+
+def _hand_placed_supervision_snapshot(h, *, fixed=False, protected=False):
+    trainee, supervisor = h.seed['people'][:2]
+    h.command('coordinator', 'membership.create', {
+        'person_id': trainee, 'category_id': h.seed['trainee_category'], 'starts_on': '2020-01-01'})
+    typ = h.configure('assignment_types', {
+        'name': 'Hand placed supervision #5576', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 2, 'maximum': 2}], 'supervision': {
+            'trainee_category_ids': [h.seed['trainee_category']],
+            'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': 1,
+            'require_pairing': True}}})['record']['id']
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
+    result = h.shift(h.workspace(), typ=typ, people=[
+        {'person_id': trainee, 'start': start, 'end': end, 'participation': 'staff',
+         'fixed': fixed},
+        {'person_id': supervisor, 'start': start, 'end': end, 'participation': 'staff'}])
+    snapshot = h.snapshot(result['workspace'])
+    snapshot['generation_options'] = {'search_minutes': 1, 'mode': 'rebalance'}
+    if protected:
+        next(p for p in snapshot['shifts'][0]['participants'] if p['person_id'] == trainee)['_witness_fixed'] = True
+    return snapshot
+
+
+def test_hand_placed_derived_trainee_uses_counted_pairing(monkeypatch, h):
+    from packages.domain import cp_sat
+    calls = []
+    original = cp_sat.role_on_duty
+    monkeypatch.setattr(cp_sat, 'role_on_duty', lambda *args: (calls.append(True) or original(*args)))
+    result = cp_sat.generate(_hand_placed_supervision_snapshot(h), 5, feasibility_only=True, _on_model=lambda model: None)
+    assert result['status'] == 'model_ready'
+    assert calls
+
+
+@pytest.mark.parametrize('flag', ['fixed', 'protected'])
+def test_hand_placed_fixed_or_protected_derived_trainee_keeps_exact_pairing(h, flag):
+    from packages.domain.cp_sat import generate
+
+    models = []
+    result = generate(_hand_placed_supervision_snapshot(h, **{flag: True}), 5,
+                      feasibility_only=True, _on_model=models.append)
+    assert result['status'] == 'model_ready'
+    assert any(variable.name.startswith('pair:') for variable in models[0].proto.variables)
+
+
+
+def test_hand_placed_trainee_with_keep_existing_is_protected(h):
+    from packages.domain.generation_scope import protects_existing
+    from packages.domain.validation import role_on_duty
+    snapshot = _hand_placed_supervision_snapshot(h)
+    trainee = h.seed['people'][0]
+    snapshot['generation_scope'] = {'conditions': {'match': 'all', 'conditions': [{'field': 'person_ids', 'op': 'any', 'values': [trainee]}]}, 'protection': 'keep_existing'}
+    shift = snapshot['shifts'][0]
+    participant = next(p for p in shift['participants'] if p['person_id'] == trainee)
+    assert role_on_duty(snapshot, shift, participant) == 'trainee'
+    assert protects_existing(snapshot, shift, participant)

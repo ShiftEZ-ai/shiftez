@@ -23,7 +23,7 @@ from ortools.sat.python import cp_model
 from .candidate_evidence import candidate_evidence, direct_coverage_shortages, focused_candidate_people
 from . import leadership
 from .handover import handover_issue, handovers
-from .validation import (answers_for_rest, effective_type_definition, forbidden_transition_pairs, is_open_extra_cover, pair_scope,
+from .validation import (answers_for_rest, effective_type_definition, forbidden_transition_pairs, is_open_extra_cover, pair_scope, role_on_duty,
                          staffing_peers, staffing_policy_key)
 from .participation import presence_intervals
 from .generation import (COVERAGE_CODES, allocation_index, allocation_overtime_allowed, duty_labels, assignment_fixed,
@@ -1710,10 +1710,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                                      for pid in by_shift[sid] for a, b in intervals)
                              for p in data['policies'])
         if sensitive or spread_present or attachments_on(shift) or any((assignment_fixed(shift, p) or protects_existing(data, shift, p)) and (
-                p['participation'] == 'trainee' or p.get('supervisor_person_id')) for p in shift['participants']):
+                role_on_duty(data, shift, p) == 'trainee' or p.get('supervisor_person_id')) for p in shift['participants']):
             return None
         limits_here = [policy for policy in supervision_limits if reaches(policy, shift, start, end)]
-        trainees = sorted(pid for pid in by_shift[sid] if participants[sid, pid]['participation'] == 'trainee')
+        trainees = sorted(pid for pid in by_shift[sid] if role_on_duty(data, shift, participants[sid, pid]) == 'trainee')
         supervisors = sorted(pid for pid in by_shift[sid]
                              if is_supervisor(sid, pid, start, end))
         caps, named, named_sources = None, None, set()

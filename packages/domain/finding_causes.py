@@ -388,6 +388,7 @@ class FindingCauses:
         self.series, self.selectors = {}, {}
         self.patterns = {}
         self.capacities = {}
+        self.definitions = {}
         self.present = {}
         self.coverage_pools = {}
         self.coverage_roles = {}
@@ -444,7 +445,11 @@ class FindingCauses:
         key = pid, shift['id']
         if key not in self.candidates:
             from .candidate_evidence import candidate_evidence, placement_exclusions
-            evidence = candidate_evidence(self.data, pid, shift)
+            from .validation import _effective_type_definition_view
+            sid = shift['id']
+            if sid not in self.definitions:
+                self.definitions[sid] = _effective_type_definition_view(self.data, shift)
+            evidence = candidate_evidence(self.data, pid, shift, definition=self.definitions[sid])
             reasons = placement_exclusions(evidence, retained=(shift['id'], pid) in self.duty_capacity.kept)
             self.candidates[key] = frozenset(r['code'] for r in reasons)
         return self.candidates[key]

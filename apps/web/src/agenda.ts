@@ -23,7 +23,7 @@ export function formatRestHours(hours:number):string{
 export function computeDutyTurnarounds<T extends DutySpan>(
   duties:readonly T[],
   zone:string,
-  tightThresholdHours=TIGHT_TURNAROUND_DEFAULT_HOURS,
+  tightThresholdHours:number=TIGHT_TURNAROUND_DEFAULT_HOURS,
   keyOf:(duty:T,index:number)=>string=defaultKey,
 ):Map<string,DutyTurnaround>{
   const rows=duties.map((duty,index)=>({

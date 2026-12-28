@@ -24,6 +24,7 @@ from scripts import manage
 from .test_accounts import PASSWORD, anonymous, sign_in, token_of
 from .test_agent_oauth import enable, swap_token, tokens_for
 from .test_agent_transport import call
+from .test_billing_plans import PLAN, SELLER
 from .test_monitor_events import EVENT, EVENTS, configure
 from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped role harness)
 
@@ -197,6 +198,36 @@ def test_reactivating_gives_back_the_days_a_running_trial_was_paused(harbour, ow
         row = db.scalar(select(m.OrganisationSubscription).where(m.OrganisationSubscription.organisation_id == organisation))
         assert (row.trial_ends_on, row.revision) == ((ends + timedelta(days=5), 2) if extended else (ends, 1))
         assert row.activated_on == (paused_on if activated else None)
+
+
+@pytest.mark.parametrize("default, chosen, billed", [
+    (False, None, False), (True, None, True), (True, False, False), (False, True, True)])
+def test_paused_days_are_billed_as_chosen_for_the_pause_or_else_as_the_settings_say(harbour, owner_engine, default, chosen, billed):
+    h, organisation, _ = harbour
+    with transaction(owner_engine, write=True) as db:
+        db.add(m.InvoiceSettings(**SELLER, bill_paused=default))
+    detail = h.get("operator", f"{PATH}/{organisation}")
+    assert detail["pause_billed"] is default, "what the form for the next pause starts with"
+    post(h, f"/{organisation}/pause", {"reason": REASON, **({} if chosen is None else {"billed": chosen})})
+    assert h.get("operator", f"{PATH}/{organisation}")["pause_billed"] is billed
+    with transaction(owner_engine, write=True) as db:
+        row = db.get(m.Organisation, organisation)
+        row.paused_at -= timedelta(days=5)
+        starts = aware(row.paused_at).astimezone(ZoneInfo(row.timezone)).date() - timedelta(days=1)
+        plan = m.BillingPlan(name="Synthetic plan", currency="SAR", interval="month", price_minor=50000,
+                             limits={"people": None, "departments": None}, available=True)
+        db.add(plan)
+        db.flush()
+        db.add(m.OrganisationSubscription(organisation_id=organisation, plan_id=plan.id, started_on=starts, activated_on=starts,
+                                          terms={**PLAN, "person_price_minor": 0}, agreement=1))
+    post(h, f"/{organisation}/reactivate")
+    with transaction(owner_engine) as db:
+        issued = db.scalars(select(m.BillingInvoice).where(m.BillingInvoice.organisation_id == organisation)).all()
+        # A billed pause leaves the invoice to the worker, as for any organisation.
+        assert [[line["description"] for line in row.lines] for row in issued] == ([] if billed else [["Synthetic plan", "4 paused days"]])
+        assert db.get(m.Organisation, organisation).pause_billed is None
+        assert not any("billed" in json.dumps(event.detail) for event in db.scalars(select(m.AuditEvent))), "support reads these"
+    assert h.get("operator", f"{PATH}/{organisation}")["pause_billed"] is default
 
 
 def test_signing_out_during_a_pause_ends_the_session_for_good(harbour):

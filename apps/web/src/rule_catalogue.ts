@@ -4,7 +4,7 @@
  *  with a line editor docked beside it. Every change goes into one local draft per rule, proposed together. */
 import {alive,returnFocus} from './dom.js';
 import {ruleReview,openChange,runBulk} from './openers.js';
-import {probeValidity,bidi,departmentTimeZone,notifyWaiting,statusTone,disabledWhy,distinct,el,helpButton,icon,iconButton,menuItem,formatTime,area,badge,grants,ruleFacts,departmentToday,button,formButton,compact,check,confirmAction,multiPick,relabel,note,empty,field,footerStatus,legend,dateUnits,formatDate,formDialog,labelOf,notify,plural,popover,closePopover,sectionHead,select,showDialog,spanLabel,statusBadge,weekOrder,weekdayNames,armed,WEEKDAYS,type Child,type Choice,CAPABILITY,typeColour} from './dom.js';
+import {probeValidity,bidi,departmentTimeZone,notifyWaiting,statusTone,disabledWhy,distinct,el,helpButton,icon,iconButton,menuItem,formatTime,area,badge,grants,ruleFacts,departmentToday,button,formButton,compact,check,confirmAction,multiPick,relabel,note,empty,field,footerStatus,legend,dateUnits,formatDate,formDialog,labelOf,notify,plural,popover,closePopover,sectionHead,select,showDialog,spanLabel,statusBadge,weekOrder,weekdayNames,armed,WEEKDAYS,type Child,type Choice,CAPABILITY,typeColour,whenPressEnds} from './dom.js';
 import {whenPageMounts,readFailed,refused,failedNote,couldntLoad,unavailableNote,roleLabel} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {fullNameOf} from './person_label.js';
 import {dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
@@ -29,7 +29,7 @@ import {conversions,readsSimplify} from './rule_simplify.js';
 import {numbersEl,levelBadge,setAdvisoryWeights,lineNumbers,lineSessions,ruleSentence,CALENDAR_DAY,NIGHT_ON_BOTH,isVaries,type NumberPart} from './rule_view.js';
 import {withUnitParts,partsText,levelWords,UNRESOLVED} from './rule_numbers.js';
 import {ATTENTION_LINK,damagedRule,ruleProblemDetails,type RuleNotice} from './rule_notices.js';
-import {RULE_FAMILIES,MAX_SCORE_INPUT,NEVER_OVERRIDDEN,CONDITION_FIELD_DEFINITIONS,ROLE_NAMES,type Conditions,type Condition,type LineNumber,type RuleCatalogueEntry,type RuleCompactReach,type RuleLine,type WorkloadPeriod,type RuleLineValidity,type RuleLineReplacement,type RuleAttentionCounts,type RuleCatalogueInForceEntry,type RuleCatalogueCheckContext,type RuleFamilyConflicts} from './generated.js';
+import {RULE_FAMILIES,MAX_SCORE_INPUT,NEVER_OVERRIDDEN,CONDITION_FIELD_DEFINITIONS,DEPARTMENT_MEMBER_ROLES,type Conditions,type Condition,type LineNumber,type RuleCatalogueEntry,type RuleCompactReach,type RuleLine,type WorkloadPeriod,type RuleLineValidity,type RuleLineReplacement,type RuleAttentionCounts,type RuleCatalogueInForceEntry,type RuleCatalogueCheckContext,type RuleFamilyConflicts} from './generated.js';
 import {RULE_CATALOGUE,RULE_CATALOGUE_V2} from './generated_tables.js';
 import type {Row} from './types.js';
 import {mayDecide} from './independence.js';
@@ -727,10 +727,13 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     primedCheck=null;
     timer=window.setTimeout(()=>{const controller=new AbortController();inFlight=controller;
       void readOutcome(()=>checkLines(e,{...clone(draft),day:data.day},controller.signal),isCheckEmpty).then(outcome=>{
-        if(version!==checkVersion||controller.signal.aborted)return;
-        checkOutcome=outcome;
-        if(outcome.status==='unavailable'){found=null;table.refresh();summary();panel.sync();return;}
-        found=outcome.data;learn(draft.lines,found.line_specificity);table.refresh();paint();summary();panel.sync();o.bench?.changed();
+        // The answer comes by itself and draws the lines and the list of rules anew: never from under a press that has begun.
+        whenPressEnds(target.closest('#main')||target,()=>{
+          if(version!==checkVersion||controller.signal.aborted)return;
+          checkOutcome=outcome;
+          if(outcome.status==='unavailable'){found=null;table.refresh();summary();panel.sync();return;}
+          found=outcome.data;learn(draft.lines,found.line_specificity);table.refresh();paint();summary();panel.sync();o.bench?.changed();
+        });
       }).catch(err=>{if(version!==checkVersion||controller.signal.aborted||sessionChanged(err))return;throw err;});},300);};
   const words=checkWords(e,()=>draft.lines,names);
   /** An acknowledgement holds for the overlap as it was seen: the same line giving way to the same lines. */
@@ -884,14 +887,19 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     {key:'overlaps',label:'Overlaps',hidden:true,cell:()=>'',facet:r=>(found?issuesOf(r.line.id).some(x=>x.kind==='both'):(e.line_overlaps?.[r.line.id]||[]).some(o=>o.winner==null&&o.people>0&&!isPureSafetyBoth(r.line.id,o.line_id)))?'Overlaps':'No overlap'},
     ...(editable?[{key:'check',label:'Check',class:'rc-col-narrow',cell:(r:LineRow)=>marks.stamp(checkCell(r.line))}]:[]),
   ];
+  // Beside an open line the table is narrow: a number no line has, and a place, day or date all of them share, leave their
+  // room to the names; the open line's panel says both.
+  for(const c of columns)if(c.key.startsWith('n_'))c.gives='—';else if(['where','mode','measure','days','valid'].includes(c.key))c.gives='same';
   /** R6c: a line that gives way, or wins, shows ⚠; its popover says who is covered twice, which line wins and the fixes. */
   function checkCell(line:RuleLine):Child{
     const own=issuesOf(line.id);
-    if(own.length){const x=own[0],mark=issueMark(x.kind,x.by),b=badge(o.bench?'⚠ '+x.title:mark.text,mark.tone,'rc-overlap',{as:'button',...popup('dialog'),tip:x.message,'data-rule-mark':x.kind});
+    if(own.length){const x=own[0],mark=issueMark(x.kind,x.by),b=badge(o.bench?'⚠ '+x.title:mark.text,mark.tone,'rc-overlap',{as:'button',...popup('dialog'),tip:x.message,'data-rule-mark':x.kind,'data-mark-line':line.id});
       b.addEventListener('click',ev=>{ev.stopPropagation();popover(b,(pop,close)=>pop.append(el('div',{class:'rc-twin'},
         ...own.flatMap(i=>[el('strong',{},i.title),el('p',{},i.message+'.')]),
         el('div',{class:'actions'},...(x.other?[button('Show the other line',()=>{close();show(x.other);},'secondary small')]:[])),
-        el('small',{class:'muted'},'Checked locally as you edit; full impact is checked when you propose or activate.'))),{label:x.title});});
+        el('small',{class:'muted'},'Checked locally as you edit; full impact is checked when you propose or activate.'))),
+        // Lines drawn anew: the words stay at the same mark of the same line.
+        {label:x.title,keep:()=>document.querySelector<HTMLElement>(`.rc-overlap[data-mark-line="${CSS.escape(line.id)}"][data-tip="${CSS.escape(x.message)}"]`)});});
       return b;}
     // A winning exception and its anchor are the rule working as meant: no warning and nothing to acknowledge. Lines
     // that both apply (equal tiers) warn above, as "Both apply".
@@ -907,7 +915,8 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     }
     return [key.slice(7)].filter(Boolean);
   };
-  const lineTable=()=>dataTable<LineRow>({id:'rule-line-db',noun:['line','lines'],rows,rowId:r=>r.line.id,searchLabel:'Search lines',searchPlaceholder:'Who, clinic or #tag',
+  const lineTable=()=>dataTable<LineRow>({id:'rule-line-db',noun:['line','lines'],rows,rowId:r=>r.line.id,resultScope:()=>e.id,  // the address also names the open line
+    searchLabel:'Search lines',searchPlaceholder:'Who, clinic or #tag',
     // Catalogue v2 opens on the lines that apply now or later; clearing the Valid filter shows the ended ones.
     defaults:{group:'clinic',sort:['specific','asc'],hidden:['no'],...(data.catalogue_version===2?{filters:{valid_group:[CURRENT]}}:{})},columns,empty:['No lines yet',editable?'Add a line: who, where and its numbers.':''],
     groupLabel:(key,groupRows)=>key.startsWith('Except ')?exclusionHeading(excludedGroupItems(key,groupRows),2).text:key,
@@ -939,7 +948,7 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
   // The latest check of the draft as it stands (the detail read's until something changes).
   const countingOf=(id:string)=>{const c=found??primedCheck;return c?(c.counting_attention||[]).find(x=>x.line_id===id)||null:undefined;};
   const panel=lineEditor(ctx,e,draft,names,o,{family,saved,day:data.day,fromSaved,editable,changed,counting:countingOf,current:()=>found??primedCheck,inherited:inhOf,applied:appliedOf,from,checkState:()=>found?'checked':checkOutcome?.status==='unavailable'?'unavailable':editable?'checking':'saved',issues:id=>[...issuesOf(id).map(x=>x.kind==='refused'?`${x.title}: ${x.message}`:x.title)],
-    order:()=>table.ids(),position:id=>table.position(id),reachChanged:(id,n)=>{if(shownReach.get(id)!==n){shownReach.set(id,n);table.refresh();}},
+    order:()=>table.ids(),position:id=>table.position(id),reachChanged:(id,n)=>{if(shownReach.get(id)!==n){shownReach.set(id,n);whenPressEnds(target.closest('#main')||target,()=>table.refresh());}},  // comes by itself, as the check does
     openLine:id=>show(id),point:id=>{if(pointed!==id){pointed=id;table.refresh();}},opened:o.bench?.opened});  // the open line is outlined by the dock (its mark) after each draw
   panelReach=panel.reachOf;
   const show=(id:string)=>{if(!rows.some(r=>r.line.id===id))return;panel.open(id);};
@@ -2259,7 +2268,7 @@ const treeFields=(ctx:Context,f:string,p:Record<string,any>)=>limitedFields(rule
 /** A tree setting the contract limits (`x-condition-fields`: Who triggers cover) offers only those fields, in that order;
  *  Role among them lists the contract's roles (the rule fields leave Role out). null: no limit. */
 export const limitedFields=(fields:ConditionField[],only?:readonly string[]):ConditionField[]|null=>{if(!only)return null;
-  const role:ConditionField={key:'roles',label:CONDITION_FIELD_DEFINITIONS.find(d=>d.key==='roles')!.label,group:'Who · people',choices:ROLE_NAMES.map(r=>({value:r,label:roleLabel(r)}))};
+  const role:ConditionField={key:'roles',label:CONDITION_FIELD_DEFINITIONS.find(d=>d.key==='roles')!.label,group:'Who · people',choices:DEPARTMENT_MEMBER_ROLES.map(r=>({value:r,label:roleLabel(r)}))};
   return only.flatMap(k=>[role,...fields].filter(x=>x.key===k));};
 /** The settings the department must choose that are still empty. A line's own settings count for that line (the
  *  server merges the rule's settings under each line's: packages/domain/rule_lines.py `_settings`), so a rule whose

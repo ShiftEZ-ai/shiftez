@@ -4,6 +4,7 @@ from packages.domain.conditions import effective_severity, is_universal_scope, s
 import json
 import copy
 import hashlib
+from bisect import bisect_left
 from collections import OrderedDict
 from contextlib import contextmanager, nullcontext
 from datetime import date, timedelta
@@ -335,7 +336,7 @@ def _reach(data, rows, a, b, *, include_held=True, strength_copies=None):
     from packages.domain.quotas import MAX_SUBJECT_CONTEXTS
     from packages.domain.rule_lines import _earlier, _later, bound_policies, expand, scope_of
     from packages.domain.rule_map import scope_and_sources
-    from packages.domain.time import local_midnight
+    from packages.domain.time import dated_span
     from packages.domain.validation import index_person_rows, named_people
     rows = bound_policies(rows, {**data, '_catalogue_v2_materialized': True})
     context_budget = [MAX_SUBJECT_CONTEXTS]
@@ -346,8 +347,7 @@ def _reach(data, rows, a, b, *, include_held=True, strength_copies=None):
 
     def ask(scope, dated):
         """Record one question; every side's date boundaries are known before any is answered."""
-        lo = max(a, local_midnight(date.fromisoformat(str(dated['starts_on'])), zone)) if dated.get('starts_on') else a
-        hi = min(b, local_midnight(date.fromisoformat(str(dated['ends_on'])), zone)) if dated.get('ends_on') else b
+        lo, hi = dated_span(dated, a, b, zone)
         # ``scope_of`` is the canonical who/where representation.  The cache
         # belongs to this read only: a later rules change must recompute from
         # its new stamp, never reuse a process-wide answer.
@@ -1244,6 +1244,20 @@ def _people_from_now_on(db, actor, first, near):
     return *people_period(db, actor, first, far), False
 
 
+def _meeting(rows):
+    """meets(n, start, end): whether any of `rows` [(first, last, line)] but line n itself has dates that meet these."""
+    rows = sorted(rows)
+    firsts, latest, best = [first for first, _, _ in rows], [], []
+    for _, last, k in rows:  # the two that end last of those begun so far: one of them is not line n
+        best = sorted([*best, (last, k)], reverse=True)[:2]
+        latest.append(best)
+
+    def meets(n, start, end):
+        begun = bisect_left(firsts, end)
+        return begun > 0 and any(k != n and last > start for last, k in latest[begun - 1])
+    return meets
+
+
 def _maybe_covered(row, near, winners, today):
     """The lines that `without_effect` could say are covered: all but those the check's own answers rule out, so that the usual rule, a
     line for everyone and one for each person with a number of their own, needs no second read of the people. Ruled out are a line that
@@ -1265,17 +1279,15 @@ def _maybe_covered(row, near, winners, today):
         last = max(last, local_midnight(date.fromisoformat(max(ends)), near['data']['organisation']['timezone']))
     if str(near['first']) != min([str(today), *starts]) or near['b'] > last:
         return left
-    named = {}
+    anybody, by_person = [], {}
+    for k, line in enumerate(lines):
+        named = named_people({'conditions': line.get('who')})
+        for rows in [anybody] if named is None else [by_person.setdefault(person, []) for person in named]:
+            rows.append((*spans[k], k))
+    anybody, by_person = _meeting(anybody), {person: _meeting(rows) for person, rows in by_person.items()}
 
     def possible(n):
-        reached, (start, end) = set(near['would'].get(lines[n]['id'], ())), spans[n]
-        for k in [k for k, (first, last) in enumerate(spans) if first < end and start < last and k != n]:
-            if k not in named:
-                named[k] = named_people({'conditions': lines[k].get('who')})
-            if named[k] is None:
-                return True
-            reached -= named[k]
-        return not reached
+        return anybody(n, *spans[n]) or all(person in by_person and by_person[person](n, *spans[n]) for person in near['would'].get(lines[n]['id'], ()))
     return [n for n in left if possible(n)]
 
 
@@ -2404,7 +2416,7 @@ def _companion_supervision_warnings(db, actor, data, row, lines, a, b):
     from apps.api.snapshots import generation_role_bindings
     from packages.domain.conditions import companion_supervision_preview, has_session_lines
     from packages.domain.rule_lines import expand
-    from packages.domain.time import local_midnight
+    from packages.domain.time import dated_span
     zone = data['organisation']['timezone']
     position = {line['id']: n for n, line in enumerate(lines)}
     found, seen = [], set()
@@ -2414,8 +2426,7 @@ def _companion_supervision_warnings(db, actor, data, row, lines, a, b):
             continue
         seen.add(line_id)
         # The line's own dates, clipped to the checked period, as the reach preview reads them.
-        lo = max(a, local_midnight(date.fromisoformat(str(copy['starts_on'])), zone)) if copy.get('starts_on') else a
-        hi = min(b, local_midnight(date.fromisoformat(str(copy['ends_on'])), zone)) if copy.get('ends_on') else b
+        lo, hi = dated_span(copy, a, b, zone)
         if not copy.get('active', True) or lo >= hi:
             continue
         inputs = data

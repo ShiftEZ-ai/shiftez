@@ -170,7 +170,8 @@ def part(db, actor, workspace, query, settings):
         rows = [row for row in projected if row['id'] in focus]
         total = len(rows)
         from .people import duty_ranks
-        items = duty_ranks(db, actor.department_id, rows[query.offset:query.offset + limit], org.timezone)
+        items = duty_ranks(db, actor.department_id, rows[query.offset:query.offset + limit], org.timezone,
+                           issued=workspace.status in ('published', 'superseded'))
         items = session_actions(db, actor, project_draft_type_labels(db, workspace, items))
         from .wishes import planner_effects, snapshot_wishes
         rota_wishes = snapshot_wishes(db, [workspace.department_id], workspace)

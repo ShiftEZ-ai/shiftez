@@ -11,13 +11,13 @@ from typing import get_args
 import re
 import uuid
 
-from packages.contracts.rule_catalogue import CATALOGUE_BY_ID, CATALOGUE_MAPPING, V2_CATALOGUE_BY_ID, NEVER_OVERRIDDEN, PERSON_CALENDAR_FACT_MAPPING, _MODELS, catalogue_entry, slot_for_number
+from packages.contracts.rule_catalogue import CATALOGUE_BY_ID, CATALOGUE_MAPPING, V2_CATALOGUE_BY_ID, PERSON_CALENDAR_FACT_MAPPING, _MODELS, catalogue_entry, slot_for_number
 from packages.contracts import schemas
 from packages.contracts.schemas import (LEAD_FIELDS, RULE_MIGRATION_REASONS, RULE_MIGRATION_REPORT_PREFIX, SESSION_SCOPE_FIELDS,
                                         PolicyDefinition, RuleMigrationReasonCode, has_quota_policy, line_field, line_rule)
 from .conditions import absolute_values, active_rules, effective_severity
-from .rule_groups import PROTECTED_TIME, expanded, expanded_copies, normal
-from .rule_lines import (SCORING_DEFAULT_SOURCE, _defaults, _fact_line_people, _settings, both_apply, department_catalogue_version,
+from .rule_groups import PROTECTED_TIME, expanded, expanded_copies, normal, proposed_merges
+from .rule_lines import (SCORING_DEFAULT_SOURCE, _defaults, _earlier, _fact_line_people, _later, _settings, both_apply, department_catalogue_version,
                          duplicates, fair_share_goal_settings, line_validity, named_people, outranking, scope_of, tier)
 
 NAMESPACE = uuid.UUID('6f1c0b8e-6c55-4a39-9a43-6a2f7c1d9e10')  # line ids are derived from the old rule: a plan is repeatable
@@ -134,14 +134,6 @@ def row_number_key(entry, kind, numbers, field):
     return next((key for key in numbers if any(slot['kind'] == kind and slot['field'] == field for slot in entry['numbers'][key])), None)
 
 
-def _later(a, b):
-    return b if a is None or b is not None and str(b) > str(a) else a
-
-
-def _earlier(a, b):
-    return b if a is None or b is not None and str(b) < str(a) else a
-
-
 def _route(c):
     fields = _fields(c) if 'conditions' in c else {c['field']}
     if fields <= LEAD_FIELDS:
@@ -255,7 +247,7 @@ def held_reasons(policies, exceptions=(), adjusted=(), targets=(), *, rota_only=
     held only for the other reasons (a family consolidation takes it over; the department migration never does)."""
     out = {}
     overridden = {t for p in policies if p['status'] == 'active' for t in p['definition'].get('overrides') or []}
-    waiting = {i for p in policies if p['status'] == 'proposed' for i in p['definition'].get('merged_ids') or []}
+    waiting = proposed_merges(policies)
     for p in policies:
         d = p['definition']
         code = ('rota_only' if rota_only and d.get('workspace_id') else 'replaces_rule' if d.get('overrides')

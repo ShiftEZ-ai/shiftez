@@ -14,7 +14,7 @@ import {settingsPanel,type SettingsHost} from './wb_settings.js';
 import {scheduleStore} from './wb_store.js';
 import {wbIcon} from './wb_icons.js';
 import {dayNumber,weekdayName} from './schedule_layout.js';
-import {loadStyle} from './wb_switch.js';
+import {scheduleStyles} from './wb_switch.js';
 import type {Dims} from './wb_dims.js';
 import {setAxis,setLayout,type ScheduleView,type SortField,type WbDim} from './wb_view.js';
 import type {Arrangement,Column} from './table_view.js';
@@ -34,7 +34,7 @@ function firstView(store:ReturnType<typeof scheduleStore>,state:PageState,redraw
   return {mine:new PageView(store,state,()=>{if(!settling)redraw();}),settled:()=>{settling=false;}};}
 /** The open view, read once a visit: the address (`asked`) names it, or what was left open, or a default. */
 export async function openSchedule(o:{planner:boolean;asked:string;state:PageState;redraw:()=>void;/** What the address shows beside the view; `layout`: its own layout and period too. */address:(layout:boolean)=>void;
-  /** This draw has the open view, with what its address asks for. */visited:boolean;/** The address names what must be seen (PageView.settle). `session`: one session, shown in the link's own layout. */link:{reveal:boolean;session:boolean}|null}):Promise<PageView>{
+  /** This draw has the open view, with what its address asks for. */visited:boolean;/** The address names what must be seen (PageView.settle). `session`: one session, shown in the link's own layout. */link:{reveal:boolean;session:boolean}|null;/** The address cleared the search (PageView.settle). */cleared:boolean}):Promise<PageView>{
   if(page&&o.visited){page.settle();return page;}
   const later=!!opening;
   opening??=(async()=>{const store=scheduleStore({planner:o.planner,asked:o.asked}),its=session;
@@ -48,7 +48,7 @@ export async function openSchedule(o:{planner:boolean;asked:string;state:PageSta
     if(its===session)page=mine;return mine;})().catch(e=>{opening=null;throw e;});
   const it=await opening;
   // A newer draw waited for the one that opened the view; what its own address asks for comes on top of what that chose.
-  if(later){if(o.asked)await it.visit(o.asked,()=>o.address(false),o.link);else{o.address(true);it.settle(false,undefined,o.link);}}
+  if(later){if(o.asked)await it.visit(o.asked,()=>o.address(false),o.link);else{o.address(true);it.settle(false,undefined,o.link,o.cleared);}}
   return it;
 }
 /** A day with far fewer sessions than the busiest is half as wide, so the busy days have room for names. */
@@ -101,8 +101,6 @@ const gridLook=(b:Board|null):GridLook=>{
     under:host=>b?.view.bench.on==='off'?null:peopleBench(host),fill:choosePlace,
   };
   return look;};
-/** The stylesheets every layout of the new Schedule needs. */
-export const scheduleStyles=()=>Promise.all([loadStyle('workbench.css'),loadStyle('wb_schedule.css')]).then(()=>{});
 /** An export's pages order, sort and tint as the view they are drawn from, which may not be the open tab's. `data`: a
  *  table of data, one row for each session and no headings between them. */
 export const dressPaper=(board:Board,data=false)=>{weekView.look=gridLook(board);if(data)weekView.look.list=(columns,sessions)=>{const l=listLook(board,columns,sessions);return {...l,arrange:{...l.arrange,state:{...l.arrange.state,group:'',then:''}}};};};
@@ -168,6 +166,10 @@ export function keptSessions<T>(b:Board,list:T[]):T[]{
   return (list as Row[]).filter(s=>(!quick.status.length||(v.statusMatch==='all'?v.status.every(k=>b.dims.keepsStatus(s,k)):v.status.some(k=>b.dims.keepsStatus(s,k))))
     &&(by==='none'||!v.hiddenGroups.length||b.dims.sessionKeys(by,s).some(k=>!v.hiddenGroups.includes(k)))) as T[];
 }
+/** Whom the view hides on a session it keeps: whoever is only in groups it hides, where each group has its own people (People,
+ *  Grid). The other layouts name everybody on a session. */
+export const hidesPeople=({view:v,dims}:Board):((s:Row,p:Row)=>boolean)|null=>v.group!=='none'&&v.hiddenGroups.length&&wbDim(v.group).person&&['people','grid'].includes(v.layout)
+  ?(s,p)=>{const own=dims.keys(v.group as WbDim,s,p);return own.length>0&&own.every(k=>v.hiddenGroups.includes(k));}:null;
 /** The one quick filter no sheet names (it says that somebody on it is on leave), and the groups named by their kind alone. */
 const UNSAID='away',PRIVATE:readonly string[]=['tag','team','person','status'];
 /** What `keptSessions` leaves out, as an export names it. `said`: the quick filters the page's own filter names. A hidden

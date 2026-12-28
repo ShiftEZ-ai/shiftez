@@ -309,7 +309,7 @@ def read_work(db, actor, ids, start, end, zone, sources, workspace_id=None, *, b
     # in their own selected day, so folding every publication into the selected workspace would double-count them.
     archived = [pub for pub in pubs if isinstance(pub, schedule.Running)]
     overlap_workspaces = {pub.workspace_id for pub in pubs if pub not in archived and schedule.until(pub) <= start}
-    running = sorted(ident for pub in archived for people in pub.running.values() for ident in people) if 'published' in sources else []
+    running = [ident for pub in archived for ident in pub.on_duty] if 'published' in sources else []
     work = assignments(db, ids, start, end, zone, selected, tag_ids, closed, overlap_workspaces,
                        show_running=bucket == 'day', running=running)
     if 'usual' in sources:

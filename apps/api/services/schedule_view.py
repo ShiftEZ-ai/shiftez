@@ -253,7 +253,7 @@ def sources(db, actor, start, end, drafts=True, exclude=(), *, include_colleague
                       "starts_on": p.starts_on.isoformat(), "ends_on": p.ends_on.isoformat(),
                       "in_force_until": schedule.until(p).isoformat(), "sequence": p.sequence, "checked": True,
                       "base_publication_id": w.base_publication_id, "replaces_publication_id": w.replaces_publication_id},
-                     p, (p.sequence, p.effective_until, p.revision, *(sorted(p.running) if isinstance(p, schedule.Running) else ()))))
+                     p, (p.sequence, p.effective_until, p.revision, *(p.on_duty if isinstance(p, schedule.Running) else ()))))
     if planner and drafts:
         org = db.get(m.Organisation, actor.organisation_id)
         live = list(db.execute(select(*columns).select_from(W).outerjoin(C, stored_join)

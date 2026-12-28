@@ -74,7 +74,7 @@ def extent(db, actor, workspace):
     told = last_word.differences(db, publication, first=moment, gone=True)[0] if publication and moment < end else {}
     people, no_sign_in = _hear(db, actor, publication, told) if told else (0, 0)
     return {'worked': len(rows) - len(coming), 'coming': len(coming), 'people': people, 'no_sign_in': no_sign_in,
-            'on_duty': len({pid for pid, start, end in rows if aware(start) <= moment < aware(end)})}
+            'on_duty': len({pid for pid, start, end in rows if aware(start) < moment < aware(end)})}
 
 
 def final_at(workspace):

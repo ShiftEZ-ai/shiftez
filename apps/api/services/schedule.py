@@ -61,8 +61,8 @@ def in_force_shifts(pub, shifts, zone, before=None):
     """The publication's sessions (snapshot dicts or Shift rows) in force: starting before its effective end, or before
     `before` (the first day of a replacement that is being planned or checked)."""
     if (running := getattr(pub, 'running', None)) is not None:
-        return [still_running(pub, s) for s in shifts if (s['id'] if isinstance(s, dict) else s.id) in running]
-    ends = [d for d in (pub.effective_until, before) if d]
+        shifts = [still_running(pub, s) for s in shifts if (s['id'] if isinstance(s, dict) else s.id) in running]
+    ends = [d for d in (pub.effective_until if running is None else None, before) if d]
     if not ends:
         return list(shifts)
     limit = local_midnight(min(ends), zone)
@@ -71,10 +71,9 @@ def in_force_shifts(pub, shifts, zone, before=None):
 
 def in_force_clause(pub, zone, before=None):
     """`in_force_shifts` as a condition on Shift rows (for queries over many publications)."""
-    if (running := getattr(pub, 'running', None)) is not None:
-        return m.Shift.id.in_(sorted(running))
-    ends = [d for d in (pub.effective_until, before) if d]
-    same = m.Shift.workspace_id == pub.workspace_id
+    running = getattr(pub, 'running', None)
+    ends = [d for d in (pub.effective_until if running is None else None, before) if d]
+    same = m.Shift.workspace_id == pub.workspace_id if running is None else m.Shift.id.in_(sorted(running))
     return and_(same, m.Shift.start < local_midnight(min(ends), zone)) if ends else same
 
 
@@ -191,6 +190,7 @@ class Running(Worked):
     def __init__(self, publication, running):
         super().__init__(publication, publication.starts_on)
         self.running = running
+        self.on_duty = sorted(ident for people in running.values() for ident in people)  # A page changes when one of them ends.
 
 
 def still_running(pub, shift):

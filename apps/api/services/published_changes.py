@@ -905,6 +905,7 @@ def command(db, actor, command, settings):
         db.add(row)
         db.flush()
     else:
+        require(schedule.is_current(db, publication), 'WORKFLOW_STATE', 'This rota is archived; restore it before changing it', 409)
         workspace = planning.draft(db, actor, row.workspace_id, command.expected_revision)
     if command.kind in {'publication.changes.submit', 'publication.changes.withdraw', 'publication.change.undo'}:
         undone = taken_back(db, row)

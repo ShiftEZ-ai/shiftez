@@ -510,7 +510,7 @@ def _alert_date(db, source, identity, note):
         zone = db.get(m.Organisation, department.organisation_id).timezone
         return aware(structured).astimezone(ZoneInfo(zone)).date().isoformat()
     changes = (source.payload.get('person_changes') or {}).get(identity.person_id) or {}
-    duties = changes.get('added') or changes.get('removed') or []
+    duties = changes.get('added') or changes.get('removed') or changes.get('goes_on') or []
     if duties and isinstance(duties[0], dict):
         from datetime import datetime
         try:

@@ -535,3 +535,41 @@ def test_rule_page_lines_table_fits_long_values_and_check_column_without_manual_
         page.keyboard.press('Escape')
     finally:
         context.close()
+
+
+def test_beside_an_open_line_columns_that_say_nothing_give_their_room_to_the_names(browser, live_server, h):
+    """At 1440 pixels with a line open: a number no line has, and a place or day all lines share, are left out; a long name
+    keeps whole words on two lines at most, with all of it in its title. Closed again, every column is back."""
+    flag(h, legacy=False)
+    person = h.seed['people'][1]
+    v2_rule(h, 'workload_limit', [_count(5, note='Department default'),
+                                  _count(3, _who('person_ids', [person]), note='Return from leave', starts_on='2026-10-01', ends_on='2090-11-14')])
+    context, page = sign_in(browser, live_server, 'approver', {'width': 1440, 'height': 900})
+    try:
+        navigate(page, 'rules/workload_limit')
+        table = page.locator('[data-table=rule-line-db]')
+        shown = lambda: table.locator('thead th').evaluate_all('all => all.filter(n => n.offsetWidth).map(n => n.dataset.col)')
+        row = table.locator('tr[data-row]').filter(has_text='Return from leave')
+        expect(row).to_be_visible()
+        wide = shown()
+        said = {key: table.locator(f'tbody td[data-col="{key}"]').all_inner_texts() for key in wide}
+        assert all(len(texts) == 2 for texts in said.values()), said
+        nothing = [key for key in wide if (set(said[key]) == {'—'} if key.startswith('n_') else
+                                           key in ('where', 'mode', 'measure', 'days', 'valid') and len(set(said[key])) == 1)]
+        assert {'where', 'days', 'n_min', 'n_target'} <= set(nothing) and not {'n_max', 'valid'} & set(nothing), said
+        row.locator('td[data-col=reach]').click()
+        expect(page.locator('.rc-line-panel')).to_be_visible()
+        narrow = shown()
+        assert [key for key in wide if key not in narrow] == nothing, said
+        name = row.locator('td[data-col=who] .rp.person')
+        whole = 'Alexandra Fictional Department A Training Registrar Morgan'
+        got = name.evaluate("""(n, whole) => { const text = n.querySelector('bdi'); n.title = text.textContent = whole;
+            const range = document.createRange(), of = [...whole.matchAll(/\\S+/g)].map(m => { range.setStart(text.firstChild, m.index); range.setEnd(text.firstChild, m.index + m[0].length); return range.getClientRects().length; });
+            const box = n.closest('.table-scroll'); return {words: of, height: n.offsetHeight, line: parseFloat(getComputedStyle(n).lineHeight), over: box.scrollWidth - box.clientWidth}; }""", whole)
+        assert set(got['words']) == {1}, got  # no name breaks inside a word
+        assert got['height'] <= 2 * got['line'] + 4 and got['over'] <= 1, got
+        page.locator('.rc-line-panel').get_by_role('button', name='Close panel', exact=True).click()
+        expect(page.locator('.rc-line-panel')).to_have_count(0)
+        assert shown() == wide
+    finally:
+        context.close()

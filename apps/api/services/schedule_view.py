@@ -1190,7 +1190,11 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
     shifts = duty_ranks(db, actor.department_id, shifts, zone, issued=True, roles=planner)
     if planner:
         ids = {s["id"] for s in shifts}
-        for check in former_staff.publication_checks(db, {s["publication_id"] for s in shifts}).values():
+        for check in former_staff.publication_checks(
+            db, {s["publication_id"] for s in shifts},
+            fields=("coverage", "findings"), shift_ids=ids,
+            department_id=actor.department_id,
+        ).values():
             coverage += [r for r in (check or {}).get("coverage", []) if r.get("shift_id") in ids]
             findings += [f for f in (check or {}).get("findings", []) if f.get("shift_id") in ids]
         # A check issued before findings had keys stays as it was stored; its reply names them like every other reader.
@@ -1237,8 +1241,11 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
             pub_ids = ({s["publication_id"] for s in shifts if s["id"] in own_shift_ids}
                        | ({row.id for _, row, _ in rows} if session_id is None else set()))
             if pub_ids:
-                raw_findings = [f for check in former_staff.publication_checks(db, pub_ids).values()
-                                for f in (check or {}).get("findings", [])]
+                raw_findings = [f for check in former_staff.publication_checks(
+                    db, pub_ids, fields=("findings",),
+                    person_ids=(actor.person_id,),
+                    department_id=actor.department_id,
+                ).values() for f in (check or {}).get("findings", [])]
                 findings = staff_safe_findings(db, actor, raw_findings, own_shift_ids=own_shift_ids)
     colleague_ids = set()
     for shift in shifts:

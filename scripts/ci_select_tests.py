@@ -3,13 +3,14 @@
 Push, nightly and manual runs always get every test file. A pull request gets the invariant tests, the test files it
 changes, every test file that directly or transitively imports a changed tests/*.py module, the client tests that name
 a changed client module, and then the browser and Python tests closest to its changed code until its workers are full.
-A change to a web file that much of the client depends on gets every browser test. The full-ci label, or a change to
-one of FULL_CI_PATHS, gives a pull request every test file, except that a backend-only critical change (outside
-FULL_CI_EXTRA_PATHS, with populated test history and no frontend, contract, workflow, script, infra or test-infra
-changes) keeps every Python test while narrowing browser tests to browser invariants, directly changed browser tests,
-and statically or history-proven affected browser tests (falling back to every browser test when history cannot prove
-them). A draft gets neither, and at most DRAFT_WORKERS shards, until it is marked ready. main runs everything after
-merge.
+When forced reverse importers exceed the ordinary pull-request time budget, a ready pull request auto-escalates to a
+full run so its shards stay well below the 30-minute limit. A change to a web file that much of the client depends on
+gets every browser test. The full-ci label, or a change to one of FULL_CI_PATHS, gives a pull request every test file,
+except that a backend-only critical change (outside FULL_CI_EXTRA_PATHS, with populated test history and no frontend,
+contract, workflow, script, infra or test-infra changes) keeps every Python test while narrowing browser tests to
+browser invariants, directly changed browser tests, and statically or history-proven affected browser tests (falling
+back to every browser test when history cannot prove them). A draft gets neither, and at most DRAFT_WORKERS shards,
+until it is marked ready. main runs everything after merge.
 """
 import argparse
 import ast
@@ -390,10 +391,41 @@ def relevance(tests, sources, edited, repository, users, cost):
     return {test: sum(map(weight.get, features)) / math.sqrt(cost(test) + 20) for test, features in shared.items()}
 
 
-def select(changed, repository, history, budget, edited="", python_budget=None, browser_floor=BROWSER_FLOOR):
+def reverse_importer_escalation(changed, repository, history, budget):
+    """When forced reverse importers of changed tests/*.py modules exceed budget, return escalation details else None.
+
+    Forcing a widely imported test module (such as tests/test_events.py) onto 16 ordinary-PR workers pushes shards past
+    the 30-minute job limit; escalating to the full-CI shard pool keeps every shard bounded.
+    """
+    if budget <= 0:
+        return None
+    importers = repository.test_importers(changed)
+    if not importers:
+        return None
+    cost = durations(history)
+    importer_seconds = sum(cost(path, "full") for path in importers)
+    if importer_seconds <= budget:
+        return None
+    files = sorted({
+        path for path in changed
+        if path.startswith("tests/") and path.endswith(".py") and path != CONFTEST
+        and repository.test_importers([path])
+    })
+    return {
+        "files": files,
+        "reverse_importers": len(importers),
+        "importer_seconds": importer_seconds,
+        "budget_seconds": budget,
+    }
+
+
+def select(changed, repository, history, budget, edited="", python_budget=None, browser_floor=BROWSER_FLOOR,
+           force_test_importers=True):
     """Map each test file a pull request runs to "full" or "unit". edited is the text of its changed code lines.
 
-    python_budget is what a change without web code gets: the extra workers of a web change are for browser tests."""
+    python_budget is what a change without web code gets: the extra workers of a web change are for browser tests.
+    When forced reverse importers exceed a positive ordinary budget, select() escalates to every test file in "full"
+    mode; main() pairs this with full-CI worker sizing so shards never overflow the 30-minute limit."""
     python_budget = budget if python_budget is None else min(python_budget, budget)
     chosen = {}
     invariants = {path: guards for path in repository.tests
@@ -406,9 +438,14 @@ def select(changed, repository, history, budget, edited="", python_budget=None, 
         elif not is_browser(path):  # A browser file has no unit layer, and an empty shard would start a browser.
             chosen[path] = "unit"
     chosen.update((path, "full") for path in changed if path in repository.tests)
-    chosen.update((path, "full") for path in repository.test_importers(changed))
 
     cost = durations(history)  # What plan_shards() packs, or a plan would take longer than its budget says.
+    if force_test_importers:
+        importers = repository.test_importers(changed)
+        if importers and budget > 0 and sum(cost(path, "full") for path in importers) > budget:
+            print(f"Reverse importers ({len(importers)} files) exceed ordinary budget ({budget:.0f}s); selecting full suite")
+            return dict.fromkeys(repository.tests, "full")
+        chosen.update((path, "full") for path in importers)
     spent = sum(cost(path, depth) for path, depth in chosen.items())
 
     sources = [path for path in changed if path not in repository.tests and path != CONFTEST]
@@ -734,12 +771,22 @@ def main():
     workers = setting("CI_PR_WEB_MAX_WORKERS", WEB_WORKERS, int, 1, MATRIX_LIMIT) if web else fixed
     if draft:
         workers = min(workers, fixed)
+    repository = Repository(removed=[path for path in changed if path.endswith(".py")]) if changed else Repository()
+    importer_overflow = None
+    if selected is not None:
+        importer_overflow = reverse_importer_escalation(changed, repository, history, workers * target * cores)
+    if importer_overflow and not draft:
+        fixed = worker_limit(full_pr=True, most=setting("CI_MAIN_MAX_WORKERS", FULL_WORKERS, int, 1, MATRIX_LIMIT))
+        target = setting("CI_MAIN_TARGET_SHARD_SECONDS", FULL_TARGET_SECONDS, float, MIN_TARGET_SECONDS, MAX_TARGET_SECONDS)
+        packed = max(target - STARTUP_SECONDS, target / 4)
+        workers = fixed
+        selected = None
+        web = False
     backend_only_escalation = bool(escalated) and is_backend_only_critical_escalation(changed, escalated)
     selected_browser = None
     browser_fallback_reason = None
     blast = []
     if selected is None:
-        repository = Repository(removed=[path for path in changed if path.endswith(".py")]) if changed else Repository()
         if backend_only_escalation:
             selected_browser, browser_fallback_reason = select_backend_critical_browser_tests(changed, repository, history)
         if selected_browser is not None:
@@ -750,10 +797,10 @@ def main():
         else:
             selection = dict.fromkeys(repository.tests, "full")
     else:
-        repository = Repository(removed=[path for path in changed if path.endswith(".py")])
         selection = select(changed, repository, history, budget=workers * target * cores, edited=edited,
                            python_budget=fixed * target * cores,
-                           browser_floor=setting("CI_PR_BROWSER_FLOOR", BROWSER_FLOOR, float, 0, 0.5))
+                           browser_floor=setting("CI_PR_BROWSER_FLOOR", BROWSER_FLOOR, float, 0, 0.5),
+                           force_test_importers=not (draft and importer_overflow))
     if web and not draft:
         threshold = setting("CI_PR_WEB_BLAST_THRESHOLD", WEB_BLAST_THRESHOLD, float, 0, 1, above_low=True)
         full_web_workers = setting("CI_PR_FULL_WEB_WORKERS", FULL_WEB_WORKERS, int, 1, MATRIX_LIMIT)
@@ -801,6 +848,26 @@ def main():
             plan["full_ci_escalation"] = escalation
             print(note)
             write_summary("Automatic full run", note)
+    elif importer_overflow and not draft:
+        files = importer_overflow["files"]
+        shown = ", ".join(files[:5]) + (f" and {len(files) - 5} more" if len(files) > 5 else "")
+        note = (f"Automatic full run, because reverse importers of {shown} "
+                f"({importer_overflow['reverse_importers']} files, {importer_overflow['importer_seconds']:.0f}s) "
+                f"exceed the ordinary PR budget ({importer_overflow['budget_seconds']:.0f}s): "
+                f"{len(selection)} test files across {len(plan['tests'])} Python and "
+                f"{len(plan['browser'])} browser shards.")
+        plan["full_ci_escalation"] = {
+            "triggered": True,
+            "scope": "full",
+            "reason": "reverse_importers_budget",
+            "files": files,
+            "reverse_importers": importer_overflow["reverse_importers"],
+            "importer_seconds": round(importer_overflow["importer_seconds"], 1),
+            "budget_seconds": round(importer_overflow["budget_seconds"], 1),
+            "note": note,
+        }
+        print(note)
+        write_summary("Automatic full run", note)
     if blast:
         browser_count = sum(is_browser(path) for path in selection)
         details = ", ".join(f"{path} ({reach:.0%})" for path, reach in blast)

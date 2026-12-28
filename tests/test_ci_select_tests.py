@@ -358,6 +358,79 @@ def test_real_test_helper_edit_force_includes_direct_and_transitive_callers(repo
     assert all(chosen.get(path) == "full" for path in transitive)
 
 
+def test_widely_imported_test_module_auto_escalates_to_full_run(planned, repository, seed, tmp_path, capsys, api_calls):
+    target = "tests/test_events.py"
+    importers = repository.test_importers([target])
+    cost = durations(seed)
+    importer_seconds = sum(cost(path, "full") for path in importers)
+    assert len(importers) > 500 and importer_seconds > BUDGET
+
+    # Direct select() with an ordinary positive budget escalates to every test file in full mode.
+    chosen = select([target], repository, seed, budget=BUDGET)
+    assert chosen == dict.fromkeys(repository.tests, "full")
+
+    # Full main() planning for an ordinary PR editing tests/test_events.py escalates to the 120-worker pool
+    # instead of overflowing 16 workers past the 30-minute shard limit.
+    summary, output = tmp_path / "summary.md", tmp_path / "output"
+    _, seen, plan = planned(
+        tmp_path,
+        ["apps/api/services/events.py", target],
+        given=False,
+        **UNLABELLED,
+        GITHUB_STEP_SUMMARY=str(summary),
+        GITHUB_OUTPUT=str(output),
+    )
+    printed = capsys.readouterr().out
+    assert not seen and "changed" not in plan and "web_blast_radius" not in plan
+    assert files_of(plan["tests"]) | files_of(plan["browser"]) == {(path, "full") for path in repository.tests}
+    shards = len(plan["tests"]) + len(plan["browser"])
+    assert 60 < shards <= 120
+    # Well under the 30-minute (1800s) job limit per shard across 4 cores.
+    assert max(planned_work([shard]) for shard in plan["tests"] + plan["browser"]) < 4 * 10 * 60
+    assert outputs(output)["full_ci"] == "true"
+    assert api_calls == [] and "::warning::" not in printed
+
+    escalation = plan["full_ci_escalation"]
+    assert escalation["triggered"] is True and escalation["scope"] == "full"
+    assert escalation["reason"] == "reverse_importers_budget"
+    assert escalation["files"] == [target]
+    assert escalation["reverse_importers"] == len(importers)
+    assert escalation["importer_seconds"] > escalation["budget_seconds"] == BUDGET
+    assert escalation["note"] in printed and escalation["note"] in summary.read_text(encoding="utf-8")
+
+    # Draft PRs stay capped at <= 16 shards and never overflow with 1,300+ forced importers.
+    draft_summary, draft_output = tmp_path / "draft_summary.md", tmp_path / "draft_output"
+    _, _, draft_plan = planned(
+        tmp_path,
+        [target],
+        given=False,
+        **UNLABELLED,
+        PR_DRAFT="true",
+        GITHUB_STEP_SUMMARY=str(draft_summary),
+        GITHUB_OUTPUT=str(draft_output),
+    )
+    assert 0 < len(draft_plan["tests"]) + len(draft_plan["browser"]) <= 16
+    assert outputs(draft_output)["full_ci"] == "false"
+    assert "full_ci_escalation" not in draft_plan
+    assert len(files_of(draft_plan["tests"]) | files_of(draft_plan["browser"])) < len(repository.tests)
+    assert max(planned_work([shard]) for shard in draft_plan["tests"] + draft_plan["browser"]) < 4 * 10 * 60
+
+
+def test_small_reverse_importer_set_stays_on_ordinary_pr_workers(planned, repository, seed, tmp_path):
+    target = "tests/test_person_workload.py"
+    importers = repository.test_importers([target])
+    cost = durations(seed)
+    assert importers and sum(cost(path, "full") for path in importers) <= BUDGET
+
+    output = tmp_path / "output"
+    workers, _, plan = planned(tmp_path, [target], given=False, **UNLABELLED, GITHUB_OUTPUT=str(output))
+    assert workers == 16 and len(plan["tests"]) + len(plan["browser"]) <= 16
+    assert outputs(output)["full_ci"] == "false"
+    assert "full_ci_escalation" not in plan
+    planned_files = {path for path, depth in files_of(plan["tests"]) | files_of(plan["browser"]) if depth == "full"}
+    assert target in planned_files and importers <= planned_files
+
+
 @pytest.fixture
 def pages(small):
     """Twenty browser tests that all load every web module, as the preloaded page does. Test 7 names a drawn class."""
@@ -1633,6 +1706,16 @@ def test_postgres_service_images_use_gcr_mirror():
         "quality-load": expected,
         "quality-engines": expected,
     }
+    # Keep tests/test_postgres_backup_restore.py's accepted Docker images in sync with ci.yml without importing it.
+    import ast
+    backup_tree = ast.parse((ROOT / "tests/test_postgres_backup_restore.py").read_text(encoding="utf-8"))
+    accepted = next(
+        ast.literal_eval(node.value)
+        for node in backup_tree.body
+        if isinstance(node, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "DOCKER_PG_IMAGES" for t in node.targets)
+    )
+    assert expected in accepted and "postgres:17" in accepted
 
 
 REPAIR = "sudo sh -c apt-get update && apt-get install -f -y"

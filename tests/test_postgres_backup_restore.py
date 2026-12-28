@@ -27,6 +27,7 @@ import pytest
 from sqlalchemy import MetaData, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError, IntegrityError
+import yaml
 
 from apps.api import models as m
 from apps.api.auth import PASSWORDS
@@ -51,7 +52,11 @@ pytestmark = pytest.mark.postgres
 
 REQUIRED_PG_MAJOR = 17
 PG_TOOLS = ("pg_dump", "pg_restore", "psql")
-DOCKER_PG_IMAGE = "postgres:17"
+DOCKER_PG_IMAGES = (
+    "mirror.gcr.io/library/postgres:17",
+    "postgres:17",
+)
+ROOT = Path(__file__).resolve().parents[1]
 RLS_SLICE = importlib.import_module("migrations.versions.0170_published_rota_ownership")
 RLS_TABLES = ("workspaces", "publications", "shifts", "assignments", "publication_people")
 ROTA_START = "2026-10-05T08:00:00+00:00"
@@ -124,27 +129,28 @@ def _native_pg17_versions() -> dict[str, str] | None:
     return versions
 
 
-def _install_docker_pg17_wrappers(bin_dir: Path) -> dict[str, str] | None:
+def _install_docker_pg17_wrappers(bin_dir: Path) -> tuple[str, dict[str, str]] | None:
     docker = shutil.which("docker")
     if not docker:
         return None
-    inspect = subprocess.run(
-        [docker, "image", "inspect", DOCKER_PG_IMAGE],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=30,
-    )
-    if inspect.returncode != 0:
-        return None
     bin_dir.mkdir(parents=True, exist_ok=True)
     uid, gid = os.getuid(), os.getgid()
-    for tool in PG_TOOLS:
-        wrapper = bin_dir / tool
-        # Forward libpq PG* environment variables, mount PGPASSFILE and any existing file
-        # arguments read-only at their exact paths, and execute the real postgres:17 binary.
-        wrapper.write_text(
-            f"""#!{sys.executable}
+    for image in DOCKER_PG_IMAGES:
+        inspect = subprocess.run(
+            [docker, "image", "inspect", image],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+        if inspect.returncode != 0:
+            continue
+        for tool in PG_TOOLS:
+            wrapper = bin_dir / tool
+            # Forward libpq PG* environment variables, mount PGPASSFILE and any existing file
+            # arguments read-only at their exact paths, and execute the real postgres:17 binary.
+            wrapper.write_text(
+                f"""#!{sys.executable}
 import os
 from pathlib import Path
 import sys
@@ -174,19 +180,23 @@ for arg in args:
         cmd.extend(["-v", f"{{resolved}}:{{arg}}:ro"])
         mounted.add(arg)
 
-cmd.extend([{DOCKER_PG_IMAGE!r}, {tool!r}, *args])
+cmd.extend([{image!r}, {tool!r}, *args])
 os.execv({docker!r}, cmd)
 """,
-            encoding="utf-8",
-        )
-        wrapper.chmod(stat.S_IRWXU)
-    versions = {}
-    for tool in PG_TOOLS:
-        major, output = _tool_version(str(bin_dir / tool))
-        if major is None or major < REQUIRED_PG_MAJOR:
-            return None
-        versions[tool] = output
-    return versions
+                encoding="utf-8",
+            )
+            wrapper.chmod(stat.S_IRWXU)
+        versions = {}
+        ok = True
+        for tool in PG_TOOLS:
+            major, output = _tool_version(str(bin_dir / tool))
+            if major is None or major < REQUIRED_PG_MAJOR:
+                ok = False
+                break
+            versions[tool] = output
+        if ok:
+            return image, versions
+    return None
 
 
 def _ensure_pg17_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, dict[str, str]]:
@@ -195,15 +205,17 @@ def _ensure_pg17_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple
     if native is not None:
         return "native", native
     bin_dir = tmp_path / "pg17-bin"
-    docker_versions = _install_docker_pg17_wrappers(bin_dir)
-    if docker_versions is not None:
+    docker_tools = _install_docker_pg17_wrappers(bin_dir)
+    if docker_tools is not None:
+        image, docker_versions = docker_tools
         monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
-        return f"docker:{DOCKER_PG_IMAGE}", docker_versions
+        return f"docker:{image}", docker_versions
     in_ci = os.getenv("CI") == "true" or os.getenv("GITHUB_ACTIONS") == "true"
+    images = ", ".join(DOCKER_PG_IMAGES)
     message = (
         f"PostgreSQL >= {REQUIRED_PG_MAJOR} client tools ({', '.join(PG_TOOLS)}) are required "
         f"for the real backup/restore proof (neither native >= {REQUIRED_PG_MAJOR} tools nor "
-        f"docker image {DOCKER_PG_IMAGE} were found)."
+        f"docker images {images} were found)."
     )
     if in_ci:
         pytest.fail(message)
@@ -742,6 +754,58 @@ def _write_archive_copy(directory: Path, name: str, data: bytes, manifest_overri
         manifest.update(manifest_overrides)
     archive.with_name(archive.name + ".manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     return archive
+
+
+def _ci_workflow_postgres_images() -> set[str]:
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    images = set()
+    for job in workflow["jobs"].values():
+        image = ((job.get("services") or {}).get("postgres") or {}).get("image")
+        if not image:
+            continue
+        match = re.search(r"'([^']*postgres:[^']+)'", image)
+        images.add(match.group(1) if match else image)
+    return images
+
+
+def test_docker_pg_images_cover_ci_workflow_and_local_default():
+    """Accepted Docker PG images must include every image ci.yml pulls plus local postgres:17."""
+    ci_images = _ci_workflow_postgres_images()
+    assert ci_images, "Expected at least one PostgreSQL service image in .github/workflows/ci.yml"
+    assert ci_images <= set(DOCKER_PG_IMAGES)
+    assert "postgres:17" in DOCKER_PG_IMAGES
+
+
+@pytest.mark.parametrize("available_image", DOCKER_PG_IMAGES)
+def test_ensure_pg17_tools_accepts_ci_mirror_and_local_postgres_images(tmp_path, monkeypatch, available_image):
+    """Docker wrapper discovery accepts both the CI mirror image and local postgres:17."""
+    fake_docker = tmp_path / "docker"
+    fake_docker.write_text(
+        f"""#!{sys.executable}
+import sys
+
+args = sys.argv[1:]
+if args[:2] == ["image", "inspect"]:
+    sys.exit(0 if args[2:] == [{available_image!r}] else 1)
+if args[:1] == ["run"] and {available_image!r} in args:
+    idx = args.index({available_image!r})
+    tool = args[idx + 1]
+    print(f"{{tool}} (PostgreSQL) 17.4")
+    sys.exit(0)
+sys.exit(1)
+""",
+        encoding="utf-8",
+    )
+    fake_docker.chmod(stat.S_IRWXU)
+    monkeypatch.setattr(shutil, "which", lambda name: str(fake_docker) if name == "docker" else None)
+
+    source, versions = _ensure_pg17_tools(tmp_path, monkeypatch)
+    assert source == f"docker:{available_image}"
+    assert set(versions) == set(PG_TOOLS)
+    for tool in PG_TOOLS:
+        assert versions[tool] == f"{tool} (PostgreSQL) 17.4"
+        wrapper = tmp_path / "pg17-bin" / tool
+        assert available_image in wrapper.read_text(encoding="utf-8")
 
 
 def test_missing_pg17_tools_fails_in_ci_and_skips_locally(tmp_path, monkeypatch):

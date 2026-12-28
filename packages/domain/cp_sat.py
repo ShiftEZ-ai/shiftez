@@ -1338,10 +1338,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             return [pid for pid in by_shift[sid] if any(lo <= a and b <= hi
                     for lo, hi in presence(sid, pid))]
         shift = shift_lookup[sid]
-        # New choices already passed canonical whole-duty evidence. Kept work covers exactly when the check says so,
-        # also during leave with a stored reason.
+        # New choices already passed canonical whole-duty evidence. Kept work uses the duty type that holds for the draft now,
+        # matching the rota check rather than the stale issued definition.
         covering = {p['person_id'] for p in rule_coverage_people(
-            data, shift, a, b, definition=shift['type_snapshot']['definition'], overlap_pairs=data['_kept_overlap_pairs'])}
+            data, shift, a, b, definition=None, overlap_pairs=data['_kept_overlap_pairs'])}
         return [pid for pid in present_people(sid, a, b, False) if (sid, pid) in decisions or pid in covering]
 
     def distinct(terms):

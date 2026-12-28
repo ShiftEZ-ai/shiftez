@@ -444,6 +444,11 @@ def prepare_draft_type_safety(data, shifts):
         effective = current if operational else issued
         for source in ([issued] if operational else []) + sources:
             effective = effective_issued_definition(effective, source, draft=True)
+        if supervision := effective.get("supervision"):
+            # A programme limit on trainees has no stricter half to keep: today's answer holds, set or taken away.
+            supervision.pop("programme_required", None)
+            if ((live or captured).get("supervision") or {}).get("programme_required"):
+                supervision["programme_required"] = True
         prepared[draft_type_safety_key(shift)] = [effective, len(scopes) > 1]  # a list, as it is read back
     return prepared
 

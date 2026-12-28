@@ -1269,6 +1269,17 @@ def _draft_catalogue_limits(key, row, before, live):
     return row
 
 
+def _with_todays_programme_limit(row, live):
+    """A duty type no session of the draft has yet, as a session added now gets it: today's limit alone holds (#4766)."""
+    today = live["definition"].get("supervision") or {}
+    supervision = row["definition"].get("supervision") or today
+    if not supervision:
+        return row
+    kept = {field: value for field, value in supervision.items() if field != "programme_required"}
+    limit = {field: value for field, value in today.items() if field == "programme_required"}
+    return {**row, "definition": {**row["definition"], "supervision": {**kept, **limit}}}
+
+
 def _destination_referenced(workspace, current, target_ids):
     # The captured source cannot stand in for an independently named destination.
     references = chain(current.get("exceptions") or (), current.get("policy_seed_lines") or (),
@@ -2998,6 +3009,8 @@ def _add_catalogue_changes(changes, base, current, workspace, included, unknown,
                     effective = booked_catalogue_row(key, live, captured or {}, draft_capacity=True)
                 if effective is not None:
                     effective = _draft_catalogue_limits(key, effective, captured, live)
+                    if key == "types" and live is not None:
+                        effective = _with_todays_programme_limit(effective, live)
                 model = _ReviewTag if key == "tags" else s.CATALOGUE_SCHEMAS[catalogue]
                 fields, missing = _review_fields(
                     _catalogue_review_row(key, old), _catalogue_review_row(key, new),
@@ -3011,7 +3024,8 @@ def _add_catalogue_changes(changes, base, current, workspace, included, unknown,
                     missing |= unknown_attributes
                 for field in fields:
                     if effective and "draft_safety" in effective and field["field"].split(".")[:2] in (
-                            ["definition", "requirements"], ["definition", "supervision"]):
+                            ["definition", "requirements"], ["definition", "supervision"]) and (
+                            field["field"] != "definition.supervision.programme_required"):  # today's alone holds
                         field["both_limits"] = True
                 incomplete |= missing
                 if fields:

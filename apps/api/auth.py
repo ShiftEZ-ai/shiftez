@@ -19,7 +19,7 @@ from .models import (Account, AuditEvent, AuthLoginEvent, DefinitionHistory, Dep
 from .errors import Problem, require
 from .settings import password_login_enabled
 from packages.domain.time import aware
-from packages.contracts.schemas import CATALOGUE_READS, EXPLICIT_ROLES, INSTALLATION_ADMIN_ROLE, PERMISSIONS, ROLE_NAMES, SUPPORT_ROLES
+from packages.contracts.schemas import CATALOGUE_READS, DEPARTMENT_MEMBER_ROLES, EXPLICIT_ROLES, INSTALLATION_ADMIN_ROLE, PERMISSIONS, SUPPORT_ROLES
 
 from . import identity_store
 from .identity_store import HASHER as PASSWORDS, _DUMMY as _DUMMY_HASH
@@ -123,7 +123,7 @@ def _local_today(db, department_id):
 def _effective(roles):
     # Admin inherits department powers; installation and audit roles require explicit bindings.
     roles = frozenset(roles)
-    return roles | (set(ROLE_NAMES) - EXPLICIT_ROLES) if "admin" in roles else roles
+    return roles | (set(DEPARTMENT_MEMBER_ROLES) - EXPLICIT_ROLES) if "admin" in roles else roles
 
 
 effective_roles = _effective  # the same inheritance for a role set that is not one person's bindings

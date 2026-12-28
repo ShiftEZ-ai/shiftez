@@ -37,6 +37,26 @@ SYSTEM_ROLES: tuple[RoleName, ...] = ("operator",)
 INSTALLATION_ADMIN_ROLE: RoleName = "installation_admin"
 # Plan and payment information is this role's alone: an administrator does not inherit it.
 BILLING_ROLE: RoleName = "billing"
+# Route-level access for a billing-only session. Command permissions continue to govern individual plan changes.
+BILLING_ROUTE_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
+    ("GET", "/api/about"),
+    ("GET", "/api/billing"),
+    ("GET", "/api/billing/account"),
+    ("GET", "/api/conditions/catalogue"),
+    ("GET", "/api/contracts"),
+    ("GET", "/api/me"),
+    ("GET", "/api/me/profile"),
+    ("GET", "/api/openapi.json"),
+    ("GET", "/api/time/resolve"),
+    ("HEAD", "/auth/session"),
+    ("POST", "/auth/logout"),
+    ("POST", "/auth/refresh"),
+    ("POST", "/api/account/password"),
+    ("POST", "/api/billing/checkout"),
+    ("POST", "/api/billing/checkout/refresh"),
+})
+# Department-member roles can use the operational people and planning surfaces.
+DEPARTMENT_MEMBER_ROLES: tuple[RoleName, ...] = tuple(role for role in ROLE_NAMES if role != BILLING_ROLE)
 EXPLICIT_ROLES: frozenset[RoleName] = frozenset((*SYSTEM_ROLES, "auditor", INSTALLATION_ADMIN_ROLE, BILLING_ROLE))
 ROLE_LABELS: dict[RoleName, str] = {role: role.replace("_", " ").capitalize() for role in ROLE_NAMES}
 ROLE_LABELS["operator"] = "Developer"
@@ -192,7 +212,7 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     'availability.import': ('coordinator',),
     **dict.fromkeys((
         'request.undo', 'bulk.apply', 'bulk.staged.drop',
-    ), ROLE_NAMES),
+    ), DEPARTMENT_MEMBER_ROLES),
     # Staging a broad change is itself a write; read-only staff and auditors may not create one.
     'bulk.stage': ('coordinator', 'approver', 'credentialer', 'admin', 'programme_lead', 'operator'),
     **dict.fromkeys((
@@ -216,7 +236,7 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
         'email.microsoft.connect', 'email.microsoft.disconnect', 'event.occurrence.update',
         'department_content.remind',
     ), ('admin', 'coordinator')),
-    **dict.fromkeys(('event.rsvp', 'department_content.seen', 'notification.acknowledge'), ROLE_NAMES),
+    **dict.fromkeys(('event.rsvp', 'department_content.seen', 'notification.acknowledge'), DEPARTMENT_MEMBER_ROLES),
     **dict.fromkeys((
         'rotation.plan', 'rotation.copy', 'rotation.undo_plan', 'rotation.remove',
     ), ('admin', 'coordinator', 'programme_lead')),
@@ -227,7 +247,7 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     ), ('programme_lead',)),
     'catalogue.department': ('admin', 'coordinator'),
     'catalogue.programmes': ('admin', 'coordinator', 'programme_lead'),
-    'request.withdraw': ROLE_NAMES,
+    'request.withdraw': DEPARTMENT_MEMBER_ROLES,
 }
 PERMISSIONS['programme_membership.withdraw'] = PERMISSIONS['catalogue.programmes']
 PERMISSIONS['rotation.restore'] = PERMISSIONS['rotation.remove']
@@ -11509,19 +11529,19 @@ PWA_NOTIFICATION_EVENTS = [
     {'id': DUTY_REMINDER_EVENT_ID, 'label': 'Duty reminder', 'audience': audience_definition(DUTY_REMINDER_EVENT_ID).description, 'roles': ['staff'], 'required': False},
     {'id': 'duty_changed', 'label': 'A duty of mine changed', 'audience': audience_definition('duty_changed').description, 'roles': ['staff'], 'required': True},
     {'id': 'absence_reported', 'label': ABSENCE_REPORT_LABEL + " reported", 'audience': audience_definition('absence_reported').description, 'roles': ['coordinator'], 'required': True},
-    {'id': 'publication', 'label': 'Rota published', 'audience': audience_definition('publication').description, 'roles': list(ROLE_NAMES), 'required': False},
+    {'id': 'publication', 'label': 'Rota published', 'audience': audience_definition('publication').description, 'roles': list(DEPARTMENT_MEMBER_ROLES), 'required': False},
     {'id': 'review', 'label': 'Rota review', 'audience': audience_definition('review').description, 'roles': ['coordinator', 'approver', 'programme_lead'], 'required': False},
     {'id': 'swap', 'label': 'Swap or give-away', 'audience': audience_definition('swap').description, 'roles': ['staff', 'coordinator', 'approver'], 'required': False},
     {'id': 'request', 'label': 'Request decision', 'audience': audience_definition('request').description, 'roles': ['staff', 'coordinator', 'approver', 'programme_lead'], 'required': False},
     {'id': 'availability', 'label': 'Availability changed', 'audience': audience_definition('availability').description, 'roles': ['staff', 'coordinator', 'approver'], 'required': False},
     {'id': 'rule', 'label': 'Rule proposal or decision', 'audience': audience_definition('rule').description, 'roles': ['coordinator', 'approver'], 'required': False},
-    {'id': 'announcement', 'label': 'Announcement', 'audience': audience_definition('announcement').description, 'roles': list(ROLE_NAMES), 'required': False},
-    {'id': 'event', 'label': 'Calendar event', 'audience': audience_definition('event').description, 'roles': list(ROLE_NAMES), 'required': False},
-    {'id': 'feedback', 'label': 'Feedback updated', 'audience': audience_definition('feedback').description, 'roles': list(ROLE_NAMES), 'required': False},
+    {'id': 'announcement', 'label': 'Announcement', 'audience': audience_definition('announcement').description, 'roles': list(DEPARTMENT_MEMBER_ROLES), 'required': False},
+    {'id': 'event', 'label': 'Calendar event', 'audience': audience_definition('event').description, 'roles': list(DEPARTMENT_MEMBER_ROLES), 'required': False},
+    {'id': 'feedback', 'label': 'Feedback updated', 'audience': audience_definition('feedback').description, 'roles': list(DEPARTMENT_MEMBER_ROLES), 'required': False},
     {'id': 'generation_finished', 'label': 'Auto-schedule finished', 'audience': audience_definition('generation_finished').description, 'roles': ['coordinator'], 'required': False, 'default_push': 'off'},
     {'id': 'credential_impact', 'label': 'Eligibility review needed', 'audience': audience_definition('credential_impact').description, 'roles': ['staff', 'coordinator', 'approver', 'credentialer'], 'required': False},
     {'id': COVER_ALERT_EVENT_ID, 'label': 'Published duty needs cover', 'audience': audience_definition(COVER_ALERT_EVENT_ID).description, 'roles': ['coordinator'], 'required': False},
-    {'id': 'bulk_review', 'label': 'Bulk review needed', 'audience': audience_definition('bulk_review').description, 'roles': list(ROLE_NAMES), 'required': False},
+    {'id': 'bulk_review', 'label': 'Bulk review needed', 'audience': audience_definition('bulk_review').description, 'roles': list(DEPARTMENT_MEMBER_ROLES), 'required': False},
     {'id': 'self_approval', 'label': 'Self-approval used', 'audience': audience_definition('self_approval').description, 'roles': ['coordinator', 'approver', 'auditor'], 'required': False},
 ]
 PWA_EVENT_IDS = tuple(event['id'] for event in PWA_NOTIFICATION_EVENTS)

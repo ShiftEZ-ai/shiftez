@@ -20,7 +20,7 @@ def live_state(source):
     """What onPulse and refreshOnce remember between runs, as compiled: a harness that cuts either starts from it."""
     names = ('const ownActivities', 'const inputSaves', 'const NO_INPUTS', 'const heardRotas', 'let refreshHeard',
              'let heldUntold', 'let streamBack', 'let seenAt')
-    return AGAIN + '\n'.join([*(cut(source, rf'\n({name} = [^\n]*;)\n') for name in names), read_again(source)]) + '\n'
+    return AGAIN + 'let billingOnly=()=>false;\n' + '\n'.join([*(cut(source, rf'\n({name} = [^\n]*;)\n') for name in names), read_again(source)]) + '\n'
 
 
 # The pause before the page is read again (read_again.ts), without its clock: `AGAIN_RUNS()` is the pause running out.
@@ -1086,7 +1086,7 @@ def test_requests_badge_requires_a_person_link_for_staff_only(client_modules):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     permits_fn = cut(source, r'\n(const permits = .*?;)\n')
     badge_sources = cut(source, r'\n(const ROTA_KINDS = .*?;\s*const BADGE_SOURCES = \{.*?\};)\n')
-    load_badges = cut(source, r'\n(async function loadNavBadges\(force.*?\n\})\n')
+    load_badges = 'const allowed=()=>true;\n' + cut(source, r'\n(async function loadNavBadges\(force.*?\n\})\n')
     cases = [
         ('unlinked_staff', ['staff'], None, False),
         ('linked_staff', ['staff'], 'person-1', True),
@@ -1628,6 +1628,41 @@ console.log(JSON.stringify({dropped,flushed,replayed,down,late,buffered,recovere
     assert got['serverBack'][-1] == 2
 
 
+@pytest.mark.parametrize('billing,path', [(True, '/api/me'), (False, '/api/pulse')])
+def test_a_read_without_an_answer_asks_an_address_the_account_may_read(client_modules, billing, path):
+    """One page read got no answer: the app asks the server itself, and an answer there means no outage. An account for
+    plans and billing alone may not read the pulse: a refusal there would sign it out, so it asks for its account."""
+    got = connection_footer(client_modules, f"billingOnly=()=>{json.dumps(billing)};" + r"""
+const probes=[];background=async asked=>{probes.push(asked);health='ok';return {roles:me.roles};};
+connected=true;health='down';events['server-health']({detail:'down'});await settle();
+const answered=[...probes,wasDown,refreshFailed];
+background=async asked=>{probes.push(asked);throw new ApiError('READ_UNAVAILABLE','No answer',0);};
+health='down';events['server-health']({detail:'down'});await settle();
+console.log(JSON.stringify({answered,probes,wasDown,refreshFailed,said:status()[4]}));
+""")
+    assert got == {'answered': [path, False, False], 'probes': [path, path], 'wasDown': True, 'refreshFailed': True,
+                   'said': 'Reconnecting…'}
+
+
+def test_an_account_without_live_updates_is_read_once_a_minute_and_after_an_outage(client_modules):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    check = cut(source, r'\n(let accountCheckedAt = [^\n]*;)\n') + cut(source, r'\n(async function checkAccount\(\) \{.*?\n\})\n')
+    got = connection_footer(client_modules, check + r"""
+me={identity_id:'i',roles:['billing']};billingOnly=()=>true;
+const probes=[];let roles=['billing'];freshBackground=async asked=>{probes.push(asked);return {roles};};
+connected=true;connectionInterrupted=false;dropping=false;
+await onPulse();const early=probes.length;                          // read as the page started
+now+=60_000;await onPulse();const minute=[...probes],quiet=refreshes.length;
+await onPulse();const soon=probes.length;
+navigator.onLine=false;events.offline();const offline=status()[4];
+navigator.onLine=true;await online();const back=[status()[4],probes.length];
+roles=['staff'];now+=60_000;await onPulse();await settle();
+console.log(JSON.stringify({early,minute,quiet,soon,offline,back,changed:refreshes.length}));
+""")
+    assert got == {'early': 0, 'minute': ['/api/me'], 'quiet': 0, 'soon': 1, 'offline': 'Offline', 'back': ['Connected', 2],
+                   'changed': 1}
+
+
 @pytest.mark.parametrize('queue', ['burst', 'deferred'])
 @pytest.mark.parametrize('failure', ['server error', 'no response'])
 def test_failed_reconnect_keeps_the_footer_stale_until_a_fresh_probe_succeeds(client_modules, queue, failure):
@@ -2023,7 +2058,7 @@ def test_a_badge_load_keeps_an_unread_count_a_pulse_showed_while_it_ran(client_m
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     permits_fn = cut(source, r'\n(const permits = .*?;)\n')
     badge_sources = cut(source, r'\n(const ROTA_KINDS = .*?;\s*const BADGE_SOURCES = \{.*?\};)\n')
-    load_badges = cut(source, r'\n(async function loadNavBadges\(force.*?\n\})\n')
+    load_badges = 'const allowed=()=>true;\n' + cut(source, r'\n(async function loadNavBadges\(force.*?\n\})\n')
     show_unread = cut(source, r'\n(function showUnread\(unread\) \{.*?\n\})\n')
     got = node(
         f"const {{CAPABILITY,hasAccess}}=await import({json.dumps((client_modules / 'dom.js').as_uri())});\n"

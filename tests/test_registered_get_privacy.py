@@ -439,6 +439,10 @@ def test_read_families_respect_role_and_department(scope_data):
         status, code = (404, 'NOT_FOUND') if role in PLANNERS else (403, 'FORBIDDEN')
         refused(client.get(other_workspace_path), status, code, case=(role, other_workspace_path))
 
+        if role == s.BILLING_ROLE:
+            for path, params in (('/api/content', {}), ('/api/events', {'once': 'true'})):
+                refused(client.get(path, params=params), 403, 'FORBIDDEN', case=(role, path))
+            continue
         content = client.get('/api/content')
         assert content.status_code == 200 and [row['id'] for row in content.json()['items']] == [local_notice['id']], role
         assert other_notice['description'] not in content.text

@@ -59,6 +59,10 @@ def test_domain_mapping_is_exact_and_conservative(label, code):
 def test_catalogue_permissions_for_every_role(h, role):
     if role == 'programme_lead':
         identity(h, role, [role])
+    if role == 'billing':
+        response = h.client(role).get('/api/leave-types')
+        assert response.status_code == 403 and response.json()['error']['code'] == 'FORBIDDEN'
+        return
     assert [t['name'] for t in h.get(role, '/api/leave-types')['leave_types']] == [
         'Annual', 'Sick', 'Study/Conference', 'Emergency', 'Other']
     payload = {'name': 'Synthetic custom type', 'short_code': 'CUSTOM', 'colour': 'violet', 'sort_order': 20}

@@ -1063,7 +1063,7 @@ const parseRoute = hash => {const [path, search = ''] = hash.replace(/^#/, '').s
   return {page, parts, query:new URLSearchParams(search)};};
 const paths = {home:{}, schedule:{}};
 let routeShift = '', shiftLink = null, routeShifts = [], routeTime = '', shortFocusScrolled = false, unknownLink = false;
-const departmentToday = () => '2026-10-03', publicationId = '';
+const departmentToday = () => '2026-10-03', publicationId = '', homeTarget = () => 'home';
 const drawPage = async () => {};
 """ + set_route + '\n' + render_page + r"""
 const out = {moved:{}};

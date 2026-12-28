@@ -31,7 +31,7 @@ def test_who_triggers_cover_offers_the_contracts_fields_with_its_roles(client_mo
     assert 'person_ids' not in [f['key'] for f in fields]
     role = next(f for f in fields if f['key'] == 'roles')
     assert role['label'] == next(d['label'] for d in s.CONDITION_FIELD_DEFINITIONS if d['key'] == 'roles')
-    assert role['choices'] == [{'value': r, 'label': s.ROLE_LABELS[r]} for r in s.ROLE_NAMES]
+    assert role['choices'] == [{'value': r, 'label': s.ROLE_LABELS[r]} for r in s.DEPARTMENT_MEMBER_ROLES]
     assert run(client_modules, {'fields': PEOPLE}, 'm.limitedFields(i.fields,i.only)') is None  # no limit: every field
 
 

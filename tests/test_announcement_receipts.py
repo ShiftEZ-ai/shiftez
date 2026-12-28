@@ -11,7 +11,7 @@ from apps.api.serialization import record
 from apps.api.services import announcements, audiences
 from apps.worker import main as worker
 from tests.outbox_support import dispatch_batch_after_undo, process_one_after_undo as process_one
-from packages.contracts.schemas import CONTENT_PAGE_SIZE, ROLE_NAMES
+from packages.contracts.schemas import CONTENT_PAGE_SIZE, DEPARTMENT_MEMBER_ROLES
 from packages.domain.time import aware
 from . import once_a_minute
 from .clock_support import freeze_clock
@@ -246,11 +246,11 @@ def test_home_only_notices_have_receipts_and_can_be_acknowledged_without_inbox(h
 
 
 def test_every_role_can_record_seen_idempotently_then_acknowledge_its_own_required_notice(h):
-    for role in ROLE_NAMES:
+    for role in DEPARTMENT_MEMBER_ROLES:
         identity(h, "receipt_" + role, [role])
     row = notice(h, importance="must_acknowledge", notify=True)
     process_one(h.app.state.engine)
-    for role in ROLE_NAMES:
+    for role in DEPARTMENT_MEMBER_ROLES:
         username = "receipt_" + role
         note = notes(h, row["id"], username)[0]
         assert note["read_at"] is None

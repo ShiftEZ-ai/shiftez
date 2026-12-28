@@ -110,7 +110,7 @@ def test_a_count_that_could_not_be_read_again_stays(client_modules):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     badges = cut(source, r'\n(async function loadNavBadges\(.*?\n\})\n').replace('ctx()', 'ctx')  # the harness holds the context itself
     run_dom(client_modules, r"""
-const CAPABILITY={COORDINATOR:'c',APPROVER:'a',PROGRAMME_LEAD:'p',STAFF:'s',ADMIN:'ad'},permits=(...k)=>k.includes('c');
+const CAPABILITY={COORDINATOR:'c',APPROVER:'a',PROGRAMME_LEAD:'p',STAFF:'s',ADMIN:'ad'},permits=(...k)=>k.includes('c'),allowed=()=>true;
 let me={person_id:'p1'},badgesLoading=false,badgesOwed=null,badgesLoaded=0,badgesRun=0,unreadShown=null,rotaTotal=0,view='home',seenUnread=null,down=false;
 let navBadges={};const BADGE_SOURCES={},applyNavBadges=()=>{},setScheduleReviews=()=>{},reviewAttention=()=>null,setupCounts=async()=>null,unreadCount=n=>({text:String(n),label:n+' unread'}),
   scheduleBadge=()=>({text:'2',label:'2 rotas'}),showUnread=()=>{},setUnreadBaseline=()=>{},sessionChanged=()=>false;

@@ -454,6 +454,22 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
         throw new ApiError(error.code,'Your sign-in was renewed. Try saving again.',response.status,error.details);
       }
     }
+    // A pulse can be refused when an operational role was withdrawn while the account still has another role. Check
+    // the account against the current cookies before treating that refusal as an ended session.  The marker is consumed
+    // by app.ts, which applies the returned roles and redraws the remaining pages.  A network or server failure while
+    // checking leaves the current session alone and lets the normal retry path report the connection problem.
+    if(path==='/api/pulse'&&response.status===403&&!replayed&&!onSession&&!signingOut){
+      try {
+        const checked=await probeSession<Me>(options.signal ?? undefined);
+        if(checked.id){sessionBinding={id:checked.id,csrf:csrf()};}
+        signedInAs=accountOf(checked.account);
+        return {__account_refresh:checked.account,...checked.account} as T;
+      } catch (probeError) {
+        // A refused account read has already emitted session-expired. Network and server failures must reach the
+        // caller's ordinary offline/retry path, and must never fall through as a pulse-driven sign-out.
+        throw probeError;
+      }
+    }
     recordError(`${options.method||'GET'} ${path.split('?')[0]} · ${response.status} ${error.code}`,'network');
     // A model-level check (e.g. dates in the wrong order) has no field path: its own words still say what to correct.
     // Our own checks (value_error, assertion_error) are plain sentences: said alone, without the field path or the library's

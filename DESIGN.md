@@ -44,7 +44,7 @@ The question for every screen: **can a planner tell in ten seconds what to do ne
 
 - **Mobile and phone viewports:** Support the schedule and main daily views only (schedule, duties and colleagues, inbox
   and announcements, requests and swaps, calendar sync; see Phone scope below). Configuration, rules authoring and
-  auto-scheduling are desktop-only in the current phase (all of Configuration, every section): do not design, build or
+  auto-scheduling are desktop-only in the current phase (all of Configuration, every section; billing-only accounts may open Plan & billing on a phone): do not design, build or
   add mobile-only layouts for those workflows; phone tests only prove they show the desktop notice.
 - **Language and direction:** Arabic and RTL support are deferred to a later phase; do not add new Arabic or RTL work
   in the current phase.
@@ -375,7 +375,7 @@ and a desktop window narrowed below it gets the same rule at once.
   desktop (planner editing, People & roles, Role history, self-approval, delegation, Rules, all of Configuration…). An
   unlinked account sees there what it would see on a desktop, never "Best on a desktop". One place decides: each page's
   `phone` flag in the route table (`app.ts` `paths`; Configuration has none, so no section is in phone navigation,
-  search or deep links) and, for a tabbed page, each tab's `phone` in `PAGE_TABS` (`routes.ts`; the phone shows only
+  search or deep links; billing-only accounts may open Plan & billing) and, for a tabbed page, each tab's `phone` in `PAGE_TABS` (`routes.ts`; the phone shows only
   those tabs), never a per-role check in a screen.
   Planners also get the **Fix list**: Home lists their draft's row with **Fix list**,
   which opens readable and actionable there (search, filter, the evidence behind Show evidence, each cause's action under its row). An action

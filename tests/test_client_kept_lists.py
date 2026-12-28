@@ -7,7 +7,7 @@ from tests.test_client_set_password import SET_PASSWORD_DOM
 
 
 def run(client_modules, body):
-    script = SET_PASSWORD_DOM + f"const at=name=>import({json.dumps(client_modules.as_uri())}+'/'+name);\n" + body + '\nprocess.exit(0);'
+    script = SET_PASSWORD_DOM + "const billingOnly=()=>false,billingAccount=()=>false,allowed=()=>true;\n" + f"const at=name=>import({json.dumps(client_modules.as_uri())}+'/'+name);\n" + body + '\nprocess.exit(0);'
     out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout)

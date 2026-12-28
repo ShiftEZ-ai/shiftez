@@ -5,12 +5,13 @@ from apps.api import models as m
 from apps.api.auth import person_access, require_role
 from apps.api.errors import require
 from apps.api.serialization import json_value
+from packages.contracts import schemas as s
 
 LIMIT = 2000  # Same bounded catalogue ceiling; never return a silently incomplete history.
 
 
 def profile(db, actor):
-    require_role(actor, 'staff')
+    require_role(actor, 'staff', s.BILLING_ROLE)
     require(bool(actor.person_id), 'PERSON_REQUIRED', 'Your account is not linked to a person', 403)
     person = person_access(db, actor, actor.person_id)
     data = {}

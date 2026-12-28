@@ -505,11 +505,59 @@ def test_readiness_says_it_before_auto_schedule(h):
     assert (row['code'], row['maximum']['text']) == ('MINIMUM_ABOVE_MAXIMUM', 'At least 2 here, none allowed by line 2')
 
 
-@pytest.mark.skip(reason='waits for #4634, which decides that this minimum does not count')
-def test_a_minimum_that_does_not_count_for_an_excluded_rotation_is_not_named():
+def excluded_rotation(data, pid, starts_on, ends_on, *, kind):
+    """Put `pid` on a rotation excluded either by being away from the department or by the minimum's scope."""
+    department = data['workspace']['department_id']
+    cohort, rotation_type = uid('excluded-cohort'), uid('excluded-rotation-type')
+    data.setdefault('cohorts', {})[cohort] = {
+        'id': cohort, 'name': 'Synthetic cohort', 'revision': 1, 'active': True,
+        'starts_on': '2020-01-01', 'ends_on': None, 'department_id': department, 'programme_id': None,
+    }
+    data.setdefault('rotation_types', {})[rotation_type] = {
+        'id': rotation_type, 'name': 'Synthetic excluded rotation', 'revision': 1, 'active': True,
+        'starts_on': '2020-01-01', 'ends_on': None, 'department_id': department,
+    }
+    data['rotations'].append({
+        'id': uid(f'excluded-rotation-{kind}-{starts_on}'), 'person_id': pid,
+        'department_id': department, 'cohort_id': cohort,
+        'rotation_type_id': rotation_type, 'service_id': data['shifts'][0]['service_ids'][0],
+        'starts_on': starts_on, 'ends_on': ends_on, 'department_available': kind != 'away',
+    })
+    return {'conditions': {'conditions': [{'field': 'rotation_type_ids', 'op': 'none', 'values': [rotation_type]}]}} if kind == 'scope_excluded' else None
+
+
+@pytest.mark.parametrize('kind', ['away', 'scope_excluded'])
+def test_a_minimum_that_does_not_count_for_an_excluded_rotation_is_not_named(cause_data, kind):
     """Whole period excluded: no QUOTA_BELOW_MINIMUM, so nothing stands against anything."""
+    data, pid = cause_data
+    sessions(data, *DAYS)
+    scope = excluded_rotation(data, pid, '2026-10-04', '2026-10-11', kind=kind)
+    quota(data, pid, amount=4, scope=scope)
+    limit(data, pid, 0)
+    checked = evaluate(data)
+    assert not any(f['code'] == 'QUOTA_BELOW_MINIMUM' for f in finding_observations(checked))
+    assert quota_shortfalls(data) == []
+    assert feasible(data)
 
 
-@pytest.mark.skip(reason='waits for #4634, which prorates the minimum over the days that remain')
-def test_a_partly_excluded_week_names_the_reduced_minimum():
+@pytest.mark.parametrize('kind', ['away', 'scope_excluded'])
+def test_a_partly_excluded_week_names_the_reduced_minimum(cause_data, kind):
     """The sentence carries the prorated number, not the configured one."""
+    data, pid = cause_data
+    sessions(data, '2026-10-04', '2026-10-05', '2026-10-06', '2026-10-07')
+    # Sun–Mon (2 of 5 working days) remain in scope; 4 prorates up to 2.
+    scope = excluded_rotation(data, pid, '2026-10-06', '2026-10-11', kind=kind)
+    quota(data, pid, amount=4, scope=scope)
+    cap = limit(data, pid, 1)
+    cause, _ = cause_of(data)
+    assert (cause['code'], cause['required'], cause['possible']) == ('maximum_below_minimum', 2, 1)
+    assert cause['maximum']['text'] == 'At least 2 here, at most 1 from Weekly cap, line 1'
+    [row] = quota_shortfalls(data)
+    assert (row['code'], row['required'], row['possible']) == ('MINIMUM_ABOVE_MAXIMUM', 2, 1)
+    assert row['maximum']['text'] == 'At least 2 here, at most 1 from Weekly cap, line 1'
+    assert not feasible(data)
+    # A cap of 2 is below the configured 4, yet meets the prorated minimum of 2.
+    cap['definition']['rule']['amount'] = 2
+    assert 'maximum' not in cause_of(data)[0]
+    assert quota_shortfalls(data) == []
+    assert feasible(data)

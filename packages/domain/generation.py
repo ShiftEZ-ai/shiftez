@@ -59,7 +59,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 78: on the night the clocks go forward, staffing, rooms and equipment keep their times on the wall (#4663).
 # 79: a remembered eligibility answer is shared only by duties that need the same programmes of the same ranks (#4718).
 # 80: a role on a duty is read by rank and skill on its day, unless a planner chose it (#5418).
-ALGORITHM_VERSION = "bounded-greedy-81"
+# 83: a missing supervisor counts as worse only with more trainees or fewer supervisors, in the shared comparison (#4952).
+ALGORITHM_VERSION = "bounded-greedy-83"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', *DUTY_RUN_CODES.values()}
@@ -2834,7 +2835,8 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
         source = by_id[removal['shift_id']]
         removal.update(duty_labels(data, source))
     from .wish_reasons import declined_wishes
-    summary = replacement_summary(data, removals)
+    from .work_limits import rota_work_limits
+    summary = {**replacement_summary(data, removals), 'work_limits': rota_work_limits(data)}
     if any(s['type_snapshot']['definition'].get('extra_cover', False) for s in shifts if s['id'] in focus):
         from .solver_summary import summarise
         summary.update(summarise(data, validation, [], focus & selected, trial_limit=0))

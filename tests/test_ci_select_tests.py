@@ -590,6 +590,31 @@ def test_recorded_needs_apply_until_the_test_changes(small):
     assert small.needs({"files": {}})("tests/test_unrelated.py") == (True, True)
 
 
+def test_repository_needs_self_heals_poisoned_postgres_false_without_false_positives(repository):
+    pg_files = [
+        "tests/test_bulk_person_alias_witness.py",
+        "tests/test_resolve_issues.py",
+        "tests/test_score_check_ai.py",
+    ]
+    non_pg_files = [
+        "tests/test_signin_oidc_security.py",
+        "tests/test_backup_job.py",
+        "tests/test_version.py",
+    ]
+    poisoned = {
+        "files": {
+            path: {"seconds": 10.0, "signature": repository.signature(path), "postgres": False, "web": False}
+            for path in (*pg_files, *non_pg_files)
+        },
+        "sources": {},
+    }
+    needs = repository.needs(poisoned)
+    for path in pg_files:
+        assert needs(path)[0] is True, path
+    for path in non_pg_files:
+        assert needs(path)[0] is False, path
+
+
 @pytest.mark.parametrize("path", ["tests/test_web_tdz_guard.py", "tests/test_web_service_worker.py",
                                   "tests/test_compiled_client.py", "tests/test_web_design.py"])
 def test_a_recorded_run_never_drops_the_web_build_node_reads_outside_python(repository, path):

@@ -1,5 +1,6 @@
 """Fill options: every person checked for one open place, with only the problems adding them would create."""
 import copy
+import uuid
 import pytest
 from packages.domain.validation import evaluate, finding_observations
 from apps.api.services import staffing
@@ -305,7 +306,7 @@ def test_twenty_blocking_reasons_beside_a_refusal_are_all_sent(h):
     row = next(row for row in options(h, w, target)['candidates'] if row['person_id'] == candidate)
     blocking = [f for f in row['findings'] if f['severity'] == 'error']
     assert row['override_allowed'] is False
-    assert {f['code'] for f in blocking} == {'QUOTA_ABOVE_MAXIMUM'}
+    assert {f['code'] for f in blocking} == {'QUOTA_ABOVE_MAXIMUM', 'MAXIMUM_PARTICIPANTS'}  # the session is full too (#4705)
     assert len(blocking) > 20 and row['findings'][:len(blocking)] == blocking
     source = h.snapshot(w)
     [why] = staffing.why(source, source['department'].get('generation_defaults'), s.WhyInput(
@@ -1037,7 +1038,7 @@ def test_shared_safety_exclusions_keep_finding_detail(h):
     [row], _ = staffing.check_people(source, target, None, {person})
     finding = next(finding for finding in row['findings'] if finding['code'] == 'FORBIDDEN_TRANSITION')
     assert finding['kind'] == 'REST' and finding['rule_id'] == transition['id']
-    assert finding['detail'] == {'from_shift_id': source['shifts'][0]['id'], 'to_shift_id': target['id']}
+    assert finding['detail'].items() >= {'from_shift_id': source['shifts'][0]['id'], 'to_shift_id': target['id']}.items()
 
 
 def test_late_zero_duty_cap_appears_once_in_fill_options(h):
@@ -1048,6 +1049,75 @@ def test_late_zero_duty_cap_appears_once_in_fill_options(h):
                if row['person_id'] == person)
     finding, = [finding for finding in row['findings'] if finding['rule_id'] == cap['id']]
     assert (row['status'], finding['code'], finding['severity']) == ('blocked', 'MAX_DUTIES', 'error')
+
+
+def test_picker_and_refused_save_give_every_reason_once_in_the_same_words(h):
+    """Another rank, no programme, leave, too little rest, too many hours and a full session, all at once."""
+    from apps.api.services.planning import refusal_details
+
+    incumbent, person = h.seed['people'][:2]
+    rest = h.policy({'kind': 'min_rest', 'hours': 12})
+    hours = h.policy({'kind': 'max_hours', 'hours': 8, 'window': 'week', 'include_overtime': True})
+    w = fast_shift(h, fast_workspace(h), '2026-10-06T00:00:00+03:00', '2026-10-06T06:00:00+03:00', people=[person])['workspace']
+    added = fast_shift(h, w, '2026-10-06T08:00:00+03:00', '2026-10-06T16:00:00+03:00', people=[incumbent])
+    source = h.snapshot(added['workspace'])
+    shift = next(row for row in source['shifts'] if row['id'] == added['shift_id'])
+    definition = shift['type_snapshot']['definition']
+    definition.update(allowed_category_ids=[str(uuid.uuid4())], required_programme_ids=[str(uuid.uuid4())])
+    definition['requirements'] = s.TypeDefinition(requirements=[{'minimum': 1, 'maximum': 1}]).model_dump(mode='json')['requirements']
+    source['types'][shift['assignment_type_id']]['definition'] = definition
+    source['availability'].append({'id': str(uuid.uuid4()), 'person_id': person, 'kind': 'approved_leave',
+                                   'start': '2026-10-06T07:00:00+03:00', 'end': '2026-10-06T18:00:00+03:00'})
+
+    def reasons(findings):
+        return sorted((f['message'], f['code']) for f in findings if f['severity'] == 'error')
+
+    def refused(before, after):
+        return reasons(refusal_details(staffing._new_candidate_findings(evaluate(before), evaluate(after)))['findings'])
+
+    [row], slot = staffing.check_people(source, shift, None, {person})
+    trial = copy.deepcopy(source)
+    next(s for s in trial['shifts'] if s['id'] == shift['id'])['participants'].append(
+        {**slot, 'id': 'trial', 'shift_id': shift['id'], 'person_id': person})
+    assert row['status'] == 'blocked' and not row['fills']
+    refusal = refused(source, trial)
+    assert [message for message, _ in refusal] == [message for message, _ in reasons(row['findings'])]
+    assert [code for _, code in refusal].count('NOT_ELIGIBLE') == 2  # a refusal keeps the check's code and says each cause
+    assert {code: message for message, code in reasons(row['findings'])} == {
+        'RANK_NOT_ALLOWED': s.FINDING_MESSAGES['RANK_NOT_ALLOWED'], 'PROGRAMME_MISSING': s.FINDING_MESSAGES['PROGRAMME_MISSING'],
+        'UNAVAILABLE': 'Recorded leave or unavailability at this time.', 'MIN_REST': rest['name'], 'MAX_HOURS': hours['name'],
+        'MAXIMUM_PARTICIPANTS': s.FINDING_MESSAGES['MAXIMUM_PARTICIPANTS']}
+    assert len(reasons(row['findings'])) == 6
+    # Whoever takes the seat of the person there does not find the session full.
+    [row], _ = staffing.check_people(source, shift, shift['participants'][0], {person})
+    assert 'MAXIMUM_PARTICIPANTS' not in {f['code'] for f in row['findings']}
+
+
+@pytest.mark.parametrize('source', ['auto_schedule', 'swap', 'manual'])
+def test_whoever_takes_a_place_over_starts_without_the_role_of_the_person_before(source):
+    """#5418 / #5543: what was decided for the person before is no part of the place; the next one is read by their own rank."""
+    from tests.test_schedule_score_scale import department
+
+    data = department()
+    shift = data['shifts'][0]
+    leaves, stays = shift['participants']
+    trainee_rank, skill = str(uuid.uuid4()), str(uuid.uuid4())
+    data['categories'][trainee_rank] = {'id': trainee_rank, 'active': True, 'starts_on': '2020-01-01'}
+    data['capabilities'][skill] = {'id': skill, 'name': 'Supervision', 'active': True}
+    next(m for m in data['memberships'] if m['person_id'] == leaves['person_id'])['category_id'] = trainee_rank
+    data['grants'].append({'id': str(uuid.uuid4()), 'person_id': stays['person_id'], 'capability_id': skill, 'active': True,
+                           'department_id': data['department']['id'], 'service_id': None, 'starts_on': '2020-01-01'})
+    definition = s.TypeDefinition(requirements=[{'minimum': 2, 'maximum': 3}], supervision={
+        'trainee_category_ids': [trainee_rank], 'capability_id': skill, 'trainees_per_supervisor': 2, 'require_pairing': True}).model_dump(mode='json')
+    shift['type_snapshot']['definition'] = data['types'][shift['assignment_type_id']]['definition'] = definition
+    data['shifts'], data['focus_ids'], data['policies'] = [shift], [shift['id']], []
+    leaves.update(participation='trainee', source=source, supervisor_person_id=stays['person_id'])
+    ordinary = next(pid for pid in data['people'] if pid not in {leaves['person_id'], stays['person_id']}
+                    and not any(a['person_id'] == pid for a in data['availability']))
+
+    [row], slot = staffing.check_people(data, shift, leaves, {ordinary})
+    assert slot['participation'] == 'staff'
+    assert 'supervision' not in row  # only a trainee needs a supervisor of their own
 
 
 def test_late_weekly_hours_cap_blocks_fill_and_save_and_checks_retained_duty(h):

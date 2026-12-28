@@ -48,6 +48,7 @@ DEPARTMENT_FIELDS = {
                                       'swap_open_offer_cap', 'swap_review_route_id', 'swap_auto_prepare',
                                       'swap_auto_publish')},
     'changes': {'policy_retire_approvals_required': ('policy_retire_approvals_required',),
+                **{key: (_DISPLAY, key) for key in s.PUBLISHED_CHANGE_DEFAULTS},
                 **{key: (_BULK, key) for key in s.BulkSettings.model_fields}},
     'reminders': {key: (key,) for key in ('announcement_send_time', 'announcement_auto_reminder_days',
                                           'announcement_reminder_interval_hours', 'event_horizon_days',
@@ -121,7 +122,7 @@ def _defaults():
                if not field.is_required()}
     return {'generation_defaults': s.GenerationOptions().model_dump(mode='json'),
             'wish_settings': s.WishSettings().model_dump(mode='json'),
-            _DISPLAY: {**display, **STORED_BEFORE_DEFAULTS, 'whereabouts': whereabouts,
+            _DISPLAY: {**display, **s.PUBLISHED_CHANGE_DEFAULTS, **STORED_BEFORE_DEFAULTS, 'whereabouts': whereabouts,
                        'times_of_day': list(s.TIMES_OF_DAY_DEFAULTS), 'print_min_scale': s.PRINT_MIN_SCALE_DEFAULT,
                        'offline_duties_ttl_hours': s.OFFLINE_DUTIES_TTL_HOURS_DEFAULT,
                        'generation_controls': s.GenerationControls().model_dump(mode='json'),

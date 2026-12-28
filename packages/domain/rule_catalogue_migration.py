@@ -37,7 +37,8 @@ class Kept(Exception):
 def _failure_code(error: Exception, rule_id: str | None, code: RuleMigrationReasonCode = 'invalid_rule_settings') -> RuleMigrationReasonCode:
     if isinstance(error, Kept):
         return error.code
-    logger.warning('Rule migration %s for rule %s: %s', code, rule_id, error, extra={'rule_id': rule_id, 'reason_code': code})
+    logger.warning('Rule migration %s for rule %s', code, rule_id, extra={
+        'rule_id': rule_id, 'reason_code': code, 'error_type': type(error).__name__})
     return code
 
 

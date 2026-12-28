@@ -29,7 +29,7 @@ NO_ID = set("""action active_only archived archived_only as_of at background boo
     copy_starts_on counts_only current_only day days decided details diagnostic_index duty_day effective end ends_on entry_name events
     field fingerprint fold for_me format from full group group_by grouping hide hide_leave_types include include_archived
     include_colleagues include_evidence include_hidden include_history include_inactive include_unresolved kind known layers layout
-    level limit lines local metric mine mode month offset on once open_limit open_offset outcome page page_size pairing part partial
+    level limit limits lines local metric mine mode month offset on once open_limit open_offset outcome page page_size pairing part partial
     people people_scope phase proof q remediation_type revision search search_options section self_approved sort sort_by
     sort_direction source source_family start starts_on state status table table_key to tool trainees_only type undo_revision unread
     upcoming version view whole_day within before_at choice collection history code error evidence_hash cause_id identity""".split())
@@ -122,6 +122,7 @@ QUERY = {
     ("/api/workspaces/{workspace_id}/fix-list", "group_version_id"): "group_version",
     ("/api/workspaces/{workspace_id}/fix-list/export", "group_version_id"): "group_version",
     ("/api/workspaces/{workspace_id}/summary", "group_version_id"): "group_version",
+    ("/api/workspaces/{workspace_id}/parts", "shift_id"): "shift_id",
     ("/api/workspaces/{workspace_id}/quotas", "person_id"): "person_id",
     ("/api/workspaces/{workspace_id}/rules-explained", "who"): ("person_id", "person:{}".format),
     ("/api/workspaces/{workspace_id}/rules-explained", "where"): ("location_id", "location:{}".format),
@@ -163,6 +164,7 @@ BESIDE = {
     ("/api/swaps/options", "recipient_id"): {"assignment_id": "{assignment}"},
     ("/api/conditions/catalogue", "target_id"): {"collection": "people"},
     ("/api/search/references", "q"): {"collection": "people", "kind": "people"},
+    ("/api/workspaces/{workspace_id}/parts", "shift_id"): {"part": "edit"},
     ("/api/audit", "before_id"): {"before_at": "2026-10-05T00:00:00Z"},
     ("/api/audit", "cursor"): {"fold": "true"},
     ("/api/fairness/sessions", "workspace_id"): {"person_id": "{person_id}", "metric": "workload", "goal_id": "synthetic"},

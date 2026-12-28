@@ -19,6 +19,7 @@ from packages.domain.rule_map import _reach_workload_observations
 from packages.domain.time import aware
 from packages.domain.validation import evaluate
 from tests.rota_strategies import ROOM, instant, snapshot, uid
+from tests.test_older_problems_stop import switch_older_problems
 
 pytestmark = pytest.mark.invariant(guards=(
     'tests/rota_strategies.py', 'tests/conftest.py', 'requirements/', 'pyproject.toml', 'packages/domain/', 'packages/contracts/',
@@ -735,6 +736,7 @@ def replan(h, w, shift, person):
 def test_a_pair_that_was_published_already_holds_up_only_its_own_person_and_can_be_solved(h, limit, ours, way_out):
     """Both rotas were published before the limit found their pair. An amendment for somebody else goes through. One that
     changes another duty of the same person is refused, and is published once the pair is solved in it. A limit for every duty has always answered like this."""
+    switch_older_problems(h, True)  # where older problems stop a change; the next tests have the setting off
     own, other, spare = h.seed['people']
     late, day = (h.configure('assignment_types', {'name': name, 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 1}]}})['record']['id'] for name in ('Late', 'Day'))
@@ -767,3 +769,87 @@ def test_a_pair_that_was_published_already_holds_up_only_its_own_person_and_can_
         w = replan(h, w, on(w, mine[2]), spare)['workspace']
     assert not breaches(h, w, code)
     assert h.publish(w)['publication_id']
+
+
+class PublishedPair:
+    """The same two rotas, each with one duty of a pair that a later limit found; one of them is ours, with another duty of the person."""
+
+    def __init__(self, h, limit, ours):
+        self.h, (self.own, _, self.spare) = h, h.seed['people']
+        self.late, self.day = (h.configure('assignment_types', {'name': name, 'starts_on': '2020-01-01',
+            'definition': {'requirements': [{'minimum': 1}]}})['record']['id'] for name in ('Late', 'Day'))
+        rows = [('Rota A', A, LATE, self.late), ('Rota B', B, MORNING, self.day)]
+        theirs, self.mine = rows if ours == 'the morning' else rows[::-1]
+        self.days = ('13', '14', '16') if ours == 'the morning' else ('05', '06', '07')
+        self.another = tuple(f'2026-10-{self.days[2]}T{hour}:00:00+02:00' for hour in ('08', '12'))
+        h.publish(rota(h, *theirs, [self.own]))
+        w = h.shift(rota(h, *self.mine, [self.own]), *self.another, people=[self.own], typ=self.day)['workspace']
+        issued = h.publish(w)['publication_id']
+        scope, rule = scope_and_rule(limit, self.late, self.day)
+        h.policy(rule, scope)
+        self.code = 'MIN_REST' if limit.startswith('rest') else 'FORBIDDEN_TRANSITION'
+        self.amendment = h.workspace('Amendment for the same person', *self.mine[1], base=issued)
+        self.replanned(self.another, self.spare)
+
+    def replanned(self, times, person, **moved):
+        """That duty of ours to this person, or at other times."""
+        w = self.h.detail(self.amendment)
+        row = next(row for row in w['shifts'] if aware(row['start']) == aware(times[0]))
+        return replan(self.h, w['workspace'], {**row, **moved}, person)
+
+    def sent(self, status=200):
+        return self.h.lifecycle(self.h.detail(self.amendment)['workspace'], 'submit', status=status)
+
+    def older(self, role):
+        """What this reader finds under "Already in the published rota"."""
+        causes = self.h.get(role, f"/api/workspaces/{self.amendment['id']}/fix-list")['causes']
+        return [(cause['level'], {row['code'] for row in cause['evidence']}, cause['person_ids']) for cause in causes if cause.get('already_published')]
+
+
+@pytest.mark.parametrize('way_out', ['somebody else takes the duty', 'the duty is removed'])
+@pytest.mark.parametrize('ours', ['the morning', 'the evening'])
+@pytest.mark.parametrize('limit', [LIMITS[0], LIMITS[1], LIMITS[2], LIMITS[4]])
+def test_beside_a_pair_that_was_published_already_another_duty_of_the_person_changes_hands(h, limit, ours, way_out):
+    """Where older problems do not stop a change (#4952). The pair stays as it was, is named as older, and can still be solved."""
+    pair = PublishedPair(h, limit, ours)
+    sent = pair.sent()['workspace']
+    [found] = breaches(h, sent, pair.code)
+    assert found['person_id'] == pair.own and found['already_published'] is True
+    assert {f['code'] for f in sent['validation']['findings'] if f['severity'] == 'error'} == {pair.code}, 'nothing else is wrong, or lost'
+    for role in ('coordinator', 'approver'):
+        assert pair.older(role) == [('could', {pair.code}, [pair.own])], role
+    w = h.lifecycle(sent, 'reopen', 'approver')['workspace']
+    if way_out == 'the duty is removed':
+        [ours_of_it] = [row['id'] for row in h.detail(w)['shifts'] if aware(row['start']) == aware(pair.mine[2][0])]
+        w = h.command('coordinator', 'shift.action', {'workspace_id': w['id'], 'shift_ids': [ours_of_it], 'action': 'remove', 'reason': REASON},
+                      revision=w['revision'])['workspace']
+    else:
+        w = pair.replanned(pair.mine[2], pair.spare)['workspace']
+    assert not breaches(h, w, pair.code) and pair.older('coordinator') == []
+    assert h.publish(w)['publication_id']
+
+
+@pytest.mark.parametrize('older_stops', [False, True], ids=['older problems pass', 'older problems stop'])
+@pytest.mark.parametrize('worse', ['the pair gets closer', 'they get a new pair'])
+@pytest.mark.parametrize('ours', ['the morning', 'the evening'])
+@pytest.mark.parametrize('limit', [LIMITS[0], LIMITS[4]])
+def test_a_published_pair_that_gets_closer_or_a_second_one_stops_the_change(h, limit, ours, worse, older_stops):
+    """The same amendment does one thing more to the same person: refused with either setting, for what is new."""
+    pair = PublishedPair(h, limit, ours)
+    switch_older_problems(h, older_stops)
+    if worse == 'the pair gets closer':
+        start, end = (aware(time) for time in pair.mine[2])
+        hour = timedelta(hours=1)
+        reply = pair.replanned(pair.mine[2], pair.own, **({'start': (start - hour).isoformat(), 'end': (end - hour).isoformat()} if ours == 'the morning'
+                                                          else {'end': (end + hour).isoformat()}))
+    else:
+        w = h.detail(pair.amendment)['workspace']
+        first, second, _ = pair.days
+        w = h.shift(w, f'2026-10-{first}T14:00:00+02:00', f'2026-10-{first}T22:00:00+02:00', people=[pair.own], typ=pair.late, seed_restricted=True)['workspace']
+        reply = h.shift(w, f'2026-10-{second}T08:00:00+02:00', f'2026-10-{second}T12:00:00+02:00', people=[pair.own], typ=pair.day, seed_restricted=True)
+    if 'error' in reply:  # the edit itself is refused: it makes a rest shorter that no reason excuses
+        assert reply['error']['code'] == 'EDIT_INVALID'
+        return
+    refused = pair.sent(status=422)['error']
+    assert refused['code'] == 'VALIDATION_FAILED'
+    assert [f['person_id'] for f in breaches(h, pair.amendment, pair.code) if not f.get('already_published')] == [pair.own]

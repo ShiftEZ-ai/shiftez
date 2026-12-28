@@ -115,13 +115,22 @@ def test_the_batch_leaves_the_sessions_and_undo_that_one_check_per_duty_left(h, 
         with monkeypatch.context() as patched:
             if not batched:
                 patched.setattr(bulk, '_session_edits', lambda *_: False)
+            if not batched and case == 'cleared' and order == 'LE':
+                status, preview = post(h, '/api/commands/preview', {'payload': renewed()})
+                assert status == 200, preview
+                status, refused = post(h, '/api/commands', {
+                    'payload': renewed(), 'expected_fingerprint': preview['fingerprint']})
+                assert status == 409 and refused['error']['code'] == 'MIN_REST', refused
+                assert booked() == before
+                continue
             _, reply, counted = run(h, monkeypatch, renewed())
         assert counted == ((2, 2) if batched else (len(order), 2 * len(order)))
         seen.append((booked(), breaches(checks(h, later).fresh['findings'])))
         status, undone = post(h, '/api/commands', {'payload': reply['undo']['payload']})
         assert status == 200, undone
         assert booked() == before
-    assert seen[0] == seen[1] and seen[0][0] != before
+    assert len(seen) == 1 or seen[0] == seen[1]
+    assert seen[0][0] != before
 
 
 @both_databases

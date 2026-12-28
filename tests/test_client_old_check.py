@@ -105,7 +105,8 @@ def drawn(client_modules, layouts=LAYOUTS, **state):
     names = {'dom': 'dom', 'pl': 'person_label', 'pw': 'planner_week', 'sp': 'schedule_print', 'sg': 'schedule_grid', 'pt': 'planner_tools', 'pp': 'planner_people',
              'sch': 'schedule', 'pr': 'planner_logic', 'sc': 'schedule_compare', 'lay': 'schedule_layouts', 'wd': 'wb_dims', 'wv': 'wb_view', 'wb': 'wb_schedule'}
     imports = '\n'.join(f'const {name}=await import({json.dumps((client_modules / f"{file}.js").as_uri())});' for name, file in names.items())
-    script = f'{PRINT_DOM}\n{imports}\nconst input=JSON.parse(process.argv[1]);const got=(()=>{{{SETUP}{READ}}})();console.log(JSON.stringify(got));process.exit(0);'
+    # Node ends once its output is written: a pipe takes 8 KB at a time on a crowded machine, and an exit beside it cuts the rest.
+    script = f'{PRINT_DOM}\n{imports}\nconst input=JSON.parse(process.argv[1]);const got=(()=>{{{SETUP}{READ}}})();process.stdout.write(JSON.stringify(got),()=>process.exit(0));'
     run = subprocess.run(['node', '--input-type=module', '-e', script,
                           json.dumps({'old': OLD, 'layouts': layouts, 'changed': False, 'ended': False, **state})], capture_output=True, text=True, timeout=30)
     assert run.returncode == 0, run.stderr[-3000:]
@@ -254,7 +255,7 @@ const s={{id:'s',start:'2026-10-05T08:00:00Z',end:'2026-10-05T11:00:00Z',partici
 const rota=stale=>({{workspace:{{id:'w',status:'draft',validation:{{findings:[{{code:'LEAD_GAP',severity:'error',shift_id:'s',detail:{{required:1,available:0}}}},{{code:'UNAVAILABLE',severity:'error',shift_id:'s',person_id:'p'}}],
   coverage:[{{shift_id:'s',status:'gap',required:1,available_eligible:1,places_needed:1,places_filled:1,places_open:0}}],...(stale?{{stale_shift_ids:['s'],counted_shift_ids:['s']}}:{{}})}}}},shifts:[s]}});
 const says=stale=>{{const d=rota(stale);return [pw.roleGap(d,'s',pw.coverOf(d).get('s')),pw.joinsAsLead(d.workspace,'s',{{can_lead:true}}),pw.resolveQueue(d).length,bc.awayKeys(d,'p').length];}};
-const out=[says(false),says(true)];ended=true;out.push(says(true));console.log(JSON.stringify(out));process.exit(0);"""
+const out=[says(false),says(true)];ended=true;out.push(says(true));process.stdout.write(JSON.stringify(out),()=>process.exit(0));"""
     run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
     assert run.returncode == 0, run.stderr[-2000:]
     checked, checking, ended = json.loads(run.stdout)
@@ -430,7 +431,7 @@ def test_a_sheet_counts_only_from_a_check_that_holds(client_modules):
 import {{paperCounts,hasCheck}} from {json.dumps((client_modules / 'planner_logic.js').as_uri())};
 import {{checkWorth}} from {json.dumps((client_modules / 'export_render.js').as_uri())};
 const checks=[null,{{}},{{scope:'command_changes',fingerprint:'',stale_shift_ids:['a']}},{{fingerprint:'x',stale_shift_ids:['a']}},{{fingerprint:'x',stale_shift_ids:[]}}];
-console.log(JSON.stringify([true,false].map(fresh=>checks.map(validation=>{{const w={{id:'w',status:'draft',validation}},holds=paperCounts(w,fresh);return [holds,checkWorth(hasCheck(w),holds)];}}))));process.exit(0);"""],
+process.stdout.write(JSON.stringify([true,false].map(fresh=>checks.map(validation=>{{const w={{id:'w',status:'draft',validation}},holds=paperCounts(w,fresh);return [holds,checkWorth(hasCheck(w),holds)];}}))),()=>process.exit(0));"""],
                           capture_output=True, text=True, timeout=30)
     assert said.returncode == 0, said.stderr[-2000:]
     none, old = [False, 'Not checked'], [False, 'Check out of date']
@@ -488,7 +489,7 @@ def test_an_empty_check_is_no_check(client_modules):
 const {{rotaWhole,rotaMeta}}=await import({json.dumps((client_modules / 'api.js').as_uri())});
 const read=async v=>(await rotaWhole('w',async()=>({{workspace:{{id:'w',validation:v}},shifts:[]}}))).workspace.validation;
 const short=async v=>(await rotaMeta('w',async()=>({{workspace:{{id:'w',validation:v}}}}))).workspace.validation;
-console.log(JSON.stringify([await read({{}}),await read({{coverage:[]}}),await read(null),await short({{}}),await short({{valid:true}}),await short(null)]));process.exit(0);"""
+process.stdout.write(JSON.stringify([await read({{}}),await read({{coverage:[]}}),await read(null),await short({{}}),await short({{valid:true}}),await short(null)]),()=>process.exit(0));"""
     run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
     assert run.returncode == 0, run.stderr[-2000:]
     assert json.loads(run.stdout) == [None, {'coverage': []}, None, None, {'valid': True}, None]
@@ -534,7 +535,7 @@ const out={{}};for(const [name,part] of asked)for(const [state,stale,over] of [[
   const view=Object.assign(wv.scheduleDefaults(),part),dims=wd.dimensions({{catalogues:{{people:[],assignment_types:[],services:[],locations:[]}},data:state==='never'?{{workspace:{{id:'w',status:'draft',validation:null}},shifts}}:rota(stale),times:[],zone:'UTC',name:pl.displayName,test:()=>true}},view),ids=l=>l.map(s=>s.id).sort();
   (out[name]??={{}})[state]=[ids(shifts.filter(dims.matches)),ids(wb.keptSessions({{view,dims}},shifts))];
   view.open='trouble';view.flipped=[];out[name][state].push(dims.isOpen({{key:'g',name:'G',sessions:[shifts[1]]}}));}}
-console.log(JSON.stringify(out));process.exit(0);"""
+process.stdout.write(JSON.stringify(out),()=>process.exit(0));"""
     run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
     assert run.returncode == 0, run.stderr[-2000:]
     got = json.loads(run.stdout)
@@ -611,7 +612,7 @@ def test_a_rota_never_checked_says_so_and_offers_the_check_to_who_may_run_it(cli
 const pw=await import({json.dumps((client_modules / 'planner_week.js').as_uri())}),asked=[];
 const says=(hooks,paper)=>{{pw.weekView.forPrint=!!paper;const n=pw.notChecked(hooks),b=n.querySelector('button');b?.click();return [n.textContent,b?.textContent??''];}};
 const checkRota=b=>asked.push(b.tagName);
-console.log(JSON.stringify([says({{checkRota}}),says({{}}),says({{checkRota,checking:true}}),says({{checkRota}},true),asked.length]));process.exit(0);"""
+process.stdout.write(JSON.stringify([says({{checkRota}}),says({{}}),says({{checkRota,checking:true}}),says({{checkRota}},true),asked.length]),()=>process.exit(0));"""
     run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
     assert run.returncode == 0, run.stderr[-2000:]
     assert json.loads(run.stdout) == [['Not checked yetCheck rota', 'Check rota'], ['Not checked yet', ''], ['Checking…', ''], ['Not checked yet', ''], 1]

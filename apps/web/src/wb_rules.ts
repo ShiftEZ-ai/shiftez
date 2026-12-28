@@ -4,7 +4,7 @@
 import {whenPageMounts,untilLeft,el,button,note,plural,badge,emptyLine,keepFocus,rovingList,errorWords,type Child,shownName} from './dom.js';
 import {onSessionReset,sessionChanged,sessionKey} from './api.js';
 import {ruleCataloguePage,readRuleCatalogue,rulePage,moreActions,ruleHistory,namer,linesOf,draftOf,keepDraft,discardDraft,changedRules,editsRules,WAITING,type Entry,type Issue,type Options,type RuleBench,type RuleHead} from './rule_catalogue.js';
-import {type RuleBenchList,type RuleGroup,type RuleList,type ShownRule,type State} from './rules_tree.js';
+import {restoreRulesScroll,type RuleBenchList,type RuleGroup,type RuleList,type ShownRule,type State} from './rules_tree.js';
 import {askFirst,closeDock} from './side_panel.js';
 import {writeAddress} from './routes.js';
 import {loadStyle} from './wb_switch.js';
@@ -138,7 +138,7 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     if(entry?.id===rule&&line&&lines){lines.rule.open(line);return;}
     askFirst(go);
   }
-  function leave(){const go=()=>{kept.rule='';kept.every=true;o.parts.length=0;writeAddress('#rules');draw();list.redraw();refocus();toPlace();lookAgain();};askFirst(go);}
+  function leave(){const go=()=>{kept.rule='';kept.every=true;o.parts.length=0;writeAddress('#rules');list.redraw();restoreRulesScroll(root);refocus();toPlace();lookAgain();};askFirst(go);}  // redraw draws this page too (bench.drawn)
   /** Unsent changes hold back live updates, so each step between rules and views asks whether a rule has changed since,
    *  as going to a page does: then it is all read again, and a change to that rule is set aside to compare. */
   let looking=false;
@@ -165,7 +165,7 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
   /** What was last drawn: the search, the rest of the view, and the lines of the open rule that matched. */
   let searched='',drawnFor='',matching='';
   function draw(){
-    if(!list)return;const v=store.view;shown=rowsNow();
+    if(!list)return;const v=store.view,navTop=nav.scrollTop;shown=rowsNow();  // read before the rules are drawn: after, it would lay all of them out
     // To settle opens on the first rule that has something; All findings lists them all.
     if(v.mode==='attention'&&v.layout==='ladder'&&!kept.rule&&!kept.every&&!list.captured)kept.rule=list.groups(shown)[0]?.rows[0]?.e.id||'';
     root.dataset.layout=v.layout;root.dataset.density=v.size.density;
@@ -175,7 +175,7 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     // A letter typed in the search changes which rules and lines match and nothing beside them: the right side, with a choice of
     // everybody in it, is drawn again only for another rule, and the open rule only when other lines of it match.
     const was=entry,rest=canonical({...v,search:''}),typed=v.search!==searched&&rest===drawnFor;searched=v.search;drawnFor=rest;
-    drawMain(typed);drawNav();if(!typed||was!==entry)drawSide();counts();record();
+    drawMain(typed);drawNav(navTop);if(!typed||was!==entry)drawSide();counts();record();
     if(was&&was!==entry)list.paint();  // what held the closed rule's changes back no longer shows
     if(sideBtn){sideBtn.setAttribute('aria-pressed',String(v.side.on));sideBtn.hidden=v.layout==='week'||list.captured;}
   }
@@ -184,7 +184,7 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     settle.hidden=!n;settle.replaceChildren(wbIcon('triangle-alert',14),el('b',{},String(n)),' to settle');
     if(!listed())list.count.textContent=now===all?plural(all,'rule'):`${now} of ${plural(all,'rule')}`;
   }
-  function drawNav(){
+  function drawNav(was=nav.scrollTop){
     const v=store.view,narrow=v.nav.width<110,rows=shown;nav.hidden=v.layout!=='ladder'||list.captured;
     if(nav.hidden)return;
     const settle=v.mode!=='rules';
@@ -207,10 +207,10 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     const older=(p:Row,run:()=>void)=>{const b=el('button',{type:'button',class:'wr-item','data-key':'older:'+p.id,'data-tip':list.effect(p)},v.nav.icon||narrow?wbIcon('list',16):'',narrow?'':el('span',{class:'wr-item-name'},String(p.name||p.definition?.name||'Older rule')));b.addEventListener('click',run);return b;};
     const groups=list.groups(rows),waiting=v.mode==='rules'?list.older():[],old=v.mode==='rules'?list.kept():[];
     const all=v.mode!=='rules'?(()=>{const n=v.mode==='acknowledged'?list.acknowledged():settling(),b=el('button',{type:'button',class:'wr-item wr-all','data-key':'all',...(!kept.rule?{'aria-current':'true'}:{})},wbIcon('list',16),narrow?'':el('span',{class:'wr-item-name'},v.mode==='acknowledged'?'All acknowledged':'All findings'),' ',el('span',{class:'wr-item-count'},String(n)));b.addEventListener('click',leave);return b;})():'';
-    const top=nav.scrollTop||kept.top.nav||0;
+    const top=was||kept.top.nav||0;
     keepFocus(nav,()=>nav.replaceChildren(all,...groups.map(g=>section(g.id,g.name,g.rows.map(item),g.rows.map(x=>x.e))),...(waiting.length?[section('older-waiting','Older rules waiting',waiting.map(p=>older(p,()=>list.openOlder(p))))]:[]),
       ...(old.length?[section('older','Older rules',old.map(p=>older(p,()=>list.openKept(p))))]:[]),rows.length||waiting.length||old.length||v.mode!=='rules'||!filtered()?'':emptyLine('No rule matches')));
-    nav.scrollTop=top;rovingList([...nav.querySelectorAll<HTMLElement>('button')]);
+    if(top)nav.scrollTop=top;rovingList([...nav.querySelectorAll<HTMLElement>('button')]);
     const now=nav.querySelector<HTMLElement>('[aria-current]');if(now){for(const b of nav.querySelectorAll<HTMLElement>('button'))b.tabIndex=b===now?0:-1;}
   }
   function drawMain(typed=false){

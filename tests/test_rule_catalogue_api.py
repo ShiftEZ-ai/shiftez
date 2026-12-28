@@ -582,3 +582,116 @@ def test_check_respects_reach_preview_and_reach_line_id_and_catalogue_reports_po
     shown = next(e for e in h.get('coordinator', '/api/rules/catalogue?version=2&include_hidden=true')['entries']
                  if e['id'] == 'team_leads')
     assert any(w['kind'] == 'pool_shortfall' and w['line_id'] == short['id'] for w in shown['warnings'])
+
+
+@pytest.mark.parametrize('exc_value', [4, None])
+def test_check_reach_preview_false_matches_reach_preview_true_and_catalogue_for_exceptions(h, exc_value):
+    """P1 (#5544): reach when reach_preview=False counts effective post-winner people identically to
+    reach_preview=True (and GET /catalogue), not pre-winner `would`."""
+    total = len(h.seed['people'])
+    assert total >= 3
+    a = h.seed['people'][0]
+    week = {'max_duties': {'window': 'week'}}
+    everyone = line(numbers={'max': {'value': 2, 'level': 'mandatory'}}, settings=week)
+    exception = line(who=person(a), numbers={'max': {'value': exc_value, 'level': 'mandatory'}}, settings=week)
+    payload = {'catalogue_version': 2, 'lines': [everyone, exception]}
+
+    full = h.client('coordinator').post('/api/rules/catalogue/workload_limit/check',
+                                        json={**payload, 'reach_preview': True}).json()
+    compact = h.client('coordinator').post('/api/rules/catalogue/workload_limit/check',
+                                           json={**payload, 'reach_preview': False}).json()
+    assert not full['issues'] and not compact['issues']
+    details_reach = {
+        row['line_id']: len({p['person_id'] for p in row.get('people') or []})
+        for row in full['reach_details']['lines']
+    }
+    expected = {everyone['id']: total - 1, exception['id']: 1}
+    assert details_reach == expected
+    assert full['reach'] == expected
+    assert compact['reach'] == expected
+
+    approve(h, propose(h, 'workload_limit', [everyone, exception], catalogue_version=2)['record'])
+    shown = next(e for e in h.get('coordinator', '/api/rules/catalogue?version=2')['entries']
+                 if e['id'] == 'workload_limit')
+    assert shown['reach'] == expected
+
+
+def test_catalogue_v2_warnings_match_post_check_across_all_five_warning_classes(h):
+    """P0 (#5544): GET /api/rules/catalogue?version=2 returns saved-rule warnings matching POST /check
+    for companion_*, no_effect, split_order, future-dated pool_shortfall, and number_ceases."""
+    from apps.api.services import independence
+
+    with transaction(h.app.state.engine) as db:
+        today = independence.today(db, h.seed['department_id'])
+    future_start = str(today + timedelta(days=10))
+    future_end = str(today + timedelta(days=15))
+    a = h.seed['people'][0]
+    clinic = h.seed['services'][0]
+    other_clinic = h.seed['services'][1]
+
+    # (a) companion_*: per-supervisor companion cover with no supervised duty / qualified supervisor
+    companion_trigger = {'conditions': [{'field': 'category_ids', 'values': [h.seed['category']]}]}
+    companion_lines = [line(numbers={'min': {'value': 1}}, settings={'minimum_cover': {'when_conditions': companion_trigger}})]
+    companion_settings = {'minimum_cover': {'companion_count': 'supervisor'}}
+    approve(h, propose(h, 'companion_cover', companion_lines, catalogue_version=2, settings=companion_settings)['record'])
+
+    # (b) no_effect: everyone max 2 covers a looser 1-person clinic line (max 4)
+    week = {'max_duties': {'window': 'week'}}
+    no_effect_lines = [
+        line(numbers={'max': {'value': 2, 'level': 'mandatory'}}, settings=week),
+        line(who=person(a), where={'conditions': [{'field': 'service_ids', 'values': [clinic]}]},
+             numbers={'max': {'value': 4, 'level': 'mandatory'}}, settings=week),
+    ]
+    approve(h, propose(h, 'workload_limit', no_effect_lines, catalogue_version=2)['record'])
+
+    # (c) split_order: two mandatory allocation_order lines with different order scopes
+    split_lines = [
+        line(where={'conditions': [{'field': 'service_ids', 'values': [clinic]}]},
+             numbers={'session_priority': {'value': 20, 'level': 'mandatory'}},
+             settings={'allocation_preference': {'order_scope': 'department'}}),
+        line(where={'conditions': [{'field': 'service_ids', 'values': [other_clinic]}]},
+             numbers={'session_priority': {'value': 10, 'level': 'mandatory'}},
+             settings={'allocation_preference': {'order_scope': 'location'}}),
+    ]
+    approve(h, propose(h, 'allocation_order', split_lines, catalogue_version=2)['record'])
+
+    # (d) future-dated pool_shortfall: starts in the future with 1 eligible person and min=2
+    future_short_lines = [line(who=person(a), numbers={'min': {'value': 2, 'level': 'mandatory'}}, starts_on=future_start)]
+    approve(h, propose(h, 'team_leads', future_short_lines, catalogue_version=2)['record'])
+
+    # (e) number_ceases: mandatory line ends in the future, leaving a mandatory "No limit" line beside advice
+    ceases_lines = [
+        line(numbers={'max': {'value': 2, 'level': 'mandatory'}}, ends_on=future_end),
+        line(numbers={'max': {'value': None, 'level': 'mandatory'}}),
+        line(who=person(a), numbers={'max': {'value': 3, 'level': 'medium'}}),
+    ]
+    approve(h, propose(h, 'weekends_in_a_row', ceases_lines, catalogue_version=2)['record'])
+
+    catalogue = h.get('coordinator', '/api/rules/catalogue?version=2')
+    by_id = {e['id']: e for e in catalogue['entries']}
+    expected_kinds = {
+        'companion_cover': {'companion_no_supervised_duty', 'companion_no_qualified_supervisor'},
+        'workload_limit': {'no_effect'},
+        'allocation_order': {'split_order'},
+        'team_leads': {'pool_shortfall'},
+        'weekends_in_a_row': {'number_ceases'},
+    }
+    for cat_id, want_kinds in expected_kinds.items():
+        shown = by_id[cat_id]
+        rule = shown['rule']['definition']['rule']
+        checked = h.client('coordinator').post(
+            f'/api/rules/catalogue/{cat_id}/check',
+            json={
+                'catalogue_version': 2,
+                'on': rule.get('on', True),
+                'lines': rule['lines'],
+                'settings': rule.get('settings') or {},
+                'balance_between_people': shown['rule']['definition'].get('balance_between_people', True),
+                'day': catalogue['day'],
+                'reach_preview': False,
+            },
+        ).json()
+        assert not checked['issues'], (cat_id, checked['issues'])
+        got_kinds = {w['kind'] for w in shown['warnings']}
+        assert want_kinds <= got_kinds, (cat_id, want_kinds, got_kinds, shown['warnings'])
+        assert shown['warnings'] == checked['warnings'], (cat_id, shown['warnings'], checked['warnings'])

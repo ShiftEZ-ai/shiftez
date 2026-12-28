@@ -85,7 +85,7 @@
 .wb-schedule .sg-grid .pg-day.wk-day .wk-day-top>span{font-size:var(--text-xs)}
 .wg-fix{display:inline-flex;align-items:center;gap:var(--space-0-5);font-size:var(--text-2xs);font-weight:600;color:var(--err-text)}
 .wb-schedule .sg-grid .pg-cell{align-items:center}
-.wb-schedule .sg-grid .pg-cell .pg-chip{flex-flow:row nowrap;width:auto;max-width:100%;gap:var(--space-1);padding:var(--space-0-5) var(--space-1-5);font-size:var(--text-2xs)}
+.wb-schedule .sg-grid .pg-cell .pg-chip{flex-flow:row nowrap;justify-content:safe center;width:auto;max-width:100%;gap:var(--space-1);padding:var(--space-0-5) var(--space-1-5);font-size:var(--text-2xs)}
 .wb-schedule .sg-grid .pg-chip>svg{flex:none}
 .wb-schedule .wk-head .wk-day-top>.wg-fix{color:var(--err-text)}
 @container (width < 96px){.wb-schedule .sg-grid .wk-day .wk-day-top>span,.wb-schedule .sg-grid .wk-day .wk-day-top>strong{font-size:var(--text-xs)}.wb-schedule .sg-grid .wk-day .wk-bar{flex-basis:16px}.wb-schedule .sg-grid .wk-day .wk-day-top>*{margin-inline-end:calc(-1 * var(--space-0-5))}

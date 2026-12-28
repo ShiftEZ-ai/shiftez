@@ -100,6 +100,7 @@ class DutyCapacity:
         self.lead_roles = {}
         self.lead_eligibility = {}
         self.last_bound = {}
+        self.offers = {}
 
     @cached_property
     def overlap_pairs(self):
@@ -175,7 +176,7 @@ class DutyCapacity:
                 original = {**original, 'team_lead': True}
             return quota_contribution(self.data, policy, pid, shift, original, (), a, b)
         return quota_opportunity(self.data, policy, pid, shift, a, b, subject=pid,
-                                 original=original, can_lead=self.can_lead)
+                                 original=original, can_lead=self.can_lead, offers=self.offers)
 
     def extension_opportunity(self, policy, pid, shift, a, b):
         """Check the projected booking or new placement against personal exclusions and immutable work."""

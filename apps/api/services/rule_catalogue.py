@@ -336,7 +336,7 @@ def _reach(data, rows, a, b, *, include_held=True, strength_copies=None):
     from packages.domain.quotas import MAX_SUBJECT_CONTEXTS
     from packages.domain.rule_lines import _earlier, _later, bound_policies, expand, scope_of
     from packages.domain.rule_map import scope_and_sources
-    from packages.domain.time import local_midnight
+    from packages.domain.time import dated_span
     from packages.domain.validation import index_person_rows, named_people
     rows = bound_policies(rows, {**data, '_catalogue_v2_materialized': True})
     context_budget = [MAX_SUBJECT_CONTEXTS]
@@ -347,8 +347,7 @@ def _reach(data, rows, a, b, *, include_held=True, strength_copies=None):
 
     def ask(scope, dated):
         """Record one question; every side's date boundaries are known before any is answered."""
-        lo = max(a, local_midnight(date.fromisoformat(str(dated['starts_on'])), zone)) if dated.get('starts_on') else a
-        hi = min(b, local_midnight(date.fromisoformat(str(dated['ends_on'])), zone)) if dated.get('ends_on') else b
+        lo, hi = dated_span(dated, a, b, zone)
         # ``scope_of`` is the canonical who/where representation.  The cache
         # belongs to this read only: a later rules change must recompute from
         # its new stamp, never reuse a process-wide answer.
@@ -2417,7 +2416,7 @@ def _companion_supervision_warnings(db, actor, data, row, lines, a, b):
     from apps.api.snapshots import generation_role_bindings
     from packages.domain.conditions import companion_supervision_preview, has_session_lines
     from packages.domain.rule_lines import expand
-    from packages.domain.time import local_midnight
+    from packages.domain.time import dated_span
     zone = data['organisation']['timezone']
     position = {line['id']: n for n, line in enumerate(lines)}
     found, seen = [], set()
@@ -2427,8 +2426,7 @@ def _companion_supervision_warnings(db, actor, data, row, lines, a, b):
             continue
         seen.add(line_id)
         # The line's own dates, clipped to the checked period, as the reach preview reads them.
-        lo = max(a, local_midnight(date.fromisoformat(str(copy['starts_on'])), zone)) if copy.get('starts_on') else a
-        hi = min(b, local_midnight(date.fromisoformat(str(copy['ends_on'])), zone)) if copy.get('ends_on') else b
+        lo, hi = dated_span(copy, a, b, zone)
         if not copy.get('active', True) or lo >= hi:
             continue
         inputs = data

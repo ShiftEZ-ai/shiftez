@@ -19,15 +19,15 @@ from packages.contracts.schemas import (DEFAULT_QUOTA_PRORATION_BASIS, Participa
                                         WEEKEND_START_DEFAULT, WEEKEND_DAYS_DEFAULT, WHOLE_COUNT_METRICS, _canonical_tree,
                                         line_rule)
 from .draft_assignment_rules import defer_draft_assignment_rule
-from .recurrence import active_absence_closure_policies, counts_in_workload_targets, fixed_schedule_people, inactive
+from .recurrence import active_absence_closure_policies, counts_in_workload_targets, fixed_schedule_people
 from .participation import presence_intervals
 from .weekends import presence_weekends
-from .conditions import (LINES, NOTHING, PERSON, absolute_values, active_rules, bind_level_window, conditions_match, evaluate as matches_conditions,
+from .conditions import (LINES, NOTHING, PERSON, absolute_values, active_rules, bind_level_window, evaluate as matches_conditions,
                          freeze_key, has_session_lines, reported_rule_id, scope_tree, counting_key, counting_views, flat_scope_values,
                          personal_count_bucket, personal_scope_visible,
                          quota_target_scope, safety_scope_inputs, scope_matches_throughout, scope_has_duty_witness, ScopeContextLimit, SCOPE_CONTEXT_BUDGET)
 from .input_manifest import digest
-from .time import aware, local_midnight, local_stamp, overlaps, union_hours, duration_hours, zone_info
+from .time import aware, dated_span, local_midnight, local_stamp, overlaps, union_hours, duration_hours, zone_info
 
 METRIC_VERSION = "block-quota-v6"
 _ALL_PARTICIPATION = frozenset(get_args(ParticipationKind))
@@ -531,11 +531,6 @@ def departmental_dates(data, person_id, scope, first, last, *, budget=None, reas
                 continue
             days.append(day)
     return tuple(days)
-
-
-def departmental_days(data, person_id, scope, first, last, *, budget=None):
-    """Calendar-day count retained for existing person-consistency readers."""
-    return len(departmental_dates(data, person_id, scope, first, last, budget=budget))
 
 
 def calendar_working_dates(data, calendar_id, first, last, cache, *, weekend=None):
@@ -1357,10 +1352,7 @@ def _counted_window(data, policy, shift, participant, a, b):
     start, end = aware(p['start']), aware(p['end'])
     if policy.get('_live_zero'):
         zone = data['organisation']['timezone']
-        if policy.get('starts_on'):
-            a = max(a, local_midnight(date.fromisoformat(policy['starts_on']), zone))
-        if policy.get('ends_on'):
-            b = min(b, local_midnight(date.fromisoformat(policy['ends_on']), zone))
+        a, b = dated_span(policy, a, b, zone)
         if a >= b:
             return None
     return (a, b, start, end) if overlaps(a, b, start, end) else None

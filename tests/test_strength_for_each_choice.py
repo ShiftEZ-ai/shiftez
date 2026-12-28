@@ -444,3 +444,253 @@ def test_each_choice_that_is_a_group_says_what_the_rule_written_for_it_alone_say
     for seed in range(part * 40, part * 40 + 40):
         data, alone, each, policy, form = drawn_nested(seed)
         assert told(data, policy(each)) == set().union(*(told(data, policy(where)) for where in alone.values())), (seed, form)
+
+
+CLINIC_3 = uid('clinic-3')
+MULTI_FIELDS = ('service_ids', 'location_ids', 'assignment_type_ids', 'date_set_ids')
+MULTI_VALUES = {**VALUES, 'service_ids': (CLINIC, CLINIC_2, CLINIC_3)}
+
+
+def drawn_multi_kind(seed):
+    """Product of 2 or 3 condition kinds with mixed strengths across lines (including 3 clinics where 2 share a class)."""
+    r = random.Random(f'multi-kind {seed}')
+    three_clinics = r.random() < .5
+    clinics = (CLINIC, CLINIC_2, CLINIC_3) if three_clinics else (CLINIC, CLINIC_2)
+    duties = [(day, r.choice(clinics), r.choice(VALUES['location_ids']), r.choice(('day', 'night')))
+              for day in sorted(r.sample(range(14), r.choice([4, 6, 8])))]
+    skill_at = r.choice([*clinics, None])
+    data = places(duties, skill_at)
+    if three_clinics:
+        data['services'][CLINIC_3] = {**data['services'][CLINIC], 'id': CLINIC_3, 'name': 'Third synthetic clinic'}
+        data['eligibilities'] += [{**row, 'id': uid(f"el-3-{row['id']}"), 'service_id': CLINIC_3}
+                                  for row in data['eligibilities'] if row['service_id'] == CLINIC]
+    early = sorted(r.sample(range(14), r.randint(2, 8)))
+    sets(data, early, sorted(set(range(14)) - set(early)))
+    if r.random() < .35:
+        data['grants'][0]['starts_on' if r.random() < .5 else 'ends_on'] = on(r.randint(2, 11))
+    arity = 3 if seed % 2 else 2
+    fields = r.sample(MULTI_FIELDS, arity)
+    if 'service_ids' not in fields and skill_at is not None and r.random() < .7:
+        fields[0] = 'service_ids'
+    choices_by_field = {f: (clinics if f == 'service_ids' else VALUES[f]) for f in fields}
+    # Product of 2 or 3 count='each' conditions (optionally with an extra filter on one remaining field).
+    each_parts = [any_of(f, *choices_by_field[f], count='each') for f in fields]
+    from itertools import product as cartesian
+    alone = {}
+    for picked in cartesian(*(choices_by_field[f] for f in fields)):
+        alone[tuple(sorted(picked))] = both(*(any_of(f, v) for f, v in zip(fields, picked)))
+    each = both(*each_parts)
+    side = r.choice(['max', 'max', 'min'])
+    kind = r.choice([WEEK, 'a quota each calendar month', 'a quota of the whole block'])
+    everyone_level = r.choice([MUST, ADVICE])
+    skill_level = ADVICE if everyone_level == MUST else MUST
+    until = r.choice([None, None, 6, 10])
+    rank = r.choice([None, None, (r.randint(1, 3), r.choice([MUST, ADVICE]))])
+    numbers = [r.randint(1, 3), r.randint(1, 3), r.randint(1, 5)]
+
+    def make(where):
+        policy = skilled(numbers, where, side=side, kind=kind, until=until, rank=rank)
+        lines = policy['definition']['rule']['lines']
+        slot = 'max' if side == 'max' else 'min'
+        lines[0]['numbers'][slot]['level'] = everyone_level
+        lines[1]['numbers'][slot]['level'] = skill_level
+        return policy
+
+    return data, alone, each, make, (arity, tuple(fields))
+
+
+@pytest.mark.parametrize('part', range(6))
+def test_multi_kind_products_with_mixed_strengths_match_each_choice_alone(part):
+    """300 distinct 2- and 3-kind count='each' cases with mixed strengths match rules written alone across all lines."""
+    for seed in range(part * 50, part * 50 + 50):
+        data, alone, each, policy, desc = drawn_multi_kind(seed)
+        found = by_choice(data, policy(each))
+        for choice, where in alone.items():
+            assert found.get(choice, []) == by_choice(data, policy(where)).get((), []), (seed, desc, choice)
+
+
+def _count_choice_scope_calls(monkeypatch):
+    """Count `scope_applies` calls made while inside `_choice_matches_part`."""
+    counts, depth = {'total': 0, 'in_choice': 0}, [0]
+    real_apply, real_match = conditions.scope_applies, conditions._choice_matches_part
+
+    def wrapped_match(*args, **kwargs):
+        depth[0] += 1
+        try:
+            return real_match(*args, **kwargs)
+        finally:
+            depth[0] -= 1
+
+    def wrapped_apply(*args, **kwargs):
+        counts['total'] += 1
+        if depth[0]:
+            counts['in_choice'] += 1
+        return real_apply(*args, **kwargs)
+
+    monkeypatch.setattr(conditions, '_choice_matches_part', wrapped_match)
+    monkeypatch.setattr(conditions, 'scope_applies', wrapped_apply)
+    return counts
+
+
+def _many_equivalent_clinics(n_equiv, *, shared=True):
+    clinics = [CLINIC] + [uid(f'equiv-clinic-{i}') for i in range(1, n_equiv + 1)]
+    data = places([(7, clinics[0], ROOM, 'day'), (8, clinics[0], ROOM, 'day')], skill_at=clinics[0])
+    if shared:
+        data['types'][uid('day')]['definition']['allow_shared_services'] = True
+    for clinic in clinics[1:]:
+        data['services'][clinic] = {**data['services'][CLINIC], 'id': clinic, 'name': f'Synthetic clinic {clinic}'}
+        data['eligibilities'] += [{**row, 'id': uid(f'el-eq-{clinic}'), 'service_id': clinic}
+                                  for row in data['eligibilities'] if row['service_id'] == CLINIC]
+    return data, clinics
+
+
+def test_shared_equivalent_clinics_count_each_stays_bounded(monkeypatch):
+    """14 and 20 equivalent clinics under shared services expand in O(1) choice steps instead of 2^k subsets."""
+    observed = {}
+    for n_equiv in (14, 20):
+        data, clinics = _many_equivalent_clinics(n_equiv, shared=True)
+        where = both(any_of('service_ids', *clinics), any_of('date_set_ids', uid('early'), uid('late'), count='each'))
+        policy = skilled((2, 2, 5), where, until=FRIDAY)
+        counts = _count_choice_scope_calls(monkeypatch)
+        result = checked(data, policy)
+        assert result['quota_report']['complete']
+        observed[n_equiv] = dict(counts)
+        found = by_choice(data, policy)
+        for day_set in (uid('early'), uid('late')):
+            alone = by_choice(data, skilled((2, 2, 5), both(any_of('service_ids', *clinics), any_of('date_set_ids', day_set)), until=FRIDAY))
+            assert found.get((day_set,), []) == alone.get((), [])
+    # Equivalent clinics collapse by choice tokens: 20 clinics takes no more choice checks than 14.
+    assert observed[14]['in_choice'] < 100
+    assert observed[20]['in_choice'] == observed[14]['in_choice']
+    assert observed[20]['total'] < 2000
+
+
+def test_shared_choice_all_of_and_same_day_partitioning_stay_exact_and_bounded():
+    """Choice-level token partitioning finds multi-clinic `all` subsets when shared and stays O(1) for 20 clinics."""
+    import json
+    from urllib.parse import quote
+
+    data, clinics = _many_equivalent_clinics(20, shared=True)
+    [person] = data['people']
+    start = datetime.combine(FIRST + timedelta(days=7), time(), timezone.utc)
+    end = start + timedelta(days=1)
+    equiv_group = tuple(clinics[1:])
+    duty = {'id': 'quota-subject-context', '_quota_subject_context': True, 'assignment_type_id': uid('day'),
+            'location_id': ROOM, 'service_ids': (equiv_group[0],), 'start': start, 'end': end}
+
+    # Same-day failing `any` over 20 equivalent clinics that does NOT include equiv_group: collapses to 1 rep.
+    miss_choice = quote(json.dumps(both(any_of('date_set_ids', uid('early')), any_of('service_ids', clinics[0])), sort_keys=True), safe='')
+    budget = [500]
+    assert conditions._choice_matches_part(data, miss_choice, person, start, end, duty,
+                                           ((uid('day'),), (ROOM,), (equiv_group,), True, 12), budget=budget) is False
+    assert 500 - budget[0] < 20
+
+    # `all` of two clinics inside the 20-clinic class: succeeds when shared=True, fails when shared=False.
+    pair_choice = quote(json.dumps(both(any_of('date_set_ids', uid('early')),
+                                        {'field': 'service_ids', 'op': 'all', 'values': [equiv_group[1], equiv_group[2]]}), sort_keys=True), safe='')
+    budget_shared = [500]
+    assert conditions._choice_matches_part(data, pair_choice, person, start, end, duty,
+                                           ((uid('day'),), (ROOM,), (equiv_group,), True, 12), budget=budget_shared) is True
+    assert 500 - budget_shared[0] < 30
+    budget_single = [500]
+    assert conditions._choice_matches_part(data, pair_choice, person, start, end, duty,
+                                           ((uid('day'),), (ROOM,), (equiv_group,), False, 12), budget=budget_single) is False
+    assert 500 - budget_single[0] < 20
+
+
+def test_non_shared_multi_choice_avoids_cubic_expansion(monkeypatch):
+    """Non-shared `(type, location, service)` choices stay O(1) on equivalent records and linear across independent fields."""
+    import json
+    from urllib.parse import quote
+
+    counts_by_size = {}
+    for n in (12, 20):
+        types = [uid('day')] + [uid(f'ns-type-{i}') for i in range(1, n)]
+        rooms = [ROOM] + [uid(f'ns-room-{i}') for i in range(1, n)]
+        clinics = [CLINIC] + [uid(f'ns-clinic-{i}') for i in range(1, n)]
+        data = places([(7, clinics[0], rooms[0], 'day'), (8, clinics[0], rooms[0], 'day')], skill_at=clinics[0])
+        for tid in types[1:]:
+            data['types'][tid] = {**data['types'][uid('day')], 'id': tid, 'name': f'Type {tid}'}
+        for lid in rooms[1:]:
+            data['locations'][lid] = {**data['locations'][ROOM], 'id': lid, 'name': f'Room {lid}'}
+        for sid in clinics[1:]:
+            data['services'][sid] = {**data['services'][CLINIC], 'id': sid, 'name': f'Clinic {sid}'}
+            data['eligibilities'] += [{**row, 'id': uid(f'el-ns-{sid}'), 'service_id': sid}
+                                      for row in data['eligibilities'] if row['service_id'] == CLINIC]
+        where = both(any_of('assignment_type_ids', *types), any_of('location_ids', *rooms),
+                     any_of('service_ids', *clinics), any_of('date_set_ids', uid('early'), uid('late'), count='each'))
+        policy = skilled((2, 2, 5), where, until=FRIDAY)
+        counts = _count_choice_scope_calls(monkeypatch)
+        assert checked(data, policy)['quota_report']['complete']
+        counts_by_size[n] = dict(counts)
+
+    assert counts_by_size[12]['in_choice'] < 50
+    assert counts_by_size[20]['in_choice'] == counts_by_size[12]['in_choice']
+
+    # Direct factored conjunction across 10 distinct token classes on each of (type, location, service):
+    # linear O(|T| + |L| + |S|), never cubic |T| * |L| * |S| = 1000.
+    n = 10
+    types = tuple(uid(f'fact-type-{i}') for i in range(n))
+    rooms = tuple(uid(f'fact-room-{i}') for i in range(n))
+    clinics = tuple(uid(f'fact-clinic-{i}') for i in range(n))
+    data = places([(7, CLINIC, ROOM, 'day')], skill_at=CLINIC)
+    for tid in types:
+        data['types'][tid] = {**data['types'][uid('day')], 'id': tid, 'name': f'Type {tid}'}
+    for lid in rooms:
+        data['locations'][lid] = {**data['locations'][ROOM], 'id': lid, 'name': f'Room {lid}'}
+    for sid in clinics:
+        data['services'][sid] = {**data['services'][CLINIC], 'id': sid, 'name': f'Clinic {sid}'}
+    [person] = data['people']
+    start = datetime.combine(FIRST + timedelta(days=7), time(), timezone.utc)
+    end = start + timedelta(days=1)
+    duty = {'id': 'quota-subject-context', '_quota_subject_context': True, 'assignment_type_id': types[0],
+            'location_id': rooms[0], 'service_ids': (clinics[0],), 'start': start, 'end': end}
+    # Every candidate gets its own token via `none` on the first n-1 and `any` on the last one.
+    tree = both(
+        *[none_of('assignment_type_ids', tid) for tid in types[:-1]],
+        *[none_of('location_ids', lid) for lid in rooms[:-1]],
+        *[none_of('service_ids', sid) for sid in clinics[:-1]],
+    )
+    choice = quote(json.dumps(tree, sort_keys=True), safe='')
+    budget = [500]
+    assert conditions._choice_matches_part(data, choice, person, start, end, duty,
+                                           (types, rooms, (clinics,), False, 1), budget=budget) is True
+    assert 500 - budget[0] < 60  # linear (~40 steps), far below cubic 10*10*10 = 1000
+
+
+def test_choice_matches_part_fails_closed_when_budget_exhausted(monkeypatch):
+    """Exhausting the step budget inside `_choice_matches_part` raises ScopeContextLimit instead of unbounded work."""
+    import json
+    from urllib.parse import quote
+
+    data, clinics = _many_equivalent_clinics(12, shared=True)
+    [person] = data['people']
+    start = datetime.combine(FIRST + timedelta(days=7), time(), timezone.utc)
+    end = start + timedelta(days=1)
+    equiv_group = tuple(clinics[1:])
+    duty = {'id': 'quota-subject-context', '_quota_subject_context': True, 'assignment_type_id': uid('day'),
+            'location_id': ROOM, 'service_ids': (equiv_group[0],), 'start': start, 'end': end}
+    # Require 10 distinct clinics in a shared class, which needs many subset steps.
+    hard_choice = quote(json.dumps(both(*(any_of('service_ids', sid) for sid in equiv_group[:10])), sort_keys=True), safe='')
+
+    with pytest.raises(conditions.ScopeContextLimit):
+        conditions._choice_matches_part(data, hard_choice, person, start, end, duty,
+                                        ((uid('day'),), (ROOM,), (equiv_group,), True, 12), budget=[5])
+
+    # Default budget fallback respects SCOPE_CONTEXT_BUDGET too.
+    monkeypatch.setattr(conditions, 'SCOPE_CONTEXT_BUDGET', 3)
+    with pytest.raises(conditions.ScopeContextLimit):
+        conditions._choice_matches_part(data, hard_choice, person, start, end, duty,
+                                        ((uid('day'),), (ROOM,), (equiv_group,), True, 12))
+
+    # End-to-end quota report fails closed with QUOTA_SCOPE_LIMIT when the report budget runs out.
+    where = both(*(any_of('service_ids', sid) for sid in equiv_group[:8]),
+                 any_of('date_set_ids', uid('early'), uid('late'), count='each'))
+    assert Conditions.model_validate(where)
+    policy = skilled((2, 2, 5), where, until=FRIDAY)
+    monkeypatch.setattr(conditions, 'SCOPE_CONTEXT_BUDGET', 20)
+    from packages.domain import quotas
+    monkeypatch.setattr(quotas, 'MAX_SUBJECT_CONTEXTS', 20)
+    result = checked(data, policy)
+    assert result['quota_report']['complete'] is False
+    assert any(f['code'] == 'QUOTA_SCOPE_LIMIT' for f in result['findings'])

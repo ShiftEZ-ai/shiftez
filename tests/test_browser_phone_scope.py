@@ -185,15 +185,16 @@ def test_phone_navigation_lists_only_phone_views(browser, live_server, h, role, 
 @pytest.mark.parametrize('role', ROLE_NAMES)
 def test_every_role_lands_on_a_usable_home_on_a_phone(browser, live_server, h, role):
     """H-04 / N-04: no account lands on "Best on a desktop" (whose Back to Home looped onto itself): Home is always the
-    phone Home, the menu lists it, and nothing offers Home while on Home."""
+    phone Home, the menu lists it, and nothing offers Home while on Home. The Billing manager's one page is their Home."""
+    start = 'configuration' if role == 'billing' else 'home'
     _role_ready(h, role)
     context, page = phone(browser, live_server, role, 'dark')
     try:
-        expect_loaded(page, 'home')
+        expect_loaded(page, start)
         expect(page.locator('#main .desktop-only')).to_have_count(0)
         expect(page.get_by_role('button', name='Back to Home', exact=True)).to_have_count(0)
-        expect(page.locator('#main .home-needs')).to_be_visible()
-        assert 'home' in nav(page)
+        expect(page.locator('#main .config-pane[data-kind=billing]' if role == 'billing' else '#main .home-needs')).to_be_visible()
+        assert start in nav(page)
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
     finally:
         context.close()

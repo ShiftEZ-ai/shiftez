@@ -113,7 +113,7 @@ PR_WORKERS, PR_TARGET_SECONDS = 16, 60.0
 DRAFT_WORKERS = 16  # The most shards of a draft pull request, whatever it changes. Lower limits still apply.
 MIN_TARGET_SECONDS = 1  # Far less, such as 1e-320, would ask for endless shards.
 MAX_TARGET_SECONDS = 20 * 60  # A longer shard could reach its 30-minute job limit.
-MIN_FULL_WORKERS = 60  # With fewer, a full run's shards could reach their 30-minute job limit.
+MIN_FULL_WORKERS = 90  # With fewer, a full run's shards can breach the 24-minute limit on a slow runner.
 MIN_ORG_WORKERS = 16  # The same for every browser test, whatever CI_ORG_CONCURRENCY says: more shards only queue.
 API_SECONDS = 15  # For all requests together: a page of 100 jobs can take 4. Planning goes on without the answer.
 # Until main has recorded which tests use which files, changes in these areas also run these tests' unit layer.

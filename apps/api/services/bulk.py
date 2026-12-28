@@ -12,6 +12,7 @@ from typing import Annotated, get_args
 from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.orm import defer
 from packages.contracts import schemas as s
 from packages.contracts.rule_catalogue import catalogue_entry, slot_for_number
 from apps.api import models as m
@@ -73,7 +74,9 @@ def _source_record(row, actor, db, kind=None):
             return base
         contacts, _ = legacy_values(db, actor, {row.id: row})
         return {**base, **contacts[row.id]}
-    exclude = PRIVATE | {'validation'} if isinstance(row, m.Workspace) and 'session_creation' in db.info.get('bulk', {}) else PRIVATE
+    # A batch that checks its rota once has no check per row to record.
+    exclude = PRIVATE | {'validation'} if isinstance(row, m.Workspace) and (
+        db.info.get('bulk', {}).keys() & {'session_creation', 'session_edits'}) else PRIVATE
     return record(row, exclude=exclude)
 
 
@@ -691,6 +694,12 @@ def _preload(db, actor, items, value):
                 except ValidationError:
                     continue  # Dispatch owns row diagnostics.
                 reference_ids[m.Person].update(item.id for item in people.items)
+            if action == 'shift.update':
+                duty = db.info.get('bulk_workspace_sources', {}).get(('sessions', item.get('target_id')), {})
+                booked = part.get('participants', duty.get('participants'))
+                reference_ids[m.Person].update(
+                    ident for person in (booked if isinstance(booked, list) else ()) if isinstance(person, dict)
+                    for field in ('person_id', 'supervisor_person_id') if isinstance(ident := person.get(field), str))
             if action in {'membership.create', 'eligibility.create', 'grant.create',
                           'membership.bulk_create', 'eligibility.bulk_create', 'grant.bulk_create'}:
                 for cls, field in ((m.Person, 'person_id'), (m.Service, 'service_id'),
@@ -1112,7 +1121,8 @@ def _expand(db, actor, item, value):
 
 
 @contextmanager
-def _batch(db, actor, batch_id, undo_source=None, *, settings=None, session_creation=False):
+def _batch(db, actor, batch_id, undo_source=None, *, settings=None, session_creation=False, session_edits=False,
+           row_savepoints=False):
     previous = db.info.get("bulk")
     state = {"batch_id": batch_id, "history": [], "inputs_changed": False, "availability_changed": False,
              "started": monotonic(), "authorization_commands": [], "authorized_commands": {}, "undo_source": undo_source,
@@ -1127,6 +1137,8 @@ def _batch(db, actor, batch_id, undo_source=None, *, settings=None, session_crea
     db.info["bulk"] = state
     if session_creation:
         state['session_creation'] = {}
+    if session_edits:
+        state.update(session_edits={}, row_savepoints=row_savepoints)
     try:
         if undo_source:
             state["policy_undo_approval"] = _policy_undo_approval(db, actor, undo_source, settings)
@@ -1134,6 +1146,8 @@ def _batch(db, actor, batch_id, undo_source=None, *, settings=None, session_crea
             yield state
             if session_creation:
                 _finish_session_creation(db, actor, state['session_creation'])
+            if session_edits:
+                _finish_session_edits(db, actor, state['session_edits'])
             if people := state.get("import_people"):
                 from .leavers import scrub_imports
                 # An import shared by several people is one affected record of the change.
@@ -1209,13 +1223,17 @@ def _context_first(groups):
     return ordered
 
 
+def _written_rotas(db, groups, write):
+    """Write every held rota before checking them in context order."""
+    for group in groups.values():
+        write(db, group)
+    return _context_first(groups)
+
 def _finish_session_creation(db, actor, groups):
     from . import planning
     from apps.api.serialization import compact_reply
     # A check reads its context draft's sessions: every rota's new rows are written before the first check.
-    for group in groups.values():
-        planning.flush_shift_batch(db, group)
-    for group in _context_first(groups):
+    for group in _written_rotas(db, groups, planning.flush_shift_batch):
         workspace = group['workspace']
         # changed supplies the last revision increment and the one ChangeSet/Undo for the whole draft.
         workspace.revision -= 1
@@ -1238,6 +1256,79 @@ def _finish_session_creation(db, actor, groups):
                 if delta is not None:
                     # The page draws this reply: its check brings the score, as a single save's does.
                     reply.update(compact_reply({'validation': result['validation'], 'delta': delta}))
+
+
+def session_edit_batch(db, actor, workspace):
+    """What the edits of one rota share in a batch that writes and checks it once at the batch boundary, or None for an
+    editor whose authority covers a part of the rota: each of those edits is still judged against the whole rota."""
+    from .workspace_access import require_edit
+    from .planning_groups import unrestricted
+    from apps.api.snapshots import workspace_content
+    if not unrestricted(db, actor, require_edit(db, actor, workspace)):
+        return None
+    groups = db.info['bulk']['session_edits']
+    if workspace.id not in groups:
+        saved = defaultdict(list)
+        for row in db.scalars(select(m.Assignment).join(m.Shift, m.Shift.id == m.Assignment.shift_id).where(
+                m.Shift.workspace_id == workspace.id)):
+            saved[row.shift_id].append(row)
+        # Read once and never changed: a refused row's rollback restores the lists beside them, not these.
+        source = SimpleNamespace(before=workspace_content(db, workspace), inputs={'assignments': saved})
+        groups[workspace.id] = {'workspace': workspace, 'source': source, 'reason': None, 'replies': []}
+    return groups[workspace.id]
+
+
+def keep_session_edit(db, actor, group, shift, reason):
+    """Record one written edit; its reply is completed by the rota check at the batch boundary."""
+    from . import planning
+    if db.info['bulk']['row_savepoints']:
+        planning.flush_session_edits(db, group)  # A row the database refuses is refused inside its own savepoint.
+    workspace = group['workspace']
+    workspace.revision += 1
+    workspace.content_revision += 1
+    workspace.submitted_fingerprint, workspace.last_edited_by = None, actor.identity_id
+    group['reason'] = group['reason'] or reason
+    reply = {'workspace': record(workspace, exclude=('validation',)), 'shift_id': shift['id'], 'shifts': [shift]}
+    group['replies'].append(SimpleNamespace(value=reply))
+    return reply
+
+
+def _finish_session_edits(db, actor, groups):
+    from . import planning
+    from apps.api.serialization import compact_reply
+    for group in _written_rotas(db, groups, planning.flush_session_edits):
+        replies = [reply.value for reply in group['replies']]
+        if not replies:
+            continue
+        workspace, before = group['workspace'], group['source'].before
+        # changed supplies the last revision increment and the one ChangeSet/Undo for the whole batch.
+        workspace.revision -= 1
+        workspace.content_revision -= 1
+        result = planning.changed(db, actor, workspace, before, group['reason'],
+                                  edit_action='bulk.apply' if len(replies) > 1 else None,
+                                  session_count=len(before['shifts']))
+        group['delta'] = result['delta']
+        shifts = {row['id']: row for row in result['shifts']}
+        edited = {reply['shift_id'] for reply in replies}
+        peers = [row for sid, row in shifts.items() if sid not in edited]
+        state = db.info['bulk']
+        total = state['operations'] + len(peers)
+        # No one duty is at fault, so the whole batch is refused, and the words say why two chosen can be too many.
+        require(total <= state['max_items'], 'BULK_ITEM_LIMIT',
+                f"This change is too big: with {len(peers)} other session{'' if len(peers) == 1 else 's'} it also affects, it comes to "
+                f"{total} records, and a bulk change can affect at most {state['max_items']}. Nothing was changed. Choose fewer sessions.")
+        _count_operations(state, len(peers))
+        summary = {key: value for key, value in compact_reply(result).items()
+                   if key not in {'shifts', 'delta', 'issues', 'health', 'fix_list_delta'}}
+        for index, reply in enumerate(replies):
+            # The whole check, and what it changed, is evidence of the batch: the first reply carries it once.
+            own = [shifts[reply['shift_id']]]
+            touched = [row for row in peers if _references_id(row.get('double_booking_conflicts'), reply['shift_id'])]
+            reply.update(result if index == 0 else summary, shifts=own + touched)
+            reply['affected_count'] = max(reply['affected_count'], len(reply['shifts']))
+        placed = {row['id'] for reply in replies for row in reply['shifts']}
+        replies[0]['shifts'].extend(row for row in peers if row['id'] not in placed)
+        replies[0]['affected_count'] = max(replies[0]['affected_count'], len(replies[0]['shifts']))
 
 
 def _merge_edit_deltas(rows):
@@ -2472,6 +2563,43 @@ def _session_creation(value, items):
     return _session_writes(value, items, {'shift.create'})
 
 
+def _session_edits(value, items):
+    """Whether every row edits one duty of its own, so the batch can write and check each rota once."""
+    if not _session_writes(value, items, {'shift.update'}):
+        return False
+    duties = []
+    for item in items:
+        _, payload, changes = _commands(item, value)
+        if any(change.get('field') in {'shift_id', 'workspace_id'} for change in changes):
+            return False
+        duties.extend(part.get('shift_id') or item.get('target_id')
+                      for _, part in _intended_commands(item, value))
+    return all(isinstance(duty, str) and bool(duty) for duty in duties) and len(duties) == len(items) == len(set(duties))
+
+
+def _checks_each_duty(db, actor, value, items):
+    """Whether a batch of session edits keeps one save and check per duty, asked once before the first of them: this
+    editor's authority covers only a part of one of its rotas."""
+    if not _session_edits(value, items):
+        return False
+    from .planning_groups import unrestricted
+    from .workspace_access import access_record
+    named = {ident for item in items for _, payload in _intended_commands(item, value)
+             for ident in ((_workspace_source(item) or {}).get('workspace_id'), item.get('target_id'), payload.get('workspace_id'))
+             if isinstance(ident, str)}
+    rotas = db.scalars(select(m.Workspace).options(defer(m.Workspace.validation)).where(
+        m.Workspace.department_id == actor.department_id, m.Workspace.id.in_(named))).all()
+    try:
+        return not all(unrestricted(db, actor, access_record(db, rota)) for rota in rotas)
+    except Problem:
+        return True  # The row that names this rota is refused in its own words.
+
+
+def _shares_checks(db, value, items):
+    """Whether this batch writes and checks each rota once; `apply` and `preview` have asked `_checks_each_duty`."""
+    return _session_edits(value, items) and not db.info.get('bulk_checks_each_duty')
+
+
 def _references_id(value, target):
     if not target:
         return False
@@ -2617,19 +2745,10 @@ def _attribute_impacts(db, actor, value, items, rows, sources, undo_source=None,
     warnings = [{"workspace_id": impact["workspace_id"], **finding} for impact in impacts for finding in impact["introduced"]]
     creation_only = _session_creation(value, items)
     session_only = _session_writes(value, items, {'shift.create', 'shift.update'})
-    if session_only:
-        known = {(finding.get('workspace_id'), finding.get('code'), finding.get('shift_id'),
-                  finding.get('person_id'), finding.get('start'), finding.get('end')) for finding in warnings}
-        for row in rows:
-            for reply in row.get('results', []):
-                workspace_id = (reply.get('workspace') or {}).get('id')
-                for finding in (reply.get('validation') or {}).get('findings', []):
-                    key = (workspace_id, finding.get('code'), finding.get('shift_id'),
-                           finding.get('person_id'), finding.get('start'), finding.get('end'))
-                    if key not in known:
-                        warnings.append({'workspace_id': workspace_id, **finding})
-                        known.add(key)
     statuses = {impact['workspace_id']: impact['status'] for impact in impacts}
+    edited_drafts = {reply['workspace']['id'] for row in rows for reply in row.get('results', [])
+                     if reply.get('authorization_command', {}).get('kind') in {'shift.create', 'shift.update'}
+                     and reply.get('workspace', {}).get('status') == 'draft'}
     restored_findings = {}
     if undo_source:
         source = db.get(m.CommandReceipt, undo_source)
@@ -2687,9 +2806,6 @@ def _attribute_impacts(db, actor, value, items, rows, sources, undo_source=None,
         row["issues"].extend(issues)
         chosen = _chosen(value, row["index"], issues)
         advisory = actor.permits(*s.PERMISSIONS["schedule.read_team"]) and all(f.get("severity") in {"advisory", "warning"} for f in own)
-        edited_drafts = {reply['workspace']['id'] for reply in row.get('results', [])
-                          if reply.get('authorization_command', {}).get('kind') in {'shift.create', 'shift.update'}
-                          and reply.get('workspace', {}).get('status') == 'draft'}
         report_only = session_only and actor.permits(
             *s.PERMISSIONS['schedule.read_team']) and all(
             f['workspace_id'] in edited_drafts and statuses[f['workspace_id']] == 'draft' for f in own)
@@ -2789,7 +2905,8 @@ def _preview_rows(db, actor, value, items, settings, only=None, undo_source=None
         try:
             rows = []
             with _preview_savepoint(db), _batch(db, actor, db.info.get("receipt_id"), undo_source, settings=settings,
-                                              session_creation=_session_creation(value, items)) as state:
+                                              session_creation=_session_creation(value, items),
+                                              session_edits=_shares_checks(db, value, items)) as state:
                 _prepare_series_context(db, actor, value, _planned_items(value, items, only=only), preview_only=True)
                 _prepare_approval_context(db, actor, value, _planned_items(value, items, only=only), settings)
                 for index, original in enumerate(items):
@@ -2812,7 +2929,8 @@ def _preview_rows(db, actor, value, items, settings, only=None, undo_source=None
 def _preview_diagnostics(db, actor, value, items, settings, only=None, undo_source=None):
     rows = []
     with _batch(db, actor, db.info.get("receipt_id"), undo_source, settings=settings,
-                session_creation=_session_creation(value, items)) as state:
+                session_creation=_session_creation(value, items), session_edits=_shares_checks(db, value, items),
+                row_savepoints=True) as state:
         plan = _planned_items(value, items, only=only)
         _prepare_series_context(db, actor, value, plan, preview_only=True)
         union_issues = {}
@@ -2927,6 +3045,7 @@ def preview(db, actor, command, settings):
     loaded = _preload(db, actor, items, value)
     fingerprint = _fingerprint(db, actor, value, items, token)
     only = set(value["only"]) if value.get("only") is not None else None
+    db.info['bulk_checks_each_duty'] = _checks_each_duty(db, actor, value, items)
     savepoint = db.begin_nested()
     try:
         cover = ({"cover_limited": not actor.permits(*s.PERMISSIONS["schedule.read_team"])}
@@ -2951,6 +3070,7 @@ def preview(db, actor, command, settings):
         return read_reply(db, actor, result)
     finally:
         savepoint.rollback()
+        db.info.pop('bulk_checks_each_duty', None)
 
 
 def _retained_items(value, indexed):
@@ -2964,7 +3084,7 @@ def _retained_items(value, indexed):
 
 
 def _writes_first(value, items):
-    """A plain batch of tag and catalogue changes: every row runs as sent, or the whole batch is refused.
+    """A plain batch of tag and catalogue changes, or of session edits: every row runs as sent, or the whole batch is refused.
     A choice, a partial or staged batch and Undo keep their own routes; so do recurring sessions (acknowledged
     overlaps) and department content (no rota impact)."""
     if (value.get("resolutions") or value.get("apply_ready_only") or value.get("only") is not None
@@ -2974,7 +3094,7 @@ def _writes_first(value, items):
         commands = [command for item in items for command in _intended_commands(item, value)]
     except (Problem, ValidationError):
         return False  # Malformed operations still use the ordinary row diagnostics.
-    return bool(commands) and all(
+    return _session_edits(value, items) or bool(commands) and all(
         kind.startswith(("tag.", "catalogue.")) and payload.get("catalogue") != "recurring_series"
         and not is_department_content_write(kind, payload) for kind, payload in commands)
 
@@ -3014,13 +3134,17 @@ def apply(db, actor, command, settings):
     require(only is None or all(0 <= i < len(items) for i in only), "BULK_INDEX", "Choose existing rows to apply")
     write = partial(_apply_prepared, db, actor, value, items, settings, only=only, undo_source=undo_source,
                     stage_owner=stage_owner, stage_review_role=stage_review_role)
-    if _writes_first(value, items):
-        reply = _write_first(db, partial(write, write_first=True))
-        if reply is not None:
-            return reply
-        # The rollback expired the targets; refresh them together instead of reloading every row.
-        loaded = _preload(db, actor, items, value)
-    return write()
+    db.info['bulk_checks_each_duty'] = _checks_each_duty(db, actor, value, items)
+    try:
+        if _writes_first(value, items) and not db.info['bulk_checks_each_duty']:
+            reply = _write_first(db, partial(write, write_first=True))
+            if reply is not None:
+                return reply
+            # The rollback expired the targets; refresh them together instead of reloading every row.
+            loaded = _preload(db, actor, items, value)
+        return write()
+    finally:
+        db.info.pop('bulk_checks_each_duty', None)
 
 
 def _apply_prepared(db, actor, value, items, settings, *, only, undo_source, stage_owner, stage_review_role,
@@ -3083,7 +3207,8 @@ def _apply_prepared(db, actor, value, items, settings, *, only, undo_source, sta
     rows, undo, kept, waiting = [], [], [], defaultdict(list)
     batch_id = db.info.get("receipt_id") or m.uid()
     sources = _impact_sources(db, actor, value, items) if check_after_write else None
-    with _batch(db, actor, batch_id, undo_source, settings=settings, session_creation=creation_only) as batch:
+    with _batch(db, actor, batch_id, undo_source, settings=settings, session_creation=creation_only,
+                session_edits=_shares_checks(db, value, items)) as batch:
         _prepare_series_context(db, actor, value, plan)
         _prepare_approval_context(db, actor, value, plan, settings)
         for index, original in enumerate(deferred["items"]):
@@ -3131,7 +3256,9 @@ def _apply_prepared(db, actor, value, items, settings, *, only, undo_source, sta
     if sources is not None:
         # Report actual session IDs; any refused impact rolls back the whole transaction.
         checked, warnings, impacts = _attribute_impacts(db, actor, value, items,
-            [{**row, "result": "ready" if row["result"] == "changed" else row["result"]} for row in rows], sources, undo_source)
+            [{**row, "issues": list(row["issues"]), "result": "ready" if row["result"] == "changed" else row["result"]}
+             if write_first else {**row, "result": "ready" if row["result"] == "changed" else row["result"]}
+             for row in rows], sources, undo_source)
         for original, row in zip(rows, checked):
             if original["result"] == "changed" and row["result"] in {"problem", "skipped"}:
                 issue = row["issues"][0]
@@ -3223,7 +3350,15 @@ def _apply_prepared(db, actor, value, items, settings, *, only, undo_source, sta
                     'reason': _undo_reason(value['reason'])}
     if undo:
         undo_payload.update(_series_undo_acknowledgement(db, actor, undo_payload))
-    delta, workspace_reply = _bulk_workspace_patch(rows)
+    edits = [group for group in batch.get("session_edits", {}).values() if group["replies"]]
+    if edits:
+        child_deltas = [reply for row in rows for reply in row.get('results', []) if 'delta' in reply]
+        batched_edits = _session_edits(value, items) and not db.info.get('bulk_checks_each_duty')
+        delta = edits[0]["delta"] if batched_edits and len(edits) == 1 else None
+        candidates = [reply for reply in child_deltas if reply.get('workspace')]
+        workspace_reply = candidates[-1] if delta is not None and candidates else None
+    else:
+        delta, workspace_reply = _bulk_workspace_patch(rows)
     return project_result(db, actor, value, {"batch_id": batch_id, "count": applied_count, "item_kinds": sorted(item_kinds),
             "items": rows, "rows": [] if creation_only else rows, "counts": counts, "groups": groups, **undo_summary,
             "warnings": warnings, "impacts": impacts, **repeated,

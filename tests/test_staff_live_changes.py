@@ -89,7 +89,7 @@ def test_who_follows_an_edited_draft(client_modules):
     roles = {role: sorted(effective_roles({role})) for role in sorted(s.ROLE_NAMES)}  # as /api/me sends them: an administrator plans too
     followed = dict(zip(roles, reads_again(client_modules, [(held, 'home', edit) for held in roles.values()])))
     assert followed == {role: not DRAFT_READERS.isdisjoint(held) for role, held in roles.items()}
-    assert {role for role, follows in followed.items() if not follows} == set(HOMES)  # those the command sweep below compares
+    assert {role for role, follows in followed.items() if not follows} == {*HOMES, *NO_HOME}  # those the command sweep below compares
     assert reads_again(client_modules, [(['staff', 'approver'], 'home', edit)]) == [True]  # one of two roles is enough
     assert all(reads_again(client_modules, [(held, 'home', issued) for held in roles.values()]))
     assert all(reads_again(client_modules, [(['staff'], 'home', [{'scope': scope, 'id': None}]) for scope in sorted(HOME)]))
@@ -207,7 +207,9 @@ def quiet(kind):
 # What the Home of each role that does not follow `workspace` reads (test_who_follows_an_edited_draft holds this list complete).
 NOTICES = '/api/content?page_size=4'
 HOMES = {'staff': PAGES['home'], 'credentialer': ('/api/home', '/api/home/expiring-credentials', NOTICES),
-         **dict.fromkeys(('installation_admin', 'billing'), ('/api/home', NOTICES))}
+         'installation_admin': ('/api/home', NOTICES)}
+# A role without a Home is refused what a Home reads, before the command and after it.
+NO_HOME = {'billing': ('/api/home', NOTICES)}
 # Sign-ins with that one role (api_command_world.py).
 SIGN_IN = {'staff': 'staff', 'credentialer': 'local_credentialer', 'installation_admin': 'local_installation_admin',
            'billing': 'local_billing'}
@@ -220,10 +222,15 @@ def test_a_rota_command_leaves_a_home_that_does_not_follow_it_as_it_was(prepared
     def homes():
         return {role: [news(world.client(SIGN_IN[role]).get(path.format(person=world.setup.seed['people'][0])).json()) for path in paths]
                 for role, paths in HOMES.items()}
+
+    def refused():
+        return {(role, path): world.client(SIGN_IN[role]).get(path).status_code for role, paths in NO_HOME.items() for path in paths}
     client, before = world.client(change.role), homes()
     assert not any('error' in answer for answers in before.values() for answer in answers), before
+    assert set(refused().values()) == {403}
     heard.clear()
     reply = client.post('/api/commands', headers=headers(world, client), json=request_body(name, change))
     assert reply.status_code < 300, reply.text
     if not {row['scope'] for row in heard} & HOME:
         assert homes() == before
+    assert set(refused().values()) == {403}

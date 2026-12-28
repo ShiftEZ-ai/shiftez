@@ -95,7 +95,7 @@ def detail(db, actor, organisation_id, settings):
         .where(m.Department.organisation_id == organisation.id, E.action.in_(EVENTS),
                or_(E.action != 'account.resend', E.detail['platform'].as_boolean().is_(True) & (E.target_id == first)))
         .order_by(E.created_at.desc(), E.id).limit(s.PLATFORM_ORGANISATION_LIMITS['events']))
-    return {'organisation': _rows(db, actor, [organisation])[0],
+    return {'organisation': _rows(db, actor, [organisation])[0], 'pause_billed': invoices.pause_billed(db, organisation),
             'events': [{'id': row.id, 'action': row.action, 'actor': row.display_name, 'reason': row.reason,
                         'created_at': aware(row.created_at)} for row in events],
             'department_admins': possible_first_admins(db, actor, settings)
@@ -165,16 +165,18 @@ def create(engine, authorise, value, settings, correlation_id):
     return _write(engine, authorise, value.id, operation, correlation_id)
 
 
-def change_state(db, actor_id, organisation_id, paused, reason, correlation_id, **detail):
+def change_state(db, actor_id, organisation_id, paused, reason, correlation_id, *, billed=None, **detail):
     """Pausing refuses sign-ins, sessions, agents and calendar feeds, and holds background work. It deletes nothing.
-    Reactivating extends a trial by the days of the pause."""
+    Reactivating extends a trial by the days of the pause, and takes those days off a paid plan unless they are `billed`.
+    The audit log does not say which: support access reads this event, and no billing."""
     organisation = _found(db, organisation_id, lock=True)
     require((organisation.paused_at is None) == paused, 'ORGANISATION_STATE',
             'This organisation is already ' + ('paused' if paused else 'active'), 409)
     department = _first_department(db, organisation_id)
     if not paused:
-        billing.resume_trial(db, SimpleNamespace(identity_id=actor_id, department_id=department.id), organisation, reason)
-    organisation.paused_at, organisation.paused_reason = (m.now(), reason) if paused else (None, None)
+        billing.resume(db, SimpleNamespace(identity_id=actor_id, department_id=department.id), organisation, reason)
+    organisation.paused_at, organisation.paused_reason, organisation.pause_billed = (
+        (m.now(), reason, billed) if paused else (None, None, None))
     _audit(db, actor_id, department, PAUSED if paused else REACTIVATED, reason,
            correlation_id, target_label=organisation.name, **detail)
     # Open pages check their session again at once instead of at the next ping.
@@ -183,13 +185,13 @@ def change_state(db, actor_id, organisation_id, paused, reason, correlation_id, 
     return organisation
 
 
-def set_paused(engine, authorise, organisation_id, paused, reason, settings, correlation_id):
+def set_paused(engine, authorise, organisation_id, paused, reason, settings, correlation_id, billed=None):
     def operation(db, actor):
         from .auth_configuration import break_glass_to_protect, has_break_glass
         require(organisation_id != actor.organisation_id, 'OWN_ORGANISATION',
                 'You are signed in to this organisation, so it cannot be paused here', 409)
         protected = paused and break_glass_to_protect(db, settings)
-        organisation = change_state(db, actor.identity_id, organisation_id, paused, reason, correlation_id)
+        organisation = change_state(db, actor.identity_id, organisation_id, paused, reason, correlation_id, billed=billed)
         if protected:
             db.flush()
             require(has_break_glass(db, settings), 'BREAK_GLASS_REQUIRED',

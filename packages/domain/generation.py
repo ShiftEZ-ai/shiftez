@@ -57,7 +57,7 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 76: candidates are ranked and tried against mandatory limits on today's lists in an open draft (#4592).
 # 77: in Allocation order an advice never replaces a mandatory place (#4760).
 # 78: on the night the clocks go forward, staffing, rooms and equipment keep their times on the wall (#4663).
-ALGORITHM_VERSION = "bounded-greedy-78"
+ALGORITHM_VERSION = "bounded-greedy-81"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', *DUTY_RUN_CODES.values()}

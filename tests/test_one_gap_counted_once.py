@@ -36,19 +36,19 @@ def test_a_list_that_got_one_more_day_counts_no_gap_twice(h, about):
 
 
 def test_two_different_gaps_of_one_rule_both_stay(h):
-    """The draft still counts somebody who has lost the tag since: it misses two people where today three are missing."""
-    tag = h.configure('tags', {'name': 'synthetic-cover', 'labels': ['people']})['record']
-    member = [{'kind': 'people', 'id': h.seed['people'][0]}]
-    tag = h.command('admin', 'tag.members', {'add': member, 'reason': 'Synthetic'}, tag['id'], tag['revision'])['record']
-    approve(h, propose(h, 'people_per_session', [line(who={'conditions': [{'field': 'tags', 'op': 'any', 'values': [tag['name']]}]},
-                                                      numbers={'min': {'value': 3, 'level': 'mandatory'}})], catalogue_version=2)['record'])
+    """One line wants two people and another three, on the same duty: two gaps, before and after a list has changed."""
+    days = [{'name': 'Synthetic day', 'first_day': '2026-10-09', 'last_day': '2026-10-09'}]
+    dates = h.configure('date_sets', {'name': 'Synthetic days', 'entries': days})['record']
+    wanted = [line(where={'conditions': [{'field': 'date_set_ids', 'op': 'any', 'values': [dates['id']]}, *extra]},
+                   numbers={'min': {'value': minimum, 'level': 'mandatory'}})
+              for minimum, extra in ((2, []), (3, [{'field': 'service_ids', 'op': 'any', 'values': [h.seed['services'][0]]}]))]
+    approve(h, propose(h, 'people_per_session', wanted, catalogue_version=2)['record'])
     rota = worked(h, [FRIDAY])
 
     def missing():
         found = h.lifecycle(h.detail(rota)['workspace'], 'validate')['validation']
         return sorted(row['detail']['required'] - row['detail']['available'] for row in finding_observations(found) if row['code'] == 'SCOPED_COVERAGE_GAP')
-    assert missing() == [2]
-    h.command('admin', 'tag.members', {'remove': member, 'reason': 'Synthetic'}, tag['id'], tag['revision'])
-    assert missing() in ([2, 3], [3])  # the draft's own reading may follow the tag; today's number is never lost
-    rota = h.refresh_draft_baseline(h.detail(rota)['workspace'])
-    assert missing() == [3]
+    assert missing() == [1, 2]
+    h.configure('date_sets', {'name': 'Synthetic days', 'entries': [*days, {'name': 'One more', 'first_day': '2026-11-09', 'last_day': '2026-11-09'}]},
+                dates['id'], dates['revision'])
+    assert missing() == [1, 2]

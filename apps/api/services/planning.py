@@ -301,7 +301,8 @@ def archive(db, actor, command):
         workspace.validation = state.get('validation')
         workspace.return_note = state.get('return_note')
         if workspace.base_publication_id and workspace.status in {'submitted', 'approved'}:
-            from .published_changes import on_reviewed
+            from .published_changes import on_reviewed, require_none_taken_back
+            require_none_taken_back(db, workspace)
             on_reviewed(db, actor, workspace, command.payload['reason'])
         workspace.archived_at = workspace.archived_by = workspace.archive_reason = workspace.archive_state = None
         workspace.revision += 1
@@ -1836,7 +1837,8 @@ def edit_delta(before, workspace, changed_rows, removed_shift_ids, previous_vali
              'coverage': {'shift_ids': sorted(touched_shifts), 'person_ids': sorted(touched_people), 'items': coverage},
              **({'quota_report': quota_delta} if quota_delta is not None else {}),
              'current_fingerprint': current_fingerprint, 'current_input_revision': current_input_revision,
-             'current_availability_revision': current_availability_revision, 'stale': False}
+             'current_availability_revision': current_availability_revision,
+             'base_evaluated_at': before_check.get('evaluated_at'), 'stale': False}
     if pending:
         # The author follows the check this edit queued; it proves nothing until that check succeeds.
         return {**delta, 'validation_job_id': validation_job_id} if validation_job_id else delta
@@ -4603,6 +4605,8 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         require_role(actor, "coordinator")
     if action in {'submit', 'approve', 'publish'}:
         require_official_context(db, workspace)
+        from .published_changes import require_none_taken_back
+        require_none_taken_back(db, workspace)
         # A reviewer who rejects an item returns the rota to its coordinator: that never needs free days.
         if action != 'approve' or all(item.accept for item in value.decisions):
             schedule.require_free_days(db, actor, workspace)

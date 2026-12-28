@@ -265,7 +265,7 @@ def test_a_database_that_is_away_leaves_the_run_to_its_lease(h, two, monkeypatch
         raise OperationalError('SELECT', None, Exception('Synthetic: no connection'))
 
     monkeypatch.setattr(worker, 'retry_write', away)
-    until = soon(1.2)
+    until = soon(1.2 if trouble == 'away' else 30)  # only 'away' waits for its end; the write itself may be slow here
     worker.hand_over_job(engine, job_id, claim['attempt'], organisation_id=claim['organisation_id'], deadline=until)
     assert set(tries) == {until}
     said = [record.getMessage() for record in caplog.records]

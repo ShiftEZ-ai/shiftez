@@ -74,7 +74,8 @@ def merge_chain(db, source, target):
         require(current.id not in seen, 'FORK_BASE_REQUIRED',
                 'This draft has no mergeable base for this rota', 409)
         seen.add(current.id)
-        fork = db.scalar(select(m.WorkspaceForkBase).where(m.WorkspaceForkBase.workspace_id == current.id))
+        fork = db.scalar(select(m.WorkspaceForkBase).join(m.Workspace, m.Workspace.id == m.WorkspaceForkBase.workspace_id).where(
+            m.WorkspaceForkBase.workspace_id == current.id, m.Workspace.department_id == source.department_id))
         require(fork is not None, 'FORK_BASE_REQUIRED',
                 'This draft has no mergeable base for this rota', 409)
         # A copy without people cannot safely be merged through a later copy.
@@ -119,7 +120,7 @@ def prepare(db, actor, source, target):
     data = domain_snapshot(db, target)
     versions = groups.load_groups(db, actor.department_id, starts_on=target.starts_on, ends_on=target.ends_on)
     live_group_data = groups._live_group_data(db, target, data, versions)
-    resolver = groups._live_group_resolver(db, target, data, versions)
+    resolver = groups._live_group_resolver(db, target, data, versions, prepared=live_group_data)
     is_coordinator = groups.coordinator(db, actor)
     def allowed(pid, shift, row):
         primary = resolver.primary(pid, shift, row)
@@ -158,6 +159,27 @@ def prepare(db, actor, source, target):
                 row['shift_id'] for row in bundle['facts'].get('sessions', ()) if row['shift_id']}))
         for changed in bundle['changed_inputs']:
             changed['what'] = 'Session definition changed'
+    # The preview uses the same final-pairing authority as a direct edit. A draft
+    # change that fails this gate remains visible but cannot be selected.
+    from apps.api.errors import Problem
+    from .supervisor_options import require_final_pairings
+    default_choices = {b['id']: 'yours' for b in bundles if b['kind'] == 'fits'}
+    candidate = overlay(content, bundles, default_choices)
+    current_by_id = {row['id']: row for row in content['shifts']}
+    changed_shift_ids = {change['shift_id'] for bundle in bundles for change in bundle.get('changes', ())}
+    entries = [({**row, 'type_snapshot': None}, row['participants'], current_by_id.get(row['id']), ())
+               for row in candidate['shifts'] if row['id'] in changed_shift_ids
+               and any(p.get('supervisor_person_id') for p in row.get('participants', ()))]
+    if entries:
+        try:
+            require_final_pairings(db, actor, target, entries)
+        except Problem:
+            for bundle in bundles:
+                if bundle.get('kind') == 'fits' and any(c['shift_id'] in {row[0]['id'] for row in entries}
+                                                        for c in bundle.get('changes', ())):
+                    bundle.update(kind='protected_coupling', allowed_choices=['not_merged'])
+                    bundle['facts'].setdefault('protection_reasons', []).append(
+                        'This supervisor pairing fails the same authority check as a direct edit.')
     binding = {'source_hash': snapshot_hash(source_content), 'source_revision': source.revision,
         'target_fingerprint': data['fingerprint'], 'target_revision': target.revision,
         'group_versions': versions, 'settings': groups.settings_definition(db, actor.department_id),
@@ -331,11 +353,22 @@ def apply(db, actor, command):
     selected = stored_selected
     active = [b for b in bundles if choices.get(b['id']) in {'yours', 'left_out'}]
     require(active, 'NO_MERGE_CHANGES', 'Choose at least one authorized draft change', 422)
+    changes = [c for b in active for c in b['changes']]
+    touched = {c['shift_id'] for c in changes}
     check = checked(db, data, before, bundles, choices, binding, for_apply=True)
     require(check['comparison']['no_new_problems'], 'MERGE_CONFLICT',
             'These changes introduce or worsen mandatory findings or exceed cover places; resolve them before merging', 409,
             check['comparison']['new_or_worse_findings'])
     proposed = overlay(before, bundles, choices)
+    from .supervisor_options import require_final_pairings
+    before_by_id = {row['id']: row for row in before['shifts']}
+    pairing_entries = []
+    for row in proposed['shifts']:
+        if row['id'] not in touched or not any(p.get('supervisor_person_id') for p in row.get('participants', ())):
+            continue
+        pairing_entries.append(({**row, 'type_snapshot': None}, row['participants'], before_by_id.get(row['id']), ()))
+    if pairing_entries:
+        require_final_pairings(db, actor, target, pairing_entries)
     # Imported adjustments retain their author/reason, and are re-admitted against current rule definitions.
     from .policies import effective_sources
     from .planning import rule_adjustment_rows
@@ -358,8 +391,6 @@ def apply(db, actor, command):
                 rule = policy['definition']['rule']
                 require(rule['kind'] == 'block_quota' and rule['comparison'] == 'target',
                         'TARGET_ONLY', 'Only configurable targets may be imported', 409)
-    changes = [c for b in active for c in b['changes']]
-    touched = {c['shift_id'] for c in changes}
     shifts = selected_shifts(db, target, touched)
     remove_participants(db, [(c['shift_id'], c['person_id']) for c in changes])
     planned_assignments = {(row['id'], p['person_id']): p for row in check['data']['shifts'] for p in row['participants']}
@@ -389,7 +420,7 @@ def apply(db, actor, command):
                     'shift_id': c['shift_id'], **p, **provenance, 'override_reason': reason})
     for batch in chunks(rows):
         db.execute(insert(m.Assignment), batch)
-    if blockers := reasoned_blockers(check['validation']['findings'], rows):
+    if blockers := reasoned_blockers(check['comparison']['new_or_worse_findings'], rows):
         db.info.setdefault('_assignment_override_blockers', []).extend(blockers)
     for row in shifts.values():
         row.revision += 1

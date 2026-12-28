@@ -42,8 +42,8 @@ def _live_group_data(db, workspace, data, versions):
     return data
 
 
-def _live_group_resolver(db, workspace, data, versions):
-    return GroupResolver(_live_group_data(db, workspace, data, versions), versions)
+def _live_group_resolver(db, workspace, data, versions, *, prepared=None):
+    return GroupResolver(prepared if prepared is not None else _live_group_data(db, workspace, data, versions), versions)
 
 
 def default_rota_id(db, workspace):

@@ -4207,6 +4207,14 @@ export type NotificationReceiptReadBefore = {
   "revision": number;
 };
 
+export type NotificationRequest = {
+  "start"?: string | null;
+  "end"?: string | null;
+  "stage": string;
+  "sent": boolean;
+  "decide": boolean;
+};
+
 export type NotificationRow = {
   "id": string;
   "revision": number;
@@ -4221,6 +4229,7 @@ export type NotificationRow = {
   "source_id": string | null;
   "kind": string;
   "link": Record<string, string>;
+  "request"?: NotificationRequest | null;
   "acknowledgement_required": boolean;
   "replace_action"?: Record<string, unknown> | null;
   "duty_changes"?: Record<string, Array<Record<string, unknown>>> | null;

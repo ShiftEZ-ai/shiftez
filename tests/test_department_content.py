@@ -4,7 +4,7 @@ import pytest
 
 from apps.api import models as m
 from apps.api.db import transaction
-from packages.contracts.schemas import DepartmentContentInput, DepartmentContentPage, PERMISSIONS, ROLE_NAMES
+from packages.contracts.schemas import BILLING_ROLE, DepartmentContentInput, DepartmentContentPage, PERMISSIONS, ROLE_NAMES
 
 from .governance_support import identity, second_department
 
@@ -40,6 +40,10 @@ def test_only_content_managers_receive_audience_and_delivery_details(h):
         if name not in h.seed['identities']:
             identity(h, name, roles)
         response = h.client(name).get('/api/content')
+        if name == BILLING_ROLE:
+            assert response.status_code == 403 and response.json()['error']['code'] == 'FORBIDDEN', response.text
+            assert everyone['id'] not in response.text and narrow['id'] not in response.text
+            continue
         assert response.status_code == 200, (name, response.text)
         DepartmentContentPage.model_validate_json(response.content, strict=True, extra='forbid')
         items = {row['id']: row for row in response.json()['items']}

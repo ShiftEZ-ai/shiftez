@@ -2,7 +2,7 @@
 import re
 import pytest
 from playwright.sync_api import expect
-from .test_browser import bar_step, unfold, auto_setup, reads_settled, auto_result, footer_working, browser, live_server, sign_in, navigate, pick_view, pick_calendar_layout, view_settings, planner_filter, filter_pick, toolbar, choose, close_popover, planner_tool, reconnect  # noqa: F401
+from .test_browser import bar_step, expect_loaded, unfold, auto_setup, reads_settled, auto_result, footer_working, browser, live_server, sign_in, navigate, pick_view, pick_calendar_layout, view_settings, planner_filter, filter_pick, toolbar, choose, close_popover, planner_tool, reconnect  # noqa: F401
 
 from .test_browser_phone_panels import assert_sheet
 from .rules_support import rule_row
@@ -68,6 +68,54 @@ def test_phone_month_collapses_runs_of_empty_days(browser, live_server, h):
         expect(thursday.get_by_role("button", name=re.compile(r"^Add session on 1 Oct 2026"))).to_be_visible()
         navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
         expect(page.locator("#schedule-view .ag-gap")).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_a_phone_month_opens_at_today_and_a_link_at_its_day(browser, live_server, h):
+    """Today is 3 Oct: the days before it are one row, first for the keyboard too. It stays open once opened. A link to a day goes there."""
+    w = h.workspace("Phone month", "2026-10-01", "2026-11-01")
+    for day in (1, 3, 5, 8, 11, 14, 17, 20):
+        w = h.shift(w, f"2026-10-{day:02d}T08:00:00+02:00", f"2026-10-{day:02d}T12:00:00+02:00", people=[])["workspace"]
+    w = h.lifecycle(w, "validate")["workspace"]
+    context, page = sign_in(browser, live_server, "coordinator", PHONE)
+    try:
+        navigate(page, f"schedule/month/2026-10-01?edit={w['id']}")
+        rows = page.locator("#schedule-view .ag > :is(.ag-day, .ag-gap)")
+        earlier = page.get_by_role("button", name=re.compile(r"^Earlier · 2 days · 1 open place · .*must fix", re.I))
+        expect(earlier).to_be_visible()
+        expect(rows.first).to_have_class(re.compile("ag-earlier"))
+        expect(rows.nth(1)).to_have_accessible_name("3 Oct 2026")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+        earlier.press("Enter")
+        first = page.get_by_role("region", name="1 Oct 2026", exact=True)
+        expect(first).to_be_focused()
+        pick_view(page, "Week")
+        pick_view(page, "Month")
+        expect(first).to_be_visible()
+        expect(page.locator(".ag-earlier")).to_have_count(0)
+        # A link names its day: the page goes there.
+        page.goto("about:blank")
+        page.goto(f"{live_server}/#schedule/month/2026-10-20?edit={w['id']}")
+        expect_loaded(page, "schedule")
+        linked = page.get_by_role("region", name="20 Oct 2026", exact=True)
+        expect(linked).to_be_in_viewport(ratio=1)
+        expect(page.locator(".ag-earlier")).not_to_be_in_viewport()
+        page.goto("about:blank")
+        page.goto(f"{live_server}/#schedule/month/2026-10-02?edit={w['id']}")
+        expect_loaded(page, "schedule")
+        expect(first).to_be_attached()
+        expect(page.locator(".ag-earlier")).to_have_count(0)
+        # The address the page keeps while the person pages through the weeks is no such link: a reload opens at today.
+        navigate(page, f"schedule/week/2026-10-02?edit={w['id']}")
+        expect(first).to_be_visible()
+        page.get_by_role("button", name="Next week", exact=True).click()
+        expect(page.get_by_role("region", name="5 Oct 2026", exact=True)).to_be_visible()
+        page.get_by_role("button", name="Previous week", exact=True).click()
+        expect(page.locator(".ag-earlier")).to_be_visible()
+        page.reload()
+        expect_loaded(page, "schedule")
+        expect(page.locator(".ag-earlier")).to_be_visible()
     finally:
         context.close()
 

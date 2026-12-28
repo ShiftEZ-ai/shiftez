@@ -29,7 +29,7 @@ import {conversions,readsSimplify} from './rule_simplify.js';
 import {numbersEl,levelBadge,setAdvisoryWeights,lineNumbers,lineSessions,ruleSentence,CALENDAR_DAY,NIGHT_ON_BOTH,isVaries,type NumberPart} from './rule_view.js';
 import {withUnitParts,partsText,levelWords,UNRESOLVED} from './rule_numbers.js';
 import {ATTENTION_LINK,damagedRule,ruleProblemDetails,type RuleNotice} from './rule_notices.js';
-import {RULE_FAMILIES,MAX_SCORE_INPUT,NEVER_OVERRIDDEN,CONDITION_FIELD_DEFINITIONS,ROLE_NAMES,type Conditions,type Condition,type LineNumber,type RuleCatalogueEntry,type RuleCompactReach,type RuleLine,type WorkloadPeriod,type RuleLineValidity,type RuleLineReplacement,type RuleAttentionCounts,type RuleCatalogueInForceEntry,type RuleCatalogueCheckContext,type RuleFamilyConflicts} from './generated.js';
+import {RULE_FAMILIES,MAX_SCORE_INPUT,NEVER_OVERRIDDEN,CONDITION_FIELD_DEFINITIONS,DEPARTMENT_MEMBER_ROLES,type Conditions,type Condition,type LineNumber,type RuleCatalogueEntry,type RuleCompactReach,type RuleLine,type WorkloadPeriod,type RuleLineValidity,type RuleLineReplacement,type RuleAttentionCounts,type RuleCatalogueInForceEntry,type RuleCatalogueCheckContext,type RuleFamilyConflicts} from './generated.js';
 import {RULE_CATALOGUE,RULE_CATALOGUE_V2} from './generated_tables.js';
 import type {Row} from './types.js';
 import {mayDecide} from './independence.js';
@@ -896,6 +896,9 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     {key:'overlaps',label:'Overlaps',hidden:true,cell:()=>'',facet:r=>(found?issuesOf(r.line.id).some(x=>x.kind==='both'):(e.line_overlaps?.[r.line.id]||[]).some(o=>o.winner==null&&o.people>0&&!isPureSafetyBoth(r.line.id,o.line_id)))?'Overlaps':'No overlap'},
     ...(editable?[{key:'check',label:'Check',class:'rc-col-narrow',cell:(r:LineRow)=>marks.stamp(checkCell(r.line))}]:[]),
   ];
+  // Beside an open line the table is narrow: a number no line has, and a place, day or date all of them share, leave their
+  // room to the names; the open line's panel says both.
+  for(const c of columns)if(c.key.startsWith('n_'))c.gives='—';else if(['where','mode','measure','days','valid'].includes(c.key))c.gives='same';
   /** R6c: a line that gives way, or wins, shows ⚠; its popover says who is covered twice, which line wins and the fixes. */
   function checkCell(line:RuleLine):Child{
     const own=issuesOf(line.id);
@@ -2293,7 +2296,7 @@ const treeFields=(ctx:Context,f:string,p:Record<string,any>)=>limitedFields(rule
 /** A tree setting the contract limits (`x-condition-fields`: Who triggers cover) offers only those fields, in that order;
  *  Role among them lists the contract's roles (the rule fields leave Role out). null: no limit. */
 export const limitedFields=(fields:ConditionField[],only?:readonly string[]):ConditionField[]|null=>{if(!only)return null;
-  const role:ConditionField={key:'roles',label:CONDITION_FIELD_DEFINITIONS.find(d=>d.key==='roles')!.label,group:'Who · people',choices:ROLE_NAMES.map(r=>({value:r,label:roleLabel(r)}))};
+  const role:ConditionField={key:'roles',label:CONDITION_FIELD_DEFINITIONS.find(d=>d.key==='roles')!.label,group:'Who · people',choices:DEPARTMENT_MEMBER_ROLES.map(r=>({value:r,label:roleLabel(r)}))};
   return only.flatMap(k=>[role,...fields].filter(x=>x.key===k));};
 /** The settings the department must choose that are still empty. A line's own settings count for that line (the
  *  server merges the rule's settings under each line's: packages/domain/rule_lines.py `_settings`), so a rule whose

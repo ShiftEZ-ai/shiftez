@@ -7,7 +7,7 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import home
-from packages.contracts.schemas import FINDING_MESSAGES, ROLE_NAMES
+from packages.contracts.schemas import DEPARTMENT_MEMBER_ROLES, FINDING_MESSAGES
 from packages.domain.finding_causes import COVERAGE_CODES, DUTIES_DURING_APPROVED_LEAVE, MINIMUM_SHORTFALL_CODES
 from packages.domain.rota_summary import fix_list
 from packages.domain.score import NOT_BREACHES
@@ -55,7 +55,7 @@ def test_approved_leave_names_the_draft_duty_only_for_coordinators(database, mon
     assert item == {'key': 'leave_conflicts', 'count': 1, 'classification': DUTIES_DURING_APPROVED_LEAVE, 'sample': [expected]}
     impact = h.get('coordinator', '/api/requests/all?id=' + request['id'])['item']['schedule_impact']
     assert impact['draft_count'] == 1 and impact['duties'][0]['assignment_id'] == duty.id
-    for role in ROLE_NAMES:
+    for role in DEPARTMENT_MEMBER_ROLES:
         username = 'conflict-' + role
         identity(h, username, [role])
         assert ('leave_conflicts' in keys(h.get(username, '/api/home'))) == (role in ('coordinator', 'admin'))

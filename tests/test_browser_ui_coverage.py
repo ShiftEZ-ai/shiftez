@@ -336,13 +336,14 @@ def open_page(browser, page, role, width, key):
 @pytest.mark.parametrize('role', ROLE_NAMES)
 def test_inventory_role_pages(browser, inventory_server, role, width):
     """Every page, tab and section of a role in one start. ui_coverage_walk.py also opens each popup, once a day."""
-    context, page = open_inventory_screen(browser, inventory_server, role, width, 'home', phone_notice=width == PHONE_WIDTH)
+    start = 'home' if 'home' in ROLE_PAGES[role] else 'configuration'
+    context, page = open_inventory_screen(browser, inventory_server, role, width, start, phone_notice=width == PHONE_WIDTH)
     try:
         def visit():
             snapshot(browser, page, role)
             walk_tabs(page.locator('#main'), lambda: snapshot(browser, page, role))
 
-        expect_loaded(page, 'home')
+        expect_loaded(page, start)
         nav = set(page.locator('#department-nav [data-route]').evaluate_all('nodes => nodes.map(n => n.dataset.route)'))
         if width == DESKTOP_WIDTH:
             required = ROLE_PAGES[role] - {'inbox'} - {hidden for held, hidden in NAV_HIDDEN if held == role}

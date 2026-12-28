@@ -75,6 +75,10 @@ def test_shared_fairness_nested_person_filters_are_private(database):
 def test_default_and_shared_view_permissions_cover_every_role(h, role):
     if role == 'programme_lead':
         identity(h, role, [role])
+    if role == 'billing':
+        response = h.client(role).get('/api/table-views?table=people')
+        assert response.status_code == 403 and response.json()['error']['code'] == 'FORBIDDEN'
+        return
     allowed = role in ('admin', 'coordinator')
     create(h, role=role, scope='department', status=200 if allowed else 403)
     own = create(h, role=role)['view']

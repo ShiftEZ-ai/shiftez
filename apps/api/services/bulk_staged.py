@@ -373,7 +373,7 @@ def keep(db, actor, payload, settings, review_role=None, *, owner_id=None):
 
 
 def propose(db, actor, payload, settings, role, *, owner_id=None):
-    require(role in s.ROLE_NAMES, "BULK_REVIEW_ROLE", "Choose a current department role for this review")
+    require(role in s.DEPARTMENT_MEMBER_ROLES, "BULK_REVIEW_ROLE", "Choose a current department role for this review")
     saved = keep(db, actor, payload, settings, review_role=role, owner_id=owner_id)
     outbox(db, actor, "bulk-review:" + saved["id"], "bulk_review", {"staged_id": saved["id"]})
     return saved

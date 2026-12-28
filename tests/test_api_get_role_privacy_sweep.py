@@ -341,6 +341,14 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/workspaces/{workspace_id}/summary": GetSpec(TEAM, object_scoped=True),
 }
 
+BILLING_GET_ALLOWLIST = frozenset(path for method, path in s.BILLING_ROUTE_ALLOWLIST if method == "GET")
+
+
+def expected_get_status(template: str, spec: GetSpec, role: str) -> int:
+    if role == "billing" and template not in BILLING_GET_ALLOWLIST:
+        return 403
+    return spec.expected_status(role)
+
 
 def _resolve_path(template: str, world, spec: GetSpec) -> str:
     values = {'day': START, **world.ids}
@@ -490,10 +498,10 @@ def test_every_get_route_enforces_roles_privacy_and_tenant_boundaries(tenants, g
             for role in s.ROLE_NAMES:
                 resp = role_clients[role].get(path, params=params)
                 body = text_body(resp)
-                expected = spec.expected_status(role)
+                expected = expected_get_status(template, spec, role)
                 if resp.status_code != expected:
                     failures.append(f"ROLE {role} GET {template}: got {resp.status_code}, expected {expected}")
-                elif expected == 403 and resp.json()["error"]["code"] != spec.denied_codes.get(role, "FORBIDDEN"):
+                elif expected == 403 and role != "billing" and resp.json()["error"]["code"] != spec.denied_codes.get(role, "FORBIDDEN"):
                     failures.append(f"ROLE {role} GET {template}: refused with {resp.json()['error']['code']}")
 
                 for marker in {*org2_markers, *sibling_markers} - named:
@@ -515,7 +523,8 @@ def test_every_get_route_enforces_roles_privacy_and_tenant_boundaries(tenants, g
 
             # 3. The neighbours, each with a role this route admits: only the record's scope can refuse them.
             # A route that no single role opens is tried as an admin, and must refuse them too.
-            role = next((role for role in ("coordinator", "admin", *s.ROLE_NAMES) if spec.expected_status(role) == 200 or not spec.exercised), "admin")
+            role = next((role for role in ("coordinator", "admin", *s.ROLE_NAMES)
+                         if expected_get_status(template, spec, role) == 200 or not spec.exercised), "admin")
             for scope, foreign in (("sibling", org2_markers), ("org2", (*sibling_markers, h.seed["department_id"], h.seed["organisation_id"]))):
                 resp = neighbours[scope, role].get(path, params=params)
                 body = text_body(resp)
@@ -523,7 +532,7 @@ def test_every_get_route_enforces_roles_privacy_and_tenant_boundaries(tenants, g
                     code = resp.json()["error"]["code"] if resp.status_code >= 400 else None
                     if (resp.status_code, code) != spec.foreign:
                         failures.append(f"{scope} OBJ GET {template} as {role}: got {resp.status_code} {code}")
-                elif spec.exercised and resp.status_code != spec.expected_status(role):
+                elif spec.exercised and resp.status_code != expected_get_status(template, spec, role):
                     failures.append(f"{scope} GET {template} as {role}: got {resp.status_code} {body[:120]}")
                 for marker in {*local_private_markers, *local_object_markers, *foreign} - named:
                     if marker in body:
@@ -627,7 +636,7 @@ def test_staff_answers_hold_only_what_the_allowed_places_name(tenants):
     spans = {"/api/fairness/goals", "/api/fairness/exposure", "/api/fairness/distribution", "/api/fairness/sessions",
              "/api/people/{person_id}/fairness"}
     for route, spec in sorted(GET_EXPECTATIONS.items()):
-        if spec.expected_status("staff") != 200:
+        if expected_get_status(route, spec, "staff") != 200:
             continue
         ids = {**world.ids, **{param: world.ids[key] for param, key in spec.path_id_map.items()}, "publication_id": publication}
         params = {**spec.params, **_dynamic_params(world, route), **(period if route in windows else {}),

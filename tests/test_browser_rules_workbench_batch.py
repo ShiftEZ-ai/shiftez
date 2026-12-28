@@ -56,7 +56,7 @@ def drawn(page):
 
 def tick(page, *names):
     for name in names:
-        page.get_by_label(f'Select {name}', exact=True).check(force=True)
+        page.get_by_label(f'Select {name}', exact=True).check()
 
 
 def lower_both(page):
@@ -296,11 +296,11 @@ def test_shift_click_ticks_every_line_between(browser, live_server, h):
         row = page.locator('#main li.rt-item').filter(has=page.get_by_role('button', name='Workload limit', exact=True))
         lines = row.locator('li.rt-ln input.bulk-check')
         expect(lines).to_have_count(5)
-        lines.nth(1).click(force=True)
-        lines.nth(3).click(force=True, modifiers=['Shift'])
+        lines.nth(1).click()
+        lines.nth(3).click(modifiers=['Shift'])
         assert [lines.nth(n).is_checked() for n in range(5)] == [False, True, True, True, False]
         expect(selection(page)).to_contain_text('1 rule · 3 lines')
-        lines.nth(2).click(force=True, modifiers=['Shift'])  # the range takes the state of the box clicked
+        lines.nth(2).click(modifiers=['Shift'])  # the range takes the state of the box clicked
         assert [lines.nth(n).is_checked() for n in range(5)] == [False, True, False, False, False]
         assert errors == []
     finally:

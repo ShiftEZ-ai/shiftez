@@ -1224,9 +1224,15 @@ def on_reviewed(db, actor, workspace, reason):
         supersede_outbox(db, actor, [], prefixes=(f'review:{workspace.id}:',),
                          states=("queued", "retry", "available_in_app"))
     if workspace.status == 'submitted':
-        pending = reviews.progress(db, workspace, stale_inputs=False).get('pending_step')
+        # Submission has just stored the immutable route snapshot and a current
+        # check.  Derive the first incomplete step from that snapshot directly
+        # instead of rebuilding the full review progress projection here.  The
+        # projection is still built by readers and approval, while submission
+        # only needs the decision rows that choose the notice's audience.
+        decisions = reviews.decisions(db, workspace)
+        pending = next((step for step in (workspace.review_snapshot or {}).get('steps', ())
+                        if sum(decision.step_key == step['key'] for decision in decisions) < step['approvals_required']), None)
         if pending is not None:
-            decisions = reviews.decisions(db, workspace)
             action = 'submitted' if not decisions else 'step'
             active = db.scalar(select(m.Outbox).where(
                 m.Outbox.department_id == workspace.department_id,

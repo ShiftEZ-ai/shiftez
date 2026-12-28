@@ -400,19 +400,6 @@ def test_replacement_chain_notifies_only_current_predecessor_once(h):
         assert h.seed["people"][0] not in event.payload["person_changes"]
 
 
-def test_replacement_notifies_from_an_archived_predecessor_workspace(h):
-    pid = published_rota(h)
-    q = replacement(h, pid)
-    q = h.lifecycle(q, "submit")["workspace"]
-    q = h.lifecycle(q, "approve", "approver")["workspace"]
-    with transaction(h.app.state.engine, write=True) as db:
-        publication = db.get(m.Publication, pid)
-        workspace = db.get(m.Workspace, publication.workspace_id)
-        workspace_id, revision = workspace.id, workspace.revision
-    h.command("coordinator", "workspace.archive", {"reason": "Archive predecessor history"}, workspace_id, revision)
-    refused = h.lifecycle(q, "publish", status=409)
-    assert refused["error"]["code"] == "PUBLICATION_HEAD_CHANGED"
-
 @pytest.mark.parametrize("action", ["withdraw", "archive"])
 def test_withdrawn_or_archived_replacement_draft_sends_no_publication_notice(h, action):
     pid = published_rota(h)

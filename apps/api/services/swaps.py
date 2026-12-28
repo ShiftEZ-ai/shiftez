@@ -1546,8 +1546,6 @@ def store_audience(db, inputs, result, error=None):
                       **({"audience_computed_at": computed_at.isoformat()} if not error else {})}
     if live and not people and not error:
         tell_owner(db, row, 'no_recipients', reason=result.get('no_eligible_recipients_reason'))
-    if standing and error:
-        tell_owner(db, row, 'audience_failed')
     if not live:
         notice.state = "superseded"
     notice.revision += 1

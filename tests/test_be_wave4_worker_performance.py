@@ -57,6 +57,9 @@ class FanoutDb:
     def add(self, row):
         self.notifications.append(row)
 
+    def add_all(self, rows):
+        self.notifications.extend(rows)
+
     def flush(self):
         pass
 

@@ -535,13 +535,6 @@ def recipients_of(db, event, publication, roles, identities=None):
         person_changes = (set(event.payload['person_changes'])
                           if only_named or (event.payload.get('supersedes_id') or event.payload.get('replaces_publication_id'))
                           and 'person_changes' in event.payload else None)
-        if event.payload.get('replaces_publication_id') and publication is not None:
-            # A replacement also announces duties that are new in the successor.
-            # They have no change entry, so include the successor's complete rota
-            # audience while retaining detailed change wording for changed people.
-            current_people = set(db.scalars(select(m.PublicationPerson.person_id).where(
-                m.PublicationPerson.publication_id == publication.id)))
-            person_changes = (person_changes or set()) | current_people
         if only_named:
             return named_audience(db, publication, roles, person_changes, identities, event=event)
         # Whoever published it knows, unless they were sent since that it is gone.

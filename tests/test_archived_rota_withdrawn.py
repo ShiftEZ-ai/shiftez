@@ -540,7 +540,9 @@ def test_back_after_a_minute_exactly_the_people_who_were_sent_the_withdrawal_hea
     deliver(h)
     assert {role: len(inbox(h, role)) - n for role, n in known.items()} == {'staff': 1, 'staff_b': 1, 'staff_c': 1}
     goes_on = inbox(h, 'staff_c')  # C is on duty at the archive, so C hears once that the duty goes on, and nothing of the return
-    assert goes_on[0][0] == 'Your duty in October rota goes on' and 'Was:' not in goes_on[0][1]
+    assert goes_on[0] == ('Your duty in October rota goes on',
+                          'Clinical review session · North consulting room · Sat 03 Oct 2026 08:30–16:00. '
+                          'The rota was archived. This duty stays yours, and in Schedule, until it ends.')
     minute = m.now() + timedelta(minutes=1)
     freeze_clock(monkeypatch, lambda: minute)
     h.lifecycle(archived, 'restore')

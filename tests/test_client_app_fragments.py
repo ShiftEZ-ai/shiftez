@@ -2298,7 +2298,7 @@ const reloadToUpdate=()=>{reloaded++;};
 const waitToolbar=()=>{},waitDrafts=()=>{},buildingPage=()=>{},failedPageName=()=>'Configuration';
 let opening=false,listening=0;const updating=()=>{},openingPage=on=>{opening=on;},
   window={removeEventListener:(name,fn)=>{if(name==='projection-updating'&&fn===updating)listening--;}};
-const requestsWaiting=()=>undefined,restoreTableScroll=()=>{},restoreRulesScroll=()=>{},revealConfigNav=()=>{};
+const requestsWaiting=()=>undefined,restoreTableScroll=()=>{},restoreRulesScroll=()=>{},revealConfigNav=()=>{},syncContainedLayout=()=>{},syncSelectionBars=()=>{},syncScheduleEmptyAction=()=>{},setScheduleBusy=()=>{};
 const staleShown=n=>n;
 const showStale=(on,e)=>staleCalls.push([on,e?.status??null]);
 const orient=()=>{orientCalls++;};

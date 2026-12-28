@@ -540,6 +540,7 @@ const document={
   querySelector:s=>s==='#schedule-view'?(redrawn?newView:panel):s==='.planner-toolbar'?(redrawn?newTbar:tbar):null,
 };
 const say=s=>announced.push(s),
+  setScheduleBusy=(p,on)=>{if(!p)return;if(on)p.setAttribute('aria-busy','true');else p.removeAttribute('aria-busy');},
   busy=b=>{busied++;busyButtons.push(b.name||'');b.disabled=true;return ()=>{released++;b.disabled=false;};},
   openCardTarget=()=>null,showHoverOn=()=>{},reportError=e=>errors.push(e.message),
   notify=(...v)=>messages.push(v),sessionChanged=()=>false,couldntLoad=what=>'Couldn’t load '+what+'.',
@@ -641,6 +642,7 @@ let renderSerial=1,workspaceId='w',view='schedule',reads=0,redraws=0,replays=0,r
 const mySerial=renderSerial,openingStep=()=>undefined,stepReads=new Map();
 const document={activeElement:null,querySelector:s=>s==='#schedule-view'?panel:chip},CSS={escape:s=>s},
   say=s=>announced.push(s),busy=()=>{busied++;return ()=>{released++;};},
+  setScheduleBusy=(p,on)=>{if(!p)return;if(on)p.setAttribute('aria-busy','true');else p.removeAttribute('aria-busy');},
   openCardTarget=()=>opened,showHoverOn=()=>{shown++;},reportError=e=>errors.push(e.message),
   notify=(words,tone,action)=>{toasts.push([words,tone]);if(action)retries.push(action);},sessionChanged=()=>false,couldntLoad=what=>'Couldn’t load '+what+'.';
 let shown=0,focused=0;

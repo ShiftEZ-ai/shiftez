@@ -552,10 +552,15 @@ def test_beside_an_open_line_columns_that_say_nothing_give_their_room_to_the_nam
         row = table.locator('tr[data-row]').filter(has_text='Return from leave')
         expect(row).to_be_visible()
         wide = shown()
-        assert {'where', 'days', 'n_min', 'n_max', 'n_target', 'valid', 'reach', 'note'} <= set(wide)
+        said = {key: table.locator(f'tbody td[data-col="{key}"]').all_inner_texts() for key in wide}
+        assert all(len(texts) == 2 for texts in said.values()), said
+        nothing = [key for key in wide if (set(said[key]) == {'—'} if key.startswith('n_') else
+                                           key in ('where', 'mode', 'measure', 'days', 'valid') and len(set(said[key])) == 1)]
+        assert {'where', 'days', 'n_min', 'n_target'} <= set(nothing) and not {'n_max', 'valid'} & set(nothing), said
         row.locator('td[data-col=reach]').click()
         expect(page.locator('.rc-line-panel')).to_be_visible()
-        assert [key for key in wide if key not in shown()] == [key for key in wide if key in ('where', 'measure', 'days', 'n_min', 'n_target')]
+        narrow = shown()
+        assert [key for key in wide if key not in narrow] == nothing, said
         name = row.locator('td[data-col=who] .rp.person')
         whole = 'Alexandra Fictional Department A Training Registrar Morgan'
         got = name.evaluate("""(n, whole) => { const text = n.querySelector('bdi'); n.title = text.textContent = whole;

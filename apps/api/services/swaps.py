@@ -12,7 +12,7 @@ from packages.domain.duty_runs import CAP, CODES as DUTY_RUN_CODES, ONE_DAY, RES
 from packages.domain.recurrence import inactive
 from packages.domain.time import aware, overlaps
 from packages.domain.validation import (coverage_boundary_inputs, evaluate, joined_participants, participation_start_day,
-                                        person_active_on, qualified_supervisor, resource_sessions, trainee_intervals, type_department,
+                                        person_active_on, qualified_supervisor, resource_sessions, role_on_duty, trainee_intervals, type_department,
                                         workload_predecessors, workload_selected)
 from apps.api import models as m
 from apps.api.db import bind_organisation
@@ -712,6 +712,8 @@ class Eligibility:
             self.data['availability'] = []
             self.data['rotations'] = [{**row, 'department_available': True} for row in self.data['rotations']]
             self.data.pop('rotation_leave_availability', None)
+            # Protected time and events that block duties are restrictions of a person: away as well (PRIVATE_TIME_WORDS).
+            self.data['policies'] = [p for p in self.data['policies'] if p['definition']['rule']['kind'] != 'restriction']
         original_focus = self.data['focus_ids']
         from .published_changes import validation_scope
         validation_scope(db, preview, self.data, own=own)
@@ -892,7 +894,8 @@ class Eligibility:
         return sid is not None and sid not in self.changed
 
     def led_by_others(self, sid, people):
-        return any(p['participation'] == 'supervisor' and p['person_id'] not in people for p in self.shifts[sid]['participants'])
+        shift = self.shifts[sid]
+        return any(p['person_id'] not in people and role_on_duty(self.data, shift, p) == 'supervisor' for p in shift['participants'])
 
     def made_by_the_swap(self, finding):
         """Whether the swap itself makes this gap or makes it larger: the shared check of the duties before it and after it, as

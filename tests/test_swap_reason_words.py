@@ -22,23 +22,30 @@ WAITS = "Swaps wait until the rota has been corrected."
 EVENING = ("2026-10-05T16:00:00+02:00", "2026-10-05T20:00:00+02:00")
 
 
+def everybody(h):  # noqa: F811
+    """{name: id}: S, C, T and R have the skill to supervise, P and N are trainees by rank, H is neither."""
+    ids = dict(zip("SCT", h.seed["people"]))
+    with transaction(h.app.state.engine, write=True) as db:
+        for name, rank in (("R", "category"), ("P", "trainee_category"), ("N", "trainee_category"), ("H", "category")):
+            person = m.Person(organisation_id=h.seed["organisation_id"], display_name="Fictional " + name)
+            add_department_people(h, db, [person])
+            base = {"department_id": h.seed["department_id"], "person_id": person.id, "starts_on": date(2020, 1, 1)}
+            db.add_all([m.Membership(category_id=h.seed[rank], **base), m.Eligibility(service_id=h.seed["services"][0], **base)])
+            if name == "R":
+                db.add(m.CapabilityGrant(capability_id=h.seed["supervisor_capability"], evidence="Synthetic",
+                                         granted_by=h.seed["identities"]["credentialer"], **base))
+            ids[name] = person.id
+    return ids
+
+
 class Clinic:
     """One supervised duty: S with their trainee T, and R with theirs, P. The colleague C and the trainee N come from outside."""
 
-    def __init__(self, h, gives, kind="give", more=False, skills=0):  # noqa: F811
+    def __init__(self, h, gives, kind="give", more=False, skills=0, r_by=None):  # noqa: F811
         """`more`: C also works the next evening, and H has a duty elsewhere at the time of the supervised one. `skills`: so many
-        on that duty need the skill that S, R, T and C have."""
-        self.h, self.ids, self.kind = h, dict(zip("SCT", h.seed["people"])), kind
-        with transaction(h.app.state.engine, write=True) as db:
-            for name, rank in (("R", "category"), ("P", "trainee_category"), ("N", "trainee_category"), ("H", "category")):
-                person = m.Person(organisation_id=h.seed["organisation_id"], display_name="Fictional " + name)
-                add_department_people(h, db, [person])
-                base = {"department_id": h.seed["department_id"], "person_id": person.id, "starts_on": date(2020, 1, 1)}
-                db.add_all([m.Membership(category_id=h.seed[rank], **base), m.Eligibility(service_id=h.seed["services"][0], **base)])
-                if name == "R":
-                    db.add(m.CapabilityGrant(capability_id=h.seed["supervisor_capability"], evidence="Synthetic",
-                                             granted_by=h.seed["identities"]["credentialer"], **base))
-                self.ids[name] = person.id
+        on that duty need the skill that S, R, T and C have.
+        `r_by`: nobody chose the role of R, who supervises there by skill ("skill"), or whom Auto-schedule placed ("auto")."""
+        self.h, self.ids, self.kind = h, everybody(h), kind
         self.giver, self.taker = ("S", "C") if gives == "a supervisor" else ("T", "N")
         self.sign_in = {self.giver: "staff" if self.giver == "S" else "staff_giver", self.taker: "staff_taker"}
         for name, role in self.sign_in.items():
@@ -51,8 +58,12 @@ class Clinic:
                                   "capabilities": [{"capability_id": h.seed["supervisor_capability"], "minimum": skills}]}]} if skills else {})}})["record"]
         seat = dict(zip(("start", "end"), DAY))
         w = fast_shift(h, fast_workspace(h), *DAY, typ=typ["id"], people=[
-            {**seat, "person_id": self.ids[name], "participation": "trainee" if under else "supervisor",
+            {**seat, "person_id": self.ids[name], "participation": "trainee" if under else "staff" if r_by and name == "R" else "supervisor",
              "supervisor_person_id": self.ids[under] if under else None} for name, under in (("S", None), ("T", "S"), ("R", None), ("P", "R"))])["workspace"]
+        if r_by == "auto":
+            with transaction(h.app.state.engine, write=True) as db:
+                place = db.scalar(select(m.Assignment).where(m.Assignment.person_id == self.ids["R"]))
+                place.participation, place.source = "supervisor", "auto_schedule"
         w = fast_shift(h, w, *LATER, people=[self.ids[self.taker]])["workspace"]
         if more:
             w = fast_shift(h, w, *EVENING, people=[self.ids["C"]])["workspace"]
@@ -219,9 +230,9 @@ ABSENCES = ("leave", "protected time", "an event", "another programme")
 OF_THE_TWO = {"too little rest": "a rule", "not qualified": "C not qualified", "not free": ("C", "leave"), "a duty then": "a duty then"}
 
 
-def told(pool, kind, step, *causes, skills=0):
+def told(pool, kind, step, *causes, skills=0, r_by=None):
     """Whatever the two read at this step: in the list of colleagues and at the answer, or once the agreed swap has ended."""
-    clinic = Clinic(pool.prepare_test(), "a supervisor", kind, more=True, skills=skills)
+    clinic = Clinic(pool.prepare_test(), "a supervisor", kind, more=True, skills=skills, r_by=r_by)
     h = clinic.h  # noqa: F811
     if step == "ended":
         swap_automation(h, prepare=True, publish=False)
@@ -294,6 +305,54 @@ def test_a_duty_of_another_department_at_that_time_reads_as_not_free(_w2a_swaps_
     safe = {"code": swaps.COLLEAGUE_NOT_FREE, "message": swaps.COLLEAGUE_NOT_FREE_MESSAGE}
     assert (choice["eligible"], choice["message"], choice["findings"]) == (False, safe["message"], [safe])
     assert "elsewhere" not in str(options)
+
+
+@pytest.mark.parametrize("absence", ABSENCES)
+@pytest.mark.parametrize("kind", ["give", "exchange"])
+@pytest.mark.parametrize("r_by", ["skill", "auto"])
+def test_a_supervisor_whose_role_nobody_chose_is_as_little_their_reason(_w2a_swaps_sqlite_pool, h, without_it, r_by, kind, absence):  # noqa: F811
+    """R is stored as staff where a planner placed them, and supervises by skill: away, they are still about somebody else."""
+    key = (r_by, kind)
+    if key not in without_it:
+        without_it[key] = told(_w2a_swaps_sqlite_pool, kind, "offer and answer", "a rule", r_by=r_by)
+    assert told(_w2a_swaps_sqlite_pool, kind, "offer and answer", "a rule", ("R", absence), r_by=r_by) == without_it[key]
+    assert "too little rest" in str(without_it[key]) and "supervision" not in str(without_it[key])
+    alone = told(_w2a_swaps_sqlite_pool, kind, "offer and answer", ("R", absence), r_by=r_by)
+    assert WAITS in str(alone) and "supervision" not in str(alone)
+
+
+@pytest.mark.parametrize("kind", ["give", "exchange"])
+def test_the_colleagues_own_protected_time_is_said_alone_on_a_duty_that_lacks_a_supervisor(_w2a_swaps_sqlite_pool, h, kind):  # noqa: F811
+    listed, _, refused = told(_w2a_swaps_sqlite_pool, kind, "offer and answer", ("C", "protected time"), ("R", "leave"), r_by="skill")
+    own = [{"code": swaps.COLLEAGUE_NOT_FREE, "message": swaps.COLLEAGUE_NOT_FREE_MESSAGE}]
+    assert (listed["findings"], listed["message"], refused["details"]["findings"]) == (own, swaps.COLLEAGUE_NOT_FREE_MESSAGE, own)
+
+
+@pytest.mark.parametrize("absence", ABSENCES)
+@pytest.mark.parametrize("on_duty,refused", [("PR", "N"), ("SRP", "H")], ids=["a trainee gives", "a supervisor gives"])
+def test_who_supervises_by_skill_and_is_away_is_no_reason_of_the_two(h, on_duty, refused, absence):  # noqa: F811
+    """All roles by rank and skill. The first on the duty gives it away; R supervises there too. While R is away nobody can take
+    it, and nobody reads that supervision is missing. That C, who may supervise, is refused too is only today's answer: a problem
+    that the rota had before stops every swap."""
+    ids, giver = everybody(h), on_duty[0]
+    for name, role in ((giver, "staff_giver"), ("C", "staff_taker"), (refused, "staff_other")):
+        if name != "S":
+            identity(h, role, ["staff"], ids[name])
+    typ = h.configure("assignment_types", {"name": "Synthetic clinic without pairs", "starts_on": "2020-01-01", "definition": {
+        "supervision": {"trainee_category_ids": [h.seed["trainee_category"]], "capability_id": h.seed["supervisor_capability"],
+                        "trainees_per_supervisor": 1, "require_pairing": False}}})["record"]
+    w = fast_shift(h, fast_workspace(h), *DAY, typ=typ["id"], people=[ids[name] for name in on_duty])["workspace"]
+    pid = fast_publish(h, w)["publication_id"]
+    places = h.get("coordinator", "/api/publications/" + pid)["snapshot"]["shifts"][0]["participants"]
+    assert {p["participation"] for p in places} == {"staff"}
+    seat = next(p["id"] for p in places if p["person_id"] == ids[giver])
+
+    def read():
+        rows = h.get("staff" if giver == "S" else "staff_giver", f"/api/swaps/options?kind=give&assignment_id={seat}")["recipients"]
+        return {name: (row["eligible"], [f["code"] for f in row["findings"]], row["message"]) for name in ("C", refused) for row in rows if row["id"] == ids[name]}
+    assert read() == {"C": (True, [], None), refused: (True, [], None)}
+    hinder(h, ids["R"], absence)
+    assert read() == dict.fromkeys(("C", refused), (False, [swaps.SWAP_WAITS], WAITS))
 
 
 @pytest.mark.parametrize("absence", ABSENCES)

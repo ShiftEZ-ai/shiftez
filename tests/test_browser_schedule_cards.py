@@ -6,12 +6,15 @@ import pytest
 from playwright.sync_api import expect
 from apps.api import models as m
 from apps.api.db import transaction
+from .browser_seed import seeded
 from .governance_support import identity
 from .test_browser import show_names, browser, live_server, sign_in, navigate, close_popover, view_settings, choose_radio, choose_layout, toolbar  # noqa: F401
 from .test_browser_schedule_layouts import busy_day
 
 pytestmark = pytest.mark.browser
 SHOTS = os.getenv("VIEW_SHOTS")
+LONG_NAME = 'Alexandra Fictional Department A Training Registrar Morgan'
+LONG_DUTY = 'Fictional Family Medicine Specialist Continuity And Complex Follow-up Duty'
 
 
 def shot(page, name):
@@ -34,22 +37,28 @@ def paired(h):
     return retained_staffing(h, w, s, e, typ=typ['id'], people=[{'person_id': trainee, 'start': s, 'end': e, 'participation': 'trainee'}])['workspace']
 
 
+@seeded
+def _timeline_rota(h, *, lead, published):
+    """A busy day under a long person and duty name: a draft for the roles that edit it, published for those that read."""
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Person, h.seed['people'][0]).display_name = LONG_NAME
+        db.get(m.AssignmentType, h.seed['type']).name = LONG_DUTY
+    if lead:
+        identity(h, 'programme_lead', ['programme_lead'])
+    w = busy_day(h)
+    if published:
+        h.publish(w)
+    return w
+
+
 # Not staff: a doctor's View settings have no people rows (SW3-C-18, fe_c9 test_a_doctors_view_and_export_settings_…).
 @pytest.mark.parametrize('role', ['admin', 'coordinator', 'approver', 'auditor', 'programme_lead'])
 # Both widths and both themes for every role (the diagonal): counts, names and no sideways scroll, never a colour.
 @pytest.mark.parametrize('width,scheme', [(1440, 'light'), (390, 'dark')])
 def test_timeline_has_a_column_per_day_rows_by_group_then_person_and_more(browser, live_server, h, role, width, scheme):
-    long_name = 'Alexandra Fictional Department A Training Registrar Morgan'
-    long_duty = 'Fictional Family Medicine Specialist Continuity And Complex Follow-up Duty'
-    with transaction(h.app.state.engine, write=True) as db:
-        db.get(m.Person, h.seed['people'][0]).display_name = long_name
-        db.get(m.AssignmentType, h.seed['type']).name = long_duty
-    if role == 'programme_lead':
-        identity(h, role, [role])
-    w = busy_day(h)
+    long_name, long_duty = LONG_NAME, LONG_DUTY
     editing = role in {'admin', 'coordinator'}
-    if not editing:
-        h.publish(w)
+    w = _timeline_rota(h, lead=role == 'programme_lead', published=not editing)
     context, page = sign_in(browser, live_server, role, viewport={'width': width, 'height': 900})
     try:
         page.emulate_media(color_scheme=scheme)

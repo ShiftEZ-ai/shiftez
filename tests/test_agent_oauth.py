@@ -1046,3 +1046,13 @@ def test_department_switch_hides_consent_before_fetching_client_metadata(h, tmp_
     h.app.state.agent_clients = {}
     monkeypatch.setattr(oidc, "public_json", lambda *args, **kwargs: pytest.fail("Unexpected metadata fetch"))
     assert urlsplit(browser_start(h)).fragment == "agent-consent?error=off"
+
+
+def test_requested_resource_rejects_fragments_and_normalizes_valid_uris(monkeypatch):
+    assert oauth.requested_resource("HTTPS://Agent.Example.Test/agent/") == "https://agent.example.test/agent"
+    assert oauth.requested_resource("https://agent.example.test/agent#fragment") is None
+    assert oauth.requested_resource("https://agent.example.test/agent?scope=read") is None
+    # Verify requested_resource itself rejects fragments even if agent_clients.uri allows them.
+    monkeypatch.setattr(agent_clients, "uri", urlsplit)
+    assert oauth.requested_resource("https://agent.example.test/agent#fragment") is None
+    assert oauth.requested_resource("HTTPS://Agent.Example.Test/agent/") == "https://agent.example.test/agent"

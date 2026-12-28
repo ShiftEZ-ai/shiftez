@@ -3,7 +3,7 @@ from datetime import date
 import json
 
 from .conditions import (absolute_values, active_rules, change_points, reported_rule_id, safety_scope_inputs,
-                         scope_matches_throughout, scope_segments)
+                         scope_matches_throughout, scope_segments, setup_excludes)
 from .staffing_selection import first_tier
 from .time import aware, local_midnight
 from .participation import presence_intervals
@@ -167,9 +167,10 @@ def duplicate_lead_turns(group):
 
 
 def _windows(data, policy, shift, a, b):
-    from .validation import session_scope, scope_intervals, within_dates
-    scope = session_scope(policy['definition']['scope'])
-    if policy.get('department_id') and department_id(data, shift) != policy['department_id']:
+    from .validation import policy_session_scope, scope_intervals, within_dates
+    scope = policy_session_scope(data, policy)
+    if (policy.get('department_id') and department_id(data, shift) != policy['department_id']
+            or setup_excludes(data, policy, shift)):
         return []
     out = []
     for lo, hi in scope_intervals(data, scope, None, a, b):
@@ -279,18 +280,20 @@ LEAD_COUNT_CONFLICT = 'LEAD_COUNT_CONFLICT'
 
 def _count_group(requirement):
     policy = requirement['policy']
+    # A captured line kept beside the department's current lines limits the same count under its own policy id.
+    rule_id = reported_rule_id(policy)
     if not _concurrent(requirement):
-        return policy['id'], 'duty'
+        return rule_id, 'duty'
     from .validation import session_scope
     # Concurrent bounds can be compared only when they count the same duties.
     where = session_scope(policy['definition']['scope'])
-    return (policy['id'], 'concurrent_duties', json.dumps(where, sort_keys=True),
+    return (rule_id, 'concurrent_duties', json.dumps(where, sort_keys=True),
             policy.get('starts_on'), policy.get('ends_on'), requirement['continuity'])
 
 
 def _count_source(requirement, slot):
     policy = requirement['policy']
-    citation = {**source(requirement), 'slot': slot}
+    citation = {**source(requirement), 'policy_id': reported_rule_id(policy), 'slot': slot}
     projected = policy.get('_lead_count_sources', {}).get(citation['line_id'], {}).get(slot)
     if projected:
         return projected['bound'], projected['target']
@@ -302,7 +305,7 @@ def count_conflicts(data, shifts):
     by_rule, blocked = {}, {}
     floors, ceilings = {}, {}
     for policy in _policies(data):
-        rule_id, rule = policy['id'], policy['definition']['rule']
+        rule_id, rule = reported_rule_id(policy), policy['definition']['rule']
         floors[rule_id] = max(floors.get(rule_id, 0), rule['minimum'])
         if rule['maximum'] is not None:
             ceilings[rule_id] = min(ceilings.get(rule_id, rule['maximum']), rule['maximum'])
@@ -314,7 +317,7 @@ def count_conflicts(data, shifts):
         for a, b, requirements in segments(data, shift, shift['start'], shift['end']):
             groups = {}
             for requirement in requirements:
-                if (requirement.get('policy') or {}).get('id') in possible:
+                if requirement.get('policy') and reported_rule_id(requirement['policy']) in possible:
                     groups.setdefault(_count_group(requirement), []).append(requirement)
             for group, rows in groups.items():
                 if len(rows) < 2:
@@ -347,12 +350,15 @@ def count_conflicts(data, shifts):
         bounds = ' '.join(f"{label(pair['minimum'], refresh)} requires at least {pair['minimum']['value']} team leads. "
                           f"{label(pair['maximum'], refresh)} allows at most {pair['maximum']['value']}."
                           for pair in pairs)
+        # A captured line the department removed has no line to open. Cite the rule alone only when nothing else remains.
+        targets = list(evidence['targets'].values())
+        targets = [target for target in targets if target['line_id'] is not None] or targets
         fix = 'Refresh the draft baseline or change the department rule line.' if refresh else 'Change the rule lines.'
         findings.append({'code': LEAD_COUNT_CONFLICT, 'severity': 'error', 'rule_id': rule_id,
                          'shift_id': None, 'person_id': None, 'start': None, 'end': None, 'outside_rota': False,
                          'message': f'Team lead counts conflict. {bounds} {fix}',
                          'detail': {'bounds': pairs, 'affected_shift_ids': sorted(evidence['shift_ids']),
-                                    'rule_lines': list(evidence['targets'].values()), 'refresh_baseline': refresh}})
+                                    'rule_lines': targets, 'refresh_baseline': refresh}})
     return findings, blocked
 
 
@@ -679,6 +685,46 @@ def nomination_failures(data, shift, participant, *, boundaries, existing_order=
         points = sorted(set(boundaries) | extra) if extra else boundaries
         existing_order = proposed_order_failures(data, proposed, points)
     return existing_order.get(pid, [])
+
+
+def has_rule(data, shift):
+    """Whether any rule or the duty's type needs a team lead at some time of this duty. One that only says who may lead, or
+    how many at most, needs none."""
+    return any(rule['minimum'] for rule in requirements(data, shift, aware(shift['start']), aware(shift['end'])))
+
+
+def still_led(data, shift):
+    """Whether this duty has a team lead as it stands: somebody marked as one may lead it, and at every time they are as
+    many as the rules ask for. Without such a rule whoever is marked leads."""
+    leads = [p for p in shift['participants'] if p.get('team_lead')]
+    start, end = aware(shift['start']), aware(shift['end'])
+    if not leads or not has_rule(data, shift):
+        return bool(leads)
+    def may(seat):
+        others = {**shift, 'participants': [p for p in shift['participants'] if p is not seat]}
+        return not nomination_failures(data, others, seat, boundaries=lead_order_boundaries(data, others))
+    return any(may(seat) for seat in leads) and enough_leads(data, shift)
+
+
+def enough_leads(data, shift, before=None):
+    """Whether this duty has as many team leads at every time as the rules ask for. With `before`, the same duty before a
+    change, a time that was short already may stay as it was: the check blames a change only for what it makes worse."""
+    from .validation import coverage_boundaries
+    start, end = aware(shift['start']), aware(shift['end'])
+    # A rule for simultaneous duties counts them together, so the duty is counted as it stands here.
+    views = [({**data, 'shifts': [duty if row['id'] == duty['id'] else row for row in data.get('shifts', ())]}, duty)
+             for duty in (shift, before) if duty]
+    points = sorted(set().union(*(coverage_boundaries(view, duty, start, end) for view, duty in views)))
+    def lead(row, rule):
+        # Another duty can begin or end within this interval: its group says how many lead in each part.
+        return min((group['available'] for group in row.get('_groups', ()) if group['key'] == requirement_key(rule)),
+                   default=rule['minimum']) if _concurrent(rule) else row['available']
+    for a, b in zip(points, points[1:]):
+        rows = [counts(view, duty, a, b) for view, duty in views]
+        if rows[0] and any(lead(rows[0], rule) < min([rule['minimum'], *(lead(row, rule) for row in rows[1:] if row)])
+                           for rule in rows[0]['_requirements']):
+            return False
+    return True
 
 
 def counts(data, shift, a, b, *, available=None, scheduled=None):

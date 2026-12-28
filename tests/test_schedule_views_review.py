@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier, get_ident
 
 import pytest
-from sqlalchemy import event, func, select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from apps.api import models as m
@@ -14,6 +14,7 @@ from apps.api.errors import Problem
 from apps.api.services import planner_tools, table_views
 from packages.contracts import schemas as s
 from scripts.generate_contracts import render
+from . import once_a_minute
 from .governance_support import identity
 from .test_schedule_views_api import listing, payload, save, views
 
@@ -190,13 +191,13 @@ def test_postgres_department_row_lock_serializes_shared_view_capacity_without_gl
         except Problem as exc:
             return exc.code
 
-    event.listen(pg.app.state.engine, 'before_cursor_execute', observe)
+    once_a_minute.listen(pg.app.state.engine, observe)
     try:
         with ThreadPoolExecutor(max_workers=2) as executor:
             pending = [executor.submit(attempt, actor, target) for actor, target in zip(actors, targets)]
             outcomes = [future.result(timeout=30) for future in pending]
     finally:
-        event.remove(pg.app.state.engine, 'before_cursor_execute', observe)
+        once_a_minute.remove(pg.app.state.engine, observe)
     assert sorted(outcomes) == ['SAVED_VIEW_LIMIT', 'created']
     assert len(set(locks)) == 2
     model = m.TableView if views == 'table' else m.PlannerView

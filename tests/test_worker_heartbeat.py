@@ -5,11 +5,13 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.api.services.operations import worker_state
 from apps.worker import main as worker
+from . import once_a_minute
 
 
 @pytest.fixture
@@ -60,6 +62,21 @@ def test_each_engine_reports_for_itself_when_an_address_comes_back(monkeypatch, 
     assert len(monitor[0]) == 2
 
 
+def test_a_lasting_database_fault_shows_the_worker_as_not_responding(h, monkeypatch, monitor):
+    engine, now = h.app.state.engine, m.now()
+
+    def liveness():
+        with transaction(engine) as db:
+            return worker_state(db, now)['worker_liveness']
+
+    monkeypatch.setattr(worker.organisation_faults, 'lasting', lambda: True)
+    worker.heartbeat(engine)
+    assert liveness() == 'never_seen' and not monitor[0]
+    monkeypatch.setattr(worker.organisation_faults, 'lasting', lambda: False)
+    worker.heartbeat(engine)  # at once when the database serves it again
+    assert liveness() == 'running' and len(monitor[0]) == 1
+
+
 def test_unset_monitor_does_not_ping(h, monkeypatch, monitor):
     monkeypatch.delenv('FMUC_HEARTBEAT_APP_URL')
     assert not worker.process_one(h.app.state.engine)
@@ -77,14 +94,14 @@ def test_heartbeat_upserts_at_the_same_cadence_without_a_global_lock_event(h, mo
         if 'worker_heartbeats' in statement:
             statements.append(statement.split()[0])
 
-    event.listen(engine, 'before_cursor_execute', observe)
+    once_a_minute.listen(engine, observe)
     try:
         with caplog.at_level(logging.INFO, logger='rota.db'):
             for seconds in (0.0, 9.0, 10.0):
                 moment[0] = seconds
                 worker.heartbeat(engine)
     finally:
-        event.remove(engine, 'before_cursor_execute', observe)
+        once_a_minute.remove(engine, observe)
 
     assert statements == ['INSERT', 'INSERT']
     assert not any(record.message == 'write_lock_acquired' for record in caplog.records)

@@ -13,7 +13,7 @@ from playwright.sync_api import expect
 from apps.worker.main import process_one
 from packages.contracts.schemas import GenerationOptions, job_stop
 from .test_be18_command_latency import worker_up
-from .test_browser import browser, live_server, open_rota, sign_in, wait_run_created  # noqa: F401
+from .test_browser import bar_step, browser, live_server, open_rota, sign_in, wait_run_created  # noqa: F401
 from .test_browser_cp_sat import cp_server  # noqa: F401
 from .test_browser_autoschedule_live import Stream, rota, STEP
 from .test_browser_autoschedule_review import FOUR
@@ -172,7 +172,7 @@ def test_undo_right_after_apply_says_only_undone(browser, cp_server, h):
     context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900})
     try:
         open_rota(page, w['id'])
-        page.get_by_role('button', name='Auto-schedule', exact=True).click()
+        bar_step(page, 'Auto-schedule')
         panel = page.locator('#auto-panel')
         panel.get_by_role('button', name='Run auto-schedule', exact=True).click()
         expect(panel.get_by_role('progressbar')).to_be_visible()
@@ -197,7 +197,7 @@ def test_setup_is_one_card_and_a_queued_run_offers_only_cancel(browser, cp_serve
     page.emulate_media(color_scheme=scheme)
     try:
         open_rota(page, w['id'])
-        page.get_by_role('button', name='Auto-schedule', exact=True).click()
+        bar_step(page, 'Auto-schedule')
         panel = page.locator('#auto-panel')
         expect(panel.locator('.step-rail')).to_have_count(0)
         expect(panel.locator('.rl-done')).to_have_count(1)
@@ -231,7 +231,7 @@ def test_a_rota_check_runs_in_the_footer_not_the_panel(browser, cp_server, h):
     context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900})
     try:
         open_rota(page, w['id'])
-        page.get_by_role('button', name='Auto-schedule', exact=True).click()
+        bar_step(page, 'Auto-schedule')
         panel = page.locator('#auto-panel')
         panel.get_by_role('button', name='Check the whole rota', exact=True).click()
         footer = page.locator('.app-footer')

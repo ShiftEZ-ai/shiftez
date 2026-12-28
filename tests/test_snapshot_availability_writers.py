@@ -173,7 +173,7 @@ def operation(h, writer, monkeypatch):
             if h.clients.get('coordinator'):
                 h.clients.pop('coordinator').close()
             with transaction(h.app.state.engine, write=True) as db:
-                events.reconcile(db)
+                events.reconcile(db, h.seed['organisation_id'])
         return reconcile
     row = event(h, typ)
     if writer == 'event.tag_members':

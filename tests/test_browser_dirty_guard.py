@@ -164,3 +164,29 @@ def test_back_closes_an_unchanged_dialog_without_asking(browser, live_server, h)
         expect(page.get_by_role('dialog', name='Leave this page?')).to_have_count(0)
     finally:
         context.close()
+
+
+def test_escape_closes_the_window_on_top_and_a_changed_popover_stays_and_asks(browser, live_server):
+    """A window opened over a popover with something typed in it: Escape closes the window alone."""
+    context, page = sign_in(browser, live_server, 'coordinator', route='requests')
+    try:
+        expect_loaded(page, 'requests')
+        page.evaluate("""async () => {
+          const {el, button, popover, formDialog} = await window.importBundle('dom.js');
+          const cell = button('Fictional cell', () => popover(cell, p => p.append(el('input', {'aria-label': 'Fictional number'})), {label: 'Fictional popover', edits: true}));
+          const add = button('Fictional add', () => formDialog('Fictional window', '', form => {form.append(el('textarea', {'aria-label': 'Fictional words'})); return async () => {};}));
+          document.querySelector('#main').prepend(cell, add);
+        }""")
+        page.get_by_role('button', name='Fictional cell', exact=True).click()
+        panel = page.locator('.popover')
+        panel.get_by_label('Fictional number', exact=True).fill('7')
+        page.get_by_role('button', name='Fictional add', exact=True).click()
+        window = page.get_by_role('dialog', name='Fictional window', exact=True)
+        expect(window.get_by_label('Fictional words', exact=True)).to_be_focused()
+        page.keyboard.press('Escape')
+        expect(window).to_have_count(0)
+        expect(panel.get_by_label('Fictional number', exact=True)).to_have_value('7')
+        panel.locator('.unsaved-bar').get_by_role('button', name='Discard changes', exact=True).click()
+        expect(panel).to_have_count(0)
+    finally:
+        context.close()

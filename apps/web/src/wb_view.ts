@@ -262,6 +262,14 @@ export function setLayout(v:ScheduleView,layout:Layout){
   if(v.group!==group){v.ownOrder=[];v.hiddenGroups=[];v.flipped=[];}
   tidy(v);
 }
+/** Turns the view back to the layout it was `saved` with. The rows, columns and groups it was left with there come back,
+ *  or the saved ones; the other layout, with the order of its people, was the change that ends. */
+export function ownLayout(v:ScheduleView,saved:ScheduleView){
+  const {layout,rows,columns,group,then,cells,range}=saved,was=v.layout,by=v.group;if(layout===was)return;
+  v.axes={[layout]:{rows,columns,group,then,cells,range},...v.axes};setLayout(v,layout);delete v.axes[was];
+  if(was==='people')v.sort=structuredClone(saved.sort);
+  if(v.group!==by&&v.group===group)Object.assign(v,structuredClone({ownOrder:saved.ownOrder,hiddenGroups:saved.hiddenGroups,flipped:saved.flipped}));
+}
 /** No two of rows, columns, group and Then by are the same thing, and a grid always has something to draw. */
 function tidy(v:ScheduleView,last?:'rows'|'columns'|'group'|'then'){
   const same=(a:string,b:string)=>a!=='none'&&(a===b||a==='date'&&isTime(b)||b==='date'&&isTime(a)||a==='duty'&&b==='type'||a==='type'&&b==='duty');

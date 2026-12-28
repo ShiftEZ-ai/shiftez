@@ -46,13 +46,13 @@ const textOf=node=>(node?.textContent??'').trim();
 
 
 def _run_node(client_modules, body: str, payload: dict | None = None):
-    modules = {name: (client_modules / f'{name}.js').as_uri() for name in ('api', 'dom', 'rule_catalogue', 'generated')}
+    modules = {name: (client_modules / f'{name}.js').as_uri() for name in ('api', 'dom', 'rule_catalogue', 'generated_tables')}
     script = (
         PREAMBLE
         + f"const clientApi=await import({json.dumps(modules['api'])});\n"
         + f"const clientDom=await import({json.dumps(modules['dom'])});\n"
         + f"const ruleCatalogue=await import({json.dumps(modules['rule_catalogue'])});\n"
-        + f"const contracts=await import({json.dumps(modules['generated'])});\n"
+        + f"const contracts=await import({json.dumps(modules['generated_tables'])});\n"
         + "clientDom.setWeekStart(0,'UTC');\n"
         + "const payload=JSON.parse(process.argv[1]);\n"
         + body

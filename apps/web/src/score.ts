@@ -1,5 +1,5 @@
 import {adoptPopover,footerAct,el,icon,popover,type Tone,emptyLine} from './dom.js';
-import {mustWords} from './fix_list.js';import type {Row} from './types.js';
+import {mustWords} from './fix_facts.js';import type {Row} from './types.js';
 
 /* The schedule score (packages/domain/score.py): a compact pill for the planner bar, the "Why this score" popover,
  * and before/after deltas for Compare rotas and auto-schedule results. The server computes it; nothing is scored here. */

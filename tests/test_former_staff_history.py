@@ -8,12 +8,13 @@ from types import SimpleNamespace
 import uuid
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import former_staff
 from apps.api.services.audit_log import former_staff_label
+from . import once_a_minute
 from .governance_support import identity
 from .test_former_staff_label import leave, person
 from .test_published_changes import change
@@ -220,11 +221,11 @@ def queries(h, path):
     """The answer of one read, and how many queries it took."""
     statements, client = [], h.client('coordinator')
     listen = lambda *values: statements.append(values[2])  # noqa: E731
-    event.listen(h.app.state.engine, 'before_cursor_execute', listen)
+    once_a_minute.listen(h.app.state.engine, listen)
     try:
         reply = client.get(path)
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', listen)
+        once_a_minute.remove(h.app.state.engine, listen)
     assert reply.status_code == 200, reply.text
     return reply.json(), len(statements)
 

@@ -1,23 +1,21 @@
 name: Review gate
 
-# Separate from ci.yml, so that a verdict comment re-runs this check alone. Add no other pull_request types: a run that
-# skips the review-gate job reports it as passed on the head commit. A comment's own run reports on main instead.
+# Separate from ci.yml, so that a verdict comment re-runs this check alone. The review-gate job must run on every
+# pull_request type listed here: a skipped job counts as passed on the head commit. Never add labeled or unlabeled: a
+# label starts no run. A comment's own run reports on main instead.
+# Add no concurrency group: a ruleset can require this workflow, and a cancelled run would block the pull request.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   issue_comment:
     types: [created, edited]
 
 permissions:
   contents: read
 
-concurrency:
-  # A comment's run has a group of its own, so it never cancels or delays a pull request's check.
-  group: ${{ github.event_name == 'pull_request' && format('review-gate-pr-{0}', github.event.pull_request.number) || format('review-gate-comment-{0}-{1}', github.event.issue.number, github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
   # A required check. A critical pull request, or one labelled needs-review, needs a maintainer's "VERDICT: GO (<sha>)"
-  # for its head commit.
+  # for its head commit. The job runs main's script and reads the pull request through the API.
   review-gate:
     name: review-gate
     if: github.event_name == 'pull_request'
@@ -29,6 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: main
           persist-credentials: false
 
       - name: Check for a critical review

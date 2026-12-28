@@ -154,9 +154,22 @@ process.exit(0);
 def test_home_setup_card_across_roles_and_every_incomplete_step(client_modules):
     scenarios = [
         {
-            'name': 'location_types_missing',
+            'name': 'nothing_yet',
             'catalogues': {
                 'location_types': [], 'locations': [], 'services': [], 'operating_calendars': [],
+                'assignment_types': [], 'categories': [], 'people': [], 'policies': [],
+            },
+            'rotas': 0,
+            'attention': [],
+            'next_step': 'hours',
+            'expected_label': 'Set opening hours',
+            'expected_action': 'catalogue:operating_calendars',
+            'allowed_roles': {'admin'},
+        },
+        {
+            'name': 'location_types_missing',
+            'catalogues': {
+                'location_types': [], 'locations': [], 'services': [], 'operating_calendars': [{'id': 'cal1'}],
                 'assignment_types': [], 'categories': [], 'people': [], 'policies': [],
             },
             'rotas': 0,
@@ -169,7 +182,7 @@ def test_home_setup_card_across_roles_and_every_incomplete_step(client_modules):
         {
             'name': 'locations_missing',
             'catalogues': {
-                'location_types': [{'id': 'lt1'}], 'locations': [], 'services': [], 'operating_calendars': [],
+                'location_types': [{'id': 'lt1'}], 'locations': [], 'services': [], 'operating_calendars': [{'id': 'cal1'}],
                 'assignment_types': [], 'categories': [], 'people': [], 'policies': [],
             },
             'rotas': 0,
@@ -182,7 +195,7 @@ def test_home_setup_card_across_roles_and_every_incomplete_step(client_modules):
         {
             'name': 'services_missing',
             'catalogues': {
-                'location_types': [{'id': 'lt1'}], 'locations': [{'id': 'l1'}], 'services': [], 'operating_calendars': [],
+                'location_types': [{'id': 'lt1'}], 'locations': [{'id': 'l1'}], 'services': [], 'operating_calendars': [{'id': 'cal1'}],
                 'assignment_types': [], 'categories': [], 'people': [], 'policies': [],
             },
             'rotas': 0,
@@ -243,7 +256,7 @@ def test_home_setup_card_across_roles_and_every_incomplete_step(client_modules):
             'catalogues': {
                 'location_types': [{'id': 'lt1'}], 'locations': [{'id': 'l1'}],
                 'services': [{'id': 's1', 'calendar_id': 'cal1'}], 'operating_calendars': [{'id': 'cal1'}],
-                'assignment_types': [], 'categories': [], 'people': [], 'policies': [],
+                'assignment_types': [], 'categories': [{'id': 'c1'}], 'people': [], 'policies': [],
             },
             'rotas': 0,
             'attention': [],
@@ -257,7 +270,7 @@ def test_home_setup_card_across_roles_and_every_incomplete_step(client_modules):
             'catalogues': {
                 'location_types': [{'id': 'lt1'}], 'locations': [{'id': 'l1'}],
                 'services': [{'id': 's1', 'calendar_id': 'cal1'}], 'operating_calendars': [{'id': 'cal1'}],
-                'assignment_types': [{'id': 't1'}], 'categories': [], 'people': [], 'policies': [],
+                'assignment_types': [], 'categories': [], 'people': [], 'policies': [],
             },
             'rotas': 0,
             'attention': [],

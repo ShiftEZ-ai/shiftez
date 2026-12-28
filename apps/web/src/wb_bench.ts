@@ -6,7 +6,7 @@ import {alive,button,el,formatDay,helpButton,keepFocus,labelOf,notify,panelSearc
 import type {Context} from './forms.js';
 import {elapsed,observeSize} from './loading.js';
 import {onSessionReset,serverChecking} from './api.js';
-import {supervisedBy} from './planner_teams.js';
+import {leavesGap,supervisedBy} from './planner_teams.js';
 import {describePerson,fullNameOf} from './person_label.js';
 import {leaveLayer} from './planner_people.js';
 import {absentFrom,isClosed,findingsNow} from './planner_logic.js';
@@ -78,12 +78,12 @@ const shorten=(n:number)=>String(Math.round(n*10)/10);
 export function candidateLine(c:Row,alone=false):string{
   const supervisor=c.status==='blocked'?'':supervisedBy(c),paired=supervisor?'With '+supervisor:'';
   if(c.status!=='ok')return [c.findings?.length?reasonLines(c)[0].text:'Would break a rule',paired].filter(Boolean).join(' · ');
-  return [restFact(c)+(shortRest(c)?' (short)':''),paired,c.can_lead?'Can lead':'',alone&&!c.fills?NOT_ALONE:''].filter(Boolean).join(' · ');
+  return [restFact(c)+(shortRest(c)?' (short)':''),paired,c.can_lead?'Can lead':'',alone&&leavesGap(c)?NOT_ALONE:''].filter(Boolean).join(' · ');
 }
 /** Everything that tells the choice apart, for the button that makes it: read on hover and on keyboard focus. */
 export function candidateTip(c:Row,gap=false):string{
   const supervisor=supervisedBy(c);
-  return [...(c.status==='warn'&&c.findings?.length?[reasonLines(c)[0].text]:[]),supervisor?'With '+supervisor:'',restFact(c),...hourFacts(c),c.can_lead?'Can lead':'',gap&&!c.fills?NOT_ALONE:'',shortRest(c)?SHORT_REST:''].filter(Boolean).join(' · ');
+  return [...(c.status==='warn'&&c.findings?.length?[reasonLines(c)[0].text]:[]),supervisor?'With '+supervisor:'',restFact(c),...hourFacts(c),c.can_lead?'Can lead':'',gap&&leavesGap(c)?NOT_ALONE:'',shortRest(c)?SHORT_REST:''].filter(Boolean).join(' · ');
 }
 /** Who fits every rule, then who would add a warning, then who a rule stops; the server's own order within each, after
  *  those who can lead where a team lead is needed (`lead`). */
@@ -198,7 +198,7 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
   if(cover&&cover.workspace!==w.id)cover=null;
   if(cover){
     const who=people.get(cover.person),name=fullNameOf(who!);
-    title.append(iconTile('users'),el('strong',{class:'wg-name truncate',tabindex:-1},`Cover for ${name}`));
+    title.append(iconTile('users'),describePerson(el('strong',{class:'wg-name truncate',tabindex:-1},`Cover for ${name}`),cover.person,name));
     bar.append(button('Everyone',clearPlace,'secondary small'));
     const person=cover.person;if(!folded)fillBody=()=>planned(person,name);
   }else if(chosen&&place){

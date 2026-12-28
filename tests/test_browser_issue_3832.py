@@ -131,7 +131,7 @@ def test_group_clinic_covered_absence_vs_gaps_across_week_list_details_and_csv(b
     assert exported[s_replaced['id']] == 'Covered usual absence'
     assert exported[s_both['id']] == 'Mandatory headcount gap | Mandatory qualification gap'
     assert exported[s_qual['id']] == 'Mandatory qualification gap'
-    assert exported[s_adv['id']] == 'Advisory target gap'
+    assert exported[s_adv['id']] == 'Advisory gap'
 
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
     errors = []

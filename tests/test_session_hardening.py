@@ -62,6 +62,17 @@ def test_sign_in_lasts_the_idle_limit_and_activity_slides_it_at_most_once_a_minu
     assert expiry(h, key) == before
 
 
+def test_foreground_get_refreshes_idle_activity_for_an_ordinary_read(h, monkeypatch):
+    clock = [m.now()]
+    start = freeze_clock(monkeypatch, lambda: clock[0])
+    set_session_policy(h, idle_minutes=5, max_hours=1)
+    staff = h.client("staff")
+    key = session_of(h, "staff")
+    clock[0] = start + timedelta(minutes=4)
+    assert staff.get("/api/requests/all").status_code == 200
+    assert expiry(h, key) == start + timedelta(minutes=9)
+
+
 def test_background_checks_do_not_count_as_activity(h):
     key = session_of(h, "staff")
     shift_session(h, key, expires_in=timedelta(minutes=5))

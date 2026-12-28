@@ -2,12 +2,13 @@
 from datetime import date
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.errors import Problem
 from apps.api.services.catalogue import _require_unreferenced, prepare_created_undo
+from . import once_a_minute
 
 
 def targets(db, h, rows):
@@ -27,12 +28,12 @@ def test_reference_guard_batches_one_query_per_referencing_table(h):
         def queried(*args):
             if args[2].lstrip().upper().startswith('SELECT'):
                 queries.append(args[2])
-        event.listen(h.app.state.engine, 'before_cursor_execute', queried)
+        once_a_minute.listen(h.app.state.engine, queried)
         try:
             for row in rows:
                 _require_unreferenced(db, row)
         finally:
-            event.remove(h.app.state.engine, 'before_cursor_execute', queried)
+            once_a_minute.remove(h.app.state.engine, queried)
         referencing = 2 + sum(any(fk.column.table is m.Service.__table__ for fk in table.foreign_keys)
                               for table in m.Base.metadata.tables.values())  # Polymorphic tags and source mappings too.
         assert len(queries) == referencing + 1  # One combined query for all JSON reference holders.
@@ -152,11 +153,11 @@ def test_bulk_catalogue_creation_undo_has_bounded_guard_and_creator_queries(h):
     def queried(*args):
         if args[2].lstrip().upper().startswith('SELECT'):
             queries.append(args[2])
-    event.listen(h.app.state.engine, 'before_cursor_execute', queried)
+    once_a_minute.listen(h.app.state.engine, queried)
     try:
         undone = h.command('admin', **created['undo'])
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', queried)
+        once_a_minute.remove(h.app.state.engine, queried)
     assert undone['count'] == 40
     assert len(queries) < 80
     assert sum('definition_history.actor_id' in query for query in queries) <= 2

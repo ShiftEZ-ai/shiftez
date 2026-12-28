@@ -1,0 +1,71 @@
+"""The billing page in a browser: an invoice opens beside the list and prints alone."""
+import re
+
+import pytest
+from playwright.sync_api import expect
+
+from .test_billing_invoices import set_up
+from .test_billing_plans import choose, save_plan
+from .test_browser import PAGE_LOAD_MS, browser, live_server, sign_in  # noqa: F401
+
+pytestmark = pytest.mark.browser
+
+
+def test_an_invoice_opens_beside_the_list_and_prints_alone(h, browser, live_server):  # noqa: F811
+    set_up(h)
+    choose(h, save_plan(h))
+    context, page = sign_in(browser, live_server, 'billing')
+    try:
+        page.goto(live_server + '/#configuration/billing')
+        page.get_by_role('button', name='View invoice SYN-000001').click(timeout=PAGE_LOAD_MS)
+        panel = page.get_by_role('region', name='Invoice SYN-000001')
+        expect(panel.get_by_text('Synthetic seller')).to_be_visible()
+        expect(panel.get_by_role('row', name=re.compile('^Total'))).to_be_visible()
+        page.evaluate("()=>{window.print=()=>{window.printed=document.querySelector('#export-print').innerText;};}")
+        panel.get_by_role('button', name='Print or save as PDF').click()
+        assert 'Invoice SYN-000001' in page.evaluate('window.printed')
+        page.evaluate("window.dispatchEvent(new Event('afterprint'))")
+        expect(page.locator('#export-print')).to_have_count(0)
+        expect(panel).to_be_visible()
+    finally:
+        context.close()
+
+
+def test_a_developer_records_a_payment_beside_the_organisation(h, browser, live_server):  # noqa: F811
+    set_up(h, tax_rate_bp=0)
+    choose(h, save_plan(h, person_price_minor=0))
+    context, page = sign_in(browser, live_server, 'operator')
+    try:
+        page.goto(live_server + '/#console/organisations')
+        page.get_by_role('button', name=h.get('operator', '/api/me')['organisation']['name'], exact=True).click(timeout=PAGE_LOAD_MS)
+        page.get_by_role('button', name='Record payment').click()
+        form = page.get_by_role('dialog', name='Record payment')
+        form.get_by_label('Bank reference').fill('SYNTHETIC-1')
+        form.get_by_label('Reason').fill('Synthetic transfer')
+        form.get_by_role('button', name='Record payment').click()
+        expect(page.get_by_role('cell', name='SYNTHETIC-1')).to_be_visible()
+        expect(page.get_by_role('row', name=re.compile('SYN-000001'))).to_contain_text('Paid')
+    finally:
+        context.close()
+
+
+def test_who_pauses_an_organisation_says_whether_those_days_are_billed(h, browser, live_server):  # noqa: F811
+    """The form starts with what the invoice settings say."""
+    from .api_command_cases import with_accounts
+    from .test_platform_organisations import post, value
+    set_up(h, bill_paused=True)
+    post(with_accounts(h), body=value())
+    context, page = sign_in(browser, live_server, 'operator')
+    try:
+        page.goto(live_server + '/#console/organisations')
+        page.get_by_role('button', name=value()['name'], exact=True).click(timeout=PAGE_LOAD_MS)
+        page.get_by_role('button', name='Pause', exact=True).click()
+        form = page.get_by_role('dialog', name=re.compile('^Pause'))
+        choice = form.get_by_role('checkbox', name='Bill it for the days it is paused')
+        expect(choice).to_be_checked()
+        choice.uncheck()
+        form.get_by_label('Reason').fill('Synthetic pause')
+        form.get_by_role('button', name='Pause', exact=True).click()
+        expect(page.locator('.dock-panel dt', has_text='Paused days').locator('+ dd')).to_have_text('Not billed')
+    finally:
+        context.close()

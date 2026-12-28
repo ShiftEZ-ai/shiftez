@@ -57,6 +57,11 @@ def check_mandatory_order(data, ids, spec):
     reserve(with_exception)
     strict = copy.deepcopy(with_exception)
     strict_order(strict)
+    # The person's own line only advises, so the mandatory order holds. Made mandatory and earlier, it releases them.
+    own_must = copy.deepcopy(with_exception)
+    own_line = next(p for p in own_must['policies'] if p['id'] == ids['order'])['definition']['rule']['lines'][2]
+    assert own_line['numbers']['session_priority']['level'] == 'medium'
+    own_line['numbers']['session_priority'] = {'value': expected['own_must']['place'], 'level': 'mandatory'}
 
     minimum_cover = copy.deepcopy(data)
     reserve(minimum_cover)
@@ -82,7 +87,8 @@ def check_mandatory_order(data, ids, spec):
 
     observed = {}
     seeds = expected['seed_robustness']['seeds']
-    for key, rota in (('strict', strict), ('with_exception', with_exception),
+    for key, rota in (('strict', strict), ('with_exception', with_exception), ('own_must', own_must),
+                      ('order_off', disabled(with_exception, ids['order'])),
                       ('no_available_earlier', no_available_earlier)):
         results = [greedy(rota, 5, deterministic=True), *(solve(rota, seed) for seed in seeds)]
         for result in results:
@@ -91,6 +97,9 @@ def check_mandatory_order(data, ids, spec):
             assert assigned == {ids[name] for name in expected['counterfactual'][key]}, (key, result)
             assert ids['required_later'] in assigned and early not in assigned
             observed[key] = assigned
+
+    assert observed['with_exception'] == observed['strict']
+    assert observed['own_must'] - observed['strict'] == observed['order_off'] - observed['strict'] == {ids[expected['own_must']['filled']]}
 
     cover = expected['required_cover']
     qualification = expected['unqualified_earlier']
@@ -149,5 +158,5 @@ def check_mandatory_order(data, ids, spec):
     feasible(boundary, result)
     assert result['additions'] == result['removals'] == []
     return {'assertions': {'validator', 'counterfactual', 'required_cover', 'unqualified_earlier',
-                           'fixed_cover', 'overlapping_cover', 'cross_location_scope', 'seed_robustness'},
-            'bindings': {'order': len(observed['with_exception'] - observed['strict'])}}
+                           'fixed_cover', 'overlapping_cover', 'cross_location_scope', 'seed_robustness', 'own_must'},
+            'bindings': {'order': len(observed['own_must'] - observed['strict'])}}

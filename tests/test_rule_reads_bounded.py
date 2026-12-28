@@ -1,0 +1,254 @@
+"""Rule reads do work once per distinct answer and say exactly what the longer way round says."""
+import random
+from collections import Counter
+from copy import deepcopy
+from datetime import date
+
+import pytest
+from sqlalchemy import select
+
+from apps.api import models as m
+from apps.api.db import transaction
+from apps.api.services import rule_catalogue
+from packages.domain import rule_lines as R
+from packages.domain import rule_map
+from packages.domain.conditions import scope_applies, scope_matches_throughout
+from packages.domain.rule_lines import scope_of
+from packages.domain.time import local_midnight
+from packages.domain.validation import index_person_rows
+from . import once_a_minute
+from .test_rule_check_segmentation import U, catalogue, department, who, window
+from .test_rule_lines_scale import L, made, random_line
+
+
+# One reader's people side ---------------------------------------------------------------------------------------------
+
+def random_tree(r, facts, depth=0):
+    def leaf():
+        field = r.choice(['service_ids', 'location_ids', 'assignment_type_ids', *facts])
+        values = r.sample(facts[field], r.randint(1, 2)) if field in facts else [U(field)]
+        return {'field': field, 'op': r.choice(['any', 'any', 'none', 'all']), 'values': values}
+    children = [random_tree(r, facts, depth + 1) if depth < 2 and r.random() < .3 else leaf() for _ in range(r.randint(1, 3))]
+    return {'match': r.choice(['all', 'all', 'any']), 'conditions': children}
+
+
+@pytest.mark.parametrize('seed', range(120))
+def test_the_people_side_of_a_scope_reaches_the_same_people(seed):
+    r = random.Random(seed)
+    data, people, ranks, programmes, rotation_types = department(people_n=12)
+    data = {**data, '_person_rows': index_person_rows(data), '_line_index_cache': {}}
+    facts = {'person_ids': people, 'category_ids': ranks, 'programme_ids': programmes, 'rotation_type_ids': rotation_types,
+             'tags': ['night', 'senior']}
+    line = {'where': r.choice([None, random_tree(r, {})]), 'who': r.choice([None, random_tree(r, facts)]),
+            'weekdays': r.sample(range(7), r.randint(1, 7)), 'start_time': r.choice(['00:00', '08:00'])}
+    scope = {**scope_of(line), **r.choice([{}, {'conditions': random_tree(r, facts)}]), '_current_safety_scope': False}
+    kept = deepcopy(scope)
+    side = rule_map.person_side_scope(scope)
+    assert scope == kept
+    a, b = window(data)
+    middle = local_midnight(date(2024, 5, 1), 'Europe/London')
+    for lo, hi in ((a, b), (a, middle), (middle, b)):
+        for person in people:
+            for ask in (scope_applies, scope_matches_throughout):
+                assert ask(data, side, person, None, lo, hi) == ask(data, scope, person, None, lo, hi), (scope, side)
+
+
+def clinic_lines(count):
+    clinics = [U(f'clinic{n}') for n in range(count)]
+    return clinics, [{'id': U(f'at {clinic}'), 'where': {'match': 'all', 'conditions': [{'field': 'service_ids', 'values': [clinic]}]},
+                      'who': who('category_ids', U('rank0')), 'weekdays': [n % 7], 'numbers': {'max': {'value': 3}}}
+                     for n, clinic in enumerate(clinics)]
+
+
+def test_lines_that_differ_only_in_their_clinic_ask_each_person_once(monkeypatch):
+    data, people, *_ = department(people_n=20)
+    _, lines = clinic_lines(40)
+    asked = Counter()
+
+    def counted(data, scope, person, *args):
+        asked[person] += 1
+        return scope_applies(data, scope, person, *args)
+    monkeypatch.setattr(rule_catalogue, 'scope_applies', counted)
+    a, b = window(data)
+    would, _ = rule_catalogue._reach(data, [catalogue(lines)], a, b, include_held=False)
+    assert max(asked.values()) == 1 and len({frozenset(found) for found in would.values()}) == 1
+    monkeypatch.undo()
+    for line in lines[:3]:
+        assert would[line['id']] == rule_catalogue._reach(data, [catalogue([line])], a, b, include_held=False)[0][line['id']]
+
+
+def test_reached_people_of_many_clinics_match_each_line_alone(monkeypatch):
+    data, people, *_ = department(people_n=20)
+    clinics, lines = clinic_lines(30)
+    data['services'] = {clinic: {'id': clinic, 'active': True, 'department_id': 'dept'} for clinic in clinics}
+    a, b = window(data)
+
+    def found(lines):
+        row = catalogue(lines)
+        return rule_map.reach(data, [row], a, b, details=True)['details'][row['id']]['lines']
+    alone = [{**row, 'line': n} for n, line in enumerate(lines) for row in found([line])]
+    calls = Counter()
+
+    def counted(view, scope, person, shift, *args, **kwargs):
+        calls[person, *args] += 1
+        return scope_matches_throughout(view, scope, person, shift, *args, **kwargs)
+    monkeypatch.setattr(rule_map, 'scope_matches_throughout', counted)
+    assert found(lines) == alone and any(row['people'] for row in alone)
+    assert max(calls.values()) == 1
+
+
+def test_reach_of_chosen_rules_is_their_part_of_the_whole():
+    data, people, ranks, *_ = department(people_n=20)
+    rows = [{**catalogue([{'id': U(f'{name} {n}'), 'who': side, 'numbers': {'max': {'value': 3 + n}}}
+                          for n, side in enumerate((None, who('category_ids', ranks[0]), who('person_ids', people[0])))]), 'id': U(name)}
+            for name in ('one', 'two')]
+    a, b = window(data)
+    whole = rule_catalogue._reach(data, rows, a, b)
+    chosen = rule_catalogue._reach(data, rows, a, b, only={rows[1]['id']})
+    mine = {line['id'] for line in rows[1]['definition']['rule']['lines']}
+    assert chosen == tuple({line: people for line, people in part.items() if line in mine} for part in whole)
+
+
+# How lines relate -----------------------------------------------------------------------------------------------------
+
+def pairwise_relations(policy, would=None):
+    """Every line against every broader one, each with everything it could say."""
+    rule = policy['definition']['rule']
+    lines, entry, out = rule['lines'], R._entry(rule), {}
+    tiers, spans, takes_over = [R.tier(line) for line in lines], R._spans(rule, lines, policy), R._strength_takes_over(policy, R._entry(rule))
+    where = [(R._canonical_tree(line.get('where')), sorted(line.get('weekdays') or range(7)), line.get('start_time', '00:00'),
+              line.get('end_time', '24:00')) for line in lines]
+    for n, line in enumerate(lines):
+        candidates, strictest = [], {}
+        for k, other in enumerate(lines):
+            shared = set(line['numbers']) & set(other['numbers'])
+            if (tiers[k] >= tiers[n] or not R._meets(spans[k], spans[n]) or not shared
+                    or would is not None and not would.get(line['id'], set()) & would.get(other['id'], set())):
+                continue
+            settings = all(R._group(rule, line, key, list(line['numbers'])) == R._group(rule, other, key, list(other['numbers'])) for key in shared)
+            safety = any(R._slot(entry, key, rule, line, list(line['numbers']))['kind'] in R.NEVER_OVERRIDDEN for key in shared)
+            reason = ('safety' if safety else 'where_differs' if where[n] != where[k] else 'settings_differ' if not settings else
+                      'strength_differs' if not all(takes_over(key, k, n) for key in shared) else None)
+            effective = {}
+            for key in shared:
+                values = [x['numbers'][key]['value'] for x in (line, other) if x['numbers'][key]['value'] is not None]
+                own = line['numbers'][key]['value']
+                effective[key] = own if own is not None else values[0] if values else None
+                if reason is not None:
+                    strictest.setdefault(key, []).extend(values)
+            candidates.append(((reason is None, where[n] == where[k], settings, tiers[k], -k), k, reason, effective, shared))
+        if not candidates:
+            continue
+        (_, same_where, *_), k, reason, effective, shared = max(candidates, key=lambda found: found[0])
+        if reason is not None:
+            effective.update({key: (min if key == 'max' else max)(values) for key, values in strictest.items() if values})
+        out[line['id']] = {
+            'line_id': lines[k]['id'], 'line_no': k + 1, 'overrides': reason is None, 'reason': reason, 'both_apply': reason is not None,
+            'fix': {'strength_differs': 'match_strength', 'settings_differ': 'match_settings' if same_where else None}.get(reason),
+            'default_settings': R._settings(rule, lines[k]), 'effective_numbers': effective,
+            'default_severity': {key: lines[k]['numbers'][key].get('level', 'mandatory') for key in shared}}
+    return out
+
+
+@pytest.mark.parametrize('seed', range(200))
+def test_relations_say_what_every_pair_says(seed):
+    r = random.Random(seed)
+    entry = r.choice(['duties_per_month', 'duties_per_week', 'rest_between_duties'])
+    policy = made(entry, [random_line(r, i, entry) for i in range(r.randint(2, 14))])
+    lines = policy['definition']['rule']['lines']
+    would = {line['id']: set(r.sample('abcdef', r.randint(0, 4))) for line in lines}
+    for reached in (None, would):
+        whole = pairwise_relations(policy, reached)
+        assert R.line_relations(policy, reached) == whole
+        asked = {line['id'] for line in lines if r.random() < .5}
+        assert R.line_relations(policy, reached, only=asked) == {line: found for line, found in whole.items() if line in asked}
+
+
+def test_equal_tiers_are_never_paired_for_who_wins(monkeypatch):
+    people = [{'conditions': [{'field': 'person_ids', 'values': [L(1000 + n)]}]} for n in range(200)]
+    policy = made('duties_per_week', [{'id': L(n), 'numbers': {'max': {'value': 3, 'level': 'mandatory'}}, **({'who': people[n]} if n else {})}
+                                      for n in range(200)])
+    pairs = []
+    sweep = R._cross_tier_pairs
+    monkeypatch.setattr(R, '_cross_tier_pairs', lambda *args: pairs.extend(found := list(sweep(*args))) or found)
+    assert R.outranking_by_number(policy) == {(0, 'max'): list(range(1, 200))}
+    assert len(pairs) == 199  # one broad line against each narrow one, not the 19,900 pairs of the rule
+
+
+def test_saved_lines_are_found_by_id_once(monkeypatch):
+    lines = [{'id': L(n), 'numbers': {'min': {'value': 1, 'level': 'mandatory'}}, 'weekdays': [n % 7]} for n in range(50)]
+    current = m.Policy(definition={'rule': {'kind': 'catalogue', 'id': 'duties_per_month', 'lines': lines}}, starts_on=date(2026, 1, 1))
+    calls = []
+    monkeypatch.setattr(rule_catalogue, '_by_id', lambda given, by_id=rule_catalogue._by_id: calls.append(1) or by_id(given))
+    today = date(2026, 10, 4)
+    dated, _ = rule_catalogue._dated_lines(current, 'duties_per_month', {}, deepcopy(lines), 1, today, today)
+    assert len(calls) == 1
+    assert [line.get('starts_on') for line in dated] == [
+        rule_catalogue._dated_lines(current, 'duties_per_month', {}, [line], 1, today, today)[0][0].get('starts_on') for line in lines]
+
+
+# What a read loads ----------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize('path', ['/api/policies/groups', '/api/rules/catalogue/migration', '/api/conditions/catalogue'])
+def test_rule_reads_leave_the_rotas_saved_checks_unread(h, path):
+    h.lifecycle(h.shift(h.workspace())['workspace'], 'validate')
+    client, statements = h.client('coordinator'), []
+
+    def seen(_connection, _cursor, statement, *_args):
+        statements.append(statement.lower())
+    once_a_minute.listen(h.app.state.engine, seen)
+    try:
+        assert client.get(path).status_code == 200
+    finally:
+        once_a_minute.remove(h.app.state.engine, seen)
+    assert any('workspaces' in statement for statement in statements)
+    assert not any('workspaces.validation' in statement for statement in statements)
+
+
+def test_impact_of_a_rule_in_force_uses_the_rotas_current_check(h, monkeypatch):
+    from apps.api.services import policies
+    draft = h.lifecycle(h.shift(h.workspace())['workspace'], 'validate')['workspace']
+    with transaction(h.app.state.engine) as db:
+        findings = db.get(m.Workspace, draft['id']).validation['findings']
+        rule = next(row.id for row in db.query(m.Policy).filter_by(status='active', department_id=h.seed['department_id'])
+                    if not any(found.get('rule_id') == row.id for found in findings))
+    checks, evaluate = [], policies.evaluate
+    monkeypatch.setattr(policies, 'evaluate', lambda *args, **kwargs: checks.append(1) or evaluate(*args, **kwargs))
+    assert h.get('approver', f'/api/policies/{rule}/impact') == {'impact': []}
+    assert checks == []
+    with transaction(h.app.state.engine, write=True) as db:  # a check of other inputs is no proof
+        row = db.get(m.Workspace, draft['id'])
+        row.validation = {**row.validation, 'fingerprint': 'stale'}
+    assert h.get('approver', f'/api/policies/{rule}/impact') == {'impact': []}
+    assert checks == [1]
+
+
+def test_impact_is_worked_out_when_the_check_names_the_rule():
+    from apps.api.services.policies import _checked_without
+    grouped = {'findings': [{'rule_id': 'a', 'detail': {'derived_findings': [{'rule_id': 'b', 'shift_id': 's', 'person_id': None}]}}]}
+    assert _checked_without(grouped, {'c'})
+    assert not _checked_without(grouped, {'a'}) and not _checked_without(grouped, {'b'})
+    assert not _checked_without(None, {'c'}) and not _checked_without({}, {'c'})
+
+
+def test_review_compares_twin_lines_of_different_strength_once(h):
+    """Two lines of a waiting rule become the same line when a person gets the rank: the approver reads what the rule's
+    own check says of the narrower line, which the copy must not change."""
+    rank = h.configure('categories', {'name': 'Synthetic new rank', 'starts_on': '2020-01-01'})['record']['id']
+    with transaction(h.app.state.engine) as db:
+        member = db.scalars(select(m.Membership).where(m.Membership.department_id == h.seed['department_id'])).first()
+        person = member.person_id
+    day = {'max_duties': {'window': 'day'}}
+    lines = [{'id': U('everyone'), 'numbers': {'max': {'value': 1, 'level': 'low'}}, 'settings': day},
+             {'id': U('advice'), 'who': who('category_ids', rank), 'numbers': {'max': {'value': 3, 'level': 'low'}}, 'settings': day},
+             {'id': U('must'), 'who': who('category_ids', rank), 'numbers': {'max': {'value': 2, 'level': 'mandatory'}}},
+             {'id': U('own'), 'who': who('person_ids', person), 'numbers': {'max': {'value': 4, 'level': 'mandatory'}}, 'settings': day}]
+    policy = h.command('coordinator', 'rule.propose', {'catalogue_id': 'workload_limit', 'catalogue_version': 2,
+                                                       'reason': 'Synthetic reason for the review', 'lines': lines})['record']
+    with transaction(h.app.state.engine) as db:
+        for row in db.scalars(select(m.Membership).where(m.Membership.person_id == person)):
+            row.category_id = rank
+    found = h.client('approver').get(f"/api/policies/{policy['id']}/review").json()['relations']
+    own = found[U('own')]
+    assert (own['reason'], own['both_apply'], own['effective_numbers']) == ('strength_differs', True, {'max': 1})
+    assert not {U('advice'), U('must')} & found.keys()  # that they are the same line is said instead

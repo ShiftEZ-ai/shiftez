@@ -21,6 +21,7 @@ from packages.contracts import schemas as s
 from packages.domain.time import aware
 from tests.clock_support import freeze_clock
 from tests.test_be18_command_latency import worker_up
+from tests.unit_seed import PgTemplatePool, SqliteScenarioPool, restore_scenario
 
 DAY = ('2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00')
 NEXT = ('2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')
@@ -29,7 +30,55 @@ SHIFT_FIELDS = ('assignment_type_id', 'location_id', 'service_ids', 'start', 'en
 POSTGRES = pytest.param('postgresql', marks=pytest.mark.postgres)
 
 
-def supervised_draft(h, prepare=None):
+def _preview_base_setup(h):
+    for role in ('coordinator', 'approver'):
+        h.client(role)
+
+
+def _refresh_worker(h):
+    with transaction(h.app.state.engine, write=True) as db:
+        heartbeat = db.get(m.WorkerHeartbeat, 'be18-test-worker')
+        if heartbeat is None:
+            raise RuntimeError('cached supervised draft has no worker heartbeat')
+        heartbeat.last_seen_at = m.now()
+
+
+@pytest.fixture(scope='module')
+def _preview_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(
+        tmp_path_factory.mktemp('session-edit-preview-currency'),
+        template_path,
+        seed,
+        base_setup=_preview_base_setup,
+    )
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture(scope='module')
+def _preview_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed, base_setup=_preview_base_setup)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(request):
+    if getattr(request, 'param', 'sqlite') == 'postgresql':
+        pool = request.getfixturevalue('_preview_pg_pool')
+        with pool.test_harness() as harness:
+            yield harness
+        return
+    yield request.getfixturevalue('_preview_sqlite_pool').prepare_test()
+
+
+def _build_supervised_draft(h, prepare=None):
     """A checked draft: a trainee named to the first of two supervisors (a lead), overtime on another session, a closure.
 
     `prepare(w, trainee, first, second)` adds rows before the check."""
@@ -58,6 +107,14 @@ def supervised_draft(h, prepare=None):
     worker_up(h)
     session = next(row for row in h.detail(w)['shifts'] if any(p['person_id'] == trainee for p in row['participants']))
     return w, session, trainee, first, second
+
+
+def supervised_draft(h, prepare=None):
+    if prepare is None and getattr(h, '_pristine', False):
+        result = restore_scenario(h, 'supervised_draft', _build_supervised_draft)
+        _refresh_worker(h)
+        return result
+    return _build_supervised_draft(h, prepare)
 
 
 def link_edit(w, session, trainee, supervisor):

@@ -1,6 +1,7 @@
 """Whom an open line reaches is answered a moment after it opens, and draws the rule's lines anew: what a planner has in
 hand just then stays. The answer is held back until the planner is in the middle of it."""
 import re
+import time
 
 import pytest
 from playwright.sync_api import expect
@@ -25,8 +26,11 @@ def answered(page, waiting, drawn):
     """Lets the answer in, and waits until it would be drawn."""
     drawn.evaluate("n => n.dataset.drawn = 'before'")
     page.wait_for_function('() => document.querySelector(".rc-line-panel")')
+    deadline = time.monotonic() + 30
+    while not waiting and time.monotonic() < deadline:
+        page.wait_for_timeout(0)
+    assert waiting, 'nobody asked whom the line reaches'
     with page.expect_response(re.compile(r'/api/policies/reach\?')) as answer:
-        assert waiting, 'nobody asked whom the line reaches'
         waiting.pop(0).continue_()
     answer.value.finished()
     page.evaluate('() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))')
@@ -74,10 +78,11 @@ def test_the_words_of_a_mark_stay_open_when_the_table_is_drawn_anew(browser, liv
         waiting, lines = reach_held(page), table_of(page)
         marks = lines.locator('.rc-overlap[data-rule-mark=both]')
         expect(marks).to_have_count(2)
-        lines.locator('tbody tr[data-row]').first.locator('td[data-col=reach]').click()
+        row = lines.locator('tbody tr[data-row]').first
+        row.locator('td[data-col=reach]').click()
         expect(page.locator('.rc-line-panel')).to_be_visible()
-        marks.first.click()
         words = page.get_by_role('dialog', name='Both apply', exact=True)
+        marks.first.click()
         expect(words).to_be_visible()
         answered(page, waiting, lines)
         expect(lines).not_to_have_attribute('data-drawn', 'before')
@@ -98,8 +103,10 @@ def test_the_place_in_the_table_and_what_is_typed_stay_when_it_is_drawn_anew(bro
     first = rows['definition']['rule']['lines'][0]['id']
     context, page, errors = opened(browser, live_server, 'coordinator', f'rules/workload_limit/{first}')
     try:
-        waiting, lines, panel = reach_held(page), table_of(page), page.locator('.rc-line-panel')
+        panel = page.locator('.rc-line-panel')
         expect(panel).to_contain_text('Line 1 of 31')
+        expect(panel.locator('.rc-reach-link').first).to_be_visible()
+        waiting, lines = reach_held(page), table_of(page)
         row = lines.locator('tbody tr[data-row]').nth(24)
         row.scroll_into_view_if_needed()
         row.locator('td[data-col=reach]').click()

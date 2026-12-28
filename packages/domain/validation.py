@@ -4755,7 +4755,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 for a, b in _focal_workload_windows(data, rule, selected, focal, zone, decide):
                     window_selected = (selected[bisect_left(starts, a):bisect_left(starts, b)]
                                        if starts is not None else selected)
-                    if late and len(window_selected) > rule['maximum']:
+                    if late and (per_supervisor or len(window_selected) > rule['maximum']):  # a missing supervisor is told at any count
                         window_selected = counted_here(window_selected, a, b)
                     if rule.get('group_by') == 'weekday':
                         for weekday, actual in workload_actual(rule, window_selected, a, b, zone):

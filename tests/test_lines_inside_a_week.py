@@ -11,7 +11,7 @@ import pytest
 
 from packages.contracts.schemas import PolicyDefinition
 from packages.domain.conditions import active_rules
-from packages.domain.validation import evaluate
+from packages.domain.validation import evaluate, finding_observations
 from tests.rota_strategies import DEPARTMENT, uid
 from packages.domain.cp_sat import generate as cp_sat
 from packages.domain.generation import generate as basic
@@ -444,3 +444,12 @@ def test_an_advice_for_two_ranks_is_over_once(kind):
     for stretches in (((A, 0), (B, 3)), ((B, 0), (A, 3)), ((A, 0), (B, 2), (A, 5))):
         for engine in (basic, cp_sat):
             assert len(engine(ranked(rota(days(6), limit, placed=False), *stretches), 6, deterministic=True)['additions']) == 6
+
+
+@pytest.mark.parametrize('days,told', [([0], [0]), ([4], [1]), ([0, 4], [0, 1, 1])])
+def test_a_missing_supervisor_is_told_by_the_number_that_counts_the_duty(days, told):
+    """A for the first three days, B from Thursday, at most two duties with each supervisor. Without a name on a duty the count is not
+    known: said by the number of that duty, and by a later one that counts it too, never by one that holds on no worked day."""
+    limit = catalogue({'kind': 'max_duties', 'window': 'week', 'group_by': 'supervisor'}, 'maximum', ('A', 2, all_of(A), {}), ('B', 2, all_of(B), {}))
+    data = ranked(rota([(day, 'day', 'elsewhere') for day in days], limit), (A, 0), (B, 3))
+    assert sorted(row['detail']['line'] for row in finding_observations(evaluate(data)) if row['code'] == 'SUPERVISOR_REQUIRED') == told

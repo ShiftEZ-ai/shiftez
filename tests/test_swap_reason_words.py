@@ -478,7 +478,7 @@ def test_every_code_is_on_one_side():
     """About one of the two, about somebody else, or about the duty itself. The gaps are tried on real duties."""
     preview = object.__new__(swaps.Eligibility)
     preview.shifts = {"duty": {"participants": [{"person_id": who, "participation": "supervisor"} for who in ("GIVER", "THIRD")]}}
-    preview.handed, preview.changed, people = {("duty", "HANDED")}, {"duty"}, {"GIVER", "TAKER"}
+    preview.data, preview.handed, preview.changed, people = {}, {("duty", "HANDED")}, {"duty"}, {"GIVER", "TAKER"}
 
     def of_the_rota(code, person):
         return preview.of_the_rota({"code": code, "person_id": person, "shift_id": "duty"}, people)

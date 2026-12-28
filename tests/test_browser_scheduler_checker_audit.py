@@ -268,17 +268,31 @@ def test_unfinished_catalogue_check_never_reports_a_pass(browser, live_server, h
     record = _max_5_catalogue_rule(h)
     line_id = record['definition']['rule']['lines'][0]['id']
     context, page = sign_in(browser, live_server, 'coordinator')
-    held = []
+    held, failed = [], {'on': False}
     try:
-        page.route(CHECK, lambda route: held.append(route))
-        with page.expect_request(CHECK):
-            navigate(page, 'rules/duties_per_week/' + line_id)
+        navigate(page, 'rules/duties_per_week/' + line_id)
         panel = page.locator('.rc-line-panel')
         expect(panel).to_be_visible()
+
+        def hold(route):
+            if route.request.post_data_json['lines'][0].get('note') != 'Check pending':
+                return route.fallback()
+            if failed['on']:
+                return route.fulfill(status=503, json={'error': {'code': 'UNAVAILABLE', 'message': 'Check service unavailable'}})
+            held.append(route)
+
+        page.route(CHECK, hold)
+        panel.get_by_label('Note', exact=True).fill('Check pending')
+        with page.expect_request(lambda req: req.url.endswith('/api/rules/catalogue/duties_per_week/check')
+                                 and req.post_data_json['lines'][0].get('note') == 'Check pending'):
+            panel.get_by_role('button', name='Keep change', exact=True).click()
         if outcome == 'failure':
-            held[0].fulfill(status=503, json={'error': {'code': 'UNAVAILABLE', 'message': 'Check service unavailable'}})
+            failed['on'] = True
+            while held:
+                held.pop(0).fulfill(status=503, json={'error': {'code': 'UNAVAILABLE', 'message': 'Check service unavailable'}})
             expect(page.locator('.rc-checkbar')).to_contain_text('Couldn’t load the rule check. Check service unavailable')
         expect(panel).not_to_contain_text('✓ No duplicate or overlap')
+        expect(panel.locator('.rc-lp-ok')).to_have_count(0)
     finally:
         context.close()
 

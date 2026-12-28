@@ -215,14 +215,19 @@ def can_read_duties(actor, *, team):
 
 def sources(db, actor, start, end, drafts=True, exclude=(), *, include_colleagues=False, running=False):
     """Light sources in [start, end): in-force publications and, for planners, rotas still being planned. `running`: also
-    a publication whose days are over while a duty of it still runs (day summaries count a duty on its first day only)."""
+    a publication whose days are over while a duty of it still runs (day summaries count a duty on its first day only). A duty
+    that had begun when its rota was archived is shown either way until it ends (schedule.Running)."""
     planner = actor.permits(*PERMISSIONS['schedule.read_team'])
     zone = schedule.zone_of(db, actor.department_id)
     if not can_read_duties(actor, team=planner):
         return zone, []
-    found = (schedule.running_publications(db, actor.department_id, start, end, zone=zone, light=True,
-             person_id=None if planner or include_colleagues else actor.person_id) if running
-             else schedule.current_publications(db, [actor.department_id], start, end, light=True))
+    own = None if planner or include_colleagues else actor.person_id
+    if running:
+        found = schedule.running_publications(db, actor.department_id, start, end, zone=zone, light=True, person_id=own)
+    else:
+        found, archived = schedule.with_running_archived(db, actor.department_id, start, end, light=True)
+        if archived:
+            found += schedule.running_archived(db, actor.department_id, start, end, zone=zone, light=True, person_id=own, begun=True)
     pubs = [p for p in found
             if p.id not in exclude and p.workspace_id not in exclude]
     if not planner and not include_colleagues:
@@ -248,7 +253,7 @@ def sources(db, actor, start, end, drafts=True, exclude=(), *, include_colleague
                       "starts_on": p.starts_on.isoformat(), "ends_on": p.ends_on.isoformat(),
                       "in_force_until": schedule.until(p).isoformat(), "sequence": p.sequence, "checked": True,
                       "base_publication_id": w.base_publication_id, "replaces_publication_id": w.replaces_publication_id},
-                     p, (p.sequence, p.effective_until, p.revision)))
+                     p, (p.sequence, p.effective_until, p.revision, *(p.on_duty if isinstance(p, schedule.Running) else ()))))
     if planner and drafts:
         org = db.get(m.Organisation, actor.organisation_id)
         live = list(db.execute(select(*columns).select_from(W).outerjoin(C, stored_join)
@@ -351,12 +356,12 @@ def _prefetch_summaries(db, missing, zone, former=None, *, department_id=None, o
     plain_ws_ids = sorted({
         _source_workspace_id(kind, row)
         for kind, row in missing
-        if kind != 'published' or not row.effective_until
+        if kind != 'published' or (not row.effective_until and getattr(row, 'running', None) is None)
     })
     trimmed_clauses = [
         schedule.in_force_clause(row, zone)
         for kind, row in missing
-        if kind == 'published' and row.effective_until
+        if kind == 'published' and (row.effective_until or getattr(row, 'running', None) is not None)
     ]
     parts = [*([S.workspace_id.in_(plain_ws_ids)] if plain_ws_ids else []), *trimmed_clauses]
     scope_clause = parts[0] if len(parts) == 1 else or_(*parts)
@@ -436,9 +441,8 @@ def summary(db, kind, row, zone, former=None, *, _prefetched=None):
         )[(kind, row.id)]
     from packages.domain.rota_summary import normalized_check, rota_summary
     found = list(_prefetched['found'])
-    if kind == 'published' and row.effective_until:
-        limit = local_midnight(row.effective_until, zone)
-        found = [r for r in found if aware(r.start) < limit]
+    if kind == 'published':
+        found = schedule.in_force_shifts(row, found, zone)
     stored = _prefetched['stored'] or {}
     check = normalized_check(stored) or {}
     if any(r.project for r in found):
@@ -865,7 +869,7 @@ def published_shifts(db, pubs, zone, start, end, before=None, person_id=None, *,
         query = query.where(S.cancelled.is_(False), S.id.in_(select(A.shift_id).where(A.person_id == person_id)))
     if shift_ids is not None:
         query = query.where(S.id.in_(shift_ids))
-    owner = {p.workspace_id: p.id for p in pubs}
+    owner = {p.workspace_id: p for p in pubs}
     source = db.scalars(query)
     if hydrated is None:
         rows = shift_records(db, source)
@@ -878,7 +882,7 @@ def published_shifts(db, pubs, zone, start, end, before=None, person_id=None, *,
     for r in rows:
         by_workspace.setdefault(r['workspace_id'], []).append(r)
     frozen = {r['id']: r for p in pubs for r in frozen_series_states(by_workspace.get(p.workspace_id, []), p)}
-    return [{**frozen[r['id']], "publication_id": owner[r["workspace_id"]]} for r in rows
+    return [{**schedule.still_running(owner[r["workspace_id"]], frozen[r['id']]), "publication_id": owner[r["workspace_id"]].id} for r in rows
             if person_id is None or not inactive(frozen[r['id']])]
 
 

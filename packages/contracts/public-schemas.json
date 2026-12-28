@@ -117597,6 +117597,11 @@
             "default": null,
             "title": "Own Report Status"
           },
+          "rota_archived": {
+            "default": false,
+            "title": "Rota Archived",
+            "type": "boolean"
+          },
           "turnaround": {
             "anyOf": [
               {
@@ -119609,6 +119614,11 @@
               }
             ],
             "default": null
+          },
+          "rota_archived": {
+            "default": false,
+            "title": "Rota Archived",
+            "type": "boolean"
           }
         },
         "required": [

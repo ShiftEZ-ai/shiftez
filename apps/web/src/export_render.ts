@@ -4,6 +4,7 @@
  *  link, no request). */
 import {bidi,el,legend,LEGEND_ORDER,legendMark,markOf,plural,type Child,type LegendItem} from './dom.js';
 import {PRINT_DIMENSIONS} from './generated.js';
+import {filteredLine} from './export_filtered.js';
 import {NC,OVER_KEY,ROLE_GAP_WORDS,UNCOUNTED,UNCOUNTED_KEY,type RoleGap} from './planner_logic.js';
 import {PROBLEM_KEY} from './team_view.js';
 import {axisName,barColumns,countWords,coverOfCell,coverWords,dayBlocks,fieldName,hiddenWords,hoursWords,isOvernight,isTimeAxis,lackWords,lineTotal,openLeft,openWords,dayWords,timeWords,STATE_WORDS,saidOf,UNSAID,
@@ -108,7 +109,8 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[],without:Off={}
   const open=<T extends Element>(n:T):T=>key.mark(n,'open',el('span',{class:'xl-open lg-mark','aria-hidden':'true'},'1'),'Open place',LEGEND_ORDER.state);
   // A team lead or a skill nobody here has: in words at the session, a "!" where only numbers fit (words again without a key).
   const lacking=(r:RoleGap)=>el('span',{class:'xl-open'},ROLE_GAP_WORDS[r]);
-  const lackMark=(r:RoleGap):HTMLElement=>without.key?lacking(r):key.mark(el('span',{class:'xl-open xl-lacks','aria-label':ROLE_GAP_WORDS[r]},'!'),'role-'+r,el('span',{class:'xl-open lg-mark','aria-hidden':'true'},'!'),ROLE_GAP_WORDS[r],LEGEND_ORDER.state);
+  const LACKS={lead:'!TL',role:'!'} as const;  // two marks: a sheet may lack both
+  const lackMark=(r:RoleGap):HTMLElement=>without.key?lacking(r):key.mark(el('span',{class:'xl-open xl-lacks','aria-label':ROLE_GAP_WORDS[r]},LACKS[r]),'role-'+r,el('span',{class:'xl-open lg-mark','aria-hidden':'true'},LACKS[r]),ROLE_GAP_WORDS[r],LEGEND_ORDER.state);
   const lacksIn=(c:Cover|null)=>(c?.roles||[]).flatMap(r=>[' ',lackMark(r)]);
   const closed=<T extends Element>(n:T):T=>key.mark(n,'closed',bars?el('span',{class:'xl-bar xl-off lg-mark','aria-hidden':'true'}):el('span',{class:'xl-closed lg-mark','aria-hidden':'true'},'Closed'),'Closed session',LEGEND_ORDER.state);
   const context=<T extends Element>(n:T):T=>key.mark(n,'ctx',bars?el('span',{class:'xl-bar xl-context lg-mark','aria-hidden':'true'}):el('span',{class:'xl-context lg-mark','aria-hidden':'true'},'Name'),'Published, read-only',LEGEND_ORDER.layer);
@@ -411,10 +413,7 @@ export const DRAFT='Draft, not published';
 export const draftMark=()=>el('span',{class:'export-status draft'},DRAFT);
 /** Which draft it is, for two plans of the same days look alike, and whether its check can be relied on. */
 export interface DraftOf{name?:string;check?:string}
-/** What a draft's check is worth, said beside the mark: '' while it is of the draft as it is now. */
-export const checkWorth=(checked:boolean,current:boolean):string=>!checked?'Not checked':current?'':'Check out of date';
-/** Said of published days whose live cover could not be read, on screen and on paper: their open places are the stored check's. */
-export const PUBLICATION_CHECK='Showing the check from publication';
+export {checkWorth,PUBLICATION_CHECK} from './export_data.js';
 const checkSaid=(d:DraftOf|null|undefined)=>d?.check?el('strong',{class:'export-check'},d.check):null;
 /** The mark with its draft's name before it and the state of its check after it. */
 export const draftLine=(d:DraftOf|null|undefined):HTMLElement=>!d?.name&&!d?.check?draftMark():el('span',{class:'export-draft'},
@@ -424,10 +423,10 @@ export const standing=(draft:boolean,status:string,of?:DraftOf|null):HTMLElement
   if(draft)return draftLine(of);const check=checkSaid(of),is=status?el('span',{class:'export-status'},status):null;
   return is&&check?el('span',{class:'export-draft'},is,check):is||check;};
 /** The slim head of a later page or part, which may be hung up alone: what it is and when, as far as they are on, and at
- *  the right that it is a draft. Nothing where there is nothing to say. */
-export function runningHead(said:string[],draft:boolean,heading=false,of?:DraftOf|null):HTMLElement|null{
+ *  the right that it is a draft; `filtered`: what is left out. Nothing where there is nothing to say. */
+export function runningHead(said:string[],draft:boolean,heading=false,of?:DraftOf|null,filtered=''):HTMLElement|null{
   const name=said.filter(Boolean).join(' · '),is=standing(draft,'',of);
-  return name||is?el('header',{class:'export-run'},name?el(heading?'h2':'strong',{},words(name)):null,is):null;
+  return name||is||filtered?el('header',{class:'export-run'},name?el(heading?'h2':'strong',{},words(name)):null,filtered?el('span',{class:'export-filters'},words(filteredLine(filtered))):null,is):null;
 }
 /** A sheet's masthead, on paper and in the file: what it is and when, large; whose it is, what is on it and whether it is
  *  published, beside it. */
@@ -438,7 +437,7 @@ export function masthead(h:Omit<WebHead,'printed'|'warning'>&{part?:string},pape
   return el('header',{class:'export-head xl-mast'},
     el('div',{class:'xl-mast-main'},h.title?el(paper?'strong':'h1',{class:'export-title'},words(h.title)):null,when?el('span',{class:'xl-mast-when'},when):null),
     side.length?el('div',{class:'xl-mast-side'},...side):null,
-    h.filters.length?el('p',{class:'export-filters'},'Filtered: ',words(h.filters.join(' · '))):null);
+    h.filters.length?el('p',{class:'export-filters'},words(filteredLine(h.filters.join(' · ')))):null);
 }
 /** The file's body and its preview: the title block, each part (a week or month of its own, when pages break so), its
  *  key, and who saved it when. */

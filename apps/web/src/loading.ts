@@ -143,7 +143,7 @@ export function flight(once:(stale:()=>boolean)=>Promise<void>,more:()=>boolean=
     // Cleared in the same step as the last run, so one asked for as it ends starts anew instead of joining it.
     const run=(async()=>{try{do{again=false;await once(stale);}while(again&&more()&&!stale());}finally{if(!stale())current=null;}})();
     return current=run;};
-  return {join():Promise<void>{if(current){again=true;return current;}return start();},
+  return {running:():Promise<void>|null=>current,join():Promise<void>{if(current){again=true;return current;}return start();},
     retry():Promise<void>{const at=now();if(!(retried&&current===retried.run&&at-retried.at<RETRY_AFTER))retried={run:start(),at};
       const left=RETRY_AFTER-(at-retried.at);return Promise.race([retried.run,new Promise<void>(done=>setTimeout(done,left))]);}};
 }

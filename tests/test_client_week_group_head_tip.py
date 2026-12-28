@@ -309,3 +309,28 @@ process.exit(0);
     assert got['wideFocusExpanded']['tip'] == long_group
     assert got['subFocus']['tip'] == long_sub
     assert got['popupFocus']['tip'] is None
+
+
+def test_a_mouse_that_moves_again_within_what_it_rested_on_shows_its_card(client_modules):
+    """After a press the thing that comes to lie under the still mouse shows no card. The mouse moves on inside it: the browser
+    sends no pointerover for that, and the card comes all the same. What was pressed itself stays bare until the mouse leaves."""
+    got = run_node(client_modules, r"""
+globalThis.window = Object.assign(new EventTarget(), {setTimeout: (fn, ms) => setTimeout(fn, Math.min(ms ?? 0, 5)), clearTimeout,
+  innerHeight: 900, innerWidth: 1440, scrollY: 0, scrollX: 0, matchMedia: () => ({matches: false, addEventListener() {}})});
+const dom = await import(DOM_URL);
+dom.enhanceTooltips();
+const name = dom.el('button', {type: 'button'}, 'F. Quinn'), pressed = dom.el('button', {type: 'button'}, 'Comfortable');
+document.body.append(name, pressed);
+for (const n of [name, pressed]) dom.hoverCard(n, () => [dom.el('strong', {}, n.textContent)], 0);
+const send = (type, n, x, y) => n.dispatchEvent(Object.assign(new Event(type, {bubbles: true}), {pointerType: 'mouse', clientX: x, clientY: y}));
+const wait = () => new Promise(r => setTimeout(r, 40)), cards = () => document.body.querySelectorAll('.hovercard').map(n => n.textContent);
+const seen = {};
+send('pointerover', pressed, 279, 631); send('pointermove', pressed, 279, 631); send('pointerdown', pressed, 279, 631); send('click', pressed, 279, 631);
+send('pointermove', pressed, 270, 631); await wait(); seen.pressed = cards();
+send('pointerdown', pressed, 279, 631); send('click', pressed, 279, 631); send('pointerout', pressed, 279, 631);
+send('pointerover', name, 279, 631); send('pointermove', name, 279, 631); await wait(); seen.rests = cards();
+send('pointermove', name, 250, 623); await wait(); seen.moves = cards();
+console.log(JSON.stringify(seen));
+process.exit(0);
+""")
+    assert got == {'pressed': [], 'rests': [], 'moves': ['F. Quinn']}

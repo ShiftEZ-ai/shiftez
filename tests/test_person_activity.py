@@ -3,7 +3,6 @@ from datetime import date, timedelta
 from time import process_time
 
 import pytest
-from sqlalchemy import event
 
 from apps.api import models as m
 from apps.api.auth import Actor
@@ -183,12 +182,12 @@ def person_wishes_scale(scale_harness):
     queries = []
     def query(*args):
         queries.append(args[2])
-    event.listen(h.app.state.engine, "before_cursor_execute", query)
+    once_a_minute.listen(h.app.state.engine, query)
     began = process_time()
     try:
         data = h.get("coordinator", f"/api/wishes?person_id={main}&start=2026-10-01&end=2026-11-01&include_history=true")
     finally:
-        event.remove(h.app.state.engine, "before_cursor_execute", query)
+        once_a_minute.remove(h.app.state.engine, query)
     elapsed = process_time() - began
     return data, queries, elapsed
 

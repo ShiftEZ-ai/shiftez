@@ -159,3 +159,13 @@ def test_department_scale_conditional_reads_have_zero_response_byte_budget(scale
         "/api/requests/all", headers={"if-none-match": first.headers["etag"]}))
     assert repeat.status_code == 304 and repeat.content == b""
     assert metrics["sql"]["SELECT"] <= 12, metrics
+
+
+def test_conditional_json_keeps_the_encoded_bytes():
+    from datetime import date, datetime, timezone
+    actor = SimpleNamespace(identity_id='i', department_id='d', person_id=None, roles={'staff'})
+    request = Request({'type': 'http', 'method': 'GET', 'headers': []})
+    for value in ({'a': [1, 1.0, True, None, 'é"'], 'b': date(2026, 10, 4), 'c': (1, {'d': datetime(2026, 10, 4, tzinfo=timezone.utc)})},
+                  {'s': {'only'}, 1: 'number key'}, {date(2026, 10, 4): 'date key'}):
+        assert conditional_reads.conditional_json(request, value, actor).body == JSONResponse(jsonable_encoder(value)).body
+    assert json.loads(conditional_reads.conditional_json(request, {'a': 1}, actor).body) == {'a': 1}

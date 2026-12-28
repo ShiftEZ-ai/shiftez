@@ -281,8 +281,9 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
 
     # Ensure every role in ROLE_NAMES has an active sign-in in the local department.
     identity(h, "programme_lead", ["programme_lead"], person=person)
-    if s.INSTALLATION_ADMIN_ROLE not in h.seed["identities"]:
-        identity(h, s.INSTALLATION_ADMIN_ROLE, [s.INSTALLATION_ADMIN_ROLE])
+    for role in (s.INSTALLATION_ADMIN_ROLE, s.BILLING_ROLE):
+        if role not in h.seed["identities"]:
+            identity(h, role, [role])
 
     # Non-member: live signed-in session whose only binding is subsequently revoked.
     nonmember_id = identity(h, "sec_sweep_nonmember", ["staff"], person=peer)
@@ -630,6 +631,7 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
             "token": MISSING_TOKEN,
             "kind": "services",
             "flag_key": "pilot_planner",
+            "version": "0.0.1",
             "object_id": service_id,
         }
 
@@ -649,6 +651,7 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
     })["staged"]
     ids["staged_id"] = staged_row["id"]
     ids["organisation_id"] = h.seed["organisation_id"]
+    ids["grant_id"], ids["decision"] = m.uid(), "approve"  # no support request exists: a known route, an unknown record
 
     return SecurityWorld(
         h=h,

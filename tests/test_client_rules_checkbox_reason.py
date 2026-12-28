@@ -92,7 +92,7 @@ def _run_node(client_modules, body: str):
     dom_uri = (client_modules / 'dom.js').as_uri()
     tree_uri = (client_modules / 'rules_tree.js').as_uri()
     bulk_uri = (client_modules / 'bulk.js').as_uri()
-    gen_uri = (client_modules / 'generated.js').as_uri()
+    gen_uri = (client_modules / 'generated_tables.js').as_uri()
     script = (
         PREAMBLE
         + f"const ui = await import({json.dumps(dom_uri)});\n"

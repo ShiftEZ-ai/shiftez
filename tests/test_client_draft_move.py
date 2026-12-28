@@ -335,6 +335,7 @@ console.log(JSON.stringify({{
   refusedStripsCancel:!refusedText.includes('cancel one occurrence'),
   blockedUnchangedSubmit:callsAfterResubmit===callsBeforeResubmit,
   moveLine:dlg2.querySelectorAll('.fx-move').map(n=>n.textContent),
+  fromParts:dlg2.querySelectorAll('strong').find(n=>n.textContent.startsWith('Person A · ')).querySelectorAll('bdi').map(n=>n.textContent),
   ordinaryName:previewText.includes('Person A')&&!/[\u2068\u2069]/.test(previewText),
   previewHasAdvisory:previewText.includes('Could improve')&&previewText.includes('Slightly above weekly average'),
   calls,undoLabel,refreshed,failures,
@@ -343,6 +344,7 @@ console.log(JSON.stringify({{
     out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
     got = json.loads(out.stdout)
+    assert got['fromParts'] == ['Person A', 'Clinic duty', 'Unit 1']  # each name apart, so none turns the time beside it round
     assert got['failures'] == [], got
     assert got['refusedHasError'] and got['refusedHasMustFix'] and got['refusedStripsCancel']
     assert got['blockedUnchangedSubmit'] is True

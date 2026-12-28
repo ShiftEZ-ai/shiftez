@@ -8,7 +8,7 @@ import uuid
 import pytest
 
 from packages.contracts.schemas import PolicyDefinition, TypeDefinition
-from packages.domain import quotas, validation
+from packages.domain import finding_causes, quotas, validation
 from packages.domain.validation import evaluate
 from .test_performance_budget import python_budget
 from .test_quota_subject_performance import department_quota_preparation
@@ -67,6 +67,53 @@ def test_department_missing_session_cause_cpu_budget(department_finding_causes):
 
 
 @pytest.fixture(scope='module')
+def department_opposing_maxima(department_quota_preparation):
+    """Every other rule asks each person for more than the rules between allow, with the sessions to do it."""
+    _, _, source, *_ = department_quota_preparation
+    data = copy.deepcopy(source)
+    data['rotations'] = []
+    for n, policy in enumerate(data['policies']):
+        for line in policy['definition']['rule']['lines']:
+            line['numbers'] = {'max': {'value': 1, 'level': 'mandatory'}} if n % 2 else {'min': {'value': 2, 'level': 'mandatory'}}
+        policy['definition'] = PolicyDefinition.model_validate(policy['definition']).model_dump(mode='json')
+    before = copy.deepcopy(data)
+    read = Counter()
+    original = quotas.evaluate_quotas
+
+    def counted(source, *args, **kwargs):
+        if source.get('quota_subjects') is not None:
+            read['passes'] += 1
+            read['policies'] += len(source['_quota_policies'])
+        return original(source, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setattr(quotas, 'evaluate_quotas', counted)
+        gc.collect()
+        began = time.process_time()
+        checked = evaluate(data, quota_only=True)
+        elapsed = time.process_time() - began
+    return data, before, checked, read, elapsed
+
+
+def test_a_department_of_opposing_maxima_reads_each_line_for_its_own_person(department_opposing_maxima):
+    data, before, checked, read, elapsed = department_opposing_maxima
+    assert data == before
+    below = [f for f in checked['findings'] if f['code'] == 'QUOTA_BELOW_MINIMUM']
+    assert len(below) >= 150 and {f['cause']['code'] for f in below} == {'maximum_below_minimum'}, Counter(
+        f['cause']['code'] for f in below)
+    # One reading a person and unit; a line that names somebody is never read for the others.
+    assert read['passes'] <= 2 * len(data['people']), (read, elapsed)
+    assert read['policies'] <= 4 * sum(len(p['definition']['rule']['lines']) for p in data['policies']), (read, elapsed)
+
+
+@pytest.mark.cpu_budget
+def test_department_opposing_maxima_cpu_budget(department_opposing_maxima):
+    *_, elapsed = department_opposing_maxima
+    # Nearly all of it is the reading every minimum needs: 11.2 s without naming the maximum, 11.6 s with it (shared host).
+    assert elapsed < python_budget(15), elapsed
+
+
+@pytest.fixture(scope='module')
 def department_coverage_causes(department_quota_preparation):
     _, _, source, *_ = department_quota_preparation
     data = copy.deepcopy(source)
@@ -84,29 +131,29 @@ def department_coverage_causes(department_quota_preparation):
                 for n in range(8)]
     data['policies'].extend(policies)
     before = copy.deepcopy(data)
-    pools, participant_work = Counter(), 0
-    original = validation.rule_coverage_people
+    built, explained, prepare = Counter(), [], finding_causes.FindingCauses.__init__
 
-    def counted(data, shift, a, b, **kwargs):
-        nonlocal participant_work
-        if len(shift['participants']) == len(people):
-            assert kwargs.get('presence') == {(shift['id'], pid): [(a, b)] for pid in people}, \
-                'Synthetic candidates already have known full-segment presence'
-            pools[(shift['id'], a, b)] += 1
-            participant_work += len(shift['participants'])
-        return original(data, shift, a, b, **kwargs)
+    class Pools(dict):
+        def __setitem__(self, key, pool):
+            built[key] += 1
+            super().__setitem__(key, pool)
+
+    def prepared(causes, *args, **kwargs):
+        prepare(causes, *args, **kwargs)
+        causes.coverage_pools = Pools()
+        explained.append(causes)
 
     with pytest.MonkeyPatch.context() as monkeypatch:
-        monkeypatch.setattr(validation, 'rule_coverage_people', counted)
+        monkeypatch.setattr(finding_causes.FindingCauses, '__init__', prepared)
         gc.collect()
         began = time.process_time()
         checked = evaluate(data)
         elapsed = time.process_time() - began
-    return data, before, checked, {p['id'] for p in policies}, pools, participant_work, elapsed
+    return data, before, checked, {p['id'] for p in policies}, built, explained, elapsed
 
 
 def test_populated_session_causes_share_eligible_person_pools_at_department_scale(department_coverage_causes):
-    data, before, checked, policy_ids, pools, work, elapsed = department_coverage_causes
+    data, before, checked, policy_ids, pools, explained, elapsed = department_coverage_causes
     from packages.domain.finding_causes import COVERAGE_CODES
     from packages.domain.validation import finding_observations
 
@@ -121,7 +168,9 @@ def test_populated_session_causes_share_eligible_person_pools_at_department_scal
     # Eight matching rules and the duty floor reuse one synthetic person pool per authority segment.
     assert set(pools.values()) == {1}, (pools, elapsed)
     assert len(pools) <= len(data['shifts']) * 2, (len(pools), elapsed)
-    assert work == len(data['people']) * len(pools), (work, elapsed)
+    # Who qualifies is asked once per kind of duty between two dates at which it can change, not once per segment.
+    causes, = explained
+    assert len(causes.qualified_people.found) * 10 <= len(pools), elapsed
 
 
 @pytest.mark.cpu_budget

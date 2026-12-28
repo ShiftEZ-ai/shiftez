@@ -12,6 +12,8 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import cache
 from hashlib import sha256
+import copy
+import json
 import logging
 import os
 from pathlib import Path
@@ -411,6 +413,7 @@ def isolated_publication(session, workspace, inputs):
     from packages.domain.duty_runs import MAX_CONTEXT_PADDING_DAYS
     from packages.domain.overlap import MAX_DUTY_DURATION, overlap_dates
     from packages.domain.quotas import stored_quota_reach_days
+    from packages.domain.supervision_continuity import HISTORY_DAYS, KIND as CONTINUITY
 
     if workspace.base_publication_id or workspace.replaces_publication_id or inputs['wishes']:
         return False
@@ -438,13 +441,27 @@ def isolated_publication(session, workspace, inputs):
     widths = [stored_quota_reach_days(definition) for definition in direct]
     if None in widths:
         return False  # A stored quota without a provable finite period can read any publication.
+
+    def sets_continuity(rule):
+        return or_(rule['kind'].as_string() == CONTINUITY,
+                   and_(rule['kind'].as_string() == 'catalogue', rule['id'].as_string() == CONTINUITY))
+
+    # A rota counts supervision from before its standard window, in any department whose rule its snapshot holds.
+    continuity = session.scalar(select(or_(
+        exists().where(P.department_id.in_(department_ids), sets_continuity(P.definition['rule'])),
+        exists().where(H.department_id.in_(department_ids), H.kind == 'policy',
+                       sets_continuity(H.snapshot['definition']['rule'])),
+        exists().where(F.department_id.in_(department_ids), F.data['catalogue_id'].as_string() == CONTINUITY),
+        exists().where(H.department_id.in_(department_ids), H.kind == 'scheduling_fact',
+                       H.snapshot['data']['catalogue_id'].as_string() == CONTINUITY))))
     quota_readers = set()
     try:
         quota_reach = timedelta(days=max([BLOCK_QUOTA_MAX_DAYS, *widths]))
+        continuity_reach = timedelta(days=HISTORY_DAYS if continuity else 0)
         # A reader's frozen rules can extend its window beyond the standard padding.
         padding = max(SNAPSHOT_WINDOW_PADDING, timedelta(days=MAX_CONTEXT_PADDING_DAYS))
         # Round the elapsed-time envelope out to dates and allow up to two days for the change in UTC offset.
-        reach = timedelta(days=(padding + quota_reach + MAX_DUTY_DURATION).days + 3)
+        reach = timedelta(days=(padding + max(quota_reach, continuity_reach) + MAX_DUTY_DURATION).days + 3)
         # The access-filtered workspace view omits private and archived readers.
         readers = session.execute(select(W.department_id, W.starts_on, W.ends_on).where(
             W.department_id.in_(department_ids), W.id != workspace.id,
@@ -453,7 +470,7 @@ def isolated_publication(session, workspace, inputs):
             return True
         for reader in readers:
             lo, hi = snapshot_window(reader, organisation.timezone, padding_days=MAX_CONTEXT_PADDING_DAYS)
-            if reaches_publication(lo, hi):
+            if reaches_publication(lo - continuity_reach, hi):
                 return False
             if reaches_publication(lo - quota_reach, hi + quota_reach):
                 quota_readers.add(reader.department_id)
@@ -521,9 +538,41 @@ def _role_input_organisations(session, organisation_ids):
 
 
 def require_compatible_formats(value):
-    from .errors import require_compatible_overtime_lines, require_compatible_supervision
-    require_compatible_supervision(value)
-    require_compatible_overtime_lines(value)
+    from .errors import may_hold_new_format, require_compatible_overtime_lines, require_compatible_supervision
+    if may_hold_new_format(value):  # one pass for both checks
+        require_compatible_supervision(value)
+        require_compatible_overtime_lines(value)
+
+
+class PreparedJson(dict):
+    """A JSON object whose formats were checked and whose text was encoded before the writer was taken.
+
+    Nothing may change it, or anything inside it, afterwards. A changed copy ({**value, ...}) is an ordinary dict,
+    checked and encoded at its flush."""
+    __slots__ = ('text',)
+
+    def __init__(self, value, text=None):
+        super().__init__(value)
+        if text is None:
+            require_compatible_formats(value)
+            text = json.dumps(value)
+        self.text = text
+
+    def __copy__(self):
+        return dict(self)
+
+    def __deepcopy__(self, memo):
+        return copy.deepcopy(dict(self), memo)
+
+    def adding(self, key, value):
+        """This object with one more plain value, without encoding the rest again."""
+        if key in self or not self:
+            return {**self, key: value}
+        return PreparedJson({**self, key: value}, f'{self.text[:-1]}, {json.dumps(key)}: {json.dumps(value)}}}')
+
+
+def encode_json(value):
+    return value.text if type(value) is PreparedJson else json.dumps(value)
 
 
 @event.listens_for(Session, 'before_flush')
@@ -539,6 +588,8 @@ def guard_supervision_formats(session, _flush_context, _instances):
     inspected = session.info.get('_inspected_sessions')
 
     def require_compatible(value):
+        if type(value) is PreparedJson:
+            return
         if inspected is not None and isinstance(value, dict) and value.get('shifts') is inspected:
             value = {**value, 'shifts': None}
         require_compatible_formats(value)
@@ -1563,7 +1614,7 @@ def make_engine(url: str, *, settings: Settings | None = None, long_statements: 
         options["pool_size"] = settings.db_pool_size
         options["max_overflow"] = settings.db_max_overflow
     # Logged database errors must not carry bound values (names, private reasons, token hashes).
-    engine = create_engine(url, hide_parameters=True, **options).execution_options(rota_write_settings=settings)
+    engine = create_engine(url, hide_parameters=True, json_serializer=encode_json, **options).execution_options(rota_write_settings=settings)
 
     @event.listens_for(engine, "checkout")
     def refuse_quarantined(dbapi_connection, _record, _proxy):
@@ -1631,6 +1682,11 @@ def make_engine(url: str, *, settings: Settings | None = None, long_statements: 
                             + (f"SELECT set_config('statement_timeout', '{int(read_statement_timeout_ms)}ms', false); "
                                if read_statement_timeout_ms else "")
                             + f"SET idle_in_transaction_session_timeout = '{int(settings.db_idle_tx_timeout_minutes)}min'; "
+                            # Large values (a rota's check, the copy an Undo restores) compress more than twice as
+                            # fast with lz4. Only a server that lists it is asked, and only when nobody chose a method there;
+                            # any other server keeps its own. Every row records its method, so old and new ones mix.
+                            + "SELECT set_config('default_toast_compression', 'lz4', false) FROM pg_settings "
+                            "WHERE name = 'default_toast_compression' AND source = 'default' AND 'lz4' = ANY(enumvals); "
                             # Compiling a query costs far more here than it saves: a page of the audit log spent four
                             # fifths of its time in the compiler. Every read is short, so none is compiled.
                             + "SET jit = off; "
@@ -2054,7 +2110,7 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
         if activity is not None:
             # The shared mark has committed. Folding it into the session cannot delay a response behind a writer.
             try:
-                if snapshot:
+                if snapshot and engine.dialect.name == 'postgresql':
                     connection.execution_options(isolation_level='READ COMMITTED', postgresql_readonly=False)
                 with connection.begin():
                     activity(connection)

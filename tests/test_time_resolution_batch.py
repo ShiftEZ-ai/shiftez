@@ -4,13 +4,13 @@ from collections import Counter
 from datetime import date, timedelta
 
 import pytest
-from sqlalchemy import event
 
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
 from packages.domain.time import aware, duration_hours
 from tests.test_audit_availability_dst import ZONE
+from . import once_a_minute
 
 
 def test_time_resolution_batch_matches_single_calls_with_one_authentication(h, record_property):
@@ -21,14 +21,14 @@ def test_time_resolution_batch_matches_single_calls_with_one_authentication(h, r
     def count(conn, cursor, statement, parameters, context, executemany):
         queries[statement.split()[0].upper()] += 1
 
-    event.listen(h.app.state.engine, 'before_cursor_execute', count)
+    once_a_minute.listen(h.app.state.engine, count)
     try:
         responses = [client.get('/api/time/resolve', params={'local': local}) for local in locals]
         before = dict(queries)
         queries.clear()
         response = client.post('/api/time/resolve', json={'locals': locals})
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', count)
+        once_a_minute.remove(h.app.state.engine, count)
     assert all(response.status_code == 200 for response in responses)
     assert response.status_code == 200, response.text
     body = s.TimeResolveBatchResult.model_validate(response.json())

@@ -100,6 +100,16 @@ def fast_json_response(value, *, headers=None):
     return Response(content=body, media_type="application/json", headers=headers)
 
 
+def response_model_value(model, value):
+    """The validated answer of a route that declares several response models, so it is not read against each of them.
+
+    A value this model refuses goes back as it is: the route's own declaration then decides, as before."""
+    try:
+        return model.model_validate(value)
+    except ValidationError:
+        return value
+
+
 def generation_options_record(options):
     if not isinstance(options, Mapping):
         return None
@@ -150,7 +160,7 @@ def compact_reply(result):
 _RECORD_EXCLUSIONS = {
     'publications': ('calendar_lineage',),
     'push_subscription_versions': ('endpoint_ciphertext', 'endpoint_digest', 'p256dh_ciphertext', 'auth_ciphertext'),
-    'organisations': ('paused_at', 'paused_reason'),
+    'organisations': ('paused_at', 'paused_reason', 'pause_billed'),
     'jobs': ('resume_state', 'resume_checkpoint', 'read_metadata', 'result_summary', 'worker_id', 'supersedes'),
     'rotations': ('mentor_id',),
     'requests': ('private_undo_note',),
@@ -279,7 +289,7 @@ def _finish_record(table, value, row=None):
         # expose only lifecycle metadata and keep the full state server-side.
         if isinstance(value.get('archive_state'), dict):
             value['archive_state'] = {key: value['archive_state'][key] for key in (
-                'status', 'content_revision', 'visibility', 'purpose') if key in value['archive_state']}
+                'status', 'content_revision', 'visibility', 'purpose', 'worked', 'taken') if key in value['archive_state']}
     if table == 'departments' and 'generation_defaults' in value:
         value['generation_defaults'] = generation_defaults_record(value['generation_defaults'])
     if table == 'departments' and 'wish_settings' in value:

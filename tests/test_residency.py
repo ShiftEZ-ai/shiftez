@@ -1,5 +1,6 @@
 """Residency: rotation board, plans from blocks, copy forward, rotation change requests decided by a programme lead,
 leave decided by a programme lead, notes on trainees and external rotators. Fixtures are fictional."""
+from . import once_a_minute
 from .clock_support import freeze_clock
 import pytest
 from datetime import date
@@ -299,6 +300,25 @@ def test_copy_forward_recreates_next_year(r):
     assert {x["cohort_id"] for x in copied["created"]} == {nxt["id"]}
 
 
+def test_copy_forward_skips_a_source_trainee_outside_target_programme(r):
+    h, p, cohort, types, people, blocks = r
+    valid = h.configure("rotations", rotation_value(people[0], cohort, types[0], "2026-10-01", "2026-11-01"))["record"]
+    _, outside_cohort, _ = other_programme(h, h.seed["people"][2])
+    outside = h.configure("rotations", rotation_value(h.seed["people"][2], outside_cohort, types[0],
+                                                       "2026-10-01", "2026-11-01"))["record"]
+
+    copied = h.command("coordinator", "rotation.copy", {
+        "starts_on": "2026-10-01", "ends_on": "2026-11-01", "months": 8,
+        "person_ids": [valid["person_id"], outside["person_id"]], "cohort_id": cohort["id"], "reason": REASON,
+    })
+
+    assert [row["person_id"] for row in copied["created"]] == [valid["person_id"]]
+    assert copied["skipped"] == [{
+        "person_id": outside["person_id"], "starts_on": "2027-06-01", "ends_on": "2027-07-01",
+        "why": "outside_cohort", "source_id": outside["id"],
+    }]
+
+
 def test_copy_limit_rejects_before_creating_any_rotations(r, monkeypatch):
     from apps.api import models as m
     from apps.api.db import transaction
@@ -463,7 +483,6 @@ def test_coordinator_lead_request_eligibility_matches_bulk_decision(database, re
 @pytest.mark.parametrize("database", ["h", pytest.param("pg", marks=pytest.mark.postgres)])
 def test_requests_decision_eligibility_uses_bounded_queries(database, request):
     from datetime import datetime, timedelta, timezone
-    from sqlalchemy import event
     from apps.api import models as m
     from apps.api.db import transaction
     h, p, c, types, people, blocks = setup_residency(request.getfixturevalue(database))
@@ -481,7 +500,7 @@ def test_requests_decision_eligibility_uses_bounded_queries(database, request):
         if statement.lstrip().upper().startswith("SELECT"):
             selects.append(statement)
 
-    event.listen(h.app.state.engine, "before_cursor_execute", count_select)
+    once_a_minute.listen(h.app.state.engine, count_select)
     try:
         h.get("coordinator_lead", "/api/requests/all?limit=1")
         small = len(selects)
@@ -489,7 +508,7 @@ def test_requests_decision_eligibility_uses_bounded_queries(database, request):
         large = h.get("coordinator_lead", "/api/requests/all?limit=100")
         assert len(selects) <= small + 2, (small, len(selects))
     finally:
-        event.remove(h.app.state.engine, "before_cursor_execute", count_select)
+        once_a_minute.remove(h.app.state.engine, count_select)
     assert len(large["items"]) == 100 and all(row["can_decide"] for row in large["items"])
 
 
@@ -1048,7 +1067,7 @@ def test_plan_and_notes_batch_reads_at_department_scale_on_postgresql(r, monkeyp
 
 def check_plan_and_notes_batch_reads_at_department_scale(r, monkeypatch):
     from datetime import date
-    from sqlalchemy import event, select, func
+    from sqlalchemy import select, func
     from apps.api import models as m
     from apps.api.db import transaction
     h, p, c, types, people, blocks = r
@@ -1070,7 +1089,7 @@ def check_plan_and_notes_batch_reads_at_department_scale(r, monkeypatch):
     def count_select(connection, cursor, statement, parameters, context, executemany):
         if statement.lstrip().upper().startswith("SELECT"):
             selects.append(statement)
-    event.listen(h.app.state.engine, "before_cursor_execute", count_select)
+    once_a_minute.listen(h.app.state.engine, count_select)
     try:
         result = plan(h, c, ids, blocks)
         plan_reads = len(selects)
@@ -1078,7 +1097,7 @@ def check_plan_and_notes_batch_reads_at_department_scale(r, monkeypatch):
         notes = h.get("programme_lead", f"/api/people/{people[0]}/trainee-notes")["notes"]
         note_reads = len(selects)
     finally:
-        event.remove(h.app.state.engine, "before_cursor_execute", count_select)
+        once_a_minute.remove(h.app.state.engine, count_select)
     assert len(result["created"]) == 300 and plan_reads < 40
     assert len(notes) == 150 and note_reads < 20
     with transaction(h.app.state.engine) as db:
@@ -1087,7 +1106,7 @@ def check_plan_and_notes_batch_reads_at_department_scale(r, monkeypatch):
     nxt = h.configure("cohorts", {"name": "Synthetic next cohort", "programme_id": p["id"],
         "starts_on": "2027-07-01", "ends_on": "2028-07-01"})["record"]
     selects.clear()
-    event.listen(h.app.state.engine, "before_cursor_execute", count_select)
+    once_a_minute.listen(h.app.state.engine, count_select)
     try:
         copied = h.command("programme_lead", "rotation.copy", {"starts_on": "2026-10-01", "ends_on": "2026-12-01",
             "person_ids": ids, "cohort_id": nxt["id"], "reason": REASON})
@@ -1097,7 +1116,7 @@ def check_plan_and_notes_batch_reads_at_department_scale(r, monkeypatch):
             for r in copied["created"]], "reason": REASON})
         remove_reads = len(selects)
     finally:
-        event.remove(h.app.state.engine, "before_cursor_execute", count_select)
+        once_a_minute.remove(h.app.state.engine, count_select)
     assert len(copied["created"]) == 300 and copy_reads < 40, copy_reads
     print('rotation reads', {'plan': plan_reads, 'notes': note_reads, 'copy': copy_reads, 'remove': remove_reads})
     assert removed["removed"] == 300 and remove_reads < 40, remove_reads

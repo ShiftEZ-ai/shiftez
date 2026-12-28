@@ -21,6 +21,7 @@ from tests.clock_support import freeze_clock
 from tests.test_backend_scale import scale_department
 from tests.test_be_wave4_draft_actions import command as move_command, pair
 from tests.test_planner_tools import _assign_command
+from . import once_a_minute
 
 
 @pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
@@ -1235,7 +1236,7 @@ def test_preview_lock_wait_ends_at_the_request_deadline_first(h, monkeypatch):
     monkeypatch.setattr(planner_tools, 'preview', remember_pass_start)
     refusals, stop_counting = _count_lock_refusals(engine)
     cancellations, stop_counting_cancellations = _count_lock_refusals(engine, '57014')
-    event.listen(engine, 'before_cursor_execute', remember_lock_limit)
+    once_a_minute.listen(engine, remember_lock_limit)
     try:
         with TestClient(h.app, base_url=h.settings.public_origin, cookies=client.cookies,
                         headers=client.headers) as preview_client, ThreadPoolExecutor(1) as pool, \
@@ -1249,7 +1250,7 @@ def test_preview_lock_wait_ends_at_the_request_deadline_first(h, monkeypatch):
                                            seconds=lock_limit_ms / 2000)
             response = pending.result(timeout=60)
     finally:
-        event.remove(engine, 'before_cursor_execute', remember_lock_limit)
+        once_a_minute.remove(engine, remember_lock_limit)
         stop_counting_cancellations()
         stop_counting()
 
@@ -1289,14 +1290,14 @@ def test_a_real_write_keeps_its_lock_refusal(pg, monkeypatch):
             lock_limits.append(limits[0])
 
     refusals, stop_counting = _count_lock_refusals(engine)
-    event.listen(engine, 'before_cursor_execute', remember_lock_limit)
+    once_a_minute.listen(engine, remember_lock_limit)
     try:
         with engine.begin() as other:
             other.execute(text('SELECT id FROM workspaces WHERE id = :id FOR UPDATE'), {'id': workspace['id']})
             with pytest.raises(database.DatabaseWriteTimeout):
                 database.retry_write(engine, write, serialize=False)
     finally:
-        event.remove(engine, 'before_cursor_execute', remember_lock_limit)
+        once_a_minute.remove(engine, remember_lock_limit)
         stop_counting()
     # PostgreSQL refused the row lock at the configured limit, not at the deadline.
     assert refusals == [True] and set(lock_limits) == {100}, (refusals, lock_limits)
@@ -1742,7 +1743,7 @@ def test_command_preparation_ends_at_the_request_deadline_first(h, monkeypatch):
     requested, used = _remember_deadlines(monkeypatch, commands)
     refusals, stop_counting = _count_lock_refusals(engine)
     cancellations, stop_counting_cancellations = _count_lock_refusals(engine, '57014')
-    event.listen(engine, 'before_cursor_execute', remember_read_limit)
+    once_a_minute.listen(engine, remember_read_limit)
     try:
         with TestClient(h.app, base_url=h.settings.public_origin, cookies=client.cookies,
                         headers=client.headers) as command_client, ThreadPoolExecutor(1) as pool, \
@@ -1757,7 +1758,7 @@ def test_command_preparation_ends_at_the_request_deadline_first(h, monkeypatch):
                                            seconds=lock_limit_ms / 2000)
             response = pending.result(timeout=60)
     finally:
-        event.remove(engine, 'before_cursor_execute', remember_read_limit)
+        once_a_minute.remove(engine, remember_read_limit)
         stop_counting_cancellations()
         stop_counting()
 

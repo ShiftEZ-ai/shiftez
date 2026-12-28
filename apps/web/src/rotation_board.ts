@@ -1,3 +1,4 @@
+import {catalogueForm} from './openers.js';
 import {formButton,shownName,el,legend,icon,button,iconButton,empty,badge,statusBadge,formatDate,formDialog,field,area,select,check,multi,notify,labelOf,plural,phoneQuery,departmentToday,reportError,menuItem,tabs,popover,awaitAdoption,closeOrphanPopover,keepFocus,confirmAction,ruleFacts,footerStatus,type Child,emptyLine,CAPABILITY} from './dom.js';
 import {coverConfirmation} from './configuration_impact.js';
 import {textFile} from './text_file.js';
@@ -8,12 +9,15 @@ import type {Change,DragSpec,Drop} from './timeline_drag.js';
 import {collectionToolbar,conditionFilter,holds,joinFilter,savedViewItems,readViews,openingView,type FilterState,type SavedView,type SortValue} from './table_view.js';
 import {dockPanel} from './side_panel.js';
 import {recordMatcher,type SearchOptions} from './search.js';
-import {catalogueForm,peopleChoices,programmePeople,rotationBlocks,type Context,type RotationBlock} from './forms.js';
+import {rotationBlocks,type Context,type RotationBlock} from './forms.js';
+import {peopleChoices,programmePeople} from './form_facts.js';
 import {dateRange,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {skeleton,settle} from './loading.js';
-import {HUES,timelineView,timelineAgenda,timelineSettings,timelineWindow,timelineMini,lengthWords,dayNumber,dayOf,plusMonths,type Bar,type BarLabel,type Layer,type TimelineGroup,type TimelineRow,type Zone,type Zoom} from './timeline.js';
+import {HUES,timelineView,timelineAgenda,timelineSettings,timelineMini,type Bar,type BarLabel,type Layer,type TimelineGroup,type TimelineRow,type Zone,type Zoom} from './timeline.js';
+import {timelineWindow,lengthWords,dayNumber,dayOf,plusMonths} from './timeline_dates.js';
 import type {Row} from './types.js';
-import {TABLE_CONDITION_DEFINITIONS,REFERENCE_ROTATION_FILE_LIMIT,type ReferenceRotationImport,type ReferenceRotationReview,type RotationBoardChoices,type TableViewDefinition,type TimelineViewSettings,type TimelinePreview,type TimelineRotationInput,type TimelineRotationResult} from './generated.js';
+import {REFERENCE_ROTATION_FILE_LIMIT,type ReferenceRotationImport,type ReferenceRotationReview,type RotationBoardChoices,type TableViewDefinition,type TimelineViewSettings,type TimelinePreview,type TimelineRotationInput,type TimelineRotationResult} from './generated.js';
+import {TABLE_CONDITION_DEFINITIONS} from './generated_tables.js';
 import {menu,opens,opensForm} from './dom.js';  // the shared menu (UX › controls S2b)
 import {panelSearch} from './dom.js';  // the one search box in a panel (UX › controls S10)
 
@@ -27,7 +31,7 @@ import {panelSearch} from './dom.js';  // the one search box in a panel (UX › 
  * phone, as an agenda) and asks for a change. The server (GET /api/rotation-board) decides who is shown and what leave says.
  */
 type Board={start:string;end:string;people:Row[];memberships:Row[];rotations:Row[];leave:Row[];changes:Row[];
-  names:Record<'programmes'|'cohorts'|'rotation_types'|'services',Record<string,string>>;choices:RotationBoardChoices;can_plan:boolean;can_enrol:boolean;can_note:boolean;reference_leave_conflicts?:string[]};
+  names:Record<'programmes'|'cohorts'|'rotation_types'|'services',Record<string,string>>;/** Short codes, for bars too narrow for a name. */codes?:Partial<Record<'rotation_types'|'services',Record<string,string>>>;choices:RotationBoardChoices;can_plan:boolean;can_enrol:boolean;can_note:boolean;reference_leave_conflicts?:string[]};
 type Group=''|'programme'|'cohort'|'now';
 type Density='comfortable'|'compact';
 /** `filters` + `conditions`: the shared Filter (table_view.ts conditionFilter) over the board's properties; the rest is
@@ -110,6 +114,8 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
   const changeOf=(rotationId:string)=>changesBy.get(rotationId);
   const referenceConflicts=new Set(board.reference_leave_conflicts);
   const rotationName=(r:Row)=>named('rotation_types',r.rotation_type_id)||named('services',r.service_id)||'Rotation';
+  /** What a bar too narrow for that name says instead (the server's short-code rule). */
+  const rotationCode=(r:Row)=>board.codes?.rotation_types?.[r.rotation_type_id]||board.codes?.services?.[r.service_id]||'';
   // Each value of Colour by shown (a rotation type, service or cohort) gets its own hue, in name order, so neighbouring
   // blocks differ; by rotation type, a rotation with none takes its service's. A rotation with neither is slate.
   // shortcut: the hue follows the values shown in these months; give them a stored colour if it must never move.
@@ -124,6 +130,11 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
     if(!k)return [{key:'colour:none',mark:'tl-block duty-slate',words:view.colourBy==='rotation_type'?'No rotation type':view.colourBy==='service'?'No clinic':'No cohort',order:0.999}];
     const words=view.colourBy==='rotation_type'?(r.rotation_type_id?named('rotation_types',r.rotation_type_id):named('services',r.service_id)):named(view.colourBy==='service'?'services':'cohorts',k);
     return [{key:'colour:'+k,mark:`tl-block duty-${colour(r)}`,words,order:(kinds.indexOf(k)+1)/(kinds.length+1)}];};
+  /** What a bar is, and its dates. */
+  const datesCard=(what:string,from:string,to:string):Node[]=>[el('strong',{},what),el('div',{class:'muted'},`${span(from,to)} · ${lengthWords(from,to)}`)];
+  /** …and the code with its full name, in the bar's colour where that colour means the same rotation. */
+  const codeKey=(r:Row,colours:NonNullable<Bar['keys']>):NonNullable<Bar['keys']>=>{const code=rotationCode(r),words=rotationName(r),same=colours.find(k=>k.words===words);
+    return code&&code!==words?[{key:'code:'+(r.rotation_type_id||r.service_id),mark:'code-chip'+(same?' duty-'+colour(r):''),code,words,order:same?.order??2}]:[];};
   const nowDay=today>=start&&today<end?today:start;
   const current=(id:string)=>rotationsOf(id).find(r=>r.starts_on<=nowDay&&r.ends_on>nowDay);
   const away=(id:string,day=today)=>leaveOf(id).some(x=>x.starts_on<=day&&x.ends_on>day);
@@ -174,24 +185,25 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
     const rots=rotationsOf(p.id),bars:Bar[]=[],zones:Zone[]=[];
     // Each layer on its own: a change waiting shows with Rotations hidden, as long as "Changes waiting" is on.
     for(const r of rots){const change=changeOf(r.id),label=rotationName(r),ext=r.department_available===false;
-      if(on('rotations'))bars.push({id:r.id,start:r.starts_on,end:r.ends_on,label,style:'block',hue:colour(r),external:ext,meta:lengthWords(r.starts_on,r.ends_on),marks:change?['clock']:[],keys:colourKey(r),
+      const colours=colourKey(r);
+      if(on('rotations'))bars.push({id:r.id,start:r.starts_on,end:r.ends_on,label,brief:rotationCode(r),style:'block',hue:colour(r),external:ext,meta:lengthWords(r.starts_on,r.ends_on),marks:change?['clock']:[],keys:[...colours,...codeKey(r,colours)],
         aria:`${label}, ${span(r.starts_on,r.ends_on)}${ext?', away from department duties':''}${change?', change requested':''}`,open:()=>rotationPanel(r),card:()=>rotationCard(r)});
       const v=change?.proposed||{};
       if(change&&on('changes')&&v.starts_on&&v.ends_on){const what=named('rotation_types',v.rotation_type_id)||named('services',v.service_id)||label;
-        bars.push({id:'change:'+change.id,start:v.starts_on,end:v.ends_on,label:`${what} · proposed`,short:'Proposed',style:'pending',keys:[{key:'mark:changes',mark:'tl-pending',words:'Changes waiting',order:1.3}],
-          aria:`Change waiting: ${what}, ${span(v.starts_on,v.ends_on)}`,open:()=>rotationPanel(r)});}}
+        bars.push({id:'change:'+change.id,start:v.starts_on,end:v.ends_on,label:`${what} · proposed`,brief:'Proposed',style:'pending',keys:[{key:'mark:changes',mark:'tl-pending',words:'Changes waiting',order:1.3}],
+          aria:`Change waiting: ${what}, ${span(v.starts_on,v.ends_on)}`,open:()=>rotationPanel(r),card:()=>datesCard(`${what} · proposed`,String(v.starts_on),String(v.ends_on))});}}
     leaveOf(p.id).forEach((x,i)=>{const kind=x.kind==='protected_time'?'protected':'leave';if(!on(kind))return;
       const label=x.label+(x.stage==='waiting'?' · waiting':'');
       bars.push({id:`leave:${p.id}:${i}`,start:x.starts_on,end:x.ends_on,label,style:kind,aria:`${label}, ${span(x.starts_on,x.ends_on)}`,
         keys:[kind==='leave'?{key:'mark:leave',mark:'tl-leave',words:'Leave',order:1.1}:{key:'mark:protected',mark:'tl-protected',words:'Academic & protected time',order:1.2}],
-        card:()=>[el('strong',{},label),el('div',{class:'muted'},`${span(x.starts_on,x.ends_on)} · ${lengthWords(x.starts_on,x.ends_on)}`)]});});
+        card:()=>datesCard(label,x.starts_on,x.ends_on)});});
     // Overlapping days, joined where they touch: one zone and one badge per stretch.
     const shared=rots.flatMap(r=>overlaps(r).filter(o=>r.id<o.other.id)).sort((a,b)=>a.start.localeCompare(b.start));
     for(const o of shared){const last=zones.at(-1);if(last&&o.start<=last.end){if(o.end>last.end)last.end=o.end;}else zones.push({start:o.start,end:o.end,label:'',tone:'error'});}
     for(const z of zones)z.label=`Overlap · ${dayNumber(z.end)-dayNumber(z.start)} d`;
     if(board.can_plan&&!deps.mine&&on('plan'))for(const [a,b] of unplanned(p.id))
-      bars.push({id:`plan:${p.id}:${a}`,start:a,end:b,label:`Plan rotations · ${span(a,b)} not planned`,short:'Plan',style:'plan',aria:`Plan rotations · ${span(a,b)} not planned`,
-        keys:[{key:'mark:plan',mark:'tl-plan',words:'Months not planned',order:1.4}],open:()=>planDialog([p.id],{from:a})});
+      bars.push({id:`plan:${p.id}:${a}`,start:a,end:b,label:'Plan',brief:'',style:'plan',aria:`Plan rotations · ${span(a,b)} not planned`,
+        keys:[{key:'mark:plan',mark:'tl-plan',words:'Months not planned',order:1.4}],open:()=>planDialog([p.id],{from:a}),card:()=>datesCard('Not planned',a,b)});
     // What the group heading already says is not repeated under each trainee (LIVE-08): grouped by programme, only
     // their other programmes; grouped by cohort, only their other cohorts.
     const heading=deps.mine?'':groupOf(p),others=(names:string[])=>names.filter(n=>n!==heading).join(', ');

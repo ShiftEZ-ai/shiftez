@@ -5,13 +5,14 @@ from datetime import timedelta
 
 import pytest
 from pydantic import TypeAdapter
-from sqlalchemy import delete, event, select
+from sqlalchemy import delete, select
 
 from apps.api import models as m
 from apps.api.db import transaction
-from packages.contracts.schemas import CalendarResponse, ParticipantInput, ROLE_NAMES, ScheduleWindow
+from packages.contracts.schemas import CalendarResponse, DEPARTMENT_MEMBER_ROLES, ParticipantInput, ScheduleWindow
 from packages.domain.time import pin_clock, now, aware
 from packages.domain.validation import finding_observations
+from . import once_a_minute
 from .governance_support import identity
 from .test_general_requests import approve_meeting, meeting_request
 from .test_rotation_leave_policy import record_away, resident
@@ -244,6 +245,26 @@ def test_absence_report_follows_only_the_issued_assignment_and_its_amendments(h)
     original_shift = next(s for s in h.get('staff', '/api/publications/'+pub)['snapshot']['shifts'] if s['id'] == reported_id)
     assert [(r['request_id'], r['assignment_id'], r['status']) for r in original_shift['absence_reports']] == [
         (report['id'], original_assignment, 'submitted')]
+
+
+def test_retracting_an_approved_absence_report_withdraws_its_request(h):
+    _, pub, (_reported_id,) = issue(h, (6,))
+    shift, = h.get('coordinator', '/api/publications/' + pub)['snapshot']['shifts']
+    assignment = shift['participants'][0]['id']
+    report = report_duty(h, pub, assignment)['record']
+    approved = h.command('approver', 'request.decide',
+                        {'decision': 'approve', 'reason': 'Confirm the reported duty'},
+                        report['id'], report['revision'])['record']
+
+    availability = next(a for a in h.get('coordinator', '/api/availability?start=2026-10-06&end=2026-10-07')['availability']
+                        if a['request_id'] == report['id'])
+    h.command('coordinator', 'availability.retract', {'reason': 'Able to attend'},
+              availability['id'], availability['revision'])
+
+    withdrawn = h.get('staff', '/api/requests/all?id=' + report['id'])['item']
+    assert withdrawn['stage'] == 'withdrawn'
+    assert withdrawn['decision_reason'] == 'Absence withdrawn'
+    assert report_duty(h, pub, assignment)['record']['id'] != approved['id']
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
@@ -998,11 +1019,11 @@ def _grant_duty_reads(h):
             reads.append(statement)
 
     engine = h.app.state.engine
-    event.listen(engine, 'before_cursor_execute', sql)
+    once_a_minute.listen(engine, sql)
     try:
         yield reads
     finally:
-        event.remove(engine, 'before_cursor_execute', sql)
+        once_a_minute.remove(engine, sql)
 
 
 @pytest.mark.parametrize('action', ['create', 'restore', 'bulk_create'])
@@ -1510,7 +1531,7 @@ def test_schedule_source_warnings_reuse_the_visible_duty_overlap_evaluation(h, m
 def test_all_roles_only_receive_authorized_warnings_and_actions(h):
     _, pub, _ = issue(h)
     absence(h, 'leave')
-    for role in ROLE_NAMES:
+    for role in DEPARTMENT_MEMBER_ROLES:
         user = 'operational-' + role
         identity(h, user, [role], person=h.seed['people'][0] if role == 'staff' else None)
         items = attention(h, user)
@@ -1643,11 +1664,11 @@ def test_who_is_away_costs_one_read_however_many_they_are(h):
         schedule_view._schedule_etags.clear()
         schedule_view._operational_cache.clear()
         statements.clear()
-        event.listen(h.app.state.engine, 'before_cursor_execute', read)
+        once_a_minute.listen(h.app.state.engine, read)
         try:
             assert client.get(url).status_code == 200
         finally:
-            event.remove(h.app.state.engine, 'before_cursor_execute', read)
+            once_a_minute.remove(h.app.state.engine, read)
         return len(statements), sum('availability.kind NOT IN' in ' '.join(s.split()) for s in statements)
 
     def read(_connection, _cursor, statement, _parameters, _context, _many):
@@ -2021,7 +2042,7 @@ def test_amendment_matching_batches_sql_and_visits_each_relevant_demand_once(h, 
         def statement(conn, cursor, text, parameters, *args):
             sql.append((text, parameters))
         monkeypatch.setattr(snapshots, 'session_key', demand)
-        event.listen(engine, 'before_cursor_execute', statement)
+        once_a_minute.listen(engine, statement)
         measurements = []
         try:
             for size in (1, len(rows)):
@@ -2034,7 +2055,7 @@ def test_amendment_matching_batches_sql_and_visits_each_relevant_demand_once(h, 
                 assert not any('assignments' in text or 'publications' in text or 'snapshot' in text.replace('type_snapshot', '') for text, _ in sql)
                 assert all(text.lstrip().upper().startswith('SELECT') for text, _ in sql)
         finally:
-            event.remove(engine, 'before_cursor_execute', statement)
+            once_a_minute.remove(engine, statement)
         assert measurements[0]['sql_statements'] == measurements[1]['sql_statements'] == 2
         print('Amendment deterministic work: ' + json.dumps(measurements))
         if engine.dialect.name == 'sqlite':

@@ -27,6 +27,7 @@ APPENDED = {'workspace.input.use_all_defaults': {'workspace_baseline_manifests',
 # what names them, and all they hold, is the same.
 ADDED_AGAIN = {'tag_members': ('tag_id', 'kind', 'member_id'), 'table_views': ('department_id', 'owner_id', 'table_key', 'name'),
                'swap_requests': ('publication_id', 'first_assignment_id'),
+               'location_closures': ('location_id', 'start', 'end'),
                'review_delegations': ('route_id', 'step_key', 'delegator_id', 'delegate_id')}
 # Who wrote a version, when and why: an Undo of versioned settings appends the earlier content as a new version.
 VERSION_EVIDENCE = {'id', 'actor_id', 'reason', 'created_at', 'previous_id', 'version', 'effective_from'}

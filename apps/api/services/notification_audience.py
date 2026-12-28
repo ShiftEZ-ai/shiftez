@@ -24,6 +24,7 @@ OUTBOX_SOURCES = {
     "job_id": (m.Job, "requested_by", None),
     "publication_id": (m.Publication, "published_by", None),
     "supersedes_id": (m.Publication, "published_by", None),
+    "replaces_publication_id": (m.Publication, "published_by", None),
     "policy_id": (m.Policy, "created_by", None),
     "pattern_id": (m.AvailabilityPattern, "created_by", None),
     "availability_id": (m.Availability, "recorded_by", None),
@@ -41,6 +42,7 @@ NEVER_TEST_AUTHORED = {
     "recipient_id": "The opted-in recipient, not the author of the publication.",
     "person_id": "Audience person, not the author of the source.",
     "person_ids": "Audience people, not authors of the source.",
+    "answer_identity_id": "Whoever made the open offer and confirms next, a reader; the swap supplies the source author.",
     "reporter_identity_id": "Feedback recipient; authorship comes from the feedback source record.",
     "target_id": "Polymorphic self-approval audit target; the explicit event actor authors this notice.",
     "source_outbox_id": "Transport child; parent audience and pre-send authorization enforce its source privacy.",
@@ -173,7 +175,7 @@ def _publication_ids(db, event):
     def visit(value):
         if isinstance(value, dict):
             for key, child in value.items():
-                if key == "publication_id" and isinstance(child, str):
+                if key in {"publication_id", "replaces_publication_id", "supersedes_id"} and isinstance(child, str):
                     ids.add(child)
                 visit(child)
         elif isinstance(value, list):
@@ -291,11 +293,21 @@ def publication_audience(db, publication, roles, identities=None, *, event, excl
     return PublicationAudience({identity_id: reasons[identity_id] for identity_id in filtered})
 
 
+def named_audience(db, publication, roles, people, identities, *, event, audit=True):
+    """Only the people whose duties these are, whoever published them: a rota that was archived, or one that is back."""
+    named = {iid: identity for iid, identity in identities.items() if identity.person_id in people}
+    return publication_audience(db, publication, roles, named, person_changes=set(people), event=event, audit=audit).identities
+
+
 def preview(db, actor, publication, *, person_changes=None):
     """Project a bounded, privacy-filtered in-app publication audience."""
     roles = department_roles(db, publication.department_id)
     event = SimpleNamespace(department_id=publication.department_id,
-                            payload={'actor_id': actor.identity_id, 'supersedes_id': publication.supersedes_id})
+                            payload={'actor_id': actor.identity_id,
+                                     'publication_id': getattr(publication, 'id', None),
+                                     'supersedes_id': getattr(publication, 'supersedes_id', None),
+                                     'replaces_publication_id': getattr(publication, 'replaces_publication_id', None),
+                                     'person_changes': person_changes})
     audience = publication_audience(db, publication, roles, event=event, exclude_identity_id=actor.identity_id,
                                    person_changes=person_changes, audit=False)
     from .people import visible_identity_names

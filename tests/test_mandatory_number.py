@@ -10,6 +10,7 @@ from apps.api.services.duty_relative import department_notices
 from packages.contracts.rule_catalogue import CATALOGUE_REGISTRIES
 from packages.contracts.schemas import NO_NUMBER, NO_NUMBER_FIX, NO_NUMBER_RETURN
 from packages.domain.rule_numbers import lines_limit_nothing, missing_from, notice
+from . import once_a_minute
 from .test_bulk import preview
 from .test_home import identity
 from .test_rule_catalogue_api import approve, entry, line, person, propose
@@ -379,7 +380,7 @@ def test_a_rota_is_judged_from_its_first_day(h, before):
 
 
 @pytest.mark.parametrize('path,module,name', [
-    ('/api/workspaces', 'workspace_reads', 'workspace-list-5'), ('/api/workspaces/{rota}/fix-list', 'conditional_reads', 'workspace-fix-list-6'),
+    ('/api/workspaces', 'workspace_reads', 'workspace-list-6'), ('/api/workspaces/{rota}/fix-list', 'conditional_reads', 'workspace-fix-list-6'),
     ('/api/workspaces/{rota}/summary', 'workspace_reads', 'workspace-summary-v7')])
 def test_a_reply_a_page_kept_from_before_the_update_is_read_again(h, stored, monkeypatch, path, module, name):
     from apps.api.services import conditional_reads, workspace_reads
@@ -528,18 +529,17 @@ def test_a_home_stored_before_the_update_is_built_again(h, stored, monkeypatch):
 
 
 def test_the_notices_cost_two_reads_however_many_kinds_there_are(h, stored):
-    from sqlalchemy import event
     read = []
 
     def seen(connection, cursor, statement, *more):
         read.append(statement)
     for expected in (3, 2):  # the seeded lines are read only when a rule may lack its number
         with transaction(h.app.state.engine) as db:
-            event.listen(h.app.state.engine, 'before_cursor_execute', seen)
+            once_a_minute.listen(h.app.state.engine, seen)
             read.clear()
             department_notices(db, h.seed['department_id'], date(2026, 10, 5))
             count = len(read)
-            event.remove(h.app.state.engine, 'before_cursor_execute', seen)
+            once_a_minute.remove(h.app.state.engine, seen)
         assert count == expected, read
         if expected == 3:
             h.command('approver', 'policy.retire', {'reason': 'It limits nothing'}, stored['id'], stored['revision'])

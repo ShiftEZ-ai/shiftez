@@ -39,6 +39,26 @@ console.log(JSON.stringify({words:row.textContent.replace(/\s+/g,' '),under:row.
     assert 'Leave' not in got['under'] and 'No duty affected' not in got['words'], got
 
 
+@pytest.mark.parametrize('phone', [False, True], ids=['table', 'phone card'])
+@pytest.mark.parametrize('role,person', [('staff', 'p1'), ('staff', 'p2'), ('approver', None)], ids=['the trainee', 'the colleague', 'the approver'])
+def test_a_swap_that_waits_for_approval_says_who_supervises(client_modules, role, person, phone):
+    """In the list and when opened. Nobody asked the two whom they want, so each of them reads the name."""
+    got = run(client_modules, PAGE + f"const role={json.dumps(role)},person={json.dumps(person)},phone={json.dumps(phone)};" + r"""
+const duty=(assignment_id,start)=>({assignment_id,person_id:'p1',person:'Staff 01(test)',type:'Clinic duty',location:'Room',start,end:start,participation:'staff',overtime:false,segments:[]});
+const item={id:'swap',revision:4,source:'swap',type:'swap',kind:'exchange',stage:'approval',status:'reviewing',effective_status:'reviewing',open_offer:false,
+  person_id:'p1',person_name:'Staff 01(test)',proposer_id:'one',proposer_person_id:'p1',proposer_name:'Staff 01(test)',recipient_person_id:'p2',recipient_name:'Staff 02(test)',
+  offered_assignment:duty('a','2026-10-06T06:00:00+00:00'),counteroffered_assignment:duty('b','2026-10-07T06:00:00+00:00'),reason:'',created_at:'2026-10-03T07:00:11+00:00',
+  expires_at:'2026-10-05T07:00:11+00:00',supervision:[{person_id:'p1',person:'Staff 01(test)',supervisor_person_id:'p3',supervisor:'Staff 03(test)'}]};
+const words=n=>n.textContent.replace(/\s+/g,' '),said=async supervision=>{const row={...item,supervision};
+  const main=await page({role,person,phone,items:[row]}),list=words(main);
+  await page({role,person,phone,items:[row],detail:{item:row,history:[{action:'swap.supervisor',at:'2026-10-03T07:00:11+00:00',actor:'Staff 09(test)',actor_person_id:null,reason:''}]}});
+  return [list,words(document.querySelector('.request-panel')||document.body)];};
+console.log(JSON.stringify({named:await said(item.supervision),none:await said([])}));process.exit(0);""")
+    assert all('Staff 01(test) supervised by Staff 03(test)' in words for words in got['named']), got
+    assert 'Supervisor changed' in got['named'][1]
+    assert not any('supervised' in words for words in got['none']), got
+
+
 @pytest.mark.parametrize('period,used,multiplier,words', [
     ('week', 0, 1, 'Wish points: 0 of 10 used in the week of 28 Sep 2026'),
     ('month', 4, 1.4, 'Wish points: 4 of 10 used in October 2026'),

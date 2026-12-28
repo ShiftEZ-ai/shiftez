@@ -3,6 +3,7 @@ import time
 from .workspace_access import shared_clause
 from bisect import bisect_right
 from datetime import date, timedelta
+from itertools import chain
 import re
 from types import SimpleNamespace as Line
 
@@ -18,10 +19,10 @@ from packages.domain.rule_map import numeric_limit
 from packages.domain.rule_lines import mandatory_safety_copies, trainee_place_editor_definition, weakens_safety_rules
 from packages.domain.rule_serialization import stored_definition
 from apps.api import models as m
-from apps.api.auth import department_person, require_catalogue_read, require_permission, require_role, person_access, current_roles
+from apps.api.auth import department_person, require_catalogue_read, require_role, person_access, current_roles
 from apps.api.errors import require
 from apps.api.serialization import CHECK_SUMMARY, record, records_many, json_value
-from apps.api.snapshots import (DomainSnapshot, domain_snapshot, fingerprint, feasibility_fingerprints,
+from apps.api.snapshots import (DomainSnapshot, domain_snapshot, feasibility_fingerprints,
                                 snapshot_hash, snapshot_inputs, tag_data)
 from .common import scoped, expected, bump_inputs, history, history_many, history_version
 from .date_sets import check_policy_references
@@ -440,9 +441,11 @@ def reads_retired_policies(data):
         if fact.get('status', 'active') == 'active' and fact.get('on', True)))
 
 
-def people_data(db, actor, day, *, last=None):
+def people_data(db, actor, day, *, last=None, whole=None):
     """What the people side of a rule reads (dated ranks, skills, programmes, rotations, cohorts, clinics they can
-    work at) for people in the department on `day`, its retained duty contexts, and that day's local bounds."""
+    work at) for people in the department on `day`, its retained duty contexts, and that day's local bounds.
+    `whole`: a person whose dated records are all read. A rule may count a longer period than the day, and the rota check
+    asks what somebody holds at any time in it."""
     from packages.domain.time import local_midnight
     from packages.domain.validation import person_active_on
     from .date_sets import data as date_set_data
@@ -452,7 +455,7 @@ def people_data(db, actor, day, *, last=None):
     organisation = db.get(m.Organisation, department.organisation_id)
     zone = organisation.timezone
     # Dated person records come period-bounded (rotations through the ORM for their mentor); catalogues in one read.
-    data = DomainSnapshot({"organisation": {"timezone": zone, "week_start": organisation.week_start}, **period_records(db, department.id, day, last)})
+    data = DomainSnapshot({"organisation": {"timezone": zone, "week_start": organisation.week_start}, **period_records(db, department.id, day, last, whole)})
     keyed = {"categories": m.Category, "capabilities": m.Capability, "programmes": m.Programme,
              "rotation_types": m.RotationType, "cohorts": m.Cohort, "types": m.AssignmentType,
              "services": m.Service, "locations": m.Location}
@@ -490,10 +493,10 @@ def people_period(db, actor, first, last):
 
 def week_for_person(db, actor, person_id, first, days=7):
     """The lines that hold for a person on each of these days: the answer of rules_for_person for one day after another.
-    `lifted`: an approved exception lifts it that day. What the person holds is read once, two days longer for a duty that
+    `lifted`: an approved exception lifts it that day. The people are read once, two days longer for a duty that
     runs into the next."""
     end = first + timedelta(days=days + 2)
-    loaded = people_data(db, actor, first, last=end)[0], end
+    loaded = people_data(db, actor, first, last=end, whole=person_id)[0], end
     answers = [rules_for_person(db, actor, person_id, first + timedelta(days=n), partial=True, loaded=loaded) for n in range(days)]
     return {'person_id': person_id, 'days': [{'day': answer['day'], 'incomplete': answer['incomplete'], 'lines': [
         {'policy_id': row['policy_id'], 'line_id': (row['own_line'] or {}).get('id'), 'state': 'holds' if row['applies'] else 'replaced',
@@ -535,7 +538,7 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None):
     A line that it cannot settle refuses the answer, unless the reader asks for a `partial` one: then `incomplete`
     names the rules with such a line. A reader who does not know that field never takes a part for the whole. `scope`
     says whom and where the deciding line is for, as written.
-    `loaded`: (people_data, the day it ends before), read once for several days (week_for_person)."""
+    `loaded`: (people_data with all of this person, the day it ends before), read once for several days (week_for_person)."""
     from packages.domain.conditions import ScopeContextLimit, active_rules
     from packages.domain.person_day import holds_on_day, night_duties, night_duty
     from packages.domain.quotas import MAX_SUBJECT_CONTEXTS
@@ -545,12 +548,12 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None):
     person = scoped(db, m.Person, person_id, actor)
     zone = db.get(m.Organisation, actor.organisation_id).timezone
     nights = sessions_past_midnight(db, actor, day, zone)
-    # What the person holds is read to the end of the longest of those duties.
+    # The people are read to the end of the longest of those duties.
     last = max([day + timedelta(days=1), *(aware(row['end']).astimezone(zone_info(zone)).date() for row in nights)]) + timedelta(days=1)
     if loaded is not None and last <= loaded[1]:
         data, a = DomainSnapshot(loaded[0]), local_midnight(day, zone)
     else:
-        data, a, _ = people_data(db, actor, day, last=last)
+        data, a, _ = people_data(db, actor, day, last=last, whole=person.id)
     b = local_midnight(day + timedelta(days=1), zone)
     data["people"][person.id] = record(person)
     if not person_active_for_interval(data, person.id, a, b):
@@ -749,7 +752,8 @@ def policy_reach(db, actor, day, workspace_id=None, starts_on=None, ends_on=None
             'workspace_id': workspace_id}
 
 
-def check_policy(db, actor, definition, *, preview=True, stored_quota=False):
+def check_policy(db, actor, definition, *, preview=True, stored_quota=False, reach_details=True):
+    """`reach_details`: False leaves out whom the rule reaches, which only the full reply shows; both refuse the same."""
     require_catalogue_read(actor, 'policies')
     require_role(actor, "coordinator", "admin", "approver")
     issues = _activation_phase(db, 'compile', definition_issues, definition, stored_quota=stored_quota)
@@ -765,17 +769,19 @@ def check_policy(db, actor, definition, *, preview=True, stored_quota=False):
                 # Activation needs the admission checks; reach details belong to the operator's preview.
                 check_definition_count_budget({'tags': tag_data(db, [actor.department_id])}, value.model_dump(mode='json'))
                 return result
-            from packages.domain.rule_map import reach
             people = people_data(db, actor, independence.today(db, actor.department_id))
             data, a, b = people
             result["people_now"] = people_now(db, actor, value.scope.model_dump(mode="json"), people)
+            check_definition_count_budget(data, value.model_dump(mode='json'))
+            from packages.domain.rule_map import reach
             preview_record = {'id': 'preview', 'department_id': actor.department_id, 'status': 'active', 'active': True,
                               'starts_on': None, 'ends_on': None, 'definition': value.model_dump(mode='json')}
-            check_definition_count_budget(data, preview_record['definition'])
             data['policies'] = [preview_record]
             # This preview contains only the proposed rule, without other rules' source bindings.
             data['_catalogue_v2_materialized'] = True
-            result['reach_details'] = reach(data, with_tags(data)['policies'], a, b, details=True)['details'].get('preview', {'lines': []})
+            found = reach(data, with_tags(data)['policies'], a, b, details=True, refusals=not reach_details)['details']
+            if reach_details:
+                result['reach_details'] = found.get('preview', {'lines': []})
             return result
         result = _activation_phase(db, 'validation', validate)
     return result
@@ -883,6 +889,7 @@ def policy_impact(db, actor, policy, *, details=True, acknowledge_unresolved=Fal
     from apps.api.snapshots import activation_shared_inputs
     shared = (activation_shared_inputs(db, db.get(m.Organisation, actor.organisation_id))
               if workspaces else None)
+    from .planning import complete_check
     quota_only = not details and all(p.definition['rule']['kind'] == 'block_quota' for p in policies)
     receipt_fast_path = (not details and not retired_ids and len(policies) == 1 and
                          not policies[0].definition.get('replaces_id') and
@@ -914,6 +921,9 @@ def policy_impact(db, actor, policy, *, details=True, acknowledge_unresolved=Fal
                                    shared_inputs=shared, scope_interval_cache={}, include_fairness=not quota_only,
                                    **({"keep_override_adjustments": True} if compare else {}))
             # Matching facts stay immutable for this check; never share its answers across rotas or commands.
+            if (details and not compare and _checked_without(workspace.validation, policy_ids)
+                    and complete_check(workspace.validation, data, data['department'].get('generation_defaults'))):
+                continue  # The rota's own check read these exact inputs and found nothing under these rules.
             data.update(_policy_applies_cache={}, _policy_applies_people=True, _workload_matches_cache={}, _skip_rounds=True)
             result = evaluate(data, quota_only=True) if quota_only else evaluate(data)
             from packages.domain.conditions import active_rules
@@ -943,6 +953,12 @@ def policy_impact(db, actor, policy, *, details=True, acknowledge_unresolved=Fal
                 del data
     del shared
     return impact
+
+
+def _checked_without(check, rule_ids):
+    """Whether a saved check has no finding of these rules, in its rows or in what they group."""
+    return isinstance(check, dict) and isinstance(check.get('findings'), list) and not any(
+        row.get('rule_id') in rule_ids for row in chain(check['findings'], finding_observations(check)))
 
 
 def _compared_findings(db, workspace, shared, after):
@@ -988,13 +1004,10 @@ def require_context_receipts(db, actor, pending, decisions, *, source_records=No
     source_hashes = {p.id: snapshot_hash(source_records[p.id] if source_records is not None else record(p)) for p in policies}
     checked_hashes = {p.id: snapshot_hash(checked_records[p.id] if checked_records is not None else {**record(p), 'status': 'active'})
                       for p in policies}
-    safety_ids = {p.id for p in policies if s.safety_rule(
-        (checked_records[p.id].get('definition', p.definition) if checked_records is not None else p.definition) or {})}
-    safety_selectors = {}
-    if safety_ids:
-        from apps.api.workspace_baselines import safety_selector_currency
-        selector_currency = safety_selector_currency(db, actor)
-        safety_selectors = dict.fromkeys(safety_ids, selector_currency)
+    from apps.api.workspace_baselines import safety_selector_currencies
+    safety_selectors = safety_selector_currencies(db, actor, {
+        p.id: (checked_records[p.id].get('definition', p.definition) if checked_records is not None else p.definition) or {}
+        for p in policies})
     jobs = [scoped(db, m.Job, ident, actor, options=CHECK_RECEIPT) for ident in {i for d in decisions for i in d.check_job_ids}]
     from apps.api.snapshots import FEASIBILITY_RECEIPT_MANIFEST
     receipt_rows = db.execute(select(m.Job.id, m.Job.seq, *FEASIBILITY_RECEIPT_MANIFEST)
@@ -2294,10 +2307,6 @@ def before_retirement(db, actor, policy):
     return states_before_retirement(db, actor, [policy])[policy.id]
 
 
-def approved_active_before_retirement(db, actor, policy):
-    return before_retirement(db, actor, policy).snapshot["active"]
-
-
 def restore_receipt_reply(db, actor, result):
     """Reconstruct the transient retired rows from the direct command's audited input revisions. Replay must
     use those immutable versions in merged order, even after subsequent edits or a writer switch."""
@@ -2528,8 +2537,8 @@ def grouping_inputs(db, actor):
     # waiting catalogue rule takes over).
     taken = {i for p in rows if p["kind"] == "catalogue" for i in p["definition"].get("merged_ids") or []}
     rows = [p for p in rows if p["kind"] != "catalogue" and p["id"] not in taken]
-    named = lambda cls, attr="name": {r.id: getattr(r, attr) for r in db.scalars(select(cls).where(cls.department_id == actor.department_id))}
-    labels = {"people": {p.id: p.display_name for p in db.scalars(select(m.Person).where(m.Person.organisation_id == organisation.id))},
+    named = lambda cls: dict(db.execute(select(cls.id, cls.name).where(cls.department_id == actor.department_id)).all())
+    labels = {"people": dict(db.execute(select(m.Person.id, m.Person.display_name).where(m.Person.organisation_id == organisation.id)).all()),
               "programmes": named(m.Programme), "services": named(m.Service)}
     return rows, labels, organisation.week_start
 

@@ -18,6 +18,7 @@ from apps.api.db import bind_organisation, transaction
 from apps.api.services import audit_log
 from packages.contracts import schemas as s
 
+from .clock_support import freeze_clock
 from .governance_support import identity, second_department
 from .test_client_agent_access import AGENT_DOM
 from .test_organisation_isolation import OTHER, second_organisation
@@ -397,6 +398,7 @@ def test_audit_jsonl_truncation_header_and_rbac_and_rate_limit(h, monkeypatch):
     previous_rate = h.settings.rate_exports_per_minute
     object.__setattr__(h.settings, "rate_exports_per_minute", 1)
     try:
+        freeze_clock(monkeypatch)  # Both requests count in one minute, also when a new one is about to begin.
         # Use a fresh identity with auditor role so previous requests don't consume its bucket.
         identity(h, "siem_limited", ["auditor"])
         client = h.client("siem_limited")

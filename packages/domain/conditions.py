@@ -1503,6 +1503,10 @@ def _lines_count_together(copies, changes, ranked=False):
         rows.setdefault(reading, []).append(line)
     together, turns = {}, {}
     for lines in groups.values():
+        if len(lines) > 1 and lines[0][0]['definition']['rule']['kind'] == 'block_quota':
+            # A line with a blank strength also stands here as a must. Where it is one for nobody, it is no number beside the others.
+            lines = [line for line in lines if not _reading(line[0])[2] or not _asks_a_strength(line[0]['definition']['scope'].get('conditions'))
+                     or changes.a_must(line[0], copies)]
         near_people, holding = _lines_by_people(lines), {id(line) for line, _, _ in lines if changes.near(line)}
         for copy, people, dates in lines:
             d = copy['definition']
@@ -1746,7 +1750,23 @@ def _changes_on_a_date(context):
             return True
         start, end = around(line['definition']['rule'])
         return str(line.get('starts_on') or start) <= end and start <= str(line.get('ends_on') or end)
-    changes.first, changes.near = first, near
+
+    def a_must(line, copies):
+        """Whether this quota, which takes its strength over, is a must for anybody on any day of its periods: the strongest strength
+        of a period is the one of all of it. Unknown is yes."""
+        rule, asked = line['definition']['rule'], [c for c in flat_lines(_requirements(line['definition']['scope'])) if c.get('field') == INHERITED_LEVEL]
+        first, last = rule.get('starts_on'), rule.get('ends_on')
+        if not asked or not first or not last or not (context or {}).get('people'):
+            return True
+        named = _people_named(_people_and_work(line['definition']['scope'])[0], 'any')
+        view = {**context, 'policies': copies, '_line_index_cache': {}, '_person_dates_cache': {}}
+        start, end = (local_midnight(str(day), view['organisation']['timezone']) for day in (first, last))
+        try:
+            return any(all(any(_inherited_level(view, _windowed(value, first, last), person, start, end) for value in absolute_values(c) or ()) for c in asked)
+                       for person in (context['people'] if named is None else named) if person in context['people'])
+        except (KeyError, StopIteration, ScopeContextLimit):
+            return True
+    changes.first, changes.near, changes.a_must = first, near, a_must
     return changes
 
 

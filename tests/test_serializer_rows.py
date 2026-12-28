@@ -75,7 +75,10 @@ def test_department_scale_shift_links_use_the_workspace_in_both_arms(scale_harne
 
     def collect(_conn, _cursor, statement, _args, _context, _many):
         if 'FROM shift_services' in statement and 'UNION ALL' in statement:
-            counts.append((statement.count('SELECT shifts.id'), statement.count('shifts.workspace_id = ')))
+            text = ' '.join(statement.split())
+            counts.append(tuple(text.count(
+                f'EXISTS (SELECT 1 FROM shifts WHERE shifts.id = {links}.shift_id AND shifts.workspace_id = ')
+                for links in ('assignments', 'shift_services')))
 
     engine = h.app.state.engine
     once_a_minute.listen(engine, collect)
@@ -88,7 +91,7 @@ def test_department_scale_shift_links_use_the_workspace_in_both_arms(scale_harne
     shifts = response.json()['shifts']
     assert len(shifts) >= 500
     assert all(shift['service_ids'] and shift['participants'] for shift in shifts)
-    assert counts == [(2, 2)]
+    assert counts == [(1, 1)]
 
 
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])

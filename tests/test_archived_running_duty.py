@@ -9,6 +9,7 @@ from apps.api.db import transaction
 from packages.contracts.schemas import MAX_DUTY_DURATION_MINUTES
 from packages.domain.time import aware
 from .clock_support import freeze_clock
+from .governance_support import identity
 from .test_archived_rota_counts import archive, day, published_in_parts, rota, rotas  # noqa: F401
 from .test_archived_rota_withdrawn import deliver, inbox, publication_of, two_people
 from .test_lane_r_read_speedups import _count_queries
@@ -365,6 +366,22 @@ def test_a_duty_nobody_told_them_of_does_not_go_on(rotas):  # noqa: F811
     deliver(h)
     title, message = inbox(h)[0]
     assert goes_on(h) == [] and '06 Oct' in message and '03 Oct' not in message
+
+
+def test_whoever_takes_over_a_night_after_the_last_midnight_of_its_rota_hears_it_too(rotas, monkeypatch):  # noqa: F811
+    """A duty belongs to the rota of the day it begins, also for the person whose turn begins on the next day."""
+    h = rotas
+    a = me(h)
+    b = next(p for p in h.seed['people'] if p != a)
+    identity(h, 'staff_b', ['staff'], person=b)
+    w = h.command('coordinator', 'workspace.create', {'name': 'October rota', 'starts_on': '2026-10-01', 'ends_on': '2026-10-04'})['workspace']
+    w = h.shift(w, '2026-10-03T20:00:00+02:00', '2026-10-04T08:00:00+02:00', people=[a, b])['workspace']
+    w = published_in_parts(h, w, '2026-10-04T02:00:00+02:00', a, b)
+    deliver(h)
+    later(h, monkeypatch, 3, on=4)
+    archive(h, w)
+    deliver(h)
+    assert goes_on(h) == [] and ['04 Oct 2026 02:00–08:00' in text for text in goes_on(h, 'staff_b')] == [True]
 
 
 def test_a_duty_that_begins_with_the_archive_is_withdrawn_and_nobody_is_on_it(rotas, monkeypatch):  # noqa: F811

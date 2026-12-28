@@ -210,3 +210,169 @@ def test_the_session_limit_counts_the_sessions_an_expansion_adds(h, monkeypatch)
     monkeypatch.setattr(planning, 'MAX_SHIFTS', 4)
     h.command('coordinator', 'series.expand', payload, revision=w['revision'])
     assert len(h.detail(w)['shifts']) == 4
+
+
+def test_workspace_copy_reuses_prepared_summary_source_content_and_baseline(h, monkeypatch):
+    """Copying a rota computes fix_list, reads source sessions, and hashes baseline dependencies once across prepare+replay."""
+    from apps.api import baseline_manifest, workspace_baselines
+    from packages.domain import rota_summary as rs
+
+    source = h.shift(h.workspace())['workspace']
+    counts = Counter()
+
+    real_remember = rs.remember_fix_list
+    real_fix_list = rs.fix_list
+    real_ws_content = planning.workspace_content
+    real_shift_records = snapshots.shift_records
+    real_snapshot_inputs = workspace_baselines.snapshot_inputs
+    real_row_hash = baseline_manifest.row_hash
+
+    def counted_remember(*args, **kwargs):
+        counts['remember_fix_list'] += 1
+        return real_remember(*args, **kwargs)
+
+    def counted_fix_list(*args, **kwargs):
+        counts['fix_list'] += 1
+        return real_fix_list(*args, **kwargs)
+
+    def counted_ws_content(db, workspace, *args, **kwargs):
+        if workspace.id == source['id']:
+            counts['source_workspace_content'] += 1
+        return real_ws_content(db, workspace, *args, **kwargs)
+
+    def counted_shift_records(db, rows, **kwargs):
+        found = real_shift_records(db, rows, **kwargs)
+        if any(row['workspace_id'] == source['id'] for row in found):
+            counts['source_shift_records'] += 1
+        return found
+
+    def counted_snapshot_inputs(*args, **kwargs):
+        counts['baseline_snapshot_inputs'] += 1
+        return real_snapshot_inputs(*args, **kwargs)
+
+    def counted_row_hash(*args, **kwargs):
+        counts['manifest_row_hash'] += 1
+        return real_row_hash(*args, **kwargs)
+
+    monkeypatch.setattr(rs, 'remember_fix_list', counted_remember)
+    monkeypatch.setattr(rs, 'fix_list', counted_fix_list)
+    monkeypatch.setattr(planning, 'workspace_content', counted_ws_content)
+    monkeypatch.setattr(snapshots, 'shift_records', counted_shift_records)
+    monkeypatch.setattr(workspace_baselines, 'snapshot_inputs', counted_snapshot_inputs)
+    monkeypatch.setattr(baseline_manifest, 'row_hash', counted_row_hash)
+
+    copied = h.command('coordinator', 'workspace.create', {
+        'name': 'Synthetic reused copy',
+        'starts_on': '2026-10-11',
+        'ends_on': '2026-10-18',
+        'source_workspace_id': source['id'],
+        'source_revision': source['revision'],
+        'copy_people': True,
+    }, hydrate_validation=False)
+
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.Workspace, copied['workspace']['id'])
+        baseline = workspace_baselines.latest(db, row.id)
+        assert baseline is not None
+        verified = workspace_baselines.verify_in_transaction(db, baseline)
+        assert verified['organisation']['id'] == h.seed['organisation_id']
+        manifest, evidence = baseline_manifest.require_intact_manifest(db, baseline.id)
+        assert manifest is not None and len(evidence) == manifest.dependency_count
+
+    assert counts['remember_fix_list'] == 1, counts
+    assert counts['fix_list'] == 1, counts
+    assert counts['source_workspace_content'] == 1, counts
+    assert counts['source_shift_records'] == 1, counts
+    assert counts['baseline_snapshot_inputs'] == 1, counts
+    assert counts['manifest_row_hash'] == manifest.dependency_count, counts
+
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.Workspace, copied['workspace']['id'])
+        # Exact parity of stored fix_list_state and fix_list_delta against a fresh remember_fix_list pass.
+        fresh_check = {k: v for k, v in row.validation.items() if k not in ('fix_list_state', 'fix_list_delta')}
+        real_remember(None, fresh_check)
+        assert row.validation['fix_list_state'] == fresh_check['fix_list_state']
+        assert row.validation['fix_list_delta'] == fresh_check['fix_list_delta']
+
+
+def test_workspace_copy_replay_fails_closed_when_baseline_inputs_change_between_prepare_and_replay(h, monkeypatch):
+    """If a department input changes between prepare and replay, replay recomputes the baseline fresh and never commits stale inputs."""
+    from apps.api import workspace_baselines
+    from apps.api.services import planning_preparation
+
+    source = h.shift(h.workspace())['workspace']
+    mutated = {'done': False}
+    snapshot_input_calls = 0
+    real_snapshot_inputs = workspace_baselines.snapshot_inputs
+    real_restore = planning_preparation.restore_replay
+
+    def counted_snapshot_inputs(*args, **kwargs):
+        nonlocal snapshot_input_calls
+        snapshot_input_calls += 1
+        return real_snapshot_inputs(*args, **kwargs)
+
+    # Inject a concurrent department input change after prepare+compute, before replay acquires the writer lock.
+    def mutate_between_prepare_and_replay(plan, *args, **kwargs):
+        if plan.get('kind') == 'workspace.create' and not mutated['done']:
+            mutated['done'] = True
+            with transaction(h.app.state.engine, write=True) as other:
+                svc = other.get(m.Service, h.seed['services'][0])
+                svc.name = 'Concurrent Updated Service'
+        return real_restore(plan, *args, **kwargs)
+
+    monkeypatch.setattr(workspace_baselines, 'snapshot_inputs', counted_snapshot_inputs)
+    monkeypatch.setattr(planning_preparation, 'restore_replay', mutate_between_prepare_and_replay)
+
+    copied = h.command('coordinator', 'workspace.create', {
+        'name': 'Copy with concurrent input change',
+        'starts_on': '2026-10-11',
+        'ends_on': '2026-10-18',
+        'source_workspace_id': source['id'],
+        'source_revision': source['revision'],
+        'copy_people': True,
+    }, hydrate_validation=False)
+    assert mutated['done'] is True
+    assert snapshot_input_calls == 2, 'Replay must fall back to a fresh baseline capture when inputs changed'
+    with transaction(h.app.state.engine) as db:
+        baseline = workspace_baselines.latest(db, copied['workspace']['id'])
+        verified = workspace_baselines.verify_in_transaction(db, baseline)
+        assert verified['services'][h.seed['services'][0]]['name'] == 'Concurrent Updated Service'
+
+
+def test_workspace_copy_replay_fails_closed_when_source_workspace_changes_between_prepare_and_replay(h, monkeypatch):
+    """If the source rota content changes between prepare and replay, replay re-reads it fresh instead of reusing cached content."""
+    from apps.api.services import planning_preparation
+
+    source = h.shift(h.workspace())['workspace']
+    mutated = {'done': False}
+    source_reads = 0
+    real_ws_content = planning.workspace_content
+    real_restore = planning_preparation.restore_replay
+
+    def counted_ws_content(db, workspace, *args, **kwargs):
+        nonlocal source_reads
+        if workspace.id == source['id']:
+            source_reads += 1
+        return real_ws_content(db, workspace, *args, **kwargs)
+
+    def mutate_source_between_prepare_and_replay(plan, *args, **kwargs):
+        if plan.get('kind') == 'workspace.create' and not mutated['done']:
+            mutated['done'] = True
+            with transaction(h.app.state.engine, write=True) as other:
+                ws = other.get(m.Workspace, source['id'])
+                ws.content_revision += 1
+        return real_restore(plan, *args, **kwargs)
+
+    monkeypatch.setattr(planning, 'workspace_content', counted_ws_content)
+    monkeypatch.setattr(planning_preparation, 'restore_replay', mutate_source_between_prepare_and_replay)
+
+    h.command('coordinator', 'workspace.create', {
+        'name': 'Copy with concurrent source change',
+        'starts_on': '2026-10-11',
+        'ends_on': '2026-10-18',
+        'source_workspace_id': source['id'],
+        'source_revision': source['revision'],
+        'copy_people': True,
+    }, hydrate_validation=False)
+    assert mutated['done'] is True
+    assert source_reads == 2, 'Replay must re-read fork_source fresh when source content_revision changed'

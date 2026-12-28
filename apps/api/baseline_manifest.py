@@ -75,8 +75,25 @@ def _evidence_hash(evidence):
     return hashlib.sha256(json.dumps(ordered, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
 
 
-def capture_manifest(db, baseline, payload, included_sources):
+def capture_manifest(db, baseline, payload, included_sources, *, prepared=None, prepared_out=None):
     """Persist immutable row evidence using the shared snapshot-input registry."""
+    if prepared is not None:
+        evidence = prepared["evidence"]
+        manifest = m.WorkspaceBaselineManifest(
+            department_id=baseline.department_id, workspace_id=baseline.workspace_id,
+            baseline_id=baseline.id, schema_version=prepared["schema_version"],
+            dependency_count=prepared["dependency_count"],
+            source_counts=deepcopy(prepared["source_counts"]),
+            manifest_hash=prepared["manifest_hash"], completeness=prepared["completeness"])
+        db.add(manifest)
+        db.flush()
+        if evidence:
+            db.execute(insert(m.WorkspaceBaselineDependency).execution_options(render_nulls=True), [
+                {"department_id": baseline.department_id, "manifest_id": manifest.id, **item}
+                for item in evidence
+            ])
+        return manifest
+
     from apps.api.workspace_baselines import SOURCE_KEYS
 
     specs = SNAPSHOT_INPUT_BASELINE
@@ -124,10 +141,20 @@ def capture_manifest(db, baseline, payload, included_sources):
     sources = Counter(item["source"] for item in evidence)
     counts = {mode: modes.get(mode, 0) for mode in ("captured", "captured_safety", "live", "safety_overlay", "derived")}
     counts["by_source"] = dict(sorted(sources.items()))
+    manifest_hash = _evidence_hash(evidence)
+    if prepared_out is not None:
+        prepared_out["manifest"] = {
+            "schema_version": MANIFEST_FORMAT,
+            "dependency_count": len(evidence),
+            "source_counts": deepcopy(counts),
+            "manifest_hash": manifest_hash,
+            "completeness": "complete",
+            "evidence": deepcopy(evidence),
+        }
     manifest = m.WorkspaceBaselineManifest(
         department_id=baseline.department_id, workspace_id=baseline.workspace_id,
         baseline_id=baseline.id, schema_version=MANIFEST_FORMAT, dependency_count=len(evidence),
-        source_counts=counts, manifest_hash=_evidence_hash(evidence), completeness="complete")
+        source_counts=counts, manifest_hash=manifest_hash, completeness="complete")
     db.add(manifest)
     # The manifest row supplies the foreign-key identity. Flush only that row,
     # then insert dependency evidence as one Core executemany batch instead of

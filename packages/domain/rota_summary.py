@@ -763,13 +763,14 @@ def remember_fix_list(previous, current, *, submitted=False, accepted_issues=(),
     state = (previous or {}).get('fix_list_state') or {}
     since = state.get('since')
     reset_since = submitted or not since or since.get('day') != day
-    if reset_since:
-        ids_after = rota_summary(current, accepted_issues=accepted_issues, compact=True, cache=summary_cache)['fix_list']['causes']
-        since = {'at': at, 'day': day, 'ids': [c['id'] for c in ids_after]}
-    current['fix_list_state'] = {'previous_ids': [c['id'] for c in (before or {'causes': []})['causes']], 'since': since,
-                                 **settled_assignment_limits(previous or {}, current)}
-    # Reset needs a second pass so the stored delta carries the state-aware `since` receipt.
+    previous_ids = [c['id'] for c in (before or {'causes': []})['causes']]
+    settled = settled_assignment_limits(previous or {}, current)
+    current['fix_list_state'] = {'previous_ids': previous_ids, 'since': None if reset_since else since, **settled}
     after = rota_summary(current, accepted_issues=accepted_issues, compact=True, cache=summary_cache)['fix_list']
+    if reset_since:
+        since = {'at': at, 'day': day, 'ids': [c['id'] for c in after['causes']]}
+        current['fix_list_state'] = {'previous_ids': previous_ids, 'since': since, **settled}
+        after = {**after, 'summary': {**after['summary'], 'since': {'at': at, 'cleared': 0, 'new': 0}}}
     current['fix_list_delta'] = fix_list_delta(before, after)
     return current
 

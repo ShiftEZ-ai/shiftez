@@ -471,17 +471,37 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
         trial = None  # carrying forward issued checks reads the changed rota itself
     summary_cache = (db.info.get('_planning_preparation') or db.info.get('_generation_plan') or {}).get('summary_cache')
 
-    def complete(result, previous, accepted, context=None):
+    def complete(result, previous, accepted, context=None, *, reuse_fix_list=False):
         """The evidence every whole-rota check is stored and shown with."""
         from packages.domain.finding_causes import DIAGNOSTIC_VERSION
-        from packages.domain.rota_summary import fix_list_context, remember_fix_list
+        from packages.domain.rota_summary import checked_at, fix_list_context, remember_fix_list
         from packages.domain.score import score_dependencies
+        from packages.domain.time import DEFAULT_TIME_ZONE
         if not amendment_scope:
             result['diagnostic_version'] = DIAGNOSTIC_VERSION
             result['score_dependencies'] = score_dependencies(defaults)
         result['input_manifest'] = _check_manifest(data['input_manifest'])
         result["evaluated_at"] = m.now().isoformat()
         result['fix_list_context'] = context or fix_context or fix_list_context(full_data if amendment_scope else data)
+        if reuse_fix_list:
+            at = result['evaluated_at']
+            tz = ZoneInfo((result.get('fix_list_context') or {}).get('timezone', DEFAULT_TIME_ZONE))
+            day = aware(at).astimezone(tz).date().isoformat()
+            state = result['fix_list_state']
+            since = state['since']
+            result['fix_list_state'] = {**state, 'since': {**since, 'at': at, 'day': day}}
+            delta = result['fix_list_delta']
+            summary = delta['summary']
+            delta_since = summary.get('since')
+            result['fix_list_delta'] = {
+                **delta,
+                'summary': {
+                    **summary,
+                    'checked_at': checked_at(result),
+                    'since': {**delta_since, 'at': at} if isinstance(delta_since, dict) else delta_since,
+                },
+            }
+            return result
         remember_fix_list(previous, result, accepted_issues=accepted, summary_cache=summary_cache)
         return result
 
@@ -519,6 +539,7 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
                     input_manifest=_check_manifest(data['input_manifest']),
                     evaluated_at=evaluated_at, fix_list_context=fix_context)
                 preparation['inputs']['fix_list_context_stamp'] = _fix_list_context_stamp(data)
+                preparation['inputs']['fix_list_prepared_fresh'] = previous_check is None and not accepted_issues
                 remember_fix_list(previous_check, result, accepted_issues=accepted_issues,
                                   summary_cache=preparation['summary_cache'])
         if _overlap_before is None:
@@ -584,8 +605,17 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
                          and (preparation.get('kind') == 'shift.update'
                               or (preparation.get('kind') in ('workspace.create', 'series.expand')
                                   and preparation['inputs'].get('fix_list_context_stamp') == _fix_list_context_stamp(data))))
+    reuse_fix_list = (reuse_fix_context
+                      and preparation['inputs'].get('fix_list_prepared_fresh') is True
+                      and workspace.validation is None
+                      and not (workspace.accepted_issues or [])
+                      and isinstance(result.get('fix_list_state'), dict)
+                      and isinstance(result['fix_list_state'].get('since'), dict)
+                      and isinstance(result.get('fix_list_delta'), dict)
+                      and isinstance(result['fix_list_delta'].get('summary'), dict))
     complete(result, workspace.validation, workspace.accepted_issues or [],
-             result['fix_list_context'] if reuse_fix_context else None)
+             result['fix_list_context'] if reuse_fix_context else None,
+             reuse_fix_list=reuse_fix_list)
     if reviewed_candidate and (workspace.validation or {}).get('review_item_decisions'):
         result['review_item_decisions'] = workspace.validation['review_item_decisions']
     if store:
@@ -2523,6 +2553,7 @@ def create_workspace(db, actor, command, settings, *, trial=False):
     if value.context_draft_id:
         require_context_draft(db, actor, value.context_draft_id, value.starts_on)
     organisation = db.get(m.Organisation, actor.organisation_id)
+    preparation = db.info.get('_planning_preparation')
     fork_source, fork_base_content = None, None
     if value.source_workspace_id:
         # The statement that reads the source rota also answers whether any archived rota has to be read at all.
@@ -2531,7 +2562,19 @@ def create_workspace(db, actor, command, settings, *, trial=False):
         schedule.know_archived(db, actor.department_id, found is None or found[1])
         fork_source = scoped(db, m.Workspace, value.source_workspace_id, actor)
         expected(fork_source, value.source_revision)
-        fork_base_content = workspace_content(db, fork_source)
+        fork_key = (
+            actor.organisation_id, actor.department_id, fork_source.id,
+            fork_source.revision, fork_source.content_revision,
+            fork_source.status, fork_source.archived_at,
+        )
+        cached_fork = (preparation['inputs'].get('fork_base_content')
+                       if preparation is not None and preparation['replay'] and db.autoflush else None)
+        if cached_fork is not None and cached_fork[0] == fork_key:
+            fork_base_content = cached_fork[1]
+        else:
+            fork_base_content = workspace_content(db, fork_source)
+            if preparation is not None and not preparation['replay'] and db.autoflush:
+                preparation['inputs']['fork_base_content'] = (fork_key, fork_base_content)
     base = None
     if value.base_publication_id:
         base = scoped(db, m.Publication, value.base_publication_id, actor)
@@ -2633,9 +2676,48 @@ def create_workspace(db, actor, command, settings, *, trial=False):
     if value.source_workspace_id and value.copy_people:
         # Copied people bring their named supervisors onto the new rota's days: carried links need authority there.
         require_pairing_authority(db, actor, workspace, own_rows(), lambda row: None)
-    from apps.api.workspace_baselines import capture_draft_baseline
+    from apps.api.workspace_baselines import BASELINE_WRITE_SCHEMA_VERSION, capture_draft_baseline
+    baseline_reason = "Captured draft baseline on creation"
+    prepared_baseline = None
+    prepared_baseline_out = None
+    if preparation is not None:
+        department_revisions = tuple(
+            tuple(row) for row in db.execute(
+                select(m.Department.id, m.Department.revision, m.Department.catalogue_revision)
+                .where(m.Department.organisation_id == organisation.id)
+                .order_by(m.Department.id)
+            )
+        )
+        baseline_stamp = (
+            organisation.id,
+            organisation.revision,
+            organisation.input_revision,
+            organisation.availability_revision,
+            department_revisions,
+            workspace.id,
+            workspace.department_id,
+            workspace.revision,
+            workspace.starts_on,
+            workspace.ends_on,
+            actor.identity_id,
+            json_value(baseline_scope),
+            BASELINE_WRITE_SCHEMA_VERSION,
+            baseline_reason,
+            json_value(workspace.rule_adjustments),
+            json_value(workspace.target_overrides),
+            json_value(workspace.input_entries),
+        )
+        if preparation['replay']:
+            cached_baseline = preparation['inputs'].get('prepared_baseline')
+            if cached_baseline is not None and cached_baseline.get('stamp') == baseline_stamp:
+                prepared_baseline = cached_baseline
+        else:
+            prepared_baseline_out = {'stamp': baseline_stamp}
     baseline = capture_draft_baseline(db, workspace, actor.identity_id, baseline_scope,
-                                      reason="Captured draft baseline on creation")
+                                      reason=baseline_reason,
+                                      prepared=prepared_baseline, prepared_out=prepared_baseline_out)
+    if prepared_baseline_out is not None and 'manifest' in prepared_baseline_out:
+        preparation['inputs']['prepared_baseline'] = prepared_baseline_out
     if workspace.input_entries:
         # A fork keeps its source's entries only for the groups its own baseline captures.
         from .workspace_inputs import captured_entries

@@ -3,6 +3,13 @@
 
 @font-face{font-family:Geist;src:url(fonts/Geist-Variable.woff2) format("woff2");font-weight:100 900;font-style:normal;font-display:swap}
 @font-face{font-family:"Geist Mono";src:url(fonts/GeistMono-Variable.woff2) format("woff2");font-weight:100 900;font-style:normal;font-display:swap}
+/* Until the two fonts above arrive, a font the device has stands in with their widths and line height, so nothing moves
+   when they do (tests/test_browser_font_swap.py). */
+@font-face{font-family:"Geist Fallback";src:local("Arial"),local("ArialMT"),local("Liberation Sans"),local("Roboto");font-weight:100 450;size-adjust:103.3%;ascent-override:97.2%;descent-override:28.5%;line-gap-override:0%}
+@font-face{font-family:"Geist Fallback";src:local("Arial"),local("ArialMT"),local("Liberation Sans"),local("Roboto");font-weight:451 550;size-adjust:105.8%;ascent-override:95%;descent-override:27.9%;line-gap-override:0%}
+@font-face{font-family:"Geist Fallback";src:local("Arial Bold"),local("Arial-BoldMT"),local("Liberation Sans Bold"),local("Roboto Bold");font-weight:551 650;size-adjust:100.1%;ascent-override:100.4%;descent-override:29.5%;line-gap-override:0%}
+@font-face{font-family:"Geist Fallback";src:local("Arial Bold"),local("Arial-BoldMT"),local("Liberation Sans Bold"),local("Roboto Bold");font-weight:651 900;size-adjust:102.8%;ascent-override:97.8%;descent-override:28.7%;line-gap-override:0%}
+@font-face{font-family:"Geist Mono Fallback";src:local("Menlo Regular"),local("Menlo-Regular"),local("Liberation Mono"),local("DejaVu Sans Mono"),local("Courier New"),local("CourierNewPSMT"),local("Droid Sans Mono");font-weight:100 900;size-adjust:100%;ascent-override:100.5%;descent-override:29.5%;line-gap-override:0%}
 
 @layer reset, base, components, screens, states, utilities;
 
@@ -27,7 +34,7 @@
   /* The brand emblem and app icon sit on white in both themes (D33/D36). */
   --emblem-bg:#FFFFFF;
   --font:Geist,"Geist Fallback",Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
-  --mono:"Geist Mono",ui-monospace,"SF Mono","Cascadia Mono",Consolas,monospace;
+  --mono:"Geist Mono","Geist Mono Fallback",ui-monospace,"SF Mono","Cascadia Mono",Consolas,monospace;
   --bg:#F8FAFC;--surface:#FFFFFF;--subtle:#F9FAFB;--sub:#F1F5F9;--hover:#F1F5F9;--overlay:rgba(15,23,42,.42);--bg-dimmed:#969BA4;
   --line:#E4E7EC;--line-2:#D0D5DD;--line-soft:#EEF1F4;
   /* Boundary of a control you type in, pick from or switch (3:1 on every surface, WCAG 1.4.11); --line/--line-2 are dividers. */
@@ -5524,6 +5531,8 @@ tr:is(.is-explained,.is-pointed)>td{background:var(--accent-soft)}
 .pill-over{display:none}
 .pill-more,.lg-more-mark{flex:none;height:24px;padding:0 calc(var(--space-2) - var(--space-px));border:1px dashed var(--control-line);border-radius:var(--r-full);background:transparent;color:var(--ink-2);font:inherit;font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);font-weight:600;cursor:pointer}
 .pill-more:hover,.pill-more.is-open{background:var(--hover)}
+.clinic-share{display:inline-flex;align-items:center;gap:var(--space-2);border-style:solid;border-color:var(--line);font-variant-numeric:tabular-nums}
+.clinic-bar{flex:none;width:56px;height:6px;border-radius:var(--r-full);background:var(--line);overflow:hidden}.clinic-bar>span{display:block;height:100%;background:var(--accent)}
 .pill-pop ol{margin:0;padding:var(--space-1) var(--space-1) var(--space-1) var(--space-7);display:flex;flex-direction:column;gap:var(--space-1-5);max-height:320px;overflow:auto}
 .pill-pop li::marker{color:var(--muted);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);font-variant-numeric:tabular-nums}
 .dt-wrap .pill-list,.dt-card-props .pill-list{flex-wrap:wrap}
@@ -5784,13 +5793,14 @@ tr.rc-changed>td,.rt-ln.rc-changed{background:var(--info-soft)}
 .warn-text{color:var(--warn-text)}
 /* A rule's page: its line editor in the docked item panel (side_panel.ts dockPanel). */
 .rc-lp-section{padding:var(--space-3) 0;border-bottom:1px solid var(--line-soft)}
-.rc-lp-section:last-child{border-bottom:0}
+.rc-lp-section:is(:last-child,:has(+.rc-lp-foot),:has(+[hidden]+.rc-lp-foot)){border-bottom:0}  /* the line above the buttons is theirs */
 .rc-lp-title{margin:0 0 var(--space-2);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);font-weight:700;letter-spacing:.3px;text-transform:uppercase;color:var(--muted)}
 .rc-lp-title .muted{text-transform:none;letter-spacing:0;font-weight:550}
 .rc-lp-headline{display:flex;align-items:center;gap:var(--space-2);min-height:var(--space-8)}
 .rc-lp-headline>.rc-lp-title{flex:1;margin:0}
 .rc-lp-list{list-style:none;margin:0;padding:0;display:grid}
 .rc-lp-list>li{display:flex;align-items:center;gap:var(--space-2-5);min-height:30px;border-bottom:1px solid var(--line-soft)}
+.rc-lp-list>li:last-child{border-bottom:0}
 /* Numbers (K1f): one row Minimum | Maximum | Target, each field with its strength in words beneath; wraps only on phones. */
 .rc-lp-numbers{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(120px,100%),1fr));gap:var(--space-2-5);align-items:start}
 .rc-lp-num.field{margin:0;gap:var(--space-1);min-width:0}

@@ -75,7 +75,7 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 99: on the night the clocks go forward, staffing, rooms and equipment keep their times on the wall (#4663).
 # 100: a remembered eligibility answer is shared only by duties that need the same programmes of the same ranks (#4718).
 # 101: a role on a duty is read by rank and skill on its day, unless a planner chose it (#5418).
-ENGINE_VERSION = "manual-core-101"
+ENGINE_VERSION = "manual-core-102"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -482,6 +482,11 @@ def prepare_draft_type_safety(data, shifts):
         effective = current if operational else issued
         for source in ([issued] if operational else []) + sources:
             effective = effective_issued_definition(effective, source, draft=True)
+        if supervision := effective.get("supervision"):
+            # A programme limit on trainees has no stricter half to keep: today's answer holds, set or taken away.
+            supervision.pop("programme_required", None)
+            if ((live or captured).get("supervision") or {}).get("programme_required"):
+                supervision["programme_required"] = True
         prepared[draft_type_safety_key(shift)] = [effective, len(scopes) > 1]  # a list, as it is read back
     return prepared
 
@@ -891,7 +896,7 @@ _CONFIGURATION_REMEDIATION_CODES = frozenset({
     'QUOTA_STRUCTURAL_SHORTFALL', 'QUOTA_PRORATION_UNRESOLVED', 'QUOTA_SCOPE_LIMIT',
     'QUOTA_TIME_AMBIGUOUS', 'TARGET_OVERRIDE_STALE', 'CONFLICTING_REQUIREMENTS',
     'SCORE_PRECISION_UNSUPPORTED', 'UNSUPPORTED_RULE', 'RECURRING_SESSIONS_ENDED',
-    'PERSON_MINIMUM_SHORTFALL', 'SUPERVISED_MINIMUM_SHORTFALL',
+    'PERSON_MINIMUM_SHORTFALL', 'SUPERVISED_MINIMUM_SHORTFALL', 'MINIMUM_ABOVE_MAXIMUM',
 })
 _SCHEDULE_ONLY_CODES = frozenset({
     'COVERAGE_GAP', 'COVERAGE_TARGET', 'OPEN_EXTRA_COVER', 'SCOPED_COVERAGE_GAP',
@@ -1077,6 +1082,31 @@ def _qualification_key(data, person_id, shift, definition, a, b):
             *_programme_key(definition, shift), a, b)
 
 
+def _completeness_peers(data, shifts):
+    """Group duties whose qualification answer is the same for every person: (first duty, definition, a, b, duties).
+
+    Qualification compares a duty's times only with whole-day record dates, so two duties lying between the same
+    dates get the same answer for the same duty type, clinics and required records.
+    """
+    zone = data['organisation']['timezone']
+    people = data.get('people') or {}
+    dated = [row for name in ('categories', '_duty_categories', 'programmes', '_duty_programmes') for row in (data.get(name) or {}).values()]
+    dated += [row for name in ('memberships', 'eligibilities', 'programme_memberships')
+              for pid in people for row in person_rows(data, name, pid)]
+    days = {row[field] for row in dated for field in ('starts_on', 'ends_on') if row.get(field)}
+    days |= {str(person['inactive_from'])[:10] for person in people.values() if person.get('inactive_from')}
+    points = sorted({_midnight(day, zone) for day in days})
+    peers = {}
+    for shift in shifts:
+        a, b = aware(shift['start']), aware(shift['end'])
+        definition = _effective_type_definition_view(data, shift)
+        key = (shift['assignment_type_id'], tuple(shift['service_ids']),
+               tuple(definition.get('allowed_category_ids') or ()), *_programme_key(definition, shift),
+               bisect_right(points, a), bisect_left(points, b))
+        peers.setdefault(key, (shift, definition, a, b, []))[-1].append(shift)
+    return list(peers.values())
+
+
 def record_completeness_issues(data, shifts, *, population_filter=None):
     """Scan the full active department candidate pool for incomplete records.
 
@@ -1099,6 +1129,7 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
     groups = {}
     unknown = set()
     people = data.get('people') or {}
+    peers = _completeness_peers(data, active_shifts)
     check = data.get('_check_budget', lambda: None)
     for pid, person in sorted(people.items()):
         check()
@@ -1120,11 +1151,10 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
                     if not any(row['department_id'] == dept for row in person_rows(data, 'memberships', pid)):
                         unknown.add(('MEMBERSHIP_MISSING', None, None))
             continue
-        for shift in active_shifts:
-            if population_filter is not None and pid not in assigned_people and not population_filter(shift, pid):
+        for shift, definition, a, b, same in peers:
+            if population_filter is not None and pid not in assigned_people and not any(
+                    population_filter(peer, pid) for peer in same):
                 continue
-            a, b = aware(shift['start']), aware(shift['end'])
-            definition = _effective_type_definition_view(data, shift)
             failures = qualification_failures(data, pid, shift, definition, a, b)
             if not failures:
                 continue

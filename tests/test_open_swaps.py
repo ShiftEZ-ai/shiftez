@@ -314,9 +314,11 @@ def test_open_notifications_freeze_audience_and_deliver_offered_and_taken_once(p
     notices = open_notices("staff_three")
     assert sorted(n["title"] for n in notices) == expected
     assert all(n["link"] == {} and "Shared participant" not in n["message"] for n in notices)
-    assert [n["title"] for n in open_notices("staff")] == [expected[1]]
+    # Whoever made the offer has the next step: their copy asks for it (tests/test_open_offer_answer_notice.py).
+    asked = [n for n in h.get("staff", "/api/notifications")["notifications"] if n["title"] == "Your open offer has an answer"]
+    assert len(asked) == 1 and open_notices("staff") == []
     assert [n["title"] for n in open_notices("staff_two")] == [expected[0]]
-    assert open_notices("staff")[0]["link"] == {"swap_id": row["id"]}
+    assert asked[0]["link"] == {"swap_id": row["id"]}
     # Dispatch excludes the command actor; a retained claimant notice must still open its consent thread.
     with transaction(h.app.state.engine, write=True) as db:
         event = db.scalar(select(m.Outbox).where(m.Outbox.event_key == f"swap:{row['id']}:2:" +

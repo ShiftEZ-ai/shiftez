@@ -411,6 +411,7 @@ def isolated_publication(session, workspace, inputs):
     from packages.domain.duty_runs import MAX_CONTEXT_PADDING_DAYS
     from packages.domain.overlap import MAX_DUTY_DURATION, overlap_dates
     from packages.domain.quotas import stored_quota_reach_days
+    from packages.domain.supervision_continuity import HISTORY_DAYS, KIND as CONTINUITY
 
     if workspace.base_publication_id or workspace.replaces_publication_id or inputs['wishes']:
         return False
@@ -438,13 +439,27 @@ def isolated_publication(session, workspace, inputs):
     widths = [stored_quota_reach_days(definition) for definition in direct]
     if None in widths:
         return False  # A stored quota without a provable finite period can read any publication.
+
+    def sets_continuity(rule):
+        return or_(rule['kind'].as_string() == CONTINUITY,
+                   and_(rule['kind'].as_string() == 'catalogue', rule['id'].as_string() == CONTINUITY))
+
+    # A rota counts supervision from before its standard window, in any department whose rule its snapshot holds.
+    continuity = session.scalar(select(or_(
+        exists().where(P.department_id.in_(department_ids), sets_continuity(P.definition['rule'])),
+        exists().where(H.department_id.in_(department_ids), H.kind == 'policy',
+                       sets_continuity(H.snapshot['definition']['rule'])),
+        exists().where(F.department_id.in_(department_ids), F.data['catalogue_id'].as_string() == CONTINUITY),
+        exists().where(H.department_id.in_(department_ids), H.kind == 'scheduling_fact',
+                       H.snapshot['data']['catalogue_id'].as_string() == CONTINUITY))))
     quota_readers = set()
     try:
         quota_reach = timedelta(days=max([BLOCK_QUOTA_MAX_DAYS, *widths]))
+        continuity_reach = timedelta(days=HISTORY_DAYS if continuity else 0)
         # A reader's frozen rules can extend its window beyond the standard padding.
         padding = max(SNAPSHOT_WINDOW_PADDING, timedelta(days=MAX_CONTEXT_PADDING_DAYS))
         # Round the elapsed-time envelope out to dates and allow up to two days for the change in UTC offset.
-        reach = timedelta(days=(padding + quota_reach + MAX_DUTY_DURATION).days + 3)
+        reach = timedelta(days=(padding + max(quota_reach, continuity_reach) + MAX_DUTY_DURATION).days + 3)
         # The access-filtered workspace view omits private and archived readers.
         readers = session.execute(select(W.department_id, W.starts_on, W.ends_on).where(
             W.department_id.in_(department_ids), W.id != workspace.id,
@@ -453,7 +468,7 @@ def isolated_publication(session, workspace, inputs):
             return True
         for reader in readers:
             lo, hi = snapshot_window(reader, organisation.timezone, padding_days=MAX_CONTEXT_PADDING_DAYS)
-            if reaches_publication(lo, hi):
+            if reaches_publication(lo - continuity_reach, hi):
                 return False
             if reaches_publication(lo - quota_reach, hi + quota_reach):
                 quota_readers.add(reader.department_id)

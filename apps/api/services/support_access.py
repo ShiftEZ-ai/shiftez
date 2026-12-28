@@ -10,13 +10,14 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import aliased
 
 from apps.api import live, models as m
-from apps.api.auth import operator_home, replace_session, require_permission, revoke_session
+from apps.api.auth import SUPPORT_ENDED_MESSAGE, operator_home, replace_session, require_permission, revoke_session
 from apps.api.db import bind_organisation
 from apps.api.errors import require
 from apps.api.serialization import json_value
 from packages.contracts import schemas as s
 from packages.domain.time import aware
 from .audit_log import record_event
+from . import independence
 from .platform_organisations import PERMISSION, _acting_in, _found, _write
 
 G = m.SupportGrant
@@ -34,13 +35,16 @@ def state(grant, moment):
 
 def _views(db, actor, *where):
     asker, decider = aliased(m.Identity), aliased(m.Identity)
+    own_identity_ids = {actor.identity_id}
+    if actor.person_id:
+        own_identity_ids.update(db.scalars(select(m.Identity.id).where(m.Identity.person_id == actor.person_id)))
     moment = m.now()
     rows = db.execute(select(G, m.Department.name, asker.display_name, decider.display_name)
         .join(m.Department, m.Department.id == G.department_id).join(asker, asker.id == G.requested_by)
         .outerjoin(decider, decider.id == G.decided_by).where(*where)
         .order_by(G.created_at.desc(), G.id).limit(s.SUPPORT_LIMITS['rows'])).all()
     return [json_value({'id': grant.id, 'department': department, 'requested_by': requested_by,
-                        'mine': grant.requested_by == actor.identity_id, 'reason': grant.reason, 'hours': grant.hours,
+                        'mine': grant.requested_by in own_identity_ids, 'reason': grant.reason, 'hours': grant.hours,
                         'state': state(grant, moment), 'decided_by': decided_by,
                         **{key: aware(value) if (value := getattr(grant, key)) else None
                            for key in ('created_at', 'decided_at', 'expires_at', 'ended_at')}})
@@ -76,7 +80,9 @@ def organisation_view(db, actor):
 def waiting_count(actor):
     """How many requests this administrator can answer now, to select beside another count."""
     since = m.now() - timedelta(days=s.SUPPORT_LIMITS['pending_days'])
-    return select(func.count()).select_from(G).where(_reachable(actor), G.requested_by != actor.identity_id,
+    own_request = (G.requested_by.not_in(select(m.Identity.id).where(m.Identity.person_id == actor.person_id))
+                   if actor.person_id else G.requested_by != actor.identity_id)
+    return select(func.count()).select_from(G).where(_reachable(actor), own_request,
         G.decided_at.is_(None), G.ended_at.is_(None), G.created_at > since).scalar_subquery()
 
 
@@ -154,6 +160,11 @@ def leave(db, actor, settings, correlation_id):
     """Back to the operator's own department. The approval stays until it expires or someone ends it."""
     require(actor.support_grant_id is not None, 'NOT_IN_SUPPORT', 'You are not using support access', 409)
     home = operator_home(db, actor.identity_id, m.now())
+    if home is None:
+        session = db.scalar(select(m.Session).where(m.Session.id == actor.session_id).with_for_update())
+        if session is not None:
+            revoke_session(session, cleanup=False)
+        require(False, 'SUPPORT_ENDED', SUPPORT_ENDED_MESSAGE, 401)
     grant = db.get(G, actor.support_grant_id)
     values = replace_session(db, actor, home, settings)
     _record(db, actor, grant, 'leave', grant.reason, correlation_id)
@@ -167,7 +178,8 @@ def decide(db, actor, grant_id, decision, reason, correlation_id):
     if decision == 'end':
         _finish(db, actor, grant, reason, correlation_id)
     else:
-        require(grant.requested_by != actor.identity_id, 'OWN_REQUEST', 'Someone else must decide on your own request', 403)
+        require(independence.person_key(db, grant.requested_by) != independence.person_key(db, actor.identity_id),
+                'OWN_REQUEST', 'Someone else must decide on your own request', 403)
         _require_state(grant, 'pending')
         moment = m.now()
         grant.decided_by, grant.decided_at, grant.revision = actor.identity_id, moment, grant.revision + 1

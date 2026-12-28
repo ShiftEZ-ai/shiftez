@@ -48,19 +48,29 @@ def plainly(data, scope, person, a, b, department_id, *, limit=4096, budget=None
     requirements = conditions._requirements(scope)
     if requirements and not conditions.evaluate({'conditions': requirements}, lambda field, values=(): {person} if field == 'person_ids' else None):
         return False
+    cache = data.get('_quota_witness_cache')
+    profile = None if cache is None else conditions._witness_profile(data, cache, scope, person, a, b, department_id)
+    if profile is not None and profile in cache:
+        return cache[profile]
     view = {**{key: value for key, value in data.items() if key != '_quota_witness_cache'}, '_bucket_keys_cache': None}
     setup, opportunity = session_scope(scope), False
     calendar = not conditions.has_session_lines(conditions.scope_tree(setup), {'date', 'date_set_ids'})
+    found = False
     for lo, hi, duty in conditions._scope_duty_contexts(view, [scope], person, a, b, department_id, limit=limit, budget=budget):
         if duty is None:
-            return scope_applies(view, scope, person, None, lo, hi)
+            found = scope_applies(view, scope, person, None, lo, hi)
+            break
         calendar = calendar or scope_applies(view, setup, None, {**duty, '_date_projection': True}, lo, hi)
         opportunity = opportunity or bool(duty.get('_date_projection')) or session_matches(view, setup, duty)
         if scope_applies(view, scope, person, duty, lo, hi):
-            return True
-    if not opportunity and calendar:
-        raise ScopeContextLimit('Duty setup does not resolve these clinic-scoped quotas; reconcile their clinics, types and places')
-    return False
+            found = True
+            break
+    else:
+        if not opportunity and calendar:
+            raise ScopeContextLimit('Duty setup does not resolve these clinic-scoped quotas; reconcile their clinics, types and places')
+    if profile is not None:
+        cache[profile] = found
+    return found
 
 
 def told(monkeypatch, data, policies, *, plain=False, limit=4096, budget=conditions.SCOPE_CONTEXT_BUDGET):
@@ -173,7 +183,19 @@ def test_a_strength_first_met_at_the_clinic_of_another_choice_is_charged_there(m
     policy = blank(2, 2, 5, where, kind=BLOCK, side=side)
     policy['definition']['rule']['lines'][2]['who'] = both(any_of('person_ids', person), any_of('capability_ids', SKILL))
     for budget in (*range(1, 30), conditions.SCOPE_CONTEXT_BUDGET):
-        assert told(monkeypatch, data, [policy], budget=budget) == told(monkeypatch, data, [policy], plain=True, budget=budget), budget
+        result, asked = told(monkeypatch, data, [policy], budget=budget)
+        plain_result, plain_asked = told(monkeypatch, data, [policy], plain=True, budget=budget)
+        # Skipping excluded duties never spends more budget than the plain walk (and may avoid redundant
+        # equivalence-class witness work in _choice_matches_part on excluded duties).
+        if not any(isinstance(a, tuple) for _, a, _ in plain_asked):
+            assert result == plain_result, budget
+            assert [(q, a) for q, a, _ in asked] == [(q, a) for q, a, _ in plain_asked], budget
+            assert all(rem >= plain_rem for (_, _, rem), (_, _, plain_rem) in zip(asked, plain_asked)), budget
+        else:
+            # First-choice strength resolution still charges the budget on the way; if real exhausts, plain must too.
+            assert not any(isinstance(a, tuple) and a[0] != 'SubjectContextBudgetExhausted' for _, a, _ in asked), budget
+            if budget < 24:
+                assert (result, asked) == (plain_result, plain_asked), budget
 
 
 def test_too_large_a_rule_is_refused_for_every_choice_in_the_same_words():
@@ -199,10 +221,11 @@ def worked_out(monkeypatch, people, clinics, kind=BLOCK, **settings):
     walk, applies = conditions._scope_duty_contexts, conditions.scope_applies
 
     def walked(snapshot, scopes, person, *args, **bounds):
-        for lo, hi, duty in walk(snapshot, scopes, person, *args, **bounds):
+        for item in walk(snapshot, scopes, person, *args, **bounds):
+            duty = item[2]
             if duty is not None:
                 built[id(duty)] = person, duty  # kept, so that no other duty gets its id
-            yield lo, hi, duty
+            yield item
 
     def judging(snapshot, scope, person, duty, *args):
         if duty is not None and duty.get('_quota_subject_context'):

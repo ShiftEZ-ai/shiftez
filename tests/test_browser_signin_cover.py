@@ -182,7 +182,7 @@ def test_the_page_is_covered_before_the_form_is_there(browser, live_server, h, f
 
 
 def test_the_page_stays_readable_without_a_connection(browser, live_server, h):
-    """By intent: only a refused read asks whether the session still holds."""
+    """By intent: only the server's own answer ends the session, never a question that got none."""
     context, page, words = typed_form(browser, live_server)
     try:
         failed = []
@@ -192,6 +192,29 @@ def test_the_page_stays_readable_without_a_connection(browser, live_server, h):
         reads_settled(page)
         expect(page.locator(SHADE)).to_have_count(0)
         expect(words).to_have_value(TYPED)
+    finally:
+        context.close()
+
+
+def test_returning_online_checks_the_session_while_a_page_is_reloading(browser, live_server, h):
+    """The sign-in does not wait for the page's own reads."""
+    context, page = sign_in(browser, live_server, 'coordinator', route='people')
+    try:
+        reads_settled(page)
+        held, asked = [], []
+        page.route('**/api/events**', lambda route: route.abort())  # the live stream would tell of the end by itself
+        page.route('**/api/catalogues**', lambda route: held.append(route))
+        page.evaluate("() => { window.dispatchEvent(new Event('offline')); window.dispatchEvent(new Event('online')); }")
+        wait_until(page, lambda: held, 'the page was not read again')
+        reads_settled(page, held=held)
+        expect(page.locator(SHADE)).to_have_count(0)  # the session holds
+        page.on('request', lambda r: asked.append(r.method) if r.url.endswith('/auth/session') else None)
+        shade = end(h, page)
+        expect(shade).to_be_visible()
+        expect(shade).to_contain_text('your session was ended')
+        assert asked == ['HEAD']
+        for route in held:
+            route.abort()
     finally:
         context.close()
 

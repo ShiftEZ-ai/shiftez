@@ -1399,7 +1399,8 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   'request.decide_many':(_,x)=>({said:'Decisions saved',undo:x?.batch_id?[{kind:'request.undo',payload:{batch_id:x.batch_id,reason:'Undo'}}]:[]}),
   'availability_pattern.decide':(_,x)=>({said:'Decision saved',undo:back('availability_pattern.undo',{reason:'Undo'},x?.pattern)}),
   // Once a confirmed swap is prepared into a rota change (automatically), it is withdrawn or declined instead.
-  ...Object.fromEntries(['swap.reject','swap.withdraw','swap.accept','swap.counteroffer','swap.confirm'].map(k=>[k,(_:unknown,x:any)=>({said:'Swap updated',undo:x?.swap?.workspace_id?[]:back('swap.undo',{reason:'Undo'},x?.swap)})])),
+  ...Object.fromEntries(['swap.reject','swap.withdraw','swap.accept','swap.counteroffer','swap.confirm'].map(k=>[k,(_:unknown,x:any)=>({said:'Swap updated',
+    ...(x?.ended_offers?{done:'Undone. Other offers for this duty stay ended; you can offer it again now.'}:{}),undo:x?.swap?.workspace_id?[]:back('swap.undo',{reason:'Undo'},x?.swap)})])),
 };
 const staffingProposalUndo=(reply:unknown):Undo=>({said:'Staffing change sent for approval',done:'Staffing proposal withdrawn.',undo:served(reply)});
 export function staffingApprovalWaiting(reply:any):boolean{
@@ -1988,6 +1989,17 @@ export const sessionInDoubt=()=>doubt?.generation===sessionGeneration;
 export async function sessionHolds(id=sessionBinding?.id):Promise<boolean|null>{
   if(!id)return false;
   try{return await sessionDeadline('/auth/session',signal=>sessionLock(()=>proves(id,csrf(),signal),signal));}catch{return null;}
+}
+let returnCheck=false;
+/** The connection is back: asks once, beside whatever the page still reads, whether its session holds. Only the answer that
+ *  it ended does anything; without one the page stays as it is, and so does a doubt with its clock. */
+export async function checkSessionOnReturn(){
+  if(returnCheck||!sessionBinding||signingOut)return;
+  const generation=sessionGeneration;returnCheck=true;
+  const holds=await sessionHolds();returnCheck=false;
+  if(holds!==false||generation!==sessionGeneration||signingOut)return;
+  if(sessionInDoubt())doubt?.end();
+  window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:'SESSION_EXPIRED'}}));
 }
 /** A different cookie may be a different login. Only the server can confirm it still authorizes this session. null: it
  *  could not be asked. */

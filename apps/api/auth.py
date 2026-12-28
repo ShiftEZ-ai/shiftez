@@ -378,11 +378,24 @@ def replace_session(db, actor, department_id, settings, *, support_grant_id=None
 def ended_session(db, token, csrf, expected_session_id=None):
     """A session something else already ended, for its own browser to sign out of. It gives no access to anything."""
     result = db.execute(_session_lookup(db, digest(token))).first() if token else None
-    if result is None or not result.Session.revoked or expected_session_id not in (None, result.Session.id):
+    if result is None or expected_session_id not in (None, result.Session.id):
+        return None
+    if result.Session.revoked:
+        require(bool(csrf) and secrets.compare_digest(result.Session.csrf_hash, digest(csrf)),
+                "CSRF_FAILED", "Refresh your session before saving", 403)
+        return result.Session
+    if result.Session.support_grant_id is None:
         return None
     require(bool(csrf) and secrets.compare_digest(result.Session.csrf_hash, digest(csrf)),
             "CSRF_FAILED", "Refresh your session before saving", 403)
-    return result.Session
+    try:
+        _support_roles(db, result.Session, result.Department, now())
+    except Problem as refused:
+        if refused.code != "SUPPORT_ENDED":
+            raise
+        revoke_session(result.Session, cleanup=False)
+        return result.Session
+    return None
 
 
 def _lock_idle_check(connection, department_id, session_id):

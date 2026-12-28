@@ -306,6 +306,8 @@ def download(db, actor, value: s.ScheduleExportInput, correlation_id, *, live=No
                                 else (_published_validation(publication, shifts, raw_validation), ""))
         version = {"sequence": source.sequence, "current": source.current, "in_force_until": source.in_force_until.isoformat()}
 
+    from .people import duty_ranks
+    shifts = duty_ranks(db, actor.department_id, shifts, zone, roles=actor.permits(*s.PERMISSIONS['schedule.read_team']))
     labels = _labels(db, actor, shifts, person_id)
     rows = list(islice(files.presence_rows(
         shifts, *labels, zone, person_id, validation=validation,

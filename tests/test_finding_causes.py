@@ -32,12 +32,12 @@ def cause_data(cause_snapshot):
     return copy.deepcopy(cause_snapshot)
 
 
-def policy(data, rule, scope=None, name='quota'):
+def policy(data, rule, scope=None, name='quota', severity='mandatory'):
     row = {'id': uid(name), 'name': 'Constructed ' + name, 'department_id': data['workspace']['department_id'],
            'revision': 1, 'status': 'active', 'active': True, 'kind': rule['kind'],
            'starts_on': '2020-01-01', 'ends_on': None,
            'definition': PolicyDefinition.model_validate({'rule': rule, 'scope': scope or {},
-                                                        'severity': 'mandatory'}).model_dump(mode='json')}
+                                                        'severity': severity}).model_dump(mode='json')}
     data['policies'].append(row)
     return row
 
@@ -253,24 +253,31 @@ def test_people_share_what_a_duty_earns_and_keep_their_own_answers(cause_data, m
     if supervised:
         type_definition(data, supervision={'capability_id': capability, 'trainee_category_ids': [rank], 'trainees_per_supervisor': 2})
     named = quota(data, pid, metric=metric, overtime=overtime)
-    ranked = policy(data, named['definition']['rule'], {'category_ids': [rank]}, 'ranked')
-    late = policy(data, {**named['definition']['rule'], 'participation': ['supervisor']}, {}, 'late')
-    late['starts_on'] = '2026-10-05'
+    rule = named['definition']['rule']
+    rows = [named, policy(data, rule, {'category_ids': [rank]}, 'ranked'),
+            *(policy(data, {**rule, 'participation': [role]}, {}, role) for role in ('staff', 'trainee', 'supervisor'))]
+    # Only one rank may have overtime, so its answers differ between people too.
+    policy(data, {'kind': 'allocation_overtime'}, {'category_ids': [rank]}, 'overtime', severity='advisory')
     shift, window = data['shifts'][0], (aware('2026-10-04T00:00:00+02:00'), aware('2026-10-11T00:00:00+02:00'))
     capacity, earned = DutyCapacity(data), []
     credit = quotas._quota_credit
     monkeypatch.setattr(quotas, '_quota_credit', lambda *args: earned.append(1) or credit(*args))
-    shared = {(row['id'], person): capacity.opportunity(row, person, shift, *window)
-              for row in (named, ranked, late) for person in data['people']}
+    shared = {(row['id'], person): capacity.opportunity(row, person, shift, *window) for row in rows for person in data['people']}
     calculations = len(earned)
     fresh = {(row['id'], person): quotas.quota_opportunity(capacity.data, row, person, shift, *window, subject=person,
                                                            can_lead=capacity.can_lead)
-             for row in (named, ranked, late) for person in data['people']}
+             for row in rows for person in data['people']}
     assert shared == fresh
     # One calculation for each rule and part in the duty, however many people there are.
     roles = {validation.participation_for(data, person, shift, aware(shift['start']), aware(shift['end']))
              for person in data['people']}
-    assert (len(roles) > 1) is supervised and calculations <= 3 * len(roles) < len(shared)
+    assert (len(roles) > 1) is supervised and calculations <= len(rows) * len(roles) < len(shared)
+    if metric != 'lead_turns':  # The answers do differ, so a mixed-up part or permission would show.
+        if overtime == 'only':
+            counted = {person for row in rows for person in data['people'] if fresh[row['id'], person]}
+            assert counted and counted < set(data['people'])
+        else:
+            assert all(any(fresh[uid(role), person] for person in data['people']) for role in roles)
 
 
 def test_overlapping_hour_opportunities_are_not_counted_twice(cause_data):

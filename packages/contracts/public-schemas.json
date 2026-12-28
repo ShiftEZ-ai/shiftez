@@ -10366,7 +10366,8 @@
               "open_eligibility",
               "open_leave",
               "open_rotation",
-              "refresh_sessions"
+              "refresh_sessions",
+              "review_changes"
             ],
             "title": "Kind",
             "type": "string"
@@ -10577,6 +10578,16 @@
           },
           "acknowledgeable": {
             "title": "Acknowledgeable",
+            "type": "boolean"
+          },
+          "already_published": {
+            "default": false,
+            "title": "Already Published",
+            "type": "boolean"
+          },
+          "from_absence": {
+            "default": false,
+            "title": "From Absence",
             "type": "boolean"
           },
           "acknowledgement": {
@@ -16017,6 +16028,18 @@
         ],
         "default": null,
         "title": "Offline Duties Ttl Hours"
+      },
+      "older_problems_stop": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Older Problems Stop"
       },
       "bulk_settings": {
         "anyOf": [
@@ -31218,7 +31241,8 @@
               "open_eligibility",
               "open_leave",
               "open_rotation",
-              "refresh_sessions"
+              "refresh_sessions",
+              "review_changes"
             ],
             "title": "Kind",
             "type": "string"
@@ -31429,6 +31453,16 @@
           },
           "acknowledgeable": {
             "title": "Acknowledgeable",
+            "type": "boolean"
+          },
+          "already_published": {
+            "default": false,
+            "title": "Already Published",
+            "type": "boolean"
+          },
+          "from_absence": {
+            "default": false,
+            "title": "From Absence",
             "type": "boolean"
           },
           "acknowledgement": {
@@ -83341,7 +83375,8 @@
               "open_eligibility",
               "open_leave",
               "open_rotation",
-              "refresh_sessions"
+              "refresh_sessions",
+              "review_changes"
             ],
             "title": "Kind",
             "type": "string"
@@ -83552,6 +83587,16 @@
           },
           "acknowledgeable": {
             "title": "Acknowledgeable",
+            "type": "boolean"
+          },
+          "already_published": {
+            "default": false,
+            "title": "Already Published",
+            "type": "boolean"
+          },
+          "from_absence": {
+            "default": false,
+            "title": "From Absence",
             "type": "boolean"
           },
           "acknowledgement": {
@@ -97950,7 +97995,8 @@
               "open_eligibility",
               "open_leave",
               "open_rotation",
-              "refresh_sessions"
+              "refresh_sessions",
+              "review_changes"
             ],
             "title": "Kind",
             "type": "string"
@@ -98161,6 +98207,16 @@
           },
           "acknowledgeable": {
             "title": "Acknowledgeable",
+            "type": "boolean"
+          },
+          "already_published": {
+            "default": false,
+            "title": "Already Published",
+            "type": "boolean"
+          },
+          "from_absence": {
+            "default": false,
+            "title": "From Absence",
             "type": "boolean"
           },
           "acknowledgement": {
@@ -99035,7 +99091,8 @@
               "open_eligibility",
               "open_leave",
               "open_rotation",
-              "refresh_sessions"
+              "refresh_sessions",
+              "review_changes"
             ],
             "title": "Kind",
             "type": "string"
@@ -99274,6 +99331,16 @@
           },
           "acknowledgeable": {
             "title": "Acknowledgeable",
+            "type": "boolean"
+          },
+          "already_published": {
+            "default": false,
+            "title": "Already Published",
+            "type": "boolean"
+          },
+          "from_absence": {
+            "default": false,
+            "title": "From Absence",
             "type": "boolean"
           },
           "new": {
@@ -100032,7 +100099,8 @@
               "open_eligibility",
               "open_leave",
               "open_rotation",
-              "refresh_sessions"
+              "refresh_sessions",
+              "review_changes"
             ],
             "title": "Kind",
             "type": "string"
@@ -100243,6 +100311,16 @@
           },
           "acknowledgeable": {
             "title": "Acknowledgeable",
+            "type": "boolean"
+          },
+          "already_published": {
+            "default": false,
+            "title": "Already Published",
+            "type": "boolean"
+          },
+          "from_absence": {
+            "default": false,
+            "title": "From Absence",
             "type": "boolean"
           },
           "acknowledgement": {

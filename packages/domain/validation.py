@@ -75,7 +75,9 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 99: on the night the clocks go forward, staffing, rooms and equipment keep their times on the wall (#4663).
 # 100: a remembered eligibility answer is shared only by duties that need the same programmes of the same ranks (#4718).
 # 101: a role on a duty is read by rank and skill on its day, unless a planner chose it (#5418).
-ENGINE_VERSION = "manual-core-102"
+# 106: a mandatory problem that a published rota had already is marked in the check of a change to it (#4952).
+# 109: a limit the department has replaced since the draft was made is a hint, as Submit reads only today's (#4746).
+ENGINE_VERSION = "manual-core-109"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -457,6 +459,9 @@ def prepare_draft_type_safety(data, shifts):
     workspace_id = data["workspace"]["id"]
     fields = ("requirements", "supervision")
     operational = data.get("operational")
+    # An amendment answers for sessions people already have: today's supervision is checked there, never set aside
+    # with a request to refresh the session.
+    amendment = bool(data["workspace"].get("base_publication_id"))
     prepared = {}
     for shift in shifts:
         if shift["workspace_id"] != workspace_id:
@@ -481,14 +486,66 @@ def prepare_draft_type_safety(data, shifts):
                   if source.get("supervision")}
         effective = current if operational else issued
         for source in ([issued] if operational else []) + sources:
-            effective = effective_issued_definition(effective, source, draft=True)
+            effective = effective_issued_definition(effective, source, draft=True, amended=amendment)
         if supervision := effective.get("supervision"):
-            # A programme limit on trainees has no stricter half to keep: today's answer holds, set or taken away.
-            supervision.pop("programme_required", None)
-            if ((live or captured).get("supervision") or {}).get("programme_required"):
-                supervision["programme_required"] = True
-        prepared[draft_type_safety_key(shift)] = [effective, len(scopes) > 1]  # a list, as it is read back
+            # A programme limit on trainees has no stricter half to keep in a real draft or operational snapshot.
+            # Lightweight supervision comparisons leave it visible as a today's-change warning.
+            if not amendment:
+                supervision.pop("programme_required", None)
+                if ((live or captured).get("supervision") or {}).get("programme_required"):
+                    supervision["programme_required"] = True
+        prepared[draft_type_safety_key(shift)] = [effective, len(scopes) > 1 and not amendment]  # a list, as it is read back
     return prepared
+
+
+def _supervision_terms(supervision):
+    return supervision and (supervision_scope(supervision), supervision.get("trainees_per_supervisor", 20),
+                            bool(supervision.get("require_pairing")), bool(supervision.get("programme_required")))
+
+
+def _todays_supervision(typ):
+    return ((typ.get("draft_safety") or {}).get("live") or typ["definition"]).get("supervision")
+
+
+def _supervision_scope_changed(typ, shift):
+    """Whether who needs a supervisor, or by which skill, changed since the session was made."""
+    overlay = typ.get("draft_safety") or {"captured": None, "live": typ["definition"]}
+    return len({supervision_scope(source["supervision"]) for source in (
+        shift["type_snapshot"]["definition"], overlay["captured"], overlay["live"]) if source and source.get("supervision")}) > 1
+
+
+def _asks_for_less_supervision(typ, shift):
+    """Whether today's supervision asks for less than the published one, and for more in no part of it."""
+    issued, today = shift["type_snapshot"]["definition"].get("supervision"), _todays_supervision(typ)
+    if not issued or not today:
+        return bool(issued)
+    (scope, cap, *asked), (scope_today, cap_today, *asked_today) = _supervision_terms(issued), _supervision_terms(today)
+    return (scope == scope_today and (cap, asked) != (cap_today, asked_today)
+            and (cap_today is None or cap is not None and cap_today >= cap) and all(a >= b for a, b in zip(asked, asked_today)))
+
+
+def with_other_supervision_today(data, shifts):
+    """The sessions that would be checked by other supervision than their duty type asks for today."""
+    prepared, result = data.get("_draft_type_safety") or {}, []
+    for shift in shifts:
+        if draft_type_safety_key(shift) in prepared:
+            typ, (definition, _) = data["types"][shift["assignment_type_id"]], prepared[draft_type_safety_key(shift)]
+            if (_supervision_scope_changed(typ, shift)
+                    or _supervision_terms(definition.get("supervision")) != _supervision_terms(_todays_supervision(typ))):
+                result.append(shift)
+    return result
+
+
+def check_by_todays_supervision(data, shifts):
+    """Check these sessions by the supervision their duty type asks for today, where nothing can refresh them."""
+    prepared, zone, checked = dict(data["_draft_type_safety"]), data["organisation"]["timezone"], {}
+    for shift in shifts:
+        typ, key = data["types"][shift["assignment_type_id"]], draft_type_safety_key(shift)
+        if valid_dates(typ, aware(shift["start"]), aware(shift["end"]), zone):
+            today, (definition, _) = _todays_supervision(typ), prepared[key]
+            prepared[key] = type(prepared[key])(({**definition, "supervision": deepcopy(today)}, False))
+            checked[shift["id"]] = "TODAYS_SUPERVISION_MILDER" if _asks_for_less_supervision(typ, shift) else "TODAYS_SUPERVISION"
+    data.update(_draft_type_safety=prepared, _todays_supervision=checked)
 
 
 def _prepared_draft_type(data, shift):
@@ -496,8 +553,26 @@ def _prepared_draft_type(data, shift):
         return prepared.get(draft_type_safety_key(shift))
 
 
-def effective_issued_definition(issued, current, *, draft=False):
-    """Keep issued type fields frozen while tightening its safety requirements from today."""
+def published_supervision(issued, current):
+    """What a published session is checked by: today's whole setting, so that none of its parts can be forgotten, and what
+    was stricter when the rota was issued. Whoever either version wants supervised is, by today's skill."""
+    caps = [cap for cap in (issued.get('trainees_per_supervisor', 20), current.get('trainees_per_supervisor', 20))
+            if cap is not None]
+    ranks = issued.get('trainee_category_ids') or []
+    result = {**deepcopy(current),
+              'trainee_category_ids': [*ranks, *(rank for rank in current.get('trainee_category_ids') or [] if rank not in ranks)],
+              'trainees_per_supervisor': min(caps, default=None),
+              'require_pairing': bool(issued.get('require_pairing') or current.get('require_pairing'))}
+    # A programme limit on trainees chooses who is booked; it is not asked again of a rota that was issued.
+    result.pop('programme_required', None)
+    return {**result, **{key: issued[key] for key in ('programme_required',) if key in issued}}
+
+
+def effective_issued_definition(issued, current, *, draft=False, amended=False):
+    """Keep issued type fields frozen while tightening its safety requirements from today.
+
+    `amended`: for the check of a change to a published rota. Who only reads the rota sees the skill and the trainees it was
+    issued with."""
     effective = deepcopy(issued or {})
     current = current or {}
     effective['requirements'] = list(effective.get('requirements') or [])
@@ -532,6 +607,8 @@ def effective_issued_definition(issued, current, *, draft=False):
     current_supervision = current.get('supervision')
     if issued_supervision is None and current_supervision is not None:
         effective['supervision'] = deepcopy(current_supervision)
+    elif issued_supervision is not None and current_supervision is not None and amended:
+        effective['supervision'] = published_supervision(issued_supervision, current_supervision)
     elif (issued_supervision is not None and current_supervision is not None
           and (not draft or supervision_scope(issued_supervision) == supervision_scope(current_supervision))):
         caps = [cap for cap in (issued_supervision.get('trainees_per_supervisor', 20),
@@ -886,7 +963,7 @@ _OVERRIDE_REMEDIATION_CODES = frozenset({
     'ROTATION_LEAVE_NEEDS_APPROVAL', 'ROTATION_LEAVE_NOT_ALLOWED',
 })
 _CONFIGURATION_REMEDIATION_CODES = frozenset({
-    'TYPE_INACTIVE', 'TYPE_VERSION_CHANGED', 'SERVICE_INACTIVE', 'SERVICE_REQUIRED',
+    'TYPE_INACTIVE', 'TYPE_VERSION_CHANGED', 'TODAYS_SUPERVISION', 'TODAYS_SUPERVISION_MILDER', 'SERVICE_INACTIVE', 'SERVICE_REQUIRED',
     'LOCATION_INACTIVE', 'LOCATION_TYPE_INACTIVE', 'LOCATION_TYPE', 'LOCATION_CLOSED',
     'CALENDAR_CLOSED', 'CALENDAR_UNKNOWN', 'CALENDAR_TIME_UNRESOLVED',
     'SUPERVISION_UNCONFIGURED', 'SHARED_DUTY_UNAPPROVED', 'DURATION_LIMIT',
@@ -2238,6 +2315,11 @@ def validate_session_setup(data, shift, shifts, definition, add):
             and not published):
         add("TYPE_VERSION_CHANGED", "Type changed; explicitly refresh the draft definition and review its impact", sid,
             severity="error")
+    if code := (data.get('_todays_supervision') or {}).get(sid):
+        add(code, 'The duty type changed after publication; this session is checked by its supervision of today'
+            if code == 'TODAYS_SUPERVISION' else
+            'The duty type asks for less supervision than at publication; this session is checked by its supervision of today',
+            sid, severity='warning')
     in_focus = sid in focus
     if in_focus and definition.get('default_timing') and not configured_duration_matches(definition, start, end, zone):
         add('CONFIGURED_DURATION_REQUIRED', 'Book the complete configured duration; configure a shorter duty type instead', sid)
@@ -3487,10 +3569,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             return False
         shift = shifts_by_id[shift_id]
         type_id = shift['assignment_type_id']
-        if type_id not in tightened_types:
+        if data.get('operational') and type_id not in tightened_types:
             return False
         issued = shift['type_snapshot']['definition']
-        effective = effective_issued_definition(issued, data['types'][type_id]['definition'])
+        amended = not data.get('operational')
+        effective = effective_issued_definition(issued, data['types'][type_id]['definition'], amended=amended)
         start = aware(shift['start'])
         requirements = [row for row in staffing_rows(data, shift, issued)
                         if start + timedelta(minutes=row.get('from_minute', 0)) <= a
@@ -3525,6 +3608,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             return new is not None and new < (old if old is not None else float('inf')) and detail.get('scheduled', 0) <= (old if old is not None else detail.get('scheduled', 0))
         issued_supervision = issued.get('supervision') or {}
         effective_supervision = effective.get('supervision') or {}
+        if amended and code in {'SUPERVISION_GAP', 'SUPERVISION_PAIRING'} and effective_supervision and (
+                not issued_supervision or supervision_scope(issued_supervision) != supervision_scope(effective_supervision)):
+            return True
         if code in {'SUPERVISOR_CAPACITY', 'SUPERVISION_GAP'}:
             old = issued_supervision.get('trainees_per_supervisor', 20)
             new = effective_supervision.get('trainees_per_supervisor', old)
@@ -3551,10 +3637,14 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         policy = rule if isinstance(rule, dict) else policies_by_id.get(rule)
         if isinstance(rule, dict):
             line = rule.get('template_line') or {}
+            older = bool(rule.get('_older_version')) and severity == 'error'
+            if older:
+                severity = 'warning'
             extra = {**(extra or {}), 'rule_severity': rule['definition']['severity'],
                      'rule_strength': rule['definition'].get('strength', 'medium'),
                      **{k: line[k] for k in ('line', 'slot') if k in line},
-                     **({'count_bucket': rule['count_bucket']} if 'count_bucket' in rule else {})}
+                     **({'count_bucket': rule['count_bucket']} if 'count_bucket' in rule else {}),
+                     **({'older_version': True} if older else {})}
         if policy:
             rule = reported_rule_id(policy)
         rule_version = None
@@ -3581,11 +3671,13 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         if key in seen:
             return
         seen.add(key)
-        if (data.get('operational') and shift in shifts_by_id and code in {
+        if ((data.get('operational') or shift in data.get('_issued_type_versions', ())) and shift in shifts_by_id and code in {
                 'COVERAGE_GAP', 'CAPABILITY_GAP', 'DISTINCT_PERSON_GAP', 'SUPERVISION_GAP',
                 'SUPERVISION_PAIRING', 'SUPERVISOR_CAPACITY', 'MAXIMUM_PARTICIPANTS'}
                 and tightening_caused(shift, code, extra or {}, a, b)):
             message = f"Today's requirement: {message}"
+            if not data.get('operational'):
+                extra = {**(extra or {}), 'todays_requirement': True}
         if causes and code in COVERAGE_CODES and shift and a is not None and b is not None and 'maximum' not in (extra or {}):
             explanation = causes.coverage(code, shift, a, b, extra or {}, policy)
         elif causes and earlier_place:
@@ -3665,6 +3757,15 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         add('CATALOGUE_VALIDITY_CHANGED', f"{label} {change['name']} {state} since this draft was made",
             severity='warning', extra=change)
 
+    def without_replaced_older(items):
+        if not data.get('_older_rules'):
+            return items
+        # Where today's rule is broken as well, only today's is said.
+        def place(finding):
+            return tuple(finding[key] for key in ('code', 'shift_id', 'person_id', 'start', 'end'))
+        broken = {place(f) for f in items if f['severity'] == 'error'}
+        return [f for f in items if not (f['detail'] or {}).get('older_version') or place(f) not in broken]
+
     if quota_only:
         # Quota-only rule admission consumes the complete quota report, never a full-rota validity claim.
         from .quotas import evaluate_quotas
@@ -3673,7 +3774,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         if quota_goals and (quota_report is not None or include_goals):
             from .fairness import evaluate_goals
             evaluate_goals(data, add, quota_report=quota_report or {}, quota_only=not include_goals)
-        return {'scope': 'quotas', 'findings': checked_findings(findings, data),
+        return {'scope': 'quotas', 'findings': checked_findings(without_replaced_older(findings), data),
                 'quota_report': quota_report, **rules_note}
 
     if complete_partial and isinstance(partial['previous'].get('findings'), list):
@@ -4382,7 +4483,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 if len(trainees) > len(supervisors) * cap:
                     add("SUPERVISION_GAP", "Qualified available supervision capacity is insufficient", sid, a=a, b=b,
                         extra={"trainees": len(trainees), "qualified_supervisors": len(supervisors), **supervision_cover})
-            elif any(chosen_role(p) == 'trainee' or p.get('supervisor_person_id') for p in scheduled):
+            elif sid not in (data.get('_todays_supervision') or ()) and any(  # there the duty type asks for none any more
+                    chosen_role(p) == 'trainee' or p.get('supervisor_person_id') for p in scheduled):
                 add("SUPERVISION_UNCONFIGURED", "Trainees require an explicitly configured supervision rule", sid, a=a, b=b)
             lead = leadership.counts(data, shift, a, b, available=available, scheduled=scheduled) if has_lead_shift else None
             if lead:
@@ -4544,6 +4646,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     signatures = {pid: (frozenset(focus), tuple((id(s), repr(p)) for s, p, _, _ in entries))
                   for pid, entries in commitments.items()} if person_cache is not None else {}
     maximum_hours = {}
+    # An amendment asks how much the published duties held in the windows its own check found full (published_problems.py).
+    asked_windows, counted_windows = data.get('_windows_to_count'), {}
     for policy_index, policy in enumerate(counted_policies):
         check()
         rule = policy["definition"]["rule"]
@@ -4551,7 +4655,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         if policy["status"] != "active" or kind in NOT_PERSON_RULES:
             continue  # shape rules: evaluate_shapes below
         severity = "error" if policy["definition"]["severity"] == "mandatory" else "warning"
-        if severity == 'warning' and person_shifts is not None:
+        if (severity == 'warning' or policy.get('_older_version')) and person_shifts is not None:
             continue
         defer_limit = draft_assignment_save and defer_draft_assignment_rule(policy['definition'])
         only = data.get("person_rule_subjects") if partial is None or complete_partial else partial["people"]
@@ -4698,6 +4802,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                     (chosen or focal[0][0])["id"], pid, a, b, "warning" if exc or overridden else severity, policy,
                     out_detail)
 
+            if asked_windows and kind in {'max_hours', 'max_duties'}:
+                line = policy.get('template_line') or {}
+                key = (reported_rule_id(policy), line.get('line'), line.get('slot'), json.dumps(policy.get('count_bucket')), pid)
+                for a, b in asked_windows.get(key, ()):
+                    counted_windows[key, (a, b)] = dict(workload_actual(rule, selected, a, b, zone))
             if kind in {"min_rest", "travel_buffer"}:
                 for gap in workload_gaps(data, rule, selected, focus, names):
                     s, t = gap['previous'], gap['current']
@@ -4822,6 +4931,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 and data.get('_balance_focus') is not None
                 and any(p['status'] == 'active'
                         and p['definition'].get('severity') == 'mandatory'
+                        and not p.get('_older_version')
                         and p['definition']['rule'].get('kind') == 'balance_goal'
                         and p['definition']['rule'].get('distribution') == 'share'
                         and p['definition']['rule'].get('share_bound') == 'maximum'
@@ -4833,9 +4943,12 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             evaluate_goals({**data, 'focus_ids': goal_focus, '_distribution_people': set(subjects)},
                            add, quota_report={}, mandatory_share_caps_only=True)
         # Which check each finding came from: the sessions' own checks, or the people's (overlaps, limits, quotas).
-        return {"session_findings": checked_findings([f for f in findings[:session_found] if f["code"] != "TIME_OVERLAP"], data),
-                "person_findings": checked_findings([f for f in findings[:session_found] if f["code"] == "TIME_OVERLAP"] + findings[session_found:], data),
+        session_items = without_replaced_older([f for f in findings[:session_found] if f["code"] != "TIME_OVERLAP"])
+        person_items = without_replaced_older([f for f in findings[:session_found] if f["code"] == "TIME_OVERLAP"] + findings[session_found:])
+        return {"session_findings": checked_findings(session_items, data),
+                "person_findings": checked_findings(person_items, data),
                 'coverage': coverage,
+                **({'counted_windows': counted_windows} if asked_windows else {}),
                 "quota_report": quota_report}
 
     if shape_policies or data.get('wishes'):
@@ -5064,7 +5177,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     ranked = ranked_goals(data) if not quota_only else []
     ranked_turns = None if trial or skip_rounds else ranked_report(
         data, data['shifts'], ranked, raw_policies, add, check, proof=_ranked_proof)
-    findings = checked_findings(findings, data)
+    findings = checked_findings(without_replaced_older(findings), data)
     check()
     if '_published_session_checks' in data:
         checked = data['_published_session_checks']
@@ -5081,6 +5194,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             "error_count": sum(f["severity"] == "error" for f in findings),
             "warning_count": sum(f["severity"] == "warning" for f in findings),
             "findings": findings, "coverage": coverage,
+            **({'counted_windows': counted_windows} if asked_windows else {}),
             **({'_person_parts': personal_parts} if session_parts else {}),
             **({'_session_parts': [index for index, f in enumerate(findings)
                 if tuple(f.get(key) for key in ('code', 'shift_id', 'person_id', 'rule_id', 'start')) in session_keys]}

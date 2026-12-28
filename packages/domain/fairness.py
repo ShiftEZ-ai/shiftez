@@ -1953,6 +1953,7 @@ def evaluate_goals(data, add, quota_report=None, *, quota_only=False, mandatory_
         balance = [
             policy for policy in balance
             if policy['definition'].get('severity') == 'mandatory'
+            and not policy.get('_older_version')
             and policy['definition']['rule'].get('distribution') == 'share'
             and policy['definition']['rule'].get('share_bound') == 'maximum'
         ]
@@ -1964,7 +1965,10 @@ def evaluate_goals(data, add, quota_report=None, *, quota_only=False, mandatory_
         # Reduced candidate checks consume findings, not department workload scores.
         groups = [group for group in groups if group[0]['definition']['rule']['metric'] != 'workload']
     quota_goals = [] if mandatory_share_caps_only else quota_goal_reports(data, quota_report, include_bounds=True)
-    for report in goal_reports(data, groups) + quota_goals:
+    for report, group in [
+        *zip(goal_reports(data, groups), groups, strict=True),
+        *((report, ()) for report in quota_goals),
+    ]:
         policy_id = report['policy_id']
         policy = policies.get(policy_id)
         if policy is not None:
@@ -1986,6 +1990,7 @@ def evaluate_goals(data, add, quota_report=None, *, quota_only=False, mandatory_
         share_cap = report.get('share_bound') == 'maximum'
         mandatory = share_cap and (report.get('severity') == 'mandatory'
                                    or (policy is not None and policy['definition'].get('severity') == 'mandatory'))
+        older = mandatory and any(p.get('_older_version') for p in group)
         for r in report['people']:
             quota_bounds = r.pop('quota_bounds', None)
             if r['status'] != 'within':
@@ -1995,9 +2000,10 @@ def evaluate_goals(data, add, quota_report=None, *, quota_only=False, mandatory_
                     aim = 'less than 1' if 0 < r['expected'] < 1 else f"about {r['expected']:g}"
                     msg = f"{policy_name}: {names(r['person_id'])} has {r['actual']:g} {unit_for_amount(report['unit'], r['actual'])}, aim {aim}"
                 add('BALANCE_GOAL', msg,
-                    person=r['person_id'], severity='error' if mandatory else 'warning', rule=rule_id,
+                    person=r['person_id'], severity='warning' if not mandatory or older else 'error', rule=rule_id,
                     extra={**identity, **{k: r[k] for k in ('prior', 'planned', 'actual', 'expected', 'low', 'high', 'status')},
-                           **({'quota_bounds': quota_bounds, 'metric': report['metric']} if quota_bounds else {})})
+                           **({'quota_bounds': quota_bounds, 'metric': report['metric']} if quota_bounds else {}),
+                           **({'older_version': True} if older else {})})
         short = defaultdict(list)
         for r in report['pairs']:
             if r['status'] != 'within':

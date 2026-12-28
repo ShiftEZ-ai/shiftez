@@ -5,13 +5,14 @@ from collections import defaultdict
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select
+from sqlalchemy import JSON, Text, case, cast, func, literal, select
 from sqlalchemy.orm import defer
 
 from apps.api import models as m
 from apps.api.errors import require
 from apps.api.serialization import record
-from apps.api.snapshots import domain_snapshot, inactive_series_shift_ids, project_series_shifts, workspace_shifts
+from apps.api.snapshots import (domain_snapshot, holds_escaped_nul, inactive_series_shift_ids, project_series_shifts,
+                                workspace_shifts)
 from packages.contracts.schemas import ConsecutiveWeekends, TIGHT_TURNAROUND_DEFAULT_HOURS
 from packages.domain.conditions import active_rules, change_points, scope_tree, selector_sources, with_tags, scope_matches_throughout
 from packages.domain.fairness import local_day, offered_amounts, offered_context
@@ -170,6 +171,63 @@ def turnaround_for_candidate(
 
 def _period_data(data, first, last):
     return {**data, 'workspace': {**data['workspace'], 'starts_on': first.isoformat(), 'ends_on': last.isoformat()}}
+
+
+def _publication_snapshot_projection(db):
+    """Project the two issued snapshot fields this read needs without opening the stored blob.
+
+    PostgreSQL JSON operators cannot inspect a document containing an escaped NUL.  The CASE expressions keep those
+    operators away from such rows so they can be reopened in Python in the small fallback query below.  SQLite uses its
+    JSON functions directly, which keeps the projection and result values identical across both dialects.
+    """
+    publication = m.Publication
+    escaped = holds_escaped_nul(db, publication.snapshot)
+    listed = publication.snapshot['shifts']
+    if db.get_bind().dialect.name == 'postgresql':
+        shifts = case(
+            (~escaped, case((func.json_typeof(listed) == 'array', listed), else_=literal([], JSON))),
+            else_=cast(None, JSON),
+        )
+        metric_version = case((~escaped, publication.snapshot['metric_version'].as_string()), else_=cast(None, Text))
+    else:
+        shifts = case(
+            (func.json_type(publication.snapshot, '$.shifts') == 'array', listed),
+            else_=literal([], JSON),
+        )
+        metric_version = publication.snapshot['metric_version'].as_string()
+    return escaped, shifts, metric_version
+
+
+def _issued_publication_parts(db, counted, department_id, organisation_id):
+    """Read issued sessions and metric versions, falling back only for PostgreSQL's escaped-NUL rows."""
+    publication = m.Publication
+    publications = [pub for pub, _ in counted]
+    if not publications:
+        return []
+    escaped, shifts, metric_version = _publication_snapshot_projection(db)
+    # `counted_with_archived` also returns archived publications retained through their worked day.  This direct
+    # projection intentionally keeps that schedule decision while repeating the tenant and department scopes.
+    rows = db.execute(select(publication).join(m.Department, m.Department.id == publication.department_id).where(
+        publication.id.in_([pub.id for pub in publications]), publication.department_id == department_id,
+        m.Department.organisation_id == organisation_id,
+    ).options(defer(publication.snapshot), defer(publication.validation)).add_columns(
+        escaped, shifts, metric_version,
+    )).all()
+    fallback_ids = [pub.id for pub, has_escaped_nul, _, _ in rows if has_escaped_nul]
+    fallback = {}
+    if fallback_ids:
+        # The projection query is department scoped and RLS scoped.  Repeat both scopes here so the exceptional
+        # full-blob read cannot widen its tenant boundary if a row changed between the two statements.
+        fallback = {pub.id: pub for pub in db.scalars(
+            select(publication).join(m.Department, m.Department.id == publication.department_id).where(
+                publication.id.in_(fallback_ids), publication.department_id == department_id,
+                m.Department.organisation_id == organisation_id,
+            ).options(defer(publication.validation))
+        )}
+    parts = {pub.id: (fallback.get(pub.id, pub), projected_shifts, projected_metric, bool(has_escaped_nul))
+             for pub, has_escaped_nul, projected_shifts, projected_metric in rows}
+    return [(pub, parts[pub.id][1], parts[pub.id][2], parts[pub.id][3], archived)
+            for pub, archived in counted if pub.id in parts]
 
 
 def _applies_during(data, policy, person_id, a, b):
@@ -401,9 +459,12 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None):
     data['exceptions'] = [record(e) for e in db.scalars(select(m.PolicyException).where(
         m.PolicyException.department_id == actor.department_id, m.PolicyException.person_id == person_id))]
     shifts, planned_intervals = [], []
-    counted = counted_with_archived(db, [actor.department_id], *overlap_dates(start, end, organisation.timezone))
-    publications = [pub for pub, _ in counted]
-    for pub, archived in counted:
+    counted = counted_with_archived(
+        db, [actor.department_id], *overlap_dates(start, end, organisation.timezone), light=True,
+    )
+    issued = _issued_publication_parts(db, counted, actor.department_id, organisation.id)
+    publications = [pub for pub, _, _, _, _ in issued]
+    for pub, projected_shifts, projected_metric, has_escaped_nul, archived in issued:
         if chosen and pub.id == chosen.base_publication_id:
             continue
         if chosen and not archived and pub.starts_on < chosen.ends_on and chosen.starts_on < until(pub):
@@ -411,10 +472,18 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None):
                     'Resolve this draft\'s overlap with the published schedule before comparing workload', 409)
         before = chosen.starts_on if chosen and pub.id == chosen.replaces_publication_id else None
         planned_intervals.append(planned_publication_interval(pub, before))
-        rows = in_force_shifts(pub, pub.snapshot['shifts'], organisation.timezone, before)
+        if has_escaped_nul:
+            snapshot = pub.snapshot if isinstance(pub.snapshot, dict) else {}
+            issued_shifts = snapshot.get('shifts')
+            metric_version = snapshot.get('metric_version')
+        else:
+            issued_shifts, metric_version = projected_shifts, projected_metric
+        rows = in_force_shifts(
+            pub, issued_shifts if isinstance(issued_shifts, list) else [], organisation.timezone, before,
+        )
         for shift in rows:
             # issued-v1 hours counted the envelope even if later source records gain segments.
-            if pub.snapshot.get('metric_version', 'scheduled-v1') == 'scheduled-v1':
+            if (metric_version or 'scheduled-v1') == 'scheduled-v1':
                 shift = {**shift, 'participants': [{k: v for k, v in p.items() if k != 'segments'} for p in shift['participants']]}
             shifts.append(shift)
     if chosen:
@@ -439,6 +508,10 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None):
                                      for pub in publications if not chosen or pub.id != chosen.base_publication_id]})
     data.update(_person_rows=index_person_rows(data), _person_dates_cache={},
                 _scope_interval_cache={}, _line_index_cache={})
+    # Totals, weekends and limits only inspect this person's duties.  Quotas below deliberately keep the full list,
+    # because session size and countable department days depend on peers too.
+    own_sessions = [s for s in shifts if not inactive(s)
+                    and any(p['person_id'] == person_id for p in s['participants'])]
     # Resolving reads facts and bindings, never a period's dates: once for the department's rules, once for the rota's.
     resolved = {}
     for name, policies in (('department', current_policies), ('rota', data['policies'])):
@@ -461,11 +534,12 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None):
         else:
             period_data['_quota_policies'] = applicable_policies(period_data, active=period_data['policies'])
             quota = evaluate_quotas(period_data, lambda *args, **kwargs: None, ancestor_ids, exception_for)
+        own_period_data = {**period_data, 'shifts': own_sessions}
         result.append({'key': key, 'starts_on': first.isoformat(), 'ends_on': last.isoformat(),
-                       'totals': _totals(period_data, person_id, first, last, offers),
-                       'weekends': _weekends(period_data, person_id, first, last),
+                       'totals': _totals(own_period_data, person_id, first, last, offers),
+                       'weekends': _weekends(own_period_data, person_id, first, last),
                        'quotas': project_report(quota, person_id)['rows'] if quota else [],
-                       'limits': _limits(period_data, person_id, first, last), 'complete': quota['complete'] if quota else True})
+                       'limits': _limits(own_period_data, person_id, first, last), 'complete': quota['complete'] if quota else True})
     return {'person_id': person_id, 'on': on.isoformat(), 'timezone': organisation.timezone,
             'basis': 'Planned departmental work only. Hours split at local boundaries; duties count at their start. '
                      'Current publications, and archived ones as far as they were worked; a selected draft replaces its acknowledged publication. '

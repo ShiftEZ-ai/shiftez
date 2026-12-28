@@ -333,14 +333,25 @@ def _disable_shortcuts(monkeypatch):
     monkeypatch.setattr(validation, 'named_people', lambda scope: None)
 
 
-def _check_all_open_shifts(source, open_shifts, people, *, best):
-    """Evaluate every open shift with a fresh index and return deterministic normalized results."""
+def _check_all_open_shifts(monkeypatch, source, open_shifts, people, *, best):
+    """Evaluate every open shift with a fresh index and return deterministic normalized results plus the
+    exact `(shift_id, person_ids)` pairs that bypassed `cheap_exclusion` and ran a full validator trial."""
+    full_trials = []
+    orig_eval = staffing.evaluate
+
+    def track_eval(data, *args, **kwargs):
+        if (data.get('skip_coverage') and '_staffing_baseline' not in data
+                and '_partial' not in data and data.get('person_rule_subjects')):
+            full_trials.append((data['focus_ids'][0], tuple(sorted(data['person_rule_subjects']))))
+        return orig_eval(data, *args, **kwargs)
+
+    monkeypatch.setattr(staffing, 'evaluate', track_eval)
     out = []
     for shift in open_shifts:
         replaced = shift['participants'][0]
         rows, slot = staffing.check_people(source, shift, replaced, people, best=best)
         out.append((shift['id'], slot, rows))
-    return out
+    return out, full_trials
 
 
 def _assert_equivalence_on_corpus(monkeypatch, seeds=range(16), *, mutate_actual=None):
@@ -359,11 +370,12 @@ def _assert_equivalence_on_corpus(monkeypatch, seeds=range(16), *, mutate_actual
             with monkeypatch.context() as mp:
                 if mutate_actual is not None:
                     mutate_actual(mp)
-                actual = _check_all_open_shifts(source, open_shifts, people, best=best)
+                actual, actual_trials = _check_all_open_shifts(mp, source, open_shifts, people, best=best)
             with monkeypatch.context() as mp:
                 _disable_shortcuts(mp)
-                expected = _check_all_open_shifts(source, open_shifts, people, best=best)
+                expected, expected_trials = _check_all_open_shifts(mp, source, open_shifts, people, best=best)
             assert actual == expected, f'Divergence on seed={seed} best={best} zone={zone_name}'
+            assert actual_trials == expected_trials, f'Full-trial set divergence on seed={seed} best={best} zone={zone_name}'
             if not best:
                 for _, _, rows in actual:
                     for row in rows:

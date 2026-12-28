@@ -69,7 +69,8 @@ from .rule_serialization import stored_definition
 # 101: a role on a duty is read by rank and skill on its day, unless a planner chose it (#5418).
 # 103: counted supervision uses the duty role for hand-placed participants, keeping fixed/protected seats exact (#5576).
 # 104: Allocation-order fill credits are aggregated per eligible tier where source credit is whole and unambiguous (#4828).
-COMPILER_VERSION = 'cp-sat-104'
+# 105: a missing supervisor counts as worse only with more trainees or fewer supervisors, in the shared comparison (#4952).
+COMPILER_VERSION = 'cp-sat-105'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

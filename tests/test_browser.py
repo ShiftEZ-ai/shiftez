@@ -1866,7 +1866,7 @@ def decide(page,label):
     save_dialog(dialog,label)
 
 
-SMOKE_PATHS={"admin":["overview","people","configuration","rules","programmes","governance","inbox","access"],"coordinator":["overview","setup","planner","published","people","rules","availability","programmes","reports","data","governance","swaps","inbox"],"approver":["overview","planner","published","rules","availability","reports","governance","swaps","inbox"],"credentialer":["people","inbox"],"staff":["published","availability","reports","swaps","inbox"],"operator":["operations","audit","inbox"],"installation_admin":["configuration","access","inbox"],"billing":["configuration","inbox"],"auditor":["planner","published","reports","operations","audit"],"programme_lead":["published","people","programmes","fairness","inbox","access"]}
+SMOKE_PATHS={"admin":["overview","people","configuration","rules","programmes","governance","inbox","access"],"coordinator":["overview","setup","planner","published","people","rules","availability","programmes","reports","data","governance","swaps","inbox"],"approver":["overview","planner","published","rules","availability","reports","governance","swaps","inbox"],"credentialer":["people","inbox"],"staff":["published","availability","reports","swaps","inbox"],"operator":["operations","audit","inbox"],"installation_admin":["configuration","access","inbox"],"billing":["configuration"],"auditor":["planner","published","reports","operations","audit"],"programme_lead":["published","people","programmes","fairness","inbox","access"]}
 
 
 def test_every_permitted_surface_loads_without_javascript_errors(browser,live_server,h):
@@ -1882,8 +1882,9 @@ def test_every_permitted_surface_loads_without_javascript_errors(browser,live_se
             surfaces.append('today')
         context,page=sign_in(browser,live_server,role)
         page.on("pageerror",lambda error:scripts.append(str(error)))
-        navigate(page,"home")
-        expect(page.get_by_role("heading",name="Needs you",exact=True)).to_be_visible()
+        if role!="billing":  # its first page is Plan & billing: it has no Home
+            navigate(page,"home")
+            expect(page.get_by_role("heading",name="Needs you",exact=True)).to_be_visible()
         for surface in surfaces:
             navigate(page,surface)
             reads_settled(page)

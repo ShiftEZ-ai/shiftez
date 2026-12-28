@@ -181,7 +181,10 @@ def test_saved_rule_payload_rechecks_current_read_permission(h, private_rules, r
         db.flush()
         stage_id = stage.id
     response = client.get('/api/bulk/staged')
-    assert response.status_code == 200, response.text
+    expected = 403 if role == s.BILLING_ROLE else 200
+    assert response.status_code == expected, response.text
+    if expected == 403:
+        return
     assert (stage_id in response.text) == reads
     assert (SECRET in response.text) == reads
     if not reads:

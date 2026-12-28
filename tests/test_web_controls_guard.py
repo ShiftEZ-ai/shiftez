@@ -11,16 +11,19 @@ import pytest
 
 SRC = Path(__file__).resolve().parents[1] / 'apps/web/src'
 
+# The program inside a saved interactive page. It runs alone in that file and cannot load dom.ts, so it holds its own
+# search box, tip and popup words; its look follows the same tokens (DESIGN.md, The interactive page).
+SAVED_PAGE = 'schedule_page.ts'
 # (name, pattern, owning files, what to use instead)
 OWNED = [
     ('placement', r"\b(?:tether|untether|viewportBottom)\(", {'dom.ts'},
      'placeNear() in dom.ts: the one placement engine (flip, footer ceiling, viewport clamp, arrow)'),
-    ('anchored top', r"setProperty\('top'", {'dom.ts', 'feedback_capture.ts'},
+    ('anchored top', r"setProperty\('top'", {'dom.ts', 'feedback_capture.ts', SAVED_PAGE},
      'placeNear() in dom.ts places a panel against its anchor; do not position one by hand'),
     # The collection helpers keep their labelled menus inside a dialog (optionMenu, Saved views, the column menu).
     ('menu', r"class:['`]menu-list|role:'menu'|\bcond-menu(?![-\w])|\browMenu\(", {'dom.ts', 'table_view.ts', 'table_menu.ts'},
      'menu() in dom.ts (items as data; the popup is the menu, a child menu inside an open popover)'),
-    ('popup aria', r"'aria-haspopup'", {'dom.ts', 'picker.ts', 'date_picker.ts'},
+    ('popup aria', r"'aria-haspopup'", {'dom.ts', 'picker.ts', 'date_picker.ts', SAVED_PAGE},
      'opens(trigger, "menu" | "dialog") in dom.ts, or menu(), which says what the button opens'),
     # A group's header is its own toggle (no disclosure arrow): built only by groupToggle (a surface passes its class).
     ('group toggle', r"class:'[^']*\b(?:wk-toggle|dt-group-toggle|tl-gtoggle|rule-group-toggle|rt-toggle)(?![-\w])", {'dom.ts'},
@@ -43,7 +46,7 @@ OWNED = [
     # One search box in a panel: panelSearch() (named; Esc clears first, then the panel or dock). The collection toolbar
     # builds its box with it too (live 235391b: a docked list's first Esc closed it with the text in it). The picker's and
     # the command palette's (a combobox) are their own.
-    ('panel search', r"type:'search'", {'dom.ts', 'picker.ts', 'palette.ts'},
+    ('panel search', r"type:'search'", {'dom.ts', 'picker.ts', 'palette.ts', SAVED_PAGE},
      'panelSearch() in dom.ts (named, Esc clears what is typed first)'),
     # One way to ask who can work a session (PERF async fill-options): a job where workers serve jobs, its pages,
     # cancel on change, the exact fingerprint. Never a direct POST elsewhere (a 4-minute synchronous wait).

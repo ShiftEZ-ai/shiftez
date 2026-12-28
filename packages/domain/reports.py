@@ -629,6 +629,8 @@ def date_set_events(snapshot, sequence, publication_stamp):
         return []
     first = date.fromisoformat(snapshot['workspace']['starts_on'])
     until = date.fromisoformat(snapshot.get('effective_until') or snapshot['workspace']['ends_on'])
+    if until <= first:
+        return []  # An archived rota is in the feed for a duty that still runs; none of its days are in force.
     result = []
     for entry in resolve_date_sets(snapshot, first, until - timedelta(days=1), errors={}):
         day = max(first, date.fromisoformat(entry['first_day']))

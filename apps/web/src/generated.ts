@@ -1259,6 +1259,7 @@ export type CalendarDuty = {
   "team_lead": boolean;
   "overtime": boolean;
   "own_report_status"?: "submitted" | "approved" | null;
+  "rota_archived"?: boolean;
   "turnaround"?: DutyTurnaround | null;
 };
 
@@ -3308,6 +3309,7 @@ export type GenerationSummary = {
   "skipped_priority_services"?: Array<SkippedPriorityService>;
   "lead_decisions"?: Array<LeadDecision>;
   "rotation_decisions"?: Array<RotationDecision>;
+  "work_limits"?: WorkLimitReach | null;
 };
 
 export type GithubConnect = {
@@ -5362,6 +5364,7 @@ export type PrintSettings = {
   "wrap"?: boolean | null;
   "groups"?: PrintGroups | null;
   "layout"?: PrintLayout | null;
+  "page"?: Array<"people" | "time" | "hours" | "duty" | "code" | "service" | "location" | "rank" | "programme" | "tags" | "lead" | "overtime" | "supervisor" | "open" | "places" | "away" | "rotations" | "targets"> | null;
 };
 
 export type ProgrammeCalendarInput = {
@@ -5616,6 +5619,7 @@ export type PublishedScheduleShift = {
   "pairing_credit"?: number;
   "session_units"?: number | null;
   "staffing"?: PublishedScheduleStaffing | null;
+  "rota_archived"?: boolean;
 };
 
 export type PublishedScheduleSource = {
@@ -9207,6 +9211,14 @@ export type WishTypeSettings = {
   "approver_roles"?: Array<"staff" | "coordinator" | "approver" | "credentialer" | "admin" | "auditor" | "programme_lead" | "operator" | "installation_admin" | "billing">;
 };
 
+export type WorkLimitReach = {
+  "mandatory": boolean;
+  "advised": boolean;
+  "people": number;
+  "without": number;
+  "partly": number;
+};
+
 export type WorkerSlotUsage = {
   "department_interactive_in_use": number;
   "department_long_solve_in_use": number;
@@ -9607,6 +9619,8 @@ export const PRINT_COLOUR_LABELS = {"type": "Duty type", "service": "Service", "
 export const PRINT_COVERAGE_KEYS = ["type", "service", "location"] as const;
 export const PRINT_TEAM_KEYS = ["rank", "programme", "tag"] as const;
 export const PRINT_SORT_LABELS = {"time": "Time", "name": "Name A\u2013Z", "name_desc": "Name Z\u2013A", "hours_desc": "Most hours first", "hours_asc": "Fewest hours first"} as const;
+export const PRINT_PAGE_PARTS = {"people": "People", "time": "Times", "hours": "Hours", "duty": "Duty", "code": "Short codes", "service": "Service", "location": "Location", "rank": "Rank", "programme": "Programme", "tags": "Tags", "lead": "Team lead", "overtime": "Overtime", "supervisor": "Supervision teams", "open": "Open places", "places": "Places filled", "away": "Leave days", "rotations": "Rotations", "targets": "Hours target"} as const;
+export const PRINT_PAGE_ASKED = ["programme", "tags", "overtime", "away", "rotations", "targets"] as const;
 export const PRINT_MIN_SCALE_DEFAULT = 0.8 as const;
 export const PRINT_MIN_SCALE_LIMITS = {"minimum": 0.6, "maximum": 1.0} as const;
 export const OFFLINE_DUTIES_TTL_HOURS_DEFAULT = 24 as const;

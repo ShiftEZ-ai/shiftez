@@ -11506,6 +11506,17 @@
             },
             "title": "Rotation Decisions",
             "type": "array"
+          },
+          "work_limits": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/WorkLimitReach"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "title": "GenerationSummary",
@@ -14427,6 +14438,44 @@
           "message"
         ],
         "title": "WishReason",
+        "type": "object"
+      },
+      "WorkLimitReach": {
+        "additionalProperties": false,
+        "description": "Who a mandatory rest, hours or days-in-a-row limit holds for (packages/domain/work_limits.py). `people` is 0 where\nthe rules alone answer it: none is mandatory, or one holds for everybody, every day.",
+        "properties": {
+          "mandatory": {
+            "title": "Mandatory",
+            "type": "boolean"
+          },
+          "advised": {
+            "title": "Advised",
+            "type": "boolean"
+          },
+          "people": {
+            "minimum": 0,
+            "title": "People",
+            "type": "integer"
+          },
+          "without": {
+            "minimum": 0,
+            "title": "Without",
+            "type": "integer"
+          },
+          "partly": {
+            "minimum": 0,
+            "title": "Partly",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "mandatory",
+          "advised",
+          "people",
+          "without",
+          "partly"
+        ],
+        "title": "WorkLimitReach",
         "type": "object"
       },
       "WorkspaceBaselineManifest": {
@@ -73248,6 +73297,42 @@
               }
             ],
             "default": null
+          },
+          "page": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "people",
+                    "time",
+                    "hours",
+                    "duty",
+                    "code",
+                    "service",
+                    "location",
+                    "rank",
+                    "programme",
+                    "tags",
+                    "lead",
+                    "overtime",
+                    "supervisor",
+                    "open",
+                    "places",
+                    "away",
+                    "rotations",
+                    "targets"
+                  ],
+                  "type": "string"
+                },
+                "maxItems": 18,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Page"
           }
         },
         "title": "PrintSettings",
@@ -77421,6 +77506,42 @@
               }
             ],
             "default": null
+          },
+          "page": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "people",
+                    "time",
+                    "hours",
+                    "duty",
+                    "code",
+                    "service",
+                    "location",
+                    "rank",
+                    "programme",
+                    "tags",
+                    "lead",
+                    "overtime",
+                    "supervisor",
+                    "open",
+                    "places",
+                    "away",
+                    "rotations",
+                    "targets"
+                  ],
+                  "type": "string"
+                },
+                "maxItems": 18,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Page"
           }
         },
         "title": "PrintSettings",
@@ -117669,6 +117790,11 @@
             "default": null,
             "title": "Own Report Status"
           },
+          "rota_archived": {
+            "default": false,
+            "title": "Rota Archived",
+            "type": "boolean"
+          },
           "turnaround": {
             "anyOf": [
               {
@@ -119681,6 +119807,11 @@
               }
             ],
             "default": null
+          },
+          "rota_archived": {
+            "default": false,
+            "title": "Rota Archived",
+            "type": "boolean"
           }
         },
         "required": [

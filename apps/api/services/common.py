@@ -300,15 +300,15 @@ def materialise_defaults(row):
 UNDO_GRACE_SECONDS = 10
 
 
-def supersede_outbox(db, actor, keys, *, prefixes=()):
+def supersede_outbox(db, actor, keys, *, prefixes=(), states=("queued", "retry")):
     """An inverse can cancel only undispatched events, retaining their outbox evidence."""
     keys = {keys} if isinstance(keys, str) else set(keys)
     with db.no_autoflush:
         stored = list(db.scalars(select(m.Outbox).where(m.Outbox.department_id == actor.department_id,
             or_(m.Outbox.event_key.in_(keys), *(m.Outbox.event_key.startswith(prefix) for prefix in prefixes)),
-            m.Outbox.state.in_(["queued", "retry"])))) if keys or prefixes else []
+            m.Outbox.state.in_(states)))) if keys or prefixes else []
     rows = [row for row in [*stored, *db.new] if isinstance(row, m.Outbox)
-        and row.department_id == actor.department_id and row.state in (None, "queued", "retry")
+        and row.department_id == actor.department_id and row.state in (None, *states)
         and (row.event_key in keys or row.event_key.startswith(tuple(prefixes)))]
     for row in rows:
         row.state = "superseded"

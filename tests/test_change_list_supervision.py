@@ -315,7 +315,8 @@ def test_less_supervision_is_said_only_where_no_part_asks_for_more(issued, today
     typ = {'id': 't', 'revision': 2, 'definition': {'requirements': [], 'supervision': today}, 'active': True, 'starts_on': '2020-01-01', 'ends_on': None}
     session = {'id': 's', 'workspace_id': 'w', 'assignment_type_id': 't', 'type_revision': 1, 'start': OLD[0], 'end': OLD[1],
                'type_snapshot': {'definition': {'requirements': [], 'supervision': issued}}}
-    data = {'types': {'t': typ}, 'organisation': {'timezone': 'Etc/GMT-2'}, 'workspace': {'id': 'w', 'status': 'draft'}}
+    data = {'types': {'t': typ}, 'organisation': {'timezone': 'Etc/GMT-2'},
+            'workspace': {'id': 'w', 'status': 'draft', 'base_publication_id': 'p'}}
     data['_draft_type_safety'] = v.prepare_draft_type_safety(data, [session])
     if waiting := v.with_other_supervision_today(data, [session]):
         v.check_by_todays_supervision(data, waiting)

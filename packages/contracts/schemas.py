@@ -10978,12 +10978,23 @@ class RotationDecision(DecisionSession):
     skipped: list[DecisionSkippedPerson]
 
 
+class WorkLimitReach(Schema):
+    """Who a mandatory rest, hours or days-in-a-row limit holds for (packages/domain/work_limits.py). `people` is 0 where
+    the rules alone answer it: none is mandatory, or one holds for everybody, every day."""
+    mandatory: bool
+    advised: bool
+    people: int = Field(ge=0)
+    without: int = Field(ge=0)
+    partly: int = Field(ge=0)
+
+
 class GenerationSummary(BaseModel):
     """A run's placement rationale; the summary's other counts and lists are retained as the engine wrote them."""
     model_config = ConfigDict(extra='allow')
     skipped_priority_services: list[SkippedPriorityService] = Field(default_factory=list)
     lead_decisions: list[LeadDecision] = Field(default_factory=list)
     rotation_decisions: list[RotationDecision] = Field(default_factory=list)
+    work_limits: WorkLimitReach | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class JobResult(BaseModel):
@@ -13001,6 +13012,12 @@ PRINT_COVERAGE_KEYS = ("type", "service", "location")
 # What people with coverage bars may be grouped by, besides that coverage.
 PRINT_TEAM_KEYS = ("rank", "programme", "tag")
 PRINT_SORT_LABELS = {"time": "Time", **{key: PLANNER_PEOPLE_SORT_LABELS[key] for key in ("name", "name_desc", "hours_desc", "hours_asc")}}
+# What the interactive schedule page can hold besides its Include choices, as the export window names it. The file leaves
+# the app for good, so what says most of a person is off until it is chosen.
+PRINT_PAGE_PARTS = {"people": "People", "time": "Times", "hours": "Hours", "duty": "Duty", "code": "Short codes", "service": "Service", "location": "Location",
+                    "rank": "Rank", "programme": "Programme", "tags": "Tags", "lead": "Team lead", "overtime": "Overtime", "supervisor": "Supervision teams",
+                    "open": "Open places", "places": "Places filled", "away": "Leave days", "rotations": "Rotations", "targets": "Hours target"}
+PRINT_PAGE_ASKED = ("programme", "tags", "overtime", "away", "rotations", "targets")
 PrintDimension = Literal[tuple(item["key"] for item in PRINT_DIMENSIONS)]
 PrintAxis = Literal[tuple(item["key"] for item in PRINT_DIMENSIONS) + tuple(key for key, _ in PLANNER_TIME_AXES)]
 
@@ -13074,6 +13091,8 @@ class PrintSettings(Schema):
     groups: PrintGroups | None = Field(default=None, exclude_if=lambda value: value is None)
     # Absent: the view as on screen, as every preset saved before it reads.
     layout: PrintLayout | None = Field(default=None, exclude_if=lambda value: value is None)
+    # The interactive page's parts (html without a layout); absent: all but PRINT_PAGE_ASKED.
+    page: list[Literal[tuple(PRINT_PAGE_PARTS)]] | None = Field(default=None, max_length=len(PRINT_PAGE_PARTS), exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def valid_print_settings(self):
@@ -13081,6 +13100,8 @@ class PrintSettings(Schema):
             raise ValueError("A scale percentage is required only for custom scale")
         if len(self.include) != len(set(self.include)):
             raise ValueError("Each print inclusion once")
+        if self.page is not None and len(self.page) != len(set(self.page)):
+            raise ValueError("Each part of the page once")
         if self.groups is not None and self.format != "png":
             raise ValueError("Groups are only for the image format")
         return self
@@ -14842,6 +14863,8 @@ class CalendarDuty(CalendarEvent):
     team_lead: bool
     overtime: bool
     own_report_status: PublishedAbsenceReportStatus | None = None
+    # It began before its rota was archived and is shown until it ends; it cannot be changed, offered or reported.
+    rota_archived: bool = False
     turnaround: DutyTurnaround | None = None
 
 
@@ -14998,6 +15021,8 @@ class PublishedScheduleShift(ReadRecord):
     pairing_credit: int = Field(default=0, ge=0)
     session_units: float | None = None
     staffing: PublishedScheduleStaffing | None = None
+    # As CalendarDuty.rota_archived.
+    rota_archived: bool = False
 
 
 class PublishedCoverageInterval(CoverageInterval):

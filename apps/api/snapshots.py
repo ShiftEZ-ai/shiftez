@@ -11,7 +11,7 @@ from datetime import date, timedelta
 from operator import itemgetter
 from typing import Literal, NamedTuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-from sqlalchemy import Date, DateTime, and_, false, func, or_, select, true, tuple_
+from sqlalchemy import JSON, Date, DateTime, Text, and_, case, cast, column, false, func, inspect, literal, or_, select, true, tuple_
 from sqlalchemy.engine import Row, RowMapping
 from sqlalchemy.orm import defer, object_session
 from . import models as m
@@ -435,13 +435,102 @@ def shift_record(db, row) -> dict:
     return result
 
 
+def _follows_usual_assignees(rows):
+    return any((row.get('series_snapshot') or {}).get('definition', {}).get(key) for row in rows
+               for key in ('usual_assignees_fixed', 'close_when_all_usual_unavailable'))
+
+
 def frozen_series_states(rows, publication):
-    if not any((row.get('series_snapshot') or {}).get('definition', {}).get(key) for row in rows
-               for key in ('usual_assignees_fixed', 'close_when_all_usual_unavailable')):
+    if not _follows_usual_assignees(rows):
         return rows
-    frozen = {row['id']: row for row in publication.snapshot.get('shifts', []) if row.get('series_state_frozen')}
+    frozen = _issued_series_states(publication, {row['id'] for row in rows})
     return [{**row, **{key: frozen[row['id']].get(key) for key in SERIES_STATE_FIELDS}, 'series_state_frozen': True}
             if row['id'] in frozen else row for row in rows]
+
+
+# Kept on each publication's ORM state: (session ids read, or None for all; their states, or None to open the snapshot).
+# An issued snapshot never changes, so the facts stay true for as long as the loaded publication lives.
+_SERIES_STATES = 'issued_series_states'
+
+
+def _series_states_unread(publication, ids):
+    """Whether these sessions' issued states still have to come from a snapshot the publication has not loaded."""
+    state = inspect(publication, raiseerr=False)
+    if state is None or state.session is None or 'snapshot' not in state.unloaded:
+        return False
+    if (read := state.info.get(_SERIES_STATES)) is None:
+        return True
+    return read[0] is not None and not ids <= read[0]
+
+
+def _issued_series_states(publication, ids):
+    """{session id: issued closure facts}, without opening a deferred snapshot."""
+    if _series_states_unread(publication, ids):
+        db = object_session(publication)
+        # Readers ask for one publication at a time. Answer for every light one they hold, in the same query.
+        # Their sessions are not known here, so all issued states are kept: a later page needs no other read.
+        held = [row for row in db.identity_map.values() if isinstance(row, m.Publication) and row is not publication
+                and inspect(row).dict.get('current') and _series_states_unread(row, ids)]
+        _read_series_states(db, [publication, *held])
+    state = inspect(publication, raiseerr=False)
+    if state is not None and 'snapshot' in state.unloaded:
+        _, states = state.info.get(_SERIES_STATES, (None, None))
+        if states is not None:
+            return states
+    return {row['id']: row for row in publication.snapshot.get('shifts') or [] if row.get('series_state_frozen')}
+
+
+def holds_escaped_nul(db, document):
+    """Whether a stored JSON document holds an escaped NUL, which PostgreSQL's JSON operators refuse to look past."""
+    return func.strpos(cast(document, Text), '\\u0000') > 0 if db.get_bind().dialect.name == 'postgresql' else false()
+
+
+def _read_series_states(db, publications, ids=None):
+    """Read the issued closure facts of already authorised publications in one query, `ids` only when given."""
+    P = m.Publication
+    fields = ('id', 'series_state_frozen', *SERIES_STATE_FIELDS)
+    if db.get_bind().dialect.name == 'postgresql':
+        # PostgreSQL cannot look inside JSON holding an escaped NUL. One frozen entry without an id stands for such
+        # a snapshot, which Python then opens itself. CASE keeps the failing operator from running, and leaves
+        # anything but a list (missing, null, an object) without rows, where json_array_elements would raise.
+        listed = P.snapshot['shifts']
+        shifts = case((holds_escaped_nul(db, P.snapshot), literal([{'series_state_frozen': True}], JSON)),
+                      (func.json_typeof(listed) == 'array', listed))
+        issued = func.json_array_elements(shifts).table_valued(
+            column('value', JSON), with_ordinality='ordinality', joins_implicitly=True).alias('issued_shift')
+        value, position = issued.c.value, issued.c.ordinality
+        ident = value['id'].as_string()
+        raw_frozen = value['series_state_frozen']
+        frozen_type = func.json_typeof(raw_frozen)
+        # Cast-free sound superset: drop missing, null, and false in SQL, then apply exact Python bool() below.
+        frozen = and_(raw_frozen.is_not(None), frozen_type != 'null',
+                      or_(frozen_type != 'boolean', raw_frozen.as_string() != 'false'))
+        facts = func.json_build_array(*(value[key] for key in fields), type_=JSON)
+    else:
+        issued = func.json_each(P.snapshot, '$.shifts').table_valued(
+            column('value', JSON), 'key', joins_implicitly=True).alias('issued_shift')
+        value, position = issued.c.value, issued.c.key
+        ident = func.json_extract(value, '$.id')
+        frozen_type = func.json_type(value, '$.series_state_frozen')
+        frozen = and_(frozen_type.is_not(None), frozen_type.notin_(('null', 'false')))
+        facts = func.json_extract(value, *('$.' + key for key in fields), type_=JSON)
+    # The department is matched again beside the id; row security applies as in every read of this session.
+    query = select(P.id, facts).select_from(P).join(issued, true()).where(
+        tuple_(P.id, P.department_id).in_([(row.id, row.department_id) for row in publications]), frozen)
+    if ids is not None:
+        query = query.where(or_(ident.is_(None), _id_in(db, ident, ids)))
+    found = {row.id: {} for row in publications}
+    with db.no_autoflush:
+        # Issued order: the last entry of a repeated id wins, as in the snapshot.
+        for publication_id, (shift_id, is_frozen, *states) in db.execute(query.order_by(P.id, position)):
+            if not is_frozen:
+                continue
+            if shift_id is None:
+                found[publication_id] = None
+            elif found[publication_id] is not None:
+                found[publication_id][shift_id] = dict(zip(SERIES_STATE_FIELDS, states))
+    for row in publications:
+        inspect(row).info[_SERIES_STATES] = None if ids is None else frozenset(ids), found[row.id]
 
 
 def project_series_shifts(db, workspace, rows, *, external_out=None, shared_inputs=None, window=None):
@@ -1082,7 +1171,7 @@ def _reachable_policy_ids(policy_rows, binding_rows):
 
 def _id_in(db, column, ids):
     """Match a computed ID set with one bound value on either supported database."""
-    from sqlalchemy import JSON, any_, bindparam, literal
+    from sqlalchemy import any_, bindparam
     from sqlalchemy.dialects.postgresql import ARRAY
 
     if not ids:
@@ -2631,6 +2720,11 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
     by_workspace = {}
     for row in external:
         by_workspace.setdefault(row['workspace_id'], []).append(row)
+    wanted = {workspace_id: {row['id'] for row in rows} for workspace_id, rows in by_workspace.items()
+              if workspace_id in published and _follows_usual_assignees(rows)}
+    if unread := [published[workspace_id] for workspace_id, ids in wanted.items()
+                  if _series_states_unread(published[workspace_id], ids)]:
+        _read_series_states(db, unread, set().union(*(wanted[row.workspace_id] for row in unread)))
     projected = {row['id']: row for workspace_id, rows in by_workspace.items()
                  for row in (frozen_series_states(rows, published[workspace_id]) if workspace_id in published else rows)}
     external = [projected[row['id']] for row in external]

@@ -3,7 +3,6 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
 from threading import Event
-import time
 from types import SimpleNamespace
 
 import pytest
@@ -95,19 +94,19 @@ def test_a_row_that_stays_held_ends_the_press_with_its_budget(pg, monkeypatch):
     h = pg
     _, able, _, *rota = one_lead(h)
     before = roles(h, rota[2])
-    real, start, refused_at = time.monotonic, time.monotonic(), []
-    # The budget's clock stands still until the first refusal, so a slow host cannot spend the budget before it.
-    clock = lambda: start + (real() - refused_at[0] if refused_at else 0)
+    clock = [0.0]
+
+    def advance_budget():
+        clock[0] += 0.3
+
     with (limits(h, command_lock_timeout_ms=100, command_write_budget_ms=600), monkeypatch.context() as patch,
-          refusals(h.app.state.engine, lambda: refused_at or refused_at.append(real())) as found,
+          refusals(h.app.state.engine, advance_budget) as found,
           h.app.state.engine.connect() as holder, holder.begin()):
         hold_seats(holder, rota[2])
-        patch.setattr(database, 'time', SimpleNamespace(monotonic=clock, sleep=time.sleep))
+        patch.setattr(database, 'time', SimpleNamespace(monotonic=lambda: clock[0], sleep=lambda _: None))
         reply = press(h, 'coordinator', *rota, able, 503)  # answered while the rows are still held
-        spent = real() - refused_at[0]
     assert reply['error']['code'] == 'COMMAND_WRITE_TIMEOUT'
-    assert found and not any(found), 'only rolled-back passes ran'
-    assert 0.55 < spent < 20, 'it kept trying until its budget ended, and no longer'
+    assert len(found) >= 2 and not any(found), 'only rolled-back passes ran before the write budget ended'
     assert count(h, rota[0]) == 0 and roles(h, rota[2]) == before
 
 

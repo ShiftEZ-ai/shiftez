@@ -871,7 +871,7 @@ def shard_bucket(units, count, spare=0, capacity=math.inf):
 
 def plan_shards(selection, history, needs, *, max_workers, target, cores, read=None):
     """Plan both buckets. selection maps each test file to "full" or "unit"; needs(path) gives (postgres, web)."""
-    read = read or (lambda path: (ROOT / path).read_text(encoding="utf-8"))
+    read = read or getattr(needs, "_pg_read", None) or (lambda path: (ROOT / path).read_text(encoding="utf-8"))
     pg_cache = getattr(needs, "_pg_cache", None) if read == getattr(needs, "_pg_read", None) else None
     if pg_cache is None:
         pg_cache = _make_postgres_audit_cache(read)
@@ -912,13 +912,7 @@ def plan_shards(selection, history, needs, *, max_workers, target, cores, read=N
             if browser:
                 source = source_for_flags or ""
             elif seconds > limit or not record:
-                if source_for_flags is not None:
-                    source = source_for_flags
-                else:
-                    try:
-                        source = read(path)
-                    except (OSError, UnicodeError):
-                        source = ""
+                source = source_for_flags if source_for_flags is not None else (pg_cache["read"](path) or "")
             else:
                 source = ""
             if not record and source:

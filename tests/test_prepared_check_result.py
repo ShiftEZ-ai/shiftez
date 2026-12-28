@@ -1,5 +1,6 @@
 """A check result is walked and encoded before the writer is taken, and stored as the same bytes as before."""
 import json
+from copy import copy, deepcopy
 
 import pytest
 from sqlalchemy import text
@@ -34,6 +35,9 @@ def test_prepared_text_is_what_the_plain_value_would_store():
     assert type({**prepared, 'coverage': 1}) is dict  # a changed copy is checked and encoded again
     assert encode_json(longer.adding('coverage', 1)) == json.dumps({**value, 'checked_revision': 7, 'coverage': 1})
     assert encode_json(PreparedJson({}).adding('a', 1)) == '{"a": 1}'
+    for changed in (copy(prepared), deepcopy(prepared)):  # a copy may be changed, so it keeps no text
+        changed['coverage'] = 2
+        assert type(changed) is dict and encode_json(changed) == json.dumps({**value, 'coverage': 2})
     with pytest.raises(Problem):
         PreparedJson({'definition': {'strict_weekly_group': 'x'}})
 

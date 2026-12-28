@@ -3594,7 +3594,7 @@ def create_app(settings: Settings | None = None, engine=None):
         from .services.former_staff import with_current_labels
         data = {**with_current_labels(db, data, data.get('people'))}
         for key in ('workspace', 'leadership'):
-            if data.get(key):
+            if data.get(key) is not None:
                 data[key] = dict(data[key])
         from .auth import can_read_rules
         for container in (data, data.get('workspace') or {}):

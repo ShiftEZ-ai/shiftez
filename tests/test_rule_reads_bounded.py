@@ -5,6 +5,7 @@ from copy import deepcopy
 from datetime import date
 
 import pytest
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -228,3 +229,26 @@ def test_impact_is_worked_out_when_the_check_names_the_rule():
     assert _checked_without(grouped, {'c'})
     assert not _checked_without(grouped, {'a'}) and not _checked_without(grouped, {'b'})
     assert not _checked_without(None, {'c'}) and not _checked_without({}, {'c'})
+
+
+def test_review_compares_twin_lines_of_different_strength_once(h):
+    """Two lines of a waiting rule become the same line when a person gets the rank: the approver reads what the rule's
+    own check says of the narrower line, which the copy must not change."""
+    rank = h.configure('categories', {'name': 'Synthetic new rank', 'starts_on': '2020-01-01'})['record']['id']
+    with transaction(h.app.state.engine) as db:
+        member = db.scalars(select(m.Membership).where(m.Membership.department_id == h.seed['department_id'])).first()
+        person = member.person_id
+    day = {'max_duties': {'window': 'day'}}
+    lines = [{'id': U('everyone'), 'numbers': {'max': {'value': 1, 'level': 'low'}}, 'settings': day},
+             {'id': U('advice'), 'who': who('category_ids', rank), 'numbers': {'max': {'value': 3, 'level': 'low'}}, 'settings': day},
+             {'id': U('must'), 'who': who('category_ids', rank), 'numbers': {'max': {'value': 2, 'level': 'mandatory'}}},
+             {'id': U('own'), 'who': who('person_ids', person), 'numbers': {'max': {'value': 4, 'level': 'mandatory'}}, 'settings': day}]
+    policy = h.command('coordinator', 'rule.propose', {'catalogue_id': 'workload_limit', 'catalogue_version': 2,
+                                                       'reason': 'Synthetic reason for the review', 'lines': lines})['record']
+    with transaction(h.app.state.engine) as db:
+        for row in db.scalars(select(m.Membership).where(m.Membership.person_id == person)):
+            row.category_id = rank
+    found = h.client('approver').get(f"/api/policies/{policy['id']}/review").json()['relations']
+    own = found[U('own')]
+    assert (own['reason'], own['both_apply'], own['effective_numbers']) == ('strength_differs', True, {'max': 1})
+    assert not {U('advice'), U('must')} & found.keys()  # that they are the same line is said instead

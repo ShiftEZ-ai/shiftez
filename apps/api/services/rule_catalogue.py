@@ -338,7 +338,7 @@ def _reach(data, rows, a, b, *, include_held=True, strength_copies=None, only=No
     from packages.domain.quotas import MAX_SUBJECT_CONTEXTS
     from packages.domain.rule_lines import _earlier, _later, bound_policies, expand, scope_of
     from packages.domain.rule_map import person_side_scope, scope_and_sources
-    from packages.domain.time import local_midnight
+    from packages.domain.time import dated_span
     from packages.domain.validation import index_person_rows, named_people
     rows = bound_policies(rows, {**data, '_catalogue_v2_materialized': True})
     context_budget = [MAX_SUBJECT_CONTEXTS]
@@ -349,8 +349,7 @@ def _reach(data, rows, a, b, *, include_held=True, strength_copies=None, only=No
 
     def ask(scope, dated):
         """Record one question; every side's date boundaries are known before any is answered."""
-        lo = max(a, local_midnight(date.fromisoformat(str(dated['starts_on'])), zone)) if dated.get('starts_on') else a
-        hi = min(b, local_midnight(date.fromisoformat(str(dated['ends_on'])), zone)) if dated.get('ends_on') else b
+        lo, hi = dated_span(dated, a, b, zone)
         # ``scope_of`` is the canonical who/where representation.  The cache
         # belongs to this read only: a later rules change must recompute from
         # its new stamp, never reuse a process-wide answer.
@@ -2441,7 +2440,7 @@ def _companion_supervision_warnings(db, actor, data, row, lines, a, b):
     from apps.api.snapshots import generation_role_bindings
     from packages.domain.conditions import companion_supervision_preview, has_session_lines
     from packages.domain.rule_lines import expand
-    from packages.domain.time import local_midnight
+    from packages.domain.time import dated_span
     zone = data['organisation']['timezone']
     position = {line['id']: n for n, line in enumerate(lines)}
     found, seen = [], set()
@@ -2451,8 +2450,7 @@ def _companion_supervision_warnings(db, actor, data, row, lines, a, b):
             continue
         seen.add(line_id)
         # The line's own dates, clipped to the checked period, as the reach preview reads them.
-        lo = max(a, local_midnight(date.fromisoformat(str(copy['starts_on'])), zone)) if copy.get('starts_on') else a
-        hi = min(b, local_midnight(date.fromisoformat(str(copy['ends_on'])), zone)) if copy.get('ends_on') else b
+        lo, hi = dated_span(copy, a, b, zone)
         if not copy.get('active', True) or lo >= hi:
             continue
         inputs = data
@@ -2603,7 +2601,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_re
                   for k, n in duplicate_pairs]
     overlaps, warnings, line_overlaps, inherited_now, line_replaces = [], [], {}, {}, {}
     details = {'lines': []}
-    strengths = {}
+    strengths, relations = {}, {}
     if not issues:
         row = {"id": "00000000-0000-4000-9000-000000000000", "name": entry["name"], "kind": "catalogue", "status": "active", "active": True,
                "revision": 1, "department_id": actor.department_id, "starts_on": "2000-01-01", "ends_on": None, "definition": definition}
@@ -2693,8 +2691,25 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_re
         if catalogue_id == 'handover_overlap':
             from packages.domain.handover import pool_issues
             issues.extend(pool_issues(lines, data.get('tags', {})))
+        # A line that is there twice is compared once: its copy says nothing new, and it silences no other line. The copy is the
+        # one that is not in force yet, wherever it stands; of two alike, the later one.
+        original = {}
+        for k, n in duplicate_pairs:
+            copy_of, stays = (k, n) if lines[k]['id'] not in previous_ids and lines[n]['id'] in previous_ids else (n, k)
+            original[copy_of] = stays
+
+        def compared_as(n):
+            while n in original:
+                n = original[n]
+            return n
+        copies, compared = set(original), [n for n in range(len(lines)) if n not in original]
+        once = row if not copies else {**row, 'definition': {**row['definition'], 'rule': {**rule, 'lines': [tagged[n] for n in compared]}}}
+        # That a line is there twice is said of both; not how each stands besides.
+        twice = {lines[n]['id'] for pair in duplicate_pairs for n in pair}
+        relations = {line: {**said, 'line_no': compared[said['line_no'] - 1] + 1} for line, said in line_relations(once, would).items()
+                     if line not in twice} if not issues else {}
         if relations_only:
-            return {'relations': line_relations(row, would) if not issues else {}}
+            return {'relations': relations}
         for n, line in enumerate(lines):
             minimum = line['numbers'].get('min') or {}
             if minimum.get('value') is None or minimum.get('level') == 'off':
@@ -2713,19 +2728,6 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_re
             warnings.extend(_companion_supervision_warnings(db, actor, data, row, lines, a, b))
         if catalogue_id == 'allocation_order':
             warnings.extend(_split_order_warnings(db, actor, data, row, lines, would, a, b))
-        # A line that is there twice is compared once: its copy says nothing new, and it silences no other line. The copy is the
-        # one that is not in force yet, wherever it stands; of two alike, the later one.
-        original = {}
-        for k, n in duplicate_pairs:
-            copy_of, stays = (k, n) if lines[k]['id'] not in previous_ids and lines[n]['id'] in previous_ids else (n, k)
-            original[copy_of] = stays
-
-        def compared_as(n):
-            while n in original:
-                n = original[n]
-            return n
-        copies, compared = set(original), [n for n in range(len(lines)) if n not in original]
-        once = row if not copies else {**row, 'definition': {**row['definition'], 'rule': {**rule, 'lines': [tagged[n] for n in compared]}}}
         # Read without the copies: one may be a must where its original is advice, and would lend that to a narrower line.
         near = {'data': people_inputs, 'first': date.fromisoformat(str(first)), 'a': a, 'b': b, 'would': would}
         by_number = outranking_by_number(once)
@@ -2802,12 +2804,10 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_re
                                  'behind': [lines[k]['id'] for k in behind], 'numbers': sorted(first),
                                  'message': covered_words(lines, first) + ', as planned today'})
         warnings = [w for w in warnings if w.get('line') not in copies and w.get('other') not in copies]
-    twice = {lines[n]['id'] for pair in duplicate_pairs for n in pair}  # that it is there twice is said of both; not how each stands besides
     return {"duplicates": duplicates, "overlaps": overlaps, "line_overlaps": line_overlaps, "line_replaces": line_replaces, "warnings": warnings, "counting_attention": counting, "issues": issues, "dated": dated,
             # The lines that end when the app ends one nobody gave an end (the approver is told).
             "block_years": [line["id"] for line in lines if ends_after_block_year(definition["rule"], line)],
-            'relations': {line: {**said, 'line_no': compared[said['line_no'] - 1] + 1} for line, said in line_relations(once, would).items()
-                          if line not in twice} if not issues else {},
+            'relations': relations,
             'lines': lines,
             "inherited": inherited_now, **({'reach_details': details} if reach_preview else {}),
             **({'applied_strengths': strengths} if strength_day is not None else {}),

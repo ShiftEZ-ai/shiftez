@@ -17,7 +17,7 @@ from apps.api.services.common import neutral_rota_name
 
 TREND_LIMIT = 12
 # The stored check of a whole rota: megabytes that a person's standing never reads.
-UNREAD = (defer(m.Workspace.validation), defer(m.Workspace.review_snapshot))
+UNREAD = (defer(m.Workspace.validation),)
 
 
 def standing(db, actor, person_id, workspace_id=None, starts_on=None, ends_on=None):

@@ -12,6 +12,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import cache
 from hashlib import sha256
+import copy
 import json
 import logging
 import os
@@ -541,6 +542,12 @@ class PreparedJson(dict):
             require_compatible_formats(value)
             text = json.dumps(value)
         self.text = text
+
+    def __copy__(self):
+        return dict(self)
+
+    def __deepcopy__(self, memo):
+        return copy.deepcopy(dict(self), memo)
 
     def adding(self, key, value):
         """This object with one more plain value, without encoding the rest again."""

@@ -19,10 +19,10 @@ from packages.domain.rule_map import numeric_limit
 from packages.domain.rule_lines import mandatory_safety_copies, trainee_place_editor_definition, weakens_safety_rules
 from packages.domain.rule_serialization import stored_definition
 from apps.api import models as m
-from apps.api.auth import department_person, require_catalogue_read, require_permission, require_role, person_access, current_roles
+from apps.api.auth import department_person, require_catalogue_read, require_role, person_access, current_roles
 from apps.api.errors import require
 from apps.api.serialization import CHECK_SUMMARY, record, records_many, json_value
-from apps.api.snapshots import (DomainSnapshot, domain_snapshot, fingerprint, feasibility_fingerprints,
+from apps.api.snapshots import (DomainSnapshot, domain_snapshot, feasibility_fingerprints,
                                 snapshot_hash, snapshot_inputs, tag_data)
 from .common import scoped, expected, bump_inputs, history, history_many, history_version
 from .date_sets import check_policy_references
@@ -2305,10 +2305,6 @@ def _require_state_before_retirement(db, policy, state):
 def before_retirement(db, actor, policy):
     """The history row of `policy` in force just before its retirement (refused when that state is unavailable)."""
     return states_before_retirement(db, actor, [policy])[policy.id]
-
-
-def approved_active_before_retirement(db, actor, policy):
-    return before_retirement(db, actor, policy).snapshot["active"]
 
 
 def restore_receipt_reply(db, actor, result):

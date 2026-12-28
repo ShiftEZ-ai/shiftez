@@ -1245,7 +1245,7 @@ export function mountRules(ctx:Context,data:WorkspaceData,bodyWrap:HTMLElement,m
   // Closures here share one scope with load(), whose callback waits on the network: naming mainCol in any of them would
   // keep this render's view (and everything its listeners reach) alive until a slow rule-map answer arrives.
   const need=(e:Event)=>{
-    const at=e.currentTarget as HTMLElement;
+    const at=(e.currentTarget as HTMLElement)||mainCol;
     // A redraw under a click fires pointerover even though the hover card stays closed.
     // Keep listening for movement within the same cell as well as a new hover or keyboard focus.
     if(e instanceof PointerEvent&&e.pointerType==='mouse'&&restingHover(e)){at.addEventListener('pointermove',need);return;}

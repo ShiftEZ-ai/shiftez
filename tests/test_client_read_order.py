@@ -29,8 +29,9 @@ const order=await mod('planner_read_order.js'),rules=await mod('planner_rules.js
 globalThis.fetch=path=>{asked.push(path);return new Promise(()=>{});};
 const maps=()=>asked.filter(p=>p.endsWith('/rule-map')).length;
 const rota=revision=>({workspace:{id:'w1',revision,status:'draft'},shifts:[],current_fingerprint:'f'+revision});
-const mount=async data=>{const host=document.createElement('div');main.append(host);
-  rules.mountRules(ctx,data,host,document.createElement('div'),{refresh:async()=>{}});await settle();};
+let currentCol;
+const mount=async data=>{const host=document.createElement('div');currentCol=document.createElement('div');main.append(host,currentCol);
+  rules.mountRules(ctx,data,host,currentCol,{refresh:async()=>{}});await settle();};
 const form=document.createElement('form');main.append(form);
 const close=order.beginPlannerSessionEditor(form,'w1'),check={};
 """
@@ -93,4 +94,13 @@ order.holdPlannerRules(form,check);
 rules.highlightRule('r1');await mount(rota(4));await mount(rota(5));assert.equal(maps(),0);
 if(end==='settled')order.settlePlannerRules(form,check);else close();
 await settle();assert.equal(maps(),1);
+""")
+
+
+def test_explicit_rules_focus_bypasses_the_editor_hold(client_modules):
+    run(client_modules, RULES + r"""
+order.holdPlannerRules(form,check);await mount(rota(4));assert.equal(maps(),0);
+globalThis.PointerEvent=Event;
+currentCol.dispatchEvent(new Event('focusin'));await settle();
+assert.equal(maps(),1);assert.equal(asked.filter(p=>p.includes('/rules-explained')).length,1);
 """)

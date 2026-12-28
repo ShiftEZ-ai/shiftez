@@ -5063,6 +5063,8 @@ class InvoiceSettingsInput(InvoiceParty):
     tax_rate_bp: int = Field(strict=True, ge=0, le=10_000)
     due_days: int = Field(strict=True, ge=0, le=INVOICE_LIMITS['due_days'])
     number_prefix: str = Field(default='', max_length=INVOICE_LIMITS['number_prefix'], pattern=r'^[A-Za-z0-9/-]*$')
+    # Whether an organisation pays for the days it is paused, unless the person who pauses it says otherwise.
+    bill_paused: bool = Field(default=False, strict=True)
     reason: Reason
 
 
@@ -5073,10 +5075,48 @@ class InvoiceSettings(InvoiceParty):
     tax_rate_bp: int
     due_days: int
     number_prefix: str
+    bill_paused: bool
+
+
+# The companies that can take card payments, by the name stored with each payment (services/payment_providers.py).
+PAYMENT_PROVIDERS = {'moyasar': 'Moyasar'}
+PaymentProviderName = Literal['moyasar']
+
+
+class PaymentProviderInput(Schema):
+    """How organisations pay online. The key is write-only: leave it out to keep the saved one."""
+    provider: PaymentProviderName
+    secret_key: str | None = Field(default=None, min_length=8, max_length=300, pattern=r'^sk_(test|live)_[!-~]+$', repr=False)
+    enabled: bool = Field(strict=True)
+    reason: Reason
+
+
+class PaymentProviderView(Schema):
+    id: ID
+    revision: int
+    provider: PaymentProviderName
+    enabled: bool
+    key_hint: str
+    # A test key takes no real money.
+    live: bool
 
 
 class InvoiceSettingsReply(Schema):
     settings: InvoiceSettings | None
+    provider: PaymentProviderView | None
+    # Whether this server can store a key (its data key is set).
+    key_storage: bool
+    # Whether this deployment takes a test key, whose payments are not real money.
+    test_keys: bool
+
+
+class CheckoutReply(Schema):
+    """The provider's own payment page, where the card is typed."""
+    url: str
+
+
+class CheckoutRefresh(Schema):
+    received: int
 
 
 class InvoiceLine(Schema):
@@ -5148,6 +5188,10 @@ class BillingAccount(Schema):
     details: BillingDetails | None
     invoices: list[Invoice]
     payments: list[Payment]
+    # How the balance can be paid online, null when it cannot.
+    pay_online: Literal['live', 'test'] | None
+    # A payment page was opened and has not reported back yet.
+    checkout_open: bool
 
 # Numeric safety limits are combined when a frozen and live revision describe
 # the same obligation.  The direction belongs to the primitive kind, not to
@@ -9187,8 +9231,15 @@ class PlatformDepartmentAdmin(Schema):
     display_name: str
 
 
+class PlatformOrganisationPause(Decision):
+    # Whether these days are billed. Left out: as the invoice settings say when it is reactivated.
+    billed: bool | None = Field(default=None, strict=True)
+
+
 class PlatformOrganisationDetail(Schema):
     organisation: PlatformOrganisation
+    # Whether the present pause is billed; for an active organisation, whether its next one would be.
+    pause_billed: bool
     events: list[PlatformOrganisationEvent]
     # Who may be the first administrator of a department added here (department.create). None: none can be added here.
     department_admins: list[PlatformDepartmentAdmin] | None
@@ -14863,6 +14914,8 @@ class ScheduleWindow(ReadProjection):
     locations: dict[str, SchedulePlace]
     services: dict[str, SchedulePlace]
     date_set_markers: dict[str, list[DateSetMarker]]
+    tight_turnaround_hours: float | None = Field(default=None,
+        description="Rest up to this reads as tight on the viewer's own duties; absent for a viewer who is not on the rota.")
 
 
 SCHEDULE_EXPORT_PATH = "/api/schedule/export"

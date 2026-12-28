@@ -63,7 +63,7 @@ def _tracked_fields(row, kind):
     if isinstance(row, m.Shift):
         return (*SHIFT_FIELDS, 'participants')  # As in `shift_input`: a session's people are part of its input.
     if isinstance(row, m.Assignment):
-        return (*PARTICIPANT_FIELDS, 'shift_id')
+        return (*PARTICIPANT_FIELDS, 'shift_id', 'source')  # `source` tells a chosen role from one by rank.
     if isinstance(row, m.Availability):
         return FIELDS['rotation_leave_availability']  # The leave type decides rotation leave checks.
     return FIELDS.get(kind, ())

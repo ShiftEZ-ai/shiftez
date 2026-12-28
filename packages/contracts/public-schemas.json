@@ -33864,6 +33864,23 @@
         "title": "Rank",
         "type": "string"
       },
+      "role_on_duty": {
+        "anyOf": [
+          {
+            "enum": [
+              "staff",
+              "trainee",
+              "supervisor"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Role On Duty"
+      },
       "id": {
         "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
         "title": "Id",
@@ -60305,6 +60322,15 @@
         "title": "Impacts",
         "type": "array"
       },
+      "repeated_times": {
+        "description": "Each start or end that \"Move by days\" put on a time that comes twice, where the first was taken; absent when none.",
+        "items": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Repeated Times",
+        "type": "array"
+      },
       "undo": {
         "anyOf": [
           {
@@ -62695,6 +62721,15 @@
         "default": null,
         "title": "Undo",
         "type": "null"
+      },
+      "repeated_times": {
+        "description": "Each start or end that \"Move by days\" put on a time that comes twice, where the first was taken; absent when none.",
+        "items": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Repeated Times",
+        "type": "array"
       },
       "source_fingerprint": {
         "title": "Source Fingerprint",
@@ -115749,6 +115784,23 @@
             "title": "Rank",
             "type": "string"
           },
+          "role_on_duty": {
+            "anyOf": [
+              {
+                "enum": [
+                  "staff",
+                  "trainee",
+                  "supervisor"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Role On Duty"
+          },
           "trainee_ids": {
             "items": {
               "type": "string"
@@ -117290,6 +117342,23 @@
           "rank": {
             "title": "Rank",
             "type": "string"
+          },
+          "role_on_duty": {
+            "anyOf": [
+              {
+                "enum": [
+                  "staff",
+                  "trainee",
+                  "supervisor"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Role On Duty"
           }
         },
         "required": [
@@ -117435,6 +117504,23 @@
           "rank": {
             "title": "Rank",
             "type": "string"
+          },
+          "role_on_duty": {
+            "anyOf": [
+              {
+                "enum": [
+                  "staff",
+                  "trainee",
+                  "supervisor"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Role On Duty"
           }
         },
         "required": [

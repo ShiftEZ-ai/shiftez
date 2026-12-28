@@ -15,6 +15,9 @@ from functools import lru_cache
 from itertools import combinations, product
 from urllib.parse import quote, unquote
 from weakref import ref
+
+from pydantic import ValidationError
+
 from packages.contracts.condition_limits import check_count_bucket_budget
 from packages.contracts.rule_catalogue import PRIMITIVE_CONDITION_FIELDS
 from packages.contracts.schemas import (ALWAYS_MANDATORY_KINDS, CONDITION_FIELD_DEFINITIONS, GENERATION_SCOPE_FIELDS,
@@ -458,7 +461,8 @@ def safety_scope_inputs(data, selector):
             return held[1]
     view = {**data, **current, '_current_safety_scope_inputs': None, '_date_set_cache': None,
             **{key: {} for key in ('_categories_cache', '_capabilities_cache', '_scope_interval_cache',
-                                   '_person_dates_cache', '_scope_matches_cache', '_bucket_keys_cache', '_cover_trigger_cache')}}
+                                   '_person_dates_cache', '_scope_matches_cache', '_bucket_keys_cache', '_cover_trigger_cache',
+                                   '_participation_cache')}}
     if days := current.get('_working_days'):
         # A quota in a part of its period is sized by today's working days.
         services = data.get('services') or {}
@@ -2487,7 +2491,7 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None, c
     the rule's id. Idempotent: the copies carry no lines or overrides of their own.
     `catalogue_ids`: leave out the copies of every other catalogue rule, for a reader that wants one kind of rule."""
     from packages.contracts.schemas import line_field, line_rule, safety_rule
-    from .rule_lines import bound_policies, expand, read_quality_for, source_edits
+    from .rule_lines import bound_policies, expand, named_refusal, read_quality_for, source_edits
     if isinstance(policies, dict):
         context, policies = policies, policies.get('policies') or []
     read_quality = read_quality if read_quality is not None else read_quality_for(context)
@@ -2511,8 +2515,13 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None, c
             check()
         # A catalogue rule's lines are its copies (packages/domain/rule_lines.py); nothing overrides it.
         if p['definition']['rule']['kind'] == 'catalogue':
-            if catalogue_ids is None or p['definition']['rule'].get('id') in catalogue_ids:
-                out.extend(expand(p if '_catalogue_source_id' in p else catalogue_source_policy(p, versioned)))
+            if catalogue_ids is not None and p['definition']['rule'].get('id') not in catalogue_ids:
+                continue
+            try:
+                source = p if '_catalogue_source_id' in p else catalogue_source_policy(p, versioned)
+                out.extend(expand(source))
+            except ValidationError as error:
+                raise named_refusal(p, error) from error
             continue
         for copy in source_edits(_copies(p, replaced_by, line_field, line_rule)):
             definition = copy['definition']

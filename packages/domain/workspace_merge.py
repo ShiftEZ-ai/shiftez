@@ -163,6 +163,6 @@ def overlay(target, bundles, choices):
             previous = next((p for p in row['participants'] if p['person_id'] == change['person_id']), None)
             row['participants'] = [p for p in row['participants'] if p['person_id'] != change['person_id']]
             if change['yours'] is not None:
-                row['participants'].append({**deepcopy(change['yours']), 'id': (previous or {}).get('id') or
+                row['participants'].append({**deepcopy(change['yours']), 'source': (change.get('source') or {}).get('source'), 'id': (previous or {}).get('id') or
                     bundle_id(bundle['id'], 'assignment', (row['id'], change['person_id'])), 'revision': (previous or {}).get('revision', 0) + 1})
     return result

@@ -599,6 +599,25 @@ def mask_token(data):
         return None
 
 
+def _readable(data):
+    """The department's rules with the lines a check can read, and a reference to each other line."""
+    from .rule_lines import without_unresolved_lines
+    department = data['workspace']['department_id']
+    named = {(ref['rule_id'], ref['line_id']): {key: value for key, value in ref.items() if key != 'department_id'}
+             for ref in data.get('_unresolved_lines') or ()
+             if ref.get('department_id') == department}
+
+    def readable(policies):
+        kept, found = without_unresolved_lines(p for p in policies if p['department_id'] == department)
+        for ref in found:
+            named.setdefault((ref['rule_id'], ref['line_id']), ref)
+        return kept
+    data = {**data, 'policies': readable(data['policies'])}
+    if '_rule_map_policies' in data:
+        data['_rule_map_policies'] = [readable(policies) for policies in data['_rule_map_policies']]
+    return data, list(named.values())
+
+
 def rule_map(data, originals=None, *, reach_only=False, masks=None):
     """The rule map of the snapshot's rota. `originals`: the department rules as they are before this rota's
     adjustments, by id (for the department's number and for rules switched off here).
@@ -610,6 +629,8 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
     person_cache = masks(token) if token is not None else {}
     if not data.get('_catalogue_v2_materialized') and (data.get('source_bindings') or data.get('scheduling_facts')):
         data = {**data, 'policies': bound_policies(data['policies'], data), '_catalogue_v2_materialized': True}
+    # A line that no check can read never takes the other rules off the panel. A reach for a check still refuses it.
+    data, unresolved = (data, []) if reach_only else _readable(data)
     data = {**data, 'policies': catalogue_display_policies(data['policies'], data)}
     originals = originals or {}
     ws, zone = data['workspace'], data['organisation']['timezone']
@@ -675,13 +696,15 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
                 lines.setdefault(line['id'], line)
         display_lines[catalogue_id] = list(lines.values())
     copies = [c for c in active_rules(raw, context=data) if within_dates(c, A, B, zone)]
-    live = {c['id'] for c in copies}
-    policies = [p for p in raw if p['id'] in live and not (
+    live = {c['id'] for c in copies} | {ref['rule_id'] for ref in unresolved}
+    own_rows = [p for p in raw if p['id'] in live and not (
         p['id'] in mapped_source_ids and p['definition']['rule']['kind'] != 'catalogue')]
+    # The panel lists the lines of every row of an entry together. A line is only ever read with its own row (`own_rows`):
+    # the settings and dates of another row can make it a line that no check knows.
     policies = [{**p, 'definition': {**p['definition'], 'rule': {**p['definition']['rule'],
         'lines': display_lines[p['definition']['rule']['id']]}}}
                 if p['definition']['rule'].get('kind') == 'catalogue' and p['definition']['rule'].get('id') in display_lines
-                else p for p in policies]
+                else p for p in own_rows]
     data = {**data, 'policies': copies, '_person_rows': index_person_rows(data), '_person_dates_cache': {},
             '_line_index_cache': {}, '_staffing_selection_cache': {}}
     from .date_sets import prepare_date_sets
@@ -957,6 +980,10 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
         adjusted = shown_adjustment(p['id'])
         if p['definition']['rule']['kind'] == 'catalogue':
             entry = entries[p['id']] = _catalogue_entry(data, p, [c for c in copies if c['id'] == p['id']], found, line_people, dated, ws, adjusted, p['id'] not in live, originals.get(p['id'], p), bindings)
+            if unreadable := [ref for ref in unresolved if ref['rule_id'] == p['id']]:
+                entry['adjustable'] = False
+                if any(ref['mandatory'] for ref in unreadable):
+                    entry['severity'] = 'mandatory'
             rules.append(entry)
             continue
         definition, off = p['definition'], p['id'] not in live
@@ -1003,10 +1030,10 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
 
     def amount(value, number):
         return f"{value:g} {number['unit'] or ''}".strip() if number else f'{value:g}'
-    for p in policies:
+    for p, own in zip(policies, own_rows, strict=True):
         entry, definition = entries[p['id']], p['definition']
         if definition['rule']['kind'] == 'catalogue':
-            _narrower_markers(p, entry, copies, person_masks, dated, marker)
+            _narrower_markers(own, entry, copies, person_masks, dated, marker)
             continue
         number = entry['number']
         for r in entry['lines']:
@@ -1046,7 +1073,12 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
         if entry is not None:
             marker('target_override', r['policy_id'], f"This rota’s target in “{entry['name']}”: {amount(r['amount'], entry['number'])}",
                    r.get('by'), r.get('at'), people=[r['person_id']])
-    return {'days': days, 'shifts': [s['id'] for s in shifts], 'rules': rules, 'markers': markers}
+    for ref in unresolved:
+        names.setdefault(ref['rule_id'], ref['rule_name'])
+        marker('unresolved_line', ref['rule_id'], f"Line {ref['line'] + 1} of “{names[ref['rule_id']]}” cannot be read: check its "
+               f"“{ref['field'].replace('_', ' ')}”. It is left out here, and a check that needs it stops.", is_global=True)
+    return {'days': days, 'shifts': [s['id'] for s in shifts], 'rules': rules, 'markers': markers,
+            **({'unresolved_lines': unresolved} if unresolved else {})}
 
 
 def _catalogue_entry(data, p, mine, found, line_people, dated, ws, adjusted, off, original, bindings):

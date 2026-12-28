@@ -278,9 +278,13 @@ def live_safety_input(data, live, *, review=False):
 
 
 def shift_input(row):
+    from .validation import chosen_role
     return {**project(row, SHIFT_FIELDS), 'type_snapshot': project(row.get('type_snapshot') or {},
             ('id', 'department_id', 'definition', 'active', 'starts_on', 'ends_on')),
-            'participants': sorted((project(p, PARTICIPANT_FIELDS) for p in row['participants']), key=lambda p: p['id'])}
+            'participants': sorted(({**project(p, PARTICIPANT_FIELDS),
+                                     # Read by rank and skill: the same role chosen by a planner is another input.
+                                     **({'role_by_rank': True} if p.get('participation') != 'staff' and chosen_role(p) is None else {})}
+                                    for p in row['participants']), key=lambda p: p['id'])}
 
 
 def toolchain(quota_policy_limit):

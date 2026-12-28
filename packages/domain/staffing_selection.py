@@ -1,10 +1,10 @@
 """Operator-ordered staffing populations, selected from immutable structural availability."""
-from datetime import date, timedelta
+from datetime import timedelta
 from zoneinfo import ZoneInfo
 
 from .conditions import change_points, cover_trigger_ids, safety_scope_inputs, scope_matches_throughout
 from .recurrence import inactive, series_candidate_allowed
-from .time import aware, local_midnight, overlaps
+from .time import aware, dated_span, local_midnight, overlaps
 
 
 def _opportunities(data, policy, shift, a, b):
@@ -16,10 +16,7 @@ def _opportunities(data, policy, shift, a, b):
     day = a.astimezone(ZoneInfo(zone)).date()
     first = day - timedelta(days=(day.weekday() - data['organisation']['week_start']) % 7)
     lo, hi = local_midnight(first, zone), local_midnight(first + timedelta(days=7), zone)
-    if policy.get('starts_on'):
-        lo = max(lo, local_midnight(date.fromisoformat(str(policy['starts_on'])), zone))
-    if policy.get('ends_on'):
-        hi = min(hi, local_midnight(date.fromisoformat(str(policy['ends_on'])), zone))
+    lo, hi = dated_span(policy, lo, hi, zone)
     department = policy['department_id']
     found = []
     for peer in data['shifts']:

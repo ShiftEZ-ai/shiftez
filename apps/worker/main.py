@@ -3202,11 +3202,14 @@ def prepare_deferred_generation(engine, claim, settings, *, cancelled=lambda: Fa
 
 
 _invoices_issued = WeakKeyDictionary()
+PAYMENT_LOOKUP_SECONDS = 60
+_payment_lookup_ended = WeakKeyDictionary()  # engine -> the organisation asked about last: the next pass starts after it
 
 
-def issue_invoices(engine):
+def issue_invoices(engine, settings=None):
     """Issue the invoices of the paid periods that have started, hourly, one organisation in each transaction. A paused
     organisation's wait until it is reactivated."""
+    from apps.api.services.checkouts import sync
     from apps.api.services.invoices import issue_for
     if time.monotonic() - _invoices_issued.get(engine, -3600.0) < 3600:
         return 0
@@ -3215,21 +3218,35 @@ def issue_invoices(engine):
             return 0
         organisations = list(db.scalars(select(m.Organisation.id).where(m.Organisation.paused_at.is_(None))
                                         .order_by(m.Organisation.id)))
-    issued = 0
+    ended = _payment_lookup_ended.get(engine, '')
+    organisations.sort(key=lambda organisation_id: organisation_id <= ended)
+    # A slow provider holds the worker for this long at most; the organisations not reached come first in the next pass.
+    issued, until = 0, time.monotonic() + PAYMENT_LOOKUP_SECONDS
     for organisation_id in organisations:
+        _touch_alive_file()
         try:
             issued += retry_write(organisation_engine(engine, organisation_id), lambda db, own=organisation_id: issue_for(db, own))
         except Exception as exc:  # one organisation's fault never stops the others' invoices
             if organisation_faults.database_fault(exc):
                 raise
             log.warning("invoice_issue_failed", extra={"organisation_id": organisation_id, "error_code": type(exc).__name__})
+        if time.monotonic() > until:
+            continue
+        _payment_lookup_ended[engine] = organisation_id
+        try:  # a notice that never arrived
+            sync(engine, organisation_id, settings or Settings.from_env(), until=until)
+        except Exception as exc:
+            if organisation_faults.database_fault(exc):
+                raise
+            log.warning("payment_sync_failed", extra={"organisation_id": organisation_id,
+                                                      "error_code": getattr(exc, 'code', type(exc).__name__)})
     _invoices_issued[engine] = time.monotonic()
     return issued
 
 
 def housekeeping(engine, settings):
     try:
-        issue_invoices(engine)
+        issue_invoices(engine, settings)
     except DatabaseWriteDeferred:
         raise
     except Exception as exc:  # housekeeping must never stop the work itself
@@ -4201,9 +4218,10 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         from apps.api.services.read_projection_warming import warm_one
         warm_one(engine, settings=settings)
     heartbeat(engine)
-    from . import email_delivery
+    from . import email_delivery, unsent
     from packages.contracts.schemas import EmailSettings
     started, dispatched, email_departments = time.monotonic(), 0, set()
+    unsent.put_back(engine, 'email')
     with transaction(engine) as db:
         pending = list(db.execute(select(m.Department.id, m.Department.email_settings).where(not_paused(m.Department.id),
             select(m.Outbox.id).where(m.Outbox.department_id == m.Department.id, m.Outbox.kind == 'email',

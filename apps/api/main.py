@@ -61,6 +61,7 @@ from . import agent_transport
 from .services import agent_oauth
 from .services.job_slots import expired_validation, reported_job_status
 from .services.leave_disclosure import disclose_leave, leave_setting, with_leave_wording
+from .services.workspace_access import readable_changes, require_read
 from .settings import Settings
 from .read_io import IndependentFileResponse, IndependentStaticFiles, background_io
 from packages.web_assets import WEB, asset_url, available_bundle_version, is_bundle_id
@@ -1179,12 +1180,9 @@ def create_app(settings: Settings | None = None, engine=None):
             activity = live_updates.activity(db, actor.department_id)
             if changes is not None:
                 changes = live_updates.changes_for_reader(changes, actor.identity_id)
-                if not actor.permits(*s.TEAM_READER_ROLES):
-                    # Workspace edit payloads are planner data. Staff keep the compact invalidation hint.
-                    changes = [{key: value for key, value in change.items()
-                                if key not in {'delta', 'workspace', 'validation', 'health', 'fix_list_delta'}}
-                               for change in changes]
-                else:
+                # What an edit says of its rota is for those who may read that rota; the others hear that it changed.
+                changes = readable_changes(db, actor, changes, live_updates.ROTA_FIELDS)
+                if any('delta' in change for change in changes):
                     changes = with_leave_wording(db, actor, changes)
             progress = {}
             unread = db.scalar(select(func.count()).select_from(m.Notification).where(
@@ -1807,9 +1805,10 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/api/catalogues")
     def catalogues(request: Request, response: Response, known: str | None = Query(None, max_length=2000), boot: bool = False,
                    include: list[str] = Query([], max_length=40), active_only: bool = False, counts_only: bool = False,
-                   people_scope: s.PeopleCatalogueScope = 'active'):
+                   limits: bool = False, people_scope: s.PeopleCatalogueScope = 'active'):
         """Every list the app keeps in memory, with `_versions` (a short hash per list). With `known` (the versions the
-        app holds, comma-separated), only the lists that changed are sent. An organisation read returns just people
+        app holds, comma-separated), only the lists that changed are sent. With `counts_only`, `limits` adds who has a
+        rest or hours limit: only the setup guide asks for it, no other count pays for it. An organisation read returns just people
         and always records an audit event, including on repeated requests."""
         if people_scope == 'organisation':
             from .services.independence import today as local_today
@@ -2003,7 +2002,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 dependency = rule_catalogue.in_force_dependency_stamp(today, timezone, input_revision, versions)
                 tag = revision_etag("catalogue-counts", actor.department_id, actor.identity_id, actor.person_id,
                                     sorted(actor.roles), catalogue_access, reads_rules, sorted(requested_lists),
-                                    active_only, versions.get('people'), dependency, counts)
+                                    active_only, versions.get('people'), dependency, counts, limits)
                 cached = conditional_response(request, tag, cache_control="private, no-cache")
                 if isinstance(cached, Response):
                     return cached
@@ -2012,9 +2011,12 @@ def create_app(settings: Settings | None = None, engine=None):
                                                       in_force_only=True)
                 if 'policies' in counts and not reads_rules:
                     counts['policies'] = projection['catalogue_counts']['in_force']
-                return JSONResponse({'counts': counts,
-                                     'rules_in_force': projection['catalogue_counts']['in_force']},
-                                    headers=cached)
+                answer = {'counts': counts, 'rules_in_force': projection['catalogue_counts']['in_force']}
+                if limits and reads_rules:
+                    answer['work_limits'] = rule_catalogue.work_limits(db, actor, today)
+                    if answer['work_limits'] is None:  # it could not be counted: nobody keeps that, the next read asks again
+                        cached = {'Cache-Control': 'no-store'}
+                return JSONResponse(answer, headers=cached)
             have = set((known or "").split(",")) if known is not None else set()
             sent = [kind for kind in lists if versions[kind] not in have]
             body = ("{" + ",".join(f'"{kind}":{fragments[kind]}' for kind in sent)
@@ -2584,11 +2586,20 @@ def create_app(settings: Settings | None = None, engine=None):
             require(workspace.status == 'approved', 'WORKFLOW_STATE', 'Only an approved candidate can be published', 409)
             snapshot = publication_snapshot(db, workspace, evaluation=workspace.validation)
             previous = db.get(m.Publication, workspace.base_publication_id) if workspace.base_publication_id else None
+            replaces = db.get(m.Publication, workspace.replaces_publication_id) if workspace.replaces_publication_id else None
             context = SimpleNamespace(id=None, department_id=workspace.department_id, workspace_id=workspace.id,
                                       snapshot=snapshot, sequence=None, starts_on=workspace.starts_on,
                                       ends_on=workspace.ends_on, supersedes_id=workspace.base_publication_id,
+                                      replaces_publication_id=workspace.replaces_publication_id,
                                       effective_until=previous.effective_until if previous else None)
             changes = published_changes.personal_changes(db, previous, context) if previous else None
+            if replaces is not None:
+                changes = published_changes.replacement_changes(
+                    db, replaces, context, workspace.starts_on,
+                    effective_until=replaces.effective_until)
+                new_people = {participant['person_id'] for shift in snapshot.get('shifts', [])
+                              for participant in shift.get('participants', []) if participant.get('person_id')}
+                changes = {**changes, **{person_id: {} for person_id in new_people}}
             return notification_audience.preview(db, actor, context, person_changes=changes)
 
     @app.get("/api/workspaces")
@@ -3298,20 +3309,25 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get('/api/workspaces/{workspace_id}/parts', response_model=s.WorkspacePartPage)
     def get_workspace_part(workspace_id: str, request: Request, response: Response,
-                          query: s.WorkspacePartQuery = Depends()):
+                          query: s.WorkspacePartQuery = Depends(),
+                          shift_id: list[s.ID] = Query(default=[], max_length=s.LIVE_EDIT_SESSIONS * 2)):
+        """`part=edit`: of the same days, only what `shift_id` names, with the rota's outline (workspace_detail.edited)."""
         from .services.conditional_reads import conditional_json, conditional_response, revision_etag
         from .services.workspace_reads import fast_etag
-        with transaction(engine) as db:
+        # An edit's sessions, findings and outline are drawn as one: they describe one committed state.
+        one_state = query.part == 'edit' and engine.dialect.name == 'postgresql'
+        with transaction(engine.execution_options(isolation_level='REPEATABLE READ') if one_state else engine) as db:
+            if query.part == 'edit' and not one_state:
+                db.execute(text('BEGIN'))
             actor = actor_for(request, db)
-            require_role(actor, 'coordinator', 'approver', 'programme_lead', 'auditor')
-            workspace = scoped(db, m.Workspace, workspace_id, actor, options=(
-                defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
-            tag = revision_etag("workspace-part-2", fast_etag(db, actor, workspace), query.model_dump(mode="json"))
+            workspace = require_read(db, actor, workspace_id)
+            tag = revision_etag("workspace-part-2", fast_etag(db, actor, workspace, include_job_state=query.part == 'edit'), query.model_dump(mode="json"), sorted(set(shift_id)))
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 return cached
             response.headers.update(cached)
-            return conditional_json(request, workspace_detail.part(db, actor, workspace, query, settings), actor, tag=tag)
+            return conditional_json(request, workspace_detail.edited(db, actor, workspace, query, settings, shift_id) if query.part == 'edit'
+                                    else workspace_detail.part(db, actor, workspace, query, settings), actor, tag=tag)
 
     @app.get('/api/workspaces/{workspace_id}/baseline', response_model=s.WorkspaceBaselineResponse)
     def get_workspace_baseline(workspace_id: str, request: Request):
@@ -3409,12 +3425,10 @@ def create_app(settings: Settings | None = None, engine=None):
             if not postgres:
                 db.execute(text('BEGIN'))
             actor = actor_for(request, db)
-            require_permission(actor, "planning.read")
+            workspace = require_read(db, actor, workspace_id)
             from .services.conditional_reads import conditional_json, conditional_response, revision_etag
             from .services.workspace_reads import fast_etag
             from .snapshots import fingerprints as read_fingerprints
-            workspace = scoped(db, m.Workspace, workspace_id, actor, options=(
-                defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
             etag_meta = {}
             tag = fast_etag(db, actor, workspace, include_job_state=True, metadata_out=etag_meta)
             current_fingerprint = review_progress = None

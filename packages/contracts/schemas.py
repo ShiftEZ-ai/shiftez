@@ -118,12 +118,15 @@ SCHEDULE_DETAIL_FIELDS = {
     'coverage': ('availability_basis',),
     'check': (*JOB_PRIVATE_CHECK_FIELDS, 'goals', 'weekly_rounds', 'ranked_turns'),
 }
-WorkspacePart = Literal['shifts', 'validation']
+WorkspacePart = Literal['shifts', 'validation', 'edit']
 
 # Draft edit replies are deliberately bounded.  A command that touches more than
 # these amounts returns ``delta: null`` and the reader performs its normal full
 # workspace read.  The limits are protocol limits, not department assumptions.
 EDIT_DELTA_LIMITS = {'shifts': 100, 'findings': 200, 'coverage': 200}
+# A live message names an edit's sessions up to this many; an open page then reads those alone (`parts?part=edit`), and
+# above it its days as a whole.
+LIVE_EDIT_SESSIONS = 50
 
 
 PeopleCatalogueScope = Literal['active', 'department', 'organisation']
@@ -353,6 +356,16 @@ class JobErrorDetail(Schema):
     total: int = Field(ge=0)
 
 
+class LiveEdit(Schema):
+    """Which sessions of a rota one edit, or edits in a row, changed: their rows, cover or findings. It says nothing of them.
+    They are what changed from the check stored before it to the one stored with it (planning.check_name)."""
+    base_revision: int = Field(ge=0)
+    revision: int = Field(ge=1)
+    base_check: str
+    check: str
+    shift_ids: list[ID] = Field(min_length=1, max_length=LIVE_EDIT_SESSIONS)
+
+
 class LiveChange(Schema):
     scope: LiveScope
     id: str | None
@@ -367,6 +380,8 @@ class LiveChange(Schema):
     validation: dict[str, Any] | None = None
     health: dict[str, Any] | None = None
     fix_list_delta: dict[str, Any] | None = None
+    # For readers of this rota only, as the fields above: what to read again, each with their own rights.
+    edit: LiveEdit | None = None
     # The write's Idempotency-Key is delivered only to its authenticated writer. The sending page can skip a
     # change it has already received in the write reply.
     command: str | None = None
@@ -477,6 +492,11 @@ class WorkspacePartPage(Schema):
     coverage_total: int
     coverage_has_more: bool
     wishes: list[dict[str, Any]] = Field(default_factory=list)
+    # `part=edit` only: every session it speaks for (one not in `items` is not in these days, or gone), the findings that
+    # touch them or belong to no session, and the rota's outline of the same moment.
+    shift_ids: list[ID] | None = None
+    findings: list[dict[str, Any]] | None = None
+    detail: WorkspaceCompactDetail | None = None
 
 
 class DraftEditScope(Schema):
@@ -534,6 +554,9 @@ class DraftEditDelta(Schema):
     base_evaluated_at: str | None = None
     # A pending edit's queued check, returned to the coordinator who saved it to follow. Never proof that it passed.
     validation_job_id: ID | None = None
+    # The checks this patch leads from and to (planning.check_name).
+    base_check: str | None = None
+    check: str | None = None
 
 
 class TimeResolveOption(Schema):
@@ -10947,12 +10970,23 @@ class RotationDecision(DecisionSession):
     skipped: list[DecisionSkippedPerson]
 
 
+class WorkLimitReach(Schema):
+    """Who a mandatory rest, hours or days-in-a-row limit holds for (packages/domain/work_limits.py). `people` is 0 where
+    the rules alone answer it: none is mandatory, or one holds for everybody, every day."""
+    mandatory: bool
+    advised: bool
+    people: int = Field(ge=0)
+    without: int = Field(ge=0)
+    partly: int = Field(ge=0)
+
+
 class GenerationSummary(BaseModel):
     """A run's placement rationale; the summary's other counts and lists are retained as the engine wrote them."""
     model_config = ConfigDict(extra='allow')
     skipped_priority_services: list[SkippedPriorityService] = Field(default_factory=list)
     lead_decisions: list[LeadDecision] = Field(default_factory=list)
     rotation_decisions: list[RotationDecision] = Field(default_factory=list)
+    work_limits: WorkLimitReach | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class JobResult(BaseModel):
@@ -12970,6 +13004,12 @@ PRINT_COVERAGE_KEYS = ("type", "service", "location")
 # What people with coverage bars may be grouped by, besides that coverage.
 PRINT_TEAM_KEYS = ("rank", "programme", "tag")
 PRINT_SORT_LABELS = {"time": "Time", **{key: PLANNER_PEOPLE_SORT_LABELS[key] for key in ("name", "name_desc", "hours_desc", "hours_asc")}}
+# What the interactive schedule page can hold besides its Include choices, as the export window names it. The file leaves
+# the app for good, so what says most of a person is off until it is chosen.
+PRINT_PAGE_PARTS = {"people": "People", "time": "Times", "hours": "Hours", "duty": "Duty", "code": "Short codes", "service": "Service", "location": "Location",
+                    "rank": "Rank", "programme": "Programme", "tags": "Tags", "lead": "Team lead", "overtime": "Overtime", "supervisor": "Supervision teams",
+                    "open": "Open places", "places": "Places filled", "away": "Leave days", "rotations": "Rotations", "targets": "Hours target"}
+PRINT_PAGE_ASKED = ("programme", "tags", "overtime", "away", "rotations", "targets")
 PrintDimension = Literal[tuple(item["key"] for item in PRINT_DIMENSIONS)]
 PrintAxis = Literal[tuple(item["key"] for item in PRINT_DIMENSIONS) + tuple(key for key, _ in PLANNER_TIME_AXES)]
 
@@ -13043,6 +13083,8 @@ class PrintSettings(Schema):
     groups: PrintGroups | None = Field(default=None, exclude_if=lambda value: value is None)
     # Absent: the view as on screen, as every preset saved before it reads.
     layout: PrintLayout | None = Field(default=None, exclude_if=lambda value: value is None)
+    # The interactive page's parts (html without a layout); absent: all but PRINT_PAGE_ASKED.
+    page: list[Literal[tuple(PRINT_PAGE_PARTS)]] | None = Field(default=None, max_length=len(PRINT_PAGE_PARTS), exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def valid_print_settings(self):
@@ -13050,6 +13092,8 @@ class PrintSettings(Schema):
             raise ValueError("A scale percentage is required only for custom scale")
         if len(self.include) != len(set(self.include)):
             raise ValueError("Each print inclusion once")
+        if self.page is not None and len(self.page) != len(set(self.page)):
+            raise ValueError("Each part of the page once")
         if self.groups is not None and self.format != "png":
             raise ValueError("Groups are only for the image format")
         return self
@@ -14809,6 +14853,8 @@ class CalendarDuty(CalendarEvent):
     team_lead: bool
     overtime: bool
     own_report_status: PublishedAbsenceReportStatus | None = None
+    # It began before its rota was archived and is shown until it ends; it cannot be changed, offered or reported.
+    rota_archived: bool = False
     turnaround: DutyTurnaround | None = None
 
 
@@ -14965,6 +15011,8 @@ class PublishedScheduleShift(ReadRecord):
     pairing_credit: int = Field(default=0, ge=0)
     session_units: float | None = None
     staffing: PublishedScheduleStaffing | None = None
+    # As CalendarDuty.rota_archived.
+    rota_archived: bool = False
 
 
 class PublishedCoverageInterval(CoverageInterval):

@@ -1259,6 +1259,7 @@ export type CalendarDuty = {
   "team_lead": boolean;
   "overtime": boolean;
   "own_report_status"?: "submitted" | "approved" | null;
+  "rota_archived"?: boolean;
   "turnaround"?: DutyTurnaround | null;
 };
 
@@ -2134,6 +2135,8 @@ export type DraftEditDelta = {
   "current_availability_revision"?: number | null;
   "base_evaluated_at"?: string | null;
   "validation_job_id"?: string | null;
+  "base_check"?: string | null;
+  "check"?: string | null;
 };
 
 export type DraftEditFindings = {
@@ -3301,6 +3304,7 @@ export type GenerationSummary = {
   "skipped_priority_services"?: Array<SkippedPriorityService>;
   "lead_decisions"?: Array<LeadDecision>;
   "rotation_decisions"?: Array<RotationDecision>;
+  "work_limits"?: WorkLimitReach | null;
 };
 
 export type GithubConnect = {
@@ -3910,7 +3914,16 @@ export type LiveChange = {
   "validation"?: Record<string, unknown> | null;
   "health"?: Record<string, unknown> | null;
   "fix_list_delta"?: Record<string, unknown> | null;
+  "edit"?: LiveEdit | null;
   "command"?: string | null;
+};
+
+export type LiveEdit = {
+  "base_revision": number;
+  "revision": number;
+  "base_check": string;
+  "check": string;
+  "shift_ids": Array<string>;
 };
 
 export type LivePulse = {
@@ -5346,6 +5359,7 @@ export type PrintSettings = {
   "wrap"?: boolean | null;
   "groups"?: PrintGroups | null;
   "layout"?: PrintLayout | null;
+  "page"?: Array<"people" | "time" | "hours" | "duty" | "code" | "service" | "location" | "rank" | "programme" | "tags" | "lead" | "overtime" | "supervisor" | "open" | "places" | "away" | "rotations" | "targets"> | null;
 };
 
 export type ProgrammeCalendarInput = {
@@ -5600,6 +5614,7 @@ export type PublishedScheduleShift = {
   "pairing_credit"?: number;
   "session_units"?: number | null;
   "staffing"?: PublishedScheduleStaffing | null;
+  "rota_archived"?: boolean;
 };
 
 export type PublishedScheduleSource = {
@@ -9191,6 +9206,14 @@ export type WishTypeSettings = {
   "approver_roles"?: Array<"staff" | "coordinator" | "approver" | "credentialer" | "admin" | "auditor" | "programme_lead" | "operator" | "installation_admin" | "billing">;
 };
 
+export type WorkLimitReach = {
+  "mandatory": boolean;
+  "advised": boolean;
+  "people": number;
+  "without": number;
+  "partly": number;
+};
+
 export type WorkerSlotUsage = {
   "department_interactive_in_use": number;
   "department_long_solve_in_use": number;
@@ -9343,7 +9366,7 @@ export type WorkspaceMergePreviewInput = {
 export type WorkspacePartPage = {
   "workspace_id": string;
   "revision": number;
-  "part": "shifts" | "validation";
+  "part": "shifts" | "validation" | "edit";
   "start": string;
   "end": string;
   "items": Array<Record<string, unknown>>;
@@ -9355,10 +9378,13 @@ export type WorkspacePartPage = {
   "coverage_total": number;
   "coverage_has_more": boolean;
   "wishes"?: Array<Record<string, unknown>>;
+  "shift_ids"?: Array<string> | null;
+  "findings"?: Array<Record<string, unknown>> | null;
+  "detail"?: WorkspaceCompactDetail | null;
 };
 
 export type WorkspacePartQuery = {
-  "part": "shifts" | "validation";
+  "part": "shifts" | "validation" | "edit";
   "start": string;
   "end": string;
   "limit"?: number | null;
@@ -9375,9 +9401,11 @@ export type WorkspaceUndoInput = {
   "undo_of"?: string | null;
 };
 
-export const APP_VERSION = "0.1.6";
+export const APP_VERSION = "0.1.8";
 export type WorkspaceDetailView = "full" | "compact" | "schedule";
 export const SCHEDULE_DETAIL_FIELDS = {"session": ["series_snapshot", "series_revision", "series_modified", "series_id", "occurrence_on", "lineage_id", "template_skipped", "closure_reason", "created_at", "workspace_id"], "participant": ["created_at", "source", "source_actor_id", "source_run_id", "source_at", "shift_id", "revision"], "coverage": ["availability_basis"], "check": ["_person_parts", "_session_parts", "fix_list_context", "fix_list_state", "fix_list_delta", "input_manifest", "score_dependencies", "diagnostic_version", "goals", "weekly_rounds", "ranked_turns"]} as const;
+export const LIVE_EDIT_SESSIONS = 50;
+export type WorkspacePart = WorkspacePartPage['part'];
 export const ROLE_NAMES = ["staff", "coordinator", "approver", "credentialer", "admin", "auditor", "programme_lead", "operator", "installation_admin", "billing"] as const;
 export const DEPARTMENT_MEMBER_ROLES = ["staff", "coordinator", "approver", "credentialer", "admin", "auditor", "programme_lead", "operator", "installation_admin"] as const;
 export type JobCurrency = "current" | "revalidation_required" | "unknown" | "preparing" | "superseded";
@@ -9586,6 +9614,8 @@ export const PRINT_COLOUR_LABELS = {"type": "Duty type", "service": "Service", "
 export const PRINT_COVERAGE_KEYS = ["type", "service", "location"] as const;
 export const PRINT_TEAM_KEYS = ["rank", "programme", "tag"] as const;
 export const PRINT_SORT_LABELS = {"time": "Time", "name": "Name A\u2013Z", "name_desc": "Name Z\u2013A", "hours_desc": "Most hours first", "hours_asc": "Fewest hours first"} as const;
+export const PRINT_PAGE_PARTS = {"people": "People", "time": "Times", "hours": "Hours", "duty": "Duty", "code": "Short codes", "service": "Service", "location": "Location", "rank": "Rank", "programme": "Programme", "tags": "Tags", "lead": "Team lead", "overtime": "Overtime", "supervisor": "Supervision teams", "open": "Open places", "places": "Places filled", "away": "Leave days", "rotations": "Rotations", "targets": "Hours target"} as const;
+export const PRINT_PAGE_ASKED = ["programme", "tags", "overtime", "away", "rotations", "targets"] as const;
 export const PRINT_MIN_SCALE_DEFAULT = 0.8 as const;
 export const PRINT_MIN_SCALE_LIMITS = {"minimum": 0.6, "maximum": 1.0} as const;
 export const OFFLINE_DUTIES_TTL_HOURS_DEFAULT = 24 as const;

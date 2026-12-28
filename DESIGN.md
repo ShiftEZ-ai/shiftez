@@ -196,7 +196,8 @@ The question for every screen: **can a planner tell in ten seconds what to do ne
   and asks nothing. Without either it stays one press. No day
   belongs to two rotas: worked days stay with the archived rota, its other days are free for a new one. Archiving
   a published rota says what stops counting: duties to come are withdrawn and their people told, worked ones go on counting
-  unless the coordinator says that the rota was not worked.
+  unless the coordinator says that the rota was not worked. A duty that has begun stays visible until it ends and can no
+  longer be changed, offered or reported; whoever is on it hears that once.
 - Geist / Geist Mono type (until they load, "Geist Fallback" and "Geist Mono Fallback" stand in: a font of the device at the same widths and line height, so nothing moves), 13–14px dense UI, mono for times.
 - Fine borders, 6–12px radii, shadows only on floating layers (menus, dialogs, cards on hover).
 - Floating layers take their stacking from one scale in `app.css` `:root` (`--z-bottom-bar`, `--z-popover`), never a
@@ -584,7 +585,18 @@ and a desktop window narrowed below it gets the same rule at once.
   most services keep are said there too ("Usual hours: …"); a row names only hours that differ. A repeated type is a group heading. The
   columns behind the line stay in Properties, Filter, Group and Sort; Switch off is in the row's menu.
 - **Setup guide** leads with the next step, then what is left, then what is optional; done steps are a short list last.
-- Opening hours in force open on at least one day; the list names the open days.
+  Until the first opening hours exist, that step asks for the weekend (a week strip with the weekend shaded, Change): a new department
+  starts with Friday and Saturday, whoever it is. **Rules is ticked only with a mandatory rest, hours or days-in-a-row
+  limit**, never with Fair share alone; otherwise it says, in one calm line, "No rest or hours limit yet" or "Rest and
+  hours limits are advice only". That blocks nothing: with only this left the department is ready, the limit is said under
+  **Worth adding**, and no count, badge or Home card asks for it, nor does any page but the guide read it. The auto-schedule result says the same line beside its
+  outcome. A limit for one rank, or from a later date, is not a limit for everybody: the server counts **people**
+  (`packages/domain/work_limits.py`), each day from today and each duty type, and the line gives the number ("12 of 44
+  people have no rest or hours limit"). Beside a result it is the rota's own people and days. An approved exception, a
+  limit nobody can reach (24 hours a day) and limits somebody escapes by changing duty types cover nobody for sure. A
+  count that failed, or a result without one, is said, never taken for covered; it never stops a run or a page.
+- The opening hours form shades the weekend. Its copy button names the days it fills, from the first day that is not
+  weekend. Hours in force open on at least one day; the list names the open days.
 - The Setup guide orders its steps so that what a form chooses from comes first (hours before services, ranks before duty
   types). A list it opens filtered is filtered for that visit only (`openOnce`); a filter someone sets stays theirs.
 - An action that needs a choice asks for it ("Choose…"), never takes the first of several.
@@ -1670,8 +1682,29 @@ and a desktop window narrowed below it gets the same rule at once.
 - **The HTML file** is one self-contained page (`htmlFile`): the table with its headers, the rules it uses (`usedCss`), light
   colours, no script, link, font file or request, and a policy of its own that refuses them; typed text is always escaped.
   On a laptop a week or a month's calendar fits the window; on a phone a table of words becomes a list per row; bars and
-  counts scroll beside their names. As on screen, it is the
-  table that says what the view shows (`layoutOfView`).
+  counts scroll beside their names.
+- **The interactive page** is the web page without a sheet chosen (*Interactive*): Grid, Staff and Coverage by week or month, a
+  window for each person and session, search, filters, quick and saved views, CSV, light and dark, a phone's day list, A4
+  landscape on paper, always light. One file with no address in it: its data, one program allowed by its hash, one stylesheet
+  on the app's tokens (`schedule_page.css`) and the font. Whoever is there for a part of a session has their own times and hours, from the
+  functions the sheets use, wherever the page says something of a person; its CSV has the date each stretch ends on.
+  - *In the page* says what goes in. What says most of a person (leave, tags, programme, overtime, rotations, targets) is off
+    until it is ticked, and a part a role may not see is not offered. `page_data.ts` copies field by field, so what is off is
+    not in the file; the window names what is before it is saved. Leave days say *Away* and no more.
+  - The window names everything in the file, also what no box switches: who is absent on a duty, as this reader's own Schedule
+    marks it (without the mark the file would say they work), how many others a session has, where people are not shown to
+    this reader, closed and published sessions, short codes, what the filters name, whose name it carries and when it was made.
+    It also says what a sent file means: whoever has it can read all of it, and it stays as it is today.
+  - An auto-schedule suggestion no one has accepted is not in the file: it holds the draft as it is, with the places open.
+  - Someone absent on a duty is marked wherever they stand (Grid, a month's square, Staff, their window, the CSV) and those
+    hours are not counted. *No one*, *People not shown* and *+N* are three things. *Today* is the department's day.
+  - On paper every page repeats the title, the dates, *Draft, not published*, what is left out and the days.
+  - What the view leaves out, closed sessions with *Status* off among it, stands above the schedule as on every file, whatever
+    *Active filters* says; its CSV's name ends in "filtered".
+  - Letters and marks always have their key at the foot; everything named (services, places, duties, ranks, weekend, week
+    start, quick views) comes from the data. A block stands under its own day, which a test measures.
+  - Year has no sessions of its own and goes in as drawn.
+  - Saved views stay in the reader's browser, apart for each department (a one-way mark in the file).
 - **The CSV** of a layout holds the chosen rows, columns and fields (for bars *Time* is on by default, as the field list shows); bars and lists give one row per duty or session with ISO
   dates and times in columns of their own. The rota download (By day, By person, By service, Excel) holds at most
   `SCHEDULE_EXPORT_MAX_SHIFTS` sessions: past it the dialog says so before Save and offers the List layout, which has no limit.

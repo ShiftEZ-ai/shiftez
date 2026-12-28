@@ -219,7 +219,12 @@ def pytest_runtest_logreport(report):
         return
     try:
         path, _, name = report.nodeid.partition("::")
-        layer = "unit" if "unit" in report.keywords else "postgres" if "postgres" in report.keywords else ""
+        if "postgres" in report.keywords and ("integration" in report.keywords or "unit" not in report.keywords):
+            layer = "postgres"
+        elif "unit" in report.keywords:
+            layer = "unit"
+        else:
+            layer = ""
         recorder.write("time", path, re.split(r"\[|::", name)[0], round(report.duration, 4), layer, report.failed,
                        report.when == "setup")
     except Exception as error:
@@ -287,18 +292,34 @@ def merge(history, directory, signature, exists=lambda path: (ROOT / path).is_fi
             continue
         current, record, untimed = signature(path), files.get(path, {}), unusable.get(path, set())
         earlier, unchanged = record.get("items", {}), record.get("signature") == current
+        earlier_cases = record.get("cases", {})
         # An edited file may have lost tests; an unchanged one may be missing a shard that never reported.
         items = {name: value for name, value in earlier.items() if unchanged or name in untimed}
         items.update((name, smoothed(value, items.get(name))) for name, value in times[path].items() if name not in untimed)
+        merged_cases = {name: count for name, count in earlier_cases.items() if unchanged}
+        for name, count in cases[path].items():
+            if count > 1:
+                merged_cases[name] = max(merged_cases.get(name, 0), count) if unchanged else count
+            elif not unchanged:
+                merged_cases.pop(name, None)
+        merged_cases = {name: count for name, count in merged_cases.items() if count > 1}
         total = sum(items.values())
         unit = sum(items.get(name, 0) if name in untimed else value for name, value in units[path].items())
         unknown = untimed - items.keys()
         if unknown:  # Without these tests the file would look too short, or even free.
             total = max(total, expected(path))
+        # A partial, split, sliced, unit-only or failed run cannot prove that a file's PostgreSQL tests disappeared.
+        incomplete = (
+            not earlier
+            or not (earlier.keys() <= times[path].keys())
+            or any(cases[path].get(name, 0) < count for name, count in earlier_cases.items())
+            or (bool(units[path]) and times[path].keys() <= units[path].keys())
+        )
+        keep_postgres = bool(record.get("postgres")) and (path in failed or (unchanged and incomplete))
         files[path] = {
             "seconds": rounded(total), "unit": rounded(unit), "items": items,
-            "cases": {name: count for name, count in cases[path].items() if count > 1},
-            "signature": current, "postgres": path in postgres,
+            "cases": merged_cases,
+            "signature": current, "postgres": path in postgres or keep_postgres,
             # A failure may mean the web build was missing, so the next run provides it.
             "web": path in failed or any(name.startswith(WEB_BUILD) for name in uses[path]),
         }

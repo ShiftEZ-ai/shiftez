@@ -330,73 +330,115 @@ def keep_no_worse(model, exempt, exempt_indexes=()):
     Returns how many were.
     shortcut: bound propagation through lin_max only; a breach implied through other derived constraints still blocks
     the run (the final validation reports nothing new either way). Extend `tighten` if one shows up."""
-    known = [(list(v.domain)[0], list(v.domain)[-1]) for v in model.proto.variables]
+    known = [(v.domain[0], v.domain[len(v.domain) - 1]) for v in model.proto.variables]
+    exempt = exempt if isinstance(exempt, (set, frozenset)) else set(exempt)
+    exempt_indexes = exempt_indexes if isinstance(exempt_indexes, (set, frozenset)) else set(exempt_indexes)
 
-    def bounds(ref):
-        lo, hi = known[ref if ref >= 0 else -ref - 1]
-        return (lo, hi) if ref >= 0 else (-hi, -lo)
+    lin_maxes = []
+    candidates = []
+    for index, constraint in enumerate(model.proto.constraints):
+        if constraint.has_lin_max():
+            if not constraint.enforcement_literal:
+                lin_max = constraint.lin_max
+                target = lin_max.target
+                if len(target.vars) == 1 and len(lin_max.exprs):
+                    ref, coeff, offset = target.vars[0], target.coeffs[0], target.offset
+                    sign = coeff if ref >= 0 else -coeff
+                    if abs(sign) == 1:
+                        target_index = ref if ref >= 0 else -ref - 1
+                        exprs = [(e.offset, list(zip(e.vars, e.coeffs))) for e in lin_max.exprs]
+                        lin_maxes.append((target_index, sign, offset, exprs))
+            continue
+        if index in exempt_indexes:
+            continue
+        if constraint.has_linear():
+            domain = constraint.linear.domain
+            if len(domain) == 2 and not (constraint.name in exempt and domain[0] >= 0):
+                candidates.append((0, constraint))
+        elif constraint.has_at_most_one():
+            if constraint.name not in exempt:
+                candidates.append((1, constraint))
+        elif constraint.has_bool_or():
+            if constraint.name not in exempt:
+                candidates.append((2, constraint))
 
-    def span(expr):
-        low = high = expr.offset
-        for ref, coeff in zip(expr.vars, expr.coeffs):
-            lo, hi = bounds(ref)
-            low, high = low + min(coeff * lo, coeff * hi), high + max(coeff * lo, coeff * hi)
-        return low, high
-
-    def tighten():
-        """target = max(exprs): the target lies between the largest lower and the largest upper bound."""
-        changed = False
-        for constraint in model.proto.constraints:
-            if not constraint.has_lin_max() or constraint.enforcement_literal or len(constraint.lin_max.target.vars) != 1:
-                continue
-            spans = [span(e) for e in constraint.lin_max.exprs]
-            if not spans:
-                continue
-            target = constraint.lin_max.target
-            ref, coeff, offset = target.vars[0], target.coeffs[0], target.offset
-            lo, hi = max(x for x, _ in spans), max(y for _, y in spans)
-            index = ref if ref >= 0 else -ref - 1
-            sign = coeff if ref >= 0 else -coeff
-            if abs(sign) != 1:
-                continue
-            new = (lo - offset, hi - offset) if sign == 1 else (offset - hi, offset - lo)
-            old = known[index]
-            merged = (max(old[0], new[0]), min(old[1], new[1]))
-            if merged != old and merged[0] <= merged[1]:
-                known[index], changed = merged, True
-        return changed
-    for _ in range(4):  # the builders nest these flags at most a couple of levels deep
-        if not tighten():
-            break
+    if lin_maxes:
+        for _ in range(4):  # the builders nest these flags at most a couple of levels deep
+            changed = False
+            for target_index, sign, offset, exprs in lin_maxes:
+                lo = hi = None
+                for expr_offset, terms in exprs:
+                    e_low = e_high = expr_offset
+                    for ref, coeff in terms:
+                        v_lo, v_hi = known[ref] if ref >= 0 else (-known[-ref - 1][1], -known[-ref - 1][0])
+                        a, b = coeff * v_lo, coeff * v_hi
+                        if a <= b:
+                            e_low += a
+                            e_high += b
+                        else:
+                            e_low += b
+                            e_high += a
+                    if lo is None:
+                        lo, hi = e_low, e_high
+                    else:
+                        if e_low > lo:
+                            lo = e_low
+                        if e_high > hi:
+                            hi = e_high
+                new_lo, new_hi = (lo - offset, hi - offset) if sign == 1 else (offset - hi, offset - lo)
+                old_lo, old_hi = known[target_index]
+                merged_lo = old_lo if old_lo >= new_lo else new_lo
+                merged_hi = old_hi if old_hi <= new_hi else new_hi
+                if (merged_lo != old_lo or merged_hi != old_hi) and merged_lo <= merged_hi:
+                    known[target_index] = (merged_lo, merged_hi)
+                    changed = True
+            if not changed:
+                break
 
     def fixed_true(literal):
-        lo, hi = bounds(literal) if literal >= 0 else (1 - bounds(-literal - 1)[1], 1 - bounds(-literal - 1)[0])
-        return lo == hi == 1
+        if literal >= 0:
+            lo, hi = known[literal]
+            return lo == 1 and hi == 1
+        lo, hi = known[-literal - 1]
+        return lo == 0 and hi == 0
+
     loosened = 0
-    for index, constraint in enumerate(model.proto.constraints):
-        strict_floor = constraint.name in exempt and not (
-            constraint.has_linear() and constraint.linear.domain[0] < 0)
-        if index in exempt_indexes or strict_floor or not all(fixed_true(literal) for literal in constraint.enforcement_literal):
+    for kind, constraint in candidates:
+        if constraint.enforcement_literal and not all(fixed_true(literal) for literal in constraint.enforcement_literal):
             continue
-        if constraint.has_linear() and len(constraint.linear.domain) == 2:
+        if kind == 0:
+            linear = constraint.linear
             low = high = 0
-            for ref, coeff in zip(constraint.linear.vars, constraint.linear.coeffs):
-                lo, hi = bounds(ref)
-                low, high = low + min(coeff * lo, coeff * hi), high + max(coeff * lo, coeff * hi)
-            floor, ceiling = list(constraint.linear.domain)
+            for ref, coeff in zip(linear.vars, linear.coeffs):
+                lo, hi = known[ref] if ref >= 0 else (-known[-ref - 1][1], -known[-ref - 1][0])
+                a, b = coeff * lo, coeff * hi
+                if a <= b:
+                    low += a
+                    high += b
+                else:
+                    low += b
+                    high += a
+            domain = linear.domain
+            floor, ceiling = domain[0], domain[1]
             if high < floor or low > ceiling:
-                constraint.linear.domain.clear()
-                constraint.linear.domain.extend([min(floor, high), max(ceiling, low)])
+                new_floor = max(cp_model.INT_MIN, min(floor, high))
+                new_ceiling = min(cp_model.INT_MAX, max(ceiling, low))
+                if new_floor != floor or new_ceiling != ceiling:
+                    domain.clear()
+                    domain.extend([new_floor, new_ceiling])
+                    loosened += 1
+        elif kind == 1:
+            literals = constraint.at_most_one.literals
+            if sum(fixed_true(literal) for literal in literals) > 1:
+                # Two kept duties already overlap: nothing else in the group may be chosen.
+                free = [-literal - 1 for literal in literals if not fixed_true(literal)]
+                constraint.clear_at_most_one()
+                constraint.bool_and.literals.extend(free)
                 loosened += 1
-        elif constraint.has_at_most_one() and sum(fixed_true(literal) for literal in constraint.at_most_one.literals) > 1:
-            # Two kept duties already overlap: nothing else in the group may be chosen.
-            free = [-literal - 1 for literal in constraint.at_most_one.literals if not fixed_true(literal)]
-            constraint.clear_at_most_one()
-            constraint.bool_and.literals.extend(free)
-            loosened += 1
-        elif constraint.has_bool_or() and all(fixed_true(-literal - 1) for literal in constraint.bool_or.literals):
-            constraint.clear_bool_or()  # a constant shortfall in kept work (Python folded it to False)
-            loosened += 1
+        else:
+            if all(fixed_true(-literal - 1) for literal in constraint.bool_or.literals):
+                constraint.clear_bool_or()  # a constant shortfall in kept work (Python folded it to False)
+                loosened += 1
     return loosened
 
 
@@ -1059,18 +1101,12 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             lead_demand.add(sid)
         if lead and any(r.get('selection_order') for r in lead['_requirements']):
             ordered_lead_duties.add(sid)
-        restriction_policies = [policy for policy, selector in mandatory_restrictions
-                                if policy['department_id'] == data['types'][shift['assignment_type_id']]['department_id']
-                                and within_dates(policy, a, b, data['organisation']['timezone'])
-                                and scope_matches_throughout(data, selector, None, shift, a, b)]
-        # Its rules differ from the run's, so its answers about people are its own, kept while this duty is prepared.
-        candidate_data = EvaluationSnapshot({**data, 'policies': restriction_policies,
-                                             '_categories_cache': {}, '_capabilities_cache': {}})
         fixed_people = {pid for pid, participant in original.items() if sid not in editable or (
             kept_seat(data, shift, participant))}
         candidate_people = focused_candidate_people(data, shift)
         if minimum_repair_people is not None and candidate_people:
             candidate_people = sorted((minimum_repair_people | original.keys()) & candidate_people.keys())
+        candidate_data = None
         reports = {}
         for pid in candidate_people:
             control.check()
@@ -1086,7 +1122,20 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             report = reusable_evidence.get((sid, pid))
             if (report is None or report.get('fixed') or report.get('start') != shift['start']
                     or report.get('end') != shift['end']):
-                report = candidate_evidence(data if definition.get('extra_cover', False) else candidate_data, pid, shift)
+                if definition.get('extra_cover', False):
+                    evidence_data = data
+                else:
+                    if candidate_data is None:
+                        restriction_policies = [
+                            policy for policy, selector in mandatory_restrictions
+                            if policy['department_id'] == data['types'][shift['assignment_type_id']]['department_id']
+                            and within_dates(policy, a, b, data['organisation']['timezone'])
+                            and scope_matches_throughout(data, selector, None, shift, a, b)]
+                        # Its rules differ from the run's, so its answers about people are its own, kept while this duty is prepared.
+                        candidate_data = EvaluationSnapshot({**data, 'policies': restriction_policies,
+                                                             '_categories_cache': {}, '_capabilities_cache': {}})
+                    evidence_data = candidate_data
+                report = candidate_evidence(evidence_data, pid, shift)
             else:
                 result['candidate_evidence_reused'] += 1
             if pid in fixed_people:
@@ -1814,6 +1863,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     for shift in shifts:
         control.check()
         sid = shift['id']
+        if sid not in focus and sid not in editable:
+            continue
         start, end = aware(shift['start']), aware(shift['end'])
         definition = effective_type_definition(data, shift)
         staffed = None
@@ -4446,8 +4497,9 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         control.phase('summary')
         control.stage('summarizing')
         from .solver_summary import summarise
+        from .work_limits import rota_work_limits
         result['summary'] = summarise(data, validation, evidence, editable, diagnostics=result.get('diagnostics', []))
-        result['summary'].update(replacement_summary(data, result['removals']))
+        result['summary'].update(replacement_summary(data, result['removals']), work_limits=rota_work_limits(data))
         result['summary']['score_before'] = before_score
         if selected_audience(before_data) and not (result['additions'] or result['removals']):
             # Apply refuses an empty proposal, so the saved rota stays the current draft and its own audience.

@@ -190,9 +190,9 @@ def _light_data(db, actor, start, end, person_ids, group_by, layers):
             lo, hi = local_midnight(start, organisation.timezone), local_midnight(end, organisation.timezone)
             data["scheduling_facts"] += protected_facts(db, [dep], list(person_ids), lo, hi, organisation.timezone)
     if "duty_density" in layers:
-        from .schedule import current_publications
+        from .schedule import running_publications
         from .schedule_view import published_shifts
-        publications = current_publications(db, [dep], start, end, light=True)
+        publications = running_publications(db, dep, start, end, zone=organisation.timezone, light=True)
         data["shifts"] = published_shifts(db, publications, organisation.timezone, start, end,
             shift_ids=select(m.Assignment.shift_id).where(m.Assignment.person_id.in_(person_ids)))
         data["types"] = {row.id: record(row) for row in db.scalars(select(m.AssignmentType).where(m.AssignmentType.department_id == dep))}

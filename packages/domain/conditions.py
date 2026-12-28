@@ -1387,6 +1387,82 @@ def _choice_scope(where):
     return {'conditions': json.loads(unquote(where))}
 
 
+@lru_cache(maxsize=2048)
+def _choice_named(where):
+    """The duty types, locations and clinics explicitly named by one choice of 'Count: Each'."""
+    named = {'assignment_type_ids': set(), 'location_ids': set(), 'service_ids': set()}
+
+    def visit(node):
+        if 'conditions' in node:
+            for child in node.get('conditions') or ():
+                visit(child)
+        elif (field := node.get('field')) in named:
+            named[field].update(absolute_values(node) or ())
+
+    visit(_choice_scope(where)['conditions'])
+    return frozenset(named['assignment_type_ids']), frozenset(named['location_ids']), frozenset(named['service_ids'])
+
+
+def _choice_matches_part(data, choice, person, start, end, duty, classes):
+    """Whether any concrete duty represented by `(duty, classes)` belongs to this choice of 'Count: Each'."""
+    scope = _choice_scope(choice)
+    if duty is None or duty.get('_date_projection'):
+        return scope_applies(data, scope, person, {'_date_projection': True, 'start': start, 'end': end}, start, end)
+    if scope_applies(data, scope, person, duty, start, end):
+        return True
+    if classes is None:
+        return False
+    named_t, named_l, named_s = _choice_named(choice)
+    if not (named_t or named_l or named_s):
+        return False
+    type_class, loc_class, clinic_classes, shared, max_services = classes
+    if named_t and len(type_class) > 1:
+        t_cands = [t for t in type_class if t in named_t]
+        if (other := next((t for t in type_class if t not in named_t), None)) is not None:
+            t_cands.append(other)
+    else:
+        t_cands = [duty['assignment_type_id']]
+    if named_l and len(loc_class) > 1:
+        ancestor_ids = _val().ancestor_ids
+        by_anc = {}
+        for lid in loc_class:
+            by_anc.setdefault(frozenset(ancestor_ids(data, lid)) & named_l, lid)
+        l_cands = list(by_anc.values())
+    else:
+        l_cands = [duty['location_id']]
+    if named_s and clinic_classes:
+        per_slot = []
+        for group in clinic_classes:
+            if len(group) > 1:
+                picked = [s for s in group if s in named_s]
+                if (other := next((s for s in group if s not in named_s), None)) is not None:
+                    picked.append(other)
+                per_slot.append(picked)
+            else:
+                per_slot.append(list(group))
+        s_sets = list(product(*per_slot))
+        if shared and len(clinic_classes) < max_services:
+            extras = [s for group in clinic_classes if len(group) > 1 for s in group if s in named_s]
+            if len(extras) > 1:
+                seen = set(s_sets)
+                for base in list(s_sets):
+                    for k in range(1, max_services - len(base) + 1):
+                        for more in combinations(extras, k):
+                            merged = tuple(sorted(set(base) | set(more)))
+                            if len(merged) <= max_services and merged not in seen:
+                                seen.add(merged)
+                                s_sets.append(merged)
+    else:
+        s_sets = [duty['service_ids']]
+    base_key = (duty['assignment_type_id'], duty['location_id'], duty['service_ids'])
+    for tid, lid, sids in product(t_cands, l_cands, s_sets):
+        if (tid, lid, sids) == base_key:
+            continue
+        if scope_applies(data, scope, person, {**duty, 'assignment_type_id': tid, 'location_id': lid, 'service_ids': sids}, start, end):
+            return True
+    return False
+
+
 def _windowed(value, start, end):
     selector, mark, where = value.partition(_CHOICE)
     return f"{selector.split('@')[0]}@{start}@{end}{mark}{where}"
@@ -1627,9 +1703,8 @@ def _inherited_level(data, value, person, a, b, *, shift=None, day=None, rotatio
                        key=LEVELS.index, default=setting['fallback'])
         timeline[1][interval] = resolved
         return resolved
-    def chosen(start, end, duty=None):  # Whether the choice asked for counts such a duty on this part of the window.
-        duty = duty if duty and not duty.get('_date_projection') else {'_date_projection': True, 'start': start, 'end': end}
-        return not choice or scope_applies(data, _choice_scope(choice), person, duty, start, end)
+    def chosen(start, end, duty=None, classes=None):  # Whether the choice asked for counts such a duty on this part of the window.
+        return not choice or _choice_matches_part(data, choice, person, start, end, duty, classes)
 
     # A changing level does not create extra quota budgets: one obligation per person, window and choice, at the strongest
     # resolved level encountered while its original subject scope applies. Its contribution scope is unchanged.
@@ -1652,12 +1727,13 @@ def _inherited_level(data, value, person, a, b, *, shift=None, day=None, rotatio
             parts, purse = [], [budget[0]] if choice else budget
             try:
                 for lo, hi in zip(points, points[1:] + [b]):
-                    for part_start, part_end, duty in _scope_duty_contexts(data, scopes, person, lo, hi, department, budget=purse):
+                    for item in _scope_duty_contexts(data, scopes, person, lo, hi, department, budget=purse, with_classes=bool(choice)):
+                        part_start, part_end, duty, classes = item if choice else (*item, None)
                         if (valid_dates(mine, part_start, part_end, zone)
                             and scope_matches_throughout(data, mine['definition']['scope'], person, duty, part_start, part_end)):
                             level = at(part_start, part_end, duty)
                             speaks = not timed or bool(_val().scope_intervals(data, clocks, person, part_start, part_end))
-                            parts.append((part_start, part_end, duty, level, speaks))
+                            parts.append((part_start, part_end, duty, classes, level, speaks))
                             if speaks and level == LEVELS[-1]:
                                 if not choice:  # One exact mandatory witness already establishes the strongest level.
                                     cache[cache_key] = level
@@ -1669,10 +1745,10 @@ def _inherited_level(data, value, person, a, b, *, shift=None, day=None, rotatio
                     budget[0] = purse[0]
             if choice:
                 cache[('parts', *cache_key[:-1])] = parts
-        spoken = sorted((part for part in parts if part[4]), key=lambda part: -LEVELS.index(part[3])) or parts
+        spoken = sorted((part for part in parts if part[5]), key=lambda part: -LEVELS.index(part[4])) or parts
         levels = [level for *_, level, _ in spoken]
-        if len(set(levels)) > 1 and spoken[0][4]:  # the strongest of the choice; of the window where the choice has no part of it
-            levels = next(([level] for start, end, duty, level, _ in spoken if chosen(start, end, duty)), levels)
+        if len(set(levels)) > 1 and spoken[0][5]:  # the strongest of the choice; of the window where the choice has no part of it
+            levels = next(([level] for start, end, duty, classes, level, _ in spoken if chosen(start, end, duty, classes)), levels)
     elif week is not None:
         points = set(change_points(data, person, *week)) | _source_points([mine, *sources], *week, zone)
         dated = has_session_lines(scope_tree(mine['definition']['scope']), {'date', 'date_set_ids'})
@@ -2416,26 +2492,30 @@ def _duty_choices(data, reading, department_id):
     if reading['choices'] is None:
         def told(field, held):
             return frozenset().union(*(reading['named'][field].get(ident, ()) for ident in held))
-        types = {}
+        type_groups = {}
         for tid, typ in sorted(data.get('types', {}).items()):
             if typ.get('department_id') != department_id:
                 continue
             definition = typ.get('definition') or {}
             key = (told('assignment_type_ids', (tid,)), definition.get('purpose', 'staffed'),
                    bool(definition.get('allow_shared_services')), tuple(sorted(definition.get('allowed_location_type_ids') or [])))
-            types.setdefault(key, tid)
-        allowed, locations = sorted({key[3] for key in types}), {}
+            type_groups.setdefault(key, []).append(tid)
+        types = {key: ids[0] for key, ids in type_groups.items()}
+        type_classes = {ids[0]: tuple(ids) for ids in type_groups.values()}
+        allowed, location_groups = sorted({key[3] for key in types}), {}
         for lid, location in sorted(data.get('locations', {}).items()):
             if location.get('department_id') == department_id:
                 key = (told('location_ids', ancestor_ids(data, lid)),
                        tuple(not kinds or duty_room(data, lid)[0] in kinds for kinds in allowed))
-                locations.setdefault(key, lid)
+                location_groups.setdefault(key, []).append(lid)
+        locations = [ids[0] for ids in location_groups.values()]
+        location_classes = {ids[0]: tuple(ids) for ids in location_groups.values()}
         clinics = {sid: told('service_ids', (sid,)) for sid, service in sorted(data.get('services', {}).items())
                    if service.get('department_id') == department_id}
         alike = {}
         for sid, lines in clinics.items():
             alike.setdefault(lines, []).append(sid)
-        reading['choices'] = types, list(locations.values()), clinics, alike
+        reading['choices'] = types, locations, clinics, alike, type_classes, location_classes
     return reading['choices']
 
 
@@ -2470,7 +2550,7 @@ def _witness_profile(data, cache, scope, person_id, a, b, department_id):
         first, last = (local_midnight(str(row[f]), zone) if row.get(f) else None for f in ('starts_on', 'ends_on'))
         return (first if first is not None and first > a else None, last if last is not None and last < b else None)
 
-    *_, clinics, alike = _duty_choices(data, reading, department_id)
+    _, _, clinics, alike, *_ = _duty_choices(data, reading, department_id)
     anywhere, at = set(), {}
     for grant in grants:
         sid = grant.get('service_id')
@@ -2490,7 +2570,7 @@ def _witness_profile(data, cache, scope, person_id, a, b, department_id):
     return ('witness', department_id, a, b, witness_scope_key(cache, scope), *facts)
 
 
-def _scope_duty_contexts(data, scopes, person_id, a, b, department_id, *, limit=4096, budget=None):
+def _scope_duty_contexts(data, scopes, person_id, a, b, department_id, *, limit=4096, budget=None, with_classes=False):
     from .validation import duty_room, valid_dates
     data = safety_scope_inputs(data, next((scope for scope in scopes if scope.get('_current_safety_scope')), {}))
     reading = _duty_reading(data, scopes, department_id)
@@ -2500,7 +2580,7 @@ def _scope_duty_contexts(data, scopes, person_id, a, b, department_id, *, limit=
     zone = data['organisation']['timezone']
     grants, clinic_context = _witness_grants(data, reading, person_id, a, b, department_id)
     if not clinic_context and not date_conditions and not date_selections:
-        yield a, b, None
+        yield (a, b, None, None) if with_classes else (a, b, None)
         return
     points = {point for item in scopes for point in _condition_points(data, item.get('conditions'), person_id, a, b)}
     points |= _date_predicate_points(date_conditions, a, b, zone)
@@ -2525,13 +2605,14 @@ def _scope_duty_contexts(data, scopes, person_id, a, b, department_id, *, limit=
                 raise error('These date-scoped quota conditions need a narrower scope or separate reconciliation')
             if budget is not None:
                 budget[0] -= 1
-            yield lo, hi, {'_date_projection': True, '_quota_subject_context': True, 'start': lo, 'end': hi,
-                           'assignment_type_id': None, 'service_ids': (), 'location_id': None}
+            duty = {'_date_projection': True, '_quota_subject_context': True, 'start': lo, 'end': hi,
+                    'assignment_type_id': None, 'service_ids': (), 'location_id': None}
+            yield (lo, hi, duty, None) if with_classes else (lo, hi, duty)
         return
     from packages.contracts.schemas import ShiftInput
     max_services = next(bound.max_length for bound in ShiftInput.model_fields['service_ids'].metadata
                         if getattr(bound, 'max_length', None) is not None)
-    types, locations, clinics, alike = _duty_choices(data, reading, department_id)
+    types, locations, clinics, alike, type_classes, location_classes = _duty_choices(data, reading, department_id)
     if not types or not locations:
         raise ScopeContextLimit('Duty types and locations are required to resolve clinic-scoped quota subjects')
     at = {}
@@ -2539,14 +2620,23 @@ def _scope_duty_contexts(data, scopes, person_id, a, b, department_id, *, limit=
         if grant.get('service_id') in clinics:
             at.setdefault(grant['service_id'], []).append(grant)
     # Clinics without a skill of this person differ only by the lines that name them.
-    plain = [next((sid for sid in ids if sid not in at), None) for ids in alike.values()]
+    plain_groups = {lines: [sid for sid in ids if sid not in at] for lines, ids in alike.items()}
+    plain = [ids[0] for ids in plain_groups.values() if ids]
     examined = 0
     for lo, hi in zip(points, points[1:] + [b]):
         # Every date of a grant is one of the points, so a skill is held for all of [lo, hi) or for none of it. Clinics
         # with the same lines and skills give the same answer, and a second one adds nothing to a shared duty.
-        kinds = {(clinics[sid], frozenset()): sid for sid in plain if sid is not None}
-        for sid, held in sorted(at.items()):
-            kinds.setdefault((clinics[sid], frozenset(g['capability_id'] for g in held if valid_dates(g, lo, hi, zone))), sid)
+        if with_classes:
+            groups = {(clinics[sid], frozenset()): list(plain_groups[clinics[sid]]) for sid in plain}
+            for sid, held in sorted(at.items()):
+                groups.setdefault((clinics[sid], frozenset(g['capability_id'] for g in held if valid_dates(g, lo, hi, zone))), []).append(sid)
+            kinds = {key: ids[0] for key, ids in groups.items()}
+            clinic_classes = {ids[0]: tuple(ids) for ids in groups.values()}
+        else:
+            kinds = {(clinics[sid], frozenset()): sid for sid in plain}
+            for sid, held in sorted(at.items()):
+                kinds.setdefault((clinics[sid], frozenset(g['capability_id'] for g in held if valid_dates(g, lo, hi, zone))), sid)
+            clinic_classes = None
         available_services = sorted(kinds.values())
         for key, tid in types.items():
             _, purpose, shared, permitted = key
@@ -2565,7 +2655,11 @@ def _scope_duty_contexts(data, scopes, person_id, a, b, department_id, *, limit=
                         # A future quota duty has no frozen usual providers yet.
                         shift = {'id': 'quota-subject-context', '_quota_subject_context': True, 'assignment_type_id': tid,
                                  'location_id': lid, 'service_ids': chosen_clinics, 'start': lo, 'end': hi}
-                        yield lo, hi, shift
+                        if with_classes:
+                            yield lo, hi, shift, (type_classes[tid], location_classes[lid],
+                                                  tuple(clinic_classes[s] for s in chosen_clinics), shared, max_services)
+                        else:
+                            yield lo, hi, shift
     if not examined:
         raise ScopeContextLimit('No supported duty context is available to resolve clinic-scoped quota subjects')
 

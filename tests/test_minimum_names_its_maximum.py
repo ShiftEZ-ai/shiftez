@@ -561,3 +561,108 @@ def test_a_partly_excluded_week_names_the_reduced_minimum(cause_data, kind):
     assert 'maximum' not in cause_of(data)[0]
     assert quota_shortfalls(data) == []
     assert feasible(data)
+
+
+def _two_role_setup(data, pid, *, changed, counts):
+    """Supervising skill holder vs. plain staff on a supervised duty, with today's safety lists ahead of the draft."""
+    from .test_finding_causes import type_definition
+
+    shift = data['shifts'][0]
+    skilled = next(p for p in data['people'] if p != pid)
+    skill = next(iter(data['capabilities']))
+    rank = uid('two-role-unused-rank')
+    data['categories'][rank] = {**copy.deepcopy(next(iter(data['categories'].values()))), 'id': rank, 'name': 'Unused rank'}
+    type_definition(data, supervision={'capability_id': skill, 'trainee_category_ids': [rank], 'trainees_per_supervisor': 2})
+    data['grants'] = [{'id': uid('two-role-grant'), 'person_id': skilled, 'capability_id': skill, 'service_id': None,
+                       'department_id': data['workspace']['department_id'], 'starts_on': '2020-01-01', 'ends_on': None, 'revision': 1}]
+    today = copy.deepcopy(data['capabilities'])
+    if changed:  # the skill began to count after the draft was opened
+        data['capabilities'][skill]['starts_on'] = '2027-01-01'
+        data.pop('_duty_capabilities', None)
+    row = quota(data, pid, participation=[counts])
+    row['definition']['scope'].pop('person_id', None)
+    row['definition']['scope']['_current_safety_scope'] = True
+    data['_current_safety_scope_inputs'] = {'capabilities': today, 'categories': copy.deepcopy(data['categories'])}
+    return shift, row, skilled
+
+
+@pytest.mark.parametrize('counts', ['staff', 'supervisor'])
+@pytest.mark.parametrize('changed', [False, True])
+@pytest.mark.parametrize('first', ['skilled', 'plain'])
+def test_shared_offers_and_finding_causes_keep_two_different_roles_apart_in_both_orders(cause_data, monkeypatch, changed, counts, first):
+    """People with different roles on one duty (supervisor vs. staff) share the #5558 offers table without cross-person
+    poisoning in either evaluation order, matching fresh quota_opportunity, evaluate, and finding_observations (#5497 x #4684)."""
+    from packages.domain import quotas
+    from packages.domain.quota_capacity import DutyCapacity
+    from packages.domain.time import aware
+
+    data, pid = cause_data
+    shift, row, skilled = _two_role_setup(data, pid, changed=changed, counts=counts)
+    window = aware('2026-10-04T00:00:00+02:00'), aware('2026-10-11T00:00:00+02:00')
+    order = [skilled, pid] if first == 'skilled' else [pid, skilled]
+    capacity = DutyCapacity(data)
+    shared = {p: bool(capacity.opportunity(row, p, shift, *window)) for p in order}
+    fresh = {p: bool(quotas.quota_opportunity(capacity.data, row, p, shift, *window, subject=p, can_lead=capacity.can_lead))
+             for p in order}
+    placed = {}
+    for p in order:
+        there = copy.deepcopy(data)
+        s = there['shifts'][0]
+        s['participants'] = [{'id': 'seat', 'person_id': p, 'start': s['start'], 'end': s['end'], 'participation': 'staff',
+                              'source': 'auto_schedule', 'overtime': False, 'team_lead': False}]
+        placed[p] = not any(f['code'] == 'QUOTA_BELOW_MINIMUM' and f['person_id'] == p for f in evaluate(there)['findings'])
+    expected = {skilled: counts == 'supervisor', pid: counts == 'staff'}
+    assert shared == fresh == placed == expected
+
+    told = lambda: sorted((f['person_id'], f['cause']['code'], f['cause']['possible'])
+                          for f in finding_observations(evaluate(copy.deepcopy(data))) if f['code'] == 'QUOTA_BELOW_MINIMUM')
+    with_offers = told()
+    real = quotas.quota_opportunity
+    monkeypatch.setattr(quotas, 'quota_opportunity', lambda *a, offers=None, **k: real(*a, **k))
+    assert with_offers == told()
+
+
+@pytest.mark.parametrize('changed', [False, True])
+def test_two_different_roles_solvable_rota_has_no_false_shortfall_in_readiness_or_findings(cause_data, monkeypatch, changed):
+    """A solvable rota with supervised duties for plain staff and an unsupervised duty for the supervisor reports the
+    same findings, causes, readiness shortfalls (none), and CP-SAT feasibility with or without shared offers."""
+    from packages.domain import quotas
+    from packages.domain.cp_sat import generate
+
+    data, pid = cause_data
+    first, _, skilled = _two_role_setup(data, pid, changed=changed, counts='staff')
+    first['participants'] = []
+    plain = [p for p in data['people'] if p != skilled]
+    shifts = []
+    for n in range(len(plain) + 1):
+        s = copy.deepcopy(first)
+        s.update(id=uid(f'two-role-shift-{n}'), start=f'2026-10-{5 + n:02d}T08:00:00+02:00',
+                 end=f'2026-10-{5 + n:02d}T12:00:00+02:00')
+        shifts.append(s)
+    last, kind, clinic = shifts[-1], uid('two-role-unsupervised'), uid('two-role-clinic')
+    data['services'][clinic] = {**copy.deepcopy(data['services'][first['service_ids'][0]]), 'id': clinic, 'name': 'Second clinic'}
+    data['types'][kind] = {**copy.deepcopy(data['types'][first['assignment_type_id']]), 'id': kind, 'name': 'Unsupervised'}
+    data['types'][kind]['definition']['supervision'] = None
+    last.update(assignment_type_id=kind, service_ids=[clinic], type_snapshot=copy.deepcopy(data['types'][kind]))
+    open_to = next(r for r in data['eligibilities'] if r['person_id'] == skilled)
+    data['eligibilities'].append({**copy.deepcopy(open_to), 'id': uid('two-role-elig'), 'service_id': clinic,
+                                  **({'assignment_type_id': None} if 'assignment_type_id' in open_to else {})})
+    data['shifts'], data['focus_ids'] = shifts, [s['id'] for s in shifts]
+
+    def observe():
+        found = evaluate(copy.deepcopy(data))
+        causes = sorted((f['person_id'] == skilled, f['cause']['code'], f['cause']['possible'])
+                        for f in finding_observations(found) if f['code'] == 'QUOTA_BELOW_MINIMUM')
+        short = sorted((r['person_ids'][0] == skilled, r['code'], r['required'], r['possible'])
+                       for r in quota_shortfalls(copy.deepcopy(data)))
+        run = generate(copy.deepcopy(data), time_budget_seconds=10, workers=1, feasibility_only=True, deterministic=True)
+        return (sorted((f['code'], f['severity'], f.get('person_id') or '') for f in found['findings']),
+                causes, short, (run.get('status'), run.get('solver_status')))
+
+    shared = observe()
+    real = quotas.quota_opportunity
+    monkeypatch.setattr(quotas, 'quota_opportunity', lambda *a, offers=None, **k: real(*a, **k))
+    assert shared == observe()
+    assert all(row == (False, 'unfilled', len(plain)) for row in shared[1] if not row[0]), shared[1]
+    assert shared[2] == []
+    assert shared[3] == ('candidate_feasible', 'FEASIBLE')

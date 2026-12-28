@@ -269,6 +269,10 @@ def test_commitments_tell_draft_work_from_issued_work(ranked, neighbour):
     assert (row['actual'], proration['commitments'], proration['remaining']) == (4, 2, 0)
     assert proration.get('tentative_commitments') == (2 if neighbour == 'draft' else None)
     QuotaProration.model_validate(proration)
+    text = quota_csv(report(data), 'synthetic-publication', 1).lstrip('\ufeff')
+    [record] = [r for r in csv.DictReader(io.StringIO(text))
+                if r['policy_id'] == policies['capped']['id'] and r['person_id'] == people['capped']]
+    assert record.get('proration_tentative_commitments') == ('2' if neighbour == 'draft' else None)
 
 
 @pytest.mark.parametrize('proposed', [False, True])

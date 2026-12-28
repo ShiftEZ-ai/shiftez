@@ -444,3 +444,66 @@ def test_each_choice_that_is_a_group_says_what_the_rule_written_for_it_alone_say
     for seed in range(part * 40, part * 40 + 40):
         data, alone, each, policy, form = drawn_nested(seed)
         assert told(data, policy(each)) == set().union(*(told(data, policy(where)) for where in alone.values())), (seed, form)
+
+
+CLINIC_3 = uid('clinic-3')
+MULTI_FIELDS = ('service_ids', 'location_ids', 'assignment_type_ids', 'date_set_ids')
+MULTI_VALUES = {**VALUES, 'service_ids': (CLINIC, CLINIC_2, CLINIC_3)}
+
+
+def drawn_multi_kind(seed):
+    """Product of 2 or 3 condition kinds with mixed strengths across lines (including 3 clinics where 2 share a class)."""
+    r = random.Random(f'multi-kind {seed}')
+    three_clinics = r.random() < .5
+    clinics = (CLINIC, CLINIC_2, CLINIC_3) if three_clinics else (CLINIC, CLINIC_2)
+    duties = [(day, r.choice(clinics), r.choice(VALUES['location_ids']), r.choice(('day', 'night')))
+              for day in sorted(r.sample(range(14), r.choice([4, 6, 8])))]
+    skill_at = r.choice([*clinics, None])
+    data = places(duties, skill_at)
+    if three_clinics:
+        data['services'][CLINIC_3] = {**data['services'][CLINIC], 'id': CLINIC_3, 'name': 'Third synthetic clinic'}
+        data['eligibilities'] += [{**row, 'id': uid(f"el-3-{row['id']}"), 'service_id': CLINIC_3}
+                                  for row in data['eligibilities'] if row['service_id'] == CLINIC]
+    early = sorted(r.sample(range(14), r.randint(2, 8)))
+    sets(data, early, sorted(set(range(14)) - set(early)))
+    if r.random() < .35:
+        data['grants'][0]['starts_on' if r.random() < .5 else 'ends_on'] = on(r.randint(2, 11))
+    arity = 3 if seed % 2 else 2
+    fields = r.sample(MULTI_FIELDS, arity)
+    if 'service_ids' not in fields and skill_at is not None and r.random() < .7:
+        fields[0] = 'service_ids'
+    choices_by_field = {f: (clinics if f == 'service_ids' else VALUES[f]) for f in fields}
+    # Product of 2 or 3 count='each' conditions (optionally with an extra filter on one remaining field).
+    each_parts = [any_of(f, *choices_by_field[f], count='each') for f in fields]
+    from itertools import product as cartesian
+    alone = {}
+    for picked in cartesian(*(choices_by_field[f] for f in fields)):
+        alone[tuple(sorted(picked))] = both(*(any_of(f, v) for f, v in zip(fields, picked)))
+    each = both(*each_parts)
+    side = r.choice(['max', 'max', 'min'])
+    kind = r.choice([WEEK, 'a quota each calendar month', 'a quota of the whole block'])
+    everyone_level = r.choice([MUST, ADVICE])
+    skill_level = ADVICE if everyone_level == MUST else MUST
+    until = r.choice([None, None, 6, 10])
+    rank = r.choice([None, None, (r.randint(1, 3), r.choice([MUST, ADVICE]))])
+    numbers = [r.randint(1, 3), r.randint(1, 3), r.randint(1, 5)]
+
+    def make(where):
+        policy = skilled(numbers, where, side=side, kind=kind, until=until, rank=rank)
+        lines = policy['definition']['rule']['lines']
+        slot = 'max' if side == 'max' else 'min'
+        lines[0]['numbers'][slot]['level'] = everyone_level
+        lines[1]['numbers'][slot]['level'] = skill_level
+        return policy
+
+    return data, alone, each, make, (arity, tuple(fields))
+
+
+@pytest.mark.parametrize('part', range(6))
+def test_multi_kind_products_with_mixed_strengths_match_each_choice_alone(part):
+    """300 distinct 2- and 3-kind count='each' cases with mixed strengths match rules written alone across all lines."""
+    for seed in range(part * 50, part * 50 + 50):
+        data, alone, each, policy, desc = drawn_multi_kind(seed)
+        found = by_choice(data, policy(each))
+        for choice, where in alone.items():
+            assert found.get(choice, []) == by_choice(data, policy(where)).get((), []), (seed, desc, choice)

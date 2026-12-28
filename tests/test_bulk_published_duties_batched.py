@@ -366,9 +366,8 @@ def test_automatic_supervisors_are_named_from_the_rota_the_earlier_duties_left(p
 
 
 def test_a_state_only_two_duties_of_the_batch_pass_through_is_not_reported(pair, monkeypatch):
-    """The two differences of one check per batch: two people change places, and between the two duties one of them was
-    booked twice. That passing overlap was a warning of the preview, and the start of the Fix list's day when the batch
-    held the day's first check. What is stored about the rota itself is the same."""
+    """Two people change places, and neither preview reports the transient overlap between their duties.
+    What is stored about the rota itself is the same."""
     def build(h):
         a, b = h.seed['people'][:2]
         workspace, rows = issued(h, lambda w: [duty(h, w, 0, [a]), duty(h, w, 0, [b], location=1)], days=7)
@@ -392,7 +391,7 @@ def test_a_state_only_two_duties_of_the_batch_pass_through_is_not_reported(pair,
         assert 'TIME_OVERLAP' not in {f['code'] for f in check['findings']}
         seen.append(({w['code'] for w in preview['warnings']}, len(since['ids']), comparable(rows, scene.known)))
     (old_warnings, old_ids, old_rows), (warnings, ids, new_rows) = seen
-    assert old_warnings - warnings == {'TIME_OVERLAP'} and not warnings - old_warnings
+    assert old_warnings == warnings and 'TIME_OVERLAP' not in warnings
     assert old_ids > ids
     for table in old_rows:
         ordered = [sorted(rows[table], key=lambda row: json.dumps(row, sort_keys=True)) for rows in (old_rows, new_rows)]

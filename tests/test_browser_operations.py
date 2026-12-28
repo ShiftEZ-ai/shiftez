@@ -5,6 +5,7 @@ import pytest
 from playwright.sync_api import expect
 from apps.api.db import transaction
 from apps.api import models as m
+from .test_be18_command_latency import worker_up
 from .test_operations_observability import outbox, NOW
 from .test_browser import browser, clock_now, condition, holding, live_server, reads_settled, run_checks, sign_in, navigate, save_dialog, wait_held
 from .test_browser_operations_history_query import caption
@@ -12,15 +13,70 @@ from .test_browser_operations_history_query import caption
 pytestmark = pytest.mark.browser
 
 
-def test_auditor_sees_deployment_wide_worker_configuration(browser, live_server, h):
-    context, page = sign_in(browser, live_server, 'auditor')
+def _incident(db, h, source, state, minutes):
+    db.add(m.MonitorIncident(department_id=h.seed['department_id'], source=source, state=state, event_key=f'{source}-{state}',
+                             raw_payload={'source': source, 'state': state}, received_at=m.now() - timedelta(minutes=minutes)))
+
+
+@pytest.mark.parametrize('role', ['operator', 'auditor'])
+def test_operations_starts_with_everything_is_running(browser, live_server, h, role):
+    worker_up(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        _incident(db, h, 'edge-check', 'down', 60)
+        _incident(db, h, 'edge-check', 'up', 30)  # over: only what a monitor said last counts
+    context, page = sign_in(browser, live_server, role)
     try:
         navigate(page, 'system/operations')
-        limits = page.locator('section').filter(has=page.get_by_role('heading', name='Deployment-wide worker limits'))
-        expect(limits.get_by_text('These settings apply across all departments.', exact=True)).to_be_visible()
-        expect(limits.locator('dt')).to_have_text(['Interactive job slots', 'Long solve slots', 'Worker CPU cap'])
-        expect(limits.locator('dd')).to_have_text([str(h.settings.worker_interactive_slots),
-                                                 str(h.settings.worker_long_solve_slots), str(h.settings.worker_cpu_cap)])
+        main, limits = page.locator('#main'), h.settings
+        expect(main.get_by_role('heading').first).to_have_text('Everything is running')
+        expect(main.locator('.ops-wrong')).to_have_count(0)
+        expect(main.locator('.ops-tile h3')).to_have_text(['Worker', 'Notifications', 'Scheduling jobs', 'Imports'])
+        worker = main.locator('.ops-tile').first
+        expect(worker.locator('strong')).to_have_text('Running')
+        expect(worker.locator('small')).to_have_text(f'Short jobs 0/{limits.worker_interactive_slots} · Long 0/{limits.worker_long_solve_slots} · CPU cap {limits.worker_cpu_cap}')
+        expect(worker).to_have_class(re.compile(r'\bok\b'))
+    finally:
+        context.close()
+
+
+def test_operations_starts_with_what_needs_attention(browser, live_server, h):
+    context, page = sign_in(browser, live_server, 'operator')
+    try:
+        navigate(page, 'system/operations')
+        verdict, wrong = page.locator('#main').get_by_role('heading').first, page.locator('#main .ops-wrong li')
+        stopped = 'No worker has started: checks, auto-schedule and notifications wait'
+        expect(verdict).to_have_text(stopped)
+        with transaction(h.app.state.engine, write=True) as db:
+            outbox(db, h.seed['department_id'], 'failed')
+            _incident(db, h, 'edge-check', 'down', 5)
+        page.reload()
+        expect(verdict).to_have_text('3 things need attention')
+        expect(wrong).to_have_text([stopped, '1 notification failed: retry below', 'edge-check is down'])
+        # What the monitors say is part of the answer: when it cannot be read, nothing says that all is well.
+        worker_up(h)
+        page.route('**/api/system/monitor-events*', lambda route: route.fulfill(
+            status=503, json={'error': {'code': 'UNAVAILABLE', 'message': 'Synthetic outage'}}))
+        page.reload()
+        expect(verdict).to_have_text('2 things need attention')
+        expect(wrong.last).to_have_text('Monitor incidents could not be read')
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
+def test_operations_stands_while_the_monitors_are_slow_and_says_so(browser, live_server, h):
+    worker_up(h)
+    context, page = sign_in(browser, live_server, 'operator')
+    try:
+        monitors = '**/api/system/monitor-events*'
+        with holding(page) as held:
+            held.hold(monitors)
+            navigate(page, 'system/operations')
+            verdict = page.locator('#main').get_by_role('heading').first
+            expect(verdict).to_have_text('Checking the monitors…')
+            expect(page.locator('.ops-tile strong').first).to_have_text('Running')
+            held.release(monitors)
+            expect(verdict).to_have_text('Everything is running')
     finally:
         context.close()
 
@@ -33,7 +89,7 @@ def test_operator_can_find_old_failed_event_and_retry_from_ui(browser, live_serv
     errors = []; page.on("pageerror", lambda error: errors.append(str(error)))
     try:
         navigate(page,"system/operations")
-        expect(page.get_by_role("heading", name="Queue observations", exact=True)).to_be_visible()
+        expect(page.get_by_role("heading", name=re.compile("^No worker has started|things need attention$"))).to_be_visible()
         page.get_by_role("button", name="Next events", exact=True).click()
         caption(page, "Showing 101–106 of 106")
         # One way to filter: the table's own State filter, sent to the server so older pages are searched too.
@@ -140,8 +196,8 @@ def test_open_outbox_filter_keeps_clear_button_during_worker_poll(browser, live_
 
 @pytest.mark.parametrize('width,scheme', [(1440, 'light'), (390, 'dark')])
 def test_operations_shows_only_what_is_queued_and_an_empty_outbox_plainly(browser, live_server, h, width, scheme):
-    """F13 A-20/A-21/A-35: no rows of zero pills, no "Showing 0–0 of 0", a plain empty outbox; at 1440 the six health
-    tiles share one row, and the worker slot tile shows live leases against the shared limits."""
+    """F13 A-20/A-21/A-35: no rows of zero pills, no "Showing 0–0 of 0", a plain empty outbox; at 1440 the four cards
+    share one row."""
     context, page = sign_in(browser, live_server, 'operator', viewport={'width': width, 'height': 900}, color_scheme=scheme)
     try:
         navigate(page, 'system/operations')
@@ -149,22 +205,14 @@ def test_operations_shows_only_what_is_queued_and_an_empty_outbox_plainly(browse
         expect(queues.first).to_be_visible()
         for i in range(queues.count()):
             queue = queues.nth(i)
-            states = queue.locator('.ops-state')
-            if states.count() == 0:
-                expect(queue).to_contain_text('Nothing queued')
-            for count in states.locator('b').all_inner_texts():
+            for count in queue.locator('.ops-state b').all_inner_texts():
                 assert count != '0'
         main = page.locator('#main')
         expect(main).not_to_contain_text('matching events')
         expect(main.get_by_role('heading', name='No notifications waiting', exact=True)).to_be_visible()
-        slots, limits = page.locator('.ops-tile', has_text='Worker slots'), h.settings
-        expect(slots.locator('strong')).to_have_text(f'0/{limits.worker_interactive_slots + limits.worker_long_solve_slots} in use')
-        expect(slots.locator('small')).to_have_text(f'Short 0/{limits.worker_interactive_slots} · Long 0/'
-                                                    f'{limits.worker_long_solve_slots} · CPU cap {limits.worker_cpu_cap}')
-        expect(slots).to_have_class(re.compile(r'\bok\b'))
         if width == 1440:
             tops = page.locator('.ops-tile').evaluate_all('ts => ts.map(t => Math.round(t.getBoundingClientRect().top))')
-            assert len(tops) == 6 and len(set(tops)) == 1, tops
+            assert len(tops) == 4 and len(set(tops)) == 1, tops
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
     finally:
         context.close()

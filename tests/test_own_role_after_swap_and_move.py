@@ -14,7 +14,7 @@ from apps.api.services.issues import issue_key
 from packages.domain import validation
 from packages.domain.participation import replaced_participants
 from .governance_support import identity, transition
-from .test_added_person_has_own_role import booked, codes
+from .test_added_person_has_own_role import booked, codes, own_places
 from .test_older_problems_stop import switch_older_problems
 from .test_reason_stays_with_its_person import FIRST, SECOND, issued, manual_swaps, rota, send, undo  # noqa: F401
 from .test_resolve_issues import issues, preview, resolve
@@ -69,6 +69,11 @@ class Department:
                                        .where(m.Shift.workspace_id == workspace['id']).order_by(m.Shift.start)):
                 rows.setdefault(start, {})[self.names[p.person_id]] = (p.participation, self.names[p.supervisor_person_id], p.overtime)
             return list(rows.values())
+
+    def shown(self, workspace):
+        """The same with the role that people read and the check counts: where nobody chose one, "staff" is stored."""
+        return [{self.names[person]: (p['participation'], self.names[p['supervisor_person_id']], p['overtime'])
+                 for person, p in duty.items()} for duty in own_places(self.h, workspace)]
 
     # The three ways to swap; each returns the workspace that holds it and its check.
     def in_the_list(self, gives='T', takes='P', status=200, revision=None, **more):
@@ -144,7 +149,7 @@ def test_after_a_move_in_the_list_they_have_their_own_role(rota, second):  # noq
     reply = rota.command('coordinator', 'publication.change', {
         'kind': 'move', 'shift_id': one['id'], 'assignment_id': department.place(one, 'T'), 'target_shift_id': two['id'],
         'reason': 'Needed on the other day'}, target=department.publication)
-    assert department.stored(reply['workspace'])[1]['T'] == (TRAINEE if second == 'paired' else STAFF)
+    assert department.shown(reply['workspace'])[1]['T'] == (TRAINEE if second == 'paired' else STAFF)
 
 
 @pytest.mark.parametrize('second', ['paired', 'ordinary'])
@@ -157,9 +162,33 @@ def test_after_a_move_in_a_draft_they_have_their_own_role_and_no_lead(rota, seco
         'workspace_id': department.draft['id'], 'assignment_id': department.place(one, 'T'), 'target_shift_id': two['id'],
         'reason': 'Needed on the other day', **({'supervisor_person_id': department.ids['S']} if second == 'paired' else {})},
         revision=department.draft['revision'])
-    assert department.stored(reply['workspace'])[1]['T'] == (TRAINEE if second == 'paired' else STAFF)
+    assert department.shown(reply['workspace'])[1]['T'] == (TRAINEE if second == 'paired' else STAFF)
     with transaction(rota.app.state.engine) as db:
         assert not db.get(m.Assignment, department.place(one, 'T')).team_lead
+
+
+@pytest.mark.parametrize('way', ['move', 'swap'])
+@pytest.mark.parametrize('chosen', [True, False], ids=['chosen', 'by-rank'])
+def test_a_role_chosen_against_their_rank_goes_along_in_a_draft(rota, way, chosen):  # noqa: F811
+    """P is no trainee by rank. Where the planner made them one, that goes along with them to the other duty."""
+    department = Department(rota)
+    supervisor = department.ids['S']
+    supervised = rota.detail(department.draft)['shifts'][0]['assignment_type_id']  # a supervisor is named only on such a duty
+    draft = department.draft = fast_shift(rota, department.draft, *THIRD, typ=supervised, people=[booked(supervisor, THIRD)])['workspace']
+    one, two, three = sorted(rota.detail(draft)['shifts'], key=lambda row: row['start'])
+    if chosen:
+        with transaction(rota.app.state.engine, write=True) as db:
+            place = db.get(m.Assignment, department.place(two, 'P'))
+            place.participation, place.supervisor_person_id = 'trainee', supervisor
+    if way == 'move':
+        reply = rota.command('coordinator', 'draft.move', {
+            'workspace_id': draft['id'], 'assignment_id': department.place(two, 'P'), 'target_shift_id': three['id'],
+            'reason': 'Needed on the other day', **({'supervisor_person_id': supervisor} if chosen else {})}, revision=draft['revision'])
+    else:
+        reply = rota.command('coordinator', 'draft.swap', {
+            'workspace_id': draft['id'], 'first_assignment_id': department.place(one, 'T'), 'second_assignment_id': department.place(two, 'P'),
+            'reason': 'Exchange two duties'}, revision=draft['revision'])
+    assert department.shown(reply['workspace'])[2 if way == 'move' else 0]['P'] == (TRAINEE if chosen else STAFF)
 
 
 @pytest.mark.parametrize('way', [*WAYS, 'moved in the list', 'moved in a draft'])
@@ -226,7 +255,7 @@ def test_a_supervisor_who_moves_away_leaves_their_trainee_without_one(rota, seco
     reply = rota.command('coordinator', 'publication.change', {
         'kind': 'move', 'shift_id': one['id'], 'assignment_id': department.place(one, 'S'), 'target_shift_id': two['id'],
         'reason': 'Needed on the other day'}, target=department.publication)
-    assert department.stored(reply['workspace']) == [
+    assert department.shown(reply['workspace']) == [
         {'T': ('trainee', None, True)}, {'P': STAFF, 'S': SUPERVISOR if second == 'paired' else STAFF}]
     assert 'SUPERVISION_PAIRING' in codes(reply)
     assert send(rota, department.publication, reply, status=422)['error']['code'] == 'VALIDATION_FAILED'
@@ -443,8 +472,8 @@ def older_version(monkeypatch):
     """A change was stored with the role, overtime and supervisor of the place, and nobody asked who may supervise."""
     older = monkeypatch.context()
     patch = older.__enter__()
-    patch.setattr(validation, 'joined_participants', lambda _, shift, replacements: replaced_participants(shift['participants'], replacements))
-    patch.setattr(swaps, 'joined_participants', lambda _, shift, replacements: replaced_participants(shift['participants'], replacements))
+    patch.setattr(validation, 'joined_participants', lambda _, shift, replacements, *_roles: replaced_participants(shift['participants'], replacements))
+    patch.setattr(swaps, 'joined_participants', lambda _, shift, replacements, *_roles: replaced_participants(shift['participants'], replacements))
     patch.setattr(supervisor_options, 'name_supervisors', lambda *_, **__: None)
     patch.setattr(published_changes, 'require_own_roles', lambda *_: None)
     patch.setattr(swaps, 'agreed_content', lambda _db, _publication, _row, shifts: swaps.semantic_content(shifts))

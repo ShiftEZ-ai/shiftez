@@ -66,6 +66,7 @@ from .rule_serialization import stored_definition
 # 98: on the night the clocks go forward, staffing, rooms and equipment keep their times on the wall (#4663).
 # 99: the same schedules; a mandatory rolling limit over rota work only drops its switches and end-anchored windows (#4812).
 # 100: a remembered eligibility answer is shared only by duties that need the same programmes of the same ranks (#4718).
+# 101: a role on a duty is read by rank and skill on its day, unless a planner chose it (#5418).
 # 104: a missing supervisor counts as worse only with more trainees or fewer supervisors, in the shared comparison (#4952).
 COMPILER_VERSION = 'cp-sat-104'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}

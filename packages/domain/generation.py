@@ -58,6 +58,7 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 77: in Allocation order an advice never replaces a mandatory place (#4760).
 # 78: on the night the clocks go forward, staffing, rooms and equipment keep their times on the wall (#4663).
 # 79: a remembered eligibility answer is shared only by duties that need the same programmes of the same ranks (#4718).
+# 80: a role on a duty is read by rank and skill on its day, unless a planner chose it (#5418).
 # 83: a missing supervisor counts as worse only with more trainees or fewer supervisors, in the shared comparison (#4952).
 ALGORITHM_VERSION = "bounded-greedy-83"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).

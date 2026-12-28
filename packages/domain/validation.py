@@ -74,6 +74,7 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 98: in Allocation order an advice never replaces a mandatory place (#4760).
 # 99: on the night the clocks go forward, staffing, rooms and equipment keep their times on the wall (#4663).
 # 100: a remembered eligibility answer is shared only by duties that need the same programmes of the same ranks (#4718).
+# 101: a role on a duty is read by rank and skill on its day, unless a planner chose it (#5418).
 # 106: a mandatory problem that a published rota had already is marked in the check of a change to it (#4952).
 ENGINE_VERSION = "manual-core-106"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
@@ -380,8 +381,44 @@ def authority_intervals(data, a, b):
     return list(_authority_intervals(a, b, data['organisation']['timezone']))
 
 
+# Whoever fills a place by these takes the role that rank and skill gave at that moment; nobody chose it.
+DERIVED_ROLE_SOURCES = frozenset({'auto_schedule', 'swap'})
+
+
+def chosen_role(participant):
+    """The role a planner gave this place, or None where rank and skill decide: 'staff' means that nobody chose."""
+    role = participant.get('participation') or 'staff'
+    return None if role == 'staff' or participant.get('source') in DERIVED_ROLE_SOURCES else role
+
+
+def said_role(participant):
+    """The role as two versions of a duty compare it: 'staff' where nobody chose, so that whose name stands behind a place, or
+    a rank that changed, is never told as a new role."""
+    return chosen_role(participant) or 'staff'
+
+
+def stored_role(participation, source, prior=None):
+    """The role to write with a new `source`. One that came from rank and skill, and that nobody changed, stays unchosen:
+    `prior` is the place it is taken over from."""
+    derived = prior is not None and chosen_role(prior) is None and participation == prior.get('participation')
+    return 'staff' if derived and source not in DERIVED_ROLE_SOURCES else participation
+
+
+def role_on_duty(data, shift, participant):
+    """What this person is on this duty, whoever placed them: the chosen role, or the one by rank and skill on its day."""
+    return chosen_role(participant) or participation_for(
+        data, participant['person_id'], shift, aware(participant['start']), aware(participant['end']))
+
+
+def carried_role(data, shift, participant):
+    """The role that goes along when a planner moves this person to another session of the draft: one chosen against rank
+    and skill. Where it agrees with them, they decide on the new session too."""
+    role = chosen_role(participant)
+    return role if role and role != role_on_duty(data, shift, {**participant, 'participation': 'staff'}) else None
+
+
 def is_trainee(data, supervision, participant, a, b):
-    if participant['participation'] == 'trainee':
+    if chosen_role(participant) == 'trainee':
         return True
     pid = participant['person_id']
     ranks = set(supervision['trainee_category_ids'])
@@ -712,7 +749,7 @@ def qualified_supervisor(data, shift, participant, a, b, *, definition=None):
     definition = _effective_type_definition_view(data, shift) if definition is None else definition
     rule = definition.get('supervision')
     if not rule:
-        return participant['participation'] == 'supervisor'
+        return chosen_role(participant) == 'supervisor'
     if is_trainee(data, rule, participant, a, b):
         return False
     return all(rule['capability_id'] in capabilities_for(data, participant['person_id'], shift, lo, hi)
@@ -819,17 +856,21 @@ def joining_fields(data, shift, person_id, replaced=None):
             'overtime': joining_overtime(shift, replaced)}
 
 
-def joined_participants(data, shift, replacements):
+def joined_participants(data, shift, replacements, roles=None):
     """Who is on this duty after `replacements` ({assignment id: person id}), by a swap in a draft, in the changes to a
     published rota or between two colleagues.
 
     Whoever comes has the role and overtime of `joining_fields` and no supervisor yet; the times and the team lead stay
     with the place, and the lead is checked for them. A trainee who stays goes with their supervisor's place if the person
-    who comes to it may supervise them, else they are left without one, for the check to say. Changes nothing given."""
+    who comes to it may supervise them, else they are left without one, for the check to say. Changes nothing given.
+    `roles`: {person id: role} by `carried_role`."""
     from .participation import replaced_participants
     there = {p['id']: p for p in shift['participants']}
     comes = {ident for ident, person in replacements.items() if ident in there and there[ident]['person_id'] != person}
-    rows = [{**p, **joining_fields(data, shift, p['person_id'], there[p['id']]), 'supervisor_person_id': None} if p['id'] in comes else p
+    # The place says who chose the role of whoever was there; whoever comes brings their own.
+    roles = {key: {'participation': role, 'source': 'manual'} for key, role in (roles or {}).items() if role}
+    rows = [{**p, **joining_fields(data, shift, p['person_id'], there[p['id']]), 'source': 'swap',
+             **roles.get(p['person_id'], {}), 'supervisor_person_id': None} if p['id'] in comes else p
             for p in replaced_participants(shift['participants'], replacements, redirect_supervision=False)]
     taken_over = {there[p['id']]['person_id']: p for p in rows if p['id'] in comes}
     trial = {**shift, 'participants': rows}
@@ -3603,6 +3644,26 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 severity='info', extra={'type_id': type_id, 'type_name': row['name'],
                                         'issued_session_count': row['count']})
 
+    # A role kept by hand is one a planner chose, or one that an earlier version saved for them. Nothing tells the two
+    # apart, so where rank and skill say another one, the planner is asked: one line for each person. A scheduling run
+    # asks nobody.
+    by_hand = {}
+    for shift in () if quota_only or person_shifts is not None else shifts:
+        # A duty that is only tried has no rota yet: it is one of this rota.
+        if shift.get('workspace_id', data['workspace']['id']) != data['workspace']['id'] or inactive(shift) or not supervision_configured(data, shift):
+            continue
+        for participant in shift['participants']:
+            pid, role = participant['person_id'], chosen_role(participant)
+            if (role is None or pid in by_hand
+                    or partial is not None and not complete_partial and pid not in partial['people']):
+                continue
+            by_rank = participation_for(data, pid, shift, aware(participant['start']), aware(participant['end']))
+            if by_rank != role:
+                by_hand[pid] = {'role': role, 'by_rank': by_rank}
+    for pid, detail in sorted(by_hand.items()):
+        add('ROLE_SET_BY_HAND', f"Role set by hand: {detail['role']}. By rank and skill: {detail['by_rank']}. Open the session and "
+            'choose Staff member to go by rank again', person=pid, severity='info', extra=detail)
+
     for finding in read_quality.get('_fair_share_goal_findings', ()):
         add(finding['code'], finding['message'], severity='warning', rule=finding.get('rule_id'),
             extra=finding.get('detail'))
@@ -4336,7 +4397,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                     add("SUPERVISION_GAP", "Qualified available supervision capacity is insufficient", sid, a=a, b=b,
                         extra={"trainees": len(trainees), "qualified_supervisors": len(supervisors), **supervision_cover})
             elif sid not in (data.get('_todays_supervision') or ()) and any(  # there the duty type asks for none any more
-                    p["participation"] == "trainee" or p.get('supervisor_person_id') for p in scheduled):
+                    chosen_role(p) == 'trainee' or p.get('supervisor_person_id') for p in scheduled):
                 add("SUPERVISION_UNCONFIGURED", "Trainees require an explicitly configured supervision rule", sid, a=a, b=b)
             lead = leadership.counts(data, shift, a, b, available=available, scheduled=scheduled) if has_lead_shift else None
             if lead:

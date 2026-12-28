@@ -16,7 +16,7 @@ import yaml
 from scripts import ci_shard_tests, ci_test_history
 from scripts.ci_shard_tests import (
     MATRIX_LIMIT, NO_TESTS_COLLECTED, STACK_DUMP_SECONDS, STARTUP_SECONDS, TEST_TIMEOUT_SECONDS, allocate, commands, is_browser,
-    item_names, matrix, pack, plan_shards, run_order, run_shard, shard_bucket, split_file,
+    browser_needs_postgres, item_names, matrix, pack, plan_shards, run_order, run_shard, shard_bucket, split_file,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -186,6 +186,87 @@ def test_workers_are_shared_by_total_time_within_the_matrix_limit():
 def test_no_selected_browser_tests_means_no_browser_shards():
     result = plan({"tests/test_a.py": "full"}, {"tests/test_a.py": {"seconds": 1}})
     assert result["browser"] == [] and matrix(result["browser"]) == []
+
+
+def test_pure_sqlite_browser_source_does_not_need_postgres():
+    source = "import pytest\npytestmark = pytest.mark.browser\ndef test_sqlite(live_server, h): pass\n"
+    assert not browser_needs_postgres(source)
+    result = plan({"tests/test_browser_sqlite.py": "full"},
+                  {"tests/test_browser_sqlite.py": {"seconds": 10, "postgres": False}},
+                  needs=lambda path: (True, False), sources={"tests/test_browser_sqlite.py": source})
+    assert result["browser"][0]["postgres"] is False
+
+
+def test_browser_direct_postgres_fixture_or_marker_needs_postgres():
+    source = "import pytest\npytestmark = pytest.mark.postgres\ndef test_postgres(pg): pass\n"
+    assert browser_needs_postgres(source)
+    result = plan({"tests/test_browser_postgres.py": "full"},
+                  {"tests/test_browser_postgres.py": {"seconds": 10, "postgres": False}},
+                  sources={"tests/test_browser_postgres.py": source})
+    assert result["browser"][0]["postgres"] is True
+
+
+def test_browser_dynamic_or_imported_postgres_fixture_needs_postgres():
+    sources = {
+        "tests/test_browser_dynamic.py": "def test_dynamic(request): request.getfixturevalue(request.param)\n",
+        "tests/test_browser_imported.py": "from .browser_pg_helper import make_pg\ndef test_imported(): make_pg()\n",
+        "tests/test_browser_absolute.py": "from tests.browser_pg_helper import make_pg\ndef test_absolute(): make_pg()\n",
+        "tests/test_browser_nested.py": "def test_nested(request):\n    from .browser_pg_helper import make_pg\n    make_pg(request)\n",
+        "tests/test_browser_chain.py": "from .helper_a import run_it\ndef test_chain(request): run_it(request)\n",
+        "tests/test_browser_chain_import.py": "from .helper_a_import import run_it\ndef test_chain_import(request): run_it(request)\n",
+        "tests/test_browser_missing_import.py": "import tests.missing_pg_helper\ndef test_missing(): pass\n",
+        "tests/test_browser_missing_from.py": "from tests.missing_pg_helper import run_it\ndef test_missing(): run_it()\n",
+        "tests/helper_a.py": "from .helper_b import make_pg\ndef run_it(request): return make_pg(request)\n",
+        "tests/helper_a_import.py": "import tests.helper_b as hb\ndef run_it(request): return hb.make_pg(request)\n",
+        "tests/helper_b.py": "def make_pg(request): return request.getfixturevalue('postgres_harness')\n",
+        "tests/browser_pg_helper.py": "def make_pg(request): return request.getfixturevalue('postgres_harness')\n",
+    }
+    assert browser_needs_postgres(sources["tests/test_browser_dynamic.py"])
+    for name in (
+        "tests/test_browser_imported.py",
+        "tests/test_browser_absolute.py",
+        "tests/test_browser_nested.py",
+        "tests/test_browser_chain.py",
+        "tests/test_browser_chain_import.py",
+        "tests/test_browser_missing_import.py",
+        "tests/test_browser_missing_from.py",
+    ):
+        assert browser_needs_postgres(sources[name], path=name, read=sources.__getitem__), name
+    files = {path: {"seconds": 10, "postgres": False} for path in sources if path.startswith("tests/test_browser")}
+    result = plan_shards(dict.fromkeys(files, "full"), {"files": files, "sources": {}}, lambda _: (False, False),
+                         max_workers=8, target=10, cores=1, read=sources.__getitem__)
+    assert {argument.partition("::")[0]: shard["postgres"]
+            for shard in result["browser"] for argument in shard["full"]} == {
+        path: True for path in files
+    }
+
+
+def test_browser_helper_chain_ignores_unrelated_postgres_symbols_and_caches_reads():
+    sources = {
+        "tests/test_browser_sqlite_one.py": "from .shared_helper import sqlite_only\ndef test_one(): sqlite_only()\n",
+        "tests/test_browser_sqlite_two.py": "from .shared_helper import sqlite_only\ndef test_two(): sqlite_only()\n",
+        "tests/shared_helper.py": (
+            "from .pg_only_helper import make_pg\n"
+            "def sqlite_only(): return 1\n"
+            "def pg_path(request): return make_pg(request)\n"
+        ),
+        "tests/pg_only_helper.py": "def make_pg(request): return request.getfixturevalue('postgres_harness')\n",
+    }
+    reads = Counter()
+
+    def counted_read(path):
+        reads[path] += 1
+        return sources[path]
+
+    files = {
+        "tests/test_browser_sqlite_one.py": {"seconds": 10, "postgres": False},
+        "tests/test_browser_sqlite_two.py": {"seconds": 10, "postgres": False},
+    }
+    result = plan_shards(dict.fromkeys(files, "full"), {"files": files, "sources": {}}, lambda _: (True, False),
+                         max_workers=8, target=10, cores=1, read=counted_read)
+    assert all(shard["postgres"] is False for shard in result["browser"])
+    assert reads["tests/shared_helper.py"] == 1
+    assert reads["tests/pg_only_helper.py"] == 0
 
 
 def test_only_shards_that_need_postgres_or_the_web_build_ask_for_them():
@@ -608,6 +689,15 @@ def test_a_failed_test_keeps_its_earlier_duration(tmp_path, signature):
     merged = merge_rows(tmp_path, rows, old, signature)
     assert merged["items"] == {"test_x": 10, "test_y": 5} and (merged["seconds"], merged["unit"]) == (15, 10)
     assert merged["web"] is True  # The web build may have been missing.
+
+
+def test_an_immediate_failure_keeps_prior_source_links(tmp_path):
+    row = ["time", "tests/test_a.py", "test_x", 0, "unit", True, True]
+    (tmp_path / "1.jsonl").write_text(json.dumps(row), encoding="utf-8")
+    old = {"files": {"tests/test_a.py": {"seconds": 15, "items": {"test_x": 10}}},
+           "sources": {"packages/domain/cp_sat.py": ["tests/test_a.py"]}}
+    merged = ci_test_history.merge(old, tmp_path, lambda path: "new", lambda path: True)
+    assert merged["sources"] == {"packages/domain/cp_sat.py": ["tests/test_a.py"]}
 
 
 def test_a_failure_without_an_earlier_duration_never_makes_a_file_look_free(tmp_path):

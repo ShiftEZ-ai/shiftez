@@ -9,6 +9,7 @@ import json
 from datetime import date, datetime, timedelta, timezone
 from typing import Literal
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import Date, and_, case, cast, func, literal, or_, select, true, tuple_
 from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
@@ -210,7 +211,15 @@ _OVERTIME_WITHDRAWAL_FIELDS = {'withdrawn_from', 'withdrawn_facts', 'previous_de
 
 
 def authentication_read_scope(actor):
-    """An operator without an admin or auditor role reads only its own sign-in activity."""
+    """An operator without an admin or auditor role reads only its own sign-in activity. Support access reads no billing:
+    not which plan was chosen or ended, no billing details, not that a payment arrived, and not that a plan's limit refused a change."""
+    if actor.support_grant_id is not None:
+        e = m.AuditEvent
+        said = [func.coalesce(value, '') for value in (e.detail['command_kind'].as_string(), e.detail['item_kinds'].as_string(),
+                                                        e.detail['error_code'].as_string())]
+        return and_(~e.action.startswith('billing.', autoescape=True), ~e.action.startswith('organisation.payment.', autoescape=True),
+                    ~said[0].startswith('billing.', autoescape=True),
+                    ~said[1].contains('"billing.', autoescape=True), ~said[2].startswith('PLAN_', autoescape=True))
     if actor.permits('operator') and not actor.permits('admin', 'auditor'):
         e = m.AuditEvent
         # Session events name their session's owner; a first sign-in's actor is the person signing in.
@@ -679,7 +688,7 @@ def hidden_withdrawal_reason(db, actor, event):
 
 
 def displayed_reason(db, actor, event):
-    return masked_reason(event, hidden_withdrawal_reason(db, actor, event))
+    return masked_reason(event, hidden_withdrawal_reason(db, actor, event), actor=actor)
 
 
 def with_displayed_reason(db, actor, query):
@@ -706,7 +715,7 @@ def with_displayed_reason(db, actor, query):
     overrides = (query.order_by(None).join(receipt, linked).where(relevant)
         .with_only_columns(event.id, hidden_withdrawal_reason(db, actor, event).label('reason'))
         .cte().prefix_with('MATERIALIZED'))
-    return query.outerjoin(overrides, overrides.c.id == event.id), masked_reason(event, overrides.c.reason)
+    return query.outerjoin(overrides, overrides.c.id == event.id), masked_reason(event, overrides.c.reason, actor=actor)
 
 
 def read_scope(actor):
@@ -751,15 +760,32 @@ def expand(query, run_id):
         or_(_older(query, newest, newest_id), m.AuditEvent.id == newest_id))
 
 
-def masked_reason(event, withdrawal=None):
-    """Use the displayed reason for audit rows, grouping, searches and export."""
+# What somebody types while recording, deciding or covering an absence can say why the person is away. So can a swap
+# note, which the swap form promises only to the colleague and the reviewers, and the reason of an event's answer or change.
+# Adding or changing an event or an announcement is a catalogue command, so its entry is told by the catalogue it names.
+ABSENCE_REASON_ACTIONS = ('availability.', 'availability_pattern.', 'request.', 'absence_report.', 'publication.change', 'swap.',
+                          'bulk.', 'event.')
+ABSENCE_REASON_CATALOGUES = ('events', 'department_content')
+
+
+def tells_why_away(event):
+    """An entry whose typed reason may say why somebody is away. Every change of a bulk change carries the same text."""
+    return or_(event.detail['batch_id'].as_string().is_not(None),
+               event.detail['catalogue'].as_string().in_(ABSENCE_REASON_CATALOGUES),
+               *(event.action.startswith(prefix, autoescape=True) for prefix in ABSENCE_REASON_ACTIONS))
+
+
+def masked_reason(event, withdrawal=None, *, actor=None):
+    """Use the displayed reason for audit rows, grouping, searches and export. Support access never reads why somebody
+    is away, so it gets no reason for those entries (leave_disclosure.leave_setting hides the records themselves)."""
     fields = func.coalesce(event.detail['payload_fields'].as_string(), '')
     absence = or_(and_(event.action == 'request.create', or_(
         event.reason == 'Absence reported', event.detail['absence_category'].as_string().is_not(None),
         and_(fields.like('%"assignment_id"%'), fields.like('%"publication_id"%')))),
         and_(event.action == 'request.decide', event.reason == ABSENCE_WITHDRAWAL_REASON))
     reason = case((absence, literal('')), else_=event.reason)
-    return reason if withdrawal is None else func.coalesce(withdrawal, reason)
+    shown = reason if withdrawal is None else func.coalesce(withdrawal, reason)
+    return shown if actor is None or actor.support_grant_id is None else case((tells_why_away(event), literal('')), else_=shown)
 
 
 def system_role_grant_source(event):
@@ -819,7 +845,7 @@ def folded(db, query, zone, limit, cursor=None, *, reason=None, actor=None):
         day = cast(func.timezone(zone.key, e.created_at), Date)
     source = query.order_by(None).with_only_columns(e.id, e.seq, e.created_at, e.action, e.actor_id,
         system_role_grant_source(e).label('actor_source'),
-        (masked_reason(e) if reason is None else reason).label('reason'),
+        (masked_reason(e, actor=actor) if reason is None else reason).label('reason'),
         func.coalesce(e.detail['catalogue'].as_string(), '').label('catalogue'), day.label('day'),
         case((or_(e.detail['leave_allowance_changes'].as_string().is_not(None), e.detail['changes'].as_string().is_not(None),
                   e.action.in_(RULE_SUBJECT_ACTIONS)), e.id), else_='').label('separate_event')).subquery()
@@ -1317,6 +1343,22 @@ def event_action(kind, result):
     return f"{kind}_pending" if kind in {"policy.retire", "policy.restore"} and approval and not approval["complete"] else kind
 
 
+def _closure_detail(db, result):
+    """Which location was shut, when and why, before and after: a removed closure is kept nowhere else."""
+    before, after = result.get('previous_value') or {}, result.get('record') or {}
+    places = {row.id: row for row in db.scalars(select(m.Location).where(
+        m.Location.id.in_({value['location_id'] for value in (before, after) if value})))}
+    said = lambda value, field: (places[value['location_id']].name if field == 'location' else value[field]) if value else None  # noqa: E731
+    changes = change_list({field: (said(before, field), said(after, field)) for field in ('location', 'start', 'end', 'reason')})
+    shown = after or before
+    location = places[shown['location_id']]
+    zone = ZoneInfo(db.scalar(select(m.Organisation.timezone).join(
+        m.Department, m.Department.organisation_id == m.Organisation.id).where(m.Department.id == location.department_id)))
+    when = [datetime.fromisoformat(shown[key]).astimezone(zone) for key in ('start', 'end')]
+    return {'target_label': f"{location.name}, {' – '.join(f'{at.day} {at:%b %Y %H:%M}' for at in when)}",
+            'changes': changes}
+
+
 def subject_detail(db, kind, result, *, department_id=None):
     """Persist only the subject and selected evidence needed to describe the change, never account credentials or private request text."""
     for key in ('staffing_proposal', 'staffing_decision', 'staffing_proposals'):
@@ -1325,6 +1367,8 @@ def subject_detail(db, kind, result, *, department_id=None):
             return {key: [{k: v for k, v in entry.items() if k != 'reason'} for entry in entries]}
     if kind == 'department.leave_balance_settings' and result.get('leave_allowance_changes'):
         return {'leave_allowance_changes': result['leave_allowance_changes']}
+    if kind.startswith('closure.'):
+        return _closure_detail(db, result)
     if kind == 'department.create':
         return {'target_label': result['department']['name'],
                 'first_admin_binding_id': result['first_admin_binding']['id'], 'created': result['created']}

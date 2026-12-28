@@ -6,7 +6,7 @@ import hashlib
 import json
 
 import pytest
-from sqlalchemy import event, func, select, text
+from sqlalchemy import func, select, text
 
 from apps.api import models as m, snapshots
 from apps.api.auth import Actor
@@ -17,6 +17,7 @@ from packages.contracts.schemas import Command
 from packages.domain.finding_identity import finding_index
 from packages.domain import finding_causes, validation
 from packages.domain.validation import check_contracts, evaluate
+from . import once_a_minute
 from .clock_support import freeze_clock
 from .test_backend_reads_scale import read_department
 from .test_backend_scale import measure
@@ -90,10 +91,10 @@ def test_changed_side_retains_original_finding_key_deduplication(monkeypatch, di
     unchanged = {'findings': [], 'error_count': 0, 'warning_count': 0}
     changed = {'findings': [first, last], 'error_count': 2, 'warning_count': 0}
     checks = {'before': unchanged, 'after': changed} if direction == 'introduced' else {'before': changed, 'after': unchanged}
-    monkeypatch.setattr(preview_service, 'evaluate', lambda data, **kwargs: checks[data])
+    monkeypatch.setattr(preview_service, 'evaluate', lambda data, **kwargs: checks[data['fingerprint']])
     result = preview_service.evaluate_preview({'response': {}, 'workspaces': [{
         'workspace_id': 'synthetic', 'name': 'Key identity', 'status': 'published',
-        'before': 'before', 'after': 'after', 'saved': None}]})['impacts'][0]
+        'before': {'fingerprint': 'before'}, 'after': {'fingerprint': 'after'}, 'saved': None}]})['impacts'][0]
     assert result[direction] == [last]
     assert result['after_error_count' if direction == 'introduced' else 'before_error_count'] == 2
 
@@ -140,13 +141,15 @@ def test_comparisons_preserve_explained_contract_and_bound_explanation_work(caus
     monkeypatch.setattr(preview_service, 'evaluate', checked)
     actual = preview_service.evaluate_preview(prepared)
     assert actual == expected and prepared == frozen
-    assert calls[:2] == [False, False] and sum(calls) == len(explanations) == full_checks
-    assert len(calls) == 2 + full_checks
+    # Two rotas with the same inputs need one comparison check.
+    compared = 1 if scenario == 'unchanged' else 2
+    assert calls[:compared] == [False] * compared and sum(calls) == len(explanations) == full_checks
+    assert len(calls) == compared + full_checks
     saved = actual['impacts'][0]['saved_draft_validation']
     assert any((f.get('detail') or {}).get('derived_findings') for f in saved['findings'])
     assert any(f.get('cause') and f.get('fix_hints') for f in saved['findings'])
     print(json.dumps({'scenario': scenario, 'original_explained_checks': 3,
-                      'comparison_checks': 2, 'explained_checks': full_checks}))
+                      'comparison_checks': compared, 'explained_checks': full_checks}))
 
 
 @pytest.mark.parametrize('published', [False, True])
@@ -183,7 +186,7 @@ def test_phase_batched_inputs_match_fresh_snapshots_and_reduce_catalogue_queries
     def inputs(db, org):
         if phase_inputs and db.get_bind().dialect.name == 'sqlite':
             connection = db.connection()
-            event.listen(connection, 'before_cursor_execute', sql_read)
+            once_a_minute.listen(connection, sql_read)
             replay_connections.append(connection)
         reading.append('shared')
         try:
@@ -245,13 +248,13 @@ def test_phase_batched_inputs_match_fresh_snapshots_and_reduce_catalogue_queries
     monkeypatch.setattr(preview_service, 'domain_snapshot', snapshot)
     monkeypatch.setattr(preview_service, 'evaluate_preview', compare)
     monkeypatch.setattr(snapshots, '_snapshot_inputs', project)
-    event.listen(h.app.state.engine, 'before_cursor_execute', sql_read)
+    once_a_minute.listen(h.app.state.engine, sql_read)
     try:
         result = preview(h, command)
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', sql_read)
+        once_a_minute.remove(h.app.state.engine, sql_read)
         for connection in replay_connections:
-            event.remove(connection, 'before_cursor_execute', sql_read)
+            once_a_minute.remove(connection, sql_read)
     assert len(phase_inputs) == 2 and phase_inputs[0] is not phase_inputs[1]
     if operation == 'archive':
         assert phase_inputs[0]['people'][row['id']]['active'] is True
@@ -524,11 +527,11 @@ def test_credential_withdrawal_reads_assignments_in_batches_at_department_scale(
         if statement.lstrip().upper().startswith('SELECT') and 'FROM shifts JOIN assignments' in statement:
             reads.append(statement)
 
-    event.listen(engine, 'before_cursor_execute', count_sql)
+    once_a_minute.listen(engine, count_sql)
     try:
         result = preview(h, lifecycle_preview_command('eligibility.withdraw', target), role='credentialer')
     finally:
-        event.remove(engine, 'before_cursor_execute', count_sql)
+        once_a_minute.remove(engine, count_sql)
     assert result['draft_impact']['count'] == len(expected)
     assert {row['shift_id'] for row in result['draft_impact']['sessions']} == expected
     assert 0 < len(reads) <= 5

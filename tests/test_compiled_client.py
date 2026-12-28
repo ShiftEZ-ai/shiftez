@@ -101,7 +101,7 @@ def test_cold_or_stale_bundle_compiles_once_and_failed_compile_is_never_publishe
 
 @pytest.fixture
 def ci_check(checkout, tmp_path):
-    """Runs the shards' real command in a checkout that has Static checks' artifact, a compiler and the Node it needs."""
+    """Runs the shards' real command in a checkout that has the web-build job's artifact, a compiler and the Node it needs."""
     for name in ('scripts/compiled_client.py', 'packages/web_assets.py'):
         (checkout / name).parent.mkdir(exist_ok=True)
         shutil.copy2(client.ROOT / name, checkout / name)

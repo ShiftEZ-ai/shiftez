@@ -331,13 +331,13 @@ def test_an_event_that_ends_in_between_no_longer_blocks(h, monkeypatch):
 def test_sessions_inspected_before_the_writer_are_not_inspected_again(h, world, monkeypatch):
     """Formats this version only reads are refused in every save. The saved sessions were inspected with the preparation."""
     w, shift, _, _, _, _ = world
-    inspected, inspect_value = [], errors.incompatible_supervision
+    inspected, inspect_value = [], errors.may_hold_new_format
 
     def inspecting(value):
         inspected.append(value)
         return inspect_value(value)
 
-    monkeypatch.setattr(errors, 'incompatible_supervision', inspecting)
+    monkeypatch.setattr(errors, 'may_hold_new_format', inspecting)
     edit(h, w, shift, [])
     lists = [value for value in inspected if isinstance(value, list) and 'participants' in value[0]]
     # Under the writer: the change set without them, then the receipt with the one session of the reply.

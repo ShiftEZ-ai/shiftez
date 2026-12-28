@@ -15,7 +15,7 @@ EXPECTED_READ_MESSAGE = 'Connection lost. The server could not be reached.'
 
 def _cut(source, pattern):
     found = re.findall(pattern, source, re.S)
-    assert len(found) == 1, f'{pattern!r} matched {len(found)} times in compiled app.js'
+    assert len(found) == 1, f'{pattern!r} matched {len(found)} times in the compiled client'
     return found[0]
 
 
@@ -267,8 +267,8 @@ globalThis.removeEventListener = (...a) => globalThis.window.removeEventListener
 
 
 def test_signin_form_offline_continue_and_submit_preserve_inputs_and_allow_retry(client_modules):
-    app_source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    show_login_js = _cut(app_source, r'\n(async function showLogin\(.*?\n\})\n')
+    app_source = (client_modules / 'sign_in.js').read_text(encoding='utf-8')
+    show_login_js = _cut(app_source, r'\n(?:export )?(async function showLogin\(.*?\n\})\n')
     choose_dept_js = _cut(app_source, r'\n(async function chooseDepartment\(.*?\n\})\n')
     wrong_origin_js = _cut(app_source, r'\n(function wrongOrigin\(.*?\n\})\n')
 
@@ -291,6 +291,7 @@ let remembered = null;
 let booted = 0;
 let signinChoice = '';
 const takeSigninError = () => '', takePasswordSet = () => false;
+const SIGNED_OUT = {{ORGANISATION_PAUSED: 'paused'}}, signOut = () => {{}};
 const setTableAccount = () => {{}};
 const forgetSession = () => {{}};
 const documentTitle = () => {{}};
@@ -307,6 +308,7 @@ const showResumeDialog = () => {{ throw new Error('unexpected showResumeDialog')
 const providerRecoveryLink = () => '/';
 const providerRecoveryChannel = () => ({{close() {{}}}});
 const resumeAs = async () => {{}};
+const host = {{stopResuming() {{}}, deployment: () => null}};
 
 globalThis.fetch = async (path, options = {{}}) => {{
   const endpoint = String(path).split('?')[0];

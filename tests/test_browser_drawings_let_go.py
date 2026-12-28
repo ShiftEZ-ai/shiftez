@@ -13,7 +13,7 @@ RULES = ['rules', 'attention', 'table', 'map']
 
 # Runs before the page opens its view: every listener it is given, and every drawing it shows (held weakly).
 WATCH = """async () => {
-  const base = document.querySelector('script[src*="app.js"]').src, {ViewStore} = await import(new URL('wb_store.js', base).href);
+  const base = document.querySelector('script[src*="start.js"]').src, {ViewStore} = await import(new URL('wb_store.js', base).href);
   const watch = window.drawings = {store: null, heard: new Map(), shown: [], seen: new WeakSet()}, {on, close} = ViewStore.prototype;
   ViewStore.prototype.on = function (f) { watch.store = this; const off = on.call(this, f); watch.heard.set(f, this); return () => { watch.heard.delete(f); off(); }; };
   ViewStore.prototype.close = function () { for (const [f, s] of watch.heard) if (s === this) watch.heard.delete(f); close.call(this); };

@@ -1,5 +1,6 @@
 """Real browser task coverage for saved layouts and coherent bulk impact previews."""
 import contextlib
+import json
 import re
 import pytest
 from playwright.sync_api import expect, Error as PlaywrightError
@@ -154,9 +155,13 @@ def test_saved_month_person_layout_and_bulk_impact_are_real_server_workflows(bro
         # Only per-viewer display preferences and the sign-in page's remembered account (with its expiry timestamp) may be
         # stored; never rota, people or session data. (The phone notice's "Continue anyway" pages are one:
         # tests/test_browser.py seeds it; sign-out removes it. The shared picker's recently chosen ids, rota.recent.*,
-        # are another: picker.ts, cleared at sign-out. rota.rotated is when the session's token pair was last rotated.)
+        # are another: picker.ts, cleared at sign-out. rota.rotated is when the session's token pair was last rotated.
+        # rota.first-reads is what the last starts asked for, api.ts endFirstReads: addresses only, no name in them.)
         stored=page.evaluate("({keys:Object.keys(localStorage),session:Object.keys(sessionStorage),prefs:JSON.parse(localStorage.getItem('rota.prefs')||'{}'),account:JSON.parse(localStorage.getItem('rota.account')||'{}')})")
-        assert set(stored['session'])<={'rota.phone-continue'} and {k for k in stored['keys'] if not k.startswith('rota.recent.')}<={'rota.prefs','rota.account','rota.rotated'}
+        assert set(stored['session'])<={'rota.phone-continue'} and {k for k in stored['keys'] if not k.startswith('rota.recent.')}<={'rota.prefs','rota.account','rota.rotated','rota.first-reads'}
+        first=json.loads(page.evaluate("localStorage.getItem('rota.first-reads')") or '{}')
+        assert set(first)<={'account','day','reads'} and all(re.fullmatch(r'/(api|auth)/[\w./?=&%:,-]*',path) and 'q=' not in path for paths in first.get('reads',{}).values() for path in paths)
+        assert not any(word in json.dumps(first) for word in ('Planner tools','(test)','%28test%29'))
         assert set(stored['account'])<={'identity','name','username','at'}
         assert set(stored['prefs'])<={'theme','navPinned','names','forms'}
         assert not errors
@@ -1114,9 +1119,10 @@ def test_opening_a_duty_keeps_saturday_visible_and_suppresses_resting_pointer_ho
         pub = h.shift(pub, start=f'2026-10-{day:02d}T08:00:00+03:00', end=f'2026-10-{day:02d}T12:00:00+03:00',
                       people=[people[day % len(people)]])['workspace']
     h.publish(pub)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    first_route = f"schedule/week/2026-10-04?edit={w['id']}"
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900}, route=first_route)
     try:
-        for route, panel_sel in ((f"schedule/week/2026-10-04?edit={w['id']}", '.wk-panel'),
+        for route, panel_sel in ((first_route, '.wk-panel'),
                                  ('schedule/week/2026-10-11?edit=none', '.dock-panel')):
             navigate(page, route)
             chips = page.locator('.wk-grid button.pchip')

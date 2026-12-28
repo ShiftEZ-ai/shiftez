@@ -2,7 +2,8 @@ import {departmentWeekend,weekdayOptions,el,badge,field,select,check,multiPick,b
 import {working} from './loading.js';import {dateRange,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {request} from './api.js';
 import {conditionBuilder,orderedTrees,type ConditionField} from './conditions.js';
-import {WEEKEND_START_DEFAULT,WEEKEND_DAYS_DEFAULT,GOAL_WINDOWS,MAX_SCORE_INPUT,RULE_CATALOGUE_V2} from './generated.js';
+import {WEEKEND_START_DEFAULT,WEEKEND_DAYS_DEFAULT,GOAL_WINDOWS,MAX_SCORE_INPUT} from './generated.js';
+import {RULE_CATALOGUE_V2} from './generated_tables.js';
 import type {Conditions,PersonAmount,BalanceGoal,FairnessViewSettings} from './generated.js';
 
 /** The Balance goal sentence: "Count WHAT for WHO over PERIOD aiming for AIM, strength S" (who is the rule scope). */

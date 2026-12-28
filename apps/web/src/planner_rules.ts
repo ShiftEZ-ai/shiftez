@@ -3,7 +3,7 @@ import {sidePanel,panelResizeButton} from './side_panel.js';
 /* Rules in context on the schedule: what applies to whatever you point at, which rule wins, where something deviates
  * from the general rule, and a highlight of everything one rule applies to. The server decides every match
  * (GET /api/workspaces/{id}/rule-map, the same evaluator the checks use); this file only maps ids to the screen. */
-import {el,icon,plural,overflowMore,hoverCard,refreshHoverCard,restingHover,notify,reportError,button,guard,labelOf,formatDate,formatTime,formatDutySpan,formatDutyDays,note,unavailableNote,announce,toLocal,tabs,legend,segmented,menu,menuSource,awaitAdoption,opens,openerOf,returnFocus,alive,whenPageMounts,type Opener,type Legend,type Child,type MenuEntry,legendAt,roleMenuAction,onlyHolders} from './dom.js';
+import {el,icon,plural,overflowMore,hoverCard,refreshHoverCard,restingHover,notify,reportError,button,guard,labelOf,formatDate,formatTime,formatDutySpan,formatDutyDays,unavailableNote,announce,toLocal,tabs,legend,segmented,menu,menuSource,awaitAdoption,opens,openerOf,returnFocus,alive,whenPageMounts,type Opener,type Legend,type Child,type MenuEntry,legendAt,roleMenuAction,onlyHolders} from './dom.js';
 import {availabilityPanel} from './rota_availability.js';
 import {personLink,fullNameOf} from './person_label.js';
 import {rotaSentences,unexplainedLine,type ExplainedRule,type Conflict} from './rules_explained.js';
@@ -17,11 +17,11 @@ import type {RuleMapProposal} from './generated.js';
 import {dateInput,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {causeText} from './findings.js';
 import {recordMatcher,type SearchOptions} from './search.js';
-import {staffingTally,findingsNow} from './planner_logic.js';
+import {addDays,staffingTally,findingsNow} from './planner_logic.js';
+import {bindsNote,both,numText,numOne,bindsNow,ROTA_TARGETS} from './rota_rule_words.js';
+export {bindsNote,ROTA_TARGETS,dayTitle} from './rota_rule_words.js';
 
 export type Num={field:string;value:number;maximum?:number|null;unit:string;stricter:'higher'|'lower'|null};
-/** The rota's workload targets dock (app.ts): rules for this rota are this panel's, the server's rule map. */
-export const ROTA_TARGETS='Workload targets for this rota';
 export type MapRule={id:string;name:string;kind:string;severity:string;strength?:string;safety:boolean;exception_allowed:boolean;adjustable:boolean;overridable?:boolean;
   number:Num|null;department_value:number|null;binding_value?:number|null;adjusted:null|{mode:'set'|'off';amount:number|null;by:string|null;by_name?:string|null;at:string|null;applied?:boolean;unapplied_reason?:string};off:boolean;workspace_only:boolean;
   overrides:string[];overridden_by:string[];person_side?:boolean;session_side?:boolean;starts_on?:string;ends_on?:string|null;block?:[string,string]|null;
@@ -136,8 +136,6 @@ let pending='';
 // Read when used, not at load: record_text pulls this module into Node-run logic tests, which have no matchMedia.
 const touch={get matches(){return typeof matchMedia==='function'&&matchMedia('(hover: none)').matches;}};
 
-/** "Monday 5 Oct": a day as the panel names it. */
-export const dayTitle=(day:string)=>new Intl.DateTimeFormat('en-GB',{weekday:'long',day:'numeric',month:'short',timeZone:'UTC'}).format(new Date(day+'T12:00:00Z'));
 /** The rota version a rule map answers for. */
 export const keyOf=(d:WorkspaceData)=>`${d.workspace.id}:${d.workspace.revision}:${d.workspace.validation?.evaluated_at||''}:${d.current_fingerprint}`;
 export function loadRuleMap(d:WorkspaceData):Promise<RuleMap>{
@@ -208,8 +206,12 @@ function hits(r:MapRule,t:Target):'named'|'applies'|null{
 }
 /** Findings from the rota check that belong to this rule and this target. */
 function findingsFor(r:MapRule,t:Target):Row[]{
-  return findingsOf(t,findingsNow(dataNow?.workspace).filter(f=>f.rule_id===r.id));
+  const all=findingsNow(dataNow?.workspace);
+  // By rule once per check: a hover card and the panel ask for every rule of the rota.
+  let by=ruleFindings.get(all);if(!by){by=new Map();ruleFindings.set(all,by);for(const f of all){const l=by.get(f.rule_id);if(l)l.push(f);else by.set(f.rule_id,[f]);}}
+  const mine=by.get(r.id);return mine?findingsOf(t,mine):[];
 }
+const ruleFindings=new WeakMap<Row[],Map<unknown,Row[]>>();
 /** The findings of `all` that belong to a target. A cell (a row on one day) holds only its own sessions' findings. */
 function findingsOf(t:Target,all:Row[]):Row[]{
   if(t.kind==='rota')return all;
@@ -298,19 +300,8 @@ function markersAt(t:Target):Marker[]{
   return xs.map(x=>x.m);
 }
 
-// ---- Words ------------------------------------------------------------------------------------------------------
-const unitWord=(n:Num)=>n.unit==='hours'?'h':n.unit==='minutes'?'min':n.value===1&&n.maximum==null?n.unit==='people'?'person':n.unit.replace(/ies$/,'y').replace(/s$/,''):n.unit;
-export const ruleNumber=(n:Num|null)=>numText(n);
-const numOne=(v:number)=>Number.isInteger(v)?String(v):v.toFixed(1);
-const numRange=(n:Num)=>`${numOne(n.value)}${n.maximum!=null?`–${numOne(n.maximum)}`:""}`;
-const numText=(n:Num|null)=>n?`${numRange(n)} ${unitWord(n)}`.trim():"";
-/** The live value when it differs from the number shown (a safety rule's map may already show the live value). */
-const bindsNow=(n:Num|null,binds?:number|null)=>n&&binds!=null&&binds!==n.value?binds:null;
-const both=(n:Num,binds:number)=>`${numRange(n)}, now binds ${numText({...n,value:binds,maximum:null})}`;
 /** A number a revised mandatory rule now binds stricter than the draft captured (the rule map's binding_value): both. */
 export const numBoth=(n:Num|null,binds?:number|null)=>{const v=bindsNow(n,binds);return v!=null?'captured '+both(n!,v):numText(n);};
-/** The same as a sentence for secondary text; nothing when the captured number still binds. */
-export const bindsNote=(n:Num|null,binds?:number|null)=>{const v=bindsNow(n,binds);return v!=null?`Captured ${both(n!,v)}.`:'';};
 /** The binding value for the number shown: a person's own line's, else the rule's. */
 const bindsOf=(r:MapRule,own?:Row)=>(own?own.binding_value:r.binding_value)??null;
 const STATE:Record<string,[string,string,string]>={breach:['err','!','Broken'],warning:['warn','!','Warning'],met:['ok','✓','Met'],unchecked:['na','–','Not checked yet'],off:['na','–','Switched off for this rota'],replaced:['na','↷','Replaced here']};
@@ -321,10 +312,6 @@ const markerWho=(m:Marker&{by_name?:string|null})=>{const who=byWho(m.by,m.by_na
 const subjectWord:Record<string,string>={person:'this person',assignment:'this person',service:'this clinic',location:'this place',type:'this duty',row:'this duty',day:'this day',session:'this clinic'};
 function targetWords(t:Target){return ({rota:'this rota',day:'this day',service:'this clinic',location:'this place',type:'this duty',row:'this duty',person:'this person',session:'this session',assignment:'this person here'} as Record<string,string>)[t.kind];}
 
-/** Hover-card lines for what deviates here (exceptions, own numbers, rota-only changes) and who approved it. */
-export function markerLines(t:Target):HTMLElement[]{
-  return markersAt(t).slice(0,3).map(m=>el('li',{class:'rk-hc-line mark'},el('span',{class:'rk-dot','aria-hidden':'true'},icon('fork')),el('span',{class:'rk-hc-name'},el('strong',{},markerWhat[m.kind]||'Exception'),m.text,m.by?el('small',{},markerWho(m)):'')));
-}
 // ---- Hover summary ----------------------------------------------------------------------------------------------
 /** Lines for a hover card: the rules here (worst first, strictest marked) and anything that deviates. Summary only. */
 export function ruleSummary(t:Target):Node[]{
@@ -338,7 +325,7 @@ export function ruleSummary(t:Target):Node[]{
   const named=items.filter(i=>i.why==='named').length;
   const head=el('div',{class:'rk-hc-head'},el('strong',{},items.length===1?'1 rule applies':items.length?`${items.length} rules apply`:'No rules apply'),
     named&&t.kind!=='rota'?el('span',{class:'muted'},` · ${named} specific to ${targetWords(t)}`):'');
-  const lines=items.slice(0,4).map(i=>{const [tone,glyph]=STATE[i.state];
+  const lines=items.slice(0,4).map(i=>{const [tone]=STATE[i.state];
     return el('li',{class:'rk-hc-line '+tone},stateMark(i),el('span',{class:'rk-hc-name truncate'},i.rule.name),
       i.number?el('span',{class:'rk-num'},numBoth(i.number,bindsOf(i.rule,i.own))):'',i.binding?el('span',{class:'rk-win'},'strictest'):'');});
   const more=items.length>4?[el('li',{class:'hc-more'},overflowMore(items.length-4,['rule','rules'],{as:'span',cls:''}))]:[];
@@ -430,6 +417,27 @@ function wire(n:HTMLElement){
     n.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target===n){e.preventDefault();pin(t,undefined,'',e.shiftKey||(selecting&&!!selectionOf().length));}});
   }
 }
+/** In a Schedule grid it joins the roving set (planner_week.ts roving owns the one stop; arrows reach it): never a
+ *  Tab stop of its own, which roving, settled already and watching child lists only, would not take back (S-17). */
+function wirePin(n:HTMLElement){
+  if(!n.dataset.rkPin||n.classList.contains('rk-pinnable'))return;
+  if(n.dataset.rkPin!=='mouse'&&!n.matches('button,a,[tabindex]'))n.tabIndex=n.closest('[role=grid]')?-1:0;
+  n.classList.add('rk-pinnable');
+}
+/** A view drawn for the page being built (mountRules has run for its rota) is wired before it is shown and styled, not
+ *  in the frame after; any other waits for decorate. */
+export function pinEarly(workspace:string,view:HTMLElement){
+  if(main&&!main.isConnected&&alive(main)&&dataNow?.workspace.id===workspace)for(const n of view.querySelectorAll<HTMLElement>('[data-rk-pin]'))wirePin(n);
+}
+/** A mark can wrap a person's name to a second line, and the browser does not keep its place then (People by day): the row
+ *  under the pointer, else the first one in view of a scrolled grid, stays where it is. Returns what puts it back. */
+function holdRow(){
+  const grid=main!.querySelector<HTMLElement>('.people-grid.far-rows'),box=grid?.parentElement;if(!grid||!box)return ()=>{};
+  const top=box.getBoundingClientRect().top+(grid.querySelector<HTMLElement>('.pg-head>*')?.offsetHeight||0);
+  const row=grid.querySelector(':scope>.person-group:hover')||(box.scrollTop?[...grid.querySelectorAll(':scope>.person-group')].find(r=>r.getBoundingClientRect().top>=top):null);
+  const at=row?.getBoundingClientRect().top;
+  return ()=>{const by=row?row.getBoundingClientRect().top-at!:0;if(by)box.scrollBy({top:by,behavior:'instant'});};
+}
 function decorate(){
   if(!main||!main.isConnected)return;
   observer?.disconnect();
@@ -437,14 +445,9 @@ function decorate(){
   const started=performance.now();
   try{
     const nodes=[...main.querySelectorAll<HTMLElement>('[data-rk]')];
-    const ok=ready();
+    const ok=ready(),hold=ok?holdRow():null;
     for(const n of nodes){
-      // In a Schedule grid it joins the roving set (planner_week.ts roving owns the one stop; arrows reach it): never a
-      // Tab stop of its own, which roving, settled already and watching child lists only, would not take back (S-17).
-      if(n.dataset.rkPin&&!n.classList.contains('rk-pinnable')){
-        if(n.dataset.rkPin!=='mouse'&&!n.matches('button,a,[tabindex]'))n.tabIndex=n.closest('[role=grid]')?-1:0;
-        n.classList.add('rk-pinnable');
-      }
+      wirePin(n);
       // Markers: something here deviates from the general rule. Drawn where the old one was (a list row's first cell).
       const slot=n.matches('button')?n:n.querySelector<HTMLElement>(':scope>.rk-mark-slot')||n;
       slot.querySelector(':scope>.rk-mark')?.remove();
@@ -466,6 +469,7 @@ function decorate(){
     }
     applyHighlight(nodes);
     markSelection();
+    hold?.();
     // A ready signal (tests, tooling): the map is drawn onto this view. An attribute, so the observer ignores it.
     if(ok)main.dataset.rkRules=String(map!.rules.length);
   }finally{if(main?.isConnected)observer?.observe(main,{childList:true,subtree:true});performance.measure?.('rk-decorate',{start:started});}
@@ -1134,9 +1138,8 @@ function exceptionAct(r:MapRule,t:Target,policy:Row|undefined):HTMLElement{
   }
   if(!(waiver?h.canRequestException||h.canPropose:h.canPropose))return disabledAct(title.textContent!,'Coordinators and admins request exceptions; an approver decides them.');
   const w=dataNow!.workspace,day=t.day||(t.shift?shiftDay(t.shift):'');
-  const next=(d:string)=>{const x=new Date(d+'T12:00:00Z');x.setUTCDate(x.getUTCDate()+1);return x.toISOString().slice(0,10);};
   const clip=(a:string,b:string)=>[a<(policy.starts_on||a)?policy.starts_on:a,policy.ends_on&&policy.ends_on<b?policy.ends_on:b];
-  const [from0,to0]=t.kind==='day'?[day,next(day)]:clip(String(w.starts_on).slice(0,10),String(w.ends_on).slice(0,10));
+  const [from0,to0]=t.kind==='day'?[day,addDays(day,1)]:clip(String(w.starts_on).slice(0,10),String(w.ends_on).slice(0,10));
   const form=el('form',{class:'rk-inline','aria-label':title.textContent!});
   // One segmented choice (dom.ts segmented): a new number or a waiver, when the rule allows both.
   let kind:'own'|'waive'='own';

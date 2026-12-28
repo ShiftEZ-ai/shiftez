@@ -135,7 +135,7 @@ def test_old_toast_cannot_undo_an_earlier_edit_after_toolbar_undo(browser, live_
     try:
         open_rota(page, workspace['id'])
         page.evaluate("""async ({id, revision, keys}) => {
-            const app = document.querySelector('script[type=module][src$="/app.js"]').src;
+            const app = document.querySelector('script[type=module]').src;
             const {command} = await import(new URL('api.js', app));
             const {notify} = await import(new URL('dom.js', app));
             await command('issues.resolve', {workspace_id: id, action: 'accept', keys, reason: 'Accept advisory'},

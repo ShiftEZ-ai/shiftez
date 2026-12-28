@@ -2,7 +2,8 @@
  *
  *    node scripts/bundle_web.mjs [--module-files] <compiled modules> <dist>
  *
- *  <dist> already holds a copy of apps/web/public. app.js is the entry; code behind an import() goes into its own file.
+ *  <dist> already holds a copy of apps/web/public. start.js is the page's script and app.js what it opens; code
+ *  behind an import() goes into its own file.
  *  --module-files (scripts/build_web.py, not the image) adds one small file per source module, such as dom.js, that
  *  re-exports it from the bundle: a browser test imports the running app's own module by its name. The app never asks
  *  for these files. The bundle must then export every name, which costs about 2%, so the image is built without them. */
@@ -11,15 +12,18 @@ import path from 'node:path';
 import {promisify} from 'node:util';
 import zlib from 'node:zlib';
 import {build} from 'esbuild';
+import {rewrite} from './css_lookup.mjs';
 
 const [compiled, dist] = process.argv.slice(2).filter(a => !a.startsWith('--')).map(p => path.resolve(p));
 const moduleFiles = process.argv.includes('--module-files');
 const assets = path.join(dist, 'assets');
+// The page's script, and the app it opens.
+const entries = ['start.js', 'app.js'];
 const common = {bundle: true, minify: true, logLevel: 'warning', absWorkingDir: compiled, outdir: assets};
 
 /** Every module's exports: [["dom", ["el", …]], …]. A name two modules share is told apart by its module. */
 async function exportsByModule() {
-  const names = (await fs.readdir(compiled)).filter(n => n.endsWith('.js') && n !== 'app.js' && n !== 'startup.js');
+  const names = (await fs.readdir(compiled)).filter(n => n.endsWith('.js') && !['app.js', 'start.js', 'startup.js'].includes(n));
   const {metafile} = await build({...common, bundle: false, write: false, metafile: true, format: 'esm', entryPoints: names});
   return Object.values(metafile.outputs).filter(o => o.exports.length).map(o => [path.basename(o.entryPoint, '.js'), o.exports]);
 }
@@ -31,7 +35,7 @@ if (moduleFiles) {
   // One more entry that exports everything: esbuild then keeps every name exported from the shared files.
   const all = 'all-modules', modules = await exportsByModule();
   const everything = modules.map(([m, names]) => `export {${names.map(n => `${n} as ${m}$${n}`)}} from './${m}.js';`).join('\n');
-  const {outputFiles} = await build({...bundle, write: false, sourcemap: 'external', sourcesContent: false, entryPoints: ['app.js', all], plugins: [{name: all, setup(b) {
+  const {outputFiles} = await build({...bundle, write: false, sourcemap: 'external', sourcesContent: false, entryPoints: [...entries, all], plugins: [{name: all, setup(b) {
     b.onResolve({filter: /^all-modules$/}, () => ({path: all, namespace: all}));
     b.onLoad({filter: /.*/, namespace: all}, () => ({contents: everything, resolveDir: compiled}));
   }}]});
@@ -49,12 +53,13 @@ if (moduleFiles) {
     const [file, there] = home.get(inside.get(`${m}$${name}`)) ?? [`./${all}.js`, `${m}$${name}`];
     return `export{${there} as ${name}}from"${file}";\n`;
   }).join(''))));
-} else await build({...bundle, entryPoints: ['app.js']});
+} else await build({...bundle, entryPoints: entries});
 
 // A classic script of its own, before the module graph (issue 3273).
 if (await fs.stat(path.join(compiled, 'startup.js')).catch(() => null))
   await build({...common, format: 'iife', entryPoints: ['startup.js']});
 const styles = (await fs.readdir(assets)).filter(n => n.endsWith('.css')).map(n => path.join(assets, n));
+await Promise.all(styles.map(async file => fs.writeFile(file, rewrite(await fs.readFile(file, 'utf8')))));
 await build({...common, bundle: false, allowOverwrite: true, entryPoints: styles});
 
 const brotli = promisify(zlib.brotliCompress), {constants: z} = zlib;

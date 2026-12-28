@@ -4,7 +4,7 @@
  *  Every session in range is drawn or counted in `hidden`, never lost. */
 import {collator,plural,toLocal,WEEKDAYS} from './dom.js';
 import {bucketsOf,byValue} from './schedule_axes.js';
-import {ROLE_GAP_WORDS,UNCOUNTED,staffingTally,type RoleGap} from './planner_logic.js';
+import {ABSENT_WORD,ROLE_GAP_WORDS,UNCOUNTED,staffingTally,type RoleGap} from './planner_logic.js';
 import {teamGroups} from './planner_teams.js';
 import {fullNameOf,paperLabels,shortCode} from './person_label.js';
 import {PLANNER_TIME_AXES,PRINT_CALENDAR_AXES,PRINT_COLOUR_LABELS,PRINT_COVERAGE_KEYS,PRINT_DIMENSIONS,PRINT_SORT_LABELS,PRINT_TEAM_KEYS,VIEW_PROPERTIES,VIEW_PROPERTY_DEFINITIONS,
@@ -77,7 +77,8 @@ const byOnePerson=(l:Layout)=>l.rows==='person'||l.kind==='grid'&&l.columns==='p
 /** The switches that change something here (`status`: whether the sheet may say what is closed). */
 export function flagsOf(l:Layout,data:boolean,status:boolean):('coverage'|'totals'|'closed'|'compact'|'overnight')[]{
   const grid=l.kind==='grid',counts=l.cells==='counts',person=[l.rows,grid?l.columns:'',l.group_by].some(isPersonDim);
-  return [...(l.kind!=='list'&&!(grid&&(isPersonDim(l.columns)||isTimeAxis(l.rows)))&&!(data&&counts&&person)?['coverage'] as const:[]),
+  // On a sheet its head adds them up in every layout; a data file says them only at a count or a day.
+  return [...(!data||l.kind!=='list'&&!(grid&&(isPersonDim(l.columns)||isTimeAxis(l.rows)&&!counts))&&!(counts&&person)?['coverage'] as const:[]),
     ...(l.kind!=='list'&&(l.rows==='person'||counts)&&!(data&&l.kind==='bars')?['totals'] as const:[]),...(status?['closed'] as const:[]),
     ...(grid&&!counts&&!(data&&byOnePerson(l))?['compact'] as const:[]),...(l.kind==='bars'?['overnight'] as const:[])];
 }
@@ -415,13 +416,12 @@ export function barColumns(m:LayoutModel,days:readonly Column[]):Column[]{
     for(let n=1;n<b.left+b.width-1e-9;n++){const d=addDay(b.day,n);if(!have.has(d)){have.set(d,dayColumn(d,false,days.length>10,true));}}}
   return [...have.values()].sort((a,b)=>a.key.localeCompare(b.key));
 }
-/** Duties that run in from the day before, which a sheet of bars does not draw. What a switch leaves out (closed sessions)
- *  is said in the dialog alone (`leftOut`), for what is off is in no part of a file. */
+/** Duties that run in from the day before, which a sheet of bars does not draw. Closed sessions left out are counted in the
+ *  line that says what a file lacks (export_filtered.ts). */
 export const hiddenWords=(m:LayoutModel):string=>m.earlier&&m.layout.overnight?earlierWords(m.earlier):'';
 const earlierWords=(n:number)=>`${plural(n,'session')} of the day before ${n===1?'runs':'run'} on into the first day and ${n===1?'is':'are'} not drawn.`;
-/** Everything these sheets leave out, for the dialog. */
-export const leftOut=(ms:readonly LayoutModel[]):string=>{const closed=ms.reduce((a,m)=>a+m.hidden.closed,0);
-  return [closed?`${plural(closed,'closed session')} not shown`:'',ms[0]?.earlier?earlierWords(ms[0].earlier):''].filter(Boolean).join(' · ');};
+/** The same for the dialog, which says it with that switch off too. */
+export const leftOut=(ms:readonly LayoutModel[]):string=>ms[0]?.earlier?earlierWords(ms[0].earlier):'';
 
 /** A sheet in one line: how many sessions and people, and the places filled of needed where the check says so for all. */
 export const sheetFacts=(m:LayoutModel):string=>!m.total?'':[plural(m.drawn,'session'),m.people?plural(m.people,'person','people'):'',
@@ -432,7 +432,7 @@ export const lackWords=(c:Cover):string[]=>c.roles.map(r=>`${c.lacking[r]} ${low
 const lower=(t:string)=>t[0].toLowerCase()+t.slice(1);
 
 // ---- Words (CSV cells, accessible names) ----
-export const STATE_WORDS:Record<Exclude<Person['state'],''>,string>={absent:'absent',leaving:'leaving',proposed:'proposed'};
+export const STATE_WORDS:Record<Exclude<Person['state'],''>,string>={absent:ABSENT_WORD,leaving:'leaving',proposed:'proposed'};
 /** A session of which nothing chosen is known here: it is still counted, and its name stays out. */
 export const UNSAID='Session';
 export const openWords=(n:number)=>`${n} open ${n===1?'place':'places'}`;

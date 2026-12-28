@@ -532,9 +532,13 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
                                    for entry in previous['entries']]
     if kind == 'assignment_types':
         old = row.definition.get('lead') if row else None
-        old = s.TeamLead.model_validate(old).model_dump(mode='json') if old else None
+        old = s.TeamLead.model_validate(old) if old else None
+        old_json = old.model_dump(mode='json') if old else None
+        if old is not None and 'lead' not in payload.value.get('definition', {}):
+            # Historical leadership is frozen. Preserve it when a catalogue proposal omits the compatibility field.
+            value = value.model_copy(update={'definition': value.definition.model_copy(update={'lead': old})})
         new = value.definition.lead.model_dump(mode='json') if value.definition.lead else None
-        require(old == new, 'USE_RULE_CATALOGUE', 'Change team leads in Rules', 422)
+        require(old_json == new, 'USE_RULE_CATALOGUE', 'Change team leads in Rules', 422)
     rotation_conflicts = validate_references(db, actor, kind, value, row.id if row else None) or []
     overlap_preview = None
     if kind == 'recurring_series':
@@ -550,7 +554,8 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
         # The dedicated cancellation only removes one occurrence. Retained timing issues cannot be made worse.
         if resolved_occurrence is None:
             # A batch context holds the serialized preview, which omits clock-change fields at their defaults.
-            require_series_times(overlap_preview.get('unresolved_times', []), overlap_preview.get('invalid_duration_dates', []))
+            require_series_times(overlap_preview.get('unresolved_times', []), overlap_preview.get('invalid_duration_dates', []),
+                                 overlap_preview.get('invalid_duration_reasons', {}))
             require(not overlap_preview.get('conflict_check_incomplete'), 'SERIES_OVERLAP_INCOMPLETE',
                     'A recurring duty with unresolved timing prevents a complete conflict check', 409)
         acknowledgement = (series_context or {}).get('acknowledgement') or payload.overlap_acknowledgement
@@ -1352,6 +1357,9 @@ def _publication_reference_strings(snapshot):
     from apps.api.snapshots import COVER_CATALOGUE_KEYS
 
     qualifications = (snapshot.get('fairness_qualification') or {}) if isinstance(snapshot, dict) else {}
+    if 'checked_lists' in qualifications:  # Whole lists, kept to read a rule; they use none of their entries.
+        qualifications = {key: value for key, value in qualifications.items() if key != 'checked_lists'}
+        snapshot = {**snapshot, 'fairness_qualification': qualifications}
     cover = qualifications.get('cover')
     if not isinstance(cover, dict) or 'format' in cover:
         return json_strings(snapshot)
@@ -1774,8 +1782,35 @@ def closure(db, actor, command):
     value = s.ClosureInput.model_validate(command.payload)
     scoped(db, m.Location, value.location_id, actor)
     require((value.end - value.start).days <= 366, "INTERVAL_TOO_LONG", "Closure intervals are bounded to one year")
-    row = m.LocationClosure(department_id=actor.department_id, **value.model_dump())
-    db.add(row)
+    previous = None
+    if command.kind == "closure.update":
+        row = scoped(db, m.LocationClosure, command.target_id, actor)
+        expected(row, command.expected_revision)
+        previous = _closure_value(row)
+        for key, v in value.model_dump().items():
+            setattr(row, key, v)
+        row.revision += 1
+    else:
+        row = m.LocationClosure(department_id=actor.department_id, **value.model_dump())
+        db.add(row)
     db.flush()
     bump_inputs(db, actor)
-    return {"record": record(row)}
+    return {"record": record(row), **({"previous_value": previous} if previous else {})}
+
+
+def _closure_value(row):
+    value = record(row)
+    return {key: value[key] for key in s.ClosureInput.model_fields}
+
+
+def remove_closure(db, actor, command):
+    """The location is open again. The row goes, as every evaluator reads all rows; the audit log keeps its values (_closure_detail)."""
+    require_role(actor, "admin", "coordinator")
+    s.Decision.model_validate(command.payload)
+    row = scoped(db, m.LocationClosure, command.target_id, actor)
+    expected(row, command.expected_revision)
+    previous = _closure_value(row)
+    db.delete(row)
+    db.flush()
+    bump_inputs(db, actor)
+    return {"removed": command.target_id, "previous_value": previous}

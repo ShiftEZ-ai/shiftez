@@ -29,11 +29,16 @@ KNOWN: tuple[frozenset[str], ...] = (
         api config_kinds date_picker dom double_booking findings picker stale_bundle table_menu terms
     """.split()),
     frozenset("""
-        bulk_change bulk_children candidate_review draft_impact duty_staffing fix_list forms groups_view
-        planner_rules planner_week planner_why planning_context quotas record_text recurring_sessions
-        resource_forms rota_availability rule_catalogue rule_review rule_simplify rule_view rules_pack
-        rules_tree schedule schedule_dimensions schedule_export schedule_item schedule_print score
-        setup_guide table_view tags timeline timeline_drag view_settings wishes
+        bulk_children form_facts record_text rule_words table_view tags
+    """.split()),
+    frozenset("""
+        fix_list groups_view
+    """.split()),
+    frozenset("""
+        planner_week schedule
+    """.split()),
+    frozenset("""
+        rule_catalogue rules_pack rules_tree
     """.split()),
     frozenset("""
         person_facts person_profile

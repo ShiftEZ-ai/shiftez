@@ -870,7 +870,7 @@ class Eligibility:
         if code in {'SUPERVISION_GAP', 'SUPERVISION_PAIRING'}:
             return sid not in self.unled and any(p['participation'] == 'supervisor' and p['person_id'] not in people
                                                  for p in self.shifts[sid]['participants'])
-        return code in RECIPIENT_DUTY_CODES | {'SUPERVISOR_CAPACITY', 'SUPERVISOR_SCOPED_CAPACITY'} and pid not in people
+        return code in RECIPIENT_DUTY_CODES | NOT_FREE_CODES | {'SUPERVISOR_CAPACITY', 'SUPERVISOR_SCOPED_CAPACITY'} and pid not in people
 
     def older(self, finding):
         """The rota's own problem for whoever repairs it: who, which duty, what."""

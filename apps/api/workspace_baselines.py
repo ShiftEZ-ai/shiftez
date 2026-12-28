@@ -5,6 +5,7 @@ from copy import deepcopy
 from functools import lru_cache
 from itertools import chain
 import json
+import pickle
 import sys
 from threading import Lock
 from typing import Annotated, Any, get_args, get_origin
@@ -1791,9 +1792,42 @@ def _require_full_capture(payload):
 
 
 def capture(db, workspace, actor_id, scope=None, *, payload=None, workspace_revision=None, reason=None,
-            schema_version=BASELINE_WRITE_SCHEMA_VERSION):
+            schema_version=BASELINE_WRITE_SCHEMA_VERSION, prepared=None, prepared_out=None):
     require(schema_version in BASELINE_READ_SCHEMA_VERSIONS, "BASELINE_CAPTURE_FAILED",
             "The draft baseline format is not supported", 409)
+    if prepared is not None:
+        canonical_payload = pickle.loads(prepared["canonical_payload_bytes"])
+        provenance = {**deepcopy(prepared["provenance"]), "captured_at": m.now().isoformat()}
+        row = m.WorkspaceBaseline(
+            department_id=workspace.department_id,
+            workspace_id=workspace.id,
+            workspace_revision=workspace.revision if workspace_revision is None else workspace_revision,
+            schema_version=prepared["schema_version"],
+            scope_mode=prepared["scope_mode"],
+            requested_sources=list(prepared["requested_sources"]),
+            included_sources=list(prepared["included_sources"]),
+            omitted_sources=list(prepared["omitted_sources"]),
+            dependency_closure=deepcopy(prepared["dependency_closure"]),
+            source_revisions=deepcopy(prepared["source_revisions"]),
+            provenance=provenance,
+            canonical_payload=canonical_payload,
+            payload_hash=prepared["payload_hash"],
+            actor_id=actor_id,
+        )
+        db.add(row)
+        db.flush()
+        from .baseline_manifest import PREPARED_MANIFEST_INFO_KEY, capture_manifest
+        prev_prepared = db.info.get(PREPARED_MANIFEST_INFO_KEY)
+        db.info[PREPARED_MANIFEST_INFO_KEY] = prepared["manifest"]
+        try:
+            capture_manifest(db, row, canonical_payload, prepared["included_sources"])
+        finally:
+            if prev_prepared is None:
+                db.info.pop(PREPARED_MANIFEST_INFO_KEY, None)
+            else:
+                db.info[PREPARED_MANIFEST_INFO_KEY] = prev_prepared
+        clear_baseline_rows(db, workspace.id)
+        return row
     full = schema_version == FULL_CAPTURE_SCHEMA_VERSION
     # A full capture takes every source group: department values are only defaults, never followed live.
     mode, requested, included, omitted, closure = _scope(None if full else scope)
@@ -1812,6 +1846,8 @@ def capture(db, workspace, actor_id, scope=None, *, payload=None, workspace_revi
         if "rules" in omitted:
             provenance["omitted_mandatory_rules_hash"] = _mandatory_rules_hash(current, workspace)
             provenance["omitted_rules_workspace_scoped"] = True
+    source_revisions = _source_revisions(payload, included)
+    payload_hash = snapshot_hash(payload)
     row = m.WorkspaceBaseline(
         department_id=workspace.department_id,
         workspace_id=workspace.id,
@@ -1822,28 +1858,53 @@ def capture(db, workspace, actor_id, scope=None, *, payload=None, workspace_revi
         included_sources=included,
         omitted_sources=omitted,
         dependency_closure=closure,
-        source_revisions=_source_revisions(payload, included),
+        source_revisions=source_revisions,
         provenance=provenance,
         canonical_payload=payload,
-        payload_hash=snapshot_hash(payload),
+        payload_hash=payload_hash,
         actor_id=actor_id,
     )
     db.add(row)
     db.flush()
     # Keep the aggregate baseline as authority while indexing every captured
     # payload row for explainability and paged dependency review.
-    from .baseline_manifest import capture_manifest
-    capture_manifest(db, row, payload, included)
+    from .baseline_manifest import PREPARED_OUT_INFO_KEY, capture_manifest
+    prev_out = db.info.get(PREPARED_OUT_INFO_KEY)
+    if prepared_out is not None:
+        db.info[PREPARED_OUT_INFO_KEY] = prepared_out
+    try:
+        capture_manifest(db, row, payload, included)
+    finally:
+        if prepared_out is not None:
+            if prev_out is None:
+                db.info.pop(PREPARED_OUT_INFO_KEY, None)
+            else:
+                db.info[PREPARED_OUT_INFO_KEY] = prev_out
+    if prepared_out is not None:
+        prepared_out.update({
+            "schema_version": schema_version,
+            "scope_mode": mode,
+            "requested_sources": list(requested),
+            "included_sources": list(included),
+            "omitted_sources": list(omitted),
+            "dependency_closure": deepcopy(closure),
+            "source_revisions": deepcopy(source_revisions),
+            "provenance": deepcopy(provenance),
+            "canonical_payload_bytes": pickle.dumps(payload, protocol=pickle.HIGHEST_PROTOCOL),
+            "payload_hash": payload_hash,
+        })
     clear_baseline_rows(db, workspace.id)
     return row
 
 
 def capture_draft_baseline(db, workspace, actor_id, scope=None, *, payload=None,
                            workspace_revision=None, reason="Captured draft baseline",
-                           schema_version=BASELINE_WRITE_SCHEMA_VERSION):
+                           schema_version=BASELINE_WRITE_SCHEMA_VERSION,
+                           prepared=None, prepared_out=None):
     """Capture one immutable draft baseline and fail closed unless it is readable immediately."""
     row = capture(db, workspace, actor_id, scope, payload=payload,
-                  workspace_revision=workspace_revision, reason=reason, schema_version=schema_version)
+                  workspace_revision=workspace_revision, reason=reason, schema_version=schema_version,
+                  prepared=prepared, prepared_out=prepared_out)
     saved = latest(db, workspace.id)
     require(saved is not None and saved.id == row.id, "BASELINE_CAPTURE_FAILED",
             "The draft baseline could not be saved; scheduling is unavailable", 409)

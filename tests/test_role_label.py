@@ -122,11 +122,12 @@ def test_the_calendar_of_an_issued_rota_names_the_roles_it_was_issued_with(h, st
 @pytest.mark.parametrize('state', ['published', 'superseded'])
 def test_why_on_an_issued_rota_names_the_roles_it_was_issued_with(h, state):
     rota, roles = issued(h, state)
-    sessions = h.client('coordinator').post('/api/planner/why', json={
-        'workspace_id': rota['id'], 'expected_revision': rota['revision'], 'shift_ids': [shift['id'] for shift in h.detail(rota)['shifts']]})
-    assert sessions.status_code == 200, sessions.text
-    assert [{row['person_id']: row['participation'] for row in session['rows'] if row['group'] == 'assigned'}
-            for session in sessions.json()['sessions']] == [roles, roles]
+    for shift in h.detail(rota)['shifts']:
+        answer = h.client('coordinator').post('/api/planner/why', json={
+            'workspace_id': rota['id'], 'expected_revision': rota['revision'], 'shift_ids': [shift['id']]})
+        assert answer.status_code == 200, answer.text
+        [session] = answer.json()['sessions']
+        assert {row['person_id']: row['participation'] for row in session['rows'] if row['group'] == 'assigned'} == roles
 
 
 def test_an_old_duty_without_its_type_or_its_people_is_read_all_the_same(monkeypatch):

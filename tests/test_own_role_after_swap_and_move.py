@@ -172,7 +172,7 @@ def test_a_role_chosen_against_their_rank_goes_along_in_a_draft(rota, way, chose
     """P is no trainee by rank. Where the planner made them one, that goes along with them to the other duty."""
     department = Department(rota)
     supervisor = department.ids['S']
-    draft = department.draft = fast_shift(rota, department.draft, *THIRD, people=[booked(supervisor, THIRD)])['workspace']
+    draft = department.draft = fast_shift(rota, department.draft, *THIRD, typ=department.duty_type('Ordinary duty', 2), people=[booked(supervisor, THIRD)])['workspace']
     one, two, three = sorted(rota.detail(draft)['shifts'], key=lambda row: row['start'])
     if chosen:
         with transaction(rota.app.state.engine, write=True) as db:

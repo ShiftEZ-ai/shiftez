@@ -4,10 +4,11 @@ import copy
 import inspect
 import json
 import time
+from collections import Counter
 from datetime import date, timedelta
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -1019,27 +1020,37 @@ def department_swap_options(scale_harness):
         monkeypatch.setattr(swaps, 'domain_snapshot', department_snapshot)
         h.client('staff')  # Exclude sign-in from the endpoint measurement.
         path = '/api/swaps/options?assignment_id=' + first
-        timings, responses, beside = {}, {}, {}
+        timings, responses, beside, counts = {}, {}, {}, {}
+        checked, now = swaps.evaluate, Counter()
+
+        def counted(*args, session_cache=None, **kwargs):
+            """A trial of one colleague reuses the unchanged sessions; everything else reads a side of the rota anew."""
+            now['trials' if session_cache is not None else 'whole readings'] += 1
+            return checked(*args, session_cache=session_cache, **kwargs)
+        monkeypatch.setattr(swaps, 'evaluate', counted)
+        event.listen(h.app.state.engine, 'before_cursor_execute', lambda *_: now.update(statements=1))
         # In turns, and the quickest of three: whatever else the machine does meanwhile meets both alike.
         for _ in range(3):
             for problem, seconds in ((None, timings), ('older problem', beside)):
                 older[:] = [problem] if problem else []
                 for name, query in (('directory', ''), ('ineligible', '&recipient_id=' + people[0]), ('eligible', '&recipient_id=' + people[-1])):
+                    now.clear()
                     began, cpu = time.perf_counter(), time.process_time()
                     answer = h.get('staff', path + query)
                     spent = {'wall_seconds': time.perf_counter() - began, 'cpu_seconds': time.process_time() - cpu}
                     seconds[name] = min(seconds.get(name, spent), spent, key=lambda row: row['cpu_seconds'])
+                    counts[problem, name] = dict(now)
                     if problem is None:
                         responses[name] = answer
                     else:
                         assert recipient(answer, people[-1])['eligible'] is True and recipient(answer, people[0])['eligible'] is False
-        print('beside an older problem', beside)
+        print('beside an older problem', beside, counts)
         print('swap options department performance', timings)
-        return people, responses, timings, beside
+        return people, responses, timings, beside, counts
 
 
 def test_options_with_ten_return_duties_per_recipient_stays_within_department_budget(department_swap_options, request):
-    people, responses, timings, _ = department_swap_options
+    people, responses, timings, *_ = department_swap_options
     request.node.user_properties.append(('swap_options_performance', json.dumps(timings)))
     assert all(len(options['recipients']) == 150 for options in responses.values())
     assert all(set(row) == {'id', 'display_name', 'eligible', 'message', 'findings'} for row in responses['directory']['recipients'])
@@ -1051,14 +1062,25 @@ def test_options_with_ten_return_duties_per_recipient_stays_within_department_bu
 
 @pytest.mark.cpu_budget
 def test_options_with_ten_return_duties_per_recipient_stays_within_department_budget_cpu_budget(department_swap_options):
-    _, _, timings, _ = department_swap_options
+    _, _, timings, *_ = department_swap_options
     assert all(timing['cpu_seconds'] < python_budget(2) for timing in timings.values()), timings
+
+
+def test_options_beside_an_older_problem_read_the_published_side_once_for_all_colleagues(department_swap_options):
+    """Counted, so that it does not depend on the machine. Somebody on the offered duty is away and it has an open place."""
+    *_, counts = department_swap_options
+    for page in ('directory', 'ineligible', 'eligible'):
+        usual, beside = counts[None, page], counts['older problem', page]
+        # One trial for each colleague; whoever is away on that duty tries all ten of their own in return.
+        assert 150 <= usual['trials'] <= beside['trials'] < usual['trials'] + 10, (page, counts)
+        assert beside['statements'] == usual['statements'], (page, counts)
+        assert beside.get('whole readings', 0) - usual.get('whole readings', 0) <= 4, (page, counts)
 
 
 @pytest.mark.cpu_budget
 def test_options_beside_an_older_problem_take_no_more_than_half_as_long_again_cpu_budget(department_swap_options):
     """What the published rota lacked is read once, not for each colleague."""
-    *_, timings, beside = department_swap_options
+    _, _, timings, beside, _ = department_swap_options
     spent, usual = (sum(page['cpu_seconds'] for page in pages.values()) for pages in (beside, timings))
     assert spent < 1.5 * usual, (beside, timings)
 

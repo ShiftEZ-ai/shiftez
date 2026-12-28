@@ -38,7 +38,7 @@ class Streams:
         async def receive():
             return {'type': 'http.request', 'body': b'', 'more_body': False}
         cookie = self.h.client(who).cookies['rota_session']
-        request = Request({'type': 'http', 'path': '/api/events', 'headers': [(b'cookie', f'rota_session={cookie}'.encode())]}, receive)
+        request = Request({'type': 'http', 'method': 'GET', 'path': '/api/events', 'headers': [(b'cookie', f'rota_session={cookie}'.encode())]}, receive)
         body = (await self.endpoint(request, once=False, workspace_id=None, job_id=list(jobs), since=since)).body_iterator
         self.open.append(body)
         assert await anext(body) == ': connected\n\n'

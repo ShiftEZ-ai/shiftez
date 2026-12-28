@@ -763,3 +763,22 @@ def test_what_is_typed_straight_after_the_sign_in_lands_in_the_field(browser, li
             expect(field).to_have_value(typed)
     finally:
         context.close()
+
+
+def test_a_page_opened_with_back_is_there_once_the_server_has_answered(browser, live_server, h):
+    context, page = sign_in(browser, live_server, 'coordinator', route='people')
+    try:
+        wait_until(page, lambda: page.evaluate(FRAME), 'the page was not drawn')
+        search = page.locator('#main input[type=search]').first
+        search.focus()
+        held = []
+        page.route('**/api/me', lambda route: held.append(route))
+        assert not page.evaluate("() => { for (const kind of ['pagehide', 'pageshow']) window.dispatchEvent(new PageTransitionEvent(kind, {persisted: true})); return (" + FRAME + ')(); }')
+        wait_until(page, lambda: held, 'the server was not asked')
+        held[0].continue_()
+        page.unroute('**/api/me')
+        wait_until(page, lambda: page.evaluate(FRAME), 'the page did not come back')
+        expect(search).to_be_focused()
+        expect(page.locator(SHADE)).to_have_count(0)
+    finally:
+        context.close()

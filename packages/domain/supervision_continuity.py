@@ -11,12 +11,17 @@ from collections import defaultdict
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 
-from ortools.sat.python import cp_model
+from packages.contracts.schemas import SUPERVISION_CONTINUITY_MAX_PERIOD_DAYS
 
 from .conditions import conditions_match, counting_views, safety_scope_inputs
 from .recurrence import inactive
 from .solver_provenance import policy_name
 from .time import aware, local_midnight
+
+KIND = 'supervision_continuity'
+# How far before a rota its earlier windows still count. The last window absorbs a remainder, so every window that
+# meets the rota is shorter than two periods and starts inside this limit.
+HISTORY_DAYS = 2 * SUPERVISION_CONTINUITY_MAX_PERIOD_DAYS
 
 
 def _parse_date(value):
@@ -150,13 +155,68 @@ def checked_continuity_spans(data, policy, pid, rota_start, rota_end):
             continue
         c_start, c_end = clipped
         windows = continuity_windows(c_start, c_end, period_days)
-        # Only enforce windows whose deadline has been reached by the end of the evaluated rota.
-        completed = [w for w in windows if w[1] <= rota_end]
+        # Only enforce windows whose deadline has been reached by the end of the evaluated rota, and whose sessions
+        # a snapshot of this rota loads (history_needs).
+        horizon = rota_start - timedelta(days=HISTORY_DAYS)
+        completed = [w for w in windows if w[1] <= rota_end and w[0] >= horizon]
         if not completed:
             continue
         if not any(w[0] < rota_end and rota_start < w[1] for w in completed):
             continue
         yield c_start, c_end, completed
+
+
+def history_needs(data, before):
+    """``{person_id: first day}`` whose pairings before the local day ``before`` an active rule still counts.
+
+    Includes everyone the rule can judge, before its rank and clinic conditions are read. Empty without an active
+    rule, so other departments load no earlier session.
+    """
+    if not any(rule['kind'] == KIND or rule.get('id') == KIND
+               for rule in (policy['definition']['rule'] for policy in data['policies'])):
+        return {}
+    from .conditions import active_rules
+    from .validation import named_people
+
+    rotations = defaultdict(list)
+    for row in data['rotations']:
+        rotations[row['person_id']].append(row)
+    view = {'rotations': data['rotations'], '_person_rows': {'rotations': rotations}}
+    workspace = data['workspace']
+    rota_start, rota_end = _parse_date(workspace['starts_on']), _parse_date(workspace['ends_on'])
+    needs = {}
+    for policy in active_rules(data, read_quality={}):
+        if policy['definition']['rule']['kind'] != KIND:
+            continue
+        named = named_people(policy['definition']['scope'])
+        members = {row['person_id'] for row in data['memberships'] if row['department_id'] == policy['department_id']}
+        # Someone without a rotation is judged over this rota alone.
+        for pid in rotations.keys() & (members if named is None else members & named):
+            for _, _, windows in checked_continuity_spans(view, policy, pid, rota_start, rota_end):
+                if windows[0][0] < before:
+                    needs[pid] = min(needs.get(pid, before), windows[0][0])
+    return needs
+
+
+def _counted_sessions(data, shifts):
+    """The sessions the windows count, and the facts that decide who could supervise them.
+
+    ``continuity_history`` holds the pairings from before the snapshot's own sessions, and whatever else those
+    supervisors did meanwhile. No other rule reads it.
+    """
+    from .validation import supervision_commitments
+
+    active = [s for s in shifts if not inactive(s)]
+    history = [s for s in data.get('continuity_history') or () if not inactive(s)]
+    if not history:
+        return data, active
+    commitments = data.get('_supervision_commitments')
+    if commitments is None:
+        commitments = supervision_commitments(data)
+    commitments = dict(commitments)
+    for pid, rows in supervision_commitments({'shifts': history}).items():
+        commitments[pid] = [*commitments.get(pid, ()), *rows]
+    return {**data, '_supervision_commitments': commitments}, [*history, *active]
 
 
 def _continuity_subjects(data, policy, rota_start, rota_end, zone):
@@ -227,7 +287,7 @@ def evaluate_supervision_continuity(data, shifts, focus, policies, add, check):
         return
     zone = data['organisation']['timezone']
     local_tz = ZoneInfo(zone)
-    active_shifts = [s for s in shifts if not inactive(s)]
+    facts, active_shifts = _counted_sessions(data, shifts)
 
     for policy in continuity_policies:
         check()
@@ -268,7 +328,7 @@ def evaluate_supervision_continuity(data, shifts, focus, policies, add, check):
                     if sup_participant is None:
                         continue
                     if not all(
-                        qualified_supervisor(data, shift, sup_participant, lo, hi, definition=definition)
+                        qualified_supervisor(facts, shift, sup_participant, lo, hi, definition=definition)
                         and _supervisor_matches(data, rule, sup_id, shift, lo, hi)
                         for lo, hi in intervals
                     ):
@@ -345,6 +405,8 @@ def add_supervision_continuity_constraints(
     strict_constraints, diagnostic_domains, variable_minima, feasibility_only, check,
 ):
     """Compile mandatory and advisory ``supervision_continuity`` rules into CP-SAT."""
+    from ortools.sat.python import cp_model  # The API reads this module's windows without loading the solver.
+
     from .validation import effective_type_definition, policy_applies, qualified_supervisor, trainee_intervals
 
     raw_policies = [
@@ -361,8 +423,9 @@ def add_supervision_continuity_constraints(
         return
     zone = data['organisation']['timezone']
     local_tz = ZoneInfo(zone)
-    active_shifts = [s for s in shifts if not inactive(s)]
+    facts, active_shifts = _counted_sessions(data, shifts)
 
+    snapshot_ids = {s['id'] for s in shifts}
     # Index candidate pairing variables by (shift_id, trainee_id) -> {supervisor_id: var}
     pairs_by_shift_trainee = defaultdict(dict)
     for (sid, tid, sup_id), pair_var in pairings.items():
@@ -412,7 +475,7 @@ def add_supervision_continuity_constraints(
                                 if sup_part is None:
                                     continue
                                 if not all(
-                                    qualified_supervisor(data, shift, sup_part, lo, hi, definition=definition)
+                                    qualified_supervisor(facts, shift, sup_part, lo, hi, definition=definition)
                                     and _supervisor_matches(data, rule, sup_id, shift, lo, hi)
                                     for lo, hi in intervals
                                 ):
@@ -424,7 +487,7 @@ def add_supervision_continuity_constraints(
                             sup_id = participant.get('supervisor_person_id')
                             sup_part = participants.get((sid, sup_id)) if sup_id else None
                             if sup_id and sup_id != pid and sup_part is not None and all(
-                                qualified_supervisor(data, shift, sup_part, lo, hi, definition=definition)
+                                qualified_supervisor(facts, shift, sup_part, lo, hi, definition=definition)
                                 and _supervisor_matches(data, rule, sup_id, shift, lo, hi)
                                 for lo, hi in intervals
                             ):
@@ -445,13 +508,14 @@ def add_supervision_continuity_constraints(
                         if sup_part is None:
                             continue
                         if all(
-                            qualified_supervisor(data, shift, sup_part, lo, hi, definition=definition)
+                            qualified_supervisor(facts, shift, sup_part, lo, hi, definition=definition)
                             and _supervisor_matches(data, rule, sup_id, shift, lo, hi)
                             for lo, hi in intervals
                         ):
                             window_terms[sup_id, w_idx].append(1)
                             candidate_supervisors.add(sup_id)
-                            touched_sessions.add(sid)
+                            if sid in snapshot_ids:  # An explanation names only sessions its reader can look up.
+                                touched_sessions.add(sid)
 
                 start_dt = local_midnight(span_start, zone)
                 end_dt = local_midnight(span_end, zone)

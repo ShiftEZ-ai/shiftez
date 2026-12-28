@@ -2173,85 +2173,92 @@ def outranking(policy, *, by_number=None):
     return {n: sorted(w) for n, w in sorted(out.items())}
 
 
-def line_relations(policy, would=None):
-    """Editor provenance from the same groups, date spans and expansion used by active_rules."""
+def line_relations(policy, would=None, *, only=None):
+    """Editor provenance from the same groups, date spans and expansion used by active_rules. `only`: the line ids asked
+    about, when not every line."""
     rule = policy['definition']['rule']
     lines = rule.get('lines') or []
     tiers = [tier(line) for line in lines]
     if len(set(tiers)) < 2:
         return {}
     takes_over = _strength_takes_over(policy, _entry(rule))
+    asked = [only is None or line['id'] in only for line in lines]
     broader = [[] for _ in lines]
-    for left, right in _pairs(range(len(lines)), _spans(rule, lines, policy)):
-        if tiers[left] < tiers[right]:
-            broader[right].append(left)
-        elif tiers[right] < tiers[left]:
-            broader[left].append(right)
-    out, groups = {}, {}
+    for broad, narrow in _cross_tier_pairs(range(len(lines)), tiers, _spans(rule, lines, policy)):
+        if asked[narrow]:
+            broader[narrow].append(broad)
+    entry, out, groups, places = _entry(rule), {}, {}, {}
     def group(n, key):
         if (n, key) not in groups:
             line = lines[n]
             groups[n, key] = _group(rule, line, key, list(line['numbers']))
         return groups[n, key]
+    def place(n):
+        if n not in places:
+            line = lines[n]
+            places[n] = (_canonical_tree(line.get('where')), sorted(line.get('weekdays') or range(7)),
+                         line.get('start_time', '00:00'), line.get('end_time', '24:00'))
+        return places[n]
     for n, line in enumerate(lines):
-        candidates = []
-        strictest = {}
+        mine = None if would is None else would.get(line['id'], set())
+        best, strictest = None, {}
+        never = {key for key in line['numbers'] if _slot(entry, key, rule, line, list(line['numbers']))['kind'] in NEVER_OVERRIDDEN
+                 } if broader[n] else set()
         for k in broader[n]:
             other = lines[k]
-            if would is not None and not (would.get(line['id'], set()) & would.get(other['id'], set())):
+            if mine is not None and mine.isdisjoint(would.get(other['id'], ())):
                 continue
             shared = set(line['numbers']) & set(other['numbers'])
             if not shared:
                 continue
-            same_where = (_canonical_tree(line.get('where')) == _canonical_tree(other.get('where'))
-                and sorted(line.get('weekdays') or range(7)) == sorted(other.get('weekdays') or range(7))
-                and line.get('start_time', '00:00') == other.get('start_time', '00:00')
-                and line.get('end_time', '24:00') == other.get('end_time', '24:00'))
+            same_where = place(n) == place(k)
             same_settings = (all(group(n, key) == group(k, key) for key in shared)
                              and not ('max' in shared and _limit_stays(rule, other, line)))
-            strength = {key: other['numbers'][key].get('level', 'mandatory') for key in shared}
             same_strength = all(takes_over(key, k, n) for key in shared)
-            safety = any(_slot(_entry(rule), key, rule, line, list(line['numbers']))['kind'] in NEVER_OVERRIDDEN for key in shared)
+            safety = not never.isdisjoint(shared)
             reason = ('safety' if safety else 'where_differs' if not same_where else
                       'settings_differ' if not same_settings else 'strength_differs' if not same_strength else None)
-            effective = {}
-            for key in shared:
-                values = [source['numbers'][key].get('value') for source in (line, other)
-                          if source['numbers'][key].get('value') is not None]
-                if key == 'max' and values and reason is not None:
-                    effective[key] = min(values)
-                elif key == 'min' and values and reason is not None:
-                    effective[key] = max(values)
-                else:
-                    effective[key] = line['numbers'][key].get('value')
-                    if effective[key] is None and values:
-                        effective[key] = values[0]
-                if reason is not None and key in {'min', 'max'}:
-                    strictest.setdefault(key, []).extend(values)
-            candidates.append((reason is None, same_where, same_settings, tiers[k], -k,
-                {'line_id': other['id'], 'line_no': k + 1, 'overrides': reason is None, 'reason': reason,
-                 'fix': 'match_strength' if reason == 'strength_differs' else 'match_settings' if reason == 'settings_differ' and same_where else None,
-                 'default_settings': deepcopy(_settings(rule, other)), 'default_severity': strength,
-                 'effective_numbers': effective, 'both_apply': reason is not None}))
-        if candidates:
-            relation = max(candidates, key=lambda x: x[:-1])[-1]
-            if relation['reason'] is not None:
-                for key, values in strictest.items():
-                    if key == 'max' and values:
-                        relation['effective_numbers'][key] = min(values)
-                    elif key == 'min' and values:
-                        relation['effective_numbers'][key] = max(values)
-            out[line['id']] = relation
+            if reason is not None:
+                for key in shared & {'min', 'max'}:
+                    strictest.setdefault(key, []).extend(
+                        source['numbers'][key].get('value') for source in (line, other)
+                        if source['numbers'][key].get('value') is not None)
+            rank = (reason is None, same_where, same_settings, tiers[k], -k)
+            if best is None or rank > best[0]:
+                best = rank, k, shared, reason, same_where
+        if best is None:
+            continue
+        _, k, shared, reason, same_where = best
+        other, effective = lines[k], {}
+        for key in shared:
+            values = [source['numbers'][key].get('value') for source in (line, other)
+                      if source['numbers'][key].get('value') is not None]
+            effective[key] = line['numbers'][key].get('value')
+            if effective[key] is None and values:
+                effective[key] = values[0]
+        if reason is not None:  # both apply: the strictest of every line that does
+            for key, values in strictest.items():
+                if values:
+                    effective[key] = min(values) if key == 'max' else max(values)
+        out[line['id']] = {
+            'line_id': other['id'], 'line_no': k + 1, 'overrides': reason is None, 'reason': reason,
+            'fix': 'match_strength' if reason == 'strength_differs' else 'match_settings' if reason == 'settings_differ' and same_where else None,
+            'default_settings': deepcopy(_settings(rule, other)),
+            'default_severity': {key: other['numbers'][key].get('level', 'mandatory') for key in shared},
+            'effective_numbers': effective, 'both_apply': reason is not None}
     return out
 
 
 def default_line_strengths(rule, given, previous_ids=(), would=None):
     """New lines inherit omitted settings and levels; explicit measures and historical lines keep their meaning."""
     lines = deepcopy(given)
+    new = {line['id'] for line in lines if line['id'] not in previous_ids}
+    if not new:
+        return lines
     normalized = [RuleLine.model_validate(line).model_dump(mode='json') for line in lines]
     policy = {'id': 'preview', 'definition': {'rule': {**rule, 'lines': normalized}},
               'starts_on': None, 'ends_on': None}
-    relations = line_relations(policy, would)
+    relations = line_relations(policy, would, only=new)
     changed = False
     for n, line in enumerate(lines):
         relation = relations.get(line['id'])
@@ -2263,7 +2270,7 @@ def default_line_strengths(rule, given, previous_ids=(), would=None):
                 normalized[n] = RuleLine.model_validate(line).model_dump(mode='json')
                 changed = True
     if changed:
-        relations = line_relations(policy, would)
+        relations = line_relations(policy, would, only=new)
     for line in lines:
         relation = relations.get(line['id'])
         if line['id'] in previous_ids or not relation or relation['reason'] not in (None, 'strength_differs'):

@@ -434,6 +434,31 @@ def test_staff_fairness_has_own_published_trend_without_peer_standing_or_drafts(
     h.get('unlinked-fairness', endpoint(a), status=403)
 
 
+def test_person_standing_reads_no_stored_check_and_builds_no_manifest(h, monkeypatch):
+    from packages.domain import input_manifest
+
+    person = h.seed['people'][0]
+    scalar_goal(h)
+    h.publish(h.shift(h.workspace(), people=[person])['workspace'])
+    before = h.get('coordinator', endpoint(person))
+    statements = []
+
+    def record_statement(conn, cursor, statement, *_):
+        statements.append(statement.split('FROM')[0])
+
+    def refused(*args, **kwargs):
+        raise AssertionError('A standing exposes no snapshot fingerprint')
+
+    monkeypatch.setattr(input_manifest, 'manifest', refused)
+    once_a_minute.listen(h.app.state.engine, record_statement)
+    try:
+        assert h.get('coordinator', endpoint(person)) == before
+    finally:
+        once_a_minute.remove(h.app.state.engine, record_statement)
+    assert before['goals']
+    assert not any('workspaces.validation' in statement for statement in statements)
+
+
 def test_person_pair_minimum_and_trend_reuse_saved_domain_reports(h):
     a, b, c = h.seed['people']
     goal = h.policy({'kind': 'balance_goal', 'metric': 'pair_exposure', 'aim': 'min_per_pair', 'amount': 2,

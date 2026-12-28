@@ -3033,14 +3033,15 @@ def obligation_slot(policy):
     return f"{line.get('id', line.get('line', ''))}:{rule['kind']}:{line.get('slot', rule.get('comparison', ''))}"
 
 
-def active_rules(policies, overrides=True, context=None, *, read_quality=None):
+def active_rules(policies, overrides=True, context=None, *, read_quality=None, catalogue_ids=None):
     """Active rules as every check reads them (the validator, the solver, quotas, the "Why?" panel).
 
     A rule with lines becomes one copy per line (that person or programme, its clinics, duty types, days, hours and
     dates, its number) plus the rule's own number for everyone else it matches — unless the rule is for its lines only;
     a nonsafety rule another active rule overrides stops applying to that rule's people while it is in force.
     Safety rules keep every matching default and person-line obligation, and cannot be overridden. Every copy keeps
-    the rule's id. Idempotent: the copies carry no lines or overrides of their own."""
+    the rule's id. Idempotent: the copies carry no lines or overrides of their own.
+    `catalogue_ids`: leave out the copies of every other catalogue rule, for a reader that wants one kind of rule."""
     from packages.contracts.schemas import line_field, line_rule, safety_rule
     from .rule_lines import bound_policies, expand, named_refusal, read_quality_for, source_edits
     if isinstance(policies, dict):
@@ -3066,6 +3067,8 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None):
             check()
         # A catalogue rule's lines are its copies (packages/domain/rule_lines.py); nothing overrides it.
         if p['definition']['rule']['kind'] == 'catalogue':
+            if catalogue_ids is not None and p['definition']['rule'].get('id') not in catalogue_ids:
+                continue
             try:
                 source = p if '_catalogue_source_id' in p else catalogue_source_policy(p, versioned)
                 out.extend(expand(source))

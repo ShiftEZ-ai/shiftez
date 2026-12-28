@@ -16,6 +16,7 @@ from weakref import ref
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import case, func, literal, select, tuple_
+from sqlalchemy.orm import defer, load_only
 from sqlalchemy.sql.elements import BindParameter
 from sqlalchemy.sql.visitors import replacement_traverse
 
@@ -326,16 +327,17 @@ def _reach_scope_needs_duty_witness(scope):
     return False
 
 
-def _reach(data, rows, a, b, *, include_held=True, strength_copies=None):
+def _reach(data, rows, a, b, *, include_held=True, strength_copies=None, only=None):
     """Per catalogue line, on [a, b) clipped to that line's own dates: (the people it would hold for alone, the people
     it holds for once more specific lines take theirs). Each distinct people side is asked once per span between the
     date boundaries of the lines sharing it, so overlapping dated lines share answers; a line naming people asks only
-    them. Reach holds at some moment, so the union over spans is the answer over the line's whole dates."""
+    them. Reach holds at some moment, so the union over spans is the answer over the line's whole dates. `only`: the
+    rules asked about, by id; the others still decide what a line gives way to."""
     import json
     from bisect import bisect_left
     from packages.domain.quotas import MAX_SUBJECT_CONTEXTS
     from packages.domain.rule_lines import _earlier, _later, bound_policies, expand, scope_of
-    from packages.domain.rule_map import scope_and_sources
+    from packages.domain.rule_map import person_side_scope, scope_and_sources
     from packages.domain.time import dated_span
     from packages.domain.validation import index_person_rows, named_people
     rows = bound_policies(rows, {**data, '_catalogue_v2_materialized': True})
@@ -343,7 +345,7 @@ def _reach(data, rows, a, b, *, include_held=True, strength_copies=None):
     data = {**data, 'policies': rows, '_person_rows': index_person_rows(data), '_person_dates_cache': {},
             '_line_index_cache': {}, '_quota_subject_context_budget': context_budget}
     zone, asked, would, held = data["organisation"]["timezone"], {}, {}, {}
-    questions, steps, cuts, lines_seen, sides = [], [], {}, set(), {}
+    questions, steps, cuts, lines_seen, people_asked, sides = [], [], {}, set(), {}, {}
 
     def ask(scope, dated):
         """Record one question; every side's date boundaries are known before any is answered."""
@@ -376,8 +378,14 @@ def _reach(data, rows, a, b, *, include_held=True, strength_copies=None):
                 asked[key, lo, hi] = {pid for pid in candidates
                                       if scope_has_duty_witness(data, scope, pid, lo, hi, department_id, budget=context_budget)}
             else:
-                asked[key, lo, hi] = {pid for pid in candidates
-                                      if scope_applies(data, scope, pid, None, lo, hi)}
+                if key not in people_asked:
+                    who = person_side_scope(scope)
+                    who_key = json.dumps(who, sort_keys=True, default=str, separators=(",", ":"))
+                    people_asked[key] = people_asked.setdefault(who_key, (who, {}))
+                who, answers = people_asked[key]
+                if (lo, hi) not in answers:
+                    answers[lo, hi] = {pid for pid in candidates if scope_applies(data, who, pid, None, lo, hi)}
+                asked[key, lo, hi] = answers[lo, hi]
         return asked[key, lo, hi]
 
     def people(question):
@@ -390,7 +398,11 @@ def _reach(data, rows, a, b, *, include_held=True, strength_copies=None):
             found |= segment(key, scope, department_id, bounds[n], bounds[n + 1])
         return found
 
+    asked_ids = only and {line['id'] for row in rows if row['id'] in only for line in row['definition']['rule'].get('lines') or []}
     for row in rows:
+        if only is not None and row['id'] not in only and not any(
+                line['id'] in asked_ids for line in row['definition']['rule'].get('lines') or []):
+            continue
         copies = expand(row, outrank=False)
         if strength_copies is not None and row['id'] in strength_copies:
             strength_copies[row['id']] = _strength_copies(row, copies)
@@ -1621,7 +1633,7 @@ def _source_options(db, actor, live):
     workspaces = db.scalars(select(m.Workspace).where(
         m.Workspace.department_id == actor.department_id,
         m.Workspace.status == 'draft', m.Workspace.archived_at.is_(None), own_rota()).order_by(
-            m.Workspace.name, m.Workspace.id)).all()
+            m.Workspace.name, m.Workspace.id).options(load_only(m.Workspace.name, m.Workspace.input_entries))).all()
     if not workspaces:
         return options
 
@@ -1772,7 +1784,8 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
     strength_copies = ({p['id']: [] for p in active if p['definition']['rule']['id'] in entry_ids
                         and (catalogue_id is None or p['definition']['rule']['id'] == catalogue_id)}
                        if capture is None else None)
-    would, reach = _reach(data, list(tagged.values()), a, b, strength_copies=strength_copies)
+    shown = {p['id'] for p in active if p['definition']['rule']['id'] == catalogue_id} if catalogue_id is not None else None
+    would, reach = _reach(data, list(tagged.values()), a, b, strength_copies=strength_copies, only=shown)
     waiting_by_entry = {}
     for row in rows:
         if row['status'] == 'proposed':
@@ -2262,8 +2275,9 @@ def draft_findings(db, actor):
     from . import independence
     from .schedule import planned_rotas
     today = independence.today(db, actor.department_id)
-    rotas = list(db.scalars(select(m.Workspace).where(*planned_rotas(actor.department_id, today)).order_by(m.Workspace.starts_on)))
-    return ([{**f, "workspace_id": w.id, "workspace": w.name} for w in rotas for f in (w.validation or {}).get("findings") or [] if f.get("rule_id")],
+    rotas = db.execute(select(m.Workspace.id, m.Workspace.name, m.Workspace.ends_on, m.Workspace.validation['findings'].label('findings'))
+                       .where(*planned_rotas(actor.department_id, today)).order_by(m.Workspace.starts_on)).all()
+    return ([{**f, "workspace_id": w.id, "workspace": w.name} for w in rotas for f in w.findings or [] if f.get("rule_id")],
             max((w.ends_on for w in rotas), default=None))
 
 
@@ -2298,14 +2312,22 @@ def already_ended(given, line, today):
     return s.LIMIT_ALREADY_ENDED.format(day=day_words(date.fromisoformat(line['ends_on']) - timedelta(days=1)))
 
 
-def _block_start(current, rule, line, today):
+def _by_id(lines):
+    """The first line of each id."""
+    found = {}
+    for line in lines or []:
+        found.setdefault(line['id'], line)
+    return found
+
+
+def _block_start(current, rule, line, today, *, stored=None):
     """(where a limit counted over one block begins when it has no first day of its own, whether it is newly written). A new
     one begins today, or with a rule that begins later; one that names the first day of its block, on that day; one with
     only an end that has passed, which is history, with its rule. A stored one that waits for its dates, sent as it was,
-    begins with its rule."""
+    begins with its rule. `stored`: the current rule's lines by id, when the caller asks for many lines."""
     from packages.domain.rule_lines import _settings, undated_quota
     old = current.definition['rule'] if current else {}
-    was = next((one for one in old.get('lines') or [] if one['id'] == line.get('id')), None)
+    was = (_by_id(old.get('lines')) if stored is None else stored).get(line.get('id'))
     if was is not None and all(was.get(key) == line.get(key) for key in ('starts_on', 'ends_on')) and undated_quota(old, was):
         return current.starts_on, False
     block = {**_settings(rule, line).get('block_quota', {}), **(line.get('period') or {})}
@@ -2323,9 +2345,10 @@ def _dated_lines(current, catalogue_id, settings, given, version, today, start):
     that is no limit counted over one block (`_block_start`)."""
     rule = {'id': catalogue_id, 'settings': settings or {}, 'catalogue_version': version}
     out, ended = [], []
+    stored = _by_id(current.definition['rule'].get('lines')) if current else {}
     for n, line in enumerate(given):
         try:
-            first, new = _block_start(current, rule, line, today)
+            first, new = _block_start(current, rule, line, today, stored=stored)
         except (KeyError, TypeError, ValueError, AttributeError):
             first, new = None, False  # one that cannot be read is for the validation to name
         [dated] = with_blocks(catalogue_id, settings, [line], start, version, first)
@@ -2413,7 +2436,8 @@ def check(db, actor, catalogue_id, body, *, display_strengths=False, reach_previ
                 'rule': {'kind': 'catalogue', 'id': catalogue_id, 'catalogue_version': body.get('catalogue_version', 1),
                          'on': body.get('on', True), 'settings': body.get('settings') or {}, 'lines': result['lines']}})
         result['affected_drafts'] = [{'workspace_id': w.id, 'name': w.name, 'revision': w.revision,
-            'starts_on': str(w.starts_on), 'ends_on': str(w.ends_on)} for w in affected_workspaces(db, actor, [candidate])]
+            'starts_on': str(w.starts_on), 'ends_on': str(w.ends_on)} for w in affected_workspaces(
+                db, actor, [candidate], options=(defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))]
     from apps.api.errors import incompatible_supervision
     result['issues'] = [*result['issues'], *(
         {'field': f'lines.{n}.settings', 'code': 'SUPERVISION_READ_ONLY',
@@ -2720,7 +2744,8 @@ def _pool_shortfall_warnings(entry, rule, lines, would, *, active_only=None):
 
 
 def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_refusals=False, policy_ends_on=None,
-           stored=False, strength_context=None, reach_line_id=None):
+           stored=False, strength_context=None, reach_line_id=None, relations_only=False):
+    """`relations_only`: just how each line relates to the broader ones, for a reader of nothing else (`review`)."""
     from pydantic import ValidationError
     from packages.domain.rule_lines import counting_attention, inherited, ends_after_block_year, outranking_by_number, tier, winning_today
     from packages.domain.solver_rules import definition_issues
@@ -2772,7 +2797,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_re
                   for k, n in duplicate_pairs]
     overlaps, warnings, line_overlaps, inherited_now, line_replaces = [], [], {}, {}, {}
     details = {'lines': []}
-    strengths = {}
+    strengths, relations = {}, {}
     held = {}
     if not issues:
         row = {"id": "00000000-0000-4000-9000-000000000000", "name": entry["name"], "kind": "catalogue", "status": "active", "active": True,
@@ -2864,6 +2889,12 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_re
             return n
         copies, compared = set(original), [n for n in range(len(lines)) if n not in original]
         once = row if not copies else {**row, 'definition': {**row['definition'], 'rule': {**rule, 'lines': [tagged[n] for n in compared]}}}
+        # That a line is there twice is said of both; not how each stands besides.
+        twice = {lines[n]['id'] for pair in duplicate_pairs for n in pair}
+        relations = {line: {**said, 'line_no': compared[said['line_no'] - 1] + 1} for line, said in line_relations(once, would).items()
+                     if line not in twice} if not issues else {}
+        if relations_only:
+            return {'relations': relations}
         # Read without the copies: one may be a must where its original is advice, and would lend that to a narrower line.
         near = {'data': people_inputs, 'first': first, 'a': a, 'b': b, 'would': would}
         by_number = outranking_by_number(once)
@@ -2899,12 +2930,10 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_re
             replaced=[current.id] if current else [], stored=stored,
             ends_on=policy_ends_on if stored else current.ends_on if current else None,
             previous_ids=previous_ids, strengths=strengths)
-    twice = {lines[n]['id'] for pair in duplicate_pairs for n in pair}  # that it is there twice is said of both; not how each stands besides
     return {"duplicates": duplicates, "overlaps": overlaps, "line_overlaps": line_overlaps, "line_replaces": line_replaces, "warnings": warnings, "counting_attention": counting, "issues": issues, "dated": dated,
             # The lines that end when the app ends one nobody gave an end (the approver is told).
             "block_years": [line["id"] for line in lines if ends_after_block_year(definition["rule"], line)],
-            'relations': {line: {**said, 'line_no': compared[said['line_no'] - 1] + 1} for line, said in line_relations(once, would).items()
-                          if line not in twice} if not issues else {},
+            'relations': relations,
             'lines': lines,
             "reach": {line['id']: len(held.get(line['id'], ())) for line in lines} if not issues else {},
             "inherited": inherited_now, **({'reach_details': details} if reach_preview else {}),

@@ -1936,12 +1936,16 @@ def duty_relative_dates(node):
 
     Stored rules keep reading: each such line holds for every duty or for none. New ones are refused where rules are
     written, because saving one would look like a limit and select nothing."""
-    if hasattr(node, 'model_dump'):
+    if not isinstance(node, (dict, list, tuple)):
+        if not hasattr(node, 'model_dump'):
+            return False
         node = node.model_dump(mode='json')
     if isinstance(node, dict):
-        return node.get('kind') == 'relative' and node.get('token') in DUTY_RELATIVE_TOKENS or any(
-            duty_relative_dates(value) for value in node.values())
-    return isinstance(node, (list, tuple)) and any(duty_relative_dates(value) for value in node)
+        if node.get('kind') == 'relative' and node.get('token') in DUTY_RELATIVE_TOKENS:
+            return True
+        node = node.values()
+    # Most of a stored rule is plain text and numbers, which are not visited one by one.
+    return any(duty_relative_dates(value) for value in node if not isinstance(value, (str, int, float, type(None))))
 
 
 WORKLOAD_COUNT_KINDS = frozenset({'max_hours', 'max_duties', 'block_quota', 'max_consecutive_days',
@@ -10577,8 +10581,8 @@ _JOB_STOPS = (
      'The people or sessions chosen for {it} no longer match this rota, and nothing was changed.',
      'Choose them again, then {again}.', 'Chosen people or sessions no longer match'),
     (('implementation_error', 'translation_error', 'model_invalid', 'BUILD_IDENTITY_REQUIRED', 'DIAGNOSTIC_ENGINE_REQUIRED',
-      'SUPERVISION_READ_ONLY', 'WORKSPACE_ACCESS_INVALID', 'REVISION_REQUIRED', 'TARGET_REQUIRED', 'EVENT_RANGE',
-      'SCHEMA_INVALID', 'VALUE_INVALID', 'INTERACTIVE_WRITE_REFUSED', ''), 'report',
+      'SUPERVISION_READ_ONLY', 'OVERTIME_LINE_LIMITS_READ_ONLY', 'WORKSPACE_ACCESS_INVALID', 'REVISION_REQUIRED',
+      'TARGET_REQUIRED', 'EVENT_RANGE', 'SCHEMA_INVALID', 'VALUE_INVALID', 'INTERACTIVE_WRITE_REFUSED', ''), 'report',
      '{It} hit a fault and nothing was changed.',
      'Report the problem. {Repeating} gives the same result until it is fixed.', 'Stopped on a fault — report it'),
 )

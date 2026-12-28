@@ -1388,22 +1388,145 @@ def _choice_scope(where):
 
 
 @lru_cache(maxsize=2048)
-def _choice_named(where):
-    """The duty types, locations and clinics explicitly named by one choice of 'Count: Each'."""
-    named = {'assignment_type_ids': set(), 'location_ids': set(), 'service_ids': set()}
+def _choice_tokens(where):
+    """How one choice of 'Count: Each' tells duty types, locations and clinics apart: value -> predicate tokens."""
+    named = {'assignment_type_ids': {}, 'location_ids': {}, 'service_ids': {}}
+    tokens = {}
+
+    def name(field, values):
+        if not values:
+            return
+        token = tokens.setdefault((field, frozenset(values)), len(tokens))
+        for value in values:
+            named[field].setdefault(value, set()).add(token)
 
     def visit(node):
         if 'conditions' in node:
             for child in node.get('conditions') or ():
                 visit(child)
-        elif (field := node.get('field')) in named:
-            named[field].update(absolute_values(node) or ())
+            return
+        field = node.get('field')
+        if field not in named:
+            return
+        values = absolute_values(node) or ()
+        # "All of" needs each listed value; every other operator only asks whether at least one of them is held.
+        for part in ((value,) for value in values) if node.get('op') == 'all' else (values,):
+            name(field, part)
 
     visit(_choice_scope(where)['conditions'])
-    return frozenset(named['assignment_type_ids']), frozenset(named['location_ids']), frozenset(named['service_ids'])
+    return tuple({k: frozenset(v) for k, v in named[field].items()}
+                 for field in ('assignment_type_ids', 'location_ids', 'service_ids'))
 
 
-def _choice_matches_part(data, choice, person, start, end, duty, classes):
+def _simplify_choice(node, base_holds):
+    """Evaluate non-setup leaves on one dated segment, leaving only session setup predicates (or a bool)."""
+    if 'conditions' not in node:
+        return node if node['field'] in SESSION_SETUP_FIELDS else _line_values(node, base_holds)[0]
+    children = node.get('conditions') or ()
+    if not children:
+        return False
+    is_all = node.get('match', 'all') == 'all'
+    kept = []
+    for child in children:
+        reduced = _simplify_choice(child, base_holds)
+        if reduced is (False if is_all else True):
+            return reduced
+        if reduced is not (True if is_all else False):
+            kept.append(reduced)
+    if not kept:
+        return is_all
+    return kept[0] if len(kept) == 1 else {'match': 'all' if is_all else 'any', 'conditions': kept}
+
+
+def _node_setup_fields(node):
+    if 'conditions' not in node:
+        return frozenset((node['field'],))
+    return frozenset().union(*(_node_setup_fields(c) for c in node['conditions']))
+
+
+def _eval_setup_node(node, tid, lid, sids, anc_of):
+    if 'conditions' not in node:
+        field = node['field']
+        held = {tid} if field == 'assignment_type_ids' else anc_of(lid) if field == 'location_ids' else set(sids)
+        return _line_values(node, lambda f, values=(): held)[0]
+    children = node['conditions']
+    if node.get('match', 'all') == 'all':
+        return all(_eval_setup_node(c, tid, lid, sids, anc_of) for c in children)
+    return any(_eval_setup_node(c, tid, lid, sids, anc_of) for c in children)
+
+
+def _find_setup_witness(node, get_t, get_l, get_s, default_t, default_l, default_s, anc_of, consume):
+    if 'conditions' not in node:
+        field = node['field']
+        if field == 'assignment_type_ids':
+            for tid in get_t():
+                consume()
+                if _eval_setup_node(node, tid, default_l, default_s, anc_of):
+                    return tid, default_l, default_s
+            return None
+        if field == 'location_ids':
+            for lid in get_l():
+                consume()
+                if _eval_setup_node(node, default_t, lid, default_s, anc_of):
+                    return default_t, lid, default_s
+            return None
+        for sids in get_s():
+            consume()
+            if _eval_setup_node(node, default_t, default_l, sids, anc_of):
+                return default_t, default_l, sids
+        return None
+    if node.get('match', 'all') != 'all':
+        for child in node['conditions']:
+            found = _find_setup_witness(child, get_t, get_l, get_s, default_t, default_l, default_s, anc_of, consume)
+            if found is not None:
+                return found
+        return None
+    by_field = {'assignment_type_ids': [], 'location_ids': [], 'service_ids': []}
+    mixed, mixed_fields = [], set()
+    for child in node['conditions']:
+        fields = _node_setup_fields(child)
+        if len(fields) == 1:
+            by_field[next(iter(fields))].append(child)
+        else:
+            mixed.append(child)
+            mixed_fields.update(fields)
+
+    def select(field, getter, default, test):
+        rules = by_field[field]
+        if not rules:
+            return getter() if field in mixed_fields else [default]
+        need_all = field in mixed_fields
+        matched = []
+        for item in getter():
+            consume()
+            if all(test(c, item) for c in rules):
+                matched.append(item)
+                if not need_all:
+                    break
+        return matched
+
+    t_ok = select('assignment_type_ids', get_t, default_t, lambda c, t: _eval_setup_node(c, t, default_l, default_s, anc_of))
+    if not t_ok:
+        return None
+    l_ok = select('location_ids', get_l, default_l, lambda c, l: _eval_setup_node(c, default_t, l, default_s, anc_of))
+    if not l_ok:
+        return None
+    s_ok = select('service_ids', get_s, default_s, lambda c, s: _eval_setup_node(c, default_t, default_l, s, anc_of))
+    if not s_ok:
+        return None
+    if not mixed:
+        return t_ok[0], l_ok[0], s_ok[0]
+    if len(mixed) == 1:
+        return _find_setup_witness(mixed[0], lambda: t_ok, lambda: l_ok, lambda: s_ok,
+                                   t_ok[0], l_ok[0], s_ok[0], anc_of, consume)
+    for tid, lid, sids in product(t_ok, l_ok, s_ok):
+        consume()
+        if all(_eval_setup_node(c, tid, lid, sids, anc_of) for c in mixed):
+            return tid, lid, sids
+    return None
+
+
+def _choice_matches_part(data, choice, person, start, end, duty, classes, *, budget=None):
     """Whether any concrete duty represented by `(duty, classes)` belongs to this choice of 'Count: Each'."""
     scope = _choice_scope(choice)
     if duty is None or duty.get('_date_projection'):
@@ -1412,54 +1535,120 @@ def _choice_matches_part(data, choice, person, start, end, duty, classes):
         return True
     if classes is None:
         return False
-    named_t, named_l, named_s = _choice_named(choice)
-    if not (named_t or named_l or named_s):
-        return False
     type_class, loc_class, clinic_classes, shared, max_services = classes
-    if named_t and len(type_class) > 1:
-        t_cands = [t for t in type_class if t in named_t]
-        if (other := next((t for t in type_class if t not in named_t), None)) is not None:
-            t_cands.append(other)
-    else:
-        t_cands = [duty['assignment_type_id']]
-    if named_l and len(loc_class) > 1:
-        ancestor_ids = _val().ancestor_ids
-        by_anc = {}
-        for lid in loc_class:
-            by_anc.setdefault(frozenset(ancestor_ids(data, lid)) & named_l, lid)
-        l_cands = list(by_anc.values())
-    else:
-        l_cands = [duty['location_id']]
-    if named_s and clinic_classes:
-        per_slot = []
-        for group in clinic_classes:
-            if len(group) > 1:
-                picked = [s for s in group if s in named_s]
-                if (other := next((s for s in group if s not in named_s), None)) is not None:
-                    picked.append(other)
-                per_slot.append(picked)
+    if len(type_class) <= 1 and len(loc_class) <= 1 and all(len(group) <= 1 for group in clinic_classes):
+        return False
+    tok_t, tok_l, tok_s = _choice_tokens(choice)
+    if not (tok_t or tok_l or tok_s):
+        return False
+    if start is not None and end is not None and start >= end:
+        return False
+    if budget is None:
+        budget = data.get('_quota_subject_context_budget')
+    if budget is None:
+        budget = [SCOPE_CONTEXT_BUDGET]
+
+    def consume():
+        if budget[0] <= 0:
+            raise SubjectContextBudgetExhausted(
+                'These clinic-scoped quota conditions need a narrower scope or separate reconciliation')
+        budget[0] -= 1
+
+    _, tree, _, _, dated_scope, raw_conditions, _ = _scope_meta(scope, False, data.get('_line_index_cache'))
+    points = _condition_points(data, raw_conditions, person, start, end) if person is not None and dated_scope else [start]
+    anc_cache = {}
+
+    def anc_of(lid):
+        if lid not in anc_cache:
+            anc_cache[lid] = set(_val().ancestor_ids(data, lid)) if lid else set()
+        return anc_cache[lid]
+
+    t_cands = l_cands = s_sets = None
+
+    def get_t():
+        nonlocal t_cands
+        if t_cands is None:
+            if tok_t and len(type_class) > 1:
+                by_t = {}
+                for tid in type_class:
+                    by_t.setdefault(tok_t.get(tid, frozenset()), tid)
+                t_cands = list(by_t.values())
             else:
-                per_slot.append(list(group))
-        s_sets = list(product(*per_slot))
-        if shared and len(clinic_classes) < max_services:
-            extras = [s for group in clinic_classes if len(group) > 1 for s in group if s in named_s]
-            if len(extras) > 1:
-                seen = set(s_sets)
-                for base in list(s_sets):
-                    for k in range(1, max_services - len(base) + 1):
-                        for more in combinations(extras, k):
-                            merged = tuple(sorted(set(base) | set(more)))
-                            if len(merged) <= max_services and merged not in seen:
-                                seen.add(merged)
-                                s_sets.append(merged)
-    else:
-        s_sets = [duty['service_ids']]
-    base_key = (duty['assignment_type_id'], duty['location_id'], duty['service_ids'])
-    for tid, lid, sids in product(t_cands, l_cands, s_sets):
-        if (tid, lid, sids) == base_key:
+                t_cands = [duty['assignment_type_id']]
+        return t_cands
+
+    def get_l():
+        nonlocal l_cands
+        if l_cands is None:
+            if tok_l and len(loc_class) > 1:
+                by_l = {}
+                for lid in loc_class:
+                    sig = frozenset().union(*(tok_l.get(aid, ()) for aid in anc_of(lid)))
+                    by_l.setdefault(sig, lid)
+                l_cands = list(by_l.values())
+            else:
+                l_cands = [duty['location_id']]
+        return l_cands
+
+    def get_s():
+        nonlocal s_sets
+        if s_sets is None:
+            if tok_s and clinic_classes:
+                per_slot = []
+                for group in clinic_classes:
+                    by_tok = {}
+                    for sid in group:
+                        by_tok.setdefault(tok_s.get(sid, frozenset()), sid)
+                    per_slot.append(list(by_tok.items()))
+                states = {frozenset(): ()}
+                for slot in per_slot:
+                    next_states = {}
+                    for union, sids in states.items():
+                        for tok, sid in slot:
+                            consume()
+                            new_union = union | tok
+                            if new_union not in next_states:
+                                next_states[new_union] = (*sids, sid)
+                    states = next_states
+                if shared and len(clinic_classes) < max_services:
+                    extras = {}
+                    for slot in per_slot:
+                        for tok, sid in slot:
+                            if tok:
+                                extras.setdefault(tok, sid)
+                    if extras:
+                        extra_items = list(extras.items())
+                        frontier = list(states.items())
+                        for _ in range(max_services - len(clinic_classes)):
+                            next_frontier = []
+                            for union, sids in frontier:
+                                for tok, sid in extra_items:
+                                    consume()
+                                    new_union = union | tok
+                                    if new_union not in states:
+                                        merged = tuple(sorted((*sids, sid)))
+                                        states[new_union] = merged
+                                        next_frontier.append((new_union, merged))
+                            if not next_frontier:
+                                break
+                            frontier = next_frontier
+                s_sets = [tuple(sorted(sids)) for sids in states.values()]
+            else:
+                s_sets = [duty['service_ids']]
+        return s_sets
+
+    default_t, default_l, default_s = duty['assignment_type_id'], duty['location_id'], duty['service_ids']
+    for lo, hi in zip(points, points[1:] + [end]):
+        reduced = _simplify_choice(tree, rule_holds(data, person, duty, lo, hi))
+        if reduced is False:
             continue
-        if scope_applies(data, scope, person, {**duty, 'assignment_type_id': tid, 'location_id': lid, 'service_ids': sids}, start, end):
+        if reduced is True:
             return True
+        witness = _find_setup_witness(reduced, get_t, get_l, get_s, default_t, default_l, default_s, anc_of, consume)
+        if witness is not None:
+            tid, lid, sids = witness
+            if scope_applies(data, scope, person, {**duty, 'assignment_type_id': tid, 'location_id': lid, 'service_ids': sids}, start, end):
+                return True
     return False
 
 
@@ -1703,8 +1892,8 @@ def _inherited_level(data, value, person, a, b, *, shift=None, day=None, rotatio
                        key=LEVELS.index, default=setting['fallback'])
         timeline[1][interval] = resolved
         return resolved
-    def chosen(start, end, duty=None, classes=None):  # Whether the choice asked for counts such a duty on this part of the window.
-        return not choice or _choice_matches_part(data, choice, person, start, end, duty, classes)
+    def chosen(start, end, duty=None, classes=None, budget=None):  # Whether the choice asked for counts such a duty on this part of the window.
+        return not choice or _choice_matches_part(data, choice, person, start, end, duty, classes, budget=budget)
 
     # A changing level does not create extra quota budgets: one obligation per person, window and choice, at the strongest
     # resolved level encountered while its original subject scope applies. Its contribution scope is unchanged.
@@ -1748,7 +1937,7 @@ def _inherited_level(data, value, person, a, b, *, shift=None, day=None, rotatio
         spoken = sorted((part for part in parts if part[5]), key=lambda part: -LEVELS.index(part[4])) or parts
         levels = [level for *_, level, _ in spoken]
         if len(set(levels)) > 1 and spoken[0][5]:  # the strongest of the choice; of the window where the choice has no part of it
-            levels = next(([level] for start, end, duty, classes, level, _ in spoken if chosen(start, end, duty, classes)), levels)
+            levels = next(([level] for start, end, duty, classes, level, _ in spoken if chosen(start, end, duty, classes, budget)), levels)
     elif week is not None:
         points = set(change_points(data, person, *week)) | _source_points([mine, *sources], *week, zone)
         dated = has_session_lines(scope_tree(mine['definition']['scope']), {'date', 'date_set_ids'})

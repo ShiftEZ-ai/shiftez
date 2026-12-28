@@ -1292,6 +1292,16 @@ def planned(data, policy, who=None, partners=None):
         data.get('_check_budget', lambda: None)()
         if shift['id'] not in focus or not counts_in_workload_targets(data, shift, policies=closure_policies):
             continue
+        eligible_partners = None
+        if metric == 'pair_exposure' and who:
+            partner_ids = {q['person_id'] for q in shift['participants'] if q['person_id'] in partners}
+            if partner_tree is None:
+                eligible_partners = partner_ids
+            else:
+                start, end = aware(shift['start']), aware(shift['end'])
+                eligible_partners = {
+                    q for q in partner_ids if conditions_match(data, partner_tree, q, None, start, end)
+                }
         for p in metric_participants(metric, shift):
             pid = p.get('person_id')
             if metric == 'lead_turns' and (shift['id'], pid) not in shared_leads:
@@ -1310,7 +1320,7 @@ def planned(data, policy, who=None, partners=None):
                 others = ([q['person_id'] for q in shift['participants'] if q['person_id'] != pid] if rule.get('pairing', 'present') == 'present'
                           else [p['supervisor_person_id']] if p.get('supervisor_person_id') else [])
                 for q in others:
-                    if q in partners and conditions_match(data, partner_tree, q, None, aware(shift['start']), aware(shift['end'])):
+                    if q in eligible_partners:
                         pairs[pid, q] += 1
             else:
                 values[pid] += contribution(metric, shift, p)

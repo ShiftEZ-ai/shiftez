@@ -11,8 +11,8 @@ from packages.contracts import schemas as s
 from packages.domain.duty_runs import CAP, CODES as DUTY_RUN_CODES, ONE_DAY, REST
 from packages.domain.recurrence import inactive
 from packages.domain.time import aware, overlaps
-from packages.domain.validation import (coverage_boundary_inputs, evaluate, joined_participants, participation_start_day,
-                                        person_active_on, qualified_supervisor, resource_sessions, trainee_intervals,
+from packages.domain.validation import (coverage_boundary_inputs, effective_type_definition, evaluate, joined_participants, participation_start_day,
+                                        person_active_on, qualified_supervisor, resource_sessions, trainee_cap, trainee_intervals, type_department,
                                         workload_predecessors, workload_selected)
 from apps.api import models as m
 from apps.api.db import bind_organisation
@@ -173,6 +173,8 @@ AUDIENCE_WORDS = {
 SAFE_AUDIENCE_REASONS = frozenset(AUDIENCE_WORDS.values()) | {NO_OTHER_STAFF, UNKNOWN_AUDIENCE_REASON}
 # One source: a code the audience table words as "not free" is also neutral on a staff reader's row.
 NOT_FREE_CODES = frozenset(code for code, words in AUDIENCE_WORDS.items() if words == _AUDIENCE_NOT_FREE)
+# Whoever would get the duty cannot have it: not free, not allowed, or on another duty then.
+HINDRANCES = RECIPIENT_DUTY_CODES | NOT_FREE_CODES | {"TIME_OVERLAP"}
 OPTIONAL_NOTE_COMMANDS = {"swap.offer", "swap.accept", "swap.counteroffer", "swap.confirm", "swap.withdraw"}
 
 
@@ -776,10 +778,11 @@ class Eligibility:
             shifts.append(shift)
         unsupervised = [{"code": "SUPERVISION_PAIRING", "shift_id": shift["id"], "person_id": pid}
                         for shift in shifts if shift["id"] in changed for pid in left_without(self.shifts[shift["id"]], shift)]
-        # Where whoever comes may not supervise as whoever goes did: asked of their skills, never of their time.
-        self.unled = {f["shift_id"] for f in unsupervised} | {shift["id"] for shift in shifts if shift["id"] in changed and any(
-            was["id"] in replacements and was["participation"] == "supervisor" != now["participation"]
-            for was in self.shifts[shift["id"]]["participants"] for now in shift["participants"] if now["id"] == was["id"])}
+        # The trainees named to whoever goes: what is about them is about who takes them over.
+        self.handed = {(sid, p["person_id"]) for sid in changed for p in self.shifts[sid]["participants"]
+                       if p.get("supervisor_person_id") in {q["person_id"] for q in self.shifts[sid]["participants"] if q["id"] in replacements}}
+        # Where the swap itself leaves too few to supervise: counted by their part in the duty, never by who is there that day.
+        self.short = {shift["id"] for shift in shifts if shift["id"] in changed and self.too_few_lead(self.shifts[shift["id"]], shift)}
         # Patch the department's reservation index for the exchanged duties only. The context holds every duty that
         # overlaps a checked session, so the other reservations a supervisor check reads are the same.
         from .staffing import _trial_supervision_commitments
@@ -806,16 +809,22 @@ class Eligibility:
         # The recipient cannot take the offered duty whatever they give back (see `recipient`).
         self.offered_blocked = any(f["code"] in RECIPIENT_DUTY_CODES and f.get("shift_id") == one["id"]
                                    and f.get("person_id") == recipient_id for f in errors)
+        # One filter for whatever the two are told, at every step: as soon as something is about the two, only that is said. What
+        # the session would lack, or what is wrong with somebody else on it, says something about the others.
+        errors = [{**f, "code": "UNAVAILABLE"} if self.elsewhere(f) else f for f in errors]
+        two = [f for f in errors if not self.of_the_rota(f, people)
+               and (f.get("person_id") in people or (f.get("shift_id"), f.get("person_id")) in self.handed)]
+        if any(f["code"] in HINDRANCES and f.get("person_id") in people for f in two):
+            # Whoever cannot have the duty then is refused for that: what follows from some kinds only would tell which it is.
+            two = sorted((f for f in two if f.get("person_id") in people and f["code"] not in SUPERVISION_CODES),
+                         key=lambda f: f["code"] not in HINDRANCES)
+        errors = two or errors
         waits = [f for f in errors if self.of_the_rota(f, people)]
         findings = [({"code": f["code"], "message": self.explain(f, {one["id"]} if public_only else changed)}, f.get("person_id"))
                     for f in staff_overlap_labels([f for f in errors if not self.of_the_rota(f, people)])]
         # The rota's own problem, about neither of the two. Only a reader of the whole rota gets these words (see `staff_refusal`).
-        findings += [({"code": SWAP_WAITS, "message": self.older(f)}, None) for f in waits]
+        findings = findings or [({"code": SWAP_WAITS, "message": self.older(f)}, None) for f in waits]
         self.concerned = findings  # each with the person it is about, who is never part of the answer
-        # Whoever is not free is just that, whatever the kind: what follows for the duty from some kinds only would tell which.
-        if any(f["code"] in NOT_FREE_CODES and pid in people for f, pid in findings):
-            findings = sorted(((f, pid) for f, pid in findings if pid in people and f["code"] not in SUPERVISION_CODES),
-                              key=lambda one: one[0]["code"] not in NOT_FREE_CODES)
         findings = list({(f["code"], f["message"]): f for f, _ in findings}.values())  # Two gaps can read the same.
         return s.SwapEligibility(eligible=not findings, message=findings[0]["message"] if findings else None,
                                  findings=findings).model_dump()
@@ -868,9 +877,23 @@ class Eligibility:
         never a reason about the two, and the same answer whether that person is away, has no room or may not supervise."""
         code, pid, sid = finding['code'], finding.get('person_id'), finding.get('shift_id')
         if code in {'SUPERVISION_GAP', 'SUPERVISION_PAIRING'}:
-            return sid not in self.unled and any(p['participation'] == 'supervisor' and p['person_id'] not in people
-                                                 for p in self.shifts[sid]['participants'])
+            swapped = sid in self.short if code == 'SUPERVISION_GAP' else (sid, pid) in self.handed
+            return not swapped and any(p['participation'] == 'supervisor' and p['person_id'] not in people
+                                       for p in self.shifts[sid]['participants'])
         return code in RECIPIENT_DUTY_CODES | NOT_FREE_CODES | {'SUPERVISOR_CAPACITY', 'SUPERVISOR_SCOPED_CAPACITY'} and pid not in people
+
+    def too_few_lead(self, before, after):
+        lead, was, trainees = (sum(p['participation'] == role for p in shift['participants'])
+                               for shift, role in ((after, 'supervisor'), (before, 'supervisor'), (after, 'trainee')))
+        rule = effective_type_definition(self.data, after).get('supervision')
+        return bool(rule) and lead < was and trainees > lead * trainee_cap(rule['trainees_per_supervisor'], trainees)
+
+    def elsewhere(self, finding):
+        """A double booking with a duty of another department: staff here cannot see that duty, so it is no reason to name."""
+        pair = (finding.get('detail') or {}).get('overlap') or {}
+        return finding['code'] == 'TIME_OVERLAP' and any(
+            type_department(self.data, self.shifts[sid]) != self.data['workspace']['department_id']
+            for sid in (pair.get('shift_id'), pair.get('other_shift_id')) if sid in self.shifts)
 
     def older(self, finding):
         """The rota's own problem for whoever repairs it: who, which duty, what."""
@@ -893,7 +916,7 @@ class Eligibility:
         if finding['code'] in PRIVATE_TIME_WORDS:
             return f"The person taking {typ} {PRIVATE_TIME_WORDS[finding['code']]}"
         if finding['code'] == 'TIME_OVERLAP':
-            start = (finding.get('start') or shift.get('start')) if shift else None
+            start = finding.get('start') or shift and shift.get('start')  # also of a duty that the swap is not about: it is published
             when = aware(start).astimezone(ZoneInfo(self.data['organisation']['timezone'])).strftime('%a %d %b %H:%M') if start else ''
             return f'A person in this swap already has another duty {when}. Offer the overlapping duty in return or choose a different duty.'
         reasons = {
@@ -940,6 +963,7 @@ class Eligibility:
                                                  findings=result["findings"]).model_dump()
         if not failures:
             failures = [{"code": "SWAP_RETURN_REQUIRED", "message": "This colleague has no future duty available to offer in return on this rota."}]
+        failures = [f for f in failures if f["code"] != SWAP_WAITS] or failures  # as for one duty in return (pair)
         findings = list({(f["code"], f["message"]): f for f in failures}.values())
         return s.SwapEligibility(eligible=False, message=findings[0]["message"], findings=findings).model_dump()
 
@@ -1065,9 +1089,10 @@ def open_answers(db, department_id, identity_id):
     waiting = [row for row in db.scalars(select(S).where(S.department_id == department_id, S.proposer_id == identity_id,
                    S.open_offer.is_(True), S.status == "counteroffered", S.expires_at > m.now()))
                if effective_status(db, row) == "counteroffered"]
-    return {form.id for row in waiting for form in (row, *earlier_forms(db, row))
-            if form.recipient_id == row.recipient_id and form.counteroffered_at
-            and aware(form.counteroffered_at) == aware(row.counteroffered_at)}
+    # The form that was answered: the notice names that one, and what goes on from it since keeps its answer.
+    E = m.SwapEvent
+    return {next((form.id for form in (row, *earlier_forms(db, row)) if db.scalar(select(E.id).where(
+        E.swap_id == form.id, E.action.in_(("accept", "counteroffer"))).limit(1))), row.id) for row in waiting}
 
 
 def offer_notice(db, row):
@@ -1577,14 +1602,12 @@ def check_agreed(db, swap_id):
     about = sorted({pid for _, words, pid in found if pid and words == refusal})
     if refusal == SWAP_WAITS_MESSAGE or not about and any(words == refusal for _, words, _ in stands):
         return {"refusal": refusal, "about": None, "own": {}}  # about the rota: everybody reads it
-    # Each of the two reads what is about themselves, who may supervise whom, or that the rota has to be corrected; else the
-    # common sentence (reason_for).
-    own = {}
-    for code, words, pid in found:
+    # Each of the two reads what is about themselves, or who may supervise whom; else the common sentence (reason_for).
+    own, theirs = {}, {words for _, words, pid in [*found, *stands] if pid}
+    for code, words, pid in [*found, *stands]:
         if pid in people and (code == COLLEAGUE_NOT_FREE or (code, words, pid) in stands):
             own.setdefault(pid, words)
-        elif pid is None and words not in {said for _, said, who in found if who} and (
-                code == SWAP_WAITS or code in SUPERVISION_CODES and (code, words, pid) in stands):
+        elif pid is None and words not in theirs and code in SUPERVISION_CODES and (code, words, pid) in stands:
             for person in people:
                 own.setdefault(person, words)
     return {"refusal": refusal, "about": about, "own": {pid: words for pid, words in own.items() if pid not in about}}

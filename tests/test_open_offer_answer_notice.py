@@ -198,14 +198,15 @@ def test_it_is_back_when_a_decline_is_undone(both, delivered):  # noqa: F811
     assert not asked(h) and not goes_out(h)
 
 
-def test_a_second_answer_is_asked_about_and_the_first_one_not_again(h):  # noqa: F811
+@pytest.mark.parametrize("who", ["staff_three", "staff_two"], ids=["somebody else", "the same colleague"])
+def test_a_second_answer_is_asked_about_and_the_first_one_not_again(h, who):  # noqa: F811
     _, _, row = answered(h)
     deliver(h)
     first, = asked(h)
     again = transition(h, row, "undo", "staff_two")["swap"]
     audience_ready(h)
     assert not asked(h)
-    reply(h, again, None, "staff_three")
+    reply(h, again, None, who)
     deliver(h)
     second, = asked(h)
     assert second["id"] != first["id"]

@@ -6,24 +6,28 @@ import pytest
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import swaps
+from packages.domain.time import aware
 from .governance_support import add_department_people, identity, swap_automation, transition
 from .test_assignment_override_reason import event_row, resident
 from .test_agreed_swap_continuation import ended_notices, newest, notices, watched
+from .test_cross_rota_scoped_rest_safety import published_elsewhere
 from .test_give_away_with_trainee import DAY, LATER, may_no_longer_supervise
 from .test_open_swaps import audience_ready
 from .test_staff_swaps import _w2a_swaps_sqlite_pool, fixed_clock, h, manual_swap_workflow  # noqa: F401
 from .unit_seed import fast_publish, fast_shift, fast_workspace
 
 WAITS = "Swaps wait until the rota has been corrected."
+EVENING = ("2026-10-05T16:00:00+02:00", "2026-10-05T20:00:00+02:00")
 
 
 class Clinic:
     """One supervised duty: S with their trainee T, and R with theirs, P. The colleague C and the trainee N come from outside."""
 
-    def __init__(self, h, gives):  # noqa: F811
-        self.h, self.ids = h, dict(zip("SCT", h.seed["people"]))
+    def __init__(self, h, gives, kind="give", more=False):  # noqa: F811
+        """`more`: C also works the next evening, and H has a duty elsewhere at the time of the supervised one."""
+        self.h, self.ids, self.kind = h, dict(zip("SCT", h.seed["people"])), kind
         with transaction(h.app.state.engine, write=True) as db:
-            for name, rank in (("R", "category"), ("P", "trainee_category"), ("N", "trainee_category")):
+            for name, rank in (("R", "category"), ("P", "trainee_category"), ("N", "trainee_category"), ("H", "category")):
                 person = m.Person(organisation_id=h.seed["organisation_id"], display_name="Fictional " + name)
                 add_department_people(h, db, [person])
                 base = {"department_id": h.seed["department_id"], "person_id": person.id, "starts_on": date(2020, 1, 1)}
@@ -45,21 +49,43 @@ class Clinic:
             {**seat, "person_id": self.ids[name], "participation": "trainee" if under else "supervisor",
              "supervisor_person_id": self.ids[under] if under else None} for name, under in (("S", None), ("T", "S"), ("R", None), ("P", "R"))])["workspace"]
         w = fast_shift(h, w, *LATER, people=[self.ids[self.taker]])["workspace"]
+        if more:
+            w = fast_shift(h, w, *EVENING, people=[self.ids["C"]])["workspace"]
+            w = fast_shift(h, w, *DAY, location=1, people=[self.ids["H"]])["workspace"]
         self.publication = fast_publish(h, w)["publication_id"]
         self.shifts = sorted(h.get("coordinator", "/api/publications/" + self.publication)["snapshot"]["shifts"], key=lambda s: s["start"])
 
-    def agree(self):
-        seat = next(p["id"] for p in self.shifts[0]["participants"] if p["person_id"] == self.ids[self.giver])
-        row = self.h.command(self.sign_in[self.giver], "swap.offer", {"kind": "give", "publication_id": self.publication,
-            "assignment_id": seat, "recipient_person_id": self.ids[self.taker],
+    def seat(self, name, at=DAY):
+        shifts = self.h.get("coordinator", "/api/publications/" + self.publication)["snapshot"]["shifts"]
+        return next(p["id"] for s in shifts if aware(s["start"]) == aware(at[0]) for p in s["participants"] if p["person_id"] == self.ids[name])
+
+    def offer(self):
+        return self.h.command(self.sign_in[self.giver], "swap.offer", {"kind": self.kind, "publication_id": self.publication,
+            "assignment_id": self.seat(self.giver), "recipient_person_id": self.ids[self.taker],
             "expires_at": (m.now() + timedelta(days=1)).isoformat(), "reason": ""})["swap"]
-        row = transition(self.h, row, "accept", self.sign_in[self.taker])["swap"]
-        return transition(self.h, row, "confirm", self.sign_in[self.giver])["swap"]
+
+    def answer(self, row, status=200):
+        if self.kind == "give":
+            return transition(self.h, row, "accept", self.sign_in[self.taker], status=status)
+        return transition(self.h, row, "counteroffer", self.sign_in[self.taker], {"assignment_id": self.seat(self.taker, LATER), "reason": ""}, status=status)
+
+    def agree(self):
+        return transition(self.h, self.answer(self.offer())["swap"], "confirm", self.sign_in[self.giver])["swap"]
 
     def happens(self, *causes):
         for cause in causes:
             if cause == "a rule":
-                self.h.policy({"kind": "min_rest", "hours": 24})
+                self.h.policy({"kind": "min_rest", "hours": 30})  # C works the next day
+            elif cause == "a duty then":
+                there = next(s for s in self.shifts if self.ids["H"] in {p["person_id"] for p in s["participants"]})
+                staged = self.h.command("coordinator", "publication.change", {"kind": "add", "shift_id": there["id"], "person_id": self.ids["C"],
+                                                                             "reason": "Synthetic second person"}, target=self.publication)
+                sent = self.h.command("coordinator", "publication.changes.submit", {"reason": "Review"}, target=self.publication,
+                                      revision=staged["workspace"]["revision"])
+                approved = self.h.lifecycle(sent["workspace"], "approve", "approver")["workspace"]
+                self.publication = self.h.lifecycle(approved, "publish")["publication_id"]
+            elif isinstance(cause, tuple):
+                hinder(self.h, self.ids[cause[0]], cause[1])
             elif cause.endswith(" not qualified"):
                 with transaction(self.h.app.state.engine, write=True) as db:
                     may_no_longer_supervise(db, self.h, self.ids[cause[0]])
@@ -182,3 +208,84 @@ def test_every_hindrance_of_the_colleague_reads_the_same(_w2a_swaps_sqlite_pool,
     if step != "prepare":
         assert message == swaps.COLLEAGUE_NOT_FREE_MESSAGE and [f["message"] for f in details["findings"]] == [message]
         assert all(choice["message"] == message for choice in listed) and bool(listed) == (step == "offer")
+
+
+ABSENCES = ("leave", "protected time", "an event", "another programme")
+OF_THE_TWO = {"too little rest": "a rule", "not qualified": "C not qualified", "not free": ("C", "leave"), "a duty then": "a duty then"}
+
+
+def told(pool, kind, step, *causes):
+    """Whatever the two read at this step: in the list of colleagues and at the answer, or once the agreed swap has ended."""
+    clinic = Clinic(pool.prepare_test(), "a supervisor", kind, more=True)
+    h = clinic.h  # noqa: F811
+    if step == "ended":
+        swap_automation(h, prepare=True, publish=False)
+        row = clinic.agree()
+        audience_ready(h)
+        clinic.happens(*causes)
+        watched(h)
+        audience_ready(h)
+        swap = newest(h, row["id"])
+        assert swap["status"] == "withdrawn"
+        history = {name: [item.get("reason") for item in h.get(role, "/api/requests/all?id=" + swap["id"])["history"]] for name, role in clinic.sign_in.items()}
+        return clinic.read(swap["id"], " ended"), history
+    row = clinic.offer()
+    clinic.happens(*causes)
+    row = newest(h, row["id"])
+    options = h.get("staff", f"/api/swaps/options?kind={kind}&assignment_id={clinic.seat('S')}")
+    if (kind, *causes[:1]) == ("exchange", "a duty then"):  # that very duty can be given in return, so the list offers it
+        return None, None, clinic.answer(row, status=422)["error"]
+    listed, = [{key: value for key, value in choice.items() if key != "id"} for choice in options["recipients"] if choice["id"] == clinic.ids["C"]]
+    return listed, options["no_eligible_recipients_reason"], clinic.answer(row, status=422)["error"]
+
+
+@pytest.fixture(scope="module")
+def without_it():
+    """What the two read without the absence, once for each reason."""
+    return {}
+
+
+@pytest.mark.parametrize("absence", ABSENCES)
+@pytest.mark.parametrize("step", ["offer and answer", "ended"])
+@pytest.mark.parametrize("kind", ["give", "exchange"])
+@pytest.mark.parametrize("reason", list(OF_THE_TWO))
+def test_a_reason_that_concerns_the_two_colleagues_is_the_only_one_they_read(_w2a_swaps_sqlite_pool, h, without_it, reason, kind, step, absence):  # noqa: F811
+    """The whole text is the same, whatever else is the case with somebody who is not in the swap."""
+    key = (reason, kind, step)
+    if key not in without_it:
+        without_it[key] = told(_w2a_swaps_sqlite_pool, kind, step, OF_THE_TWO[reason])
+    both = told(_w2a_swaps_sqlite_pool, kind, step, OF_THE_TWO[reason], ("R", absence))
+    assert both == without_it[key] and WAITS not in str(both)
+
+
+@pytest.mark.parametrize("absence", ABSENCES)
+@pytest.mark.parametrize("step", ["offer and answer", "ended"])
+def test_with_no_reason_of_their_own_they_read_the_neutral_sentence(_w2a_swaps_sqlite_pool, h, step, absence):  # noqa: F811
+    read = told(_w2a_swaps_sqlite_pool, "give", step, ("R", absence))
+    if step == "ended":
+        assert all(reason == WAITS for _, (reason,), _, _ in read[0].values())
+        return
+    listed, _, answer = read
+    neutral = [{"code": "SWAP_WAITS", "message": WAITS}]
+    assert (listed["message"], listed["findings"], answer["message"], answer["details"]["findings"]) == (WAITS, neutral, WAITS, neutral)
+
+
+@pytest.mark.parametrize("kind", ["give", "exchange"])
+def test_a_duty_at_that_time_is_named_with_its_time_and_nothing_that_follows_from_it(_w2a_swaps_sqlite_pool, h, kind):  # noqa: F811
+    listed, _, answer = told(_w2a_swaps_sqlite_pool, kind, "offer and answer", "a duty then")
+    for refused in (listed, answer and {**answer, **answer["details"]}):
+        if refused is not None:
+            said, = refused["findings"]
+            assert said["code"] == "TIME_OVERLAP" and "another duty Sun 04 Oct 08:00." in said["message"] == refused["message"]
+
+
+def test_a_duty_of_another_department_at_that_time_reads_as_not_free(_w2a_swaps_sqlite_pool, h):  # noqa: F811
+    """Staff here cannot see that duty."""
+    clinic = Clinic(_w2a_swaps_sqlite_pool.prepare_test(), "a supervisor")
+    typ = clinic.h.configure("assignment_types", {"name": "Synthetic duty elsewhere", "starts_on": "2020-01-01", "definition": {}})["record"]["id"]
+    published_elsewhere(clinic.h, ("Rota elsewhere", ("2026-10-04", "2026-10-11"), DAY, typ), clinic.ids["C"])
+    options = clinic.h.get("staff", f"/api/swaps/options?kind=give&assignment_id={clinic.seat('S')}")
+    choice = next(choice for choice in options["recipients"] if choice["id"] == clinic.ids["C"])
+    safe = {"code": swaps.COLLEAGUE_NOT_FREE, "message": swaps.COLLEAGUE_NOT_FREE_MESSAGE}
+    assert (choice["eligible"], choice["message"], choice["findings"]) == (False, safe["message"], [safe])
+    assert "elsewhere" not in str(options)

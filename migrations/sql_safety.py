@@ -762,6 +762,14 @@ def _guard_table(name, schema):
     return name if schema.get('tables', {}).get(name, {}).get('new') else None
 
 
+def _new_table(name, schema):
+    """Return true only for a table created by the current migration branch."""
+    return bool(name and (
+        schema.get('tables', {}).get(name, {}).get('new')
+        or name in schema.get('new_sql_tables', ())
+    ))
+
+
 def _guard_predicate(tokens, schema):
     # Match dialects by the read predicate, with only the proven current-schema qualification removed.
     result, i = [], 0
@@ -899,11 +907,23 @@ def _additive_trigger(tokens, schema=None):
         return True
     if not _trigger(tokens) or 'BEGIN' not in tokens:
         return False  # An external PostgreSQL trigger function has no body proof here.
+    trigger = _before_trigger(tokens)
+    if trigger:
+        trigger_table = trigger[1]
+    else:
+        on = tokens.index('ON') if 'ON' in tokens else -1
+        trigger_table, _ = _name(tokens[on + 1:]) if on >= 0 else (None, [])
+        if not trigger_table:
+            return False
     begin = tokens.index('BEGIN')
     header = tokens[:begin]
     if 'WHEN' in header and not _read_expression(header[header.index('WHEN') + 1:]):
         return False
     statements = _statements(tokens[begin + 1:-1])
+    append_observer = any(_new_table_insert(statement, schema) for statement in statements)
+    known_retained = trigger_table in schema.get('tables', {}) and not _new_table(trigger_table, schema)
+    if schema.get('strict_new_table_operations') and known_retained and not append_observer:
+        return False
     for statement in statements:
         if (len(statement) == 7 and statement[:5] == ['SELECT', 'RAISE', '(', 'ABORT', ',']
                 and statement[5].startswith("'") and statement[-1] == ')'):
@@ -945,7 +965,7 @@ def _policy_expression(tokens):
     return bool(expression) and _read_expression(expression)
 
 
-def _permissive_policy(tokens):
+def _permissive_policy(tokens, schema=None):
     """A permissive row policy never narrows what row security admits, and is inert until a table enables it."""
     if tokens[:2] != ['CREATE', 'POLICY']:
         return False
@@ -953,18 +973,18 @@ def _permissive_policy(tokens):
     if not name or tail[:1] != ['ON']:
         return False
     table, tail = _name(tail[1:])
-    if not table or tail[:5] != ['AS', 'PERMISSIVE', 'FOR', 'ALL', 'USING']:
+    if not table or not _new_table(table, schema or {}) or tail[:5] != ['AS', 'PERMISSIVE', 'FOR', 'ALL', 'USING']:
         return False
     using, tail = _clause(tail[5:])
     check, tail = _clause(tail[2:]) if tail[:2] == ['WITH', 'CHECK'] else (using, tail)
     return using is not None and check is not None and not tail and _policy_expression(using) and _policy_expression(check)
 
 
-def permissive_policies(sql):
+def permissive_policies(sql, schema=None):
     """Whether sql is only permissive row policies (PostgreSQL syntax that leaves every table and column as it was)."""
     try:
         statements = _statements(_tokens(sql))
-        return bool(statements) and all(_parts(tokens, ',') and _permissive_policy(tokens) for tokens in statements)
+        return bool(statements) and all(_parts(tokens, ',') and _permissive_policy(tokens, schema) for tokens in statements)
     except (ValueError, IndexError, RecursionError):
         return False
 
@@ -988,6 +1008,17 @@ def _drop_routine(tokens):
         if not table:
             return False
     return tail in ([], ['RESTRICT'])
+
+
+def _row_security(tokens, schema):
+    """Prove RLS is enabled only on a table created in this upgrade branch."""
+    if tokens[:2] != ['ALTER', 'TABLE']:
+        return False
+    table, tail = _name(tokens[2:])
+    return bool(table and _new_table(table, schema) and tail in (
+        ['ENABLE', 'ROW', 'LEVEL', 'SECURITY'],
+        ['FORCE', 'ROW', 'LEVEL', 'SECURITY'],
+    ))
 
 
 def _pragma(tokens):
@@ -1072,7 +1103,8 @@ def analyze_sql(sql, *, schema=None, replace_checks=True):
                 relation = tokens[5:] if tokens[2:5] == ['IF', 'NOT', 'EXISTS'] else tokens[2:]
                 table, _ = _name(relation)
                 _forget_publication_guard(proof, table)
-            if (_additive_routine(tokens) or _grant(tokens) or _schema_statement(tokens, proof) or _permissive_policy(tokens)
+            if (_additive_routine(tokens) or _grant(tokens) or _schema_statement(tokens, proof)
+                    or _row_security(tokens, proof) or _permissive_policy(tokens, proof)
                     or (tokens[:1] == ['SELECT'] and _read_expression(tokens))):
                 continue
             if replace_checks and _replace_check(proof, tokens):
@@ -1081,7 +1113,7 @@ def analyze_sql(sql, *, schema=None, replace_checks=True):
                 consumed = True
                 continue
             if (_guard_routine(tokens, proof) or _new_table_guard(tokens, proof)
-                    or _append_routine(tokens, proof) or _additive_trigger(tokens, schema)):
+                    or _append_routine(tokens, proof) or _additive_trigger(tokens, proof)):
                 continue
             if tokens[:1] == ['UPDATE'] and (fill := _fill_update(tokens, proof)):
                 if record_fill := proof.get('record_fill'):

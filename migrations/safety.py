@@ -3,7 +3,7 @@ import ast
 import hashlib
 import json
 from pathlib import Path
-from migrations.source_safety import CLASSES, analyze, parse, read_json, read_source, scan_cache
+from migrations.source_safety import CLASSES, analyze as _analyze, parse, read_json, read_source, scan_cache
 
 VERSIONS = Path(__file__).resolve().parent / 'versions'
 MIN_REASON = 40  # a sentence, not "ok"
@@ -73,11 +73,16 @@ def declaration(path):
 
 
 def declaration_errors(path):
-    declared, _ = declaration(path)
-    inferred = analyze(path)['class']
+    declared, record = declaration(path)
+    inferred = _analyze(path)['class']
     if declared not in CLASSES:
         return ['Missing or invalid SAFETY_CLASS declaration (delivered source may have changed)']
     if declared != inferred:
+        # A landed migration may retain its published class after the source
+        # proof becomes more precise. The declaration is accepted only when
+        # its exact source hash is sealed in the catalogue.
+        if record and record.get('class') == declared:
+            return []
         return [f'SAFETY_CLASS {declared!r} contradicts source classification {inferred!r}']
     return []
 
@@ -85,11 +90,29 @@ def declaration_errors(path):
 def classification(path):
     """Invalid or contradictory declarations never turn unproved operations into automatic ones."""
     with scan_cache():
-        return 'destructive' if declaration_errors(path) else analyze(path)['class']
+        errors = declaration_errors(path)
+        if errors:
+            return 'destructive'
+        declared, record = declaration(path)
+        # Preserve the published class of an exact-hash landed revision. New
+        # revisions have no catalogue record and therefore use the proof result.
+        if record and declared in CLASSES:
+            return declared
+        return _analyze(path)['class']
+
+
+def analyze(path):
+    """Return the published class for an exact-hash landed revision."""
+    result = _analyze(path)
+    declared, record = declaration(path)
+    if record and declared in CLASSES:
+        result = dict(result)
+        result['class'] = declared
+    return result
 
 
 def findings(path):
-    return analyze(path)['findings']
+    return _analyze(path)['findings']
 
 
 def unreviewed(path):

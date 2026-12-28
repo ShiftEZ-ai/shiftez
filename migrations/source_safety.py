@@ -140,6 +140,7 @@ def assigned(tree, name, *, default=None):
 class Analyzer(ast.NodeVisitor):
     def __init__(self, source, schema):
         self.tree, self.schema = parse(source), schema
+        self.schema['strict_new_table_operations'] = True
         self.parents = _ast_parents(self.tree)
         self.env, self.aliases = {}, {}
         self.function = None
@@ -530,7 +531,7 @@ class Analyzer(ast.NodeVisitor):
 
     def permissive_policy(self, statement):
         sql = self.check_sql(statement)
-        return isinstance(sql, str) and permissive_policies(sql)
+        return isinstance(sql, str) and permissive_policies(sql, self.schema)
 
     def refusal(self, node):
         return isinstance(node.exc, ast.Call) and isinstance(node.exc.func, ast.Name) \

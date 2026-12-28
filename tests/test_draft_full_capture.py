@@ -503,7 +503,8 @@ APPROVED_SIDE_EFFECTS = {
     "date_sets": {"_current_safety_scope_inputs"},
     "tags": {"_current_safety_scope_inputs", "_safety_person_tags"},
     # Current mandatory and safety rules join the draft's captured rules; exceptions to other rules are live.
-    "policies": {"policies", *_STALENESS},
+    # The draft names the captured rules that were replaced since, as Submit no longer reads their ordinary limits.
+    "policies": {"policies", "_older_rules", *_STALENESS},
     "exceptions": {"exceptions", *_STALENESS},
     "source_bindings": _STALENESS,
     "policy_seed_lines": _STALENESS,

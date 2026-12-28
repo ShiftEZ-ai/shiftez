@@ -1,6 +1,5 @@
 """An open draft after a rule was changed: its Fix list says "must fix" only for what stops Submit."""
 from functools import partial
-import json
 
 import pytest
 
@@ -73,7 +72,7 @@ def both_answers(h, rota):
 
 def two_people(h, first, second, before=None):
     """One rule with a number of duties a week for each of two people; None leaves a person out."""
-    kept = {row['conditions']['conditions'][0]['values'][0]: row['id'] for row in before['definition']['rule']['lines']} if before else {}
+    kept = {row['who']['conditions'][0]['values'][0]: row['id'] for row in before['definition']['rule']['lines']} if before else {}
     lines = []
     for ident, number in zip(h.seed['people'], (first, second)):
         if number is not None:
@@ -148,33 +147,42 @@ def test_auto_schedule_keeps_the_older_limit_until_the_draft_is_refreshed(h):
 
 
 def safety_rules(h):
-    """One rule of every safety kind that the two duties on following days break: one person, supervising the other."""
+    """A rule of every safety kind that the two duties on following days break: one person, supervising the other. Each has
+    the number the draft was made with and the more generous one of later; without a number the rule is withdrawn."""
     typ, clinic = h.seed['type'], h.seed['services'][0]
-    return {'restriction': {'weekdays': [4]}, 'min_rest': {'hours': 30},
-            'forbidden_transition': {'from_type_ids': [typ], 'to_type_ids': [typ]},
-            'max_consecutive_duty_days': {'assignment_type_ids': [typ], 'maximum': 1},
-            'rest_after_duty_run': {'assignment_type_ids': [typ], 'run_days': 1, 'hours': 48},
-            'minimum_cover': {'minimum': 3}, 'maximum_participants': {'maximum': 1}, 'team_lead_requirement': {'minimum': 1},
-            'supervision_limit': {'mode': 'capacity', 'trainee_category_ids': [], 'maximum': 0},
-            'handover_overlap': {'service_id': clinic, 'from_type_id': typ, 'from_start': '08:00', 'from_days_before': 1,
-                                 'to_type_id': typ, 'to_start': '08:00', 'minutes': 60}}
+    slots = {'service_id': clinic, 'from_type_id': typ, 'from_start': '08:00', 'from_days_before': 1, 'to_type_id': typ, 'to_start': '08:00'}
+    return {'restriction': {'weekdays': [4]}, 'forbidden_transition': {'from_type_ids': [typ], 'to_type_ids': [typ]},
+            'min_rest': ('duty_spacing', 'min', 30, 8, {}),
+            'max_consecutive_duty_days': ('consecutive_duty_days', 'max', 1, 3, {'assignment_type_ids': [typ]}),
+            'rest_after_duty_run': ('rest_after_duty_run', 'min', 48, 8, {'assignment_type_ids': [typ], 'run_days': 1}),
+            'minimum_cover': ('people_per_session', 'min', 3, 1, {}), 'maximum_participants': ('people_per_session', 'max', 1, 3, {}),
+            'team_lead_requirement': ('team_leads', 'min', 2, 1, {}), 'supervision_limit': ('supervision', 'max', 0, 2, {'mode': 'capacity'}),
+            'handover_overlap': ('handover_overlap', 'min', 60, 30, slots)}
 
 
-def test_a_safety_rule_of_the_draft_still_binds_after_the_department_withdrew_it(h):
-    """A row for every kind that is always mandatory: the draft and Submit both keep the version the draft was made with."""
-    rules, answers = safety_rules(h), {}
-    assert set(rules) == ALWAYS_MANDATORY_KINDS
+@pytest.mark.parametrize('kind', sorted(ALWAYS_MANDATORY_KINDS))
+def test_a_safety_rule_of_the_draft_binds_on_after_the_department_relaxed_it(h, kind):
+    """The draft and Submit both keep the stricter version, which the draft was made with, as a must."""
     supervisor, trainee = h.seed['people'][:2]
     rota = h.workspace()
     for start, end in (FRIDAY, SATURDAY):
         hours = {'start': start, 'end': end}
         rota = h.shift(rota, start, end, people=[{'person_id': supervisor, **hours},
                                                  {'person_id': trainee, 'supervisor_person_id': supervisor, **hours}])['workspace']
-    for kind, fields in rules.items():
-        rule = h.policy({'kind': kind, **fields})
-        rota = h.refresh_draft_baseline(h.detail(rota)['workspace'])
+    wanted = safety_rules(h)[kind]
+    if isinstance(wanted, dict):
+        rule = h.policy({'kind': kind, **wanted})
+    else:
+        entry, side, strict, generous, settings = wanted
+        row = line(numbers={side: {'value': strict, 'level': MUST}}, **({'settings': {kind: settings}} if settings else {}))
+        rule = approve(h, propose(h, entry, [row], catalogue_version=2)['record'])
+    rota = h.refresh_draft_baseline(h.detail(rota)['workspace'])
+    before, submit = both_answers(h, rota)
+    assert before and before == submit, (before, submit)
+    if isinstance(wanted, dict):
         h.command('approver', 'policy.retire', {'reason': 'Synthetic withdrawal'}, rule['id'], rule['revision'])
-        draft, submit = both_answers(h, rota)
-        answers[kind] = {'draft': sorted({row[0] for row in draft}), 'submit': sorted({row[0] for row in submit}), 'same': draft == submit}
-        rota = h.refresh_draft_baseline(h.detail(rota)['workspace'])
-    assert all(row['draft'] and row['same'] for row in answers.values()), json.dumps(answers, indent=1)
+    else:
+        row = {**rule['definition']['rule']['lines'][0], 'numbers': {side: {'value': generous, 'level': MUST}}}
+        approve(h, propose(h, entry, [row], catalogue_version=2, policy_id=rule['id'], revision=rule['revision'])['record'])
+    draft, submit = both_answers(h, rota)
+    assert draft == submit and before <= draft, (before, draft, submit)

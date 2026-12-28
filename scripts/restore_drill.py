@@ -39,7 +39,10 @@ def inspect(url):
         with engine.connect() as db:
             heads=list(db.scalars(text('SELECT version_num FROM alembic_version')))
             tables=set(inspect_schema(db).get_table_names())
-            counts={t:db.scalar(text('SELECT count(*) FROM '+t)) for t in COUNTED if t in tables}
+            # Row security shortens a count without an error: such a table has no count (null), never a wrong one.
+            hidden={t for t in COUNTED if t in tables and db.dialect.name=='postgresql'
+                    and db.scalar(text('SELECT row_security_active(:t)'),{'t':t})}
+            counts={t:None if t in hidden else db.scalar(text('SELECT count(*) FROM '+t)) for t in COUNTED if t in tables}
     finally:engine.dispose()
     expected=supported_revision()
     missing=sorted(required-tables)

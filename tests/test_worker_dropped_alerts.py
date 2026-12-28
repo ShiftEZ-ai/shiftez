@@ -17,7 +17,7 @@ from apps.api.services import pwa_transport
 from apps.worker import cover_alerts, email_delivery, main as worker, push_delivery, unsent
 from packages.contracts import schemas as s
 from packages.domain.time import aware
-from .background_readers import guard_published_rotas, watched
+from .background_readers import watched
 from .test_cover_lead_alerts import enable_channels, record_absence, reopen
 from .test_postgres_roles import runtime  # noqa: F401 (the worker's own connection)
 from .test_published_operational import update_duty
@@ -378,10 +378,9 @@ def test_two_workers_at_once_send_one_notice(pg, runtime, clock, monkeypatch):  
 
 @pytest.mark.postgres
 def test_each_organisations_dropped_alerts_are_looked_up_in_its_own_name(pg, runtime, clock, monkeypatch):  # noqa: F811
-    """With row security on for published rotas too, a look without the name would find no duty and mark every check."""
+    """Row security guards published rotas too: a look without the name would find no duty and mark every check."""
     dropped(pg, clock, monkeypatch, duties=DUTIES, places=[home(pg), neighbour(pg)])
     clock.now = before(DUTIES[0], hours=10)
-    guard_published_rotas(pg.app.state.engine)
     with watched(runtime.worker_engine) as seen:
         worker.dispatch_pending(runtime.worker_engine)
     seen.check('dropped alerts')

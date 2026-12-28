@@ -843,5 +843,10 @@
     "class": "destructive",
     "sha256": "2d29e673f3e83d0466dc98351db7a29bb636d238ebac107da8c363b5278a3f4f",
     "review": "Creates the empty department-owned support_grants relation, forces row-level security on that new table only, and adds one nullable column to sessions. No existing column or row changes; the class reflects the row-security statements, which the source classifier does not prove additive."
+  },
+  "0186_published_rota_row_security": {
+    "class": "destructive",
+    "sha256": "db38e0f0d1250ded20987b7bc701f1c8157c03fc35092c99510637d7cc7957b3",
+    "review": "Enables and forces row-level security on workspaces, publications, shifts, assignments and publication_people, whose organisation_owner policies exist since 0170. No row, column or constraint changes. An application older than v0.1.6 names no organisation in its background work and would silently see no rota, so confirm that v0.1.6 or later is installed first, and roll forward if this revision fails. The class reflects the row-security statements on existing tables."
   }
 }

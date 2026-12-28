@@ -47,7 +47,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from sqlalchemy import func, or_, select  # noqa: E402
 from apps.api import live, models as m  # noqa: E402
 from apps.api.auth import Actor, current_roles  # noqa: E402
-from apps.api.db import allow_long_idle, make_engine, transaction  # noqa: E402
+from apps.api.db import allow_long_idle, bind_organisation, make_engine, transaction  # noqa: E402
 from apps.api.serialization import record  # noqa: E402
 from apps.api.settings import secret_from_env  # noqa: E402
 
@@ -72,6 +72,7 @@ def actor_for(db, who, department=None):
     if len(bindings) != 1:
         raise SystemExit("The identity works in several departments (or none): pass --department")
     dept = db.get(m.Department, bindings.pop())
+    bind_organisation(db, dept.organisation_id)  # without it the database shows no rota
     roles = current_roles(db, identity.id, dept.id)
     return Actor(identity.id, dept.id, dept.organisation_id, identity.display_name, roles, identity.person_id, "operator-cli")
 
@@ -372,6 +373,9 @@ def activate(engine, args, create_job, activate_policies, policy_transition, Set
 def baseline_refusals(db):
     """Why the baseline mode may not run here (empty: it may)."""
     count = lambda q: db.scalar(select(func.count()).select_from(q.subquery()))  # noqa: E731
+    organisations = db.scalars(select(m.Department.organisation_id).distinct()).all()
+    if len(organisations) == 1:  # with several this mode stops further on
+        bind_organisation(db, organisations[0])  # without it the database shows no rota
     found = {
         "rotas": count(select(m.Workspace.id)),
         "enabled sign-ins": count(select(m.Identity.id).where(m.Identity.disabled.is_(False))),

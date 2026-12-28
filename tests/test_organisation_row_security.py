@@ -1,7 +1,6 @@
 """Database ownership of published rotas: organisation context and row policies.
 
-The PostgreSQL checks run under the production-shaped application and worker roles of a disposable database. They
-enable and force row security on the slice themselves, as the later activation migration will.
+The PostgreSQL checks run under the production-shaped application and worker roles of a disposable database.
 """
 from contextlib import closing, contextmanager
 import json
@@ -19,6 +18,7 @@ from apps.api import models as m
 from apps.api.auth import PASSWORDS
 from apps.api.db import OrganisationContextError, bind_organisation, make_engine, retry_write, transaction
 from apps.api.settings import Settings
+from scripts.group_rules import actor_for, baseline_refusals
 from . import once_a_minute
 from .conftest import TEST_PASSWORD
 from .test_agent_transport import call, install_grant
@@ -105,9 +105,6 @@ def owned(pg, runtime):  # noqa: F811
     with owner.begin() as db:
         first.update(_rows(db, first))
         second.update(_rows(db, second))
-        for table in SLICE.TABLES:
-            db.exec_driver_sql(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
-            db.exec_driver_sql(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY")
     assert all(first[table] and second[table] for table in KEYS)
     return runtime, first, second
 
@@ -371,6 +368,25 @@ def worker_serves_each_organisation(h, first, second):
 
 
 @pytest.mark.postgres
+def test_every_table_of_a_published_rota_is_guarded_even_from_its_owner(pg):
+    with transaction(pg.app.state.engine) as db:
+        assert dict(db.execute(text("SELECT relname, relrowsecurity AND relforcerowsecurity FROM pg_class "
+                                    "WHERE relnamespace = current_schema()::regnamespace AND relname = ANY(:tables)"),
+                               {"tables": list(SLICE.TABLES)}).all()) == dict.fromkeys(SLICE.TABLES, True)
+
+
+def test_host_commands_name_the_organisation_before_they_look_for_rotas(runtime):  # noqa: F811
+    """Without the name they would find none, and the baseline mode would take a department in use for an empty one."""
+    h = runtime
+    draft = h.workspace()["id"]
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Workspace, draft) is None
+        actor_for(db, h.seed["identities"]["coordinator"], h.seed["department_id"])
+        assert db.get(m.Workspace, draft).id == draft
+    with transaction(h.app.state.engine) as db:
+        assert baseline_refusals(db)["rotas"] == 1
+
+
 def test_published_rotas_under_row_security_with_production_shaped_roles(owned):
     # One two-organisation setup serves every check; each check names what it proves.
     h, first, second = owned

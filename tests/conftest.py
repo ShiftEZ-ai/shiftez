@@ -372,8 +372,9 @@ class Harness:
                             proposal['id'], proposal['revision'])['record']
 
     def snapshot(self,w):
+        from apps.api.db import organisation_engine
         from apps.api.snapshots import domain_snapshot
-        with transaction(self.app.state.engine) as db:
+        with transaction(organisation_engine(self.app.state.engine, self.seed['organisation_id'])) as db:
             return domain_snapshot(db, db.get(m.Workspace,w["id"]))
 
 def sqlite_harness(tmp_path, database_template):

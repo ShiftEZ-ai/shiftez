@@ -388,25 +388,28 @@ def _project_check(check, specs, *, shift_ids=None, person_ids=None):
     return result
 
 
-def _read_narrow_checks(db, ids, specs, *, department_id=None):
-    """Read only requested top-level fields from Publication.validation without loading the full JSON column."""
-    P = m.Publication
+def _read_narrow_columns(db, model, column, ids, specs, *, department_id=None):
+    """Read only requested top-level fields from a JSON column without loading the full blob."""
+    ids = sorted(set(ids))
+    if not ids:
+        return {}, []
     pg = db.get_bind().dialect.name == 'postgresql'
-    escaped = holds_escaped_nul(db, P.validation)
-    columns = [P.id, escaped, P.validation.is_(None)]
+    escaped = holds_escaped_nul(db, column)
+    scope = (model.id.in_(ids), *((model.department_id == department_id,) if department_id is not None else ()))
+    columns = [model.id, escaped, column.is_(None)]
     for keys in specs:
-        presence = [(_json_has_key(pg, P.validation, key, escaped), key) for key in keys]
+        presence = [(_json_has_key(pg, column, key, escaped), key) for key in keys]
         for has_key, _ in presence:
             columns.append(has_key)
         if len(keys) == 1:
-            value = case((~escaped, P.validation[keys[0]]), else_=cast(null(), JSON)) if pg else P.validation[keys[0]]
+            value = case((~escaped, column[keys[0]]), else_=cast(null(), JSON)) if pg else column[keys[0]]
         else:
             whens = ((escaped, cast(null(), JSON)),) if pg else ()
-            value = case(*whens, *((has_key, P.validation[key]) for has_key, key in presence[:-1]),
-                         else_=P.validation[keys[-1]])
+            value = case(*whens, *((has_key, column[key]) for has_key, key in presence[:-1]),
+                         else_=column[keys[-1]])
         columns.append(value)
     found, fallback = {}, []
-    for row in db.execute(select(*columns).where(*_publication_scope(ids, department_id)).order_by(P.id)):
+    for row in db.execute(select(*columns).where(*scope).order_by(model.id)):
         ident, has_nul, is_null = row[0], row[1], row[2]
         if has_nul:
             fallback.append(ident)
@@ -425,6 +428,11 @@ def _read_narrow_checks(db, ids, specs, *, department_id=None):
                     break
         found[ident] = check
     return found, fallback
+
+
+def _read_narrow_checks(db, ids, specs, *, department_id=None):
+    """Read only requested top-level fields from Publication.validation without loading the full JSON column."""
+    return _read_narrow_columns(db, m.Publication, m.Publication.validation, ids, specs, department_id=department_id)
 
 
 def _read_filtered_checks(db, ids, specs, *, shift_ids=None, person_ids=None, department_id=None):

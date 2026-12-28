@@ -9,8 +9,9 @@ import logging
 import os
 import re
 import sys
+from traceback import format_tb
 
-_RESERVED = set(vars(logging.makeLogRecord({}))) | {"message", "asctime", "taskName"}
+_RESERVED = set(vars(logging.makeLogRecord({}))) | {"message", "asctime", "taskName", "color_message"}
 _CALLBACK_QUERY = re.compile(r'(/(?:auth|api/email/microsoft)/callback)\?[^\s"\']*')
 
 
@@ -29,7 +30,25 @@ class CallbackSecretsFilter(logging.Filter):
         return True
 
 
+def exception_stack(error, seen=None):
+    """Class names and frames of an exception, its causes first, and of a group's members. A stack holds no message
+    text; a code worth logging goes in ``extra``."""
+    parts, seen = [], set() if seen is None else seen
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        kind = type(error)
+        name = kind.__qualname__ if kind.__module__ == "builtins" else f"{kind.__module__}.{kind.__qualname__}"
+        # `seen` is shared: a member raised again on its own can name its group as its context.
+        members = [exception_stack(member, seen) for member in error.exceptions] if isinstance(error, BaseExceptionGroup) else []
+        parts.append("\n".join(["".join(format_tb(error.__traceback__)) + name, *members]))
+        error = error.__cause__ if error.__cause__ is not None or error.__suppress_context__ else error.__context__
+    return "\n\n".join(reversed(parts))
+
+
 class JsonFormatter(logging.Formatter):
+    def formatException(self, exc_info):
+        return exception_stack(exc_info[1])
+
     def format(self, record):
         entry = {"ts": datetime.fromtimestamp(record.created, timezone.utc).isoformat(timespec="milliseconds"),
                  "level": record.levelname, "logger": record.name, "message": _redact_callback(record.getMessage())}
@@ -47,6 +66,9 @@ def configure_logging():
         handler = logging.StreamHandler(sys.stdout)
         handler.setFormatter(JsonFormatter())
         root.addHandler(handler)
+    # Uvicorn reports what fails after a response has started; its lines keep their stream and get the same format.
+    for handler in logging.getLogger("uvicorn").handlers:
+        handler.setFormatter(JsonFormatter())
     # httpx and httpx2 log full URLs at INFO (OIDC and client calls); keep only their warnings.
     for name in ("httpx", "httpx2"):
         logging.getLogger(name).setLevel(logging.WARNING)

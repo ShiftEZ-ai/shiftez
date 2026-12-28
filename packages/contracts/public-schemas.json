@@ -10366,7 +10366,8 @@
               "open_eligibility",
               "open_leave",
               "open_rotation",
-              "refresh_sessions"
+              "refresh_sessions",
+              "review_changes"
             ],
             "title": "Kind",
             "type": "string"
@@ -31240,7 +31241,8 @@
               "open_eligibility",
               "open_leave",
               "open_rotation",
-              "refresh_sessions"
+              "refresh_sessions",
+              "review_changes"
             ],
             "title": "Kind",
             "type": "string"
@@ -83373,7 +83375,8 @@
               "open_eligibility",
               "open_leave",
               "open_rotation",
-              "refresh_sessions"
+              "refresh_sessions",
+              "review_changes"
             ],
             "title": "Kind",
             "type": "string"
@@ -97992,7 +97995,8 @@
               "open_eligibility",
               "open_leave",
               "open_rotation",
-              "refresh_sessions"
+              "refresh_sessions",
+              "review_changes"
             ],
             "title": "Kind",
             "type": "string"
@@ -99087,7 +99091,8 @@
               "open_eligibility",
               "open_leave",
               "open_rotation",
-              "refresh_sessions"
+              "refresh_sessions",
+              "review_changes"
             ],
             "title": "Kind",
             "type": "string"
@@ -100094,7 +100099,8 @@
               "open_eligibility",
               "open_leave",
               "open_rotation",
-              "refresh_sessions"
+              "refresh_sessions",
+              "review_changes"
             ],
             "title": "Kind",
             "type": "string"

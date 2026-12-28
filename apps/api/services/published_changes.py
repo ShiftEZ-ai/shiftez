@@ -194,7 +194,9 @@ def exchange_may_pass(workspace, findings):
     """Whether two duties exchanged in one step can pass where this edit is refused: an edit is compared with the draft
     just before it, so the second half of an exchange looks like one duty more."""
     from packages.domain.published_problems import WINDOWS
-    return bool(workspace.base_publication_id and all(f.get('code') in WINDOWS for f in findings) and not older_problems_stop(workspace))
+    if workspace is None or not workspace.base_publication_id:  # no rota at hand, or none that changes a published one
+        return False
+    return all(f.get('code') in WINDOWS for f in findings) and not older_problems_stop(workspace)
 
 
 def owns_publication_changes(db, workspace, publication):

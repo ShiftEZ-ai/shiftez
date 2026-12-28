@@ -742,6 +742,15 @@ class Eligibility:
             self.near[span] = {sid for other, keys in self.by_span.items() if overlaps(*span, *other) for sid in keys}
         return set().union(*(self.near[span] for span in spans))
 
+    def has_already(self, shift, person_id):
+        return any(p["person_id"] == person_id for p in shift["participants"])
+
+    def refused_as_there(self):
+        """Somebody who has the session already is refused for that reason alone: nothing else about it is checked."""
+        finding = {"code": "DUPLICATE_PARTICIPATION", "message": self.explain({"code": "DUPLICATE_PARTICIPATION"}, ())}
+        self.concerned = [(finding, None)]
+        return s.SwapEligibility(eligible=False, message=finding["message"], findings=[finding]).model_dump()
+
     def pair(self, first_id, second_id, expires_at=None, recipient_id=None, *, public_only=False):
         self.offered_blocked = False  # early refusals (e.g. expiry) never evaluate the offered duty
         one, first = self.assignments[first_id]
@@ -751,6 +760,8 @@ class Eligibility:
             return s.SwapEligibility(eligible=False, message=message,
                 findings=[{"code": "SWAP_EXPIRY", "message": message}]).model_dump()
         recipient_id = second["person_id"] if second is not None else recipient_id
+        if self.has_already(one, recipient_id):
+            return self.refused_as_there()
         people = {first["person_id"], recipient_id}
         replacements = {first_id: recipient_id}
         changed = {one["id"]}
@@ -796,6 +807,10 @@ class Eligibility:
         # The recipient cannot take the offered duty whatever they give back (see `recipient`).
         self.offered_blocked = any(f["code"] in RECIPIENT_DUTY_CODES and f.get("shift_id") == one["id"]
                                    and f.get("person_id") == recipient_id for f in errors)
+        # Whoever may not have the duty is refused for that, with what else is about the two. They never count as cover there,
+        # so what the session would lack says something about the others on it.
+        if any(f["code"] in RECIPIENT_DUTY_CODES and f.get("shift_id") in changed and f.get("person_id") in people for f in errors):
+            errors, waits = [f for f in errors if f.get("person_id") in people], []
         waits = [f for f in errors if self.of_the_rota(f, people)] + waits
         findings = [({"code": f["code"], "message": self.explain(f, {one["id"]} if public_only else changed)}, f.get("person_id"))
                     for f in staff_overlap_labels([f for f in errors if not self.of_the_rota(f, people)])]
@@ -910,6 +925,8 @@ class Eligibility:
         if kind == "give":
             return self.pair(first_id, None, expires_at, recipient_id=person_id, public_only=True)
         one, _ = self.assignments[first_id]
+        if self.has_already(one, person_id):
+            return self.refused_as_there()
         failures = []
         for shift_id in sorted(self.by_person.get(person_id, set()) & self.focus):
             shift = self.shifts[shift_id]

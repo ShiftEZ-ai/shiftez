@@ -234,3 +234,10 @@ def test_person_tag_matching_dated_restriction_adds_unchanged_duty_to_scope(issu
     assert changes.validation_scope(db, workspace, data)
     assert data['_published_session_checks'] == {'copy'}
     assert data['person_rule_subjects'] == {'first'}
+
+
+@pytest.mark.parametrize('rota', [None, SimpleNamespace(base_publication_id=None)], ids=['no rota at hand', 'a rota that changes no published one'])
+def test_without_a_published_rota_beneath_nothing_is_older_and_no_edit_is_excused(rota):
+    """An exchange in one step is offered only for a change to a published rota; everywhere else the finding counts as before."""
+    from apps.api.services.published_changes import exchange_may_pass
+    assert exchange_may_pass(rota, [{'code': 'MAX_HOURS', 'severity': 'error'}]) is False

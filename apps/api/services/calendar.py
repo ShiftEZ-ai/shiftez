@@ -96,6 +96,7 @@ def calendar(db, actor, start, end, workspace_id=None, programme_id=None, catego
     from .people import duty_ranks
     from packages.domain.supervision_teams import session_supervision_summary, team_facts
     ranked = duty_ranks(db, actor.department_id, [s for shifts, *_ in sources for s in shifts], org.timezone,
+                        issued=draft is not None and draft.status in ('published', 'superseded'),
                         roles=actor.permits(*PERMISSIONS['schedule.read_team']))
     ranked_by_id = {s['id']: s for s in ranked}
     for shifts, state, source, services, locations in sources:

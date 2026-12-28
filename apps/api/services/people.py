@@ -272,7 +272,7 @@ def issued_roles(db, publication_ids):
     found = {ident: roles for ident in publication_ids if (roles := _issued_roles_cache.get(ident)) is not None}
     if missing := set(publication_ids) - found.keys():
         for ident, shifts in db.execute(select(P.id, P.snapshot['shifts']).where(P.id.in_(missing))):
-            found[ident] = {p['id']: p['role_on_duty'] for shift in shifts or () for p in shift['participants']
+            found[ident] = {p['id']: p['role_on_duty'] for shift in shifts or () for p in shift.get('participants') or ()
                             if p.get('id') and p.get('role_on_duty') in ROLES}
         with _ISSUED_ROLES_LOCK:
             _issued_roles_cache.update(found)

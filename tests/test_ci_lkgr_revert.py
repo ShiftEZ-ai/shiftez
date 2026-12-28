@@ -1667,7 +1667,8 @@ def test_green_full_suite_closes_named_rollforward_alert_but_keeps_migration_ale
     older = _git(guard.repo, "rev-parse", "HEAD~1")
     named = _alert(11, older, "tests/test_a.py::test_x", "tests/test_b.py::test_y")
     migration = _alert(12, older, body="<!-- shiftez-rollforward:%s -->\n### Protected migration files touched\n- `migrations/versions/0001.py`\n\n### Confirmed failed tests\n- _(no individual test names were recorded)_" % older)
-    result = _clean_up(guard, [named, migration])
+    blocked = _alert(13, older, "tests/test_a.py::test_x", body="<!-- shiftez-rollforward:%s -->\n### Why automated revert is blocked\n- Failing closed under Hard Product Invariant #3.\n\n### Confirmed failed tests\n- `tests/test_a.py::test_x`" % older)
+    result = _clean_up(guard, [named, migration, blocked])
     assert result.returncode == 0
     assert _closed(guard) == ["11"]
 
@@ -1714,7 +1715,8 @@ def test_ci_releases_after_the_ci_lock_is_released():
     job = trigger["jobs"]["release"]
     assert job["uses"] == "./.github/workflows/release.yml"
     assert job["with"] == {"ci_run_id": "${{ github.event.workflow_run.id }}",
-                            "ci_head_sha": "${{ github.event.workflow_run.head_sha }}"}
+                            "ci_head_sha": "${{ github.event.workflow_run.head_sha }}",
+                            "ci_branch": "${{ github.event.workflow_run.head_branch }}"}
     assert job["secrets"] == "inherit"
     assert "workflow_run.conclusion == 'success'" in job["if"]
     assert ci["permissions"] == release["permissions"] == trigger["permissions"] == {"contents": "read"}
@@ -1725,10 +1727,10 @@ def test_ci_releases_after_the_ci_lock_is_released():
 
 def test_a_hotfix_push_is_built_and_attested_but_only_main_moves_the_lkgr():
     jobs = _workflow("release.yml")["jobs"]
-    either = "(github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))"
+    either = "(inputs.ci_branch == 'main' || startsWith(inputs.ci_branch, 'release/'))"
     for name in ("plan-release", "build-and-publish"):
         assert either in jobs[name]["if"] and "inputs.ci_head_sha" in jobs[name]["if"], name
-    assert "github.ref == 'refs/heads/main' &&" in jobs["record-lkgr"]["if"]
+    assert "inputs.ci_branch == 'main' &&" in jobs["record-lkgr"]["if"]
     assert "release/" not in jobs["record-lkgr"]["if"]
     # The scan and both attestations run for every build, whatever its branch.
     build = {step.get("name"): step for step in jobs["build-and-publish"]["steps"]}

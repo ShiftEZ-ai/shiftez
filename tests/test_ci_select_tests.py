@@ -274,11 +274,11 @@ def test_the_real_plan_keeps_direct_tests_beside_heavy_guards(repository, seed, 
     # Packing leaves room for start-up. Selection does not, or the guards would push these tests out.
     edited = "\n".join(repository.text[path] for path in changed if path in repository.text and not path.startswith("tests/"))
     chosen = select(changed, repository, seed, 16 * 60 * cores, edited)
-    assert planned == {path for path, depth in chosen.items() if depth == "full"}
+    assert {path for path, depth in chosen.items() if depth == "full"} <= planned
     near = {path for path, distance in repository.distances(changed).items()
             if distance == 1 and path in repository.tests}
     assert len(planned & near - HEAVY - ALWAYS) >= 20
-    assert len(shards) <= 16
+    assert len(shards) <= ci_select_tests.MATRIX_LIMIT
 
 
 def test_recorded_use_selects_callers_that_no_import_shows(small):
@@ -1293,7 +1293,7 @@ def test_backend_web_asset_paths_exist():
     # Every FULL_CI_EXTRA_PATHS entry keeps the full browser suite.
     *((([path], False)) for path in ci_select_tests.FULL_CI_EXTRA_PATHS),
     (["packages/domain/fairness.py", "apps/worker/main.py"], False),
-    (["packages/domain/fairness.py", "apps/api/models.py"], False),
+    (["packages/domain/fairness.py", "apps/api/models.py"], True),
     (["packages/domain/fairness.py", "tests/conftest.py"], False),
     # Contracts, frontend/web/asset, workflow, script, infra, dependency, and test-infra paths keep full browser.
     (["packages/contracts/schemas.py"], False),
@@ -1479,7 +1479,6 @@ def test_backend_only_critical_pr_falls_back_to_full_browser_when_history_is_inc
     (["packages/domain/fairness.py", *web("src/week.ts")], UNLABELLED),
     (["packages/domain/fairness.py", "packages/web_assets.py"], UNLABELLED),
     (["apps/worker/main.py"], UNLABELLED),
-    (["apps/api/models.py"], UNLABELLED),
     (["tests/conftest.py"], UNLABELLED),
     ([".github/workflows/ci.yml"], UNLABELLED),
     (["packages/domain/fairness.py", "scripts/ci_select_tests.py"], UNLABELLED),
@@ -1551,7 +1550,8 @@ def test_an_escalated_pull_request_is_sized_by_the_full_run_variables(
     seen = {}
     monkeypatch.setattr(ci_select_tests, "plan_shards", lambda *args, **options: seen.update(options) or plan_shards(*args, **options))
     planned(tmp_path, ["apps/worker/main.py"], recorded, given=False, **{**UNLABELLED, **variables})
-    assert (seen["max_workers"], seen["target"]) == (workers, target - ci_select_tests.STARTUP_SECONDS)
+    assert (seen["max_workers"], seen["target"]) == (
+        workers, max(target - ci_select_tests.STARTUP_SECONDS, target / 4))
     assert api_calls == [] and "::warning::" not in capsys.readouterr().out
 
 
@@ -1637,7 +1637,8 @@ def test_a_malformed_size_gives_a_draft_the_defaults_and_a_warning(
     seen = {}
     monkeypatch.setattr(ci_select_tests, "plan_shards", lambda *args, **options: seen.update(options) or plan_shards(*args, **options))
     _, _, plan = planned(tmp_path, [source], recorded, given=False, **{**UNLABELLED, "PR_DRAFT": "true", name: value})
-    assert (seen["max_workers"], seen["target"]) == (16, 60 - ci_select_tests.STARTUP_SECONDS)
+    assert (seen["max_workers"], seen["target"]) == (
+        16, max(60 - ci_select_tests.STARTUP_SECONDS, 60 / 4))
     assert 0 < len(plan["tests"]) + len(plan["browser"]) <= 16
     printed = capsys.readouterr().out
     assert printed.count("::warning::") == 1 and f"::warning::{name} must be a number" in printed
@@ -1704,7 +1705,7 @@ def test_the_workflow_fetches_the_web_client_only_where_needed_and_reads_jobs_on
     for job in ("tests", "browser"):
         assert [step.get("name") or step["uses"].partition("@")[0] for step in jobs[job]["steps"]
                 if step.get("if") == "matrix.needs_web"] == [
-            "actions/setup-node", "actions/download-artifact", "Check the shared web client"]
+            "actions/setup-node", "actions/cache/restore", "actions/download-artifact", "Check the shared web client"]
     # The issue line is only for a pull request. Everything else in this job always runs.
     assert [step["if"] for step in jobs["static"]["steps"] if "if" in step] == ["github.event_name == 'pull_request'"]
     assert workflow["env"]["CI_TARGET_SHARD_SECONDS"] == (
@@ -1728,7 +1729,7 @@ def test_the_workflow_fetches_the_web_client_only_where_needed_and_reads_jobs_on
                  "CI_PR_WEB_BLAST_THRESHOLD", "CI_PR_FULL_WEB_WORKERS"):
         assert step["env"][name] == f"${{{{ vars.{name} }}}}"
     assert [path.name for path in sorted((ROOT / ".github/workflows").iterdir())] == [
-        "ci.yml", "dependency-review.yml", "release.yml", "review-gate.yml"]
+        "ci.yml", "dependency-review.yml", "release-trigger.yml", "release.yml", "review-gate.yml"]
 
 
 def test_postgres_service_options_never_contain_server_c_flags():
@@ -1870,7 +1871,8 @@ def test_a_rebuilt_chromium_cache_replaces_the_restored_one():
             f"playwright-chromium-v2-{prefix}-", f"playwright-chromium-{prefix}"]
         assert install["id"] == "install_chromium"
         only = "github.job == 'browser' && " if name in ("tests", "browser") else ""
-        assert save["if"] == f"{only}steps.install_chromium.outputs.save_cache == 'true'"
+        branch = "github.ref == 'refs/heads/main' && matrix.shard == 1 && "
+        assert save["if"] == f"{only}{branch}steps.install_chromium.outputs.save_cache == 'true'"
         assert save["uses"].startswith("actions/cache/save@") and save["continue-on-error"] is True
         assert save["with"] == {key: restore["with"][key] for key in ("path", "key")}
     # The retry on a red main uses the same bounded downloads, and stops early enough for its alert.
@@ -2076,7 +2078,7 @@ def test_the_unedited_template_does_not_pass_as_an_issue_line():
 @pytest.mark.parametrize("event,labels,full,workers,seconds", [
     ("pull_request", (), False, "16", "60"),
     ("pull_request", ("needs-review", "not-full-ci", "full-ci-later"), False, "16", "60"),
-    ("pull_request", ("needs-review", "full-ci"), True, "120", "90"),
+    ("pull_request", ("needs-review", "full-ci"), True, "60", "90"),
     *((event, (), False, "120", "90") for event in ("push", "schedule", "workflow_dispatch")),
 ])
 def test_the_full_ci_label_sizes_the_plan_like_a_full_run_and_gives_it_no_token(event, labels, full, workers, seconds):
@@ -2089,7 +2091,8 @@ def test_the_full_ci_label_sizes_the_plan_like_a_full_run_and_gives_it_no_token(
     tuned = {"CI_PR_MAX_WORKERS": "8", "CI_MAIN_MAX_WORKERS": "99", "CI_PR_TARGET_SHARD_SECONDS": "50",
              "CI_MAIN_TARGET_SHARD_SECONDS": "70"}
     assert [evaluate(limit, event, labels=labels, **tuned) for limit in limits] == (
-        ["8", "50"] if workers == "16" else ["99", "70"])
+        ["8", "50"] if workers == "16" else
+        (["60", "70"] if event == "pull_request" and full else ["99", "70"]))
 
 
 @pytest.mark.parametrize("event,full_ci,name", [

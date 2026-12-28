@@ -901,8 +901,9 @@ def test_release_workflow_contracts_and_security_hygiene():
     assert {name: (spec["required"], spec["type"]) for name, spec in call_inputs.items()} == {
         "ci_run_id": (True, "string"),
         "ci_head_sha": (True, "string"),
+        "ci_branch": (True, "string"),
     }
-    assert "github.event.workflow_run" not in release_text  # payload is consumed by release-trigger.yml
+    assert "github.event.workflow_run.head_sha" in release_text  # trusted same-repository workflow_run provenance
     assert triggers["push"]["tags"] == ["v*"]
     assert "workflow_dispatch" in triggers
 
@@ -936,7 +937,7 @@ def test_release_workflow_contracts_and_security_hygiene():
 
     # 1. plan-release: red-main fail-closed gate, fetch-depth: 0, rollback provenance verify, run_dev/stg/prod outputs
     plan_job = jobs["plan-release"]
-    assert "github.ref == 'refs/heads/main'" in plan_job["if"]
+    assert "inputs.ci_branch == 'main'" in plan_job["if"]
     assert "github.sha == inputs.ci_head_sha" in plan_job["if"]
     assert plan_job["runs-on"] == "ubuntu-24.04"
     assert plan_job["permissions"] == {"contents": "read", "packages": "read", "attestations": "read"}
@@ -948,7 +949,7 @@ def test_release_workflow_contracts_and_security_hygiene():
     assert "^sha256:[0-9a-f]{64}$" in plan_scripts
     assert "docker buildx imagetools inspect" in plan_scripts
     assert 'gh attestation verify "oci://${IMAGE_NAME}@${ROLLBACK_DIGEST}" --repo "${GITHUB_REPOSITORY}"' in plan_scripts
-    rollback_only = "github.event_name == 'workflow_dispatch' && inputs.rollback_digest != ''"
+    rollback_only = "github.event_name == 'workflow_dispatch' && (inputs.rollback_digest != '' || inputs.attested_digest != '')"
     assert [step["if"] for step in plan_job["steps"] if step.get("uses", "").startswith("docker/")] == [rollback_only] * 2
     assert "2>/dev/null || true" not in plan_scripts, "OCI metadata inspection errors must not be swallowed"
     assert "scripts/ci_change_scope.py" in plan_scripts
@@ -964,11 +965,14 @@ def test_release_workflow_contracts_and_security_hygiene():
     build_job = jobs["build-and-publish"]
     assert build_job["needs"] == ["plan-release"]
     assert "needs.plan-release.outputs.mode == 'build'" in build_job["if"]
-    assert "github.ref == 'refs/heads/main'" in build_job["if"]
-    assert "github.sha == inputs.ci_head_sha" in build_job["if"]
+    assert "inputs.ci_branch == 'main'" in build_job["if"]
+    assert "inputs.ci_head_sha != ''" in build_job["if"]
     assert build_job["runs-on"] == "ubuntu-24.04"
     checkout_step = build_job["steps"][0]
-    assert checkout_step["with"]["ref"] == "${{ github.sha }}"
+    assert "ref" not in checkout_step["with"]
+    verify_checkout = next(step for step in build_job["steps"] if step.get("name") == "Check out the verified CI commit")
+    assert verify_checkout["if"] == "inputs.ci_run_id != ''"
+    assert "git fetch --no-tags origin" in verify_checkout["run"]
     tag_step = next(step for step in build_job["steps"] if step.get("name") == "Verify tag matches app version")
     assert "apps.api.version" in tag_step["run"]
     assert tag_step["if"] == "startsWith(github.ref, 'refs/tags/v')"
@@ -998,8 +1002,8 @@ def test_release_workflow_contracts_and_security_hygiene():
     assert "!cancelled()" in lkgr_job["if"]
     assert "inputs.ci_run_id != ''" in lkgr_job["if"]
     assert "github.event_name == 'push'" in lkgr_job["if"]
-    assert "github.ref == 'refs/heads/main'" in lkgr_job["if"]
-    assert "github.sha == inputs.ci_head_sha" in lkgr_job["if"]
+    assert "inputs.ci_branch == 'main'" in lkgr_job["if"]
+    assert "inputs.ci_head_sha != ''" in lkgr_job["if"]
     assert "needs.plan-release.outputs.mode == 'build'" in lkgr_job["if"]
     assert "needs.dispatch-deploy.result == 'success'" in lkgr_job["if"]
     assert "needs.plan-release.outputs.mode == 'skip_build'" in lkgr_job["if"]
@@ -1160,11 +1164,12 @@ def test_release_workflow_job_graph_conditions_dispatch_only_verified_images():
         cancelled: bool = False,
         ci_run_id: str = "",
         ci_head_sha: str = "",
+        ci_branch: str = "main",
     ) -> list[str]:
         ctx: dict[str, object] = {
             "_cancelled": cancelled,
             "github": {"event_name": event_name, "ref": ref, "ref_name": ref.split("/", 2)[2], "sha": COMMIT_SHA},
-            "inputs": {"ci_run_id": ci_run_id, "ci_head_sha": ci_head_sha, "skip_deploy": skip_deploy,
+            "inputs": {"ci_run_id": ci_run_id, "ci_head_sha": ci_head_sha, "ci_branch": ci_branch, "skip_deploy": skip_deploy,
                        "rollback_digest": rollback_digest},
             "needs": {
                 "plan-release": {"result": plan_res, "outputs": {
@@ -1173,22 +1178,22 @@ def test_release_workflow_job_graph_conditions_dispatch_only_verified_images():
                 "dispatch-deploy": {"result": dispatch_res},
             },
         }
-        return [jobs[name] for name in jobs if _eval_gha_expr(jobs[name]["if"], ctx)]
+        return [name for name in jobs if _eval_gha_expr(jobs[name]["if"], ctx)]
 
-    plan, build, publish, dispatch, record = (jobs[name] for name in
-        ("plan-release", "build-and-publish", "publish-attested-release", "dispatch-deploy", "record-lkgr"))
+    plan, build, publish, dispatch, record = ("plan-release", "build-and-publish", "github-release",
+                                             "dispatch-deploy", "record-lkgr")
 
     # A call from ci.yml keeps the caller's push event. It releases only main or release/*, and only the verified commit.
-    from_ci = {"event_name": "push", "ci_run_id": "9001", "ci_head_sha": COMMIT_SHA, "targets": "dev"}
+    from_ci = {"event_name": "push", "ci_run_id": "9001", "ci_head_sha": COMMIT_SHA, "ci_branch": "main", "targets": "dev"}
     assert running(**from_ci) == [plan, build, dispatch, record]
     for wrong in (
         {"ci_head_sha": "f" * 40},
         {"ci_head_sha": ""},
         {"ci_run_id": ""},
         {"ci_run_id": "", "ci_head_sha": ""},  # A plain push to main is not a release
-        {"ref": "refs/heads/feature"},
-        {"ref": "refs/heads/releases"},
-        {"ref": "refs/tags/release/v0.1"},
+        {"ci_branch": "feature"},
+        {"ci_branch": "releases"},
+        {"ci_branch": "refs/tags/release/v0.1"},
         {"event_name": "pull_request"},
         {"event_name": "schedule"},
     ):
@@ -1196,7 +1201,7 @@ def test_release_workflow_job_graph_conditions_dispatch_only_verified_images():
     assert plan not in running("schedule")
 
     # A hotfix branch is built and attested, but requests no deploy and never moves LKGR, whatever its other jobs report.
-    hotfix = {**from_ci, "ref": "refs/heads/release/v0.1", "targets": ""}
+    hotfix = {**from_ci, "ref": "refs/heads/release/v0.1", "ci_branch": "release/v0.1", "targets": ""}
     for dispatch_res in ("skipped", "success"):
         assert running(**hotfix, dispatch_res=dispatch_res) == [plan, build]
     assert running(**{**hotfix, "mode": "skip_build", "build_res": "skipped", "dispatch_res": "skipped"}) == [plan]

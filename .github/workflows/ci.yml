@@ -383,6 +383,11 @@ jobs:
               [[ -x "$program" && -f "$browsers/${folder%%/*}/INSTALLATION_COMPLETE" ]] || return 1
             done
           }
+          if ! compgen -G "$debs/*.deb" > /dev/null && browser_cached; then
+            echo "Chromium is already in the cache, so nothing is downloaded"
+            echo "save_cache=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if compgen -G "$debs/*.deb" > /dev/null; then
             # Two packages that must be upgraded together break each other's old version, which dpkg only allows when it
             # may deconfigure one of them for a moment.
@@ -418,9 +423,11 @@ jobs:
             output=$(ldd "$binary" 2>&1) || return 1
             [[ "$output" != *"not found"* && "$output" != *"not a dynamic executable"* ]]
           }
+          install_with_deps=false
           if libraries_present "$browser_binary" || { command -v chromium >/dev/null 2>&1 && libraries_present "$(command -v chromium)"; }; then
             download python -m playwright install chromium
           else
+            install_with_deps=true
             download python -m playwright install --with-deps chromium
           fi
           save_cache=true
@@ -431,7 +438,10 @@ jobs:
               download sudo apt-get install --reinstall --download-only -y "${packages[@]}" || save_cache=false
           fi
           mkdir -p "$debs"
-          cp /var/cache/apt/archives/*.deb "$debs/" || save_cache=false
+          if [[ "$install_with_deps" == true ]]; then
+            compgen -G "/var/cache/apt/archives/*.deb" > /dev/null || save_cache=false
+            cp /var/cache/apt/archives/*.deb "$debs/" || save_cache=false
+          fi
           for package in "${packages[@]}"; do
             compgen -G "$debs/${package}_*.deb" > /dev/null || save_cache=false
           done

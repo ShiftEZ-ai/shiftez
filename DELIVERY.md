@@ -121,7 +121,7 @@ Environments keep **`dev >= stg >= prod`** monotonicity. This repository decides
 
 The private repository decides when a request goes live. It must order the environments, refuse to replace a newer deploy with an older one, and wait for owner approval before `prod`. Regular promotion of the last known good image to `stg` is also scheduled there.
 
-Every push to `main` or `release/*` is verified by the full `CI` workflow (`static`, `web-build`, `tests`, `full-suite`, `browser`, `ci-gate`). After `ci-gate` succeeds, `release-trigger.yml` calls `.github/workflows/release.yml` with the completed run ID and head SHA. The release checks out that exact SHA and runs independently, so a newer main push is not held behind image scanning or deploy dispatch.
+Every push to `main` or `release/*` is verified by the full `CI` workflow (`static`, `web-build`, `tests`, `full-suite`, `browser`, `ci-gate`). After `ci-gate` succeeds, `release-trigger.yml` calls the reusable `.github/workflows/release.yml` (`workflow_call`) with the completed run ID, head SHA, and branch. The release checks out that exact SHA and runs independently, so a newer main push is not held behind image scanning or deploy dispatch.
 
 The Release workflow also supports a zero-rebuild SemVer snapshot. Set `attested_digest` to an already-attested GHCR digest and `release_tag` to `vX.Y.Z` to verify the attestation, create the OCI tag, and create the GitHub Release without rebuilding.
 

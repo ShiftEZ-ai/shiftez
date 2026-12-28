@@ -956,7 +956,9 @@ def alerts_cleared_by_green_main(
             continue
         # A green full-suite run proves named tests passed, while migration-safety alerts
         # remain open until an explicit forward fix.
-        if "### Protected migration files touched" in body or named_failed_tests(body) is None:
+        if ("### Protected migration files touched" in body
+                or "### Why automated revert is blocked" in body
+                or named_failed_tests(body) is None):
             continue
         try:
             if _is_ancestor(markers[0], commit_sha, cwd=cwd):

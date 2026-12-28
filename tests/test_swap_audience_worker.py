@@ -229,6 +229,10 @@ def test_failed_audience_job_clears_pending_without_notifying_or_exposing_error_
         own_superseded = list(db.scalars(select(m.Outbox).where(
             m.Outbox.event_key.like(f"swap:{row['id']}:%"), m.Outbox.state == "superseded")))
         assert [item.id for item in own_superseded] == [event.id]
+        workspace_id = db.get(m.Publication, pid).workspace_id
+        review_superseded = list(db.scalars(select(m.Outbox.event_key).where(
+            m.Outbox.event_key.like(f"review:{workspace_id}:%"), m.Outbox.state == "superseded")))
+        assert len(review_superseded) == 1 and review_superseded[0].startswith(f"review:{workspace_id}:")
     detail = h.get("staff", "/api/swaps/" + row["id"])["swap"]
     request = h.get("staff", "/api/requests/all?id=" + row["id"])["item"]
     for result in (detail, request):

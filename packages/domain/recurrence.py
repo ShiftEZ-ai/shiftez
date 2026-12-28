@@ -202,7 +202,8 @@ def active_absence_closure_policies(data):
     from .conditions import active_rules
     resolved = data.get('_active_policies')
     if resolved is None:
-        resolved = active_rules(data.get('policies') or (), context=data)
+        # Only this catalogue rule makes these copies; every other one would be expanded and dropped again.
+        resolved = active_rules(data.get('policies') or (), context=data, catalogue_ids=('absence_closure',))
     return tuple(p for p in resolved
                  if p.get('status', 'active') == 'active'
                  and (p.get('definition') or {}).get('rule', {}).get('kind') == 'absence_closure')
@@ -331,7 +332,7 @@ def _cover_index(data, policies, start, end):
 def _proposal_requirements(data, shift, start, end, rules, overlapping_shifts, cuts_for, presence):
     from . import leadership
     from .conditions import reported_rule_id
-    from .validation import (duty_requirements, effective_type_definition, is_open_extra_cover, is_trainee,
+    from .validation import (chosen_role, duty_requirements, effective_type_definition, is_open_extra_cover, is_trainee,
                              required_supervisors, rule_coverage_people, staffing_applies, staffing_counts,
                              staffing_peers, trainee_cap)
 
@@ -367,7 +368,7 @@ def _proposal_requirements(data, shift, start, end, rules, overlapping_shifts, c
                            rule_coverage_people(data, shift, a, b, presence=presence, definition=definition))
             capacity = trainee_cap(supervision['trainees_per_supervisor'], trainees)
             add('supervision', 'Qualified supervision', required_supervisors(trainees, capacity))
-        elif any((p['participation'] == 'trainee' or p.get('supervisor_person_id'))
+        elif any((chosen_role(p) == 'trainee' or p.get('supervisor_person_id'))
                  and any(lo <= a and b <= hi for lo, hi in presence[shift['id'], p['person_id']])
                  for p in shift['participants']):
             add('supervision', 'Qualified supervision', 1)

@@ -381,3 +381,154 @@ def test_capacity_limit_binds_a_duty_type_without_trainee_cap_in_draft_check_and
     else:
         assert result['solver_status'] in {'FEASIBLE', 'OPTIMAL'}, result
     assert data == original
+
+
+def _hand_placed_supervision_snapshot(h, *, fixed=False, protected=False, keep_existing=False):
+    trainee, supervisor = h.seed['people'][:2]
+    h.command('coordinator', 'membership.create', {
+        'person_id': trainee, 'category_id': h.seed['trainee_category'], 'starts_on': '2020-01-01'})
+    typ = h.configure('assignment_types', {
+        'name': 'Hand placed supervision #5576', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 2, 'maximum': 2}], 'supervision': {
+            'trainee_category_ids': [h.seed['trainee_category']],
+            'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': 1,
+            'require_pairing': True}}})['record']['id']
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
+    result = h.shift(h.workspace(), typ=typ, people=[
+        {'person_id': trainee, 'start': start, 'end': end, 'participation': 'staff',
+         'fixed': fixed},
+        {'person_id': supervisor, 'start': start, 'end': end, 'participation': 'staff'}])
+    snapshot = h.snapshot(result['workspace'])
+    snapshot['generation_options'] = {'search_minutes': 1, 'mode': 'fill_gaps'}
+    if protected:
+        next(p for p in snapshot['shifts'][0]['participants'] if p['person_id'] == trainee)['_witness_fixed'] = True
+    if keep_existing:
+        next(p for p in snapshot['shifts'][0]['participants'] if p['person_id'] == trainee)['_witness_fixed'] = True
+        snapshot['generation_scope'] = {
+            'conditions': {'match': 'all', 'conditions': [
+                {'field': 'person_ids', 'op': 'any', 'values': [trainee, supervisor]}]},
+            'protection': 'keep_existing',
+        }
+        next(p for p in snapshot['shifts'][0]['participants'] if p['person_id'] == trainee)['supervisor_person_id'] = supervisor
+    return snapshot
+
+
+def _generate_with_pair_names(snapshot):
+    from packages.domain.cp_sat import generate
+
+    pair_names = []
+    original = cp_model.CpModel.new_bool_var
+
+    def capture(model, name):
+        if name.startswith('pair:'):
+            pair_names.append(name)
+        return original(model, name)
+
+    cp_model.CpModel.new_bool_var = capture
+    try:
+        result = generate(snapshot, 5, deterministic=True)
+    finally:
+        cp_model.CpModel.new_bool_var = original
+    return result, pair_names
+
+
+def test_hand_placed_movable_trainee_uses_counted_pairing_in_fill_gaps(h):
+    result, pair_names = _generate_with_pair_names(_hand_placed_supervision_snapshot(h))
+    assert result['status'] == 'candidate_feasible', result
+    assert result['solver_status'] == 'OPTIMAL', result
+    assert pair_names == []
+    assert result['validation']['valid']
+    assert result['validation']['error_count'] == 0
+
+
+@pytest.mark.parametrize('kind', ['fixed', 'protected', 'keep_existing'])
+def test_hand_placed_fixed_or_protected_trainee_keeps_exact_pairing(h, kind):
+    kwargs = {kind: True}
+    snapshot = _hand_placed_supervision_snapshot(h, **kwargs)
+    from packages.domain.cp_sat import generate
+
+    models = []
+    result = generate(snapshot, 5,
+                      feasibility_only=True, _on_model=models.append)
+    assert result['status'] == 'model_ready', result
+    assert any(variable.name.startswith('pair:') for variable in models[0].proto.variables)
+
+
+def test_hand_placed_counted_and_exact_supervision_have_same_outcome(h):
+    from copy import deepcopy
+
+    counted = _hand_placed_supervision_snapshot(h)
+    exact = deepcopy(counted)
+    trainee = h.seed['people'][0]
+    exact_trainee = next(p for p in exact['shifts'][0]['participants'] if p['person_id'] == trainee)
+    exact_trainee.update(fixed=True, supervisor_person_id=h.seed['people'][1])
+    counted_result, counted_pair_names = _generate_with_pair_names(counted)
+    exact_result, exact_pair_names = _generate_with_pair_names(exact)
+    assert counted_pair_names == []
+    assert exact_pair_names
+    assert counted_result['status'] == exact_result['status']
+    assert counted_result['solver_status'] == exact_result['solver_status']
+    assert counted_result.get('score') == exact_result.get('score')
+    assert counted_result['validation']['error_count'] == exact_result['validation']['error_count']
+    assert counted_result['validation']['warning_count'] == exact_result['validation']['warning_count']
+    assert counted_result['validation']['error_count'] == 0
+
+
+def _stale_supervisor_snapshot(h):
+    trainee_one, trainee_two, supervisor_one = h.seed['people']
+    h.command('coordinator', 'membership.create', {
+        'person_id': trainee_one, 'category_id': h.seed['trainee_category'], 'starts_on': '2020-01-01'})
+    h.command('coordinator', 'membership.create', {
+        'person_id': trainee_two, 'category_id': h.seed['trainee_category'], 'starts_on': '2020-01-01'})
+    supervisor_two = h.command('admin', 'catalogue.create', {
+        'catalogue': 'people', 'value': {'display_name': 'Synthetic supervisor two'},
+        'reason': 'Create a synthetic supervision test person'})['record']['id']
+    h.command('coordinator', 'membership.create', {
+        'person_id': supervisor_two, 'category_id': h.seed['category'], 'starts_on': '2020-01-01'})
+    for kind in ('eligibility.create', 'grant.create'):
+        payload = {'person_id': supervisor_two, 'starts_on': '2020-01-01'}
+        if kind == 'eligibility.create':
+            payload['service_id'] = h.seed['services'][0]
+        else:
+            payload['capability_id'] = h.seed['supervisor_capability']
+            payload['evidence'] = 'Synthetic supervision test evidence'
+        h.command('credentialer', kind, payload)
+    typ = h.configure('assignment_types', {
+        'name': 'Stale counted supervision #5576', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 2, 'maximum': 4}], 'supervision': {
+            'trainee_category_ids': [h.seed['trainee_category']],
+            'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': 1,
+            'require_pairing': True}}})['record']['id']
+    # Seed a valid two-supervisor duty, then replace its stored participants with the two hand-placed trainees.
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
+    result = h.shift(h.workspace(), typ=typ, people=[
+        {'person_id': supervisor_one, 'start': start, 'end': end, 'participation': 'staff'},
+        {'person_id': supervisor_two, 'start': start, 'end': end, 'participation': 'staff'},
+    ])
+    snapshot = h.snapshot(result['workspace'])
+    shift = snapshot['shifts'][0]
+    saved = shift['participants']
+    shift['participants'] = [
+        {**saved[0], 'person_id': trainee_one, 'start': start, 'end': end, 'participation': 'staff',
+         'supervisor_person_id': supervisor_one},
+        {**saved[1], 'person_id': trainee_two, 'start': start, 'end': end, 'participation': 'staff',
+         'supervisor_person_id': supervisor_one},
+    ]
+    snapshot['generation_options'] = {'search_minutes': 1, 'mode': 'fill_gaps'}
+    return snapshot, (trainee_one, trainee_two), (supervisor_one, supervisor_two)
+
+
+def test_fill_gaps_stale_supervisor_links_are_reassigned_with_counted_capacity(h):
+    snapshot, trainees, supervisors = _stale_supervisor_snapshot(h)
+    result, pair_names = _generate_with_pair_names(snapshot)
+    assert pair_names == []
+    assert result['status'] == 'candidate_feasible', result
+    assert result['solver_status'] == 'OPTIMAL', result
+    assert result['validation']['valid']
+    assert result['validation']['error_count'] == 0
+    additions = [row['participant'] for row in result['additions']]
+    assigned = {row['person_id']: row.get('supervisor_person_id')
+                for row in snapshot['shifts'][0]['participants'] if row['person_id'] in trainees}
+    assigned.update({row['person_id']: row.get('supervisor_person_id') for row in additions if row['person_id'] in trainees})
+    assert set(assigned.values()) == set(supervisors)
+    assert all(sum(supervisor == assigned[trainee] for trainee in trainees) <= 1 for supervisor in supervisors)

@@ -58,6 +58,7 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 77: in Allocation order an advice never replaces a mandatory place (#4760).
 # 78: on the night the clocks go forward, staffing, rooms and equipment keep their times on the wall (#4663).
 # 79: a remembered eligibility answer is shared only by duties that need the same programmes of the same ranks (#4718).
+# 80: a role on a duty is read by rank and skill on its day, unless a planner chose it (#5418).
 # 82: where a number of a person changes inside a week, a month or a block, a quota counts all work there for the number of the
 #     last work and its own work for one before it. A rule for a clinic, a duty type or some dates replaces a limit only where all
 #     the work is its own (#4930, #5044).

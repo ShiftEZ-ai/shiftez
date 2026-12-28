@@ -941,7 +941,7 @@ def test_saved_people_name_descending_round_trips_and_undo_restores_it(browser, 
         dialog.get_by_role('button', name='Save view', exact=True).click()
         expect(dialog).to_have_count(0)
 
-    names = lambda: page.locator('.people-grid .person-group .pg-name strong').all_inner_texts()
+    names = lambda: page.locator('.people-grid .person-group .pg-name strong').all_text_contents()
     try:
         pick_view(page, 'People')
         new_view('Hours order (test)')

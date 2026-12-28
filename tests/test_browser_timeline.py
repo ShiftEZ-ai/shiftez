@@ -448,6 +448,7 @@ def test_bar_label_and_colour_by_change_the_bars_and_are_kept(browser, live_serv
         pop.get_by_label("Bar label", exact=True).select_option("dates")
         board = page.get_by_role("region", name="Rotation timeline")
         expect(board.locator("button.tl-bar.tl-block .tl-lbl", has_text=re.compile(r"^1 Oct")).first).to_be_visible()
+        expect(board.locator(".tl-code")).to_have_count(0)  # a first day is no code: the key explains none
         page.locator(".dt-pop").get_by_label("Colour rotations by", exact=True).select_option("cohort")
         board = page.get_by_role("region", name="Rotation timeline")
         expect(board.locator("button.tl-bar.tl-block")).to_have_count(9)

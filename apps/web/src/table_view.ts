@@ -1,5 +1,5 @@
 import {openChange,sheetCode,stagedNotice} from './openers.js';
-import {readFailed,shownName,ownDefault,phoneQuery,el,checkTarget,icon,popover,adoptPopover,closeOrphanPopover,multiPick,menuItem,menu,menuSource,opens,badge,empty,field,select,check,button,iconButton,formDialog,notify,note,couldntLoad,unavailableNote,departmentToday,plural,alive,whenPageMounts,PAGE_WHY,type Child,type Choice,type IconName,CAPABILITY} from './dom.js';
+import {readFailed,shownName,ownDefault,phoneQuery,el,checkTarget,icon,popover,adoptPopover,closeOrphanPopover,multiPick,menuItem,menu,menuSource,opens,badge,empty,field,select,check,button,iconButton,formDialog,notify,note,couldntLoad,unavailableNote,departmentToday,plural,alive,whenPageMounts,syncContainedLayout,toggleClass,PAGE_WHY,type Child,type Choice,type IconName,CAPABILITY} from './dom.js';
 import {dateInput,dateValue,setDateValue,showDay} from './date_picker.js';
 import {treeMatches,conditionBuilder,conditionsText,negativeOp,type BuilderOptions,exclusiveLastDay,shownLastDay,lineMatches,relativeLines,relativeSummary,resolveOperands,resolvedNow,resolvable,resolveFailure,retryResolve,operandText,type ConditionField,type ResolveScope,type ValueKind} from './conditions.js';
 import type {Condition,Conditions,TableViewDefaults} from './generated.js';
@@ -1199,6 +1199,11 @@ export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;strip:HTML
     parts=[...slots.period,...slots.context,tools,...slots.search,...slots.saved,...slots.filter,...slots.group,...slots.sort,...slots.view,...slots.actions];
   }
   const root=el('div',{class:'dt-toolbar'+(folded?' folds':''),role:'group','aria-label':spec.label},...parts,strip);
+  const wishes=typeof root.querySelector==='function'?root.querySelector<HTMLElement>(':scope>.request-wishes'):null;
+  if(wishes){
+    root.classList?.add?.('has-request-wishes');
+    toggleClass(root,'has-wish-summary',typeof wishes.querySelector==='function'&&!!wishes.querySelector(':scope>.request-wish-summary:not([hidden])'));
+  }
   sync();
   return {root,strip,sync,search,searchPending:()=>!!timer,shown:(count,of,noun)=>{drawn=[count,of,noun];paintStrip();}};
 }
@@ -2194,6 +2199,7 @@ export function dataTable<T>(spec:TableSpec<T>){
     if(root.isConnected)closeOrphanPopover();
     markOpen(body,false,spec.onOpen?m=>{const order=drawnOrder(),i=order.findIndex(x=>rowMark(spec.rowId(x.r))===m);return i<0?undefined:positionOf(order,i);}:undefined);
     const next=body.querySelector<HTMLElement>(':scope>.table-scroll');if(next?.isConnected&&(v.scroll.top!==0||(inPlace?top:left)!==0)){next.scrollLeft=left;next.scrollTop=v.scroll.top;v.scroll.left=next.scrollLeft;v.scroll.top=next.scrollTop;}
+    if(spec.id==='rule-line-db')syncContainedLayout(typeof root.closest==='function'?root.closest<HTMLElement>('#main.page-contained'):null);
     // Redrawn controls keep keyboard ownership; focusing must not undo the scroll position just restored.
     const give=(n:HTMLElement)=>{if(quiet)focusQuietly(n);else n.focus({preventScroll:true});};
     if(focused?.isConnected&&document.activeElement===document.body)give(focused);  // its row moved

@@ -25,7 +25,7 @@ from .weekends import presence_weekends
 from .conditions import (LINES, NOTHING, PERSON, PERSON_FACTS, absolute_values, active_rules, asked_of_people, asks_only, beside_facts, bind_level_window, evaluate as matches_conditions,
                          freeze_key, has_session_lines, read_once, reported_rule_id, scope_tree, counting_key, counting_views, numbers_beside, flat_scope_values,
                          personal_count_bucket, personal_scope_visible, read_for,
-                         quota_target_scope, replaced_people, safety_scope_inputs, scope_matches_throughout, scope_has_duty_witness, unchanged_stretch, ScopeContextLimit, SCOPE_CONTEXT_BUDGET)
+                         quota_target_scope, replaced_people, safety_scope_inputs, scope_matches_throughout, scope_has_duty_witness, witness_scope_key, unchanged_stretch, ScopeContextLimit, SCOPE_CONTEXT_BUDGET)
 from .input_manifest import digest
 from .time import aware, dated_span, local_midnight, local_stamp, overlaps, union_hours, duration_hours, zone_info
 
@@ -292,9 +292,10 @@ def mandatory_minimum(policy):
     return policy['definition']['severity'] == 'mandatory' and policy['definition']['rule']['comparison'] == 'minimum'
 
 
-def applicable_policies(data):
+def applicable_policies(data, *, active=None):
+    """The quotas counted for this workspace's dates. `active`: its rules when `active_rules` has already read them."""
     w = data["workspace"]
-    policies = workspace_quotas(w, active_rules(data.get("policies", []), context=data))
+    policies = workspace_quotas(w, active_rules(data.get("policies", []), context=data) if active is None else active)
     result = []
     for policy in counting_views(data, policies):
         rule = policy['definition']['rule']
@@ -445,12 +446,7 @@ def duty_witness(data, scope, person_id, a, b, department_id, *, budget=None):
     cache = data.get('_quota_witness_cache')
     if cache is None:
         return scope_has_duty_witness(data, scope, person_id, a, b, department_id, budget=budget)
-    from .validation import every_day_all_day
-    canonical = {k: v for k, v in scope.items() if v is not None and (v != [] or k == 'weekdays')}
-    clocks = ('weekdays', 'start_time', 'end_time')
-    if every_day_all_day({k: canonical[k] for k in clocks if k in canonical}):
-        canonical = {k: v for k, v in canonical.items() if k not in clocks}
-    key = (department_id, person_id, a, b, freeze_key(canonical))
+    key = (department_id, person_id, a, b, witness_scope_key(cache, scope))
     if key not in cache:
         cache[key] = scope_has_duty_witness(data, scope, person_id, a, b, department_id, budget=budget)
     return cache[key]
@@ -1267,10 +1263,11 @@ def _gen():
 def quota_opportunity(data, policy, pid, shift, a, b, *, subject, nominal=False, original=None, can_lead=None, offers=None):
     """`offers`: one evaluation's table of what a whole new duty earns, shared by the people with the same part in it."""
     v, rule = _val(), policy['definition']['rule']
+    role_data = safety_scope_inputs(data, policy['definition']['scope'])
 
     def participant(role):
         return {'id': 'opportunity', 'person_id': pid or subject, 'start': shift['start'], 'end': shift['end'],
-                'participation': role,
+                'participation': role, 'source': 'auto_schedule',
                 'overtime': rule['overtime'] == 'only' or (
                     not nominal and v._effective_type_definition_view(data, shift).get('extra_cover', False)),
                 'team_lead': rule['metric'] == 'lead_turns'}
@@ -1279,22 +1276,27 @@ def quota_opportunity(data, policy, pid, shift, a, b, *, subject, nominal=False,
     if offers is not None and not (original and original.get('segments')) and '_counted_scope' not in policy:
         key = id(policy), id(shift), a, b
         if key not in offers:  # Holds the rule and the duty, so their ids cannot be reused meanwhile.
-            offers[key] = policy, shift, v.shared_participation(data, shift), {}
+            offers[key] = policy, shift, v.shared_participation(role_data, shift), {}
         _, _, role, earned = offers[key]
-        role = role or v.participation_for(data, pid, shift, aware(shift['start']), aware(shift['end']))
+        role = role or v.participation_for(role_data, pid, shift, aware(shift['start']), aware(shift['end']))
         if role not in earned:
             new = participant(role)
-            counted = _counted_window(data, policy, shift, new, a, b)
+            counted = _counted_window(data, policy, shift, new, a, b, role=role)
             earned[role] = new, counted, _quota_credit(data, policy, shift, new, *counted) if counted else None
         new, counted, credit = earned[role]
         if not credit or not _scope_counts(data, policy, pid, shift, *counted[2:]):
             return None
         return _permitted_offer(data, pid, shift, {**new, 'person_id': pid}, credit, can_lead) if new['overtime'] else credit
-    new = participant(v.participation_for(data, pid, shift, aware(shift['start']), aware(shift['end']))
-                      if pid is not None else (rule['participation'] or ['staff'])[0])
+    role = (rule['participation'] or ['staff'])[0] if pid is None else None
+    new = participant(role or 'staff')
     if original and original.get('segments'):
         new.update({k: original[k] for k in ('start', 'end', 'segments')})
-    credit = quota_contribution(data, policy, pid, shift, new, [], a, b)
+    if pid is not None:
+        role = v.participation_for(role_data, pid, shift, aware(new['start']), aware(new['end']))
+        new['participation'] = role
+    counted = _counted_window(data, policy, shift, new, a, b, role=role)
+    credit = (_quota_credit(data, policy, shift, new, *counted)
+              if counted is not None and _scope_counts(data, policy, pid, shift, *counted[2:]) else None)
     # Nominal calendar demand and session selectors are independent of a person's current offers.
     return credit if nominal or pid is None else _permitted_offer(data, pid, shift, new, credit, can_lead)
 
@@ -1328,8 +1330,8 @@ def quota_contribution(data, policy, pid, shift, participant, members, a, b):
     return _quota_credit(data, policy, shift, participant, *counted)
 
 
-def _counted_window(data, policy, shift, participant, a, b):
-    """The part of the window this duty can count in and the duty's own start and end, or None. Never asks who works it."""
+def _counted_window(data, policy, shift, participant, a, b, *, role=None):
+    """The part of the window this duty can count in and the duty's own start and end, or None. Never asks who works it when `role` is given."""
     ancestor_ids = _val().ancestor_ids
     rule, scope = policy['definition']['rule'], _val().counted_scope(policy)
     # An explicit per-bound policy counts every bound like a legacy minimum: this rota's days, plus published work and
@@ -1353,7 +1355,7 @@ def _counted_window(data, policy, shift, participant, a, b):
             return None
     p = participant
     if (rule['assignment_type_ids'] and shift['assignment_type_id'] not in rule['assignment_type_ids']
-            or rule['participation'] and p.get('participation', 'staff') not in rule['participation']
+            or rule['participation'] and (role or _val().role_on_duty(safety_scope_inputs(data, scope), shift, p)) not in rule['participation']
             or rule['overtime'] == 'exclude' and p.get('overtime', False)
             or rule['overtime'] == 'only' and not p.get('overtime', False)
             or rule['metric'] == 'lead_turns' and not p.get('team_lead')
@@ -1777,7 +1779,9 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
               "candidate_workspace_id": data["workspace"]["id"],
               "empty_policy_ids": []}
     if draft := data.get('context_draft'):
-        report['source_draft'] = {'workspace_id': draft['id'], 'content_revision': draft['content_revision']}
+        report['source_draft'] = {'workspace_id': draft['id'], 'content_revision': draft['content_revision'],
+                                  # Its rows hold a proposal that is not applied: this revision alone does not name them.
+                                  **({'proposed': True} if draft.get('proposed') else {})}
 
     def unresolved(code, message, policy=None, person=None, *, a=None, b=None, extra=None):
         report["complete"] = False
@@ -2028,6 +2032,14 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                 fixed = _contributions(data, counted, pid, outside, members, a, b)
                 commitments = round(_measured(metric, fixed[2], fixed[5], fixed[4], fixed[1], fixed[0]), 4)
                 proration.update(commitments=commitments, remaining=round(max(0, amount - actual), 4))
+                context_id = (data.get('context_draft') or {}).get('id')
+                issued = [pair for pair in outside if pair[0]['workspace_id'] != context_id]
+                if len(issued) < len(outside):
+                    # Work in the context draft can still change; issued work cannot.
+                    settled = _contributions(data, counted, pid, issued, members, a, b)
+                    tentative = commitments - _measured(metric, settled[2], settled[5], settled[4], settled[1], settled[0])
+                    if round(tentative, 4) > 0:
+                        proration['tentative_commitments'] = round(tentative, 4)
             delta = actual - amount
             state = "met"
             if invalid:
@@ -2126,7 +2138,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                         **({'count_bucket': row['count_bucket']} if 'count_bucket' in row else {}),
                         # Keep each line's observation when the validator groups the visible issue.
                         **({"line": row["line"]} if row["line"] is not None else {})},
-                    **({'explanation': explain(policy, pid, a, b, amount, state=state, actual=row['actual'], proration=proration)}
+                    **({'explanation': explain(policy, pid, a, b, amount, state=state, actual=row['actual'], proration=proration, catalogue=catalogue)}
                        if explain is not None and not exc else {}))
     if overrides and policy_ids is None and line_id is None and data.get('quota_subjects') is None and not data.get('quota_dates'):
         # Scoped checks cannot establish that every applicable copy was examined.
@@ -2199,13 +2211,17 @@ def quota_csv(report, publication_id, sequence):
     # Explicit-policy provenance, the same values the row and its finding carry; absent rows keep the legacy columns.
     explicit = any((row.get('proration') or {}).get('status') is not None for row in report['rows'])
     proration_columns = EXPLICIT_PRORATION_COLUMNS if explicit else ()
+    # Facts about neighbouring rotas and chosen weekdays stand on rows of either policy; other exports keep their columns.
+    split_columns = SPLIT_PRORATION_COLUMNS if any(
+        (row.get('proration') or {}).get(k) is not None for row in report['rows'] for k in SPLIT_PRORATION_COLUMNS) else ()
     writer.row(["publication_id", "publication_sequence", "metric_version", "timezone", "basis", "complete", *columns, *calculation_columns,
-                *(f'proration_{k}' for k in proration_columns), *(['rules_note'] if note else [])])
+                *(f'proration_{k}' for k in (*proration_columns, *split_columns)), *(['rules_note'] if note else [])])
     for row in report["rows"]:
         proration = row.get('proration') or {}
         writer.row([publication_id, sequence, report["metric_version"], report["timezone"], report["basis"], report["complete"],
                     *[row.get(k, '') for k in columns], *[row.get('target_calculation', {}).get(k, '') for k in calculation_columns],
-                    *(_csv_proration(proration, k) for k in proration_columns), *note])
+                    *(_csv_proration(proration, k) for k in proration_columns),
+                    *('' if proration.get(k) is None else proration[k] for k in split_columns), *note])
     return writer.take()
 
 
@@ -2214,6 +2230,7 @@ EXPLICIT_PRORATION_COLUMNS = ('status', 'workload_mode', 'bounds', 'basis', 'wee
                               'numerator', 'denominator', 'unrounded_amount', 'rounding', 'amount', 'effective_minimum',
                               'effective_maximum', 'commitments', 'remaining', 'eligible_dates', 'excluded_dates',
                               'starts_on', 'ends_on')
+SPLIT_PRORATION_COLUMNS = ('tentative_commitments',)
 
 
 def _csv_proration(proration, key):

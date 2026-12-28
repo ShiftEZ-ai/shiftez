@@ -12,6 +12,10 @@ export const assignedOn=(s:Row)=>s.participants||s.colleagues?new Set([...((s.pa
 /** How a person takes part in a session (participation), in words. */
 export const PARTICIPATION: Record<string, string> = {staff: 'Staff member', trainee: 'Trainee', supervisor: 'Supervisor'};
 
+/** The role a duty is shown with: the server's label (by rank and skill, unless a planner chose one). It is sent only where it
+ *  is not the role stored with the duty; who does not plan the rota gets it only where it says "trainee". */
+export const dutyRole=(p:Readonly<Record<string,unknown>>|null|undefined):string=>String(p?.role_on_duty||p?.participation||'staff');
+
 /** SW3-A-10: what a coordinator who is not the period rota's Rota Coordinator cannot do to its sessions, one phrase per
  *  control the server refuses (planning_groups.guard_changes), each with its own preposition. A session's type includes
  *  the type's own fields. Shown where forms.ts sessionsHeld says so. */
@@ -146,3 +150,6 @@ export const DRAFT_CONFIG_TITLE='This rota’s configuration';
 export const EXPORTS_UNLINKED_LINE='Link your account to a person record to subscribe to your own duties in a calendar app.';
 /** The one words for a department without Rota Coordinators (the group form here, a private draft's Merge in app.ts). */
 export const NO_ROTA_COORDINATORS='No Rota Coordinators yet';
+/** A saved maximum that could count two ways (rule_lines.ambiguous_counts), in Needs attention and on a person's page. */
+export const AMBIGUOUS_COUNT = 'the settings beside a maximum say more than one way to count it';
+export const ambiguousCountText = (what: string) => `${what}: ${AMBIGUOUS_COUNT}. It counts as before until someone corrects it`;

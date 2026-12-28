@@ -3,6 +3,7 @@ import time
 from .workspace_access import shared_clause
 from bisect import bisect_right
 from datetime import date, timedelta
+from itertools import chain
 import re
 from types import SimpleNamespace as Line
 
@@ -917,6 +918,7 @@ def policy_impact(db, actor, policy, *, details=True, acknowledge_unresolved=Fal
     from apps.api.snapshots import activation_shared_inputs
     shared = (activation_shared_inputs(db, db.get(m.Organisation, actor.organisation_id))
               if workspaces else None)
+    from .planning import complete_check
     quota_only = not details and all(p.definition['rule']['kind'] == 'block_quota' for p in policies)
     receipt_fast_path = (not details and not retired_ids and len(policies) == 1 and
                          not policies[0].definition.get('replaces_id') and
@@ -948,6 +950,9 @@ def policy_impact(db, actor, policy, *, details=True, acknowledge_unresolved=Fal
                                    shared_inputs=shared, scope_interval_cache={}, include_fairness=not quota_only,
                                    **({"keep_override_adjustments": True} if compare else {}))
             # Matching facts stay immutable for this check; never share its answers across rotas or commands.
+            if (details and not compare and _checked_without(workspace.validation, policy_ids)
+                    and complete_check(workspace.validation, data, data['department'].get('generation_defaults'))):
+                continue  # The rota's own check read these exact inputs and found nothing under these rules.
             data.update(_policy_applies_cache={}, _policy_applies_people=True, _workload_matches_cache={}, _skip_rounds=True)
             result = evaluate(data, quota_only=True) if quota_only else evaluate(data)
             from packages.domain.conditions import active_rules
@@ -977,6 +982,12 @@ def policy_impact(db, actor, policy, *, details=True, acknowledge_unresolved=Fal
                 del data
     del shared
     return impact
+
+
+def _checked_without(check, rule_ids):
+    """Whether a saved check has no finding of these rules, in its rows or in what they group."""
+    return isinstance(check, dict) and isinstance(check.get('findings'), list) and not any(
+        row.get('rule_id') in rule_ids for row in chain(check['findings'], finding_observations(check)))
 
 
 def _compared_findings(db, workspace, shared, after):
@@ -2555,8 +2566,8 @@ def grouping_inputs(db, actor):
     # waiting catalogue rule takes over).
     taken = {i for p in rows if p["kind"] == "catalogue" for i in p["definition"].get("merged_ids") or []}
     rows = [p for p in rows if p["kind"] != "catalogue" and p["id"] not in taken]
-    named = lambda cls, attr="name": {r.id: getattr(r, attr) for r in db.scalars(select(cls).where(cls.department_id == actor.department_id))}
-    labels = {"people": {p.id: p.display_name for p in db.scalars(select(m.Person).where(m.Person.organisation_id == organisation.id))},
+    named = lambda cls: dict(db.execute(select(cls.id, cls.name).where(cls.department_id == actor.department_id)).all())
+    labels = {"people": dict(db.execute(select(m.Person.id, m.Person.display_name).where(m.Person.organisation_id == organisation.id)).all()),
               "programmes": named(m.Programme), "services": named(m.Service)}
     return rows, labels, organisation.week_start
 

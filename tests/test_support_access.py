@@ -6,6 +6,7 @@ from sqlalchemy import select, text, update
 
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.api.auth import digest
 from packages.contracts import schemas as s
 from .test_accounts import PASSWORD, sign_in
 from .test_platform_organisations import PATH, REASON, harbour, listed, platform, post, runtime  # noqa: F401 (fixtures)
@@ -223,3 +224,80 @@ def test_pausing_never_removes_the_only_administrator_whose_password_works(harbo
         db.execute(update(m.RoleBinding).where(m.RoleBinding.id.in_(held)).values(revoked=False))
     post(h, f"/{organisation}/pause")
     assert listed(h)[organisation]["paused_at"]
+
+
+def test_linked_identity_is_treated_as_the_same_support_request_person(harbour):
+    h, organisation, admin = harbour
+    from .governance_support import identity
+
+    with transaction(h.app.state.engine, write=True) as db:
+        person = m.Person(organisation_id=organisation, display_name="Fictional support approver")
+        db.add(person)
+        db.flush()
+        db.get(m.Identity, h.seed["identities"]["admin"]).person_id = person.id
+        person_id = person.id
+    department_id = admin.get("/api/me").json()["department"]["id"]
+    linked_id = identity(h, "linked_support_admin", ["admin"], person=person_id, department=department_id)
+    grant = ask(h, organisation)
+    change(h, organisation, update(m.SupportGrant).where(m.SupportGrant.id == grant["id"]).values(
+        requested_by=h.seed["identities"]["admin"]))
+
+    linked = h.client("linked_support_admin")
+    assert code(linked.post(f"{OURS}/{grant['id']}/approve", json={"reason": REASON}), 403) == "OWN_REQUEST"
+    assert "support_requests" not in {row["key"] for row in linked.get("/api/home").json()["attention"]}
+    shown = next(row for row in linked.get(OURS).json()["grants"] if row["id"] == grant["id"])
+    assert shown["mine"] is True
+    assert linked_id != h.seed["identities"]["admin"]
+
+
+@pytest.mark.parametrize("ended_by", ["role", "expiry"])
+def test_logout_revokes_an_ended_support_session(inside, ended_by):
+    h, organisation, _, grant, client = inside
+    token, csrf = client.cookies["rota_session"], client.cookies["rota_csrf"]
+    if ended_by == "role":
+        change(h, organisation, update(m.RoleBinding).where(
+            m.RoleBinding.identity_id == h.seed["identities"]["operator"], m.RoleBinding.role == "operator").values(revoked=True))
+    else:
+        change(h, organisation, update(m.SupportGrant).where(m.SupportGrant.id == grant["id"]).values(
+            expires_at=m.now() - timedelta(minutes=1)))
+
+    client.headers.pop("x-csrf-token", None)
+    assert code(client.post("/auth/logout"), 403) == "CSRF_FAILED"
+    client.headers["x-csrf-token"] = "wrong-token"
+    assert code(client.post("/auth/logout"), 403) == "CSRF_FAILED"
+    with transaction(h.app.state.engine) as db:
+        assert db.scalar(select(m.Session.revoked).where(m.Session.token_hash == digest(token))) is False
+
+    response = client.post("/auth/logout", headers={"x-csrf-token": csrf})
+    assert response.status_code == 200, response.text
+    assert "rota_session=" in response.headers.get("set-cookie", "")
+    with transaction(h.app.state.engine) as db:
+        assert db.scalar(select(m.Session.revoked).where(m.Session.token_hash == digest(token))) is True
+    if ended_by == "role":
+        change(h, organisation, update(m.RoleBinding).where(
+            m.RoleBinding.identity_id == h.seed["identities"]["operator"], m.RoleBinding.role == "operator").values(revoked=False))
+    old = h.client("operator").get("/api/me", headers={"cookie": f"rota_session={token}"})
+    assert old.status_code == 401
+
+
+def test_leave_revokes_when_operator_home_is_unavailable(inside, monkeypatch):
+    h, _, _, grant, client = inside
+    from apps.api.services import support_access
+
+    monkeypatch.setattr(support_access, "operator_home", lambda *_args: None)
+    response = client.post(OURS + "/leave")
+    assert code(response, 401) == "SUPPORT_ENDED"
+    with transaction(h.app.state.engine) as db:
+        session = db.scalar(select(m.Session).where(m.Session.support_grant_id == grant["id"]))
+        assert session.revoked is True
+
+
+def test_department_audience_distinguishes_support_session_state():
+    from types import SimpleNamespace
+    from apps.api.services.read_projections import department_audience
+
+    common = {"identity_id": "identity-1", "person_id": "person-1", "department_id": "department-1",
+              "roles": frozenset({"auditor"})}
+    regular = SimpleNamespace(**common, support_grant_id=None)
+    support = SimpleNamespace(**common, support_grant_id="grant-1")
+    assert department_audience(None, regular) != department_audience(None, support)

@@ -31,11 +31,12 @@ from apps.api.services import last_word
 from apps.api.services.archive_effect import on_final, withheld
 from apps.api.services.common import may_name_swap
 from apps.api.services.hand_over import entry_of as handed_over_entry, handed_over_since, noted as with_hand_over
+from apps.api.services.notifications import answer_due, asks_answer
 from apps.api.services.organisation_pause import not_paused
 from apps.api.services.recovery_wait import KEY as RECOVERY_WAIT, recovery_wait
 from apps.api import live
-from apps.api.db import (DatabaseCommitUnconfirmed, DatabaseWriteDeferred, DatabaseWriteTimeout, allow_long_idle,
-                         bind_organisation, is_transient_database_error, make_engine, organisation_engine, retry_write,
+from apps.api.db import (DatabaseCommitUnconfirmed, DatabaseWriteDeferred, DatabaseWriteTimeout, PreparedJson,
+                         allow_long_idle, bind_organisation, is_transient_database_error, make_engine, organisation_engine, retry_write,
                          transaction)
 from apps.api.logging_setup import configure_logging
 from apps.api.settings import Settings, env_alias
@@ -264,6 +265,14 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
         open_step = event.payload.get("open_offer_step")
         if open_step:
             label = "give-away" if row and row.kind == "give" else "swap"
+            if open_step == "taken" and asks_answer(event.payload, getattr(identity, "id", None)):
+                from apps.api.services.notification_names import OPEN_ANSWER
+                zone = db.get(m.Organisation, db.get(m.Department, event.department_id).organisation_id).timezone
+                by = aware(event.payload["answer_by"]).astimezone(ZoneInfo(zone))
+                duties = zip(("Your duty: ", "In return: "), (duty_text(duty, zone) for duty in event.payload["duties"]))
+                return "Your open offer has an answer", notification_summary(
+                    OPEN_ANSWER.format(_name(db, row.recipient_person_id)), list(duties),
+                    f" You need to confirm by {by:%a %d %b %Y %H:%M}.")
             if open_step == "taken":
                 return f"Open {label} offer taken", "A colleague responded first. Confirmation from the proposer is still needed."
             response = ("accept without offering a duty in return" if label == "give-away" else
@@ -400,7 +409,7 @@ def earlier_duties(changes, zone):
     def people(row):
         return words(row), [row.get(key) for key in DUTY_ROLES]
     def rest(row):
-        return {key: value for key, value in row.items() if key not in DUTY_ROLES}
+        return {key: value for key, value in row.items() if key not in (*DUTY_ROLES, 'role_on_duty')}
     left, found = list(changes['removed']), [None] * len(changes['added'])
     for same in (rest, people, words):
         for at, duty in enumerate(changes['added']):
@@ -414,6 +423,11 @@ def duty_role(duty):
     return duty.get('participation') or 'staff', bool(duty.get('overtime'))
 
 
+def named_role(duty):
+    """What the person is on this duty, in words: by rank and skill where nobody chose (`duty_role` says what was chosen)."""
+    return duty.get('role_on_duty') or duty_role(duty)[0]
+
+
 def roles_text(duty, was):
     """What a publication changed in who leads this duty and who supervises whom, for everybody it is about; `was`: the same
     duty before, if there was one. The stored text names nobody: the Inbox adds who it is now (notifications.with_pairs)."""
@@ -425,7 +439,7 @@ def roles_text(duty, was):
     if was is not None and was.get('supervisor_person_id') != supervisor:
         if supervisor:
             said.append('new supervisor')
-        elif duty_role(duty)[0] in ('trainee', duty_role(was)[0]):  # whoever has another role now needs none
+        elif named_role(duty) in ('trainee', named_role(was)):  # whoever has another role now needs none
             said.append('no supervisor yet')
     if (was or {}).get('trainee_person_ids') != trainees:
         said.append(f"you supervise {len(trainees)} trainee{'s' if len(trainees) > 1 else ''}" if trainees
@@ -437,8 +451,8 @@ def duty_changes_text(changes, zone):
     """(what was, what is now). Where the role or the overtime of a duty changed and nothing else in its words, that is said;
     then who leads it and who supervises whom (roles_text)."""
     def text(duty, other):
-        role, overtime = duty_role(duty)
-        return duty_text(duty, zone) + (f" · as {role}{', overtime' if overtime else ''}" if other and duty_role(other) != (role, overtime) else '')
+        return duty_text(duty, zone) + (f" · as {named_role(duty)}{', overtime' if duty.get('overtime') else ''}"
+                                        if other and duty_role(other) != duty_role(duty) else '')
     before = earlier_duties(changes, zone)
     now = [text(duty, was) + roles_text(duty, was) for duty, was in zip(changes['added'], before)]
     later = [next((duty for duty, was in zip(changes['added'], before) if was is row), None) for row in changes['removed']]
@@ -554,11 +568,13 @@ def recipients_of(db, event, publication, roles, identities=None):
         staff_cache = {m.Identity: identities, m.Department: {department.id: department}, "roles": roles,
                        "today": _local_today(db, department.id),
                        m.Person: {p.id: p for p in db.scalars(select(m.Person).where(m.Person.id.in_(people)))}}
-    return {iid for iid, identity in identities.items() if roles[iid] & {"coordinator", "approver"}
+    planners = set() if event.kind == "swap" and event.payload.get("people_only") else {"coordinator", "approver"}
+    return {iid for iid, identity in identities.items() if roles[iid] & planners
             or ((event.kind == "review" or event.payload.get("review_route")) and "programme_lead" in roles[iid])
             or (event.kind == "self_approval" and "auditor" in roles[iid])
             or ("staff" in roles[iid] and identity.person_id in people and (staff_cache is None or
-                staff_identity(db, iid, identity.person_id, event.department_id, staff_cache)))}
+                staff_identity(db, iid, identity.person_id, event.department_id, staff_cache)))
+            } - {iid for iid in identities if not answer_due(db, event, iid)}
 
 
 def publication_labels(db, publication):
@@ -1482,6 +1498,11 @@ def lost_jobs(db, *, recovering_worker=None, kinds=None, switched_off=()):
                       .order_by(*order, m.Job.created_at, m.Job.id).limit(settings.worker_batch_size)).all()
 
 
+def unfinished_statuses(db):
+    """Which of queued and running any job has, from the status index: most polls need no more than this."""
+    return set(db.scalars(select(m.Job.status).where(m.Job.status.in_(('queued', 'running'))).distinct()))
+
+
 def queued_job_available(db, *, kinds=None, switched_off=()):
     """Read-only poll: whether claim_job would admit a queued job."""
     settings = db.get_bind().get_execution_options().get("rota_write_settings") or Settings()
@@ -1491,10 +1512,14 @@ def queued_job_available(db, *, kinds=None, switched_off=()):
 
 def check_admitted(engine):
     """A queued check, such as a saved edit's validation, that the claim would admit now."""
+    with transaction(engine) as db:
+        statuses = unfinished_statuses(db)
+    if not statuses:
+        return False
     switched_off = switched_off_jobs(engine)
     with transaction(engine) as db:
-        return (bool(lost_jobs(db, kinds=CHECK_KINDS, switched_off=switched_off))
-                or queued_job_available(db, kinds=CHECK_KINDS, switched_off=switched_off))
+        return ('running' in statuses and bool(lost_jobs(db, kinds=CHECK_KINDS, switched_off=switched_off))
+                or 'queued' in statuses and queued_job_available(db, kinds=CHECK_KINDS, switched_off=switched_off))
 
 
 def claim_pending(engine, *, recovering_worker=None, kinds=None):
@@ -1505,10 +1530,15 @@ def claim_pending(engine, *, recovering_worker=None, kinds=None):
             continue
         _touch_alive_file()
         end_lease(engine, job_id, attempt)
+    with transaction(engine) as db:
+        statuses = unfinished_statuses(db)
+    if not statuses:
+        return None
     switched_off = switched_off_jobs(engine, recovering_worker=recovering_worker)
     with transaction(engine) as db:
-        lost = lost_jobs(db, recovering_worker=recovering_worker, kinds=kinds, switched_off=switched_off)
-        available = lost or queued_job_available(db, kinds=kinds, switched_off=switched_off)
+        lost = (lost_jobs(db, recovering_worker=recovering_worker, kinds=kinds, switched_off=switched_off)
+                if 'running' in statuses else [])
+        available = lost or 'queued' in statuses and queued_job_available(db, kinds=kinds, switched_off=switched_off)
     recovered = ()
     if lost:  # never waits on full slots; whether a job can start is only known after it
         recovered = recover_lost_jobs(engine, lost, recovering_worker=recovering_worker)
@@ -2428,10 +2458,11 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
             error = 'STALE_INPUTS'
         else:
             # The same inputs can have newer counters after an access change.
-            if manifest := result.get('input_manifest'):
+            if (manifest := result.get('input_manifest')) and manifest.get('dirty_hint') != current_manifest['dirty_hint']:
                 result = {**result, 'input_manifest': {**manifest, 'dirty_hint': current_manifest['dirty_hint']}}
             workspace.validation = result
-            result = {**result, 'checked_revision': workspace.revision}
+            result = (result.adding('checked_revision', workspace.revision) if isinstance(result, PreparedJson)
+                      else {**result, 'checked_revision': workspace.revision})
             # A current-rota check queued only an intent token; record the inputs it checked, so readers comparing a
             # job with the rota's fingerprint (panel, history, Home) see a fresh check as current.
             if job.input_snapshot.get('validation_basis') == 'current':
@@ -2935,6 +2966,7 @@ def fill_supersessions(engine, *, settings=None):
     if now < _supersessions_retry_after.get(engine, -3600.0):
         return 0
     if _supersessions_done(engine):
+        _supersessions_filled[engine] = now  # the stored marker is read again only after the interval
         return 0
     _supersessions_filled[engine] = now
     try:
@@ -4126,6 +4158,11 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 from apps.api.serialization import job_read_metadata, job_result_projection
                 feasibility_projection = (job_read_metadata(claim['input'], result),
                                           job_result_projection('feasibility', result))
+            if claim['kind'] == 'validation' and result is not None and not error:
+                try:  # large checks are walked and encoded here once, not twice while every other save waits
+                    result = PreparedJson(result)
+                except Problem:
+                    pass  # the finish refuses the same formats and records why
             delay = .1
             while time.monotonic() < lease_deadline:
                 show_alive()
@@ -4326,8 +4363,8 @@ def notification_loop(engine, settings, stopped, wake=None, *, dispatch=True):
                 stopped.wait(timeout)
                 continue
             try:
-                notification = next(listener.notifies(timeout=timeout), None)
-                if notification is not None:
+                # psycopg hands over every notification that arrived together; one left unread is lost, a job's wake too.
+                for notification in listener.notifies(timeout=timeout, stop_after=1):
                     _wake_job_waiter(notification, wake,
                                      wake_scope=live.WORKER_JOB_WAKE_SCOPE if dispatch else None)
             except Exception as exc:

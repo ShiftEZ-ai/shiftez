@@ -265,7 +265,8 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
     const head=el('tr',{role:'row'},...cols.map((f,i)=>el('th',{scope:'col',role:'columnheader','aria-colindex':String(i+1),class:f?.related?'rel':''},f?f.label:fields.find(x=>x.key===titleKey())?.label||'Record')));
     cells=[];
     const body=el('tbody',{},...list.map((row,r)=>{const tds=cols.map((f,c)=>cell(row,f,r,c));cells.push(tds);
-      const cls=[staged.has(row.id)?'row-staged':'',isGroupStart(r)?'sheet-group-start':'',isRepeat(r)?'sheet-group-cont':''].filter(Boolean).join(' ');
+      const nextCont=r+1<list.length&&isRepeat(r+1),nextStart=r+1<list.length&&isGroupStart(r+1);
+      const cls=[staged.has(row.id)?'row-staged':'',isGroupStart(r)?'sheet-group-start':'',isRepeat(r)?'sheet-group-cont':'',nextCont?'sheet-before-cont':'',nextStart?'sheet-before-start':''].filter(Boolean).join(' ');
       return el('tr',{role:'row','aria-rowindex':String(r+2),'data-row':row.id,class:cls},...tds);}));
     const grid=el('table',{class:'dt-table sheet-grid',role:'grid','aria-label':`${entry?.label||'Records'} sheet`,'aria-multiselectable':'true',
       'aria-rowcount':String(rows.length+1),'aria-colcount':String(cols.length),...(canEdit?{}:{'aria-readonly':'true'})},el('thead',{},head),body);

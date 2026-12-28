@@ -72,8 +72,8 @@ def approval_reply(db, actor, result, *, current_fingerprint=None):
         'health': {**health(workspace), 'fresh': fresh},
     }
     if saved['purpose'] == 'integrated':
-        from .rota_summary import workspace_summary
-        combined = workspace_summary(db, actor, workspace)['fix_list']
+        from .rota_summary import workspace_fix_list
+        combined = workspace_fix_list(db, actor, workspace)
         detail.update(review_items=combined['review_items'], planning_context=combined['planning_context'],
                       linked_summary=combined['planning_context']['held'])
     else:
@@ -127,9 +127,9 @@ def compact(db, actor, workspace, *, current=None, review_progress=None):
     metadata['validation_current'] = health['fresh'] and current_check(db, workspace, current)
     review_items, extra = check['review_items'], {}
     if metadata.get('purpose') == 'integrated':
-        from .rota_summary import workspace_summary
+        from .rota_summary import workspace_fix_list
         # The same grouped review owner as the whole read, so group scope and Submit authority show on first paint.
-        combined = workspace_summary(db, actor, workspace)['fix_list']
+        combined = workspace_fix_list(db, actor, workspace)
         review_items = combined['review_items']
         extra = {'planning_context': combined['planning_context']}
     return {'view': 'compact', 'workspace': metadata, **extra,
@@ -170,7 +170,8 @@ def part(db, actor, workspace, query, settings):
         rows = [row for row in projected if row['id'] in focus]
         total = len(rows)
         from .people import duty_ranks
-        items = duty_ranks(db, actor.department_id, rows[query.offset:query.offset + limit], org.timezone)
+        items = duty_ranks(db, actor.department_id, rows[query.offset:query.offset + limit], org.timezone,
+                           issued=workspace.status in ('published', 'superseded'))
         items = session_actions(db, actor, project_draft_type_labels(db, workspace, items))
         from .wishes import planner_effects, snapshot_wishes
         rota_wishes = snapshot_wishes(db, [workspace.department_id], workspace)

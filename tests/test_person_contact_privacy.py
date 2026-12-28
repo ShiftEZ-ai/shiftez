@@ -22,6 +22,10 @@ CONTACT = {'work_email': 'private@example.test', 'work_phone': '+1 555 0199',
 @pytest.mark.parametrize('role', ROLE_NAMES)
 def test_person_contact_visibility_across_readers(pg, role):
     h = pg
+    if role == 'billing':
+        response = h.client(role).get('/api/directory')
+        assert response.status_code == 403 and response.json()['error']['code'] == 'FORBIDDEN'
+        return
     person = next(p for p in h.get('admin', '/api/catalogues')['people'] if p['id'] == h.seed['people'][0])
     person = h.configure('people', {'display_name': 'Synthetic contact', 'staff_number': 'PRIVATE-EMP', **CONTACT},
                          person['id'], person['revision'])['record']

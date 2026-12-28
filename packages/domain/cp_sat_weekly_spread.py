@@ -2,6 +2,8 @@
 
 from collections import defaultdict
 
+from ortools.sat.python import cp_model
+
 from .solver_provenance import policy_name
 from .supervision_levelling import spread_gap
 
@@ -101,7 +103,16 @@ def _load(model, terms):
     total = sum(terms)
     if isinstance(total, int):
         return total, total
-    maximum = sum(term if isinstance(term, int) else term.domain.max() for term in terms)
+    def upper_bound(term):
+        if isinstance(term, int):
+            return term
+        flat = cp_model.FlatIntExpr(term)
+        bound = int(flat.offset)
+        for variable, coefficient in zip(flat.vars, flat.coeffs):
+            bound += int(coefficient) * (variable.domain.max() if coefficient >= 0 else variable.domain.min())
+        return bound
+
+    maximum = sum(upper_bound(term) for term in terms)
     load = model.new_int_var(0, maximum, 'weekly_spread_load')
     model.add(load == total)
     return load, maximum

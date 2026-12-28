@@ -920,3 +920,60 @@ def test_large_department_is_fast_and_right(department_map_measurement):
     assert near['people'] and set(near['people']) <= {a['person_id'] for a in data['availability']}
     assert all(any(p['person_id'] in near['people'] for p in data['shifts'][i]['participants']) for i in near['sessions'])
     assert 0 < len(near['sessions']) < len(data['shifts']) // 2
+
+
+def test_rule_map_non_first_catalogue_block_quota_inherited_strength_is_order_invariant():
+    """A catalogue block_quota with an inherited-strength line must map cleanly regardless of policy order (#5554)."""
+    from .test_rule_lines import line as catalogue_line, person, rule as catalogue_rule
+    from .test_rule_lines_inherit import n
+
+    dept, zone = U('dept-5554'), 'Etc/GMT-2'
+    alice, bob = U('alice-5554'), U('bob-5554')
+    rank, typ, svc, loc = U('rank-5554'), U('type-5554'), U('svc-5554'), U('loc-5554')
+    shift_id = U('shift-5554')
+    data = {
+        'organisation': {'timezone': zone},
+        'focus_ids': [shift_id],
+        'shifts': [{
+            'id': shift_id, 'workspace_id': 'w', 'start': A0, 'end': A1, 'cancelled': False,
+            'assignment_type_id': typ, 'service_ids': [svc], 'location_id': loc,
+            'participants': [{'person_id': alice, 'start': A0, 'end': A1}],
+        }],
+        'exceptions': [], 'eligibilities': [], 'availability': [],
+        'workspace': {
+            'id': 'w', 'department_id': dept, 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
+            'rule_adjustments': [], 'target_overrides': [],
+        },
+        'types': {typ: {'id': typ, 'department_id': dept}},
+        'services': {svc: {'id': svc, 'department_id': dept, 'active': True}},
+        'locations': {loc: {'id': loc, 'department_id': dept, 'parent_id': None}},
+        'categories': {rank: {'id': rank, 'active': True, 'starts_on': '2020-01-01'}},
+        'capabilities': {}, 'programmes': {}, 'rotation_types': {}, 'cohorts': {},
+        'people': {
+            alice: {'id': alice, 'active': True, 'tags': []},
+            bob: {'id': bob, 'active': True, 'tags': []},
+        },
+        'memberships': [
+            {'id': 'm-alice', 'person_id': alice, 'department_id': dept, 'category_id': rank, 'starts_on': '2020-01-01'},
+            {'id': 'm-bob', 'person_id': bob, 'department_id': dept, 'category_id': rank, 'starts_on': '2020-01-01'},
+        ],
+        'grants': [], 'programme_memberships': [], 'rotations': [], 'policies': [],
+    }
+    unrelated = rule(data, 'unrelated-hours', HOURS, {'person_id': bob})
+    block = {'starts_on': '2026-10-01', 'ends_on': '2026-11-01'}
+    quota = catalogue_rule(
+        'duties_per_month',
+        catalogue_line(numbers={'max': n(5, 'low')}, **block),
+        catalogue_line(who=tree(line('category_ids', rank)), numbers={'max': n(4, 'mandatory')}, **block),
+        catalogue_line(who=person(alice), numbers={'max': n(2, None)}, **block),
+        id=U('quota-5554'),
+        department_id=dept,
+    )
+    second = mapped(data, unrelated, quota)
+    first = mapped(data, quota, unrelated)
+    by_id = lambda res: {row['id']: row for row in res['rules']}
+    assert set(by_id(second)) == set(by_id(first))
+    for rid, row in by_id(first).items():
+        assert by_id(second)[rid] == row
+    assert alice in by_id(second)[quota['id']]['people']
+

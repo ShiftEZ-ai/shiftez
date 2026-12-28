@@ -1637,7 +1637,10 @@ def _inherited_level(data, value, person, a, b, *, shift=None, day=None, rotatio
         data = {**data, '_bucket_keys_cache': None}
         a, b = (local_midnight(str(day), zone) for day in block)
         points = sorted(set(change_points(data, person, a, b)) | _source_points([mine, *sources], a, b, zone))
-        department = next(p['department_id'] for p in data['policies'] if p['id'] == mine['policy_id'])
+        department = next(
+            (p['department_id'] for p in data['policies'] if p['id'] == mine['policy_id']),
+            (data.get('department') or {}).get('id') or (data['policies'][0]['department_id'] if data['policies'] else None),
+        )
         scopes = [mine['definition']['scope'], *(s['definition']['scope'] for s in sources)]
         budget = data.get('_quota_subject_context_budget')
         if budget is None:

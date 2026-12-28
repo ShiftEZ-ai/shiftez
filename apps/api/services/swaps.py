@@ -147,6 +147,7 @@ AUDIENCE_WORDS = {
     "SHARED_DUTY_UNAPPROVED": "This duty is not configured for shared cover.",
     "SUPERVISION_GAP": "Taking this duty would leave too little qualified supervision.",
     "SUPERVISION_LEVEL": "Taking this duty would leave supervision unevenly distributed.",
+    "ROLE_SET_BY_HAND": "A role on this duty was set by hand and needs review.",
     "SUPERVISION_PAIRING": "Taking this duty would leave required supervision pairings unmet.",
     "SUPERVISION_RANK": "Taking this duty would leave supervision rank requirements unmet.",
     "SUPERVISION_UNCONFIGURED": "Trainee supervision requirements need to be configured for this duty.",
@@ -428,13 +429,14 @@ def summary(publication, assignment_id, index=None):
         ((shift, p) for shift in publication.snapshot["shifts"] for p in shift["participants"] if p["id"] == assignment_id), None)
     if match is None:
         return None
+    from packages.domain.supervision_teams import shown_role, staff_place
     shift, participant = match
     return {"assignment_id": assignment_id, "person_id": participant["person_id"],
             "person": former_staff.of_publication(object_session(publication), publication).get(participant["person_id"])
                 or publication.snapshot["people"].get(participant["person_id"], {}).get("display_name", "Someone"),
             "type": shift["type_snapshot"]["name"], "location": publication.snapshot["locations"][shift["location_id"]]["name"],
             "start": participant["start"], "end": participant["end"],
-            "participation": participant["participation"], "overtime": participant["overtime"],
+            "participation": shown_role(staff_place(participant)), "overtime": participant["overtime"],
             "segments": participant.get("segments", []),
             "publication_id": publication.id, "publication_sequence": publication.sequence}
 

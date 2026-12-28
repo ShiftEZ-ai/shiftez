@@ -12,7 +12,7 @@ import threading
 
 from pydantic import ValidationError
 from sqlalchemy import text
-from packages.contracts.schemas import DraftEditDelta, LiveChange
+from packages.contracts.schemas import LIVE_EDIT_SESSIONS, DraftEditDelta, LiveChange, LiveEdit
 from .settings import Settings
 
 CHANNEL = "rota_changes"
@@ -23,6 +23,7 @@ NOTIFY = text("""SELECT pg_notify(:channel, left(:payload, -1)
     || ',"commit":"' || pg_current_xact_id()::text || '"}')""")
 # What a committed edit carries beside its rota's ID, for readers of that rota only.
 EDIT_FIELDS = ('delta', 'workspace', 'validation', 'health', 'fix_list_delta')
+ROTA_FIELDS = (*EDIT_FIELDS, 'edit')  # with the sessions it changed, for a page that reads those again
 log = logging.getLogger("rota.live")
 _loop: asyncio.AbstractEventLoop | None = None
 _events: dict[str, asyncio.Event] = {}
@@ -188,15 +189,51 @@ def _workspace_edit_fields(result):
         return {}
     # Only the saving coordinator's reply names the queued check in its patch; subscribers read its outcome from the
     # rota. The job itself keeps its usual authorised reads.
-    return {'delta': delta.model_dump(mode='json', exclude={'validation_job_id'}),
+    return {'delta': delta.model_dump(mode='json', exclude={'validation_job_id', 'base_check', 'check'}),
             'workspace': {key: value for key, value in workspace.items()
                           if key not in ('undo_edit', 'undo_change_id', 'created_by', 'last_edited_by', 'archived_by',
                                          'owner_identity_id')},
             'validation': result['validation'], 'health': result['health'], 'fix_list_delta': result['fix_list_delta']}
 
 
+def _edited_sessions(result):
+    """The sessions whose row, cover or findings an edit changed, by ID alone. None: too many, or not known."""
+    delta = result.get('delta') if isinstance(result, dict) else None
+    workspace = result.get('workspace') if isinstance(result, dict) else None
+    if (not isinstance(delta, dict) or not isinstance(workspace, dict) or delta.get('stale') or workspace.get('base_publication_id')
+            or not isinstance(delta.get('findings'), dict) or not isinstance(delta.get('coverage'), dict)
+            or delta.get('removed_assignment_ids') or delta.get('revision') != workspace.get('revision')):
+        return None
+    ids = {row.get('id') for row in delta.get('shifts') or ()} | set(delta.get('removed_shift_ids') or ())
+    ids |= {row.get('shift_id') for row in delta.get('assignments') or ()}
+    ids.update(*(delta[key].get('shift_ids') or () for key in ('findings', 'coverage')))
+    return _live_edit(delta, delta, ids)
+
+
+def _live_edit(first, last, ids):
+    """`ids` are what changed from the revision and check before `first` to those of `last`."""
+    if len(ids) > LIVE_EDIT_SESSIONS or None in ids:
+        return None
+    try:
+        return LiveEdit(base_revision=first.get('base_revision'), revision=last.get('revision'), base_check=first.get('base_check'),
+                        check=last.get('check'), shift_ids=sorted(ids)).model_dump(mode='json')
+    except ValidationError:
+        return None
+
+
+def _joined(earlier, change):
+    """The later of two changes of one record. Two edits in a row are named as one; otherwise the later names its own
+    base, which a page that missed the earlier one does not hold. A check that ended between them changed more than they name."""
+    first, then = (earlier or {}).get('edit'), change.get('edit')
+    if not first or not then or (first['revision'], first['check']) != (then['base_revision'], then['base_check']):
+        return change
+    edit = _live_edit(first, then, {*first['shift_ids'], *then['shift_ids']})
+    return {**{key: value for key, value in change.items() if key != 'edit'}, **({'edit': edit} if edit else {})}
+
+
 def _attach_workspace_edit(changes, result):
-    fields = _workspace_edit_fields(result)
+    edit = _edited_sessions(result)
+    fields = {**_workspace_edit_fields(result), **({'edit': edit} if edit else {})}
     if not fields:
         return changes
     workspace_id = (result.get('workspace') or {}).get('id')
@@ -338,7 +375,7 @@ def _bump(topic, change=None, commit=None, organisation=None):
 
 
 def _change(scope, id, job_id=None, *, delta=None, workspace=None, validation=None, health=None, fix_list_delta=None,
-            command=None, writer_id=None, shared=False):
+            command=None, writer_id=None, shared=False, edit=None):
     """`shared`: every planner of the department may read this rota. An edit's fields go out with that word only."""
     if scope is None:
         return None
@@ -355,11 +392,12 @@ def _change(scope, id, job_id=None, *, delta=None, workspace=None, validation=No
         delta = workspace = validation = health = fix_list_delta = None
     try:
         value = LiveChange(scope=scope, id=id, job_id=job_id, delta=delta, workspace=workspace,
-                           validation=validation, health=health, fix_list_delta=fix_list_delta).model_dump(mode='json')
-        for key in ('job_id', *EDIT_FIELDS, 'command'):
+                           validation=validation, health=health, fix_list_delta=fix_list_delta,
+                           edit=edit if scope == 'workspace' and shared else None).model_dump(mode='json')
+        for key in ('job_id', *ROTA_FIELDS, 'command'):
             if value.get(key) is None:
                 value.pop(key, None)
-        if 'delta' in value:
+        if 'delta' in value or 'edit' in value:
             value['shared'] = True
         # Keep the exact client key only with its trusted writer. A legacy notification without a writer is untagged.
         if isinstance(command, str) and isinstance(writer_id, str) and writer_id:
@@ -371,13 +409,13 @@ def _change(scope, id, job_id=None, *, delta=None, workspace=None, validation=No
 
 def changed(department_id, *, scope=None, id=None, job_id=None, delta=None, workspace=None, validation=None,
             health=None, fix_list_delta=None, command=None, writer_id=None, shared=False, commit=None,
-            organisation=None):
+            edit=None, organisation=None):
     """Wake this process after commit; unknown scope requests the existing full refresh."""
     if not department_id:
         return
     loop, lifetime = _loop, _stop
     change = _change(scope, id, job_id, delta=delta, workspace=workspace, validation=validation,
-                     health=health, fix_list_delta=fix_list_delta, command=command, writer_id=writer_id, shared=shared)
+                     health=health, fix_list_delta=fix_list_delta, command=command, writer_id=writer_id, shared=shared, edit=edit)
     commit = commit if isinstance(commit, str) and commit.isdecimal() else None
     organisation = organisation if isinstance(organisation, str) else None
     _schedule(loop, lifetime, _bump, department_id, change, commit, organisation)
@@ -399,7 +437,7 @@ def receive(payload):
                 delta=value.get('delta'), workspace=value.get('workspace'), validation=value.get('validation'),
                 health=value.get('health'), fix_list_delta=value.get('fix_list_delta'), command=value.get('command'),
                 writer_id=value.get('writer_id'), shared=value.get('shared') is True, commit=value.get('commit'),
-                organisation=value.get('organisation_id'))
+                edit=value.get('edit'), organisation=value.get('organisation_id'))
     elif isinstance(value, str):
         changed(value)
     else:
@@ -469,16 +507,16 @@ def activity(db, department_id):
 
 
 def signal(db, department_id, *, scope=None, id=None, job_id=None, delta=None, workspace=None, validation=None,
-           health=None, fix_list_delta=None, command=None, writer_id=None):
+           health=None, fix_list_delta=None, command=None, writer_id=None, edit=None):
     """Queue a compact committed notification on the reader topic for its place."""
     if not department_id:
         return
     shared = False
-    if delta is not None:
+    if delta is not None or edit is not None:
         from .services.workspace_access import open_to_planners
         shared = open_to_planners(db, department_id, id)
     change = _change(scope, id, job_id, delta=delta, workspace=workspace, validation=validation,
-                     health=health, fix_list_delta=fix_list_delta, command=command, writer_id=writer_id, shared=shared)
+                     health=health, fix_list_delta=fix_list_delta, command=command, writer_id=writer_id, shared=shared, edit=edit)
     # Writers must name a contract scope. Legacy/unrecognised writes are
     # recovered by the periodic pulse; they must never publish an unknown
     # change that widens every reader's refresh.
@@ -492,8 +530,8 @@ def signal(db, department_id, *, scope=None, id=None, job_id=None, delta=None, w
     # PostgreSQL NOTIFY's protocol limit is 8000 bytes, including its terminating byte and what NOTIFY adds.
     if len(payload.encode()) >= 7890:
         # Keep the wake-up when the bounded patch cannot fit; the reader then
-        # uses its existing authoritative workspace read.
-        change = _change(scope, id, job_id, command=command, writer_id=writer_id)
+        # reads the sessions it names, or the workspace as a whole.
+        change = _change(scope, id, job_id, command=command, writer_id=writer_id, shared=shared, edit=edit)
         if change is None:
             return
         payload = json.dumps({'department_id': topic, **change}, separators=(',', ':'))
@@ -521,8 +559,7 @@ def _deduplicate(changes):
         if record_id is None or scope not in whole:
             key = (*scope, record_id)
             # Keep the latest occurrence in order for per-reader deduplication after keys are removed.
-            deduped.pop(key, None)
-            deduped[key] = change
+            deduped[key] = _joined(deduped.pop(key, None), change)
     return list(deduped.values())
 
 
@@ -552,7 +589,7 @@ def changes_for_reader(changes, identity_id):
     says that every planner may read its rota (a server of an earlier version does not say so)."""
     return _deduplicate([
         {key: value for key, value in change.items()
-         if key not in {'writer_id', 'shared'} and (key not in EDIT_FIELDS or change.get('shared') is True) and (key != 'command' or change.get('writer_id') == identity_id)}
+         if key not in {'writer_id', 'shared'} and (key not in ROTA_FIELDS or change.get('shared') is True) and (key != 'command' or change.get('writer_id') == identity_id)}
         for change in changes
     ])
 

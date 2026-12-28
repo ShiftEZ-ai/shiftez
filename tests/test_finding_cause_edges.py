@@ -1189,3 +1189,145 @@ def test_extension_advice_alone_cannot_reopen_a_satisfied_review(h):
     assert feasibility_token(after) == feasibility_token(before)
     assert after['input_manifest']['review_token'] == before['input_manifest']['review_token']
     assert h.lifecycle(submitted, 'approve', 'approver')['workspace']['status'] == 'approved'
+
+
+def _multi_type_snapshot(*, type_a_def, type_b_def, person_b_leave=False):
+    from packages.contracts.schemas import TypeDefinition
+
+    dept_id = uid('peer-def-dept')
+    service_id = uid('peer-def-service')
+    location_id = uid('peer-def-location')
+    location_type_id = uid('peer-def-loc-type')
+    workspace_id = uid('peer-def-workspace')
+    type_a_id, type_b_id = uid('peer-def-type-a'), uid('peer-def-type-b')
+    shift_a_id, shift_b_id = uid('peer-def-shift-a'), uid('peer-def-shift-b')
+    cat_b_id = uid('peer-def-rank-b')
+    person_b = uid('peer-def-person-b')
+    person_other = uid('peer-def-person-other')
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
+    def_a = TypeDefinition.model_validate(type_a_def).model_dump(mode='json')
+    def_b = TypeDefinition.model_validate(type_b_def).model_dump(mode='json')
+    shift_a = {
+        'id': shift_a_id, 'workspace_id': workspace_id, 'assignment_type_id': type_a_id,
+        'type_revision': 1, 'service_ids': [service_id], 'location_id': location_id,
+        'start': start, 'end': end, 'participants': [], 'attributes': {}, 'required_programme_ids': [],
+        'cancelled': False, 'closed': False,
+        'type_snapshot': {'id': type_a_id, 'revision': 1, 'definition': copy.deepcopy(def_a)},
+    }
+    shift_b = {
+        'id': shift_b_id, 'workspace_id': workspace_id, 'assignment_type_id': type_b_id,
+        'type_revision': 1, 'service_ids': [service_id], 'location_id': location_id,
+        'start': start, 'end': end, 'participants': [], 'attributes': {}, 'required_programme_ids': [],
+        'cancelled': False, 'closed': False,
+        'type_snapshot': {'id': type_b_id, 'revision': 1, 'definition': copy.deepcopy(def_b)},
+    }
+    data = {
+        'organisation': {'timezone': 'Etc/GMT-2'},
+        'workspace': {'id': workspace_id, 'department_id': dept_id,
+                      'starts_on': '2026-10-04', 'ends_on': '2026-10-11'},
+        'people': {
+            person_b: {'id': person_b, 'active': True, 'tags': []},
+            person_other: {'id': person_other, 'active': True, 'tags': []},
+        },
+        'types': {
+            type_a_id: {'id': type_a_id, 'department_id': dept_id, 'revision': 1, 'definition': def_a},
+            type_b_id: {'id': type_b_id, 'department_id': dept_id, 'revision': 1, 'definition': def_b},
+        },
+        'services': {service_id: {'id': service_id, 'department_id': dept_id,
+                                  'starts_on': '2020-01-01', 'ends_on': None}},
+        'location_types': {location_type_id: {'id': location_type_id, 'starts_on': '2020-01-01', 'ends_on': None}},
+        'locations': {location_id: {'id': location_id, 'parent_id': None, 'location_type_id': location_type_id,
+                                    'capacity': 10, 'starts_on': '2020-01-01', 'ends_on': None}},
+        'categories': {cat_b_id: {'id': cat_b_id, 'starts_on': '2020-01-01', 'ends_on': None}},
+        'capabilities': {},
+        'memberships': [
+            {'id': uid('peer-def-mem-b'), 'person_id': person_b, 'department_id': dept_id,
+             'category_id': cat_b_id, 'starts_on': '2020-01-01', 'ends_on': None},
+        ],
+        'eligibilities': [
+            {'id': uid('peer-def-elig-b'), 'person_id': person_b, 'assignment_type_id': type_b_id,
+             'service_id': service_id, 'starts_on': '2020-01-01', 'ends_on': None},
+            {'id': uid('peer-def-elig-other'), 'person_id': person_other, 'assignment_type_id': type_a_id,
+             'service_id': service_id, 'starts_on': '2020-01-01', 'ends_on': None},
+        ],
+        'person_capabilities': [],
+        'grants': [],
+        'closures': [],
+        'exceptions': [],
+        'person_rule_subjects': {},
+        'quota_subjects': {},
+        'programmes': {},
+        'programme_enrolments': [],
+        'rotations': [],
+        'availability': ([{'id': uid('peer-def-leave-b'), 'person_id': person_b, 'kind': 'approved_leave',
+                           'start': start, 'end': end}] if person_b_leave else []),
+        'policies': [],
+        'recurring_series': [],
+        'shifts': [shift_a, shift_b],
+        'focus_ids': [shift_a_id, shift_b_id],
+        'quota_context': {'complete': True, 'start': '2026-10-01T00:00:00+02:00',
+                          'end': '2026-11-01T00:00:00+02:00', 'publications': []},
+    }
+    return data, shift_a, shift_b, person_b, cat_b_id
+
+
+def test_multi_type_service_group_coverage_uses_peer_definition_for_qualified_pool():
+    from packages.domain.finding_causes import FindingCauses
+
+    cat_b_id = uid('peer-def-rank-b')
+    data, shift_a, shift_b, pid, _ = _multi_type_snapshot(
+        type_a_def={'requirements': [{'minimum': 0}], 'allowed_category_ids': [uid('unheld-rank-a')]},
+        type_b_def={'requirements': [{'minimum': 1}], 'allowed_category_ids': [cat_b_id]},
+        person_b_leave=True,
+    )
+    pol = policy(data, {'kind': 'minimum_cover', 'minimum': 1, 'aggregation': 'service_group'},
+                 {'service_ids': shift_a['service_ids']}, 'shared-service-group-cover')
+
+    checked = evaluate(data)
+    scoped = [row for row in checked['findings'] if row['code'] == 'SCOPED_COVERAGE_GAP' and row['rule_id'] == pol['id']]
+    assert scoped
+    for row in scoped:
+        assert row['cause']['code'] == 'person_unavailable'
+        assert row['cause']['qualified_people'] == 1
+    gap_b = next(row for row in checked['findings'] if row['code'] == 'COVERAGE_GAP' and row['shift_id'] == shift_b['id'])
+    assert gap_b['cause']['code'] == 'person_unavailable'
+    assert gap_b['cause']['qualified_people'] == 1
+
+    # Explaining anchor A first must not poison qualified_pools for peer B's duty type.
+    a, b = aware(shift_a['start']), aware(shift_a['end'])
+    causes = FindingCauses(data)
+    res_a = causes.coverage('SCOPED_COVERAGE_GAP', shift_a['id'], a, b, {'required': 1, 'available': 0}, policy=pol)
+    assert res_a['cause']['code'] == 'person_unavailable'
+    assert res_a['cause']['qualified_people'] == 1
+    peer_b_pool = next(pool for key, pool in causes.qualified_pools.items() if key[0] == shift_b['assignment_type_id'])
+    assert peer_b_pool == {pid}
+    res_b = causes.coverage('COVERAGE_GAP', shift_b['id'], a, b, {'required': 1, 'available': 0})
+    assert res_b['cause']['code'] == 'person_unavailable'
+    assert res_b['cause']['qualified_people'] == 1
+
+
+@pytest.mark.parametrize('anchor_has_supervision', [False, True])
+def test_multi_type_service_group_supervisor_shortfalls_uses_peer_supervision(anchor_has_supervision):
+    from packages.domain.finding_causes import FindingCauses
+
+    cat_b_id = uid('peer-def-rank-b')
+    supervision = {'trainee_category_ids': [cat_b_id], 'capability_id': uid('peer-def-sup-cap'),
+                   'trainees_per_supervisor': 2, 'require_pairing': False}
+    data, shift_a, _shift_b, _pid, _ = _multi_type_snapshot(
+        type_a_def={'requirements': [{'minimum': 0}], 'allowed_category_ids': [uid('unheld-rank-sup-a')],
+                    'supervision': supervision if anchor_has_supervision else None},
+        type_b_def={'requirements': [{'minimum': 0}], 'allowed_category_ids': [cat_b_id],
+                    'supervision': None if anchor_has_supervision else supervision},
+        person_b_leave=False,
+    )
+    pol = policy(data, {'kind': 'minimum_cover', 'minimum': 1, 'aggregation': 'service_group'},
+                 {'service_ids': shift_a['service_ids']}, 'shared-sup-shortfall-' + str(anchor_has_supervision))
+    a, b = aware(shift_a['start']), aware(shift_a['end'])
+    detail = {'required': 1, 'available': 0, 'supervisor_shortfalls': {uid('sup-person'): 1}}
+    result = FindingCauses(data).coverage('SCOPED_COVERAGE_GAP', shift_a['id'], a, b, detail, policy=pol)
+    if anchor_has_supervision:
+        assert result['cause']['code'] == 'no_eligible_people'
+        assert result['cause']['eligible_people'] == 0
+    else:
+        assert result['cause']['code'] == 'unfilled'
+        assert result['cause']['eligible_people'] == 1

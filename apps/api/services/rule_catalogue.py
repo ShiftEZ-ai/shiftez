@@ -304,6 +304,24 @@ def _in_force(data, rows, a, b):
     return data, [{**row, 'safety': s.safety_rule(row['definition'])} for row in policies if row['id'] in ids]
 
 
+def work_limits(db, actor, day):
+    """Who has a mandatory rest or hours limit from this day on; None where it could not be counted. The people are read
+    only when the rules alone leave it open."""
+    from packages.domain.conditions import active_rules
+    from packages.domain.work_limits import ALWAYS, WorkLimits, attempted
+    from .policies import people_data
+    with shared_scope(db, actor):
+        data, a, b = _in_force_inputs(db, actor, day, for_reach=False)
+        data, _ = _in_force(data, _rows(db, actor, data, with_versions=False), a, b)
+        exceptions = [record(row) for row in db.scalars(select(m.PolicyException).where(
+            m.PolicyException.department_id == actor.department_id, m.PolicyException.status == 'approved', m.PolicyException.ends_on > day))]
+        limits = attempted(lambda: WorkLimits({**data, 'policies': active_rules(data), 'exceptions': exceptions}, actor.department_id, day))
+        if limits is None or not limits.needs_people:
+            return limits and limits.result()
+        people = people_data(db, actor, day, last=ALWAYS)[0]
+        return attempted(lambda: limits.read(people))
+
+
 def _reach_scope_needs_duty_witness(scope):
     """Whether a scope can change with a synthetic duty context.
 

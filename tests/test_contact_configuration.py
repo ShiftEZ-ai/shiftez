@@ -611,6 +611,7 @@ def test_preview_and_bulk_undo_respect_current_contact_visibility(pg):
     result = pg.command('coordinator', 'catalogue.bulk_update', {'catalogue': 'people',
         'items': [{'id': person, 'revision': before['revision']}], 'set': {'title': 'Synthetic title'},
         'reason': 'Synthetic bulk edit'}, key=key)
+    assert {'work_email', 'work_phone', 'work_extension', 'pager'} <= result['previous_values'][0].keys()
     assert result['previous_values'][0]['work_phone'] == '5550183'
     pg.configure('contact_types', {**{k: typ[k] for k in s.ContactTypeInput.model_fields},
         'visibility': {'mode': 'self_and_admins'}}, typ['id'], typ['revision'])

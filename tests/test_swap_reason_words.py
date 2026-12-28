@@ -14,6 +14,7 @@ from .test_assignment_override_reason import event_row, resident
 from .test_agreed_swap_continuation import ended_notices, newest, notices, watched
 from .test_cross_rota_scoped_rest_safety import published_elsewhere
 from .test_give_away_with_trainee import DAY, LATER, may_no_longer_supervise
+from .test_older_problems_stop import switch_older_problems
 from .test_open_swaps import audience_ready
 from .test_staff_swaps import _w2a_swaps_sqlite_pool, fixed_clock, h, manual_swap_workflow  # noqa: F401
 from .unit_seed import fast_publish, fast_shift, fast_workspace
@@ -352,6 +353,10 @@ def test_who_supervises_by_skill_and_is_away_is_no_reason_of_the_two(h, on_duty,
         return {name: (row["eligible"], [f["code"] for f in row["findings"]], row["message"]) for name in ("C", refused) for row in rows if row["id"] == ids[name]}
     assert read() == {"C": (True, [], None), refused: (True, [], None)}
     hinder(h, ids["R"], absence)
+    # With older problems allowed by default, C (who may supervise) can take the seat without worsening the rota,
+    # while `refused` still reads only the neutral wait. With the setting on, both wait without naming supervision.
+    assert read() == {"C": (True, [], None), refused: (False, [swaps.SWAP_WAITS], WAITS)}
+    switch_older_problems(h, True)
     assert read() == dict.fromkeys(("C", refused), (False, [swaps.SWAP_WAITS], WAITS))
 
 
@@ -392,6 +397,8 @@ def returns(pool, monkeypatch, duties, first):
         if name.endswith("away"):
             h.command("coordinator", "availability.record", {"person_id": s if name == "S away" else t, "kind": "recorded_leave", "private_reason": "Synthetic",
                 "start": DAY[0].replace("-04T", f"-0{5 + place}T"), "end": DAY[1].replace("-04T", f"-0{5 + place}T")})
+    if "somebody away" in duties:
+        switch_older_problems(h, True)
     shifts = sorted(h.get("coordinator", "/api/publications/" + pid)["snapshot"]["shifts"], key=lambda row: row["start"])
     assert min(shifts[1:], key=lambda row: row["id"]) is shifts[1 + duties.index(first)]
     seat = shifts[0]["participants"][0]["id"]
@@ -445,6 +452,11 @@ def test_what_a_duty_lacks_concerns_the_two_only_where_the_swap_makes_it(h, code
     if when == THERE:
         hinder(h, t, "leave")
     seat = next(p["id"] for row in h.get("coordinator", "/api/publications/" + pid)["snapshot"]["shifts"] for p in row["participants"] if p["person_id"] == s)
+    if when == THERE:
+        # With older problems allowed by default, a qualified colleague is not stopped by a gap that was there before.
+        listed = next(choice for choice in h.get("staff", f"/api/swaps/options?kind=give&assignment_id={seat}")["recipients"] if choice["id"] == c)
+        assert listed["eligible"] is True
+        switch_older_problems(h, True)
     reads_a_gap(h, {"publication_id": pid, "assignment_id": seat}, "staff", c, code, when)
 
 

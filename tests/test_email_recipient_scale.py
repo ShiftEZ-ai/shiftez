@@ -3,12 +3,13 @@ from datetime import date
 from email import message_from_bytes, policy
 
 import pytest
-from sqlalchemy import event as sql_event, insert, select
+from sqlalchemy import insert, select
 
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.worker import email_delivery
 from apps.api.services import audiences
+from . import once_a_minute
 from .test_email_api import notice
 from .test_email_delivery import configuration, queued, source
 from .test_events import event, event_type, repeat
@@ -89,14 +90,14 @@ def test_150_recipient_email_preview_query_count_is_bounded(h, kind):
     def count_statement(conn, cursor, statement, parameters, context, executemany):
         statements.append(statement)
 
-    sql_event.listen(h.app.state.engine, 'before_cursor_execute', count_statement)
+    once_a_minute.listen(h.app.state.engine, count_statement)
     try:
         for url in urls:
             statements.clear()
             results.append(h.get('coordinator', url))
             counts.append(len(statements))
     finally:
-        sql_event.remove(h.app.state.engine, 'before_cursor_execute', count_statement)
+        once_a_minute.remove(h.app.state.engine, count_statement)
     one, many = results
     assert one['addresses'] == ['work-0@example.test']
     assert len(many['recipients']) == 100 and len(many['missing_addresses']) == 50
@@ -138,7 +139,7 @@ def test_recurring_draft_queries_and_fact_preparations_are_bounded(h, monkeypatc
         statement_count += 1
 
     monkeypatch.setattr(audiences, 'profile_context', prepare)
-    sql_event.listen(h.app.state.engine, 'before_cursor_execute', count_statement)
+    once_a_minute.listen(h.app.state.engine, count_statement)
     try:
         for row, attachments in ((single, 1), (series, 52)):
             statement_count = preparation_count = 0
@@ -150,7 +151,7 @@ def test_recurring_draft_queries_and_fact_preparations_are_bounded(h, monkeypatc
             counts.append(statement_count)
             preparations.append(preparation_count)
     finally:
-        sql_event.remove(h.app.state.engine, 'before_cursor_execute', count_statement)
+        once_a_minute.remove(h.app.state.engine, count_statement)
     # Deterministic work budgets apply unchanged on slower CI runners.
     assert preparations == [2, 2], preparations
     assert counts[1] <= counts[0] + 2 and counts[1] < 65, counts

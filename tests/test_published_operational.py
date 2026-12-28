@@ -5,7 +5,7 @@ from datetime import timedelta
 
 import pytest
 from pydantic import TypeAdapter
-from sqlalchemy import delete, event, select
+from sqlalchemy import delete, select
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -1664,11 +1664,11 @@ def test_who_is_away_costs_one_read_however_many_they_are(h):
         schedule_view._schedule_etags.clear()
         schedule_view._operational_cache.clear()
         statements.clear()
-        event.listen(h.app.state.engine, 'before_cursor_execute', read)
+        once_a_minute.listen(h.app.state.engine, read)
         try:
             assert client.get(url).status_code == 200
         finally:
-            event.remove(h.app.state.engine, 'before_cursor_execute', read)
+            once_a_minute.remove(h.app.state.engine, read)
         return len(statements), sum('availability.kind NOT IN' in ' '.join(s.split()) for s in statements)
 
     def read(_connection, _cursor, statement, _parameters, _context, _many):

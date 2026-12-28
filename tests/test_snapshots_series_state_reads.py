@@ -1,5 +1,5 @@
 """Issued closure facts come from one narrow read of the publications a reader holds, never their whole snapshots (#4807)."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import date, datetime, time, timedelta, timezone
 import json
 import re
@@ -7,7 +7,8 @@ from types import SimpleNamespace
 import uuid
 
 import pytest
-from sqlalchemy import event, inspect
+from sqlalchemy import JSON, Text, cast, event, inspect, literal
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import make_transient_to_detached
 from sqlalchemy.orm.attributes import set_committed_value
 
@@ -54,7 +55,7 @@ def place(h):
                            identity=h.seed['identities']['coordinator'], type=h.seed['type'], location=h.seed['locations'][0])
 
 
-def issue(h, week, states=STATES, *, at=None, followed=True, ids=None, shifts=None, **extra):
+def issue(h, week, states=STATES, *, at=None, followed=True, ids=None, shifts=None, raw_tokens=None, **extra):
     """One published week straight in the database: a session per state, and a snapshot saying what was issued."""
     at, starts = at or place(h), FIRST + timedelta(weeks=week)
     ids = ids or [str(uuid.uuid4()) for _ in states]
@@ -76,10 +77,16 @@ def issue(h, week, states=STATES, *, at=None, followed=True, ids=None, shifts=No
         db.flush()
         if shifts is None:
             shifts = [{'id': ident, **state} for ident, state in zip(ids, states) if state is not None]
+        snapshot = {'shifts': shifts, **extra}
+        if raw_tokens:
+            raw = json.dumps(snapshot)
+            for placeholder, token in raw_tokens.items():
+                raw = raw.replace(json.dumps(placeholder), token)
+            snapshot = cast(literal(raw, Text), JSON) if db.get_bind().dialect.name == 'postgresql' else literal(raw, Text)
         publication = m.Publication(
             workspace_id=workspace.id, department_id=at.department, sequence=100 + week, starts_on=starts,
             ends_on=starts + timedelta(weeks=1), current=True, published_by=at.identity, fingerprint='0' * 64,
-            snapshot={'shifts': shifts, **extra}, validation={'contracts': check_contracts()})
+            snapshot=snapshot, validation={'contracts': check_contracts()})
         db.add(publication)
         db.flush()
         return SimpleNamespace(id=publication.id, sessions=ids)
@@ -186,20 +193,45 @@ def test_series_state_frozen_truthiness_matches_python_across_json_types(backend
     h = backend
     falsy = (0, 0.0, '', [], {}, None, False)
     truthy = ('false', 1, [1], {'a': 1}, True)
-    values = (*falsy, *truthy)
-    week = issue(h, 0, states=[{**CLOSED, 'series_state_frozen': value} for value in values])
-    # Entries without an id whose series_state_frozen is falsy must be rejected in SQL, never opening the snapshot.
-    issue(h, 1, states=(OPEN,), shifts=[{'series_state_frozen': value} for value in falsy])
+    # Valid JSON numbers whose exponents underflow Python float (0.0 -> falsy) or overflow PG Numeric (inf -> truthy).
+    raw_tokens = {'__RAW_UNDERFLOW__': '1e-500', '__RAW_OVERFLOW__': '1e200000'}
+    values = (*falsy, '__RAW_UNDERFLOW__', *truthy, '__RAW_OVERFLOW__')
+    expected_truthy = (*(bool(v) for v in falsy), False, *(bool(v) for v in truthy), True)
+    week = issue(h, 0, states=[{**CLOSED, 'series_state_frozen': value} for value in values], raw_tokens=raw_tokens)
+    # Entries without an id whose series_state_frozen is falsy must never open the snapshot.
+    issue(h, 1, states=(OPEN,), shifts=[{'series_state_frozen': value} for value in (*falsy, '__RAW_UNDERFLOW__')],
+          raw_tokens=raw_tokens)
     rows, today, _ = read_both(h, monkeypatch)
     assert (len(today.batched), len(today.full)) == (1, 0)
     by_id = {row['id']: row for row in rows}
-    for ident, value in zip(week.sessions, values):
-        if bool(value):
+    for ident, is_truthy in zip(week.sessions, expected_truthy):
+        if is_truthy:
             assert by_id[ident]['series_state_frozen'] is True
             assert by_id[ident]['closed'] is True
         else:
             assert 'series_state_frozen' not in by_id[ident]
             assert 'closed' not in by_id[ident]
+
+
+def test_postgresql_series_state_frozen_predicate_has_no_numeric_cast():
+    compiled = []
+
+    class FakePostgresSession:
+        no_autoflush = nullcontext()
+
+        def get_bind(self):
+            return SimpleNamespace(dialect=SimpleNamespace(name='postgresql'))
+
+        def execute(self, statement):
+            compiled.append(str(statement.compile(dialect=postgresql.dialect())))
+            return []
+
+    publication = m.Publication(id=str(uuid.uuid4()), department_id=str(uuid.uuid4()))
+    snapshots._read_series_states(FakePostgresSession(), [publication])
+    assert len(compiled) == 1
+    sql = compiled[0].lower()
+    assert 'json_typeof' in sql
+    assert 'numeric' not in sql
 
 
 def test_a_snapshot_without_a_session_list_has_no_issued_states(backend):

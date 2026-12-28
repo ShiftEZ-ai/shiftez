@@ -2,6 +2,7 @@ import copy
 from collections import defaultdict
 from contextlib import nullcontext
 from datetime import date, datetime, timedelta
+from operator import itemgetter
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 from pydantic import ValidationError
@@ -2260,18 +2261,27 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
     return row
 
 
+def insert_values(row):
+    """What a bulk insert saves for `row`, its column defaults included; `row` then holds the same values."""
+    held = vars(row)
+    for field in inspect(type(row)).column_attrs:
+        default = field.columns[0].default
+        if field.key not in held and default is not None:
+            setattr(row, field.key, default.arg(None) if default.is_callable else default.arg)
+    return {k: v for k, v in held.items() if k != '_sa_instance_state'}
+
+
 def flush_shift_batch(db, batch):
+    """Save the batch's sessions and their links, and return both as saved."""
     # IDs are already assigned: bulk inserts need neither ORM bookkeeping nor returned defaults per row.
     db.flush()
-    shifts = batch.pop('shifts', [])
-    if shifts:
-        db.execute(insert(m.Shift), [{k: v for k, v in vars(row).items() if k != '_sa_instance_state'} for row in shifts])
-    links = batch.pop('links', [])
-    for cls in (m.ShiftService, m.Assignment):
-        rows = [{k: v for k, v in vars(row).items() if k != '_sa_instance_state'} for row in links if isinstance(row, cls)]
+    shifts, links = batch.pop('shifts', []), batch.pop('links', [])
+    for cls, rows in ((m.Shift, shifts), *((cls, [row for row in links if isinstance(row, cls)])
+                                           for cls in (m.ShiftService, m.Assignment))):
         if rows:
-            db.execute(insert(cls), rows)
+            db.execute(insert(cls), [insert_values(row) for row in rows])
     db.flush()
+    return shifts, links
 
 
 def chunks(ids, size=1000):
@@ -2428,8 +2438,10 @@ def selected_series(db, actor, ids):
     return [scoped(db, m.RecurringSeries, sid, actor) for sid in ids]
 
 
-def copy_snapshot_into(db, actor, workspace, source, preserve_ids=False, detach_series=False, session_map=None, leave_out=None):
-    """`leave_out`: told of each session that does not belong to this rota, which then stays out; else it refuses the copy."""
+def copy_snapshot_into(db, actor, workspace, source, preserve_ids=False, detach_series=False, session_map=None, leave_out=None,
+                       saved_rows=None):
+    """`leave_out`: told of each session that does not belong to this rota, which then stays out; else it refuses the copy.
+    `saved_rows`: collects the new sessions' records."""
     assignment_map, batch = {}, {'shifts': [], 'links': []}
     zone = db.get(m.Organisation, actor.organisation_id).timezone
     prime_shift_batch(db, actor, batch, (
@@ -2485,7 +2497,9 @@ def copy_snapshot_into(db, actor, workspace, source, preserve_ids=False, detach_
                                   fixed=p.get('fixed', bool(old.get('series_id'))),
                                   supervisor_person_id=p.get('supervisor_person_id'), team_lead=p.get('team_lead', False),
                                   segments=shifted_segments(p, timedelta(0))))
-    flush_shift_batch(db, batch)
+    saved = flush_shift_batch(db, batch)
+    if saved_rows is not None:
+        saved_rows += snapshots.saved_shift_records(*saved)
     return assignment_map
 
 
@@ -2541,6 +2555,10 @@ def create_workspace(db, actor, command, settings, *, trial=False):
         designate(db, actor, workspace, 'Created the department rota')
     elif value.visibility != 'shared' or value.purpose != 'alternative' or 'purpose' in value.model_fields_set:
         append_access(db, actor, workspace, value.visibility, value.purpose, 'Created a planning draft')
+    # Every session this command saves, as its record: a new rota is never read back from the database.
+    saved_rows = []
+    def own_rows():
+        return sorted(saved_rows, key=itemgetter('start', 'id'))
     comes_back = None
     if workspace.replaces_publication_id:
         comes_back = schedule.takes_over(db, workspace, schedule.check_replacement(db, workspace))
@@ -2551,13 +2569,13 @@ def create_workspace(db, actor, command, settings, *, trial=False):
                 'This draft starts with the archived rota; add other sessions afterwards', 409)
         workspace.target_overrides = inherited_adjustments(comes_back, 'target_overrides')
         workspace.rule_adjustments = inherited_adjustments(comes_back, 'rule_adjustments')
-        copy_snapshot_into(db, actor, workspace, schedule.in_force_snapshot(db, comes_back))
+        copy_snapshot_into(db, actor, workspace, schedule.in_force_snapshot(db, comes_back), saved_rows=saved_rows)
     if base:
         from .rota_adjustments import inherited_adjustments
         workspace.target_overrides = inherited_adjustments(base, 'target_overrides')
         workspace.rule_adjustments = inherited_adjustments(base, 'rule_adjustments')
         # Only the days it is still in force: a later rota may have replaced it from a date.
-        copy_snapshot_into(db, actor, workspace, schedule.in_force_snapshot(db, base))
+        copy_snapshot_into(db, actor, workspace, schedule.in_force_snapshot(db, base), saved_rows=saved_rows)
     setup, batch, fork_session_map = {'created': 0, 'skipped': 0}, {'inputs': {'organisation': organisation}}, {}
     left_out, repeated = [], []
     if value.source_workspace_id:
@@ -2571,7 +2589,7 @@ def create_workspace(db, actor, command, settings, *, trial=False):
             if not value.copy_people:
                 for row in copied['shifts']:
                     row['participants'] = []
-            copy_snapshot_into(db, actor, workspace, copied, session_map=fork_session_map)
+            copy_snapshot_into(db, actor, workspace, copied, session_map=fork_session_map, saved_rows=saved_rows)
             workspace.rule_adjustments = copy.deepcopy(source.rule_adjustments or [])
             workspace.target_overrides = copy.deepcopy(source.target_overrides or [])
             workspace.input_entries = copy.deepcopy(source.input_entries) or None
@@ -2611,12 +2629,10 @@ def create_workspace(db, actor, command, settings, *, trial=False):
                 continue
             setup['created'] += 1
             repeated += session_repeats(made.id, workspace.id, row, zone)
-    flush_shift_batch(db, batch)
-    copied_rows = None
+    saved_rows += snapshots.saved_shift_records(*flush_shift_batch(db, batch))
     if value.source_workspace_id and value.copy_people:
         # Copied people bring their named supervisors onto the new rota's days: carried links need authority there.
-        copied_rows = workspace_content(db, workspace)['shifts']
-        require_pairing_authority(db, actor, workspace, copied_rows, lambda row: None)
+        require_pairing_authority(db, actor, workspace, own_rows(), lambda row: None)
     from apps.api.workspace_baselines import capture_draft_baseline
     baseline = capture_draft_baseline(db, workspace, actor.identity_id, baseline_scope,
                                       reason="Captured draft baseline on creation")
@@ -2630,14 +2646,13 @@ def create_workspace(db, actor, command, settings, *, trial=False):
         db.add(m.WorkspaceForkBase(department_id=actor.department_id, workspace_id=workspace.id,
             source_workspace_id=fork_source.id, source_revision=fork_source.revision,
             source_content_revision=fork_source.content_revision, base_content=fork_base_content,
-            fork_content=workspace_content(db, workspace), session_map=fork_session_map, actor_id=actor.identity_id,
+            fork_content=workspace_content(db, workspace, shifts=own_rows()), session_map=fork_session_map, actor_id=actor.identity_id,
             reason='Created private draft from current rota'))
         db.flush()
     template_data = None
     if value.series_ids:
-        own_shifts = [] if not (base or comes_back or value.source_workspace_id) else None
-        template_data = domain_snapshot(db, workspace, edit_sources=edit_sources, own_shifts=own_shifts,
-                                        complete_own_shifts=own_shifts is not None,
+        template_data = domain_snapshot(db, workspace, edit_sources=edit_sources, own_shifts=own_rows(),
+                                        complete_own_shifts=True,
                                         include_fairness=False, include_objectives=False, include_manifest=False)
     skipped_people = []
     series_rows = selected_series(db, actor, value.series_ids)
@@ -2657,23 +2672,21 @@ def create_workspace(db, actor, command, settings, *, trial=False):
             skipped_people.extend({'shift_id': row.id, **r} for r in row.template_skipped)
             setup['created'] += 1
     require_added(setup['created'], left_out)
-    flush_shift_batch(db, batch)
+    saved_rows += snapshots.saved_shift_records(*flush_shift_batch(db, batch))
     require(setup['created'] <= MAX_SHIFTS, 'WORKSPACE_LIMIT', f'A rota supports at most {MAX_SHIFTS} sessions')
     if workspace.urgency == "urgent":
         reviews.resolve_route(db, workspace)
     # Only this draft's sessions changed; catalogues and external context remain under the same write lock.
     if value.visibility == 'private' and fork_base_content is not None:
-        data = domain_snapshot(db, workspace, shared_inputs=shared_inputs)
+        data = domain_snapshot(db, workspace, shared_inputs=shared_inputs, own_shifts=own_rows(), complete_own_shifts=True)
         preparation = db.info.get('_planning_preparation')
         if preparation is None or preparation['replay']:
             _queue_edit_validation(db, actor, workspace, data, action='workspace.create')
         result = None
     else:
-        # The saved sessions the supervisor check just read are the ones to check, unless templates added more since.
-        own_shifts = None if value.series_ids else copied_rows
         result = revalidate(db, workspace, final_compute=not value.generate_assignments,
-                            acquired_data=domain_snapshot(db, workspace, edit_sources=edit_sources, own_shifts=own_shifts,
-                                                          complete_own_shifts=own_shifts is not None))
+                            acquired_data=domain_snapshot(db, workspace, edit_sources=edit_sources, own_shifts=own_rows(),
+                                                          complete_own_shifts=True))
     if value.generate_assignments:
         from .jobs import create_job
         create_job(db, actor, s.Command(kind='job.create', expected_revision=workspace.revision,

@@ -338,7 +338,7 @@ jobs:
           path: &chromium_cache_path |
             ~/.cache/ms-playwright
             ~/.cache/playwright-debs
-          key: &chromium_cache_key playwright-chromium-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}-${{ steps.playwright.outputs.image }}
+          key: &chromium_cache_key playwright-chromium-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}-${{ steps.playwright.outputs.image }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             playwright-chromium-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}-${{ steps.playwright.outputs.image }}-
             playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}-${{ steps.playwright.outputs.image }}
@@ -410,11 +410,15 @@ jobs:
           fi
           # Ubuntu 24.04 images normally already contain Chromium's shared libraries. Avoid Playwright's
           # slow apt install-deps path when ldd proves the cached browser is runnable.
+          browsers="$HOME/.cache/ms-playwright"
           browser_binary=$(compgen -G "$browsers/chromium-*/chrome-linux*/chrome" | head -n 1 || true)
-          if [[ -n "$browser_binary" ]] && ldd "$browser_binary" 2>&1 | grep -q 'not found'; then
-            browser_binary=""
-          fi
-          if [[ -n "$browser_binary" ]] || (command -v chromium >/dev/null 2>&1 && ! ldd "$(command -v chromium)" 2>&1 | grep -q 'not found'); then
+          libraries_present() {
+            local binary="$1" output
+            [[ -x "$binary" ]] || return 1
+            output=$(ldd "$binary" 2>&1) || return 1
+            [[ "$output" != *"not found"* && "$output" != *"not a dynamic executable"* ]]
+          }
+          if libraries_present "$browser_binary" || { command -v chromium >/dev/null 2>&1 && libraries_present "$(command -v chromium)"; }; then
             download python -m playwright install chromium
           else
             download python -m playwright install --with-deps chromium

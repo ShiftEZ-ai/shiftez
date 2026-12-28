@@ -1666,7 +1666,7 @@ def test_green_full_suite_closes_named_rollforward_alert_but_keeps_migration_ale
     guard = GuardRun(tmp_path, "apps/sample.py", (("migration", "failure"),))
     older = _git(guard.repo, "rev-parse", "HEAD~1")
     named = _alert(11, older, "tests/test_a.py::test_x", "tests/test_b.py::test_y")
-    migration = _alert(12, older, body="<!-- shiftez-rollforward:%s -->\nMigration safety blocked deployment" % older)
+    migration = _alert(12, older, body="<!-- shiftez-rollforward:%s -->\n### Protected migration files touched\n- `migrations/versions/0001.py`\n\n### Confirmed failed tests\n- _(no individual test names were recorded)_" % older)
     result = _clean_up(guard, [named, migration])
     assert result.returncode == 0
     assert _closed(guard) == ["11"]

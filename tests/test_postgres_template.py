@@ -101,6 +101,7 @@ def test_fast_postgres_reset_truncates_every_table_and_reseeds(monkeypatch):
 @pytest.mark.postgres
 def test_fast_postgres_reset_clears_stale_planner_and_autovacuum_stats(postgres_worker_url, postgres_template):
     """TRUNCATE alone keeps stale pg_statistic histograms and pg_stat_user_tables counters across reused tests."""
+    conftest._load_integration_dependencies()  # `make_engine`/`transaction` are lazy in fresh xdist workers
     template_url, template_seed = postgres_template
     template_name = make_url(template_url).database
     with conftest.postgres_database(postgres_worker_url, 'rota_test_' + uuid.uuid4().hex, template_name) as url:
@@ -144,6 +145,31 @@ def test_fast_postgres_reset_clears_stale_planner_and_autovacuum_stats(postgres_
             assert stats['workspaces']['n_mod_since_analyze'] == 0
         finally:
             engine.dispose()
+
+
+def test_fast_postgres_database_loads_integration_dependencies_when_worker_starts_fresh(monkeypatch):
+    fake_engine = MagicMock()
+    loaded = []
+
+    def fake_load():
+        loaded.append(True)
+        monkeypatch.setattr(conftest, 'make_engine', lambda *args, **kwargs: fake_engine)
+        monkeypatch.setattr(conftest, 'event', MagicMock(), raising=False)
+
+    monkeypatch.setattr(conftest, 'make_engine', None)
+    monkeypatch.setattr(conftest, '_load_integration_dependencies', fake_load)
+    monkeypatch.setattr(conftest, '_postgres_schema_fingerprint', lambda engine: ('stable',))
+    monkeypatch.setattr(conftest, '_postgres_active_connections', lambda engine: 0)
+    monkeypatch.setattr(conftest, 'Harness', lambda *args: type('HarnessStub', (), {
+        'app': type('App', (), {'state': type('State', (), {'engine': MagicMock()})()})(),
+        'clients': {}, 'seed': {'seed': True}})())
+    monkeypatch.setattr(conftest, '_clear_postgres_process_caches', lambda: None)
+
+    db = conftest._PostgresFastDatabase('worker', ('template', {'seed': True}), 'reused')
+    with db.harness() as harness:
+        assert harness.seed == {'seed': True}
+    assert loaded == [True]
+    assert db._unsafe is False
 
 
 def test_fast_postgres_database_uses_fresh_clone_after_reset_error(monkeypatch):

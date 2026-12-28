@@ -1287,6 +1287,38 @@ def _merge_edit_deltas(rows):
     return merged
 
 
+def _bulk_workspace_patch(rows):
+    """Return the single authoritative child schedule patch, or decline to merge.
+
+    Each child edit delta is scoped to that single edit's touched rows against
+    the check immediately before it. A single distinct child delta is safe to
+    surface directly; merging multiple sequential child deltas can retain
+    findings resolved by later edits or diverge from the stored workspace
+    check, so multi-edit batches return (None, None) and let the client read
+    the authoritative workspace projection.
+    """
+    entries = []
+    workspace_ids = set()
+    workspace_reply = None
+    for row in rows:
+        for reply in row.get('results', []):
+            delta = reply.get('delta')
+            workspace = reply.get('workspace') or {}
+            if delta is None:
+                return None, None
+            if workspace.get('id'):
+                workspace_ids.add(workspace['id'])
+                workspace_reply = reply
+            entries.append(delta)
+    if not entries or len(workspace_ids) != 1 or workspace_reply is None:
+        return None, None
+    unique_markers = {json.dumps(delta, sort_keys=True, separators=(',', ':')) for delta in entries}
+    if len(unique_markers) != 1:
+        return None, None
+    delta = _merge_edit_deltas(rows)
+    return (delta, workspace_reply) if delta is not None else (None, None)
+
+
 def _public_row(reply):
     return reply.get("record") or reply.get("fact") or reply.get("pattern") or reply.get("wish") or reply.get("view") or reply.get("workspace") or reply.get("job") or {}
 
@@ -3121,11 +3153,7 @@ def _apply_prepared(db, actor, value, items, settings, *, only, undo_source, sta
                     'reason': _undo_reason(value['reason'])}
     if undo:
         undo_payload.update(_series_undo_acknowledgement(db, actor, undo_payload))
-    delta = _merge_edit_deltas(rows)
-    workspace_reply = None
-    if delta is not None:
-        candidates = [reply for row in rows for reply in row.get('results', []) if reply.get('workspace')]
-        workspace_reply = candidates[-1] if candidates else None
+    delta, workspace_reply = _bulk_workspace_patch(rows)
     return project_result(db, actor, value, {"batch_id": batch_id, "count": applied_count, "item_kinds": sorted(item_kinds),
             "items": rows, "rows": [] if creation_only else rows, "counts": counts, "groups": groups, **undo_summary,
             "warnings": warnings, "impacts": impacts,

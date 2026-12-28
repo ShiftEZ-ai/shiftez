@@ -24,10 +24,11 @@ from apps.api.services import pwa_transport as transport
 from apps.api.services.organisation_pause import not_paused
 from packages.contracts.notification_audiences import TIMED_DUTY_UNCONFIRMED
 from packages.domain.time import aware
-from . import organisation_faults
+from . import organisation_faults, unsent
 
 log = logging.getLogger('rota.worker')
 COVER_CHECK_UNAVAILABLE = 'PUSH_COVER_CHECK_UNAVAILABLE'
+PREPARATION_FAILED = 'PUSH_PREPARATION_FAILED'
 
 
 def _sendable(event, delivery):
@@ -190,7 +191,9 @@ def claim_batch(db, settings, event_ids):
                 event.last_error = 'PUSH_PROVIDER_PAUSED' if provider.paused else 'PUSH_PROVIDER_COOLDOWN'
                 continue
         except Exception as exc:
-            _cancel(event, delivery, getattr(exc, 'code', 'PUSH_PREPARATION_FAILED')); continue
+            if organisation_faults.everyones(exc):
+                raise  # it says nothing about this push, which a cancellation would lose
+            _cancel(event, delivery, getattr(exc, 'code', PREPARATION_FAILED)); continue
         lease = db.get(m.PushTransportLease, event.id)
         if lease is None:
             lease = m.PushTransportLease(outbox_id=event.id, owner=m.uid(), generation=1,
@@ -223,7 +226,8 @@ def _retry_after(value):
             return 0
 
 
-def finish(db, claim, status, retry_after, duration_ms, *, cover_check_unavailable=False):
+def finish(db, claim, status, retry_after, duration_ms, *, unsent_because=None):
+    """`unsent_because`: why the provider was never asked. Even a timed duty alert may then be tried again."""
     lease = db.get(m.PushTransportLease, claim['outbox_id'])
     if lease is None or lease.owner != claim['owner'] or lease.generation != claim['generation']:
         return False
@@ -249,7 +253,7 @@ def finish(db, claim, status, retry_after, duration_ms, *, cover_check_unavailab
             .values(state='superseded', last_error='PUSH_SUBSCRIPTION_EXPIRED'))
         event.state, event.last_error = 'failed', 'PUSH_SUBSCRIPTION_EXPIRED'
         outcome = 'subscription_expired'
-    elif (delivery.event_id in TIMED_DUTY_UNCONFIRMED and not cover_check_unavailable
+    elif (delivery.event_id in TIMED_DUTY_UNCONFIRMED and not unsent_because
           and (status is None or status >= 500)):
         event.state, event.last_error = 'failed', TIMED_DUTY_UNCONFIRMED[delivery.event_id]
         outcome = 'unconfirmed'
@@ -264,14 +268,14 @@ def finish(db, claim, status, retry_after, duration_ms, *, cover_check_unavailab
         # A provider delay beyond TTL expires the delivery; never overflow datetime or retry early.
         due = m.now() + timedelta(seconds=min(delay, remaining))
         event.next_attempt_at = due
-        event.last_error = (COVER_CHECK_UNAVAILABLE if cover_check_unavailable else
+        event.last_error = unsent_because or (
                             'PUSH_RATE_LIMITED' if status == 429 else 'PUSH_PROVIDER_UNAVAILABLE')
         if status == 429:
             provider = db.get(m.PushProviderState, (claim['origin'], claim['key_id']))
             provider.cooldown_until = max(aware(provider.cooldown_until) if provider.cooldown_until else m.now(), due)
         event.state = 'retry' if event.attempts < retry['max_attempts'] and delay < remaining else 'failed'
         outcome = 'retrying' if event.state == 'retry' else 'retry_exhausted'
-        if not cover_check_unavailable:
+        if not unsent_because:
             subscription.consecutive_failures += 1
     else:
         event.state, event.last_error = 'failed', 'PUSH_PROVIDER_' + str(status)
@@ -288,6 +292,17 @@ def finish(db, claim, status, retry_after, duration_ms, *, cover_check_unavailab
 
 
 def _send(engine, settings, claim):
+    asked = []
+    try:
+        return _send_claimed(engine, settings, claim, asked)
+    except Exception:
+        if not asked:
+            unsent.remember(engine, 'push', claim['organisation_id'],
+                            lambda db: finish(db, claim, None, None, 0, unsent_because=PREPARATION_FAILED))
+        raise
+
+
+def _send_claimed(engine, settings, claim, asked):
     engine = organisation_engine(engine.execution_options(rota_defer_busy_writer=False), claim['organisation_id'])
     # A fresh projection narrows privacy/access immediately before I/O; no transaction spans the send.
     denied, prepared = None, None
@@ -329,9 +344,11 @@ def _send(engine, settings, claim):
                     claim['authorization'], ttl=remaining, topic=topic, urgency=urgency)
                 prepared = endpoint, body, headers, min(config.timeout_seconds, WORKER_IDLE_MAX_SECONDS)
             except Exception as exc:
-                denied = getattr(exc, 'code', 'PUSH_PREPARATION_FAILED')
+                if organisation_faults.everyones(exc):
+                    raise  # as in claim_batch: it says nothing about this push
+                denied = getattr(exc, 'code', PREPARATION_FAILED)
     if denied == COVER_CHECK_UNAVAILABLE:
-        retry_write(engine, lambda db: finish(db, claim, None, None, 0, cover_check_unavailable=True))
+        retry_write(engine, lambda db: finish(db, claim, None, None, 0, unsent_because=COVER_CHECK_UNAVAILABLE))
         return claim['department_id']
     if denied:
         def cancel(db):
@@ -352,6 +369,7 @@ def _send(engine, settings, claim):
             lease.until = m.now()
         retry_write(engine, cancel)
         return claim['department_id']
+    asked.append(claim['outbox_id'])
     started = time.monotonic()
     try:
         status, retry_after = transport.post(*prepared)
@@ -371,17 +389,20 @@ def claim_pending(engine, settings):
         try:
             claims += retry_write(organisation_engine(engine, organisation_id), lambda db: claim_batch(db, settings, event_ids))
         except Exception as exc:
-            if not organisation_faults.failed(engine, 'pushes', organisation_id, exc, 'push_claim_failed'):
+            if not organisation_faults.failed(engine, 'pushes', organisation_id, exc, 'push_claim_failed',
+                                              one_may_fill_the_disk=True):
                 continue
             if not claims and organisation_faults.database_fault(exc):
                 raise
             break  # what is claimed must be sent: a timed duty alert is not claimed twice
-    else:
         organisation_faults.passed(engine, 'pushes')
+    else:
+        organisation_faults.finished(engine, 'pushes')
     return claims
 
 
 def dispatch_pending(engine, settings):
+    unsent.put_back(engine, 'push')
     claims = claim_pending(engine, settings)
     if not claims:
         return set()

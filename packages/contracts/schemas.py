@@ -147,6 +147,7 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     "releases.manage": SYSTEM_ROLES,
     "department.create": SYSTEM_ROLES,
     "platform.organisations": SYSTEM_ROLES,
+    "support.decide": ("admin", INSTALLATION_ADMIN_ROLE),
     "branding.configure": (INSTALLATION_ADMIN_ROLE, *SYSTEM_ROLES),
     "billing.manage": (BILLING_ROLE,),
     "billing.plans": SYSTEM_ROLES,
@@ -256,7 +257,7 @@ APP_ROUTE_PARTS: tuple[str, ...] = (
     "access", "audit", "availability", "benchmark", "bulk", "calendar", "configuration", "console", "data", "delivery", "directory", "exports",
     "fairness", "feedback", "governance", "history", "home", "imports", "inbox", "insights", "issues",
     "operations", "organisations", "overview", "people", "planner", "programmes", "published", "related", "releases", "reports", "requests",
-    "routes", "rules", "schedule", "setup", "swaps", "system", "timeline", "today", "workload",
+    "routes", "rules", "schedule", "setup", "support", "swaps", "system", "timeline", "today", "workload",
 )
 Strength = Literal['low', 'medium', 'high', 'critical']
 # Numeric score inputs are bounded for solver arithmetic, rather than an administrative 100-point scale.
@@ -528,6 +529,9 @@ class DraftEditDelta(Schema):
     current_fingerprint: str = Field(min_length=1)
     current_input_revision: int | None = Field(default=None, ge=0)
     current_availability_revision: int | None = Field(default=None, ge=0)
+    # When the check this edit was compared with was made. A copy holding the findings of another check cannot take a full
+    # check's patch: what changed between the two is in no delta.
+    base_evaluated_at: str | None = None
     # A pending edit's queued check, returned to the coordinator who saved it to follow. Never proof that it passed.
     validation_job_id: ID | None = None
     # The checks this patch leads from and to (planning.check_name).
@@ -632,6 +636,11 @@ CANDIDATE_TIER_WRITES = False
 OVERTIME_LINE_LIMIT_WRITES = False
 
 
+class MeSupport(Schema):
+    """Set in a support session: read only, in the organisation that approved it, until this moment."""
+    expires_at: AwareDatetime
+
+
 class Me(Schema):
     """The signed-in identity and current department returned by GET /api/me."""
     supervision_writes: bool = False
@@ -655,6 +664,7 @@ class Me(Schema):
     trainee: bool = False
     self_approval: list[IndependentAction]
     account: MeAccount | None
+    support: MeSupport | None = None
     duty_types: list[MeDutyType]
     environment: str
     deployment: str
@@ -5023,6 +5033,122 @@ class BillingOverview(Schema):
     today: date
     plans: list[BillingPlan]
 
+
+INVOICE_LIMITS = {'address': 500, 'tax_number': 40, 'tax_name': 20, 'number_prefix': 12, 'due_days': 365,
+                  'reference': 120}
+InvoiceStatus = Literal['open', 'overdue', 'paid', 'credit']
+Money = Annotated[int, Field(strict=True, ge=-MAX_DB_INT, le=MAX_DB_INT)]
+
+
+class InvoiceParty(Schema):
+    """Who an invoice is from or to, as printed on it."""
+    name: Name
+    address: str = Field(default='', max_length=INVOICE_LIMITS['address'])
+    tax_number: str = Field(default='', max_length=INVOICE_LIMITS['tax_number'])
+
+
+class BillingDetailsInput(InvoiceParty):
+    reason: Reason
+
+
+class BillingDetails(InvoiceParty):
+    id: ID
+    revision: int
+
+
+class InvoiceSettingsInput(InvoiceParty):
+    """The seller on every invoice, and how invoices are numbered, taxed and due. None is issued before these are saved."""
+    tax_name: str = Field(min_length=1, max_length=INVOICE_LIMITS['tax_name'])
+    # Hundredths of a percent, so 15% is 1500.
+    tax_rate_bp: int = Field(strict=True, ge=0, le=10_000)
+    due_days: int = Field(strict=True, ge=0, le=INVOICE_LIMITS['due_days'])
+    number_prefix: str = Field(default='', max_length=INVOICE_LIMITS['number_prefix'], pattern=r'^[A-Za-z0-9/-]*$')
+    reason: Reason
+
+
+class InvoiceSettings(InvoiceParty):
+    id: ID
+    revision: int
+    tax_name: str
+    tax_rate_bp: int
+    due_days: int
+    number_prefix: str
+
+
+class InvoiceSettingsReply(Schema):
+    settings: InvoiceSettings | None
+
+
+class InvoiceLine(Schema):
+    description: str
+    quantity: int
+    unit_minor: int
+    amount_minor: int
+    tax_rate_bp: int
+
+
+class InvoiceTax(Schema):
+    rate_bp: int
+    amount_minor: int
+
+
+class Invoice(Schema):
+    """What one paid period costs. It is never edited: a credit or a later invoice corrects it."""
+    id: ID
+    number: str
+    issued_on: date
+    due_on: date
+    period_starts_on: date
+    period_ends_on: date
+    currency: str
+    lines: list[InvoiceLine]
+    subtotal_minor: int
+    tax_name: str
+    # One for each rate: unused days are given back at the rate they were charged with.
+    taxes: list[InvoiceTax]
+    tax_minor: int
+    total_minor: int
+    seller: InvoiceParty
+    buyer: InvoiceParty
+    # Payments and credits settle the oldest invoice first.
+    paid_minor: int
+    status: InvoiceStatus
+
+
+class PaymentInput(Schema):
+    """Money that arrived outside the app; a refund or a correction is negative. The reference is the bank's own, so
+    the same payment cannot be recorded twice."""
+    amount_minor: Money
+    received_on: date
+    reference: str = Field(min_length=1, max_length=INVOICE_LIMITS['reference'])
+    reason: Reason
+
+    @field_validator('amount_minor')
+    @classmethod
+    def _some_money(cls, value):
+        if value == 0:
+            raise ValueError('Enter an amount')
+        return value
+
+
+class Payment(Schema):
+    id: ID
+    received_on: date
+    amount_minor: int
+    source: str
+    reference: str
+
+
+class BillingAccount(Schema):
+    organisation_name: str
+    today: date
+    currency: str | None
+    # What is still owed; negative when the organisation is in credit.
+    balance_minor: int
+    details: BillingDetails | None
+    invoices: list[Invoice]
+    payments: list[Payment]
+
 # Numeric safety limits are combined when a frozen and live revision describe
 # the same obligation.  The direction belongs to the primitive kind, not to
 # the field name: ``hours`` is a minimum for rest and a maximum for workload.
@@ -6535,7 +6661,33 @@ class RuleCatalogueInForceEntry(Schema):
         description='Live display levels by source line and number on the read day or the line’s effective start. Null means unresolved.')
 
 
-class RuleCatalogueCheckContext(Schema):
+class RuleReachGroup(Schema):
+    """People, or clinics or places, that the same filters of a line matched. `at`: their positions in `ids`."""
+    matched_paths: list[str]
+    count: Literal['each', 'together'] | None = Field(default=None, description='How clinics and places are counted. None for people.')
+    at: list[Annotated[int, Field(ge=0)]]
+
+
+class RuleReachLine(Schema):
+    line_id: ID
+    people: list[RuleReachGroup]
+    clinics: list[RuleReachGroup]
+    places: list[RuleReachGroup]
+
+
+class RuleCompactReach(Schema):
+    """Whom and where each checked line reaches: each line and each ID once, without the configured limits."""
+    ids: list[ID]
+    lines: list[RuleReachLine]
+
+
+class RuleReply(Schema):
+    """How much of whom a rule reaches a rule check sends back. `compact`: the catalogue check sends reach_details as
+    RuleCompactReach, and the check of one definition leaves them out."""
+    reply: Literal['full', 'compact'] = 'full'
+
+
+class RuleCatalogueCheckContext(RuleReply):
     day: date | None = None
 
 
@@ -7798,6 +7950,7 @@ class RuleProposalInput(Decision):
     settings: dict[str, dict[str, Any]] = Field(default_factory=dict, max_length=8, json_schema_extra={"bulk": True})
     lines: list[RuleLine] = Field(default_factory=list, max_length=2000, json_schema_extra={"bulk": True})
     acknowledged_overlaps: list[ID] = Field(default_factory=list, max_length=2000, description='Ignored legacy input; ordered overrides need no acknowledgement.', json_schema_extra={"writeOnly": True})
+    reply: Literal['full', 'compact'] = Field(default='full', description='`compact` leaves `check` out of the reply and its receipt, and works out the reach only where it can refuse a line. The same checks still decide whether the proposal is saved.', json_schema_extra={"writeOnly": True})
     consolidates: list[RevisionRef] = Field(default_factory=list, max_length=MAX_MERGED_RULES - 1, description='Rota-only or older rules of the same family this version takes over, as read from its conflicts. Approval retires them with the version before; retiring this version brings them all back. Omit lines to use the ones the conflicts read suggests.', json_schema_extra={"writeOnly": True})
 
 
@@ -7920,7 +8073,8 @@ class ExplainedPersonBinding(Schema):
 
 class ExplainedRule(Schema):
     """A rule grouped in the Rules explained view."""
-    rule_id: ID
+    # An event that blocks duties binds as a rule too, and its id names the event, the department and the part.
+    rule_id: str = Field(min_length=1, max_length=160)
     title: str
     question_group: str
     level: Literal['mandatory', 'advisory']
@@ -9044,6 +9198,48 @@ class PlatformOrganisationChanged(Schema):
     organisation: PlatformOrganisation
     # Returned once and never stored. A repeated request gets none: reissue the invitation instead.
     one_time_link: str | None = None
+
+
+# hours: the longest an organisation can be asked for; pending_days: an unanswered request lapses after this.
+SUPPORT_LIMITS = {'hours': 72, 'pending_days': 7, 'rows': 50}
+SUPPORT_HOURS = [1, 4, 8, 24, 72]  # what the request form offers
+# What support reads, and only while the organisation's approval lasts. Nothing it does there saves.
+SUPPORT_ROLES: tuple[RoleName, ...] = ('auditor',)
+
+
+class SupportRequest(Schema):
+    department_id: ID
+    hours: int = Field(ge=1, le=SUPPORT_LIMITS['hours'], strict=True)
+    reason: Reason
+
+
+class SupportGrantView(Schema):
+    id: ID
+    department: str
+    requested_by: str
+    # Asked for by the reader: only they can open it.
+    mine: bool
+    reason: str
+    hours: int
+    state: Literal['pending', 'lapsed', 'declined', 'active', 'expired', 'ended']
+    created_at: AwareDatetime
+    decided_by: str | None
+    decided_at: AwareDatetime | None
+    expires_at: AwareDatetime | None
+    ended_at: AwareDatetime | None
+
+
+class SupportGrantList(Schema):
+    grants: list[SupportGrantView]
+
+
+class SupportDepartment(Schema):
+    id: ID
+    name: str
+
+
+class PlatformSupport(SupportGrantList):
+    departments: list[SupportDepartment]
 
 
 class AccountTestClassification(Schema):
@@ -13608,6 +13804,8 @@ def _bulk_action_fields(key, name, action):
         cls = _BULK_ACTION_SCHEMAS.get(kind, Decision)
     # Selection supplies the selected parent; audit reasons and revision guards are outside the action form.
     exclude = {'reason', 'override_reason', 'expected_revision', 'expected_policy_id', 'fact_id', 'predecessor_revision'}
+    if key in {'policies', 'policy_lines'}:
+        exclude.add('reply')  # how much the answer holds is the caller's, never a value to choose
     if key == 'people':
         exclude.add('person_id')
     if key in {'sessions', 'issues'}:

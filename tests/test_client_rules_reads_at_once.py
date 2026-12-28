@@ -17,8 +17,8 @@ RULES = ['/api/policies/capabilities', '/api/catalogues?active_only=true&include
          '/api/rules/catalogue/conversions?include_history=true']
 
 
-def reload(client_modules, server_day):
-    """The waves of one Rules list reload: {wave: [paths sent in it]}."""
+def reload(client_modules, server_day, ahead=True):
+    """The waves of one Rules list reload: {wave: [paths sent in it]}; without `ahead`, of opening it from another page."""
     modules = {name: (client_modules / f'{name}.js').as_uri() for name in ('api', 'dom', 'rule_catalogue')}
     script = FAKE_DOM + SELECTORS + CLONE + r"""
 globalThis.localStorage={getItem:()=>null,setItem(){},removeItem(){}};globalThis.sessionStorage=globalThis.localStorage;
@@ -51,7 +51,7 @@ const me=api.request('/api/me');await answer();const account=await me;dom.setWee
 const ctx={me:account,catalogues:{people:[],policies:[],exceptions:[]},permits:(...k)=>k.some(x=>dom.hasAccess(account.roles,x)),
   refresh:async()=>{},navigate(){},ready:async()=>{}};
 // 2. The lists and the live baseline; a Rules list address starts its own reads beside them (absent before the fix).
-const ahead=rc.readRulesAhead?.(ctx);
+const ahead=""" + ("rc.readRulesAhead?.(ctx)" if ahead else "undefined") + r""";
 const lists=api.background('/api/catalogues?');api.background('/api/leave-types');api.background('/api/pulse');
 await answer();
 // 3. The lists withheld contacts: the directory, joined by id.
@@ -85,6 +85,14 @@ def test_a_rules_reload_reads_the_rules_beside_the_lists_and_each_read_once(clie
     # The account, then the lists with the page's reads, then the contacts the lists withheld: three waves (base: six).
     assert sorted(waves) == [1, 2, 3], waves
     assert waves[3] == ['/api/directory'], waves
+
+
+def test_opening_rules_from_another_page_sends_its_reads_together(client_modules):
+    """No boot reads to take: the questions and the simplifications start beside the catalogue, not after it."""
+    waves = reload(client_modules, CLIENT_DAY, ahead=False)
+    for path in [*RULES, f'/api/rules-explained?group_by=question&at={CLIENT_DAY}']:
+        assert sent_in(waves, path) == [4], (path, waves)
+    assert sorted(waves) == [1, 2, 3, 4], waves
 
 
 def test_a_catalogue_answering_another_day_still_draws_that_days_questions(client_modules):

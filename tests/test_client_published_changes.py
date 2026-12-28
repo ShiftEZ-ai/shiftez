@@ -336,7 +336,7 @@ globalThis.fetch=async()=>new Response(JSON.stringify({workspace:{id:'hidden',re
   stopping,urgent_route:{active:false,approver_count:0}}),{status:200,headers:{'content-type':'application/json'}});
 m.openChanges('pub-1',hooks);await settle();
 const panel=document.querySelector('.pc-panel'),box=panel.querySelector('[aria-label="What must be fixed before sending"]');
-for(const words of [/On leave or away at this time/,/Staff B/,/Recorded leave/,/12 Oct/])assert.match(box.textContent,words);
+for(const words of [/Recorded leave or unavailability at this time/,/Staff B/,/Recorded leave/,/12 Oct/])assert.match(box.textContent,words);
 assert.equal(panel.querySelectorAll('button').find(b=>/^Send/.test(b.textContent)).disabled,true);
 box.querySelector('button.iss-go').click();assert.deepEqual(opened,['sh-2']);
 stopping=[];m.forgetChanges('pub-1');m.openChanges('pub-1',hooks);await settle();

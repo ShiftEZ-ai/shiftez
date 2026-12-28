@@ -17,6 +17,10 @@ from pathlib import Path
 from textwrap import indent
 import pytest
 os.environ.setdefault("ROTA_ENV", "test")  # unset means production (fail safe); tests opt out explicitly
+# Every script a test hands to Node prints all it has before it exits (tests/node_whole_output.mjs).
+_WHOLE_OUTPUT = "--import=" + (Path(__file__).parent / "node_whole_output.mjs").resolve().as_uri()
+if _WHOLE_OUTPUT not in os.environ.get("NODE_OPTIONS", ""):
+    os.environ["NODE_OPTIONS"] = f"{os.environ.get('NODE_OPTIONS', '')} {_WHOLE_OUTPUT}".strip()
 # One test calendar: fixtures use fixed dates (most in 2026-10-04 .. 2026-10-11), so "now" is pinned just before them
 # for the app (packages/domain/time.now), the tests and every browser page (test_browser.py), and time flows from
 # there. The suite therefore passes on any real date. ROTA_TEST_NOW moves it (e.g. to see what a later date would do).

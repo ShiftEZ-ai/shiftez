@@ -33864,6 +33864,23 @@
         "title": "Rank",
         "type": "string"
       },
+      "role_on_duty": {
+        "anyOf": [
+          {
+            "enum": [
+              "staff",
+              "trainee",
+              "supervisor"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Role On Duty"
+      },
       "id": {
         "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
         "title": "Id",
@@ -115881,6 +115898,23 @@
             "title": "Rank",
             "type": "string"
           },
+          "role_on_duty": {
+            "anyOf": [
+              {
+                "enum": [
+                  "staff",
+                  "trainee",
+                  "supervisor"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Role On Duty"
+          },
           "trainee_ids": {
             "items": {
               "type": "string"
@@ -117422,6 +117456,23 @@
           "rank": {
             "title": "Rank",
             "type": "string"
+          },
+          "role_on_duty": {
+            "anyOf": [
+              {
+                "enum": [
+                  "staff",
+                  "trainee",
+                  "supervisor"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Role On Duty"
           }
         },
         "required": [
@@ -117567,6 +117618,23 @@
           "rank": {
             "title": "Rank",
             "type": "string"
+          },
+          "role_on_duty": {
+            "anyOf": [
+              {
+                "enum": [
+                  "staff",
+                  "trainee",
+                  "supervisor"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Role On Duty"
           }
         },
         "required": [

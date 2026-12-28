@@ -122,9 +122,13 @@ def test_nothing_about_the_days_is_stored_with_the_notice_or_sent(h):
     assert 'Oct' not in words and '2026' not in words
 
 
-def test_a_removed_person_leaves_no_days_behind(h, monkeypatch):
-    ask(h)
+def test_a_removed_person_leaves_no_days_behind(h):
+    person = h.configure('people', {'display_name': 'Synthetic leaver'}, role='coordinator')['record']
+    h.command('coordinator', 'request.create', {'person_id': person['id'], 'kind': 'leave', 'start': DAYS[0], 'end': DAYS[1],
+                                                 'private_reason': 'Synthetic private reason'})
     deliver(h)
-    from apps.api.services import availability
-    monkeypatch.setattr(availability, 'erased_request_subjects', lambda db, actor, rows: {row.person_id for row in rows})
-    assert read(h, 'approver')['request'] is None
+    assert read(h, 'approver')['request']['stage'] == 'waiting'
+    left = h.configure('people', {'display_name': 'Synthetic leaver', 'active': False}, person['id'], person['revision'], role='coordinator')['record']
+    h.command('admin', 'person.anonymise', {'reason': 'Synthetic removal'}, left['id'], left['revision'])
+    note = read(h, 'approver')
+    assert note['request'] is None and 'Synthetic leaver' not in note['title']

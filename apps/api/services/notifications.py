@@ -78,7 +78,8 @@ def with_pairs(db, items):
 def _requests(db, actor, payloads):
     """{notification id: the days and state of its request}, under the visibility Requests has for this reader now. Whoever
     can no longer open it, or whose request belongs to a person whose details were removed, keeps the stored words alone."""
-    from .availability import REQUEST_STAGE, decision_scope, erased_request_subjects, request_read_scope
+    from .audit_log import erased_people
+    from .availability import REQUEST_STAGE, decision_scope, request_read_scope
     R = m.RequestRecord
     wanted = {note: payload['request_id'] for note, payload in payloads.items() if payload.get('request_id')}
     if not wanted or not actor.permits('staff', 'coordinator', 'approver', 'programme_lead'):
@@ -86,7 +87,8 @@ def _requests(db, actor, payloads):
     found = {row.id: (row, bool(decide)) for row, decide in db.execute(
         select(R, and_(R.status == 'submitted', decision_scope(db, actor, R))).where(
             R.id.in_(set(wanted.values())), R.department_id == actor.department_id, request_read_scope(db, actor)))}
-    erased = erased_request_subjects(db, actor, [row for row, _ in found.values()])
+    people = {row.person_id for row, _ in found.values()}
+    erased = set(db.scalars(erased_people(actor.organisation_id, people))) if people else set()
     result = {}
     for note, request_id in wanted.items():
         row, decide = found.get(request_id, (None, False))

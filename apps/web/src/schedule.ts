@@ -23,7 +23,8 @@ import type {Context} from './forms.js';
 import type {Row,WorkspaceData,Evaluation,DutyRevisions} from './types.js';
 import {sidePanel,panelResizeButton} from './side_panel.js';
 import {clashesOf} from './double_booking.js';
-import {periodLabel,stepAnchor,monthStart,weekOf,UNIT} from './schedule_data.js';
+import {periodLabel,stepAnchor,monthStart,weekOf,UNIT,withStale} from './schedule_data.js';
+export {withStale} from './schedule_data.js';
 export {overlapChoice,actsOn,scheduleLeave,sessionPieces,periodLabel,stepAnchor,linkMoved,weekOf,joinWindows,chunkStarts,clipDays,periodFor,sessionUnitsBadge,formatScheduleSessionUnits,visibleSessionUnits,footerIsPublished,LIVE,phoneScheduleScope,scheduleDefaultLanding,defaultRota,RANGE_NAMES,VIEW_RANGE,SCHED_VIEWS} from './schedule_data.js';
 
 export type SchedView='year'|'month'|'week'|'day'|'timeline'|'people'|'coverage'|'list';
@@ -162,7 +163,7 @@ export function scheduleNav(view:SchedRange,p:Period,today:string,move:(anchor:s
 }
 
 /** The render layer also accepts a stored publication, whose rows use the snapshot format. */
-export type ScheduleLayer=DutyRevisions & Pick<ScheduleWindow,'summary'|'starts_on'|'ends_on'|'colleague_people'> & Pick<WorkspaceData,'date_set_markers'|'shifts'> &
+export type ScheduleLayer=DutyRevisions & Pick<ScheduleWindow,'summary'|'starts_on'|'ends_on'|'colleague_people'> & Pick<WorkspaceData,'date_set_markers'|'tight_turnaround_hours'|'shifts'> &
   {sources:Array<Row|ScheduleWindow['sources'][number]>;coverage:ScheduleWindow['coverage']|Row[];
     findings:ScheduleWindow['findings']|Row[];people:ScheduleWindow['people']|Record<string,Row>;
     locations:ScheduleWindow['locations']|Record<string,Row>;services:ScheduleWindow['services']|Record<string,Row>};
@@ -173,18 +174,19 @@ export function layered(draft:WorkspaceData|null,win:ScheduleLayer|null,mode:Lay
   if(!draft){
     const validation=live||(win?.coverage.length&&{valid:!win.findings.some(f=>f.severity==='error'),error_count:win.findings.filter(f=>f.severity==='error').length,
       warning_count:win.findings.filter(f=>f.severity!=='error').length,findings:win.findings,coverage:win.coverage} as unknown as Evaluation)||null;
-    return {workspace:{id:'published',revision:0,status:'published',starts_on:period.days[0],ends_on:addDays(period.days.at(-1)!,1),validation},shifts:published,date_set_markers:win?.date_set_markers,
+    return {workspace:{id:'published',revision:0,status:'published',starts_on:period.days[0],ends_on:addDays(period.days.at(-1)!,1),validation},shifts:published,date_set_markers:win?.date_set_markers,tight_turnaround_hours:win?.tight_turnaround_hours,
       current_fingerprint:'',current_input_revision:win?.current_input_revision??0,current_availability_revision:win?.current_availability_revision??0,approvals:[],review_progress:{route:null,steps:[],pending_step:null,complete:true}};
   }
   const w=draft.workspace,inDraft=(s:Row)=>{const d=toLocal(s.start,zone).slice(0,10);return d>=w.starts_on&&d<w.ends_on;};
   const spans=(win?.sources||[]).filter(s=>s.kind!=='draft').map(s=>[s.starts_on,s.in_force_until||s.ends_on] as [string,string]);
   return {...draft,current_input_revision:Math.max(draft.current_input_revision,win?.current_input_revision??0),
     current_availability_revision:Math.max(draft.current_availability_revision,win?.current_availability_revision??0),
-    context:true,published:spans,date_set_markers:win?.date_set_markers,shifts:[...draft.shifts,...published.filter(s=>mode==='overlay'||!inDraft(s))]};
+    context:true,published:spans,date_set_markers:win?.date_set_markers,tight_turnaround_hours:win?.tight_turnaround_hours,shifts:[...draft.shifts,...published.filter(s=>mode==='overlay'||!inDraft(s))]};
 }
 
 // ---- Year and Month: one dot per day from the day summaries (GET /api/schedule/days) ----
-type DraftScheduleSource={id:string;kind:'draft';workspace_id:string;name:string;status:string;starts_on:string;ends_on:string;in_force_until:null;sequence:null;checked:boolean};
+type DraftScheduleSource={id:string;kind:'draft';workspace_id:string;name:string;status:string;starts_on:string;ends_on:string;in_force_until:null;sequence:null;checked:boolean;stale?:boolean};
+const staleDraft=(s?:{kind:string;stale?:boolean})=>s?.kind==='draft'&&!!s.stale;
 type Source=PublishedScheduleSource|DraftScheduleSource;
 export type DayEntry={
   source:string;sessions:number;open?:number;places_needed?:number;places_filled?:number;
@@ -206,15 +208,15 @@ const placesOf=(e:Places)=>{
 /** Day health tone priority: error (mandatory issues or mandatory open places), warning (warnings or open places),
  *  unchecked draft, then healthy. A published day's numbers are those of the check it was published with: `issued`, no
  *  verdict, unless they or somebody away since say what is wrong. */
-export function dayTone(list:readonly DayEntry[],sources:ReadonlyMap<string,Pick<Source,'kind'|'checked'>>):DayTone{
+export function dayTone(list:readonly DayEntry[],sources:ReadonlyMap<string,Pick<Source,'kind'|'checked'>&{stale?:boolean}>):DayTone{
   if(list.some(e=>e.errors>0||(e.places_open_mandatory??0)>0||e.away))return 'err';
   if(list.some(e=>e.warnings>0||openPlacesOf(e)>0))return 'warn';
-  if(list.some(e=>{const s=sources.get(e.source);return !!e.sessions_waiting||!!s&&s.kind==='draft'&&!s.checked;}))return 'unchecked';
+  if(list.some(e=>{const s=sources.get(e.source);return !!e.sessions_waiting||staleDraft(s)||!!s&&s.kind==='draft'&&!s.checked;}))return 'unchecked';
   if(list.some(e=>sources.get(e.source)?.kind==='published'))return 'issued';
   return '';
 }
 /** Assistive-tool description for one source on a day: includes open-place, must-fix and could-improve counts. */
-export function describeDayEntry(e:DayEntry,s:Pick<Source,'name'|'kind'|'checked'>):string{
+export function describeDayEntry(e:DayEntry,s:Pick<Source,'name'|'kind'|'checked'>&{stale?:boolean}):string{
   const open=openPlacesOf(e);
   return [
     s.name,
@@ -224,7 +226,7 @@ export function describeDayEntry(e:DayEntry,s:Pick<Source,'name'|'kind'|'checked
     open?plural(open,'open place'):'',
     e.errors?mustWords(e.errors):'',
     e.warnings?couldWords(e.warnings):'',
-    s.kind==='draft'&&!s.checked&&!open&&!e.errors&&!e.warnings?'not checked yet':'',e.sessions_waiting?waitingWords(e.sessions_waiting,checkOver(e.source)):'',
+    s.kind==='draft'&&!s.checked&&!open&&!e.errors&&!e.warnings?'not checked yet':'',e.sessions_waiting?waitingWords(e.sessions_waiting,checkOver(e.source)):staleDraft(s)?'from the last check':'',
   ].filter(Boolean).join(', ');
 }
 type Days={sources:Source[];days:Record<string,DayEntry[]>;date_set_markers?:Record<string,DateSetMarker[]>};
@@ -235,6 +237,8 @@ export interface CalendarOptions{
   pick:(day:string)=>void;open:(day:string,view:SchedView,draft?:string)=>void;
   /** Reads a day-summary address (the page reuses answers it already has). */
   read?:(path:string)=>Promise<unknown>;
+  /** The draft drawn whose last check no longer holds (withStale). */
+  stale?:string;
   /** false: check facts are withheld from this reader (/api/schedule/days staff view). */
   checks?:boolean;
   /** Reports published sources loaded by `/api/schedule/days` (carrying `sequence` and `in_force_until`). */
@@ -246,14 +250,14 @@ export async function calendarDays(ctx:Context,target:HTMLElement,o:CalendarOpti
   const zone=ctx.me.organisation.timezone,ws=ctx.me.organisation.week_start;
   const first=o.view==='year'?o.anchor.slice(0,4)+'-01-01':weekOf(monthStart(o.anchor),ws);
   const end=o.view==='year'?`${Number(o.anchor.slice(0,4))+1}-01-01`:addDays(first,42);
-  const path=`/api/schedule/days?start=${first}&end=${end}`,data=await (o.read?o.read(path):get(path)) as Days;
+  const path=`/api/schedule/days?start=${first}&end=${end}`,data=withStale(await (o.read?o.read(path):get(path)) as Days,o.stale||'',!o.stale);
   o.onSources?.(data.sources.filter((s):s is PublishedScheduleSource=>s.kind==='published'));
   const sources=new Map(data.sources.map(s=>[s.id,s]));
   const shown=(e:DayEntry)=>{const s=sources.get(e.source);return !!s&&(s.kind==='published'||o.drafts.includes(s.id));};
   const entriesOf=(day:string)=>(data.days[day]||[]).filter(shown);
   const key=legend(o.view==='year'?'Published and draft days':'Key');
   const toneOf=(list:DayEntry[])=>dayTone(list,sources);
-  const TONE:Record<Exclude<DayTone,'issued'>,string>={'':'No issues',warn:`${LEVEL_WORDS.could} or open places`,err:LEVEL_WORDS.must,unchecked:'Not checked yet'};
+  const TONE:Record<Exclude<DayTone,'issued'>,string>={'':'No issues',warn:`${LEVEL_WORDS.could} or open places`,err:LEVEL_WORDS.must,unchecked:data.sources.some(staleDraft)?'Changed since the last check':'Not checked yet'};
   const dot=(list:DayEntry[])=>{
     if(!list.length)return null;
     const state=list.length>1?'both':sources.get(list[0].source)!.kind==='draft'?'draft':'';const tone=toneOf(list);
@@ -340,7 +344,7 @@ export async function calendarDays(ctx:Context,target:HTMLElement,o:CalendarOpti
         const tone=dayTone([e],sources),state=s.kind==='draft'?'draft':'',open=openPlacesOf(e);
         return el('li',{class:'rc-issue'},stateDot(el('span',{class:`sd-dot ${tone} ${state}`.trim(),'aria-hidden':'true'}),state,tone),el('span',{class:'issue-text'},
           el('strong',{},`${s.name} · ${s.kind==='draft'?(s.status==='submitted'?statusLabel('submitted'):s.status==='approved'?'Approved':'Draft'):'Published'}`),
-          el('small',{},[plural(e.sessions,(e.duties?'duty':'session'),e.duties?'duties':'sessions'),awayWords(e.away?.people??0),open?placesOf(e):'',e.errors?mustWords(e.errors):'',e.warnings?couldWords(e.warnings):'',tone==='unchecked'?'Not checked yet':''].filter(Boolean).join(' · ')),
+          el('small',{},[plural(e.sessions,(e.duties?'duty':'session'),e.duties?'duties':'sessions'),awayWords(e.away?.people??0),open?placesOf(e):'',e.errors?mustWords(e.errors):'',e.warnings?couldWords(e.warnings):'',tone==='unchecked'?(staleDraft(s)?'From the last check':'Not checked yet'):''].filter(Boolean).join(' · ')),
           e.issue?el('small',{},e.issue):null,...(e.duties||[]).map(u=>el('small',{class:'mono'},`${formatTime(u.start,zone)}–${formatTime(u.end,zone)} · ${u.name}`))));}))):'',
       el('div',{class:'sd-panel-foot'},openWeek,openDay));
   }

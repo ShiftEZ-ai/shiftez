@@ -390,8 +390,14 @@ and a desktop window narrowed below it gets the same rule at once.
   remaining Needs you items stay desktop-only because their target screens are desktop-only: draft planning/editing
   flows (`leave_conflicts`, open amendment drafts, `returned`, `ready_to_submit`, `to_publish`, auditor `in_review`),
   Rules (`rules`, `exceptions`), the operator People table (`no_eligibility`, `no_rank`), Configuration (`no_hours`),
-  Programmes (`rotations_soon`) and System (`failed_notifications`, `failed_runs`, `feedback`). The Rota card and New
+  Programmes (`rotations_soon`) and System (`failed_notifications`, `failed_runs`, `feedback`) and Access
+  (`support_requests`). The Rota card and New
   rota are desktop only. Staff get "Can't make it" (a quiet button on their next duty) on the phone too.
+- **The top of a phone's Schedule** is two rows and the dates, so the first day starts in the upper third. The rota's name;
+  under it its state, Undo, **Rota tools** and Add. Submit for review, Auto-schedule and the help are in Rota tools, Submit
+  with why it waits in words; it comes back beside Add while it works, and when its reason offers a way on (a save to
+  retry). The toolbar folds behind one button beside the dates, **Search, view and filters** (`folds`, `table_view.ts`),
+  which shows how many filters are on; a search in use keeps its box in sight.
 - **Schedule tools on a phone:** Print or export…, Published versions… and, for an account linked to a person,
   Subscribe in my calendar…, for every role that may use each; Change a published rota… and Archive… stay on the desktop.
   One place decides: each tool's `phone` flag beside its definition (`publishedTools` in `app.ts`), never the role mix.
@@ -598,6 +604,11 @@ and a desktop window narrowed below it gets the same rule at once.
   session, agent and calendar feed there and holds its background work; nothing is deleted. The server names nobody
   but the administrator invited here. The operator's own organisation cannot be paused and offers New department where
   the deployment allows it. Desktop only.
+- Support access (`support_access.ts`): the operator asks in an organisation's panel for one department, a time and a
+  reason; an administrator there answers in Access & approvals › Support access; Home's Needs you says when one waits. An approved request opens a read-only
+  session with an auditor's view, except why anyone is away (always the general words), under a bar at the top of every page that names the organisation, says until when, and
+  offers Leave. When it ends, the page goes straight to the sign-in screen and keeps nothing of that organisation. A
+  session of a paused organisation can be signed out from the sign-in screen.
 - The name and logo and the sign-in settings are one set for the whole deployment. With one organisation its
   installation administrators change them; with more, only the platform operator, and others read who to ask.
 - System › Delivery (`#system/delivery`, right after Operations; `notifications.ts`) is the installation operator's
@@ -1587,6 +1598,10 @@ and a desktop window narrowed below it gets the same rule at once.
   Hidden hours and weekdays count only what is then on no part of the file and shown by nothing on it: "2 sessions outside 07:00–19:00", or in a
   List and the CSV, which have no day headings, "3 sessions on Sat, Sun". Closed sessions a chosen layout leaves out are counted
   the same way: "2 closed sessions left out".
+  From People (or a Grid of people's own groups) the chosen sheets and the web page name whom the page shows: whoever a search or a
+  hidden group leaves out is only counted on a session they share, "+1 other", and never pointed at as a supervisor; a session none of the shown is on is
+  left out (`whomShown`). Places filled stay the session's, so the line ends "places count everybody".
+  Excel and the server's CSV have whole sessions: *Shown here* adds "with everybody on it" while somebody on them is not shown.
   Excel and the server's CSV of what is shown name hidden weekdays, "Without Sat, Sun": the page has not read those days, so it cannot count them.
 - **Every page stands alone.** A later page, and each part of a web page, has one slim line at its top: title and period on the
   left as far as they are on, what is left out, the draft mark at the right as large as on the first page; with nothing to say there is none. It

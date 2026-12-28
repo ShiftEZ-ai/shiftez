@@ -109,6 +109,41 @@ def test_read_only_viewers_are_not_told_to_add_a_session(browser, live_server, h
             context.close()
 
 
+def _empty_line_in_view(scroller):
+    """Every part of the empty line ends inside the scroller, at both ends of a grid that is wider than it."""
+    return scroller.evaluate("""box => [0, box.scrollWidth].map(left => {
+        box.scrollLeft = left;
+        const see = box.getBoundingClientRect();
+        return [...box.querySelectorAll('.wk-empty .empty-state, .wk-empty .empty-state *')].every(node => {
+            const r = node.getBoundingClientRect(); return r.left >= see.left && r.right <= see.right; }); })
+        .concat(box.scrollWidth > box.clientWidth)""")
+
+
+@pytest.mark.both_looks
+def test_an_empty_week_keeps_its_button_in_view_at_1024(browser, live_server, h):
+    w = h.workspace('Empty draft')
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1024, 'height': 768})
+    try:
+        navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
+        expect(page.locator('.wk-empty').get_by_role('button', name='Add session', exact=True)).to_be_visible()
+        assert _empty_line_in_view(page.locator('.wk-scroller')) == [True, True, True]
+    finally:
+        context.close()
+
+
+def test_a_phone_reads_the_whole_empty_line_of_people(browser, live_server, h):
+    w = h.workspace('Empty draft')
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 390, 'height': 844})
+    try:
+        navigate(page, f"schedule/people/2026-10-04?edit={w['id']}")
+        page.locator('.planner-toolbar > .dt-fold').click()
+        page.get_by_label('Search people', exact=True).fill('nobody at all')
+        expect(page.locator('.week-scroller .wk-empty')).to_contain_text('Try another name')
+        assert _empty_line_in_view(page.locator('.week-scroller')) == [True, True, True]
+    finally:
+        context.close()
+
+
 @pytest.mark.both_looks
 def test_a_link_to_a_published_only_week_shows_the_published_rota_not_a_draft_elsewhere(browser, live_server, h):
     h.publish(h.shift(h.workspace('Published week'))['workspace'])  # 4–10 Oct, one session

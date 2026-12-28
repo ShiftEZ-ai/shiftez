@@ -8,6 +8,7 @@ import {couldntLoad,keepFocus,closeOrphanPopover} from './dom.js';  // couldntLo
 import {rotaOutdated,statusLabel} from './dom.js';  // one rota verdict
 import {openAsOf,openFiltered} from './table_view.js';
 import {setupSteps,missingSetupWords,stepDone,setupCounts,canActOnSetup} from './setup_guide.js';
+import {askWorked} from './page_code.js';
 import {type Context} from './forms.js';
 import {upcoming,upcomingPaths,type DutyCalendar} from './agenda.js';
 import {restNode,weekOf,weeksModel,weeksView,READ_DAYS} from './home_weeks.js';
@@ -475,6 +476,7 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
       case 'no_eligibility':row={tone:'warn',title:s(n,'Person without clinics','People without clinics'),action:'Show',go:people({services:['No current eligibility']}),context:'Today · no clinic to be assigned to'};break;
       case 'no_rank':row={tone:'warn',title:s(n,'Person without a rank','People without a rank'),action:'Show',go:people({rank:['No current rank']}),context:'Today · a current rank is required before scheduling'};break;
       case 'no_hours':row={tone:'warn',title:s(n,'Clinic without opening hours','Clinics without opening hours'),action:'Set hours',go:()=>hooks.openCatalogue('services'),context:'Sessions cannot be planned there'};break;
+      case 'support_requests':row={tone:'warn',title:s(n,'Support access request','Support access requests'),action:'Answer',go:()=>ctx.navigate('access/support'),context:'The support team asks to read a department'};break;
       case 'feedback':row={tone:'warn',title:s(n,'New feedback report','New feedback reports'),action:'Triage',go:()=>ctx.navigate('system/feedback'),context:`Sent from inside ${brand().short_name}`};break;
       case 'to_publish':row={tone:'ok',title:'Ready to publish',...open('Open')};break;
       // SW3-B-04 (maintenance home.py `returned`): a rota or amendment the approver returned, with who and why; Open lands on it
@@ -519,6 +521,8 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
       case 'rule_problems':{const all=(i.sample||[]) as unknown as RuleNotice[],list=rulesOf(all);
         row={tone:'warn',title:ruleProblemWords(all),action:list[0]?.opens===false?'':list[0]&&runsOut(list[0])?'Review':'Open rule',go:()=>hooks.openNotice?.(list[0],about(all,list[0])),context:list.length>1?'':list[0]?[list[0].name,whatToDo(list[0])].filter(Boolean).join(' · '):''};
         if(list.length>1)row.items=list.map(x=>({action:x.opens===false?'':runsOut(x)?'Review':'Open rule',context:[x.name||'Personal limit',whatToDo(x)].filter(Boolean).join(' · '),go:()=>hooks.openNotice?.(x,about(all,x))}));break;}
+      case 'archived_worked':row={tone:'neutral',title:s(n,'Archived rota: was it worked?','Archived rotas: were they worked?'),action:'Answer',context:(i.sample||[]).map(r=>r.name).join(', '),
+        go:()=>askWorked(i.sample||[],()=>ctx.refresh())};break;
       case 'ready_to_submit':row={tone:'draft',title:'Ready to submit',...open('Open')};break;
       case 'in_review':row={tone:'info',title:'In review',...open('Open')};break;
       case 'rotations_soon':row={tone:'info',title:s(n,'Rotation changing','Rotations changing'),action:'Open',go:()=>ctx.navigate('programmes'),context:'Starts or ends in the next 2 weeks'};break;

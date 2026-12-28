@@ -41,6 +41,7 @@ NEVER_TEST_AUTHORED = {
     "recipient_id": "The opted-in recipient, not the author of the publication.",
     "person_id": "Audience person, not the author of the source.",
     "person_ids": "Audience people, not authors of the source.",
+    "answer_identity_id": "Whoever made the open offer and confirms next, a reader; the swap supplies the source author.",
     "reporter_identity_id": "Feedback recipient; authorship comes from the feedback source record.",
     "target_id": "Polymorphic self-approval audit target; the explicit event actor authors this notice.",
     "source_outbox_id": "Transport child; parent audience and pre-send authorization enforce its source privacy.",
@@ -289,6 +290,12 @@ def publication_audience(db, publication, roles, identities=None, *, event, excl
             reasons[identity_id] = frozenset(current)
     filtered = filter_recipients(db, event, reasons, identities, audit=audit)
     return PublicationAudience({identity_id: reasons[identity_id] for identity_id in filtered})
+
+
+def named_audience(db, publication, roles, people, identities, *, event, audit=True):
+    """Only the people whose duties these are, whoever published them: a rota that was archived, or one that is back."""
+    named = {iid: identity for iid, identity in identities.items() if identity.person_id in people}
+    return publication_audience(db, publication, roles, named, person_changes=set(people), event=event, audit=audit).identities
 
 
 def preview(db, actor, publication, *, person_changes=None):

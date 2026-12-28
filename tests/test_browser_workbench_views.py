@@ -30,7 +30,7 @@ MOUNT = """async ([kind, planner]) => {
   row.style.display = 'flex'; area.style.position = 'relative'; area.style.height = '700px';
   const strip = tabs.filteredStrip(store, host); store.on(() => strip.refresh());
   row.append(tabs.viewTabs(store, {planner}), tabs.viewTools(store, host)); area.append(settings.settingsPanel(store, host));
-  main.replaceChildren(row, strip, area); window.views = {store, open: page => settings.openSettings(store, page)};
+  main.replaceChildren(row, strip, area); window.views = {store, row, open: page => settings.openSettings(store, page)};
 }"""
 
 
@@ -428,7 +428,8 @@ def test_undo_and_another_view_during_a_save_of_the_tabs_keep_their_order(browse
         page.evaluate("(async () => {views.store.change(v => {v.head.wish = false;}); await views.store.save();})()")
         page.evaluate("views.store.open(views.store.tabs.find(t => t.name === 'Month').id)")
         page.get_by_role('button', name='Undo', exact=True).click()
-        expect(page.locator(f'.wb-tab[data-tab="{wanted[2]}"]')).to_have_count(1)
+        # Asked of the tabs themselves: the app reads its own page again after an Undo, and draws it over these.
+        page.wait_for_function('id => views.row.querySelector(`.wb-tab[data-tab="${id}"]`)', arg=wanted[2])
         assert page.evaluate(ORDER) == wanted
         page.evaluate('heldTabs.answer()')
         held_tab_save(page)

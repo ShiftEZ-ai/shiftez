@@ -149,3 +149,17 @@ def test_replacing_somebody_beside_the_team_lead_leaves_the_lead_alone(h):
     assert (row['status'], row['findings'], row['can_lead']) == ('ok', [], False)
     _, after = saved_everywhere(h, w, shift, replacing(w, shift, old, new, **PLAIN), result['assignment_stamp'])
     assert seat_of(after, lead) == seat_of(shift, lead)
+
+
+@pytest.mark.parametrize('role', ['team lead', 'supervisor'])
+def test_the_list_for_a_draft_asks_nobody_to_take_over_a_role(h, role):
+    """Only a published duty asks. In a draft the lead and the pairs are edited on the session itself."""
+    first, able, third = h.seed['people']
+    if role == 'team lead':
+        activate(h, proposal(h, [line(h.seed['type'], [first, able])]))
+        w, shift = booked(h, [seat(first, team_lead=True)])
+    else:
+        typ = supervised_type(h, [third], [first, able])
+        w, shift = booked(h, [seat(third, supervisor_person_id=first), first], typ)
+    row, result = listed(h, w, shift, first, able)
+    assert row['status'] == 'blocked' and not [r for r in result['candidates'] if 'handover' in r]

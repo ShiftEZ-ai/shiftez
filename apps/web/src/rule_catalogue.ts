@@ -2,9 +2,9 @@
  *  one rule per catalogue entry, its lines saying who, where, when and the numbers. The Rules list is one database
  *  (rules_tree.ts: families › rules › lines, and Needs attention); a rule's own page (#rules/<id>) is a lines database
  *  with a line editor docked beside it. Every change goes into one local draft per rule, proposed together. */
-import {alive} from './dom.js';
+import {alive,returnFocus,untilLeft} from './dom.js';
 import {ruleReview,openChange,runBulk} from './openers.js';
-import {probeValidity,bidi,departmentTimeZone,notifyWaiting,statusTone,disabledWhy,distinct,el,helpButton,icon,iconButton,menuItem,formatTime,area,badge,grants,ruleFacts,departmentToday,button,formButton,compact,check,confirmAction,multiPick,relabel,note,empty,field,footerStatus,legend,dateUnits,formatDate,formDialog,labelOf,notify,plural,popover,closePopover,sectionHead,select,showDialog,spanLabel,statusBadge,weekOrder,weekdayNames,armed,WEEKDAYS,type Child,type Choice,CAPABILITY,typeColour} from './dom.js';
+import {probeValidity,bidi,departmentTimeZone,notifyWaiting,statusTone,disabledWhy,distinct,el,helpButton,icon,iconButton,menuItem,formatTime,area,badge,grants,ruleFacts,departmentToday,button,formButton,compact,check,confirmAction,multiPick,relabel,note,empty,field,footerStatus,legend,dateUnits,formatDate,formDialog,labelOf,notify,plural,popover,closePopover,sectionHead,select,showDialog,spanLabel,statusBadge,weekOrder,weekdayNames,armed,WEEKDAYS,type Child,type Choice,CAPABILITY,typeColour,whenPressEnds} from './dom.js';
 import {whenPageMounts,readFailed,refused,failedNote,couldntLoad,unavailableNote,roleLabel} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {fullNameOf} from './person_label.js';
 import {dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
@@ -18,7 +18,7 @@ import {dataTable,optionMenu,type Column,type EditSpec} from './table_view.js';
 import {pillList,columnSizing,type PillItem} from './table_menu.js';
 import {dockPanel,closeDock,closeDockKey,rowMark,type Dock,type PanelPosition} from './side_panel.js';
 import {RULE_FIELDS,SESSION_FIELDS,fieldNoun,conditionBuilder,orderedTrees,supervisorConditions,valueTone,hasEach,eachMark,entriesWords,placeWord,literalValues,negativeOp,hasRelative,operandText,type ConditionField} from './conditions.js';
-import {lineReach,savedReach,thisWeek,readsReach,lineDates,type LineReach} from './rule_line_reach.js';
+import {lineReach,reachRows,savedReach,thisWeek,readsReach,lineDates,type LineReach} from './rule_line_reach.js';
 import {highlightRule} from './planner_rules.js';
 import {tagRef,tagLabel,membersOf} from './tags.js';
 import {type Context} from './forms.js';
@@ -29,7 +29,7 @@ import {conversions,readsSimplify} from './rule_simplify.js';
 import {numbersEl,levelBadge,setAdvisoryWeights,lineNumbers,lineSessions,ruleSentence,CALENDAR_DAY,NIGHT_ON_BOTH,isVaries,type NumberPart} from './rule_view.js';
 import {withUnitParts,partsText,levelWords,UNRESOLVED} from './rule_numbers.js';
 import {ATTENTION_LINK,damagedRule,ruleProblemDetails,type RuleNotice} from './rule_notices.js';
-import {RULE_FAMILIES,MAX_SCORE_INPUT,NEVER_OVERRIDDEN,CONDITION_FIELD_DEFINITIONS,ROLE_NAMES,type Conditions,type Condition,type LineNumber,type RuleCatalogueEntry,type RuleLine,type WorkloadPeriod,type RuleLineValidity,type RuleLineReplacement,type RuleAttentionCounts,type RuleCatalogueInForceEntry,type RuleCatalogueCheckContext,type RuleFamilyConflicts} from './generated.js';
+import {RULE_FAMILIES,MAX_SCORE_INPUT,NEVER_OVERRIDDEN,CONDITION_FIELD_DEFINITIONS,DEPARTMENT_MEMBER_ROLES,type Conditions,type Condition,type LineNumber,type RuleCatalogueEntry,type RuleCompactReach,type RuleLine,type WorkloadPeriod,type RuleLineValidity,type RuleLineReplacement,type RuleAttentionCounts,type RuleCatalogueInForceEntry,type RuleCatalogueCheckContext,type RuleFamilyConflicts} from './generated.js';
 import {RULE_CATALOGUE,RULE_CATALOGUE_V2} from './generated_tables.js';
 import type {Row} from './types.js';
 import {mayDecide} from './independence.js';
@@ -43,7 +43,7 @@ import {STAFFING_COMBINATION_KIND} from './generated.js';
 import {staffingCombinationEditor} from './staffing_combinations.js';
 import {leaversNode,type LineWords} from './rule_leavers.js';
 import type {RuleLeavers} from './generated.js';
-import {returnedWords,versionDay,versionApprover,applies,shown,whoWins,fallbackLevel,mandatoryNumber,settingsOf,ruleSettingsOf,linesOf,catalogueVersion,amountWords,ONE,periodText,windowText,words,measureWords,numberLabel,NUMBER_LABELS,LONG_LABELS,allowedRanksApply,combinationSlot,goalOf,numbersText,numberParts,appliedLevel,displayedStrength,onThisLine,noLimitWords,noNumberText,strengthOf,newLine,countingEndText,measureText,validText,validParts,dateKey,appDates,convertedLimitNotice,hasConvertedLimits,treeText,valueText,settingWords,safetyRetirement,changeList,delta,combinationChangeList,lineScopeWords,changeWords,applyLimitWords,lineWords,unitText,modeText,appliesWord,daysText,daysOf,capped,lineChanges,countWords,KIND_NOUN,valuesOf,namer,WHO_EDITS_RULES,maySeeImpact,readsRules,type Num,type LineNumbers} from './rule_words.js';
+import {returnedWords,versionDay,versionApprover,applies,shown,whoWins,fallbackLevel,mandatoryNumber,settingsOf,ruleSettingsOf,startingWeekend,linesOf,catalogueVersion,amountWords,ONE,periodText,windowText,words,measureWords,numberLabel,NUMBER_LABELS,LONG_LABELS,allowedRanksApply,combinationSlot,goalOf,numbersText,numberParts,appliedLevel,displayedStrength,onThisLine,noLimitWords,noNumberText,strengthOf,newLine,countingEndText,measureText,validText,validParts,dateKey,appDates,convertedLimitNotice,hasConvertedLimits,treeText,valueText,settingWords,safetyRetirement,changeList,delta,combinationChangeList,lineScopeWords,changeWords,applyLimitWords,lineWords,unitText,modeText,appliesWord,daysText,daysOf,capped,lineChanges,countWords,KIND_NOUN,valuesOf,namer,WHO_EDITS_RULES,maySeeImpact,readsRules,type Num,type LineNumbers} from './rule_words.js';
 import {retireConfirmation,balanceWords,settingsChange,settingValue,choiceWords,ALL_WHEN_EMPTY,shareWords,idWords,listFor,singleWeekdayName,isSingleWeekdaySetting} from './rule_versions.js';
 import {countingWindowEditor,SETTING_HELP,validEditor} from './counting_window.js';
 export {countingWindowEditor,validEditor} from './counting_window.js';
@@ -57,7 +57,8 @@ export type Entry=RuleCatalogueEntry&{rule:Row|null;proposed:(Row&{diff:Row})|nu
   /** Team leads with no version yet: duty types still setting their own lead, to convert first (the server's plan). */legacy_leads?:number;
   /** Winning line id → the broader line and the numbers it replaces (rule_lines.outranking_by_number). */line_replaces?:Record<string,RuleLineReplacement[]>;
   /** Line id → whether it is in force on the catalogue's day, its rule's own dates included (rule_lines.line_validity). */line_validity?:Record<string,RuleLineValidity>;
-  /** Line id → number → the strengths it applies at on the catalogue's day (absent on a captured source). */applied_strengths?:Applied};
+  /** Line id → number → the strengths it applies at on the catalogue's day (absent on a captured source). */applied_strengths?:Applied;
+  /** Stored-rule check warnings already known from the catalogue read. */warnings?:Row[]};
 /** The server's applied strengths: line id → number → its levels where the line matches (one: that level; several:
  *  it varies; null: unresolved). A number it does not list reads as before (its own level, else the inherited one). */
 export type Applied=NonNullable<RuleCatalogueInForceEntry['applied_strengths']>;
@@ -457,7 +458,7 @@ export function wire(lines:RuleLine[],saved:RuleLine[]):RuleLine[]{
 export const lineProposal=(draft:Draft,lines:RuleLine[]):Body=>({on:draft.on||draft.baseId===null&&lines.length>0,lines,settings:draft.settings,balance:draft.balance,seen:draft.seen});
 export async function propose(e:Entry,body:Body,reason:string):Promise<Row>{
   const payload={catalogue_id:e.id,catalogue_version:e.catalogue_version,expected_policy_id:e.rule?.id??null,expected_revision:e.rule?.revision??null,on:body.on,settings:body.settings??settingsOf(e),balance_between_people:body.balance??balanceOf(e),
-    expected_line_ids:body.seen??linesOf(e).map(l=>l.id),lines:wire(body.lines,linesOf(e)),acknowledged_overlaps:[],reason};
+    expected_line_ids:body.seen??linesOf(e).map(l=>l.id),lines:wire(body.lines,linesOf(e)),acknowledged_overlaps:[],reply:'compact',reason};
   return (await command('rule.propose',payload)).record;
 }
 /** The v2 rule a v1 rule id was folded into (the contracts' replacement_id), when it is not a v2 rule itself. */
@@ -554,6 +555,13 @@ export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options
   };
   if(o.parts[0]&&!o.bench&&version===2&&readsRules(ctx)&&await openDetail())return;
   const learnLive=(data:Catalogue)=>{for(const e of data.entries){settle(e);learn(linesOf(e),e.line_specificity);learnValidity(e,data.day);if(e.proposed)learn(e.proposed.definition.rule.lines||[],e.proposed.line_specificity);}};
+  // The list's other reads start beside the catalogue, not after it (as readRulesAhead does at boot): the questions are
+  // asked for today, the day the catalogue answers with; an answer for another day asks again below, as before.
+  let early:{day:string;rules:ReturnType<typeof departmentRules>}|null=null;
+  if(!o.parts[0]&&!o.ahead&&!o.source?.workspace){
+    const day=departmentToday(),rules=departmentRules(day);rules.catch(()=>undefined);early={day,rules};
+    ruleTreeViews().catch(()=>undefined);if(readsSimplify(ctx))conversions().catch(()=>undefined);  // each failure is told where it is used
+  }
   // Unsent changes or in-flight proposals hold back or mutate the live catalogue. Revalidate on navigation even if the
   // activation pulse has not arrived yet. In-place draws still share the catalogue.
   let data=await (o.ahead||readRuleCatalogue(ctx,{version,fresh:o.opening&&(drafts.size>0||anyRuleProposing()||!!o.bench&&!!o.parts[0])}));
@@ -620,7 +628,8 @@ export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options
       if(serial!==drawSerial)return;
     }
     let failed:unknown=null;
-    const byQuestion=await departmentRules(current.day,get,current.source).catch(err=>{if(sessionChanged(err))throw err;failed=err;return null;});
+    const begun=early;early=null;  // the first draw's only: Retry and another source ask for themselves
+    const byQuestion=await (begun&&!current.source&&begun.day===current.day?begun.rules:departmentRules(current.day,get,current.source)).catch(err=>{if(sessionChanged(err))throw err;failed=err;return null;});
     if(serial!==drawSerial)return;
     const selected=data.source_options?.find(option=>option.workspace_id===workspace);
     target.replaceChildren();
@@ -681,7 +690,7 @@ export type RuleViewKey=ReturnType<typeof ruleViewKey>;
  *  numbers, dates and notes edit in place; a line opens in the line editor docked beside the table (↑ ↓ through it);
  *  selected lines change together from the selection bar. Every edit goes into the rule's draft ("N changes not yet
  *  proposed", kept while you move between this page and the Rules list) until Propose sends one version. */
-export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Options,canEdit:boolean,refresh:()=>Promise<void>,primed?:{check:Check|null;reach:Row|null;period:string}){
+export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Options,canEdit:boolean,refresh:()=>Promise<void>,primed?:{check:Check|null;reach:Row|null;period:string}):()=>void{
   const family=data.families.find(f=>f.id===e.family)?.name||e.family,names=namer(ctx),reach=e.people;
   // Opening a rule changes nothing: a rule not in force stays Off with no lines until you turn it on or add a line.
   // A proposal of this rule on its way (bulk Change…): read only until it is in, so no edit is lost to it.
@@ -703,27 +712,34 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
   const blocked=!canEdit||editable?'':sending?`A change to ${e.name} is being proposed`:`${e.name} already has a change waiting for approval`;
   const openIt=()=>blocked&&!sending?[' · ',button('Open it',()=>decideProposal(),'',{class:'link-button'})]:[];
   // Same-button confirm, as on the Rules list: the draft goes back to the version in force (shown while there are changes).
-  const discardBtn=armed(button('Discard changes',()=>{window.clearTimeout(timer);inFlight?.abort();checkVersion++;discardDraft(e.id);o.setLeave?.(null);void refresh();},'secondary'),'Discard all?');discardBtn.hidden=true;
+  const discardBtn=armed(button('Discard changes',()=>{cancelCheck();discardDraft(e.id);o.setLeave?.(null);void refresh();},'secondary'),'Discard all?');discardBtn.hidden=true;
   const status=el('span',{class:'footer-total'}),issues=el('div',{class:'rc-checkbar',role:'status'}),leaves=el('div',{class:'rc-leaving','aria-live':'polite'});
   let onlyAffected=false;
-  // Checked as you edit (300 ms after the last change; an older answer never draws over a newer one: the request is
-  // shared with other callers (checkLines) and not aborted, so the version guard drops it) and again by the server
-  // when you propose. Overlaps acknowledged here need no second confirmation.
+  // Checked as you edit (300 ms after the last change; switching rules or leaving the page cancels pending timers and
+  // aborts in-flight checks when no other caller shares them) and again by the server when you propose.
   let found:Check|null=null,checkOutcome:ReadOutcome<Check>|null=null,timer=0,inFlight:AbortController|null=null,checkVersion=0;
+  const cancelCheck=()=>{window.clearTimeout(timer);timer=0;inFlight?.abort();inFlight=null;checkVersion++;};
+  untilLeft(target,cancelCheck);
   // An answer is for the lines it was asked about: after any change none shows until the new one comes.
   // The deep link's read already checked the saved lines: used once, while the draft is still exactly them.
   let primedCheck=primed?.check??null;
   const isCheckEmpty=(c:Check)=>!c.issues.length&&!c.duplicates.length&&!c.overlaps.length&&!c.warnings.length;
-  const recheck=()=>{window.clearTimeout(timer);inFlight?.abort();const version=++checkVersion;checkOutcome=null;if(!editable)return;
+  const recheck=()=>{cancelCheck();const version=checkVersion;checkOutcome=null;if(!editable)return;
     if(primedCheck&&!changes()){found=primedCheck;checkOutcome={status:isCheckEmpty(found)?'empty':'loaded',data:found};primedCheck=null;learn(draft.lines,found.line_specificity);return;}
     primedCheck=null;
-    timer=window.setTimeout(()=>{const controller=new AbortController();inFlight=controller;
-      void readOutcome(()=>checkLines(e,{...clone(draft),day:data.day},controller.signal),isCheckEmpty).then(outcome=>{
-        if(version!==checkVersion||controller.signal.aborted)return;
-        checkOutcome=outcome;
-        if(outcome.status==='unavailable'){found=null;table.refresh();summary();panel.sync();return;}
-        found=outcome.data;learn(draft.lines,found.line_specificity);table.refresh();paint();summary();panel.sync();o.bench?.changed();
-      }).catch(err=>{if(version!==checkVersion||controller.signal.aborted||sessionChanged(err))return;throw err;});},300);};
+    // The new Rules page already renders saved-rule findings, strengths, reach, specificity and warnings from
+    // GET /api/rules/catalogue?version=2, so opening or switching rules with no edits needs 0 POST /check calls.
+    if(o.bench&&!changes())return;
+    timer=window.setTimeout(()=>{timer=0;if(version!==checkVersion||!alive(target))return;const controller=new AbortController();inFlight=controller;
+      void readOutcome(()=>checkLines(e,{...clone(draft),day:data.day,reach_preview:false},controller.signal),isCheckEmpty).then(outcome=>{
+        // The answer comes by itself and draws the lines and the list of rules anew: never from under a press that has begun.
+        whenPressEnds(target.closest('#main')||target,()=>{
+          if(version!==checkVersion||controller.signal.aborted||!alive(target))return;
+          checkOutcome=outcome;
+          if(outcome.status==='unavailable'){found=null;table.refresh();summary();panel.sync();return;}
+          found=outcome.data;learn(draft.lines,found.line_specificity);table.refresh();paint();summary();panel.sync();o.bench?.changed();
+        });
+      }).catch(err=>{if(version!==checkVersion||controller.signal.aborted||!alive(target)||sessionChanged(err))return;throw err;});},300);};
   const words=checkWords(e,()=>draft.lines,names);
   /** An acknowledgement holds for the overlap as it was seen: the same line giving way to the same lines. */
   /** Pure safety overlaps apply strictly (strictest binds, never relaxed) and are not actionable warnings. */
@@ -733,23 +749,26 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     const a=draft.lines.find(l=>l.id===aId),b=draft.lines.find(l=>l.id===bId);
     return !!a&&!!b&&setsSafety(e,a)&&setsSafety(e,b);
   };
-  const actionableWarnings=()=>found?found.warnings.filter(w=>!(w.kind==='both'&&isPureSafetyBoth(String(w.line_id),String(w.other_id)))):[];
+  const savedWarnings=()=>editable&&!found&&!changes()&&o.bench&&e.warnings?.length?e.warnings:[];
+  const actionableWarnings=()=>(found?found.warnings:savedWarnings()).filter(w=>!(w.kind==='both'&&isPureSafetyBoth(String(w.line_id),String(w.other_id))));
   /** The numbers of what covers a line, as their blocks say them; '' where a covering line has none of its own. */
   const coverOf=(w:Row)=>{const all=((w.behind as string[]|undefined)||[String(w.other_id||'')]).map(id=>numberParts(draft.lines.find(l=>l.id===id)).map(x=>x.text).join(''));
     return all.every(Boolean)?[...new Set(all)].join(' and '):'';};
   /** Every issue of the check, by line: refused, the same line twice, narrower but weaker, both apply. */
   type LineIssue={kind:string;title:string;message:string;other:string;by:string};
   const lineIssues=():Map<string,LineIssue[]>=>{const by=new Map<string,LineIssue[]>(),add=(id:string,x:LineIssue)=>{const l=by.get(id);if(l)l.push(x);else by.set(id,[x]);};
-    // '': the issues that name no line (a line not in the draft reads them as its own).
-    for(const x of found!.issues){const n=lineOfIssue(x);if(n<0||draft.lines[n])add(n<0?'':draft.lines[n].id,{kind:'refused',title:'This line is refused',message:x.message,other:'',by:''});}
-    for(const d of found!.duplicates)for(const id of new Set(d.line_ids as string[]))add(id,{kind:'same',title:'The same line twice',message:words.same(d),other:(d.line_ids as string[]).find(x=>x!==id)||'',by:''});
+    if(found){
+      // '': the issues that name no line (a line not in the draft reads them as its own).
+      for(const x of found.issues){const n=lineOfIssue(x);if(n<0||draft.lines[n])add(n<0?'':draft.lines[n].id,{kind:'refused',title:'This line is refused',message:x.message,other:'',by:''});}
+      for(const d of found.duplicates)for(const id of new Set(d.line_ids as string[]))add(id,{kind:'same',title:'The same line twice',message:words.same(d),other:(d.line_ids as string[]).find(x=>x!==id)||'',by:''});
+    }
     for(const w of actionableWarnings()){const covers=w.kind==='no_effect'?coverOf(w):'';
       for(const id of new Set(warnedLines(w)))add(id,{kind:String(w.kind),title:w.kind==='no_effect'?coveredBy(covers):WARNING_TITLES[w.kind]||'Narrower but weaker',
         message:words.warn(w),other:otherLineOf(w,id),by:covers});}
     return by;};
   // Worked out once per answer and draft: the table, the bar and the Propose button each ask for every line.
   let issuesAt=-1,issuesFound:Check|null=null,issuesBy=new Map<string,LineIssue[]>();
-  const issuesOf=(id:string):LineIssue[]=>{if(!found)return [];
+  const issuesOf=(id:string):LineIssue[]=>{if(!found&&!savedWarnings().length)return [];
     if(issuesAt!==draftEdits||issuesFound!==found){issuesBy=lineIssues();issuesAt=draftEdits;issuesFound=found;}
     const own=issuesBy.get(id)||[],general=issuesBy.get('');
     return general&&!draft.lines.some(l=>l.id===id)?[...general,...own]:own;};
@@ -757,11 +776,11 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
   function summary(){
     // While the check is under way or failed the bar says so; nothing here stands for "nobody".
     leaves.replaceChildren(found&&changes()&&!found.issues.length&&!found.duplicates.length&&leaving(e,found.leavers,draft.lines,draft.settings,names,id=>show(id))||'');
-    if(!found){issues.replaceChildren(...(checkOutcome?.status==='unavailable'?[unavailableNote('the rule check',checkOutcome.error,{retry:recheck,what:'rule check',after:'Lines are checked again by the server when you propose.',compact:true,stale:true})]:[]));return;}
-    const ids=(pick:(id:string)=>boolean)=>draft.lines.filter(l=>pick(l.id)).length;
-    const same=ids(id=>found!.duplicates.some(d=>d.line_ids.includes(id)));
-    const refused=ids(id=>issuesOf(id).some(x=>x.kind==='refused')),general=found.issues.filter(x=>lineOfIssue(x)<0);
     const warnings=actionableWarnings();
+    if(!found&&!warnings.length){issues.replaceChildren(...(checkOutcome?.status==='unavailable'?[unavailableNote('the rule check',checkOutcome.error,{retry:recheck,what:'rule check',after:'Lines are checked again by the server when you propose.',compact:true,stale:true})]:[]));return;}
+    const ids=(pick:(id:string)=>boolean)=>draft.lines.filter(l=>pick(l.id)).length;
+    const same=found?ids(id=>found!.duplicates.some(d=>d.line_ids.includes(id))):0;
+    const refused=found?ids(id=>issuesOf(id).some(x=>x.kind==='refused')):0,general=found?found.issues.filter(x=>lineOfIssue(x)<0):[];
     const count=(kind:string)=>warnings.filter(w=>w.kind===kind).length,weaker=count('weaker'),both=count('both'),inherits=count('inherits'),impossible=count('impossible'),short=count('pool_shortfall'),over=count('already_ended'),still=count('no_effect');
     const split=new Set(warnings.filter(w=>w.kind==='split_order').map(w=>w.line_id)).size;
     const idle=new Set(warnings.filter(w=>String(w.kind).startsWith('companion_')).map(w=>w.line_id)).size;
@@ -789,12 +808,12 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     if(blocked||refusedWhy)disabledWhy(proposeBtn,blocked||refusedWhy,openIt());else disabledWhy(proposeBtn,n?'':TERMS.nothingToPropose);
     status.textContent=[n?`${plural(n,'change')} not yet proposed`:''].filter(Boolean).join(' · ');};
   /** After any change: the draft is kept (it counts on the Rules page too), the table, the check and the panel follow. */
-  const changed=(keep=true)=>{draftEdits++;
+  const changed=(keep=true,notifyBench=true)=>{draftEdits++;
     // The first line of a rule never in force turns it on (switch it off to keep it off); its last line removed turns
     // it back off, so an empty draft proposes nothing. The Rules list's New line opens its line here too.
     const had=lineCount>0,has=draft.lines.length>0;lineCount=draft.lines.length;
     if(!e.rule&&had!==has&&draft.on!==has){draft.on=has;showOn();}
-    if(keep&&editable)keepDraft(e,draft);found=null;recheck();rows.splice(0,rows.length,...draft.lines.map((line,n)=>({entry:e,line,n})),...proposedRows);table.refresh();paint();summary();panel.sync();o.bench?.changed();};
+    if(keep&&editable)keepDraft(e,draft);found=null;recheck();rows.splice(0,rows.length,...draft.lines.map((line,n)=>({entry:e,line,n})),...proposedRows);table.refresh();paint();summary();panel.sync();if(notifyBench)o.bench?.changed();};
   // B5: lines a waiting proposal adds sit in the table as "Proposed" (clock: waiting for someone); they open its decision.
   const proposedAll=(e.proposed?.definition?.rule?.lines||[]) as RuleLine[],proposedIds=new Set(proposedAll.filter(l=>!saved.some(x=>x.id===l.id)).map(l=>l.id));
   const proposedRows:LineRow[]=proposedAll.flatMap((line,n)=>proposedIds.has(line.id)?[{entry:e,line,n}]:[]);
@@ -809,6 +828,7 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
    *  changed line), else the rule in force's. */
   let panelReach:(id:string)=>number|null=()=>null;const shownReach=new Map<string,number|null>();
   const reachOf=(l:RuleLine):number|null=>{const open=panelReach(l.id);if(open!=null)return open;
+    if(found?.reach&&l.id in found.reach)return found.reach[l.id];
     const checked=found&&checkedReach(found).get(l.id);
     if(checked)return checked.size;
     const was=savedJSON.get(l.id);return was!==undefined&&was===JSON.stringify(l)?e.reach[l.id]??null:null;};
@@ -876,14 +896,19 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     {key:'overlaps',label:'Overlaps',hidden:true,cell:()=>'',facet:r=>(found?issuesOf(r.line.id).some(x=>x.kind==='both'):(e.line_overlaps?.[r.line.id]||[]).some(o=>o.winner==null&&o.people>0&&!isPureSafetyBoth(r.line.id,o.line_id)))?'Overlaps':'No overlap'},
     ...(editable?[{key:'check',label:'Check',class:'rc-col-narrow',cell:(r:LineRow)=>marks.stamp(checkCell(r.line))}]:[]),
   ];
+  // Beside an open line the table is narrow: a number no line has, and a place, day or date all of them share, leave their
+  // room to the names; the open line's panel says both.
+  for(const c of columns)if(c.key.startsWith('n_'))c.gives='—';else if(['where','mode','measure','days','valid'].includes(c.key))c.gives='same';
   /** R6c: a line that gives way, or wins, shows ⚠; its popover says who is covered twice, which line wins and the fixes. */
   function checkCell(line:RuleLine):Child{
     const own=issuesOf(line.id);
-    if(own.length){const x=own[0],mark=issueMark(x.kind,x.by),b=badge(o.bench?'⚠ '+x.title:mark.text,mark.tone,'rc-overlap',{as:'button',...popup('dialog'),tip:x.message,'data-rule-mark':x.kind});
+    if(own.length){const x=own[0],mark=issueMark(x.kind,x.by),b=badge(o.bench?'⚠ '+x.title:mark.text,mark.tone,'rc-overlap',{as:'button',...popup('dialog'),tip:x.message,'data-rule-mark':x.kind,'data-mark-line':line.id});
       b.addEventListener('click',ev=>{ev.stopPropagation();popover(b,(pop,close)=>pop.append(el('div',{class:'rc-twin'},
         ...own.flatMap(i=>[el('strong',{},i.title),el('p',{},i.message+'.')]),
         el('div',{class:'actions'},...(x.other?[button('Show the other line',()=>{close();show(x.other);},'secondary small')]:[])),
-        el('small',{class:'muted'},'Checked locally as you edit; full impact is checked when you propose or activate.'))),{label:x.title});});
+        el('small',{class:'muted'},'Checked locally as you edit; full impact is checked when you propose or activate.'))),
+        // Lines drawn anew: the words stay at the same mark of the same line.
+        {label:x.title,keep:()=>document.querySelector<HTMLElement>(`.rc-overlap[data-mark-line="${CSS.escape(line.id)}"][data-tip="${CSS.escape(x.message)}"]`)});});
       return b;}
     // A winning exception and its anchor are the rule working as meant: no warning and nothing to acknowledge. Lines
     // that both apply (equal tiers) warn above, as "Both apply".
@@ -899,7 +924,8 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     }
     return [key.slice(7)].filter(Boolean);
   };
-  const lineTable=()=>dataTable<LineRow>({id:'rule-line-db',noun:['line','lines'],rows,rowId:r=>r.line.id,searchLabel:'Search lines',searchPlaceholder:'Who, clinic or #tag',
+  const lineTable=()=>dataTable<LineRow>({id:'rule-line-db',noun:['line','lines'],rows,rowId:r=>r.line.id,resultScope:()=>e.id,  // the address also names the open line
+    searchLabel:'Search lines',searchPlaceholder:'Who, clinic or #tag',
     // Catalogue v2 opens on the lines that apply now or later; clearing the Valid filter shows the ended ones.
     defaults:{group:'clinic',sort:['specific','asc'],hidden:['no'],...(data.catalogue_version===2?{filters:{valid_group:[CURRENT]}}:{})},columns,empty:['No lines yet',editable?'Add a line: who, where and its numbers.':''],
     groupLabel:(key,groupRows)=>key.startsWith('Except ')?exclusionHeading(excludedGroupItems(key,groupRows),2).text:key,
@@ -916,7 +942,7 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     bulk:editable?ids=>bulkActions(e,ids,draft,changed,refresh):undefined});
   const table:LinesView=o.bench?o.bench.lines({ctx,entry:e,draft,rows,day:data.day,editable,names,marks,proposed:id=>proposedIds.has(id),
     changedLine:l=>!proposedIds.has(l.id)&&savedJSON.get(l.id)!==JSON.stringify(l),reach:reachOf,inherited:inhOf,applied:appliedOf,
-    replaces:()=>found?.line_replaces??(!changes()?e.line_replaces:undefined),checked:()=>!!found,unsettled:()=>found||!changes()?'':checkOutcome?.status==='unavailable'?'Not checked':'Being checked',issues:issuesOf,pointed:()=>pointed,check:checkCell,
+    replaces:()=>found?.line_replaces??(!changes()?e.line_replaces:undefined),checked:()=>!!found||(editable&&!!o.bench&&!changes()&&e.warnings!==undefined),unsettled:()=>found||!changes()?'':checkOutcome?.status==='unavailable'?'Not checked':'Being checked',issues:issuesOf,pointed:()=>pointed,check:checkCell,
     open:id=>proposedIds.has(id)?decideProposal():panel.open(id),decide:decideProposal,openTag:o.openTag,edit:change=>{change(draft);changed();},
     add:at=>newLinePicker(ctx,e,at as HTMLButtonElement,draft,changed,id=>panel.open(id)),
     start:part=>{const line:RuleLine={...newLine(e),numbers:{},...part};pendingLines.set(e.id,line);panel.open(line.id);},affected:()=>onlyAffected},lineTable):lineTable();
@@ -926,12 +952,12 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
   const showOn=()=>{onText.textContent=draft.on?'On':'Off';if(onBox)onBox.checked=draft.on;};
   const settingsBtn:HTMLButtonElement=button('Settings',()=>settingsPopover(ctx,e,settingsBtn,draft.settings,editable,(value,balance)=>{draft.settings=value;if(balance!==undefined)draft.balance=balance;changed();},
     draft.lines.filter(l=>ownSettings(l,e)).length,balances(e)?draft.balance:undefined,
-    value=>checkLines(e,{on:draft.on,lines:draft.lines,settings:value,day:data.day},undefined,true).then(r=>settingIssues(r,'rule.catalogue.settings.'))),'secondary');
+    value=>checkLines(e,{on:draft.on,lines:draft.lines,settings:value,day:data.day,reach_preview:false},undefined,true).then(r=>settingIssues(r,'rule.catalogue.settings.'))),'secondary');
   const fromSaved=e.rule?savedReach(ctx,e.rule.id,data.day,primed):()=>Promise.resolve(null);
   // The latest check of the draft as it stands (the detail read's until something changes).
   const countingOf=(id:string)=>{const c=found??primedCheck;return c?(c.counting_attention||[]).find(x=>x.line_id===id)||null:undefined;};
-  const panel=lineEditor(ctx,e,draft,names,o,{family,saved,day:data.day,fromSaved,editable,changed,counting:countingOf,current:()=>found??primedCheck,inherited:inhOf,applied:appliedOf,from,checkState:()=>found?'checked':checkOutcome?.status==='unavailable'?'unavailable':editable?'checking':'saved',issues:id=>[...issuesOf(id).map(x=>x.kind==='refused'?`${x.title}: ${x.message}`:x.title)],
-    order:()=>table.ids(),position:id=>table.position(id),reachChanged:(id,n)=>{if(shownReach.get(id)!==n){shownReach.set(id,n);table.refresh();}},
+  const panel=lineEditor(ctx,e,draft,names,o,{family,saved,day:data.day,fromSaved,editable,changed,counting:countingOf,current:()=>found??primedCheck,inherited:inhOf,applied:appliedOf,from,checkState:()=>found?'checked':checkOutcome?.status==='unavailable'?'unavailable':editable&&(!o.bench||changes()>0)?'checking':'saved',issues:id=>[...issuesOf(id).map(x=>x.kind==='refused'?`${x.title}: ${x.message}`:x.title)],
+    order:()=>table.ids(),position:id=>table.position(id),reachChanged:(id,n)=>{if(shownReach.get(id)!==n){shownReach.set(id,n);whenPressEnds(target.closest('#main')||target,()=>table.refresh());}},  // comes by itself, as the check does
     openLine:id=>show(id),point:id=>{if(pointed!==id){pointed=id;table.refresh();}},opened:o.bench?.opened});  // the open line is outlined by the dock (its mark) after each draw
   panelReach=panel.reachOf;
   const show=(id:string)=>{if(!rows.some(r=>r.line.id===id))return;panel.open(id);};
@@ -963,7 +989,8 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     // Two short facts on one line (label beside value), not four stacked lines before the rule's lines.
     // Person lines go through approval like any line; a safety rule's never weaken it.
     live?el('div',{class:'rc-facts'},ruleFacts([['Person lines',e.safety&&!e.mixed_safety?'Allowed, never weaker, with approval':'Allowed, with approval'],['Checked against','Rotas being planned']])):'',
-    canEdit?'':el('p',{class:'hint'},WHO_EDITS_RULES),
+    // Not for the approver whom this change waits for: they are the one who decides.
+    canEdit||e.proposed&&ctx.permits(CAPABILITY.APPROVER)&&mayDecide(ctx.me,'rule.activate',e.proposed.created_by===ctx.me.identity_id)?'':el('p',{class:'hint'},WHO_EDITS_RULES),
     o.bench?'':movedNote(e,names,()=>void refresh()),waiting||'',  // the new page says it above every view
     ...ruleProblemDetails(dateNotices,{openLine:id=>panel.open(id),has:id=>saved.some(l=>l.id===id),settle:()=>{o.setLeave?.(null);o.navigate(ATTENTION_LINK);}}),issues,leaves,
     editable&&e.legacy_leads?leadsNote(e.legacy_leads):'',
@@ -972,7 +999,7 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     live&&o.inDraft?o.inDraft(live):'',
     o.bench?'':footerStatus(status));
   function decideProposal(){proposalPanel(ctx,e,names,refresh);}
-  changed(false);
+  changed(false,false);
   // The line's panel tells this draw's bar and table what it changed, so it opens only once this draw is the page on screen.
   // A draw held back while someone is using the page, or overtaken by the next one, leaves the panel to the draw it belongs
   // to. A line opened from its row has no address: it too is opened anew.
@@ -1018,8 +1045,9 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
         throw err;});rememberProposed(String(record.id),e,draft);discardDraft(e.id);o.setLeave?.(null);
       notify(`Proposed; ${e.name} applies once another authorised person approves it.`);
       // Accepted: the dialog closes, and the rule behind it waits, out of reach, until it is read again.
-      if(o.bench){target.inert=true;target.setAttribute('aria-busy','true');void refresh().catch(err=>{target.inert=false;target.removeAttribute('aria-busy');if(!sessionChanged(err))notify((err as Error).message,'error',undefined,err);});}else await refresh();},'Propose',intro);
+      if(o.bench){target.inert=true;target.setAttribute('aria-busy','true');void refresh().then(toWaiting).catch(err=>{target.inert=false;target.removeAttribute('aria-busy');if(!sessionChanged(err))notify((err as Error).message,'error',undefined,err);});}else await refresh();},'Propose',intro);
   }
+  return cancelCheck;
 }
 /** The server's equivalent conversion of duty types' own lead settings (POST …/team_leads/check with a date). */
 type LeadPlan=Check&{lines:RuleLine[];legacy_lead_conversion:Row|null;differences?:string[];normalizations?:string[]};
@@ -1032,7 +1060,7 @@ function convertLeads(e:Entry,names:Namer,refresh:()=>Promise<void>){
   let plan:LeadPlan|null=null,asked=0,error='';
   const load=async()=>{const n=++asked,day=dateValue(on.input);plan=null;error='';shown.replaceChildren(working('Checking…'));
     if(!day){shown.replaceChildren();return;}
-    try{const r=await request<LeadPlan>(`/api/rules/catalogue/${e.id}/check`,{method:'POST',question:true,body:JSON.stringify({catalogue_version:e.catalogue_version,on:true,settings:{},lines:[],legacy_effective_on:day})});
+    try{const r=await request<LeadPlan>(`/api/rules/catalogue/${e.id}/check`,{method:'POST',question:true,body:JSON.stringify({catalogue_version:e.catalogue_version,on:true,settings:{},lines:[],legacy_effective_on:day,reply:'compact'})});
       if(n!==asked)return;plan=r;}
     catch(err){if(n!==asked||sessionChanged(err))return;
       error=(err as Error).message;
@@ -1052,7 +1080,7 @@ function convertLeads(e:Entry,names:Namer,refresh:()=>Promise<void>){
     if(!plan.legacy_lead_conversion)throw new Error('Nothing to convert.');
     if(plan.duplicates.length||plan.issues.length||plan.differences?.length)throw new Error('This conversion is refused as shown.');
     try{await command('rule.propose',{catalogue_id:e.id,catalogue_version:e.catalogue_version,expected_policy_id:null,expected_revision:null,
-      on:true,settings:{},lines:plan.lines,legacy_lead_conversion:plan.legacy_lead_conversion,reason});}
+      on:true,settings:{},lines:plan.lines,legacy_lead_conversion:plan.legacy_lead_conversion,reply:'compact',reason});}
     catch(err){if(err instanceof ApiError&&['STALE_LEAD_CONVERSION','LEAD_CONVERSION_CHANGED'].includes(err.code)){await load();
       throw new Error('Duty type leadership changed. Review the updated lines, then propose again.');}throw err;}
     notify(`Proposed; ${e.name} applies once another authorised person approves it.`);await refresh();},'Propose',el('div',{class:'span-2'},on.wrap,shown));
@@ -1121,7 +1149,7 @@ function combineFamily(e:Entry,found:RuleFamilyConflicts,resolution:NonNullable<
     ...resolution.notes.map(x=>el('small',{class:'muted'},x.message)));
   confirmAction(`Combine into one version of ${e.name}`,'It applies to every rota on these dates. Retiring it later brings the separate rules back.',async reason=>{
     await command('rule.propose',{catalogue_id:e.id,catalogue_version:resolution.catalogue_version,expected_policy_id:resolution.expected_policy_id,
-      expected_revision:resolution.expected_revision,on:true,consolidates:resolution.consolidates,reason});
+      expected_revision:resolution.expected_revision,on:true,consolidates:resolution.consolidates,reply:'compact',reason});
     notify(`Proposed; ${e.name} applies once another authorised person approves it.`);await refresh();},'Propose',intro);
 }
 /** Group-by values of a line (the rule page's hidden properties). */
@@ -1381,13 +1409,13 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
   let reached:LineReach|null=null,editing:RuleLine|null=null;
   let checkedLine:{key:string;messages:string[];applied:AppliedLine|undefined;bare:boolean}|null=null;
   // No tick beside a line while the rule has no number left.
-  const leftBare=(l:RuleLine)=>checkedLine?.key===JSON.stringify(l)?checkedLine.bare:!!s.current?.()?.warnings.some(x=>x.kind==='no_number');
+  const leftBare=(l:RuleLine)=>checkedLine?.key===JSON.stringify(l)?checkedLine.bare:!!(s.current?.()?.warnings??(s.checkState()==='saved'?e.warnings:undefined))?.some(x=>x.kind==='no_number');
   const applied=(l:RuleLine)=>checkedLine?.key===JSON.stringify(l)?checkedLine.applied:s.applied?.(l.id);
-  const lineMessages=(l:RuleLine)=>JSON.stringify(l)===JSON.stringify(draft.lines.find(x=>x.id===l.id))&&s.checkState()==='checked'?s.issues(l.id):
+  const lineMessages=(l:RuleLine)=>JSON.stringify(l)===JSON.stringify(draft.lines.find(x=>x.id===l.id))&&(s.checkState()==='checked'||s.checkState()==='saved')?s.issues(l.id):
     checkedLine?.key===JSON.stringify(l)?checkedLine.messages:[];
   const earlyMatches=(l:RuleLine)=>earlyLineCheck(e,l,draft.lines,s.day);
   const title=(l:RuleLine)=>{const said=lineMessages(l),current=checkedLine?.key===JSON.stringify(l)||
-    JSON.stringify(l)===JSON.stringify(draft.lines.find(x=>x.id===l.id))&&s.checkState()==='checked',ok=current&&!said.length&&!leftBare(l);
+    JSON.stringify(l)===JSON.stringify(draft.lines.find(x=>x.id===l.id))&&(s.checkState()==='checked'||s.checkState()==='saved'),ok=current&&!said.length&&!leftBare(l);
     const side=(k:'who'|'where',none:string)=>(l[k]?.conditions.some(c=>'conditions' in c)&&reached?.now()?reached.noun(k):countWords(l[k],names,none))+(hasEach(l[k])?' (each)':'');
     return el('span',{},`${side('who','Everyone')} at ${side('where','all clinics')} · ${numbersText(l,s.inherited(l.id),appliesWord(e),unitText(e,l,draft.settings),applied(l))||noLimitWords(l).toLowerCase()||'no number'}`,ok?el('span',{class:'rc-lp-ok',role:'img','aria-label':'No duplicate or overlap','data-tip':'No duplicate or overlap'},icon('check')):'');};
   const status=(lineId:string)=>{const l=editing?.id===lineId?editing:draft.lines.find(x=>x.id===lineId),said=l?lineMessages(l):s.issues(lineId);return said.length?el('span',{class:'warn-text',role:'alert'},'⚠ '+said.join(' · ')):s.checkState()==='unavailable'?el('span',{class:'muted'},'Check unavailable'):'';};
@@ -1422,7 +1450,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         const section=(head:Child,...body:Child[])=>el('section',{class:'rc-lp-section'},el('h3',{class:'rc-lp-title'},head),...body);
         const live=e.rule?.status==='active'&&ctx.permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR);
         const reach=reached=lineReach(ctx,{day:s.day,line:()=>w,lines:()=>fresh?[...draft.lines,w]:draft.lines.map(l=>l.id===w.id?w:l),saved:s.saved.find(l=>l.id===next),plain:e.reach[next],fromSaved:s.fromSaved,
-          check:s.editable&&canCheck?lines=>checkLines(e,{on:true,lines,settings:draft.settings,day:s.day}):undefined,label:names.label,
+          check:s.editable&&canCheck?lines=>checkLines(e,{on:true,lines,settings:draft.settings,day:s.day,reach_line_id:w.id}):undefined,label:names.label,
           whichRule:o.whichRule?pid=>o.whichRule!(pid):undefined,onSchedule:live?()=>{closeDock();highlightRule(e.rule!.id);o.navigate('schedule');}:undefined});
         const heads={who:el('span',{class:'rc-lp-count'}),where:el('span',{class:'rc-lp-count'})};
         const says=el('p',{class:'rc-says-text'});
@@ -1507,8 +1535,8 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         const relSession=sessionKey();
         const offRelReset=onSessionReset(()=>{window.clearTimeout(relTimer);relTimer=0;});
         // The effect asked for last: a newer question, or the panel closing, gives it up, so a proposal does not wait behind it.
-        let asking:AbortController|null=null;
-        stopRelate=()=>{window.clearTimeout(relTimer);relTimer=0;++effectAsked;asking?.abort();offRelReset();};
+        let asking:AbortController|null=null,relInFlight:AbortController|null=null;
+        stopRelate=()=>{window.clearTimeout(relTimer);relTimer=0;++relAsked;++effectAsked;relInFlight?.abort();relInFlight=null;asking?.abort();offRelReset();};
         const fetchEffect=async(retry=false)=>{
           if(relSession!==sessionKey()||!d.body.isConnected)return;
           if(retry){window.clearTimeout(relTimer);relTimer=0;}
@@ -1537,12 +1565,13 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
             if(!effectSec.isConnected)saysBox.after(effectSec);
           }
         };
-        const relate=(again=false)=>{if(!s.editable||!canCheck||relSession!==sessionKey())return;window.clearTimeout(relTimer);
+        const relate=(again=false)=>{if(!s.editable||!canCheck||relSession!==sessionKey())return;window.clearTimeout(relTimer);relInFlight?.abort();relInFlight=null;
           relTimer=window.setTimeout(()=>{if(relSession!==sessionKey()||!d.body.isConnected)return;const n=++relAsked,key=JSON.stringify(w);
             // A line not edited here is the draft the page has checked (a link's detail read): no second check.
             const held=!again&&!fresh&&JSON.stringify(w)===JSON.stringify(line)?s.current?.()??null:null;
-            void readOutcome(()=>held?Promise.resolve(held):checkLines(e,{on:true,lines:withW(),settings:draft.settings,day:s.day},undefined,again),c=>!c.issues.length).then(async checkRes=>{
-              if(n!==relAsked||!d.body.isConnected||key!==JSON.stringify(w))return;
+            const controller=new AbortController();relInFlight=controller;
+            void readOutcome(()=>held?Promise.resolve(held):checkLines(e,{on:true,lines:withW(),settings:draft.settings,day:s.day,...(reach.needsCheck()?{reach_line_id:w.id}:{reach_preview:false})},controller.signal,again),c=>!c.issues.length).then(async checkRes=>{
+              if(n!==relAsked||controller.signal.aborted||!d.body.isConnected||key!==JSON.stringify(w))return;
               if(checkRes.status==='unavailable'){
                 effectBox.replaceChildren(unavailableNote('the line check',checkRes.error,{retry:()=>relate(false),what:'line check',after:'The server validates this line when you save or propose.',compact:true,stale:true}));
                 if(!effectSec.isConnected)saysBox.after(effectSec);
@@ -1606,13 +1635,13 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
           if(built){givesWay.replaceWith(built);givesWay=built;}
           else{givesWay.hidden=true;givesWay.replaceChildren();}
         }
-        const counting=canCheck?()=>checkLines(e,{on:true,lines:fresh?[...draft.lines,w]:draft.lines.map(l=>l.id===w.id?w:l),settings:draft.settings,day:s.day})
+        const counting=canCheck?()=>checkLines(e,{on:true,lines:fresh?[...draft.lines,w]:draft.lines.map(l=>l.id===w.id?w:l),settings:draft.settings,day:s.day,reach_preview:false})
           .then(r=>(r.counting_attention||[]).find(x=>x.line_id===w.id)||null):undefined;
         /** Two lines in place of one: the maximum moves to the new line, which opens. Nothing is stored until the change is proposed. */
         const split=fresh||s.relax?undefined:()=>{for(const r of read)r();const two=splitMaximum(w);if(!two)return;
           const at=draft.lines.findIndex(l=>l.id===w.id);if(at<0)return;
           draft.lines.splice(at,1,two.rest,two.own);d.close();s.changed();open(two.own.id);};
-        const counts=countFields(e,w,s.editable,read,counting,s.counting(next),split),countSection=counts?section('Counts',counts):null;
+        const counts=countFields(e,w,s.editable,read,counting,s.counting(next),split,draft.settings),countSection=counts?section('Counts',counts):null;
         mode?.input.addEventListener('change',()=>{for(const r of numberRead)r();
           if(mode.input.value==='no_duties')w.numbers={apply:{value:null,level:'mandatory'}};
           else if(mode.input.value==='count')w.numbers={};
@@ -1624,9 +1653,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         const days=daysEditor(w),valid=validEditor(w),noteField=area('Note',initialNote,2);noteField.input.maxLength=500;
         for(const b of [...days.node.querySelectorAll<HTMLButtonElement>('button')])b.disabled=!s.editable;noteField.input.readOnly=!s.editable;
         const dates=[...valid.node.querySelectorAll<HTMLInputElement>('input')];for(const input of dates)input.readOnly=!s.editable;
-        // Read-only: an open end reads as words, not as an example to type.
-        if(!s.editable&&dates.length===2){dates[0].placeholder=dates[1].value?'From the start':'Always';dates[1].placeholder=dates[0].value?'Ongoing':'';
-          const arrow=valid.node.querySelector<HTMLElement>('.date-arrow');if(arrow)arrow.hidden=!dates[0].value&&!dates[1].value;}
+        if(!s.editable)datesAsWords(valid.node);
         read.push(()=>{w.weekdays=days.read();const v=valid.read();w.starts_on=v.starts_on;w.ends_on=v.ends_on;if(noteField.input.value!==initialNote)w.note=noteField.input.value;});
         function lineSettings():HTMLElement{
           const own=w.settings||{},rows=Object.entries(own).flatMap(([kind,v])=>Object.entries(v||{}).filter(([f])=>settingFields(kind,e,true).includes(f)).map(([f,x])=>({kind,f,x})));
@@ -1638,7 +1665,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
             rule[r.kind]?.[r.f]==null?'':el('span',{class:'muted'},`rule: ${shownValue(r.f,rule[r.kind][r.f])}`))));
           const withLine=async(value:Settings)=>{
             const lines=withW(),index=lines.findIndex(l=>l.id===w.id);
-            const check=(settings:Settings)=>checkLines(e,{on:true,lines:lines.map((l,i)=>i===index?{...l,settings}:l),settings:draft.settings,day:s.day},undefined,true);
+            const check=(settings:Settings)=>checkLines(e,{on:true,lines:lines.map((l,i)=>i===index?{...l,settings}:l),settings:draft.settings,day:s.day,reach_preview:false},undefined,true);
             const result=await check(value),path=`definition.rule.lines.${index}`;
             const fields=settingIssues(result,`rule.catalogue.lines.${index}.settings.`);
             if(e.id!=='workload_limit'||index<0)return fields;
@@ -1717,6 +1744,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         syncCombinations();
         paintKeep();
         for(const [node,type] of [[numbers,'input'],[numbers,'change'],[days.node,'click'],[valid.node,'change'],[valid.node,'input'],...(counts?[[counts,'change'],[counts,'input']] as const:[])] as const)node.addEventListener(type,follow);
+        counts?.addEventListener('change',()=>settingsSection.replaceWith(settingsSection=lineSettings()));  // the weekend a measure brings
         paint();paintOverlap();relate();
       }});
   }
@@ -1798,10 +1826,12 @@ function effectRows(rows:Effect[],none='No rota being planned overlaps its dates
     // A check that has not started (a job in the queue, or one this panel has just asked for: started_at is the asking)
     // says it waits, timed from then; only a running one reads Checking.
     const since=x.started_at||x.created_at;
-    const end=w?badge(w.text,w.tone):elapsed(waitingWord(x.status)||'Checking',since?Date.parse(since):Date.now());
+    // Not checked is said once; what may be decided without it stands in its tip.
+    const plain=x.status==='not_checked'&&!!w&&!x.activation_blocker;
+    const end=w?badge(w.text,w.tone,'',{tip:plain&&x.summary||undefined}):elapsed(waitingWord(x.status)||'Checking',since?Date.parse(since):Date.now());
     if(w?.tone==='ok')end.prepend(icon('check'));
     const more=x.status==='ready'?(x.clears&&(x.new_or_worse_count||x.adds)?`Clears ${plural(x.clears,'problem')}`:'')
-      :x.summary&&x.summary!==w?.text?x.summary:'';
+      :!plain&&x.summary&&x.summary!==w?.text?x.summary:'';
     let problems:Child='';
     if(x.new_or_worse_count&&x.job_id){
       const jobId=x.job_id,content=el('div',{});
@@ -1831,6 +1861,43 @@ function breakdown(tree:Conditions|null|undefined,n:number|null,names:Namer,at:s
     const text='conditions' in c?`(${treeText(c,names,'')})`:andList(words)+entriesWords(c);
     return each||c.count==='each'?`${n} ${at} each of ${text}`:'conditions' in c||words.length>1?`${n} in total across ${text}`:`${n} ${at} ${text}`;});
   return ' — '+andList(parts);
+}
+/** Where two sentences differ in one number and nothing else: the place of that word; -1 otherwise. */
+const onlyNumber=(was:string,now:string)=>{const a=was.split(' '),b=now.split(' '),at=a.findIndex((x,i)=>x!==b[i]);
+  return at>=0&&a.length===b.length&&/\d/.test(a[at])&&/\d/.test(b[at])&&a.every((x,i)=>i===at||x===b[i])?at:-1;};
+/** Below "at most 3 → 4 days in a row": who, where, when and the strength, all else the line says. null: its number is not said
+ *  that way, or the sentence holds more than these (a total for each clinic, a night, two strengths), and is then said whole. */
+export function besideNumber(e:Entry,c:Change,names:Namer,rule:Settings,applied?:Check['applied_strengths']):string|null{
+  const l=c.line,was=c.was;if(c.kind!=='changed'||!was)return null;
+  const now=amountWords(e,l,undefined,rule,applied?.[l.id]);
+  if(onlyNumber(amountWords(e,was,undefined,settingsOf(e),e.applied_strengths?.[was.id]).text,now.text)<0)return null;
+  const none={who:null,where:null},whole=el('p',{},...lineSays(e,l,names,none,undefined,rule,applied?.[l.id])).textContent||'';
+  // The sentence as it reads when it holds the number and these four alone: anything more, and it differs.
+  const at=whole.indexOf(`: ${now.text} `),who=whole.slice(0,at),rest=whole.slice(at+now.text.length+3),level=strength(now.level),where=l.where?.conditions.length?treeText(l.where,names,''):'all clinics';
+  const place=l.where?.conditions.length?placeWord(l.where):'at';
+  if(at<0||rest!==`${place} ${where}${when(l)}${level}.`)return null;
+  return [who,place==='at'?where:`${place} ${where}`,...whenParts(l),level.replace(/^ \((.*)\)$/,'$1').replace(/^./,x=>x.toUpperCase())].filter(Boolean).join(' · ');
+}
+/** A change in words: only the number when nothing else differs ("at most 3 → 4 days in a row"), else both in full. */
+function fromTo(was:string,now:string):Child[]{
+  const a=was.split(' '),b=now.split(' '),at=onlyNumber(was,now),one=at>=0;
+  return [el('span',{class:'sr-only'},`Was ${was}, now ${now}`),el('span',{'aria-hidden':'true'},one&&at?b.slice(0,at).join(' ')+' ':'',
+    el('s',{},one?a[at]:was),' → ',el('b',{},one?b[at]:now),one&&at<b.length-1?' '+b.slice(at+1).join(' '):'')];
+}
+/** What a changed line said before and says now, part by part, the number first: the approver decides on the difference.
+ *  As changeWords does for a list: a changed who or where reads in full, so a fifth person shows, and nothing changed is silent. */
+export function wasNow(e:Entry,c:Change,names:Namer,rule:Settings,applied?:Check['applied_strengths']):HTMLElement[]{
+  const was=c.was,l=c.line;if(c.kind!=='changed'||!was)return [];
+  const before=amountWords(e,was,undefined,settingsOf(e),e.applied_strengths?.[was.id]),after=amountWords(e,l,undefined,rule,applied?.[l.id]);
+  const level=(x:typeof before)=>strength(x.level).replace(/^ \((.*)\)$/,'$1')||'—',limits=was.apply_max_deficit!=null||l.apply_max_deficit!=null;
+  const scope=(k:'who'|'where',none:string):[string,string]=>[treeText(was[k],names,none,Infinity),treeText(l[k],names,none,Infinity)];
+  const rows=([['',before.text,after.text],['Strength',level(before),level(after)],['Who',...scope('who','Everyone')],['Where',...scope('where','All clinics')],
+    ['Days',daysText(was),daysText(l)],['Valid',validText(was),validText(l)],...(limits?[['Apply',applyLimitWords(was),applyLimitWords(l)]]:[])] as [string,string,string][]).filter(([,x,y])=>x!==y);
+  const line=(label:string,...said:Child[])=>el('p',{class:'rc-change'+(label?'':' is-number')},label?el('span',{class:'rc-change-of'},label+': '):'',...said);
+  const unsaid=(['who','where'] as const).filter(k=>JSON.stringify(was[k]??null)!==JSON.stringify(l[k]??null)&&!rows.some(([x])=>x.toLowerCase()===k));
+  const combinations=combinationChangeList(c,names);
+  const said=[...rows.map(([label,x,y])=>line(label,...fromTo(x,y))),...unsaid.map(k=>line(k==='who'?'Who':'Where','changed, in the same words')),...(combinations?[combinations]:[])];
+  return said.length?said:[el('p',{class:'rc-change'},'Only its note or its settings change')];
 }
 /** "This line says", in words, with the reach links: workload "Each of 15 people: at most 6 duties per week at 9 clinics —
  *  6 in total across …"; staffing "At least 1 person per session from R1, R2 at 3 clinics — 1 from each of R1 and R2". */
@@ -1873,9 +1940,10 @@ function lineSays(e:RuleCatalogueEntry,l:RuleLine,names:Namer,links:{who:Node|st
   return [...(l.who?.conditions.length?eachOf(who,named):['Everyone']),': ',el('b',{},a.text),` ${at} `,where,breakdown(l.where,a.main,names,at),when(l),strengths,'.',nightWords(e,l,rule)];
 }
 /** ", Sun–Thu 08:00–16:00, from 1 Oct" — only what narrows the line (every day, always: nothing). */
-function when(l:RuleLine):string{
+const when=(l:RuleLine)=>whenParts(l).map(x=>', '+x).join('');
+function whenParts(l:RuleLine):string[]{
   const days=(l.weekdays?.length||7)<7||l.start_time&&l.start_time!=='00:00'||l.end_time&&l.end_time!=='24:00'?daysText(l):'',valid=validText(l);
-  return [days,valid==='Always'?'':valid.replace(/^./,c=>c.toLowerCase())].filter(Boolean).map(x=>', '+x).join('');
+  return [days,valid==='Always'?'':valid.replace(/^./,c=>c.toLowerCase())].filter(Boolean);
 }
 /** " (mandatory)", " (advisory · high)", " (strength from the broader line)", " (strength varies · mandatory, advisory · high)", " (strength couldn’t be read)"; no number: nothing. */
 function strength(level:string|null|undefined):string{
@@ -1962,9 +2030,9 @@ export function numberFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,re
 export type Check=Checked&{duplicates:Row[];overlaps:Row[];warnings:Row[];issues:Row[];line_replaces?:Record<string,RuleLineReplacement[]>;applied_strengths?:Applied;
   /** Lines whose counting period ends before they stop applying (rule_lines.counting_attention). */counting_attention?:(CountingEnd&{line_id:string})[];inherited?:Record<string,Inherited>;line_specificity?:Record<string,number>;
   /** The dates the app gives lines without: the ones it saves. */dated?:Record<string,[string|null,string|null]>;/** Lines that end when the app ends one nobody gave an end. */block_years?:string[];
+  /** Line id → active people count for the checked draft (cheap alternative to full reach_details). */reach?:Record<string,number>;
   /** Who and where each line reaches today (rule_map.reach_details; rule_line_reach.ts reads it). */reach_details?:{lines:Row[]};
   /** Whom these lines take out of, or bring under, a mandatory line (rule_leavers.ts). */leavers?:RuleLeavers};
-export const ackKey=(x:Row)=>`${x.line_id}>${(x.winner_ids as string[]).join(',')}`;
 /** The check in words (the server numbers lines in the order they were added, which a sorted table does not show). */
 export function checkWords(e:RuleCatalogueEntry,lines:()=>RuleLine[],names:Namer){
   const said=(id:string)=>{const l=lines().find(x=>x.id===id);return l?`“${lineWords(e,l,names)}”`:'A line';};
@@ -1975,7 +2043,7 @@ export function checkWords(e:RuleCatalogueEntry,lines:()=>RuleLine[],names:Namer
     over:(x:Row)=>`${said(x.line_id)} gives way to ${(x.winner_ids as string[]).map(said).join(' and ')}${(x.numbers as string[]|undefined)?.length?` on its ${(x.numbers as string[]).join(' and ')}`:''} for ${plural(x.people,'person','people')} today`,
     /** "Everyone ≤ 5 gives way to Senior grade ≤ 6 for 11 people": an overlap in one short line, as information. */
     gives:(x:Row)=>`${short(x.line_id)} gives way to ${(x.winner_ids as string[]).map(short).join(' and ')} for ${plural(x.people,'person','people')}`,
-    warn:(w:Row)=>ABOUT_NUMBERS.has(String(w.kind))?String(w.message).replace(/\.$/,''):['pool_shortfall','split_order','already_ended','no_effect','impossible'].includes(String(w.kind))||String(w.kind).startsWith('companion_')?String(w.message):w.kind==='both'?`${said(w.other_id)} and ${said(w.line_id)} both apply to ${plural(w.people,'person','people')} today: neither is more specific, so each of their numbers holds`
+    warn:(w:Row)=>ABOUT_NUMBERS.has(String(w.kind))?String(w.message).replace(/\.$/,''):['pool_shortfall','split_order','already_ended','no_effect','impossible'].includes(String(w.kind))||String(w.kind).startsWith('companion_')?String(w.message):w.kind==='both'?`${said(w.other_id)} and ${said(w.line_id)} both apply to ${plural(w.people,'person','people')} ${w.from?`from ${formatDate(String(w.from))}`:'today'}: neither is more specific, so each of their numbers holds`
       :w.kind==='inherits'?`${said(w.line_id)} inherits ${Object.entries(w.inherited as Record<string,number>).map(([k,v])=>`${k} ${v}`).join(' and ')} from ${said(w.other_id)}, which contradicts its own numbers: choose ${(w.numbers as string[]).map(k=>noNumberText(k)).join(' and ')}`
       :`${said(w.line_id)} is narrower but weaker than ${said(w.other_id)}: safety lines all apply, so the broader one still binds`};
 }
@@ -2095,7 +2163,7 @@ export function refusedWhy(byLine:string[][]):string{
 /** The line an issue names ("definition.rule.lines.3…", "Line 4: …"), or -1 for the rule as a whole. */
 const lineOfIssue=(x:Row)=>{const m=/lines\.(\d+)/.exec(String(x.field||''))||/^Line (\d+):/.exec(String(x.message||''));return m?Number(m[1])-(m[0].startsWith('Line')?1:0):-1;};
 /** What the server says about these lines before anything is saved (duplicates, overlaps, warnings, issues). */
-type Body=RuleCatalogueCheckContext&{on:boolean;lines:RuleLine[];settings?:Settings;balance?:boolean;seen?:string[]};
+type Body=RuleCatalogueCheckContext&{on:boolean;lines:RuleLine[];settings?:Settings;balance?:boolean;seen?:string[];reach_preview?:boolean;reach_line_id?:string};
 /** A check's issues on settings under `prefix` (rule-level or one line's), as "kind.field" for the Settings popover. */
 const settingIssues=(r:Check,prefix:string):SettingIssue[]=>r.issues.filter(x=>String(x.field||'').startsWith(prefix))
   .map(x=>({field:String(x.field).slice(prefix.length),message:String(x.message)}));
@@ -2110,22 +2178,42 @@ export async function quotaAdjustmentIssues(value:Settings,current:Settings,inhe
   return [{field:'block_quota.prorate_department_days',message:`${reason} Turn off the adjustment or review the target and counting period.`}];
 }
 // A check asked while the same one is on its way, or just answered (1 s), shares it; later ones ask again.
-const checked=new Map<string,{settled:number;answer:Promise<Check>}>();
-onSessionReset(()=>checked.clear());
+type CheckedEntry={settled:number;waiters:number;stop:AbortController;answer:Promise<Check>};
+const checked=new Map<string,CheckedEntry>();
+onSessionReset(()=>{for(const v of checked.values())if(!v.settled)v.stop.abort();checked.clear();});
 /** The server's check of a rule's lines. The same lines asked together share one request (a Keep change used to send
- *  three at once: the page, the line's reach and its counting); a failed check is not kept. `signal`: the caller ignores
- *  a late answer itself, so one aborted caller never cancels the request another still waits for. */
-export const checkLines=(e:Entry,body:Body,_signal?:AbortSignal,fresh=false)=>{
+ *  three at once: the page, the line's reach and its counting); a failed check is not kept. `signal`: an aborted caller
+ *  rejects cleanly, and the underlying fetch is aborted once no waiting caller remains. */
+export const checkLines=(e:Entry,body:Body,signal?:AbortSignal,fresh=false)=>{
+  if(signal?.aborted)return Promise.reject(new ApiError('PAGE_LEFT','The page that asked for this was left.',0));
   const sent=checkBody(e,body),key=e.id+' '+sent,now=Date.now();
   for(const [k,v] of checked)if(v.settled&&now-v.settled>1000)checked.delete(k);
   // `fresh`: a check that gates a proposal never takes a settled answer (another rule may have changed meanwhile).
   let hit=checked.get(key);if(fresh&&hit?.settled)hit=undefined;
-  if(!hit){const mine:{settled:number;answer:Promise<Check>}={settled:0,answer:request<Check>(`/api/rules/catalogue/${e.id}/check`,{method:'POST',question:true,body:sent})};
+  if(!hit){const stop=new AbortController();
+    const mine:CheckedEntry={settled:0,waiters:0,stop,answer:request<Check&{reach_details?:RuleCompactReach}>(`/api/rules/catalogue/${e.id}/check`,{method:'POST',question:true,signal:stop.signal,body:sent})
+      .then(r=>r.reach_details?.ids?{...r,reach_details:reachRows(r.reach_details)}:r)};
     checked.set(key,mine);hit=mine;
     mine.answer.then(()=>{mine.settled=Date.now();},()=>{if(checked.get(key)===mine)checked.delete(key);});}
-  return hit.answer.then(r=>{learn(body.lines,r.line_specificity);learnDates(body.lines,r.dated);return r;});
+  const entry=hit;
+  if(!entry.settled)entry.waiters++;
+  const raw=entry.answer.then(r=>{learn(body.lines,r.line_specificity);learnDates(body.lines,r.dated);return r;});
+  if(!signal)return raw;
+  return new Promise<Check>((resolve,reject)=>{
+    let done=false;
+    const onAbort=()=>{
+      if(done)return;done=true;
+      if(!entry.settled&&--entry.waiters<=0){if(checked.get(key)===entry)checked.delete(key);entry.stop.abort();}
+      reject(new ApiError('PAGE_LEFT','The page that asked for this was left.',0));
+    };
+    signal.addEventListener('abort',onAbort,{once:true});
+    raw.then(
+      r=>{if(done)return;done=true;signal.removeEventListener('abort',onAbort);resolve(r);},
+      err=>{if(done)return;done=true;signal.removeEventListener('abort',onAbort);reject(err);},
+    );
+  });
 };
-const checkBody=(e:Entry,body:Body)=>JSON.stringify({catalogue_version:e.catalogue_version,day:body.day,on:body.on,lines:wire(body.lines,linesOf(e)),settings:body.settings??settingsOf(e),balance_between_people:body.balance??balanceOf(e)});
+const checkBody=(e:Entry,body:Body)=>JSON.stringify({catalogue_version:e.catalogue_version,day:body.day,reply:'compact',on:body.on,lines:wire(body.lines,linesOf(e)),settings:body.settings??settingsOf(e),balance_between_people:body.balance??balanceOf(e),...(body.reach_preview===false?{reach_preview:false}:{}),...(body.reach_line_id?{reach_line_id:body.reach_line_id}:{})});
 /** Withdraw or decline one proposal, with Undo (it comes back waiting for approval). A catalogue rule's Undo is the
  *  shared one (api.ts); a legacy rule's is offered here, so the legacy page's own declines (inside its corrections and
  *  their Undo) still end its undo batch instead of offering a second Undo. */
@@ -2138,7 +2226,7 @@ async function declineProposal(p:Row,reason:string,said:string,after:()=>Promise
 /** The server's check of every rule about to be proposed. A check that cannot run (offline, refused, rate-limited,
  *  server error) says so with Retry and returns null: nothing was proposed. */
 export async function checkBeforeProposing(items:{e:Entry;body:Body}[],retry:()=>unknown):Promise<Check[]|null>{
-  try{return await Promise.all(items.map(x=>checkLines(x.e,x.body,undefined,true)));}
+  try{return await Promise.all(items.map(x=>checkLines(x.e,{...x.body,reach_preview:false},undefined,true)));}
   catch(err){if(sessionChanged(err))throw err;
     notify(`Nothing was proposed: the changes could not be checked. ${(err as Error).message}`,'error',{label:'Retry',run:retry},err);return null;}
 }
@@ -2211,7 +2299,7 @@ const treeFields=(ctx:Context,f:string,p:Record<string,any>)=>limitedFields(rule
 /** A tree setting the contract limits (`x-condition-fields`: Who triggers cover) offers only those fields, in that order;
  *  Role among them lists the contract's roles (the rule fields leave Role out). null: no limit. */
 export const limitedFields=(fields:ConditionField[],only?:readonly string[]):ConditionField[]|null=>{if(!only)return null;
-  const role:ConditionField={key:'roles',label:CONDITION_FIELD_DEFINITIONS.find(d=>d.key==='roles')!.label,group:'Who · people',choices:ROLE_NAMES.map(r=>({value:r,label:roleLabel(r)}))};
+  const role:ConditionField={key:'roles',label:CONDITION_FIELD_DEFINITIONS.find(d=>d.key==='roles')!.label,group:'Who · people',choices:DEPARTMENT_MEMBER_ROLES.map(r=>({value:r,label:roleLabel(r)}))};
   return only.flatMap(k=>[role,...fields].filter(x=>x.key===k));};
 /** The settings the department must choose that are still empty. A line's own settings count for that line (the
  *  server merges the rule's settings under each line's: packages/domain/rule_lines.py `_settings`), so a rule whose
@@ -2240,8 +2328,13 @@ export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,cur
   const defs=await definitionSchema(),mapping=defs.properties.rule.discriminator.mapping as Record<string,string>;
   const read:(()=>[string,string,unknown])[]=[],slots=new Map<string,HTMLElement>(),readers=new Map<string,()=>[string,string,unknown]>();
   const kinds=Object.keys(e.line_settings).filter(k=>settingFields(k,e,forLine).length);
+  // A setting as stored for the line, else its rule, else the entry's default, else the contract's.
+  const storedOf=(kind:string,f:string,own:unknown=current[kind]?.[f])=>kind==='block_quota'&&f==='metric'&&measure?measure
+    :String(own??inherited[kind]?.[f]??e.default_settings?.[kind]?.[f]??defs.$defs[mapping[kind]?.split('/').pop()||'']?.properties?.[f]?.default);
   const section=(kind:string)=>{
-    const props=(defs.$defs[mapping[kind]?.split('/').pop()||'']?.properties||{}) as Settings,now=current[kind]||{},need=e.needs?.[kind]||[];
+    const props=(defs.$defs[mapping[kind]?.split('/').pop()||'']?.properties||{}) as Settings,need=e.needs?.[kind]||[];
+    // Until this counts weekends its weekend is hidden, and not kept: it is the department's once Weekends is chosen.
+    const now:Settings[string]={...(editable&&props.metric&&props.weekend_start?startingWeekend(storedOf(kind,'metric'),current[kind],inherited[kind]):null),...current[kind]};
     const rows=settingFields(kind,e,forLine).flatMap(f=>{const reads=read.length,out=(():(HTMLElement|string)[]=>{
       if(f==='strict_weekly_group'&&!ctx.me.supervision_writes){
         if(now[f]!==undefined)read.push(()=>[kind,f,now[f]]);
@@ -2370,9 +2463,8 @@ export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,cur
       :el('p',{class:'rc-balance'},'Balance between people: ',el('b',{},balance?'On':'Off'),el('small',{class:'hint'},balance?'Everyone under this rule is compared together for fairness.':'Each line is balanced on its own.')));
     panel.append(...kinds.flatMap(section),el('div',{class:'actions rc-settings-actions'},button(editable?'Cancel':'Close',close,'ghost small'),
       ...(editable?[keepBtn]:[])));
-    // A setting as chosen here, else the line's rule, else the entry's default, else the contract's.
-    const valueOf=(kind:string,f:string)=>{if(kind==='block_quota'&&f==='metric'&&measure)return measure;const r=readers.get(`${kind}.${f}`);
-      return String((r?r()[2]:current[kind]?.[f])??inherited[kind]?.[f]??e.default_settings?.[kind]?.[f]??defs.$defs[mapping[kind]?.split('/').pop()||'']?.properties?.[f]?.default);};
+    // A setting as chosen here, else as stored.
+    const valueOf=(kind:string,f:string)=>{const r=readers.get(`${kind}.${f}`);return r?storedOf(kind,f,r()[2]):storedOf(kind,f);};
     const applies={...APPLIES_UNMARKED,...Object.assign({},...kinds.map(k=>appliesMarked(k,defs.$defs[mapping[k]?.split('/').pop()||'']?.properties||{})))} as Record<string,Applies>;
     const fit=()=>{
       const strict=valueOf('balance_goal','aim')===RANKED_TURNS,measured=slots.get('balance_goal.metric');
@@ -2545,9 +2637,25 @@ function proposalNote(ctx:Context,e:Entry,names:Namer,refresh:()=>Promise<void>,
     source?el('span',{class:'rc-prop-reason',title:source},` · “${source}”`):'',
     // As Simplify rules says it: the proposer who may self-approve is told the activation is recorded as self-approved.
     mine?(selfApproves?' · Your self-approval permission lets you activate it with a reason; it is recorded as self-approved.':' · Another person approves it.'):'');
-  return el('section',{class:'notice warning rc-waiting','aria-label':'Proposed change, waiting for approval'},
-    el('div',{class:'rc-waiting-head'},el('strong',{},'Proposed change · waiting for approval'),el('span',{class:'grow'}),...actions),
-    summary,table,settings||'',proposalReplaces(e,names),checked,who);
+  // While the approver's panel is open beside it the card rests (wb_rules.css): its buttons are the panel's, and all of it is
+  // one line when the panel says everything the card does. A warning, a setting or a fourth line is said here alone.
+  const whole=changes.length<=PANEL_LINES&&!settings&&!said.length;
+  // Everything below the head has one class of its own, so the style that hides it never asks the browser about the whole page.
+  const parts=[summary,table,settings||'',proposalReplaces(e,names),checked,who];
+  for(const part of parts)if(part instanceof Element)part.classList.add('rc-waiting-part');
+  return el('section',{class:'notice warning rc-waiting'+(whole?' is-whole':''),'aria-label':'Proposed change, waiting for approval'},
+    el('div',{class:'rc-waiting-head'},el('strong',{},'Proposed change · waiting for approval'),el('span',{class:'rc-waiting-beside muted'},'open beside'),el('span',{class:'grow'}),...actions),
+    ...parts);
+}
+/** Two dates nobody can change here: an open end reads as words, not as an example to type. */
+function datesAsWords(node:HTMLElement){
+  const [from,to]=node.querySelectorAll<HTMLInputElement>('input'),arrow=node.querySelector<HTMLElement>('.date-arrow');if(!from||!to)return;
+  from.placeholder=to.value?'From the start':'Always';to.placeholder=from.value?'Ongoing':'';if(arrow)arrow.hidden=!from.value&&!to.value;
+}
+/** Proposed from the new page: the button that was pressed rests, so the focus goes on to what now waits, unless the person moved it meanwhile. */
+function toWaiting(){
+  const now=document.activeElement,note=document.querySelector<HTMLElement>('.wr-rule .rc-waiting');
+  if(note&&(!now||now===document.body||now.id==='main')){note.tabIndex=-1;returnFocus(null,note);}
 }
 /** B5: the approver's decision in the docked panel: what each proposed line says and how it stands against the broader
  *  line, the proposer's reason, and the effect on the drafts its dates overlap only (D6). "Approve and activate" is one
@@ -2555,6 +2663,8 @@ function proposalNote(ctx:Context,e:Entry,names:Namer,refresh:()=>Promise<void>,
 /** How many drafts' effect checks the decision panel keeps queued at once (maintenance: it used to queue all of them, one
  *  after another, and go on after it closed; the server runs them one by one). */
 const CHECKS_AT_ONCE=2;
+/** How many changed lines the panel puts in words. */
+const PANEL_LINES=3;
 export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promise<void>){
   const p=e.proposed!,now=(p.definition.rule.lines||[]) as RuleLine[],mine=p.created_by===ctx.me.identity_id,zone=departmentTimeZone();
   const applied=(p.check as Check|undefined)?.applied_strengths;
@@ -2586,9 +2696,9 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
       const section=(head:Child,...body:Child[])=>el('section',{class:'rc-lp-section'},el('h3',{class:'rc-lp-title'},head),...body);
       // What each line says now; how it stands against the broader line once the review has answered.
       const says=el('div',{class:'rc-says-list'});
-      const drawSays=(relations:Record<string,Relation>)=>says.replaceChildren(...focus.slice(0,3).map(c=>{const r=relations[c.line.id],other=r&&now.find(l=>l.id===r.line_id);
-        const box=el('div',{class:'rc-says'+(r&&other&&!r.overrides?' is-warn':'')},el('span',{class:'rc-says-label'},'This line says'),
-          el('p',{class:'rc-says-text'},...lineSays(e,c.line,names,{who:null,where:null},undefined,(p.definition.rule.settings||{}) as Settings,applied?.[c.line.id])));
+      const drawSays=(relations:Record<string,Relation>)=>says.replaceChildren(...focus.slice(0,PANEL_LINES).map(c=>{const r=relations[c.line.id],other=r&&now.find(l=>l.id===r.line_id),beside=besideNumber(e,c,names,(p.definition.rule.settings||{}) as Settings,applied);
+        const box=el('div',{class:'rc-says'+(r&&other&&!r.overrides?' is-warn':'')},...wasNow(e,c,names,(p.definition.rule.settings||{}) as Settings,applied),...(beside!=null?[el('p',{class:'rc-says-text'},beside)]:[el('span',{class:'rc-says-label'},'This line says'),
+          el('p',{class:'rc-says-text'},...lineSays(e,c.line,names,{who:null,where:null},undefined,(p.definition.rule.settings||{}) as Settings,applied?.[c.line.id]))]));
         if((p.check as Check|undefined)?.block_years?.includes(c.line.id))box.append(el('p',{class:'rc-says-text'},yearEnd(c.line)+'.'));
         if(c.line.apply_max_deficit!=null||c.was?.apply_max_deficit!=null)box.append(el('p',{class:'rc-says-text'},applyLimitWords(c.line)));
         if(r&&other)box.append(el('p',{class:'rc-relation'},...(relationParts(e,names,r,c.line,other,()=>{d.close();o2(other.id);}) as (Node|string)[])));
@@ -2717,7 +2827,7 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
             drawLeaving(undefined);effect.replaceChildren(unavailableNote('the effect of this change',outcome.error,{retry:ask,what:'effect check'}));
           }else{
             review=outcome.data;rows=review.effect||[];drawSays(review.relations||{});drawLeaving(review.leavers);
-            effect.replaceChildren(list,failure,el('div',{class:'actions'},recheck,stop||''));load();
+            effect.replaceChildren(list,failure);load();
           }
           if(held){effect.tabIndex=-1;effect.focus({preventScroll:true});}
         }).catch(err=>{if(sessionChanged(err)){if(d.body.isConnected)d.close();return;}throw err;});
@@ -2725,7 +2835,7 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
       d.body.classList.add('rc-lp-body');
       d.body.append(says,leavingBox,proposalReplaces(e,names),...(gone.length?[section('Taken away',el('ul',{class:'rc-gone-list'},...capped(gone,['number','numbers'])))]:[]),
         ...(bare?[note(String(bare.message),'warning')]:[]),protection,retryProtection,...(p.source?[section('Reason',el('p',{class:'rc-quote'},String(p.source)))]:[]),
-        section(el('span',{},'Effect',effectHelp(one?.line||now[0]||{} as RuleLine)),effect),canApprove?acknowledgement:'',
+        el('section',{class:'rc-lp-section'},el('div',{class:'rc-lp-headline'},el('h3',{class:'rc-lp-title'},el('span',{},'Effect',effectHelp(one?.line||now[0]||{} as RuleLine))),recheck,stop||''),effect),canApprove?acknowledgement:'',
         // Using a self-approval permission is said before deciding, as it is recorded.
         el('footer',{class:'rc-lp-foot rc-decide-foot'},decline||'',el('span',{class:'grow'}),selfApproval||'',canApprove?approveWhy:'',canApprove?approve:''));
       paint();if(protectionPending)void checkProtection();ask();
@@ -2890,9 +3000,18 @@ export type CountingEnd={counting_end:string;validity_end:string|null};
  *  was given, in the quota's own keys. shortcut: in `keep` mode an end cannot be cleared (empty keeps it); add a
  *  "No end" choice if lines need one in bulk. */
 export type CountingWindow={starts_on?:string|null;ends_on?:string|null;anchor_on?:string|null;repeat?:boolean};
-export function countFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,read:(()=>void)[],counting?:()=>Promise<CountingEnd|null>,known?:CountingEnd|null,split?:()=>void):HTMLElement|null{
+export function countFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,read:(()=>void)[],counting?:()=>Promise<CountingEnd|null>,known?:CountingEnd|null,split?:()=>void,rule:Settings={}):HTMLElement|null{
   if(!e.measures?.length||!e.periods?.length)return null;
-  const was=w.period||{} as Partial<WorkloadPeriod>;
+  const was=w.period||{} as Partial<WorkloadPeriod>,saved=w.measure;
+  // A line that starts counting weekends takes the department's; it goes again with another measure.
+  let counted=w.measure,taken=false;
+  const takeWeekend=(now:RuleLine['measure'])=>{
+    if(now===counted)return;counted=now;
+    const quota=w.settings?.block_quota,weekend=now==='weekends'?startingWeekend(saved,quota,rule.block_quota):null;
+    if(weekend){w.settings={...w.settings,block_quota:{...quota,...weekend}};taken=true;}
+    else if(taken&&now!=='weekends'){taken=false;
+      const {weekend_start:_start,weekend_days:_days,...left}=quota||{},{block_quota:_quota,...others}=w.settings||{};
+      w.settings=Object.keys(left).length?{...others,block_quota:left}:others;}};
   const measure=select('Measure',e.measures.map(v=>({value:v,label:words(v)})),w.measure||'',true);
   // "Any 24 hours" is a rolling period of one day, offered only while the line has nothing but a maximum: beside a minimum
   // or a target the same period counts from midnight to midnight.
@@ -2902,6 +3021,7 @@ export function countFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,rea
   const days=field('Period days','number',w.period?.days??'',{min:1,max:366,step:1});
   const hint=el('small',{class:'hint rc-period-hint',role:'status'}),own=button('Put the maximum on a line of its own',()=>split?.(),'',{class:'link-button'});
   const {block,anchor,repeat}=countingWindowEditor({starts_on:w.period?.starts_on,ends_on:w.period?.ends_on,anchor_on:was.anchor_on,repeat:was.repeat});
+  if(!editable)datesAsWords(block.node);
   const warn=el('div',{class:'warn-text rc-count-end',role:'status'});
   warn.hidden=true;
   // Asked 300 ms after the last change; an older answer never paints over a newer one.
@@ -2931,7 +3051,8 @@ export function countFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,rea
     const calendar=k==='day'||k==='rolling'&&quota,night=measure.input.value==='scheduled_hours'?' A night counts on both days.':'';
     hint.textContent=max&&calendar?`Midnight to midnight.${night}${k==='rolling'?' Because of the minimum or target on this line.':''}`:k===ANY_24?'A night counts whole.':'';
     hint.hidden=!hint.textContent;own.hidden=!(editable&&split&&max&&k==='rolling'&&splitMaximum({...w,measure:measure.input.value as RuleLine['measure'],period:{...w.period,kind:'rolling',days:n}}));
-    days.wrap.hidden=!PERIOD_DAYS.includes(k);days.input.required=!days.wrap.hidden;block.node.hidden=k==='day'||!k;
+    days.wrap.hidden=!PERIOD_DAYS.includes(k);days.input.required=!days.wrap.hidden;
+    block.node.hidden=k==='day'||!k||!editable&&!was.starts_on&&!was.ends_on;  // for a reader, no dates are nothing to show
     anchor.wrap.hidden=k!=='fixed';repeat.wrap.hidden=!REPEATS.includes(k);};
   for(const x of [period.input,measure.input,days.input])x.addEventListener('change',()=>{sync();paintWarn();});sync();
   // Opened unchanged: the check the page already has (the rule detail's); asked afresh only after an edit.
@@ -2944,7 +3065,7 @@ export function countFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,rea
     // In the server's key order (packages/contracts/rule_catalogue.py workload_fields), so an untouched period compares
     // equal. A value is sent when set and allowed for the kind; an empty one only when the period had it (cleared).
     const has=(k:keyof WorkloadPeriod,on:boolean,v:unknown)=>on&&v||k in was&&(on||!v)?{[k]:v}:{};
-    w.measure=measure.input.value as RuleLine['measure'];
+    w.measure=measure.input.value as RuleLine['measure'];takeWeekend(w.measure);
     w.period={kind,...has('repeat',REPEATS.includes(kind),repeat.input.checked),...(PERIOD_DAYS.includes(kind)&&n>0?{days:n}:{}),
       ...has('anchor_on',fixed,dateValue(anchor.input)||null),
       // Part blocks are prorated by working days automatically (quotas.py); a stored legacy switch is kept as it was
@@ -3045,7 +3166,7 @@ const chosenWords=(groups:Chosen)=>{const n=groups.reduce((a,g)=>a+g.ids.size,0)
  *  nothing changes unless every rule passes. `change` returns the new lines of one rule. */
 async function checkedChange(groups:Chosen,change:(g:Chosen[number])=>RuleLine[]):Promise<string>{
   const next=groups.map(g=>({g,lines:change(g)}));
-  const found=await Promise.all(next.map(x=>checkLines(x.g.e,{on:x.g.draft.on,lines:x.lines,settings:x.g.draft.settings})));
+  const found=await Promise.all(next.map(x=>checkLines(x.g.e,{on:x.g.draft.on,lines:x.lines,settings:x.g.draft.settings,reach_preview:false})));
   const words=found.flatMap((r,i)=>[...r.duplicates.map(()=>`${next[i].g.e.name}: two lines would be the same line`),...r.issues.map(x=>`${next[i].g.e.name}: ${x.message}`)]);
   if(words.length)return words.join(' · ');
   for(const x of next){x.g.draft.lines=x.lines;keepDraft(x.g.e,x.g.draft);}

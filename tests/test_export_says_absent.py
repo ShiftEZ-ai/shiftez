@@ -6,13 +6,14 @@ import json
 import subprocess
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts.schemas import PWA_DETAIL_LEVELS
 from packages.domain import schedule_export as files
 from packages.domain.time import aware
+from . import once_a_minute
 from .governance_support import identity
 from .test_home_team_payload import supervision_type
 from .test_series_overlap_publications import imported_publication
@@ -458,11 +459,11 @@ def test_the_file_reads_no_more_often_for_more_sessions(h):
 
     def count(**scope):
         reads.clear()
-        event.listen(engine, "before_cursor_execute", observe)
+        once_a_minute.listen(engine, observe)
         try:
             assert len(statuses_of(download(h, "coordinator", source, **scope))) == len(scope.get("shift_ids", ids))
         finally:
-            event.remove(engine, "before_cursor_execute", observe)
+            once_a_minute.remove(engine, observe)
         return len(reads)
 
     count()  # what the first request reads once

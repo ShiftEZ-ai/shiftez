@@ -183,9 +183,8 @@ def confirm_withdrawal(page, h, record, action, explanation, feedback):
 
 def test_staff_withdraw_and_undo_a_waiting_request(browser, live_server, h):
     request = leave(h)
-    context, page = sign_in(browser, live_server, 'staff')
+    context, page = sign_in(browser, live_server, 'staff', route='requests?open=' + request['id'])
     try:
-        navigate(page, 'requests?open=' + request['id'])
         undo = confirm_withdrawal(page, h, request, 'Withdraw request', 'It will no longer wait for a decision.',
                                   'Request withdrawn.')
         undo.click()
@@ -284,9 +283,8 @@ def test_busy_requests_list_shows_read_words_and_retries(browser, live_server, h
 def test_change_a_waiting_request_and_undo(browser, live_server, h, viewport):
     request = _change_waiting_request(h)
     url = '/api/requests/all?id=' + request['id']
-    context, page = sign_in(browser, live_server, 'staff', viewport=viewport)
+    context, page = sign_in(browser, live_server, 'staff', viewport=viewport, route='requests')
     try:
-        navigate(page, 'requests')
         page.get_by_role('button', name=re.compile(r'^Change request:')).click()
         dialog = page.get_by_role('dialog', name='Change request', exact=True)
         expect(dialog.get_by_label('Reason', exact=True)).to_have_value('Initial request note')
@@ -453,9 +451,8 @@ def test_wish_controls_keep_actual_staff_points_and_catch_up(browser, live_serve
     points = h.get(role, '/api/requests/all')['wishes']
     assert points['used'] == used and points['budget_points'] == 10 and points['period'] == period
     assert points['multiplier'] == 1.4
-    context, page = sign_in(browser, live_server, role, PHONE)
+    context, page = sign_in(browser, live_server, role, PHONE, route='requests')
     try:
-        navigate(page, 'requests')
         controls = page.locator('#main').get_by_role('group', name='Requests', exact=True).get_by_role('group', name='Wish points', exact=True)
         expect(controls.get_by_role('meter')).to_have_attribute('value', str(used))
         expect(controls.get_by_role('meter')).to_have_attribute('max', '10')
@@ -469,9 +466,8 @@ def test_wish_controls_keep_actual_staff_points_and_catch_up(browser, live_serve
 def test_requests_without_wishes_have_no_calendar_or_points_help(browser, live_server, h):
     h.command('admin', 'department.settings', {**department_settings(h), 'generation_defaults': {'scoring': {'wish_budget_points': 0}}},
               h.seed['department_id'], h.get('admin', '/api/me')['organisation']['revision'])
-    context, page = sign_in(browser, live_server, 'staff', PHONE)
+    context, page = sign_in(browser, live_server, 'staff', PHONE, route='requests')
     try:
-        navigate(page, 'requests')
         expect(page.get_by_role('heading', name='No requests yet', exact=True)).to_be_visible()
         expect(page.get_by_role('button', name='Wish calendar', exact=True)).to_have_count(0)
         expect(page.locator('.topbar .page-actions').get_by_role('button', name='New request', exact=True)).to_be_visible()
@@ -481,9 +477,8 @@ def test_requests_without_wishes_have_no_calendar_or_points_help(browser, live_s
 
 
 def test_empty_filtered_failure_and_retry(browser, live_server, h):
-    context, page = sign_in(browser, live_server, 'approver')
+    context, page = sign_in(browser, live_server, 'approver', route='requests')
     try:
-        navigate(page, 'requests')
         # QA-039: a decider lands on Waiting for you; empty, it says so and offers the whole list.
         expect(page.get_by_role('heading', name='Nothing waiting for you', exact=True)).to_be_visible()
         page.get_by_role('button', name='Show all requests', exact=True).click()
@@ -492,9 +487,8 @@ def test_empty_filtered_failure_and_retry(browser, live_server, h):
     finally:
         context.close()
     leave(h)
-    context, page = sign_in(browser, live_server, 'staff')
+    context, page = sign_in(browser, live_server, 'staff', route='requests')
     try:
-        navigate(page, 'requests')
         page.get_by_role('searchbox', name='Search requests').fill('nothing like this')
         expect(page.get_by_role('heading', name='No matching requests', exact=True)).to_be_visible()
         page.get_by_role('searchbox', name='Search requests').fill('')
@@ -544,9 +538,8 @@ def test_an_obsolete_search_cannot_hold_the_skeleton_over_a_newer_empty_answer(b
 
 def test_overlapping_leave_shows_the_server_warning_and_keeps_both_requests(browser, live_server, h):
     original = leave(h)
-    context, page = sign_in(browser, live_server, 'staff')
+    context, page = sign_in(browser, live_server, 'staff', route='requests')
     try:
-        navigate(page, 'requests')
         dialog = new_request(page, 'Leave')
         dialog.get_by_label('All day').check()
         dialog.get_by_label('First day', exact=True).fill(day())
@@ -565,9 +558,8 @@ def test_overlapping_leave_shows_the_server_warning_and_keeps_both_requests(brow
 def test_staff_ask_for_leave_a_wish_and_a_swap_then_reviewers_decide(browser, live_server, h):
     identity(h, 'staff_two', ['staff'], h.seed['people'][1])
     pid = published(h, days=2)
-    context, page = sign_in(browser, live_server, 'staff')
+    context, page = sign_in(browser, live_server, 'staff', route='requests')
     try:
-        navigate(page, 'requests')
         expect(page.get_by_role('heading', name='No requests yet', exact=True)).to_be_visible()
         # Leave: the kind first, then its fields.
         dialog = new_request(page, 'Leave')
@@ -630,9 +622,8 @@ def test_staff_ask_for_leave_a_wish_and_a_swap_then_reviewers_decide(browser, li
     swap_automation(h, False, False)
     options = h.get('staff_two', '/api/swaps/options')['assignments']
     h.command('staff_two', 'swap.counteroffer', {'assignment_id': options[0]['assignment_id'], 'reason': 'This one in return'}, swap['id'], swap['revision'])
-    context, page = sign_in(browser, live_server, 'staff')
+    context, page = sign_in(browser, live_server, 'staff', route='requests')
     try:
-        navigate(page, 'requests')
         row(page, 'Swap').get_by_role('button', name=re.compile(r'^Confirm swap:')).click()
         page.get_by_role('dialog', name='Confirm swap').get_by_label('Reason', exact=True).fill('Agreed with my colleague')
         page.get_by_role('dialog', name='Confirm swap').get_by_role('button', name='Confirm swap', exact=True).click()
@@ -661,9 +652,8 @@ def test_new_request_layout_and_a_kind_with_nothing_to_send(browser, live_server
     form says so and its button is disabled (not a click that fails). The panel's subtitle does not repeat its title."""
     published(h)
     made = leave(h)
-    context, page = sign_in(browser, live_server, 'staff')
+    context, page = sign_in(browser, live_server, 'staff', route='requests')
     try:
-        navigate(page, 'requests')
         dialog = new_request(page, 'Leave')
         dialog.get_by_label('All day').uncheck()
         start, end = (dialog.get_by_label(n, exact=True) for n in ('Request from', 'Request until'))
@@ -692,9 +682,8 @@ def test_bulk_decisions_with_one_reason_and_deep_links(browser, live_server, h):
     for n in range(3):
         leave(h, 'coordinator', h.seed['people'][n % 2], day(n))
     h.command('staff', 'availability_pattern.propose', {'person_id': h.seed['people'][0], 'weekdays': [2], 'start_time': '08:00', 'end_time': '10:00', 'starts_on': day()})
-    context, page = sign_in(browser, live_server, 'approver')
+    context, page = sign_in(browser, live_server, 'approver', route='requests')
     try:
-        navigate(page, 'requests')
         whole_list(page)  # the whole list, not the decider's Waiting for you
         expect(page.locator('#department-nav [data-route=requests] .nav-count')).to_have_text('3')  # waiting on this approver
         for n in range(2):
@@ -731,9 +720,8 @@ def test_status_views_replace_status_tabs_with_counts_and_a_warning(browser, liv
     stays on the button whichever other view is shown. A decider lands on Waiting for you (QA-039)."""
     made = [leave(h, 'coordinator', h.seed['people'][n % 2], day(n)) for n in range(3)]
     h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Cover arranged'}, made[0]['id'], made[0]['revision'])
-    context, page = sign_in(browser, live_server, 'approver')
+    context, page = sign_in(browser, live_server, 'approver', route='requests')
     try:
-        navigate(page, 'requests')
         toolbar = page.locator('#main .dt-toolbar')
         views = toolbar.locator('.dt-saved')
         expect(views).to_have_accessible_name('Saved views: Waiting for you')
@@ -1350,9 +1338,8 @@ def test_bulk_decision_preserves_unloaded_rows_and_undo_when_paging(browser, liv
 
 
 def test_an_open_requests_page_shows_others_wishes_and_weekly_availability(browser, live_server, h):
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='requests')
     try:
-        navigate(page, 'requests')
         whole_list(page)  # the whole list, not the decider's Waiting for you
         expect(page.get_by_role('heading', name='Nothing to review', exact=True)).to_be_visible()
         # Someone else adds a wish and proposes weekly availability: this open page shows both without a reload.
@@ -1373,9 +1360,8 @@ def test_a_link_filters_on_top_of_saved_filters_without_changing_them(browser, l
     h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Fine'}, r['id'], r['revision'])
     leave(h, on=day(1))
     h.command('staff', 'wish.create', {'person_id': h.seed['people'][0], 'first_day': day(40), 'last_day': day(40), 'kind': 'prefer_off', 'points': 1})
-    context, page = sign_in(browser, live_server, 'staff')
+    context, page = sign_in(browser, live_server, 'staff', route='requests')
     try:
-        navigate(page, 'requests')
         filter_by(page.locator('#main'), 'Type', ['Leave'])  # the person's own filter, kept in their view
         expect(rows(page)).to_have_count(2)
         page.evaluate("location.hash='requests?status=waiting'")
@@ -1427,9 +1413,8 @@ def test_a_declined_swap_is_open_again_after_undo(browser, live_server, h):
     a = h.get('staff', '/api/swaps/options')['assignments'][0]
     h.command('staff', 'swap.offer', {'publication_id': a['publication_id'], 'assignment_id': a['assignment_id'], 'recipient_person_id': h.seed['people'][1],
                                       'expires_at': (clock_now() + timedelta(days=1)).isoformat(), 'reason': 'Could we swap?'})
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='requests?type=swap')
     try:
-        navigate(page, 'requests?type=swap')
         row(page, 'Swap').get_by_role('button', name=re.compile('^More actions')).click()
         page.get_by_role('menuitem', name='Decline swap').click()
         dialog = page.get_by_role('dialog', name='Decline swap request')
@@ -1441,9 +1426,8 @@ def test_a_declined_swap_is_open_again_after_undo(browser, live_server, h):
         expect(rows(page)).to_have_count(1)  # one thread: the reopened swap, not the declined one beside it
     finally:
         context.close()
-    context, page = sign_in(browser, live_server, 'staff_two')
+    context, page = sign_in(browser, live_server, 'staff_two', route='requests?type=swap')
     try:
-        navigate(page, 'requests?type=swap')
         expect(row(page, 'Swap').get_by_role('button', name=re.compile(r'^Offer a duty in return:'))).to_be_visible()
         rows(page).first.locator('td').nth(1).click()
         expect(page.get_by_role('region', name=re.compile('Staff 02\\(test\\)')).locator('.request-history')).to_contain_text('Step undone')
@@ -1461,9 +1445,8 @@ def test_saved_view_search_reaches_the_server_after_a_second_render(browser, liv
             db.add(m.RequestRecord(department_id=h.seed['department_id'], person_id=person.id, kind='leave', start=at,
                                    end=at + timedelta(days=1), private_reason='', status='approved', created_by=h.seed['identities']['coordinator']))
     target = made[-1].display_name
-    context, page = sign_in(browser, live_server, 'approver')
+    context, page = sign_in(browser, live_server, 'approver', route='requests')
     try:
-        navigate(page, 'requests')
         whole_list(page)  # the whole list, not the decider's Waiting for you
         search = page.get_by_role('searchbox', name='Search requests', exact=True)
         search.fill(target)
@@ -1493,9 +1476,8 @@ def test_saved_view_search_reaches_the_server_after_a_second_render(browser, liv
 def department_scale_request_table(browser, live_server, h):
     """The approver's desktop table of 3,000 requests, grouped by status, with a watch on the rows already drawn."""
     scale_requests(h)
-    context, page = sign_in(browser, live_server, 'approver', {'width': 1440, 'height': 900})
+    context, page = sign_in(browser, live_server, 'approver', {'width': 1440, 'height': 900}, route='requests')
     try:
-        navigate(page, 'requests')
         whole_list(page)  # the whole list, not the decider's Waiting for you
         expect(page.get_by_text('Showing 100 of 3000')).to_be_visible()
         page.evaluate("""() => {window.firstRow = document.querySelector('#main tbody tr[data-row]'); window.removedRows = 0;
@@ -1553,9 +1535,8 @@ def test_department_scale_show_more_cpu_budget(department_scale_request_table):
 def test_new_request_is_names_only_and_a_phone_keeps_the_fields_at_the_top(browser, live_server, h):
     """R-03, R-04, R-34: no subtitle or policy sentence per kind; on a phone the chosen kind collapses to one row with
     Change, so Type is on screen; Swap a duty says up front that there is no duty to offer."""
-    context, page = sign_in(browser, live_server, 'staff', PHONE)
+    context, page = sign_in(browser, live_server, 'staff', PHONE, route='requests')
     try:
-        navigate(page, 'requests')
         page.locator('#main .empty-state').get_by_role('button', name='New request', exact=True).click()
         dialog = page.get_by_role('dialog', name='New request')
         # Only the disabled Send says why (PR 2876); no subtitle says it again.
@@ -1580,9 +1561,8 @@ def test_decline_many_is_one_armed_dialog_at_every_width(browser, live_server, h
     """R-15: Decline N is the same dialog on a desktop and a phone (reason, schedule impact, armed solid-red confirm);
     Approve N takes an optional note, as a single Approve does."""
     _three_leaves(h)
-    context, page = sign_in(browser, live_server, 'approver', viewport)
+    context, page = sign_in(browser, live_server, 'approver', viewport, route='requests')
     try:
-        navigate(page, 'requests')
         whole_list(page)  # the whole list, not the decider's Waiting for you
         boxes = page.locator('#main :is(tr.dt-open, .dt-card) input.bulk-check')
         boxes.nth(0).check()
@@ -1610,9 +1590,8 @@ def test_your_own_request_reads_as_yours_and_a_decider_keeps_the_decision_in_rea
     "Approving opens 1 place"); the approver's panel drops "An approver decides" and keeps Approve in a sticky footer."""
     published(h)
     made = leave(h)
-    context, page = sign_in(browser, live_server, 'staff')
+    context, page = sign_in(browser, live_server, 'staff', route=f"requests?open={made['id']}")
     try:
-        navigate(page, f"requests?open={made['id']}")
         panel = page.locator('.request-panel')
         expect(panel.locator('.request-facts')).to_be_visible()
         expect(panel.locator('.request-facts dt', has_text='Person')).to_have_count(0)
@@ -1621,9 +1600,8 @@ def test_your_own_request_reads_as_yours_and_a_decider_keeps_the_decision_in_rea
         expect(panel.get_by_text('Approving opens', exact=False)).to_have_count(0)
     finally:
         context.close()
-    context, page = sign_in(browser, live_server, 'approver')
+    context, page = sign_in(browser, live_server, 'approver', route=f"requests?open={made['id']}")
     try:
-        navigate(page, f"requests?open={made['id']}")
         panel = page.locator('.request-panel')
         expect(panel.locator('.request-history').get_by_text('Submitted', exact=True)).to_be_visible()
         foot = panel.locator('.request-foot')
@@ -1699,9 +1677,8 @@ def test_details_that_first_arrive_with_show_more_are_shown(browser, live_server
 
 def test_toast_undo_pointer_click_reverts_wish(browser, live_server, h):
     """LIVE-02 / LIVE-13: the toast's Undo is a real pointer target (at least 24 px) and a mouse click at its centre undoes."""
-    context, page = sign_in(browser, live_server, 'staff')
+    context, page = sign_in(browser, live_server, 'staff', route='requests')
     try:
-        navigate(page, 'requests')
         dialog = new_request(page, 'Wish')
         dialog.get_by_label('From', exact=True).fill(day(30))
         dialog.get_by_role('button', name='Add wish', exact=True).click()
@@ -1730,9 +1707,8 @@ def test_retract_leave_acts_at_once_with_undo(browser, live_server, h):
     """UX-03 / UX-02, D42: Retract leave record can be undone, so its reason dialog acts at once (no second press)
     and its message offers Undo."""
     record = record_annual(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='requests')
     try:
-        navigate(page, 'requests')
         whole_list(page)  # the whole list, not the decider's Waiting for you
         page.get_by_role('button', name=re.compile(r'^More actions for .+, Annual')).first.click()
         page.get_by_role('menuitem', name='Retract leave record', exact=True).click()
@@ -1752,9 +1728,8 @@ def test_retract_leave_acts_at_once_with_undo(browser, live_server, h):
 def test_request_type_change_keeps_person(browser, live_server, h):
     """LIVE-47: the person chosen stays when the kind changes, and Person is the shared searchable people list."""
     other = colleague(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='requests')
     try:
-        navigate(page, 'requests')
         dialog = new_request(page, 'Other request')
         person = dialog.get_by_label('Person', exact=True)
         person.select_option(other['id'])
@@ -1818,16 +1793,14 @@ def test_leave_balance_on_phone_and_negative_approval_confirmation(browser, live
 
     configure(h, 0)
     made = request_between(h, day(), day(1))
-    context, page = sign_in(browser, live_server, 'staff', PHONE)
+    context, page = sign_in(browser, live_server, 'staff', PHONE, route='requests')
     try:
-        navigate(page, 'requests')
         expect(page.get_by_text('0 calendar days remaining', exact=False)).to_be_visible()
         no_horizontal_scroll(page)
     finally:
         context.close()
-    context, page = sign_in(browser, live_server, 'approver', PHONE)
+    context, page = sign_in(browser, live_server, 'approver', PHONE, route=f"requests?open={made['id']}")
     try:
-        navigate(page, f"requests?open={made['id']}")
         panel = page.locator('.request-panel')
         expect(panel.get_by_text('-1 calendar day after approval', exact=False)).to_be_visible()
         panel.get_by_role('button', name='Approve', exact=True).click()
@@ -1847,9 +1820,8 @@ def test_leave_balance_on_phone_and_negative_approval_confirmation(browser, live
 
 def test_new_request_disabled_send_explains_missing_kind(browser, live_server, h):
     """S-09: opening New request with no kind chosen explains why Send request is disabled, then clears the reason."""
-    context, page = sign_in(browser, live_server, 'staff')
+    context, page = sign_in(browser, live_server, 'staff', route='requests')
     try:
-        navigate(page, 'requests')
         page.locator('#main .empty-state').get_by_role('button', name='New request', exact=True).click()
         dialog = page.get_by_role('dialog', name='New request')
         send = dialog.get_by_role('button', name='Send request', exact=True)
@@ -1870,9 +1842,8 @@ def test_new_request_disabled_send_explains_missing_kind(browser, live_server, h
 def test_saving_new_request_updates_in_place_without_loading_wipe_or_triple_read(browser, live_server, h):
     """W-12: sending a request on desktop updates the Requests list in place without dropping back to
     'Loading Requests…' and performs at most one /api/requests/all refresh read after the save."""
-    context, page = sign_in(browser, live_server, 'staff')
+    context, page = sign_in(browser, live_server, 'staff', route='requests')
     try:
-        navigate(page, 'requests')
         expect(page.locator('#main .dt-toolbar')).to_be_visible()
         page.evaluate("""() => {
           document.querySelector('#main .dt-toolbar').dataset.kept = 'yes';
@@ -1924,9 +1895,8 @@ def test_colleague_declined_swap_shows_declined_and_self_withdrawal_stays_withdr
     })['swap']
 
     # The invited colleague sees "Waiting for your reply" and "Decline offer", then declines.
-    context, page = sign_in(browser, live_server, 'staff_two')
+    context, page = sign_in(browser, live_server, 'staff_two', route=f"requests?open={declined_swap['id']}")
     try:
-        navigate(page, f"requests?open={declined_swap['id']}")
         panel = page.locator('.request-panel')
         expect(panel.locator('.request-status .badge')).to_have_text('Waiting for your reply')
         panel.get_by_role('button', name='Decline offer', exact=True).click()
@@ -1937,9 +1907,8 @@ def test_colleague_declined_swap_shows_declined_and_self_withdrawal_stays_withdr
         context.close()
 
     # The offering employee sees Declined + "Declined by <colleague>" (not bare "Withdrawn").
-    context, page = sign_in(browser, live_server, 'staff')
+    context, page = sign_in(browser, live_server, 'staff', route=f"requests?open={declined_swap['id']}")
     try:
-        navigate(page, f"requests?open={declined_swap['id']}")
         panel = page.locator('.request-panel')
         expect(panel.locator('.request-status .badge.err')).to_have_text('Declined')
         expect(panel.locator('.request-status')).to_contain_text(f'Declined by {colleague_name}')
@@ -1956,9 +1925,8 @@ def test_colleague_declined_swap_shows_declined_and_self_withdrawal_stays_withdr
         'recipient_person_id': colleague_id, 'expires_at': expires, 'reason': 'Self withdrawal check',
     })['swap']
     h.command('staff', 'swap.withdraw', {'reason': 'No longer needed'}, self_swap['id'], self_swap['revision'])
-    context, page = sign_in(browser, live_server, 'staff')
+    context, page = sign_in(browser, live_server, 'staff', route=f"requests?open={self_swap['id']}")
     try:
-        navigate(page, f"requests?open={self_swap['id']}")
         panel = page.locator('.request-panel')
         expect(panel.locator('.request-status .badge.neutral')).to_have_text('Withdrawn')
         expect(panel.locator('.request-status')).to_contain_text('Withdrawn before it was published')
@@ -1971,9 +1939,8 @@ def test_request_cards_have_button_semantics_and_accessible_name_on_phone(browse
     """S-34: a request card is opened by one button of its own with a concise name (Enter and Space), beside its
     independently operable inner buttons; the card itself, which holds them, is no button."""
     leave(h)
-    context, page = sign_in(browser, live_server, 'approver', PHONE)
+    context, page = sign_in(browser, live_server, 'approver', PHONE, route='requests')
     try:
-        navigate(page, 'requests')
         whole_list(page)
         card = page.locator('#main article.dt-card').filter(has_text='Leave').first
         expect(card).to_be_visible()
@@ -1998,9 +1965,8 @@ def test_escape_closes_docked_request_panel_at_desktop_even_with_tooltip_visible
     """S-35: at 1440 px, hovering the Close button tooltip ('Close · Esc') or another passive tooltip does not swallow
     Escape before the docked request panel closes, while an open modal dialog still takes Escape first."""
     leave(h)
-    context, page = sign_in(browser, live_server, 'approver', {'width': 1440, 'height': 900})
+    context, page = sign_in(browser, live_server, 'approver', {'width': 1440, 'height': 900}, route='requests')
     try:
-        navigate(page, 'requests')
         whole_list(page)
         row(page, 'Leave').locator('td[data-col=type]').click()
         panel = page.locator('.dock-panel.request-panel')
@@ -2034,9 +2000,8 @@ def test_edit_leave_record_without_reason_shows_visible_error_and_focuses_reason
         'person_id': person, 'kind': 'recorded_leave', 'leave_type_id': types[0]['id'],
         'start': f'{day()}T08:00:00+03:00', 'end': f'{day()}T16:00:00+03:00', 'private_reason': 'Recorded leave',
     })['record']
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"requests?open={rec['id']}")
     try:
-        navigate(page, f"requests?open={rec['id']}")
         panel = page.locator('.request-panel')
         panel.get_by_role('button', name='Change leave record', exact=True).click()
         dialog = page.get_by_role('dialog', name='Change leave record', exact=True)
@@ -2076,9 +2041,8 @@ def test_all_day_leave_from_a_skipped_midnight_records_reads_and_edits_as_whole_
     from apps.api.db import transaction
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Organisation, h.seed['organisation_id']).timezone = 'Africa/Cairo'
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='people')
     try:
-        navigate(page, 'people')
         page.locator('td .bulk-check').first.check()
         page.get_by_role('toolbar', name='Bulk actions').get_by_role('button', name='More actions').click()
         page.get_by_role('menuitem', name='Record leave', exact=True).click()
@@ -2162,9 +2126,8 @@ def test_leave_record_panel_retracts_after_its_own_change(browser, live_server, 
 def test_wish_calendar_stays_grouped_on_desktop_toolbar_row(browser, live_server, h, role):
     """S-07: at desktop widths the Wish calendar group stays on the toolbar's main row instead of wrapping alone."""
     leave(h)
-    context, page = sign_in(browser, live_server, role, {'width': 1440, 'height': 900})
+    context, page = sign_in(browser, live_server, role, {'width': 1440, 'height': 900}, route='requests')
     try:
-        navigate(page, 'requests')
         bar = page.locator('#main .dt-toolbar')
         saved = bar.locator('.dt-saved')
         calendar = bar.locator('.request-wishes').get_by_role('button', name='Wish calendar', exact=True)
@@ -2233,9 +2196,8 @@ def test_requests_view_selector_stays_legible_on_phone(browser, live_server, h, 
     """Issue 2967: at 390 px phone width on Requests, the active view selector keeps its full title legible instead of
     collapsing beside the toolbar icon buttons, with zero horizontal page overflow."""
     leave(h)
-    context, page = sign_in(browser, live_server, role, {'width': 390, 'height': 844})
+    context, page = sign_in(browser, live_server, role, {'width': 390, 'height': 844}, route='requests')
     try:
-        navigate(page, 'requests')
         bar = page.locator('#main .dt-toolbar')
         saved = bar.locator('.dt-saved')
         label = saved.locator('.dt-tool-label')

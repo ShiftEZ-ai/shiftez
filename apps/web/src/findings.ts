@@ -18,10 +18,11 @@ import {jobStop,jobStopWords,offersReport,type StopKind} from './job_stops.js';
 const PLAIN:Readonly<Record<string,string>>=FINDING_MESSAGES;
 /** A finding code in the contract's plain words ('' when the contract has none). */
 export const plainCode=(code:unknown)=>PLAIN[String(code)]||'';
-/** A closed day carries the calendar's reason and the owning place in the server's words. */
+/** Two carry the server's own words: a closed day its calendar's reason and place, a session that is too long its length,
+ *  the limit and the duty type that sets it. */
 export function findingMessage(f:Finding):string{
   const closure=f.code==='CALENDAR_CLOSED'&&f.display?.closed_days?.length;
-  return (closure?String(f.message||''):'')||plainCode(f.code)||String(f.message||f.code||'');
+  return (closure||f.code==='DURATION_LIMIT'?String(f.message||''):'')||plainCode(f.code)||String(f.message||f.code||'');
 }
 /** A finding code in a person's words (the planner's session panel, and a refused edit): what is wrong. */
 export const FINDING_WORDS:Readonly<Record<string,string>>={SUPERVISOR_REQUIRED:'Needs a named supervisor on this duty before their supervision limit can be checked.',SUPERVISION_PAIRING:'This session has no named, qualified supervisor.',ATTACHMENT_PAIRING:'A trainee in this session isn’t paired with the supervisor they’re attached to.',TIME_OVERLAP:'Already working another duty at this time.',UNAVAILABLE:'Recorded leave or unavailability at this time.'};
@@ -296,6 +297,8 @@ const CAUSES:Record<string,{head:(what:string)=>string;why:(c:FindingCause,what:
   capacity_short:{head:w=>`too few ${w||'matching'} places for everyone`,why:(c,w,d)=>`Needs ${needs(c)}; at most ${num(c.possible??0)} possible from ${sessionsOf(c.sessions_found,w)} ${d}`.trim()},
   person_unavailable:{head:w=>`on leave or away when the ${w||'matching'} sessions run`,why:(c,w,d)=>`${sessionsOf(c.sessions_found,w)} exist ${d}, but they are on leave or away for them`},
   partial_window:{head:()=>'only part of the rule period is in this rota',why:c=>`In this rota ${num(c.days_available??0)} of ${num(c.days_in_window)} days; needs ${needs(c)}, has ${num(c.actual??0)}`},
+  // The server names the maximum and says both sides in one sentence.
+  maximum_below_minimum:{head:()=>'a maximum stands against this minimum',why:c=>c.maximum?.text||`Needs ${needs(c)}; at most ${num(c.possible??0)} possible`},
   // The counts only: whether a run fills them is its fix (the Run auto-schedule hint), never claimed here.
   unfilled:{head:w=>`${w||'matching'} places are free but not assigned`,why:c=>`Needs ${needs(c)}; ${num(c.possible??0)} possible, ${num(c.actual??0)} assigned`},
   allocation_order_skipped:{head:()=>'a later place is used while an earlier place is open',why:c=>`${num(c.actual??0)} of ${num(c.required)} filled in the earlier session`},

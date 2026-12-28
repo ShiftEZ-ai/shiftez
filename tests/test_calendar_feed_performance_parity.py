@@ -9,7 +9,7 @@ from datetime import date, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import JSON, and_, column, event, func, select, true
+from sqlalchemy import JSON, and_, column, func, select, true
 
 from apps.api import models as m
 from apps.api.auth import PASSWORDS
@@ -18,6 +18,7 @@ from apps.api.services import calendar_feeds
 from apps.api.services.schedule import current_publications, in_force_shifts
 from packages.domain.reports import publication_duty_ids
 from packages.domain.time import aware, local_midnight
+from . import once_a_minute
 from .conftest import TEST_PASSWORD
 from .test_organisation_isolation import OTHER, second_organisation
 
@@ -326,11 +327,11 @@ def snapshot_reads(h, reader, person):
     engine = h.app.state.engine
     with transaction(engine) as db:
         pubs = current_publications(db, [h.seed['department_id']], light=True)
-        event.listen(engine, 'before_cursor_execute', executed)
+        once_a_minute.listen(engine, executed)
         try:
             reader(db, pubs, person, ZONE)
         finally:
-            event.remove(engine, 'before_cursor_execute', executed)
+            once_a_minute.remove(engine, executed)
         assert len(statements) == 2
         if engine.dialect.name == 'postgresql':
             plans = [db.connection().exec_driver_sql('EXPLAIN (ANALYZE, VERBOSE, FORMAT JSON) ' + sql, values).scalar()

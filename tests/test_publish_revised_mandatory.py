@@ -4,27 +4,32 @@ import pytest
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.snapshots import currency_hint, fingerprint
-from packages.domain.time import aware
 from tests.clock_support import freeze_clock
-from tests.test_overtime_extra_cover import extra_type, place_extra_cover
-from tests.test_publish_mandatory import quota_settings, review_evidence
+from tests.test_publish_mandatory import (
+    REVIEW_TIME, _review_pg_pool, _review_sqlite_pool, h, overtime_duty_type, pg, place_two_duties, quota_settings,
+    review_evidence)
 from tests.test_rule_catalogue_api import approve, line, person as person_scope, propose
+from tests.unit_seed import restore_scenario
+
+
+def _build_captured(h):
+    duty_type = overtime_duty_type(h)
+    cap = h.policy({'kind': 'block_quota', **quota_settings(h.workspace()), 'comparison': 'maximum', 'amount': 5},
+                   {'person_id': h.seed['people'][0]}, severity='mandatory')
+    # Recapture so the cap of 5 is part of the frozen rules.
+    return place_two_duties(h, h.workspace(), duty_type), cap
+
+
+def _build_overtime_settings(h):
+    duty_type = overtime_duty_type(h)
+    return duty_type, quota_settings(h.workspace())
 
 
 @pytest.fixture(params=['h', pytest.param('pg', marks=pytest.mark.postgres)], ids=['sqlite', 'postgresql'])
 def captured(request, monkeypatch):
     h = request.getfixturevalue(request.param)  # before the clock stops: a first use builds the shared template
-    freeze_clock(monkeypatch, aware('2026-10-04T00:00:00+02:00'))
-    duty_type = extra_type(h)
-    person = h.seed['people'][0]
-    h.policy({'kind': 'allocation_overtime'}, {'person_id': person}, severity='advisory')
-    draft = h.workspace()
-    cap = h.policy({'kind': 'block_quota', **quota_settings(draft), 'comparison': 'maximum', 'amount': 5},
-                   {'person_id': person}, severity='mandatory')
-    # Recapture so the cap of 5 is part of the frozen rules.
-    draft = h.workspace()
-    for day in ('2026-10-04', '2026-10-05'):
-        draft = place_extra_cover(h, draft, duty_type, person, day)['workspace']
+    freeze_clock(monkeypatch, REVIEW_TIME)
+    draft, cap = restore_scenario(h, 'captured', _build_captured)
     assert cap['id'] in {p['id'] for p in h.snapshot(draft)['policies']}
     return h, draft, cap
 
@@ -96,11 +101,9 @@ def test_a_cap_revised_to_advisory_does_not_refuse_review(captured):
 
 @pytest.mark.parametrize('change', ['revision', 'approved_person_line'])
 def test_relaxed_mandatory_cap_supplies_evidence_through_publication(h, monkeypatch, change):
-    freeze_clock(monkeypatch, aware('2026-10-04T00:00:00+02:00'))
-    duty_type = extra_type(h)
+    freeze_clock(monkeypatch, REVIEW_TIME)
+    duty_type, settings = restore_scenario(h, 'overtime_settings', _build_overtime_settings)
     person = h.seed['people'][0]
-    h.policy({'kind': 'allocation_overtime'}, {'person_id': person}, severity='advisory')
-    settings = quota_settings(h.workspace())
     if change == 'revision':
         captured_cap = h.policy({'kind': 'block_quota', **settings, 'comparison': 'maximum', 'amount': 1},
                                 {'person_id': person})
@@ -121,8 +124,7 @@ def test_relaxed_mandatory_cap_supplies_evidence_through_publication(h, monkeypa
         cap = approve(h, propose(h, 'workload_limit', [everyone, specific], catalogue_version=2,
                                  policy_id=captured_cap['id'], revision=captured_cap['revision'],
                                  acknowledged=[everyone['id']])['record'])
-    for day in ('2026-10-04', '2026-10-05'):
-        draft = place_extra_cover(h, draft, duty_type, person, day)['workspace']
+    draft = place_two_duties(h, draft, duty_type)
 
     def assert_current_check(workspace, expected_fingerprint):
         _, check, *_ = review_evidence(h, workspace)
@@ -147,7 +149,7 @@ def test_relaxed_mandatory_cap_supplies_evidence_through_publication(h, monkeypa
 
 
 def test_loosened_safety_revision_keeps_the_captured_minimum(h, monkeypatch):
-    freeze_clock(monkeypatch, aware('2026-10-04T00:00:00+02:00'))
+    freeze_clock(monkeypatch, REVIEW_TIME)
     minimum = h.policy({'kind': 'minimum_cover', 'minimum': 2})
     draft = h.shift(h.workspace())['workspace']
     revise(h, minimum, 1, field='minimum')

@@ -6,7 +6,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.auth import Actor
@@ -16,8 +16,9 @@ from apps.api.services.timeline import list_data
 from packages.contracts import schemas as s
 from packages.domain.quotas import METRIC_VERSION
 from packages.domain.time import local_midnight, now as clock_now
-from packages.domain.whereabouts import project, short_label
+from packages.domain.whereabouts import project, short_code, short_label
 from tests.test_timeline_data import actor_for
+from . import once_a_minute
 
 START, END = date(2026, 10, 1), date(2026, 11, 1)
 PATH = '/api/timeline?start=2026-10-01&end=2026-11-01&bucket=month&layers=none'
@@ -318,12 +319,12 @@ def test_department_year_sql_work_budget(h, monkeypatch, record_property):
         statements.append(statement)
     def read(ids):
         statements.clear()
-        event.listen(h.app.state.engine, 'before_cursor_execute', count)
+        once_a_minute.listen(h.app.state.engine, count)
         try:
             with transaction(h.app.state.engine) as db:
                 body = list_data(db, actor_for(h, db), start, end, person_ids=ids, bucket='month', layers='none', limit=150)
         finally:
-            event.remove(h.app.state.engine, 'before_cursor_execute', count)
+            once_a_minute.remove(h.app.state.engine, count)
         return body, len(statements), list(statements)
     one, one_count, _ = read(person_ids[:1])
     all_people, count_queries, queries = read(person_ids)
@@ -447,3 +448,11 @@ def test_whereabouts_never_crosses_department_boundaries(h):
         db.add(m.Membership(department_id=other.id, person_id=person.id, category_id=category.id, starts_on=START))
     visible = h.get('coordinator', PATH)['people']
     assert person.id not in {row['id'] for row in visible}
+
+
+@pytest.mark.parametrize('name,stored,code', [
+    ('Emergency', '', 'Emer'), ('Unit', '', 'Unit'), ('General Medicine', '', 'GM'), ('Emergency', 'EM', 'EM'),
+    ('Emergency', 'Emergency ward', 'Emer'),  # a stored short name longer than a code is none
+    ('Synthetic Clinic for Long and Very Long Names', '', 'SCFLAV')])
+def test_a_narrow_bars_code_is_the_stored_code_or_comes_from_the_name(name, stored, code):
+    assert short_code(name, stored) == code

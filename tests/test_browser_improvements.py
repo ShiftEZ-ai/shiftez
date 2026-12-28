@@ -72,7 +72,9 @@ def test_chosen_apply_then_undo_restores_the_draft(browser, live_server, h):
         dialog.locator('.dt-table tbody tr').nth(0).locator('input.bulk-check').uncheck()
         joined = _joins(page)
         dialog.get_by_role('button', name='Apply chosen (1 of 2)', exact=True).click()
-        expect(page.get_by_text('Suggestions applied to the draft.')).to_be_visible()
+        message = page.locator('.toast').filter(has_text='Suggestions applied to the draft.')
+        expect(message).to_be_visible()
+        message.hover()  # it leaves after 10 s, and the check below may take longer; the pointer on it keeps it
         _check_after_apply(page, h, w['id'], joined)  # the worker finishes the complete check Apply queued (BE-18)
         # Draft edits save straight away; Undo puts the previous arrangement back.
         page.locator('.toast').get_by_role('button', name='Undo', exact=True).click()
@@ -580,6 +582,10 @@ def test_subscribe_from_two_inactive_visits_keeps_the_first_installed_link(brows
         for page in (other, first):
             navigate(page, 'insights/exports')
             expect(page.get_by_role('button', name='Subscribe in my calendar')).to_be_visible()
+        # Without its connection it also reads again after a while. Until it sends its own Subscribe it is told what it knows.
+        known, sent = h.get('staff', '/api/calendar-feed'), []
+        other.on('request', lambda r: sent.append(r) if r.method == 'POST' and r.url.endswith('/api/commands') else None)
+        other.route('**/api/calendar-feed', lambda route: route.continue_() if sent else route.fulfill(json=known))
         first.get_by_role('button', name='Subscribe in my calendar').click()
         link = first.get_by_label('Your private calendar link', exact=True)
         expect(link).to_be_visible()

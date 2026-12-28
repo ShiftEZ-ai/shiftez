@@ -12,13 +12,14 @@ import uuid
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import event, text
+from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
 from apps.api import models as m
 from apps.api.auth import PASSWORDS
 from apps.api.db import OrganisationContextError, bind_organisation, make_engine, retry_write, transaction
 from apps.api.settings import Settings
+from . import once_a_minute
 from .conftest import TEST_PASSWORD
 from .test_agent_transport import call, install_grant
 from .test_organisation_isolation import OTHER, second_organisation
@@ -319,11 +320,11 @@ def rota_reads_without_an_organisation(engine):
             named.append(current)
         elif re.search(rf"\b({'|'.join(SLICE.TABLES)})\b", statement) and not any(current is one for one in named):
             found.append(statement)
-    event.listen(engine, "before_cursor_execute", before)
+    once_a_minute.listen(engine, before)
     try:
         yield found
     finally:
-        event.remove(engine, "before_cursor_execute", before)
+        once_a_minute.remove(engine, before)
 
 
 def worker_serves_each_organisation(h, first, second):

@@ -243,7 +243,9 @@ export type BuilderOptions={
   /** Where the conditions are evaluated: which relative values the value picker offers (the viewer's, per the server's
    *  catalogue; rules and audiences only "relative to the duty"). Absent: exact values only. */context?:ConditionContext;
   /** The day dated facts are read on (the list's As of), the record type and the list's own table (its columns), for the
-   *  viewer's values. */asOf?:()=>string;collection?:string;tableKey?:string};
+   *  viewer's values. */asOf?:()=>string;collection?:string;tableKey?:string;
+  /** Names this builder where its own changes redraw the page it stands on: the value list that is open then stays open,
+   *  on the same line of the builder that takes this one's place. Absent: the list closes with its builder. */keep?:string};
 
 /** A value's own key while its line exists: focus finds it again after a redraw, also when its dates change its name. */
 let valueKeys=0;
@@ -277,6 +279,10 @@ export function conditionBuilder(fields:ConditionField[],given?:Conditions|null,
   const relativeOf=(f:ConditionField)=>o.context&&o.context!=='rule'?tokensFor(tokens,f):[];
   const nodes=new WeakMap<Condition,HTMLElement>(),keys=new WeakMap<Condition,number>();
   const focusKey=(c:Condition,at:0|1)=>{if(!keys.has(c))keys.set(c,++valueKeys);return `cond-value-${keys.get(c)}-${at}`;};
+  /** A line's value list by its field and its place among the lines `read` keeps: the next builder is made from those. */
+  const listKey=(c:Condition)=>{if(!o.keep)return undefined;
+    const lines=(t:Conditions):Condition[]=>t.conditions.flatMap(n=>isGroup(n)?lines(n):[n]),all=lines(model),kept=(x:Condition)=>NO_VALUE.has(x.op||'any')||x.value!=null||x.values.length>0;
+    return `${o.keep}:${c.field}:${all.slice(0,all.indexOf(c)).filter(kept).length}`;};
   const valueOf=(c:Condition,at:0|1)=>nodes.get(c)?.querySelectorAll<HTMLElement>('.pick-button,.cond-value')[at];
   /** A value asked for before the viewer's values are in (issue 4284): it shows that it is loading and opens once they
    *  are, unless the person has gone on meanwhile (another press, Tab, Escape, focus outside its line). */
@@ -424,7 +430,7 @@ export function conditionBuilder(fields:ConditionField[],given?:Conditions|null,
         const offered=[...rel,...exact.filter(x=>!hidden.includes(x))];
         const foot=()=>hidden.length&&!offered.includes(hidden[0])?el('p',{class:'picker-foot hint'},`${f.inactive!.count} inactive ${f.inactive!.noun[f.inactive!.count===1?0:1]} not shown · `,
           button('Show',()=>{offered.push(...hidden);values!.open();},'',{class:'link-button'})):null;
-        values=multiPick(f.label,offered,picked,undefined,'Choose…',!!f.creatable,foot);
+        values=multiPick(f.label,offered,picked,undefined,'Choose…',!!f.creatable,foot,listKey(c));
         values.wrap.classList.add('cond-values');
         values.wrap.addEventListener('change',()=>{const v=values!.values(),r=v.find(x=>x.startsWith('@'));
           if(r){c.value={kind:'relative',token:r.slice(1)} as Condition['value'];c.values=[];delete c.count;delete c.entry_names;if(c.op==='all')c.op='any';}
@@ -606,6 +612,8 @@ export function withoutFields(tree:Conditions|null|undefined,keys:string[]):Cond
 
 /** The entries a date-set line narrows to, in words: " (Eid al-Fitr, National Day)"; every entry: nothing. */
 export const entriesWords=(c:Condition)=>c.entry_names?.length?` (${c.entry_names.join(', ')})`:'';
+/** Every picked value of a condition tree with its field, nested groups included (search, printed terms). */
+export const operands=(t:Conditions|null|undefined):{field:string;value:string}[]=>(t?.conditions||[]).flatMap(c=>'conditions' in c?operands(c):(c.values||[]).map(v=>({field:c.field,value:String(v)})));
 /** The word before a where: "on Public holidays" for a date set (a day, not a place), "at" for every other where. */
 export const isDateCondition=(c:Condition|Conditions)=>!('conditions' in c)&&c.field==='date_set_ids'&&!negativeOp(c.op);
 export const placeWord=(tree:Conditions|null|undefined)=>{const c=tree?.conditions?.[0];return !c?'at':isDateCondition(c)?'on':!('conditions' in c)&&c.field==='date'?'when':'at';};

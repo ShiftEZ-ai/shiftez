@@ -56,7 +56,8 @@ def prepare(db, actor, source, target):
             'end': local_midnight(date.fromisoformat(str(row.get('ends_on') or target.ends_on)), data['organisation']['timezone']).isoformat()}
         return allowed(pid, interval, interval)
     bundles = plan(source.id, fork.base_content, fork.fork_content, source_content, content,
-                   fork.session_map, assignment_allowed=allowed, adjustment_allowed=adjustment_allowed)
+                   fork.session_map, assignment_allowed=allowed, adjustment_allowed=adjustment_allowed,
+                   organisation=data['organisation'])
     for bundle in bundles:
         adjustment = bundle.get('yours') or bundle.get('before') or {}
         person = data['people'].get(bundle.get('person_id') or adjustment.get('person_id'), {})
@@ -179,6 +180,7 @@ def preview(db, actor, command):
 
 
 def apply(db, actor, command):
+    from packages.domain.validation import stored_role
     from .planning import changed, chunks, remove_participants, selected_shifts, assignment_source
     value = s.WorkspaceMergeApplyInput.model_validate(command.payload)
     if value.background:
@@ -250,7 +252,8 @@ def apply(db, actor, command):
                 p['start'], p['end'] = aware(p['start']), aware(p['end'])
                 planned = planned_assignments[c['shift_id'], c['person_id']]
                 rows.append({'id': planned['id'], 'created_at': command_time(db), 'revision': planned['revision'],
-                    'shift_id': c['shift_id'], **p, **assignment_source(actor, 'manual')})
+                    'shift_id': c['shift_id'], **p, **assignment_source(actor, 'manual'),
+                    'participation': stored_role(p['participation'], 'manual', {**c['yours'], **c.get('source', {})})})
     for batch in chunks(rows):
         db.execute(insert(m.Assignment), batch)
     for row in shifts.values():

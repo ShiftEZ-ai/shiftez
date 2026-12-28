@@ -13,7 +13,7 @@ from packages.contracts.schemas import ABSENT_WORD, SESSION_STATE_LABELS, Schedu
 from .participation import ABSENT_MARK, absent_people, double_booked_people, presence_intervals
 from .recurrence import inactive
 from .reports import clean_unit_number, csv_text, shift_session_units
-from .supervision_teams import own_and_paired, session_supervision_summary
+from .supervision_teams import own_and_paired, session_supervision_summary, shown_role
 from .time import aware
 from .validation import finding_observations
 
@@ -363,7 +363,7 @@ def presence_rows(shifts, people, locations, services, timezone, person_id=None,
             supervisor_name = people.get(sup_id, "") if sup_id else ""
             if supervisor_name and sup_id in absent and person_id is None:
                 supervisor_name += ABSENT_MARK
-            reservation = (name, participant.get("participation") or "staff", stamp(participant["start"]),
+            reservation = (name, shown_role(participant), stamp(participant["start"]),
                            stamp(participant["end"]))
             for index, (first, last) in enumerate(presence_intervals(participant, cache_result=False), 1):
                 cells = (*what, state, *when, *reservation, stamp(first), stamp(last), index, supervisor_name, *sup_counts, units)
@@ -527,8 +527,12 @@ def _finding_rows(findings, timezone):
     yield from (tuple(shown(cell) if i in timed else cell for i, cell in enumerate(row)) for row in finding_summary_rows(findings))
 
 
-def schedule_xlsx(rows, *, findings=None, timezone="UTC", note="", dated=True):
+def schedule_xlsx(rows, *, findings=None, timezone="UTC", note="", dated=True, filtered=""):
+    """`filtered`: what the view left out, on a sheet of its own. The table is read by programs, the score check among them, so
+    nothing ever stands above its header."""
     sheets = [(SHEET, _sheet_rows(rows, note))]
+    if filtered:
+        sheets.append(("Filtered", [["Filtered"], [filtered]]))
     if findings is not None:
         sheets.append(("Findings (not current)" if note and dated else "Findings", _finding_rows(findings, timezone)))
     return _xlsx_workbook(sheets, tables=True)

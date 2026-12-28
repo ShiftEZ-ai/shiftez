@@ -1,8 +1,7 @@
 /* Staff Home › Coming up on a desktop: the reader's own duties and time away over this week and the four after it on a small calendar,
  * from their own calendar and the published rotas they are on. `weeksModel` has no DOM (tests/test_client_home_weeks.py). A day no
  * published rota covers for them is marked as unknown, never shown as free. */
-import {el,icon,opens,emptyLine,legend,formatDay,formatTime,plural,toLocal,type Child} from './dom.js';
-import {shownName} from './person_label.js';
+import {el,icon,nameByShown,opens,emptyLine,legend,formatDay,formatTime,plural,toLocal,type Child} from './dom.js';
 import {addDays} from './planner_logic.js';
 import type {DutyTurnaround} from './generated.js';
 import {formatRestHours} from './agenda.js';
@@ -70,15 +69,16 @@ export function weeksView(m:WeeksModel,zone:string,press:(e:Row,button:HTMLEleme
   const laterButton=(e:Row)=>{const when=formatDay(e.start,zone),b=el('button',{type:'button',class:'link-button','aria-label':`${when}. ${acts(e)?'Actions':'Open in Schedule'}`},when);
     b.addEventListener('click',()=>press(e,b));return acts(e)?opens(b,'menu'):b;};
   const short=(day:string,o:Intl.DateTimeFormatOptions)=>new Intl.DateTimeFormat('en-GB',{timeZone:'UTC',...o}).format(new Date(day+'T12:00:00Z')).replace('Sept','Sep');  // three-letter months (dom.ts formatDay)
-  const item=(d:WeekDay,x:WeekItem)=>{const e=x.event,all=spanWords(x,d.day,zone),span=all?el('span',{class:'hw-span'},all):null,what=[x.time,x.label].filter(Boolean).join(' ');
+  const item=(d:WeekDay,x:WeekItem)=>{const e=x.event,all=spanWords(x,d.day,zone),span=all?el('span',{class:'hw-span'},all):null;
     if(x.kind==='away')return el('span',{class:'hw-item away',...x.cont?{'data-cont':''}:{}},span,x.time?el('span',{class:'hw-time'},x.time):null,el('span',{class:'hw-label'},x.label));
     // What its own card would say, on the day it starts: the tags, a report already sent, and rest only when it is short.
     const rest=restWords(e.turnaround),tags=x.cont?[]:[e.team_lead?key.tag('lead'):null,e.overtime?key.tag('ot'):null].filter((t):t is NonNullable<typeof t>=>!!t);
     const notes=x.cont?[]:[e.own_report_status?'Reported':'',rest?.tight?['Short rest',rest.least].filter(Boolean).join(' · '):''].filter(Boolean);
     const b=el('button',{type:'button',class:'hw-item duty'+(x.cont?' cont':''),...x.cont?{'data-cont':''}:{},
-        'aria-label':shownName([`${formatDay(d.day,zone)}, ${what}`,...tags.map(t=>t.textContent),...notes],`${[e.label!==x.label?e.label:'',rest?.text].filter(Boolean).join(', ')||'duty'}. ${acts(e)?'Actions':'Open in Schedule'}`),
         'data-tip':[x.time,x.label,e.label,rest?.text].filter(Boolean).join(' · ')},
       span,el('span',{class:'hw-time'},x.time),el('span',{class:'hw-label'},x.label),...tags,...notes.map(n=>el('span',{class:'hw-note'},icon('clock'),n)));
+    // Its name begins with the words shown (WCAG 2.5.3), then the day they stand under.
+    nameByShown(b,`${[formatDay(d.day,zone),e.label!==x.label?e.label:'',rest?.text].filter(Boolean).join(', ')}. ${acts(e)?'Actions':'Open in Schedule'}`);
     b.addEventListener('click',()=>press(e,b));return acts(e)?opens(b,'menu'):b;};
   const later=m.later?el('p',{class:'hw-later'},el('span',{class:'muted'},'Next after this: '),laterButton(m.later)):null;
   const rows=Array.from({length:WEEKS},(_,w)=>m.days.slice(w*7,w*7+7));

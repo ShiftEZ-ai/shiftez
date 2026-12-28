@@ -158,6 +158,7 @@ document.body.append(root);
 let me = null;
 let signinChoice = '';
 const takeSigninError = () => '', takePasswordSet = () => false;
+const SIGNED_OUT = {{ORGANISATION_PAUSED: 'paused'}};
 const forgetSession = () => {{}};
 const documentTitle = () => {{}};
 const brand = () => ({{short_name: 'Test'}});

@@ -5,7 +5,7 @@ import copy
 import uuid
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.auth import authenticate
@@ -16,6 +16,7 @@ from apps.api.services.scoring_defaults import seeded_rows
 from packages.contracts import schemas as s
 from packages.domain.conditions import active_rules, with_tags
 from packages.domain.validation import within_dates
+from . import once_a_minute
 from .governance_support import retire_rule
 from .test_rule_conditions import line, tree
 from .unit_seed import fast_shift, fast_workspace
@@ -332,13 +333,13 @@ def test_catalogue_supplement_queries_do_not_grow_per_policy_or_cross_department
     def read_queries():
         statements = []
         listener = lambda _connection, _cursor, sql, *_: statements.append(sql)
-        event.listen(h.app.state.engine, 'before_cursor_execute', listener)
+        once_a_minute.listen(h.app.state.engine, listener)
         try:
             response = client.get('/api/rules/catalogue')
             assert response.status_code == 200, response.text
             return response.json(), len(statements)
         finally:
-            event.remove(h.app.state.engine, 'before_cursor_execute', listener)
+            once_a_minute.remove(h.app.state.engine, listener)
 
     first = add_policy(h, {'kind': 'minimum_cover', 'minimum': 1})
     _, before = read_queries()

@@ -49,6 +49,65 @@ def test_live_server_advertises_connection_close(live_server):
     assert response.headers.get("connection") == "close"
 
 
+def test_live_server_isolates_harness_sqlite_live_changes_and_supports_direct_call(
+    h, live_server, monkeypatch, tmp_path, log_dir,
+):
+    import threading
+    import time
+    from apps.api import live
+    from apps.api.db import transaction
+
+    dept = h.seed["department_id"]
+    before_harness = live.version(dept)
+    h.workspace("Harness SQLite write stays isolated from in-thread live_server")
+    # Nested OptionEngine commits (as worker process_one/score_check use) and direct test-thread live.changed() calls
+    # stay isolated too.
+    scoped_engine = h.app.state.engine.execution_options(rota_defer_busy_writer=False).execution_options(
+        rota_organisation_id=h.seed["organisation_id"]
+    )
+    with transaction(scoped_engine, write=True) as db:
+        live.signal(db, dept, scope="workspace", id="option-engine-isolated")
+    live.changed(dept, scope="workspace", id="direct-test-thread-isolated")
+    assert httpx.get(live_server + "/health/live", timeout=15).status_code == 200
+    assert live.version(dept) == before_harness
+
+    with httpx.Client(base_url=live_server, headers={"origin": live_server}, timeout=30) as client:
+        login = client.post("/auth/login", json={"username": "coordinator", "password": TEST_PASSWORD})
+        assert login.status_code == 200, login.text
+        reply = client.post(
+            "/api/commands",
+            headers={"x-csrf-token": client.cookies["rota_csrf"], "idempotency-key": "live-isolation-http"},
+            json={"kind": "workspace.create",
+                  "payload": {"name": "HTTP write wakes SSE", "starts_on": "2026-10-04", "ends_on": "2026-10-11"}},
+        )
+        assert reply.status_code == 200, reply.text
+    pause = threading.Event()
+    deadline = time.monotonic() + 5
+    while live.version(dept) == before_harness and time.monotonic() < deadline:
+        pause.wait(0.02)
+    assert live.version(dept) > before_harness
+
+    # Module-scoped direct callers invoke live_server.__wrapped__ with 4 positional arguments and must not
+    # write extra startup logs into PW_API_LOG_DIR.
+    direct_log_dir = tmp_path / "direct-api-logs"
+    monkeypatch.setenv("PW_API_LOG_DIR", str(direct_log_dir))
+    finalizers = []
+    module_request = SimpleNamespace(
+        scope="module",
+        node=SimpleNamespace(nodeid="tests/test_live_server_logging.py::direct_call"),
+        addfinalizer=finalizers.append,
+    )
+    direct_server = browser_harness.live_server.__wrapped__(h, monkeypatch, tmp_path / "direct-server", module_request)
+    try:
+        direct_origin = next(direct_server)
+        assert httpx.get(direct_origin + "/health/ready", timeout=15).status_code == 200
+        assert len(list(direct_log_dir.glob("*.log"))) == 1
+    finally:
+        next(direct_server, None)
+        for finalize in reversed(finalizers):
+            finalize()
+
+
 def test_readiness_success_retains_http_timeout_and_poll(monkeypatch,tmp_path):
     ticks=iter([0,0,.05])
     pauses,calls=[],[]

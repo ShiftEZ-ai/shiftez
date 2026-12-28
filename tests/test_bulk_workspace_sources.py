@@ -58,6 +58,88 @@ def test_registry_session_field_changes_keep_own_rows_and_share_workspace_revisi
     assert rows(h, workspace) == before
 
 
+def test_bulk_schedule_save_declines_scoped_delta_and_keeps_authoritative_check(h):
+    from packages.contracts import schemas as s
+
+    h.policy({"kind": "max_consecutive_days", "maximum": 1}, severity="mandatory")
+    workspace, selected = sessions(h)
+    body = {"item_kind": "shift.update", "changes": [{"field": "location_id", "how": "set", "value": h.seed["locations"][1]}],
+            "items": [{"target_id": row["id"], "expected_revision": row["revision"]} for row in selected],
+            "reason": REASON}
+    checked = preview(h, "coordinator", body)
+    assert checked["counts"]["ready"] == 2, checked
+    applied = apply(h, body, checked["fingerprint"])
+    typed = s.BulkApplyResult.model_validate(applied)
+    assert typed.delta is not None
+    authoritative = h.detail(workspace)
+    assert typed.delta.revision == authoritative["workspace"]["revision"]
+    assert applied["workspace"]["revision"] == authoritative["workspace"]["revision"]
+    assert applied["validation"]["valid"] == authoritative["workspace"]["validation"]["valid"]
+    assert applied["validation"]["error_count"] == authoritative["workspace"]["validation"]["error_count"]
+    assert applied["health"]["valid"] == applied["validation"]["valid"]
+    assert applied["health"]["errors"] == applied["validation"]["error_count"]
+
+    last_child = applied["items"][-1]["results"][-1]
+    stored_check = authoritative["workspace"]["validation"]
+    assert last_child["workspace"]["revision"] == authoritative["workspace"]["revision"]
+    assert last_child["validation"]["valid"] == stored_check["valid"]
+    assert last_child["validation"]["error_count"] == stored_check["error_count"]
+    assert last_child["validation"]["warning_count"] == stored_check["warning_count"]
+    assert any(f["code"] == "CONSECUTIVE_DAYS" for f in stored_check["findings"])
+    assert all(f["severity"] == "error" for f in stored_check["findings"])
+    fix_list = h.get("coordinator", f"/api/workspaces/{workspace['id']}/fix-list")
+    assert fix_list["summary"]["must"] == sum(f["severity"] == "error" for f in stored_check["findings"])
+
+    # Sequential edits of the same duty produce multiple scoped deltas. The
+    # batch must decline a top-level patch and leave the client to read the
+    # authoritative workspace check.
+    sequential_workspace, sequential_selected = sessions(h)
+    sequential_row = sequential_selected[0]
+    update_payload = {key: sequential_row[key] for key in
+                      ("workspace_id", "assignment_type_id", "location_id", "service_ids", "start", "end", "attributes")}
+    update_payload.update(shift_id=sequential_row["id"], location_id=h.seed["locations"][1], participants=[
+        {key: participant[key] for key in ("person_id", "start", "end", "participation", "overtime", "fixed",
+                                           "supervisor_person_id", "team_lead", "segments")}
+        for participant in sequential_row["participants"]])
+    create_payload = {"workspace_id": sequential_workspace["id"], "assignment_type_id": h.seed["type"],
+                      "location_id": h.seed["locations"][0], "service_ids": [h.seed["services"][0]],
+                      "start": "2026-10-06T08:00:00+02:00", "end": "2026-10-06T12:00:00+02:00",
+                      "participants": [], "attributes": {}}
+    sequential_body = {"items": [
+        {"item_kind": "shift.update", "target_id": sequential_workspace["id"],
+         "expected_revision": sequential_workspace["revision"], "payload": update_payload},
+        {"item_kind": "shift.create", "target_id": sequential_workspace["id"],
+         "expected_revision": sequential_workspace["revision"], "payload": create_payload}], "reason": REASON}
+    sequential_checked = preview(h, "coordinator", sequential_body)
+    assert sequential_checked["counts"]["ready"] == 2, sequential_checked
+    sequential_applied = apply(h, sequential_body, sequential_checked["fingerprint"])
+    sequential_typed = s.BulkApplyResult.model_validate(sequential_applied)
+    assert sequential_typed.delta is None
+    assert "workspace" not in sequential_applied
+    sequential_authoritative = h.detail(sequential_workspace)
+    sequential_check = sequential_authoritative["workspace"]["validation"]
+    assert all(f["severity"] == "error" for f in sequential_check["findings"])
+    assert any(f["code"] == "CONSECUTIVE_DAYS" for f in sequential_check["findings"])
+    assert all(f["severity"] == "error" for item in sequential_applied["items"]
+               for result in item["results"] for f in result["validation"]["findings"])
+
+    # A single-item schedule edit produces one authoritative child delta and surfaces it directly.
+    single_row = authoritative["shifts"][0]
+    single_body = {"item_kind": "shift.update",
+                   "changes": [{"field": "location_id", "how": "set", "value": h.seed["locations"][0]}],
+                   "items": [{"target_id": single_row["id"], "expected_revision": single_row["revision"]}],
+                   "reason": REASON}
+    single_checked = preview(h, "coordinator", single_body)
+    single_applied = apply(h, single_body, single_checked["fingerprint"])
+    single_typed = s.BulkApplyResult.model_validate(single_applied)
+    assert single_typed.delta is not None
+    assert "workspace_reread_required" not in single_applied
+    after_single = h.detail(workspace)
+    assert single_applied["workspace"]["revision"] == after_single["workspace"]["revision"]
+    assert single_applied["validation"]["valid"] == after_single["workspace"]["validation"]["valid"]
+    assert single_applied["validation"]["error_count"] == after_single["workspace"]["validation"]["error_count"]
+
+
 @pytest.mark.parametrize("mode", ["selection", "items"])
 def test_registry_issue_actions_lower_keys_and_undo_multiple_selected_rows_in_one_workspace(h, mode):
     workspace, _ = sessions(h, issues=True)

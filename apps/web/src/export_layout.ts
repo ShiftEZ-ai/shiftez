@@ -416,13 +416,12 @@ export function barColumns(m:LayoutModel,days:readonly Column[]):Column[]{
     for(let n=1;n<b.left+b.width-1e-9;n++){const d=addDay(b.day,n);if(!have.has(d)){have.set(d,dayColumn(d,false,days.length>10,true));}}}
   return [...have.values()].sort((a,b)=>a.key.localeCompare(b.key));
 }
-/** Duties that run in from the day before, which a sheet of bars does not draw. What a switch leaves out (closed sessions)
- *  is said in the dialog alone (`leftOut`), for what is off is in no part of a file. */
+/** Duties that run in from the day before, which a sheet of bars does not draw. Closed sessions left out are counted in the
+ *  line that says what a file lacks (export_filtered.ts). */
 export const hiddenWords=(m:LayoutModel):string=>m.earlier&&m.layout.overnight?earlierWords(m.earlier):'';
 const earlierWords=(n:number)=>`${plural(n,'session')} of the day before ${n===1?'runs':'run'} on into the first day and ${n===1?'is':'are'} not drawn.`;
-/** Everything these sheets leave out, for the dialog. */
-export const leftOut=(ms:readonly LayoutModel[]):string=>{const closed=ms.reduce((a,m)=>a+m.hidden.closed,0);
-  return [closed?`${plural(closed,'closed session')} not shown`:'',ms[0]?.earlier?earlierWords(ms[0].earlier):''].filter(Boolean).join(' · ');};
+/** The same for the dialog, which says it with that switch off too. */
+export const leftOut=(ms:readonly LayoutModel[]):string=>ms[0]?.earlier?earlierWords(ms[0].earlier):'';
 
 /** A sheet in one line: how many sessions and people, and the places filled of needed where the check says so for all. */
 export const sheetFacts=(m:LayoutModel):string=>!m.total?'':[plural(m.drawn,'session'),m.people?plural(m.people,'person','people'):'',

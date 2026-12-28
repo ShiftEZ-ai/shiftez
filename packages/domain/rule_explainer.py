@@ -19,7 +19,7 @@ from .conditions import (INHERITED_LEVEL, OUTRANKED, OVERRIDDEN, OWN_LINE, TAG_F
 from .input_manifest import digest
 from .rank_words import rank_parts
 from .rule_map import rule_number
-from .time import local_midnight
+from .time import dated_span, local_midnight
 from .validation import exception_for, index_person_rows, person_active_end, within_dates
 
 logger = logging.getLogger(__name__)
@@ -785,10 +785,13 @@ def _question_group(data, original, scope, effective_kind=None, effective_severi
     catalogue_id = rule.get('id')
     version = rule.get('catalogue_version', 1)
     entry = question_group_entry(catalogue_id, version)
-    values = _scope_values(scope, WHO_FIELDS, positive_only=True)
-    scope_kind = 'person' if values.get('person_ids') or values.get('person_id') else 'group'
+
+    def names_people():
+        return any(_scope_values(scope, {'person_ids', 'person_id'}, positive_only=True).values())
+
     if not entry:
-        return (question_group_for_effective_kind(effective_kind, severity=effective_severity, scope=scope_kind)
+        return (question_group_for_effective_kind(effective_kind, severity=effective_severity,
+                                                  scope='person' if names_people() else 'group')
                 or QUESTION_GROUPS['who_where'])
     aliases = entry.get('question_group_aliases') or {}
     if rule.get('id') in aliases:
@@ -799,13 +802,7 @@ def _question_group(data, original, scope, effective_kind=None, effective_severi
     group = entry.get('question_group')
     by_scope = entry.get('question_group_by_scope') or {}
     if by_scope:
-        if values.get('person_ids') or values.get('person_id'):
-            return by_scope.get('person', group)
-        if any(values.get(field) for field in ('category_ids', 'category_id', 'programme_ids', 'programme_id',
-                                                'rotation_type_ids', 'rotation_type_id', 'cohort_ids', 'cohort_id',
-                                                'tags', 'capability_ids')):
-            return by_scope.get('group', group)
-        return by_scope.get('group', group)
+        return by_scope.get('person' if names_people() else 'group', group)
     return group or QUESTION_GROUPS['who_where']
 
 
@@ -1090,8 +1087,7 @@ def _person_bindings_for_rule(runtime, original, rendered_entries, dept_people, 
         line_idx = line_index_by_id.get(line_id)
         if line_idx is None:
             continue
-        start = max(first, local_midnight(date.fromisoformat(str(copy['starts_on'])), zone)) if copy.get('starts_on') else first
-        end = min(last, local_midnight(date.fromisoformat(str(copy['ends_on'])), zone)) if copy.get('ends_on') else last
+        start, end = dated_span(copy, first, last, zone)
         if start >= end:
             continue
         listed = scope_named_people(scope)
@@ -1255,8 +1251,7 @@ def explain_rules(data, *, who=None, where=None, rota=True, permitted_people=Non
         if not _where_matches(data, scope, where_tokens):
             continue
         if tokens:
-            start = max(first, local_midnight(date.fromisoformat(str(copy['starts_on'])), zone)) if copy.get('starts_on') else first
-            end = min(last, local_midnight(date.fromisoformat(str(copy['ends_on'])), zone)) if copy.get('ends_on') else last
+            start, end = dated_span(copy, first, last, zone)
             matches = {pid for pid in selected if _scope_reaches_person(runtime, scope, pid, start, end)}
             if not matches:
                 continue

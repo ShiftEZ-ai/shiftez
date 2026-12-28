@@ -85,6 +85,8 @@ def write_classification(db, row, enabled, *, previous=None, organisation_id=Non
     if previous is None:
         previous = is_test_identity(row, db, organisation_id=organisation_id)
     if previous != enabled:
+        if not person:
+            db.info.setdefault('_rights_changed', set()).add(row.id)  # it decides what they may read (announce_rights)
         if person:
             if enabled:
                 db.execute(insert(m.PersonTestClassification).values(organisation_id=organisation_id, person_id=row.id))

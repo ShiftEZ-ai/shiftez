@@ -231,25 +231,35 @@ def _stored_findings(db, actor, start, end, ids, zone):
     organisation = db.get(m.Organisation, actor.organisation_id)
     current_toolchain = digest(toolchain(quota_policy_limit()))
     publications = current_publications(db, [actor.department_id], start, end, light=True)
-    revisions = dict(db.execute(select(m.Workspace.id, m.Workspace.content_revision).where(
-        m.Workspace.id.in_([p.workspace_id for p in publications]))).all()) if publications else {}
-    checks = former_staff.publication_checks(db, [p.id for p in publications])
-    findings = []
+    if not publications:
+        return []
+    revisions, stamps = former_staff.publication_manifest_stamps(
+        db, [p.id for p in publications], department_id=actor.department_id)
+    fresh = []
     for publication in publications:
-        check = checks[publication.id] or {}
-        manifest = check.get("input_manifest") or {}
-        dirty = manifest.get("dirty_hint") or {}
+        dirty, recorded_toolchain = stamps.get(publication.id, (None, None))
+        dirty = dirty if isinstance(dirty, dict) else {}
         current = {"input_revision": organisation.input_revision,
                    "availability_revision": organisation.availability_revision,
                    "content_revision": revisions.get(publication.workspace_id)}
         # Compare the publication counters; the manifest also carries draft-specific evidence.
         recorded = {key: value for key, value in dirty.items() if key in current}
-        if (not currency_match(recorded, current)
-                or manifest.get("components", {}).get("toolchain") != current_toolchain):
-            continue
+        if currency_match(recorded, current) and recorded_toolchain == current_toolchain:
+            fresh.append(publication)
+    if not fresh:
+        return []
+    checks = former_staff.publication_checks(
+        db, [p.id for p in fresh],
+        fields=(("change_findings", "findings"),),
+        person_ids=ids,
+        department_id=actor.department_id,
+    )
+    findings = []
+    for publication in fresh:
+        check = checks.get(publication.id) or {}
         # An amendment retains earlier findings as issued evidence. Its current
         # stamp covers the findings that the amendment actually checked.
-        for finding in check.get("change_findings", check.get("findings", [])):
+        for finding in check.get("change_findings", check.get("findings", [])) or ():
             if finding.get("person_id") not in ids:
                 continue
             if finding.get("start") and finding.get("end"):
@@ -688,7 +698,9 @@ def list_data(db, actor, start, end, person_ids=None, q=None, group_by="none", s
     counts["conflict"] = sum(len(person["conflicts"]) for person in people.values())
     return {"start": start.isoformat(), "end": end.isoformat(), "timezone": str(zone), "total": total,
         "offset": offset, "limit": limit, "has_more": offset + len(people) < total, "group_by": group_by,
-        "sort_by": sort_by, "sort_direction": sort_direction, "names": names, "people": list(people.values()),
+        "sort_by": sort_by, "sort_direction": sort_direction,
+        "names": {kind: dict(sorted(entries.items())) for kind, entries in names.items()},
+        "people": list(people.values()),
         "rota_eligibility": rota_eligibility,
         "choices": training.rotation_choices(db, actor), "can_note": actor.permits("programme_lead"),
         "note_person_ids": sorted(note_person_ids),

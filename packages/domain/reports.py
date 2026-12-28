@@ -1,7 +1,7 @@
 """Scheduled metrics only. No attendance or completed-overtime inference."""
 
 from .recurrence import inactive
-from .supervision_teams import own_and_paired, session_supervision_summary, team_order
+from .supervision_teams import own_and_paired, session_supervision_summary, shown_role, staff_place, team_order
 from .time import now as clock_now
 from collections import Counter, defaultdict
 import csv
@@ -124,7 +124,7 @@ def workload(snapshot: dict, person_id=None, start=None, end=None) -> dict:
         lo = start if start is not None else local_midnight(date.fromisoformat(snapshot['workspace']['starts_on']), snapshot['timezone'])
         hi = local_midnight(date.fromisoformat(snapshot.get('effective_until') or snapshot['workspace']['ends_on']), snapshot['timezone'])
         if end is not None:
-            hi = min(hi, end)
+            hi = max(lo, min(hi, end))  # nothing is offered after the rota, in the hours its last duty still runs
         for pid, intervals in snapshot['overtime_offered_intervals'].items():
             if pid not in snapshot.get('people', {}) or (person_id and pid != person_id):
                 continue
@@ -172,6 +172,10 @@ def workload_breakdown(snapshot, person_id=None, grouping='week'):
         raise ValueError('Choose week or month grouping')
     begin = date.fromisoformat(snapshot['workspace']['starts_on'])
     finish = date.fromisoformat(snapshot['workspace']['ends_on'])
+    # A duty belongs to the rota it starts in, with all its hours: the periods run until the last one ends.
+    last = max((aware(p['end']) for shift in snapshot['shifts'] if not inactive(shift) for p in shift['participants']), default=None)
+    while last and local_midnight(finish, snapshot['timezone']) < last:
+        finish += timedelta(days=1)
     result = workload(snapshot, person_id)
     result['rows'] = []
     result['grouping'] = grouping
@@ -199,7 +203,7 @@ def supervisor_label(snapshot, participant):
 
 
 def participation_label(snapshot, participant, *, include_supervisor=True):
-    parts = [participant.get('participation', 'staff')]
+    parts = [shown_role(participant)]
     if participant.get('team_lead'):
         parts.append('team lead')
     if participant.get('absent'):
@@ -212,8 +216,8 @@ def participation_label(snapshot, participant, *, include_supervisor=True):
 
 
 def personal_calendar_description(snapshot, participant, prefix, *, date_label=None, note=None):
-    """Build an ICS description without disclosing paired participants."""
-    description = prefix + participation_label(snapshot, participant, include_supervisor=False) + '.'
+    """Build an ICS description without disclosing paired participants. It names the role that staff read."""
+    description = prefix + participation_label(snapshot, staff_place(participant), include_supervisor=False) + '.'
     if note:
         description += ' ' + note
     if date_label:
@@ -547,7 +551,7 @@ def assignments_csv(snapshot, publication_id, sequence, person_id=None):
                 row += [shift["attributes"].get(key, "") if key in allowed else "" for key in sorted(fields)]
                 if segmented:
                     row += [p["id"], index, p["start"], p["end"]]
-                row += [p.get('participation', 'staff'), str(p.get('team_lead', False)).lower(), supervisor_label(snapshot, p),
+                row += [shown_role(p), str(p.get('team_lead', False)).lower(), supervisor_label(snapshot, p),
                         teams[p.get('id', p['person_id'])],
                         sup_summary['supervisor_count'], sup_summary['trainee_count'], sup_summary['pairing_credit'], units,
                         str(p.get('absent', False)).lower()]

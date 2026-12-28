@@ -9,6 +9,7 @@ from ortools.sat.python import cp_model
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
+from . import once_a_minute
 from .test_generation_apply_scale import completed_proposal
 from .test_governed_leadership import activate, line, proposal
 from .test_rule_catalogue_api import approve, propose, line as rule_line, person
@@ -71,12 +72,12 @@ def assignment_writes(h):
                 count = cursor.rowcount
             writes.append((statement, deepcopy(context.compiled_parameters), count, removed_ids))
 
-    event.listen(h.app.state.engine, 'before_cursor_execute', before_capture)
+    once_a_minute.listen(h.app.state.engine, before_capture)
     event.listen(h.app.state.engine, 'after_cursor_execute', capture)
     try:
         yield writes
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', before_capture)
+        once_a_minute.remove(h.app.state.engine, before_capture)
         event.remove(h.app.state.engine, 'after_cursor_execute', capture)
 
 
@@ -188,10 +189,10 @@ def test_flag_change_cannot_reuse_an_old_override_decision(h):
     assert original[pid]['override_reason']
     value = payload(workspace, shift)
     next(p for p in value['participants'] if p['person_id'] == pid)['overtime'] = True
-    with assignment_writes(h) as writes:
-        refused = h.command('coordinator', 'shift.update', value, revision=workspace['revision'], status=422)
+    refused = h.command('coordinator', 'shift.update', value, revision=workspace['revision'], status=422)
     assert refused['error']['code'] == 'PERSON_UNAVAILABLE'
-    assert not writes and stored(h, shift['id']) == original
+    # The check a reasoned save must pass answers first (#4765): what it tried is rolled back, nothing is kept.
+    assert stored(h, shift['id']) == original
     value['override_reason'] = 'New reviewed decision for overtime during a zero duty limit'
     with assignment_writes(h) as writes:
         result = h.command('coordinator', 'shift.update', value, revision=workspace['revision'])

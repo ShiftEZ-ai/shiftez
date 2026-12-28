@@ -309,7 +309,9 @@ def merge(history, directory, signature, exists=lambda path: (ROOT / path).is_fi
                 del files[path]["unit"]  # Planning then counts the whole file.
     sources = defaultdict(set)
     for source, tests in history["sources"].items():
-        sources[source].update(test for test in tests if test not in times and exists(test))
+        # An immediate failure can emit only its timing row, with no source rows. Keep its prior links so the
+        # next selector run still has the evidence needed to exercise the affected test.
+        sources[source].update(test for test in tests if (test not in times or test in failed) and exists(test))
     for path in times:
         for name in uses[path]:
             source = web_source(name) if name.startswith(WEB_BUILD) else name

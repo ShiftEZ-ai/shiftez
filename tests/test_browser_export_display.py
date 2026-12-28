@@ -87,6 +87,9 @@ def screen_state(page):
     return page.wait_for_function('''() => {
         const view = document.querySelector('#schedule-view');
         if (!view?.getClientRects().length) return false;
+        // The browser lays out the rows of People with its next frame, and innerText leaves out what is not laid out.
+        const row = view.querySelector('[data-row-person]'), at = row?.getBoundingClientRect();
+        if (at && at.bottom > 0 && at.top < innerHeight && !row.innerText.trim()) return false;
         return {
             label: view.getAttribute('aria-label'), text: view.innerText,
             sessions: [...view.querySelectorAll('[data-session]')].map(n => n.dataset.session),

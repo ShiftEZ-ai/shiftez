@@ -1341,7 +1341,7 @@ def _counted_window(data, policy, shift, participant, a, b):
             return None
     p = participant
     if (rule['assignment_type_ids'] and shift['assignment_type_id'] not in rule['assignment_type_ids']
-            or rule['participation'] and p.get('participation', 'staff') not in rule['participation']
+            or rule['participation'] and _val().role_on_duty(safety_scope_inputs(data, scope), shift, p) not in rule['participation']
             or rule['overtime'] == 'exclude' and p.get('overtime', False)
             or rule['overtime'] == 'only' and not p.get('overtime', False)
             or rule['metric'] == 'lead_turns' and not p.get('team_lead')

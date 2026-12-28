@@ -16,7 +16,7 @@ import type {LiveChange} from './generated.js';
 import {pendingChanges,makeChange,undoChange,submitChanges,withdrawChanges,replaceOptions,supervisorQuestions,type SupervisorQuestion,
   type ChangeSet,type ChangeCommand,type ChangeReply,type PublishedChange,type Urgency,absenceWords,absenceCategoryWord,type AbsenceCategory} from './published_changes_api.js';
 import {ABSENCE_CATEGORIES,type DutyHandover,type StaffingSupervisionPlan} from './generated.js';
-import {PARTICIPATION} from './terms.js';
+import {PARTICIPATION,dutyRole} from './terms.js';
 import {chooseSupervisorOf,handoverCommand,handoverFields,handoverWords,toldWords,type Handover} from './handover.js';
 import {menu as openMenu,opens} from './dom.js';  // the shared menu (UX › controls S2b)
 import {segmented,select} from './dom.js';  // the one segmented choice (UX › controls S6)
@@ -346,7 +346,7 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
     const menu=(p:Row)=>{if(inReview||closing||changed.has(p.id))return null;const who=hooks.name(p.person_id),isAway=away.has(String(p.person_id));
       const b:HTMLButtonElement=opens(iconButton(`Change ${who} on this session`,'dots',()=>openMenu(b,`Change ${who}`,[
         {label:'Replace…',icon:'people',run:()=>pick(p)},{label:'Swap with another duty…',icon:'swap',run:()=>swap(p,b)},
-        ...(p.participation==='trainee'?[{label:'Change supervisor…',icon:'people' as const,run:()=>supervise(String(p.person_id),`Change ${who} on this session`)}]:[]),
+        ...(dutyRole(p)==='trainee'?[{label:'Change supervisor…',icon:'people' as const,run:()=>supervise(String(p.person_id),`Change ${who} on this session`)}]:[]),
         // SW3-A-28: why they are absent is asked once, here (one press each, acting at once with Undo), never again on Replace.
         ...(isAway?[]:REASONS.map(r=>({label:`Mark absent · ${absenceCategoryWord(r)}`,icon:'leave' as const,run:()=>void absent(p,r)}))),{label:'Move to another session…',icon:'route',run:()=>move(p,b)}],{placement:'below-end'}),{class:'bare'}),'menu');
       return b;};

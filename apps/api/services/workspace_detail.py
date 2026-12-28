@@ -173,7 +173,7 @@ def _labelled(db, actor, workspace, rows, query, timezone):
     from .people import duty_ranks
     from .series_conflicts import session_actions
     from .wishes import planner_effects, snapshot_wishes
-    items = duty_ranks(db, actor.department_id, rows, timezone)
+    items = duty_ranks(db, actor.department_id, rows, timezone, issued=workspace.status in ('published', 'superseded'))
     items = session_actions(db, actor, project_draft_type_labels(db, workspace, items))
     rota_wishes = snapshot_wishes(db, [workspace.department_id], workspace)
     if rota_wishes:

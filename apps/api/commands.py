@@ -1216,7 +1216,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         def prepare(plan, replay):
             if replay:
                 return plan
-            with transaction(reader, deadline=deadline) as db:
+            # Nothing here is ever saved, so a row held past the lock limit starts a fresh pass while time is left.
+            with planning_preparation.lock_limit_ends_trial(), transaction(reader, deadline=deadline) as db:
                 if engine.dialect.name == 'sqlite':
                     # Preparation flushes (then rolls back) writes. A deferred SQLite read cannot upgrade while another
                     # writer holds the lock (instant "database is locked" → 503), so wait for that writer within the

@@ -65,6 +65,16 @@ def test_staffing_compares_supervision_canonical_measures_without_losing_raw_evi
     assert (baseline, proposed) == original
 
 
+@pytest.mark.parametrize('trainees,supervisors,worse', [(2, 0, False), (1, 0, False), (3, 1, False), (3, 0, False), (4, 0, True), (4, 1, True)])
+def test_a_supervision_gap_is_measured_by_its_trainees_too(trainees, supervisors, worse):
+    """Three trainees and nobody who supervises, up to three with each: fewer trainees, or somebody who comes, is no new gap."""
+    def detail(trainees, supervisors):
+        return {'trainees': trainees, 'qualified_supervisors': supervisors, 'required': 2, 'available': supervisors}
+    result = compare_findings(phase([gap(code='SUPERVISION_GAP', detail=detail(3, 0))]),
+                              phase([gap(code='SUPERVISION_GAP', detail=detail(trainees, supervisors))]))
+    assert bool(result['new_or_worse_findings']) == worse
+
+
 @pytest.mark.parametrize('code,detail', [
     ('SUPERVISION_GAP', {'required': 2, 'available': None, 'trainees': 2, 'qualified_supervisors': 1}),
     ('MIN_REST', {'required_hours': 24, 'actual_hours': None}),

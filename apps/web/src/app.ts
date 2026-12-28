@@ -5310,7 +5310,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   if(mySerial!==renderSerial)return;
   // The issued check as stored (team readers; staff get only whether it was valid): never a fresh check of the source.
   const issued=source?.original_validation as {coverage?:Row[];findings?:Row[]}|undefined;
-  const sourceWindow:ScheduleLayer|null=source?{current_input_revision:source.current_input_revision,current_availability_revision:source.current_availability_revision,
+  const sourceWindow:ScheduleLayer|null=source?{tight_turnaround_hours:source.tight_turnaround_hours,current_input_revision:source.current_input_revision,current_availability_revision:source.current_availability_revision,
     starts_on:source.publication.starts_on,ends_on:source.publication.ends_on,summary:source.summary,sources:[{...source.publication,kind:'published',in_force_until:source.publication.effective_until||source.publication.ends_on,operational:source.operational}],shifts:source.snapshot.shifts as PlannerSession[],coverage:issued?.coverage||[],findings:issued?.findings||[],people:source.snapshot.people,locations:source.snapshot.locations,services:source.snapshot.services}:null;
   const layer:ScheduleLayer|null=sourceWindow||(win&&{...win,shifts:win.shifts.map(s=>({...s,closed:s.closed??undefined,
     usual_assignee_unavailability:s.usual_assignee_unavailability??undefined,

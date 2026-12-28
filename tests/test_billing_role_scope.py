@@ -100,8 +100,13 @@ def test_billing_manager_uses_their_own_invoices_and_nothing_of_the_seller(tenan
     assert [invoice["buyer"]["name"] for invoice in account.json()["invoices"]] == ["Synthetic buyer"]
     row = h.command(s.BILLING_ROLE, "billing.subscription.end", reason, row["id"], row["revision"])["subscription"]
     h.command(s.BILLING_ROLE, "billing.subscription.resume", reason, row["id"], row["revision"])
+    # Paying is theirs as well: no provider is set up here, which is what the answer says (test_billing_online_payment.py pays).
+    checkout = client.post("/api/billing/checkout")
+    assert (checkout.status_code, checkout.json()["error"]["code"]) == (409, "PAYMENT_PROVIDER_OFF")
+    refreshed = client.post("/api/billing/checkout/refresh")
+    assert (refreshed.status_code, refreshed.json()) == (200, {"received": 0})
 
-    for kind in ("billing.settings.save", "billing.plan.save"):
+    for kind in ("billing.settings.save", "billing.plan.save", "billing.provider.save"):
         assert h.command(s.BILLING_ROLE, kind, reason, status=403)["error"]["code"] == "FORBIDDEN", kind
     payment = {"amount_minor": 1, "received_on": account.json()["today"], "reference": "SYNTHETIC-1", **reason}
     for organisation in (h.seed["organisation_id"], other["organisation_id"]):

@@ -5776,13 +5776,14 @@ tr.rc-changed>td,.rt-ln.rc-changed{background:var(--info-soft)}
 .warn-text{color:var(--warn-text)}
 /* A rule's page: its line editor in the docked item panel (side_panel.ts dockPanel). */
 .rc-lp-section{padding:var(--space-3) 0;border-bottom:1px solid var(--line-soft)}
-.rc-lp-section:last-child{border-bottom:0}
+.rc-lp-section:is(:last-child,:has(+.rc-lp-foot),:has(+[hidden]+.rc-lp-foot)){border-bottom:0}  /* the line above the buttons is theirs */
 .rc-lp-title{margin:0 0 var(--space-2);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);font-weight:700;letter-spacing:.3px;text-transform:uppercase;color:var(--muted)}
 .rc-lp-title .muted{text-transform:none;letter-spacing:0;font-weight:550}
 .rc-lp-headline{display:flex;align-items:center;gap:var(--space-2);min-height:var(--space-8)}
 .rc-lp-headline>.rc-lp-title{flex:1;margin:0}
 .rc-lp-list{list-style:none;margin:0;padding:0;display:grid}
 .rc-lp-list>li{display:flex;align-items:center;gap:var(--space-2-5);min-height:30px;border-bottom:1px solid var(--line-soft)}
+.rc-lp-list>li:last-child{border-bottom:0}
 /* Numbers (K1f): one row Minimum | Maximum | Target, each field with its strength in words beneath; wraps only on phones. */
 .rc-lp-numbers{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(120px,100%),1fr));gap:var(--space-2-5);align-items:start}
 .rc-lp-num.field{margin:0;gap:var(--space-1);min-width:0}

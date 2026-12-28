@@ -9,11 +9,12 @@ import uuid
 from zoneinfo import ZoneInfo
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import event, select, true
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import defer
+from sqlalchemy.orm.attributes import set_committed_value
 
-from apps.api import main, models as m, serialization
+from apps.api import main, models as m, serialization, snapshots
 from apps.api.db import bind_organisation, transaction
 from apps.api.services import publication_facts, schedule
 from packages.domain import rota_summary
@@ -95,7 +96,7 @@ def _place(h):
 
 
 def _insert_publication(h, starts, ends, *, sequence, snapshot, validation=None, supersedes_id=None,
-                        effective_until=None, current=True, at=None):
+                        effective_until=None, current=True, at=None, person_ids=()):
     at = at or _place(h)
     with transaction(h.app.state.engine, write=True) as db:
         bind_organisation(db, at.organisation)
@@ -126,6 +127,9 @@ def _insert_publication(h, starts, ends, *, sequence, snapshot, validation=None,
                         else {'contracts': check_contracts(), **validation}),
         )
         db.add(pub)
+        db.flush()
+        for pid in person_ids:
+            db.add(m.PublicationPerson(publication_id=pub.id, person_id=pid))
         db.flush()
         return SimpleNamespace(id=pub.id, workspace_id=workspace.id)
 
@@ -414,6 +418,126 @@ def test_issued_score_and_valid_edge_shapes_and_escaped_nul(backend, monkeypatch
         else:
             assert not sql.full_validation, (label, sql.full_validation)
         assert not sql.full_snapshot
+
+
+def test_malformed_validation_shapes_are_total_across_loaded_sql_nul_and_api(backend, monkeypatch):
+    h = backend
+    monkeypatch.setattr(publication_facts, '_publication_facts', OrderedDict())
+    seed_pub_id = _seed_live_publication(h)
+    with transaction(h.app.state.engine) as db:
+        staff_person_id = db.get(m.Identity, h.seed['identities']['staff']).person_id
+        template_snapshot = db.get(m.Publication, seed_pub_id).snapshot
+
+    dict_cases = [
+        ('missing_valid', {'score': {'score': 88}}, False, 88),
+        ('null_valid', {'valid': None, 'score': {'score': 88}}, False, 88),
+        ('non_bool_int_valid', {'valid': 2}, False, None),
+        ('non_bool_str_valid', {'valid': 'true'}, False, None),
+        ('numeric_valid_1', {'valid': 1, 'score': {'score': 77}, 'coverage': [{'status': 'ok'}]}, True, 77),
+        ('numeric_valid_0', {'valid': 0, 'score': {'score': 77}, 'coverage': [{'status': 'ok'}]}, False, 77),
+        ('coverage_string', {'valid': True, 'score': {'score': 66}, 'coverage': 'bad'}, True, None),
+        ('coverage_null', {'valid': True, 'score': {'score': 66}, 'coverage': None}, True, None),
+        ('coverage_scalar', {'valid': True, 'score': {'score': 66}, 'coverage': 123}, True, None),
+        ('coverage_non_dict_elements', {'valid': True, 'score': {'score': 66}, 'coverage': [None, 'bad', 123, []]}, True, None),
+        ('coverage_mixed_elements', {'valid': True, 'score': {'score': 66}, 'coverage': [None, 'bad', {'status': 'ok'}]}, True, 66),
+        ('coverage_missing_status', {'valid': True, 'score': {'score': 66}, 'coverage': [{}]}, True, 66),
+        ('nul_numeric_valid_1_str_cov', {'valid': 1, 'note': 'synthetic\x00note', 'score': {'score': 55}, 'coverage': 'bad'}, True, None),
+        ('nul_numeric_valid_0_nondict_cov', {'valid': 0, 'note': 'synthetic\x00note', 'score': {'score': 55}, 'coverage': ['bad']}, False, None),
+    ]
+
+    staff_client = h.client('staff')
+    coord_client = h.client('coordinator')
+    first_pub_id = None
+    for index, (label, validation, expected_valid, expected_score) in enumerate(dict_cases):
+        start = FIRST + timedelta(weeks=index + 20)
+        end = start + timedelta(weeks=1)
+        pub = _insert_publication(
+            h, start, end, sequence=800 + index,
+            snapshot=template_snapshot,
+            validation=validation, current=False,
+            person_ids=(staff_person_id,),
+        )
+        if first_pub_id is None:
+            first_pub_id = pub.id
+
+        # 1. Already-loaded path
+        publication_facts._publication_facts.clear()
+        with transaction(h.app.state.engine) as db:
+            loaded = db.get(m.Publication, pub.id)
+            got_valid = publication_facts.issued_valid(db, loaded)
+            got_score = publication_facts.issued_score(db, loaded)
+        assert type(got_valid) is bool and got_valid is expected_valid, (label, 'loaded', got_valid)
+        assert got_score == expected_score, (label, 'loaded', got_score)
+
+        # 2. Deferred SQL path
+        publication_facts._publication_facts.clear()
+        with transaction(h.app.state.engine) as db:
+            deferred = db.scalar(select(m.Publication).where(m.Publication.id == pub.id).options(
+                defer(m.Publication.snapshot), defer(m.Publication.validation),
+            ))
+            got_valid = publication_facts.issued_valid(db, deferred)
+            got_score = publication_facts.issued_score(db, deferred)
+        assert type(got_valid) is bool and got_valid is expected_valid, (label, 'sql', got_valid)
+        assert got_score == expected_score, (label, 'sql', got_score)
+
+        # 3. Escaped-NUL fallback path (forced on both SQLite and PostgreSQL)
+        publication_facts._publication_facts.clear()
+        with monkeypatch.context() as patch, transaction(h.app.state.engine) as db:
+            patch.setattr(snapshots, 'holds_escaped_nul', lambda _db, _doc: true())
+            deferred = db.scalar(select(m.Publication).where(m.Publication.id == pub.id).options(
+                defer(m.Publication.snapshot), defer(m.Publication.validation),
+            ))
+            got_valid = publication_facts.issued_valid(db, deferred)
+            got_score = publication_facts.issued_score(db, deferred)
+        assert type(got_valid) is bool and got_valid is expected_valid, (label, 'nul_fallback', got_valid)
+        assert got_score == expected_score, (label, 'nul_fallback', got_score)
+
+        # 4. API endpoints: never HTTP 500 and strict bool valid_at_publication
+        publication_facts._publication_facts.clear()
+        staff_resp = staff_client.get(f'/api/publications/{pub.id}')
+        assert staff_resp.status_code == 200, (label, staff_resp.text)
+        valid_at_pub = staff_resp.json()['original_validation']['valid_at_publication']
+        assert type(valid_at_pub) is bool and valid_at_pub is expected_valid, (label, 'api_detail', valid_at_pub)
+
+        report_resp = coord_client.get(f'/api/reports/{pub.id}', params={'format': 'json'})
+        assert report_resp.status_code == 200, (label, report_resp.text)
+        assert report_resp.json().get('schedule_score') == expected_score, (label, 'api_report', report_resp.json())
+
+    # 5. Non-mapping validation payloads (NULL, scalars, lists): total on loaded and escaped-NUL paths.
+    non_dict_cases = [
+        ('none', None),
+        ('scalar_str', 'malformed'),
+        ('scalar_bool_true', True),
+        ('scalar_bool_false', False),
+        ('scalar_int_1', 1),
+        ('scalar_int_0', 0),
+        ('list_json', [{'valid': True}]),
+    ]
+    for label, raw_val in non_dict_cases:
+        assert publication_facts._facts_from_validation(raw_val) == (False, None), label
+
+        # Already-loaded ORM publication with non-dict validation
+        publication_facts._publication_facts.clear()
+        with transaction(h.app.state.engine) as db:
+            loaded = db.get(m.Publication, first_pub_id)
+            set_committed_value(loaded, 'validation', raw_val)
+            got_valid = publication_facts.issued_valid(db, loaded)
+            got_score = publication_facts.issued_score(db, loaded)
+        assert type(got_valid) is bool and got_valid is False, (label, 'loaded', got_valid)
+        assert got_score is None, (label, 'loaded', got_score)
+
+        # Escaped-NUL fallback returning non-dict validation
+        publication_facts._publication_facts.clear()
+        with monkeypatch.context() as patch, transaction(h.app.state.engine) as db:
+            patch.setattr(snapshots, 'holds_escaped_nul', lambda _db, _doc: true())
+            deferred = db.scalar(select(m.Publication).where(m.Publication.id == first_pub_id).options(
+                defer(m.Publication.snapshot), defer(m.Publication.validation),
+            ))
+            patch.setattr(db, 'scalar', lambda _stmt, _v=raw_val: _v)
+            got_valid = publication_facts.issued_valid(db, deferred)
+            got_score = publication_facts.issued_score(db, deferred)
+        assert type(got_valid) is bool and got_valid is False, (label, 'nul_fallback', got_valid)
+        assert got_score is None, (label, 'nul_fallback', got_score)
 
 
 def test_publication_changes_narrow_reads_cut_short_and_escaped_nul(backend, monkeypatch):

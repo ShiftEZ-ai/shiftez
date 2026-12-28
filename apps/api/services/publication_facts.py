@@ -41,16 +41,32 @@ def _one(db, publication, fact, read):
     return found[publication.id]
 
 
-def _score_from_validation(validation):
-    if not isinstance(validation, dict) or validation.get('scope'):
-        return None
+def _normalize_valid(value):
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    return False
+
+
+def _facts_from_validation(validation):
+    """Total normalizer for (issued_valid, issued_score) from any stored validation JSON shape."""
+    if not isinstance(validation, dict):
+        return False, None
+    valid = _normalize_valid(validation.get('valid'))
+    if validation.get('scope'):
+        return valid, None
     score = validation.get('score')
     if not isinstance(score, dict) or score.get('score') is None:
-        return None
-    if 'coverage' in validation and not any(
-            row['status'] not in {'cancelled', 'closed'} for row in validation['coverage']):
-        return None
-    return score['score']
+        return valid, None
+    if 'coverage' in validation:
+        coverage = validation['coverage']
+        if not isinstance(coverage, list) or not any(
+            isinstance(row, dict) and row.get('status') not in {'cancelled', 'closed'}
+            for row in coverage
+        ):
+            return valid, None
+    return valid, score['score']
 
 
 def _read_issued_valid(db, publication):
@@ -61,7 +77,7 @@ def _read_issued_valid(db, publication):
 
     state = inspect(publication, raiseerr=False)
     if state is not None and 'validation' not in state.unloaded:
-        return publication.validation['valid']
+        return _facts_from_validation(publication.validation)[0]
     P = m.Publication
     pg = db.get_bind().dialect.name == 'postgresql'
     escaped = holds_escaped_nul(db, P.validation)
@@ -72,9 +88,8 @@ def _read_issued_valid(db, publication):
         return None
     has_nul, valid = row
     if has_nul:
-        validation = db.scalar(select(P.validation).where(*scope))
-        return validation['valid'] if isinstance(validation, dict) else None
-    return None if valid is None else bool(valid)
+        return _facts_from_validation(db.scalar(select(P.validation).where(*scope)))[0]
+    return _normalize_valid(valid)
 
 
 def _read_issued_score(db, publication):
@@ -85,7 +100,7 @@ def _read_issued_score(db, publication):
 
     state = inspect(publication, raiseerr=False)
     if state is not None and 'validation' not in state.unloaded:
-        return _score_from_validation(publication.validation)
+        return _facts_from_validation(publication.validation)[1]
     P = m.Publication
     pg = db.get_bind().dialect.name == 'postgresql'
     escaped = holds_escaped_nul(db, P.validation)
@@ -102,6 +117,7 @@ def _read_issued_score(db, publication):
         elem = func.json_array_elements(cov_arr).table_valued(
             column('value', JSON), joins_implicitly=True,
         ).alias('cov_row')
+        is_obj = func.json_typeof(elem.c.value) == 'object'
         status_text = elem.c.value['status'].as_string()
     else:
         score_col = P.validation['score']['score']
@@ -112,12 +128,14 @@ def _read_issued_score(db, publication):
             else_=literal('[]'),
         )
         elem = func.json_each(cov_arr).table_valued(
-            column('value', JSON), joins_implicitly=True,
+            column('value', JSON), column('type'), joins_implicitly=True,
         ).alias('cov_row')
-        status_text = func.json_extract(elem.c.value, '$.status')
+        is_obj = elem.c.type == 'object'
+        status_text = case((is_obj, func.json_extract(elem.c.value, '$.status')))
     has_active_col = exists(
         select(literal(1)).select_from(elem).correlate(P).where(
-            or_(status_text.is_(None), status_text.notin_(('cancelled', 'closed')))
+            is_obj,
+            or_(status_text.is_(None), status_text.notin_(('cancelled', 'closed'))),
         )
     )
     row = db.execute(
@@ -127,7 +145,7 @@ def _read_issued_score(db, publication):
         return None
     has_nul, score_value, check_scope, has_cov, has_active = row
     if has_nul:
-        return _score_from_validation(db.scalar(select(P.validation).where(*scope)))
+        return _facts_from_validation(db.scalar(select(P.validation).where(*scope)))[1]
     if check_scope or score_value is None:
         return None
     if has_cov and not has_active:

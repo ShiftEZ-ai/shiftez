@@ -223,15 +223,19 @@ def both(scenes, monkeypatch, *, checks=1, change=None):
     # Sequential child replies carry each scoped delta. A one-rota batch carries the
     # authoritative whole-rota delta at the top level, and may group peer shifts in
     # child evidence. Compare shared per-duty output while retaining raw replies.
+    def comparable_duty(row):
+        row = json.loads(json.dumps(row))
+        for result in row.get('results', ()):
+            for participant in result.get('shift', {}).get('participants', ()):
+                participant['id'] = '<generated participant>'
+        return row
+
     for index, (mine, theirs) in enumerate(zip(new.applied.get('rows', ()), old.applied.get('rows', ()) )):
-        assert {key: value for key, value in mine.items() if key != 'results'} == {
-            key: value for key, value in theirs.items() if key != 'results'}, f'duty {index}'
+        assert comparable_duty(mine) == comparable_duty(theirs), f'duty {index}'
     compared_new = {key: value for key, value in new.applied.items() if key not in {'delta', 'workspace', 'validation', 'health'}}
     compared_old = {key: value for key, value in old.applied.items() if key not in {'delta', 'workspace', 'validation', 'health'}}
-    compared_new['rows'] = [{key: value for key, value in row.items() if key != 'results'}
-                            for row in compared_new.get('rows', ())]
-    compared_old['rows'] = [{key: value for key, value in row.items() if key != 'results'}
-                            for row in compared_old.get('rows', ())]
+    compared_new['rows'] = [comparable_duty(row) for row in compared_new.get('rows', ())]
+    compared_old['rows'] = [comparable_duty(row) for row in compared_old.get('rows', ())]
     assert compared_new == compared_old
     for table in old.saved[0]:
         assert new.saved[0][table] == old.saved[0][table], table

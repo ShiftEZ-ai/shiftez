@@ -19,9 +19,9 @@ from functools import lru_cache, reduce
 from .conditions import (_month_shift, _source_points, change_points, conditions_match, counting_key, counting_views,
                          freeze_key, published_places, safety_scope_inputs, scope_tree, selector_sources, scope_matches_throughout)
 from . import leadership
-from .time import aware, duration_hours, local_midnight, local_stamp, parse_date, zone_info
+from .time import aware, dated_span, duration_hours, local_midnight, local_stamp, parse_date, zone_info
 from .score_normalization import goal_cost, share_satisfaction
-from .recurrence import active_absence_closure_policies, counts_in_workload_targets, inactive
+from .recurrence import active_absence_closure_policies, counts_in_workload_targets
 from .weekends import participant_days, participant_weekends, weekend_of  # noqa: F401 weekend_of is read as f.weekend_of
 from packages.contracts.schemas import RANKED_TURNS
 
@@ -375,9 +375,7 @@ def _available_offers(data, first, last, people, duty_filter=None):
             successors[fact['replaces_id']].append(fact)
 
     def bounds(record):
-        lo = max(start, local_midnight(date.fromisoformat(str(record['starts_on'])), zone)) if record.get('starts_on') else start
-        hi = min(end, local_midnight(date.fromisoformat(str(record['ends_on'])), zone)) if record.get('ends_on') else end
-        return lo, hi
+        return dated_span(record, start, end, zone)
 
     def windows(policy, pid, *, historical=False):
         discover = overtime_requirement_windows if historical else overtime_offer_windows

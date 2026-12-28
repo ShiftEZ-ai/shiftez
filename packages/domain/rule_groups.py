@@ -87,6 +87,11 @@ def _key(*parts):
     return json.dumps(parts, sort_keys=True, default=str)
 
 
+def proposed_merges(policies):
+    """The rules a waiting proposal already joins: no other change is offered for them meanwhile."""
+    return {i for p in policies if p['status'] == 'proposed' for i in p['definition'].get('merged_ids') or []}
+
+
 def _groupable(p, waiting):
     d = p['definition']
     return (p['status'] == 'active' and p.get('active', True) and p['id'] not in waiting and not d.get('per_person')
@@ -118,7 +123,7 @@ def plan(policies, labels=None, week_start=0, held=()):
     'programmes' and 'services' ids to names (left out of group names). `week_start` is the department's first weekday.
     Each group: {shape, rule_ids, name, kind, payload | (problem_code, problem), ...}."""
     labels = labels or {}
-    waiting = {i for p in policies if p['status'] == 'proposed' for i in p['definition'].get('merged_ids') or []}
+    waiting = proposed_merges(policies)
     pool, joinable = [], []
     for p in policies:
         # Approved volunteer requests identify the exact line. A new
@@ -1094,7 +1099,7 @@ def goal_conversions(policies, services=None):
     back); one that also sets a priority stays (`keeps`), and its balancing is set to none by whoever reviews it.
     `services` maps clinic ids to {'mode': 'physical' | 'virtual'}."""
     services = services or {}
-    waiting = {i for p in policies if p['status'] == 'proposed' for i in p['definition'].get('merged_ids') or []}
+    waiting = proposed_merges(policies)
     out = []
     for p in policies:
         if p['status'] != 'active' or not p.get('active', True) or p['id'] in waiting:
@@ -1234,7 +1239,7 @@ def overtime_switch_on(policies, week_start=0):
         authority, _ = overtime_authority(rows, rows, department, ())
         in_force_by_department[department] = {pin for entry in authority for pin in entry['pins']}
     by_id = {p['id']: p for p in policies}
-    waiting = {i for p in policies if p['status'] == 'proposed' for i in p['definition'].get('merged_ids') or []}
+    waiting = proposed_merges(policies)
     out = []
     for p in active:
         rule = p['definition']['rule']
@@ -1322,7 +1327,7 @@ def duplicates(policies, held=(), week_start=0):
     (`expanded`, with the copies' ids read as the kept rule's); what changes is that a break was reported, and an
     advisory one counted in the score and by auto-schedule, once per copy. `held`: rules a person exception names
     (never retired here)."""
-    waiting = {i for p in policies if p['status'] == 'proposed' for i in p['definition'].get('merged_ids') or []}
+    waiting = proposed_merges(policies)
     sets = {}
     for p in policies:
         if p['status'] != 'active' or not p.get('active', True) or p['id'] in waiting:
@@ -1561,7 +1566,7 @@ def simplify(policies, labels=None, week_start=0, held=(), today=None, rotas=(),
     of every rota not discarded; `services`: clinic ids to {'mode': ...}. Returns (groups, changes): groups are proven
     identical (the same checks, `expanded`); changes carry `was` and `now`, and ended rules `retire: True`."""
     labels, today = labels or {}, str(today or clock_now().date())
-    waiting = {i for p in policies if p['status'] == 'proposed' for i in p['definition'].get('merged_ids') or []}
+    waiting = proposed_merges(policies)
     groups, changes, pool = [], [], []
     for p in policies:
         if p['status'] != 'active' or not p.get('active', True) or p['id'] in set(held) | waiting:

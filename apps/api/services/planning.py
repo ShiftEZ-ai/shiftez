@@ -1751,6 +1751,12 @@ def seat_projections(db, actor, result):
     return _filter_current_bulk(db, actor, result, workspaces) if bulk_rows(result) else result
 
 
+def check_name(check):
+    """Which stored check this is: when it was made and of what (edit_delta.ts checkName). Neither alone tells two apart:
+    clocks are set back, and an Undo brings the same content again."""
+    return f"{(check or {}).get('evaluated_at') or ''}/{(check or {}).get('fingerprint') or ''}"
+
+
 def edit_delta(before, workspace, changed_rows, removed_shift_ids, previous_validation, validation, *, scope=None,
                current_fingerprint='', current_input_revision=None, current_availability_revision=None, bounded=True,
                validation_job_id=None):
@@ -1877,7 +1883,8 @@ def edit_delta(before, workspace, changed_rows, removed_shift_ids, previous_vali
              **({'quota_report': quota_delta} if quota_delta is not None else {}),
              'current_fingerprint': current_fingerprint, 'current_input_revision': current_input_revision,
              'current_availability_revision': current_availability_revision,
-             'base_evaluated_at': before_check.get('evaluated_at'), 'stale': False}
+             'base_evaluated_at': before_check.get('evaluated_at'), 'stale': False,
+             'base_check': check_name(before_check), 'check': check_name(validation)}
     if pending:
         # The author follows the check this edit queued; it proves nothing until that check succeeds.
         return {**delta, 'validation_job_id': validation_job_id} if validation_job_id else delta

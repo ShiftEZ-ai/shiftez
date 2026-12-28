@@ -100,7 +100,7 @@ def test_an_edit_of_a_private_rota_says_only_that_it_changed(live_server, h):
     carried = {}
     for name, heard in edits(*shared):
         assert heard['staff'].keys() == {'scope', 'id'}, name
-        carried[name] = [{*heard[reader]} == {'scope', 'id', *live.EDIT_FIELDS} for reader in PLANNERS]
+        carried[name] = [{*heard[reader]} == {'scope', 'id', *live.ROTA_FIELDS} for reader in PLANNERS]
     assert carried['redo'] == [True] * 3, 'the edit is not announced with its fields: this test would prove nothing'
 
 
@@ -116,12 +116,12 @@ def test_an_edit_after_sharing_is_announced_whole(live_server, h):
     assert second.next(made['id']) == {'scope': 'workspace', 'id': made['id']}
     owner.saves('shift.action', {'workspace_id': made['id'], 'action': 'cancel', 'reason': 'Synthetic', 'shift_ids': [session['id']]},
                 None, made['revision'])
-    assert {*second.next(made['id'])} == {'scope', 'id', *live.EDIT_FIELDS}
+    assert {*second.next(made['id'])} == {'scope', 'id', *live.ROTA_FIELDS}
 
 
 def test_a_reader_never_gets_the_fields_of_a_change_that_does_not_say_shared():
     """A server of an earlier version sends them without that word."""
-    fields = dict.fromkeys(live.EDIT_FIELDS, {'synthetic': True})
+    fields = dict.fromkeys(live.ROTA_FIELDS, {'synthetic': True})
     bare = {'scope': 'workspace', 'id': 'rota'}
     assert live.changes_for_reader([{**bare, **fields}], 'reader') == [bare]
     assert live.changes_for_reader([{**bare, **fields, 'shared': True}], 'reader') == [{**bare, **fields}]
@@ -157,7 +157,7 @@ def test_a_rota_made_private_tells_neither_an_open_stream_nor_a_new_one(live_ser
     rota, sessions = unstaffed(h, 2)
     owner, second = Reader(live_server, 'coordinator'), Reader(live_server, 'second')
     revision = owner.saves(*cancelled(rota, sessions[0]), rota['revision'])['workspace']['revision']
-    assert second.next(rota['id']).keys() == {'scope', 'id', *live.EDIT_FIELDS}
+    assert second.next(rota['id']).keys() == {'scope', 'id', *live.ROTA_FIELDS}
     with transaction(h.app.state.engine, write=True) as db:
         set_access(h, db, rota['id'], 'private')
     again = Reader(live_server, 'second', {'last-event-id': '1'})
@@ -171,7 +171,7 @@ def test_a_role_withdrawn_while_the_stream_is_open_ends_the_details(live_server,
     rota, sessions = unstaffed(h, 3)
     owner, second = Reader(live_server, 'coordinator'), Reader(live_server, 'second')
     revision = owner.saves(*cancelled(rota, sessions[0]), rota['revision'])['workspace']['revision']
-    assert second.next(rota['id']).keys() == {'scope', 'id', *live.EDIT_FIELDS}
+    assert second.next(rota['id']).keys() == {'scope', 'id', *live.ROTA_FIELDS}
     with transaction(h.app.state.engine, write=True) as db:
         db.execute(m.RoleBinding.__table__.delete().where(m.RoleBinding.identity_id == person, m.RoleBinding.role == 'coordinator'))
     revision = owner.saves(*cancelled(rota, sessions[1]), revision)['workspace']['revision']
@@ -202,7 +202,7 @@ def announced(monkeypatch):
 
 def with_details(announced, rota):
     return [change for change in announced if change and change['scope'] == 'workspace' and change['id'] == rota and
-            change.keys() & {*live.EDIT_FIELDS, 'shared'}]
+            change.keys() & {*live.ROTA_FIELDS, 'shared'}]
 
 
 @EVERY_DATABASE

@@ -2,10 +2,11 @@
 from datetime import date, timedelta
 
 import pytest
+from sqlalchemy import delete
 
 from apps.api import models as m
 from apps.api.db import transaction
-from apps.api.services import swaps
+from apps.api.services import planning, swaps
 from packages.domain.time import aware
 from .governance_support import add_department_people, identity, swap_automation, transition
 from .test_assignment_override_reason import event_row, resident
@@ -310,6 +311,46 @@ def test_a_skill_that_the_swap_takes_from_the_duty_concerns_the_two(_w2a_swaps_s
 def test_a_skill_that_only_somebody_else_does_not_bring_that_day_is_no_reason_of_the_two(_w2a_swaps_sqlite_pool, h, step):  # noqa: F811
     read = told(_w2a_swaps_sqlite_pool, "give", step, ("R", "leave"), skills=2)
     assert WAITS in str(read) and "required skills" not in str(read)
+
+
+def returns(pool, monkeypatch, duties, first):
+    """What S reads about an exchange with C, who has these duties to give back; `first`: whose id comes first."""
+    h = pool.prepare_test()  # noqa: F811
+    s, c, t = h.seed["people"]
+    w, numbered = fast_shift(h, fast_workspace(h), *DAY, people=[s])["workspace"], planning.command_id
+    for place, name in enumerate(duties):
+        day = [at.replace("-04T", f"-0{5 + place}T") for at in DAY]
+        monkeypatch.setattr(planning, "command_id", lambda db, digit="05"[name != first]: digit + numbered(db)[1:])
+        w = fast_shift(h, w, *day, people=[c, *{"shared": [s], "somebody away": [t]}.get(name, [])], service=name == "S not allowed")["workspace"]
+        monkeypatch.setattr(planning, "command_id", numbered)
+    pid = fast_publish(h, w)["publication_id"]
+    identity(h, "staff_taker", ["staff"], c)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(delete(m.Eligibility).where(m.Eligibility.person_id == s, m.Eligibility.service_id == h.seed["services"][1]))
+        db.get(m.Organisation, h.seed["organisation_id"]).input_revision += 1
+    for place, name in enumerate(duties):
+        if name.endswith("away"):
+            h.command("coordinator", "availability.record", {"person_id": s if name == "S away" else t, "kind": "recorded_leave", "private_reason": "Synthetic",
+                "start": DAY[0].replace("-04T", f"-0{5 + place}T"), "end": DAY[1].replace("-04T", f"-0{5 + place}T")})
+    shifts = sorted(h.get("coordinator", "/api/publications/" + pid)["snapshot"]["shifts"], key=lambda row: row["start"])
+    assert min(shifts[1:], key=lambda row: row["id"]) is shifts[1 + duties.index(first)]
+    seat = shifts[0]["participants"][0]["id"]
+    options = h.get("staff", f"/api/swaps/options?kind=exchange&assignment_id={seat}")
+    listed, = [{key: value for key, value in choice.items() if key != "id"} for choice in options["recipients"] if choice["id"] == c]
+    refused = h.command("staff", "swap.offer", {"kind": "exchange", "publication_id": pid, "assignment_id": seat, "recipient_person_id": c,
+                                                "expires_at": (m.now() + timedelta(hours=1)).isoformat(), "reason": ""}, status=422)["error"]
+    return listed, options["no_eligible_recipients_reason"], refused
+
+
+@pytest.mark.parametrize("duties,codes", [
+    (("shared", "somebody away"), [swaps.SWAP_WAITS]), (("shared", "S away"), [swaps.COLLEAGUE_NOT_FREE]),
+    (("somebody away", "S away"), [swaps.COLLEAGUE_NOT_FREE]), (("shared",), ["DUPLICATE_PARTICIPATION"]),
+    (("S not allowed", "S away"), ["NOT_ELIGIBLE", swaps.COLLEAGUE_NOT_FREE]), (("S away", "S not allowed"), [swaps.COLLEAGUE_NOT_FREE, "NOT_ELIGIBLE"])])
+def test_of_several_duties_to_give_back_the_reasons_never_follow_the_ids(_w2a_swaps_sqlite_pool, h, monkeypatch, duties, codes):  # noqa: F811
+    """A duty that the reader works on already was never one to get back: it counts only where there is no other."""
+    read, *again = [returns(_w2a_swaps_sqlite_pool, monkeypatch, duties, first) for first in duties]
+    assert [f["code"] for f in read[0]["findings"]] == [f["code"] for f in read[2]["details"]["findings"]] == codes
+    assert read[0]["message"] == read[0]["findings"][0]["message"] and all(other == read for other in again)
 
 
 def test_every_code_is_on_one_side():

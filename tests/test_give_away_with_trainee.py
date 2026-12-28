@@ -221,6 +221,17 @@ def test_nobody_takes_the_duty_who_cannot_take_over_the_trainee_also_without_nam
         assert next(choice for choice in options["recipients"] if choice["id"] == taker)["eligible"] is False
 
 
+def test_a_colleague_of_a_rank_that_may_not_supervise_the_trainee_is_refused_beside_a_second_supervisor(h):  # noqa: F811
+    """The trainee is not left without a named supervisor and not given to the second one: the duty stays as it is."""
+    giver, taker, trainee = h.seed["people"]
+    pid, seats = two_supervisors(h)
+    h.policy({"kind": "supervision_limit", "mode": "allowed_ranks", "trainee_category_ids": [h.seed["trainee_category"]]}, {"person_id": taker})
+    refused = give(h, pid, seats[giver], taker, status=422)["error"]["details"]["findings"]
+    assert [(f["code"], f["message"]) for f in refused] == [("SUPERVISION_RANK", "The trainee and the supervisor on this duty may not be paired.")]
+    shifts = h.get("coordinator", "/api/publications/" + pid)["snapshot"]["shifts"]
+    assert {p["person_id"]: p["supervisor_person_id"] for s in shifts for p in s["participants"]}[trainee] == giver
+
+
 def test_when_the_automatic_preparation_is_refused_all_read_the_true_reason(h, monkeypatch):  # noqa: F811
     giver, taker, _ = h.seed["people"]
     pid, seats, _ = supervised_rota(h)

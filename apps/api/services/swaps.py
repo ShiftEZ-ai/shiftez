@@ -873,7 +873,9 @@ class Eligibility:
                 '_partial': {'shifts': adjacent, 'people': people, 'include_resources': True, 'reuse_sessions': True}},
                 explain_findings=False, session_cache=checks)
         # Staff receive the validator's messages, never private input rows or unrelated duty/person identifiers.
-        return [f for f in result["session_findings"] + result["person_findings"] if f["severity"] == "error"]
+        # By time, never by id: whoever is refused reads the first reason as the headline.
+        return [f for found in (result["session_findings"], result["person_findings"]) for f in
+                sorted(found, key=lambda f: (f.get("shift_id") not in self.spans, self.spans.get(f.get("shift_id"), ()))) if f["severity"] == "error"]
 
     def of_the_rota(self, finding, people):
         """Whether this is about somebody who is not in the swap, or about something the duty lacked before it: never a reason
@@ -963,22 +965,23 @@ class Eligibility:
     def recipient(self, first_id, person_id, expires_at=None, kind="exchange"):
         if kind == "give":
             return self.pair(first_id, None, expires_at, recipient_id=person_id, public_only=True)
-        one, _ = self.assignments[first_id]
+        one, offered = self.assignments[first_id]
         failures = []
-        for shift_id in sorted(self.by_person.get(person_id, set()) & self.focus):
-            shift = self.shifts[shift_id]
-            if shift_id == one["id"] or inactive(shift) or shift["locked"]:
-                continue
-            for p in shift["participants"]:
-                if p["person_id"] == person_id and aware(p["start"]) > m.now() and p["id"] not in self.promised:
-                    result = self.pair(first_id, p["id"], expires_at, public_only=True)
-                    if result["eligible"]:
-                        return result
-                    failures.extend(result["findings"])
-                    if self.offered_blocked:
-                        # One trial per such colleague instead of one per return duty they hold.
-                        return s.SwapEligibility(eligible=False, message=result["message"],
-                                                 findings=result["findings"]).model_dump()
+        # The earliest first, never by id: the first reason is the headline.
+        held = [(self.shifts[sid], p["id"]) for sid in sorted(self.by_person.get(person_id, set()) & self.focus, key=self.spans.__getitem__)
+                if sid != one["id"] and not inactive(self.shifts[sid]) and not self.shifts[sid]["locked"] for p in self.shifts[sid]["participants"]
+                if p["person_id"] == person_id and aware(p["start"]) > m.now() and p["id"] not in self.promised]
+        # A duty the reader already works on could never come back to them: its reason counts only where there is no other.
+        others = [(shift, second_id) for shift, second_id in held if offered["person_id"] not in {p["person_id"] for p in shift["participants"]}]
+        for _, second_id in others or held:
+            result = self.pair(first_id, second_id, expires_at, public_only=True)
+            if result["eligible"]:
+                return result
+            failures.extend(result["findings"])
+            if self.offered_blocked:
+                # One trial per such colleague instead of one per return duty they hold.
+                return s.SwapEligibility(eligible=False, message=result["message"],
+                                         findings=result["findings"]).model_dump()
         if not failures:
             failures = [{"code": "SWAP_RETURN_REQUIRED", "message": "This colleague has no future duty available to offer in return on this rota."}]
         failures = [f for f in failures if f["code"] != SWAP_WAITS] or failures  # as for one duty in return (pair)

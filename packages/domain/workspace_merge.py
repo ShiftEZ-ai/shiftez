@@ -6,6 +6,7 @@ from uuid import NAMESPACE_URL, uuid5
 from .proposal_reconciliation import participant
 from .participation import presence_intervals
 from .time import aware
+from .validation import said_role, staffing_rows
 
 
 def definition(row):
@@ -18,7 +19,8 @@ def bundle_id(source_id, kind, key):
 
 
 def assignment(row):
-    return participant(row) if row is not None else None
+    """A place as a merge compares, checks and saves it: with its role only where a planner chose one, else "staff"."""
+    return {**participant(row), 'participation': said_role(row)} if row is not None else None
 
 
 def adjustment_key(row):
@@ -26,7 +28,7 @@ def adjustment_key(row):
     return tuple(str(row.get(k) or '') for k in ('policy_id', 'line_id', 'number', 'person_id', 'starts_on', 'ends_on'))
 
 
-def plan(source_id, base, fork, source, target, session_map, *, assignment_allowed, adjustment_allowed):
+def plan(source_id, base, fork, source, target, session_map, *, assignment_allowed, adjustment_allowed, organisation=None):
     old = {s['id']: s for s in fork['shifts']}
     proposed = {s['id']: s for s in source['shifts']}
     parent = {s['id']: s for s in base['shifts']}
@@ -67,7 +69,8 @@ def plan(source_id, base, fork, source, target, session_map, *, assignment_allow
             continue
         connected, conflicts = set(), set()
         intervals = [{pid: presence_intervals(p) for pid, p in rows.items()} for rows in (a, b, c, initial)]
-        requirements = (now or original).get('type_snapshot', {}).get('definition', {}).get('requirements', [])
+        requirements = staffing_rows({'organisation': organisation}, original,
+                                     (now or original).get('type_snapshot', {}).get('definition', {}))
         start, end = (aware(original['start']), aware(original['end'])) if requirements else (None, None)
         points = {t for rows in intervals for spans in rows.values() for span in spans for t in span}
         points.update(start + timedelta(minutes=r.get('from_minute', 0)) for r in requirements)
@@ -161,6 +164,7 @@ def overlay(target, bundles, choices):
             previous = next((p for p in row['participants'] if p['person_id'] == change['person_id']), None)
             row['participants'] = [p for p in row['participants'] if p['person_id'] != change['person_id']]
             if change['yours'] is not None:
-                row['participants'].append({**deepcopy(change['yours']), 'id': (previous or {}).get('id') or
+                # The checked place is the saved one: `apply` writes this role and this source.
+                row['participants'].append({**deepcopy(change['yours']), 'source': 'manual', 'id': (previous or {}).get('id') or
                     bundle_id(bundle['id'], 'assignment', (row['id'], change['person_id'])), 'revision': (previous or {}).get('revision', 0) + 1})
     return result

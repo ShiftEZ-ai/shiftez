@@ -23,7 +23,8 @@ OTHER_WORK = (
     'apps.api.services.staffing.', 'apps.api.services.swaps.', 'apps.api.services.jobs.catalogue_proof_stale',
     'apps.api.services.generation_sequence.run_step', 'apps.api.services.generation_sequence.StepOutcome',
     'apps.api.services.generation_sequence.finish', 'apps.worker.main.housekeeping', 'apps.worker.main.dispatch_pending',
-    'apps.worker.main.ping_app_heartbeat', 'apps.worker.email_delivery.', 'apps.api.services.read_projection_warming.',
+    'apps.worker.main.ping_app_heartbeat', 'apps.worker.email_delivery.', 'apps.worker.unsent.',
+    'apps.api.services.read_projection_warming.',
     'apps.api.services.planning.admit_assignment_change',  # only an edit's own check; a check job admits no edit
     'apps.api.schema.require_current_schema',  # refuses the finishing write itself, so nothing is stored
 )

@@ -510,7 +510,7 @@ def _alert_date(db, source, identity, note):
         zone = db.get(m.Organisation, department.organisation_id).timezone
         return aware(structured).astimezone(ZoneInfo(zone)).date().isoformat()
     changes = (source.payload.get('person_changes') or {}).get(identity.person_id) or {}
-    duties = changes.get('added') or changes.get('removed') or []
+    duties = changes.get('added') or changes.get('removed') or changes.get('goes_on') or []
     if duties and isinstance(duties[0], dict):
         from datetime import datetime
         try:
@@ -701,7 +701,7 @@ def versions(db, actor, cls, limit, offset):
 
 
 def destination(db, actor, notification_id, *, kinds=None):
-    rows = notifications._rows(db, actor, m.Notification.id == notification_id, *notifications.shown(kinds), limit=1)
+    rows = notifications._rows(db, actor, m.Notification.id == notification_id, *notifications.shown(db, actor, kinds), limit=1)
     require(bool(rows), 'NOT_FOUND', 'Notification not found in this department', 404)
     note = db.get(m.Notification, notification_id)
     require(notification_reaches(db, note, viewer=actor), 'NOT_FOUND', 'This notification destination is no longer available', 404)
@@ -832,8 +832,13 @@ def notification_reaches(db, note, *, viewer=None):
         return bool(occurrence and identity.id in event_delivery.targets(db, occurrence, current_only=True))
     from apps.worker.main import recipients_of
     from apps.api.auth import department_roles
+    from .archive_effect import withheld
+    from .last_word import in_its_place
     publication_id = source.payload.get('publication_id')
     publication = db.get(m.Publication, publication_id) if source.kind == 'publication' and publication_id is not None else None
-    if source.kind == 'publication' and (publication is None or not publication.current):
+    if source.kind == 'publication' and (publication is None or withheld(db, source)):
+        return False
+    # That duties are withdrawn stays true when an independent rota takes the days: only one made from this rota says more.
+    if publication is not None and not publication.current and (not source.payload.get('withdrawn') or in_its_place(db, publication)):
         return False
     return identity.id in recipients_of(db, source, publication, {identity.id: roles}, identities={identity.id: identity})

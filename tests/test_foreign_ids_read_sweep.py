@@ -122,6 +122,7 @@ QUERY = {
     ("/api/workspaces/{workspace_id}/fix-list", "group_version_id"): "group_version",
     ("/api/workspaces/{workspace_id}/fix-list/export", "group_version_id"): "group_version",
     ("/api/workspaces/{workspace_id}/summary", "group_version_id"): "group_version",
+    ("/api/workspaces/{workspace_id}/parts", "shift_id"): "shift_id",
     ("/api/workspaces/{workspace_id}/quotas", "person_id"): "person_id",
     ("/api/workspaces/{workspace_id}/rules-explained", "who"): ("person_id", "person:{}".format),
     ("/api/workspaces/{workspace_id}/rules-explained", "where"): ("location_id", "location:{}".format),
@@ -144,6 +145,8 @@ UNPROBED = {
     ("/api/admin/branding/history", "before"): "A version of the installation's own branding, which no organisation owns",
     ("/api/audit.jsonl", "cursor"): "Signed for its organisation and department; test_audit_siem_dev_portal.py",
     ("/api/department/display/versions", "cursor"): "A revision number of the reader's own department",
+    ("/api/events", "since"): "A place in the live messages, sealed for its person, department and roles. Any other, a future, broken "
+                              "or too old one reads like none: test_event_stream_continues.py::test_without_proof_a_new_stream_names_nothing",
     ("/api/fairness/distribution", "goal_id"): "Derived from a rule's content and only looked up in the rota named beside it",
     ("/api/fairness/sessions", "goal_id"): "As above",
 }
@@ -161,6 +164,7 @@ BESIDE = {
     ("/api/swaps/options", "recipient_id"): {"assignment_id": "{assignment}"},
     ("/api/conditions/catalogue", "target_id"): {"collection": "people"},
     ("/api/search/references", "q"): {"collection": "people", "kind": "people"},
+    ("/api/workspaces/{workspace_id}/parts", "shift_id"): {"part": "edit"},
     ("/api/audit", "before_id"): {"before_at": "2026-10-05T00:00:00Z"},
     ("/api/audit", "cursor"): {"fold": "true"},
     ("/api/fairness/sessions", "workspace_id"): {"person_id": "{person_id}", "metric": "workload", "goal_id": "synthetic"},
@@ -181,7 +185,7 @@ ROWS = {"workspace_id": m.Workspace, "job_id": m.Job, "service_id": m.Service, "
         "history": m.DefinitionHistory, "audit_event": m.AuditEvent, "actor": m.RoleBinding, "content_id": m.DepartmentContent}
 SIBLING = "sec_sweep_sibling_"
 GROUPS = 4
-WORDS = {"catalogue_id", "kind", "day"}  # path parameters that name a word of the product or a date, not a record
+WORDS = {"catalogue_id", "kind", "day", "decision"}  # path parameters that name a word of the product or a date, not a record
 # Nobody in this world can read these even with their own record; the same lookup is open in the route named.
 CLOSED = {("/api/fairness/distribution", "workspace_id"): "Read only for a goal's id: /api/fairness/goals",
           ("/api/fairness/sessions", "workspace_id"): "Read only for a workload goal's id: /api/fairness/distribution's workspace lookup",

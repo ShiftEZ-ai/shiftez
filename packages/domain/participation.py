@@ -7,7 +7,7 @@ hours use the same intervals. Earlier snapshots without segments remain valid.
 from datetime import timedelta
 from functools import cache
 from packages.contracts.schemas import ABSENT_WORD, ParticipantInput
-from .time import aware
+from .time import aware, same_clock
 
 
 def _presence_intervals(person_id, start, end, participation, overtime, segments):
@@ -92,6 +92,17 @@ def shifted_segments(participant: dict, offset: timedelta) -> list[dict]:
             for part in participant.get("segments", [])]
 
 
+def on_another_day(session: dict, days: int, zone: str) -> dict:
+    """The session as it is `days` local days later: every time in it keeps its place on the wall. Its real length, which
+    hours and rest count, can therefore change with the clocks."""
+    def moved(part):
+        return {key: same_clock(part[key], days, zone) for key in ('start', 'end')}
+    return {**session, **moved(session), 'participants': [
+        {**person, **moved(person), **({'segments': [{key: stamp.isoformat() for key, stamp in moved(part).items()}
+                                                     for part in person['segments']]} if 'segments' in person else {})}
+        for person in session['participants']]}
+
+
 def replaced_participants(participants, replacements, *, redirect_supervision=True):
     """Replace occupants and redirect supervision links, optionally through a qualification filter."""
     people = {}
@@ -106,4 +117,25 @@ def replaced_participants(participants, replacements, *, redirect_supervision=Tr
     return [{**p, 'person_id': replacements.get(p['id'], p['person_id']),
              'supervisor_person_id': people.get(p.get('supervisor_person_id'), p.get('supervisor_person_id')),
              **({'override_reason': None} if replacements.get(p['id'], p['person_id']) != p['person_id'] else {})}
+            for p in participants]
+
+
+def depends_on(participants, leaving):
+    """What the person in the seat `leaving` has on a duty: the lead, and the trainees who are named to them. Another lead
+    may stay: leadership.still_led."""
+    return bool(leaving.get('team_lead')), sorted(p['person_id'] for p in participants if p['id'] != leaving['id']
+                                                  and p.get('supervisor_person_id') == leaving['person_id'])
+
+
+def without(participants, leaving):
+    """The people of a duty once the person in the seat `leaving` is gone and nobody takes over: their trainees stay, named
+    to nobody, for the check to say."""
+    return hand_over([p for p in participants if p['id'] != leaving['id']], None, dict.fromkeys(depends_on(participants, leaving)[1]))
+
+
+def hand_over(participants, team_lead, supervisors):
+    """The same people with the lead given to `team_lead` (None: to nobody) and each of these trainees to their new
+    supervisor (None: to nobody). Everybody else's role and pair stays."""
+    return [{**p, **({'team_lead': True} if p['person_id'] == team_lead else {}),
+             **({'supervisor_person_id': supervisors[p['person_id']]} if p['person_id'] in supervisors else {})}
             for p in participants]

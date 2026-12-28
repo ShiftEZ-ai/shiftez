@@ -11,6 +11,7 @@ from apps.api.db import transaction
 from apps.api.services.condition_context import evaluation_context
 from apps.api.services import audiences
 from packages.contracts import schemas as s
+from tests import once_a_minute
 from tests.governance_support import identity
 from tests.test_bulk_selection import actor
 
@@ -502,13 +503,13 @@ def test_context_is_cached_and_large_relative_selection_has_no_per_row_queries(h
     selection = {"collection": collection, "where": {"conditions": tree(field, relative(token))}}
     expected_count = 1 if token == "me" else len(permitted_clinics(h, "coordinator", date(2026, 10, 3)))
     assert expected_count > 0
-    event.listen(h.app.state.engine, "before_cursor_execute", listener)
+    once_a_minute.listen(h.app.state.engine, listener)
     try:
         statements.clear()
         assert post(h, "/api/bulk/resolve", selection)["count"] == expected_count
         baseline = len(statements)
     finally:
-        event.remove(h.app.state.engine, "before_cursor_execute", listener)
+        once_a_minute.remove(h.app.state.engine, listener)
     with transaction(h.app.state.engine, write=True) as db:
         rank = db.scalar(select(m.Membership.category_id).where(m.Membership.person_id == h.seed["people"][0]))
         for index in range(150):
@@ -517,13 +518,13 @@ def test_context_is_cached_and_large_relative_selection_has_no_per_row_queries(h
             db.flush()
             db.add(m.Membership(department_id=h.seed["department_id"], person_id=person.id, category_id=rank,
                 starts_on=date(2020, 1, 1)))
-    event.listen(h.app.state.engine, "before_cursor_execute", listener)
+    once_a_minute.listen(h.app.state.engine, listener)
     try:
         statements.clear()
         assert post(h, "/api/bulk/resolve", selection)["count"] == expected_count
         assert len(statements) <= baseline  # The rate-limit bucket may already exist on the later request.
     finally:
-        event.remove(h.app.state.engine, "before_cursor_execute", listener)
+        once_a_minute.remove(h.app.state.engine, listener)
 
 
 def test_staged_relative_selection_preserves_tokens_without_retargeting(h, monkeypatch):

@@ -148,7 +148,7 @@ def test_interrupted_audit_csv_releases_postgres_read_transaction(pg):
     route = next(route for route in pg.app.routes if getattr(route, "path", None) == "/api/audit.csv")
     from starlette.requests import Request
     # Build the actual route's streaming body; request authentication uses its session cookie.
-    request = Request({"type": "http", "path": "/api/audit.csv", "headers": [(b"cookie", "; ".join(
+    request = Request({"type": "http", "method": "GET", "path": "/api/audit.csv", "headers": [(b"cookie", "; ".join(
         f"{key}={value}" for key, value in client.cookies.items()).encode())], "state": {}})
     response = route.endpoint(request, {"start": None, "end": None, "person_id": None, "action": [],
         "actor_id": None, "target_id": None, "self_approved": False, "group": None, "q": "", "collection_filter": s.CollectionFilter()})

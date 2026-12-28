@@ -8,19 +8,73 @@ from apps.api.serialization import record
 from packages.domain.time import aware
 from tests.clock_support import freeze_clock
 from tests.test_overtime_extra_cover import extra_type, place_extra_cover
+from tests.unit_seed import PgTemplatePool, SqliteScenarioPool, restore_scenario
+
+REVIEW_TIME = aware('2026-10-04T00:00:00+02:00')
+
+
+def _sign_in_at_review_time(h):
+    # The tests stop the clock here. Sign-ins from the suite's earlier clock could count as idle by then.
+    with pytest.MonkeyPatch.context() as clock:
+        freeze_clock(clock, REVIEW_TIME)
+        for role in ('admin', 'approver', 'coordinator'):
+            h.client(role)
+
+
+@pytest.fixture(scope='module')
+def _review_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(tmp_path_factory.mktemp('publish-mandatory'), template_path, seed,
+                              base_setup=_sign_in_at_review_time)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture(scope='module')
+def _review_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed, base_setup=_sign_in_at_review_time)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(_review_sqlite_pool):
+    return _review_sqlite_pool.prepare_test()
+
+
+@pytest.fixture
+def pg(_review_pg_pool):
+    with _review_pg_pool.test_harness() as harness:
+        yield harness
+
+
+def overtime_duty_type(h):
+    duty_type = extra_type(h)
+    h.policy({'kind': 'allocation_overtime'}, {'person_id': h.seed['people'][0]}, severity='advisory')
+    return duty_type
+
+
+def place_two_duties(h, draft, duty_type):
+    for day in ('2026-10-04', '2026-10-05'):
+        draft = place_extra_cover(h, draft, duty_type, h.seed['people'][0], day)['workspace']
+    return draft
+
+
+def _build_rota(h):
+    duty_type = overtime_duty_type(h)
+    return place_two_duties(h, h.workspace(), duty_type)
 
 
 @pytest.fixture(params=['h', pytest.param('pg', marks=pytest.mark.postgres)], ids=['sqlite', 'postgresql'])
 def rota(request, monkeypatch):
     h = request.getfixturevalue(request.param)  # before the clock stops: a first use builds the shared template
-    freeze_clock(monkeypatch, aware('2026-10-04T00:00:00+02:00'))
-    duty_type = extra_type(h)
-    person = h.seed['people'][0]
-    h.policy({'kind': 'allocation_overtime'}, {'person_id': person}, severity='advisory')
-    draft = h.workspace()
-    for day in ('2026-10-04', '2026-10-05'):
-        draft = place_extra_cover(h, draft, duty_type, person, day)['workspace']
-    return h, draft
+    freeze_clock(monkeypatch, REVIEW_TIME)
+    return h, restore_scenario(h, 'rota', _build_rota)
 
 
 def quota_settings(draft):

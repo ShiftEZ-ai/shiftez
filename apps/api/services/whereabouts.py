@@ -5,10 +5,11 @@ from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import load_only
-from sqlalchemy import and_, case, cast, Date, func, literal, or_, select, union_all
+from sqlalchemy import JSON, Text, and_, case, cast, column, Date, false, func, literal, or_, select, true, union_all
 
 from apps.api import models as m
 from apps.api.errors import require
+from apps.api.snapshots import holds_escaped_nul
 from packages.contracts import schemas as s
 from packages.domain import conditions
 from packages.domain.recurrence import expand, stored_series_definition, MAX_PREVIEW_DAYS
@@ -89,13 +90,14 @@ def rosters(db, actor, start, end, zone, sources, workspace_id):
     return pubs, drafts, roster, selected, blocked_months
 
 
-def assignments(db, ids, start, end, zone, selected, tag_ids, closed=(), overlap_workspaces=(), *, show_running=False):
+def assignments(db, ids, start, end, zone, selected, tag_ids, closed=(), overlap_workspaces=(), *, show_running=False, running=()):
     """One SQL statement returns daily clinic and area COUNT(DISTINCT assignment), not assignment payloads.
 
     A multi-clinic session contributes once per area, even if two of its clinics share that tag.
     PostgreSQL converts to department local date before grouping; SQLite is the test adapter.
+    `running`: assignments of archived rotas that still run (schedule.Running). They are shown on their day, which stays free.
     """
-    if not ids or not selected:
+    if not ids or not (selected or running):
         return {}
     A, S, C, T = m.Assignment, m.Shift, m.ShiftService, m.TagMember
     boundary = local_midnight(start, zone)
@@ -106,9 +108,9 @@ def assignments(db, ids, start, end, zone, selected, tag_ids, closed=(), overlap
     local = case((S.start < boundary, literal(start)), else_=local_start) if show_running else local_start
     base = select(A.id.label('assignment'), A.person_id.label('person'), local.label('day'),
                   S.start.label('shift_start'), S.end.label('shift_end'),
-                  S.workspace_id.label('workspace'), C.service_id.label('clinic')).join(S, S.id == A.shift_id).join(
+                  case((A.id.in_(running), literal(None)), else_=S.workspace_id).label('workspace'), C.service_id.label('clinic')).join(S, S.id == A.shift_id).join(
                   C, C.shift_id == S.id).where(A.person_id.in_(ids),
-                  S.cancelled.is_(False), ~S.id.in_(closed), S.workspace_id.in_(set(selected.values()) | set(overlap_workspaces)),
+                  S.cancelled.is_(False), ~S.id.in_(closed), or_(S.workspace_id.in_(set(selected.values()) | set(overlap_workspaces)), A.id.in_(running)),
                   S.end > boundary, S.start < local_midnight(end, zone)).cte('work')
     clinic = select(base.c.person, base.c.day, base.c.workspace, literal('clinic').label('kind'),
                     base.c.clinic.label('identifier'), func.count(func.distinct(base.c.assignment)).label('count'),
@@ -128,7 +130,7 @@ def assignments(db, ids, start, end, zone, selected, tag_ids, closed=(), overlap
                                                     'active_until': set()}))
     for row in db.execute(union_all(clinic, area, duties)):
         day = row.day if isinstance(row.day, date) else date.fromisoformat(row.day)
-        visible_workspace = selected.get(day) if row.workspace in overlap_workspaces else row.workspace
+        visible_workspace = selected.get(day) if row.workspace is None or row.workspace in overlap_workspaces else row.workspace
         if selected.get(day) == visible_workspace:
             if row.kind == 'duty':
                 work[row.person][day]['duties'] += row.count
@@ -299,16 +301,79 @@ def spans(db, actor, ids, data, start, end, hidden, hidden_leave):
     return result
 
 
+def _closed_shift_ids(db, department_id, publication_ids):
+    """Return shift IDs marked closed in stored publication coverage without loading full coverage blobs."""
+    P, ids = m.Publication, sorted(set(publication_ids))
+    if not ids:
+        return set()
+    pg = db.get_bind().dialect.name == 'postgresql'
+    escaped = holds_escaped_nul(db, P.validation)
+    scope = (P.id.in_(ids), P.department_id == department_id)
+    if pg:
+        listed = P.validation['coverage']
+        rows = case(
+            (escaped, literal([{'status': 'closed', 'shift_id': None}], JSON)),
+            (func.json_typeof(listed) == 'array', listed),
+            else_=literal([], JSON),
+        )
+        coverage = func.json_array_elements(rows).table_valued(
+            column('value', JSON), joins_implicitly=True
+        ).alias('whereabouts_coverage')
+        val = coverage.c.value
+        shift_id = case((func.json_typeof(val['shift_id']) == 'string', val['shift_id'].as_string()))
+        query = select(P.id, escaped, shift_id).select_from(P).join(coverage, true()).where(
+            *scope,
+            func.json_typeof(val) == 'object',
+            func.json_typeof(val['status']) == 'string',
+            val['status'].as_string() == 'closed',
+        )
+    else:
+        source = case(
+            (func.json_type(P.validation, '$.coverage') == 'array', func.json_extract(P.validation, '$.coverage')),
+            else_=literal('[]'),
+        )
+        coverage = func.json_each(source).table_valued(
+            column('value', JSON), column('type', Text), joins_implicitly=True
+        ).alias('whereabouts_coverage')
+        val, elem_type = coverage.c.value, coverage.c.type
+        is_closed = case(
+            (elem_type == 'object',
+             and_(func.json_type(val, '$.status') == 'text', func.json_extract(val, '$.status') == 'closed')),
+            else_=false(),
+        )
+        shift_id = case(
+            (and_(elem_type == 'object', func.json_type(val, '$.shift_id') == 'text'),
+             func.json_extract(val, '$.shift_id')),
+        )
+        query = select(P.id, false(), shift_id).select_from(P).join(coverage, true()).where(*scope, is_closed)
+    closed, fallback = set(), set()
+    for pub_id, has_nul, sid in db.execute(query):
+        if has_nul:
+            fallback.add(pub_id)
+        elif isinstance(sid, str):
+            closed.add(sid)
+    if fallback:
+        for validation in db.scalars(select(P.validation).where(
+                P.id.in_(sorted(fallback)), P.department_id == department_id)):
+            coverage_rows = validation.get('coverage') if isinstance(validation, dict) else None
+            if isinstance(coverage_rows, list):
+                for row in coverage_rows:
+                    if isinstance(row, dict) and row.get('status') == 'closed' and isinstance(row.get('shift_id'), str):
+                        closed.add(row['shift_id'])
+    return closed
+
+
 def read_work(db, actor, ids, start, end, zone, sources, workspace_id=None, *, bucket=None):
     clinics, areas, members, tag_ids = catalogue(db, actor.department_id)
     pubs, drafts, roster, selected, blocked = rosters(db, actor, start, end, zone, sources, workspace_id)
-    coverage = db.scalars(select(m.Publication.validation['coverage']).where(m.Publication.id.in_([p.id for p in pubs]))) if pubs else []
-    closed = {row['shift_id'] for rows in coverage for row in rows or [] if row.get('status') == 'closed'}
+    closed = _closed_shift_ids(db, actor.department_id, [p.id for p in pubs])
     # Only publications that ended before the visible window are boundary sources. Current publications remain
     # in their own selected day, so folding every publication into the selected workspace would double-count them.
-    overlap_workspaces = {pub.workspace_id for pub in pubs if schedule.until(pub) <= start}
+    archived = [pub for pub in pubs if isinstance(pub, schedule.Running)]
+    overlap_workspaces = {pub.workspace_id for pub in pubs if pub not in archived and schedule.until(pub) <= start}
+    running = [ident for pub in archived for ident in pub.on_duty] if 'published' in sources else []
     work = assignments(db, ids, start, end, zone, selected, tag_ids, closed, overlap_workspaces,
-                       show_running=bucket == 'day')
+                       show_running=bucket == 'day', running=running)
     if 'usual' in sources:
         usual(db, actor, ids, start, end, zone, blocked, members, work, roster)
     return work, areas, clinics, roster

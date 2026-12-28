@@ -9,7 +9,7 @@ from datetime import date, datetime, timezone
 import json
 import uuid
 from typing import get_args
-from sqlalchemy import (Boolean, CheckConstraint, Column, Date, DateTime, Enum, Float, ForeignKey, Index,
+from sqlalchemy import (BigInteger, Boolean, CheckConstraint, Column, Date, DateTime, Enum, Float, ForeignKey, Index,
                         Integer, JSON, LargeBinary, String, Table, Text, ForeignKeyConstraint, UniqueConstraint, event, false, func, inspect, select, text, true, update)
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session as OrmSession, mapped_column, object_session, relationship
@@ -117,6 +117,7 @@ class Organisation(Record, Base):
     # Paused by a platform operator while set (services/organisation_pause.py). No rota reads either column.
     paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     paused_reason: Mapped[str | None] = mapped_column(String(500))
+    pause_billed: Mapped[bool | None] = mapped_column(Boolean)  # None: as the invoice settings say (services/invoices.py)
     __table_args__ = (CheckConstraint("week_start BETWEEN 0 AND 6"),)
 
 
@@ -139,6 +140,35 @@ class OrganisationFeatureFlag(Record, Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, nullable=False)
     __table_args__ = (UniqueConstraint("organisation_id", "flag_key",
                                        name="uq_organisation_feature_flags_organisation_id_flag_key"),)
+
+
+class ReleaseNote(Record, Base):
+    """What one version of the product changed, for every organisation (services/releases.py)."""
+    __tablename__ = "release_notes"
+    version: Mapped[str] = mapped_column(String(20), unique=True)
+    title: Mapped[str] = mapped_column(String(120))
+    summary: Mapped[str] = mapped_column(String(1000), default="", server_default="")
+    items: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
+    published: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # The first publication, kept while the notes are taken back so that Undo restores the date readers saw.
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_by: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, nullable=False)
+
+
+class FeatureRollout(Record, Base):
+    """How far one optional feature has been rolled out across organisations (services/feature_flags.py)."""
+    __tablename__ = "feature_rollouts"
+    flag_key: Mapped[str] = mapped_column(String(64), unique=True)
+    name: Mapped[str] = mapped_column(String(80))
+    description: Mapped[str] = mapped_column(String(300), default="", server_default="")
+    stage: Mapped[str] = mapped_column(String(10), default="off", server_default="off")
+    percent: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    organisation_ids: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
+    updated_by: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, nullable=False)
+    __table_args__ = (CheckConstraint("stage IN ('off', 'gradual', 'everyone')", name="ck_feature_rollouts_stage"),
+                      CheckConstraint("percent BETWEEN 0 AND 100", name="ck_feature_rollouts_percent"))
 
 
 class BillingPlan(Record, Base):
@@ -170,8 +200,104 @@ class OrganisationSubscription(Record, Base):
     # The first day of the first paid period; null while only a trial was taken.
     activated_on: Mapped[date | None] = mapped_column(Date)
     ends_on: Mapped[date | None] = mapped_column(Date)
+    # How many times a paid plan was agreed to: with a period's first day, it names the period an invoice is for.
+    agreement: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # The first day not invoiced yet under this agreement; null until its first period is.
+    invoiced_until: Mapped[date | None] = mapped_column(Date)
     __table_args__ = (CheckConstraint("trial_ends_on IS NOT NULL OR activated_on IS NOT NULL",
                                       name="ck_organisation_subscriptions_state"),)
+
+
+class InvoiceSettings(Record, Base):
+    """The seller, tax and numbering of every invoice (one row). None is issued before it is saved."""
+    __tablename__ = "invoice_settings"
+    singleton: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true(), unique=True)
+    name: Mapped[str] = mapped_column(String(160))
+    address: Mapped[str] = mapped_column(String(500))
+    tax_number: Mapped[str] = mapped_column(String(40))
+    tax_name: Mapped[str] = mapped_column(String(20))
+    tax_rate_bp: Mapped[int] = mapped_column(Integer)
+    due_days: Mapped[int] = mapped_column(Integer)
+    bill_paused: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    number_prefix: Mapped[str] = mapped_column(String(12))
+    next_number: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    __table_args__ = (CheckConstraint("singleton", name="ck_invoice_settings_singleton"),)
+
+
+class BillingDetails(Record, Base):
+    """Who an organisation's invoices are made out to."""
+    __tablename__ = "billing_details"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), unique=True)
+    name: Mapped[str] = mapped_column(String(160))
+    address: Mapped[str] = mapped_column(String(500))
+    tax_number: Mapped[str] = mapped_column(String(40))
+
+
+class BillingInvoice(Record, Base):
+    """One paid period's invoice, as issued. Money is in the currency's smallest unit; a negative total is a credit."""
+    __tablename__ = "billing_invoices"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"))
+    number: Mapped[str] = mapped_column(String(32), unique=True)
+    agreement: Mapped[int] = mapped_column(Integer)
+    period_starts_on: Mapped[date] = mapped_column(Date)
+    period_ends_on: Mapped[date] = mapped_column(Date)
+    issued_on: Mapped[date] = mapped_column(Date)
+    due_on: Mapped[date] = mapped_column(Date)
+    currency: Mapped[str] = mapped_column(String(3))
+    lines: Mapped[list] = mapped_column(JSON)
+    subtotal_minor: Mapped[int] = mapped_column(BigInteger)
+    tax_name: Mapped[str] = mapped_column(String(20))
+    taxes: Mapped[list] = mapped_column(JSON)
+    tax_minor: Mapped[int] = mapped_column(BigInteger)
+    total_minor: Mapped[int] = mapped_column(BigInteger)
+    seller: Mapped[dict] = mapped_column(JSON)
+    buyer: Mapped[dict] = mapped_column(JSON)
+    # A period is invoiced once, however often issuing runs.
+    __table_args__ = (UniqueConstraint("organisation_id", "agreement", "period_starts_on",
+                                       name="uq_billing_invoices_organisation_id_agreement_period_starts_on"),)
+
+
+class PaymentProviderSettings(Record, Base):
+    """The company that takes card payments (one row). Its key is encrypted and never shown again."""
+    __tablename__ = "payment_provider_settings"
+    singleton: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true(), unique=True)
+    provider: Mapped[str] = mapped_column(String(32))
+    enabled: Mapped[bool] = mapped_column(Boolean)
+    secret_ciphertext: Mapped[str] = mapped_column(Text, deferred=True)
+    key_hint: Mapped[str] = mapped_column(String(4))
+    live: Mapped[bool] = mapped_column(Boolean)
+    __table_args__ = (CheckConstraint("singleton", name="ck_payment_provider_settings_singleton"),)
+
+
+class BillingCheckout(Record, Base):
+    """One payment page opened with a provider. It only says where to ask: what was paid is the provider's answer."""
+    __tablename__ = "billing_checkouts"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), index=True)
+    provider: Mapped[str] = mapped_column(String(32))
+    live: Mapped[bool] = mapped_column(Boolean)  # opened with a live key: a test key knows nothing of it, nor the reverse
+    # Part of the address the provider calls; it proves nothing about a payment.
+    token: Mapped[str] = mapped_column(String(64), unique=True)
+    reference: Mapped[str] = mapped_column(String(120))
+    url: Mapped[str] = mapped_column(String(2000))
+    amount_minor: Mapped[int] = mapped_column(BigInteger)
+    currency: Mapped[str] = mapped_column(String(3))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    opened_by: Mapped[str] = mapped_column(ForeignKey("identities.id"))
+    closed: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+
+
+class BillingPayment(Record, Base):
+    """Money received for an organisation's account; negative for a refund or a correction."""
+    __tablename__ = "billing_payments"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"))
+    received_on: Mapped[date] = mapped_column(Date)
+    amount_minor: Mapped[int] = mapped_column(BigInteger)
+    # Who reported it and that party's own reference: a repeated or late report finds the payment already here.
+    source: Mapped[str] = mapped_column(String(32))
+    reference: Mapped[str] = mapped_column(String(120))
+    __table_args__ = (UniqueConstraint("organisation_id", "source", "reference",
+                                       name="uq_billing_payments_organisation_id_source_reference"),
+                      CheckConstraint("amount_minor <> 0", name="ck_billing_payments_amount"))
 
 
 class Department(Record, Base):
@@ -309,6 +435,8 @@ class Session(InsertionOrdered, Record, Base):
     oidc_id_token: Mapped[str | None] = mapped_column(Text, deferred=True)
     auth_method: Mapped[str | None] = mapped_column(String(16))  # null preserves pre-migration OIDC logout behaviour
     remember_me: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+    # The SupportGrant this session works under: read only, in the grant's department (services/support_access.py).
+    support_grant_id: Mapped[str | None] = mapped_column(String(36))
 
 
 SessionActivity = Table('session_activity', Base.metadata,
@@ -459,6 +587,20 @@ class Effective:
 
 class DepartmentRecord:
     department_id: Mapped[str] = mapped_column(ForeignKey("departments.id"), index=True)
+
+
+class SupportGrant(Record, DepartmentRecord, Base):
+    """A platform operator's request to read one department, and the organisation's answer (services/support_access.py)."""
+    __tablename__ = "support_grants"
+    requested_by: Mapped[str] = mapped_column(ForeignKey("identities.id"))
+    reason: Mapped[str] = mapped_column(String(500))
+    hours: Mapped[int] = mapped_column(Integer)
+    decided_by: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # set by an approval alone
+    ended_by: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (CheckConstraint("expires_at IS NULL OR decided_at IS NOT NULL", name="ck_support_grants_decided"),)
 
 
 class IntegrationCredential(DepartmentRecord, Base):

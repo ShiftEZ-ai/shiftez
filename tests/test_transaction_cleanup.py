@@ -5,10 +5,11 @@ from types import SimpleNamespace
 import uuid
 
 import pytest
-from sqlalchemy import create_engine, event, select, text
+from sqlalchemy import create_engine, select, text
 
 from apps.api import models as m
 from apps.api.db import WRITE_LOCK_KEY, transaction
+from . import once_a_minute
 
 
 @pytest.fixture(scope="module")
@@ -224,14 +225,14 @@ def test_write_budget_expires_during_pure_checks_and_rolls_back(cleanup_harness,
             sql_during_compute.append(True)
 
     key = str(uuid.uuid4())
-    event.listen(pg.app.state.engine, "before_cursor_execute", record_statement)
+    once_a_minute.listen(pg.app.state.engine, record_statement)
     try:
         with monkeypatch.context() as patch:
             patch.setattr(owner, name, expire_inside_compute)
             patch.setattr(db, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=time.sleep))
             response = pg.client("coordinator").post("/api/commands", headers={"idempotency-key": key}, json=command)
     finally:
-        event.remove(pg.app.state.engine, "before_cursor_execute", record_statement)
+        once_a_minute.remove(pg.app.state.engine, record_statement)
     assert response.status_code == 503, response.text
     assert response.json()["error"]["code"] == "COMMAND_WRITE_TIMEOUT"
     assert len(checkpoints) == 2 and not sql_during_compute

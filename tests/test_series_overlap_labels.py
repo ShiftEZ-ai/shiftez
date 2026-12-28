@@ -46,8 +46,9 @@ def test_draft_calendar_planner_and_both_series_previews_label_leave_for_effecti
         roles = set(h.get(role, '/api/me')['roles'])
         planning = bool(roles.intersection(s.TEAM_READER_ROLES))
         can_preview = bool(roles.intersection({'admin', 'coordinator', 'approver'}))
-        label = {'none': 'Unavailable', 'type': 'Annual', 'details': 'Annual: ' + NOTE}[mode]
-        note = NOTE if mode == 'details' else None
+        shown = 'none' if role == 'programme_lead' else mode
+        label = {'none': 'Unavailable', 'type': 'Annual', 'details': 'Annual: ' + NOTE}[shown]
+        note = NOTE if shown == 'details' else None
         planner = h.get(role, '/api/workspaces/' + workspace['id'], status=200 if planning else 403)
         calendar = h.get(role, '/api/calendar?start=2026-10-05&end=2026-10-06&workspace_id=' + workspace['id'],
                          status=200 if planning else 403)

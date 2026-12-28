@@ -254,11 +254,11 @@ def _labels(db, actor, shifts, person_id):
     return people, locations, services
 
 
-def _attachment(name, kind, first, last, extension):
+def _attachment(name, kind, first, last, extension, filtered=False):
     label = ''.join(c if c.isalnum() or category(c).startswith("M") or c in "-_" else " " for c in name)
     label = "-".join(label.split())[:80].strip("-_")
     base = f"rota-{kind}"
-    filename = "-".join(part for part in (base, label, str(first), str(last)) if part)
+    filename = "-".join(part for part in (base, label, str(first), str(last), "filtered" * filtered) if part)
     return f'attachment; filename="{base}.{extension}"; filename*=UTF-8\'\'{quote(filename + "." + extension, safe="")}'
 
 
@@ -306,6 +306,8 @@ def download(db, actor, value: s.ScheduleExportInput, correlation_id, *, live=No
                                 else (_published_validation(publication, shifts, raw_validation), ""))
         version = {"sequence": source.sequence, "current": source.current, "in_force_until": source.in_force_until.isoformat()}
 
+    from .people import duty_ranks
+    shifts = duty_ranks(db, actor.department_id, shifts, zone, roles=actor.permits(*s.PERMISSIONS['schedule.read_team']))
     labels = _labels(db, actor, shifts, person_id)
     rows = list(islice(files.presence_rows(
         shifts, *labels, zone, person_id, validation=validation,
@@ -325,16 +327,16 @@ def download(db, actor, value: s.ScheduleExportInput, correlation_id, *, live=No
                 if (not f.get("shift_id") or f.get("shift_id") in visible_shift_ids)
                 and (person_id is None or f.get("person_id") == person_id)
             ]
+    filtered = " ".join(value.filtered.split())
     if value.grouping is None:
-        body = (files.schedule_xlsx(rows, findings=export_findings, timezone=zone, note=note, dated=draft)
-                if export_findings is not None else files.schedule_xlsx(rows, note=note))
+        body = files.schedule_xlsx(rows, findings=export_findings, timezone=zone, note=note, dated=draft, filtered=filtered)
         media_type = files.XLSX_MEDIA
     else:
         body = (files.schedule_csv(rows, value.grouping, findings=export_findings, note=note, dated=draft)
                 if export_findings is not None else files.schedule_csv(rows, value.grouping, note=note))
         media_type = files.CSV_MEDIA
     response = Response(body, media_type=media_type, headers={
-        "Content-Disposition": _attachment(neutral_rota_name(workspace.name), source.kind, first, last, value.format),
+        "Content-Disposition": _attachment(neutral_rota_name(workspace.name), source.kind, first, last, value.format, bool(filtered)),
         "Cache-Control": "private, no-store",
     })
     detail = {
@@ -403,13 +405,13 @@ def fix_list_export(db, actor, workspace_id, *, export_format="csv", group_versi
                     remediation_type=None, sort="priority", revision=None, fingerprint=None, stylesheet_url=None,
                     correlation_id=None):
     """Export the complete reconciled Fix-list diagnostics under the exact Fix-list read authority."""
-    from .rota_summary import workspace_summary
+    from .rota_summary import workspace_fix_list
 
     require_role(actor, "coordinator", "approver", "programme_lead", "auditor")
     workspace = scoped(db, m.Workspace, workspace_id, actor, options=(
         defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
     db.refresh(workspace, attribute_names=("validation", "review_snapshot"))
-    result = workspace_summary(db, actor, workspace, group_version_id=group_version_id)["fix_list"]
+    result = workspace_fix_list(db, actor, workspace, group_version_id=group_version_id)
     require(revision is None or revision == result["revision"], "STALE_REVISION",
             "The Fix list changed; refresh it before exporting", 409)
     require(fingerprint is None or fingerprint == result["fingerprint"], "STALE_INPUTS",

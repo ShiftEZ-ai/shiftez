@@ -197,6 +197,17 @@ def test_the_week_and_month_print_name_someone_without_a_record_as_the_screen_do
         assert 'Unavailable record (1)' in text and 'Unavailable record (2)' in text and 'gone-' not in text + said
 
 
+def test_the_week_and_month_print_in_parts_tells_people_apart_once(client_modules):
+    """Each week on its own page, or one wide week cut into day ranges: two leavers keep their own number on every part."""
+    week, later = days('2026-12-07', 7), days('2026-12-14', 7)
+    parts = [schedule([session(1, week[0], ['gone-1']), session(2, week[4], ['gone-2'])], {}, week), schedule([session(3, later[0], ['gone-2'])], {}, later)]
+    body = """const [one, two] = sp.nameOnce(input.map(data => ({data}))).map(x => x.data);
+        return ['week', 'month'].map(mode => [{...one, days: one.days.slice(0, 3)}, {...one, days: one.days.slice(3)}, two].map(d => sp.renderSchedulePrint({...d, mode}).root.textContent));"""
+    props = [{'key': k, 'on': True} for k in ('label', 'time')]
+    for shown in run_node(client_modules, body, [{**p, 'properties': props} for p in parts]):
+        assert [[f'Unavailable record ({n})' in text for n in (1, 2)] for text in shown] == [[True, False], [False, True], [False, True]]
+
+
 def test_agenda_names_uses_paper_labels_only_when_printing(client_modules):
     body = r"""
         pl.useLabel(() => ({parts: ['short'], honorific: 'dr'}));

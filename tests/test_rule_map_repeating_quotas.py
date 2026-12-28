@@ -1,6 +1,7 @@
 """The rule map reads a repeating quota as the check reads it (#4636): each line with the settings and dates of its own
 rule. A line that no check can read is named without its content, and the other rules stay on the panel."""
 from copy import deepcopy
+from datetime import date
 import json
 from uuid import uuid4
 
@@ -337,3 +338,52 @@ def test_a_rule_switched_off_for_this_rota_is_not_named(h):
 
     assert shown(result, healthy) and 'unresolved_lines' not in result
     assert h.lifecycle(draft, 'validate')['validation']
+
+
+def test_the_rule_map_names_only_this_departments_lines_in_snapshot():
+    """The rule map names only this department's lines."""
+    healthy = counting('days_in_a_row', 1, limit(6))
+    bad = limit(3, settings=block(window_alignment='rolling'))
+    other_name = 'Second department synthetic limit'
+    other = counting('duties_per_month', 1, bad, department_id='other', name=other_name)
+    data = rota(healthy, other)
+    data['_unresolved_lines'] = [{'rule_id': other['id'], 'rule_name': other_name, 'line_id': bad['id'],
+                                  'line': 0, 'field': 'window_days', 'mandatory': True}]
+    before = deepcopy(data)
+
+    result = rule_map(data)
+
+    assert [row['id'] for row in result['rules']] == [healthy['id']]
+    assert 'unresolved_lines' not in result
+    assert not [mark for mark in result['markers'] if mark['kind'] == 'unresolved_line']
+    said = json.dumps(result)
+    assert all(token not in said for token in (other['id'], bad['id'], other_name))
+    assert data == before
+
+
+def test_the_rule_map_names_only_this_departments_lines(h):
+    """The rule map names only this department's lines."""
+    from .test_organisation_isolation import create_sibling_department
+
+    draft, healthy, _, url = department(h)
+    sibling = create_sibling_department(h)
+    other_name = 'Second department synthetic limit'
+    other_line = limit(40, starts_on='2026-10-01', settings=block(metric='session_units', window_alignment='rolling'))
+    other_id = str(uuid4())
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.Policy(
+            id=other_id, department_id=sibling['id'], name=other_name, kind='catalogue',
+            definition={'scope': {}, 'severity': 'mandatory',
+                        'rule': {'kind': 'catalogue', 'id': 'session_units_per_week',
+                                 'catalogue_version': 1, 'on': True, 'lines': [other_line]}},
+            status='active', active=True, starts_on=date(2020, 1, 1), owner='Synthetic owner', source='Synthetic source',
+            created_by=h.seed['identities']['coordinator'], approved_by=h.seed['identities']['approver']))
+        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+
+    for role in ('coordinator', 'approver', 'auditor'):
+        result = h.get(role, url)
+        assert shown(result, healthy)
+        assert 'unresolved_lines' not in result, role
+        assert not [mark for mark in result['markers'] if mark['kind'] == 'unresolved_line'], role
+        said = json.dumps(result)
+        assert all(token not in said for token in (other_id, other_line['id'], other_name)), role

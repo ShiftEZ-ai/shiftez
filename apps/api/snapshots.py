@@ -2146,10 +2146,13 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
             return policies, ()
         from packages.domain.rule_lines import without_unresolved_lines
         from packages.domain.rule_map import adjusted_rules
-        by_source = {p.get('_source_policy_id', p['id']): p for p in policies}
+        own = {p.get('_source_policy_id', p['id']): p for p in policies
+               if p['department_id'] == workspace.department_id
+               and (p.get('definition') or {}).get('workspace_id') in (None, workspace.id)}
         policies, found = without_unresolved_lines(policies)
         unresolved.update(((ref['rule_id'], ref['line_id']), ref) for ref in found
-                          if adjusted_rules(by_source[ref['rule_id']], switched_off) is not None)
+                          if (policy := own.get(ref['rule_id'])) is not None
+                          and adjusted_rules(policy, switched_off) is not None)
         return policies, {ref['rule_id'] for ref in found}
 
     def resolve(policies, quality, context=result):

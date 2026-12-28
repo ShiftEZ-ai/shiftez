@@ -712,8 +712,6 @@ class Eligibility:
             self.data['availability'] = []
             self.data['rotations'] = [{**row, 'department_available': True} for row in self.data['rotations']]
             self.data.pop('rotation_leave_availability', None)
-            # Protected time and events that block duties are restrictions of a person: away as well (PRIVATE_TIME_WORDS).
-            self.data['policies'] = [p for p in self.data['policies'] if p['definition']['rule']['kind'] != 'restriction']
         original_focus = self.data['focus_ids']
         from .published_changes import validation_scope
         validation_scope(db, preview, self.data, own=own)
@@ -725,6 +723,9 @@ class Eligibility:
         fixed_people = fixed_schedule_people(self.data)
         from .staffing import people_index
         self.index = people_index(self.data)
+        if not absences:  # Protected time and events that block duties are restrictions in the rules it read: away as well.
+            fast = self.index['fast']
+            fast['policies'] = fast['_active_policies'] = [p for p in fast['policies'] if p['definition']['rule']['kind'] != 'restriction']
         self.audience = audience
         self.without_absences = None if absences else self
         self.source = db, publication

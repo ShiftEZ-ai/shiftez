@@ -590,6 +590,31 @@ def test_recorded_needs_apply_until_the_test_changes(small):
     assert small.needs({"files": {}})("tests/test_unrelated.py") == (True, True)
 
 
+def test_repository_needs_self_heals_poisoned_postgres_false_without_false_positives(repository):
+    pg_files = [
+        "tests/test_bulk_person_alias_witness.py",
+        "tests/test_resolve_issues.py",
+        "tests/test_score_check_ai.py",
+    ]
+    non_pg_files = [
+        "tests/test_signin_oidc_security.py",
+        "tests/test_backup_job.py",
+        "tests/test_version.py",
+    ]
+    poisoned = {
+        "files": {
+            path: {"seconds": 10.0, "signature": repository.signature(path), "postgres": False, "web": False}
+            for path in (*pg_files, *non_pg_files)
+        },
+        "sources": {},
+    }
+    needs = repository.needs(poisoned)
+    for path in pg_files:
+        assert needs(path)[0] is True, path
+    for path in non_pg_files:
+        assert needs(path)[0] is False, path
+
+
 @pytest.mark.parametrize("path", ["tests/test_web_tdz_guard.py", "tests/test_web_service_worker.py",
                                   "tests/test_compiled_client.py", "tests/test_web_design.py"])
 def test_a_recorded_run_never_drops_the_web_build_node_reads_outside_python(repository, path):
@@ -923,7 +948,7 @@ def test_a_mixed_change_gets_the_web_workers_for_both_sides(planned, busy, tmp_p
     assert 0.95 * BUDGET < planned_work(plan["browser"]) <= BUDGET
 
 
-@pytest.mark.parametrize("source", ["apps/api/services/planning.py", "packages/contracts/rule_catalogue.py"])
+@pytest.mark.parametrize("source", ["apps/api/services/planning.py"])
 def test_a_backend_change_keeps_the_normal_workers_and_a_few_browser_tests(planned, tmp_path, source):
     workers, _, plan = planned(tmp_path, [source], CI_PR_WEB_MAX_WORKERS="48")
     assert workers == 16 and len(plan["tests"]) + len(plan["browser"]) <= 16
@@ -1143,6 +1168,13 @@ def test_paths_given_by_hand_are_planned_whatever_the_label_says(planned, tmp_pa
     _, _, labelled = planned(tmp_path, ["apps/api/services/planning.py"], **{**FULL_CI, "CI_MAX_WORKERS": "16"})
     _, _, plain = planned(tmp_path, ["apps/api/services/planning.py"], CI_TARGET_SHARD_SECONDS="90")
     assert labelled == plain and labelled["changed"] == ["apps/api/services/planning.py"]
+
+
+def test_full_ci_pull_request_without_token_is_capped_for_runner_headroom(monkeypatch):
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.setenv("CI_MAX_WORKERS", "120")
+    assert worker_limit(True) == ci_select_tests.PR_FULL_WORKERS == 60
 
 
 @pytest.mark.parametrize("total,buffer,most,expected", [

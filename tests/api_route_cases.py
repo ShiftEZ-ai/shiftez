@@ -89,6 +89,27 @@ def _(h, method, path):
     return Send('operator', options={'content': raster(), 'headers': {'content-type': 'image/png'}})
 
 
+@route('POST /api/billing/checkout', 'POST /api/billing/checkout/refresh')
+def _(h, method, path):
+    from apps.api.services import payment_providers as providers
+    from .test_billing_invoices import set_up
+    from .test_billing_online_payment import connect
+    from .test_billing_plans import choose, save_plan
+    object.__setattr__(h.settings, DATA_KEY_ATTR, '17' * 32)
+    set_up(h)
+    choose(h, save_plan(h))
+    connect(h)
+    patches = ((providers.Moyasar, 'open_page', lambda self, page: providers.Page('synthetic', 'https://pay.example.test/1')),
+               (providers.Moyasar, 'look_up', lambda self, reference: providers.Outcome((providers.Received('synthetic', 1, 'SAR'),), True)))
+    if path.endswith('refresh'):
+        from datetime import timedelta
+        with transaction(h.app.state.engine, write=True) as db:
+            db.add(m.BillingCheckout(organisation_id=h.seed['organisation_id'], provider='moyasar', live=False, token='synthetic', url='',
+                                     opened_by=h.seed['identities']['billing'],
+                                     reference='synthetic', amount_minor=1, currency='SAR', expires_at=m.now() + timedelta(hours=1)))
+    return Send('billing', patches=patches)
+
+
 @route('PUT /api/organisation/feature-flags/{flag_key}')
 def _(h, method, path):
     from datetime import date

@@ -10457,8 +10457,8 @@ _JOB_STOPS = (
      'The people or sessions chosen for {it} no longer match this rota, and nothing was changed.',
      'Choose them again, then {again}.', 'Chosen people or sessions no longer match'),
     (('implementation_error', 'translation_error', 'model_invalid', 'BUILD_IDENTITY_REQUIRED', 'DIAGNOSTIC_ENGINE_REQUIRED',
-      'SUPERVISION_READ_ONLY', 'WORKSPACE_ACCESS_INVALID', 'REVISION_REQUIRED', 'TARGET_REQUIRED', 'EVENT_RANGE',
-      'SCHEMA_INVALID', 'VALUE_INVALID', 'INTERACTIVE_WRITE_REFUSED', ''), 'report',
+      'SUPERVISION_READ_ONLY', 'OVERTIME_LINE_LIMITS_READ_ONLY', 'WORKSPACE_ACCESS_INVALID', 'REVISION_REQUIRED',
+      'TARGET_REQUIRED', 'EVENT_RANGE', 'SCHEMA_INVALID', 'VALUE_INVALID', 'INTERACTIVE_WRITE_REFUSED', ''), 'report',
      '{It} hit a fault and nothing was changed.',
      'Report the problem. {Repeating} gives the same result until it is fixed.', 'Stopped on a fault — report it'),
 )

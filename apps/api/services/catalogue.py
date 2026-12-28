@@ -520,11 +520,6 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
             mirror_contacts = row.id in unshared
         previous = {k: before[k] for k in s.CATALOGUE_SCHEMAS[kind].model_fields if k in before}
         contact_snapshot = previous
-        if kind == 'people':
-            # Bulk writes omit untouched contact fields from their inverse. Keeping them out of
-            # the inverse lets contact redaction change with the reader without invalidating Undo.
-            previous = {key: value for key, value in previous.items()
-                        if key not in LEGACY_FIELDS or key in payload.value}
         if kind == 'recurring_series':
             previous['definition'] = {'usual_assignees_fixed': False, **previous['definition']}
             if value.definition.time_overrides:

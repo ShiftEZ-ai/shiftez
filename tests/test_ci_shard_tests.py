@@ -352,8 +352,12 @@ def test_every_shard_run_dumps_stacks_before_its_test_timeout(bucket):
 
 def living(*pids):
     """Those of these processes that still run. A zombie has ended."""
-    states = {pid: Path(f"/proc/{pid}/stat") for pid in pids}
-    return [pid for pid, stat in states.items() if stat.exists() and stat.read_text().rpartition(")")[2].split()[0] != "Z"]
+    def runs(pid):
+        try:
+            return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] != "Z"
+        except (FileNotFoundError, ProcessLookupError):  # Gone, before the file was opened or while it was read.
+            return False
+    return [pid for pid in pids if runs(pid)]
 
 
 # Prints its process id and ignores SIGTERM.

@@ -6262,7 +6262,9 @@ button.tl-bar:hover{filter:brightness(.97)}
 .tl-bar.tiny{justify-content:center;gap:0;padding:0}
 /* A rotation's bar: its whole name or its code; timeline.ts BRIEF counts this padding and these icons. */
 .tl-brief{gap:var(--space-1);padding:0 var(--space-1)}
-.tl-code{gap:var(--space-0-5)}.tl-code .icon{width:12px;height:12px}
+/* A quarter the period only just reaches keeps its name; its tip has the year. */
+.tl-r1>.tl-cell{container-type:inline-size}@container (width < 50px){.tl-yr{display:none}}
+.tl-tight{gap:var(--space-0-5)}.tl-tight .icon{width:12px;height:12px}
 .tl-outline{background:var(--surface);box-shadow:inset 0 0 0 1.5px var(--duty)}
 .tl-leave{min-width:14px;border-radius:var(--r-xs);background:var(--slate-bg);color:var(--slate-ink);box-shadow:none;font-size:var(--text-2xs)}
 .tl-protected{min-width:14px;border-radius:var(--r-xs);background:var(--indigo-bg);color:var(--indigo-ink);box-shadow:none;font-size:var(--text-2xs)}

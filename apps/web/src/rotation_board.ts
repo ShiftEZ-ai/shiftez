@@ -130,6 +130,8 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
     if(!k)return [{key:'colour:none',mark:'tl-block duty-slate',words:view.colourBy==='rotation_type'?'No rotation type':view.colourBy==='service'?'No clinic':'No cohort',order:0.999}];
     const words=view.colourBy==='rotation_type'?(r.rotation_type_id?named('rotation_types',r.rotation_type_id):named('services',r.service_id)):named(view.colourBy==='service'?'services':'cohorts',k);
     return [{key:'colour:'+k,mark:`tl-block duty-${colour(r)}`,words,order:(kinds.indexOf(k)+1)/(kinds.length+1)}];};
+  /** What a bar is, and its dates. */
+  const datesCard=(what:string,from:string,to:string):Node[]=>[el('strong',{},what),el('div',{class:'muted'},`${span(from,to)} · ${lengthWords(from,to)}`)];
   /** …and the code with its full name, in the bar's colour where that colour means the same rotation. */
   const codeKey=(r:Row,colours:NonNullable<Bar['keys']>):NonNullable<Bar['keys']>=>{const code=rotationCode(r),words=rotationName(r),same=colours.find(k=>k.words===words);
     return code&&code!==words?[{key:'code:'+(r.rotation_type_id||r.service_id),mark:'code-chip'+(same?' duty-'+colour(r):''),code,words,order:same?.order??2}]:[];};
@@ -188,20 +190,20 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
         aria:`${label}, ${span(r.starts_on,r.ends_on)}${ext?', away from department duties':''}${change?', change requested':''}`,open:()=>rotationPanel(r),card:()=>rotationCard(r)});
       const v=change?.proposed||{};
       if(change&&on('changes')&&v.starts_on&&v.ends_on){const what=named('rotation_types',v.rotation_type_id)||named('services',v.service_id)||label;
-        bars.push({id:'change:'+change.id,start:v.starts_on,end:v.ends_on,label:`${what} · proposed`,brief:rotationCode(v),short:'Proposed',style:'pending',keys:[{key:'mark:changes',mark:'tl-pending',words:'Changes waiting',order:1.3},...codeKey(v,colourKey({...v,cohort_id:r.cohort_id}))],
-          aria:`Change waiting: ${what}, ${span(v.starts_on,v.ends_on)}`,open:()=>rotationPanel(r)});}}
+        bars.push({id:'change:'+change.id,start:v.starts_on,end:v.ends_on,label:`${what} · proposed`,brief:'Proposed',style:'pending',keys:[{key:'mark:changes',mark:'tl-pending',words:'Changes waiting',order:1.3}],
+          aria:`Change waiting: ${what}, ${span(v.starts_on,v.ends_on)}`,open:()=>rotationPanel(r),card:()=>datesCard(`${what} · proposed`,String(v.starts_on),String(v.ends_on))});}}
     leaveOf(p.id).forEach((x,i)=>{const kind=x.kind==='protected_time'?'protected':'leave';if(!on(kind))return;
       const label=x.label+(x.stage==='waiting'?' · waiting':'');
       bars.push({id:`leave:${p.id}:${i}`,start:x.starts_on,end:x.ends_on,label,style:kind,aria:`${label}, ${span(x.starts_on,x.ends_on)}`,
         keys:[kind==='leave'?{key:'mark:leave',mark:'tl-leave',words:'Leave',order:1.1}:{key:'mark:protected',mark:'tl-protected',words:'Academic & protected time',order:1.2}],
-        card:()=>[el('strong',{},label),el('div',{class:'muted'},`${span(x.starts_on,x.ends_on)} · ${lengthWords(x.starts_on,x.ends_on)}`)]});});
+        card:()=>datesCard(label,x.starts_on,x.ends_on)});});
     // Overlapping days, joined where they touch: one zone and one badge per stretch.
     const shared=rots.flatMap(r=>overlaps(r).filter(o=>r.id<o.other.id)).sort((a,b)=>a.start.localeCompare(b.start));
     for(const o of shared){const last=zones.at(-1);if(last&&o.start<=last.end){if(o.end>last.end)last.end=o.end;}else zones.push({start:o.start,end:o.end,label:'',tone:'error'});}
     for(const z of zones)z.label=`Overlap · ${dayNumber(z.end)-dayNumber(z.start)} d`;
     if(board.can_plan&&!deps.mine&&on('plan'))for(const [a,b] of unplanned(p.id))
       bars.push({id:`plan:${p.id}:${a}`,start:a,end:b,label:'Plan',brief:'',style:'plan',aria:`Plan rotations · ${span(a,b)} not planned`,
-        keys:[{key:'mark:plan',mark:'tl-plan',words:'Months not planned',order:1.4}],open:()=>planDialog([p.id],{from:a})});
+        keys:[{key:'mark:plan',mark:'tl-plan',words:'Months not planned',order:1.4}],open:()=>planDialog([p.id],{from:a}),card:()=>datesCard('Not planned',a,b)});
     // What the group heading already says is not repeated under each trainee (LIVE-08): grouped by programme, only
     // their other programmes; grouped by cohort, only their other cohorts.
     const heading=deps.mine?'':groupOf(p),others=(names:string[])=>names.filter(n=>n!==heading).join(', ');

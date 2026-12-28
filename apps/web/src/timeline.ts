@@ -161,12 +161,11 @@ export function timelineView(spec:TimelineSpec):HTMLElement{
 
   // ---- Header: two scale rows and Today ----
   // A narrow period (a quarter at a long zoom) ends its label in "…", the whole label as its tooltip.
-  const cell=(a:string,b:string,text:string,now:boolean,shown=text)=>place(el('span',{class:'tl-cell'+(now?' now':''),title:text},el('span',{class:'truncate'},shown)),a,b);
+  const cell=(a:string,b:string,text:string,now:boolean,year='')=>place(el('span',{class:'tl-cell'+(now?' now':''),title:text+year},el('span',{class:'truncate'},text,year?el('span',{class:'tl-yr'},year):null)),a,b);
   // One line at 9 or 12 months: months only (approved v2), no quarter row.
   const months=spec.oneLine&&!weekly;
   const top=months?[]:weekly?units(spec.start,spec.end,'month').map(([a,b])=>cell(a,b,fmt(a,{month:'short',year:'numeric'}),false))
-    :units(spec.start,spec.end,'quarter').map(([a,b])=>cell(a,b,// A quarter the period only just reaches has room for its name, not its year (its tip has both).
-      `Q${Math.floor((Number(a.slice(5,7))-1)/3)+1} ${a.slice(0,4)}`,false,dayNumber(b)-dayNumber(a)<45?`Q${Math.floor((Number(a.slice(5,7))-1)/3)+1}`:undefined));
+    :units(spec.start,spec.end,'quarter').map(([a,b])=>cell(a,b,`Q${Math.floor((Number(a.slice(5,7))-1)/3)+1}`,false,` ${a.slice(0,4)}`));  // the year goes where it has no room (app.css .tl-yr)
   const sub=weekly?units(spec.start,spec.end,'week').map(([a,b])=>cell(a,b,shortDay(a),today>=a&&today<b))
     :units(spec.start,spec.end,'month').map(([a,b])=>cell(a,b,// The quarters above say the year; with months alone, the first one and each January do.
       fmt(a,{month:'short'})+(months&&(a.slice(5,7)==='01'||a===spec.start)?' '+a.slice(0,4):''),today.slice(0,7)===a.slice(0,7)));
@@ -205,10 +204,12 @@ export function timelineView(spec:TimelineSpec):HTMLElement{
   // The px beside the words, as app.css `.tl-brief` draws them: the bar's own gap to the next and its padding; an icon.
   const BRIEF={whole:{pad:10,icon:18},code:{pad:10,icon:14}};
   const iconsOf=(b:Bar)=>(b.external||ICONS[b.style]?1:0)+(b.marks||[]).length;
-  const briefWords=(p:Placed):{text:string;code:boolean;meta:boolean}=>{const b=p.bar,dates=spec.barLabel==='dates'&&b.style!=='plan';
+  const briefWords=(p:Placed):{text:string;/** Less than its whole words: drawn tighter. */tight:boolean;/** Its words, without the icon of its kind. */bare?:boolean;code:boolean;meta:boolean}=>{const b=p.bar,dates=spec.barLabel==='dates'&&b.style!=='plan';
     const room=(k:'whole'|'code')=>p.px-BRIEF[k].pad-iconsOf(b)*BRIEF[k].icon,whole=dates?spanWords(b.start,b.end):b.label,code=dates?shortDay(b.start):b.brief||'';
-    if(wordsPx(whole)<=room('whole'))return {text:whole,code:false,meta:!!b.meta&&(!spec.barLabel||spec.barLabel==='name_length')&&wordsPx(whole)+wordsPx(b.meta)+12<=room('whole')};
-    return code&&wordsPx(code)<=room('code')?{text:code,code:!dates,meta:false}:{text:'',code:false,meta:false};};
+    if(wordsPx(whole)<=room('whole'))return {text:whole,tight:false,code:false,meta:!!b.meta&&p.px>=110&&(!spec.barLabel||spec.barLabel==='name_length')&&wordsPx(whole)+wordsPx(b.meta)+12<=room('whole')};
+    // A waiting change says "Proposed" rather than show its clock alone; ↗ stays, nothing else says it.
+    if(code&&ICONS[b.style]&&!b.external&&wordsPx(code)>room('code')&&wordsPx(code)<=room('code')+BRIEF.code.icon)return {text:code,tight:true,bare:true,code:false,meta:false};
+    return code&&wordsPx(code)<=room('code')?{text:code,tight:true,code:!dates&&(b.keys||[]).some(k=>k.code),meta:false}:{text:'',tight:true,code:false,meta:false};};
   /** Its key: the code in its colour with the full name while the code is drawn, else the colour. */
   const briefKeys=(p:Placed)=>{const {code}=briefWords(p);return (p.bar.keys||[]).filter(k=>code?k.code||k.words!==p.bar.label:!k.code);};
   const lineBar=(p:Placed,first:boolean)=>{const b=p.bar;
@@ -243,9 +244,9 @@ export function timelineView(spec:TimelineSpec):HTMLElement{
       const brief=b.brief===undefined?null:briefWords(p);
       const lbl=brief?brief.text:!(away&&p.mode==='side')&&(p.px>=18||b.style==='milestone')?text:'',more=brief?brief.meta?String(b.meta):'':meta&&p.px>=110?String(meta):'';
       const aria=b.aria.includes([lbl,more].filter(Boolean).join(' '))?b.aria:shownName([lbl,more],b.aria);
-      const n=el(b.open?'button':'span',{class:`tl-bar tl-${b.style}${b.hue?' duty-'+b.hue:''}${b.external?' ext':''}${brief?' tl-brief'+(lbl===b.label?'':' tl-code'):tiny?' tiny':''}`,'data-bar':b.id,
+      const n=el(b.open?'button':'span',{class:`tl-bar tl-${b.style}${b.hue?' duty-'+b.hue:''}${b.external?' ext':''}${brief?' tl-brief'+(brief.tight?' tl-tight':'')+(brief.code?' tl-code':''):tiny?' tiny':''}`,'data-bar':b.id,
         ...(b.open?{type:'button','aria-label':aria}:{role:'img','aria-label':aria})},
-        p.px>=(brief?TARGET:away?0:34)?mark:null,lbl?el('span',{class:'tl-lbl'},lbl):null,
+        p.px>=(brief?TARGET:away?0:34)&&!brief?.bare?mark:null,lbl?el('span',{class:'tl-lbl'},lbl):null,
         more?' ':null,more?el('span',{class:'tl-meta'},more):null,...(b.marks||[]).map(icon));
       place(n,Math.max(dayNumber(b.start),span[0]),Math.min(dayNumber(b.end),span[1]));n.style.setProperty('--t',String(p.lane));
       if(spec.drag?.movable(b.id,r.id)){n.dataset.start=b.start;n.dataset.end=b.end;n.classList.add('movable');
@@ -272,7 +273,7 @@ export function timelineView(spec:TimelineSpec):HTMLElement{
   };
   const build=()=>{
     // A year stays in view: its months may shrink to what the longest code needs in the shortest month, then it scrolls.
-    const briefs=weekly||spec.oneLine?[]:spec.groups.flatMap(g=>collapsed.has(g.key)?[]:g.rows.flatMap(r=>r.bars.flatMap(b=>b.brief?[b.brief]:[])));
+    const briefs=weekly||spec.oneLine?[]:spec.groups.flatMap(g=>collapsed.has(g.key)?[]:g.rows.flatMap(r=>r.bars.flatMap(b=>b.brief&&(b.keys||[]).some(k=>k.code)?[b.brief]:[])));
     if(!spec.oneLine)readFont();root.classList.toggle('tl-briefs',!!briefs.length);
     if(briefs.length){root.style.setProperty('--tl-months',String(units(spec.start,spec.end,'month').length));
       root.style.setProperty('--tl-month',Math.max(40,Math.ceil((Math.max(...new Set(briefs.map(wordsPx)))+BRIEF.code.pad)*31/28))+'px');}

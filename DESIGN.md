@@ -1143,8 +1143,10 @@ and a desktop window narrowed below it gets the same rule at once.
   board is its first user; what blocks duties is in the page's help (?), not a banner.
   On the Rotation board a name is never cut: a bar says it whole where it fits, else the rotation's short code
   (`whereabouts.short_code`, `Bar.brief`), which the key lists with the full name, else its colour alone; the tip and the
-  accessible name keep the full name. A year's twelve months stay in view, each as narrow as its codes allow (40 px at
-  least), before the board scrolls. The today line runs behind the bars.
+  accessible name keep the full name. A waiting change says "Proposed" where that fits, else shows its clock, never a
+  code. A year's twelve months stay in view, each as narrow as its codes allow (40 px at
+  least), before the board scrolls. The today line runs behind the bars. The year stands in the quarters' row, and goes
+  only from a quarter too narrow for it.
   People › Timeline is the People list's Timeline layout (`timeline` in `dataTable`; `person_timeline.ts`): offered only
   when `GET /api/timeline` answers; the layers, their words and counts are the server's (`TimelineLayer.style_key` picks
   the drawing), rows, groups, Filter and Sort are the list's, and its shown properties are the name column's second line.

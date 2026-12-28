@@ -331,8 +331,11 @@ def test_changes_waiting_is_its_own_layer_with_rotations_hidden(browser, live_se
         page.emulate_media(color_scheme=scheme)
         navigate(page, "programmes/board")
         board = page.get_by_role("region", name="Rotation timeline")
-        proposed = board.get_by_role("button", name=re.compile("^Proposed: Change waiting: Clinic"))
+        # It never shows a rotation's code, as a settled one does: "Proposed" where that fits, else (as here) its clock.
+        proposed = board.get_by_role("button", name=re.compile("^(Proposed: )?Change waiting: Clinic"))
         expect(proposed).to_be_visible()
+        expect(proposed.locator("[data-icon=clock]")).to_be_visible()
+        expect(proposed).to_have_text(re.compile("^(Proposed)?$"))
         page.get_by_role("button", name=re.compile("^View settings")).click()
         layers = page.locator(".dt-pop").get_by_role("group", name="Layers")
         layers.get_by_role("checkbox", name=re.compile("^Rotations")).uncheck()
@@ -417,6 +420,8 @@ def test_a_year_of_rotations_is_in_view_with_whole_names_or_codes_the_key_explai
             explained = key.locator('.code-chip').all_inner_texts()
             assert drawn == set(explained) and len(explained) == len(drawn), (drawn, explained)
             expect(key.locator('li').filter(has_text='Emer').first).to_contain_text('Emergency')
+        board.locator('.tl-bar.tl-plan').first.hover()
+        expect(page.locator('.hovercard')).to_have_text(re.compile(r'^Not planned\d{1,2} \w{3}.* · '))
         assert board.evaluate("b => Number(getComputedStyle(b.querySelector('.tl-today')).zIndex) < Number(getComputedStyle(b.querySelector('.tl-bar')).zIndex)")
     finally:
         context.close()

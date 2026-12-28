@@ -1071,8 +1071,8 @@ def test_options_beside_an_older_problem_read_the_published_side_once_for_all_co
     *_, counts = department_swap_options
     for page in ('directory', 'ineligible', 'eligible'):
         usual, beside = counts[None, page], counts['older problem', page]
-        # One trial for each colleague; whoever is away on that duty tries all ten of their own in return.
-        assert 150 <= usual['trials'] <= beside['trials'] < usual['trials'] + 10, (page, counts)
+        # One trial for each colleague, and none for the one who has that duty already.
+        assert beside['trials'] == usual['trials'] - 1 <= 150, (page, counts)
         assert beside['statements'] == usual['statements'], (page, counts)
         assert beside.get('whole readings', 0) - usual.get('whole readings', 0) <= 4, (page, counts)
 

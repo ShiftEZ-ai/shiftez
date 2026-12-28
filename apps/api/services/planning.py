@@ -14,10 +14,10 @@ from packages.domain.recurrence import (SeriesResourceUnknown, expand_dated, fix
                                         usable_occurrences, with_series_state)
 from packages.domain.generation import MANIFEST as GENERATION_LIMITS, assignment_fixed
 from packages.domain.time import (LocalTimeChoiceMismatch, aware, configured_duration_matches, day_words, duration_refusal, local_midnight,
-                                  local_stamp, within_duty_duration_limit)
-from packages.domain.participation import shifted_segments
-from packages.domain.validation import (INTERNAL_CHECK_KEYS, evaluate, attached_to, qualified_supervisor, trainee_intervals,
-                                        rule_coverage_people, supervision_commitments, policy_applies)
+                                  repeated_ends, within_duty_duration_limit)
+from packages.domain.participation import on_another_day, shifted_segments
+from packages.domain.validation import (INTERNAL_CHECK_KEYS, evaluate, attached_to, qualified_supervisor, stored_role, trainee_intervals,
+                                        maximum_duration_minutes, rule_coverage_people, supervision_commitments, policy_applies)
 from packages.domain.date_sets import DateSetRangeError
 from packages.domain.rule_map import (ADJUSTABLE, adjustable, adjusted_rule, adjusted_rules,
                                       scoped_adjusted_rule, weakens_safety)
@@ -2234,6 +2234,9 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
             for key, field in fields.items() if key != 'fixed'))
         provenance = ({key: getattr(prior, key) for key in s.AssignmentSource.model_fields} if unchanged
                       else assignment_source(actor, source))
+        # Compared with the place before, not the whole row: new hours or overtime do not make its role a chosen one.
+        fields['participation'] = stored_role(fields['participation'], provenance['source'], prior and {
+            'participation': prior.participation, 'source': prior.source})
         # A reason was typed for these times: a duty that moves, also with its recurring pattern, needs its own.
         provenance['override_reason'] = (
             reason if participant.person_id in needs_reason else None if prior and prior.id in carried
@@ -2346,17 +2349,69 @@ def series_left_out(db, actor, series, definition, occurrences):
                          start=occurrence['start'], end=occurrence['end'])
             require_session_setup(typ, type_definition, occurrence['start'], occurrence['end'], zone,
                                   definition.service_ids, definition.attributes)
-    except Problem as refusal:
+    except (Problem, ValueError) as refusal:
+        reason = left_out_reason(refusal)
+        if reason['code'] == 'DURATION_LIMIT':
+            reason['message'] = f"{day_words(occurrence['occurrence_on'])}: {reason['message']}"
+        return {'series_id': series.id, 'name': series.name, **reason}
+    return None
+
+
+def left_out_reason(refusal):
+    if isinstance(refusal, Problem):
         code, message = refusal.code, refusal.message
-    except ValidationError as refusal:
+    elif isinstance(refusal, ValidationError):
         code, message = 'SCHEMA_INVALID', validation_issues(refusal.errors())[0]['message'].removeprefix('Value error, ')
-    except ValueError as refusal:
-        code, message = 'VALUE_INVALID', safe_message(str(refusal))
     else:
-        return None
-    return {'series_id': series.id, 'name': series.name, 'code': code,
-            # This limit's own sentence says more: the length, the limit and a clock change. It concerns one date.
-            'message': f"{day_words(occurrence['occurrence_on'])}: {message}" if code == 'DURATION_LIMIT' else s.FINDING_MESSAGES.get(code, message)}
+        code, message = 'VALUE_INVALID', safe_message(str(refusal))
+    # This limit's own sentence says more: the length, the limit and a clock change. It concerns one date.
+    return {'code': code, 'message': message if code == 'DURATION_LIMIT' else s.FINDING_MESSAGES.get(code, message)}
+
+
+def copy_left_out(old, refusal, zone):
+    """The session that cannot be copied, by its duty type, day and time, with the reason. What is not about the session
+    itself (access, a record that is gone) still refuses the whole copy."""
+    if isinstance(refusal, Problem) and refusal.status != 422:
+        raise refusal
+    start = aware(old['start']).astimezone(ZoneInfo(zone))
+    return {'shift_id': old['id'], 'name': f"{old['type_snapshot']['name']}, {start:%a} {start.day} {start:%b} {start:%H:%M}",
+            **left_out_reason(refusal)}
+
+
+def copied_session(old, days, definition, zone):
+    """A session with the same times on the wall, `days` local days later. `definition`: its duty type's, which must allow
+    the length that a clock change gives it."""
+    row = on_another_day(old, days, zone)
+    # Hours that the clocks skip can leave nothing of the session, of a part of it or of a break.
+    spans = [[row], *(person.get('segments') or [person] for person in row['participants'])]
+    for parts in spans:
+        stamps = [aware(part[key]) for part in parts for key in ('start', 'end')]
+        require(all(a < b for a, b in zip(stamps, stamps[1:])), 'LOCAL_TIME_INVALID',
+                'Its times do not fit the new day, because the clocks change')
+    if row['end'] - row['start'] != aware(old['end']) - aware(old['start']):
+        require(configured_duration_matches(definition, row['start'], row['end'], zone), 'CONFIGURED_DURATION_REQUIRED',
+                'The clocks change on the new day, so it would not have the full hours of its duty type')
+        maximum = maximum_duration_minutes(definition)
+        require(within_duty_duration_limit(row['start'], row['end'], maximum, zone), 'DURATION_LIMIT',
+                duration_refusal(old['type_snapshot']['name'], row['start'], row['end'], maximum, zone))
+    return row
+
+
+def session_repeats(ident, workspace_id, row, zone, fields=('start', 'end')):
+    """The start or end of a copied or moved session, or of a break in it, on a time that comes twice, with what a link to
+    the session needs."""
+    link = {'shift_id': ident, 'workspace_id': workspace_id, 'name': row['type_snapshot']['name'],
+            'starts_on': aware(row['start']).astimezone(ZoneInfo(zone)).date().isoformat()}
+    breaks = {aware(part[key]) for person in row['participants'] for part in person.get('segments') or () for key in ('start', 'end')}
+    breaks -= {aware(row['start']), aware(row['end'])}
+    return [{**link, **at} for at in repeated_ends(zone, *(row[field] for field in fields))] + [
+        {**link, 'part': 'break', **at} for at in repeated_ends(zone, *sorted(breaks))]
+
+
+def repeats_in_order(rows):
+    """Every answer names them by time, then name; ids only settle what reads the same."""
+    return sorted(rows, key=lambda row: (row['date'], row['time'], row['name'], row.get('shift_id') or row['availability_id'],
+                                         row.get('part', '')))
 
 
 def require_added(count, left_out):
@@ -2375,7 +2430,8 @@ def selected_series(db, actor, ids):
     return [scoped(db, m.RecurringSeries, sid, actor) for sid in ids]
 
 
-def copy_snapshot_into(db, actor, workspace, source, preserve_ids=False, offset=timedelta(0), detach_series=False, session_map=None):
+def copy_snapshot_into(db, actor, workspace, source, preserve_ids=False, detach_series=False, session_map=None, leave_out=None):
+    """`leave_out`: told of each session that does not belong to this rota, which then stays out; else it refuses the copy."""
     assignment_map, batch = {}, {'shifts': [], 'links': []}
     zone = db.get(m.Organisation, actor.organisation_id).timezone
     prime_shift_batch(db, actor, batch, (
@@ -2385,12 +2441,12 @@ def copy_snapshot_into(db, actor, workspace, source, preserve_ids=False, offset=
     for old in source["shifts"]:
         lineage = old.get('lineage_id')
         if not preserve_ids:
-            lineage = (lineage or old['id']) if not detach_series and not offset else None
+            lineage = (lineage or old['id']) if not detach_series else None
         row = m.Shift(id=old["id"] if preserve_ids else command_id(db), workspace_id=workspace.id,
                       lineage_id=lineage,
                       assignment_type_id=old["assignment_type_id"], type_revision=old["type_revision"],
                       type_snapshot=old["type_snapshot"], location_id=old["location_id"],
-                      start=aware(old["start"]) + offset, end=aware(old["end"]) + offset,
+                      start=aware(old["start"]), end=aware(old["end"]),
                       cancelled=old["cancelled"], locked=old["locked"], attributes=old["attributes"],
                       cancellation_reason=old.get("cancellation_reason"),
                       closure_source_absences=old.get("closure_source_absences"),
@@ -2404,7 +2460,13 @@ def copy_snapshot_into(db, actor, workspace, source, preserve_ids=False, offset=
                       template_skipped=old.get('template_skipped', []))
         if preserve_ids:
             row.created_at, row.revision = aware(old["created_at"]), old["revision"]
-        require(starts_in_rota(workspace, row.start, zone), "OUTSIDE_WORKSPACE", outside_rota(workspace))
+        try:
+            require(starts_in_rota(workspace, row.start, zone), "OUTSIDE_WORKSPACE", outside_rota(workspace))
+        except Problem as refusal:
+            if leave_out is None:
+                raise
+            leave_out(old, refusal)
+            continue
         batch['shifts'].append(row)
         if session_map is not None:
             session_map[row.id] = old['id']
@@ -2415,15 +2477,16 @@ def copy_snapshot_into(db, actor, workspace, source, preserve_ids=False, offset=
             assignment_map[p["id"]] = new_id
             restored = {"created_at": aware(p["created_at"]), "revision": p["revision"]} if preserve_ids else {}
             provenance = (s.AssignmentSource.model_validate({key: p[key] for key in s.AssignmentSource.model_fields if key in p}).model_dump()
-                          if preserve_ids or not detach_series and not offset
+                          if preserve_ids or not detach_series
                           else assignment_source(actor, 'manual'))
             batch['links'].append(m.Assignment(id=new_id, shift_id=row.id, **restored,
                                   **provenance,
-                                  person_id=p["person_id"], start=aware(p["start"]) + offset,
-                                  end=aware(p["end"]) + offset, participation=p["participation"], overtime=p["overtime"],
+                                  person_id=p["person_id"], start=aware(p["start"]),
+                                  end=aware(p["end"]), participation=stored_role(p["participation"], provenance['source'], p),
+                                  overtime=p["overtime"],
                                   fixed=p.get('fixed', bool(old.get('series_id'))),
                                   supervisor_person_id=p.get('supervisor_person_id'), team_lead=p.get('team_lead', False),
-                                  segments=shifted_segments(p, offset)))
+                                  segments=shifted_segments(p, timedelta(0))))
     flush_shift_batch(db, batch)
     return assignment_map
 
@@ -2498,6 +2561,7 @@ def create_workspace(db, actor, command, settings, *, trial=False):
         # Only the days it is still in force: a later rota may have replaced it from a date.
         copy_snapshot_into(db, actor, workspace, schedule.in_force_snapshot(db, base))
     setup, batch, fork_session_map = {'created': 0, 'skipped': 0}, {'inputs': {'organisation': organisation}}, {}
+    left_out, repeated = [], []
     if value.source_workspace_id:
         source = fork_source
         require(source.ends_on - source.starts_on == value.ends_on - value.starts_on,
@@ -2515,7 +2579,7 @@ def create_workspace(db, actor, command, settings, *, trial=False):
             workspace.input_entries = copy.deepcopy(source.input_entries) or None
             setup['created'] = len(copied['shifts'])
         zone = db.get(m.Organisation, actor.organisation_id).timezone
-        local_zone = ZoneInfo(zone)
+        local_zone, days = ZoneInfo(zone), (value.starts_on - source.starts_on).days
         source_shifts = [] if same_period_fork else fork_base_content['shifts']
         prime_shift_batch(db, actor, batch, (
             (m.AssignmentType, {r['assignment_type_id'] for r in source_shifts}),
@@ -2526,29 +2590,29 @@ def create_workspace(db, actor, command, settings, *, trial=False):
             saved_people=True)
         for old in source_shifts:
             if old['cancelled']:
+                setup['closed'] = setup.get('closed', 0) + 1
                 continue
-            a, b = aware(old['start']).astimezone(local_zone), aware(old['end']).astimezone(local_zone)
-            target = value.starts_on + (a.date() - source.starts_on)
-            finish = target + (b.date()-a.date())
-            start = local_stamp(target, a.time().isoformat(), zone)
-            end = local_stamp(finish, b.time().isoformat(), zone)
+            target = aware(old['start']).astimezone(local_zone).date() + timedelta(days=days)
             if target >= value.ends_on:
                 setup['skipped'] += 1
                 continue
-            def aligned(stamp):
-                local = aware(stamp).astimezone(local_zone)
-                return local_stamp(target + (local.date() - a.date()), local.time().isoformat(), zone)
-            participants = [s.ParticipantInput(person_id=p['person_id'], start=aligned(p['start']), end=aligned(p['end']),
-                fixed=p.get('fixed', bool(old.get('series_id'))),
-                participation=p['participation'], overtime=p['overtime'],
-                supervisor_person_id=p.get('supervisor_person_id'), team_lead=p.get('team_lead', False),
-                segments=[{key: aligned(part[key]).isoformat()
-                    for key in ('start', 'end')} for part in p.get('segments', [])])
-                for p in old['participants']] if value.copy_people else []
-            write_shift(db, actor, workspace, s.ShiftInput(assignment_type_id=old['assignment_type_id'],
-                location_id=old['location_id'], service_ids=old['service_ids'], attributes=old['attributes'],
-                start=start, end=end, participants=participants), batch=batch)
+            try:
+                row = copied_session(old if value.copy_people else {**old, 'participants': []}, days,
+                                     batch['inputs'][m.AssignmentType, old['assignment_type_id']].definition, zone)
+                participants = [s.ParticipantInput(person_id=p['person_id'], start=p['start'], end=p['end'],
+                    fixed=p.get('fixed', bool(old.get('series_id'))),
+                    participation=stored_role(p['participation'], 'manual', p), overtime=p['overtime'],
+                    supervisor_person_id=p.get('supervisor_person_id'), team_lead=p.get('team_lead', False),
+                    segments=p.get('segments', []))
+                    for p in row['participants']]
+                made = write_shift(db, actor, workspace, s.ShiftInput(assignment_type_id=old['assignment_type_id'],
+                    location_id=old['location_id'], service_ids=old['service_ids'], attributes=old['attributes'],
+                    start=row['start'], end=row['end'], participants=participants), batch=batch)
+            except (Problem, ValueError) as refusal:
+                left_out.append(copy_left_out(old, refusal, zone))
+                continue
             setup['created'] += 1
+            repeated += session_repeats(made.id, workspace.id, row, zone)
     flush_shift_batch(db, batch)
     copied_rows = None
     if value.source_workspace_id and value.copy_people:
@@ -2577,7 +2641,7 @@ def create_workspace(db, actor, command, settings, *, trial=False):
         template_data = domain_snapshot(db, workspace, edit_sources=edit_sources, own_shifts=own_shifts,
                                         complete_own_shifts=own_shifts is not None,
                                         include_fairness=False, include_objectives=False, include_manifest=False)
-    skipped_people, left_out = [], []
+    skipped_people = []
     series_rows = selected_series(db, actor, value.series_ids)
     prime_series_batch(db, actor, batch, series_rows)
     for series in series_rows:
@@ -2622,7 +2686,7 @@ def create_workspace(db, actor, command, settings, *, trial=False):
     workspace_value = attach_baseline(db, workspace, record(workspace, exclude=("validation",)), baseline=baseline)
     return {"workspace": workspace_value, "baseline": baseline_projection(baseline),
             "snapshot_hash": baseline.payload_hash, "validation": result, 'setup': setup, 'template_skipped': skipped_people,
-            'left_out': left_out,
+            'left_out': left_out, **({'repeated_times': repeats_in_order(repeated)} if repeated else {}),
             'overlaps': schedule.overlaps(db, workspace.department_id, workspace)}
 
 
@@ -3200,6 +3264,7 @@ def _edited_session(actor, prior, value, ids):
             continue
         source = ({key: old[key] for key in s.AssignmentSource.model_fields} if same else
                   json_value(assignment_source(actor, 'manual')))
+        fields['participation'] = stored_role(fields['participation'], source['source'], old)
         people.append({'id': ids[participant.person_id], 'created_at': None, 'revision': 1, 'shift_id': prior['id'],
                        **fields, **source, 'override_reason': retained_override_reason(
                            previous, participant.person_id, prior['start'], prior['end'])})
@@ -3618,27 +3683,43 @@ def copy_shifts(db, actor, command):
     require_change_authority(db, actor, workspace, before, session_definitions=True)
     source = {"shifts": [r for r in before["shifts"] if r["id"] in value.shift_ids]}
     require(len(source["shifts"]) == len(set(value.shift_ids)), "NOT_FOUND", "Some selected sessions were not found", 404)
-    offset = timedelta(days=value.offset_days)
+    zone = db.get(m.Organisation, actor.organisation_id).timezone
+    chosen, rows, left_out, copied = {old['id']: old for old in source['shifts']}, [], [], {}
+    leave_out = lambda row, refusal: left_out.append(copy_left_out(chosen[row['id']], refusal, zone))
+    for old in source['shifts']:
+        try:
+            rows.append(copied_session(old, value.offset_days, old['type_snapshot']['definition'], zone))
+        except Problem as refusal:
+            leave_out(old, refusal)
+    copy_snapshot_into(db, actor, workspace, {'shifts': rows}, detach_series=True, session_map=copied, leave_out=leave_out)
+    require_added(len(copied), left_out)
     from .supervisor_options import require_destination_people_by_day
     # Copied links are carried associations: each supervisor needs strict authority on the copy's own local day.
+    kept = set(copied.values())
     require_destination_people_by_day(db, actor, [
-        ({'start': aware(old['start']) + offset},
-         {p['supervisor_person_id'] for p in old['participants'] if p.get('supervisor_person_id')})
-        for old in source["shifts"]])
-    # Deliberate elapsed-day copy; recurrence is the local-wall-time alternative.
-    copy_snapshot_into(db, actor, workspace, source, offset=offset, detach_series=True)
-    return changed(db, actor, workspace, before, value.reason)
+        (row, {p['supervisor_person_id'] for p in row['participants'] if p.get('supervisor_person_id')})
+        for row in rows if row['id'] in kept])
+    result = changed(db, actor, workspace, before, value.reason)
+    result['left_out'] = left_out
+    by_source = {row['id']: row for row in rows}
+    if repeated := [at for new, old in copied.items() for at in session_repeats(new, workspace.id, by_source[old], zone)]:
+        result['repeated_times'] = repeats_in_order(repeated)
+    return result
 
 
 def replace_participants(db, actor, workspace, before, replacements, supervisors=None, *, pick=False, named=None):
     """Hand these places of a draft over ({assignment id: person id}): whoever comes is what `joined_participants` says, and
     `name_supervisors` names their supervisor (`supervisors`, `pick`: see there; `named`: {trainee who comes: whom an earlier
-    form of the same change named}, who stays while they may). `before` is the draft's content."""
-    from packages.domain.validation import joined_participants
+    form of the same change named}, who stays while they may). `before` is the draft's content. Returns {person id: role} of
+    whoever changes sessions with a role chosen against their rank."""
+    from packages.domain.validation import carried_role, joined_participants
     from .supervisor_options import name_supervisors
     touched = {row['id']: row for row in before['shifts'] if any(p['id'] in replacements for p in row['participants'])}
     data = domain_snapshot(db, workspace, own_shifts=before['shifts'], include_fairness=False, include_objectives=False)
-    after = {ident: {**row, 'participants': [dict(p) for p in joined_participants(data, row, replacements)]}
+    coming = set(replacements.values())
+    roles = {p['person_id']: role for row in touched.values() for p in row['participants']
+             if p['id'] in replacements and p['person_id'] in coming and (role := carried_role(data, row, p))}
+    after = {ident: {**row, 'participants': [dict(p) for p in joined_participants(data, row, replacements, roles)]}
              for ident, row in touched.items()}
     was = {p['id']: p for row in touched.values() for p in row['participants']}
     for p in (p for row in after.values() for p in row['participants'] if named and p['person_id'] != was[p['id']]['person_id']):
@@ -3656,6 +3737,7 @@ def replace_participants(db, actor, workspace, before, replacements, supervisors
                 for key, field in changes.items():
                     setattr(seat, key, field)
                 seat.revision += 1
+    return roles
 
 
 def refusal_details(findings):
@@ -3686,9 +3768,10 @@ def swap(db, actor, command, *, pick=False, named=None):
     require_change_authority(db, actor, workspace, before, after={**before, 'shifts': [
         {**row, 'participants': [{**p, 'person_id': exchanged.get(p['id'], p['person_id'])} for p in row['participants']]}
         for row in before['shifts']]})
-    replace_participants(db, actor, workspace, before, exchanged, value.supervisors, pick=pick, named=named)
+    chosen = replace_participants(db, actor, workspace, before, exchanged, value.supervisors, pick=pick, named=named)
     for participant in (one, two):
-        for key, field in assignment_source(actor, 'swap').items():
+        # A role that went along was chosen by hand, and stays so.
+        for key, field in assignment_source(actor, 'manual' if participant.person_id in chosen else 'swap').items():
             setattr(participant, key, field)
     for row in (a, b):
         if row.series_id:
@@ -3720,8 +3803,8 @@ def propose_move(db, actor, workspace, *, assignment_id, target_shift_id, superv
     Move and the supervisor options share it. The caller has checked the draft and its expected revision. This
     checks the placement, both sessions and their locks, the named supervisor's access at the proposed target,
     change authority over the after-state and access to the moved person, all before it looks at who is on the
-    target. The moved seat keeps its id and takes the target's interval, no segments, the person's own role and
-    overtime there (`joining_fields`), no team lead and exactly `supervisor_person_id` (None clears its link).
+    target. The moved seat keeps its id and takes the target's interval, no segments, the person's own overtime there
+    (`joining_fields`), a role only if one was chosen against their rank (`carried_role`), no team lead and exactly `supervisor_person_id` (None clears its link).
     Nothing is named automatically."""
     assignment = db.get(m.Assignment, assignment_id)
     require(assignment is not None, 'NOT_FOUND', 'Assignment not found', 404)
@@ -3740,9 +3823,16 @@ def propose_move(db, actor, workspace, *, assignment_id, target_shift_id, superv
     proposed = {**before, 'shifts': proposed_shifts}
     shifts = {row['id']: row for row in proposed_shifts if row['id'] in touched_ids}
     participant = next(p for p in shifts[source.id]['participants'] if p['id'] == assignment.id)
+    placed = dict(participant)
     shifts[source.id]['participants'].remove(participant)
     participant.update(start=shifts[target.id]['start'], end=shifts[target.id]['end'], segments=[], team_lead=False,
                        supervisor_person_id=supervisor_person_id)
+    from packages.domain.validation import carried_role, joining_fields
+    there = {**shifts[target.id], 'participants': list(shifts[target.id]['participants'])}
+    data = domain_snapshot(
+        db, workspace, own_shifts=before['shifts'], include_fairness=False, include_objectives=False, include_manifest=False)
+    participant.update(joining_fields(data, there, assignment.person_id),
+                       participation=carried_role(data, shifts[source.id], placed) or 'staff')
     shifts[target.id]['participants'].append(participant)
     if supervisor_person_id is not None:
         # Access at the proposed target, checked afresh even for the seat's former supervisor: an id the actor may
@@ -3755,11 +3845,6 @@ def propose_move(db, actor, workspace, *, assignment_id, target_shift_id, superv
         require(supervisor_person_id != assignment.person_id and any(
             p['person_id'] == supervisor_person_id for p in shifts[target.id]['participants']),
             'MOVE_INVALID', 'Name a supervisor who is on the target session; no assignment was moved')
-    from packages.domain.validation import joining_fields
-    there = {**shifts[target.id], 'participants': [p for p in shifts[target.id]['participants'] if p is not participant]}
-    participant.update(joining_fields(domain_snapshot(
-        db, workspace, own_shifts=before['shifts'], include_fairness=False, include_objectives=False, include_manifest=False),
-        there, assignment.person_id))
     return before, proposed
 
 

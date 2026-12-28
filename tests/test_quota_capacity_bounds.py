@@ -245,13 +245,13 @@ def test_capacity_indexes_only_relevant_bookings_and_excluded_candidates(working
     capacity = DutyCapacity(data, candidates=[
         {'person_id': pid, 'shift_id': s['id'], 'exclusions': [{'code': 'UNAVAILABLE'}]} for s in (early, late)])
     seen = []
-    contribution = quotas.quota_contribution
+    counted_window = quotas._counted_window
 
-    def record(data, policy, person, shift, *args):
+    def record(data, policy, shift, *args):
         seen.append(shift['id'])
-        return contribution(data, policy, person, shift, *args)
+        return counted_window(data, policy, shift, *args)
 
-    monkeypatch.setattr(quotas, 'quota_contribution', record)
+    monkeypatch.setattr(quotas, '_counted_window', record)
     assert list(capacity.recorded(rule, pid, a, b)) == [booked['id']]
     assert capacity.evidence(rule, pid, a, b, {}, set()) == [{'date': DAY, 'code': 'UNAVAILABLE'}]
     assert seen == [booked['id'], early['id']]

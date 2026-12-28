@@ -1,6 +1,7 @@
 """A limit with weekdays or hours of its own, replaced for a clinic, and a duty over the edge of them in which something about the
 person changes at midnight (#4930). What no rule asks changes nothing, and nobody's answer is another's."""
 import copy
+import itertools
 import random
 from datetime import datetime, timedelta, timezone
 
@@ -190,3 +191,27 @@ def test_drawn_changes_inside_duties(part):
     found = {seed: faults(seed) for seed in range(part * 40, part * 40 + 40)}
     assert not {seed: wrong for seed, (wrong, _) in found.items() if wrong}
     assert sum(three for _, three in found.values()) >= 15
+
+
+@pytest.mark.parametrize('order', ['the first number first', 'the second number first'])
+@pytest.mark.parametrize('first,second', [(1, 9), (9, 1), (3, 3)])
+@pytest.mark.parametrize('kind', ['hours a week', 'duties a week'])
+def test_a_night_over_the_edge_of_a_week_in_which_a_programme_begins(kind, first, second, order):
+    """The second number has no hours of its own in the first week, though the night is its work too: the scheduler reads that week
+    first, or after another number, and places as many duties as any choice that the check allows."""
+    from packages.domain.cp_sat import generate
+    from tests.test_lines_inside_a_week import catalogue, numbers
+    rule, field, *_ = LIMITS[kind]
+    one = 4 if field == 'hours' else 1
+    lines = [('first', first * one, all_of({**ASKED['programme'], 'op': 'none'}), {}), ('second', second * one, all_of(ASKED['programme']), {})]
+
+    def planned(work, placed=True):
+        data = world([(day, time, 'elsewhere', ('p0',)) for day, time in work], catalogue(rule, field, *(lines if order.startswith('the first') else lines[::-1])),
+                     [('p0', 'programme', 7)], first=('p0',))
+        for shift in data['shifts'] if not placed else ():
+            shift['participants'] = []
+        return data
+    for work in ([(6, 'night')], [(6, 'night'), (7, 'evening')], [(1, 'day'), (6, 'night'), (7, 'night')]):
+        most = max(n for n in range(len(work) + 1) if any(not numbers(planned(chosen)) for chosen in itertools.combinations(work, n)) or not n)
+        result = generate(planned(work, placed=False), 5, deterministic=True)
+        assert result['status'] == 'candidate_feasible' and len(result['additions']) == most, work

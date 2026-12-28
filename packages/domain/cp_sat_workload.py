@@ -455,7 +455,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                 nearby = [row for row in selected[bisect_left(starts, a - longest):bisect_left(starts, b)] if a < row[3]]
                 own = None if decide is None else deciding_in(rule, decide, a, b)
                 decided = holding = None if own is None else [row[4] for row in own]
-                last = []
+                last, ends = [], [[], []]
                 if own == [] and '_beside' in policy and (through := deciding_in(rule, decide.through, a, b)):
                     nearby, holding = its_work(decide, nearby, (), ()), [row[4] for row in through]
                 elif own and decide.others is not None:  # a number has the whole period only where the last work there is its own

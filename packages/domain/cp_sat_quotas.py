@@ -132,7 +132,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             answers = {'row': row}
         context_terms = []
         weekends, kept_weekends = defaultdict(list), []
-        context_hours = []
+        context_hours, kept_terms = [], []  # `kept_terms`: of all work that stays, also in a session the run may fill
         # A restricted repair or round comparison cannot establish capacity for the full run.
         check_shortfall = (structural_shortfalls is not None and data.get('_minimum_repair_people') is None
                            and '_round_breaches' not in data and row['comparison'] == 'minimum'
@@ -217,6 +217,8 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                 weight = Fraction(presence, 3_600_000_000) * Fraction(str(definition[metric + '_per_hour']))
             if weight:
                 terms.append((weight, x))
+                if kept([x]):
+                    kept_terms.append(weight)
                 if check_shortfall and (x > 0 if isinstance(x, int) else x.domain.max() > 0):
                     potential_by_session[shift['id']] = max(potential_by_session.get(shift['id'], 0), weight)
                 if can_add_credit:
@@ -238,6 +240,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                 context_terms.append(Fraction(1))
             if any(x.domain.min() == 1 for _, x in covered if hasattr(x, 'domain')):
                 kept_weekends.append(covered)
+                kept_terms.append(Fraction(1))
             if target_group:
                 priority_terms.append((Fraction(1), worked, covered))
         # Hours are a union, including overlapping protected historical duties.
@@ -249,6 +252,8 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                 model.add_max_equality(present, [x for x, _ in covering])
                 weight = Fraction((hi - lo) // timedelta(microseconds=1), 3_600_000_000)
                 terms.append((weight, present))
+                if kept([x for x, _ in covering]):
+                    kept_terms.append(weight)
                 if check_shortfall and any(x > 0 if isinstance(x, int) else x.domain.max() > 0 for x, _ in covering):
                     potential_hours += weight
                 if any(key[0] not in editable and hasattr(x, 'domain') and x.domain.min() == x.domain.max() == 1
@@ -336,6 +341,8 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             # any new contribution from the editable sessions, also where only
             # a new duty makes this limit hold.
             bound = max(upper, context_actual) if row['comparison'] == 'maximum' and (own is None or stands) else upper
+            if stands:  # `keep_no_worse` cannot tell that this number holds as long as no later work is another's
+                bound = max(bound, sum(int(weight * scale) for weight in kept_terms))
             name = policy_name(policy, data=data, row=row, person_ids=[pid], session_ids=session_ids)
             constraint = model.add(actual >= lower if row['comparison'] == 'minimum' else actual <= bound).with_name(name)
             if holds is not None:

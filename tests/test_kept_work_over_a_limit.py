@@ -97,6 +97,46 @@ def test_a_limit_that_replaces_another_at_a_clinic_behaves_alike(cause_data):
     assert before and breaches(result['validation']) == before
 
 
+CHANGING = {name: limit for name, limit in LIMITS.items() if 'overtime' not in name}
+
+
+@pytest.mark.parametrize('keeps', ['locked', 'kept'])
+@pytest.mark.parametrize('by', ['a date', 'a rank'])
+@pytest.mark.parametrize('name', CHANGING)
+def test_a_breach_of_a_number_that_changes_stops_nobody_and_grows_nowhere(cause_data, name, by, keeps):
+    """The person has another number from a day on: during the kept work, on the day of the session that joins it, or later; as low as
+    everyone's, lower or higher. What is over stays as it is, and everybody else is planned."""
+    original, pid = cause_data
+    limit, kept, joining, apart = CHANGING[name]
+    settings = {key: value for key, value in limit.items() if key not in ('kind', 'comparison', 'amount', 'maximum', 'hours')}
+    number = next(limit[key] for key in ('amount', 'maximum', 'hours') if key in limit)
+    seen = 0
+    for day in (kept[-1], joining[0], joining[0] + 1):
+        for later in (number, 1 if 'row' in name else 0, 10 * number):
+            data = copy.deepcopy(original)
+            rota(data, pid, kept, joining, apart, locked=keeps == 'locked')
+            who, since = one('person_ids', pid), {'starts_on': f'2026-10-{day:02}'}
+            if by == 'a rank':
+                [mine] = [row for row in data['memberships'] if row['person_id'] == pid]
+                data['categories'][uid('next')] = {**data['categories'][mine['category_id']], 'id': uid('next'), 'name': 'Next synthetic rank'}
+                data['memberships'] += [{**mine, 'id': uid('promoted'), 'category_id': uid('next'), **since}]
+                mine['ends_on'], who, since = since['starts_on'], one('category_ids', uid('next')), {}
+            lines = [line('max', number, settings={limit['kind']: settings}), line('max', later, who=who, settings={limit['kind']: settings}, **since)]
+            data['policies'].append(rule('days_in_a_row' if 'days in a row' in name else 'workload_limit', lines, data['workspace']['department_id']))
+
+            def over(validation):
+                return {(f['start'], f['end'], f['detail'].get('amount', f['detail'].get('maximum'))): f['detail'].get('actual', f['detail'].get('days'))
+                        for f in finding_observations(validation) if f['severity'] == 'error' and f.get('person_id') == pid and f['rule_id'] == data['policies'][-1]['id']}
+            before = over(evaluate(data))
+            result, new, gone = planned(data)
+            case = day, later, before, result['status'], new
+            assert set(new) == {f'{joining[0]:02}', f'{apart[0]:02}'} and not gone, case
+            after = over(result['validation'])
+            assert all(before.get(period, 0) >= count for period, count in after.items()), (*case, after)
+            seen += bool(before)
+    assert seen >= 6
+
+
 @pytest.mark.parametrize('kept, weekends, person', [([9], 1, 'same'), ([9, 16], 2, 'same')])
 def test_at_the_limit_a_second_duty_on_a_worked_weekend_still_fits(cause_data, kept, weekends, person):
     data, pid = cause_data

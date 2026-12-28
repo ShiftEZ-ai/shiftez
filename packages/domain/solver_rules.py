@@ -228,8 +228,7 @@ def _fact_problem(fact):
 def compatibility_issues(data):
     from packages.contracts.schemas import has_quota_policy
     from .conditions import active_rules
-    from .rule_lines import (RuleBindingError, _facts_for_department, bound_policies, check_policy_envelope,
-                             scope_policies_for_department)
+    from .rule_lines import RuleBindingError, bound_policies, check_policy_envelope, without_other_department_unreadable
 
     dept = (data.get('workspace') or {}).get('department_id')
 
@@ -264,6 +263,7 @@ def compatibility_issues(data):
         return [{**issue, **identity(policy)}
                 for policy in policies
                 if policy['status'] == 'active' and policy.get('active', True)
+                and (dept is None or policy.get('department_id') in (None, dept))
                 for issue in issues(policy, defer_goals)]
 
     def identity(source):
@@ -275,7 +275,7 @@ def compatibility_issues(data):
         return {'field': field, 'code': 'INVALID_RULE_DEFINITION', 'message': message,
                 'source_kind': kind, **identity(source)}
 
-    policies = scope_policies_for_department(data['policies'], dept)
+    policies = without_other_department_unreadable(data['policies'], dept)
     try:
         for policy in policies:
             check_policy_envelope(policy)
@@ -284,11 +284,13 @@ def compatibility_issues(data):
     defer_goals = bool(data.get('source_bindings') and not data.get('_catalogue_v2_materialized'))
     found = check(policies, defer_goals=defer_goals)
     # Native and source-bound facts both inspect the line before a policy exists to validate.
-    for fact in _facts_for_department(data.get('scheduling_facts') or (), dept):
+    for fact in data.get('scheduling_facts') or ():
         data.get('_check_budget', lambda: None)()
         if not isinstance(fact, dict):
             return [source_issue({}, 'fact', 'The scheduling fact needs a record.')]
         if fact.get('status', 'active') != 'active' or not fact.get('on', True):
+            continue
+        if dept is not None and fact.get('department_id') not in (None, dept):
             continue
         if problem := _fact_problem(fact):
             found.append(source_issue(fact, *problem))
@@ -297,7 +299,7 @@ def compatibility_issues(data):
     # Proof inputs have raw destinations; API snapshots already contain these source partitions.
     original = {p['id']: p.get('definition') for p in policies if not (defer_goals and p.get('kind') == 'catalogue')}
     try:
-        bound = bound_policies(policies, data, for_solver=True, department_id=dept)
+        bound = bound_policies(policies, data, for_solver=True)
     except RuleBindingError as error:
         return [source_issue(error.source, error.field, str(error), error.kind)]
     return check(policy for policy in bound if policy['definition'] != original.get(policy['id']))

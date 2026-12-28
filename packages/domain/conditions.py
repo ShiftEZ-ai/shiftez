@@ -3046,14 +3046,13 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None, c
     the rule's id. Idempotent: the copies carry no lines or overrides of their own.
     `catalogue_ids`: leave out the copies of every other catalogue rule, for a reader that wants one kind of rule."""
     from packages.contracts.schemas import line_field, line_rule, safety_rule
-    from .rule_lines import (bound_policies, cross_department_policy, expand, named_refusal, read_quality_for,
-                             source_edits, without_unresolved_lines)
+    from .rule_lines import bound_policies, expand, named_refusal, read_quality_for, source_edits
     if isinstance(policies, dict):
         context, policies = policies, policies.get('policies') or []
     workspace_dept = (department_id if department_id is not None
                       else ((context.get('workspace') or {}).get('department_id') if isinstance(context, dict) else None))
     read_quality = read_quality if read_quality is not None else read_quality_for(context)
-    policies = bound_policies(policies, context, read_quality=read_quality, department_id=workspace_dept)
+    policies = bound_policies(policies, context, read_quality=read_quality)
     live = [p for p in policies if _active_policy(p)]
     replaced_by = {}
     if overrides:
@@ -3072,8 +3071,6 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None, c
         if context and (check := context.get('_check_budget')):
             check()
         other_dept = workspace_dept is not None and p.get('department_id') not in (None, workspace_dept)
-        if other_dept and not cross_department_policy(p):
-            continue
         # A catalogue rule's lines are its copies (packages/domain/rule_lines.py); nothing overrides it.
         if p['definition']['rule']['kind'] == 'catalogue':
             if catalogue_ids is not None and p['definition']['rule'].get('id') not in catalogue_ids:
@@ -3083,19 +3080,12 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None, c
                 out.extend(expand(source))
             except ValidationError as error:
                 if other_dept:
-                    try:
-                        kept, _ = without_unresolved_lines([source])
-                        for readable_copy in kept:
-                            if readable_copy['definition']['rule'].get('lines'):
-                                out.extend(expand(readable_copy))
-                    except (ValidationError, KeyError, TypeError, ValueError, AttributeError):
-                        pass
                     continue
                 raise named_refusal(p, error) from error
             continue
         try:
             copies = source_edits(_copies(p, replaced_by, line_field, line_rule))
-        except (ValidationError, KeyError, TypeError, ValueError):
+        except (ValidationError, ValueError):
             if other_dept:
                 continue
             raise

@@ -27,7 +27,7 @@ from packages.domain.conditions import SAFETY_SCOPE_DEFINITIONS, active_rules, r
 from packages.domain.generation_scope import selected_session_ids
 from packages.domain.input_manifest import (FIELDS as INPUT_FIELDS, bound_policy_ids, catalogue_overlay_input,
                                             draft_covered_slots, multiple_versions, policy_input)
-from packages.domain.rule_lines import fact_policy, scope_policies_for_department, seeded_policies, team_lead_line_keys
+from packages.domain.rule_lines import fact_policy, seeded_policies, without_other_department_unreadable, team_lead_line_keys
 from packages.domain.time import aware
 from packages.domain.validation import TYPE_LABEL_FIELDS, ancestor_ids
 
@@ -1438,7 +1438,7 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
             result.update({key: value for key in _ISSUED_QUALIFICATION_DEFINITIONS
                            if (value := current.get(key)) is not None})
         result["_live_safety_staleness"] = {
-            "policies": sorted_rows(scope_policies_for_department(
+            "policies": sorted_rows(without_other_department_unreadable(
                 checked_policy_shapes(current.get("policies", []), department_id=workspace.department_id),
                 workspace.department_id)),
             **{key: sorted_rows(current.get(key, []))
@@ -1460,7 +1460,7 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     result["rotation_types"] = {**types, **{
         ident: {**types.get(ident, live_types[ident]), "leave_policy": live_types[ident]["leave_policy"]}
         for ident in sorted(held & live_types.keys())}}
-    frozen_policies = scope_policies_for_department(
+    frozen_policies = without_other_department_unreadable(
         checked_policy_shapes(frozen.get("policies", []), department_id=workspace.department_id),
         workspace.department_id)
     if current_mandatory:
@@ -1476,10 +1476,10 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     current_policies = current.get("policies", [])
     if prospective_policies:
         current_policies = list(({row["id"]: row for row in current_policies} | prospective_policies).values())
-    current_policies = scope_policies_for_department(
+    current_policies = without_other_department_unreadable(
         checked_policy_shapes(current_policies, department_id=workspace.department_id),
         workspace.department_id)
-    live_rows = scope_policies_for_department(current["policies"], workspace.department_id)
+    live_rows = without_other_department_unreadable(current["policies"], workspace.department_id)
     check_conversion = policies_captured and not current_mandatory and not prospective_policies and not prospective_facts
     if check_conversion:
         conversion = _equivalent_conversion(db, workspace, organisation.input_revision, frozen, current)

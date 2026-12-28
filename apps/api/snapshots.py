@@ -2289,7 +2289,7 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
                                for pin in ((row.get('data') or {}).get('line', {}).get('source_bindings') or {}).values())
         if prospective_facts is None:
             result["scheduling_facts"] = _with_fact_overrides(result["scheduling_facts"], fact_overrides)
-    from packages.domain.rule_lines import bound_policies, scope_policies_for_department
+    from packages.domain.rule_lines import bound_policies, without_other_department_unreadable
     # This rota's adjustments over the department rules (switch off, or another number). An overridden rule's are
     # dropped, unless the override is the same version coming back (a restore): its saved adjustments apply again.
     adjustments = [r for r in (workspace.rule_adjustments or [])
@@ -2323,11 +2323,11 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
 
     def resolve(policies, quality, context=result):
         policies = checked_policy_shapes(policies, department_id=workspace.department_id)
-        policies = scope_policies_for_department(policies, workspace.department_id)
+        policies = without_other_department_unreadable(policies, workspace.department_id)
         policies, broken = readable(policies)
         policies = bound_policies(policies, context, read_quality=quality,
                                   match_goal_sources=mixed_draft or kept.get('captured', False),
-                                  strict_goal_ids=strict_goal_ids, department_id=workspace.department_id)
+                                  strict_goal_ids=strict_goal_ids)
         if adjustments:
             from .services.planning import adjusted_rules
             # A changed number cannot be placed in a rule whose lines are not all there.
@@ -2378,7 +2378,7 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
             live = with_tags({"policies": live, "tags": live_inputs.get("tags"), "_catalogue_v2_materialized": True})
             authority, offers = overtime_authority(live, live_inputs, workspace.department_id, adjustments)
         else:
-            scoped_originals = scope_policies_for_department(original_policies, workspace.department_id)
+            scoped_originals = without_other_department_unreadable(original_policies, workspace.department_id)
             authority, offers = overtime_authority(result, {**result, "policies": readable(scoped_originals)[0]},
                                                   workspace.department_id, adjustments)
         result["_overtime_authority"] = authority

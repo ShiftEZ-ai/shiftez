@@ -243,10 +243,10 @@ def draft_covered_slots(saved, live, *, bound):
 
 
 def live_safety_input(data, live, *, review=False):
-    from .rule_lines import scope_policies_for_department
+    from .rule_lines import without_other_department_unreadable
     dept = (data.get('workspace') or {}).get('department_id')
     # Keep governance even where a stricter captured rule masks a live change.
-    policies = sorted(scope_policies_for_department(live.get('policies') or (), dept),
+    policies = sorted(without_other_department_unreadable(live.get('policies') or (), dept),
                       key=lambda row: (row['id'], row.get('revision', 1)))
     bound = bound_policy_ids(data) | bound_policy_ids(live) | multiple_versions(policies)
     if review:

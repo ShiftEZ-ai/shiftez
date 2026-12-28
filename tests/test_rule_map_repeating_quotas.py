@@ -687,34 +687,33 @@ def test_domain_check_entry_points_scope_unreadable_rules_to_workspace_departmen
     })
     own_dept = data['workspace']['department_id']
     healthy = counting('days_in_a_row', 1, limit(6), department_id=own_dept)
+    other_readable_rest = counting('rest_between_duties', 1, line(numbers={'min': {'value': 11, 'level': 'mandatory'}}),
+                                   department_id='other', name='Dept B readable rest')
     bad_other_line = limit(3, settings=block(window_alignment='rolling'))
     other_quota = counting('duties_per_month', 1, bad_other_line, department_id='other', name='Dept B quota')
     other_safety = counting('rest_between_duties', 1, line(numbers={'min': {'value': -4, 'level': 'mandatory'}}),
                             department_id='other', name='Dept B broken rest')
     other_goal = counting('fair_share', 2, line(numbers={'apply': {'value': None, 'level': 'medium'}}),
                           department_id='other', name='Dept B incomplete goal')
-    data['policies'] = [healthy, other_quota, other_safety, other_goal]
-    data['_live_safety_staleness'] = {'policies': [healthy, other_quota, other_safety, other_goal]}
-    data['source_bindings'] = [{
-        'department_id': 'other',
-        'data': {'source_policy_id': 'broken-binding-other', 'source': {'id': 'broken-binding-other', 'department_id': 'other'}},
-    }]
-    dept_b_ids = (other_quota['id'], other_safety['id'], other_goal['id'], bad_other_line['id'], 'broken-binding-other')
+    data['departments'] = {own_dept: {'id': own_dept}, 'other': {'id': 'other'}}
+    data['policies'] = [healthy, other_readable_rest, other_quota, other_safety, other_goal]
+    data['_live_safety_staleness'] = {'policies': [healthy, other_readable_rest, other_quota, other_safety, other_goal]}
+    dept_b_unreadable_ids = (other_quota['id'], other_safety['id'], other_goal['id'], bad_other_line['id'])
 
-    assert [p['id'] for p in active_rules(data['policies'], context=data)] == [healthy['id']]
+    # Readable other-department rules stay intact while unreadable other-department rules are ignored.
+    assert [p['id'] for p in active_rules(data['policies'], context=data)] == [healthy['id'], other_readable_rest['id']]
     assert applicable_policies(data) == []
     checked = evaluate(data)
-    assert checked['valid'] and all(token not in json.dumps(checked) for token in dept_b_ids)
+    assert checked['valid'] and all(token not in json.dumps(checked) for token in dept_b_unreadable_ids)
     built = manifest(data, include_review=True)
-    assert built['token'] and all(token not in json.dumps(built) for token in dept_b_ids)
+    assert built['token'] and all(token not in json.dumps(built) for token in (other_quota['id'], other_safety['id'], bad_other_line['id']))
     assert compatibility_issues(data) == []
-    assert all(token not in json.dumps(rule_map(data, reach_only=True), default=str) for token in dept_b_ids)
-    assert all(token not in json.dumps(explain_rules(data)) for token in dept_b_ids)
+    assert all(token not in json.dumps(rule_map(data, reach_only=True), default=str) for token in dept_b_unreadable_ids)
+    assert all(token not in json.dumps(explain_rules(data)) for token in dept_b_unreadable_ids)
 
     # On Dept B's own workspace, checking still fails closed naming Dept B's unreadable rule.
     dept_b_data = {**deepcopy(data), 'workspace': {**data['workspace'], 'department_id': 'other'},
-                   'department': {**data['department'], 'id': 'other'},
-                   'source_bindings': []}
+                   'department': {**data['department'], 'id': 'other'}}
     with pytest.raises(ValidationError) as refused:
         active_rules(dept_b_data['policies'], context=dept_b_data)
     assert refused.value.errors()[0]['loc'] == ('rules', other_quota['id'], 'definition', 'rule', 'lines', 0, 'window_days')

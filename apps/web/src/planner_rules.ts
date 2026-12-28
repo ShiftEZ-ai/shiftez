@@ -88,15 +88,15 @@ onPlannerReadOrderChange(rota=>{
 });
 /** True when the read has to wait; `run` then follows, and judges by itself whether it is still wanted. The Rules panel
  *  that somebody opened never waits. */
-function rulesWait(rota:string,run:()=>void){
-  if(plannerRulesAllowed(rota)||pinned?.workspace===rota&&(pinned.target.kind==='rota'||pinned.tab==='rules'))return false;
+function rulesWait(rota:string,run:()=>void,explicit=false){
+  if(explicit||plannerRulesAllowed(rota)||pinned?.workspace===rota&&(pinned.target.kind==='rota'||pinned.tab==='rules'))return false;
   const runs=deferredRules.get(rota);if(runs)runs.push(run);else deferredRules.set(rota,[run]);
   return true;
 }
-function loadSentences(onLoad?:()=>void){
+function loadSentences(onLoad?:()=>void,explicit=false){
   if(!dataNow)return;const data=dataNow,rota=data.workspace.id,k=keyOf(data);
   // A redraw asked for by an earlier page is dropped, as mountRules does with onSentences.
-  if(saidKey!==k&&rulesWait(rota,()=>{if(dataNow?.workspace.id===rota)loadSentences(dataNow===data?onLoad:undefined);}))return;
+  if(saidKey!==k&&rulesWait(rota,()=>{if(dataNow?.workspace.id===rota)loadSentences(dataNow===data?onLoad:undefined,explicit);},explicit))return;
   if(saidKey===k){if(onLoad&&said===null)onSentences=onLoad;return;}
   saidKey=k;said=null;conflicts=[];overlaps=new Map();onSentences=onLoad||null;
   rotaSentences(dataNow.workspace.id,k).then(reply=>{if(saidKey!==k)return;said=new Map((reply.rules??[]).map(r=>[r.rule_id,r]));
@@ -1250,13 +1250,14 @@ export function mountRules(ctx:Context,data:WorkspaceData,bodyWrap:HTMLElement,m
     // Keep listening for movement within the same cell as well as a new hover or keyboard focus.
     if(e instanceof PointerEvent&&e.pointerType==='mouse'&&restingHover(e)){at.addEventListener('pointermove',need);return;}
     at.removeEventListener('pointerover',need);at.removeEventListener('pointermove',need);at.removeEventListener('focusin',need);
-    void load();
+    loadSentences(undefined,true);
+    void load(true);
   };
   if(pendingPanel?.rota===data.workspace.id){const p=pendingPanel;pendingPanel=null;openRotaRules('rules',p.rule);}
   if(lock||pending||pinned||ready())void load();
   else{mainCol.addEventListener('pointerover',need);mainCol.addEventListener('focusin',need);}
-  function load():Promise<void>{
-    if(rulesWait(data.workspace.id,()=>{if(dataNow===data)void load();else adopt();}))return Promise.resolve();
+  function load(explicit=false):Promise<void>{
+    if(rulesWait(data.workspace.id,()=>{if(dataNow===data)void load();else adopt();},explicit))return Promise.resolve();
     return readRuleMap(data).then(outcome=>{if(dataNow!==data)return;
     if(outcome.status==='unavailable'){
       if(pending&&!pinned){pin({kind:'rota',label:'Rules in this rota'},'rules',pending);}

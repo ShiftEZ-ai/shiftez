@@ -109,7 +109,7 @@ const pendingSearch=new WeakMap<ViewStore<any>,string>();
 export function viewTools(store:ViewStore<any>,host:ToolsHost):HTMLElement{
   const bar=el('div',{class:'wb-tools',role:'group','aria-label':'View'}),save=el('div',{class:'wb-save'});
   const input=panelSearch(host.search.label,host.search.placeholder||'Search');input.maxLength=120;input.dataset.focusKey='wb:search';
-  let wait=0;const send=()=>{clearTimeout(wait);wait=0;const value=pendingSearch.get(store)??input.value.trim();pendingSearch.delete(store);if(value!==store.view.search)store.change((v:any)=>{v.search=value;});};
+  let wait=0;const send=()=>{clearTimeout(wait);wait=0;const value=pendingSearch.get(store);if(value===undefined)return;if(value===store.view.search||store.change((v:any)=>{v.search=value;}))pendingSearch.delete(store);};
   input.addEventListener('input',()=>{pendingSearch.set(store,input.value.trim());clearTimeout(wait);wait=window.setTimeout(send,250);});input.addEventListener('keydown',e=>{if(e.key==='Enter')send();});input.addEventListener('blur',()=>{if(wait)send();});
   const options=host.search.options?searchOptionControls({...host.search.options,value:()=>store.view.searchOptions||undefined,set:next=>void store.change((v:any)=>{v.searchOptions=next||null;})},input,send,'wb-search-options'):null;
   const box=el('div',{class:'wb-search'},...(options?.nodes||[wbIcon('search')]),input);
@@ -128,7 +128,7 @@ export function viewTools(store:ViewStore<any>,host:ToolsHost):HTMLElement{
     save.replaceChildren(...(store.dirty?[...(m.gone?[]:[wbIconButton('Undo changes to this view','rotate-ccw',()=>store.discard())]),
       m.canEdit&&!m.changed&&!m.locked?wbButton(m.scope==='department'&&!m.builtin&&!m.gone?'Save for everyone':'Save',null,()=>store.save(),{kind:'primary'}):wbButton('Save as new',null,()=>saveAs(store),{kind:'primary'})]:[]));
     if(at&&!save.contains(document.activeElement))returnFocus(openerOf(save.querySelector('button')||main.b));};
-  const off=store.on(sync),offPanel=onSettings(store,sync);untilLeft(bar,()=>{off();offPanel();});
+  const off=store.on(sync),offLeaving=store.leaving(send),offPanel=onSettings(store,sync);untilLeft(bar,()=>{off();offLeaving();offPanel();});
   sync();return bar;
 }
 /** What is hidden, in words, and the way to show it: never a list that only looks short. */

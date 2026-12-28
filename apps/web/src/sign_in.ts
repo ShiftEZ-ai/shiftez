@@ -14,6 +14,7 @@ export interface SignInHost{
   bootFailure:(error:unknown,retry:()=>void)=>void;
   /** Everything the page holds for the account that was signed in. */forgetSession:()=>void;
   /** The account whose page waits under the sign-in signed in again. */resumeAs:(who:string,passive?:boolean)=>Promise<void>;stopResuming:()=>void;
+  /** Ends the session this browser still holds. */signOut:()=>void;
   /** Whose department the page shows, for the environment on the card. */deployment:()=>string|null}
 let host:SignInHost;
 export const signInFor=(h:SignInHost)=>{host=h;};
@@ -27,6 +28,7 @@ export const SIGNED_OUT:Record<string,string>={
   ACCESS_REVOKED:'Your access was revoked. Contact a department admin if this is unexpected.',
   FORBIDDEN:'Your access was revoked. Contact a department admin if this is unexpected.',  // no role is left (/api/me, /api/pulse)
   ORGANISATION_PAUSED:'Access for your organisation is paused. Its data is kept. Contact your organisation’s administrator.',
+  SUPPORT_ENDED:'Support access to that organisation has ended. Sign in to go on in your own.',
   CSRF_FAILED:'Your sign-in needs renewing. Sign in again to save; what you entered stays on the page.',
   [SIGN_IN_UNCHECKED]:'Your sign-in could not be checked. If it still holds, the page comes back by itself.',
 };
@@ -320,6 +322,8 @@ export async function showLogin(reason='',resume='',again=false,typed=''){
   if(institutional)formWrap.append(...(passwords?[institutional]:[remember.wrap,institutional]));
   if(institutional&&resume)formWrap.append(providerStatus);
   if(another)formWrap.append(another);
+  // The session waits for the organisation to be active again; on a shared computer its holder can end it now.
+  if(reason===SIGNED_OUT.ORGANISATION_PAUSED)formWrap.append(button('Sign out',()=>host.signOut(),'secondary'));
   if(!config.institutional_login&&!passwords)formWrap.append(note('Identity integration is not configured. Contact the institutional operator.','error'));
 
   if(resume)showResumeDialog(formWrap,resume);

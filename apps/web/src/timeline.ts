@@ -32,6 +32,8 @@ export type Bar={id:string;start:string;/** The day after the last. */end:string
   open?:()=>void;card?:()=>Node[];marks?:IconName[];
   /** Not published yet (a draft or the usual plan): the same mark, hatched (hatching means only this). */draft?:boolean;
   /** Its whole name where the bar shows a shorter one (the phone's list of a person's stretches). */full?:string;
+  /** Many-line rows: what the bar says where its whole label does not fit (a rotation's short code; '' for none), so a
+   *  name is never cut. The key gives its full name (a `keys` entry with this `code`). */brief?:string;
   /** One-line rows: a leave type's short code, kept when the label does not fit (AL, Sick, Conf). */code?:string;
   /** What this bar puts in the view's key (`TimelineSpec.legend`): its mark's swatch classes and word; `code` makes the
    *  swatch that code (in `mark`'s classes when given, else a code chip), a short label whose full name the key gives (entered only while the bar shows words).
@@ -80,8 +82,8 @@ const swatchOf=(k:Key)=>k.code?el('span',{class:k.mark||'code-chip','aria-hidden
 /** A conflict zone (and a duty conflict on the density strip) or a waiting approval: its key entry. */
 const ZONE_KEYS:Record<Zone['tone'],Key>={error:{key:'zone:error',mark:'tl-zone-key',words:'Conflict',order:1.8},approval:{key:'zone:approval',mark:'tl-zone-key approval',words:'Needs approval',order:1.81}};
 /** Every key entry a row draws: its own (heat), its zones', and its bars' (a code only where its words are drawn). */
-const rowKeys=(r:TimelineRow,lay:Layout):Key[]=>[...(r.keys||[]),...(r.tags||[]).flatMap(t=>t.key?[t.key]:[]),...(r.zones||[]).map(z=>ZONE_KEYS[z.tone]),...(r.heat?.errors?.length?[ZONE_KEYS.error]:[]),
-  ...lay.placed.flatMap(p=>(p.bar.keys||[]).filter(k=>!k.code||p.mode!=='thin'&&p.mode!=='quiet'))];
+const rowKeys=(r:TimelineRow,lay:Layout,briefKeys:(p:Placed)=>Key[]):Key[]=>[...(r.keys||[]),...(r.tags||[]).flatMap(t=>t.key?[t.key]:[]),...(r.zones||[]).map(z=>ZONE_KEYS[z.tone]),...(r.heat?.errors?.length?[ZONE_KEYS.error]:[]),
+  ...lay.placed.flatMap(p=>p.bar.brief!==undefined?briefKeys(p):(p.bar.keys||[]).filter(k=>!k.code||p.mode!=='thin'&&p.mode!=='quiet'))];
 /** The smallest pointer target (WCAG 2.2 SC 2.5.8 Target Size (Minimum)), in CSS px; app.css `button.tl-bar` matches. */
 const TARGET=24;
 /** `quiet`: a joined bar whose words are its run's; `joined`: it continues the bar before it (only `draft` differs). */
@@ -159,13 +161,15 @@ export function timelineView(spec:TimelineSpec):HTMLElement{
 
   // ---- Header: two scale rows and Today ----
   // A narrow period (a quarter at a long zoom) ends its label in "…", the whole label as its tooltip.
-  const cell=(a:string,b:string,text:string,now:boolean)=>place(el('span',{class:'tl-cell'+(now?' now':''),title:text},el('span',{class:'truncate'},text)),a,b);
+  const cell=(a:string,b:string,text:string,now:boolean,shown=text)=>place(el('span',{class:'tl-cell'+(now?' now':''),title:text},el('span',{class:'truncate'},shown)),a,b);
   // One line at 9 or 12 months: months only (approved v2), no quarter row.
   const months=spec.oneLine&&!weekly;
   const top=months?[]:weekly?units(spec.start,spec.end,'month').map(([a,b])=>cell(a,b,fmt(a,{month:'short',year:'numeric'}),false))
-    :units(spec.start,spec.end,'quarter').map(([a,b])=>cell(a,b,`Q${Math.floor((Number(a.slice(5,7))-1)/3)+1} ${a.slice(0,4)}`,false));
+    :units(spec.start,spec.end,'quarter').map(([a,b])=>cell(a,b,// A quarter the period only just reaches has room for its name, not its year (its tip has both).
+      `Q${Math.floor((Number(a.slice(5,7))-1)/3)+1} ${a.slice(0,4)}`,false,dayNumber(b)-dayNumber(a)<45?`Q${Math.floor((Number(a.slice(5,7))-1)/3)+1}`:undefined));
   const sub=weekly?units(spec.start,spec.end,'week').map(([a,b])=>cell(a,b,shortDay(a),today>=a&&today<b))
-    :units(spec.start,spec.end,'month').map(([a,b])=>cell(a,b,fmt(a,{month:'short'})+(a.slice(5,7)==='01'||a===spec.start?' '+a.slice(0,4):''),today.slice(0,7)===a.slice(0,7)));
+    :units(spec.start,spec.end,'month').map(([a,b])=>cell(a,b,// The quarters above say the year; with months alone, the first one and each January do.
+      fmt(a,{month:'short'})+(months&&(a.slice(5,7)==='01'||a===spec.start)?' '+a.slice(0,4):''),today.slice(0,7)===a.slice(0,7)));
   const inView=today>=spec.start&&today<spec.end;
   const head=el('div',{class:'tl-head'},el('div',{class:'tl-corner'},spec.corner),
     el('div',{class:'tl-scale'+(months?' months':''),'aria-hidden':'true'},months?null:el('div',{class:'tl-r1'},...top),el('div',{class:'tl-r2'},...sub),
@@ -192,6 +196,21 @@ export function timelineView(spec:TimelineSpec):HTMLElement{
    *  arrow keys move along and across rows (lineKeys). */
   // A drawn mark is stamped as its key entries (dom.ts legend `mark`): every mark has one.
   const stamp=(n:Element,keys:readonly Key[]|undefined,words=true)=>{if(spec.legend)for(const k of keys||[])if(!k.code||words)spec.legend.mark(n,k.key,swatchOf(k),k.words,k.order);};
+  // ---- A bar with a `brief` (a rotation): its whole words where they fit, else its code, else its colour alone ----
+  let ruler:CanvasRenderingContext2D|null=null;const lengths=new Map<string,number>();
+  /** The px `text` takes in a bar, in the bar's own font. */
+  const wordsPx=(text:string)=>{let n=lengths.get(text);if(n===undefined)lengths.set(text,n=ruler?Math.ceil(ruler.measureText(text).width)+1:text.length*7);return n;};
+  const readFont=()=>{const bar=el('span',{class:'tl-bar'});body.append(bar);const f=getComputedStyle(bar);
+    ruler??=document.createElement('canvas').getContext?.('2d')??null;if(ruler)ruler.font=`${f.fontStyle} ${f.fontWeight} ${f.fontSize} ${f.fontFamily}`;bar.remove();lengths.clear();};
+  // The px beside the words, as app.css `.tl-brief` draws them: the bar's own gap to the next and its padding; an icon.
+  const BRIEF={whole:{pad:10,icon:18},code:{pad:10,icon:14}};
+  const iconsOf=(b:Bar)=>(b.external||ICONS[b.style]?1:0)+(b.marks||[]).length;
+  const briefWords=(p:Placed):{text:string;code:boolean;meta:boolean}=>{const b=p.bar,dates=spec.barLabel==='dates'&&b.style!=='plan';
+    const room=(k:'whole'|'code')=>p.px-BRIEF[k].pad-iconsOf(b)*BRIEF[k].icon,whole=dates?spanWords(b.start,b.end):b.label,code=dates?shortDay(b.start):b.brief||'';
+    if(wordsPx(whole)<=room('whole'))return {text:whole,code:false,meta:!!b.meta&&(!spec.barLabel||spec.barLabel==='name_length')&&wordsPx(whole)+wordsPx(b.meta)+12<=room('whole')};
+    return code&&wordsPx(code)<=room('code')?{text:code,code:!dates,meta:false}:{text:'',code:false,meta:false};};
+  /** Its key: the code in its colour with the full name while the code is drawn, else the colour. */
+  const briefKeys=(p:Placed)=>{const {code}=briefWords(p);return (p.bar.keys||[]).filter(k=>code?k.code||k.words!==p.bar.label:!k.code);};
   const lineBar=(p:Placed,first:boolean)=>{const b=p.bar;
     // No dot or icon on the line: the words and the mark's form say what it is (View settings › Show is the key).
     const words=p.mode==='thin'||p.mode==='quiet'?null:p.mode==='in'?b.label:b.code||b.short||b.label;
@@ -217,15 +236,16 @@ export function timelineView(spec:TimelineSpec):HTMLElement{
     const lane=el('div',{class:'tl-lane','data-main':String(lay.main)});
     if(spec.oneLine){lay.placed.forEach((p,i)=>lane.append(lineBar(p,i===0)));return el('div',{class:'tl-row','data-row':r.id},who,lane);}
     for(const p of lay.placed){const b=p.bar,away=AWAY.includes(b.style),tiny=p.px<34||p.mode==='side'&&away;
-      const mark=b.external?icon('external'):ICONS[b.style]?icon(ICONS[b.style]!):b.style==='block'||b.style==='outline'?el('span',{class:'tl-dot'}):null;
+      const mark=b.external?icon('external'):ICONS[b.style]?icon(ICONS[b.style]!):null;  // the bar is its colour already: a dot of the same would only cut its name
       // Initials only for rotation-like blocks ("UC"); other words keep their start and end in an ellipsis.
       const dates=spec.barLabel==='dates'&&b.style!=='plan',meta=(!spec.barLabel||spec.barLabel==='name_length')&&b.meta;
       const text=dates?(p.mode==='short'?shortDay(b.start):spanWords(b.start,b.end)):p.mode==='short'&&(b.short||b.style==='block'||b.style==='outline')?b.short||shortName(b.label):b.label;
-      const lbl=!(away&&p.mode==='side')&&(p.px>=18||b.style==='milestone')?text:'',more=meta&&p.px>=110?String(meta):'';
+      const brief=b.brief===undefined?null:briefWords(p);
+      const lbl=brief?brief.text:!(away&&p.mode==='side')&&(p.px>=18||b.style==='milestone')?text:'',more=brief?brief.meta?String(b.meta):'':meta&&p.px>=110?String(meta):'';
       const aria=b.aria.includes([lbl,more].filter(Boolean).join(' '))?b.aria:shownName([lbl,more],b.aria);
-      const n=el(b.open?'button':'span',{class:`tl-bar tl-${b.style}${b.hue?' duty-'+b.hue:''}${b.external?' ext':''}${tiny?' tiny':''}`,'data-bar':b.id,
+      const n=el(b.open?'button':'span',{class:`tl-bar tl-${b.style}${b.hue?' duty-'+b.hue:''}${b.external?' ext':''}${brief?' tl-brief'+(lbl===b.label?'':' tl-code'):tiny?' tiny':''}`,'data-bar':b.id,
         ...(b.open?{type:'button','aria-label':aria}:{role:'img','aria-label':aria})},
-        p.px>=(away?0:34)?mark:null,lbl?el('span',{class:'tl-lbl'},lbl):null,
+        p.px>=(brief?TARGET:away?0:34)?mark:null,lbl?el('span',{class:'tl-lbl'},lbl):null,
         more?' ':null,more?el('span',{class:'tl-meta'},more):null,...(b.marks||[]).map(icon));
       place(n,Math.max(dayNumber(b.start),span[0]),Math.min(dayNumber(b.end),span[1]));n.style.setProperty('--t',String(p.lane));
       if(spec.drag?.movable(b.id,r.id)){n.dataset.start=b.start;n.dataset.end=b.end;n.classList.add('movable');
@@ -233,7 +253,7 @@ export function timelineView(spec:TimelineSpec):HTMLElement{
       if(b.open)n.addEventListener('click',b.open);
       if(b.open&&b.style==='plan')opensForm(n);
       if(b.card&&canHover())hoverCard(n,b.card);
-      stamp(n,b.keys);lane.append(n);
+      stamp(n,brief?briefKeys(p):b.keys);lane.append(n);
       if(p.mode==='side'&&away){const o=el('span',{class:'tl-side','aria-hidden':'true'},`${b.label} · ${lengthWords(b.start,b.end)}`);
         o.style.setProperty('--l',pct(b.start).toFixed(3));o.style.setProperty('--px',String(Math.max(p.px,b.open?TARGET:14)+5));o.style.setProperty('--t',String(p.lane));lane.append(o);}
     }
@@ -251,6 +271,11 @@ export function timelineView(spec:TimelineSpec):HTMLElement{
     return el('div',{class:'tl-row','data-row':r.id},who,lane);
   };
   const build=()=>{
+    // A year stays in view: its months may shrink to what the longest code needs in the shortest month, then it scrolls.
+    const briefs=weekly||spec.oneLine?[]:spec.groups.flatMap(g=>collapsed.has(g.key)?[]:g.rows.flatMap(r=>r.bars.flatMap(b=>b.brief?[b.brief]:[])));
+    if(!spec.oneLine)readFont();root.classList.toggle('tl-briefs',!!briefs.length);
+    if(briefs.length){root.style.setProperty('--tl-months',String(units(spec.start,spec.end,'month').length));
+      root.style.setProperty('--tl-month',Math.max(40,Math.ceil((Math.max(...new Set(briefs.map(wordsPx)))+BRIEF.code.pad)*31/28))+'px');}
     width=Math.max(120,body.offsetWidth-(parseFloat(getComputedStyle(root).getPropertyValue('--tl-name'))||240));
     const twoLine=phoneQuery.matches;
     entries=[];let y=0;spec.legend?.clear();
@@ -260,7 +285,7 @@ export function timelineView(spec:TimelineSpec):HTMLElement{
       if(collapsed.has(g.key))continue;
       for(const r of g.rows){const lay=layoutRow(r,span,width,compact,spec.oneLine,spec.fold,twoLine);add('r:'+g.key+':'+r.id,lay.height,()=>rowNode(r,lay));
         // The key lists the whole laid-out view (rows drawn as they scroll into view stamp the same entries).
-        if(spec.legend)for(const k of rowKeys(r,lay))spec.legend.laidOut(k.key,swatchOf(k),k.words,k.order);}
+        if(spec.legend)for(const k of rowKeys(r,lay,briefKeys))spec.legend.laidOut(k.key,swatchOf(k),k.words,k.order);}
     }
     body.style.setProperty('--tl-height',String(y));
     for(const n of shown.values())n.remove();shown.clear();

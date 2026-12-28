@@ -28568,6 +28568,24 @@
         "title": "Names",
         "type": "object"
       },
+      "codes": {
+        "additionalProperties": {
+          "patternProperties": {
+            "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "propertyNames": {
+          "enum": [
+            "rotation_types",
+            "services"
+          ]
+        },
+        "title": "Codes",
+        "type": "object"
+      },
       "choices": {
         "$ref": "#/$defs/RotationBoardChoices"
       },

@@ -11934,6 +11934,8 @@ class RotationBoard(Schema):
     start: date
     end: date
     names: dict[Literal["programmes", "cohorts", "rotation_types", "services"], dict[ID, str]]
+    # What a bar too narrow for its rotation's name says instead (whereabouts.short_code).
+    codes: dict[Literal["rotation_types", "services"], dict[ID, str]] = Field(default_factory=dict)
     choices: RotationBoardChoices
     people: list[dict[str, Any]]
     memberships: list[dict[str, Any]]

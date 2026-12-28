@@ -385,3 +385,38 @@ def test_programme_name_is_said_once_by_its_group(browser, live_server, all_role
         expect(board.locator(".tl-nm small", has_text="Fictional residency")).to_have_count(0)
     finally:
         context.close()
+
+
+CUT_NAMES = """b => [...b.querySelectorAll('.tl-bar .tl-lbl, .tl-head .truncate')]
+    .filter(n => n.getClientRects().length && n.scrollWidth > n.clientWidth).map(n => n.textContent)"""
+
+
+@pytest.mark.parametrize('width', [1440, 1280])
+def test_a_year_of_rotations_is_in_view_with_whole_names_or_codes_the_key_explains(browser, live_server, all_roles, width):
+    """A year shows all twelve months without scrolling. A bar says its rotation's whole name where that fits and else its
+    short code, in its colour, never a cut name; the key names the codes drawn and no others, a screen reader hears the
+    full name, and the today line runs behind the bars."""
+    h = all_roles
+    residency(h)
+    context, page = sign_in(browser, live_server, "programme_lead", viewport={"width": width, "height": 900})
+    try:
+        navigate(page, "programmes/board")
+        board = page.get_by_role("region", name="Rotation timeline")
+        key = page.get_by_role('list', name='Key', exact=True)
+        emergency = board.locator('.tl-bar.tl-block[aria-label^="Emergency, "]').first
+        for panel in (True, False):
+            if not panel:
+                page.get_by_role('button', name='Hide the rotations palette', exact=True).click()
+                expect(page.get_by_role('complementary', name='Rotations to place on the board')).to_have_count(0)
+            expect(emergency).to_have_text('Emer')
+            assert board.evaluate(CUT_NAMES) == []
+            # Only the palette on a narrower screen leaves too little for the codes: then the months scroll.
+            if width == 1440 or not panel:
+                assert board.evaluate('b => b.scrollWidth <= b.clientWidth'), 'the year is wider than its board'
+            drawn = set(board.locator('.tl-block.tl-code .tl-lbl').all_inner_texts())
+            explained = key.locator('.code-chip').all_inner_texts()
+            assert drawn == set(explained) and len(explained) == len(drawn), (drawn, explained)
+            expect(key.locator('li').filter(has_text='Emer').first).to_contain_text('Emergency')
+        assert board.evaluate("b => Number(getComputedStyle(b.querySelector('.tl-today')).zIndex) < Number(getComputedStyle(b.querySelector('.tl-bar')).zIndex)")
+    finally:
+        context.close()

@@ -6189,6 +6189,8 @@ label>.field-error{width:100%;grid-column:1/-1}
   border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);overscroll-behavior:contain}
 .tl:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .tl-head,.tl-body{min-width:calc(var(--tl-name) + 600px)}
+/* A year of rotations stays in view: a month is never narrower than its bars' codes need (timeline.ts --tl-month). */
+.tl-briefs :is(.tl-head,.tl-body){min-width:calc(var(--tl-name) + var(--tl-months,12) * var(--tl-month,40px))}
 .tl-head{position:sticky;top:0;z-index:6;display:grid;grid-template-columns:var(--tl-name) minmax(0,1fr);background:var(--surface);border-bottom:1px solid var(--line)}
 .tl-corner{position:sticky;left:0;z-index:1;background:var(--surface);display:flex;align-items:flex-end;padding:0 var(--space-3) calc(var(--space-2) - var(--space-px));border-right:1px solid var(--line);font-size:var(--text-xs);color:var(--muted)}
 .tl-corner b{color:var(--ink);font-weight:600}
@@ -6216,7 +6218,7 @@ label>.field-error{width:100%;grid-column:1/-1}
 .tl-body>.tl-grid{position:absolute;top:0;bottom:0;left:var(--tl-name);right:0;pointer-events:none}
 .tl-line,.tl-today{position:absolute;top:0;bottom:0;left:calc(var(--l)*1%);border-left:1px solid var(--line-soft)}
 .tl-line.strong{border-left-color:var(--line)}
-.tl-today{z-index:3;border-left:2px solid var(--accent)}
+.tl-today{z-index:1;border-left:2px solid var(--accent)}  /* behind the bars: no name is struck through */
 .tl-weekend{position:absolute;top:0;bottom:0;left:calc(var(--l)*1%);width:calc(var(--w)*1%);background:var(--wkend)}
 .tl-group,.tl-row{position:absolute;left:0;right:0;top:calc(var(--top)*1px);height:calc(var(--h)*1px);display:grid;grid-template-columns:var(--tl-name) minmax(0,1fr)}
 .tl-group{z-index:4;align-items:center;background:var(--subtle);border-block:1px solid var(--line)}
@@ -6258,6 +6260,9 @@ button.tl-bar:hover{filter:brightness(.97)}
 .tl-meta{margin-left:auto;font-size:var(--text-2xs);font-weight:400;font-variant-numeric:tabular-nums}
 .tl-dot{flex:none;width:7px;height:7px;border-radius:var(--radius-2xs);background:var(--duty,var(--slate))}
 .tl-bar.tiny{justify-content:center;gap:0;padding:0}
+/* A rotation's bar: its whole name or its code; timeline.ts BRIEF counts this padding and these icons. */
+.tl-brief{gap:var(--space-1);padding:0 var(--space-1)}
+.tl-code{gap:var(--space-0-5)}.tl-code .icon{width:12px;height:12px}
 .tl-outline{background:var(--surface);box-shadow:inset 0 0 0 1.5px var(--duty)}
 .tl-leave{min-width:14px;border-radius:var(--r-xs);background:var(--slate-bg);color:var(--slate-ink);box-shadow:none;font-size:var(--text-2xs)}
 .tl-protected{min-width:14px;border-radius:var(--r-xs);background:var(--indigo-bg);color:var(--indigo-ink);box-shadow:none;font-size:var(--text-2xs)}

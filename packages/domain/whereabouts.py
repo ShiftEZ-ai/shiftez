@@ -18,6 +18,13 @@ def short_label(name, explicit='', *, academic=False):
     return words[0] if len(words[0]) <= (5 if academic else 8) else words[0][:4]
 
 
+def short_code(name, explicit=''):
+    """`short_label` for a bar as narrow as a month: at most a stored short code's 6 characters. A longer stored short
+    name is no code, so the name gives one: its initials, or one word's 4-letter form."""
+    explicit = explicit.strip() if explicit else ''
+    return short_label(name, explicit if len(explicit) <= 6 else '', academic=len(re.findall(r'\w+', name)) < 2)[:6]
+
+
 def period(day, bucket):
     if bucket == 'day':
         return day

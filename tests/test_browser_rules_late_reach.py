@@ -1,7 +1,6 @@
 """Whom an open line reaches is answered a moment after it opens, and draws the rule's lines anew: what a planner has in
 hand just then stays. The answer is held back until the planner is in the middle of it."""
 import re
-import time
 
 import pytest
 from playwright.sync_api import expect
@@ -15,10 +14,12 @@ from .test_rule_catalogue_conflicts import tag_people
 
 pytestmark = pytest.mark.browser
 
+REACH = re.compile(r'/api/policies/reach\?')
+
 
 def reach_held(page):
     waiting = []
-    page.route(re.compile(r'/api/policies/reach\?'), lambda route: waiting.append(route))
+    page.route(REACH, lambda route: waiting.append(route))
     return waiting
 
 
@@ -26,11 +27,8 @@ def answered(page, waiting, drawn):
     """Lets the answer in, and waits until it would be drawn."""
     drawn.evaluate("n => n.dataset.drawn = 'before'")
     page.wait_for_function('() => document.querySelector(".rc-line-panel")')
-    deadline = time.monotonic() + 30
-    while not waiting and time.monotonic() < deadline:
-        page.wait_for_timeout(0)
     assert waiting, 'nobody asked whom the line reaches'
-    with page.expect_response(re.compile(r'/api/policies/reach\?')) as answer:
+    with page.expect_response(REACH) as answer:
         waiting.pop(0).continue_()
     answer.value.finished()
     page.evaluate('() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))')
@@ -57,7 +55,8 @@ def test_a_press_on_a_line_survives_the_answer_whom_another_reaches(browser, liv
         waiting, lines = reach_held(page), page.locator('.wr-lines-in')
         numbers = lines.locator('.wr-card .wr-num')
         expect(numbers).to_have_count(3)
-        numbers.first.click()
+        with page.expect_request(REACH):
+            numbers.first.click()
         panel = page.locator('.rc-line-panel')
         expect(panel).to_contain_text('Line 1 of 3')
         numbers.nth(1).hover()
@@ -79,7 +78,8 @@ def test_the_words_of_a_mark_stay_open_when_the_table_is_drawn_anew(browser, liv
         marks = lines.locator('.rc-overlap[data-rule-mark=both]')
         expect(marks).to_have_count(2)
         row = lines.locator('tbody tr[data-row]').first
-        row.locator('td[data-col=reach]').click()
+        with page.expect_request(REACH):
+            row.locator('td[data-col=reach]').click()
         expect(page.locator('.rc-line-panel')).to_be_visible()
         words = page.get_by_role('dialog', name='Both apply', exact=True)
         marks.first.click()
@@ -109,7 +109,8 @@ def test_the_place_in_the_table_and_what_is_typed_stay_when_it_is_drawn_anew(bro
         waiting, lines = reach_held(page), table_of(page)
         row = lines.locator('tbody tr[data-row]').nth(24)
         row.scroll_into_view_if_needed()
-        row.locator('td[data-col=reach]').click()
+        with page.expect_request(REACH):
+            row.locator('td[data-col=reach]').click()
         expect(panel).not_to_contain_text('Line 1 of 31')
         expect(page).not_to_have_url(re.compile(re.escape(first)))
         note = panel.get_by_label('Note', exact=True)

@@ -1506,8 +1506,13 @@ def _reverse(command, before, reply, reason):
     if kind == "catalogue.update":
         reverse = kind
         schema = s.CATALOGUE_SCHEMAS[payload["catalogue"]]
-        data.update(catalogue=payload["catalogue"], value=reply.get("previous_value") or
-                    {k: before[k] for k in schema.model_fields if k in before})
+        previous = reply.get("previous_value") or {k: before[k] for k in schema.model_fields if k in before}
+        if payload["catalogue"] == "people":
+            from .contacts import LEGACY_FIELDS
+            touched = payload.get("value") or {}
+            # Keep untouched legacy contact fields out of the Undo payload so contact redaction does not alter Undo.
+            previous = {k: v for k, v in previous.items() if k not in LEGACY_FIELDS or k in touched}
+        data.update(catalogue=payload["catalogue"], value=previous)
     elif kind == "catalogue.create":
         catalogue = payload["catalogue"]
         lifecycle = {"events": {"cancelled": True}, "event_types": {"active": False},
@@ -1635,6 +1640,14 @@ def _reverse(command, before, reply, reason):
         reverse = "shift.undo_batch"
         data = {"reason": reason}
     elif kind == "catalogue.bulk_update":
+        if payload["catalogue"] == "people":
+            from .contacts import LEGACY_FIELDS
+            touched = payload.get("set") or {}
+            return [{"item_kind": "catalogue.update", "target_id": r["id"], "expected_revision": r["revision"],
+                     "payload": {"catalogue": payload["catalogue"],
+                                 "value": {k: v for k, v in old.items() if k not in LEGACY_FIELDS or k in touched},
+                                 "reason": reason}}
+                    for r, old in zip(reply["records"], reply["previous_values"])]
         return [{"item_kind": "catalogue.update", "target_id": r["id"], "expected_revision": r["revision"],
                  "payload": {"catalogue": payload["catalogue"], "value": old, "reason": reason}}
                 for r, old in zip(reply["records"], reply["previous_values"])]

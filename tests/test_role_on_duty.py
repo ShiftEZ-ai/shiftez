@@ -163,6 +163,8 @@ def test_a_role_that_differs_from_the_rank_stays_chosen_through_save_copy_and_un
 @pytest.mark.parametrize('way', ['basic', 'full'])
 def test_auto_schedule_fills_a_rota_that_holds_a_role_kept_by_hand(h, way):
     """The advice belongs to a person and to no session, so a run that checks session by session leaves it out."""
+    if way == 'full':
+        use_cp_sat(h)  # before the first request: a client signed in earlier keeps asking the app without the solver
     rota, person, member = staffed(h, 'hand', participation='trainee')
     ends(h, member)
     assert len(by_hand(check(h, rota))) == 1
@@ -170,8 +172,6 @@ def test_auto_schedule_fills_a_rota_that_holds_a_role_kept_by_hand(h, way):
     duty, supervisor = places(h, rota, person)[0][0]['assignment_type_id'], h.seed['people'][1]
     rota = h.shift(h.detail(rota)['workspace'], start, end, typ=duty, people=[
         {'person_id': supervisor, 'start': start, 'end': end}])['workspace']
-    if way == 'full':
-        use_cp_sat(h)
     rota = filled(h, rota, person, 1, **({'scheduler': partial(generate, time_budget_seconds=5)} if way == 'full' else {}))
     assert [chosen_role(p) for _, p in places(h, rota, person)] == ['trainee', 'trainee', None]
     assert len(by_hand(check(h, rota))) == 1

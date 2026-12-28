@@ -90,14 +90,19 @@ def projection_json_value(value):
     return jsonable_encoder(value)
 
 
-def fast_json_response(value, *, headers=None):
-    """Serialize already-projected dicts/lists directly without a full-tree copy."""
+def fast_json_bytes(value):
+    """Serialize already-projected dicts/lists to UTF-8 JSON bytes without a full-tree copy."""
     try:
-        body = json.dumps(value, default=json_default, ensure_ascii=False,
+        return json.dumps(value, default=json_default, ensure_ascii=False,
                           allow_nan=False, separators=(",", ":")).encode("utf-8")
     except TypeError:
-        return JSONResponse(projection_json_value(value), headers=headers)
-    return Response(content=body, media_type="application/json", headers=headers)
+        return json.dumps(projection_json_value(value), ensure_ascii=False,
+                          allow_nan=False, separators=(",", ":")).encode("utf-8")
+
+
+def fast_json_response(value, *, headers=None):
+    """Serialize already-projected dicts/lists directly without a full-tree copy."""
+    return Response(content=fast_json_bytes(value), media_type="application/json", headers=headers)
 
 
 def response_model_value(model, value):

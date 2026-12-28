@@ -1226,7 +1226,7 @@ def explain_rules(data, *, who=None, where=None, rota=True, permitted_people=Non
     selected = _people_for_who({**data, 'people': people, '_person_rows': person_rows}, tokens, first, last)
     allowed_categories = {token.partition(':')[2] for token in tokens if token.startswith('rank:')}
     where_tokens = _where_tokens(where)
-    runtime = {**data, 'policies': active_rules(data.get('policies') or [], context=data),
+    runtime = {**data, 'policies': active_rules(data.get('policies') or [], context=data, counting=False),
                '_person_rows': person_rows,
                '_person_dates_cache': {}, '_line_index_cache': {}, '_scope_matches_cache': {},
                '_scope_interval_cache': {}, '_scope_membership_index': data.get('_scope_membership_index')}

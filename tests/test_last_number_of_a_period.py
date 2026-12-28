@@ -8,11 +8,16 @@ from collections import Counter
 
 import pytest
 
+from packages.domain.conditions import active_rules
+from packages.domain.rota_summary import fix_list_context
+from packages.domain.rule_explainer import explain_rules
 from packages.domain.validation import evaluate, finding_observations
 
-from .test_blank_dated import DAYS, MUST, rule, world
+from .rota_strategies import policy
+from .test_blank_dated import DAYS, MUST, RANK, rule, world
 from .test_numbers_by_day import HOW, KINDS, TIMES, WEEKS_AS_QUOTA, named, written
 from .test_numbers_by_day import world as shared
+from .test_replaced_limits import all_of, one_of
 
 pytestmark = pytest.mark.unit
 
@@ -151,6 +156,18 @@ def as_before(kind, work, number, own_number, rules=False, dates=(-99, 99)):
 
 FORMS = {'hours a week': KINDS['hours a week'][:2], 'duties a week': KINDS['duties a week'][:2], 'a quota of hours': WEEKS_AS_QUOTA[:2],
          'a quota of duties': ({**WEEKS_AS_QUOTA[0], 'metric': 'duties'}, 'amount')}
+
+
+@pytest.mark.parametrize('form', ['a line', 'an older rule'])
+def test_who_changes_rank_is_no_condition_of_the_rule(form):
+    """The people whose rank changes are read apart, but only to count: a rule is told in the same words, once, as when nobody's changes."""
+    def told(day):
+        limit = rule(WEEK, [everyone(5), rank(2)]) if form == 'a line' else policy('older', {'kind': 'max_duties', 'maximum': 2, 'window': 'week'}, all_of(one_of('category_ids', RANK)))
+        data = {**world([MON, THU, FRI], rank_from=day), 'policies': [limit]}
+        assert any('_by_rank' in copy for copy in active_rules(data['policies'], context=data)) is (day is not None)
+        rows = [(row['rule_id'], [line['text'] for line in row['sentences']]) for row in explain_rules(data)['rules']]
+        return fix_list_context(data)['sources'], rows
+    assert told(THU) == told(None)
 
 
 def drawn(rng, kind):

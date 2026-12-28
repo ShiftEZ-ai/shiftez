@@ -527,7 +527,7 @@ def test_read_only_roles_read_the_catalogue_and_staff_do_not(browser, live_serve
         else:
             page.wait_for_function("id => document.activeElement.closest('[data-line]')?.dataset.line === id", arg=line_id)
         # Handed back, not asked for: no tip opens by itself.
-        page.wait_for_timeout(700)
+        page.clock.run_for(2000)
         expect(page.get_by_role('tooltip')).to_have_count(0)
         expect(page.get_by_role('dialog', name='Discard changes?', exact=True)).to_have_count(0)
     finally:

@@ -1618,7 +1618,7 @@ def _work_days(context, own=True):
     nothing then."""
     rota = context.get('workspace') or {}
     fixed = not own and rota.get('starts_on') and rota.get('ends_on')
-    rows = [*(row for row in context.get('shifts') or () if not fixed or row.get('workspace_id') != rota.get('id')), *(row for row in context.get('availability') or () if row['kind'] == 'external_commitment')]
+    rows = [*(row for row in context.get('shifts') or () if not fixed or row.get('workspace_id') != rota.get('id')), *(row for row in context.get('availability') or () if row.get('kind') == 'external_commitment')]
     days = [str(row[edge])[:10] for row in rows for edge in ('start', 'end')]
     days += [str(day) for key in ('starts_on', 'ends_on') if (day := rota.get(key))]
     days += [str(date.fromisoformat(str(rota['ends_on'])) + timedelta(days=7))] if fixed else []
@@ -1626,9 +1626,15 @@ def _work_days(context, own=True):
     return (date.fromisoformat(min(days)), date.fromisoformat(max(days))) if days else None
 
 
+def _width(rule):
+    """How far a period of this rule can reach. A stored width that no page can write says nothing here: its own check names it."""
+    days = rule.get('window_days')
+    return timedelta(days=min(days, 3660) if isinstance(days, int) and days > 0 else 31)
+
+
 def _near(work, rules):
     """The first and the last day that can share a period of these rules with some of the work (`_work_days`)."""
-    around = timedelta(days=max(rule.get('window_days') or 31 for rule in rules))
+    around = max(map(_width, rules))
     blocks = [rule for rule in rules if _one_block(rule)]
     return (min([str(work[0] - around), *(str(rule['starts_on']) for rule in blocks if rule.get('starts_on'))]),
             max([str(work[1] + around), *(str(rule['ends_on']) for rule in blocks if rule.get('ends_on'))]))
@@ -1701,7 +1707,7 @@ def _changes_on_a_date(context):
     work = lru_cache(maxsize=None)(lambda: _work_days(context or {}))
 
     def around(rule):
-        days = timedelta(days=rule.get('window_days') or 31)
+        days = _width(rule)
         first, last = (str(day) for day in (work()[0] - days, work()[1] + days))
         if _one_block(rule):
             first, last = min(first, str(rule.get('starts_on') or first)), max(last, str(rule.get('ends_on') or last))

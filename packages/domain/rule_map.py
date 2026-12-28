@@ -11,7 +11,7 @@ from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 from packages.contracts.schemas import PolicyDefinition, RANKED_TURNS, safety_direction, safety_rule
 from .rule_serialization import stored_definition
-from .conditions import COUNT_BUCKET, OVERRIDDEN, OWN_LINE, PERSON_FIELDS, _bucket_descriptor, absolute_values, active_rules, bucket_atoms, bucket_count, change_points, effective_severity, has_session_lines, replaced_people, scope_tree, selector_sources, scope_applies, scope_has_duty_witness, scope_matches_throughout, scope_segments
+from .conditions import COUNT_BUCKET, OVERRIDDEN, OWN_LINE, PERSON_FIELDS, _bucket_descriptor, absolute_values, active_rules, bucket_atoms, bucket_count, change_points, effective_severity, has_session_lines, read_for, replaced_people, scope_tree, selector_sources, scope_applies, scope_has_duty_witness, scope_matches_throughout, scope_segments
 from .time import aware, local_midnight, parse_date, zone_info
 from .recurrence import inactive, usual_assignee_ids
 from .validation import ALL_DAYS, NOT_PERSON_RULES, ancestor_ids, category_scope_ids, every_day_all_day, index_person_rows, named_people, person_active_end, person_scope_ids, policy_applies, restricted_intervals, scope_intervals, session_scope, within_dates
@@ -1255,7 +1255,7 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
         if not within_dates(copy, a, b, zone):
             continue
         scope, rule = copy['definition']['scope'], copy['definition']['rule']
-        source_scope = copy.get('_count_scope', scope)
+        source_scope = copy.get('_count_scope', read_for(copy)[0]['definition']['scope'])  # as written, not parted by whose rank changes
         tree = scope_tree(source_scope)
         flat = {key: value for key, value in source_scope.items()
                 if key not in {'conditions', 'tags', 'capability_ids', 'programme_id', 'rotation_type_id'}}

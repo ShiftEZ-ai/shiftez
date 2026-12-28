@@ -7,7 +7,6 @@ from sqlalchemy import event
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import bulk, planning
-<<<<<<< HEAD
 
 from .test_bulk import REASON, preview
 

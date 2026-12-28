@@ -51,16 +51,33 @@ def test_operations_starts_with_what_needs_attention(browser, live_server, h):
             _incident(db, h, 'edge-check', 'down', 5)
         page.reload()
         expect(verdict).to_have_text('3 things need attention')
-        expect(wrong).to_have_text([stopped, 'edge-check is down', '1 notification failed: retry below'])
+        expect(wrong).to_have_text([stopped, '1 notification failed: retry below', 'edge-check is down'])
         # What the monitors say is part of the answer: when it cannot be read, nothing says that all is well.
         worker_up(h)
         page.route('**/api/system/monitor-events*', lambda route: route.fulfill(
             status=503, json={'error': {'code': 'UNAVAILABLE', 'message': 'Synthetic outage'}}))
         page.reload()
         expect(verdict).to_have_text('2 things need attention')
-        expect(wrong.first).to_have_text('Monitor incidents could not be read')
+        expect(wrong.last).to_have_text('Monitor incidents could not be read')
     finally:
         page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
+def test_operations_stands_while_the_monitors_are_slow_and_says_so(browser, live_server, h):
+    worker_up(h)
+    context, page = sign_in(browser, live_server, 'operator')
+    try:
+        monitors = '**/api/system/monitor-events*'
+        with holding(page) as held:
+            held.hold(monitors)
+            navigate(page, 'system/operations')
+            verdict = page.locator('#main').get_by_role('heading').first
+            expect(verdict).to_have_text('Checking the monitors…')
+            expect(page.locator('.ops-tile strong').first).to_have_text('Running')
+            held.release(monitors)
+            expect(verdict).to_have_text('Everything is running')
+    finally:
         context.close()
 
 

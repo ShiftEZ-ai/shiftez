@@ -862,13 +862,12 @@ class Eligibility:
                     for name, rows_by_person in self.index["rows_of"].items() if name in self.data}
             # Coverage windows split at these people's dated memberships and authority: prepare them once.
             self.row_contexts[present] = {**rows, '_trial_boundary_inputs': coverage_boundary_inputs({**self.data, **rows})}
-        errors, waits, where = None, [], (focus, touched, neighbours, adjacent, people, changed)
-        after = shifts
+        errors, waits, where, after = None, [], (focus, touched, neighbours, adjacent, people, changed), shifts
         for shifts in self.supervised(shifts, changed, replacements, commitments):
             found, older = self.pair_errors(shifts, focus, touched, neighbours, adjacent, people, changed, commitments, present, zone)
             found = [*found, *unsupervised]
             if errors is None or not found and (errors or not older):
-                errors, waits = found, older
+                errors, waits, after = found, older, shifts
             if not errors and not waits:
                 after = shifts
                 break
@@ -890,9 +889,10 @@ class Eligibility:
         findings = [({"code": f["code"], "message": self.explain(f, {one["id"]} if public_only else changed)}, f.get("person_id"))
                     for f in staff_overlap_labels(two)]
         # The rota's own problem, about neither of the two. Only a reader of the whole rota gets these words (see `staff_refusal`).
-        findings += [({"code": SWAP_WAITS, "message": self.older(f)}, None) for f in waits]
+        # A colleague-specific refusal is the only answer for that colleague. A rota-level wait
+        # is exposed only when no such finding exists, so it cannot obscure who must act.
         if not findings:
-            findings = [({"code": SWAP_WAITS, "message": self.older(f)}, None) for f in errors]
+            findings = [({"code": SWAP_WAITS, "message": self.older(f)}, None) for f in waits or errors]
         self.concerned = findings  # each with the person it is about, who is never part of the answer
         findings = list({(f["code"], f["message"]): f for f, _ in findings}.values())  # Two gaps can read the same.
         return s.SwapEligibility(eligible=not findings, message=findings[0]["message"] if findings else None,
@@ -915,7 +915,7 @@ class Eligibility:
                         for way in ways for pid in able]
         return ways
 
-    def pair_errors(self, shifts, focus, touched, neighbours, adjacent, people, changed, commitments, present, zone):
+    def pair_errors(self, shifts, focus, touched, neighbours, adjacent, people, changed, commitments, present, zone, *, raw=False):
         if present not in self.row_contexts:
             rows = {name: [r for pid in sorted(present) for r in by_person.get(pid, ())]
                     for name, by_person in self.index["rows_of"].items() if name in self.data}
@@ -940,6 +940,8 @@ class Eligibility:
         def mandatory(result, focus, sessions):
             """What the exchange causes or makes worse; and what the published rota had already, where that stops a swap."""
             errors = [f for f in result["session_findings"] + result["person_findings"] if f["severity"] == "error"]
+            if raw:
+                return errors, []
             # Most colleagues are out at once: a duty they get and may not have, and nothing else. Only beside another problem is
             # the published rota asked, so that a refusal names nothing it had already.
             if all(f["code"] in RECIPIENT_DUTY_CODES and f.get("shift_id") in changed and f.get("person_id") in people for f in errors):
@@ -985,7 +987,7 @@ class Eligibility:
         if self.made is None:
             from .staffing import _new_candidate_findings
             self.without_absences = self.without_absences or Eligibility(*self.source, audience=self.audience, absences=False)
-            before, after = ({'findings': self.without_absences.pair_errors(*side)[0]} for side in self.sides)
+            before, after = ({'findings': self.without_absences.pair_errors(*side, raw=True)[0]} for side in self.sides)
             self.made = {of(f) for f in _new_candidate_findings(before, after)}
         return of(finding) in self.made
 
@@ -2199,17 +2201,24 @@ ROTA_NEEDS_REPAIR = "ROTA_NEEDS_REPAIR"
 def refused_preparation(exc):
     """Why an agreed swap was not prepared or published, as both colleagues and the coordinator read it. Nobody but the coordinator can
     put a check right, so it never asks the colleagues to acknowledge or fix anything."""
-    if exc.code not in {"VALIDATION_FAILED", "SWAP_INVALID"}:
+    safe = "This rota does not pass its checks with the swap. Your coordinator can see why and decide."
+    message = exc.message if isinstance(exc.message, str) else ""
+    # A hand-preparation refusal has already been reduced to this safe supervision reason by true_refusal().
+    if message.rstrip(".") == NO_SUPERVISOR.rstrip("."):
         return {"code": exc.code, "message": exc.message}
+    if message.rstrip(".") == SWAP_WAITS_MESSAGE.rstrip("."):
+        return {"code": SWAP_WAITS, "message": SWAP_WAITS_MESSAGE}
+    if exc.code not in {"VALIDATION_FAILED", "SWAP_INVALID"}:
+        return {"code": exc.code, "message": safe}
     details = exc.details if isinstance(exc.details, dict) else {}
     # What the check carries over from the published rota, of sessions it did not read again, is no reason of this change.
     errors = [row for row in details.get("change_findings", details.get("findings", [])) if row["severity"] == "error"]
     if errors and all(row.get("already_published") for row in errors):
         return {"code": SWAP_WAITS, "message": SWAP_WAITS_MESSAGE}  # only where older problems stop a change (#4952)
     codes = {row["code"] for row in errors}
-    if codes and codes <= {"SUPERVISION_GAP", "SUPERVISION_PAIRING"}:
+    if exc.code == "VALIDATION_FAILED" and codes and codes <= {"SUPERVISION_GAP", "SUPERVISION_PAIRING"}:
         return {"code": ROTA_NEEDS_REPAIR, "message": "A session of this rota needs a supervisor first. Your coordinator has to repair it."}
-    return {"code": exc.code, "message": "This rota does not pass its checks with the swap. Your coordinator can see why and decide."}
+    return {"code": exc.code, "message": safe}
 
 
 def refusals(preview, people):

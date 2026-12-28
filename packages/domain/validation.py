@@ -489,7 +489,7 @@ def prepare_draft_type_safety(data, shifts):
         if supervision := effective.get("supervision"):
             # A programme limit on trainees has no stricter half to keep in a real draft or operational snapshot.
             # Lightweight supervision comparisons leave it visible as a today's-change warning.
-            if not amendment and (overlay is not None or data["workspace"].get("status") != "draft"):
+            if not amendment:
                 supervision.pop("programme_required", None)
                 if ((live or captured).get("supervision") or {}).get("programme_required"):
                     supervision["programme_required"] = True

@@ -6,7 +6,7 @@ import pytest
 
 from apps.api import models as m
 from apps.api.db import transaction
-from apps.api.services.swaps import refused_preparation
+from apps.api.services.swaps import NO_SUPERVISOR, refused_preparation
 from packages.contracts import schemas as s
 from .governance_support import identity
 from .test_older_problems_stop import switch_older_problems
@@ -195,6 +195,22 @@ def test_a_swap_that_leaves_a_session_without_its_supervisor_asks_nothing_of_the
         'message': 'A session of this rota needs a supervisor first. Your coordinator has to repair it.'}
     assert read('SUPERVISION_GAP', 'MIN_REST')['message'] == 'This rota does not pass its checks with the swap. Your coordinator can see why and decide.'
     assert read('SUPERVISION_GAP', already_published=True)['code'] == 'SWAP_WAITS'
+
+
+@pytest.mark.parametrize('code', ['STALE_INPUTS', 'STALE_APPROVAL', 'INTERNAL_FAILURE'])
+def test_refused_preparation_reduces_non_staff_safe_errors_to_safe_words(code):
+    refusal = refused_preparation(SimpleNamespace(code=code, message='Private validation detail', details=None))
+    assert refusal == {'code': code, 'message': 'This rota does not pass its checks with the swap. Your coordinator can see why and decide.'}
+
+
+def test_refused_preparation_keeps_the_safe_no_supervisor_reason():
+    refusal = refused_preparation(SimpleNamespace(code='SWAP_INVALID', message=NO_SUPERVISOR, details=None))
+    assert refusal == {'code': 'SWAP_INVALID', 'message': NO_SUPERVISOR}
+
+
+def test_refused_preparation_keeps_a_continuation_wait_reason():
+    refusal = refused_preparation(SimpleNamespace(code='SWAP_INVALID', message='Swaps wait until the rota has been corrected.', details=None))
+    assert refusal == {'code': 'SWAP_WAITS', 'message': 'Swaps wait until the rota has been corrected.'}
 
 
 @pytest.mark.parametrize('chosen', [False, True], ids=['the role by rank', 'the role by a planner'])

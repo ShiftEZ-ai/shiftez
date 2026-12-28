@@ -458,6 +458,27 @@ def test_a_hindrance_of_somebody_else_is_one_neutral_answer_whatever_the_code(h,
         assert (row['eligible'], row['message'], row['findings']) == (False, said['message'], [said])
 
 
+def test_a_colleague_finding_hides_a_rota_wait_for_that_recipient(h, monkeypatch):
+    publication, first, _, _ = source_pair(h, third=True)
+    _, colleague, _ = h.seed['people']
+    shift = next(shift for shift in h.get('coordinator', '/api/publications/' + publication)['snapshot']['shifts']
+                 if any(person['id'] == first for person in shift['participants']))
+    evaluate = swaps.evaluate
+
+    def findings(data, *args, **kwargs):
+        result = evaluate(data, *args, **kwargs)
+        common = {'severity': 'error', 'shift_id': shift['id'], 'start': shift['start'], 'end': shift['end'],
+                  'rule_id': None, 'detail': None}
+        return {**result, 'session_findings': [*result['session_findings'],
+            {**common, 'code': 'TIME_OVERLAP', 'message': 'Private colleague detail', 'person_id': colleague},
+            {**common, 'code': 'SUPERVISION_GAP', 'message': 'Private rota detail', 'person_id': None}]}
+
+    monkeypatch.setattr(swaps, 'evaluate', findings)
+    options = h.get('staff', f'/api/swaps/options?assignment_id={first}&kind=give')
+    row = recipient(options, colleague)
+    assert 'SWAP_WAITS' not in {finding['code'] for finding in row['findings']}
+
+
 def test_audience_words_cover_codes_from_the_swap_validator():
     assert {'UNAVAILABLE', 'RESTRICTION', 'EXTERNAL_ROTATION', 'ROTATION_LEAVE_NEEDS_APPROVAL',
             'ROTATION_LEAVE_NOT_ALLOWED'} <= swaps.NOT_FREE_CODES

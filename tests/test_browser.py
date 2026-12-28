@@ -1470,8 +1470,11 @@ def toolbar(scope, name):
     button = button.or_(scope.locator(".wb-tabs").get_by_role("button", name="All views", exact=True) if name == "Saved views" else
                         scope.locator("button.wb-tool").and_(scope.get_by_role("button", name=re.compile(rf"^{re.escape(name)}($|[:,])"))))
     fold = scope.locator('.dt-fold[aria-expanded="false"]')  # a phone's Schedule: its tools open first, as a person does
-    expect(button.or_(fold).first).to_be_visible()
-    if not button.count():
+    # The width says whether this is a phone, as for the page itself. A missing button does not: a list that takes another's
+    # place has none for a moment.
+    phone = page.evaluate("matchMedia('(max-width:720px)').matches")
+    expect((button.or_(fold) if phone else button).first).to_be_visible()
+    if phone and not button.count():
         fold.click()
     workbench = "wb-ib" in button.get_attribute("class").split()
     if button.get_attribute("aria-expanded") != "true":

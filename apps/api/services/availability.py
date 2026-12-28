@@ -1439,7 +1439,7 @@ def absence_report_record(row, actor=None, db=None, *, include_private_reason=Fa
 
 def _project(db, actor, team, source, row, names, recorded_details=False, swap_cache=None, rotation_names=None,
              decidable=(), duty_cache=None, assignment_types=None, *, erased=None, shared=None,
-             proposer_refs=None, calendar_entries=None):
+             proposer_refs=None, calendar_entries=None, directed_swap_cache=None):
     from . import swaps
     if source == "scheduling_fact":
         return scheduling_facts.approval_item(db, actor, row, names,
@@ -1469,7 +1469,7 @@ def _project(db, actor, team, source, row, names, recorded_details=False, swap_c
         item = {**swaps.projection(db, row, cache=swap_cache, actor=actor), "type": "swap", "stage": SWAP_STAGE[row.status],
                 "person_id": row.proposer_person_id}
     else:
-        state = swaps.effective_status(db, row)
+        state = swaps.effective_status(db, row, directed_swap_cache)
         item = {**record(row, exclude=("expected_content_hash",)), "type": "swap", "stage": SWAP_STAGE.get(state, "expired"),
                 "effective_status": state, "person_id": row.proposer_person_id,
                 **(swap_cache["audience_states"] if swap_cache is not None else swaps.audience_states(db, [row])).get(
@@ -2049,9 +2049,13 @@ def list_all(db, actor, types=(), stages=(), person_id=None, limit=100, offset=0
     people.update(db.execute(select(m.Person.id, m.Person.display_name).where(m.Person.id.in_(named))).all() if named else [])
     swap_rows = [row for source, row, _ in shown if source == "swap"]
     public_swaps = [row for row in swap_rows if swaps.public_offer(actor, row)]
+    directed_swaps = [row for row in swap_rows if not swaps.public_offer(actor, row)]
+    open_directed_swaps = [row for row in directed_swaps if row.status in swaps.OPEN_STATES]
     swap_cache = swaps.list_cache(db, actor, public_swaps) if public_swaps else {"audience_states": {}}
-    swap_cache["supervision"] = swaps.supervision(db, [row for row in swap_rows if not swaps.public_offer(actor, row)])
-    swap_cache["audience_states"].update(swaps.audience_states(db, [row for row in swap_rows if not swaps.public_offer(actor, row)]))
+    directed_swap_cache = (swaps.list_cache(db, actor, open_directed_swaps, summaries=False)
+                           if open_directed_swaps else None)
+    swap_cache["supervision"] = swaps.supervision(db, directed_swaps)
+    swap_cache["audience_states"].update(swaps.audience_states(db, directed_swaps))
     duty_cache = _duty_cache(db, swap_rows)
     type_ids = {row.assignment_type_id for source, row, _ in shown if source == "wish" and row.assignment_type_id}
     assignment_types = dict(db.execute(select(m.AssignmentType.id, m.AssignmentType.name).where(
@@ -2074,7 +2078,8 @@ def list_all(db, actor, types=(), stages=(), person_id=None, limit=100, offset=0
             m.ProgrammeCalendarEntry.id.in_(calendar_ids))).all()) if calendar_ids else {}
     items = [_project(db, actor, team, source, row, names, recorded_details, swap_cache,
                       rotation_names, decidable, duty_cache, assignment_types, erased=erased, shared=shared,
-                      proposer_refs=proposer_refs, calendar_entries=calendar_entries)
+                      proposer_refs=proposer_refs, calendar_entries=calendar_entries,
+                      directed_swap_cache=directed_swap_cache)
              for source, row, _ in shown]
     decisions = _decision_times(db, [(source, row) for source, row, _ in shown])
     own = _self_approved(db, actor.department_id, [(source, row) for source, row, _ in shown])
@@ -2092,7 +2097,8 @@ def list_all(db, actor, types=(), stages=(), person_id=None, limit=100, offset=0
     _settled(db, actor, items)
     _links(db, team, items)
     swaps.attach_viewer_turnarounds(db, actor, [i for i in items if i["source"] == "swap"],
-                                    zone=swap_cache.get("zone") if swap_cache else None)
+                                    zone=(swap_cache.get("zone") if swap_cache else None)
+                                         or (directed_swap_cache.get("zone") if directed_swap_cache else None))
     del held
     return {"items": items, "total": total, "limit": limit, "offset": offset, "has_more": offset + limit < total,
             "counts": {**_counts(db, actor, pending=pending),

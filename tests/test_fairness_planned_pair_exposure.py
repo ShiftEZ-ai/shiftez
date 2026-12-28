@@ -139,6 +139,98 @@ def test_pair_exposure_planned_checks_each_partner_once_per_duty(monkeypatch):
     assert sorted(calls) == sorted(partners)
 
 
+@pytest.mark.parametrize('supervisor_in_shift', [False, True])
+def test_supervised_pair_exposure_matches_reference_for_present_and_off_shift_supervisors(supervisor_in_shift):
+    data, who, partners, _, _, _ = _pair_data()
+    supervisor = partners[0]
+    shift = data['shifts'][0]
+    shift['participants'][0]['supervisor_person_id'] = supervisor
+    if supervisor_in_shift:
+        shift['participants'].append({
+            'person_id': supervisor, 'start': shift['start'], 'end': shift['end'],
+            'participation': 'regular', 'overtime': False, 'team_lead': False,
+        })
+    data['focus_ids'] = [shift['id']]
+    goal = policy({'metric': 'pair_exposure', 'aim': 'min_per_pair', 'amount': 1,
+                   'pairing': 'supervised',
+                   'partners': _tree(_condition('person_ids', [supervisor]))}, {'person_ids': who})
+    assert fairness.planned(data, goal, who, partners) == _reference_planned(data, goal, who, partners)
+
+
+def test_present_pairing_excludes_self_with_overlapping_duplicate_participants():
+    data, who, partners, _, _, _ = _pair_data()
+    overlapping = who[0]
+    shift = data['shifts'][0]
+    shift['participants'] = [
+        shift['participants'][0],
+        {**shift['participants'][0]},
+        {'person_id': partners[0], 'start': shift['start'], 'end': shift['end'],
+         'participation': 'regular', 'overtime': False, 'team_lead': False},
+    ]
+    goal = policy({'metric': 'pair_exposure', 'aim': 'min_per_pair', 'amount': 1,
+                   'partners': _tree(_condition('person_ids', [overlapping, partners[0]]))},
+                  {'person_ids': [overlapping]})
+    values, pairs = fairness.planned(data, goal, [overlapping], [overlapping, partners[0]])
+    assert values == {}
+    assert pairs == {(overlapping, partners[0]): 2}
+    assert (overlapping, overlapping) not in pairs
+
+
+def test_present_pairing_ignores_participants_without_person_id():
+    data, who, partners, _, _, _ = _pair_data()
+    shift = data['shifts'][0]
+    shift['participants'].append({'start': shift['start'], 'end': shift['end']})
+    goal = policy({'metric': 'pair_exposure', 'aim': 'min_per_pair', 'amount': 1,
+                   'partners': _tree(_condition('person_ids', [partners[0]]))}, {'person_ids': who[:1]})
+    values, pairs = fairness.planned(data, goal, who[:1], partners)
+    assert values == {}
+    assert pairs == {(who[0], partners[0]): 2}
+
+
+def test_partner_predicate_is_not_called_for_shifts_without_qualifying_who(monkeypatch):
+    data, who, partners, _, _, _ = _pair_data()
+    shift = data['shifts'][0]
+    shift['participants'] = [
+        {'person_id': partners[0], 'start': shift['start'], 'end': shift['end'],
+         'participation': 'regular', 'overtime': False, 'team_lead': False},
+    ]
+    data['focus_ids'] = [shift['id']]
+    goal = policy({'metric': 'pair_exposure', 'aim': 'min_per_pair', 'amount': 1,
+                   'partners': _tree(_condition('person_ids', [partners[0]]))}, {'person_ids': who})
+    calls = []
+    original = fairness.conditions_match
+
+    def counted(*args, **kwargs):
+        calls.append(args[2])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(fairness, 'conditions_match', counted)
+    assert fairness.planned(data, goal, who, partners) == ({}, {})
+    assert calls == []
+
+
+@pytest.mark.parametrize('predicate', ['category_ids', 'capability_ids'])
+def test_partner_rank_and_capability_dates_apply_per_duty(predicate):
+    data, who, partners, rank, _, capability = _pair_data()
+    data['shifts'] = [
+        duty(10, 5, [who[0], partners[0]]),
+        duty(11, 6, [who[0], partners[0]]),
+    ]
+    data['focus_ids'] = [shift['id'] for shift in data['shifts']]
+    if predicate == 'category_ids':
+        membership = next(row for row in data['memberships'] if row['person_id'] == partners[0])
+        membership.update(starts_on='2026-10-06', ends_on='2026-10-07')
+        tree = _tree(_condition(predicate, [rank]))
+    else:
+        grant = next(row for row in data['grants'] if row['person_id'] == partners[0])
+        grant.update(starts_on='2026-10-06', ends_on='2026-10-07')
+        tree = _tree(_condition(predicate, [capability]))
+    goal = policy({'metric': 'pair_exposure', 'aim': 'min_per_pair', 'amount': 1,
+                   'partners': tree}, {'person_ids': who[:1]})
+    assert fairness.planned(data, goal, who[:1], partners) == (
+        {}, {(who[0], partners[0]): 1})
+
+
 def test_overlapping_pair_exposure_goals_each_match_the_reference():
     data, who, partners, _, _, _ = _pair_data()
     data['people'][partners[0]]['tags'] = ['eligible']

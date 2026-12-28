@@ -330,6 +330,10 @@ def test_api_capabilities_for_each_role_and_explicit_admin_bindings(h, roles):
     reader = "_".join(roles)
     if reader not in h.seed["identities"]:
         identity(h, reader, roles)
+    if roles == ('billing',):
+        response = h.client(reader).get('/api/feedback')
+        assert response.status_code == 403 and response.json()['error']['code'] == 'FORBIDDEN'
+        return
     row = submit(h, "staff", screenshot=screenshot())
     own = submit(h, reader, route="#own")
     effective = _effective(roles)

@@ -6,7 +6,7 @@ import time
 import pytest
 from sqlalchemy import select
 
-from apps.api import models as m
+from apps.api import live, models as m
 from apps.api.db import transaction
 from apps.api.services import planning
 from packages.contracts import schemas as s
@@ -140,6 +140,77 @@ def test_fill_override_allowed_matches_shift_update_reason_admission(h, kind, ex
     assert candidate['override_allowed'] is expected
     if expected:
         assert result['shift_id'] == shift['id']
+
+
+def everything(h):
+    """Every row: revisions, history, audit, jobs, mail and notices among them. Only the count of requests may go up."""
+    with transaction(h.app.state.engine) as db:
+        return {(table.name, repr(row)) for table in m.Base.metadata.sorted_tables if table is not m.RateLimit.__table__
+                for row in db.execute(select(table))}
+
+
+def _never(h, workspace, kind):
+    """Something no reason can allow for the first person on the usual session: the rota with it."""
+    person = h.seed['people'][0]
+    if kind == 'not_eligible':
+        with transaction(h.app.state.engine, write=True) as db:
+            for row in db.scalars(select(m.Eligibility).where(m.Eligibility.person_id == person)):
+                db.delete(row)
+            db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+        return h.detail(workspace)['workspace']
+    if kind == 'min_rest':
+        h.policy({'kind': 'min_rest', 'hours': 24})
+        workspace = h.detail(workspace)['workspace']
+        return h.shift(workspace, people=[person], start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
+    return h.shift(workspace, people=[person], start=START, end=END)['workspace']
+
+
+@pytest.mark.parametrize('kind, code, words', [
+    ('clash', 'TIME_OVERLAP', 'Already working another duty at this time. No reason can allow this. Choose someone else.'),
+    ('min_rest', 'MIN_REST', 'Minimum rest would be breached. No reason can allow breaking “Synthetic rule '),
+    ('not_eligible', 'NOT_ELIGIBLE', 'Not eligible for this duty. No reason can allow this. Choose someone else.')])
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('how', ['update', 'preview', 'create'])
+def test_no_reason_is_asked_for_what_no_reason_can_allow(h, monkeypatch, kind, code, words, how):
+    """#4765: the first answer of a save without a reason is the answer a reason would get."""
+    person, other = h.seed['people'][:2]
+    workspace = _never(h, h.shift(h.workspace(), people=[])['workspace'], kind)
+    shift = next(row for row in h.detail(workspace)['shifts'] if not row['participants'])
+    availability(h, person, 'approved_leave')
+    before = h.detail(workspace)['shifts']
+    value = payload(h, workspace, None if how == 'create' else shift)
+    kept, told = everything(h), []
+    monkeypatch.setattr(live, 'signal', lambda *args, **kwargs: told.append(kwargs))
+    if how == 'preview':
+        reply = h.client('coordinator').post('/api/planner/preview', json={
+            'kind': 'shift.update', 'expected_revision': workspace['revision'], 'payload': value})
+        assert reply.status_code == 422, reply.text
+        error = reply.json()['error']
+    else:
+        error = h.command('coordinator', 'shift.create' if how == 'create' else 'shift.update', value,
+                          revision=workspace['revision'], status=422)['error']
+    assert error['code'] == 'EDIT_INVALID' and error['details']['people'] == [person], error
+    assert [f['code'] for f in error['details']['findings']] == [code, 'UNAVAILABLE'], error
+    assert error['message'].startswith(words), error
+    assert 'fill panel' not in error['message'] and 'Enter a reason' not in error['message']
+    # The session was written to be checked. Nothing of it stays, and nobody hears of it.
+    assert everything(h) ^ kept == set() and not told
+    assert h.detail(workspace)['shifts'] == before
+    if how != 'create':
+        given = h.command('coordinator', 'shift.update', {**value, 'override_reason': REASON},
+                          revision=workspace['revision'], status=422)['error']
+        assert given['code'] == 'EDIT_INVALID', given
+    # Someone else's clash on a new session never decides about the person who needs a reason.
+    if how == 'create' and kind == 'clash':
+        day = {'start': '2026-10-06T08:00:00+02:00', 'end': '2026-10-06T12:00:00+02:00'}
+        workspace = h.shift(workspace, people=[other], **day)['workspace']
+        availability(h, person, 'approved_leave', **day)
+        kept = everything(h)
+        for _ in range(5):  # each try gives the new session another id, before or after the one it clashes with
+            error = h.command('coordinator', 'shift.create', payload(h, workspace, people=[person, other], **day),
+                              revision=workspace['revision'], status=422)['error']
+            assert error['code'] == 'PERSON_UNAVAILABLE' and 'fill panel' in error['message'], error
+        assert everything(h) ^ kept == set()
 
 
 @pytest.mark.parametrize('kind', ['approved_leave', 'recorded_leave', 'protected_time', 'rotation', 'event', 'zero_limit', 'zero_quota', 'zero_hours'])

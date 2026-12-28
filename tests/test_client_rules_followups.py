@@ -68,8 +68,12 @@ def test_rule_page_layout_wraps_pills_labels_and_uses_page_scroll_for_extra_sect
         r'\.rt-wh\s*\{[^}]*flex-wrap\s*:\s*wrap',
         css,
     ), 'Where group headers must wrap within available width on desktop too'
-    assert '.rl-sec' in css.split('.page.page-contained:where(', 1)[1].split(')', 1)[0], (
-        'rule pages with draft health sections must fall back to page scrolling'
+    dom_ts = (APP_CSS.parents[2] / 'src' / 'dom.ts').read_text(encoding='utf-8')
+    assert ':not(.has-contained-extra)' in css.split('.page.page-contained:where(', 1)[1].split('{', 1)[0], (
+        'rule pages with extra sections must fall back to page scrolling via .has-contained-extra'
+    )
+    assert ':scope>div>div>:is(.rc-waiting,.rl-sec,.notice)' in dom_ts, (
+        'syncContainedLayout must mark .rl-sec draft health sections as .has-contained-extra'
     )
 
 

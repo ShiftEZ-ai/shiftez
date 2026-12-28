@@ -202,7 +202,8 @@ def active_absence_closure_policies(data):
     from .conditions import active_rules
     resolved = data.get('_active_policies')
     if resolved is None:
-        resolved = active_rules(data.get('policies') or (), context=data)
+        # Only this catalogue rule makes these copies; every other one would be expanded and dropped again.
+        resolved = active_rules(data.get('policies') or (), context=data, catalogue_ids=('absence_closure',))
     return tuple(p for p in resolved
                  if p.get('status', 'active') == 'active'
                  and (p.get('definition') or {}).get('rule', {}).get('kind') == 'absence_closure')

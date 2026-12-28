@@ -5,9 +5,11 @@ from typing import NamedTuple
 
 from apps.api import models as m
 from apps.api.auth import can_read_rules
-from apps.api.serialization import record
 from packages.domain.rule_lines import SCORING_DEFAULT_SOURCE, older_rules
 from scripts.system_command import MAINTENANCE_ISSUER, MAINTENANCE_SUBJECT
+
+
+VERSION_FIELDS = ('id', 'department_id', 'name', 'kind', 'status', 'definition', 'source', 'created_by', 'approved_by')
 
 
 class CatalogueState(NamedTuple):
@@ -46,7 +48,8 @@ def catalogue_state(db, department_id, policies=None):
             *(p for p in set(db.new) | set(db.dirty) if isinstance(p, m.Policy))])
         policies = [p for p in policies if p not in db.deleted
                     and p.department_id == department_id and p.status == 'active']
-    policies = [p if isinstance(p, dict) else record(p) for p in policies]
+    # The rules are read here and never changed, so their stored definitions need no copy.
+    policies = [p if isinstance(p, dict) else {field: getattr(p, field) for field in VERSION_FIELDS} for p in policies]
     lineage, seen = [], {p['id'] for p in policies}
     pending = [p for p in policies if p['status'] == 'active']
     while pending:

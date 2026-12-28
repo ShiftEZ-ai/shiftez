@@ -8,7 +8,7 @@ from .test_browser import browser, live_server, navigate  # noqa: F401
 from .test_browser_rule_catalogue import duplicate, flag
 from .test_browser_rule_catalogue_v2 import line, v2_rule
 from .test_browser_rules_catalogue_scale import LINES, big_rule
-from .test_browser_rules_workbench import WEEK, at, cap, checks, opened, workload
+from .test_browser_rules_workbench import WEEK, at, cap, opened, workload
 from .test_rule_catalogue_api import person
 from .test_rule_catalogue_conflicts import tag_people
 
@@ -198,17 +198,45 @@ def test_a_line_names_the_line_it_overrides_by_the_number_shown_on_it_beside_a_c
         context.close()
 
 
+def _hold_edit_check(page, note='Hold check'):
+    """Edit one line and hold its POST /check in flight, returning a callback to release it."""
+    lines = page.locator('.wr-lines-in')
+    expect(lines.locator('.wr-card')).to_have_count(3)
+    lines.locator('.wr-num').first.click()
+    panel = page.locator('.rc-line-panel')
+    expect(panel.get_by_label('Note', exact=True)).to_be_visible()
+    panel.get_by_label('Note', exact=True).fill(note)
+    waiting, state = [], {'held': True}
+
+    def answer(route):
+        if state['held'] and any(row.get('note') == note for row in route.request.post_data_json.get('lines', [])):
+            waiting.append(route)
+        else:
+            route.continue_()
+
+    def release():
+        state['held'] = False
+        while waiting:
+            waiting.pop(0).continue_()
+
+    page.route('**/check', answer)
+    with page.expect_request(lambda req: req.url.endswith('/check')
+                             and any(row.get('note') == note for row in req.post_data_json.get('lines', []))):
+        panel.get_by_role('button', name='Keep change', exact=True).click()
+        page.get_by_role('button', name='Close panel', exact=True).click()
+    expect(panel).to_have_count(0)
+    return release
+
+
 @pytest.mark.parametrize('what', ['the box of a rule', 'the number of a line'])
 def test_a_press_survives_the_answer_of_the_check(browser, live_server, h, what):
-    """The check answers by itself shortly after a rule opens, and draws its lines and the list of rules anew. A box or a
+    """A check answers by itself after an edit, and draws its lines and the list of rules anew. A box or a
     number held down just then is still what is pressed when it is let go."""
     flag(h, legacy=False)
     workload(h)
     context, page, errors = opened(browser, live_server, 'coordinator', 'rules/workload_limit')
     try:
-        hold = checks(page)
-        hold(True)
-        page.reload()
+        release = _hold_edit_check(page)
         lines = page.locator('.wr-lines-in')
         expect(lines.locator('.wr-card')).to_have_count(3)
         box, number = page.get_by_label('Select Workload limit', exact=True), lines.locator('.wr-num').first
@@ -217,7 +245,7 @@ def test_a_press_survives_the_answer_of_the_check(browser, live_server, h, what)
         pressed.hover(force=True)
         page.mouse.down()
         with page.expect_response(lambda reply: reply.url.endswith('/check')) as answer:
-            hold(False)
+            release()
         answer.value.finished()
         page.evaluate('() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))')  # it would be drawn by now
         page.mouse.up()
@@ -273,16 +301,14 @@ def test_help_opened_by_a_key_stays_while_the_check_answers(browser, live_server
     workload(h)
     context, page, errors = opened(browser, live_server, 'coordinator', 'rules/workload_limit')
     try:
-        hold = checks(page)
-        hold(True)
-        page.reload()
+        release = _hold_edit_check(page)
         lines, about, tip = page.locator('.wr-lines-in'), page.get_by_role('button', name='About Workload limit', exact=True), page.get_by_role('tooltip')
         expect(lines.locator('.wr-card')).to_have_count(3)
         lines.evaluate("n => n.dataset.drawn = 'before'")
         about.focus()
         page.keyboard.press('Escape')  # the words its focus alone may open
         expect(tip).to_have_count(0)
-        hold(False)
+        release()
         page.keyboard.press('Enter')
         expect(tip).to_have_count(1)
         expect(lines).not_to_have_attribute('data-drawn', 'before')

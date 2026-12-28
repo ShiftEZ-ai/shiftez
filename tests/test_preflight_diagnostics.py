@@ -50,6 +50,7 @@ def test_programme_missing_checks_dated_membership_and_leaves_unconfigured_depar
     failures = qualification_failures(snapshot, 'a', session, definition, a, b)
     assert [f['code'] for f in failures] == ['PROGRAMME_MISSING']
     assert failures[0]['programme_ids'] == ['prog-1']
+    assert s.FINDING_MESSAGES['PROGRAMME_MISSING'] == 'Not in a programme this duty is for'
 
     # Expired programme membership still fails.
     snapshot['programme_memberships'] = [{

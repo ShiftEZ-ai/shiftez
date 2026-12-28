@@ -75,8 +75,16 @@ def _evidence_hash(evidence):
     return hashlib.sha256(json.dumps(ordered, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
 
 
+PREPARED_MANIFEST_INFO_KEY = "_prepared_baseline_manifest"
+PREPARED_OUT_INFO_KEY = "_prepared_baseline_out"
+
+
 def capture_manifest(db, baseline, payload, included_sources, *, prepared=None, prepared_out=None):
     """Persist immutable row evidence using the shared snapshot-input registry."""
+    if prepared is None:
+        prepared = db.info.get(PREPARED_MANIFEST_INFO_KEY)
+    if prepared_out is None:
+        prepared_out = db.info.get(PREPARED_OUT_INFO_KEY)
     if prepared is not None:
         evidence = prepared["evidence"]
         manifest = m.WorkspaceBaselineManifest(

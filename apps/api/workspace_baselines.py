@@ -1805,8 +1805,16 @@ def capture(db, workspace, actor_id, scope=None, *, payload=None, workspace_revi
         )
         db.add(row)
         db.flush()
-        from .baseline_manifest import capture_manifest
-        capture_manifest(db, row, canonical_payload, prepared["included_sources"], prepared=prepared["manifest"])
+        from .baseline_manifest import PREPARED_MANIFEST_INFO_KEY, capture_manifest
+        prev_prepared = db.info.get(PREPARED_MANIFEST_INFO_KEY)
+        db.info[PREPARED_MANIFEST_INFO_KEY] = prepared["manifest"]
+        try:
+            capture_manifest(db, row, canonical_payload, prepared["included_sources"])
+        finally:
+            if prev_prepared is None:
+                db.info.pop(PREPARED_MANIFEST_INFO_KEY, None)
+            else:
+                db.info[PREPARED_MANIFEST_INFO_KEY] = prev_prepared
         clear_baseline_rows(db, workspace.id)
         return row
     full = schema_version == FULL_CAPTURE_SCHEMA_VERSION
@@ -1849,8 +1857,18 @@ def capture(db, workspace, actor_id, scope=None, *, payload=None, workspace_revi
     db.flush()
     # Keep the aggregate baseline as authority while indexing every captured
     # payload row for explainability and paged dependency review.
-    from .baseline_manifest import capture_manifest
-    capture_manifest(db, row, payload, included, prepared_out=prepared_out)
+    from .baseline_manifest import PREPARED_OUT_INFO_KEY, capture_manifest
+    prev_out = db.info.get(PREPARED_OUT_INFO_KEY)
+    if prepared_out is not None:
+        db.info[PREPARED_OUT_INFO_KEY] = prepared_out
+    try:
+        capture_manifest(db, row, payload, included)
+    finally:
+        if prepared_out is not None:
+            if prev_out is None:
+                db.info.pop(PREPARED_OUT_INFO_KEY, None)
+            else:
+                db.info[PREPARED_OUT_INFO_KEY] = prev_out
     if prepared_out is not None:
         prepared_out.update({
             "schema_version": schema_version,

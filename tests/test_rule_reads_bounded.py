@@ -179,12 +179,35 @@ def test_saved_lines_are_found_by_id_once(monkeypatch):
     lines = [{'id': L(n), 'numbers': {'min': {'value': 1, 'level': 'mandatory'}}, 'weekdays': [n % 7]} for n in range(50)]
     current = m.Policy(definition={'rule': {'kind': 'catalogue', 'id': 'duties_per_month', 'lines': lines}}, starts_on=date(2026, 1, 1))
     calls = []
+    block_calls = []
     monkeypatch.setattr(rule_catalogue, '_by_id', lambda given, by_id=rule_catalogue._by_id: calls.append(1) or by_id(given))
+    original_blocks = rule_catalogue.with_blocks
+    monkeypatch.setattr(rule_catalogue, 'with_blocks', lambda *args, **kwargs: block_calls.append(1) or original_blocks(*args, **kwargs))
     today = date(2026, 10, 4)
     dated, _ = rule_catalogue._dated_lines(current, 'duties_per_month', {}, deepcopy(lines), 1, today, today)
     assert len(calls) == 1
+    assert len(block_calls) == 1
     assert [line.get('starts_on') for line in dated] == [
         rule_catalogue._dated_lines(current, 'duties_per_month', {}, [line], 1, today, today)[0][0].get('starts_on') for line in lines]
+
+
+def test_date_sweeps_do_not_recheck_proven_overlaps(monkeypatch):
+    """The active-window invariants reject disjoint dates before the general overlap helper is reached."""
+    calls = []
+    monkeypatch.setattr(R, '_meets', lambda *args: calls.append(args) or True)
+    spans = [('2026-01-01', '2026-03-01'), ('2026-02-01', '2026-04-01'), ('2026-04-01', '2026-05-01')]
+    assert R._pairs([0, 1, 2], spans) == [(0, 1)]
+    assert list(R._cross_tier_pairs([0, 1, 2], [1, 2, 2], spans)) == [(0, 1)]
+
+    policy = made('duties_per_week', [
+        {'id': L(0), 'numbers': {'max': {'value': 5, 'level': 'mandatory'}},
+         'starts_on': '2026-01-01', 'ends_on': '2026-03-01'},
+        {'id': L(1), 'who': {'conditions': [{'field': 'person_ids', 'values': [L(1000)]}]},
+         'numbers': {'max': {'value': 3, 'level': None}},
+         'starts_on': '2026-02-01', 'ends_on': '2026-04-01'},
+    ])
+    assert R.outranking_by_number(policy) == {(0, 'max'): [1]}
+    assert calls == []
 
 
 # What a read loads ----------------------------------------------------------------------------------------------------

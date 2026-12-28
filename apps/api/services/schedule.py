@@ -69,6 +69,49 @@ def in_force_shifts(pub, shifts, zone, before=None):
     return [s for s in shifts if aware(s["start"] if isinstance(s, dict) else s.start) < limit]
 
 
+def publication_in_force_shifts(db, publication_ids, *, department_id=None):
+    """Read `(timezone, in_force_shifts)` for publications without loading full snapshots/validations or re-evaluating wishes."""
+    from sqlalchemy import JSON, case, cast, null
+    from apps.api.snapshots import holds_escaped_nul
+    P = m.Publication
+    ids = sorted(set(publication_ids))
+    if not ids:
+        return {}
+    pg = db.get_bind().dialect.name == 'postgresql'
+    escaped = holds_escaped_nul(db, P.snapshot)
+    scope = (P.id.in_(ids), *((P.department_id == department_id,) if department_id is not None else ()))
+    tz_col = case((~escaped, P.snapshot['timezone']), else_=cast(null(), JSON)) if pg else P.snapshot['timezone']
+    shifts_col = case((~escaped, P.snapshot['shifts']), else_=cast(null(), JSON)) if pg else P.snapshot['shifts']
+    rows = db.execute(
+        select(P.id, P.department_id, P.effective_until, escaped, tz_col, shifts_col)
+        .where(*scope)
+        .order_by(P.id)
+    ).all()
+    fallback_ids = [pub_id for pub_id, _dept, _until, has_nul, _tz, _shifts in rows if has_nul]
+    fallback = {}
+    if fallback_ids:
+        fallback = dict(db.execute(
+            select(P.id, P.snapshot).where(
+                P.id.in_(fallback_ids),
+                *((P.department_id == department_id,) if department_id is not None else ()),
+            )
+        ).all())
+    dept_zones = {}
+    found = {}
+    for pub_id, dept_id, effective_until, has_nul, tz_value, shifts_value in rows:
+        if has_nul:
+            snap = fallback.get(pub_id)
+            tz_value = snap.get('timezone') if isinstance(snap, dict) else None
+            shifts_value = snap.get('shifts') if isinstance(snap, dict) else None
+        if not tz_value:
+            if dept_id not in dept_zones:
+                dept_zones[dept_id] = zone_of(db, dept_id)
+            tz_value = dept_zones[dept_id]
+        shifts = shifts_value if isinstance(shifts_value, list) else []
+        found[pub_id] = (tz_value, in_force_shifts(SimpleNamespace(effective_until=effective_until), shifts, tz_value))
+    return found
+
+
 def in_force_clause(pub, zone, before=None):
     """`in_force_shifts` as a condition on Shift rows (for queries over many publications)."""
     running = getattr(pub, 'running', None)

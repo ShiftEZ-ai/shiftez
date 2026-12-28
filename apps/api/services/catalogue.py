@@ -519,7 +519,6 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
             before.update(prior_contacts[row.id], is_test=old_test_flag)
             mirror_contacts = row.id in unshared
         previous = {k: before[k] for k in s.CATALOGUE_SCHEMAS[kind].model_fields if k in before}
-        contact_snapshot = previous
         if kind == 'recurring_series':
             previous['definition'] = {'usual_assignees_fixed': False, **previous['definition']}
             if value.definition.time_overrides:
@@ -645,7 +644,7 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
         # A new person has no classification yet; an existing one's flag was read (or batch-preloaded) above.
         write_classification(db, row, test_flag, previous=old_test_flag, organisation_id=actor.organisation_id)
         sync_legacy(db, actor, row, contact_updates, payload.reason)
-    local_contacts = ({**{field: contact_snapshot[field] for field in LEGACY_FIELDS}, **contact_updates}
+    local_contacts = ({**{field: previous[field] for field in LEGACY_FIELDS}, **contact_updates}
                       if kind == 'people' and previous is not None else {})
     affected = 1
     if kind == 'rotations':
@@ -936,6 +935,8 @@ def bulk_catalogue(db, actor, command):
         series_context = prepare_writes(db, actor, [write_item(db, actor, part) for part in commands],
                                         payload.overlap_acknowledgement)
     saved, previous, proposals, inverse, affected = [], [], [], [], 0
+    if payload.catalogue == 'people':
+        from .contacts import LEGACY_FIELDS
     for single in commands:
         written = write_catalogue(db, actor, single, update=True, series_context=series_context)
         affected += written.get('affected_count', 1)
@@ -948,8 +949,11 @@ def bulk_catalogue(db, actor, command):
         row, before = written['record'], written['previous_value']
         saved.append(row)
         previous.append(before)
+        # Keep untouched legacy contact fields out of the Undo payload so contact redaction does not alter Undo.
+        undo_value = ({k: v for k, v in before.items() if k not in LEGACY_FIELDS or k in payload.set}
+                      if payload.catalogue == 'people' else before)
         inverse.append({'target_id': row['id'], 'expected_revision': row['revision'],
-            'payload': {'catalogue': payload.catalogue, 'value': before, 'reason': payload.reason}})
+            'payload': {'catalogue': payload.catalogue, 'value': undo_value, 'reason': payload.reason}})
     undo = {'item_kind': 'catalogue.update', 'reason': payload.reason, 'items': inverse,
         **({'undo_of': db.info['receipt_id']} if db.info.get('receipt_id') else {})}
     if payload.catalogue == 'recurring_series':

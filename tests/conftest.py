@@ -383,8 +383,10 @@ class Harness:
 def sqlite_harness(tmp_path, database_template):
     template,seed=database_template
     path=tmp_path/"test.db"
-    with closing(sqlite3.connect(template)) as source, closing(sqlite3.connect(path)) as destination:
-        source.backup(destination)
+    # The migrated and seeded template is immutable between tests.  Copying the sealed file lets
+    # the filesystem perform one sequential transfer, while sqlite3.Connection.backup opens both
+    # databases and copies pages through SQLite's API for every harness.
+    shutil.copyfile(template, path)
     harness=Harness("sqlite:///"+str(path),seed)
     yield harness
     for client in harness.clients.values():
@@ -447,7 +449,18 @@ _BOUNDARY_NAMES = {
 
 
 def _uses_boundary(item):
+    # Parametrized tests produce many items with the same function and fixture closure.  The
+    # boundary walk is structural, so doing it once per closure avoids repeating inspect.unwrap
+    # and helper traversal tens of thousands of times during collection.
+    cache = getattr(_uses_boundary, '_cache', None)
+    if cache is None:
+        cache = _uses_boundary._cache = {}
+    marker_boundary = any(item.get_closest_marker(name) is not None for name in ('postgres', 'postgresql'))
+    key = (item.obj, tuple(item.fixturenames), marker_boundary)
+    if key in cache:
+        return cache[key]
     if item.get_closest_marker('postgres') or not _INTEGRATION_FIXTURES.isdisjoint(item.fixturenames):
+        cache[key] = True
         return True
     # Dynamic backend fixtures and direct clients are absent from pytest's fixture closure.
     # Check referenced names, never parameter values, docstrings or unrelated module imports.
@@ -461,12 +474,14 @@ def _uses_boundary(item):
         seen.add(function)
         names = function.__code__.co_names
         if not _BOUNDARY_NAMES.isdisjoint(names):
+            cache[key] = True
             return True
         # Follow test helpers such as context managers that start a local HTTP server.
         for name in names:
             helper = function.__globals__.get(name)
             if inspect.isfunction(helper) and helper.__module__.startswith('tests.'):
                 functions.append(helper)
+    cache[key] = False
     return False
 
 

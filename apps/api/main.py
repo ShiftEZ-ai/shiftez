@@ -54,7 +54,7 @@ from .db import (DatabaseReadTimeout, DatabaseWriteTimeout, RequestDatabase, all
                  liveness_write, make_engine, operational_faults, request_database, retry_write, transaction)
 from .version import __version__, build
 from .rate_limit import enforce, session_identity
-from .errors import Problem, integrity_problem, problem_payload, require, safe_message, validation_issues
+from .errors import Problem, constraint_name, integrity_problem, problem_payload, require, safe_message, validation_issues
 from .logging_setup import configure_logging
 from .serialization import record, job_record, json_value, progress_mapping, projection_json_value, response_model_value, without_round_evidence
 from . import agent_transport
@@ -496,6 +496,8 @@ def create_app(settings: Settings | None = None, engine=None):
     async def integrity_error(request, exc):
         refusal = integrity_problem(exc)
         request.state.error_code = refusal.code
+        log.warning("database_constraint_refused", extra={"correlation_id": request.state.correlation_id,
+                    "constraint_name": constraint_name(exc), **database_failure_fields(exc)})
         return JSONResponse({"error": {"code": refusal.code, "message": refusal.message},
                              "correlation_id": request.state.correlation_id}, status_code=refusal.status)
 
@@ -1231,6 +1233,11 @@ def create_app(settings: Settings | None = None, engine=None):
                 "Too many open pages for this sign-in; close some tabs and reload", 429)
         once = once or live_updates.is_draining()
 
+        def stream_failed(exc):
+            # The request line said 200 when the stream opened; the page only learns that it must reconnect.
+            log.error("live_stream_failed", extra={"correlation_id": getattr(request.state, "correlation_id", None),
+                                                   **database_failure_fields(exc)})
+
         cursor_key = purpose_key(settings, b'live-stream-position:v1')
 
         def whose(state):
@@ -1291,7 +1298,8 @@ def create_app(settings: Settings | None = None, engine=None):
                     # Pulses can suppress ping frames, but must never suppress lease renewal.
                     try:
                         renewed = await run_in_threadpool(stream_leases.renew, engine, identity, lease_id)
-                    except (DatabaseWriteTimeout, SQLAlchemyError):
+                    except (DatabaseWriteTimeout, SQLAlchemyError) as exc:
+                        stream_failed(exc)
                         renewed = False
                     if not renewed:
                         yield "event: error" + NL + "data: {\"retry\": true}" + NL + NL
@@ -1331,13 +1339,16 @@ def create_app(settings: Settings | None = None, engine=None):
                         topics, seen = eligible, tuple(previous.get(topic, -1) for topic in eligible)
                         advanced = True  # also when the periodic check found it: nothing else would say that the job ended
                 except Problem as exc:
+                    if exc.status >= 500:
+                        stream_failed(exc)
                     if exc.status == 401:
                         yield "event: expired" + NL + "data: {}" + NL + NL
                     else:
                         yield "event: error" + NL + "data: {\"retry\": true}" + NL + NL
                     return
-                except Exception:
+                except Exception as exc:
                     # A transient database or server failure must reconnect, never sign the person out.
+                    stream_failed(exc)
                     yield "event: error" + NL + "data: {\"retry\": true}" + NL + NL
                     return
         return ClosingStreamingResponse(

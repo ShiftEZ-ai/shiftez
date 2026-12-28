@@ -6,9 +6,10 @@ import pytest
 
 from packages.contracts.schemas import FindingCause, FindingFixHint, PolicyDefinition, SeriesDefinition, TypeDefinition
 from packages.domain.validation import evaluate, finding_observations
-from packages.domain import validation
+from packages.domain import quotas, validation
 from packages.domain.time import aware
 from packages.domain.finding_causes import approved_leave_duty_ids
+from packages.domain.quota_capacity import DutyCapacity
 
 
 def uid(name):
@@ -240,6 +241,36 @@ def test_quota_opportunity_uses_canonical_metric_credit(cause_data, metric, expe
     assert result['cause']['code'] == 'unfilled'
     assert result['cause']['possible'] == expected and result['detail']['actual'] == 0
     assert [h['action'] for h in result['fix_hints']] == ['run_auto_schedule']
+
+
+@pytest.mark.parametrize('metric', ['duties', 'scheduled_hours', 'lead_turns'])
+@pytest.mark.parametrize('overtime', ['include', 'only'])
+@pytest.mark.parametrize('supervised', [False, True])
+def test_people_share_what_a_duty_earns_and_keep_their_own_answers(cause_data, monkeypatch, metric, overtime, supervised):
+    data, pid = cause_data
+    capability, rank = next(iter(data['capabilities'])), data['memberships'][0]['category_id']
+    data['memberships'][-1]['category_id'] = next(key for key in data['categories'] if key != rank)
+    if supervised:
+        type_definition(data, supervision={'capability_id': capability, 'trainee_category_ids': [rank], 'trainees_per_supervisor': 2})
+    named = quota(data, pid, metric=metric, overtime=overtime)
+    ranked = policy(data, named['definition']['rule'], {'category_ids': [rank]}, 'ranked')
+    late = policy(data, {**named['definition']['rule'], 'participation': ['supervisor']}, {}, 'late')
+    late['starts_on'] = '2026-10-05'
+    shift, window = data['shifts'][0], (aware('2026-10-04T00:00:00+02:00'), aware('2026-10-11T00:00:00+02:00'))
+    capacity, earned = DutyCapacity(data), []
+    credit = quotas._quota_credit
+    monkeypatch.setattr(quotas, '_quota_credit', lambda *args: earned.append(1) or credit(*args))
+    shared = {(row['id'], person): capacity.opportunity(row, person, shift, *window)
+              for row in (named, ranked, late) for person in data['people']}
+    calculations = len(earned)
+    fresh = {(row['id'], person): quotas.quota_opportunity(capacity.data, row, person, shift, *window, subject=person,
+                                                           can_lead=capacity.can_lead)
+             for row in (named, ranked, late) for person in data['people']}
+    assert shared == fresh
+    # One calculation for each rule and part in the duty, however many people there are.
+    roles = {validation.participation_for(data, person, shift, aware(shift['start']), aware(shift['end']))
+             for person in data['people']}
+    assert (len(roles) > 1) is supervised and calculations <= 3 * len(roles) < len(shared)
 
 
 def test_overlapping_hour_opportunities_are_not_counted_twice(cause_data):

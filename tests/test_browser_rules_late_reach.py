@@ -113,6 +113,7 @@ def test_the_place_in_the_table_and_what_is_typed_stay_when_it_is_drawn_anew(bro
             row.locator('td[data-col=reach]').click()
         expect(panel).not_to_contain_text('Line 1 of 31')
         expect(page).not_to_have_url(re.compile(re.escape(first)))
+        expect(lines.locator(f'tbody tr[data-row="{first}"].is-pointed')).to_have_count(1)
         note = panel.get_by_label('Note', exact=True)
         note.fill('Return from leave')
         note.evaluate('n => n.setSelectionRange(6, 6)')

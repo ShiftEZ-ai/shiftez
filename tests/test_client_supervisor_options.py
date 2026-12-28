@@ -289,6 +289,7 @@ globalThis.fetch=async(path,opts)=>{
 };
 moveAssignmentDialog(ctx,{workspace,shifts},'seat-p1','new');await settle();
 const form=document.querySelector('dialog').querySelector('form');
+await (await mod('openers.js')).forms.load();
 form.querySelectorAll('button').find(b=>b.textContent==='Grant skill to Synthetic s2').click();
 const grant=body.querySelectorAll('dialog').at(-1).querySelector('form');
 named(grant,'Skill').value='skill';grant.querySelector('textarea').value='Checked record';

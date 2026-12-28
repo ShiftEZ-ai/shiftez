@@ -203,7 +203,8 @@ def test_legacy_template_snapshot_without_operating_calendars_keeps_occurrences(
     clinic = '00000000-0000-0000-0000-000000000001'
     definition = SeriesDefinition(timezone='Etc/GMT-2', anchor='2026-10-04',
         days=[{'weekday': 6, 'start_time': '08:00', 'end_time': '12:00'}], service_ids=[clinic])
-    snapshot = {'services': {clinic: {'calendar_id': 'missing'}}, 'locations': {'site': {}},
+    snapshot = {'organisation': {'timezone': 'Etc/GMT-2'},  # every snapshot has it: a draft of any age takes today's
+        'services': {clinic: {'calendar_id': 'missing'}}, 'locations': {'site': {}},
         'types': {'duty': {'definition': {'resources': [{'resource_pool_id': 'pool', 'from_minute': 0}]}}},
         'resource_pools': {'pool': {'calendar_id': 'missing'}},
         'workspace': {'starts_on': '2026-10-04', 'ends_on': '2026-10-05'}}

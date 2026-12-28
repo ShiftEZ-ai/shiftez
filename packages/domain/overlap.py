@@ -24,6 +24,7 @@ def overlap_dates(start, end, zone):
 
 
 def merged_windows(windows):
+    """Spans (instants or dates) that overlap or touch, as one."""
     merged = []
     for start, stop in sorted(windows):
         if merged and start <= merged[-1][1]:

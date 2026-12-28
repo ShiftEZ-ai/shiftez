@@ -12,7 +12,7 @@ PRECOMPRESSED = {'br': '.br', 'gzip': '.gz'}
 
 def bundle_directory(web=WEB):
     """The index owns the running bundle's identity; never fall back to an unversioned copy."""
-    versions = re.findall(r'<script type="module" src="/assets/([0-9a-f]{64})/app\.js"',
+    versions = re.findall(r'<script type="module" src="/assets/([0-9a-f]{64})/(?:start|app)\.js"',
                           (web / 'index.html').read_text(encoding='utf-8'))
     if len(versions) != 1:
         raise ValueError('Expected one versioned web module entry point')

@@ -1,7 +1,7 @@
 /** Every setting's words, once: the name shown on its row, the one line where the effect is not obvious, its unit, its
  *  group on the page and the default it can go back to. The settings pages draw from these and the settings search reads
  *  them, so a setting cannot be on a page without being found, or found under other words. No DOM here (Node tests). */
-import {SWAP_KINDS,WISH_KINDS,BULK_SETTING_FIELDS,COVER_ALERT_LEAD_TIMES,DEPARTMENT_SETTING_DEFAULTS as START,GENERATION_FILL_FIELDS as FILL,GENERATION_STOP_FIELDS as STOP,GENERATION_TIME_FIELDS as TIME,OFFLINE_DUTIES_TTL_HOURS_DEFAULT,ORGANISATION_SETTING_DEFAULTS as ORG,PRINT_MIN_SCALE_DEFAULT,WHEREABOUTS_DEFAULTS,WISH_PRIORITY_FIELDS as WISH} from './generated.js';
+import {SWAP_KINDS,WISH_KINDS,BULK_SETTING_FIELDS,COVER_ALERT_LEAD_TIMES,DEPARTMENT_SETTING_DEFAULTS as START,EMAIL_SETTINGS_DEFAULTS as EMAIL,GENERATION_FILL_FIELDS as FILL,GENERATION_STOP_FIELDS as STOP,GENERATION_TIME_FIELDS as TIME,OFFLINE_DUTIES_TTL_HOURS_DEFAULT,PUBLISHED_CHANGE_DEFAULTS,ORGANISATION_SETTING_DEFAULTS as ORG,PRINT_MIN_SCALE_DEFAULT,WHEREABOUTS_DEFAULTS,WISH_PRIORITY_FIELDS as WISH} from './generated.js';
 import {SAFETY_RETIREMENT_NOTICE,TERMS} from './terms.js';
 import type {Row} from './types.js';
 
@@ -47,7 +47,7 @@ export const SETTINGS={
     operating_calendar_id:{label:'Working days for prorated targets',group:'Time and week',words:'prorate part period rotation minimum target opening hours',
       line:'For rotas that cover part of a period.',more:'When only part of a rule’s period is in a rota, its minimum or target is prorated by the working days of these opening hours, holidays included. Days a person is away are not working days for them.'},
     leave_reason_display:{label:'Leave on planning issues',group:'Who sees what',words:'privacy absence reason sick hide leave type note',fallback:START.leave_reason_display,
-      line:'Staff never see others’ leave reasons.',more:'For coordinators, approvers, programme leads and auditors. Staff never see others’ leave reasons.'},
+      line:'Staff never see others’ leave reasons.',more:'For coordinators, approvers and auditors. Programme leads see only that someone is away. Staff never see others’ leave reasons.'},
     print_min_scale:{label:'Minimum print scale',unit:'%',group:'Print and phones',words:'printing paper pdf fit one page small text size',fallback:Math.round(PRINT_MIN_SCALE_DEFAULT*100),
       more:'The smallest a schedule shrinks to fit one page. A larger one splits across pages.'},
     offline_duties_ttl_hours:{label:'Offline duties copy',unit:'hours',group:'Print and phones',words:'phone no internet signal connection mobile',fallback:OFFLINE_DUTIES_TTL_HOURS_DEFAULT,
@@ -70,6 +70,8 @@ export const SETTINGS={
   },
   changes:{
     policy_retire_approvals_required:{label:'Approvals to retire or restore a rule',unit:'approvals',group:'Rules',words:'governance safety delete remove rule sign off second person',fallback:START.policy_retire_approvals_required,line:'Safety rules always need two people.',more:SAFETY_RETIREMENT_NOTICE},
+    older_problems_stop:{label:'Older problems stop a change',group:'Published rotas',words:'amendment publish safety mandatory strict existing before',fallback:PUBLISHED_CHANGE_DEFAULTS.older_problems_stop,
+      line:'When off, only new or worse problems do.',more:'Older problems of the people and sessions a change affects are named either way. They never stop an absence on its own. A change keeps the setting it was sent with.'},
     bulk_max_items:bulk('bulk_max_items','items','limit many records at once'),
     bulk_direct_max:bulk('bulk_direct_max','items','review panel without asking'),
     bulk_staged_days:bulk('bulk_staged_days','days','expire saved for later'),
@@ -88,6 +90,32 @@ export const SETTINGS={
       more:'Daily checks prepare receipts this many days ahead. Delivery, reading and responses record receipts when needed.'},
     cover_alert_lead_hours:{label:'Cover alert lead times',group:'Published cover',words:'short staffed understaffed gap warning coordinator uncovered duty before hours',fallback:[...COVER_ALERT_LEAD_TIMES.default],
       more:'Coordinators are alerted this long before a published duty that is below mandatory cover.'},
+  },
+  email:{
+    announcement_default:{label:'Email announcements too',group:'What is emailed',words:'send mail notice',fallback:EMAIL.announcement_default,line:'Each announcement can say otherwise.'},
+    event_invites:{label:'Calendar invitations with event emails',group:'What is emailed',words:'invite ics attachment outlook meeting',fallback:EMAIL.event_invites,
+      more:'People who follow their calendar link already see events there; an invitation as well would show the event twice.'},
+    recipient_header:{label:'Recipients are written as',group:'What is emailed',words:'bcc to hidden addresses privacy',fallback:EMAIL.recipient_header,line:'In drafts to download.',more:'Hidden, nobody sees who else was sent it. Visible, everyone sees all addresses.'},
+    default_sender:{label:'Emails are sent from',group:'What is emailed',words:'sender smtp microsoft outlook mailbox usual',fallback:EMAIL.default_sender},
+    smtp_enabled:{label:'Send from the department address',group:'Department address',words:'smtp relay mail server turn on',fallback:EMAIL.smtp_enabled},
+    sender_name:{label:'Sender name',group:'Department address',words:'from smtp'},
+    sender_address:{label:'Sender address',group:'Department address',words:'from smtp no-reply'},
+    reply_to:{label:'Replies go to',group:'Department address',words:'reply-to answer address',line:'Empty: the person who sent it.'},
+    smtp_host:{label:'Mail server',group:'Department address',words:'smtp relay host',line:'Without a username only.',more:'A relay that needs no password. With a username, the mail server and password whoever runs this server has set are used instead.'},
+    smtp_port:{label:'Mail server port',group:'Department address',words:'smtp 587 25',fallback:EMAIL.smtp_port},
+    smtp_starttls:{label:'Encrypt the connection',group:'Department address',words:'smtp starttls tls security',fallback:EMAIL.smtp_starttls},
+    smtp_username:{label:'Mail server username',group:'Department address',words:'smtp login account'},
+    m365_enabled:{label:'Send from people’s own Microsoft mailbox',group:'Microsoft 365',words:'outlook office exchange graph turn on',fallback:EMAIL.m365_enabled,more:'Each coordinator connects their own mailbox below. Nobody can send from another person’s.'},
+    m365_tenant_id:{label:'Tenant',group:'Microsoft 365',words:'microsoft directory id domain entra azure',line:'The directory ID or a verified domain.'},
+    m365_client_id:{label:'Application (client) ID',group:'Microsoft 365',words:'microsoft app registration entra azure'},
+    m365_cloud:{label:'Microsoft cloud',group:'Microsoft 365',words:'global government china national',fallback:EMAIL.m365_cloud},
+    oauth_flow_minutes:{label:'Time to finish the Microsoft sign-in',unit:'minutes',group:'Microsoft 365',words:'connect mailbox expire',fallback:EMAIL.oauth_flow_minutes},
+    batch_size:{label:'Emails sent in one go',unit:'emails',group:'Sending pace',words:'batch size limit throttle',fallback:EMAIL.batch_size},
+    send_interval_seconds:{label:'Pause between emails',unit:'seconds',group:'Sending pace',words:'throttle rate limit slow',fallback:EMAIL.send_interval_seconds},
+    timeout_seconds:{label:'Wait for the mail server',unit:'seconds',group:'Sending pace',words:'timeout',fallback:EMAIL.timeout_seconds},
+    max_attempts:{label:'Tries before an email counts as failed',unit:'tries',group:'Sending pace',words:'attempts retry again',fallback:EMAIL.max_attempts},
+    retry_base_seconds:{label:'Wait before the second try',unit:'seconds',group:'Sending pace',words:'retry backoff',fallback:EMAIL.retry_base_seconds,more:'The wait doubles after each failed try, up to the longest wait.'},
+    retry_max_seconds:{label:'Longest wait between tries',unit:'seconds',group:'Sending pace',words:'retry backoff maximum',fallback:EMAIL.retry_max_seconds},
   },
   display:{
     area_share:{label:'Share of a column’s duties that names an area',unit:'%',group:'Where is everyone',words:'whereabouts worked in clinic timeline people percent',fallback:WHEREABOUTS_DEFAULTS.area_share,
@@ -220,6 +248,7 @@ export function savedSettings(dept:Row,org:Row,limits:Record<string,number>|null
     swap_offer_window_days:dept.swap_offer_window_days??START.swap_offer_window_days,swap_open_offer_cap:dept.swap_open_offer_cap??START.swap_open_offer_cap,
     swap_review_route_id:dept.swap_review_route_id?String(dept.swap_review_route_id):'',swap_auto_prepare:dept.swap_auto_prepare??START.swap_auto_prepare,swap_auto_publish:dept.swap_auto_publish??START.swap_auto_publish,
     policy_retire_approvals_required:dept.policy_retire_approvals_required??START.policy_retire_approvals_required,
+    older_problems_stop:dept.older_problems_stop??PUBLISHED_CHANGE_DEFAULTS.older_problems_stop,
     announcement_send_time:dept.announcement_send_time||START.announcement_send_time,announcement_auto_reminder_days:dept.announcement_auto_reminder_days??'',
     announcement_reminder_interval_hours:dept.announcement_reminder_interval_hours??START.announcement_reminder_interval_hours,
     event_horizon_days:dept.event_horizon_days,event_receipt_window_days:dept.event_receipt_window_days,
@@ -246,6 +275,7 @@ export function settingsPayload(was:Values,now:Values,revision:number,reason:str
     score_check_enabled:now.score_check_enabled,agent_access_enabled:now.agent_access_enabled,event_horizon_days:n('event_horizon_days'),event_receipt_window_days:n('event_receipt_window_days'),
     cover_alert_lead_hours:numbers(now.cover_alert_lead_hours),
     policy_retire_approvals_required:n('policy_retire_approvals_required'),
+    ...(changed('older_problems_stop')?{older_problems_stop:now.older_problems_stop}:{}),
     ...(changed('print_min_scale')?{print_min_scale:n('print_min_scale')/100}:{}),
     ...(changed('offline_duties_ttl_hours')?{offline_duties_ttl_hours:n('offline_duties_ttl_hours')}:{}),
     ...(bulkKeys.some(changed)?{bulk_settings:Object.fromEntries(bulkKeys.map(k=>[k,n(k)]))}:{}),

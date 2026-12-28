@@ -13,9 +13,12 @@ from .test_web_css_tokens import PUBLIC
 SHEETS = {path.name: path.read_text(encoding='utf-8') for path in sorted((PUBLIC / 'assets').glob('*.css'))}
 
 # What a Schedule holds hundreds of: by tag, by an attribute (looked up by its name alone, whatever the value) or by class.
-PLENTIFUL = {'', '*', 'div', 'span', 'b', 'small', 'strong', 'button', 'input', 'label', 'svg', '[role=tab]', '[role=row]',
-             '[role=gridcell]', '[aria-hidden]', '[aria-hidden=true]', '.icon', '.wb-icon', '.sr-only', '.pchip', '.pchip-name',
-             '.wk-cell', '.wk-cell-mark'}
+PLENTIFUL = {
+    '', '*', 'div', 'span', 'b', 'small', 'strong', 'button', 'input', 'label', 'svg', 'time', 'td',
+    '[role=tab]', '[role=row]', '[role=gridcell]', '[role=columnheader]', '[aria-hidden]', '[aria-hidden=true]',
+    '.icon', '.icon-button', '.wb-icon', '.sr-only', '.label', '.dt-tool-label', '.rk-spot',
+    '.pchip', '.pchip-name', '.wk-cell', '.wk-cell-mark',
+}
 
 
 def split(text, separators):
@@ -33,16 +36,43 @@ def compounds(selector):
     return split(selector, ' >~+')
 
 
+def _strip_balanced_pseudos(compound):
+    """Remove all pseudo-classes/pseudo-elements including nested functional ones like `:not(:has(...))`."""
+    out = []
+    i, n = 0, len(compound)
+    while i < n:
+        if compound[i] == ':':
+            j = i + 1
+            if j < n and compound[j] == ':':
+                j += 1
+            while j < n and (compound[j].isalnum() or compound[j] == '-'):
+                j += 1
+            if j < n and compound[j] == '(':
+                depth = 1
+                j += 1
+                while j < n and depth > 0:
+                    depth += (compound[j] == '(') - (compound[j] == ')')
+                    j += 1
+            i = j
+        else:
+            out.append(compound[i])
+            i += 1
+    return ''.join(out)
+
+
 def named(compound):
     """What the browser can look `compound` up by: each :is()/:where() choice apart, other pseudo-classes left out."""
-    choices = re.search(r':(?:is|where)\(((?:[^()]|\([^()]*\))*)\)', compound)
-    if choices:
-        rest = compound[:choices.start()] + compound[choices.end():]
-        return [n for c in split(choices[1], ',') for n in named(compounds(c)[-1] + rest)]
-    bare = compound
-    while (less := re.sub(r'::?[\w-]+(\([^()]*\))?', '', bare)) != bare:
-        bare = less
-    return [bare]
+    match = re.search(r':(?:is|where)\(', compound)
+    if match:
+        start = match.end()
+        depth, i = 1, start
+        while i < len(compound) and depth > 0:
+            depth += (compound[i] == '(') - (compound[i] == ')')
+            i += 1
+        inner = compound[start:i - 1]
+        rest = compound[:match.start()] + compound[i:]
+        return [n for c in split(inner, ',') for n in named(compounds(c)[-1] + rest)]
+    return [_strip_balanced_pseudos(compound)]
 
 
 def selectors(css):
@@ -56,13 +86,42 @@ def broad(selector):
 
 
 def test_the_check_reads_selectors_as_the_browser_does():
-    for selector in ('body:has(.dock-panel) .t td.a>:not(.b,.c)', '.page:not(:has(>div>.x))>div:has(>.y)', '.n:has(>.b)>span',
-                     '.c:has(.l) .pchip', '.p:has(>.t)>:is(.pchip-name,.pl-narrow)', 'html:has(dialog:modal) :is(.a,div)', '.f:has(>.x)>label',
-                     '.l:has([role=tab]:nth-of-type(9)) [role=tab]', '.c:has(.x)>.y>[aria-hidden]', '.t:is(:hover,:has(.x))>.y>svg:first-child'):
+    for selector in (
+        'body:has(.dock-panel) .t td.a>:not(.b,.c)',
+        '.page:not(:has(>div>.x))>div:has(>.y)',
+        '.n:has(>.b)>span',
+        '.c:has(.l) .pchip',
+        '.p:has(>.t)>:is(.pchip-name,.pl-narrow)',
+        'html:has(dialog:modal) :is(.a,div)',
+        '.person-panel .page-tabs:has([role=tab]:nth-of-type(9)) [role=tab]',
+        '.toolbar .field:has(>input[type=search])>label',
+        '.sd-bar:has(>.team-box)>time',
+        '.schedule-view[aria-busy="true"] :has(.side-panel,.view-legend)>:not(:has(.side-panel,.view-legend))',
+        '.topbar .planner-bar:not(:has(.rota-switcher))>.icon-button',
+        '.planner-body:has(>.rk-panel) .rk-spot',
+        '.dt-toolbar:has(>.request-wishes>.request-wish-summary:not([hidden])) .dt-tool:not(.dt-saved) .dt-tool-label',
+        '.section-head .actions:has(>.button~.button~.button) .button:has(>.icon)>.label',
+        '.sheet-grid tbody tr:has(+.sheet-group-start)>td',
+        ':is(.fx-verdict-words,.fx-answer):has(>[data-help])>strong',
+        '.wb-schedule .wk-grid:not(.mo) .wk-cell:has(.iss-mark,.pchip.gap)>.wk-coverage-state>[aria-hidden]',
+        '.t:is(:hover,:has(.x))>.y>svg:first-child',
+        '.wk-cell:has(>.wk-check-hit)>.wk-cell-mark',
+        '.pg-chip:has(>.clash-tag)>.wb-icon',
+    ):
         assert broad(selector), selector
-    for selector in ('.t>span:has(~.b)', 'body:has(.dock-panel) .t :is(.button,.why)', '.n:is(.a,.b)>span', '.a:has(>.b) td.c',
-                     'html:has(.x) #main', '.a:has(+.b) [data-col=when]', '.page>div:has(>.y):not(:has(>.x))',
-                     '.f>label:has(~.x)', '.l:has([role=tab]:nth-of-type(9)) .tab-one'):
+    for selector in (
+        '.t>span:has(~.b)',
+        'body:has(.dock-panel) .t :is(.button,.why)',
+        '.n:is(.a,.b)>span',
+        '.a:has(>.b) td.c',
+        'html:has(.x) #main',
+        '.a:has(+.b) [data-col=when]',
+        '.page>div:has(>.y):not(:has(>.x))',
+        '.toolbar .field>label:has(~input[type=search])',
+        '.person-panel .page-tabs.is-crowded [role=tab]',
+        '.wk-cell>.wk-cell-mark:has(~.wk-check-hit)',
+        '.pg-chip>.wb-icon:has(~.clash-tag)',
+    ):
         assert not broad(selector), selector
 
 

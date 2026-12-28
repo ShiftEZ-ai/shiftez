@@ -16,6 +16,7 @@ from apps.worker.main import finish_job
 from packages.domain import feasibility
 from tests.test_backend_scale import measure
 from tests.test_performance_budget import python_budget
+from . import once_a_minute
 
 pytestmark = pytest.mark.postgres
 
@@ -48,11 +49,11 @@ def test_department_feasibility_finish_has_bounded_reads(pg, request):
     statements = []
     def capture(_connection, _cursor, statement, _parameters, _context, _many):
         statements.append(statement)
-    event.listen(pg.app.state.engine, 'before_cursor_execute', capture)
+    once_a_minute.listen(pg.app.state.engine, capture)
     try:
         accepted, timing = measure(pg, 'feasibility-finish', lambda: retry_write(pg.app.state.engine, finish))
     finally:
-        event.remove(pg.app.state.engine, 'before_cursor_execute', capture)
+        once_a_minute.remove(pg.app.state.engine, capture)
     request.node.user_properties.append(('feasibility_finish', json.dumps(timing)))
     assert accepted
     with transaction(pg.app.state.engine) as db:
@@ -84,11 +85,11 @@ def test_feasibility_finish_without_manifest_never_selects_frozen_payloads(pg, r
     statements = []
     def capture(_connection, _cursor, statement, _parameters, _context, _many):
         statements.append(statement)
-    event.listen(pg.app.state.engine, 'before_cursor_execute', capture)
+    once_a_minute.listen(pg.app.state.engine, capture)
     try:
         accepted = retry_write(pg.app.state.engine, finish)
     finally:
-        event.remove(pg.app.state.engine, 'before_cursor_execute', capture)
+        once_a_minute.remove(pg.app.state.engine, capture)
     assert accepted
     job_reads = [sql for sql in statements if sql.lstrip().startswith('SELECT') and 'FROM jobs' in sql]
     assert job_reads and not any(re.search(r'jobs\.(?:input_snapshot|result)\b', sql) for sql in job_reads)

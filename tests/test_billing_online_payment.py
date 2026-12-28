@@ -1,0 +1,283 @@
+"""Paying online: the provider's answer is the only proof of a payment, and it counts once."""
+import json
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from apps.api import models as m
+from apps.api.db import transaction
+from apps.api.services import checkouts, payment_providers
+from apps.worker import main as worker
+from .api_command_cases import DATA_KEY_ATTR
+from .test_billing_invoices import REASON, account, run_worker, set_up
+from .test_billing_plans import SELLER, choose, save_plan
+from .test_organisation_isolation import tenants  # noqa: F401 (two organisations on SQLite and PostgreSQL)
+from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped role harness)
+
+KEY = "sk_test_synthetic_key"
+LIVE_KEY = "sk_live_synthetic_key"
+
+
+class FakeMoyasar:
+    """The two documented calls, answered from memory."""
+
+    def __init__(self):
+        self.pages, self.asked, self.down, self.key = {}, [], False, KEY
+
+    def request(self, method, url, *, json=None, auth=None, timeout, follow_redirects):
+        assert auth == (self.key, "") and timeout and not follow_redirects
+        self.asked.append((method, url))
+        if self.down:
+            raise httpx.ConnectError("synthetic outage")
+        if method == "POST":
+            page = {"id": f"00000000-0000-4000-8000-{len(self.pages):012d}", "status": "initiated", "payments": [], **json}
+            page["url"] = "https://pay.example.test/" + page["id"]
+            self.pages[page["id"]] = page
+            return httpx.Response(201, json=page)
+        page = self.pages.get(url.rsplit("/", 1)[1])
+        return httpx.Response(200, json=page) if page else httpx.Response(404, json={"type": "record_not_found"})
+
+    def pay(self, page, status="paid", currency=None):
+        page["payments"].append({"id": f"payment-{page['id']}-{len(page['payments'])}", "status": status,
+                                 "amount": page["amount"], "currency": currency or page["currency"]})
+        if status == "paid":
+            page["status"] = "paid"
+
+
+@pytest.fixture
+def provider(h, monkeypatch):
+    fake = FakeMoyasar()
+    monkeypatch.setattr(payment_providers.httpx, "request", fake.request)
+    object.__setattr__(h.settings, DATA_KEY_ATTR, "17" * 32)
+    monkeypatch.setenv("ROTA_DATA_KEY", "17" * 32)
+    return fake
+
+
+def connect(h, revision=None, status=200, **changes):
+    return h.command("operator", "billing.provider.save",
+                     {"provider": "moyasar", "secret_key": KEY, "enabled": True, "reason": REASON, **changes}, None, revision, status)
+
+
+def owing(h):
+    set_up(h)
+    choose(h, save_plan(h))
+    return account(h)["balance_minor"]
+
+
+def open_page(h, status=200):
+    reply = h.client("billing").post("/api/billing/checkout")
+    assert reply.status_code == status, reply.text
+    return reply.json()
+
+
+def notify(h, page, **body):
+    """As the provider sends it: with no session and no origin."""
+    path = page["callback_url"].removeprefix(h.settings.public_origin)
+    return TestClient(h.app, base_url=h.settings.public_origin).post(path, json=body)
+
+
+def test_a_balance_is_paid_on_the_providers_page_and_recorded_once(h, provider):
+    owed = owing(h)
+    assert account(h)["pay_online"] is None
+    connect(h)
+    assert account(h)["pay_online"] == "test"
+    url = open_page(h)["url"]
+    page, = provider.pages.values()
+    assert url == page["url"] and (page["amount"], page["currency"]) == (owed, "SAR")
+    assert open_page(h)["url"] == url and len(provider.pages) == 1, "a second press opens the same page"
+    assert account(h)["checkout_open"]
+    provider.pay(page)
+    assert [notify(h, page).status_code for _ in range(3)] == [204, 204, 204]
+    seen = account(h)
+    assert seen["balance_minor"] == 0 and len(seen["payments"]) == 1 and not seen["checkout_open"]
+    assert seen["invoices"][0]["status"] == "paid"
+    assert open_page(h, 409)["error"]["code"] == "NOTHING_TO_PAY"
+
+
+def test_a_notice_is_never_believed(h, provider):
+    owed = owing(h)
+    connect(h)
+    open_page(h)
+    page, = provider.pages.values()
+    assert notify(h, page, type="payment_paid", data={"status": "paid", "amount": owed}).status_code == 204
+    provider.pay(page, "failed")
+    assert notify(h, page).status_code == 204
+    assert account(h)["balance_minor"] == owed and account(h)["payments"] == []
+    asked = len(provider.asked)
+    guessed = {**page, "callback_url": page["callback_url"][:-4] + "AAAA"}
+    assert notify(h, guessed).status_code == 404
+    assert notify(h, {"callback_url": h.settings.public_origin + "/api/billing/notices/not-an-id/token"}).status_code == 404
+    assert len(provider.asked) == asked, "an unknown address asks the provider nothing"
+
+
+def test_a_payment_whose_notice_never_came_is_found(h, provider):
+    owing(h)
+    connect(h)
+    open_page(h)
+    page, = provider.pages.values()
+    provider.pay(page)
+    provider.down = True
+    assert notify(h, page).status_code == 502, "the provider sends it again"
+    assert run_worker(h) == 0 and account(h)["checkout_open"]
+    provider.down = False
+    reply = h.client("billing").post("/api/billing/checkout/refresh")
+    assert reply.json() == {"received": 1} and account(h)["balance_minor"] == 0
+    assert h.client("billing").post("/api/billing/checkout/refresh").json() == {"received": 0}
+
+
+def test_a_page_of_the_test_key_is_not_offered_or_asked_about_with_the_live_one(h, provider):
+    owing(h)
+    saved = connect(h)
+    old = open_page(h)["url"]
+    connect(h, saved["record"]["revision"], secret_key=LIVE_KEY)
+    provider.key, provider.pages = LIVE_KEY, {}
+    assert account(h)["pay_online"] == "live" and not account(h)["checkout_open"]
+    provider.pages["taken"] = {}  # so the next page gets an id of its own
+    assert open_page(h)["url"] != old
+    page = list(provider.pages.values())[-1]
+    provider.pay(page)
+    assert notify(h, page).status_code == 204 and account(h)["balance_minor"] == 0
+
+
+def test_a_page_without_an_answer_keeps_no_other_from_being_asked_about(h, provider):
+    owed = owing(h)
+    connect(h)
+    open_page(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.scalar(select(m.BillingCheckout)).amount_minor -= 1  # a page for what was owed before
+    open_page(h)
+    lost, page = provider.pages.values()
+    del provider.pages[lost["id"]]
+    provider.pay(page)
+    assert h.client("billing").post("/api/billing/checkout/refresh").status_code == 409
+    assert account(h)["balance_minor"] == 0 and account(h)["payments"][0]["amount_minor"] == owed
+
+
+def test_the_worker_asks_about_open_pages(h, provider):
+    owing(h)
+    connect(h)
+    open_page(h)
+    provider.pay(*provider.pages.values())
+    run_worker(h)
+    assert account(h)["balance_minor"] == 0
+
+
+def test_the_provider_being_away_charges_and_stores_nothing(h, provider):
+    owing(h)
+    connect(h)
+    provider.down = True
+    assert open_page(h, 502)["error"]["code"] == "PAYMENT_PROVIDER_UNAVAILABLE"
+    assert not account(h)["checkout_open"]
+
+
+def test_the_key_is_stored_encrypted_and_never_shown(h, provider):
+    saved = connect(h)
+    assert saved["record"]["key_hint"] == KEY[-4:] and saved["record"]["live"] is False
+    assert KEY not in json.dumps(saved) and KEY not in json.dumps(h.get("operator", "/api/billing/settings"))
+    kept = connect(h, saved["record"]["revision"], secret_key=None, enabled=False)["record"]
+    assert kept["enabled"] is False and kept["key_hint"] == KEY[-4:]
+    with transaction(h.app.state.engine) as db:
+        assert KEY not in db.scalar(select(m.PaymentProviderSettings.secret_ciphertext))
+        for row in (*db.scalars(select(m.AuditEvent)), *db.scalars(select(m.CommandReceipt)), *db.scalars(select(m.DefinitionHistory))):
+            assert KEY not in repr({key.name: getattr(row, key.key) for key in row.__mapper__.columns})
+
+
+def test_a_key_needs_the_servers_data_key_and_the_right_shape(h, provider):
+    connect(h, status=422, secret_key="pk_test_publishable")
+    assert connect(h, status=422, secret_key=None)["error"]["code"] == "PAYMENT_PROVIDER_KEY"
+    object.__setattr__(h.settings, DATA_KEY_ATTR, "")
+    assert connect(h, status=409)["error"]["code"] == "INTEGRATION_KEY_MISSING"
+
+
+def test_a_refused_card_leaves_the_page_open_for_the_next_try(h, provider):
+    owing(h)
+    connect(h)
+    url = open_page(h)["url"]
+    page, = provider.pages.values()
+    provider.pay(page, "failed")
+    page["status"] = "failed"
+    assert notify(h, page).status_code == 204
+    assert open_page(h)["url"] == url and len(provider.pages) == 1
+    provider.pay(page)
+    assert notify(h, page).status_code == 204
+    assert account(h)["balance_minor"] == 0 and len(account(h)["payments"]) == 1
+
+
+def test_paid_without_its_payment_is_asked_again(h, provider):
+    owing(h)
+    connect(h)
+    open_page(h)
+    page, = provider.pages.values()
+    page["status"] = "paid"
+    assert notify(h, page).status_code == 502, "so the provider sends it again"
+    assert account(h)["checkout_open"] and account(h)["payments"] == []
+    provider.pay(page)
+    assert notify(h, page).status_code == 204 and account(h)["balance_minor"] == 0
+
+
+def test_a_test_key_settles_nothing_on_a_real_deployment(h, provider):
+    owed = owing(h)
+    saved = connect(h)["record"]
+    open_page(h)
+    page, = provider.pages.values()
+    provider.pay(page)
+    object.__setattr__(h.settings, "deployment", "production")
+    assert h.get("operator", "/api/billing/settings")["test_keys"] is False
+    assert notify(h, page).status_code == 204 and account(h)["balance_minor"] == owed
+    assert open_page(h, 409)["error"]["code"] == "PAYMENT_PROVIDER_OFF"
+    for key in (KEY, None):
+        assert connect(h, saved["revision"], 422, secret_key=key)["error"]["code"] == "PAYMENT_PROVIDER_TEST_KEY"
+    assert connect(h, saved["revision"], secret_key=LIVE_KEY)["record"]["live"]
+
+
+def test_a_card_payment_is_in_the_audit_log_without_its_amount(h, provider):
+    owing(h)
+    connect(h)
+    open_page(h)
+    page, = provider.pages.values()
+    provider.pay(page)
+    notify(h, page)
+    notify(h, page)
+    with transaction(h.app.state.engine) as db:
+        event = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == "organisation.payment.record")).one()
+        assert (event.actor_id, event.reason, event.detail) == (
+            h.seed["identities"]["billing"], "Paid online with Moyasar", {"provider": "moyasar"})
+
+
+def test_a_key_that_can_no_longer_be_read_is_said_so(h, provider, monkeypatch):
+    owing(h)
+    connect(h)
+    monkeypatch.setenv("ROTA_DATA_KEY", "18" * 32)
+    object.__setattr__(h.settings, DATA_KEY_ATTR, "18" * 32)
+    assert open_page(h, 409)["error"]["code"] == "PAYMENT_PROVIDER_KEY"
+
+
+def test_the_next_pass_starts_after_the_organisation_asked_about_last(tenants, monkeypatch):  # noqa: F811
+    h, owner, other, _ = tenants
+    with transaction(owner, write=True) as db:
+        db.add(m.InvoiceSettings(**SELLER))
+        both = sorted(db.scalars(select(m.Organisation.id)))
+    asked, clock = [], [0.0]
+
+    def slow(_engine, organisation_id, _settings, until):
+        asked.append(organisation_id)
+        clock[0] += worker.PAYMENT_LOOKUP_SECONDS + 1
+
+    monkeypatch.setattr(checkouts, "sync", slow)
+    monkeypatch.setattr(worker.time, "monotonic", lambda: clock[0])
+    for _ in range(3):
+        run_worker(h)
+    assert len(both) == 2 and asked == [both[0], both[1], both[0]]
+
+
+def test_the_worker_stops_asking_when_its_time_is_up(h, provider, monkeypatch):
+    owing(h)
+    connect(h)
+    open_page(h)
+    provider.pay(*provider.pages.values())
+    asked = len(provider.asked)
+    monkeypatch.setattr(worker, "PAYMENT_LOOKUP_SECONDS", -1)
+    run_worker(h)
+    assert len(provider.asked) == asked

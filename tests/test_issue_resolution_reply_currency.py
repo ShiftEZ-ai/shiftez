@@ -29,8 +29,9 @@ from apps.api.services import planning
 from apps.api.services.issues import issue_key, stored_findings
 from .test_bulk import REASON as BULK_REASON, preview as bulk_preview
 from .test_bulk_nested_limits import limits
-from .test_resolve_issues import _build_leave_rota, issues, preview
-from .unit_seed import fast_shift, fast_workspace
+from .test_resolve_issues import (_build_leave_rota, _resolve_issues_pg_pool, _resolve_issues_sqlite_pool, issues,
+                                  preview)
+from .unit_seed import fast_shift, fast_workspace, restore_scenario
 
 POSTGRES = pytest.param('postgresql', marks=pytest.mark.postgres)
 SENTINELS = ('Synthetic resolve sentinel one', 'Synthetic resolve sentinel two', 'Synthetic resolve sentinel three')
@@ -69,6 +70,30 @@ DEFERRED_FAILURE = (
     'INSERT INTO synthetic_deferred_child (parent) VALUES (1)')
 # The title a retained batch's people row writes.
 RETAINED_TITLE = 'Synthetic retained title'
+
+
+@pytest.fixture
+def h(_resolve_issues_sqlite_pool, request):
+    from apps.api.services import issues as service
+    service.PLANS.clear()
+    try:
+        if getattr(request, 'param', 'sqlite') == 'postgresql':
+            yield request.getfixturevalue('pg')
+        else:
+            yield _resolve_issues_sqlite_pool.prepare_test()
+    finally:
+        service.PLANS.clear()
+
+
+@pytest.fixture
+def pg(_resolve_issues_pg_pool):
+    from apps.api.services import issues as service
+    service.PLANS.clear()
+    try:
+        with _resolve_issues_pg_pool.test_harness() as harness:
+            yield harness
+    finally:
+        service.PLANS.clear()
 
 
 def topic_of(change):
@@ -150,7 +175,7 @@ class Watch:
 
     def __init__(self, h, monkeypatch, request):
         self.engine, self.department = h.app.state.engine, h.seed['department_id']
-        self.writer = h.seed['identities']['coordinator']
+        self.writer, self.organisation = h.seed['identities']['coordinator'], h.seed['organisation_id']
         self.pending, self.marks, self.held, self.owners, self.alive = {}, {}, {}, {}, {}
         self.committed, self.attempted, self.signals, self.committed_signals = [], [], [], []
         self.asked_signals = []
@@ -320,8 +345,11 @@ class Watch:
             for note in notes:
                 if note.payload == barrier:
                     return seen
-                if self.related(json.loads(note.payload).get('department_id')):
-                    seen.append(note.payload)
+                payload = json.loads(note.payload)
+                if self.related(payload.get('department_id')):
+                    # PostgreSQL adds these two to what was sent (live.NOTIFY).
+                    assert payload.pop('commit').isdecimal() and payload.pop('organisation_id') == self.organisation
+                    seen.append(json.dumps(payload))
         finally:
             notes.close()
         raise AssertionError('The delivery barrier never arrived')
@@ -429,8 +457,12 @@ def rename(h):
 def resolution(h, action):
     """The seed people renamed to unique sentinels, then the leave rota (one person on leave on two sessions) and
     the resolve command for its two leave issues. Replace seats the sentinels; unassign and remove leave no seat."""
+    return restore_scenario(h, ('resolution', action), lambda target: _build_resolution(target, action))
+
+
+def _build_resolution(h, action):
     rename(h)
-    w = _build_leave_rota(h)  # built live after the renaming, never a cached scenario
+    w = _build_leave_rota(h)
     keys = [issue_key(f) for f in issues(h, w, 'UNAVAILABLE')]
     assert len(keys) == 2
     plan_hash = preview(h, w, keys)['plan_hash'] if action == 'replace' else None
@@ -444,6 +476,10 @@ def bulk_resolution(h, action):
     collection resolving one issue: a leave issue removed (`remove`), or an advisory issue accepted (`accept`: no
     seats and no merged patch). Its sibling leave issue is not selected and stays open. Returns the rota, the
     selected issue's key and bulk row id, the sibling's key, every finding's key and code, and the command."""
+    return restore_scenario(h, ('bulk-resolution', action), lambda target: _build_bulk_resolution(target, action))
+
+
+def _build_bulk_resolution(h, action):
     rename(h)
     h.policy({'kind': 'max_duties', 'maximum': 2, 'window': 'week'}, severity='advisory')
     w = _build_leave_rota(h)
@@ -757,6 +793,10 @@ def mixed_resolution(h):
     applied (`only`): it removes that leave session's seat and advances the rota, while the second stays staged,
     bound to the same rota at the revision before the batch. Returns the rota, both issue keys, both row ids (each
     derived from its key, and so from the person) and the command."""
+    return restore_scenario(h, 'mixed-resolution', _build_mixed_resolution)
+
+
+def _build_mixed_resolution(h):
     rename(h)
     w = _build_leave_rota(h)
     keys = [issue_key(f) for f in issues(h, w, 'UNAVAILABLE')]
@@ -1976,6 +2016,11 @@ def record_counts(h):
 
 
 def retained_second_draft(h, mix):
+    return restore_scenario(h, ('retained-second-draft', mix),
+                            lambda target: _build_retained_second_draft(target, mix))
+
+
+def _build_retained_second_draft(h, mix):
     """The sentinels, the leave rota (two leave issues) and a separate second draft with one leave issue of its own,
     and one partial bulk change chosen explicitly (`only`): the first rota's first issue applied (a child with detail)
     and the second draft's issue kept staged, bound to that draft. With `people_and_review` the same batch also

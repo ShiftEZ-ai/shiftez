@@ -451,13 +451,13 @@ def test_worker_generation_paths_bind_organisation_for_manifest_rls(budget_h, mo
     worker.prepare_deferred_generation(engine, claim, h.settings)
     assert bound_calls == [org_id]
 
-    # Lease recovery also binds the job's organisation before verifying its baseline manifest.
+    # Lease recovery also binds the job's organisation before verifying its baseline manifest, and so does the claim.
     with transaction(engine, write=True) as db:
         expire(db, queued["id"])
     bound_calls.clear()
     retried = worker.claim_pending(engine)
     assert retried["id"] == queued["id"]
-    assert bound_calls == [org_id]
+    assert bound_calls == [org_id, org_id]
 
     # Both prepare_generation_finish and direct finish_job bind the job's organisation.
     proposal = {"status": "candidate_feasible", "input_fingerprint": claim["input"]["fingerprint"],

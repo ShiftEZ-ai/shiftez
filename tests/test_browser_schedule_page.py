@@ -1,0 +1,506 @@
+"""The interactive schedule page as a reader gets it: chosen and saved in the real dialog, then opened from disk with no network."""
+import csv
+import io
+import json
+from pathlib import Path
+import re
+
+import pypdfium2
+import pytest
+from playwright.sync_api import expect
+
+from packages.contracts import schemas as s
+from packages.web_assets import WEB, bundle_directory
+
+from .export_layout_support import days, people, run, schedule, session
+from .governance_support import identity
+from .test_browser import browser, live_server, navigate, sign_in  # noqa: F401
+from .test_browser_export_layouts import choose, open_dialog, save
+from .test_browser_qa_planner import checked_rota, settled
+from .test_browser_schedule_export_xlsx_csv import _published_two_session_rota
+
+pytestmark = pytest.mark.browser
+
+UNDER = """() => { let n = 0; const wrong = []; for (const b of document.querySelectorAll('.g [data-of]')) { n++;
+    const r = b.getBoundingClientRect(), h = document.querySelector(`.h[data-day="${b.dataset.of}"]`).getBoundingClientRect(), c = (r.left + r.right) / 2;
+    if (c < h.left || c > h.right) wrong.push(b.textContent); } return {n, wrong, wide: document.documentElement.scrollWidth - innerWidth}; }"""
+
+
+def held_by(path):
+    """The one object a saved page draws."""
+    return json.loads(re.search(r'id="page-data">(.*?)</script>', path.read_text(encoding='utf-8'), re.S)[1])
+
+
+def test_the_page_is_chosen_saved_and_read_from_disk_with_no_network(browser, live_server, h, tmp_path):
+    checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 1000})
+    try:
+        navigate(page, 'planner'); settled(page)
+        dialog = open_dialog(page)
+        choose(dialog, 'Format', 'Web page (HTML)')
+        card = dialog.locator('.export-page-card')
+        expect(card).to_contain_text('names')
+        # What says most of a person is off until it is chosen; the window says what goes in before it is saved.
+        for name in ('Leave days', 'Tags', 'Hours target'):
+            expect(dialog.get_by_role('checkbox', name=name, exact=True)).not_to_be_checked()
+        expect(dialog.get_by_role('status')).to_contain_text(re.compile(r'\d+ (person|people) · \d+ sessions? · \d+ days?'))
+        expect(dialog.get_by_role('status')).to_contain_text('Draft, not published')
+        expect(dialog.locator('#export-summary > *')).to_have_class('sr-only')  # the card shows it, so the foot repeats nothing
+        holds = card.locator('.export-page-holds')
+        expect(holds.get_by_text('locations', exact=True)).to_be_visible()
+        dialog.get_by_role('region', name='In the page', exact=True).get_by_role('checkbox', name='Location', exact=True).uncheck()
+        expect(holds.get_by_text('locations', exact=True)).to_have_count(0)
+        # Places to fill are another part, and stay.
+        expect(holds.get_by_text('open places', exact=True)).to_be_visible()
+        path = save(page, dialog, 'Save HTML', tmp_path)
+    finally:
+        context.close()
+    assert '(draft, not published)' in path.name
+    # What the card no longer names is not in the file either.
+    held = held_by(path)
+    assert held['places'] == [] and held['sessions'] and not [x for x in held['sessions'] if 'l' in x]
+    assert not [x['name'] for x in h.get('admin', '/api/catalogues')['locations'] if json.dumps(x['name']) in json.dumps(held)]
+    reader = browser.new_context(offline=True, viewport={'width': 1440, 'height': 900}, accept_downloads=True)
+    faults, asked = [], []
+    try:
+        view = reader.new_page()
+        view.on('pageerror', lambda e: faults.append(str(e))); view.on('console', lambda m: faults.append(m.text) if m.type in ('error', 'warning') else None)
+        # Nothing but the file itself: no address, and no other file beside it on the disk.
+        view.on('request', lambda r: asked.append(r.url) if r.url != path.as_uri() and not r.url.startswith(('data:', 'blob:')) else None)
+        view.goto(path.as_uri())
+        expect(view.locator('.bar .draft')).to_have_text('QA planner · Draft, not published')  # the draft's own name goes with Status
+        expect(view.locator('.g.grid .s').first).to_be_visible()
+        # What is chosen is marked, in the row of quick views and in the View window.
+        expect(view.locator('.quick .q[aria-pressed=true]')).to_have_text('Everything')
+        view.get_by_role('button', name='View', exact=True).click()
+        expect(view.get_by_role('radiogroup', name='Names', exact=True).get_by_role('radio', checked=True)).to_have_text('Full')
+        view.get_by_role('button', name='Collapse all', exact=True).click(); view.keyboard.press('Escape')
+        expect(view.locator('.g.grid .s')).to_have_count(0)
+        view.locator('.band button').first.click()
+        expect(view.locator('.g.grid .s').first).to_be_visible()
+        for name in ('Grid', 'Staff', 'Coverage'):
+            view.get_by_role('radio', name=name, exact=True).click()
+            for width in (1440, 1000):
+                view.set_viewport_size({'width': width, 'height': 900})
+                at = view.evaluate(UNDER)
+                assert at['n'] and not at['wrong'] and at['wide'] <= 0, (name, width, at)
+        view.set_viewport_size({'width': 1440, 'height': 900})
+        view.get_by_role('radio', name='Staff', exact=True).click()
+        person = view.locator('button.r').first
+        name = person.locator('b').inner_text(); person.click()
+        window = view.get_by_role('dialog')
+        expect(window.get_by_role('heading')).to_have_text(name)
+        with view.expect_download() as got:
+            window.get_by_role('button', name='Calendar (CSV)').click()
+        rows = list(csv.DictReader(io.StringIO(open(got.value.path(), encoding='utf-8-sig', newline='').read())))
+        assert rows and 'Location' not in rows[0] and all(name in r['People'] for r in rows)
+        view.keyboard.press('Escape'); expect(window).to_have_count(0)
+        view.keyboard.press('/'); view.keyboard.type(name.split()[0])
+        expect(view.locator('.chip')).to_be_visible()
+        view.keyboard.press('Escape'); expect(view.locator('.chip')).to_have_count(0)
+        view.set_viewport_size({'width': 390, 'height': 844})
+        view.get_by_role('radio', name='Grid', exact=True).click()
+        expect(view.locator('.list .s').first).to_be_visible()
+        assert view.evaluate('document.documentElement.scrollWidth') <= 390
+    finally:
+        reader.close()
+    assert faults == [] and asked == []
+
+
+TEAM = {'rank', 'programme', 'tags', 'places', 'open', 'away', 'rotations', 'targets'}
+
+
+@pytest.mark.parametrize('role', ['staff', 'approver', 'programme_lead', 'auditor'])
+def test_each_role_is_offered_and_given_only_what_its_schedule_shows(browser, live_server, h, tmp_path, role):
+    """With every part it is offered switched on: the people are those this role reads, and no id of a record is in the file."""
+    checked_rota(h); _published_two_session_rota(h)
+    if role == 'programme_lead':
+        identity(h, role, [role])
+    # Both people of the published shared session are away from it since. Whom this role's own Schedule marks, the file marks.
+    for person in h.seed['people'][:2]:
+        h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'actual_absence', 'start': '2026-10-04T00:00:00+02:00',
+            'end': '2026-10-05T00:00:00+02:00', 'private_reason': 'Synthetic absence'})
+    offered = {k for k in s.PRINT_PAGE_PARTS if role != 'staff' or k not in TEAM} - ({'away'} if role != 'approver' else set())
+    seen = h.get(role, '/api/schedule/sessions?start=2026-10-04&end=2026-10-11')
+    names = {seen['people'][p]['display_name'] for x in seen['shifts'] for p in [a['person_id'] for a in x['participants']] if p in seen['people']}
+    context, page = sign_in(browser, live_server, role, {'width': 1440, 'height': 1000})
+    try:
+        navigate(page, 'schedule/week/2026-10-04')
+        expect(page.locator('#schedule-view [data-person]').first).to_be_visible()
+        struck = set(page.locator('#schedule-view .pchip.absent[data-person]:not(.lg-mark)').evaluate_all('ns => ns.flatMap(n => n.dataset.person.split(" "))'))
+        dialog = open_dialog(page)
+        choose(dialog, 'Format', 'Web page (HTML)')
+        expect(dialog.get_by_text('Marks who is absent on a duty, never why', exact=True)).to_have_count(1 if struck else 0)
+        parts = dialog.get_by_role('region', name='In the page', exact=True).get_by_role('checkbox')
+        expect(parts.first).to_be_visible()
+        assert set(parts.evaluate_all('ns => ns.map(n => n.name)')) == {s.PRINT_PAGE_PARTS[k] for k in offered}
+        for key in offered & set(s.PRINT_PAGE_ASKED):
+            box = dialog.get_by_role('checkbox', name=s.PRINT_PAGE_PARTS[key], exact=True)
+            expect(box).not_to_be_checked(); box.check(); expect(box).to_be_checked()
+        web = save(page, dialog, 'Save HTML', tmp_path).read_text(encoding='utf-8')
+    finally:
+        context.close()
+    data = json.loads(re.search(r'id="page-data">(.*?)</script>', web, re.S)[1])
+    assert names and {re.sub(r' \(\d+\)$', '', p['n']) for p in data['people']} == names
+    ids = [*seen['people'], *(x['id'] for x in seen['shifts']), *seen['services'], *seen['locations']]
+    assert not [i for i in ids if i in web] and 'Synthetic absence' not in web
+    marked = {data['people'][w['p']]['n'] for x in data['sessions'] for w in x.get('w', ()) if 'A' in w.get('m', '')}
+    assert marked == {seen['people'][p]['display_name'] for p in struck}
+    if role == 'staff':
+        assert struck == {h.seed['people'][0]}
+        assert not {'away', 'rot', 'goal'} & set(data) and not [p for p in data['people'] if set(p) - {'n'}] and not [x for x in data['sessions'] if {'o', 'q'} & set(x)]
+
+
+# ---- The page alone: a file made from made-up sessions by the app's own writer, opened from disk ----
+STYLE = Path(__file__).resolve().parents[1] / 'apps/web/public/assets/schedule_page.css'
+WRITE = """const page = pageData({...input.src, name: pageNames(input.src.schedule)}, input.parts || PAGE_PARTS, true);
+    return pageFile(page, 'Schedule', {css: input.css, tokens: '', font: '', program: input.program}, 'organisation department').then(file => ({file, store: file.match(/"store":"([^"]+)"/)[1]}));"""
+
+
+def made(client_modules, tmp_path, data, parts=None, **more):
+    there = {q['person_id'] for x in data['sessions'] for q in x['participants']}
+    src = {'schedule': data, 'title': 'Own title', 'department': 'Own department', 'period': 'Own period', 'draft': True, 'status': 'Own status', 'by': 'Own author', 'filters': ['Location: Clinic A'],
+           'left': {'names': ['Clinic A'], 'on': True, 'sessions': [x['id'] for x in data['sessions']], 'people': sorted(there) + ['away-1', 'away-2']}, 'made': '7 Dec 2026, 03:00', 'revision': 14, **more}
+    out = run(client_modules, WRITE, {'src': src, 'parts': parts, 'css': STYLE.read_text(encoding='utf-8'), 'program': (bundle_directory(WEB) / 'schedule_page.js').read_text(encoding='utf-8')},
+              pageData='page_data', pageNames='page_data', PAGE_PARTS='page_data', pageFile='page_file')
+    path = tmp_path / 'page.html'
+    path.write_text(out['file'], encoding='utf-8')
+    return path.as_uri(), out['store']
+
+
+def read_page(browser, url, script='', **options):
+    context = browser.new_context(offline=True, viewport={'width': 1440, 'height': 900}, accept_downloads=True, **options)
+    page = context.new_page()
+    page.faults = []
+    page.on('pageerror', lambda e: page.faults.append(str(e)))
+    if script:
+        page.add_init_script(script)
+    page.goto(url)
+    return context, page
+
+
+def view_as(page, view, span='Week'):
+    page.get_by_role('radio', name=view, exact=True).click()
+    if page.locator('.period').count():
+        page.get_by_role('radio', name=span, exact=True).click()
+
+
+def test_every_printed_page_says_it_is_a_draft_and_names_its_days(browser, client_modules, tmp_path):
+    """A draft of many duties and people on several sheets of paper: each sheet can stand alone, and no row is lost."""
+    period, who = days('2026-12-01', 14), people(80)
+    data = schedule([session(n * 14 + d, day, [f'p{(n * 14 + d) % 60 + 18:03}'], start=f'{6 + n % 12:02}:00', type_name=f'Duty number {n:02}', kind=n, service=n % 5) for n in range(48) for d, day in enumerate(period)], who, period)
+    context, page = read_page(browser, made(client_modules, tmp_path, data)[0])
+    try:
+        for view, span in (('Grid', 'Week'), ('Grid', 'Month'), ('Staff', 'Week'), ('Coverage', 'Week')):
+            view_as(page, view, span)
+            held = page.locator('main').inner_html()
+            with pypdfium2.PdfDocument(page.pdf(prefer_css_page_size=True, print_background=True)) as document:
+                # The text of a PDF has its spaces where the reader puts them, so everything is compared without any.
+                sheets = [re.sub(r'\s', '', document[i].get_textpage().get_text_range()) for i in range(len(document))]
+            assert len(sheets) > 1 or view == 'Coverage', (view, span)
+            # The last sheet may hold little but the foot, with the key; it is of the same draft all the same.
+            for n, text in enumerate(sheets):
+                assert text.count('Draft,notpublished') == 1 and 'Owntitle' in text and text.count('Filtered:Location:ClinicA·60of62people') == 1, (view, span, n, text[:300])
+                if span == 'Week':
+                    assert all(day in text for day in ('Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')), (view, n, text[:300])
+            if view == 'Grid':
+                assert not [n for n in range(48) if sum(text.count(f'Dutynumber{n:02}') for text in sheets) != 1], span
+            expect(page.locator('.sheet')).to_have_count(0)
+            expect(page.locator('main + footer.foot')).to_have_count(1)
+            assert page.locator('main').inner_html() == held
+    finally:
+        context.close()
+    assert page.faults == []
+
+
+def test_closed_sessions_left_out_are_told_on_the_page_on_paper_and_in_its_csvs_name(browser, client_modules, tmp_path):
+    """With Status off they would read as sessions that are on, so they are not in the file: its reader is told how many."""
+    period = days('2026-12-07', 7)
+    data = schedule([session(n * 7 + d, day, [f'p{18 + n:03}'], start=f'{6 + n % 12:02}:00', type_name=f'Duty number {n:02}', kind=n, closed=n == 47 and d < 2) for n in range(48) for d, day in enumerate(period)], people(80), period)
+    said = 'Filtered: 2 closed sessions left out'
+    for parts, line in ((['title', 'people', 'duty', 'time'], said), (['title', 'people', 'duty', 'time', 'status'], '')):
+        context, page = read_page(browser, made(client_modules, tmp_path, data, parts, filters=[], left=None)[0])
+        try:
+            expect(page.locator('p.left')).to_have_text([line] if line else [])
+            assert line == '' or 'closed' not in page.locator('main').inner_text().lower()
+            with pypdfium2.PdfDocument(page.pdf(prefer_css_page_size=True, print_background=True)) as document:
+                sheets = [re.sub(r'\s', '', document[i].get_textpage().get_text_range()) for i in range(len(document))]
+            assert len(sheets) > 1 and [text.count('leftout') for text in sheets] == [bool(line)] * len(sheets), sheets[0][:300]
+            page.get_by_role('button', name='View', exact=True).click()
+            with page.expect_download() as got:
+                page.get_by_role('button', name='Save what is shown (CSV)', exact=True).click()
+            assert got.value.suggested_filename.endswith(' filtered.csv') == bool(line), got.value.suggested_filename
+            rows = list(csv.DictReader(io.StringIO(open(got.value.path(), encoding='utf-8-sig', newline='').read())))
+            assert len(rows) == 7 * 48 - (2 if line else 0) and 'left out' not in json.dumps(rows)
+        finally:
+            context.close()
+        assert page.faults == []
+
+
+def test_someone_absent_on_a_duty_never_reads_as_working(browser, client_modules, tmp_path):
+    """Staff, a month's square, the person's window, its hours and the CSV say what the week's Grid says. A closed session is
+    closed in the CSV, people kept back are said to be there, and what comes next is in the order of the days."""
+    period = days('2026-12-07', 14)
+    data = schedule([session(0, period[8], ['p018']), session(1, period[1], [{'person_id': 'p018', 'absent': True}, {'person_id': 'p019', 'supervisor_person_id': 'p018'}], kind=1, type_name='Missed duty'), session(2, period[3], ['p018', {'person_id': 'p019', 'participation': 'trainee', 'team_problem': {'words': 'Needs supervisor', 'open': True}}], kind=2, type_name='Kept duty'),
+                     session(3, period[2], ['p018'], closed=True, kind=3, type_name='Shut duty'), session(4, period[0], [], kind=4, type_name='Hidden duty')], people(20), period, people_partial=True)
+    context, page = read_page(browser, made(client_modules, tmp_path, data)[0])
+    try:
+        view_as(page, 'Grid')
+        expect(page.locator('.s .gone bdi')).to_have_text('Person 018 Sample')
+        expect(page.locator('.s', has_text='People not shown')).to_have_count(1)
+        # Nobody works with someone who is absent.
+        page.locator('.s[data-tip^="Missed duty"]').click()
+        expect(page.get_by_role('dialog')).to_contain_text('with Person 018 Sample (absent)')
+        page.keyboard.press('Escape')
+        view_as(page, 'Grid', 'Month')
+        square = page.get_by_role('button', name=re.compile('^Missed duty, 8 December: Person 018 Sample .absent., Person 019 Sample$'))
+        expect(square).to_have_text('1')
+        expect(page.get_by_role('button', name='Hidden duty, 7 December: People not shown', exact=True)).to_have_text('+')
+        assert 'No one' not in page.locator('main').inner_html()
+        view_as(page, 'Staff')
+        gone = page.locator('.k.gone')
+        expect(gone).to_have_count(1); expect(gone).to_have_attribute('data-tip', re.compile('Missed duty.*Absent on this duty'))
+        person = page.locator('.g.staff > .r', has_text='Person 018')
+        # Eight hours on each of two duties: the one they are away from is not worked.
+        expect(person.locator('xpath=following-sibling::*[contains(@class,"load")][1]')).to_have_text('16')
+        person.click()
+        window = page.get_by_role('dialog')
+        expect(window.locator('.nums')).to_contain_text('2 duties'); expect(window.locator('.nums > b')).to_have_text('16')
+        assert window.locator('.up span > b').all_inner_texts() == ['Missed duty', 'Kept duty', 'Duty 0']
+        expect(window.locator('.up.gone')).to_contain_text('Absent on this duty')
+        page.keyboard.press('Escape')
+        view_as(page, 'Grid', 'Month')
+        page.get_by_role('button', name='View', exact=True).click()
+        with page.expect_download() as got:
+            page.get_by_role('button', name='Save what is shown (CSV)').click()
+        rows = list(csv.DictReader(io.StringIO(Path(got.value.path()).read_text(encoding='utf-8-sig'))))
+        assert [(r['Date'], r['Duty'], r['Status'], r['People']) for r in rows] == [
+            (period[0], 'Hidden duty', 'Draft', 'People not shown'), (period[1], 'Missed duty', 'Draft', 'Person 018 Sample (Absent on this duty); Person 019 Sample'),
+            (period[2], 'Shut duty', 'Closed', ''), (period[3], 'Kept duty', 'Draft', 'Person 018 Sample; Person 019 Sample (Trainee, Needs supervisor)'), (period[8], 'Duty 0', 'Draft', 'Person 018 Sample')]
+    finally:
+        context.close()
+    assert page.faults == []
+
+
+def csv_of(page, name):
+    """The CSV a button gives: its file name and its rows."""
+    with page.expect_download() as got:
+        page.get_by_role('button', name=name, exact=True).click()
+    return got.value.suggested_filename, list(csv.DictReader(io.StringIO(Path(got.value.path()).read_text(encoding='utf-8-sig'))))
+
+
+def test_whoever_is_there_for_a_part_has_their_own_times_wherever_a_time_is_said(browser, client_modules, tmp_path):
+    """Grid, Staff, a session's and a person's window, a month's square, the totals, the calendar and a phone. The data is that of
+    tests/test_client_page_data.py, which compares it with the app's own sheet."""
+    from .test_client_page_data import partly_there
+    url = made(client_modules, tmp_path, partly_there(), filters=[], left=None)[0]
+    context, page = read_page(browser, url)
+    window, row = page.get_by_role('dialog'), lambda who: page.locator('.g.staff > .r', has_text=who)
+    tips = lambda who: row(who).evaluate("n => {const out = []; for (let x = n.nextElementSibling; x && !x.matches('.r,.band'); x = x.nextElementSibling) for (const k of x.querySelectorAll('.k')) out.push([k.dataset.tip.split(' · ').at(-1), k.matches('.night')]); return out;}")
+    hours = lambda who: row(who).locator('xpath=following-sibling::*[contains(@class,"load")][1]').inner_text().strip()
+    try:
+        view_as(page, 'Grid')
+        first = page.locator('.s', has_text='Person 021').first
+        assert [' '.join(x.split()) for x in first.locator(':scope > span').all_inner_texts()] == ['Person 018 Sample 08:00–12:00', 'Person 019 Sample 08:00–10:00, 14:00–16:00', 'Person 021 Sample']
+        first.click()
+        assert [x.split(' · ')[0] for x in window.locator('.up small').all_inner_texts()][:2] == ['08:00–12:00', '08:00–10:00, 14:00–16:00']
+        page.keyboard.press('Escape')
+        view_as(page, 'Staff')
+        # Who leaves a night before midnight does not work the night.
+        assert tips('Person 018') == [['08:00–12:00', False], ['08:00–08:00 +1 day', True], ['20:00–23:00', False]]
+        assert tips('Person 019') == [['08:00–10:00, 14:00–16:00', False], ['08:00–08:00 +2 days', True]]
+        assert tips('Person 020') == [['02:00–08:00', True], ['23:00–04:00', True]]
+        assert [hours(f'Person 0{n}') for n in (18, 19, 20, 21)] == ['31', '52', '12', '33']
+        row('Person 019').click()
+        expect(window.locator('.nums > b')).to_have_text('52')
+        assert window.locator('.leg b').all_inner_texts() == ['48 h', '4 h']
+        assert [x.split(' · ')[0] for x in window.locator('.up small').all_inner_texts()] == ['08:00–10:00, 14:00–16:00', '08:00–08:00 +2 days']
+        name, rows = csv_of(page, 'Calendar (CSV)')
+        # A row for each stretch, so a calendar has the gap free, with the date each ends on.
+        assert name == 'Person 019 Sample (draft, not published).csv'
+        assert [(r['Date'], r['Start'], r['End date'], r['End']) for r in rows] == [('2026-10-20', '08:00', '2026-10-20', '10:00'), ('2026-10-20', '14:00', '2026-10-20', '16:00'), ('2026-10-22', '08:00', '2026-10-24', '08:00')]
+        page.keyboard.press('Escape')
+        row('Person 020').click()
+        assert [(r['Date'], r['Start'], r['End date'], r['End']) for r in csv_of(page, 'Calendar (CSV)')[1]] == [('2026-10-24', '02:00', '2026-10-24', '08:00'), ('2026-10-24', '23:00', '2026-10-25', '04:00')]
+        page.keyboard.press('Escape')
+    finally:
+        context.close()
+    assert page.faults == []
+    context, page = read_page(browser, url, 'Date.now = () => Date.parse("2026-10-24T09:00:00Z"); {const D = Date; window.Date = class extends D {constructor(...a) {super(...(a.length ? a : [D.now()]));}};}')
+    try:  # Today is the 24th, 10:00: the duty of 48 hours, over since 08:00, is still one of today; the one of the 20th is not.
+        view_as(page, 'Staff')
+        page.locator('.g.staff > .r', has_text='Person 019').click()
+        assert page.get_by_role('dialog').locator('.up span > b').all_inner_texts() == ['Duty 2']
+    finally:
+        context.close()
+    assert page.faults == []
+
+
+def test_a_csv_with_fewer_rows_than_the_days_shown_is_named_filtered(browser, client_modules, tmp_path):
+    """A search or a filter inside the page, as the app's own files say it; whole, the name says nothing."""
+    from .test_client_page_data import partly_there
+    context, page = read_page(browser, made(client_modules, tmp_path, partly_there(), filters=[], left=None)[0])
+    save = lambda: (page.get_by_role('button', name='View', exact=True).click(), csv_of(page, 'Save what is shown (CSV)'), page.keyboard.press('Escape'))[1]
+    try:
+        name, rows = save()
+        assert (name, len(rows)) == ('schedule (draft, not published).csv', 5)
+        assert rows[0]['People'] == 'Person 018 Sample (08:00–12:00); Person 019 Sample (08:00–10:00, 14:00–16:00); Person 021 Sample' and [r['End date'] for r in rows[1:3]] == ['2026-10-22', '2026-10-24']
+        page.get_by_role('button', name=re.compile('^Nights')).click()
+        name, rows = save()
+        assert name == 'schedule (draft, not published) filtered.csv' and len(rows) < 5
+        page.get_by_role('button', name='Everything', exact=True).click()
+        page.locator('input[type=search]').fill('Person 020')
+        expect(page.locator('.chip')).to_have_count(1)
+        name, rows = save()
+        assert (name, len(rows)) == ('schedule (draft, not published) filtered.csv', 2)
+    finally:
+        context.close()
+    assert page.faults == []
+
+
+def test_a_missing_team_lead_never_reads_as_a_full_day(browser, client_modules, tmp_path):
+    """Everyone needed is there but nobody leads: the week, the month, Coverage, the session's window and the CSV all say it.
+    Published cover that is not of today is said at the head."""
+    period = days('2026-12-07', 14)
+    data = schedule([session(0, period[0], ['p018'], cover='met', role_known='lead', type_name='Led duty'), session(1, period[1], ['p019'], cover='met', kind=1, type_name='Full duty')], people(20), period)
+    context, page = read_page(browser, made(client_modules, tmp_path, data)[0])
+    try:
+        view_as(page, 'Grid')
+        expect(page.locator('.s', has_text='Person 018').locator('.open')).to_have_text('Needs a team lead')
+        expect(page.locator('.h[data-day="0"] .lack')).to_have_text('!')
+        expect(page.locator('.h[data-day="0"]')).to_have_attribute('aria-label', 'Monday 7 December, 1 needs a team lead')
+        expect(page.locator('.h[data-day="1"] .lack')).to_have_count(0)
+        expect(page.locator('.key')).to_contain_text('!Needs a team lead')
+        page.locator('.s', has_text='Person 018').click()
+        expect(page.get_by_role('dialog').locator('.facts')).to_contain_text('Also neededA team lead')
+        page.keyboard.press('Escape')
+        view_as(page, 'Grid', 'Month')
+        expect(page.locator('.k.lacks')).to_have_attribute('data-tip', re.compile('^Led duty .*Needs a team lead$'))
+        for span, said in (('Week', '1/1 !'), ('Month', '!')):
+            view_as(page, 'Coverage', span)
+            expect(page.locator('.cover .q.short')).to_have_text([said])
+            expect(page.locator('.cover .q.short')).to_have_attribute('data-tip', '1 of 1 places filled · 1 needs a team lead')
+        page.get_by_role('button', name='Needs a team lead 1').click()
+        page.get_by_role('button', name='View', exact=True).click()
+        with page.expect_download() as got:
+            page.get_by_role('button', name='Save what is shown (CSV)').click()
+        rows = list(csv.DictReader(io.StringIO(Path(got.value.path()).read_text(encoding='utf-8-sig'))))
+        assert [(r['Duty'], r['Also needed']) for r in rows] == [('Led duty', 'Needs a team lead')]
+        assert page.faults == []
+    finally:
+        context.close()
+    context, page = read_page(browser, made(client_modules, tmp_path, {**data, 'checked': False}, draft=False, status='Published', check='Showing the check from publication')[0])
+    try:
+        expect(page.locator('.who')).to_contain_text('Published · Showing the check from publication')
+        expect(page.get_by_role('radio', name='Coverage', exact=True)).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_today_is_the_departments_day(browser, client_modules, tmp_path):
+    """Half past one in the morning in Riyadh, read in Los Angeles where it is still the day before."""
+    period = days('2026-12-07', 14)
+    data = schedule([session(i, d, ['p018'], zone='Asia/Riyadh') for i, d in enumerate(period)], people(19), period, zone='Asia/Riyadh')
+    url, _ = made(client_modules, tmp_path, data)
+    context = browser.new_context(offline=True, timezone_id='America/Los_Angeles')
+    try:
+        page = context.new_page()
+        page.clock.set_fixed_time('2026-12-16T22:30:00Z')
+        page.goto(url)
+        expect(page.locator('.h.now')).to_have_attribute('aria-label', 'Thursday 17 December')
+    finally:
+        context.close()
+
+
+def test_what_a_browser_kept_never_leaves_the_page_empty(browser, client_modules, tmp_path):
+    """Entries that are damaged, of another shape or of another file: the page opens, and good choices are still taken."""
+    period = days('2026-12-07', 14)
+    url, store = made(client_modules, tmp_path, schedule([session(i, d, ['p018'], service=i % 2) for i, d in enumerate(period)], people(19), period))
+    broken = ['not json', '5', '"text"', '[]', '[null, 3, {"name": "Mine", "state": 5}, {"name": 7}]', '{"on": {"service": 5}, "group": [], "max": "x", "quick": {}}', '{"on": 3, "view": null, "names": {}}', '{"on": {"service": ["Service 1", 4, "Gone"]}, "view": "staff", "span": "decade"}']
+    for kept in broken:
+        script = f"for (const k of ['view', 'saved']) localStorage.setItem({json.dumps('schedule-page:' + store + ':')} + k, {json.dumps(kept)}); localStorage.setItem('schedule-page:theme', {json.dumps(kept)});"
+        context, page = read_page(browser, url, script)
+        try:
+            expect(page.locator('.g .r').first).to_be_visible()
+            view_as(page, 'Grid', 'Month')
+            expect(page.locator('.k')).to_have_count(7 if 'Service 1' in kept else 14)
+            assert page.faults == [], kept
+        finally:
+            context.close()
+
+
+def test_what_a_search_leaves_out_stays_out_in_every_view(browser, client_modules, tmp_path):
+    """Rows are kept between two searches. Ten people share each duty's line, so a line kept from before would bring back
+    sessions the name is not on: in each view, by week and month, and back again, only that person's are drawn."""
+    period = days('2026-12-01', 31)
+    # Every day two duties; the person is on the early one of each fifth day.
+    data = schedule([session(d * 2 + k, day, [f'p{18 + (d * 3 + k * 7) % 25:03}', 'p050' if not k and d % 5 == 0 else f'p{60 + d % 10:03}'], start=f'{8 + 5 * k:02}:00', hours=4, kind=k, type_name=('Early', 'Late')[k])
+                     for d, day in enumerate(period) for k in range(2)], people(80), period)
+    context, page = read_page(browser, made(client_modules, tmp_path, data)[0])
+    on = {'Week': 2, 'Month': 7}  # 1 and 6 December; every fifth day of the month
+    # Of each block: what it says, with what it tells on hover; of Coverage: the places needed in all.
+    drawn = "() => [...document.querySelectorAll('main .s,main .k')].map(n => n.textContent + ' ' + n.dataset.tip)"
+    needed = "() => [...document.querySelectorAll('main .q')].reduce((a, n) => a + Number(n.dataset.tip.match(/of (\\d+) places/)[1]), 0)"
+    try:
+        view_as(page, 'Grid', 'Month')
+        while not page.get_by_role('button', name='Earlier', exact=True).is_disabled():
+            page.get_by_role('button', name='Earlier', exact=True).click()
+        whole = {}
+        for span in ('Week', 'Month'):
+            view_as(page, 'Coverage', span)
+            whole[span] = page.evaluate(needed)
+            view_as(page, 'Grid', span)
+        assert len(page.evaluate(drawn)) == 62
+        page.locator('.find input').fill('person 050')
+        expect(page.locator('.chip')).to_be_visible()
+        for view, span in (('Grid', 'Month'), ('Grid', 'Week'), ('Staff', 'Week'), ('Coverage', 'Week'), ('Grid', 'Week'), ('Staff', 'Month'), ('Grid', 'Month'), ('Coverage', 'Month')):
+            view_as(page, view, span)
+            if view == 'Coverage':
+                assert page.evaluate(needed) == 2 * on[span] < whole[span], (span, whole)  # each session needs two
+                continue
+            found = page.evaluate(drawn)
+            assert len(found) == on[span] and all('Early' in x for x in found), (view, span, found)
+            if view == 'Staff':
+                expect(page.locator('main button.r')).to_have_count(1)
+            else:
+                assert all('050' in x for x in found), (view, span, found)
+        page.locator('.find input').fill('')
+        expect(page.locator('.chip')).to_have_count(0)
+        view_as(page, 'Grid', 'Month')
+        assert len(page.evaluate(drawn)) == 62
+    finally:
+        context.close()
+    assert page.faults == []
+
+
+def test_a_search_draws_only_what_it_changes(browser, client_modules, tmp_path):
+    """150 people over a month: a key makes a small part of the elements, and shows what drawing it all again would show."""
+    period = days('2026-12-01', 31)
+    data = schedule([session(n, period[n % 31], [f'p{(n * 3 + i) % 132 + 18:03}' for i in range(3)], kind=n % 9, service=n % 12, type_name=f'Duty number {n % 9}') for n in range(900)], people(150), period)
+    count = "let made = 0; const was = Document.prototype.createElement; Document.prototype.createElement = function (...a) { made++; return was.apply(this, a); }; window.made = () => { const n = made; made = 0; return n; };"
+    context, page = read_page(browser, made(client_modules, tmp_path, data)[0], count)
+    try:
+        for view, text in (('Staff', 'person 04'), ('Grid', 'number 4')):
+            view_as(page, view, 'Month')
+            page.evaluate('made()')
+            page.get_by_role('button', name='View', exact=True).click()
+            colour = page.get_by_role('radiogroup', name='Colour', exact=True)
+            colour.get_by_role('radio', name='Duty', exact=True).click(); page.evaluate('made()')
+            colour.get_by_role('radio', name='Service', exact=True).click()
+            whole = page.evaluate('made()')
+            page.keyboard.press('Escape'); page.evaluate('made()')
+            page.locator('.find input').fill(text)
+            expect(page.locator('.chip')).to_be_visible()
+            key = page.evaluate('made()')
+            assert key * 5 < whole, (view, key, whole)
+            found = page.locator('main').inner_html()
+            page.get_by_role('button', name='View', exact=True).click()
+            for name in ('Duty', 'Service'):
+                colour.get_by_role('radio', name=name, exact=True).click()
+            page.keyboard.press('Escape')
+            assert page.locator('main').inner_html() == found and 'erson' in found, view
+            page.locator('.find input').fill('')
+            expect(page.locator('.chip')).to_have_count(0)
+    finally:
+        context.close()
+    assert page.faults == []

@@ -16,7 +16,7 @@ from packages.contracts.schemas import ABSENCE_REPORT_LABEL
 from packages.domain.time import aware, local_midnight
 
 from .governance_support import identity
-from .test_browser import browser, live_server, navigate, open_rota, open_config, pick_calendar_layout, sign_in, route_fetch, holding, reconnect, restart_app, wait_held, wait_until, pause_clock  # noqa: F401
+from .test_browser import browser, live_server, navigate, open_rota, open_config, pick_calendar_layout, sign_in, route_fetch, holding, reconnect, restart_app, wait_held, wait_until, pause_clock, drawn_duty  # noqa: F401
 from .test_browser_rule_catalogue import flag
 from .test_leave_types import selected
 from .test_published_operational import absence, approved_leave_and_reclassified_meeting, issue, replace_reported_duty, report_duty, update_duty
@@ -293,6 +293,7 @@ def test_coordinator_records_leave_in_one_place_with_a_type_and_dates_that_follo
         navigate(page, 'requests')
         page.get_by_role('button', name='New request', exact=True).click()
         dialog = page.get_by_role('dialog', name='New request')
+        expect(dialog.get_by_role('radio', name=re.compile('^Record leave or absence'))).to_be_visible()
         expect(dialog.get_by_role('radio', name=re.compile('^Leave An approver'))).to_have_count(0)  # one way in
         dialog.get_by_role('radio', name=re.compile('^Record leave or absence')).check()
         dialog.get_by_label('Staff 01(test)', exact=True).check()
@@ -333,6 +334,8 @@ def test_own_request_says_someone_else_decides(browser, live_server, h):
         context.close()
 
 
+# In the earlier look only until the new Month says "Leave approved" too (#5040).
+@pytest.mark.both_looks
 def test_staff_see_approved_leave_on_their_published_duty(browser, live_server, h):
     person, peer = h.seed['people'][:2]
     workspace = h.workspace('Published with leave')
@@ -366,7 +369,7 @@ def test_staff_see_approved_leave_on_their_published_duty(browser, live_server, 
                     else:
                         expect(duty.locator('.ag-leave')).to_have_count(0)
                 else:
-                    duty = page.locator(f'.pchip[data-shift="{sid}"][data-person="{person}"]')
+                    duty = drawn_duty(page, sid, person)
                     expect(duty).to_be_visible()
                     if words:
                         expect(duty).to_have_accessible_name(re.compile(words))
@@ -902,6 +905,7 @@ def test_new_draft_after_a_whole_month_is_the_next_whole_month(browser, live_ser
     try:
         navigate(page, 'schedule')
         page.get_by_role('button', name=re.compile('^(New rota|Switch draft · |Choose a draft)')).first.click()
+        expect(page.get_by_role('dialog', name=re.compile('^(New rota|Drafts)$'))).to_be_visible()
         if not page.get_by_role('dialog', name='New rota', exact=True).count():
             page.get_by_role('dialog', name='Drafts', exact=True).get_by_role('button', name='New rota', exact=True).click()
         dialog = page.get_by_role('dialog', name='New rota', exact=True)

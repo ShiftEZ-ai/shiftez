@@ -1,11 +1,11 @@
 """One visibility boundary for the entire workspace graph, including aggregate reads."""
 from contextlib import contextmanager
 
-from sqlalchemy import event, exists, or_, select
+from sqlalchemy import and_, event, exists, or_, select
 from sqlalchemy.orm import Session, with_loader_criteria
 
 from apps.api import models as m
-from apps.api.errors import require
+from apps.api.errors import Problem, require
 
 
 @contextmanager
@@ -61,11 +61,22 @@ def _workspace_graph_criteria(identity_id, planner, shift_workspace_id=None):
     criteria.append(with_loader_criteria(m.WorkspaceMergeProposal,
         m.WorkspaceMergeProposal.source_workspace_id.in_(ids), include_aliases=True))
     shift = m.Shift.__table__
-    shifts = select(shift.c.id).where(shift.c.workspace_id.in_(ids))
-    if shift_workspace_id is not None:
-        shifts = shifts.where(shift.c.workspace_id == shift_workspace_id)
+    if shift_workspace_id is None:
+        shifts = select(shift.c.id).where(shift.c.workspace_id.in_(ids))
+        def in_visible_rota(cls):
+            return cls.shift_id.in_(shifts)
+    else:
+        # One rota: ask once whether it is visible, then find each session by its key. PostgreSQL then needs no
+        # statistics about a rota saved a moment ago; a nested IN made it guess one row and loop over all of them.
+        workspace = m.Workspace.__table__
+        visible = exists(select(1).select_from(workspace).where(
+            workspace.c.id == shift_workspace_id,
+            _visibility_clause(workspace.c, identity_id if planner else None, correlate_workspace=True)).correlate(None))
+        def in_visible_rota(cls):
+            return and_(visible, exists(select(1).select_from(shift).where(
+                shift.c.id == cls.shift_id, shift.c.workspace_id == shift_workspace_id).correlate_except(shift)))
     for cls in (m.Assignment, m.ShiftService):
-        criteria.append(with_loader_criteria(cls, cls.shift_id.in_(shifts), include_aliases=True))
+        criteria.append(with_loader_criteria(cls, in_visible_rota(cls), include_aliases=True))
     criteria.append(with_loader_criteria(m.CommandReceipt,
         or_(m.CommandReceipt.private_owner_id.is_(None), m.CommandReceipt.private_owner_id == identity_id), include_aliases=True))
     # Use lambda criteria closing only over scalar identity_id (never a prebuilt Select)
@@ -182,6 +193,32 @@ def open_to_planners(db, department_id, workspace_id):
     access = workspace.access_version
     return workspace.access_version_id is None or (
         access is not None and access.workspace_id == workspace.id and access.visibility == 'shared')
+
+
+def require_read(db, actor, workspace_id):
+    """The rota, for a person who may read it as a whole; refused otherwise. The rota's own reads and what the live stream
+    says of an edit ask here, so that both follow the same rights. Its stored check is left for the reads that want it."""
+    from sqlalchemy.orm import defer
+    from apps.api.auth import require_permission
+    from .common import scoped
+    require_permission(actor, 'planning.read')
+    return scoped(db, m.Workspace, workspace_id, actor,
+                  options=(defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
+
+
+def readable_changes(db, actor, changes, fields):
+    """`changes` with `fields` only where this person may read the rota now."""
+    readable = {}
+
+    def allowed(workspace_id):
+        if workspace_id not in readable:
+            try:
+                readable[workspace_id] = bool(require_read(db, actor, workspace_id))
+            except Problem:
+                readable[workspace_id] = False
+        return readable[workspace_id]
+    return [change if change.keys().isdisjoint(fields) or allowed(change.get('id')) else
+            {key: value for key, value in change.items() if key not in fields} for change in changes]
 
 
 def require_visible(db, actor, workspace):

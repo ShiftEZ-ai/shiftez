@@ -66,7 +66,7 @@ SAID = {
 def said(client_modules, before, after):
     script = FAKE_DOM + f"""
 const m=await import({json.dumps((client_modules / 'rule_catalogue.js').as_uri())});
-const g=await import({json.dumps((client_modules / 'generated.js').as_uri())});
+const g=await import({json.dumps((client_modules / 'generated_tables.js').as_uri())});
 const {{before,after}}=JSON.parse(process.argv[1]);
 const e={{...g.RULE_CATALOGUE_V2.find(x=>x.id==='people_per_session'),rule:null,proposed:null,reach:{{}},people:0,overlaps:0}};
 const names={{label:(f,v)=>v,tag:()=>undefined}};

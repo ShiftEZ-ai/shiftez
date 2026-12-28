@@ -1,5 +1,7 @@
 import {formButton,aOrAn,el,button,icon,badge,plural,bidi,isolate,NamedError,formatDate,formatDay,formatTime,departmentTimeZone,formDialog,field,area,type Child,disabledWhy,helpButton,unavailableNote,type Tone} from './dom.js';
-import {mustWords,type FixCause,type FixSummary} from './fix_list.js';
+import {type FixCause,type FixSummary} from './fix_list.js';
+import {APPLY_NOT_CONFIRMED} from './terms.js';
+import {mustWords} from './fix_facts.js';
 import {issueKey} from './findings.js';
 import {command,applyWrote,get,readOutcome,sessionChanged,type ReadOutcome} from './api.js';
 import {relaxSeed as readRelax,previewAdjustment,applyAdjustment,type Adjustment,type RankedFit} from './rule_check_api.js';
@@ -7,6 +9,7 @@ import {GENERATION_STAGE_LABELS,GENERATION_STOP_REASONS,type AllocationQualityRe
 import {jobStop} from './job_stops.js';
 import {shownScore,scoreDelta} from './score.js';
 import {currency} from './planning_context.js';
+import {workLimitWords} from './setup_guide.js';
 import type {Measure} from './run_findings.js';
 import type {Row} from './types.js';
 
@@ -324,7 +327,7 @@ export function allocationReview(quality:AllocationQualityReceipt[]|undefined,lo
     :over?'Allocation round exceeds the Apply limit':'Allocation rounds within Apply limits',
     ...rounds.map(row=>bidi(roundWords(row,location,isolate))));
 }
-export const APPLY_NOT_CONFIRMED=['Suggestions were not applied','The rota changed while this proposal was being reviewed. Review the updated proposal before trying again.'] as const;
+export {APPLY_NOT_CONFIRMED};
 export const NOTHING_APPLIED=['Nothing was applied','None of its changes fit the rota as it is now. Run auto-schedule again for the current rota.'] as const;
 /** The safe-subset check reached its time allowance (`reconciliation_allowance_exhausted`): it never showed that none fit. */
 const OUT_OF_TIME=['Nothing was applied','The check ran out of time before it found which changes fit. Run auto-schedule again for the current rota.'] as const;
@@ -396,6 +399,12 @@ export function searchEnded(r:Row|null|undefined):string{
 /** A run continued past a rule conflict (on_conflict continue_flagged): its breaks are must-fixes, said where the result is. */
 export const breaksNote=(r:Row|null|undefined)=>{const n=r?.on_conflict==='continue_flagged'?((r.breaks||[]) as Row[]).length:0;
   return n?el('p',{class:'auto-stale auto-breaks',role:'status'},icon('alert'),`Continued past ${plural(n,'rule conflict')} · each blocks publishing until fixed`):'';};
+/** Who in this rota has no mandatory rest, hours or days-in-a-row limit, as the run counted them: said beside the
+ *  outcome, which could otherwise read as safe. */
+export const noLimitNote=(run:Row|null|undefined,add?:()=>void)=>{const reach=run?.summary?.work_limits,
+  proposes=!!run&&(!!run.summary||String(run.status||'').startsWith('candidate')),  // a run that proposes nothing has nothing to say here
+  words=proposes&&!reach?'Rest and hours limits could not be counted for this result':workLimitWords(reach);  // it failed, the run was stopped, or it is older than the count
+  return words?el('p',{class:'auto-no-limit',role:'note'},icon('notice'),words,add?button('Open rules',add,'link-button'):''):'';};
 /** A score change as the other tiles say a change: "+3.2", "−1", and "±0" when nothing moved. */
 const scoreChangeWords=(d:number)=>{const r=round(d);return r?`${r>0?'+':'−'}${Math.abs(r)}`:'±0';};
 /** The run in Fix-list terms (A3): one outcome sentence and three numbers. Null when the result has no Fix list yet.

@@ -38,6 +38,19 @@ def test_other_marks_keep_their_words_and_tones(client_modules):
     assert (from_other, from_own) == ('b', 'a')
 
 
+def test_both_apply_warning_names_future_start_day_when_not_today(client_modules):
+    lines = [{'id': 'a', 'numbers': {'max': {'value': 4}}}, {'id': 'b', 'numbers': {'max': {'value': 3}}}]
+    warnings = [
+        {'kind': 'both', 'line_id': 'b', 'other_id': 'a', 'people': 1},
+        {'kind': 'both', 'line_id': 'b', 'other_id': 'a', 'people': 2, 'from': '2027-02-03'},
+    ]
+    out = run(client_modules, 'i.w.map(w=>m.checkWords(i.entry,()=>i.lines,names).warn(w))',
+              {'w': warnings, 'lines': lines, 'entry': ENTRY})
+    assert 'both apply to 1 person today:' in out[0]
+    assert 'both apply to 2 people from 3 Feb 2027:' in out[1]
+    assert 'today' not in out[1]
+
+
 def test_the_reasons_of_several_refused_lines_stand_beside_their_count(client_modules):
     most, order = 'change the maximum. It must be less than or equal to {}', 'The maximum is below the minimum: no session could meet it.'
     said = lambda n, limit=500: f'Line {n}: ' + most.format(limit)  # noqa: E731

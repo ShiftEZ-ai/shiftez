@@ -3,12 +3,12 @@
 import {el,badge,formatDate,formatTime,hoverCard,plural,toLocal,svg,untilLeft,LEGEND_ORDER} from './dom.js';
 import {serverNow} from './api.js';
 import {addDays,isClosed} from './planner_logic.js';
-import {ownDutyNotice,markToday,roving} from './planner_week.js';
+import {ownDutyNotice,markToday,roving,weekView} from './planner_week.js';
 import {dateMarks} from './date_sets.js';
 import {draftDifferences,onDuty} from './schedule_facts.js';
 import {dressSessions,issuesMark,sessionEntries,withMenu} from './schedule_dress.js';
 import {sessionPeople} from './schedule_people.js';
-import {factsOf,planned,troublesOn,lockOf,lockWords,waitOf,waitWords,fixCount,dayHead,dayHeadWords,dayKeys,type DayNumbers,type LayoutBoard} from './schedule_layout.js';
+import {factsOf,headed,placesWords,planned,troublesOn,lockOf,lockWords,waitOf,waitWords,fixCount,dayHead,nameDayHead,dayKeys,type DayNumbers,type LayoutBoard} from './schedule_layout.js';
 import {ITEM_DRAWS,itemNodes,itemParts,propertiesOf,type PropKey} from './schedule_item.js';
 import type {ViewProperty} from './generated.js';
 import type {Row} from './types.js';
@@ -51,9 +51,9 @@ export function hoursLayout(host:HTMLElement,b:LayoutBoard,o:HoursOptions={}):{c
   if(o.week&&b.days.length===1){
     const buttons=new Map<string,HTMLElement>(),strip=el('div',{class:'wl-week',role:'group','aria-label':'Days of the week'});
     for(const day of o.week){const n=o.numbers?.(day)||null,on=day===b.days[0];
-      const btn=el('button',{type:'button',class:'wl-dh'+(on?' on':''),'data-day':day,'aria-label':dayHeadWords(b,day,n),...(on?{'aria-current':'true'}:{})},...dayHead(b,day,n));
+      const btn=el('button',{type:'button',class:'wl-dh'+(on?' on':''),'data-day':day,'data-focus-key':'day:'+day,...(on?{'aria-current':'true'}:{})},...dayHead(b,day,n));nameDayHead(b,btn,day,n);
       if(day===b.today)markToday(key,btn);
-      if(!on)void o.later?.then(()=>{const read=o.numbers?.(day)||null;if(!read)return;btn.replaceChildren(...dayHead(b,day,read));btn.setAttribute('aria-label',dayHeadWords(b,day,read));});
+      if(!on)void o.later?.then(()=>{const read=o.numbers?.(day)||null;if(!read)return;btn.replaceChildren(...dayHead(b,day,read));nameDayHead(b,btn,day,read);});
       btn.addEventListener('click',()=>{if(on)b.open('day',day,o.week);else b.go(day,'day');});buttons.set(day,btn);strip.append(btn);}
     dayKeys(strip,buttons,b.weekStart,b.days[0],day=>b.go(day,'day'));root.append(strip);
   }
@@ -61,6 +61,9 @@ export function hoursLayout(host:HTMLElement,b:LayoutBoard,o:HoursOptions={}):{c
   const under=b.sessions.filter(s=>s.context),differ=under.length?draftDifferences(b.sessions.filter(s=>!s.context),under):null;
   const spansOf=(day:string)=>b.sessions.map(s=>({s,from:minutes(s.start,day),to:minutes(s.end,day)})).filter(x=>x.to>0&&x.from<DAY&&(x.from>=0||b.days.length===1));
   const all=b.days.flatMap(spansOf),axis=hourAxis(all.map(x=>[x.from,x.to] as const),o.window,o.still?0.15:undefined);
+  // A night that began the day before is that day's.
+  weekView.kept=[...new Set(all.filter(x=>x.to>axis.from&&x.from<axis.to).map(x=>String(x.s.id)))];
+  weekView.outside=o.window?[...new Set(all.filter(x=>!x.s.context&&x.from>=0&&!(x.to>axis.from&&x.from<axis.to)).map(x=>String(x.s.id)))]:null;
   const lines=()=>axis.ticks.slice(1).map(t=>{const n=el('i',{class:'wl-tick','aria-hidden':'true'});n.style.setProperty('left',axis.at(t)+'%');return n;});
   const scroll=el('div',{class:'wl-hours-scroll'}),grid=el('div',{class:'wl-hours-body',role:'grid','aria-label':`Sessions by the hour, ${b.days.map(d=>formatDate(d,b.zone)).join(', ')}`});
   const nows:{line:HTMLElement;day:string}[]=[];
@@ -89,7 +92,7 @@ export function hoursLayout(host:HTMLElement,b:LayoutBoard,o:HoursOptions={}):{c
       const bars=lanes.map(lane=>el('div',{class:'wl-lane'},...lane.map(({s,from,to},n)=>{
         const f=facts.of(s),type=b.duty(s),times=`${formatTime(s.start,b.zone)}–${formatTime(s.end,b.zone)}`,published=!!s.context,d=published?undefined:differ?.get(String(s.id));
         const change=d?d.only==='this'?'New':'Changed':'',notice=ownDutyNotice(s,b.ctx.me.person_id,published||b.data.workspace.status==='published');
-        const said=[published?'Published':'',type.name,times,shown.name,f.state==='closed'?'closed':troublesOn(b,f),lockWords(b,[s]),published?'':waitWords(b,[s]),change.toLowerCase(),notice].filter(Boolean).join(', ');
+        const said=[published?'Published':'',type.name,times,shown.name,f.state==='closed'?'closed':troublesOn(b,f),lockWords(b,[s]),published?'':waitWords(b,[s]),change.toLowerCase(),f.state==='closed'?notice:''].filter(Boolean).join(', ');
         const wide=axis.at(to)-axis.at(from),free=axis.at(lane[n+1]?.from??axis.to)-axis.at(from),spill=wide<6&&free>wide+4&&!o.still,head=el(o.still?'span':'button',{...(o.still?{}:{type:'button','aria-label':said,'data-details':'session:'+s.id}),class:'wl-bar-open'},
           type.icon()?el('span',{class:'wl-ico','aria-hidden':'true'},type.icon()):null,show.time&&timeFirst&&(o.still||wide>11)?el('time',{},el('span',{},formatTime(s.start,b.zone)),el('span',{},formatTime(s.end,b.zone))):null);
         head.addEventListener('click',()=>b.open('session',String(s.id),sessions.map(x=>String(x.id))));
@@ -104,10 +107,10 @@ export function hoursLayout(host:HTMLElement,b:LayoutBoard,o:HoursOptions={}):{c
         if(published)key.mark(bar,'under',el('span',{class:'wl-session under key','aria-hidden':'true'}),'Published',LEGEND_ORDER.layer);
         hoverCard(bar,()=>[el('div',{class:'hc-head'},el('div',{},el('strong',{},type.name),el('small',{},`${times} · ${shown.name}`))),...(f.trouble?[el('p',{},troublesOn(b,f))]:[]),
           el('ul',{class:'hc-people'},...(s.participants as Row[]).map(p=>el('li',{},[b.fullName(String(p.person_id)),p.team_lead?'team lead':'',p.supervisor_person_id?`with ${b.fullName(String(p.supervisor_person_id))}`:'',p.overtime?'overtime':'',f.away.has(String(p.person_id))?'away':''].filter(Boolean).join(' · ')))),
-          el('p',{},f.need?`${f.have} of ${f.need} places filled`:plural((s.participants as Row[]).length,'person','people'))]);
+          el('p',{},placesWords(b,f,[s])||plural((s.participants as Row[]).length,'person','people'))]);
         if(!published&&!o.still){dressSessions(b,bar,[s],{menu:false});withMenu(b,head,'Actions for '+type.name,()=>sessionEntries(b,[s]));}
         return bar;})));
-      grid.append(el('div',{class:'wl-hr',role:'row'},el('div',{class:'wl-rh',role:'rowheader'},shown.icon()?el('span',{class:`wl-ico duty-${shown.hue}`,'aria-hidden':'true'},shown.icon()):null,el('b',{class:'clamp-2 wl-rh-name'},shown.name),waitOf(b,own),fix?fixCount(key,fix):el('small',{class:'wl-rh-n','aria-label':plural(count,'session')},String(count))),track(day,el('div',{class:'wl-lanes'},...bars))));
+      grid.append(el('div',{class:'wl-hr',role:'row'},el('div',{class:'wl-rh',role:'rowheader'},shown.icon()?el('span',{class:`wl-ico duty-${shown.hue}`,'aria-hidden':'true'},shown.icon()):null,headed(b,shown,el('b',{class:'clamp-2 wl-rh-name'},shown.name)),waitOf(b,own),fix?fixCount(key,fix):el('small',{class:'wl-rh-n','aria-label':plural(count,'session')},String(count))),track(day,el('div',{class:'wl-lanes'},...bars))));
     }
   }
   scroll.append(grid);root.append(scroll);host.replaceChildren(root);if(!o.still)roving(grid,scroll);

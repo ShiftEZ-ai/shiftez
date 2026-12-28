@@ -205,8 +205,9 @@ def test_people_redrawn_twice_before_a_frame_releases_the_intermediate_table(bro
             const observed = new Set(window.__observed());
             const released = n => !n.isConnected && !observed.has(n);
             const kept = n => n.isConnected && observed.has(n);
+            // The box the table scrolls in is kept across a redraw, or let go: never both watched and gone.
             return {rows: [filtered.rows, restored.rows], watched: [filtered.watched, restored.watched],
-                    releasedScroll: released(filtered.scroll), releasedHeaders: filtered.headers.every(released),
+                    releasedScroll: released(filtered.scroll) || filtered.scroll === restored.scroll, releasedHeaders: filtered.headers.every(released),
                     keptScroll: kept(restored.scroll), keptHeaders: restored.headers.every(kept)};
         }""")
         assert result == {
@@ -546,6 +547,35 @@ def test_person_chip_menu_is_discoverable_without_right_click(browser, live_serv
         chip.focus()
         page.keyboard.press('Shift+F10')
         expect(page.get_by_role('menu')).to_contain_text('Exchange with…')
+    finally:
+        context.close()
+
+
+@pytest.mark.both_looks
+def test_a_press_on_a_short_name_opens_it_and_never_its_menu(browser, live_server, h):
+    """The ⋯ lies over the end of a name: it is there only where it covers a third of the name at most, so the middle of a
+    name, however short, opens the session or the person. The menu stays with right-click and Shift+F10."""
+    w = h.shift(h.workspace('Short names'))['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-04?edit={w['id']}")
+    try:
+        chip = page.locator('#schedule-view button.pchip[data-assignment]').first
+        chip.scroll_into_view_if_needed()
+        covered = {}
+        for width in (24, 30, 36, 42, 48, 60, 120):
+            chip.evaluate("(c, width) => { c.style.flex = 'none'; c.style.width = width + 'px'; }", width)
+            page.mouse.move(1, 1)
+            chip.hover()
+            covered[width] = chip.evaluate("""c => { const name = c.getBoundingClientRect(), more = c.querySelector('.pchip-more').getBoundingClientRect();
+                return [Math.round(more.width), !!document.elementFromPoint(name.x + name.width / 2, name.y + name.height / 2).closest('.pchip-more')]; }""")
+        assert all(not middle and more <= width / 3 for width, (more, middle) in covered.items()), covered
+        assert covered[120][0] == 16, covered
+        chip.evaluate("c => { c.style.width = '30px'; }")
+        chip.click()
+        expect(page.locator('.wk-panel')).to_be_visible()
+        actions = page.get_by_role('menu', name=re.compile('^Actions for '))  # the panel has a list of its own
+        expect(actions).to_have_count(0)
+        page.locator('#schedule-view button.pchip[data-assignment]').first.click(button='right')
+        expect(actions).to_contain_text('Replace…')
     finally:
         context.close()
 
@@ -1047,6 +1077,32 @@ def _walk_focus_clear(page, scroller_sel, *, head_sel=None, foot_sel=None, key='
     checked = 0
     for _ in range(max_steps):
         page.keyboard.press(key)
+        # Focus scrolling and the planner's sticky-bar reveal run on animation frames.  Read
+        # geometry only after the scroll position and focused rectangle have been stable for two
+        # consecutive frames, so this check observes the settled layout instead of an intermediate
+        # frame under load.
+        page.wait_for_function("""sel => new Promise(resolve => {
+          const scroller = document.querySelector(sel);
+          let previous = null, stable = 0;
+          const sample = () => {
+            const active = document.activeElement;
+            const rect = active && active.getBoundingClientRect();
+            const current = scroller && rect
+              ? [scroller.scrollTop, rect.top, rect.bottom, active]
+              : null;
+            if (current && previous && current[0] === previous[0]
+                && current[1] === previous[1] && current[2] === previous[2]
+                && current[3] === previous[3]) {
+              stable += 1;
+            } else {
+              stable = 0;
+            }
+            previous = current;
+            if (stable >= 2) resolve(true);
+            else requestAnimationFrame(sample);
+          };
+          requestAnimationFrame(sample);
+        })""", arg=scroller_sel)
         state = page.evaluate(FOCUS_CLEAR, [scroller_sel, head_sel, foot_sel])
         if not state['inside'] or state['inHead'] or state['inFoot'] or state['isPanel']:
             break
@@ -1091,6 +1147,14 @@ def _place_behind_sticky(page, scroller_sel, item_sel, sticky_sel, edge):
     else:
         assert placed['item']['bottom'] > placed['bar']['top'], placed
     return placed
+
+
+def _wait_for_popover_layout(page, selector):
+    """Wait for the popover's entrance animation to finish before measuring sticky focus bounds."""
+    page.wait_for_function("""selector => {
+      const node = document.querySelector(selector);
+      return !!node && node.getAnimations({subtree: true}).every(animation => animation.playState === 'finished');
+    }""", arg=selector)
 
 
 def test_focus_not_obscured_in_scrolled_table_popover_and_dock_body(browser, live_server, h):
@@ -1160,6 +1224,7 @@ def test_focus_not_obscured_in_scrolled_table_popover_and_dock_body(browser, liv
         page.locator('#probe-pop-trigger').click()
         pop = page.locator('.popover.probe-sticky-pop')
         expect(pop).to_be_visible()
+        _wait_for_popover_layout(page, '.popover.probe-sticky-pop')
         pop.evaluate('p => { p.scrollTop = 0; }')
         pop.locator('.popover-section button').first.focus()
         _walk_focus_clear(page, '.popover.probe-sticky-pop', head_sel='.popover-head', foot_sel='.popover-foot', key='Tab')
@@ -1174,6 +1239,7 @@ def test_focus_not_obscured_in_scrolled_table_popover_and_dock_body(browser, liv
         page.locator('#main .dt-tool[aria-label^="View settings"]').first.click()
         vs = page.locator('.popover.vs-pop')
         expect(vs).to_be_visible()
+        _wait_for_popover_layout(page, '.popover.vs-pop')
         expect(vs.locator('.vs-name')).to_be_visible()
         expect(vs.locator('.vs-foot')).to_be_visible()
         vs.evaluate('p => { p.scrollTop = 0; }')
@@ -1211,6 +1277,7 @@ def test_focus_not_obscured_in_scrolled_table_popover_and_dock_body(browser, liv
         page.locator('#probe-dt-pop-trigger').click()
         dt_pop = page.locator('.popover.probe-dt-pop')
         expect(dt_pop).to_be_visible()
+        _wait_for_popover_layout(page, '.popover.probe-dt-pop')
         dt_pop.evaluate('p => { p.scrollTop = 0; }')
         dt_pop.locator('.dt-pop-list button').first.focus()
         _walk_focus_clear(page, '.popover.probe-dt-pop', foot_sel='.dt-pop-foot', key='Tab')

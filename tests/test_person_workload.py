@@ -5,12 +5,11 @@ from time import process_time
 import uuid
 
 import pytest
-from sqlalchemy import event
 
 from apps.api import models as m
 from apps.api.auth import Actor
 from apps.api.db import transaction
-from apps.api.services.person_workload import _limits, _totals, read
+from apps.api.services.person_workload import _limits, _rota_display_end, _totals, read
 from packages.contracts.schemas import PERMISSIONS, ROLE_NAMES
 from packages.domain.quotas import METRIC_VERSION as QUOTA_METRIC_VERSION
 from packages.domain.time import aware, local_midnight
@@ -18,6 +17,7 @@ from tests.governance_support import identity
 from tests.test_backend_reads_scale import insert_read_policies, read_department, scale_read_quota
 from tests.test_rule_templates import activate, propose
 from tests.test_performance_budget import python_budget
+from . import once_a_minute
 
 
 def endpoint(person, **query):
@@ -85,6 +85,48 @@ def test_workload_uses_effective_until_for_replaced_rotas(h):
     result = periods(h.get('coordinator', endpoint(person)))
     assert result['this_month']['totals']['duties'] == 2  # October 4 + 9; October 8 is no longer in force.
     assert result['this_rota']['ends_on'] == '2026-10-07'
+
+
+def test_workload_rota_period_reaches_the_limit_window_of_an_overnight_duty(h):
+    person = h.seed['people'][0]
+    workspace = h.workspace('Synthetic Sunday night', '2026-10-04', '2026-10-13')
+    workspace = h.shift(workspace, '2026-10-11T22:00:00+02:00', '2026-10-12T06:00:00+02:00',
+                        people=[person])['workspace']
+    h.publish(workspace)
+    h.policy({'kind': 'max_hours', 'hours': 4}, {'person_id': person}, severity='advisory')
+
+    rota = periods(h.get('coordinator', endpoint(person)))['this_rota']
+
+    assert rota['starts_on'] == '2026-10-04'
+    assert rota['ends_on'] == '2026-10-18'
+
+
+def test_workload_rota_period_reaches_the_month_quota_of_an_overnight_duty(h):
+    person = h.seed['people'][0]
+    workspace = h.workspace('Synthetic Sunday night quota', '2026-10-04', '2026-10-13')
+    workspace = h.shift(workspace, '2026-10-11T22:00:00+02:00', '2026-10-12T06:00:00+02:00',
+                        people=[person])['workspace']
+    h.publish(workspace)
+    h.policy({'kind': 'block_quota', 'starts_on': '2026-10-01', 'ends_on': '2026-11-01',
+              'metric': 'duties', 'comparison': 'target', 'amount': 1}, {'person_id': person}, severity='advisory')
+
+    rota = periods(h.get('coordinator', endpoint(person)))['this_rota']
+
+    assert rota['ends_on'] == '2026-11-01'
+    assert any(row['starts_on'] == '2026-10-01' and row['ends_on'] == '2026-11-01'
+               for row in rota['quotas'])
+
+
+def test_rota_display_end_includes_a_quota_window_reached_by_an_overnight_duty():
+    person = 'synthetic-person'
+    data = {'organisation': {'timezone': 'Etc/GMT-2', 'week_start': 6}, 'policies': []}
+    shifts = [{'start': '2026-10-11T22:00:00+02:00', 'end': '2026-10-12T06:00:00+02:00',
+               'participants': [{'person_id': person, 'start': '2026-10-11T22:00:00+02:00',
+                                 'end': '2026-10-12T06:00:00+02:00'}]}]
+
+    assert _rota_display_end(data, person, date(2026, 10, 4), date(2026, 10, 12), shifts,
+                             [(local_midnight(date(2026, 10, 1), 'Etc/GMT-2'),
+                               local_midnight(date(2026, 11, 1), 'Etc/GMT-2'))]) == date(2026, 11, 1)
 
 
 def test_workload_compares_exact_quota_bounds_and_dated_person_line_limits(h):
@@ -206,14 +248,14 @@ def person_workload_scale(scale_harness):
     statements = []
     def count_statement(conn, cursor, statement, parameters, context, executemany):
         statements.append(statement)
-    event.listen(h.app.state.engine, 'before_cursor_execute', count_statement)
+    once_a_minute.listen(h.app.state.engine, count_statement)
     try:
         started = process_time()
         with transaction(h.app.state.engine) as db:
             result = read(db, actor, people[0], on=date(2026, 10, 6))
         elapsed = process_time() - started
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', count_statement)
+        once_a_minute.remove(h.app.state.engine, count_statement)
     return result, statements, elapsed
 
 
@@ -263,3 +305,37 @@ def test_department_scale_workload_bounds_duty_applicability(scale_harness, monk
         and 'proration' in row and 0 < row['amount'] < row['proration']['configured_amount']
         for row in rota['quotas'])
     assert 0 < calls <= 2_000, f'{calls} duty applicability checks for one person with 1,000 department rules'
+
+
+def test_workload_resolves_department_rules_once_for_every_period(scale_harness, monkeypatch):
+    from apps.api.services import person_workload
+    from packages.domain import conditions
+
+    h = scale_harness('h')
+    w = read_department(h, quota=True)
+    person = h.seed['people'][0]
+    resolved, indexed, offered = [], [], []
+    active, index, offers = person_workload.active_rules, conditions.source_index, person_workload.offered_context
+
+    def counted_rules(policies, *args, context=None, **kwargs):
+        rules = active(policies, *args, context=context, **kwargs)
+        # Every period reads this one list, so resolving it again must change nothing.
+        assert active(rules, context={**context, 'policies': rules}) == rules
+        resolved.append(rules)
+        return rules
+
+    def counted_index(policies, cache=None):
+        assert cache is not None, 'An unshared index is rebuilt from every rule for each line it is asked about'
+        indexed.append(id(policies))
+        return index(policies, cache)
+
+    def counted_offers(data):
+        offered.append(data)
+        return offers(data)
+
+    monkeypatch.setattr(person_workload, 'active_rules', counted_rules)
+    monkeypatch.setattr(conditions, 'source_index', counted_index)
+    monkeypatch.setattr(person_workload, 'offered_context', counted_offers)
+    result = h.get('coordinator', endpoint(person, workspace_id=w['id']))
+    assert len(result['periods']) == 4 and any(row['limits'] for row in result['periods'])
+    assert len(resolved) <= 3 and len(offered) <= 2

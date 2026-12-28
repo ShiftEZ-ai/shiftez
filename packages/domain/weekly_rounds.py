@@ -2,7 +2,7 @@
 from collections import defaultdict
 from time import monotonic
 
-from .conditions import COVER_AUTHORITY_KEYS
+from .conditions import DRAFT_PROOF_AUTHORITY_KEYS
 from .fill_priority import allocation_week, trainee_place_credit
 from .generation_scope import pooled_anchor, selected_session_ids
 
@@ -140,12 +140,14 @@ def round_edges(data, shifts, rules, pairs):
                 yield (week, group), sid, tid, supervisor, rank, pair
 
 
-def round_scores(edges, model, check, rules, shifts, *, cell_counts=None):
+def round_scores(data, edges, model, check, rules, shifts, *, cell_counts=None):
     """Maximise breadth at each ordinal before comparing priorities within that ordinal.
 
     A supervisor's highest ranked link takes their first place, their next highest
     takes their second, etc. Cumulative rank thresholds avoid assigning slot numbers.
     """
+    from .validation import _effective_type_definition_view
+
     weekly = defaultdict(lambda: defaultdict(list))
     sessions, trainees, links = defaultdict(list), defaultdict(list), defaultdict(list)
     sessions_by_trainee = defaultdict(lambda: defaultdict(list))
@@ -183,7 +185,7 @@ def round_scores(edges, model, check, rules, shifts, *, cell_counts=None):
 
     def limit(sid, total):
         shift = shifts[sid]
-        cap = shift['type_snapshot']['definition']['supervision']['trainees_per_supervisor']
+        cap = _effective_type_definition_view(data, shift)['supervision']['trainees_per_supervisor']
         # A simultaneous cap does not bound successive partial attendances.
         if cap is None or any(p.get('segments') or p['start'] != shift['start'] or p['end'] != shift['end']
                               for p in shift['participants']):
@@ -277,7 +279,7 @@ def compile_rounds(model, data, shifts, editable, rules, pairings, choices, part
     if not optimise:
         return []
     pairs = trainee_place_pairs(data, shifts, pairings, editable)
-    return list(round_scores(round_edges(data, shifts, rules, pairs), model, check, rules, shifts, cell_counts=cell_counts))
+    return list(round_scores(data, round_edges(data, shifts, rules, pairs), model, check, rules, shifts, cell_counts=cell_counts))
 
 
 def _prove(snapshot, observed, check, opportunities, deadline):
@@ -638,14 +640,15 @@ def round_report(data, shifts, rules, raw_policies, add, check, *, proof=None, b
     else:
         by_id = {s['id']: s for s in shifts}
         edges = round_edges(data, by_id, rules, pairs)
-        observed = dict(round_scores(edges, None, check, rules, by_id))
+        observed = dict(round_scores(data, edges, None, check, rules, by_id))
         if proof is not None:
             # Only a freshly solved model passes a proof, and its exact objective
             # vector must describe the translated participants, including context.
             matches = all(proof.get(key, 0) == observed.get(key, 0) for key in proof.keys() | observed.keys())
             decision, reason = ('proven', 'OPTIMAL') if matches else ('unverified', 'changed_links')
         else:
-            snapshot = {k: v for k, v in data.items() if not k.startswith('_') or k in COVER_AUTHORITY_KEYS}
+            snapshot = {k: v for k, v in data.items()
+                        if not k.startswith('_') or k in DRAFT_PROOF_AUTHORITY_KEYS}
             snapshot['policies'] = raw_policies
             snapshot['_round_breaches'] = breaches
             if '_overtime_originals' in data:

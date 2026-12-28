@@ -9,6 +9,7 @@ from apps.api.auth import CATALOGUE_READ_ROLES, department_person
 from apps.api.serialization import record
 from apps.api.snapshots import shift_records
 from packages.contracts import schemas as s
+from packages.domain.overlap import MAX_DUTY_DURATION
 from packages.domain.time import aware, local_midnight
 from . import schedule, schedule_view
 from .people import current_people, visible_people
@@ -26,10 +27,14 @@ def card_etag(db, actor, person, upcoming=3, *, partial=False):
         func.max(m.PersonContact.revision)
     ).where(m.PersonContact.department_id == actor.department_id,
             m.PersonContact.person_id == person.id)).one()
-    publication_stamp = db.execute(select(
+    *publication_stamp, just_archived = db.execute(select(
         func.count(m.Publication.id), func.coalesce(func.sum(m.Publication.revision), 0),
-        func.max(m.Publication.revision), func.max(m.Publication.created_at)
+        func.max(m.Publication.revision), func.max(m.Publication.created_at), schedule.any_just_archived(actor.department_id)
     ).where(m.Publication.department_id == actor.department_id, m.Publication.current.is_(True))).one()
+    today = m.now().astimezone(ZoneInfo(organisation.timezone)).date()
+    # Whoever is on duty in an archived rota leaves the card when their part ends, without a change to any record.
+    running = [p.on_duty for p in schedule.running_archived(db, actor.department_id, today, zone=organisation.timezone,
+                                                                    light=True, person_id=person.id)] if just_archived else []
     team = actor.permits(*s.PERMISSIONS['schedule.read_team'])
     # Raised when what the card says changes without a change to its records: v4, the rules of the day only, with
     # their exceptions.
@@ -38,12 +43,12 @@ def card_etag(db, actor, person, upcoming=3, *, partial=False):
         representation + ("-partial" if partial else ""), person.id, actor.identity_id, actor.person_id, sorted(actor.roles), upcoming,
         person.revision, tuple(contact_stamp), tuple(publication_stamp),
         department.revision, department.catalogue_revision, organisation.revision,
-        m.now().astimezone(ZoneInfo(organisation.timezone)).date(), organisation.input_revision, organisation.availability_revision,
+        today, *running, organisation.input_revision, organisation.availability_revision,
         live.activity(db, actor.department_id))
 
 
 def read(db, actor, person_id, upcoming=3, *, person=None, partial=False):
-    person = person if person is not None else require_person(db, actor, person_id, s.ROLE_NAMES)
+    person = person if person is not None else require_person(db, actor, person_id, s.DEPARTMENT_MEMBER_ROLES)
     zone = db.get(m.Organisation, actor.organisation_id).timezone
     day = m.now().astimezone(ZoneInfo(zone)).date()
     first, tomorrow, end = day, day + timedelta(days=1), day + timedelta(days=366)
@@ -60,13 +65,15 @@ def read(db, actor, person_id, upcoming=3, *, person=None, partial=False):
     can_read_duties = schedule_view.can_read_duties(actor, team=planner)
     pubs = []
     if can_read_duties:
-        pubs = schedule.current_publications(db, [actor.department_id], day - timedelta(days=1), end, light=True)
+        pubs = schedule.running_publications(db, actor.department_id, day, end, zone=zone, light=True, person_id=person_id)
     duties = schedule_view.published_shifts(db, pubs, zone, lo, local_midnight(end, zone), person_id=person_id)
     states = {p.workspace_id: 'published' for p in pubs}
     if planner:
         W, S, A = m.Workspace, m.Shift, m.Assignment
+        # As for the published ones: the last duty of a rota whose days are over may still be running.
         drafts = list(db.execute(select(W.id, W.status).where(W.department_id == actor.department_id,
-            W.status.in_(schedule.LIVE), W.archived_at.is_(None), schedule.own_rota(), W.starts_on < end, W.ends_on > day)))
+            W.status.in_(schedule.LIVE), W.archived_at.is_(None), schedule.own_rota(), W.starts_on < end,
+            W.ends_on > (lo - MAX_DUTY_DURATION).astimezone(ZoneInfo(zone)).date())))
         states.update(dict(drafts))
         duties += shift_records(db, db.scalars(select(S).where(S.workspace_id.in_(dict(drafts)),
             S.cancelled.is_(False), S.start < local_midnight(end, zone), S.end > lo,

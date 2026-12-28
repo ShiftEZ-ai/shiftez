@@ -513,7 +513,7 @@ def test_one_resize_observer():
 
 # Pages whose answers outlive a rebuild keep them only in api.ts keptRead (QA-115/118); `available` is the session's
 # one capability check (does the server have the timeline), not an answer cache.
-KEPT_READERS = ('fairness.ts', 'rules_explained.ts', 'person_timeline.ts', 'rule_simplify.ts', 'branding_settings.ts', 'fix_list.ts')
+KEPT_READERS = ('fairness.ts', 'rules_explained.ts', 'person_timeline.ts', 'rule_simplify.ts', 'branding_settings.ts', 'fix_facts.ts')
 OWN_CACHE_ALLOWED = {('person_timeline.ts', 'available')}
 
 
@@ -604,7 +604,7 @@ def test_every_popover_close_gives_focus_back_through_the_one_return_path():
     region = _body(DOM_TS, 'function focusRegion(')
     assert 'document.body' not in region and "querySelector<HTMLElement>('#main')" in region
     # No second close path for a popover: its unsaved-changes guard closes through the same close().
-    assert 'guard(panel, close, true)' in popover
+    assert 'guard(panel, close, !options.edits)' in popover
 
 
 def test_status_indicators_are_not_tab_stops():
@@ -624,10 +624,12 @@ def test_one_collator_orders_every_list_and_choices_by_name():
     collator (dom.ts `collator`) and one comparison of choices by name (`byLabel`). A second collator, or choices
     sorted by their label another way, is a second order."""
     every = [(p, p.read_text(encoding='utf-8')) for p in sorted(SRC.glob('*.ts')) if p.name != 'generated.ts']
-    assert [p.name for p, text in every for _ in range(text.count('Intl.Collator('))] == ['dom.ts']
+    # schedule_page.ts is the program inside a saved page: it cannot load dom.ts, so it holds the same collator again.
+    found = {p.name: re.findall(r'Intl[.]Collator[(]([^)]*)[)]', text.replace(' ', '')) for p, text in every if 'Intl.Collator(' in text}
+    assert found == dict.fromkeys(('dom.ts', 'schedule_page.ts'), ['undefined,{numeric:true}']), found
     other = [f'{p.name}:{line_of(text, m.start())}' for p, text in every for m in re.finditer(r'label[.]localeCompare', text)]
     assert not other, other
-    forms = (SRC / 'forms.ts').read_text(encoding='utf-8')
+    forms = (SRC / 'form_facts.ts').read_text(encoding='utf-8')
     # peopleChoices is the one place the order of people is set: by name, each with its rank and that rank's place in
     # the department's rank order (the categories catalogue as served). The one picker draws a single choice flat and a
     # multiple choice in rank sections (picker.ts), so no caller sorts the list again.

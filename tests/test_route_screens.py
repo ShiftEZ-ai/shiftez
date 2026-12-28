@@ -1,16 +1,20 @@
 """What the screen comparison reports, and the check that no kind of page goes uncaptured. No browser."""
+from inspect import signature
 import json
 import re
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 from PIL import Image
+from playwright.sync_api import Browser
 
 from packages.contracts.schemas import APP_ROUTE_PARTS
 from scripts import route_screens as tool
-from .browser_route_screens import taken, wanted
-from .route_screens import NOT_SCREENS, app_pages, uncovered
+from .browser_route_screens import schedule_look, taken, wanted
+from .route_screens import GUEST, NOT_SCREENS, VIEWPORTS, Studio, app_pages, uncovered
 from .route_seed import NOW, Stopped, repeatable
+from .test_browser import Clocked
 from .test_route_names import SRC, _table
 
 # Cheap, and every pull request runs it: a page nobody captures is noticed in the change that adds it.
@@ -126,6 +130,25 @@ def test_a_few_screens_can_be_named_by_part():
     found = [SimpleNamespace(name=name) for name in ("home", "people", "people-person", "rules")]
     assert [screen.name for screen in wanted(found, "people,home")] == ["home", "people", "people-person"]
     assert wanted(found, "") == found
+
+
+def test_a_capture_opens_the_default_look_and_an_earlier_commits_browser_takes_every_word_of_it():
+    """Only a nightly job captures an earlier commit, by this checkout's capture files and that commit's browser wrapper.
+    `earlier` stands for that wrapper: it knows two words of its own and hands the rest to Playwright."""
+    def earlier(phone_notice=False, coverage_inventory=False, **options):
+        signature(Browser.new_context).bind(None, **options)
+        return MagicMock()
+
+    contexts = []
+    today = Clocked(SimpleNamespace(new_context=lambda **options: contexts.append(earlier(**options)) or contexts[-1]),
+                    schedule_look=schedule_look.__wrapped__())
+    for browser in (SimpleNamespace(new_context=earlier), today):
+        studio = Studio.__new__(Studio)
+        studio.browser, studio.sessions = browser, {GUEST: None}
+        for viewport in VIEWPORTS:
+            studio.context(GUEST, viewport)
+    scripts = [str(call.args) for context in contexts for call in context.add_init_script.call_args_list]
+    assert len(contexts) == len(VIEWPORTS) and scripts and not any("page:wb-look-" in script for script in scripts)
 
 
 @pytest.mark.parametrize("pictures", [0, 1, 2])

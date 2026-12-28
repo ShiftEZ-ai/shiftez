@@ -6,7 +6,7 @@ import type {Row} from './types.js';
 import {TEAM_PROBLEM_WORDS} from './generated.js';
 import type {PlanningExclusion,PlanningRecordReference,PeriodReadiness,PlanningContextInput,ReadinessShortfall,RequirementEvidence,FindingObservationSummary,FindingFixHint} from './generated.js';
 import {dockPanel} from './side_panel.js';  // lists are docked panels (UX › controls C26)
-import {measureWords} from './rule_catalogue.js';
+import {measureWords} from './rule_words.js';
 
 /** Why someone is ruled out, keyed by the contract's typed codes (a new code fails the build here). */
 export const EXCLUSION_WORDS:Record<PlanningExclusion['code'],string>={UNAVAILABLE:'Recorded unavailability',RESTRICTION:'Active scheduling restriction',
@@ -41,10 +41,11 @@ export const SHORTFALL_WORDS:Record<ReadinessShortfall['code'],string>={
   RECURRING_SESSIONS_ENDED:'Recurring sessions end too early',
   SUPERVISED_MINIMUM_SHORTFALL:'Too few supervised places',
   PERSON_MINIMUM_SHORTFALL:'Too few sessions for a personal minimum',
+  MINIMUM_ABOVE_MAXIMUM:'A minimum is above a maximum',
 };
 function shortfallLine(row:ReadinessShortfall,name:Name){
   const labels=(kind:string,ids:string[])=>ids.map(id=>name(kind,id)).join(', ');
-  const numbers=`Needs ${row.required} ${measureWords(row.metric,row.required)} · at most ${row.possible} possible`;
+  const numbers=row.maximum?.text||`Needs ${row.required} ${measureWords(row.metric,row.required)} · at most ${row.possible} possible`;
   return el('li',{},[
     labels('people',row.person_ids),labels('assignment_types',row.assignment_type_ids),labels('recurring_series',row.series_ids),
     labels('policies',row.rule_ids),spanLabel(row.starts_on+'T00:00:00Z',row.ends_on+'T00:00:00Z','UTC'),numbers,

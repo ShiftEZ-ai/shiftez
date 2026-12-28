@@ -79,7 +79,9 @@ def check_sender(db, actor, value, *, saved=None):
         if isinstance(value, s.EventInput) and value.organiser_ids:
             require(identity is not None and identity.person_id in value.organiser_ids,
                     'EMAIL_ORGANISER', 'The mailbox sender must be an organiser')
-    if value.email_sender:
+    # Cancelling or switching off an item keeps its saved choice, whichever modes are on by then.
+    ended = getattr(value, 'cancelled', False) or not getattr(value, 'active', True)
+    if value.email_sender and not (unchanged and ended):
         require(config.smtp_enabled and config.m365_enabled, 'EMAIL_SENDER_MODE',
                 'A per-item sender override needs both department sender modes configured', 409)
 

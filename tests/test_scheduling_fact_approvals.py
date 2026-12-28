@@ -59,6 +59,10 @@ def attention(h, role="approver"):
 def test_pending_fact_role_visibility_detail_and_activation(h, role):
     if role not in h.seed["identities"]:
         identity(h, role, [role], person=h.seed["people"][1] if role == "programme_lead" else None)
+    if role == s.BILLING_ROLE:
+        response = h.client(role).get('/api/home')
+        assert response.status_code == 403 and response.json()['error']['code'] == 'FORBIDDEN'
+        return
     if role == "programme_lead":
         programme = h.configure("programmes", {"name": "Shared synthetic programme", "starts_on": "2026-01-01"})["record"]
         with transaction(h.app.state.engine, write=True) as db:
@@ -68,7 +72,7 @@ def test_pending_fact_role_visibility_detail_and_activation(h, role):
     fact = propose(h)
     may_read = role in {"admin", "coordinator", "approver", "programme_lead", "auditor"}
     may_decide = role in {"admin", "approver"}
-    if role in {"credentialer", "operator", s.INSTALLATION_ADMIN_ROLE}:
+    if role in {"credentialer", "operator", s.INSTALLATION_ADMIN_ROLE, s.BILLING_ROLE}:
         h.get(role, "/api/requests/all", status=403)
         h.get(role, "/api/requests/all?id=" + fact["id"], status=403)
     else:

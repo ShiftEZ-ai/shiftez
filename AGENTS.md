@@ -8,16 +8,17 @@ ShiftEZ (`ShiftEZ-ai/shiftez`) is an open-source, multi-tenant shift & rota plan
 
 - **Backend & worker:** FastAPI (`apps/api`), background worker (`apps/worker`), CP-SAT scheduling & domain logic (`packages/domain`), shared contracts (`packages/contracts`), SQLAlchemy + Alembic (`migrations/`).
 - **Frontend:** Vanilla TypeScript (`apps/web`) compiled with `tsc`, then bundled and minified with `esbuild` into a few Brotli and gzip files (`scripts/bundle_web.mjs`, `apps/web/dist`), strict CSP (no inline styles; see [DESIGN.md](DESIGN.md)).
-- **Scope:** Phone view covers daily essentials only (schedule, duties/colleagues, inbox/announcements, requests/swaps, calendar sync); configuration, rules authoring and auto-scheduling are desktop-only.
+- **Scope:** Phone view covers daily essentials only (schedule, duties/colleagues, inbox/announcements, requests/swaps, calendar sync); configuration, rules authoring and auto-scheduling are desktop-only (billing-only accounts may open Plan & billing on a phone).
 - **Dynamic, row-driven configuration:** Prefer structured, row-driven records and in-app configuration over hardcoded branches or static special cases. Rules and settings evaluate dynamically at duty time across dimensions including person, rank, skill, programme, rotation type, cohort, tag, clinic, location (+ descendants), duty type, weekday, and time. Operator settings are edited in-app (with defaults, validation, Undo, and audit); deployment values live in environment/config only.
 
 ## Single Sources
 
 Define every shared concept once across backend and frontend—never duplicate domain logic, schemas, permissions, limits, or labels. Key canonical sources include (not limited to):
 
-- **Contracts:** `packages/contracts/schemas.py` generates `apps/web/src/generated.ts` and `packages/contracts/public-schemas.json` (`npm run contracts`). Never duplicate kinds, fields, limits, permissions, or `ROLE_NAMES` in web code.
+- **Contracts:** `packages/contracts/schemas.py` generates `apps/web/src/generated.ts`, `apps/web/src/generated_tables.ts` and `packages/contracts/public-schemas.json` (`npm run contracts`). Never duplicate kinds, fields, limits, permissions, or `ROLE_NAMES` in web code.
 - **Domain logic:** Shared scheduling, validation, scoring, and condition evaluation live once in `packages/domain` (e.g., `conditions.active_rules`, mirrored by `apps/web/src/conditions.ts`)—do not duplicate across `apps/api` and `apps/worker`.
 - **Branding & UI:** Brand strings live in `BRANDING_DEFAULTS` only; shared DOM helpers live in `apps/web/src/dom.ts` and design tokens in [DESIGN.md](DESIGN.md).
+- **Code on demand:** `app.ts` loads a page's own code with its first visit (`page_code.ts`) and a form, check or bulk change with its first press (`openers.ts`), and warms the likely next ones while idle (`lazy.ts`). Import from those files, not from the module behind them; `tests/test_web_lazy_code.py` holds the list.
 - **Immutability:** Domain readers and evaluators (rule lines, conditions, validation, scoring, solver) never mutate caller snapshots; return caches/findings or copy.
 
 ## Commands
@@ -57,6 +58,6 @@ Define every shared concept once across backend and frontend—never duplicate d
 
 - **Keep it simple:** Make the smallest correct change, reuse existing helpers, and avoid speculative abstractions or bug workarounds.
 - **Fast by default:** Keep API queries, web rendering, and solver paths fast—avoid N+1 queries, unnecessary full-snapshot recomputation, and blocking hot paths; respect the p75 page budgets in [DESIGN.md](DESIGN.md) and the `cpu_budget` / `wall_benchmark` tests.
-- **Focused PRs with product tests:** Keep pull requests small, self-contained, and backed by tests covering the changed behavior.
+- **Focused PRs with product tests:** Keep pull requests small, self-contained, and backed by tests covering the changed behavior. Include `Closes #N`, `Refs #N`, or `No issue: <reason>` in the PR body and attach at least one `kind:*` label (`review-gate` requires both on non-bot PRs).
 - **No process bloat:** Never add custom agent hooks, custom git publishers, or process-policing CI scripts.
 - **Related docs:** [DELIVERY.md](DELIVERY.md) (branching, CI, releases, backups), [DESIGN.md](DESIGN.md) (UI design system), [SECURITY.md](SECURITY.md) (vulnerability reporting).

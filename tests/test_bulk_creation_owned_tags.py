@@ -2,7 +2,7 @@
 from datetime import date
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.auth import Actor
@@ -11,6 +11,7 @@ from apps.api.errors import Problem
 from apps.api.services import catalogue, tags
 from apps.api.services.bulk import _batch
 from packages.contracts import schemas as s
+from . import once_a_minute
 from .test_bulk import REASON, preview
 from .test_bulk_single_commands import undo as undo_command
 
@@ -132,11 +133,11 @@ def test_bulk_tagged_people_undo_batches_provenance_and_reference_queries(h):
     def queried(*args):
         if args[2].lstrip().upper().startswith("SELECT"):
             queries.append(args[2])
-    event.listen(h.app.state.engine, "before_cursor_execute", queried)
+    once_a_minute.listen(h.app.state.engine, queried)
     try:
         undone = h.command("coordinator", **created["undo"])
     finally:
-        event.remove(h.app.state.engine, "before_cursor_execute", queried)
+        once_a_minute.remove(h.app.state.engine, queried)
     assert undone["count"] == 40
     assert sum("FROM definition_history" in query for query in queries) <= 4
     assert sum("FROM tag_members" in query for query in queries) <= 4

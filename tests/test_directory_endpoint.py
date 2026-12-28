@@ -5,7 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from apps.api.auth import CATALOGUE_READ_ROLES, effective_roles
-from packages.contracts.schemas import DEFAULT_CONTACT_TYPES, ROLE_NAMES
+from packages.contracts.schemas import BILLING_ROLE, DEFAULT_CONTACT_TYPES, ROLE_NAMES
 from .governance_support import identity
 
 
@@ -24,6 +24,10 @@ def test_every_role_reads_contacts_only_of_active_people(h, role):
         **values, 'staff_number': 'PRIVATE-001', 'directory_section': 'Urgent care', 'directory_order': 1,
         'tags': ['private-tag'], 'short_code': 'FDC'})['record']
     gone = h.configure('people', {'display_name': 'Fictional Former Colleague', 'work_phone': '999', 'active': False})['record']
+    if role == BILLING_ROLE:
+        h.get(role, '/api/contact-types', status=403)
+        h.get(role, '/api/directory', status=403)
+        return
     configured = h.get(role, '/api/contact-types')['contact_types']
     roles = effective_roles({role})
     # Read each type's saved policy; the new person is not the reader's own record.
@@ -31,7 +35,7 @@ def test_every_role_reads_contacts_only_of_active_people(h, role):
                  or typ['visibility']['mode'] == 'roles' and roles.intersection(typ['visibility']['roles'])
                  or typ['visibility']['mode'] == 'self_and_admins' and 'admin' in roles]
     contact_fields = {typ['legacy_field'] for typ in permitted}
-    assert {'work_phone', 'pager'} <= contact_fields  # D68 defaults, for every ROLE_NAMES role.
+    assert {'work_phone', 'pager'} <= contact_fields  # D68 defaults, for every role that reads the directory.
     people = h.get(role, '/api/directory')['people']
     fields = {'id', 'display_name', 'given_name', 'family_name', 'title', 'directory_order', 'directory_section'}
     # Empty contacts are omitted; populated values may appear only under a permitted type or its legacy mirror.
@@ -64,6 +68,10 @@ def test_directory_and_people_catalogue_have_role_safe_projections(h, role):
     h.command('coordinator', 'membership.create', {'person_id': active['id'],
         'category_id': h.seed['category'], 'starts_on': '2020-01-01'})
 
+    if role == BILLING_ROLE:
+        h.get(role, '/api/directory', status=403)
+        h.get(role, '/api/catalogues?include=people', status=403)
+        return
     directory = h.get(role, '/api/directory')['people']
     public = {'id', 'display_name', 'given_name', 'family_name', 'title', 'directory_section', 'directory_order'}
     contact_fields = {typ['legacy_field'] for typ in DEFAULT_CONTACT_TYPES if typ['legacy_field']}
@@ -110,6 +118,10 @@ def test_linked_person_sees_all_contact_types_and_others_use_saved_policy(h, rol
     other = h.configure('people', {'display_name': 'Other Directory Contact', **values})['record']
     reader = f'linked_directory_reader_{role}'
     identity(h, reader, [role], own['id'])
+    if role == BILLING_ROLE:  # linked to a person, the same answer
+        h.get(reader, '/api/contact-types', status=403)
+        h.get(reader, '/api/directory', status=403)
+        return
     configured = h.get(reader, '/api/contact-types')['contact_types']
     roles = effective_roles({role})
     directory = {row['id']: row for row in h.get(reader, '/api/directory')['people']}
@@ -123,3 +135,16 @@ def test_linked_person_sees_all_contact_types_and_others_use_saved_policy(h, rol
 
     assert {c['legacy_field']: c['value'] for c in directory[own['id']]['contacts']} == expected(own['id'])
     assert {c['legacy_field']: c['value'] for c in directory[other['id']]['contacts']} == expected(other['id'])
+
+
+def test_a_list_reads_each_extension_and_number_with_the_servers_own_target(h):
+    values = {'work_phone': '+44 (0)20 7946 0018', 'work_extension': '4321 / 8765'}
+    person = h.configure('people', {'display_name': 'Fictional Directory Contact', **values})['record']['id']
+    h.command('coordinator', 'membership.create', {'person_id': person, 'category_id': h.seed['category'], 'starts_on': '2020-01-01'})
+    for path in ('/api/directory', '/api/catalogues?include=people'):
+        row = next(p for p in h.get('coordinator', path)['people'] if p['id'] == person)
+        contacts = {c['legacy_field']: c for c in row['contacts']}
+        assert contacts['work_phone']['dial_target'] == 'tel:+442079460018' and 'dial_parts' not in contacts['work_phone']
+        assert contacts['work_extension']['dial_target'] is None
+        assert contacts['work_extension']['dial_parts'] == [
+            {'value': '4321', 'dial_target': 'tel:4321'}, {'value': '8765', 'dial_target': 'tel:8765'}]

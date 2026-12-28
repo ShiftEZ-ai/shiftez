@@ -7,7 +7,8 @@ import {dockPanel,rowMark,type PanelPosition} from './side_panel.js';
 import {command,request} from './api.js';
 import {dataTable} from './table_view.js';
 import {pillList} from './table_menu.js';
-import {colourSwatches,type Context} from './forms.js';
+import {type Context} from './forms.js';
+import {colourSwatches} from './form_facts.js';
 import {TAG_KINDS,TAG_FIELDS} from './generated.js';
 import type {Row} from './types.js';
 

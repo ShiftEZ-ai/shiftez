@@ -5,7 +5,7 @@ from packages.contracts import schemas as s
 from apps.api import models as m
 from apps.api.auth import _live, current_roles, department_person, has_installation_admin, require_permission, require_role, person_access
 from apps.api.errors import require
-from apps.api.serialization import record, generation_defaults_record, offline_duties_ttl_hours
+from apps.api.serialization import record, generation_defaults_record, offline_duties_ttl_hours, published_change_settings
 from .common import scoped, expected, history, range_overlaps, bump_inputs
 from .bulk_settings import limits as bulk_limits
 
@@ -56,16 +56,22 @@ def require_unlinked_person(db, person_id, *, identity_id=None):
 def in_department_only(bindings, department_id):
     """Whether a sign-in is one department's to manage. A role revoked elsewhere does not take it away from the department
     where a role still stands."""
+    if not bindings:
+        return False
     elsewhere = [row for row in bindings if row.department_id != department_id]
     return not elsewhere or (all(row.revoked for row in elsewhere)
                              and any(row.department_id == department_id and not row.revoked for row in bindings))
 
 
-def require_sign_in_manager(db, actor, identity_id, *, organisation_wide=True):
+def require_sign_in_manager(db, actor, identity_id, *, organisation_wide=True, not_found_message="Sign-in not found"):
     """The sign-in's grants, for its department's admin or an admin of the whole organisation it lies in."""
     bindings = list(db.scalars(select(m.RoleBinding).where(m.RoleBinding.identity_id == identity_id)))
     # A role in another organisation, a revoked one included, leaves the sign-in to the institutional operator.
     departments = set(db.scalars(select(m.Department.id).where(m.Department.organisation_id == actor.organisation_id)))
+    if not bindings:
+        require(db.scalar(select(m.Identity.id).where(m.Identity.id == identity_id, managed_identity_scope(db, actor))) is not None,
+                "NOT_FOUND", not_found_message, 404)
+        return bindings
     allowed = all(row.department_id in departments for row in bindings) and (
         in_department_only(bindings, actor.department_id)
         or organisation_wide and can_edit_organisation_settings(db, actor))
@@ -80,7 +86,7 @@ def identity_for_change(db, actor, target_id):
     row = db.scalar(select(m.Identity).where(m.Identity.id == target_id, organisation_identities(actor)))
     require(row is not None, "NOT_FOUND", "Identity not found", 404)
     require_sign_in(row)
-    require(require_sign_in_manager(db, actor, target_id), "OPERATOR_REQUIRED", "Cross-department sign-in changes require the institutional operator", 403)
+    require_sign_in_manager(db, actor, target_id, not_found_message="Identity not found")
     return row
 
 
@@ -158,7 +164,19 @@ def other_invite_resenders(db, department_id, target_id, *, lock_accounts=False)
     from apps.api.commands import command_roles
     from .independence import today as local_today
 
-    if not in_department_only(list(db.scalars(select(m.RoleBinding).where(m.RoleBinding.identity_id == target_id))), department_id):
+    department = db.get(m.Department, department_id)
+    target = db.get(m.Identity, target_id)
+    if department is None or target is None:
+        return False
+    org_departments = set(db.scalars(select(m.Department.id).where(m.Department.organisation_id == department.organisation_id)))
+    target_bindings = list(db.scalars(select(m.RoleBinding).where(m.RoleBinding.identity_id == target_id)))
+    # A role (even revoked) or linked person in another organisation leaves the sign-in outside this department's scope.
+    if not all(binding.department_id in org_departments for binding in target_bindings):
+        return False
+    if target.person_id is not None and db.scalar(select(m.Person.id).where(
+            m.Person.id == target.person_id, m.Person.organisation_id == department.organisation_id)) is None:
+        return False
+    if not in_department_only(target_bindings, department_id):
         return False
     today = local_today(db, department_id)
     resend_roles = tuple(command_roles(s.Command(kind="account.resend", payload={"reason": "Recovery eligibility check"})))
@@ -181,7 +199,7 @@ def other_invite_resenders(db, department_id, target_id, *, lock_accounts=False)
             continue
         roles = effective_roles(held_roles(db, binding.identity_id, department_id, day=today))
         if s.INSTALLATION_ADMIN_ROLE in system_roles and has_installation_admin(
-                db, binding.identity_id, organisation_id=db.get(m.Department, department_id).organisation_id):
+                db, binding.identity_id, organisation_id=department.organisation_id):
             roles = roles | {s.INSTALLATION_ADMIN_ROLE}
         if roles.intersection(resend_roles) and (not protected or roles.intersection(system_roles)):
             return True
@@ -239,14 +257,35 @@ def organisation_identities(actor):
                 or_(m.Identity.person_id.is_(None), m.Identity.person_id.in_(people)))
 
 
+def managed_identity_scope(db, actor):
+    """Scope sign-in management to the organisation, with registration required for unbound sign-ins."""
+    bindings = select(m.RoleBinding.id).where(m.RoleBinding.identity_id == m.Identity.id)
+    bound = and_(organisation_identities(actor), bindings.exists())
+    unbound = department_identities(actor)
+    if can_edit_organisation_settings(db, actor):
+        departments = select(m.Department.id).where(m.Department.organisation_id == actor.organisation_id)
+        registered = select(m.AuditEvent.id).where(
+            m.AuditEvent.department_id.in_(departments),
+            m.AuditEvent.action.in_(("identity.bind", "account.invite")),
+            m.AuditEvent.target_id == m.Identity.id,
+        ).exists()
+        registration_receipts = select(m.CommandReceipt.result["record"]["id"].as_string()).where(
+            m.CommandReceipt.department_id.in_(departments),
+            m.CommandReceipt.command_kind.in_(("identity.bind", "account.invite")),
+        )
+        unbound = or_(unbound, and_(~bindings.exists(), or_(registered, m.Identity.id.in_(registration_receipts))))
+    return or_(bound, and_(organisation_identities(actor), unbound))
+
+
 def department_identities(actor):
     """An unbound sign-in is selectable by the department that registered it."""
     bindings = select(m.RoleBinding.id).where(m.RoleBinding.identity_id == m.Identity.id)
     registered = select(m.AuditEvent.id).where(m.AuditEvent.department_id == actor.department_id,
-        m.AuditEvent.action == "identity.bind", m.AuditEvent.target_id == m.Identity.id).exists()
+        m.AuditEvent.action.in_(("identity.bind", "account.invite")), m.AuditEvent.target_id == m.Identity.id).exists()
     # Older registrations have a receipt but no audit target ID.
     registration_receipts = select(m.CommandReceipt.result["record"]["id"].as_string()).where(
-        m.CommandReceipt.department_id == actor.department_id, m.CommandReceipt.command_kind == "identity.bind")
+        m.CommandReceipt.department_id == actor.department_id,
+        m.CommandReceipt.command_kind.in_(("identity.bind", "account.invite")))
     people = select(m.Person.id).where(department_person(actor.organisation_id, actor.department_id))
     unlinked = and_(m.Identity.person_id.is_(None), or_(
         bindings.where(m.RoleBinding.department_id == actor.department_id).exists(),
@@ -400,6 +439,8 @@ def department_settings(db, actor, command, settings):
     changed_print_min_scale = display.get('print_min_scale') != print_min_scale
     offline_ttl = value.offline_duties_ttl_hours
     changed_offline_duties_ttl = offline_ttl is not None and offline_ttl != offline_duties_ttl_hours(display)
+    published_changes = {key: val for key, was in published_change_settings(display).items()
+                         if (val := getattr(value, key)) is not None and val != was}
     score_check_enabled = (value.score_check_enabled if value.score_check_enabled is not None
                            else department.score_check_enabled)
     changed_score_check = department.score_check_enabled != score_check_enabled
@@ -449,6 +490,7 @@ def department_settings(db, actor, command, settings):
         )
     if offline_ttl is not None:
         previous['offline_duties_ttl_hours'] = offline_duties_ttl_hours(display)
+    previous.update({key: was for key, was in published_change_settings(display).items() if getattr(value, key) is not None})
     if value.share_people_between_departments is not None:
         previous['share_people_between_departments'] = organisation.share_people_between_departments
     if changed_org:
@@ -459,7 +501,7 @@ def department_settings(db, actor, command, settings):
         for key, val in org_values.items():
             setattr(organisation, key, val)
         organisation.revision += 1
-    if changed_department or changed_calendar or changed_generation or changed_display or changed_announcements or changed_events or changed_cover_alerts or changed_swaps or changed_bulk or changed_policy_approvals or changed_animation or changed_controls or changed_print_min_scale or changed_offline_duties_ttl or changed_score_check or changed_agent_access:
+    if changed_department or changed_calendar or changed_generation or changed_display or changed_announcements or changed_events or changed_cover_alerts or changed_swaps or changed_bulk or changed_policy_approvals or changed_animation or changed_controls or changed_print_min_scale or changed_offline_duties_ttl or published_changes or changed_score_check or changed_agent_access:
         department.score_check_enabled = score_check_enabled
         department.agent_access_enabled = agent_access_enabled
         department.name = value.department_name
@@ -472,9 +514,9 @@ def department_settings(db, actor, command, settings):
         department.leave_reason_display = leave
         department.bulk_settings = bulk_settings
         department.policy_retire_approvals_required = policy_approvals
-        if changed_animation or changed_controls or changed_print_min_scale or changed_offline_duties_ttl:
+        if changed_animation or changed_controls or changed_print_min_scale or changed_offline_duties_ttl or published_changes:
             from .display_settings import append
-            append(db, actor, department, {**display,
+            append(db, actor, department, {**display, **published_changes,
                 **({'autoschedule_animation': animation} if changed_animation else {}),
                 **({'generation_controls': controls} if changed_controls else {}),
                 **({'print_min_scale': print_min_scale} if changed_print_min_scale else {}),
@@ -501,17 +543,17 @@ def require_role_change(db, actor, role, *, grant=False):
     allowed = s.PERMISSIONS[permission]
     if permission == "access.installation_admin":
         require(actor.permits(*allowed), "FORBIDDEN",
-                f"Ask an {s.ROLE_LABELS[role]} to change this access", 403)
+                f"Ask an {s.ROLE_LABELS[s.INSTALLATION_ADMIN_ROLE]} to change this access", 403)
         if db is not None and db.info.get("bulk"):
             # Bulk commands defer flushing; read revocations already made by this batch.
             db.flush()
             identity = db.get(m.Identity, actor.identity_id)
             held = current_roles(db, actor.identity_id, actor.department_id) - {role}
-            installation_admin = role in allowed and actor.permits(role) and has_installation_admin(
+            installation_admin = actor.permits(s.INSTALLATION_ADMIN_ROLE) and has_installation_admin(
                 db, actor.identity_id, organisation_id=actor.organisation_id)
             require(identity is not None and not identity.disabled and
                     (installation_admin or bool(held.intersection(allowed, actor.roles))), "INSTALLATION_ADMIN_REQUIRED",
-                    f"Ask an {s.ROLE_LABELS[role]} to change this role", 403)
+                    f"Ask an {s.ROLE_LABELS[s.INSTALLATION_ADMIN_ROLE]} to change this role", 403)
         return
     if permission == "role.grant":
         require_role(actor, *allowed)

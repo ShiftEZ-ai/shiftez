@@ -253,9 +253,9 @@ def counted_publications(db, department_ids, start=None, end=None, light=False, 
     return [pub for pub, _ in _counted(db, department_ids, start, end, light, defer_validation=defer_validation)]
 
 
-def counted_with_archived(db, department_ids, start=None, end=None):
+def counted_with_archived(db, department_ids, start=None, end=None, *, light=False):
     """`counted_publications` as (publication, whether its rota is archived)."""
-    return list(_counted(db, department_ids, start, end, False))
+    return list(_counted(db, department_ids, start, end, light))
 
 
 def worked_publications(db, department_id):

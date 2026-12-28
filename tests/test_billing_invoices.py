@@ -3,7 +3,8 @@ from datetime import date, timedelta
 import json
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.exc import DBAPIError
 
 from apps.api import models as m
 from apps.api.db import bind_organisation, transaction
@@ -50,9 +51,13 @@ def age(h, days):
     """As if everything so far had happened this many days earlier."""
     shift_dates(h, days)
     with transaction(h.app.state.engine, write=True) as db:
+        guard = db.scalar(text("SELECT sql FROM sqlite_master WHERE name = 'billing_invoices_no_update'"))
+        db.execute(text("DROP TRIGGER billing_invoices_no_update"))
         for row in db.scalars(select(m.BillingInvoice).order_by(m.BillingInvoice.period_starts_on)):
             for key in ("period_starts_on", "period_ends_on", "issued_on", "due_on"):
                 setattr(row, key, getattr(row, key) - timedelta(days=days))
+        db.flush()
+        db.execute(text(guard))
 
 
 def test_a_paid_plan_is_invoiced_on_its_first_day_with_tax(h):
@@ -249,6 +254,85 @@ def test_only_the_side_that_receives_the_money_records_a_payment(h, role):
     assert h.client(role).get(platform_path(h) + "/billing").status_code == 403
 
 
+def billed_to(h, *, interval="month", activated="2027-01-01", invoiced_on="2027-01-01", tax=0):
+    """A plan of 310.00 for each period, invoiced up to a day. Returns the organisation."""
+    set_up(h, tax_rate_bp=tax)
+    organisation = h.seed["organisation_id"]
+    terms = {**PLAN, "price_minor": 31000, "person_price_minor": 0, "interval": interval}
+    plan = save_plan(h, price_minor=31000, person_price_minor=0, interval=interval)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.OrganisationSubscription(organisation_id=organisation, plan_id=plan["id"], started_on=date.fromisoformat(activated),
+                                          activated_on=date.fromisoformat(activated), terms=terms, agreement=1))
+        db.flush()
+        invoices.issue_due(db, organisation, date.fromisoformat(invoiced_on))
+    return organisation
+
+
+def after_pause(h, organisation, paused_on, day):
+    with transaction(h.app.state.engine, write=True) as db:
+        invoices.take_off_pause(db, organisation, date.fromisoformat(paused_on), date.fromisoformat(day))
+    with transaction(h.app.state.engine) as db:
+        return [(str(row.period_starts_on), str(row.period_ends_on), [line["amount_minor"] for line in row.lines])
+                for row in db.scalars(select(m.BillingInvoice).order_by(m.BillingInvoice.number))][1:]
+
+
+@pytest.mark.parametrize("paused_on, day, issued", [
+    ("2027-01-10", "2027-01-10", []),
+    ("2027-01-10", "2027-01-11", []),
+    # Paused all day from the 11th to the 20th: ten of January's 31 days.
+    ("2027-01-10", "2027-01-21", [("2027-01-11", "2027-01-21", [-10000])]),
+    # The rest of January is credited, February is not invoiced at all, and March is without its first nine days.
+    ("2027-01-10", "2027-03-10", [("2027-01-11", "2027-02-01", [-21000]), ("2027-03-01", "2027-04-01", [31000, -9000])]),
+    # Back on the first day of a period: that period is whole.
+    ("2027-01-10", "2027-03-01", [("2027-01-11", "2027-02-01", [-21000]), ("2027-03-01", "2027-04-01", [31000])]),
+])
+def test_paused_days_are_taken_off_what_a_plan_costs(h, paused_on, day, issued):
+    organisation = billed_to(h)
+    assert after_pause(h, organisation, paused_on, day) == issued
+    with transaction(h.app.state.engine, write=True) as db:
+        assert invoices.issue_due(db, organisation, date.fromisoformat(day)) == 0, "nothing skipped is invoiced later"
+
+
+def test_a_period_invoiced_during_the_pause_is_credited_without_a_clash(h):
+    organisation = billed_to(h, invoiced_on="2027-02-01")
+    assert after_pause(h, organisation, "2027-01-31", "2027-02-05")[1:] == [("2027-02-02", "2027-02-05", [-4429])]
+    assert after_pause(h, organisation, "2027-02-05", "2027-02-08")[2:] == [("2027-02-06", "2027-02-08", [-2214])]
+
+
+def test_an_organisation_paused_during_the_workers_pass_is_not_invoiced(h):
+    organisation = billed_to(h, activated=str(TODAY - timedelta(days=40)), invoiced_on=str(TODAY - timedelta(days=40)))
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Organisation, organisation)
+        row.paused_at = m.now()
+        db.flush()
+        assert invoices.issue_for(db, organisation) == 0
+        row.paused_at = None
+        db.flush()
+        assert invoices.issue_for(db, organisation) == 1
+
+
+def test_two_pauses_in_one_period_are_each_credited_once_at_its_own_tax_rate(h):
+    organisation = billed_to(h, tax=1500)
+    after_pause(h, organisation, "2027-01-02", "2027-01-05")
+    rows = after_pause(h, organisation, "2027-01-05", "2027-01-08")
+    assert rows == [("2027-01-03", "2027-01-05", [-2000]), ("2027-01-06", "2027-01-08", [-2000])]
+    with transaction(h.app.state.engine) as db:
+        credit = db.scalar(select(m.BillingInvoice).where(m.BillingInvoice.number == "SYN-000002"))
+        assert credit.taxes == [{"rate_bp": 1500, "amount_minor": -300}] and credit.total_minor == -2300
+        assert credit.lines[0]["description"] == "2 paused days of invoice SYN-000001"
+
+
+def test_a_plan_changed_after_a_pause_still_gives_back_the_unused_days(h):
+    """The credit for the pause is not mistaken for the invoice whose days are given back."""
+    set_up(h, tax_rate_bp=0)
+    choose(h, save_plan(h, price_minor=31000, person_price_minor=0))
+    age(h, 10)
+    after_pause(h, h.seed["organisation_id"], str(TODAY - timedelta(days=8)), str(TODAY - timedelta(days=5)))
+    choose(h, save_plan(h, name="Smaller synthetic plan", price_minor=10000, person_price_minor=0))
+    last = next(row for row in account(h)["invoices"] if row["lines"][0]["amount_minor"] == 10000)
+    assert "unused days of invoice SYN-000001" in last["lines"][1]["description"]
+
+
 def test_the_worker_invoices_each_organisation_on_its_own_account(tenants):  # noqa: F811
     h, owner, other, _ = tenants
     here, there = h.seed["organisation_id"], other["organisation_id"]
@@ -272,6 +356,11 @@ def test_the_worker_invoices_each_organisation_on_its_own_account(tenants):  # n
     assert h.get("operator", platform_path(h, there) + "/billing") == theirs
     assert pay(h, 57500, organisation=there)["balance_minor"] == 0
     assert account(h, "admin") == mine and account(h, OTHER + "admin")["invoices"][0]["status"] == "paid"
+    # Not even the owner of the database edits or deletes what was issued or received.
+    for statement in ("UPDATE billing_invoices SET total_minor = 0", "DELETE FROM billing_invoices",
+                      "UPDATE billing_payments SET amount_minor = 1", "DELETE FROM billing_payments"):
+        with pytest.raises(DBAPIError, match="immutable billing_"), transaction(owner, write=True) as db:
+            db.execute(text(statement))
     if owner.dialect.name != "postgresql":
         return
     for bound, visible in ((None, set()), (here, {here}), (there, {there})):

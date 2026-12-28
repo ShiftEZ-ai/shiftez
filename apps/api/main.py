@@ -369,12 +369,13 @@ def create_app(settings: Settings | None = None, engine=None):
         # Read-only previews must not write session activity or renew cookies.
         foreground = foreground and path not in {
             '/api/series/preview', '/api/series/{series_id}/preview', '/api/planner/continuation-preview'}
-        monitor_webhook = request.method == "POST" and request.url.path.rstrip("/") == "/api/system/monitor-events"
+        outside_notice = request.method == "POST" and (request.url.path.rstrip("/") == "/api/system/monitor-events"
+                                                       or request.url.path.startswith("/api/billing/notices/"))
         origin = request.headers.get("origin")
         if bearer_endpoint:
             rejects_origin = len(request.headers.getlist("origin")) > 1 or origin not in {None, settings.public_origin}
         else:
-            rejects_origin = not safe_method and not monitor_webhook and origin != settings.public_origin
+            rejects_origin = not safe_method and not outside_notice and origin != settings.public_origin
         if bearer_endpoint and not app.state.settings.agent_access_enabled:
             response = Response(status_code=404)
         elif rejects_origin:
@@ -5245,7 +5246,41 @@ def create_app(settings: Settings | None = None, engine=None):
     def invoice_settings(request: Request):
         from .services import invoices
         with transaction(engine) as db:
-            return invoices.settings_view(db, actor_for(request, db))
+            return invoices.settings_view(db, actor_for(request, db), settings)
+
+    @app.post("/api/billing/checkout", response_model=s.CheckoutReply)
+    def open_checkout(request: Request):
+        from .services import checkouts
+        request.state.database.write_intent = True
+        with transaction(engine) as db:
+            prepared = checkouts.prepare(db, actor_for(request, db, write=True), settings)
+        if isinstance(prepared, str):
+            return {"url": prepared}
+        enforce(engine, "billing-checkout", [prepared.organisation_id], 20, 3600,
+                "Too many payment pages were opened for this organisation; try again later")
+        page = checkouts.open_page(prepared)  # no transaction is open during the provider's answer
+        return {"url": retry_write(engine, lambda db: checkouts.keep(
+            db, actor_for(request, db, write=True), prepared, page))}
+
+    @app.post("/api/billing/checkout/refresh", response_model=s.CheckoutRefresh)
+    def refresh_checkout(request: Request):
+        from .services import checkouts
+        request.state.database.write_intent = True
+        with transaction(engine) as db:
+            actor = actor_for(request, db, write=True)
+            require_permission(actor, "billing.manage")
+        enforce(engine, "billing-refresh", [actor.organisation_id], 60, 3600,
+                "The provider was asked too often; try again later")
+        return {"received": checkouts.sync(engine, actor.organisation_id, settings)}
+
+    @app.post("/api/billing/notices/{organisation_id}/{token}", status_code=204, response_class=Response)
+    def payment_notice(organisation_id: str, token: str, request: Request):
+        """The provider says that something changed. Its message is not read: what was paid is asked of the provider."""
+        from .services import checkouts
+        request.state.database.write_intent = True
+        enforce(engine, "billing-notice-address", [peer_key(request)], 120, 60, "Too many requests; wait a minute and try again")
+        checkouts.notice(engine, organisation_id, token, settings)
+        return Response(status_code=204)
 
     @app.get("/api/organisation", response_model=s.OrganisationOverview)
     def organisation_overview(request: Request):
@@ -5341,10 +5376,10 @@ def create_app(settings: Settings | None = None, engine=None):
         return platform_organisations.create(engine, platform_writer(request), data, settings, request.state.correlation_id)
 
     @app.post("/api/platform/organisations/{organisation_id}/pause", response_model=s.PlatformOrganisationChanged)
-    def pause_platform_organisation(organisation_id: s.ID, data: s.Decision, request: Request):
+    def pause_platform_organisation(organisation_id: s.ID, data: s.PlatformOrganisationPause, request: Request):
         from .services import platform_organisations
         return platform_organisations.set_paused(engine, platform_writer(request), organisation_id, True, data.reason,
-                                                 settings, request.state.correlation_id)
+                                                 settings, request.state.correlation_id, data.billed)
 
     @app.post("/api/platform/organisations/{organisation_id}/reactivate", response_model=s.PlatformOrganisationChanged)
     def reactivate_platform_organisation(organisation_id: s.ID, data: s.Decision, request: Request):

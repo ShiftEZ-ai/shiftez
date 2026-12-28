@@ -305,7 +305,8 @@ def test_a_week_with_only_the_named_sessions_read_again_is_a_fresh_week(h, monke
 @EVERY_DATABASE
 @pytest.mark.parametrize('steps', [('edit', 'edit'), ('edit', 'edit', 'edit'), ('edit', 'check', 'edit'), ('edit', 'check', 'edit', 'edit')], ids='-'.join)
 def test_the_outline_after_edits_in_a_row_is_the_one_a_fresh_read_gives(h, steps):
-    """While their check is pending the rota keeps the last score on display, in the small read too."""
+    """While their check is pending the rota keeps the last score on display, in the small read too. An edit saved with a reason
+    leaves nothing of its own in the pending check: after the next one the kept display is still that of the revision before."""
     identity(h, 'second', ['auditor'])
     first, second, third = h.seed['people']
     h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, severity='advisory')
@@ -320,8 +321,8 @@ def test_the_outline_after_edits_in_a_row_is_the_one_a_fresh_read_gives(h, steps
                 pass
             continue
         session = next(row for row in h.detail(rota)['shifts'] if row['start'].startswith('2026-10-07'))
-        h.command('coordinator', *update(rota['id'], session, participants=seats(session, next(people))), h.detail(rota)['workspace']['revision'],
-                  hydrate_validation=False)
+        h.command('coordinator', *update(rota['id'], session, participants=seats(session, next(people)), override_reason='Synthetic reason'),
+                  h.detail(rota)['workspace']['revision'], hydrate_validation=False)
         small = h.get('second', f"{path}/parts?part=edit&{WEEK}&shift_id={session['id']}")['detail']
         fresh = h.get('second', path + '?view=compact')
         assert small['workspace']['validation']['scope'] == 'command_changes', 'no check is pending: this test would prove nothing'

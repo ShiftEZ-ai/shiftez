@@ -1062,7 +1062,8 @@ def open_answers(db, department_id, identity_id):
                    S.open_offer.is_(True), S.status == "counteroffered", S.expires_at > m.now()))
                if effective_status(db, row) == "counteroffered"]
     return {form.id for row in waiting for form in (row, *earlier_forms(db, row))
-            if form.counteroffered_at and aware(form.counteroffered_at) == aware(row.counteroffered_at)}
+            if form.recipient_id == row.recipient_id and form.counteroffered_at
+            and aware(form.counteroffered_at) == aware(row.counteroffered_at)}
 
 
 def offer_notice(db, row):

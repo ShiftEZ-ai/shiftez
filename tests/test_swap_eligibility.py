@@ -401,10 +401,13 @@ def test_every_not_free_code_reads_the_same_to_staff(h, monkeypatch, code):
     proposer, colleague, _ = h.seed['people']
     evaluate = swaps.evaluate
 
-    def away(*args, **kwargs):
-        result = evaluate(*args, **kwargs)
+    def away(data, *args, **kwargs):
+        """Whoever takes the offered duty is away then; the published rota, checked beside it, has nobody away."""
+        result = evaluate(data, *args, **kwargs)
         return {**result, 'session_findings': result['session_findings'] + [
-            {'code': code, 'severity': 'error', 'message': 'Private validator detail', 'person_id': colleague}]}
+            {'code': code, 'severity': 'error', 'message': 'Private validator detail', 'shift_id': shift['id'], 'person_id': p['person_id'],
+             'start': p['start'], 'end': p['end'], 'rule_id': None, 'detail': None}
+            for shift in data['shifts'] for p in shift['participants'] if p['id'] == first and p['person_id'] != proposer]}
     monkeypatch.setattr(swaps, 'evaluate', away)
 
     path = f'/api/swaps/options?assignment_id={first}&kind=give'

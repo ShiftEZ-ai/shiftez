@@ -14,7 +14,7 @@ from .generation_scope import protects_existing
 from .input_manifest import shift_input, manifest
 from .recurrence import inactive, series_placement_allowed
 from .solver_control import SolverControl, TimeLimit
-from .validation import evaluate
+from .validation import chosen_role, evaluate
 from .weekly_rounds import current_round_proof
 from .time import aware
 from .feasibility import compare_findings
@@ -109,6 +109,14 @@ def replaced_bookings(shift, removed):
     return {p['person_id']: p for p in shift['participants'] if p['id'] in removed}
 
 
+def written_source(replaced, participant):
+    """The source of a place that a proposal writes. Where somebody stays on the duty with the role a planner chose for them
+    (only their supervisor or the lead changes), it stays a chosen one; every other role came from rank and skill.
+    `replaced`: `replaced_bookings` of the duty."""
+    chosen = chosen_role(replaced.get(participant['person_id']) or {})
+    return 'manual' if chosen and chosen == participant['participation'] else 'auto_schedule'
+
+
 def overlay(data, result, additions, removals, *, transient=False):
     # Only sessions and the rota row change: the tables stay shared, and working caches never pass between the two rotas.
     value = {key: copy.deepcopy(part) if key.startswith('_') else part for key, part in data.items()}
@@ -130,7 +138,7 @@ def overlay(data, result, additions, removals, *, transient=False):
             # Apply stores this too: a replaced booking keeps its reason only for the same person and times.
             p['override_reason'] = retained_override_reason(replaced, p['person_id'], p['start'], p['end'])
         proposed = [{**previous[p['id']], **p, 'revision': previous[p['id']]['revision'] + int(not transient)}
-                    if p['id'] in removed and p['id'] in previous else {**p, 'source': 'auto_schedule'} for p in changes[row['id']]]
+                    if p['id'] in removed and p['id'] in previous else {**p, 'source': written_source(replaced, p)} for p in changes[row['id']]]
         row['participants'] = [p for p in row['participants'] if p['id'] not in removed] + proposed
         if not transient:
             row['revision'] += 1

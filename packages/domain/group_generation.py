@@ -7,6 +7,7 @@ from .rota_summary import generation_fix_lists
 from .input_manifest import digest
 from .score import saved_draft, saved_rota_score
 from .solver_summary import summarise
+from .work_limits import rota_work_limits
 from .generation_outcome import GENERATION_RUN_ERROR_RESULTS, generation_outcome, score_value, solver_status
 
 
@@ -113,7 +114,7 @@ def generate(snapshot, solve, *, control=None):
     score_saved = (saved_rota_score({**actual, **snapshot.get('score_context', {}), 'shifts': actual['shifts']},
                                     checked, scoring) if additions or removals else dict(score_before))
     check()
-    summary.update(score_before=score_before, score_saved=score_saved, score=score_saved)
+    summary.update(score_before=score_before, score_saved=score_saved, score=score_saved, work_limits=rota_work_limits(actual))
     proposed['summary'] = summary
     proposed.update(generation_fix_lists({**snapshot, '_check_budget': check}, proposed,
         stopped=lambda: bool(control and (control.search_control() or {}).get('stop'))))

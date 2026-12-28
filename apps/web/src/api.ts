@@ -1989,6 +1989,17 @@ export async function sessionHolds(id=sessionBinding?.id):Promise<boolean|null>{
   if(!id)return false;
   try{return await sessionDeadline('/auth/session',signal=>sessionLock(()=>proves(id,csrf(),signal),signal));}catch{return null;}
 }
+let returnCheck=false;
+/** The connection is back: asks once, beside whatever the page still reads, whether its session holds. Only the answer that
+ *  it ended does anything; without one the page stays as it is, and so does a doubt with its clock. */
+export async function checkSessionOnReturn(){
+  if(returnCheck||!sessionBinding||signingOut)return;
+  const generation=sessionGeneration;returnCheck=true;
+  const holds=await sessionHolds();returnCheck=false;
+  if(holds!==false||generation!==sessionGeneration||signingOut)return;
+  if(sessionInDoubt())doubt?.end();
+  window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:'SESSION_EXPIRED'}}));
+}
 /** A different cookie may be a different login. Only the server can confirm it still authorizes this session. null: it
  *  could not be asked. */
 async function askRotation(before:SessionBinding,generation:number,owner?:AbortSignal|null,renew=false):Promise<boolean|null>{

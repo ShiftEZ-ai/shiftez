@@ -98,7 +98,7 @@ def test_leave_of_several_people_keeps_its_times_and_undo_restores_it(h, zone, d
     assert spans(h, ids) == before
     applied = apply(h, move('availability', ids, days), checked['fingerprint'])
     assert spans(h, ids) == wanted
-    # The leave that starts and the leave that ends on the 01:30 that comes twice.
+    # The leave that starts and the leave that ends on the 01:30 that comes twice; at one time, by the name of the person.
     twice = [ident for ident, (*_, start, end, _) in zip(ids, cases) if '2027-11-07T01:30' in (start[:16], end[:16])]
     for reply in (checked, applied):
         assert [(row['availability_id'], row['date'], row['time']) for row in reply.get('repeated_times', [])] == [

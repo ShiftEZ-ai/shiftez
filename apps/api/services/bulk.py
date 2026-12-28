@@ -888,7 +888,7 @@ def _require_hours_on(start, days, zone):
 
 def _repeated_times(db, actor, value, items, rows):
     """What "Move by days" put on a time that comes twice, where `same_clock` took the first without asking."""
-    from .planning import session_repeats
+    from .planning import repeats_in_order, session_repeats
     found, zone = [], db.get(m.Organisation, actor.organisation_id).timezone
     for row in rows:
         if row["result"] not in {"ready", "changed"}:
@@ -908,7 +908,7 @@ def _repeated_times(db, actor, value, items, rows):
     if people:
         names = dict(db.execute(select(m.Person.id, m.Person.display_name).where(m.Person.id.in_(people))).all())
         found = [{**told, "name": names.get(told["name"], told["name"])} for told in found]
-    return {"repeated_times": found} if found else {}
+    return {"repeated_times": repeats_in_order(found)} if found else {}
 
 
 def _apply_value(current, change, moved_instant=None):

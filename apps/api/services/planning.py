@@ -2403,6 +2403,12 @@ def session_repeats(ident, workspace_id, row, zone, fields=('start', 'end')):
         {**link, 'part': 'break', **at} for at in repeated_ends(zone, *sorted(breaks))]
 
 
+def repeats_in_order(rows):
+    """Every answer names them by time, then name; ids only settle what reads the same."""
+    return sorted(rows, key=lambda row: (row['date'], row['time'], row['name'], row.get('shift_id') or row['availability_id'],
+                                         row.get('part', '')))
+
+
 def require_added(count, left_out):
     """With nothing added at all, what was left out is the refusal."""
     if left_out and not count:
@@ -2674,7 +2680,7 @@ def create_workspace(db, actor, command, settings, *, trial=False):
     workspace_value = attach_baseline(db, workspace, record(workspace, exclude=("validation",)), baseline=baseline)
     return {"workspace": workspace_value, "baseline": baseline_projection(baseline),
             "snapshot_hash": baseline.payload_hash, "validation": result, 'setup': setup, 'template_skipped': skipped_people,
-            'left_out': left_out, **({'repeated_times': repeated} if repeated else {}),
+            'left_out': left_out, **({'repeated_times': repeats_in_order(repeated)} if repeated else {}),
             'overlaps': schedule.overlaps(db, workspace.department_id, workspace)}
 
 
@@ -3690,7 +3696,7 @@ def copy_shifts(db, actor, command):
     result['left_out'] = left_out
     by_source = {row['id']: row for row in rows}
     if repeated := [at for new, old in copied.items() for at in session_repeats(new, workspace.id, by_source[old], zone)]:
-        result['repeated_times'] = repeated
+        result['repeated_times'] = repeats_in_order(repeated)
     return result
 
 

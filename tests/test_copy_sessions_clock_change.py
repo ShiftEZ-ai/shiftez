@@ -157,7 +157,7 @@ def test_sessions_without_a_gap_have_neither_an_overlap_nor_a_gap_after_the_copy
     assert merge_intervals(spans) == [(aware(copies[0][0]), aware(copies[-1][1]))]
     # Where two of them meet in the repeated hour, both are told: the end of one and the start of the next.
     ends = [clock for pair in clocks for clock in pair if clock.startswith('01:')]
-    assert sorted(row['time'] for row in saved['repeated_times']) == sorted(ends)
+    assert [row['time'] for row in saved['repeated_times']] == sorted(ends)
     assert 'TIME_OVERLAP' not in {f['code'] for f in detail['workspace']['validation']['findings']}
 
 
@@ -187,8 +187,7 @@ def test_the_planner_is_told_where_the_first_of_two_times_was_taken(h, way):
     nights = [row for row in h.detail(saved['workspace'])['shifts'] if row not in before and wall(row, NEW_YORK).endswith('11-07 01:30')]
     assert sorted(duration_hours(row['start'], row['end']) for row in nights) == [3.5, 4.5]
     assert all(aware(row['end']) == aware('2027-11-07T01:30:00-04:00') for row in nights)
-    told = sorted(saved['repeated_times'], key=lambda row: row['shift_id'])
-    assert told == [{'shift_id': ident, 'workspace_id': saved['workspace']['id'], 'name': 'Night', 'starts_on': '2027-11-06',
+    assert saved['repeated_times'] == [{'shift_id': ident, 'workspace_id': saved['workspace']['id'], 'name': 'Night', 'starts_on': '2027-11-06',
                      'date': '2027-11-07', 'time': '01:30'} for ident in sorted(row['id'] for row in nights)]
 
 

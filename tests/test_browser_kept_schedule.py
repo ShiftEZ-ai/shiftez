@@ -42,18 +42,18 @@ window.schedule=(name,catalogues)=>{
   const note=key=>(...args)=>{calls.push(key+' '+told(args));};
   const hooks={name:displayName,code:p=>p?.code||'',details:note('details'),dnd:n=>n,proposal:null,editable:true,fresh:true,selected:new Set(),onSelect(){},refresh:async()=>{},
     live:()=>data,menu:t=>{note('menu')(t);return [{label:'Open',icon:'eye',run(){}}];},tallies:true,checks:true};
-  const draw=async()=>{
+  const draw=async place=>{
     const dims=dimensions({catalogues,data,times:[],zone:ZONE,name:displayName,test:()=>({keeps:()=>true,keepsFor:()=>true})},view),key=legend('Key'),inner=document.createElement('div');
-    await dressSchedule(host,{view,dims});host.append(inner);hooks.unfiltered=hooks.rota=data.shifts;
+    await dressSchedule(place,{view,dims});place.append(inner);hooks.unfiltered=hooks.rota=data.shifts;
     if(OLD[name])scheduleView(ctx,inner,data,{},...OLD[name],0,()=>{},hooks,{days,page:0,has_previous:false,has_next:false,unit:OLD[name][1],label:'',weekStart:0});
     else drawLayout(inner,{ctx,data,sessions:data.shifts,days,today:plus(FIRST,2),zone:ZONE,weekStart:0,view,dims,legend:key,name:displayName,open:note('open'),go:note('go'),fill:note('fill'),change:note('change'),hooks});
-    host.append(key.root);
+    place.append(key.root);if(place!==host)host.replaceWith(place);host=place;
     for(let was='',n=0;n<40;n++){await frame();const now=host.outerHTML;if(now===was)break;was=now;}};
   return {
     // Drawn from nothing, in a place nothing was drawn in.
-    fresh:async next=>{data=next;host=document.createElement('div');document.body.replaceChildren(host);await draw();},
-    // What a page on screen does with a change.
-    follow:async next=>{data=next;host.replaceChildren();await draw();},
+    fresh:async next=>{data=next;host=document.createElement('div');document.body.replaceChildren(host);await draw(host);},
+    // What a page on screen does with a change: the new page is made off screen, then takes the place of the one shown.
+    follow:async next=>{data=next;await draw(document.createElement('div'));},
     say:()=>{const ids=new Map();for(const n of host.querySelectorAll('[id],[data-lg-key]'))for(const v of [n.id,n.dataset.lgKey])if(v&&!ids.has(v))ids.set(v,'#'+ids.size);
       const copy=host.cloneNode(true);for(const n of [copy,...copy.querySelectorAll('*')])for(const a of [...n.attributes])if(MEASURED.test(a.name))n.removeAttribute(a.name);else if(/^(id|for|headers|data-lg-key|aria-(labelledby|describedby|controls|owns|details|activedescendant))$/.test(a.name))a.value=a.value.split(' ').map(v=>ids.get(v)||v).join(' ');
       return copy.innerHTML.replace(/></g,'>\n<');},

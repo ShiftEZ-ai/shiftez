@@ -14267,10 +14267,15 @@ class BulkPreviewItem(Schema):
     undoable: bool = True
 
 
+REPEATED_TIMES = Field(default_factory=list, description=
+    'Each start or end that "Move by days" put on a time that comes twice, where the first was taken; absent when none.')
+
+
 class BulkPreview(Schema):
     preview: Literal[True] = True
     kind: Literal['bulk.apply'] = 'bulk.apply'
     undo: None = None
+    repeated_times: list[dict[str, Any]] = REPEATED_TIMES
     source_fingerprint: str
     fingerprint: str | None = None
     expected_fingerprint: str | None = None
@@ -14387,6 +14392,7 @@ class BulkApplyResult(Schema):
         description='Per-workspace before/after counts and introduced/resolved findings from that actual '
                     'after-write check. Session IDs refer to saved sessions, never preview trials. '
                     'Other apply paths retain their per-item command results.')
+    repeated_times: list[dict[str, Any]] = REPEATED_TIMES
     undo: Command | None = None
     undoable: bool = True
     undo_partial: bool = False

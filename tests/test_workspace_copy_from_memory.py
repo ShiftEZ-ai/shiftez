@@ -9,8 +9,10 @@ from apps.api import models as m, snapshots
 from apps.api.db import transaction
 from apps.api.services import planning
 from apps.api.services.workspace_access import _workspace_graph_criteria
+from packages.domain.time import duration_hours
 from tests.governance_support import identity
 from tests.test_assignment_source import template
+from tests.test_copy_sessions_clock_change import with_a_break, with_a_session_that_the_clocks_skip
 from tests.test_planning_groups_drafts import private
 
 both = pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
@@ -58,7 +60,20 @@ def published(h):
     return h.publish(source_rota(h, staffed=True))
 
 
+# A copy one week later, onto the Sunday on which the clocks change: the source, its days, and the real hours of the
+# copied session from 00:00 to 05:00 with a break.
+CLOCK_CHANGES = {
+    'clocks forward': (lambda h: with_a_break(h, '2027-03-07', '2027-03-14', '03:00', '03:30', '-05:00'), '2027-03-14', '2027-03-21', 4),
+    'clocks back': (lambda h: with_a_break(h, '2027-10-31', '2027-11-07', '01:00', '01:30', '-04:00'), '2027-11-07', '2027-11-14', 6),
+    'a session the clocks skip': (lambda h: with_a_session_that_the_clocks_skip(h, end='2027-03-14')[0], '2027-03-14', '2027-03-21', None)}
+
+
 def request_for(h, case):
+    if case in CLOCK_CHANGES:
+        source, starts_on, ends_on, _ = CLOCK_CHANGES[case]
+        w = source(h)
+        return {'starts_on': starts_on, 'ends_on': ends_on, 'source_workspace_id': w['id'],
+                'source_revision': w['revision'], 'copy_people': True}
     if case == 'amendment':
         return {**WEEK, 'base_publication_id': published(h)['publication_id']}
     if case == 'empty':
@@ -83,7 +98,7 @@ def differences(held, stored):
                     if json.dumps(row.get(key)) != json.dumps(saved.get(key))]
 
 
-CASES = ('with people', 'without people', 'amendment', 'fork', 'fork shared', 'empty', 'recurring only')
+CASES = ('with people', 'without people', 'amendment', 'fork', 'fork shared', 'empty', 'recurring only', *CLOCK_CHANGES)
 
 
 @both
@@ -122,6 +137,14 @@ def test_a_new_rota_is_checked_from_the_rows_it_saved(h, monkeypatch, case):
     assert not [found for found in statements if any(ident in found for ident in ids)]
     if case == 'with people':
         assert statements, 'The source rota is still read, so the probe sees link reads'
+    if case in CLOCK_CHANGES:
+        first, _ = held[-1]
+        if hours := CLOCK_CHANGES[case][-1]:
+            person, = first['participants']
+            assert len(person['segments']) == 2 and created['left_out'] == []
+            assert duration_hours(first['start'], first['end']) == hours
+        else:
+            assert len(created['left_out']) == 1
     with transaction(h.app.state.engine) as db:
         row = db.get(m.Workspace, created['workspace']['id'])
         final = snapshots.workspace_content(db, row)['shifts']

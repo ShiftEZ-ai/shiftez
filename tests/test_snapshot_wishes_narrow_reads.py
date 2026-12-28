@@ -426,24 +426,28 @@ def test_cross_organisation_isolation_for_narrow_wish_reads(backend):
 def test_row_security_hides_other_organisations_narrow_wish_reads(pg, owned):  # noqa: F811
     runtime_harness, first, second = owned
     person = pg.seed['people'][0]
-    pub = insert_publication(pg, FIRST, FIRST + timedelta(weeks=1), sequence=402, snapshot={
-        'workspace': {'starts_on': FIRST.isoformat(), 'ends_on': (FIRST + timedelta(weeks=1)).isoformat()},
+    # `owned` already publishes FIRST..FIRST+1w for first's department; seed non-overlapping weeks after it.
+    start = FIRST + timedelta(weeks=1)
+    pub_end = start + timedelta(weeks=1)
+    settled_end = pub_end + timedelta(weeks=1)
+    pub = insert_publication(pg, start, pub_end, sequence=402, snapshot={
+        'workspace': {'starts_on': start.isoformat(), 'ends_on': pub_end.isoformat()},
         'timezone': ZONE, 'shifts': [],
-        'wishes': [make_wish(person, FIRST + timedelta(days=1), points=3, standing_id='rls-pub')],
+        'wishes': [make_wish(person, start + timedelta(days=1), points=3, standing_id='rls-pub')],
     })
     insert_settled_workspace(
-        pg, FIRST + timedelta(weeks=1), FIRST + timedelta(weeks=2), status='submitted',
-        validation={'wishes': [make_wish(person, FIRST + timedelta(weeks=1, days=1), points=4, standing_id='rls-ws')]},
+        pg, pub_end, settled_end, status='submitted',
+        validation={'wishes': [make_wish(person, pub_end + timedelta(days=1), points=4, standing_id='rls-ws')]},
     )
     ws_ref = SimpleNamespace(id=pub.workspace_id, department_id=pg.seed['department_id'],
-                             status='published', starts_on=FIRST, ends_on=FIRST + timedelta(weeks=1))
+                             status='published', starts_on=start, ends_on=pub_end)
 
     def probe(organisation):
         with transaction(runtime_harness.app.state.engine) as db:
             bind_organisation(db, organisation['id'])
             own = wishes._own_publication_wishes(db, ws_ref)
-            issued = wishes._issued_reservations(db, [pg.seed['department_id']], FIRST, LAST, None, None, FIRST)
-            settled = wishes._settled_workspace_reservations(db, [pg.seed['department_id']], FIRST, LAST)
+            issued = wishes._issued_reservations(db, [pg.seed['department_id']], start, LAST, None, None, start)
+            settled = wishes._settled_workspace_reservations(db, [pg.seed['department_id']], start, LAST)
             return own[0], len(own[1] or []), len(issued), len(settled)
 
     assert probe(first) == (True, 1, 1, 1)

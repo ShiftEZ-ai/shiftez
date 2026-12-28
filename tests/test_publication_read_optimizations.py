@@ -9,7 +9,7 @@ import uuid
 from zoneinfo import ZoneInfo
 
 import pytest
-from sqlalchemy import event, select, true
+from sqlalchemy import event, select, text, true
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import defer
 from sqlalchemy.orm.attributes import set_committed_value
@@ -96,7 +96,7 @@ def _place(h):
 
 
 def _insert_publication(h, starts, ends, *, sequence, snapshot, validation=None, supersedes_id=None,
-                        effective_until=None, current=True, at=None, person_ids=()):
+                        effective_until=None, current=True, at=None, person_ids=(), disable_pg_triggers: bool = False):
     at = at or _place(h)
     with transaction(h.app.state.engine, write=True) as db:
         bind_organisation(db, at.organisation)
@@ -126,8 +126,15 @@ def _insert_publication(h, starts, ends, *, sequence, snapshot, validation=None,
             validation=({'valid': True, 'contracts': check_contracts()} if validation is None
                         else {'contracts': check_contracts(), **validation}),
         )
-        db.add(pub)
-        db.flush()
+        disable_triggers = disable_pg_triggers and db.get_bind().dialect.name == 'postgresql'
+        if disable_triggers:
+            db.execute(text('ALTER TABLE publications DISABLE TRIGGER USER'))
+        try:
+            db.add(pub)
+            db.flush()
+        finally:
+            if disable_triggers:
+                db.execute(text('ALTER TABLE publications ENABLE TRIGGER USER'))
         for pid in person_ids:
             db.add(m.PublicationPerson(publication_id=pub.id, person_id=pid))
         db.flush()
@@ -396,11 +403,13 @@ def test_issued_score_and_valid_edge_shapes_and_escaped_nul(backend, monkeypatch
     for index, (label, validation) in enumerate(cases):
         start = FIRST + timedelta(weeks=index + 2)
         end = start + timedelta(weeks=1)
+        # PostgreSQL BEFORE INSERT contract triggers evaluate NEW.validation->'contracts'->>..., which rejects \u0000.
         pub = _insert_publication(
             h, start, end, sequence=500 + index,
             snapshot={'workspace': {'starts_on': start.isoformat(), 'ends_on': end.isoformat()},
                       'timezone': ZONE, 'shifts': []},
             validation=validation, current=False,
+            disable_pg_triggers='\\u0000' in json.dumps(validation),
         )
         expected_score = ((rota_summary.normalized_check(validation) or {}).get('score') or {}).get('score')
         expected_valid = validation['valid']
@@ -451,11 +460,13 @@ def test_malformed_validation_shapes_are_total_across_loaded_sql_nul_and_api(bac
     for index, (label, validation, expected_valid, expected_score) in enumerate(dict_cases):
         start = FIRST + timedelta(weeks=index + 20)
         end = start + timedelta(weeks=1)
+        # PostgreSQL BEFORE INSERT contract triggers evaluate NEW.validation->'contracts'->>..., which rejects \u0000.
         pub = _insert_publication(
             h, start, end, sequence=800 + index,
             snapshot=template_snapshot,
             validation=validation, current=False,
             person_ids=(staff_person_id,),
+            disable_pg_triggers='\\u0000' in json.dumps(validation),
         )
         if first_pub_id is None:
             first_pub_id = pub.id

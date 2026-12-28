@@ -25,7 +25,7 @@ from packages.domain.participation import depends_on, hand_over, without
 from packages.domain.assignment_override import assignment_override_allowed
 from packages.domain.candidate_evidence import candidate_evidence
 from packages.domain.validation import STAFFING_RULE_KINDS
-from .common import bump_inputs, expected, history, outbox, scoped
+from .common import bump_inputs, expected, history, outbox, scoped, supersede_outbox
 from .workspace_access import access_record
 from . import former_staff, notification_audience, planning, pwa, reviews, schedule, swaps, wishes
 from .planning_preparation import command_id
@@ -1211,7 +1211,7 @@ def require_own_roles(db, workspace, data):
                         409, {'change_ids': [change['id']]})
 
 
-def on_reviewed(db, actor, workspace, reason):
+def on_reviewed(db, actor, workspace, reason, *, fresh=False):
     if workspace.status == 'draft':
         drop_carried_reasons(db, workspace)
     row = change_list(db, workspace.base_publication_id) if workspace.base_publication_id else None
@@ -1233,6 +1233,41 @@ def on_reviewed(db, actor, workspace, reason):
                     outbox(db, actor, key, 'absence_approved',
                            {'person_id': person, 'workspace_id': workspace.id,
                             'start': spans[0]['start'], 'end': spans[-1]['end'], 'spans': spans})
+
+    if workspace.status in {'draft', 'approved'}:
+        # A return, final approval, withdrawal, or archive settles every pending seat notice.
+        supersede_outbox(db, actor, [], prefixes=(f'review:{workspace.id}:',),
+                         states=("queued", "retry", "available_in_app"))
+    if workspace.status == 'submitted':
+        # Submission has just stored the immutable route snapshot and a current
+        # check. Fresh submission has no decisions at its current content
+        # revision because every reopen, return and rejection advances that
+        # revision first. Approval and restore retain the full decision path.
+        decisions = () if fresh else reviews.decisions(db, workspace)
+        pending = next((step for step in (workspace.review_snapshot or {}).get('steps', ())
+                        if sum(decision.step_key == step['key'] for decision in decisions) < step['approvals_required']), None)
+        if pending is not None:
+            action = 'submitted' if not decisions else 'step'
+            if not fresh:
+                active = db.scalar(select(m.Outbox).where(
+                    m.Outbox.department_id == workspace.department_id,
+                    m.Outbox.event_key.startswith(f'review:{workspace.id}:'),
+                    m.Outbox.state.in_(("queued", "retry", "available_in_app")),
+                    m.Outbox.payload["step_key"].as_string() == pending['key'],
+                    m.Outbox.payload["content_revision"].as_integer() == workspace.content_revision,
+                    or_(m.Outbox.payload["decision_count"].as_integer().is_(None),
+                        m.Outbox.payload["decision_count"].as_integer() == len(decisions))))
+                if active is not None:
+                    return
+            # A different step, or a newly restored/resubmitted review, replaces
+            # the old queued notice before opening the current seat.
+            supersede_outbox(db, actor, [], prefixes=(f'review:{workspace.id}:',),
+                             states=("queued", "retry", "available_in_app"))
+            key = f'review:{workspace.id}:{workspace.revision}:{pending["key"]}:{len(decisions)}'
+            outbox(db, actor, key, 'review',
+                   {'workspace_id': workspace.id, 'action': action, 'step_key': pending['key'],
+                    'content_revision': workspace.content_revision, 'decision_count': len(decisions)})
+
 
 
 def absences_by_person(row, workspace, status=None):
@@ -1373,10 +1408,18 @@ def worked_before(db, publication):
     return min(kept, aware(held.archived_at))  # Duties later that day had not begun: they were withdrawn too.
 
 
-def on_published(db, actor, workspace, publication, row, reason):
+def on_published(db, actor, workspace, publication, row, reason, *, previous_effective_until=None):
     amended = workspace.base_publication_id
     # In place of an archived rota its people are found when the notice is sent (last_word).
-    person_changes = personal_changes(db, db.get(m.Publication, amended), publication) if amended else {}
+    previous = db.get(m.Publication, amended) if amended else None
+    if previous is not None:
+        person_changes = personal_changes(db, previous, publication)
+    elif workspace.replaces_publication_id:
+        previous = db.get(m.Publication, workspace.replaces_publication_id)
+        person_changes = replacement_changes(db, previous, publication, workspace.starts_on,
+                                             effective_until=previous_effective_until)
+    else:
+        person_changes = {}
     if row:
         from .carried_changes import continue_waiting, leave_taken_back
         leave_taken_back(db, actor, row, workspace)
@@ -1404,6 +1447,24 @@ def personal_changes(db, previous, publication):
     """Own before/after duties, prepared once per publication for bounded notification delivery."""
     before, after = (schedule.in_force_snapshot(db, pub)['shifts'] for pub in (previous, publication))
     return personal_shift_changes(before, after, previous.snapshot, publication.snapshot)
+
+
+def replacement_changes(db, previous, publication, starts_on, *, effective_until=None):
+    """Compare only predecessor duties that remain in force from the takeover onward."""
+    if previous is None:
+        return {}
+    before_snapshot = previous.snapshot
+    zone = before_snapshot.get('timezone') or schedule.zone_of(db, publication.department_id)
+    start = local_midnight(starts_on, zone)
+    cutoff = local_midnight(effective_until, zone) if effective_until else None
+    before = [shift for shift in before_snapshot.get('shifts', [])
+              if aware(shift['start']) >= start and (cutoff is None or aware(shift['start']) < cutoff)]
+    changes = personal_shift_changes(before, publication.snapshot.get('shifts', []),
+                                    before_snapshot, publication.snapshot)
+    # A person joining the replacement is part of the audience, while their first
+    # duty is a publication for them rather than a changed-duty alert.
+    return {person_id: ({} if not change['removed'] else change)
+            for person_id, change in changes.items()}
 
 
 DUTY_ROLES = ('team_lead', 'supervisor_person_id', 'trainee_person_ids')

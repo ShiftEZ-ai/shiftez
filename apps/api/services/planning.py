@@ -301,9 +301,11 @@ def archive(db, actor, command):
         workspace.review_snapshot = state.get('review_snapshot')
         workspace.validation = state.get('validation')
         workspace.return_note = state.get('return_note')
-        if workspace.base_publication_id and workspace.status in {'submitted', 'approved'}:
-            from .published_changes import on_reviewed, require_none_taken_back
-            require_none_taken_back(db, workspace)
+        if workspace.status in {'submitted', 'approved'}:
+            from .published_changes import on_reviewed
+            if workspace.base_publication_id:
+                from .published_changes import require_none_taken_back
+                require_none_taken_back(db, workspace)
             on_reviewed(db, actor, workspace, command.payload['reason'])
         workspace.archived_at = workspace.archived_by = workspace.archive_reason = workspace.archive_state = None
         workspace.revision += 1
@@ -4943,7 +4945,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         workspace.submitted_at = m.now()
         workspace.status = "submitted"
         workspace.return_note = None
-        on_reviewed(db, actor, workspace, value.reason)
+        on_reviewed(db, actor, workspace, value.reason, fresh=True)
         # Submission can change preference reservations. Preserve the checked inputs when there are none.
         if data['wishes']:
             data = domain_snapshot(db, workspace)
@@ -5049,6 +5051,10 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         result['gap_acknowledgements'] = acknowledged_gaps.audit_rows(workspace)
         result['review_items'] = acknowledged_gaps.review_items(workspace)
         result['review_item_decisions'] = (workspace.validation or {}).get('review_item_decisions', [])
+        replacement_effective_until = None
+        if workspace.replaces_publication_id:
+            predecessor = db.get(m.Publication, workspace.replaces_publication_id)
+            replacement_effective_until = predecessor.effective_until if predecessor else None
         swaps.watch_before_publication(db, workspace.department_id)
         freed = schedule.free_archived_days(db, workspace)
         superseded, trimmed, effective_until = schedule.make_room(db, workspace)
@@ -5101,7 +5107,8 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
                                                              or trimmed or freed or effective_until) else None
         on_publish(db, publication, trimmed, own_shifts=own, data=ledger_data, shared_inputs=shared_inputs)
         swaps.published(db, actor, swap_request, publication.id, value.reason)
-        person_changes = on_published(db, actor, workspace, publication, change_row, value.reason)
+        person_changes = on_published(db, actor, workspace, publication, change_row, value.reason,
+                                      previous_effective_until=replacement_effective_until)
         if trimmed:
             from .published_changes import continue_swaps
             continue_swaps(db, actor, trimmed, publication)
@@ -5111,7 +5118,9 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         from .common import neutral_rota_name
         outbox(db, actor, "publication:" + publication.id, "publication",
                {"publication_id": publication.id, "sequence": sequence, "workspace_name": neutral_rota_name(workspace.name),
-                "supersedes_id": publication.supersedes_id, 'person_changes': person_changes,
+                "supersedes_id": workspace.base_publication_id or publication.supersedes_id,
+                "replaces_publication_id": workspace.replaces_publication_id,
+                'person_changes': person_changes,
                 **({'from_told': True} if publication.supersedes_id and not workspace.base_publication_id else {})})
         # Other rotas planned for these days are now out of date: they overlap a published rota without a decision.
         outdated = schedule.overlaps(db, workspace.department_id, workspace)["drafts"]

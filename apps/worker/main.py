@@ -161,7 +161,7 @@ def _get(db, model, ident):
     return db.get(model, ident) if ident is not None else None
 
 
-def describe(db, event, publication, identity, *, wishes=None, rota_label=None, cover_duty=None):
+def describe(db, event, publication, identity, *, wishes=None, rota_label=None, cover_duty=None, review_workspace=None):
     """Plain notification text: what happened, to whom, and where to look. Never private reasons."""
     own = identity.person_id and identity.person_id == event.payload.get("person_id")
     if event.kind == "rule":
@@ -310,7 +310,7 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
     if event.kind == "review" and event.payload.get("action") == "changes_overtaken":
         return overtaken_changes(db, event)
     if event.kind == "review":
-        workspace = _get(db, m.Workspace, event.payload.get("workspace_id"))
+        workspace = review_workspace or _get(db, m.Workspace, event.payload.get("workspace_id"))
         if event.payload.get("action") == "submitted":
             return f"{workspace.name if workspace else 'A rota'}: ready for review", "Open Schedule to review the pending step."
         return f"{workspace.name if workspace else 'A rota'}: review step done", "Open Schedule to see the next step."
@@ -515,6 +515,25 @@ def recipients_of(db, event, publication, roles, identities=None):
         author = event.payload["recipient_id"]
         planners = {iid for iid, held in roles.items() if "coordinator" in held and (identities is None or iid in identities)}
         return {author} & planners or planners
+
+    if event.kind == "review":
+        if "step_key" not in event.payload:
+            active = set(db.scalars(select(m.Identity.id).where(
+                m.Identity.id.in_(roles), m.Identity.disabled.is_(False))))
+            targets = {iid for iid, held in roles.items()
+                       if iid in active and held & {"coordinator", "approver", "programme_lead"}}
+            return targets if identities is None else targets.intersection(identities)
+        workspace = _get(db, m.Workspace, event.payload.get("workspace_id"))
+        if workspace is None:
+            active = set(db.scalars(select(m.Identity.id).where(
+                m.Identity.id.in_(roles), m.Identity.disabled.is_(False))))
+            return {iid for iid, held in roles.items()
+                    if iid in active and held & {"coordinator", "approver", "programme_lead"}
+                    and (identities is None or iid in identities)}
+        from apps.api.services.reviews import next_review_audience
+        targets = next_review_audience(db, workspace)
+        return targets if identities is None else targets.intersection(identities)
+
     if event.kind == "announcement":
         from apps.api.services import audiences
         from apps.api.services.independence import today
@@ -528,7 +547,16 @@ def recipients_of(db, event, publication, roles, identities=None):
         from apps.api.services.notification_audience import named_audience, publication_audience
         only_named = event.payload.get('withdrawn') or event.payload.get('back')
         person_changes = (set(event.payload['person_changes'])
-                          if only_named or event.payload.get('supersedes_id') and 'person_changes' in event.payload else None)
+                          if only_named or (event.payload.get('supersedes_id') or event.payload.get('replaces_publication_id'))
+                          and 'person_changes' in event.payload else None)
+        if (event.payload.get('replaces_publication_id') and not event.payload.get('supersedes_id')
+                and publication is not None):
+            # A replacement announces duties that are new in the successor.
+            # An archived rota brought back in place has a supersedes_id and
+            # uses last_word to name only the people whose duties changed.
+            current_people = set(db.scalars(select(m.PublicationPerson.person_id).where(
+                m.PublicationPerson.publication_id == publication.id)))
+            person_changes = (person_changes or set()) | current_people
         if only_named:
             return named_audience(db, publication, roles, person_changes, identities, event=event)
         # Whoever published it knows, unless they were sent since that it is gone.
@@ -619,15 +647,22 @@ def deliver_notifications(db, event, *, roles=None, identities=None, cover_duty=
     remaining = sorted(targets - done)
     wishes = publication_wishes(db, publication) if publication and publication.current and remaining else {}
     labels = publication_labels(db, publication) if publication and remaining else None
+    review_workspace = _get(db, m.Workspace, event.payload.get("workspace_id")) if event.kind == "review" else None
+    if identities is None and remaining:
+        identities = {identity.id: identity for identity in db.scalars(
+            select(m.Identity).where(m.Identity.id.in_(remaining), m.Identity.disabled.is_(False)))}
+    notices = []
     for identity_id in remaining:
-        identity = db.get(m.Identity, identity_id)
+        identity = identities.get(identity_id)
         label = None
         if labels:
             swap_people, named, neutral = labels
             label = named if may_name_swap(roles.get(identity_id, ()), identity.person_id if identity else None, swap_people) else neutral
-        title, message = describe(db, event, publication, identity, wishes=wishes, rota_label=label, cover_duty=cover_duty)
-        db.add(m.Notification(outbox_id=event.id, identity_id=identity_id, title=title, message=message,
+        title, message = describe(db, event, publication, identity, wishes=wishes, rota_label=label, cover_duty=cover_duty,
+                                  review_workspace=review_workspace)
+        notices.append(m.Notification(outbox_id=event.id, identity_id=identity_id, title=title, message=message,
             **({"source_kind": "department_content", "source_id": content.id} if content is not None else {})))
+    db.add_all(notices)
     db.flush()
 
 

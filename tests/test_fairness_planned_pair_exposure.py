@@ -152,6 +152,15 @@ def test_overlapping_pair_exposure_goals_each_match_the_reference():
         assert fairness.planned(data, goal, who, partners) == _reference_planned(data, goal, who, partners)
 
 
+def test_partner_role_predicate_keeps_reference_parity_for_legacy_snapshots():
+    data, who, partners, _, _, _ = _pair_data()
+    goal = policy({'metric': 'pair_exposure', 'aim': 'min_per_pair', 'amount': 1,
+                   'partners': _tree(_condition('person_ids', partners))}, {'person_ids': who})
+    # Current authoring rejects role filters for new partner goals, but issued snapshots may still contain one.
+    goal['definition']['rule']['partners'] = _tree(_condition('roles', ['senior']))
+    assert fairness.planned(data, goal, who, partners) == _reference_planned(data, goal, who, partners)
+
+
 def test_non_pair_exposure_planned_output_stays_reference_identical():
     data, who, partners, _, _, _ = _pair_data()
     for metric in ('duties', 'hours'):

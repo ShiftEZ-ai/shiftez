@@ -1670,9 +1670,11 @@ def _siem_fragment_lines(payload, changes):
         # raw is already JSON text, then it is encoded again as a JSON string field
         return max(4, len(char.encode('utf-8')) * 4)
 
+    fragment_detail = {key: value for key, value in detail.items() if key != 'input_changes'}
+
     def split(width):
+        nonlocal fragment_detail
         marker = 10 ** width - 1
-        fragment_detail = {key: value for key, value in detail.items() if key != 'input_changes'}
         base = {**payload, 'receipt_id': receipt_id, 'part': marker, 'parts': marker,
                 'detail': fragment_detail,
                 'input_changes_item_index': 0, 'input_changes_item_fragment': '',

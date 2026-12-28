@@ -15,7 +15,7 @@ import yaml
 
 from scripts import ci_shard_tests, ci_test_history
 from scripts.ci_shard_tests import (
-    MATRIX_LIMIT, NO_TESTS_COLLECTED, STACK_DUMP_SECONDS, STARTUP_SECONDS, TEST_TIMEOUT_SECONDS, allocate,
+    MATRIX_LIMIT, NO_TESTS_COLLECTED, STARTUP_SECONDS, TEST_TIMEOUT_SECONDS, allocate,
     browser_needs_postgres, commands, durations, estimate_unrecorded, is_browser, item_names, matrix, pack,
     plan_shards, pytest_collection_modifyitems, run_order, run_shard, shard_bucket, split_file,
 )
@@ -445,26 +445,47 @@ def test_a_hung_test_fails_alone_and_a_marker_extends_its_own_limit(tmp_path, mo
     assert sorted(output) == ["FAILED test_hang.py::test_hangs", "PASSED test_hang.py::test_after", "PASSED test_hang.py::test_long"]
 
 
-@pytest.mark.parametrize("parallel", [[], ["-n", "2"]])
-def test_a_stalled_test_shows_its_stack_and_still_passes(tmp_path, monkeypatch, parallel):
-    (tmp_path / "test_stall.py").write_text(
-        "import threading\ndef test_stalls(): threading.Event().wait(2.5)\ndef test_quick(): pass\n", encoding="utf-8")
-    monkeypatch.setattr("scripts.ci_shard_tests.STACK_DUMP_SECONDS", 1)
-    shard = {"full": ["test_stall.py"], "unit": [], "full_seconds": 1, "unit_seconds": 0, "postgres": False}
-    (arguments, _, _), = commands(shard, "tests")
-    result = subprocess.run([sys.executable, *arguments, *parallel, "--rootdir", str(tmp_path), "-p", "no:cacheprovider"],
-                            cwd=tmp_path, capture_output=True, text=True, env={"PYTHONPATH": str(ROOT)}, timeout=100)
-    assert result.returncode == 0 and "2 passed" in result.stdout, result.stdout + result.stderr
-    assert result.stderr.count("Still running after 1 seconds: ") == 1 and "in test_stalls" in result.stderr
+def test_hung_worker_thread_reports_its_stack_on_pytest_timeout(tmp_path, monkeypatch):
+    (tmp_path / "test_worker_hang.py").write_text(
+        "import threading\n"
+        "def test_worker_hang():\n"
+        "    done = threading.Event()\n"
+        "    def worker_fn():\n"
+        "        done.wait(10)\n"
+        "    thread = threading.Thread(target=worker_fn, name='app-worker', daemon=True)\n"
+        "    thread.start()\n"
+        "    try:\n"
+        "        thread.join()\n"
+        "    finally:\n"
+        "        done.set()\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setitem(TEST_TIMEOUT_SECONDS, "tests", 1)
+    monkeypatch.setenv("PYTHONPATH", str(ROOT))
+    for name in ("CI_HISTORY_DIR", "CI_FAILED_NODEIDS", "PYTEST_TIMEOUT", "PYTEST_ADDOPTS", "PYTEST_XDIST_WORKER"):
+        monkeypatch.delenv(name, raising=False)
+    shard = {"full": ["test_worker_hang.py"], "unit": [], "full_seconds": 1, "unit_seconds": 0, "postgres": False}
+    captured = []
+
+    def call(arguments, env, cwd):
+        result = subprocess.run([*arguments, "--rootdir", str(tmp_path), "-p", "no:cacheprovider"],
+                                env=env, cwd=tmp_path, capture_output=True, text=True, timeout=60)
+        captured.append(result.stdout + result.stderr)
+        return result.returncode
+
+    assert run_shard({"tests": [shard]}, "tests", 1, call=call) == 1
+    combined = "\n".join(captured)
+    assert "Timeout (>1.0s) from pytest-timeout." in combined
+    assert "Stack of app-worker" in combined and "in worker_fn" in combined
 
 
 @pytest.mark.parametrize("bucket", ["tests", "browser"])
-def test_every_shard_run_dumps_stacks_before_its_test_timeout(bucket):
+def test_every_shard_run_omits_mid_test_faulthandler_and_keeps_24m_limit(bucket):
     shard = {"full": ["tests/test_a.py"], "unit": ["tests/test_b.py"], "full_seconds": 60, "unit_seconds": 3, "postgres": False}
     for arguments, _, _ in commands(shard, bucket):
-        assert arguments[arguments.index("-o") + 1] == f"stack_dump_seconds={STACK_DUMP_SECONDS}"
-        assert not any("faulthandler_timeout" in argument for argument in arguments)  # It can crash the tests it reports.
-    assert 0 < STACK_DUMP_SECONDS < TEST_TIMEOUT_SECONDS[bucket]
+        assert not any("faulthandler_timeout" in argument for argument in arguments)
+        assert not any("stack_dump_seconds" in argument for argument in arguments)
+    assert ci_shard_tests.SHARD_LIMIT_SECONDS == 24 * 60
 
 
 def living(*pids):
@@ -497,15 +518,13 @@ def test_a_shard_at_its_limit_names_the_stuck_test_and_leaves_nothing_running(tm
     monkeypatch.setenv("CI_FAILED_NODEIDS", str(failures))
     monkeypatch.setenv("CI_HISTORY_DIR", str(history))
     monkeypatch.setenv("CI_SHARD_LIMIT_SECONDS", "15")
-    monkeypatch.setattr(ci_shard_tests, "STACK_DUMP_SECONDS", 1)
     monkeypatch.setattr(ci_shard_tests, "STOP_SECONDS", 1)
     path = str(tmp_path / "test_stuck.py")
     shard = {"full": [path], "unit": [path], "full_seconds": 60, "unit_seconds": 1, "postgres": False}
     assert run_shard({"tests": [shard]}, "tests", 1) == ci_shard_tests.TIMED_OUT
-    output, errors = capfd.readouterr()
+    output, _ = capfd.readouterr()
     # The directory before the file name depends on where pytest finds its root.
     assert re.search(r"Still running: (\S+/)?test_stuck\.py::test_stuck\[native\]\n$", output), output
-    assert "Still running after" not in errors  # A test that keeps the interpreter lock is only named at the limit.
     assert output.count("in test_stuck") == 1  # At the limit.
     assert output.count("tests shard 1/1") == 1  # Nothing starts after the limit.
     worker, detached = map(int, pids.read_text(encoding="utf-8").split())
